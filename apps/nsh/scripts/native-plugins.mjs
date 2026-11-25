@@ -173,6 +173,7 @@ export function patchIosApp(target) {
   writeFileSync(join(target, "LinuxTools/version"), `${linuxLock.codex.version}\ncode-mode-host\n`);
   cpSync(join(app,"native/linux/licenses"),join(target,"ThirdPartyLicenses/LinuxShell"),{recursive:true});
   cpSync(join(app,"native/licenses/xiaomi-camera"),join(target,"ThirdPartyLicenses/XiaomiCamera"),{recursive:true});
+  run("plutil", ["-replace", "NSMicrophoneUsageDescription", "-string", config.ios.microphoneUsageDescription, plist]);
   run("plutil", ["-replace", "NSLocalNetworkUsageDescription", "-string", config.ios.localNetworkUsageDescription, plist]);
   run("plutil", ["-replace", "NSCameraUsageDescription", "-string", config.ios.cameraUsageDescription, plist]);
   const orientations = [

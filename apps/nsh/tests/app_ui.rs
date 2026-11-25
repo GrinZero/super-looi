@@ -129,9 +129,9 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     app.press("body-light-toggle")?;
     app.wait_for("补光灯 · 已开启")?;
     app.wait_for("50%")?;
-    app.drag("body-wheel-joystick", point(Points(2.0), Points(2.0)))?;
+    app.drag("body-wheel-joystick", point(Points(2.0), Points(2.0)), Default::default())?;
     app.wait_for("速度 0 · 转向 0")?;
-    app.drag_and_hold("body-wheel-joystick", point(Points(-28.0), Points(-32.0)))?;
+    app.drag_and_hold("body-wheel-joystick", point(Points(-28.0), Points(-32.0)), Default::default())?;
     app.wait_until("stepless diagonal vector active", Duration::from_secs(3), |screen| {
         screen
             .texts()

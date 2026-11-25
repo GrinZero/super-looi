@@ -555,6 +555,20 @@ name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+dependencies = [
+ "bytemuck_derive",
+]
+
+[[package]]
+name = "bytemuck_derive"
+version = "1.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "byteorder"
@@ -1404,6 +1418,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "env_filter"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "288efae2d67fb0418d01f837feb55c7a9cdc4c5db38d3dee91324a1c7ec6fd31"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1590,6 +1613,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "font-types"
+version = "0.12.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "fontconfig-parser"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1600,16 +1632,15 @@ dependencies = [
 
 [[package]]
 name = "fontdb"
-version = "0.23.0"
+version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "457e789b3d1202543297a350643cf459f836cade38934e7a4cf6a39e7cde2905"
+checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
 dependencies = [
  "fontconfig-parser",
  "log",
  "memmap2",
  "slotmap",
  "tinyvec",
- "ttf-parser",
 ]
 
 [[package]]
@@ -1881,6 +1912,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c7ed2f2edad8a14c8186b847909a41fbb9c3eafa44f88bd891114ed5019da09"
 dependencies = [
  "hashbrown 0.16.1",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts",
+ "smallvec",
 ]
 
 [[package]]
@@ -2318,12 +2361,6 @@ dependencies = [
 
 [[package]]
 name = "imagesize"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e54e57b4c48b40f7aec75635392b12b3421fa26fe8b4332e63138ed278459c"
-
-[[package]]
-name = "imagesize"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
@@ -2446,6 +2483,12 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 
 [[package]]
 name = "jni"
@@ -3010,8 +3053,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-base"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "chrono",
  "html5ever",
@@ -3034,12 +3077,12 @@ dependencies = [
 
 [[package]]
 name = "nsh-bundler"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "anyhow",
  "dunce",
- "imagesize 0.15.0",
+ "imagesize",
  "log",
  "nsh-base",
  "nsh-core",
@@ -3060,22 +3103,24 @@ dependencies = [
 
 [[package]]
 name = "nsh-core"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "cap-std",
+ "chrono",
  "crc32fast",
  "flate2",
  "futures-util",
  "gif",
  "httpdate",
- "imagesize 0.15.0",
+ "imagesize",
  "libc",
  "log",
  "naga",
  "nsh-macros",
  "nsh-updater",
  "ordered-float",
+ "percent-encoding",
  "resvg",
  "rust-i18n",
  "rustc-hash 2.1.3",
@@ -3092,16 +3137,16 @@ dependencies = [
  "ttf-parser",
  "unicode-linebreak",
  "unicode-properties",
+ "ureq",
  "url",
- "webpki-roots 1.0.11",
  "windows-sys 0.61.2",
  "wuff",
 ]
 
 [[package]]
 name = "nsh-dev"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -3113,10 +3158,11 @@ dependencies = [
 
 [[package]]
 name = "nsh-engine"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "crossbeam-channel",
+ "env_filter",
  "libc",
  "log",
  "nsh-core",
@@ -3128,22 +3174,24 @@ dependencies = [
  "rustc-hash 2.1.3",
  "serde_json",
  "tokio",
+ "ureq",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "nsh-i18n"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
+ "jiff-tzdb",
  "rust-i18n-support",
  "serde_json",
 ]
 
 [[package]]
 name = "nsh-js"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -3155,20 +3203,22 @@ dependencies = [
  "quickjs-jit",
  "quickjs-jit-stdlib",
  "rustc-hash 2.1.3",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
  "url",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
 name = "nsh-macros"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
- "imagesize 0.15.0",
+ "imagesize",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -3200,13 +3250,12 @@ dependencies = [
 
 [[package]]
 name = "nsh-package"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek 2.2.0",
  "getrandom 0.3.4",
- "nsh-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3215,8 +3264,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-apple"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "block2",
  "cc",
@@ -3227,15 +3276,20 @@ dependencies = [
  "nsh-engine",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
  "objc2-foundation",
+ "objc2-image-io",
  "objc2-ui-kit",
  "serde_json",
+ "unicode-bidi",
 ]
 
 [[package]]
 name = "nsh-platform-ios"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "block2",
  "dispatch2",
@@ -3246,6 +3300,7 @@ dependencies = [
  "nsh-engine",
  "nsh-platform-apple",
  "objc2",
+ "objc2-authentication-services",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-text",
@@ -3261,8 +3316,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-testing"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -3279,12 +3334,13 @@ dependencies = [
  "serde_json",
  "tokio",
  "ureq",
+ "url",
 ]
 
 [[package]]
 name = "nsh-updater"
-version = "0.5.0"
-source = "git+https://github.com/longbridge/nsh?rev=f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1#f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1"
+version = "0.7.0"
+source = "git+https://github.com/longbridge/nsh?rev=3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359#3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek 2.2.0",
@@ -3296,6 +3352,7 @@ dependencies = [
  "tar",
  "thiserror 2.0.21",
  "zip",
+ "zstd",
 ]
 
 [[package]]
@@ -3412,6 +3469,18 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-quartz-core",
+]
+
+[[package]]
+name = "objc2-authentication-services"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee6d6f7dab884a28adaec1012eb3889257a49cc145724e35f93ece2d209f8b25"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -4409,11 +4478,11 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "png"
-version = "0.17.16"
+version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526"
+checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
 dependencies = [
- "bitflags 1.3.2",
+ "bitflags 2.13.2",
  "crc32fast",
  "fdeflate",
  "flate2",
@@ -4879,6 +4948,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "read-fonts"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+dependencies = [
+ "bytemuck",
+ "font-types",
+ "once_cell",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4997,10 +5077,11 @@ dependencies = [
 
 [[package]]
 name = "resvg"
-version = "0.46.0"
+version = "0.48.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b563218631706d614e23059436526d005b50ab5f2d506b55a17eb65c5eb83419"
+checksum = "67e3803f97b999e80cbf7c6ecdd07a8102204d92e1633cf48783720c521196bd"
 dependencies = [
+ "bytemuck",
  "gif",
  "image-webp",
  "log",
@@ -5718,24 +5799,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "rustybuzz"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd3c7c96f8a08ee34eff8857b11b49b07d71d1c3f4e88f8a88d4c9e9f90b1702"
-dependencies = [
- "bitflags 2.13.2",
- "bytemuck",
- "core_maths",
- "log",
- "smallvec",
- "ttf-parser",
- "unicode-bidi-mirroring",
- "unicode-ccc",
- "unicode-properties",
- "unicode-script",
-]
-
-[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6119,6 +6182,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
+name = "skrifa"
+version = "0.44.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+dependencies = [
+ "bytemuck",
+ "read-fonts",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6351,9 +6424,9 @@ dependencies = [
 
 [[package]]
 name = "taffy"
-version = "0.15.1"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d"
+checksum = "cae92eb1b204bfd239b5c463e1bd2c3ce4913d2d3abfb5c64f5cfee9d65e5c68"
 dependencies = [
  "serde",
  "slotmap",
@@ -6466,9 +6539,9 @@ dependencies = [
 
 [[package]]
 name = "tiny-skia"
-version = "0.11.4"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83d13394d44dae3207b52a326c0c85a8bf87f1541f23b0d143811088497b09ab"
+checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
 dependencies = [
  "arrayref",
  "arrayvec",
@@ -6481,9 +6554,9 @@ dependencies = [
 
 [[package]]
 name = "tiny-skia-path"
-version = "0.11.4"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
+checksum = "edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9"
 dependencies = [
  "arrayref",
  "bytemuck",
@@ -6794,9 +6867,6 @@ name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
-dependencies = [
- "core_maths",
-]
 
 [[package]]
 name = "tungstenite"
@@ -6880,18 +6950,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
 
 [[package]]
-name = "unicode-bidi-mirroring"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5dfa6e8c60bb66d49db113e0125ee8711b7647b5579dc7f5f19c42357ed039fe"
-
-[[package]]
-name = "unicode-ccc"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce61d488bcdc9bc8b5d1772c404828b17fc481c0a582b5581e95fb233aef503e"
-
-[[package]]
 name = "unicode-id"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6969,9 +7027,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "ureq"
-version = "3.5.1"
+version = "3.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7be76686bdf7198002062423ca0d8cf9b75a27c8e1de804513b97e97b555d9d"
+checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -7011,22 +7069,22 @@ dependencies = [
 
 [[package]]
 name = "usvg"
-version = "0.46.0"
+version = "0.48.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e419dff010bb12512b0ae9e3d2f318dfbdf0167fde7eb05465134d4e8756076f"
+checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "data-url",
- "flate2",
  "fontdb",
- "imagesize 0.14.0",
+ "harfrust",
+ "imagesize",
  "kurbo",
  "log",
  "pico-args",
  "roxmltree 0.21.2",
- "rustybuzz",
  "simplecss",
  "siphasher",
+ "skrifa",
  "strict-num",
  "svgtypes",
  "tiny-skia-path",

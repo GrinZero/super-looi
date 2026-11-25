@@ -8,8 +8,8 @@ license = "GPL-3.0-only"
 [workspace]
 
 [dependencies]
-nsh-core = { git = "https://github.com/longbridge/nsh", rev = "f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1" }
-nsh-base = { git = "https://github.com/longbridge/nsh", rev = "f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1" }
+nsh-core = { git = "https://github.com/longbridge/nsh", rev = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359" }
+nsh-base = { git = "https://github.com/longbridge/nsh", rev = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359" }
 nsh-node-compat-rs = { path = "../../packages/nsh-node-compat/rust" }
 url = "=2.5.8"
 serde = { version = "1", features = ["derive"] }
@@ -36,7 +36,7 @@ flate2 = "1"
 security-framework = "=3.7.0"
 
 [target.'cfg(target_os = "ios")'.dependencies]
-nsh-platform-ios = { git = "https://github.com/longbridge/nsh", rev = "f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1", default-features = false }
+nsh-platform-ios = { git = "https://github.com/longbridge/nsh", rev = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359", default-features = false }
 objc2-ui-kit = { version = "=0.3.2", features = ["UIView"] }
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", features = ["NSString"] }
@@ -53,8 +53,8 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 
 [dev-dependencies]
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-nsh-engine = { git = "https://github.com/longbridge/nsh", rev = "f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1", default-features = false }
-nsh-testing = { git = "https://github.com/longbridge/nsh", rev = "f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1", default-features = false, features = ["bundle"] }
+nsh-engine = { git = "https://github.com/longbridge/nsh", rev = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359", default-features = false }
+nsh-testing = { git = "https://github.com/longbridge/nsh", rev = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359", default-features = false, features = ["bundle"] }
 tempfile = "3"
 # Match the fixed NSH checkout's Cargo.lock. Mixing Rolldown 1.2.13 with
 # newly published internal 1.3 crates breaks its preserve-modules API.

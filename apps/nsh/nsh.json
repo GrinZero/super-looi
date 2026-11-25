@@ -44,8 +44,7 @@
       "schemes": [
         "https"
       ]
-    },
-    "speech": true
+    }
   },
   "theme": "theme.json",
   "appearance": "system",

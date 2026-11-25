@@ -50,8 +50,8 @@ try {
   );
 }
 const report = {
-  nshVersion: "0.5.0",
-  nshCommit: "f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1",
+  nshVersion: "0.7.0",
+  nshCommit: "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359",
   quickjsVersion: "0.14.2",
   piVersion: "1.5.0",
   target: sdkProfile

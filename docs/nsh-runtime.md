@@ -1,6 +1,6 @@
 # NSH 手机运行时
 
-应用以 NSH Rust／QuickJS 和 TSX 运行在 iOS／Android 手机内。当前框架固定为 NSH 0.5.0，Pi 固定为 1.5.0；构建配置见 [应用说明](../apps/nsh/README.md)。手机直接连接模型、实时语音、米家或用户配置的 Home Assistant，应用持有登录流程、凭据与执行状态。
+应用以 NSH Rust／QuickJS 和 TSX 运行在 iOS／Android 手机内。当前框架固定为 NSH 0.7.0，Pi 固定为 1.5.0；构建配置见 [应用说明](../apps/nsh/README.md)。手机直接连接模型、实时语音、米家或用户配置的 Home Assistant，应用持有登录流程、凭据与执行状态。
 
 ## 模块与数据归属
 

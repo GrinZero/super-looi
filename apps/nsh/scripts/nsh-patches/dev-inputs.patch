@@ -1,126 +1,76 @@
 diff --git a/crates/nsh-bundler/src/bundle.rs b/crates/nsh-bundler/src/bundle.rs
-index 77070e5..c4acdf7 100644
+index 79cec43..42f4faa 100644
 --- a/crates/nsh-bundler/src/bundle.rs
 +++ b/crates/nsh-bundler/src/bundle.rs
-@@ -256,14 +256,11 @@ struct ResolveSetup {
+@@ -293,18 +293,27 @@ struct ResolveSetup {
 
  impl ResolveSetup {
      fn read(dir: &std::path::Path) -> Result<Self, BundleError> {
--        let Ok(text) = std::fs::read_to_string(dir.join("nsh.json")) else {
--            return Ok(Self::default());
--        };
-+        let text = std::fs::read_to_string(dir.join("nsh.json")).unwrap_or_else(|_| "{}".into());
-         let config: serde_json::Value = serde_json::from_str(&text)
-             .map_err(|e| BundleError::other(format!("nsh.json: {e}")))?;
--        let Some(resolve) = config.get("resolve") else {
--            return Ok(Self::default());
--        };
-+        let empty = serde_json::json!({});
-+        let resolve = config.get("resolve").unwrap_or(&empty);
-         // What this NSH cannot read (a newer NSH's, or a typo) is left
-         // out, the rest applies.
-         let mut ignored = Vec::new();
-@@ -312,6 +309,16 @@ impl ResolveSetup {
-             }
-         }
-         warn_ignored("resolve", &ignored);
-+        // Keep dev-only generated inputs separate from concurrent check/test builds.
++        let mut setup = Self::default();
++        // Development and verification may build from different generated runtimes.
 +        if let Ok(json) = std::env::var("NSH_DEV_RESOLVE_ALIAS") {
 +            let aliases: std::collections::BTreeMap<String, String> =
 +                serde_json::from_str(&json)
 +                    .map_err(|e| BundleError::other(format!("NSH_DEV_RESOLVE_ALIAS: {e}")))?;
-+            setup.alias.splice(
-+                0..0,
-+                aliases.into_iter().map(|(from, to)| (from, vec![Some(to)])),
-+            );
++            setup
++                .alias
++                .extend(aliases.into_iter().map(|(from, to)| (from, vec![Some(to)])));
 +        }
-         Ok(setup)
-     }
-
+         let Ok(text) = crate::app_dir::read(&dir.join("nsh.json")) else {
+-            return Ok(Self::default());
++            return Ok(setup);
+         };
+         let config: serde_json::Value = serde_json::from_str(&text)
+             .map_err(|e| BundleError::other(format!("nsh.json: {e}")))?;
+         let Some(resolve) = config.get("resolve") else {
+-            return Ok(Self::default());
++            return Ok(setup);
+         };
+         // What this NSH cannot read (a newer NSH's, or a typo) is left
+         // out, the rest applies.
+         let mut ignored = Vec::new();
+-        let mut setup = Self::default();
+         let Some(resolve) = resolve.as_object() else {
+             warn_ignored("resolve", &["expected an object".to_owned()]);
+             return Ok(setup);
 diff --git a/crates/nsh-cli/src/dev.rs b/crates/nsh-cli/src/dev.rs
-index 92e7397..0d3f57b 100644
+index a4b9645..d2cf19f 100644
 --- a/crates/nsh-cli/src/dev.rs
 +++ b/crates/nsh-cli/src/dev.rs
-@@ -24,6 +24,26 @@ use crate::{build, logger, ui};
- /// or into a restart when one of them changes the app's Rust code.
- const DEBOUNCE: Duration = Duration::from_millis(30);
-
-+// The native dev client uses tungstenite's 16 MiB incoming frame limit.
-+pub(crate) fn compact_dev_source_map(map: Option<String>) -> anyhow::Result<Option<String>> {
-+    const MAX_FRAME_BYTES: usize = 16 << 20;
-+
-+    let Some(map) = map else { return Ok(None) };
-+    if map.len() <= MAX_FRAME_BYTES {
-+        return Ok(Some(map));
-+    }
-+    let mut map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&map)?;
-+    // Stack symbolication uses positions and source names, without embedded source text.
-+    map.remove("sourcesContent");
-+    let map = serde_json::to_string(&map)?;
-+    anyhow::ensure!(
-+        map.len() <= MAX_FRAME_BYTES,
-+        "source map frame is {} bytes after removing embedded source text (limit: {MAX_FRAME_BYTES})",
-+        map.len(),
-+    );
-+    Ok(Some(map))
-+}
-+
- /// A running dev server plus the source watcher feeding it.
- pub(crate) struct DevSession {
-     entry: PathBuf,
-@@ -43,6 +63,7 @@ pub(crate) struct DevSession {
+@@ -42,6 +42,7 @@ pub(crate) struct DevSession {
+     watch_files: std::cell::RefCell<Vec<PathBuf>>,
+     /// Good builds so far: the first one is "built", the next "rebuilt".
+     builds: Cell<u32>,
++    build_failed: Cell<bool>,
      /// A Rust app (`nsh.json` `"root"`): nothing to bundle, the hosts run
      /// its root; the session serves its assets, its web page and its logs.
      rust_root: bool,
-+    build_failed: Cell<bool>,
- }
-
- /// Where a dev server listens.
-@@ -94,6 +115,7 @@ impl DevSession {
+@@ -113,6 +114,7 @@ impl DevSession {
+             hot: Default::default(),
              watch_files: Default::default(),
              builds: Cell::new(0),
-             rust_root,
 +            build_failed: Cell::new(false),
+             rust_root,
          };
          session.rebuild();
-         // A Rust app's hosts that connect (the terminal's) run the root
-@@ -200,7 +222,12 @@ impl DevSession {
+@@ -239,7 +241,15 @@ impl DevSession {
              {
                  return Err(crate::rust_app::Restart.into());
              }
--            if !is_source(&event) {
-+            if !is_source(
-+                &event,
-+                &self.watch_files.borrow(),
-+                &self.src_dir,
-+                self.build_failed.get(),
-+            ) {
+-            if !is_source(&event, &self.src_dir, &self.watch_ignored) {
++            let inputs = self.watch_files.borrow();
++            let rebuilding_inputs_only = !self.build_failed.get() && !inputs.is_empty();
++            let relevant = !rebuilding_inputs_only
++                || event.paths.iter().any(|path| {
++                    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
++                    path == self.src_dir.join("nsh.json") || inputs.contains(&path)
++                });
++            drop(inputs);
++            if !relevant || !is_source(&event, &self.src_dir, &self.watch_ignored) {
                  continue;
              }
              // A Rust change saved with this one (a checkout, a formatter)
-@@ -267,10 +294,20 @@ impl DevSession {
-                     self.serve_assets(&built);
-                     let capabilities = built.capabilities_json();
-                     let summary = self.summary(&built);
-+                    let source_map = match compact_dev_source_map(built.source_map) {
-+                        Ok(map) => map,
-+                        Err(err) => {
-+                            self.build_failed.set(true);
-+                            let message = format!("Preparing development source map: {err:#}");
-+                            ui::report(&anyhow::anyhow!("{message}"));
-+                            self.server.publish_error(message);
-+                            return;
-+                        }
-+                    };
-                     self.server.publish(
-                         built.bytecode,
-                         built.code,
--                        built.source_map,
-+                        source_map,
-                         nsh_dev::AppInfo {
-                             capabilities,
-                             id: crate::package::app_id(&self.entry).ok(),
-@@ -336,6 +373,7 @@ impl DevSession {
+@@ -380,6 +390,7 @@ impl DevSession {
 
      /// `✓ built App.tsx (...)`, then `✓ rebuilt App.tsx (18ms), 2 devices`.
      fn published(&self, summary: String) {
@@ -128,7 +78,7 @@ index 92e7397..0d3f57b 100644
          let entry = ui::path(&self.entry);
          let builds = self.builds.get();
          self.builds.set(builds + 1);
-@@ -351,6 +389,7 @@ impl DevSession {
+@@ -395,6 +406,7 @@ impl DevSession {
      }
 
      fn failed(&self, err: build::BuildError) {
@@ -136,78 +86,11 @@ index 92e7397..0d3f57b 100644
          let plain = err.plain.clone();
          ui::report(&err.into_error(&self.entry));
          self.server.publish_error(plain);
-@@ -522,12 +561,21 @@ fn rust_changed_until(
-     false
- }
-
--fn is_source(event: &notify::Event) -> bool {
--    event.paths.iter().any(|p| {
--        !p.components()
-+fn is_source(event: &notify::Event, inputs: &[PathBuf], dir: &Path, failed: bool) -> bool {
-+    event.paths.iter().any(|path| {
-+        if path
-+            .components()
-             .any(|c| c.as_os_str() == ".nsh" || c.as_os_str() == "node_modules")
-+        {
-+            return false;
-+        }
-+        let path = dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
-+        if path == dir.join("nsh.json") || inputs.contains(&path) {
-+            return true;
-+        }
-+        (failed || inputs.is_empty())
-             && matches!(
--                p.extension().and_then(|e| e.to_str()),
-+                path.extension().and_then(|e| e.to_str()),
-                 Some("ts" | "tsx" | "js" | "jsx" | "json")
-             )
-     })
-@@ -744,4 +792,40 @@ mod tests {
-         let deadline = Instant::now() + super::DEBOUNCE;
-         assert!(!super::rust_changed_until(&rx, deadline, is_rust));
-     }
-+    #[test]
-+    fn reloads_only_inputs_and_manifest_after_a_successful_build() {
-+        let dir = dunce::canonicalize(std::env::temp_dir()).unwrap();
-+        let input = dir.join("App.tsx");
-+        let theme = dir.join("theme.json");
-+        let inputs = vec![input.clone(), theme.clone()];
-+        for (path, expected) in [
-+            (input.clone(), true),
-+            (theme, true),
-+            (dir.join("nsh.json"), true),
-+            (dir.join("tests/test.node.ts"), false),
-+            (dir.join("scripts/build-runtime.ts"), false),
-+            (dir.join("generated/compat-probe.js"), false),
-+            (dir.join("target/.rustc_info.json"), false),
-+        ] {
-+            let event = notify::Event::new(notify::EventKind::Any).add_path(path.clone());
-+            assert_eq!(
-+                super::is_source(&event, &inputs, &dir, false),
-+                expected,
-+                "{}",
-+                path.display()
-+            );
-+        }
-+        let event = notify::Event::new(notify::EventKind::Any).add_path(input);
-+        assert!(super::is_source(&event, &inputs, &dir, false));
-+    }
-+
-+    #[test]
-+    fn retries_new_imports_when_the_last_build_failed() {
-+        let dir = dunce::canonicalize(std::env::temp_dir()).unwrap();
-+        let event = notify::Event::new(notify::EventKind::Any).add_path(dir.join("new.ts"));
-+        let inputs = vec![dir.join("App.tsx")];
-+        assert!(!super::is_source(&event, &inputs, &dir, false));
-+        assert!(super::is_source(&event, &inputs, &dir, true));
-+        assert!(super::is_source(&event, &[], &dir, false));
-+    }
- }
 diff --git a/crates/nsh-cli/src/rust_app.rs b/crates/nsh-cli/src/rust_app.rs
-index ea31243..63b17ba 100644
+index 006889b..83d1830 100644
 --- a/crates/nsh-cli/src/rust_app.rs
 +++ b/crates/nsh-cli/src/rust_app.rs
-@@ -1102,6 +1102,9 @@ impl RustApp {
+@@ -2368,6 +2368,9 @@ impl RustApp {
                  return false;
              };
              !rest.starts_with("target")
@@ -216,8 +99,8 @@ index ea31243..63b17ba 100644
 +                && !rest.starts_with("benches")
                  && !rest.starts_with(".nsh")
                  && !rest.starts_with(".git")
-                 && (rest.starts_with("assets")
-@@ -2894,6 +2897,9 @@ mod tests {
+                 && !crate::dev::in_nested_checkout(dir, path)
+@@ -4943,6 +4946,9 @@ mod tests {
              ("/app/native/assets/logo@2x.png", true),
              ("/app/native/assets/fonts/Script.ttf", true),
              ("/app/native/target/debug/build.rs", false),
@@ -227,29 +110,3 @@ index ea31243..63b17ba 100644
              ("/app/native/.nsh/rust/test/main.rs", false),
              ("/app/native/.git/hooks/build.rs", false),
              ("/app/native/README.md", false),
-diff --git a/crates/nsh-cli/src/test_host.rs b/crates/nsh-cli/src/test_host.rs
---- a/crates/nsh-cli/src/test_host.rs
-+++ b/crates/nsh-cli/src/test_host.rs
-@@ -274,6 +274,7 @@ pub(crate) fn serve(entry: &Path, options: &HostOptions) -> Result<DevServer, St
-     let built = if root {
-         None
-     } else {
--        Some(build::compile(entry, false).map_err(|e| e.plain)?)
-+        let release = std::env::var_os("NSH_TEST_RELEASE").is_some();
-+        Some(build::compile(entry, release).map_err(|e| e.plain)?)
-     };
-     // The media files a literal `asset:/` URL names, from where the build
-@@ -330,10 +331,11 @@ pub(crate) fn serve(entry: &Path, options: &HostOptions) -> Result<DevServer, St
-             .map(|a| (a.path.clone(), a.source.clone())),
-     );
-     let capabilities = built.capabilities_json();
-+    let source_map = crate::dev::compact_dev_source_map(built.source_map).map_err(|e| format!("{e:#}"))?;
-     server.publish(
-         built.bytecode,
-         built.code,
--        built.source_map,
-+        source_map,
-         AppInfo {
-             capabilities,
-             id: crate::package::app_id(entry).ok(),
-

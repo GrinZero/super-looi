@@ -1,4 +1,4 @@
-import { uiMessage } from "../runtime/messages";
+import { nativeErrorReason, uiMessage } from "../runtime/messages";
 import { t, translateMessage, formatDate } from "../i18n";
 import { effect, openUrl, Clipboard, signal, Text, View, Scroll, windowSize } from "nsh";
 import { Button } from "nsh/base";
@@ -171,27 +171,33 @@ export function ModelsSpaceView(props: {
     extraModelId.set("");
   };
 
+  const copyOAuthText = async (text: string, success: string) => {
+    try {
+      const status = await Clipboard.writeText(text);
+      props.store.notify(uiMessage(
+        status === "written" ? success : status === "requested" ? "clipboardWriteRequested" : "clipboardWriteRejected",
+      ));
+      return status !== "failed";
+    } catch (error) {
+      props.store.notify(uiMessage("clipboardWriteError", { reason: nativeErrorReason(error) }));
+      return false;
+    }
+  };
+
   const copyAndOpenDeviceOAuth = async () => {
-    const code = props.store.oauth().userCode;
-    const url = props.store.oauth().url;
-    if (code) {
-      await Clipboard.writeText(code);
+    const { userCode, url } = props.store.oauth();
+    if (userCode && !(await copyOAuthText(userCode, "oauthCodeCopied"))) return;
+    if (!url) return;
+    try {
+      if (!(await openUrl(url)).opened) props.store.notify(uiMessage("oauthBrowserUnavailable"));
+    } catch (error) {
+      props.store.notify(uiMessage("oauthBrowserError", { reason: nativeErrorReason(error) }));
     }
-    if (url) {
-      openUrl(url).catch(() => {});
-    }
-    props.store.notify("@looi:codeCopiedBrowserVerificationPageRequested");
   };
 
   const copyOAuthLoginUrl = async () => {
     const url = props.store.oauth().url;
-    if (!url) return;
-    try {
-      await Clipboard.writeText(url);
-      props.store.notify("@looi:signinLinkCopied");
-    } catch {
-      props.store.notify("@looi:couldNotCopySigninLink");
-    }
+    if (url) await copyOAuthText(url, "signinLinkCopied");
   };
 
   const renderLeftCard = () => (

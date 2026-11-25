@@ -13,7 +13,7 @@ import { prepareDevCli } from "./prepare-dev-cli.mjs";
 
 const app = resolve(import.meta.dirname, "..");
 const repo = resolve(app, "../..");
-const revision = "f4d68f7f9f31eb7b3ecc8a4cbc31096d5c6238a1";
+const revision = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359";
 const config = existsSync(resolve(repo, ".env"))
   ? parseEnv(readFileSync(resolve(repo, ".env"), "utf8"))
   : {};
@@ -21,7 +21,7 @@ const valid = (binary: string) => {
   const result = spawnSync(binary, ["--version"], { encoding: "utf8" });
   return (
     result.status === 0 &&
-    result.stdout.includes("nsh 0.5.0") &&
+    result.stdout.includes("nsh 0.7.0") &&
     result.stdout.includes(revision.slice(0, 7))
   );
 };
@@ -78,8 +78,10 @@ const devToolchain =
     ? prepareDevCli(binary, revision)
     : undefined;
 if (devToolchain) binary = devToolchain.binary;
-// Keep development bundles below the host's WebSocket frame limit.
-if ((command === "dev" || command === "run") && !args.includes("--release")) {
+// Keep mobile host bundles compact during development and on-device tests.
+if ((command === "dev" || command === "run" ||
+    ((command === "test" || command.startsWith("ui-")) && (isIos || isAndroid))) &&
+    !args.includes("--release")) {
   args.push("--release");
 }
 if (command === "dev" && target === "ios") {
@@ -118,9 +120,6 @@ const nativeEnvironment = nativePluginEnvironment(buildVariables, {
     command !== "package" &&
     (command.endsWith("-ios") || target === "ios" || target === "ios-simulator"),
 });
-if ((command === "test" || command.startsWith("ui-")) && (isIos || isAndroid)) {
-  nativeEnvironment.NSH_TEST_RELEASE = "1";
-}
 if (command === "dev" && target === "ios" && devToolchain) {
   nativeEnvironment.NSH_DEV_HOST_SOURCE = devToolchain.source;
 }

@@ -62,7 +62,7 @@ fn overview_collapses_and_resize_handles_keep_the_touch_from_scrolling() -> Resu
             .press_target(&selector)?
             .ok_or("resize target missing")?;
         let commands_before_drag = app.screen().commands().len();
-        app.drag_and_hold(&selector, delta)?;
+        app.drag_and_hold(&selector, delta, Default::default())?;
         assert!(
             app.screen().commands()[commands_before_drag..]
                 .iter()

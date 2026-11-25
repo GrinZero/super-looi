@@ -1,4 +1,5 @@
 import { t, translateMessage } from "../i18n";
+import { nativeErrorReason, uiMessage } from "../runtime/messages";
 import {
   Canvas,
   Clipboard,
@@ -304,33 +305,29 @@ export function VoiceSpaceView(props: {
     }
   };
 
-  const pasteKeyFromClipboard = async () => {
+  const readClipboard = async () => {
     try {
-      const text = (await Clipboard.readText())?.trim() ?? "";
-      if (!text) {
-        props.store.notify("@looi:voiceClipboardEmpty");
-        return;
-      }
-      voiceKey.set(text);
-      keyError.set("");
-    } catch {
-      props.store.notify("@looi:voiceClipboardEmpty");
+      const text = (await Clipboard.readText()).trim();
+      if (!text) props.store.notify(uiMessage("voiceClipboardEmpty"));
+      return text;
+    } catch (error) {
+      props.store.notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
     }
   };
 
+  const pasteKeyFromClipboard = async () => {
+    const text = await readClipboard();
+    if (!text) return;
+    voiceKey.set(text);
+    keyError.set("");
+  };
+
   const pasteSpeakerIdFromClipboard = async () => {
-    try {
-      const text = (await Clipboard.readText())?.trim() ?? "";
-      if (!text) {
-        props.store.notify("@looi:voiceClipboardEmpty");
-        return;
-      }
-      voiceModeTab.set("custom");
-      voiceIdDraft.set(text);
-      voiceError.set("");
-    } catch {
-      props.store.notify("@looi:voiceClipboardEmpty");
-    }
+    const text = await readClipboard();
+    if (!text) return;
+    voiceModeTab.set("custom");
+    voiceIdDraft.set(text);
+    voiceError.set("");
   };
 
   const saveVoiceId = () => {
