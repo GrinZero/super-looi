@@ -1,3 +1,4 @@
+use nsh_core::{Points, geometry::size};
 use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, MemoryStorage, compile_tsx};
 use std::{path::Path, time::Duration};
@@ -71,6 +72,7 @@ fn wake_guide_stays_hidden_after_first_press_and_relaunch() -> Result<(), String
         let bundle = compile_tsx(Path::new(env!("CARGO_MANIFEST_DIR")).join("App.tsx"), &sets)?;
         let mut config =
             EngineConfig::new(bundle.with_app_id(Some("com.superlooi.wake-guide-test")));
+        config.viewport = size(Points(844.0), Points(390.0));
         config.ui_sets = sets;
         config.data_dir = Some(temp.path().to_owned());
         config.storage = Some(storage.clone());

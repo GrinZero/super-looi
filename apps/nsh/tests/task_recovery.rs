@@ -19,7 +19,7 @@ fn open_app(data: &Path, locale: &str) -> Result<Headless, String> {
     let bundle = compile_tsx(Path::new(env!("CARGO_MANIFEST_DIR")).join("App.tsx"), &sets)?;
     let mut config = EngineConfig::new(bundle.with_app_id(Some("com.superlooi.task-recovery-test")));
     config.ui_sets = sets;
-    config.data_dir = Some(data.to_owned());
+    config.support_dir = Some(data.to_owned());
     config.storage = Some(MemoryStorage::new([]));
     config.environment.locale = Locale::parse(locale).ok_or("Invalid locale")?;
     let mut app = Headless::start(config).map_err(|error| error.to_string())?;
