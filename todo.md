@@ -90,6 +90,11 @@
 
 - [ ] 修复普通开发模式大包断线：NSH 0.4.0 开发服务单帧发送约 20.1 MB 字节码，客户端使用 tungstenite 默认 16 MiB 单帧上限；压缩开发构建可缩小包体，但源码保存后采用整包重载，不保留模块热更新状态。
 
+## Android 横屏交互掉帧
+
+- [ ] 为 Android 开发宿主将 NSH 脚本重载与 `android:debuggable` 分开配置。魅族 20 Pro 上仅关闭调试标志时，切页 P95 从 48–57 ms 降至 8 ms，TSX 保存重载在同一宿主进程中通过。[单变量对照](docs/navigation-performance.md#android-开发宿主单变量对照)
+- [ ] 在已加载模型目录的同一配置下，分别测量管理页整页透明度动画和模型列表虚拟化对慢帧的影响。0.7.0 开发宿主切页 P95 为 24–32 ms，语音表单为 31–42 ms。[Android 真机复测](docs/navigation-performance.md#nsh-070-真机复测)
+
 ## Node 兼容包导出检查
 
 - [ ] 修复 `packages/nsh-node-compat/scripts/check-exports.ts` 在 Node 中直接加载 `dist/shims/crypto.js` 的方式；当前因原生专用导入 `__nsh_native/crypto` 无法解析而失败。
