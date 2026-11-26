@@ -1,5 +1,9 @@
 # 当前待办
 
+## NSH 0.7.0 iOS 真机验收
+
+- [ ] 在 iPhone 真机验证横屏首页，以及首次授予麦克风权限后的语音唤醒。ARM64 安装包已完成构建，包内 `NSMicrophoneUsageDescription` 和横屏声明已核对。
+
 ## 轻量定时调度与勿扰
 
 依据 [轻量定时调度方案](docs/plans/lightweight-schedule-plan.md)。
