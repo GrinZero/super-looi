@@ -210,6 +210,7 @@ export function TextField(props: {
   onChange: (value: string) => void;
   placeholder?: string;
   masked?: boolean;
+  multiline?: boolean;
   onSubmit?: () => void;
   testID?: string;
   compact?: boolean;
@@ -224,15 +225,18 @@ export function TextField(props: {
         value={props.value}
         onChange={(e) => props.onChange(e.value)}
         masked={props.masked}
+        multiline={props.multiline}
         placeholder={props.placeholder}
         autoCorrect={false}
         autoCapitalize="none"
         maxLength={8192}
-        onSubmit={() => props.onSubmit?.()}
+        onSubmit={props.multiline ? undefined : () => props.onSubmit?.()}
         class={
-          props.compact
-            ? "min-h-11 py-2 rounded-xl border border-input bg-background px-3.5 text-foreground text-sm focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
-            : "h-12 rounded-xl border border-input bg-background px-4 text-foreground text-base focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
+          props.multiline
+            ? "min-h-24 py-2.5 rounded-xl border border-input bg-background px-3.5 text-foreground text-sm focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
+            : props.compact
+              ? "min-h-11 py-2 rounded-xl border border-input bg-background px-3.5 text-foreground text-sm focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
+              : "h-12 rounded-xl border border-input bg-background px-4 text-foreground text-base focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
         }
       />
     </View>

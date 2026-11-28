@@ -27,6 +27,8 @@ function categoryLabel(cat: PluginCategory): string {
   switch (cat) {
     case "productivity":
       return t("pluginCategoryProductivity");
+    case "connectors":
+      return t("pluginCategoryConnectors");
     case "vision_motion":
       return t("pluginCategoryVisionMotion");
     case "games_social":

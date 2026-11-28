@@ -14,6 +14,7 @@ export type PluginIconName =
   | "refresh"
   | "alert"
   | "link"
+  | "message"
   | "chevron_left"
   | "chevron_right"
   | "chevron_down";
@@ -51,6 +52,7 @@ export function normalizePluginIconName(raw: string | undefined): PluginIconName
     case "refresh":
     case "alert":
     case "link":
+    case "message":
     case "chevron_left":
     case "chevron_right":
     case "chevron_down":
@@ -237,6 +239,29 @@ export function PluginVectorIcon(props: {
             cx.beginPath();
             cx.moveTo(9, 12);
             cx.lineTo(15, 12);
+            cx.stroke();
+            break;
+          }
+          case "message": {
+            cx.beginPath();
+            cx.moveTo(6.5, 5);
+            cx.lineTo(17.5, 5);
+            cx.quadraticCurveTo(20.5, 5, 20.5, 8);
+            cx.lineTo(20.5, 14.5);
+            cx.quadraticCurveTo(20.5, 17.5, 17.5, 17.5);
+            cx.lineTo(9.8, 17.5);
+            cx.lineTo(5.2, 20.2);
+            cx.lineTo(6.2, 16.9);
+            cx.quadraticCurveTo(3.5, 16.3, 3.5, 14.5);
+            cx.lineTo(3.5, 8);
+            cx.quadraticCurveTo(3.5, 5, 6.5, 5);
+            cx.closePath();
+            cx.stroke();
+            cx.beginPath();
+            cx.moveTo(8, 10.2);
+            cx.lineTo(16, 10.2);
+            cx.moveTo(8, 13.4);
+            cx.lineTo(13.2, 13.4);
             cx.stroke();
             break;
           }
