@@ -21,11 +21,28 @@ pub struct CredentialVault {
     emulated: Option<Arc<Mutex<HashMap<String, String>>>>,
 }
 
+fn is_valid_plugin_slot_id(plugin_id: &str) -> bool {
+    let bytes = plugin_id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+}
+
 fn validate_key(key: &str) -> Result<(), String> {
     if matches!(
         key,
         "model" | "voice" | "home" | "body" | "camera" | "probe" | "github"
-    ) {
+    ) || key
+        .strip_prefix("plugin.")
+        .is_some_and(is_valid_plugin_slot_id)
+    {
         Ok(())
     } else {
         Err("Unsupported credential slot".into())
@@ -251,6 +268,29 @@ mod tests {
                 vault.get("unsupported_slot".into()).unwrap_err(),
                 "Unsupported credential slot"
             );
+
+            assert_eq!(vault.get("plugin.feishu".into())?, "");
+            vault.set("plugin.feishu".into(), "feishu_secret_123".into())?;
+            vault.set("plugin.my-connector_1".into(), "connector_secret".into())?;
+            assert_eq!(vault.get("plugin.feishu".into())?, "feishu_secret_123");
+            assert_eq!(vault.get("plugin.my-connector_1".into())?, "connector_secret");
+            vault.remove("plugin.feishu".into())?;
+            vault.remove("plugin.my-connector_1".into())?;
+            assert_eq!(vault.get("plugin.feishu".into())?, "");
+
+            for bad_slot in [
+                "plugin.",
+                "plugin.-bad",
+                "plugin.A",
+                "plugin.a.b",
+                "plugin.../etc",
+                &format!("plugin.{}", "a".repeat(65)),
+            ] {
+                assert_eq!(
+                    vault.get(bad_slot.into()).unwrap_err(),
+                    "Unsupported credential slot"
+                );
+            }
         }
         Ok(())
     }

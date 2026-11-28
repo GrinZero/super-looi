@@ -1,6 +1,16 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { FaceExpression } from "@super-looi/runtime/face";
+import type {
+  PluginBackgroundTaskOptions,
+  PluginBackgroundTaskResult,
+  PluginLlmCompleteRequest,
+} from "../agent/types.js";
 import type { BodyActionReceipt, BodyControlInput, BodyStatusSnapshot } from "../body.js";
+export type {
+  PluginBackgroundTaskOptions,
+  PluginBackgroundTaskResult,
+  PluginLlmCompleteRequest,
+} from "../agent/types.js";
 import type {
   BodyCliffState,
   BodySensorPacket,
@@ -44,6 +54,7 @@ import {
   type PluginSnapshot,
   type PluginStagePresentation,
   type PluginVoiceTool,
+  type PluginWebSocketConnection,
   type ResumableStageView,
   type StageDrawerDetent,
   type ToolCallBailResult,
@@ -79,6 +90,7 @@ export {
   type PluginSnapshot,
   type PluginStagePresentation,
   type PluginVoiceTool,
+  type PluginWebSocketConnection,
   type ResumableStageView,
   type StageDrawerDetent,
   type ToolCallBailResult,
@@ -114,6 +126,26 @@ export interface PluginStorage {
   set<T = unknown>(key: string, value: T): void;
   delete(key: string): void;
   entries(): Record<string, unknown>;
+}
+
+export interface PluginPaths {
+  readonly dataDir: string;
+  readonly cacheDir: string;
+}
+
+export interface PluginSecretCapability {
+  get(key: string): string | undefined;
+  set(key: string, value: string): void;
+  delete(key: string): void;
+  keys(): string[];
+}
+
+export interface PluginNetworkCapability {
+  connectWebSocket(
+    url: string,
+    options?: { readonly headers?: Record<string, string> },
+    scope?: EffectScope,
+  ): Promise<PluginWebSocketConnection>;
 }
 
 export interface PluginTaskContext {
@@ -276,6 +308,7 @@ export interface PluginSpeakOptions {
   readonly delivery?: "when_idle" | "interrupt";
   readonly capturePolicy?: "duplex" | "muted_broadcast";
   readonly verbatim?: boolean;
+  readonly respectQuietHours?: boolean;
   readonly holdAliveMs?: number;
   readonly closeToStandbyOnComplete?: boolean;
   readonly signal?: AbortSignal;
@@ -326,7 +359,12 @@ export interface PluginAiCapability {
   ): Dispose;
   speak(options: PluginSpeakOptions): Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>;
   listenUntil(deadlineMs: number, signal: AbortSignal): Promise<void>;
-  runBackgroundTask(prompt: string): Promise<{ readonly taskId: string; readonly answer: string }>;
+  isQuietHoursNow(): boolean;
+  complete(request: PluginLlmCompleteRequest): Promise<{ readonly text: string }>;
+  runBackgroundTask(
+    prompt: string,
+    options?: PluginBackgroundTaskOptions,
+  ): Promise<PluginBackgroundTaskResult>;
 }
 
 export interface PluginContext<TState = Record<string, unknown>> {
@@ -335,6 +373,7 @@ export interface PluginContext<TState = Record<string, unknown>> {
   forkScope(label?: string): EffectScope;
   readonly services: PluginServiceRegistry;
   readonly storage: PluginStorage;
+  readonly paths: PluginPaths;
 
   enabled(): boolean;
   lifecycle(): PluginLifecycleState;
@@ -356,6 +395,8 @@ export interface PluginContext<TState = Record<string, unknown>> {
   readonly vision?: PluginVisionCapability;
   readonly motion?: PluginMotionCapability;
   readonly lan?: PluginLanRoomCapability;
+  readonly secrets?: PluginSecretCapability;
+  readonly network?: PluginNetworkCapability;
   readonly ai?: PluginAiCapability;
   readonly stage?: PluginStageCapability;
 }

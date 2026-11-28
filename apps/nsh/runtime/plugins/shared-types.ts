@@ -1,5 +1,6 @@
 export type PluginCategory =
   | "productivity"
+  | "connectors"
   | "vision_motion"
   | "games_social"
   | "persona_expression"
@@ -8,6 +9,7 @@ export type PluginCategory =
 
 export const PLUGIN_CATEGORIES: readonly PluginCategory[] = [
   "productivity",
+  "connectors",
   "vision_motion",
   "games_social",
   "persona_expression",
@@ -22,13 +24,16 @@ export const PLUGIN_PERMISSIONS = [
   "camera.front",
   "camera.back",
   "sensor.motion",
+  "storage.secrets",
   "ai.tools",
   "ai.context",
   "ai.intercept",
+  "ai.llm",
   "ai.proactive",
   "stage.ui",
   "linux.exec",
   "network.https",
+  "network.websocket",
   "network.lan_room",
 ] as const;
 
@@ -645,5 +650,14 @@ export interface NativeLanRoomPort {
   closeRoom(roomId: string): void;
   setForeground(active: boolean): void;
   stopAll(): void;
+  dispose?(): void;
+}
+
+export interface PluginWebSocketConnection {
+  write(data: string | Uint8Array): Promise<void>;
+  read(): Promise<string | Uint8Array | null>;
+  close(code?: number | null, reason?: string | null): Promise<void>;
+  readonly closeCode?: number | null;
+  readonly closeReason?: string | null;
   dispose?(): void;
 }

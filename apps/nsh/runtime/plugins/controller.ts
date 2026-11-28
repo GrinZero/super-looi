@@ -20,20 +20,27 @@ import {
   type NativeLanRoomPort,
 } from "../lan-room.js";
 import type { DualLoopAiBusBridge } from "./ai-bus.js";
-import type { PluginDefinition, PluginEvent, PluginTaskContext } from "./contracts.js";
+import type {
+  PluginBackgroundTaskOptions,
+  PluginBackgroundTaskResult,
+  PluginDefinition,
+  PluginEvent,
+  PluginLlmCompleteRequest,
+  PluginTaskContext,
+} from "./contracts.js";
 import {
   FaceDriverHub,
   createBodyCapability,
   createMotionCapability,
   createVisionCapability,
 } from "./embodied-drivers.js";
-import { PluginHost } from "./host.js";
+import { PluginHost, type PluginWebSocketConnector } from "./host.js";
 import type {
   NshPackageEnvelope,
   VerifiedNshPackage,
   VerifyNshPackageOptions,
 } from "./package-loader.js";
-import type { UiActionGuard } from "../vault.js";
+import type { UiActionGuard, Vault } from "../vault.js";
 
 /**
  * Coordinates the plugin microkernel (`PluginHost`) and the embodied hardware brokers
@@ -49,13 +56,21 @@ export class PluginController {
   constructor(
     private readonly options: {
       database: DatabaseSync;
+      vault?: Vault;
       body: BodyRuntime;
       tracer: LangfuseTracer;
       traceContext: () => TraceContext | undefined;
+      connectWebSocket?: PluginWebSocketConnector;
+      isQuietHoursNow?: () => boolean;
+      completePluginLlm?: (options: {
+        pluginId: string;
+        request: PluginLlmCompleteRequest;
+      }) => Promise<{ readonly text: string }>;
       runBackgroundTask: (options: {
         pluginId: string;
         prompt: string;
-      }) => Promise<{ readonly taskId: string; readonly answer: string }>;
+        options?: PluginBackgroundTaskOptions;
+      }) => Promise<PluginBackgroundTaskResult>;
       assertUiAction: UiActionGuard;
       isClosed: () => boolean;
     },
@@ -79,11 +94,24 @@ export class PluginController {
           createMotionCapability(manifest, scope, this.motionBroker),
         createLanCapability: (manifest, scope) =>
           createLanRoomCapability(manifest, scope, this.lanRoomBroker),
+        vault: options.vault,
+        connectWebSocket: options.connectWebSocket,
+        onSecretValuesChanged: (_pluginId, values) => {
+          for (const secret of values) {
+            options.tracer.registerSecret(secret);
+          }
+        },
         aiBridge: {
           runBackgroundTask: options.runBackgroundTask,
+          ...(options.completePluginLlm ? { complete: options.completePluginLlm } : {}),
+          ...(options.isQuietHoursNow ? { isQuietHoursNow: options.isQuietHoursNow } : {}),
         },
       },
     );
+  }
+
+  secretValues(): string[] {
+    return this.host.secretValues();
   }
 
   get ai() {

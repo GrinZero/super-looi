@@ -17,4 +17,7 @@ export type {
   LlmModelStreamConfig,
   LlmOAuthUiEvent,
   ModelConfiguration,
+  PluginBackgroundTaskOptions,
+  PluginBackgroundTaskResult,
+  PluginLlmCompleteRequest,
 } from "./agent/types.js";

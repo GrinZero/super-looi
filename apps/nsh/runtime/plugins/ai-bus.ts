@@ -4,6 +4,9 @@ import type {
   Dispose,
   EffectScope,
   PluginAiCapability,
+  PluginBackgroundTaskOptions,
+  PluginBackgroundTaskResult,
+  PluginLlmCompleteRequest,
   PluginManifest,
   PluginPermission,
   PluginTaskContext,
@@ -24,15 +27,22 @@ export interface DualLoopAiBusBridge {
     delivery: "when_idle" | "interrupt";
     capturePolicy?: "duplex" | "muted_broadcast";
     verbatim?: boolean;
+    respectQuietHours?: boolean;
     holdAliveMs?: number;
     closeToStandbyOnComplete?: boolean;
     signal?: AbortSignal;
   }) => Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>;
   listenUntil?: (deadlineMs: number, signal: AbortSignal) => Promise<void>;
+  isQuietHoursNow?: () => boolean;
+  complete?: (options: {
+    pluginId: string;
+    request: PluginLlmCompleteRequest;
+  }) => Promise<{ readonly text: string }>;
   runBackgroundTask?: (options: {
     pluginId: string;
     prompt: string;
-  }) => Promise<{ readonly taskId: string; readonly answer: string }>;
+    options?: PluginBackgroundTaskOptions;
+  }) => Promise<PluginBackgroundTaskResult>;
   onVoiceContextUpdated?: (summaryPrompt: string) => void;
   onVoiceToolsUpdated?: () => void;
 }
@@ -557,6 +567,9 @@ export class DualLoopAiBus {
           delivery: options.delivery ?? "when_idle",
           ...(options.capturePolicy !== undefined ? { capturePolicy: options.capturePolicy } : {}),
           ...(options.verbatim !== undefined ? { verbatim: options.verbatim } : {}),
+          ...(options.respectQuietHours !== undefined
+            ? { respectQuietHours: options.respectQuietHours }
+            : {}),
           ...(options.signal ? { signal: options.signal } : {}),
           ...(options.holdAliveMs !== undefined ? { holdAliveMs: options.holdAliveMs } : {}),
           ...(options.closeToStandbyOnComplete !== undefined
@@ -572,7 +585,30 @@ export class DualLoopAiBus {
         }
       },
 
-      runBackgroundTask: async (prompt: string) => {
+      isQuietHoursNow: () => this.bridge.isQuietHoursNow?.() ?? false,
+
+      complete: async (request: PluginLlmCompleteRequest) => {
+        assertPermission(manifest, "ai.llm", "plugin.ai.complete");
+        if (!defaultScope.active) {
+          throw new PluginKernelError({
+            stage: "plugin.ai.complete",
+            code: "ERR_PLUGIN_INACTIVE",
+            pluginId: manifest.id,
+            reason: `Plugin "${manifest.id}" is not active`,
+          });
+        }
+        if (!this.bridge.complete) {
+          throw new PluginKernelError({
+            stage: "plugin.ai.complete",
+            code: "ERR_LLM_BRIDGE_UNAVAILABLE",
+            pluginId: manifest.id,
+            reason: "Host LLM completion bridge is not attached",
+          });
+        }
+        return this.bridge.complete({ pluginId: manifest.id, request });
+      },
+
+      runBackgroundTask: async (prompt: string, options?: PluginBackgroundTaskOptions) => {
         assertPermission(manifest, "ai.proactive", "plugin.ai.runBackgroundTask");
         if (!defaultScope.active) {
           throw new PluginKernelError({
@@ -590,7 +626,11 @@ export class DualLoopAiBus {
             reason: "Host task execution bridge is not attached",
           });
         }
-        return this.bridge.runBackgroundTask({ pluginId: manifest.id, prompt });
+        return this.bridge.runBackgroundTask({
+          pluginId: manifest.id,
+          prompt,
+          ...(options ? { options } : {}),
+        });
       },
     };
   }

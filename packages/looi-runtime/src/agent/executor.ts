@@ -119,6 +119,7 @@ export interface AgentRunOptions {
   defaultLanguage?: "zh-CN" | "en-US";
   lane?: AgentExecutionLane;
   extraTools?: AgentTool<any>[];
+  images?: Array<{ type: "image"; data: string; mimeType: string }>;
   systemPromptOverrideSuffix?: string;
   scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
   onSideEffectBeforeExecute?: () => void;

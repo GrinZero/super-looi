@@ -14,6 +14,7 @@ import { deviceControlInstructions } from "./device-control-instructions.js";
 import { HomeController } from "./home-controller.js";
 import { PluginController } from "./plugins/controller.js";
 import { uint8ArrayToBase64 } from "./plugins/embodied-drivers.js";
+import type { PluginWebSocketConnector } from "./plugins/host.js";
 import { ScheduleRuntime } from "./schedule.js";
 import {
   createBodyTools,
@@ -57,6 +58,7 @@ export class MobileRuntime {
   constructor(
     private readonly vault: Vault,
     private readonly releaseHost: () => void,
+    options?: { connect?: PluginWebSocketConnector },
   ) {
     try {
       new AgentTaskStore("/home/agent/tasks", this.storage.tasks);
@@ -87,11 +89,16 @@ export class MobileRuntime {
 
       this.plugins = new PluginController({
         database: this.database,
+        vault,
         body: this.body,
         tracer: this.tracer,
         traceContext: () => this.agent?.activeForegroundTraceContext("codex"),
-        runBackgroundTask: ({ pluginId, prompt }) =>
-          this.agent.runPluginBackgroundTask(pluginId, prompt),
+        connectWebSocket: options?.connect,
+        isQuietHoursNow: () => this.schedule?.isQuietHoursNow() ?? false,
+        completePluginLlm: ({ pluginId, request }) =>
+          this.agent.completePluginLlm(pluginId, request),
+        runBackgroundTask: ({ pluginId, prompt, options: taskOptions }) =>
+          this.agent.runPluginBackgroundTask(pluginId, prompt, taskOptions),
         assertUiAction: (action) => this.assertUiAction(action),
         isClosed: () => this.closed,
       });
@@ -233,6 +240,9 @@ export class MobileRuntime {
     let scrubbed = text;
     try {
       for (const secret of this.agent.models.secretValues()) {
+        scrubbed = scrubbed.replaceAll(secret, "[redacted]");
+      }
+      for (const secret of this.plugins?.secretValues() ?? []) {
         scrubbed = scrubbed.replaceAll(secret, "[redacted]");
       }
       for (const slot of ["home", "voice"]) {

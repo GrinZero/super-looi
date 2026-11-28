@@ -454,3 +454,131 @@ test("AgentRuntime standalone: foreground + plugin lane concurrency, user-turn g
   details.prompt = "mutated";
   assert.equal(agent.history.details(fgResult.taskId).prompt, "HOLD_FG_TURN");
 });
+
+test("AgentRuntime supports plugin session reuse, multimodal images, global approval inheritance, and completePluginLlm", async (t) => {
+  const { agent } = setupStandaloneAgent(t, {
+    redactSecrets: (text) => text.replaceAll("sk-secret-key-9876", "[redacted]"),
+    beforeToolCall: async ({ toolName, approvalMode }) => {
+      if (toolName === "bash" && approvalMode === "ask") {
+        return { decision: "ask", promptPayload: { operation: "bash_exec" } };
+      }
+      return undefined;
+    },
+  });
+
+  await assert.rejects(
+    () => agent.completePluginLlm("feishu", { prompt: "hello" }),
+    (err: any) =>
+      err?.stage === "plugin:feishu:ai.complete" &&
+      err?.code === "ERR_PLUGIN_MODEL_UNCONFIGURED",
+  );
+
+  await agent.models.configureLegacy({
+    baseUrl: "https://mock-agent.local/v1",
+    model: "mock-gpt",
+    apiKey: "sk-secret-key-9876",
+  });
+
+  await assert.rejects(
+    () =>
+      agent.runPluginBackgroundTask("feishu", "hello", {
+        sessionId: "bad/../session",
+      }),
+    (err: any) => err?.code === "ERR_PLUGIN_INVALID_SESSION_ID",
+  );
+
+  const seenBodies: Array<any> = [];
+  let mockErrorMode = false;
+  let triggerBashTool = false;
+  let toolCallCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? "{}")) as { messages?: unknown[] };
+    seenBodies.push(parsed);
+    if (mockErrorMode) {
+      return new Response(
+        JSON.stringify({
+          error: { message: "bad key sk-secret-key-9876 rejected", code: 401 },
+        }),
+        { status: 401, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (triggerBashTool && toolCallCount === 0) {
+      toolCallCount++;
+      return sseResponse([
+        {
+          id: "chat_tool",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_bash_1",
+                    type: "function",
+                    function: { name: "bash", arguments: '{"command":"echo hi"}' },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        },
+        {
+          id: "chat_tool",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+        },
+        "[DONE]",
+      ]);
+    }
+    return sseResponse(openAiTextChunk('{"shouldNotify":false}'));
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  // Global ask mode rejects tool approvals cleanly and reports blockedApprovals
+  triggerBashTool = true;
+  assert.equal(agent.defaultApprovalMode(), "ask");
+  const blockedRun = await agent.runPluginBackgroundTask("feishu", "run echo", {
+    sessionId: "feishu_chat_blocked",
+  });
+  assert.equal(blockedRun.blockedApprovals?.length, 1);
+  assert.equal(blockedRun.blockedApprovals?.[0]?.operation, "bash");
+  triggerBashTool = false;
+
+  agent.setDefaultApprovalMode("local_auto");
+  assert.equal(agent.defaultApprovalMode(), "local_auto");
+
+  const TINY_PNG_BASE64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const run1 = await agent.runPluginBackgroundTask("feishu", "看看这张图", {
+    sessionId: "feishu_chat_abc",
+    images: [{ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" }],
+  });
+  assert.equal(run1.sessionId, "feishu_chat_abc");
+  assert.equal(run1.answer, '{"shouldNotify":false}');
+  assert.ok(JSON.stringify(seenBodies[seenBodies.length - 1]).includes("data:image/png;base64,"));
+
+  const llmRes = await agent.completePluginLlm("feishu", {
+    systemPrompt: "你是判断器",
+    prompt: "消息：hello",
+    images: [{ data: TINY_PNG_BASE64, mimeType: "image/png" }],
+    maxTokens: 100,
+  });
+  assert.equal(llmRes.text, '{"shouldNotify":false}');
+  assert.ok(JSON.stringify(seenBodies[seenBodies.length - 1]).includes(`data:image/png;base64,${TINY_PNG_BASE64}`));
+
+  mockErrorMode = true;
+  await assert.rejects(
+    () => agent.completePluginLlm("feishu", { prompt: "fail please" }),
+    (err: any) =>
+      err?.stage === "ai.complete.model" &&
+      String(err?.message).includes("[redacted]") &&
+      !String(err?.message).includes("sk-secret-key-9876"),
+  );
+});

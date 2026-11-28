@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { UserActionRef } from "@super-looi/contracts";
 import {
+  AgentExecutionError,
   PiAgentExecutor,
+  completeSingleTurnLlm,
   type AgentInteractionAnswer,
   type AgentStepEvent,
   type AgentStopResult,
@@ -14,7 +16,13 @@ import type { TraceContext } from "@super-looi/runtime/telemetry";
 import { VoiceConversationWindow } from "../voice/conversation-window.js";
 import { TaskHistoryStore } from "./history.js";
 import { LlmModelManager } from "./models.js";
-import type { AgentRunInputOptions, AgentRuntimeOptions } from "./types.js";
+import type {
+  AgentRunInputOptions,
+  AgentRuntimeOptions,
+  PluginBackgroundTaskOptions,
+  PluginBackgroundTaskResult,
+  PluginLlmCompleteRequest,
+} from "./types.js";
 
 /**
  * First-class mobile background Agent host:
@@ -33,6 +41,7 @@ export class AgentRuntime {
   private foregroundBusy = false;
   private readonly activePluginTaskIds = new Set<string>();
   private lastDefaultLanguage: "zh-CN" | "en-US" = "zh-CN";
+  private globalApprovalMode: "ask" | "local_auto" | "yolo" = "ask";
   private closed = false;
 
   constructor(private readonly options: AgentRuntimeOptions) {
@@ -114,6 +123,14 @@ export class AgentRuntime {
 
   defaultLanguage(): "zh-CN" | "en-US" {
     return this.lastDefaultLanguage;
+  }
+
+  defaultApprovalMode(): "ask" | "local_auto" | "yolo" {
+    return this.globalApprovalMode;
+  }
+
+  setDefaultApprovalMode(mode: "ask" | "local_auto" | "yolo"): void {
+    this.globalApprovalMode = mode;
   }
 
   activeConversationId(): string {
@@ -350,11 +367,13 @@ export class AgentRuntime {
   async runPluginBackgroundTask(
     pluginId: string,
     prompt: string,
-  ): Promise<{ readonly taskId: string; readonly answer: string }> {
+    options: PluginBackgroundTaskOptions = {},
+  ): Promise<PluginBackgroundTaskResult> {
+    const stage = `plugin:${pluginId}:ai.runBackgroundTask`;
     const text = prompt.trim();
     if (!text) {
       throw Object.assign(new Error("@looi:runtimeEnterAMessage"), {
-        stage: `plugin:${pluginId}:ai.runBackgroundTask`,
+        stage,
         code: "ERR_PLUGIN_EMPTY_PROMPT",
       });
     }
@@ -362,7 +381,7 @@ export class AgentRuntime {
       throw Object.assign(
         new Error("@looi:runtimeATaskOrSigninIsActiveStopIt"),
         {
-          stage: `plugin:${pluginId}:ai.runBackgroundTask`,
+          stage,
           code: "ERR_PLUGIN_RUNTIME_BUSY",
         },
       );
@@ -371,35 +390,69 @@ export class AgentRuntime {
       throw Object.assign(
         new Error("Another plugin background task is already running"),
         {
-          stage: `plugin:${pluginId}:ai.runBackgroundTask`,
+          stage,
           code: "ERR_PLUGIN_BACKGROUND_TASK_BUSY",
         },
       );
     }
+    let sessionId: string | undefined;
+    if (options.sessionId !== undefined) {
+      const trimmedSession = options.sessionId.trim();
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(trimmedSession)) {
+        throw Object.assign(new Error("Invalid plugin session ID"), {
+          stage,
+          code: "ERR_PLUGIN_INVALID_SESSION_ID",
+        });
+      }
+      sessionId = trimmedSession;
+    }
+    const resolvedSessionId = sessionId ?? `plugin_${pluginId}_${randomUUID()}`;
     const handled = await this.evaluatePluginUserTurn(text);
     if (handled) {
-      return handled;
+      return { taskId: handled.taskId, sessionId: resolvedSessionId, answer: handled.answer };
     }
     if (!this.executor) {
       throw Object.assign(
         new Error("@looi:runtimeConfigureAChatModelInConnectionsFirst"),
         {
-          stage: `plugin:${pluginId}:ai.runBackgroundTask`,
+          stage,
           code: "ERR_PLUGIN_MODEL_UNCONFIGURED",
         },
       );
     }
     const bgTaskId = `task_plugin_${randomUUID()}`;
+    const blockedApprovals: Array<{ toolName?: string; operation?: string }> = [];
     this.activePluginTaskIds.add(bgTaskId);
     try {
       const result = await this.executor.run(text, {
         taskId: bgTaskId,
         lane: "plugin",
-        sessionId: `plugin_${pluginId}_${randomUUID()}`,
+        sessionId: resolvedSessionId,
         mode: "text",
-        approvalMode: "ask",
+        approvalMode: options.approvalMode ?? this.globalApprovalMode,
+        defaultLanguage: options.defaultLanguage ?? this.lastDefaultLanguage,
+        ...(options.images?.length
+          ? {
+              images: options.images.map((img) => ({
+                type: "image" as const,
+                data: img.data,
+                mimeType: img.mimeType,
+              })),
+            }
+          : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
         onStep: (event) => {
           if (event.interaction) {
+            if (event.interaction.kind === "approval") {
+              const operation =
+                typeof event.interaction.details?.operation === "string"
+                  ? event.interaction.details.operation
+                  : undefined;
+              blockedApprovals.push({
+                ...(event.toolName ? { toolName: event.toolName } : {}),
+                ...(operation ? { operation } : {}),
+              });
+            }
             try {
               this.executor?.respond(
                 bgTaskId,
@@ -414,9 +467,104 @@ export class AgentRuntime {
           }
         },
       });
-      return { taskId: result.taskId, answer: result.answer };
+      return {
+        taskId: result.taskId,
+        sessionId: result.sessionId,
+        answer: result.answer,
+        ...(blockedApprovals.length > 0 ? { blockedApprovals } : {}),
+      };
     } finally {
       this.activePluginTaskIds.delete(bgTaskId);
+    }
+  }
+
+  async completePluginLlm(
+    pluginId: string,
+    request: PluginLlmCompleteRequest,
+  ): Promise<{ readonly text: string }> {
+    const stage = `plugin:${pluginId}:ai.complete`;
+    const promptText = request.prompt.trim();
+    if (!promptText) {
+      throw Object.assign(new Error("@looi:runtimeEnterAMessage"), {
+        stage,
+        code: "ERR_PLUGIN_EMPTY_PROMPT",
+      });
+    }
+    if (this.isClosed()) {
+      throw Object.assign(new Error("@looi:runtimeRuntimeClosed"), {
+        stage,
+        code: "ERR_PLUGIN_RUNTIME_CLOSED",
+      });
+    }
+    const modelConfig = this.models.resolveStreamConfig();
+    if (!modelConfig) {
+      throw Object.assign(
+        new Error("@looi:runtimeConfigureAChatModelInConnectionsFirst"),
+        {
+          stage,
+          code: "ERR_PLUGIN_MODEL_UNCONFIGURED",
+        },
+      );
+    }
+
+    const span = this.options.tracer.start(
+      request.traceName ?? `plugin.${pluginId}.ai_complete`,
+      "span",
+      undefined,
+      {
+        "langfuse.observation.metadata.pluginId": pluginId,
+        "langfuse.observation.input": this.options.redactSecrets(
+          promptText.slice(0, 500),
+        ),
+      },
+    );
+
+    try {
+      const response = await completeSingleTurnLlm(modelConfig, {
+        systemPrompt: request.systemPrompt,
+        prompt: promptText,
+        images: request.images,
+        maxTokens: request.maxTokens,
+        signal: request.signal,
+      });
+      span.end({
+        "langfuse.observation.output": this.options.redactSecrets(
+          response.text.slice(0, 500),
+        ),
+      });
+      return { text: response.text };
+    } catch (error) {
+      const failureStage =
+        error instanceof AgentExecutionError && error.failure?.stage
+          ? error.failure.stage
+          : error &&
+              typeof error === "object" &&
+              typeof (error as { stage?: unknown }).stage === "string"
+            ? (error as { stage: string }).stage
+            : stage;
+      const failureCode =
+        error instanceof AgentExecutionError && error.failure?.code !== undefined
+          ? error.failure.code
+          : error &&
+              typeof error === "object" &&
+              (typeof (error as { code?: unknown }).code === "string" ||
+                typeof (error as { code?: unknown }).code === "number")
+            ? (error as { code: string | number }).code
+            : "ERR_PLUGIN_LLM_FAILED";
+      const rawReason =
+        error instanceof Error ? error.message : String(error);
+      const redactedReason = this.options.redactSecrets(rawReason);
+      span.end({
+        "langfuse.observation.level": "ERROR",
+        "langfuse.observation.status_message": redactedReason,
+        "langfuse.observation.metadata.stage": failureStage,
+        "langfuse.observation.metadata.code": failureCode,
+      });
+      throw Object.assign(new Error(redactedReason), {
+        stage: failureStage,
+        code: failureCode,
+        cause: error,
+      });
     }
   }
 

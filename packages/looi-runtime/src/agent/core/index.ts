@@ -1,6 +1,10 @@
 export {
+  completeSingleTurnLlm,
+  dispatchModelContext,
   resolvePiModelAndStream,
   type ModelStreamConfig,
+  type SingleTurnLlmRequest,
+  type SingleTurnLlmResult,
 } from "./model-resolver.js";
 export {
   PiAgentExecutor,

@@ -1,10 +1,10 @@
 import {
   contentText,
-  normalizeContext,
   type AssistantMessage,
   type Context,
 } from "@earendil-works/pi-ai";
 import {
+  dispatchModelContext,
   resolvePiModelAndStream,
   type ModelStreamConfig,
 } from "../agent/core/model-resolver.js";
@@ -344,18 +344,9 @@ export class PostTurnScheduleObserver {
           },
         ],
       };
-      if (resolved.models && !modelConfig.streamFn) {
-        assistant = await resolved.models.completeSimple(resolved.model, context, {
-          maxTokens: 400,
-        });
-      } else {
-        const stream = await resolved.streamFn(
-          resolved.model,
-          normalizeContext(context),
-          { maxTokens: 400 },
-        );
-        assistant = await stream.result();
-      }
+      assistant = await dispatchModelContext(resolved, modelConfig, context, {
+        maxTokens: 400,
+      });
     } catch (error) {
       const failure = extractFailureFromThrown(
         error,

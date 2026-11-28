@@ -57,9 +57,9 @@ export async function buildRuntime(options: { release?: boolean; debugTelemetry?
     export {RobotFaceController, FACE_EXPRESSION_IDS, FACE_PRIORITY, isFaceExpression, getFaceExpressionBehavior} from "@super-looi/runtime/face";
     export {verifyEd25519Signature, verifyNshPackage} from "./runtime/plugins/package-loader.ts";
     export {parseCron, previewCronOccurrences, isWithinQuietHours} from "@super-looi/runtime/schedule";
-    export async function openRuntime(host,vault) {
+    export async function openRuntime(host,vault,options) {
       const release=installNshNativeCompat(host);
-      try {const {MobileRuntime}=await import("./runtime/application.ts");return new MobileRuntime(vault,release);}
+      try {const {MobileRuntime}=await import("./runtime/application.ts");return new MobileRuntime(vault,release,options);}
       catch(error){release();throw error;}
     }
   `,
@@ -268,8 +268,8 @@ export interface ParsedCron {readonly expr:string;readonly minute:ParsedCronFiel
 export function parseCron(expr:string):ParsedCron;
 export function previewCronOccurrences(expr:string,count?:number,after?:Date,options?:{maxYears?:number}):Date[];
 export function isWithinQuietHours(now:Date,settings:Pick<ScheduleSettings,"quietHoursEnabled"|"quietHours">):boolean;
-import type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort} from "../runtime/plugins/shared-types.js";
-export type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort} from "../runtime/plugins/shared-types.js";
+import type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort} from "../runtime/plugins/shared-types.js";
+export type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort} from "../runtime/plugins/shared-types.js";
 export interface NativeAgentModels {
  configuration():{baseUrl:string;model:string;hasKey:boolean};
  configureLegacy(input:{baseUrl:string;model:string;apiKey:string}):Promise<void>;
@@ -290,6 +290,8 @@ export interface NativeAgentHistory {
 export interface NativeAgentRuntime {
  readonly models:NativeAgentModels;
  readonly history:NativeAgentHistory;
+ defaultApprovalMode():"ask"|"local_auto"|"yolo";
+ setDefaultApprovalMode(mode:"ask"|"local_auto"|"yolo"):void;
  newConversation(action:UiAction):void;
  activeConversationId():string;
  adoptConversationSession(sessionId:string,action:UiAction):{conversationId:string};
@@ -436,7 +438,7 @@ export class RobotFaceController {
 }
 export function verifyEd25519Signature(message:Uint8Array,signature:Uint8Array,publicKey32:Uint8Array):boolean;
 export function verifyNshPackage(rawArchive:string|Uint8Array|{readonly format:"nshpkg-v1";readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string;readonly signature:string},options:{readonly trustedKeys:Readonly<Record<string,string|Uint8Array>>;readonly hostApiVersion?:number}):{readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string};
-export function openRuntime(host:{request(raw:string):string;begin(kind:string,raw:string):string;wait(ticket:string):Promise<string>;close():void},vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void}):Promise<NativeRuntime>;
+export function openRuntime(host:{request(raw:string):string;begin(kind:string,raw:string):string;wait(ticket:string):Promise<string>;close():void},vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void},options?:{connect?:(url:string,options?:{headers?:Record<string,string>})=>Promise<PluginWebSocketConnection>}):Promise<NativeRuntime>;
 `,
   );
   if (compiler) await compiler.watch();

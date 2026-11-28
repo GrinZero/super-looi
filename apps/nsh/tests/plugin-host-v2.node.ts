@@ -590,3 +590,221 @@ test("PluginHost enforces builtinCore always-enabled boot recovery and rejects d
   }
 });
 
+test("PluginHost v2.1 provides isolated secrets, scoped WebSockets, paths, quiet-hours, and ai.complete/runBackgroundTask forwarding", async () => {
+  const db = new DatabaseSync(":memory:");
+  const vaultData = new Map<string, string>([
+    ["model", JSON.stringify({ apiKey: "host-model-key" })],
+    ["plugin.alpha", JSON.stringify({ app_secret: "alpha-secret-9999" })],
+  ]);
+  const vault = {
+    get: (key: string) => vaultData.get(key) ?? "",
+    set: (key: string, value: string) => {
+      vaultData.set(key, value);
+    },
+    remove: (key: string) => {
+      vaultData.delete(key);
+    },
+  };
+
+  const registeredSecrets: string[] = [];
+  const sockets: Array<{ url: string; closed: boolean; closeReason: string | null }> = [];
+  let pendingSocketResolve: ((conn: any) => void) | undefined;
+  let quietNow = true;
+  const speakCalls: Array<Record<string, unknown>> = [];
+  const completeCalls: Array<Record<string, unknown>> = [];
+  const bgCalls: Array<Record<string, unknown>> = [];
+
+  let alphaCtx: any;
+  let betaCtx: any;
+  let plainCtx: any;
+
+  const alphaDef: PluginDefinition = {
+    manifest: makeManifest("alpha", {
+      category: "connectors",
+      permissions: ["storage.secrets", "network.websocket", "ai.llm", "ai.proactive"],
+      activation: "startup",
+    }),
+    initialState: () => ({}),
+    create: (ctx) => {
+      alphaCtx = ctx;
+      return { async start() {} };
+    },
+  };
+  const betaDef: PluginDefinition = {
+    manifest: makeManifest("beta", {
+      permissions: ["storage.secrets"],
+      activation: "startup",
+    }),
+    initialState: () => ({}),
+    create: (ctx) => {
+      betaCtx = ctx;
+      return { async start() {} };
+    },
+  };
+  const plainDef: PluginDefinition = {
+    manifest: makeManifest("plain", {
+      permissions: [],
+      activation: "startup",
+    }),
+    initialState: () => ({}),
+    create: (ctx) => {
+      plainCtx = ctx;
+      return { async start() {} };
+    },
+  };
+
+  const host = new PluginHost(db, [alphaDef, betaDef, plainDef], {
+    vault,
+    resolvePluginPaths: (pluginId) => ({
+      dataDir: `/tmp/plugins/${pluginId}`,
+      cacheDir: `/tmp/plugins/${pluginId}/cache`,
+    }),
+    onSecretValuesChanged: (_pluginId, values) => {
+      registeredSecrets.push(...values);
+    },
+    connectWebSocket: async (url) => {
+      if (url.includes("slow-connect")) {
+        return await new Promise((resolve) => {
+          pendingSocketResolve = resolve;
+        });
+      }
+      const sock = {
+        url,
+        closed: false,
+        closeCode: null as number | null,
+        closeReason: null as string | null,
+        async write() {},
+        async read() {
+          return null;
+        },
+        async close(code?: number | null, reason?: string | null) {
+          sock.closed = true;
+          sock.closeCode = code ?? 1000;
+          sock.closeReason = reason ?? null;
+        },
+      };
+      sockets.push(sock);
+      return sock;
+    },
+    aiBridge: {
+      isQuietHoursNow: () => quietNow,
+      speak: async (opts) => {
+        speakCalls.push(opts as unknown as Record<string, unknown>);
+        return { completed: true };
+      },
+      complete: async (opts) => {
+        completeCalls.push(opts as unknown as Record<string, unknown>);
+        return { text: '{"shouldNotify":true}' };
+      },
+      runBackgroundTask: async (opts) => {
+        bgCalls.push(opts as unknown as Record<string, unknown>);
+        return {
+          taskId: "task_bg_1",
+          sessionId: opts.options?.sessionId ?? "default",
+          answer: "ok",
+          blockedApprovals: [{ toolName: "bash", operation: "bash" }],
+        };
+      },
+    },
+  });
+
+  try {
+    await host.startStartupPlugins();
+
+    // Paths & permission boundaries
+    assert.deepEqual(alphaCtx.paths, {
+      dataDir: "/tmp/plugins/alpha",
+      cacheDir: "/tmp/plugins/alpha/cache",
+    });
+    assert.equal(plainCtx.secrets, undefined);
+    assert.equal(plainCtx.network, undefined);
+    assert.equal(plainCtx.ai, undefined);
+    assert.equal(betaCtx.network, undefined);
+
+    // Secrets isolation & secretValues hydration
+    assert.equal(alphaCtx.secrets.get("app_secret"), "alpha-secret-9999");
+    assert.equal(alphaCtx.secrets.get("apiKey"), undefined);
+    assert.equal(betaCtx.secrets.get("app_secret"), undefined);
+    assert.equal(registeredSecrets.includes("alpha-secret-9999"), true);
+    assert.deepEqual(host.secretValues(), ["alpha-secret-9999"]);
+
+    alphaCtx.secrets.set("app_secret", "rotated-secret-1234");
+    betaCtx.secrets.set("beta_key", "beta-secret-5678");
+    assert.equal(alphaCtx.secrets.get("app_secret"), "rotated-secret-1234");
+    assert.equal(betaCtx.secrets.get("beta_key"), "beta-secret-5678");
+    assert.deepEqual(host.secretValues().sort(), ["beta-secret-5678", "rotated-secret-1234"]);
+    assert.equal(JSON.parse(vaultData.get("model")!).apiKey, "host-model-key");
+    alphaCtx.secrets.delete("app_secret");
+    assert.equal(vaultData.has("plugin.alpha"), false);
+
+    // AI complete, quiet-hours, speak, and runBackgroundTask forwarding
+    assert.equal(alphaCtx.ai.isQuietHoursNow(), true);
+    quietNow = false;
+    assert.equal(alphaCtx.ai.isQuietHoursNow(), false);
+
+    await alphaCtx.ai.speak({ spokenText: "测试播报", respectQuietHours: true });
+    assert.equal(speakCalls[0]?.respectQuietHours, true);
+
+    const completion = await alphaCtx.ai.complete({
+      systemPrompt: "sys",
+      prompt: "judge",
+      images: [{ data: "QUJD", mimeType: "image/png" }],
+      maxTokens: 128,
+    });
+    assert.equal(completion.text, '{"shouldNotify":true}');
+    assert.equal(completeCalls[0]?.pluginId, "alpha");
+
+    const bg = await alphaCtx.ai.runBackgroundTask("do work", {
+      sessionId: "feishu_chat_1",
+      approvalMode: "ask",
+      images: [{ type: "image", data: "QUJD", mimeType: "image/png" }],
+    });
+    assert.equal(bg.sessionId, "feishu_chat_1");
+    assert.equal(bg.blockedApprovals?.[0]?.toolName, "bash");
+    assert.equal((bgCalls[0] as any)?.options?.sessionId, "feishu_chat_1");
+
+    // WebSocket URL validation and EffectScope auto-cleanup
+    await assert.rejects(
+      () => alphaCtx.network.connectWebSocket("https://open.feishu.cn/ws"),
+      (err: unknown) => err instanceof PluginKernelError && err.code === "ERR_PLUGIN_INVALID_URL",
+    );
+
+    const childScope = alphaCtx.forkScope("conn");
+    const ws1 = await alphaCtx.network.connectWebSocket("wss://msg.feishu.cn/ws", undefined, childScope);
+    assert.equal(sockets.length, 1);
+    assert.equal(sockets[0]!.closed, false);
+    await childScope.dispose();
+    assert.equal(sockets[0]!.closed, true);
+    assert.equal(sockets[0]!.closeReason, "plugin_scope_disposed");
+    void ws1;
+
+    // Disposing scope while connect is in flight closes socket immediately
+    const midScope = alphaCtx.forkScope("mid-connect");
+    const inflightConnect = alphaCtx.network.connectWebSocket("wss://slow-connect.feishu.cn/ws", undefined, midScope);
+    await midScope.dispose();
+    const lateSocket = {
+      url: "wss://slow-connect.feishu.cn/ws",
+      closed: false,
+      async write() {},
+      async read() { return null; },
+      async close() { lateSocket.closed = true; },
+    };
+    pendingSocketResolve!(lateSocket);
+    await assert.rejects(
+      () => inflightConnect,
+      (err: unknown) => err instanceof PluginKernelError && err.code === "ERR_PLUGIN_SCOPE_DISPOSED",
+    );
+    assert.equal(lateSocket.closed, true);
+
+    // Disable alpha closes any root-scoped sockets automatically
+    await alphaCtx.network.connectWebSocket("wss://root.feishu.cn/ws");
+    assert.equal(sockets.length, 2);
+    assert.equal(sockets[1]!.closed, false);
+    await host.setEnabled("alpha", false);
+    assert.equal(sockets[1]!.closed, true);
+  } finally {
+    await host.close();
+    db.close();
+  }
+});
+

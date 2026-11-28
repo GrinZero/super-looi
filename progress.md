@@ -1,3 +1,13 @@
+## 飞书连接器插件与插件内核 v2.1 扩展（2026-11-28）
+
+依据 [飞书连接器方案](docs/plans/feishu-connector-plugin-plan.md)。
+
+- [x] Step 0 — 方案文档落盘与进度清单初始化。
+- [x] Step 1 — 阶段 A：插件微内核 v2.1 与宿主通用能力扩展（Rust `plugin.<id>` 密钥槽、多模态 `images` 入参、全局审批跟随与多轮会话、轻量 `ai.complete`、`network.connectWebSocket`、`paths`、`connectors` 分类及自动脱敏）并完成单测提交。
+- [ ] Step 2 — 阶段 B：飞书连接器插件运行时实现（`manifest`、`contracts`、`pbbp2`、`client`、`ws-connection`、`message-codec`、`voice-alert`、主编排层、4 个双环工具与 `SKILL.md`）并完成 `test:feishu` 单测提交。
+- [ ] Step 3 — 阶段 C：飞书配置页 UI、共享控件多行输入扩展、`"message"` 矢量图标、双语词条、双面插件注册与 `docs/arch/index.html` 更新。
+- [ ] Step 4 — 阶段 D：全量自动化回归（Rust + 插件 + Agent + typecheck + build + NSH 测试）、独立子 Agent 代码审查与问题修复、更新 `todo.md` 并最终提交。
+
 ## Android 开发宿主交互性能（2026-11-26）
 
 - [x] Step 1 — 确认 0.7.0 开发宿主与独立 APK 的 Rust 编译和 Android 调试标志。

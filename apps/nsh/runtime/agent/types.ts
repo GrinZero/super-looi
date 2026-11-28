@@ -119,6 +119,40 @@ export type AgentUserTurnGuardResult =
       readonly answer?: string;
     };
 
+export interface PluginBackgroundTaskOptions {
+  readonly sessionId?: string;
+  readonly approvalMode?: "ask" | "local_auto" | "yolo";
+  readonly defaultLanguage?: "zh-CN" | "en-US";
+  readonly images?: ReadonlyArray<{
+    readonly type: "image";
+    readonly data: string;
+    readonly mimeType: string;
+  }>;
+  readonly signal?: AbortSignal;
+}
+
+export interface PluginBackgroundTaskResult {
+  readonly taskId: string;
+  readonly sessionId: string;
+  readonly answer: string;
+  readonly blockedApprovals?: ReadonlyArray<{
+    readonly toolName?: string;
+    readonly operation?: string;
+  }>;
+}
+
+export interface PluginLlmCompleteRequest {
+  readonly systemPrompt?: string;
+  readonly prompt: string;
+  readonly images?: ReadonlyArray<{
+    readonly data: string;
+    readonly mimeType: string;
+  }>;
+  readonly maxTokens?: number;
+  readonly signal?: AbortSignal;
+  readonly traceName?: string;
+}
+
 export interface AgentRuntimeOptions {
   vault: Vault;
   database: DatabaseSync;

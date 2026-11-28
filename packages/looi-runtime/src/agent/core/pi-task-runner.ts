@@ -841,8 +841,12 @@ export class PiTaskRunner {
         initialAssembledReady = true;
       }
 
+      const combinedImages = [
+        ...(options.images ?? []),
+        ...(initialAssembled?.images ?? []),
+      ];
       await session.prompt(prompt, {
-        ...(initialAssembled?.images?.length ? { images: initialAssembled.images } : {}),
+        ...(combinedImages.length ? { images: combinedImages } : {}),
         preflightResult: disposition => { promptHandled = disposition === "handled"; },
       });
       await session.waitForIdle();

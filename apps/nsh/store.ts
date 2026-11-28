@@ -1273,12 +1273,13 @@ export function createAppStore() {
       } catch (error) {
         xiaomiVideoLogin.update(state => ({ ...state, error: String(error) }));
       }
-      const opened = await openRuntime(new NodeCompat(), vault);
+      const opened = await openRuntime(new NodeCompat(), vault, { connect });
       if (!alive) {
         await opened.close();
         return;
       }
       runtime = opened;
+      opened.agent.setDefaultApprovalMode(taskApprovalMode());
       opened.plugins.attachFaceController(driver);
       opened.plugins.setDeviceCameraForegroundActive(lifecycle() === "active");
       try {
@@ -1638,6 +1639,7 @@ export function createAppStore() {
           delivery,
           capturePolicy,
           verbatim,
+          respectQuietHours,
           holdAliveMs,
           closeToStandbyOnComplete,
           signal,
@@ -1649,6 +1651,7 @@ export function createAppStore() {
                 delivery,
                 capturePolicy,
                 verbatim,
+                respectQuietHours,
                 holdAliveMs,
                 closeToStandbyOnComplete,
                 signal,
@@ -1994,6 +1997,7 @@ export function createAppStore() {
     setTaskApprovalMode(mode: TaskApprovalMode) {
       taskApprovalModeTouched = true;
       taskApprovalMode.set(mode);
+      runtime?.agent.setDefaultApprovalMode(mode);
       void Storage.setItem(TASK_APPROVAL_MODE_KEY, mode).catch((error) => {
         if (alive) fail(error);
       });
