@@ -142,7 +142,8 @@ export class FeishuClient {
   private readonly now: () => number;
 
   private cachedToken?: { value: string; expiresAtMs: number };
-  private tokenInFlight?: Promise<string>;
+  private tokenVersion = 0;
+  private tokenInFlight?: { version: number; promise: Promise<string> };
 
   constructor(config: FeishuClientConfig) {
     this.appId = config.appId.trim();
@@ -178,12 +179,16 @@ export class FeishuClient {
     reason: string,
     cause?: unknown,
   ): PluginKernelError {
+    const sanitizedCause =
+      cause !== undefined
+        ? new Error(this.redact(cause instanceof Error ? cause.message : String(cause)))
+        : undefined;
     return new PluginKernelError({
       stage,
       code,
       pluginId: "feishu",
       reason: this.redact(reason),
-      cause,
+      cause: sanitizedCause,
     });
   }
 
@@ -251,8 +256,9 @@ export class FeishuClient {
       return this.cachedToken.value;
     }
 
-    if (!forceRefresh && this.tokenInFlight) {
-      return this.tokenInFlight;
+    const baseVersion = this.tokenVersion;
+    if (this.tokenInFlight && this.tokenInFlight.version === baseVersion) {
+      return this.tokenInFlight.promise;
     }
 
     const stage = "feishu.auth.tenant_token";
@@ -295,14 +301,16 @@ export class FeishuClient {
         value: token,
         expiresAtMs: this.now() + ttlMs,
       };
+      this.tokenVersion += 1;
       return token;
     })();
 
-    this.tokenInFlight = promise;
+    const tracker = { version: baseVersion, promise };
+    this.tokenInFlight = tracker;
     try {
       return await promise;
     } finally {
-      if (this.tokenInFlight === promise) {
+      if (this.tokenInFlight === tracker) {
         this.tokenInFlight = undefined;
       }
     }

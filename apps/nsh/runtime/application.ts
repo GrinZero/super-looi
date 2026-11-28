@@ -95,6 +95,7 @@ export class MobileRuntime {
         traceContext: () => this.agent?.activeForegroundTraceContext("codex"),
         connectWebSocket: options?.connect,
         isQuietHoursNow: () => this.schedule?.isQuietHoursNow() ?? false,
+        getDefaultApprovalMode: () => this.agent?.defaultApprovalMode() ?? "ask",
         completePluginLlm: ({ pluginId, request }) =>
           this.agent.completePluginLlm(pluginId, request),
         runBackgroundTask: ({ pluginId, prompt, options: taskOptions }) =>

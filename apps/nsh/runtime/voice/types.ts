@@ -68,6 +68,7 @@ export interface VoiceState {
   transcript: string;
   userTranscript?: string;
   purpose?: "conversation" | "preview";
+  broadcast?: boolean;
   activeVoiceId?: string;
   error: string;
 }

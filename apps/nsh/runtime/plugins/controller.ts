@@ -62,6 +62,7 @@ export class PluginController {
       traceContext: () => TraceContext | undefined;
       connectWebSocket?: PluginWebSocketConnector;
       isQuietHoursNow?: () => boolean;
+      getDefaultApprovalMode?: () => "ask" | "local_auto" | "yolo";
       completePluginLlm?: (options: {
         pluginId: string;
         request: PluginLlmCompleteRequest;
@@ -238,7 +239,7 @@ export class PluginController {
     return this.host.ai.evaluateToolCall({
       channel: "voice",
       toolName: call.toolName,
-      approvalMode: "ask",
+      approvalMode: this.options.getDefaultApprovalMode?.() ?? "ask",
       arguments: call.arguments,
     });
   }

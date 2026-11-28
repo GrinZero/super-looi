@@ -364,12 +364,15 @@ export class FrameFragmentAssembler {
     const seq = Number(seqRaw ?? "0");
     if (
       !Number.isInteger(sum) ||
-      sum <= 1 ||
+      sum < 1 ||
       sum > 64 ||
       !Number.isInteger(seq) ||
       seq < 0 ||
       seq >= sum
     ) {
+      throw decodeError(`Invalid fragment headers: sum=${sumRaw}, seq=${seqRaw ?? ""}`);
+    }
+    if (sum === 1) {
       return payload;
     }
 

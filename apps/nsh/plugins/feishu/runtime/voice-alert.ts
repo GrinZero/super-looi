@@ -165,7 +165,7 @@ export async function evaluateFeishuVoiceAlert(options: {
         : "未达到语音提醒条件";
 
   if (shouldNotify && spokenText) {
-    await options.ai.speak({
+    const speakResult = await options.ai.speak({
       spokenText,
       contextNote: "飞书消息语音提醒",
       delivery: "when_idle",
@@ -174,6 +174,20 @@ export async function evaluateFeishuVoiceAlert(options: {
       respectQuietHours: true,
       closeToStandbyOnComplete: true,
     });
+    if (!speakResult.completed) {
+      return {
+        messageId: options.message.messageId,
+        chatId: options.message.chatId,
+        senderLabel,
+        decidedAt,
+        shouldNotify: false,
+        reason: `${reason}（未播报：${speakResult.interruptedReason ?? "interrupted"}）`,
+        skippedReason:
+          speakResult.interruptedReason === "quiet_hours_suppressed"
+            ? "quiet_hours"
+            : "speak_interrupted",
+      };
+    }
   }
 
   return {

@@ -977,7 +977,13 @@ export class VoiceRuntime {
   }
 
   private publish(patch: Partial<VoiceState>): void {
-    this.state = { ...this.state, ...patch };
+    const next: VoiceState = { ...this.state, ...patch };
+    if (this.sessionOpenedForBroadcast) {
+      next.broadcast = true;
+    } else {
+      delete next.broadcast;
+    }
+    this.state = next;
     this.options.onState(this.snapshot());
   }
 }

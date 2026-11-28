@@ -230,6 +230,40 @@ test("pbbp2 encodes/decodes 64-bit bigints, Ping/ACK frames, malformed rejection
     payload: part1,
   });
   assert.equal(assembler.size(), 1);
+
+  // Invalid fragment header throws ERR_FEISHU_FRAME_DECODE instead of ACKing 200
+  assert.throws(
+    () =>
+      assembler.push({
+        seqId: 3n,
+        logId: 1n,
+        service: 1,
+        method: 1,
+        headers: [
+          { key: "message_id", value: "bad_frag" },
+          { key: "sum", value: "2" },
+          { key: "seq", value: "2" },
+        ],
+        payload: part1,
+      }),
+    (err: any) => err?.stage === "feishu.ws.decode" && err?.code === "ERR_FEISHU_FRAME_DECODE",
+  );
+  assert.throws(
+    () =>
+      assembler.push({
+        seqId: 4n,
+        logId: 1n,
+        service: 1,
+        method: 1,
+        headers: [
+          { key: "message_id", value: "huge_frag" },
+          { key: "sum", value: "65" },
+          { key: "seq", value: "0" },
+        ],
+        payload: part1,
+      }),
+    (err: any) => err?.stage === "feishu.ws.decode" && err?.code === "ERR_FEISHU_FRAME_DECODE",
+  );
 });
 
 test("FeishuClient caches/refreshes tenant token, hits /callback/ws/endpoint, uploads multipart bytes, and redacts secrets", async () => {
@@ -400,6 +434,32 @@ test("FeishuClient caches/refreshes tenant token, hits /callback/ws/endpoint, up
       !err.message.includes("t-secret-token-2"),
   );
 
+  // Concurrent forceRefresh coalesces into a single HTTP request
+  const callsBeforeBurst = tokenCalls;
+  const [tokA, tokB] = await Promise.all([
+    client.getTenantAccessToken(true),
+    client.getTenantAccessToken(true),
+  ]);
+  assert.equal(tokA, tokB);
+  assert.equal(tokenCalls, callsBeforeBurst + 1);
+
+  // Underlying cause errors also redact secrets when converted via toFailure()
+  const leakedNetClient = new FeishuClient({
+    appId: "cli_leak",
+    appSecret: "sec_cause_leak_123",
+    domain: "feishu",
+    fetcher: (async () => {
+      throw new Error("socket reset carrying sec_cause_leak_123");
+    }) as typeof fetch,
+  });
+  await assert.rejects(
+    () => leakedNetClient.getBotInfo(),
+    (err: any) =>
+      err instanceof PluginKernelError &&
+      !err.toFailure().reason.includes("sec_cause_leak_123") &&
+      err.toFailure().reason.includes("[redacted]"),
+  );
+
   // Direct multipart body helper sanity check
   const mp = buildMultipartBody(
     [
@@ -519,7 +579,18 @@ test("FeishuLongConnection sends immediate ACK before slow handler, deduplicates
   assert.equal(wsAttempts, 2);
   assert.equal(ws.getState(), "connected");
 
+  // ws.stop() during reconnecting backoff settles immediately without deadlock
+  currentSocket!.close(1006, "enter_backoff_for_stop");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(ws.getState(), "reconnecting");
+  const stopStarted = Date.now();
+  await ws.stop();
+  assert.ok(Date.now() - stopStarted < 500);
+  assert.equal(ws.getState(), "stopped");
+
   // Deterministic auth error stops reconnecting and moves to "error"
+  ws.start();
+  await new Promise((r) => setTimeout(r, 30));
   authErrorMode = true;
   currentSocket!.close(1006, "drop_before_auth_fail");
   await new Promise((r) => setTimeout(r, 30));
@@ -751,6 +822,22 @@ test("voice-alert honors quiet hours, injects custom prompt, calls ai.speak on h
   assert.equal(errDecision.skippedReason, "llm_error");
   assert.ok(errDecision.reason.includes("ai.complete.model"));
   assert.ok(errDecision.reason.includes("503"));
+
+  // ai.speak failure/interruption -> marks shouldNotify=false and records interruptedReason
+  throwLlm = false;
+  nextLlmOutput = '{"shouldNotify":true,"spokenText":"收到测试报警","reason":"命中规则"}';
+  const failSpeakAi = {
+    ...mockAi,
+    speak: async () => ({ completed: false, interruptedReason: "voice_provider_unconfigured" }),
+  };
+  const speakFailDecision = await evaluateFeishuVoiceAlert({
+    ai: failSpeakAi,
+    config: { enabled: true, prompt: "只提醒故障" },
+    message: baseMsg,
+  });
+  assert.equal(speakFailDecision.shouldNotify, false);
+  assert.equal(speakFailDecision.skippedReason, "speak_interrupted");
+  assert.ok(speakFailDecision.reason.includes("voice_provider_unconfigured"));
 });
 
 test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/group/@bot routing, ask-approval, dual-loop tools, and DAG service", async (t) => {
@@ -892,7 +979,7 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
           return {
             sessionId: options?.sessionId ?? "s",
             answer: "我想执行操作但被拦截了",
-            blockedApprovals: [{ toolName: "bash", operation: "bash", reason: "Global approvalMode=ask" }],
+            blockedApprovals: [{ toolName: "control_home_device" }],
           };
         }
         return {
@@ -1054,8 +1141,39 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   assert.equal(botRuns.length, 4);
   const lastReplyBody = JSON.stringify(sentOutbound[sentOutbound.length - 1]);
   assert.ok(lastReplyBody.includes("任务审批模式"));
+  assert.ok(lastReplyBody.includes("control_home_device"));
+  assert.ok(!lastReplyBody.includes("undefined"));
 
-  // 6. Dual-loop tools + interceptToolCall + upload image/file + DAG service
+  // /new error never poisons botQueueChain for subsequent p2p turns
+  await pushEvent({
+    header: { event_id: "e_p2p_new_recover", event_type: "im.message.receive_v1" },
+    event: {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_user" } },
+      message: {
+        message_id: "om_p2p_new_rec",
+        chat_id: "oc_p2p_1",
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text: "/reset" }),
+      },
+    },
+  });
+  await pushEvent({
+    header: { event_id: "e_p2p_after_reset", event_type: "im.message.receive_v1" },
+    event: {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_user" } },
+      message: {
+        message_id: "om_p2p_after_reset",
+        chat_id: "oc_p2p_1",
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text: "reset 之后还能继续回" }),
+      },
+    },
+  });
+  assert.equal(botRuns.length, 5);
+
+  // 6. Dual-loop tools + voice schema validation + interceptToolCall + upload image/file + DAG service
   const contrib = host.contribution({
     taskId: "t_1",
     workspaceRoot: tempDir,
@@ -1065,7 +1183,25 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   const sendTool = contrib.tools.find((tool) => tool.name === "feishu_send_message")!;
   const listMsgsTool = contrib.tools.find((tool) => tool.name === "feishu_list_messages")!;
   assert.ok(contrib.skillPaths.some((p) => fs.existsSync(p)));
-  assert.equal(host.ai.voiceTools().filter((v) => v.name.startsWith("feishu_")).length, 4);
+  const voiceTools = host.ai.voiceTools().filter((v) => v.name.startsWith("feishu_"));
+  assert.equal(voiceTools.length, 4);
+  for (const vt of voiceTools) {
+    const props = (vt.parametersJsonSchema as { properties?: Record<string, { type?: string }> }).properties ?? {};
+    for (const [key, propSchema] of Object.entries(props)) {
+      if (Array.isArray((propSchema as any).enum)) {
+        assert.equal(propSchema.type, "string", `${vt.name}.${key} enum must declare type="string"`);
+      }
+    }
+  }
+  const downloadVoiceTool = voiceTools.find((v) => v.name === "feishu_download_resource")!;
+  await assert.rejects(
+    () =>
+      downloadVoiceTool.execute(
+        { messageId: "m1", fileKey: "f1", type: "audio" },
+        { sessionId: "s", signal: new AbortController().signal },
+      ),
+    (err: any) => err?.code === "ERR_FEISHU_INVALID_ARGUMENT",
+  );
 
   const imgLocal = path.join(tempDir, "out.png");
   fs.writeFileSync(imgLocal, TINY_PNG_BYTES);

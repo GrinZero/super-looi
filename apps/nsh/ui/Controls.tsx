@@ -222,6 +222,7 @@ export function TextField(props: {
       </Text>
       <Input
         testID={props.testID}
+        accessibilityLabel={props.label}
         value={props.value}
         onChange={(e) => props.onChange(e.value)}
         masked={props.masked}

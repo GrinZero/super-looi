@@ -66,6 +66,12 @@ export class FeishuLongConnection {
   ) {
     this.now = options.now ?? (() => Date.now());
     this.assembler = new FrameFragmentAssembler({ now: this.now });
+    options.scope.onDispose(() => {
+      this.stopped = true;
+      this.clearHeartbeat();
+      this.clearReconnectTimer();
+      this.assembler.clear();
+    });
   }
 
   getState(): FeishuConnectionState {
@@ -121,7 +127,9 @@ export class FeishuLongConnection {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;
     }
+    const wake = this.wakeReconnectWait;
     this.wakeReconnectWait = undefined;
+    wake?.();
   }
 
   private recordSeenEvent(id: string): boolean {
@@ -178,7 +186,7 @@ export class FeishuLongConnection {
     });
   }
 
-  private startHeartbeat(conn: PluginWebSocketConnection, serviceId: number): void {
+  private startHeartbeat(conn: PluginWebSocketConnection, serviceId: number, connScope: EffectScope): void {
     this.clearHeartbeat();
     const rawIntervalSec = this.clientConfig.PingInterval ?? 120;
     const clampedSec = Math.max(5, Math.min(300, rawIntervalSec));
@@ -189,6 +197,9 @@ export class FeishuLongConnection {
       void Promise.resolve(conn.write(encodeFrame(frame))).catch((error) => {
         const failure = extractPluginFailure(error, "feishu.ws.heartbeat", "ERR_FEISHU_WS_PING_FAILED");
         this.options.onError(failure.stage, failure.code, failure.reason);
+        if (connScope.active) {
+          void connScope.dispose().catch(() => {});
+        }
       });
     }, clampedSec * 1000);
   }
@@ -215,7 +226,7 @@ export class FeishuLongConnection {
 
         attempt = 0;
         this.setState("connected");
-        this.startHeartbeat(conn, endpoint.serviceId);
+        this.startHeartbeat(conn, endpoint.serviceId, connScope);
 
         while (!this.stopped && this.options.scope.active && connScope.active) {
           const incoming = await conn.read();
@@ -240,7 +251,7 @@ export class FeishuLongConnection {
                 const prevInterval = this.clientConfig.PingInterval;
                 this.clientConfig = { ...this.clientConfig, ...cfg };
                 if (cfg.PingInterval && cfg.PingInterval !== prevInterval) {
-                  this.startHeartbeat(conn, endpoint.serviceId);
+                  this.startHeartbeat(conn, endpoint.serviceId, connScope);
                 }
               } catch {
                 // Ignore non-JSON pong payload.

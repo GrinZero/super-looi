@@ -23,7 +23,7 @@ export interface FeishuVoiceAlertDecision {
   shouldNotify: boolean;
   spokenText?: string;
   reason: string;
-  skippedReason?: "quiet_hours" | "disabled" | "parse_error" | "llm_error";
+  skippedReason?: "quiet_hours" | "disabled" | "parse_error" | "llm_error" | "speak_interrupted";
 }
 
 export interface FeishuRecentMessage {

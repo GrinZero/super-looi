@@ -25,29 +25,44 @@ export function FeishuSettingsView(props: {
   const enabled = () => props.ctx.enabled();
   const state = () => props.ctx.state();
 
-  let syncedKey = "";
+  let syncedCredsKey = "";
+  let syncedVoiceAlertKey = "";
+  let prefilledReceiveId = false;
   effect(() => {
     const st = state();
     if (!st) return;
-    const nextKey = JSON.stringify([
+
+    const nextCredsKey = JSON.stringify([
       props.ctx.pluginId,
       st.domain,
       st.appId,
       st.hasAppSecret,
+    ]);
+    if (syncedCredsKey !== nextCredsKey) {
+      syncedCredsKey = nextCredsKey;
+      domain.set(st.domain === "lark" ? "lark" : "feishu");
+      appId.set(st.appId ?? "");
+    }
+
+    const nextVoiceKey = JSON.stringify([
+      props.ctx.pluginId,
       st.voiceAlert?.enabled,
       st.voiceAlert?.prompt,
     ]);
-    if (syncedKey !== nextKey) {
-      syncedKey = nextKey;
-      domain.set(st.domain === "lark" ? "lark" : "feishu");
-      appId.set(st.appId ?? "");
+    if (syncedVoiceAlertKey !== nextVoiceKey) {
+      syncedVoiceAlertKey = nextVoiceKey;
       alertEnabled.set(st.voiceAlert?.enabled ?? true);
       alertPrompt.set(st.voiceAlert?.prompt ?? "");
     }
-    if (!testReceiveId() && st.recentMessages?.length) {
-      const latestChat = st.recentMessages[st.recentMessages.length - 1]?.chatId;
-      if (latestChat && latestChat !== "reply") {
-        testReceiveId.set(latestChat);
+
+    if (!prefilledReceiveId && st.recentMessages?.length) {
+      for (let i = st.recentMessages.length - 1; i >= 0; i--) {
+        const candidate = st.recentMessages[i]?.chatId;
+        if (candidate && candidate !== "reply") {
+          prefilledReceiveId = true;
+          testReceiveId.set(candidate);
+          break;
+        }
       }
     }
   });
@@ -305,11 +320,17 @@ export function FeishuSettingsView(props: {
               disabled={busy() || !enabled()}
               onChange={(checked) => {
                 alertEnabled.set(checked);
-                void props.ctx.sendCommand({
-                  type: "save_voice_alert",
-                  enabled: checked,
-                  prompt: alertPrompt(),
-                });
+                void props.ctx
+                  .sendCommand({
+                    type: "save_voice_alert",
+                    enabled: checked,
+                    prompt: alertPrompt(),
+                  })
+                  .then((res) => {
+                    if (!res || props.ctx.uiError()) {
+                      alertEnabled.set(!checked);
+                    }
+                  });
               }}
             />
 
@@ -446,7 +467,10 @@ export function FeishuSettingsView(props: {
               compact
               label={t("feishuReceiveIdLabel")}
               value={testReceiveId()}
-              onChange={testReceiveId.set}
+              onChange={(value) => {
+                prefilledReceiveId = true;
+                testReceiveId.set(value);
+              }}
               placeholder={t("feishuReceiveIdPlaceholder")}
             />
 

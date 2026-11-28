@@ -500,7 +500,24 @@ export function createAppStore() {
     try {
       return await run(runtime);
     } catch (error) {
-      if (alive) setPluginUiError(id, error instanceof Error ? error.message : String(error));
+      if (alive) {
+        const stage =
+          error && typeof error === "object" && typeof (error as { stage?: unknown }).stage === "string"
+            ? (error as { stage: string }).stage
+            : undefined;
+        const code =
+          error &&
+          typeof error === "object" &&
+          (typeof (error as { code?: unknown }).code === "string" ||
+            typeof (error as { code?: unknown }).code === "number")
+            ? (error as { code: string | number }).code
+            : undefined;
+        const msg = error instanceof Error ? error.message : String(error);
+        const formatted = stage
+          ? `[stage=${stage}${code !== undefined ? ` code=${code}` : ""}] ${msg}`
+          : msg;
+        setPluginUiError(id, formatted);
+      }
       return undefined;
     } finally {
       if (alive) {
@@ -1177,7 +1194,7 @@ export function createAppStore() {
       else voice.stopIdleCue();
     } else if (activeSpace() !== "face" && activeSpace() !== "voice") {
       voice.stopStandby();
-      if (voiceState().phase !== "idle") voice.stop();
+      if (voiceState().phase !== "idle" && !voiceState().broadcast) voice.stop();
     } else if (activeSpace() === "face" && voiceState().purpose === "preview") {
       voice.endSession();
     } else if (voiceState().wakeEnabled && voiceState().phase === "idle") {

@@ -444,12 +444,17 @@ export class AgentRuntime {
         onStep: (event) => {
           if (event.interaction) {
             if (event.interaction.kind === "approval") {
+              const detailToolName =
+                typeof event.interaction.details?.toolName === "string"
+                  ? event.interaction.details.toolName
+                  : undefined;
+              const toolName = event.toolName ?? detailToolName;
               const operation =
                 typeof event.interaction.details?.operation === "string"
                   ? event.interaction.details.operation
                   : undefined;
               blockedApprovals.push({
-                ...(event.toolName ? { toolName: event.toolName } : {}),
+                ...(toolName ? { toolName } : {}),
                 ...(operation ? { operation } : {}),
               });
             }
