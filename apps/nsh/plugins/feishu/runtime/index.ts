@@ -1,0 +1,1157 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type {
+  PluginContext,
+  PluginDefinition,
+  PluginRuntime,
+  PluginStorage,
+  PluginTaskContext,
+} from "../../../runtime/plugins/contracts.js";
+import { extractPluginFailure, PluginKernelError } from "../../../runtime/plugins/errors.js";
+import type { PluginVoiceTool } from "../../../runtime/plugins/shared-types.js";
+import type {
+  FeishuConnectionState,
+  FeishuConnectorService,
+  FeishuDomain,
+  FeishuPluginCommand,
+  FeishuPluginState,
+  FeishuReceiveIdType,
+  FeishuRecentMessage,
+  FeishuVoiceAlertConfig,
+} from "../contracts.js";
+import { FEISHU_CONNECTOR_SERVICE_ID, FEISHU_PLUGIN_ID, feishuManifest } from "../manifest.js";
+import { FeishuClient, type FeishuBotInfo } from "./client.js";
+import {
+  buildMarkdownCardContent,
+  chatIdToSessionId,
+  downloadAndPersistAttachments,
+  formatRawMessageSummary,
+  inferFeishuFileType,
+  parseInboundFeishuEvent,
+  sanitizeFsSegment,
+  splitFeishuText,
+  type ParsedInboundFeishuMessage,
+} from "./message-codec.js";
+import { DEFAULT_FEISHU_VOICE_ALERT_PROMPT, evaluateFeishuVoiceAlert } from "./voice-alert.js";
+import { FeishuLongConnection } from "./ws-connection.js";
+
+const SKILL_MARKDOWN = `---
+name: feishu
+description: Interact with Feishu / Lark via the App's native Feishu Connector plugin: list chats, read chat messages, download attachments, and send text, Markdown cards, images, or files.
+---
+Use the Feishu tools provided by the App's built-in Feishu Connector plugin:
+- \`feishu_list_chats\`: List accessible group chats and P2P chats (\`chatId\`, \`name\`).
+- \`feishu_list_messages\`: Read recent messages from remote Feishu chat history (\`source="remote"\`) or local real-time inbox cache (\`source="inbox"\`). Set \`downloadResources=true\` to save attachments locally and receive \`attachmentPaths\`.
+- \`feishu_download_resource\`: Download a specific \`fileKey\` from a known \`messageId\` (\`type="image"\` or \`"file"\`) to local cache.
+- \`feishu_send_message\`: Unified outbound sender. Supports \`receiveId\` (\`receiveIdType\` defaults to \`chat_id\`) or \`replyToMessageId\`, plus \`text\`, \`markdown\` (renders rich card), \`imagePath\` (auto-uploads local image), or \`filePath\` (auto-uploads local file).
+
+Rules:
+- Respect approval results cleanly: if \`feishu_send_message\` is blocked because the App's Task Approval Mode is \`ask\`, inform the user without retrying blindly.
+- Never alter or fabricate \`chat_id\`, \`open_id\`, or \`message_id\`; always surface exact failure \`stage\`, \`code\`, and \`reason\` on errors.
+`;
+
+const STORAGE_KEYS = {
+  domain: "domain",
+  appId: "appId",
+  botName: "botName",
+  botOpenId: "botOpenId",
+  voiceAlertEnabled: "voiceAlertEnabled",
+  voiceAlertPrompt: "voiceAlertPrompt",
+  chatSessionSeq: "chatSessionSeq",
+  recentMessages: "recentMessages",
+} as const;
+
+const SECRET_KEYS = {
+  appSecret: "appSecret",
+} as const;
+
+const MAX_RECENT_MESSAGES = 30;
+const MAX_BOT_QUEUE = 20;
+const MAX_VOICE_ALERT_QUEUE = 10;
+
+const listChatsSchema = obj({
+  pageSize: opt(int({ minimum: 1, maximum: 100, description: "Page size (1-100)" })),
+  pageToken: opt(str({ description: "Pagination token" })),
+});
+
+const listMessagesSchema = obj({
+  chatId: opt(str({ description: "Feishu chat_id (required for source='remote'; optional filter for source='inbox')" })),
+  source: opt(oneOf(["remote", "inbox"] as const, { description: "Read from Feishu OpenAPI ('remote') or local inbox ('inbox')" })),
+  pageSize: opt(int({ minimum: 1, maximum: 50, description: "Max messages to return (1-50)" })),
+  pageToken: opt(str({ description: "Pagination token for remote source" })),
+  downloadResources: opt(bool({ description: "Download image/file attachments locally and attach localPath" })),
+});
+
+const sendMessageSchema = obj({
+  receiveId: opt(str({ description: "Target chat_id, open_id, user_id, or email (required unless replyToMessageId is set)" })),
+  receiveIdType: opt(oneOf(["chat_id", "open_id", "user_id", "email"] as const, { description: "Type of receiveId (defaults to chat_id)" })),
+  replyToMessageId: opt(str({ description: "Existing message_id to reply to instead of sending a new message" })),
+  text: opt(str({ description: "Plain text body (auto-chunked if >3500 chars)" })),
+  markdown: opt(str({ description: "Rich Markdown card body" })),
+  title: opt(str({ description: "Optional card header title when markdown is used" })),
+  imagePath: opt(str({ description: "Local file path of image to upload and send" })),
+  filePath: opt(str({ description: "Local file path of file to upload and send" })),
+});
+
+const downloadResourceSchema = obj({
+  messageId: str({ description: "Feishu message_id containing the attachment" }),
+  fileKey: str({ description: "Attachment image_key or file_key" }),
+  type: oneOf(["image", "file"] as const, { description: "Resource type: image or file" }),
+  fileName: opt(str({ description: "Optional local filename hint" })),
+});
+
+const jsonResult = (value: unknown, isError = false) => ({
+  content: [{ type: "text" as const, text: JSON.stringify(value) }],
+  details: value,
+  isError,
+});
+
+function readStoredRecentMessages(storage: PluginStorage): FeishuRecentMessage[] {
+  const raw = storage.get<unknown>(STORAGE_KEYS.recentMessages);
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(-MAX_RECENT_MESSAGES) as FeishuRecentMessage[];
+}
+
+function readStoredDomain(storage: PluginStorage): FeishuDomain {
+  return storage.get<string>(STORAGE_KEYS.domain) === "lark" ? "lark" : "feishu";
+}
+
+function readStoredVoiceAlert(storage: PluginStorage): FeishuVoiceAlertConfig {
+  const enabledRaw = storage.get<unknown>(STORAGE_KEYS.voiceAlertEnabled);
+  const promptRaw = storage.get<unknown>(STORAGE_KEYS.voiceAlertPrompt);
+  return {
+    enabled: typeof enabledRaw === "boolean" ? enabledRaw : true,
+    prompt:
+      typeof promptRaw === "string" && promptRaw.trim()
+        ? promptRaw
+        : DEFAULT_FEISHU_VOICE_ALERT_PROMPT,
+  };
+}
+
+function readInitialFeishuState(storage: PluginStorage): FeishuPluginState {
+  const appId = storage.get<string>(STORAGE_KEYS.appId) ?? "";
+  const botName = storage.get<string>(STORAGE_KEYS.botName);
+  const botOpenId = storage.get<string>(STORAGE_KEYS.botOpenId);
+  return {
+    domain: readStoredDomain(storage),
+    appId,
+    hasAppSecret: false,
+    connectionState: "unconfigured",
+    ...(botName ? { botName } : {}),
+    ...(botOpenId ? { botOpenId } : {}),
+    pendingBotTasks: 0,
+    voiceAlert: readStoredVoiceAlert(storage),
+    recentMessages: readStoredRecentMessages(storage),
+  };
+}
+
+export interface FeishuPluginOptions {
+  fetcher?: typeof fetch;
+  now?: () => number;
+}
+
+export function feishuDefinition(
+  options: FeishuPluginOptions = {},
+): PluginDefinition<FeishuPluginState, FeishuPluginCommand> {
+  return {
+    manifest: feishuManifest,
+    initialState: (storage) => readInitialFeishuState(storage),
+    create: (context) => new FeishuPlugin(context, options),
+  };
+}
+
+export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPluginState> {
+  private readonly now: () => number;
+  private readonly skillPath: string;
+  private readonly activeAbortControllers = new Set<AbortController>();
+  private readonly chatSessionSeq: Record<string, number>;
+
+  private client?: FeishuClient;
+  private ws?: FeishuLongConnection;
+  private stopped = false;
+
+  private botQueueChain: Promise<void> = Promise.resolve();
+  private botQueueDepth = 0;
+
+  private voiceAlertChain: Promise<void> = Promise.resolve();
+  private voiceAlertQueueDepth = 0;
+
+  constructor(
+    private readonly ctx: PluginContext<FeishuPluginState>,
+    private readonly options: FeishuPluginOptions = {},
+  ) {
+    this.now = options.now ?? (() => Date.now());
+
+    const storedSeq = ctx.storage.get<Record<string, number>>(STORAGE_KEYS.chatSessionSeq);
+    this.chatSessionSeq = storedSeq && typeof storedSeq === "object" ? { ...storedSeq } : {};
+
+    const skillDir = path.join(ctx.paths.dataDir, "skill");
+    fs.mkdirSync(skillDir, { recursive: true });
+    this.skillPath = path.join(skillDir, "SKILL.md");
+    fs.writeFileSync(this.skillPath, SKILL_MARKDOWN);
+
+    let hasAppSecret = false;
+    try {
+      hasAppSecret = Boolean(this.readAppSecret());
+    } catch {
+      hasAppSecret = false;
+    }
+    this.updateState((prev) => ({
+      ...prev,
+      hasAppSecret,
+    }));
+
+    this.registerAiAndServices();
+    this.ctx.onAppForegroundChange((active) => {
+      this.ws?.notifyForegroundActive(active);
+    }, this.ctx.scope);
+  }
+
+  private readAppId(): string {
+    return (this.ctx.storage.get<string>(STORAGE_KEYS.appId) ?? "").trim();
+  }
+
+  private readAppSecret(): string {
+    return (this.ctx.secrets?.get(SECRET_KEYS.appSecret) ?? "").trim();
+  }
+
+  private updateState(updater: (prev: FeishuPluginState) => FeishuPluginState): FeishuPluginState {
+    let nextState!: FeishuPluginState;
+    this.ctx.setState((prev) => {
+      nextState = updater(prev);
+      return nextState;
+    });
+    return nextState;
+  }
+
+  private recordMessage(msg: FeishuRecentMessage): void {
+    const nextList = [...this.ctx.getState().recentMessages, msg].slice(-MAX_RECENT_MESSAGES);
+    this.ctx.storage.set(STORAGE_KEYS.recentMessages, nextList);
+    this.updateState((prev) => ({
+      ...prev,
+      recentMessages: nextList,
+    }));
+  }
+
+  private createClient(appId: string, appSecret: string, domain: FeishuDomain): FeishuClient {
+    return new FeishuClient({
+      appId,
+      appSecret,
+      domain,
+      fetcher: this.options.fetcher,
+      now: this.now,
+    });
+  }
+
+  private requireConfiguredClient(stage: string): FeishuClient {
+    if (this.client) return this.client;
+    const appId = this.readAppId();
+    const appSecret = this.readAppSecret();
+    if (!appId || !appSecret) {
+      throw new PluginKernelError({
+        stage,
+        code: "ERR_FEISHU_UNCONFIGURED",
+        pluginId: FEISHU_PLUGIN_ID,
+        reason: "Feishu App ID and App Secret are not configured yet",
+      });
+    }
+    const client = this.createClient(appId, appSecret, readStoredDomain(this.ctx.storage));
+    this.client = client;
+    return client;
+  }
+
+  private registerAiAndServices(): void {
+    const service: FeishuConnectorService = {
+      isConnected: () => this.ctx.getState().connectionState === "connected",
+      listChats: (opts) => this.executeListChats(opts),
+      sendMessage: (input) => this.executeSendMessage(input),
+    };
+    this.ctx.services.provide(FEISHU_CONNECTOR_SERVICE_ID, service, this.ctx.scope);
+
+    this.ctx.ai?.useContribution(
+      {
+        skillPaths: [this.skillPath],
+        voiceTools: this.buildVoiceTools(),
+        taskTools: (taskContext) => this.buildTaskTools(taskContext),
+      },
+      this.ctx.scope,
+    );
+
+    this.ctx.ai?.interceptToolCall(({ toolName, approvalMode, arguments: args, scheduleExecutionPolicy }) => {
+      if (
+        toolName === "feishu_list_chats" ||
+        toolName === "feishu_list_messages" ||
+        toolName === "feishu_download_resource"
+      ) {
+        return { decision: "allow" };
+      }
+      if (toolName === "feishu_send_message") {
+        if (scheduleExecutionPolicy === "check_only") {
+          return {
+            decision: "deny",
+            stage: "feishu.policy",
+            code: "ERR_FEISHU_CHECK_ONLY_DENIED",
+            reason: "feishu_send_message is denied under check_only schedule policy",
+          };
+        }
+        if (approvalMode === "ask") {
+          return {
+            decision: "ask",
+            promptPayload: { operation: "feishu_send_message", ...args },
+          };
+        }
+      }
+      return undefined;
+    }, this.ctx.scope);
+  }
+
+  private async runToolAction<T>(
+    stage: string,
+    defaultCode: string,
+    fn: () => Promise<T>,
+  ) {
+    try {
+      const value = await fn();
+      return jsonResult(value, false);
+    } catch (error) {
+      const failure = extractPluginFailure(error, stage, defaultCode);
+      this.ctx.setLastError(failure);
+      return jsonResult(
+        {
+          error: failure.reason,
+          stage: failure.stage,
+          ...(failure.code !== undefined ? { code: failure.code } : {}),
+        },
+        true,
+      );
+    }
+  }
+
+  private buildVoiceTools(): readonly PluginVoiceTool[] {
+    return [
+      {
+        name: "feishu_list_chats",
+        description: "列出机器人可访问的飞书群聊和会话（返回 chatId、群名称、类型）。",
+        parametersJsonSchema: listChatsSchema,
+        execute: (params) => this.executeListChats(params as { pageSize?: number; pageToken?: string }),
+      },
+      {
+        name: "feishu_list_messages",
+        description: "查询飞书会话中的最近消息（支持远程拉取或读取本地收件箱，可自动下载图片/文件到本地）。",
+        parametersJsonSchema: listMessagesSchema,
+        execute: (params) => this.executeListMessages(params as Parameters<FeishuPlugin["executeListMessages"]>[0]),
+      },
+      {
+        name: "feishu_download_resource",
+        description: "下载飞书消息中的图片或文件附件到 App 本地缓存目录并返回本地路径。",
+        parametersJsonSchema: downloadResourceSchema,
+        execute: (params) => this.executeDownloadResource(params as Parameters<FeishuPlugin["executeDownloadResource"]>[0]),
+      },
+      {
+        name: "feishu_send_message",
+        description: "发送飞书消息或回复指定消息：支持纯文本、Markdown 卡片、自动上传本地图片(imagePath)和文件(filePath)。",
+        parametersJsonSchema: sendMessageSchema,
+        execute: (params) => this.executeSendMessage(params as Parameters<FeishuPlugin["executeSendMessage"]>[0]),
+      },
+    ];
+  }
+
+  private buildTaskTools(_taskContext: PluginTaskContext): readonly AgentTool<any>[] {
+    return [
+      {
+        name: "feishu_list_chats",
+        label: "Feishu List Chats",
+        description: "List accessible Feishu/Lark chats and return their chatId and name.",
+        parameters: listChatsSchema,
+        execute: async (_id, params) =>
+          this.runToolAction("feishu.tool.list_chats", "ERR_FEISHU_LIST_CHATS", () =>
+            this.executeListChats(params),
+          ),
+      },
+      {
+        name: "feishu_list_messages",
+        label: "Feishu List Messages",
+        description: "List messages from a Feishu chat (remote OpenAPI or local inbox) with optional local attachment download.",
+        parameters: listMessagesSchema,
+        execute: async (_id, params) =>
+          this.runToolAction("feishu.tool.list_messages", "ERR_FEISHU_LIST_MESSAGES", () =>
+            this.executeListMessages(params),
+          ),
+      },
+      {
+        name: "feishu_download_resource",
+        label: "Feishu Download Resource",
+        description: "Download a Feishu message image or file attachment into App local cache.",
+        parameters: downloadResourceSchema,
+        execute: async (_id, params) =>
+          this.runToolAction("feishu.tool.download_resource", "ERR_FEISHU_DOWNLOAD_RESOURCE", () =>
+            this.executeDownloadResource(params),
+          ),
+      },
+      {
+        name: "feishu_send_message",
+        label: "Feishu Send Message",
+        description: "Send or reply to a Feishu message with text, Markdown card, uploaded image, or uploaded file.",
+        parameters: sendMessageSchema,
+        execute: async (_id, params) =>
+          this.runToolAction("feishu.tool.send_message", "ERR_FEISHU_SEND_MESSAGE", () =>
+            this.executeSendMessage(params),
+          ),
+      },
+    ];
+  }
+
+  private async executeListChats(options?: { pageSize?: number; pageToken?: string }) {
+    const client = this.requireConfiguredClient("feishu.tool.list_chats");
+    return client.listChats(options);
+  }
+
+  private async executeDownloadResource(input: {
+    messageId: string;
+    fileKey: string;
+    type: "image" | "file";
+    fileName?: string;
+  }) {
+    const client = this.requireConfiguredClient("feishu.tool.download_resource");
+    const [downloaded] = await downloadAndPersistAttachments(
+      client,
+      [
+        {
+          kind: input.type === "image" ? "image" : "file",
+          messageId: input.messageId,
+          fileKey: input.fileKey,
+          ...(input.fileName ? { fileName: input.fileName } : {}),
+          downloadType: input.type,
+        },
+      ],
+      this.ctx.paths.cacheDir,
+    );
+    return {
+      localPath: downloaded!.localPath,
+      mimeType: downloaded!.mimeType,
+      byteLength: downloaded!.byteLength,
+    };
+  }
+
+  private async executeListMessages(input: {
+    chatId?: string;
+    source?: "remote" | "inbox";
+    pageSize?: number;
+    pageToken?: string;
+    downloadResources?: boolean;
+  }) {
+    if (input.source === "inbox") {
+      const limit = Math.max(1, Math.min(30, input.pageSize ?? 20));
+      const all = this.ctx.getState().recentMessages;
+      const filtered = input.chatId ? all.filter((m) => m.chatId === input.chatId) : all;
+      return {
+        source: "inbox" as const,
+        items: filtered.slice(-limit),
+        hasMore: false,
+      };
+    }
+
+    if (!input.chatId?.trim()) {
+      throw new PluginKernelError({
+        stage: "feishu.tool.list_messages",
+        code: "ERR_FEISHU_MISSING_CHAT_ID",
+        pluginId: FEISHU_PLUGIN_ID,
+        reason: "chatId is required when listing remote Feishu messages",
+      });
+    }
+
+    const client = this.requireConfiguredClient("feishu.tool.list_messages");
+    const rawPage = await client.listMessages({
+      containerId: input.chatId.trim(),
+      pageSize: input.pageSize,
+      pageToken: input.pageToken,
+      sortType: "ByCreateTimeDesc",
+    });
+
+    const items: Array<{
+      messageId: string;
+      chatId: string;
+      msgType: string;
+      senderId: string;
+      createdAt: string;
+      text: string;
+      attachmentPaths?: string[];
+    }> = [];
+
+    for (const rawItem of rawPage.items) {
+      const formatted = formatRawMessageSummary(rawItem, this.now());
+      if (!formatted) continue;
+      let attachmentPaths: string[] | undefined;
+      if (input.downloadResources && formatted.attachments.length > 0) {
+        const downloaded = await downloadAndPersistAttachments(
+          client,
+          formatted.attachments,
+          this.ctx.paths.cacheDir,
+        );
+        attachmentPaths = downloaded.map((d) => d.localPath);
+      }
+      items.push({
+        messageId: formatted.messageId,
+        chatId: formatted.chatId || input.chatId.trim(),
+        msgType: formatted.msgType,
+        senderId: formatted.senderId,
+        createdAt: formatted.createdAt,
+        text: formatted.text,
+        ...(attachmentPaths ? { attachmentPaths } : {}),
+      });
+    }
+
+    return {
+      source: "remote" as const,
+      items,
+      ...(rawPage.pageToken ? { pageToken: rawPage.pageToken } : {}),
+      hasMore: rawPage.hasMore,
+    };
+  }
+
+  private async dispatchSingleOutboundPayload(
+    client: FeishuClient,
+    target: { receiveId?: string; receiveIdType?: FeishuReceiveIdType; replyToMessageId?: string },
+    msgType: string,
+    content: string,
+  ): Promise<{ messageId: string; chatId?: string }> {
+    if (target.replyToMessageId) {
+      return client.replyMessage({
+        messageId: target.replyToMessageId,
+        msgType,
+        content,
+      });
+    }
+    return client.sendMessage({
+      receiveId: target.receiveId!,
+      receiveIdType: target.receiveIdType ?? "chat_id",
+      msgType,
+      content,
+    });
+  }
+
+  private async executeSendMessage(input: {
+    receiveId?: string;
+    receiveIdType?: FeishuReceiveIdType;
+    replyToMessageId?: string;
+    text?: string;
+    markdown?: string;
+    imagePath?: string;
+    filePath?: string;
+    title?: string;
+  }): Promise<{ messageId: string; chatId?: string }> {
+    const client = this.requireConfiguredClient("feishu.tool.send_message");
+    if (!input.receiveId?.trim() && !input.replyToMessageId?.trim()) {
+      throw new PluginKernelError({
+        stage: "feishu.tool.send_message",
+        code: "ERR_FEISHU_MISSING_TARGET",
+        pluginId: FEISHU_PLUGIN_ID,
+        reason: "Either receiveId or replyToMessageId is required",
+      });
+    }
+    if (!input.text && !input.markdown && !input.imagePath && !input.filePath) {
+      throw new PluginKernelError({
+        stage: "feishu.tool.send_message",
+        code: "ERR_FEISHU_EMPTY_MESSAGE",
+        pluginId: FEISHU_PLUGIN_ID,
+        reason: "Provide at least one of text, markdown, imagePath, or filePath",
+      });
+    }
+
+    const target = {
+      ...(input.receiveId?.trim() ? { receiveId: input.receiveId.trim() } : {}),
+      ...(input.receiveIdType ? { receiveIdType: input.receiveIdType } : {}),
+      ...(input.replyToMessageId?.trim() ? { replyToMessageId: input.replyToMessageId.trim() } : {}),
+    };
+
+    let lastReceipt: { messageId: string; chatId?: string } | undefined;
+    const summaryParts: string[] = [];
+
+    if (input.markdown) {
+      lastReceipt = await this.dispatchSingleOutboundPayload(
+        client,
+        target,
+        "interactive",
+        buildMarkdownCardContent(input.markdown, input.title),
+      );
+      summaryParts.push(input.markdown);
+    } else if (input.text) {
+      const chunks = splitFeishuText(input.text);
+      for (const chunk of chunks) {
+        lastReceipt = await this.dispatchSingleOutboundPayload(
+          client,
+          target,
+          "text",
+          JSON.stringify({ text: chunk }),
+        );
+      }
+      summaryParts.push(input.text);
+    }
+
+    if (input.imagePath) {
+      const bytes = new Uint8Array(fs.readFileSync(input.imagePath));
+      const imageKey = await client.uploadImage(bytes, path.basename(input.imagePath));
+      lastReceipt = await this.dispatchSingleOutboundPayload(
+        client,
+        target,
+        "image",
+        JSON.stringify({ image_key: imageKey }),
+      );
+      summaryParts.push(`[图片 ${path.basename(input.imagePath)}]`);
+    }
+
+    if (input.filePath) {
+      const fileName = path.basename(input.filePath);
+      const bytes = new Uint8Array(fs.readFileSync(input.filePath));
+      const fileKey = await client.uploadFile(bytes, fileName, inferFeishuFileType(fileName));
+      lastReceipt = await this.dispatchSingleOutboundPayload(
+        client,
+        target,
+        "file",
+        JSON.stringify({ file_key: fileKey }),
+      );
+      summaryParts.push(`[文件 ${fileName}]`);
+    }
+
+    const receipt = lastReceipt!;
+    this.recordMessage({
+      messageId: receipt.messageId,
+      chatId: receipt.chatId ?? target.receiveId ?? "reply",
+      chatType: target.receiveIdType === "open_id" || target.receiveIdType === "user_id" ? "p2p" : "unknown",
+      messageType: input.markdown ? "interactive" : input.imagePath ? "image" : input.filePath ? "file" : "text",
+      senderId: this.ctx.getState().botOpenId || "bot",
+      text: summaryParts.join("\n").slice(0, 500),
+      createdAt: new Date(this.now()).toISOString(),
+      direction: "outbound",
+    });
+
+    return receipt;
+  }
+
+  private async connectConfigured(): Promise<void> {
+    if (this.ws) {
+      await this.ws.stop("connecting");
+      this.ws = undefined;
+    }
+
+    const appId = this.readAppId();
+    const appSecret = this.readAppSecret();
+    if (!appId || !appSecret) {
+      this.client = undefined;
+      this.ctx.setLastError(undefined);
+      this.updateState((prev) => ({
+        ...prev,
+        appId,
+        hasAppSecret: Boolean(appSecret),
+        connectionState: "unconfigured",
+      }));
+      return;
+    }
+
+    const domain = readStoredDomain(this.ctx.storage);
+    const client = this.createClient(appId, appSecret, domain);
+    this.client = client;
+    this.ctx.setLastError(undefined);
+    this.updateState((prev) => ({
+      ...prev,
+      domain,
+      appId,
+      hasAppSecret: true,
+      connectionState: "connecting",
+    }));
+
+    let botInfo: FeishuBotInfo | undefined;
+    try {
+      botInfo = await client.getBotInfo();
+      this.ctx.storage.set(STORAGE_KEYS.botName, botInfo.appName);
+      this.ctx.storage.set(STORAGE_KEYS.botOpenId, botInfo.openId);
+      this.updateState((prev) => ({
+        ...prev,
+        botName: botInfo!.appName,
+        botOpenId: botInfo!.openId,
+      }));
+    } catch (error) {
+      const failure = extractPluginFailure(error, "feishu.startup.bot_info", "ERR_FEISHU_BOT_INFO");
+      this.ctx.setLastError(failure);
+      this.updateState((prev) => ({
+        ...prev,
+        connectionState: "error",
+      }));
+      return;
+    }
+
+    if (this.stopped || !this.ctx.scope.active) return;
+
+    const connectWebSocket = this.ctx.network?.connectWebSocket;
+    if (!connectWebSocket) {
+      const failure: ReturnType<typeof extractPluginFailure> = {
+        stage: "feishu.startup.websocket",
+        code: "ERR_FEISHU_WEBSOCKET_UNAVAILABLE",
+        reason: "Host network.websocket capability is unavailable",
+      };
+      this.ctx.setLastError(failure);
+      this.updateState((prev) => ({
+        ...prev,
+        connectionState: "error",
+      }));
+      return;
+    }
+
+    this.ws = new FeishuLongConnection({
+      client,
+      connectWebSocket,
+      scope: this.ctx.scope,
+      now: this.now,
+      onStateChange: (nextConnState: FeishuConnectionState) => {
+        if (this.stopped) return;
+        this.updateState((prev) => ({
+          ...prev,
+          connectionState: nextConnState,
+          ...(nextConnState === "connected"
+            ? { connectedAt: new Date(this.now()).toISOString() }
+            : {}),
+        }));
+        if (nextConnState === "connected") {
+          this.ctx.setLastError(undefined);
+        }
+      },
+      onEvent: (event) => this.handleIncomingEvent(event),
+      onError: (stage, code, reason) => {
+        this.ctx.setLastError({ stage, ...(code !== undefined ? { code } : {}), reason });
+      },
+    });
+    this.ws.start();
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    await this.connectConfigured();
+  }
+
+  async stop(reason: "disabled" | "dependency_lost" | "app_shutdown"): Promise<void> {
+    this.stopped = true;
+    for (const controller of this.activeAbortControllers) {
+      controller.abort(new Error(`Plugin stopped: ${reason}`));
+    }
+    this.activeAbortControllers.clear();
+
+    if (this.ws) {
+      await this.ws.stop("stopped");
+      this.ws = undefined;
+    }
+    this.updateState((prev) => ({
+      ...prev,
+      connectionState: prev.appId && prev.hasAppSecret ? "stopped" : "unconfigured",
+      pendingBotTasks: 0,
+    }));
+  }
+
+  private async handleIncomingEvent(payload: Record<string, unknown>): Promise<void> {
+    if (this.stopped || !this.ctx.scope.active) return;
+
+    const stateSnapshot = this.ctx.getState();
+    const parsed = parseInboundFeishuEvent(payload, {
+      botOpenId: stateSnapshot.botOpenId,
+      botName: stateSnapshot.botName,
+      nowMs: this.now(),
+    });
+    if (!parsed) return;
+
+    const shouldDriveBot =
+      parsed.chatType === "p2p" || (parsed.chatType === "group" && parsed.mentionedBot);
+
+    this.updateState((prev) => ({
+      ...prev,
+      lastEventAt: new Date(this.now()).toISOString(),
+    }));
+    this.recordMessage({
+      messageId: parsed.messageId,
+      chatId: parsed.chatId,
+      chatType: parsed.chatType,
+      messageType: parsed.messageType,
+      senderId: parsed.senderId,
+      text: parsed.text,
+      createdAt: parsed.createdAt,
+      direction: "inbound",
+      mentionedBot: parsed.mentionedBot,
+      handledByBot: shouldDriveBot,
+    });
+
+    if (shouldDriveBot) {
+      this.enqueueBotTurn(parsed);
+    }
+
+    if (this.ctx.getState().voiceAlert.enabled) {
+      this.enqueueVoiceAlert(parsed);
+    }
+  }
+
+  private enqueueBotTurn(message: ParsedInboundFeishuMessage): void {
+    const trimmed = message.text.trim();
+    if (trimmed === "/new" || trimmed === "/reset") {
+      this.botQueueChain = this.botQueueChain.then(async () => {
+        if (this.stopped || !this.ctx.scope.active) return;
+        const nextSeq = (this.chatSessionSeq[message.chatId] ?? 1) + 1;
+        this.chatSessionSeq[message.chatId] = nextSeq;
+        this.ctx.storage.set(STORAGE_KEYS.chatSessionSeq, { ...this.chatSessionSeq });
+        await this.replySafely(message.messageId, message.chatId, "已开启新对话，之前的上下文已重置。");
+      });
+      return;
+    }
+
+    if (this.botQueueDepth >= MAX_BOT_QUEUE) {
+      void this.replySafely(
+        message.messageId,
+        message.chatId,
+        `当前飞书待处理任务队列已满（${MAX_BOT_QUEUE} 条），请稍后再试。`,
+      );
+      return;
+    }
+
+    this.botQueueDepth += 1;
+    this.updateState((prev) => ({ ...prev, pendingBotTasks: this.botQueueDepth }));
+
+    this.botQueueChain = this.botQueueChain
+      .then(() => this.processBotTurn(message))
+      .catch((error) => {
+        const failure = extractPluginFailure(error, "feishu.bot.queue", "ERR_FEISHU_BOT_QUEUE");
+        this.ctx.setLastError(failure);
+      })
+      .finally(() => {
+        this.botQueueDepth = Math.max(0, this.botQueueDepth - 1);
+        this.updateState((prev) => ({ ...prev, pendingBotTasks: this.botQueueDepth }));
+      });
+  }
+
+  private async processBotTurn(message: ParsedInboundFeishuMessage): Promise<void> {
+    if (this.stopped || !this.ctx.scope.active) return;
+    if (!this.ctx.ai) {
+      await this.replySafely(
+        message.messageId,
+        message.chatId,
+        "当前宿主未提供 AI 执行能力，无法处理消息。",
+      );
+      return;
+    }
+
+    const controller = new AbortController();
+    this.activeAbortControllers.add(controller);
+
+    try {
+      const client = this.requireConfiguredClient("feishu.bot.download");
+      const attachments = await downloadAndPersistAttachments(
+        client,
+        message.attachments,
+        this.ctx.paths.cacheDir,
+      );
+      if (attachments.length > 0) {
+        const localPaths = attachments.map((a) => a.localPath);
+        this.updateState((prev) => ({
+          ...prev,
+          recentMessages: prev.recentMessages.map((m) =>
+            m.messageId === message.messageId ? { ...m, attachmentPaths: localPaths } : m,
+          ),
+        }));
+      }
+
+      const images = attachments
+        .map((a) => a.imageBlock)
+        .filter((img): img is NonNullable<typeof img> => Boolean(img));
+
+      const attachmentLines = attachments.map(
+        (a) => `- [${a.kind}] 已保存到本地: ${a.localPath} (${a.mimeType}, ${a.byteLength} bytes)`,
+      );
+
+      const promptParts = [
+        `来自飞书${message.chatType === "p2p" ? "私聊" : "群聊"}的消息（chat_id: ${message.chatId}, sender_id: ${message.senderId}）：`,
+        message.text || "(无文字内容)",
+      ];
+      if (attachmentLines.length > 0) {
+        promptParts.push("", "已下载附件：", ...attachmentLines);
+      }
+
+      const seq = this.chatSessionSeq[message.chatId] ?? 1;
+      const sessionId = chatIdToSessionId(message.chatId, seq);
+
+      // Omit approvalMode so the host inherits global Settings -> Task Approval Mode.
+      const runResult = await this.ctx.ai.runBackgroundTask(promptParts.join("\n"), {
+        sessionId,
+        ...(images.length > 0 ? { images } : {}),
+        signal: controller.signal,
+      });
+
+      const sections: string[] = [];
+      if (runResult.answer.trim()) {
+        sections.push(runResult.answer.trim());
+      }
+      if (runResult.blockedApprovals && runResult.blockedApprovals.length > 0) {
+        const ops = runResult.blockedApprovals.map((b) => `\`${b.operation}\``).join("、");
+        sections.push(
+          `> 以上任务中有需要写入/外部权限的操作（${ops}）被全局审批模式 \`ask\` 拦截。如需后台自动放行，请在 App「设置 → 任务审批模式」切换为 \`local_auto\` 或 \`yolo\`。`,
+        );
+      }
+
+      const replyBody = sections.join("\n\n").trim() || "任务已执行完成，但未生成文本回复。";
+      await this.replyFormatted(message.messageId, message.chatId, replyBody);
+    } catch (error) {
+      if (this.stopped || controller.signal.aborted) return;
+      const failure = extractPluginFailure(error, "feishu.bot.turn", "ERR_FEISHU_BOT_FAILED");
+      this.ctx.setLastError(failure);
+      const codePart = failure.code !== undefined ? ` code=${failure.code}` : "";
+      await this.replySafely(
+        message.messageId,
+        message.chatId,
+        `处理消息失败 [stage=${failure.stage}${codePart}]：${failure.reason}`,
+      );
+    } finally {
+      this.activeAbortControllers.delete(controller);
+    }
+  }
+
+  private async replyFormatted(
+    replyToMessageId: string,
+    chatId: string,
+    markdownOrText: string,
+  ): Promise<void> {
+    try {
+      await this.executeSendMessage({
+        replyToMessageId,
+        markdown: markdownOrText,
+      });
+    } catch (error) {
+      const failure = extractPluginFailure(error, "feishu.bot.reply_card", "ERR_FEISHU_REPLY_CARD");
+      this.ctx.setLastError(failure);
+      // Surface the real failure stage/code and still fall back cleanly only if sending card failed.
+      await this.replySafely(
+        replyToMessageId,
+        chatId,
+        `${markdownOrText}\n\n[卡片发送失败 stage=${failure.stage}${failure.code !== undefined ? ` code=${failure.code}` : ""}]`,
+      );
+    }
+  }
+
+  private async replySafely(
+    replyToMessageId: string,
+    chatId: string,
+    text: string,
+  ): Promise<void> {
+    try {
+      await this.executeSendMessage({
+        replyToMessageId,
+        text,
+      });
+    } catch {
+      try {
+        await this.executeSendMessage({
+          receiveId: chatId,
+          receiveIdType: "chat_id",
+          text,
+        });
+      } catch (error) {
+        const failure = extractPluginFailure(error, "feishu.bot.reply", "ERR_FEISHU_REPLY_FAILED");
+        this.ctx.setLastError(failure);
+      }
+    }
+  }
+
+  private enqueueVoiceAlert(message: ParsedInboundFeishuMessage): void {
+    if (!this.ctx.ai) return;
+    if (this.voiceAlertQueueDepth >= MAX_VOICE_ALERT_QUEUE) return;
+
+    this.voiceAlertQueueDepth += 1;
+    const ai = this.ctx.ai;
+    this.voiceAlertChain = this.voiceAlertChain
+      .then(async () => {
+        if (this.stopped || !this.ctx.scope.active) return;
+        const config = this.ctx.getState().voiceAlert;
+        const decision = await evaluateFeishuVoiceAlert({
+          ai,
+          config,
+          message,
+          now: this.now,
+        });
+        this.updateState((prev) => ({
+          ...prev,
+          lastVoiceAlertDecision: decision,
+        }));
+      })
+      .catch((error) => {
+        const failure = extractPluginFailure(error, "feishu.voice_alert", "ERR_FEISHU_VOICE_ALERT");
+        this.ctx.setLastError(failure);
+      })
+      .finally(() => {
+        this.voiceAlertQueueDepth = Math.max(0, this.voiceAlertQueueDepth - 1);
+      });
+  }
+
+  async handleCommand(command: FeishuPluginCommand): Promise<FeishuPluginState> {
+    switch (command.type) {
+      case "save_credentials": {
+        const domain: FeishuDomain = command.domain === "lark" ? "lark" : "feishu";
+        const appId = command.appId.trim();
+        const providedSecret = command.appSecret?.trim() ?? "";
+        const existingSecret = this.readAppSecret();
+        const effectiveSecret = providedSecret || existingSecret;
+
+        if (!appId) {
+          throw new PluginKernelError({
+            stage: "feishu.command.save_credentials",
+            code: "ERR_FEISHU_INVALID_APP_ID",
+            pluginId: FEISHU_PLUGIN_ID,
+            reason: "App ID cannot be empty",
+          });
+        }
+        if (!effectiveSecret) {
+          throw new PluginKernelError({
+            stage: "feishu.command.save_credentials",
+            code: "ERR_FEISHU_INVALID_APP_SECRET",
+            pluginId: FEISHU_PLUGIN_ID,
+            reason: "App Secret cannot be empty",
+          });
+        }
+        if (!this.ctx.secrets) {
+          throw new PluginKernelError({
+            stage: "feishu.command.save_credentials",
+            code: "ERR_FEISHU_SECRETS_UNAVAILABLE",
+            pluginId: FEISHU_PLUGIN_ID,
+            reason: "Host credential vault capability (storage.secrets) is unavailable",
+          });
+        }
+
+        this.ctx.storage.set(STORAGE_KEYS.domain, domain);
+        this.ctx.storage.set(STORAGE_KEYS.appId, appId);
+        if (providedSecret) {
+          this.ctx.secrets.set(SECRET_KEYS.appSecret, providedSecret);
+        }
+        this.updateState((prev) => ({
+          ...prev,
+          domain,
+          appId,
+          hasAppSecret: true,
+        }));
+        await this.connectConfigured();
+        return this.ctx.getState();
+      }
+
+      case "clear_credentials": {
+        if (this.ws) {
+          await this.ws.stop("stopped");
+          this.ws = undefined;
+        }
+        this.client = undefined;
+        this.ctx.storage.delete(STORAGE_KEYS.appId);
+        this.ctx.storage.delete(STORAGE_KEYS.botName);
+        this.ctx.storage.delete(STORAGE_KEYS.botOpenId);
+        this.ctx.secrets?.delete(SECRET_KEYS.appSecret);
+        this.ctx.setLastError(undefined);
+        return this.updateState((prev) => ({
+          ...prev,
+          appId: "",
+          hasAppSecret: false,
+          botName: undefined,
+          botOpenId: undefined,
+          connectedAt: undefined,
+          connectionState: "unconfigured",
+          lastTestResult: undefined,
+        }));
+      }
+
+      case "test_connection": {
+        const at = new Date(this.now()).toISOString();
+        try {
+          const appId = this.readAppId();
+          const appSecret = this.readAppSecret();
+          if (!appId || !appSecret) {
+            throw new PluginKernelError({
+              stage: "feishu.command.test_connection",
+              code: "ERR_FEISHU_UNCONFIGURED",
+              pluginId: FEISHU_PLUGIN_ID,
+              reason: "Please save App ID and App Secret first",
+            });
+          }
+          const client = this.createClient(appId, appSecret, readStoredDomain(this.ctx.storage));
+          const botInfo = await client.getBotInfo();
+          this.ctx.setLastError(undefined);
+          this.ctx.storage.set(STORAGE_KEYS.botName, botInfo.appName);
+          this.ctx.storage.set(STORAGE_KEYS.botOpenId, botInfo.openId);
+          return this.updateState((prev) => ({
+            ...prev,
+            botName: botInfo.appName,
+            botOpenId: botInfo.openId,
+            lastTestResult: {
+              ok: true,
+              at,
+              message: `Connected to ${botInfo.appName}${botInfo.openId ? ` (${botInfo.openId})` : ""}`,
+            },
+          }));
+        } catch (error) {
+          const failure = extractPluginFailure(
+            error,
+            "feishu.command.test_connection",
+            "ERR_FEISHU_TEST_FAILED",
+          );
+          this.ctx.setLastError(failure);
+          this.updateState((prev) => ({
+            ...prev,
+            lastTestResult: {
+              ok: false,
+              at,
+              message: `[stage=${failure.stage}${failure.code !== undefined ? ` code=${failure.code}` : ""}] ${failure.reason}`,
+            },
+          }));
+          throw error;
+        }
+      }
+
+      case "reconnect": {
+        await this.connectConfigured();
+        return this.ctx.getState();
+      }
+
+      case "save_voice_alert": {
+        const prompt = command.prompt.trim() || DEFAULT_FEISHU_VOICE_ALERT_PROMPT;
+        this.ctx.storage.set(STORAGE_KEYS.voiceAlertEnabled, command.enabled);
+        this.ctx.storage.set(STORAGE_KEYS.voiceAlertPrompt, prompt);
+        return this.updateState((prev) => ({
+          ...prev,
+          voiceAlert: {
+            enabled: command.enabled,
+            prompt,
+          },
+        }));
+      }
+
+      case "reset_voice_alert_prompt": {
+        this.ctx.storage.set(STORAGE_KEYS.voiceAlertPrompt, DEFAULT_FEISHU_VOICE_ALERT_PROMPT);
+        return this.updateState((prev) => ({
+          ...prev,
+          voiceAlert: {
+            ...prev.voiceAlert,
+            prompt: DEFAULT_FEISHU_VOICE_ALERT_PROMPT,
+          },
+        }));
+      }
+
+      case "send_test_message": {
+        const receipt = await this.executeSendMessage({
+          receiveId: command.receiveId,
+          receiveIdType: command.receiveIdType ?? "chat_id",
+          text: command.text,
+        });
+        const at = new Date(this.now()).toISOString();
+        return this.updateState((prev) => ({
+          ...prev,
+          lastTestResult: {
+            ok: true,
+            at,
+            message: `Message sent (${receipt.messageId})`,
+          },
+        }));
+      }
+    }
+  }
+}
+
+export { sanitizeFsSegment };

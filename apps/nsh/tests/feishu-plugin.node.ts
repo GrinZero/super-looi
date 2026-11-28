@@ -1,0 +1,1126 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { feishuDefinition } from "../plugins/feishu/runtime/index.js";
+import { FeishuClient, buildMultipartBody } from "../plugins/feishu/runtime/client.js";
+import {
+  buildMarkdownCardContent,
+  chatIdToSessionId,
+  decodeFeishuMessageContent,
+  detectImageMimeType,
+  downloadAndPersistAttachments,
+  parseInboundFeishuEvent,
+  splitFeishuText,
+} from "../plugins/feishu/runtime/message-codec.js";
+import {
+  createAckFrame,
+  createPingFrame,
+  decodeFrame,
+  encodeFrame,
+  FrameFragmentAssembler,
+  getFrameHeader,
+  PBBP2_METHOD_CONTROL,
+  PBBP2_METHOD_DATA,
+} from "../plugins/feishu/runtime/pbbp2.js";
+import {
+  DEFAULT_FEISHU_VOICE_ALERT_PROMPT,
+  evaluateFeishuVoiceAlert,
+} from "../plugins/feishu/runtime/voice-alert.js";
+import { FeishuLongConnection } from "../plugins/feishu/runtime/ws-connection.js";
+import { createEffectScope } from "../runtime/plugins/effect-scope.js";
+import { PluginKernelError } from "../runtime/plugins/errors.js";
+import { PluginHost } from "../runtime/plugins/host.js";
+import type {
+  PluginBackgroundTaskOptions,
+  PluginLlmCompleteRequest,
+  PluginSpeakOptions,
+} from "../runtime/plugins/contracts.js";
+import type { PluginWebSocketConnection } from "../runtime/plugins/shared-types.js";
+import type { Vault } from "../runtime/vault.js";
+
+const TINY_PNG_BYTES = Uint8Array.from(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  ),
+);
+
+function createMemoryVault(): Vault & { dump(): Record<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    get: (key) => map.get(key) ?? null,
+    set: (key, value) => {
+      map.set(key, value);
+    },
+    remove: (key) => {
+      map.delete(key);
+    },
+    dump: () => Object.fromEntries(map.entries()),
+  };
+}
+
+class MockWebSocketConnection implements PluginWebSocketConnection {
+  readonly sentFrames: Array<Uint8Array | string> = [];
+  private readonly incomingQueue: Array<Uint8Array | string | null> = [];
+  private waiters: Array<(value: Uint8Array | string | null) => void> = [];
+  closed = false;
+  closeCode: number | null = null;
+  closeReason: string | null = null;
+
+  pushServerMessage(data: Uint8Array | string | null): void {
+    const waiter = this.waiters.shift();
+    if (waiter) {
+      waiter(data);
+    } else {
+      this.incomingQueue.push(data);
+    }
+  }
+
+  write(data: string | Uint8Array): void {
+    if (this.closed) {
+      throw new Error("MockWebSocketConnection already closed");
+    }
+    this.sentFrames.push(typeof data === "string" ? data : new Uint8Array(data));
+  }
+
+  read(): Promise<string | Uint8Array | null> {
+    if (this.incomingQueue.length > 0) {
+      return Promise.resolve(this.incomingQueue.shift()!);
+    }
+    if (this.closed) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      this.waiters.push(resolve);
+    });
+  }
+
+  close(code?: number | null, reason?: string | null): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.closeCode = code ?? 1000;
+    this.closeReason = reason ?? "closed";
+    while (this.waiters.length > 0) {
+      this.waiters.shift()!(null);
+    }
+  }
+
+  dispose(): void {
+    this.close(1000, "disposed");
+  }
+}
+
+test("pbbp2 encodes/decodes 64-bit bigints, Ping/ACK frames, malformed rejection, and fragments", () => {
+  const incomingPayload = new TextEncoder().encode('{"header":{"event_type":"im.message.receive_v1"}}');
+  const frame = {
+    seqId: 9007199254740995n,
+    logId: 18014398509481989n,
+    service: 33101,
+    method: PBBP2_METHOD_DATA,
+    headers: [
+      { key: "type", value: "event" },
+      { key: "message_id", value: "msg_1" },
+      { key: "sum", value: "1" },
+    ],
+    payloadEncoding: "utf-8",
+    payloadType: "json",
+    payload: incomingPayload,
+    logIdNew: "log_new_abc",
+  };
+
+  const encoded = encodeFrame(frame);
+  const decoded = decodeFrame(encoded);
+  assert.equal(decoded.seqId, 9007199254740995n);
+  assert.equal(decoded.logId, 18014398509481989n);
+  assert.equal(decoded.service, 33101);
+  assert.equal(decoded.method, PBBP2_METHOD_DATA);
+  assert.equal(getFrameHeader(decoded, "type"), "event");
+  assert.equal(decoded.payloadEncoding, "utf-8");
+  assert.equal(decoded.payloadType, "json");
+  assert.equal(decoded.logIdNew, "log_new_abc");
+  assert.deepEqual(decoded.payload, incomingPayload);
+
+  const ping = decodeFrame(encodeFrame(createPingFrame(33101, 42n)));
+  assert.equal(ping.method, PBBP2_METHOD_CONTROL);
+  assert.equal(ping.service, 33101);
+  assert.equal(ping.seqId, 42n);
+  assert.equal(getFrameHeader(ping, "type"), "ping");
+
+  const ack = decodeFrame(encodeFrame(createAckFrame(decoded, 12.6, 200)));
+  assert.equal(ack.seqId, decoded.seqId);
+  assert.equal(ack.logId, decoded.logId);
+  assert.equal(getFrameHeader(ack, "biz_rt"), "13");
+  assert.equal(new TextDecoder().decode(ack.payload), '{"code":200}');
+
+  assert.throws(
+    () => decodeFrame(Uint8Array.from([0x0a, 0x05, 0x41])),
+    (err: any) => err?.stage === "feishu.ws.decode" && err?.code === "ERR_FEISHU_FRAME_DECODE",
+  );
+
+  // Fragment reassembly out-of-order + TTL & capacity eviction
+  let clockMs = 1_000;
+  const assembler = new FrameFragmentAssembler({
+    now: () => clockMs,
+    ttlMs: 500,
+    maxBuckets: 2,
+  });
+  const part1 = new TextEncoder().encode('{"hello":');
+  const part2 = new TextEncoder().encode('"world"}');
+  assert.equal(
+    assembler.push({
+      seqId: 1n,
+      logId: 1n,
+      service: 1,
+      method: 1,
+      headers: [
+        { key: "message_id", value: "frag_1" },
+        { key: "sum", value: "2" },
+        { key: "seq", value: "1" },
+      ],
+      payload: part2,
+    }),
+    null,
+  );
+  const reassembled = assembler.push({
+    seqId: 2n,
+    logId: 1n,
+    service: 1,
+    method: 1,
+    headers: [
+      { key: "message_id", value: "frag_1" },
+      { key: "sum", value: "2" },
+      { key: "seq", value: "0" },
+    ],
+    payload: part1,
+  });
+  assert.equal(new TextDecoder().decode(reassembled!), '{"hello":"world"}');
+
+  // Capacity bound (maxBuckets = 2)
+  for (const id of ["stale_a", "stale_b", "stale_c"]) {
+    assembler.push({
+      seqId: 1n,
+      logId: 1n,
+      service: 1,
+      method: 1,
+      headers: [
+        { key: "message_id", value: id },
+        { key: "sum", value: "2" },
+        { key: "seq", value: "0" },
+      ],
+      payload: part1,
+    });
+  }
+  assert.equal(assembler.size(), 2);
+
+  // TTL eviction
+  clockMs += 1_000;
+  assembler.push({
+    seqId: 1n,
+    logId: 1n,
+    service: 1,
+    method: 1,
+    headers: [
+      { key: "message_id", value: "fresh_d" },
+      { key: "sum", value: "2" },
+      { key: "seq", value: "0" },
+    ],
+    payload: part1,
+  });
+  assert.equal(assembler.size(), 1);
+});
+
+test("FeishuClient caches/refreshes tenant token, hits /callback/ws/endpoint, uploads multipart bytes, and redacts secrets", async () => {
+  let tokenCalls = 0;
+  let sendAttempts = 0;
+  let clockMs = 10_000;
+  const requests: Array<{ url: string; method: string; body?: Uint8Array | string }> = [];
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    requests.push({ url, method, body: init?.body as Uint8Array | string | undefined });
+
+    if (url === "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal") {
+      tokenCalls += 1;
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          tenant_access_token: `t-secret-token-${tokenCalls}`,
+          expire: 7200,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    if (url === "https://open.feishu.cn/callback/ws/endpoint") {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            URL: "wss://msg-frontier.feishu.cn/ws/v2?service_id=7788",
+            ClientConfig: { PingInterval: 60, ReconnectInterval: 5, ReconnectNonce: 2 },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    if (url === "https://open.feishu.cn/open-apis/bot/v3/info") {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          bot: { app_name: "LOOI Assistant", open_id: "ou_bot_001", activate_status: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    if (url.startsWith("https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id")) {
+      sendAttempts += 1;
+      if (sendAttempts === 1) {
+        return new Response(
+          JSON.stringify({ code: 99991663, msg: "token expired" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ code: 0, data: { message_id: "om_out_1", chat_id: "oc_1" } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    if (url === "https://open.feishu.cn/open-apis/im/v1/images") {
+      return new Response(
+        JSON.stringify({ code: 0, data: { image_key: "img_v3_uploaded" } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    if (url === "https://open.feishu.cn/open-apis/im/v1/files") {
+      return new Response(
+        JSON.stringify({ code: 0, data: { file_key: "file_v3_uploaded" } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    if (
+      url ===
+      "https://open.feishu.cn/open-apis/im/v1/messages/om_in_9/resources/img_key_9?type=image"
+    ) {
+      return new Response(TINY_PNG_BYTES, {
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          "content-disposition": 'attachment; filename="shot.png"',
+        },
+      });
+    }
+
+    if (url === "https://open.feishu.cn/open-apis/im/v1/chats?page_size=10") {
+      return new Response(
+        JSON.stringify({
+          code: 230002,
+          msg: "forbidden secret app_secret_987654 and t-secret-token-2",
+        }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  const client = new FeishuClient({
+    appId: "cli_test_app",
+    appSecret: "app_secret_987654",
+    domain: "feishu",
+    fetcher: mockFetch,
+    now: () => clockMs,
+  });
+
+  const wsEndpoint = await client.fetchWsEndpoint();
+  assert.equal(wsEndpoint.serviceId, 7788);
+  assert.equal(wsEndpoint.clientConfig.PingInterval, 60);
+  assert.ok(requests.some((r) => r.url === "https://open.feishu.cn/callback/ws/endpoint"));
+
+  const bot = await client.getBotInfo();
+  assert.equal(bot.appName, "LOOI Assistant");
+  assert.equal(bot.openId, "ou_bot_001");
+  assert.equal(tokenCalls, 1);
+
+  // Send triggers 99991663 once and succeeds after transparent token refresh
+  const sent = await client.sendMessage({
+    receiveId: "oc_1",
+    receiveIdType: "chat_id",
+    msgType: "text",
+    content: JSON.stringify({ text: "hello" }),
+  });
+  assert.equal(sent.messageId, "om_out_1");
+  assert.equal(tokenCalls, 2);
+
+  // Multipart image upload
+  const imgKey = await client.uploadImage(TINY_PNG_BYTES, 'bad"name.png');
+  assert.equal(imgKey, "img_v3_uploaded");
+  const imgReq = requests.find((r) => r.url.endsWith("/im/v1/images"));
+  assert.ok(imgReq?.body instanceof Uint8Array);
+  const imgReqText = new TextDecoder().decode(imgReq!.body as Uint8Array);
+  assert.ok(imgReqText.includes('filename="bad_name.png"'));
+  assert.ok(imgReqText.includes("image_type"));
+
+  // Multipart file upload
+  const fileKey = await client.uploadFile(Uint8Array.from([1, 2, 3]), "report.pdf", "pdf");
+  assert.equal(fileKey, "file_v3_uploaded");
+
+  // Size limit enforcement
+  await assert.rejects(
+    () => client.uploadImage(new Uint8Array(10 * 1024 * 1024 + 1), "huge.png"),
+    (err: any) => err?.code === "ERR_FEISHU_IMAGE_TOO_LARGE",
+  );
+
+  // Download resource via message resource API
+  const downloaded = await client.downloadMessageResource({
+    messageId: "om_in_9",
+    fileKey: "img_key_9",
+    type: "image",
+  });
+  assert.equal(downloaded.fileName, "shot.png");
+  assert.deepEqual(downloaded.bytes, TINY_PNG_BYTES);
+
+  // Error redacts both appSecret and cached token while keeping real API code
+  await assert.rejects(
+    () => client.listChats({ pageSize: 10 }),
+    (err: any) =>
+      err instanceof PluginKernelError &&
+      err.stage === "feishu.api.list_chats" &&
+      err.code === 230002 &&
+      err.message.includes("[redacted]") &&
+      !err.message.includes("app_secret_987654") &&
+      !err.message.includes("t-secret-token-2"),
+  );
+
+  // Direct multipart body helper sanity check
+  const mp = buildMultipartBody(
+    [
+      { name: "a", value: "1" },
+      { name: "b", value: Uint8Array.from([65, 66]), fileName: "ab.bin" },
+    ],
+    "boundary123",
+  );
+  assert.equal(mp.contentType, "multipart/form-data; boundary=boundary123");
+  assert.ok(new TextDecoder().decode(mp.body).includes("--boundary123--"));
+});
+
+test("FeishuLongConnection sends immediate ACK before slow handler, deduplicates, wakes on foreground, and stops on auth error", async (t) => {
+  let wsAttempts = 0;
+  let currentSocket: MockWebSocketConnection | undefined;
+  let authErrorMode = false;
+
+  const client = new FeishuClient({
+    appId: "cli_ws",
+    appSecret: "sec_ws",
+    domain: "feishu",
+    fetcher: (async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/callback/ws/endpoint")) {
+        if (authErrorMode) {
+          return new Response(
+            JSON.stringify({ code: 10014, msg: "invalid AppSecret sec_ws" }),
+            { status: 403, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              URL: "wss://ws.feishu.cn/v2?service_id=42",
+              ClientConfig: { PingInterval: 5, ReconnectInterval: 5, ReconnectNonce: 0 },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const states: string[] = [];
+  const receivedEvents: string[] = [];
+  let releaseHandler!: () => void;
+  const slowGate = new Promise<void>((resolve) => {
+    releaseHandler = resolve;
+  });
+
+  const scope = createEffectScope("plugin:feishu", "feishu");
+  const ws = new FeishuLongConnection({
+    client,
+    scope,
+    connectWebSocket: async () => {
+      wsAttempts += 1;
+      currentSocket = new MockWebSocketConnection();
+      return currentSocket;
+    },
+    onStateChange: (s) => states.push(s),
+    onEvent: async (ev) => {
+      const id = String((ev.header as any)?.event_id ?? "");
+      receivedEvents.push(id);
+      if (id === "ev_1") {
+        await slowGate;
+      }
+    },
+    onError: () => {},
+  });
+  t.after(async () => {
+    await ws.stop();
+    await scope.dispose();
+  });
+
+  ws.start();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ws.getState(), "connected");
+  assert.equal(wsAttempts, 1);
+
+  const eventBytes = new TextEncoder().encode(
+    JSON.stringify({
+      header: { event_id: "ev_1", event_type: "im.message.receive_v1" },
+      event: { message: { message_id: "m1" } },
+    }),
+  );
+  const frame1 = encodeFrame({
+    seqId: 101n,
+    logId: 202n,
+    service: 42,
+    method: PBBP2_METHOD_DATA,
+    headers: [{ key: "type", value: "event" }],
+    payload: eventBytes,
+  });
+
+  // Push slow event: ACK MUST be sent immediately even while onEvent is still awaiting slowGate!
+  currentSocket!.pushServerMessage(frame1);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(currentSocket!.sentFrames.length, 1);
+  const ack = decodeFrame(currentSocket!.sentFrames[0] as Uint8Array);
+  assert.equal(ack.seqId, 101n);
+  assert.equal(new TextDecoder().decode(ack.payload), '{"code":200}');
+  assert.ok(getFrameHeader(ack, "biz_rt") !== undefined);
+
+  // Duplicate event_id should still be ACKed once received by socket, but handler runs once
+  currentSocket!.pushServerMessage(frame1);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(receivedEvents.length, 1);
+  releaseHandler();
+
+  // Drop socket to enter reconnecting backoff, then wake immediately via notifyForegroundActive(true)
+  currentSocket!.close(1006, "network_drop");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(ws.getState(), "reconnecting");
+  ws.notifyForegroundActive(true);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(wsAttempts, 2);
+  assert.equal(ws.getState(), "connected");
+
+  // Deterministic auth error stops reconnecting and moves to "error"
+  authErrorMode = true;
+  currentSocket!.close(1006, "drop_before_auth_fail");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(ws.getState(), "reconnecting");
+  ws.notifyForegroundActive(true);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(ws.getState(), "error");
+  assert.ok(states.includes("error"));
+
+  await ws.stop();
+  await scope.dispose();
+  assert.equal(currentSocket!.closed, true);
+});
+
+test("message-codec parses multimodal Feishu messages, detects @bot, persists attachments, and rotates /new sessions", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-codec-"));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  // Ignore non-user sender
+  assert.equal(
+    parseInboundFeishuEvent({
+      header: { event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_type: "app" },
+        message: { message_id: "m_bot", chat_id: "oc_1", message_type: "text", content: '{"text":"loop"}' },
+      },
+    }),
+    null,
+  );
+
+  // Group @bot stripping + multi-type decoding
+  const groupParsed = parseInboundFeishuEvent(
+    {
+      header: { event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_type: "user", sender_id: { open_id: "ou_alice" } },
+        message: {
+          message_id: "m_grp_1",
+          chat_id: "oc_group",
+          chat_type: "group",
+          message_type: "text",
+          content: JSON.stringify({ text: "@_user_1 帮我看看 @_user_2 的图" }),
+          mentions: [
+            { key: "@_user_1", name: "LOOI", id: { open_id: "ou_bot" } },
+            { key: "@_user_2", name: "Bob", id: { open_id: "ou_bob" } },
+          ],
+        },
+      },
+    },
+    { botOpenId: "ou_bot", botName: "LOOI" },
+  );
+  assert.ok(groupParsed);
+  assert.equal(groupParsed.mentionedBot, true);
+  assert.equal(groupParsed.text, "帮我看看 @Bob 的图");
+
+  // Post + image + file + audio + media + interactive decoding
+  const postDecoded = decodeFeishuMessageContent(
+    "m_post",
+    "post",
+    JSON.stringify({
+      zh_cn: {
+        title: "周报",
+        content: [
+          [
+            { tag: "text", text: "详情见" },
+            { tag: "a", text: "链接", href: "https://feishu.cn" },
+            { tag: "img", image_key: "img_post_1" },
+          ],
+        ],
+      },
+    }),
+  );
+  assert.ok(postDecoded.text.includes("周报"));
+  assert.ok(postDecoded.text.includes("[链接](https://feishu.cn)"));
+  assert.equal(postDecoded.attachments[0]?.fileKey, "img_post_1");
+
+  const cardDecoded = decodeFeishuMessageContent(
+    "m_card",
+    "interactive",
+    JSON.stringify({
+      header: { title: { content: "发布通知" } },
+      elements: [{ tag: "markdown", content: "**上线完成**" }],
+    }),
+  );
+  assert.ok(cardDecoded.text.includes("发布通知"));
+  assert.ok(cardDecoded.text.includes("**上线完成**"));
+
+  // Attachment download + PNG detection + 4-image / 4MiB cap + 50-dir cap
+  const client = new FeishuClient({
+    appId: "cli_1",
+    appSecret: "sec_1",
+    domain: "feishu",
+    fetcher: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/tenant_access_token/internal")) {
+        return new Response(JSON.stringify({ code: 0, tenant_access_token: "tok", expire: 7200 }), {
+          status: 200,
+        });
+      }
+      if (url.includes("img_big")) {
+        return new Response(new Uint8Array(4 * 1024 * 1024 + 16), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        });
+      }
+      return new Response(TINY_PNG_BYTES, {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+    }) as typeof fetch,
+  });
+
+  assert.equal(detectImageMimeType(TINY_PNG_BYTES), "image/png");
+  const downloaded = await downloadAndPersistAttachments(
+    client,
+    [
+      { kind: "image", messageId: "m_att", fileKey: "img_1", downloadType: "image" },
+      { kind: "image", messageId: "m_att", fileKey: "img_2", downloadType: "image" },
+      { kind: "image", messageId: "m_att", fileKey: "img_3", downloadType: "image" },
+      { kind: "image", messageId: "m_att", fileKey: "img_big", downloadType: "image" },
+      { kind: "image", messageId: "m_att", fileKey: "img_4", downloadType: "image" },
+      { kind: "image", messageId: "m_att", fileKey: "img_5", downloadType: "image" },
+      { kind: "file", messageId: "m_att", fileKey: "file_1", fileName: "notes.txt", downloadType: "file" },
+    ],
+    tempDir,
+  );
+  assert.equal(downloaded.length, 7);
+  const imageBlocks = downloaded.filter((d) => Boolean(d.imageBlock));
+  assert.equal(imageBlocks.length, 4); // max 4 images; img_big was skipped
+  assert.ok(fs.existsSync(downloaded[6]!.localPath));
+
+  // Markdown card & chunking & sessionId rotation
+  const cardJson = JSON.parse(buildMarkdownCardContent("**Hi**", "Title"));
+  assert.equal(cardJson.header.title.content, "Title");
+  assert.equal(splitFeishuText("a".repeat(8000), 3500).length, 3);
+  assert.notEqual(chatIdToSessionId("oc_same", 1), chatIdToSessionId("oc_same", 2));
+});
+
+test("voice-alert honors quiet hours, injects custom prompt, calls ai.speak on hit, and degrades cleanly on parse/LLM failures", async () => {
+  let quietHours = true;
+  let llmCalls = 0;
+  let nextLlmOutput = "";
+  let throwLlm = false;
+  let lastSystemPrompt = "";
+  const spoken: PluginSpeakOptions[] = [];
+
+  const mockAi = {
+    isQuietHoursNow: () => quietHours,
+    complete: async (req: PluginLlmCompleteRequest) => {
+      llmCalls += 1;
+      lastSystemPrompt = req.systemPrompt ?? "";
+      if (throwLlm) {
+        throw new PluginKernelError({
+          stage: "ai.complete.model",
+          code: 503,
+          reason: "model overloaded",
+        });
+      }
+      return { text: nextLlmOutput };
+    },
+    speak: async (opts: PluginSpeakOptions) => {
+      spoken.push(opts);
+      return { completed: true };
+    },
+  } as any;
+
+  const baseMsg = {
+    messageId: "m_va_1",
+    chatId: "oc_va",
+    chatType: "p2p" as const,
+    messageType: "text",
+    senderId: "ou_boss",
+    senderType: "user",
+    text: "线上接口 500 报警，立刻排查",
+    mentionedBot: false,
+    attachments: [],
+    createdAt: "2026-11-28T10:00:00.000Z",
+  };
+
+  // Quiet hours skips LLM completely
+  const quietDecision = await evaluateFeishuVoiceAlert({
+    ai: mockAi,
+    config: { enabled: true, prompt: "只提醒故障" },
+    message: baseMsg,
+  });
+  assert.equal(quietDecision.skippedReason, "quiet_hours");
+  assert.equal(llmCalls, 0);
+
+  // Custom prompt notify hit -> calls speak with respectQuietHours: true
+  quietHours = false;
+  nextLlmOutput = '```json\n{"shouldNotify":true,"spokenText":"飞书收到线上报警消息，请及时排查。","reason":"命中故障规则"}\n```';
+  const hitDecision = await evaluateFeishuVoiceAlert({
+    ai: mockAi,
+    config: { enabled: true, prompt: "只提醒故障" },
+    message: baseMsg,
+  });
+  assert.equal(hitDecision.shouldNotify, true);
+  assert.ok(lastSystemPrompt.includes("只提醒故障"));
+  assert.equal(spoken.length, 1);
+  assert.equal(spoken[0]?.respectQuietHours, true);
+  assert.equal(spoken[0]?.capturePolicy, "muted_broadcast");
+
+  // Silent decision -> no speak
+  nextLlmOutput = '{"shouldNotify":false,"spokenText":"","reason":"普通寒暄"}';
+  const silentDecision = await evaluateFeishuVoiceAlert({
+    ai: mockAi,
+    config: { enabled: true, prompt: DEFAULT_FEISHU_VOICE_ALERT_PROMPT },
+    message: { ...baseMsg, text: "收到谢谢" },
+  });
+  assert.equal(silentDecision.shouldNotify, false);
+  assert.equal(spoken.length, 1);
+
+  // Invalid JSON -> diagnostic parse_error
+  nextLlmOutput = "not json";
+  const badJsonDecision = await evaluateFeishuVoiceAlert({
+    ai: mockAi,
+    config: { enabled: true, prompt: "" },
+    message: baseMsg,
+  });
+  assert.equal(badJsonDecision.skippedReason, "parse_error");
+
+  // LLM failure -> diagnostic llm_error preserving stage/code
+  throwLlm = true;
+  const errDecision = await evaluateFeishuVoiceAlert({
+    ai: mockAi,
+    config: { enabled: true, prompt: "" },
+    message: baseMsg,
+  });
+  assert.equal(errDecision.skippedReason, "llm_error");
+  assert.ok(errDecision.reason.includes("ai.complete.model"));
+  assert.ok(errDecision.reason.includes("503"));
+});
+
+test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/group/@bot routing, ask-approval, dual-loop tools, and DAG service", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-e2e-"));
+  const db = new DatabaseSync(":memory:");
+  const vault = createMemoryVault();
+
+  let wsSocket: MockWebSocketConnection | undefined;
+  let wsEndpointCalls = 0;
+  let globalApprovalMode: "ask" | "local_auto" | "yolo" = "local_auto";
+  const sentOutbound: Array<{ url: string; body: any }> = [];
+  const botRuns: Array<{ prompt: string; options?: PluginBackgroundTaskOptions }> = [];
+  const spokenAlerts: PluginSpeakOptions[] = [];
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/tenant_access_token/internal")) {
+      return new Response(
+        JSON.stringify({ code: 0, tenant_access_token: "t-e2e-secret", expire: 7200 }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/bot/v3/info")) {
+      return new Response(
+        JSON.stringify({ code: 0, bot: { app_name: "LOOI Bot", open_id: "ou_looi_bot" } }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/callback/ws/endpoint")) {
+      wsEndpointCalls += 1;
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: { URL: "wss://ws.feishu.cn/v2?service_id=99", ClientConfig: { PingInterval: 120 } },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/resources/img_user_1")) {
+      return new Response(TINY_PNG_BYTES, { status: 200, headers: { "content-type": "image/png" } });
+    }
+    if (url.endsWith("/im/v1/images")) {
+      return new Response(JSON.stringify({ code: 0, data: { image_key: "img_up_1" } }), { status: 200 });
+    }
+    if (url.endsWith("/im/v1/files")) {
+      return new Response(JSON.stringify({ code: 0, data: { file_key: "file_up_1" } }), { status: 200 });
+    }
+    if (url.includes("/im/v1/chats")) {
+      return new Response(
+        JSON.stringify({ code: 0, data: { items: [{ chat_id: "oc_team", name: "研发群", chat_type: "group" }], has_more: false } }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/im/v1/messages?")) {
+      if (init?.method === "POST") {
+        sentOutbound.push({ url, body: JSON.parse(String(init.body)) });
+        return new Response(
+          JSON.stringify({ code: 0, data: { message_id: `om_send_${sentOutbound.length}`, chat_id: "oc_team" } }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            items: [
+              {
+                message_id: "om_hist_1",
+                chat_id: "oc_team",
+                msg_type: "image",
+                create_time: "1732780800",
+                sender: { id: "ou_u1", sender_type: "user" },
+                body: { content: JSON.stringify({ image_key: "img_user_1" }) },
+              },
+            ],
+            has_more: false,
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/reply")) {
+      sentOutbound.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+      return new Response(
+        JSON.stringify({ code: 0, data: { message_id: `om_reply_${sentOutbound.length}`, chat_id: "oc_p2p" } }),
+        { status: 200 },
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  let consumerService: any;
+  const consumerPlugin = {
+    manifest: {
+      id: "feishu-consumer",
+      version: "1.0.0",
+      minHostApiVersion: 2,
+      category: "utilities" as const,
+      icon: "wrench",
+      name: { "zh-CN": "Consumer", "en-US": "Consumer" },
+      summary: { "zh-CN": "Consumer", "en-US": "Consumer" },
+      author: { name: "Test" },
+      permissions: [] as const,
+      activation: "startup" as const,
+      dependencies: [{ service: "connector.feishu" as const, versionRange: "^1.0.0" }],
+    },
+    initialState: () => ({}),
+    create: (ctx: any) => ({
+      start: async () => {
+        consumerService = ctx.services.get("connector.feishu");
+      },
+    }),
+  };
+
+  const host = new PluginHost(db, [feishuDefinition({ fetcher: mockFetch }), consumerPlugin], {
+    vault,
+    connectWebSocket: async () => {
+      wsSocket = new MockWebSocketConnection();
+      return wsSocket;
+    },
+    resolvePluginPaths: (id) => ({
+      dataDir: path.join(tempDir, id),
+      cacheDir: path.join(tempDir, id, "cache"),
+    }),
+    aiBridge: {
+      isQuietHoursNow: () => false,
+      complete: async ({ request }) => ({
+        text: request.prompt.includes("紧急")
+          ? JSON.stringify({ shouldNotify: true, spokenText: "飞书群里有人发了紧急消息。", reason: "紧急" })
+          : JSON.stringify({ shouldNotify: false, spokenText: "", reason: "日常对话" }),
+      }),
+      speak: async (opts) => {
+        spokenAlerts.push(opts);
+        return { completed: true };
+      },
+      runBackgroundTask: async ({ prompt, options }) => {
+        botRuns.push({ prompt, options });
+        if (globalApprovalMode === "ask") {
+          return {
+            sessionId: options?.sessionId ?? "s",
+            answer: "我想执行操作但被拦截了",
+            blockedApprovals: [{ toolName: "bash", operation: "bash", reason: "Global approvalMode=ask" }],
+          };
+        }
+        return {
+          sessionId: options?.sessionId ?? "s",
+          answer: "已收到图片并分析完成",
+        };
+      },
+    },
+  });
+  t.after(async () => {
+    await host.close();
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  await host.startStartupPlugins();
+  // 1. Cold boot unconfigured: 0 network calls, 0 errors
+  const coldSnap = host.snapshot("feishu");
+  assert.equal((coldSnap.state as any).connectionState, "unconfigured");
+  assert.equal(coldSnap.lastError, undefined);
+  assert.equal(wsEndpointCalls, 0);
+
+  // 2. Save credentials -> stored in vault (plugin.feishu) ONLY, never in SQLite or state
+  await host.sendCommand("feishu", {
+    type: "save_credentials",
+    domain: "feishu",
+    appId: "cli_live_1",
+    appSecret: "super_secret_feishu_xyz",
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  const connSnap = host.snapshot("feishu");
+  assert.equal((connSnap.state as any).connectionState, "connected");
+  assert.equal((connSnap.state as any).hasAppSecret, true);
+  assert.equal((connSnap.state as any).botName, "LOOI Bot");
+  assert.ok(!JSON.stringify(connSnap).includes("super_secret_feishu_xyz"));
+  assert.ok(vault.dump()["plugin.feishu"]?.includes("super_secret_feishu_xyz"));
+  const kvRows = db.prepare("SELECT value FROM plugin_kv_storage").all() as Array<{ value: string }>;
+  assert.ok(kvRows.every((r) => !r.value.includes("super_secret_feishu_xyz")));
+
+  // Helper to push a Feishu event into the live WebSocket
+  const pushEvent = async (eventObj: Record<string, unknown>) => {
+    wsSocket!.pushServerMessage(
+      encodeFrame({
+        seqId: BigInt(sentOutbound.length + 1),
+        logId: 1n,
+        service: 99,
+        method: PBBP2_METHOD_DATA,
+        headers: [{ key: "type", value: "event" }],
+        payload: new TextEncoder().encode(JSON.stringify(eventObj)),
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 50));
+  };
+
+  // 3. P2P multimodal image drives BOT + multi-turn sessionId reuse + /new rotation
+  await pushEvent({
+    header: { event_id: "e_p2p_1", event_type: "im.message.receive_v1" },
+    event: {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_user" } },
+      message: {
+        message_id: "om_p2p_1",
+        chat_id: "oc_p2p_1",
+        chat_type: "p2p",
+        message_type: "post",
+        content: JSON.stringify({
+          zh_cn: { content: [[{ tag: "text", text: "看看" }, { tag: "img", image_key: "img_user_1" }]] },
+        }),
+      },
+    },
+  });
+  assert.equal(botRuns.length, 1);
+  assert.equal(botRuns[0]?.options?.images?.length, 1);
+  const firstSession = botRuns[0]?.options?.sessionId;
+  assert.ok(firstSession?.endsWith("_s1"));
+  assert.ok(sentOutbound.some((s) => s.url.includes("om_p2p_1/reply")));
+
+  // Follow-up in same p2p reuses same sessionId
+  await pushEvent({
+    header: { event_id: "e_p2p_2", event_type: "im.message.receive_v1" },
+    event: {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_user" } },
+      message: {
+        message_id: "om_p2p_2",
+        chat_id: "oc_p2p_1",
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text: "继续刚才的话题" }),
+      },
+    },
+  });
+  assert.equal(botRuns.length, 2);
+  assert.equal(botRuns[1]?.options?.sessionId, firstSession);
+
+  // /new resets session sequence without calling LLM
+  await pushEvent({
+    header: { event_id: "e_p2p_new", event_type: "im.message.receive_v1" },
+    event: {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_user" } },
+      message: {
+        message_id: "om_p2p_new",
+        chat_id: "oc_p2p_1",
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text: "/new" }),
+      },
+    },
+  });
+  assert.equal(botRuns.length, 2);
+
+  await pushEvent({
+    header: { event_id: "e_p2p_3", event_type: "im.message.receive_v1" },
+    event: {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_user" } },
+      message: {
+        message_id: "om_p2p_3",
+        chat_id: "oc_p2p_1",
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text: "新会话你好" }),
+      },
+    },
+  });
+  assert.equal(botRuns.length, 3);
+  assert.ok(botRuns[2]?.options?.sessionId?.endsWith("_s2"));
+
+  // 4. Group non-@bot triggers voice alert on urgent text, NOT BOT
+  await pushEvent({
+    header: { event_id: "e_grp_plain", event_type: "im.message.receive_v1" },
+    event: {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_colleague" } },
+      message: {
+        message_id: "om_grp_plain",
+        chat_id: "oc_team",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "紧急：测试服挂了" }),
+      },
+    },
+  });
+  assert.equal(botRuns.length, 3);
+  assert.equal(spokenAlerts.length, 1);
+
+  // 5. Group @bot drives BOT under global ask mode -> explains approval block
+  globalApprovalMode = "ask";
+  await pushEvent({
+    header: { event_id: "e_grp_at", event_type: "im.message.receive_v1" },
+    event: {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_colleague" } },
+      message: {
+        message_id: "om_grp_at",
+        chat_id: "oc_team",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "@_user_1 帮我部署" }),
+        mentions: [{ key: "@_user_1", name: "LOOI Bot", id: { open_id: "ou_looi_bot" } }],
+      },
+    },
+  });
+  assert.equal(botRuns.length, 4);
+  const lastReplyBody = JSON.stringify(sentOutbound[sentOutbound.length - 1]);
+  assert.ok(lastReplyBody.includes("任务审批模式"));
+
+  // 6. Dual-loop tools + interceptToolCall + upload image/file + DAG service
+  const contrib = host.contribution({
+    taskId: "t_1",
+    workspaceRoot: tempDir,
+    approvalMode: "local_auto",
+    commandTimeoutMs: 5000,
+  });
+  const sendTool = contrib.tools.find((tool) => tool.name === "feishu_send_message")!;
+  const listMsgsTool = contrib.tools.find((tool) => tool.name === "feishu_list_messages")!;
+  assert.ok(contrib.skillPaths.some((p) => fs.existsSync(p)));
+  assert.equal(host.ai.voiceTools().filter((v) => v.name.startsWith("feishu_")).length, 4);
+
+  const imgLocal = path.join(tempDir, "out.png");
+  fs.writeFileSync(imgLocal, TINY_PNG_BYTES);
+  const sendRes: any = await sendTool.execute(
+    "call_1",
+    { receiveId: "oc_team", markdown: "结果如下", imagePath: imgLocal },
+    new AbortController().signal,
+  );
+  assert.equal(sendRes.isError, false);
+  assert.ok(sentOutbound.some((s) => s.body.msg_type === "image"));
+
+  const listRes: any = await listMsgsTool.execute(
+    "call_2",
+    { chatId: "oc_team", downloadResources: true },
+    new AbortController().signal,
+  );
+  assert.equal(listRes.isError, false);
+  assert.ok(fs.existsSync(listRes.details.items[0].attachmentPaths[0]));
+
+  const inboxRes: any = await listMsgsTool.execute(
+    "call_3",
+    { chatId: "oc_team", source: "inbox" },
+    new AbortController().signal,
+  );
+  assert.equal(inboxRes.details.source, "inbox");
+  assert.ok(inboxRes.details.items.length >= 2);
+
+  const guardAsk = await host.ai.evaluateToolCall({
+    channel: "voice",
+    toolName: "feishu_send_message",
+    approvalMode: "ask",
+    arguments: { receiveId: "oc_team", text: "hi" },
+  });
+  assert.equal(guardAsk?.decision, "ask");
+
+  const guardCheckOnly = await host.ai.evaluateToolCall({
+    channel: "task",
+    toolName: "feishu_send_message",
+    approvalMode: "yolo",
+    arguments: { receiveId: "oc_team", text: "hi" },
+    scheduleExecutionPolicy: "check_only",
+  });
+  assert.equal(guardCheckOnly?.decision, "deny");
+  assert.equal(guardCheckOnly?.code, "ERR_FEISHU_CHECK_ONLY_DENIED");
+
+  assert.ok(consumerService);
+  assert.equal(consumerService.isConnected(), true);
+  const chats = await consumerService.listChats({ pageSize: 5 });
+  assert.equal(chats.items[0]?.chatId, "oc_team");
+
+  const clearedState = await host.sendCommand("feishu", { type: "clear_credentials" });
+  assert.equal((clearedState as any).connectionState, "unconfigured");
+  assert.equal((clearedState as any).hasAppSecret, false);
+  assert.equal(vault.dump()["plugin.feishu"], undefined);
+
+  await host.close();
+  assert.equal(wsSocket!.closed, true);
+});

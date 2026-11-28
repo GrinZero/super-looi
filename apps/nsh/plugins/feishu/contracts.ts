@@ -1,0 +1,127 @@
+export type FeishuDomain = "feishu" | "lark";
+
+export type FeishuReceiveIdType = "chat_id" | "open_id" | "user_id" | "email";
+
+export type FeishuConnectionState =
+  | "unconfigured"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "stopped"
+  | "error";
+
+export interface FeishuVoiceAlertConfig {
+  enabled: boolean;
+  prompt: string;
+}
+
+export interface FeishuVoiceAlertDecision {
+  messageId: string;
+  chatId: string;
+  senderLabel: string;
+  decidedAt: string;
+  shouldNotify: boolean;
+  spokenText?: string;
+  reason: string;
+  skippedReason?: "quiet_hours" | "disabled" | "parse_error" | "llm_error";
+}
+
+export interface FeishuRecentMessage {
+  messageId: string;
+  chatId: string;
+  chatType: "p2p" | "group" | "unknown";
+  messageType: string;
+  senderId: string;
+  text: string;
+  createdAt: string;
+  direction: "inbound" | "outbound";
+  mentionedBot?: boolean;
+  handledByBot?: boolean;
+  attachmentPaths?: string[];
+}
+
+export interface FeishuPluginState {
+  domain: FeishuDomain;
+  appId: string;
+  hasAppSecret: boolean;
+  connectionState: FeishuConnectionState;
+  botName?: string;
+  botOpenId?: string;
+  connectedAt?: string;
+  lastEventAt?: string;
+  pendingBotTasks: number;
+  voiceAlert: FeishuVoiceAlertConfig;
+  lastVoiceAlertDecision?: FeishuVoiceAlertDecision;
+  recentMessages: FeishuRecentMessage[];
+  lastTestResult?: {
+    ok: boolean;
+    at: string;
+    message: string;
+  };
+}
+
+export type FeishuPluginCommand =
+  | {
+      type: "save_credentials";
+      domain: FeishuDomain;
+      appId: string;
+      appSecret?: string;
+    }
+  | {
+      type: "clear_credentials";
+    }
+  | {
+      type: "test_connection";
+    }
+  | {
+      type: "reconnect";
+    }
+  | {
+      type: "save_voice_alert";
+      enabled: boolean;
+      prompt: string;
+    }
+  | {
+      type: "reset_voice_alert_prompt";
+    }
+  | {
+      type: "send_test_message";
+      receiveId: string;
+      receiveIdType?: FeishuReceiveIdType;
+      text: string;
+    };
+
+export interface FeishuChatSummary {
+  chatId: string;
+  name: string;
+  description?: string;
+  chatMode?: string;
+  chatType?: string;
+  external?: boolean;
+  ownerId?: string;
+}
+
+export interface FeishuConnectorService {
+  isConnected(): boolean;
+  listChats(options?: {
+    pageSize?: number;
+    pageToken?: string;
+  }): Promise<{
+    items: FeishuChatSummary[];
+    pageToken?: string;
+    hasMore: boolean;
+  }>;
+  sendMessage(input: {
+    receiveId?: string;
+    receiveIdType?: FeishuReceiveIdType;
+    replyToMessageId?: string;
+    text?: string;
+    markdown?: string;
+    imagePath?: string;
+    filePath?: string;
+    title?: string;
+  }): Promise<{
+    messageId: string;
+    chatId?: string;
+  }>;
+}
