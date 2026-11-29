@@ -25,7 +25,8 @@ test("camera fullscreen works in landscape light/dark and reducedMotion, survive
     expect(app.texts()).toContain("1920 × 1080");
 
     await app.press("id:home-camera-audio");
-    expect(app.texts()).toContain("关闭声音");
+    expect(app.shows("label:关闭声音")).toBe(true);
+    expect(app.texts().includes("关闭声音")).toBe(false);
 
     // Open fullscreen viewer by tapping the video trigger.
     await app.press("id:home-camera-fullscreen-trigger");
@@ -37,9 +38,11 @@ test("camera fullscreen works in landscape light/dark and reducedMotion, survive
     expect(app.texts()).toContain("Camera");
     expect(app.texts().some((txt) => txt.includes("1920 × 1080"))).toBe(true);
 
-    expect(app.texts()).toContain("关闭声音");
+    expect(app.shows("label:关闭声音")).toBe(true);
+    expect(app.texts().includes("关闭声音")).toBe(false);
     await app.press("id:home-camera-fullscreen-audio");
-    expect(app.texts()).toContain("打开声音");
+    expect(app.shows("label:打开声音")).toBe(true);
+    expect(app.texts().includes("重新连接")).toBe(false);
 
     // Trigger fullscreen retry and PTZ directional control.
     await app.press("id:home-camera-fullscreen-retry");
@@ -92,7 +95,7 @@ test("camera fullscreen adapts to English compact landscape, disables PTZ when c
 
   await app.press("id:home-camera-fullscreen-trigger");
   await app.waitFor("id:home-camera-fullscreen-video");
-  // Compact width (<520) hides button text labels while keeping accessible icon controls.
+  // Icon controls retain accessible labels in compact landscape.
   expect(app.shows("id:home-camera-fullscreen-close")).toBe(true);
   expect(app.shows("label:Exit fullscreen")).toBe(true);
   expect(app.shows("label:Reconnect")).toBe(true);

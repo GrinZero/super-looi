@@ -15,7 +15,7 @@ import { Button, Dialog } from "nsh/base";
 import { t, translateMessage } from "../i18n";
 import type { createAppStore } from "../store";
 import { CameraVideo, type CameraVideoState } from "./CameraVideo";
-import { ActionButton, LoadingIndicator } from "./Controls";
+import { LoadingIndicator } from "./Controls";
 import { ActionIcon, ApplianceIcon } from "./HomeIcons";
 
 export interface CameraMonitorProps {
@@ -55,6 +55,26 @@ function audioLabel(playback: HomeCameraPlayback) {
   if (playback.audio === "waiting") return t("cameraCancelAudio");
   return t(playback.audio === "playing" ? "cameraMuteAudio" : "cameraEnableAudio");
 }
+
+function CameraAudioIcon(props: { playback: HomeCameraPlayback; stage?: boolean }) {
+  const tone = () => props.stage ? "stageFg" : "foreground";
+  return (
+    <View>
+      <If when={props.playback.audio === "waiting"}>
+        <ActionIcon name="stop" tone={tone()} size={20} />
+      </If>
+      <If when={props.playback.audio === "playing"}>
+        <ActionIcon name="sound_on" tone={tone()} size={20} />
+      </If>
+      <If when={props.playback.audio !== "waiting" && props.playback.audio !== "playing"}>
+        <ActionIcon name="sound_off" tone={tone()} size={20} />
+      </If>
+    </View>
+  );
+}
+
+const inlineIconButtonClass =
+  "w-11 h-11 shrink-0 rounded-full border border-border bg-card items-center justify-center active:opacity-70 disabled:opacity-35 focus-visible:ring-2 focus-visible:ring-ring";
 
 function resolveStatusDotClass(playback: HomeCameraPlayback): string {
   if (playback.phase === "playing" && !playback.buffering) {
@@ -159,7 +179,6 @@ function CameraFullscreenContent(props: {
   onClose: () => void;
 }) {
   const modalInsets = safeAreaInsets();
-  const compactControls = () => windowSize().width < 520;
 
   const statusLine = () => {
     const pb = props.playback();
@@ -178,7 +197,7 @@ function CameraFullscreenContent(props: {
   };
 
   const hudActionButtonClass =
-    "min-h-11 min-w-11 px-3.5 rounded-full bg-glass-bg border border-stage-pill-border flex-row items-center justify-center gap-1.5 hover:bg-elevated-glass transition duration-150 active:scale-[0.95] motion-reduce:active:scale-100 focus-visible:border-stage-pill-fg focus-visible:ring-2 focus-visible:ring-eye-core";
+    "w-11 h-11 shrink-0 rounded-full bg-glass-bg border border-stage-pill-border flex-row items-center justify-center disabled:opacity-35 hover:bg-elevated-glass transition duration-150 active:scale-[0.95] motion-reduce:active:scale-100 focus-visible:border-stage-pill-fg focus-visible:ring-2 focus-visible:ring-eye-core";
 
   return (
     <View class="flex-1 w-full h-full relative bg-stage-bg">
@@ -239,12 +258,9 @@ function CameraFullscreenContent(props: {
               accessibilityLabel={t("cameraReconnect")}
               hitSlop={4}
               onPress={() => props.onRetry()}
-              class="min-h-11 px-4 rounded-full bg-eye-core flex-row items-center justify-center gap-1.5 transition duration-150 active:scale-[0.95] motion-reduce:active:scale-100 focus-visible:ring-2 focus-visible:ring-stage-pill-fg"
+              class="w-11 h-11 rounded-full bg-eye-core items-center justify-center transition duration-150 active:scale-[0.95] motion-reduce:active:scale-100 focus-visible:ring-2 focus-visible:ring-stage-pill-fg"
             >
               <ActionIcon name="refresh" tone="stageBg" size={16} />
-              <Text class="text-stage-bg text-sm font-semibold">
-                {t("cameraReconnect")}
-              </Text>
             </Button>
           </View>
         </View>
@@ -307,7 +323,7 @@ function CameraFullscreenContent(props: {
               onPress={props.onToggleAudio}
               class={hudActionButtonClass}
             >
-              <Text class="text-stage-fg text-xs font-semibold">{audioLabel(props.playback())}</Text>
+              <CameraAudioIcon playback={props.playback()} stage />
             </Button>
             <Button
               testID="home-camera-fullscreen-retry"
@@ -317,11 +333,6 @@ function CameraFullscreenContent(props: {
               class={hudActionButtonClass}
             >
               <ActionIcon name="refresh" tone="stageFg" size={16} />
-              <If when={!compactControls()}>
-                <Text class="text-stage-fg text-xs font-semibold">
-                  {t("cameraReconnect")}
-                </Text>
-              </If>
             </Button>
 
             <Button
@@ -332,11 +343,6 @@ function CameraFullscreenContent(props: {
               class={hudActionButtonClass}
             >
               <ActionIcon name="minimize" tone="stageFg" size={16} />
-              <If when={!compactControls()}>
-                <Text class="text-stage-fg text-xs font-semibold">
-                  {t("cameraExitFullscreen")}
-                </Text>
-              </If>
             </Button>
           </View>
         </View>
@@ -613,19 +619,26 @@ export function CameraMonitor(props: CameraMonitorProps) {
             </Text>
           </If>
         </View>
-        <ActionButton
-          testID="home-camera-audio"
-          label={audioLabel(playback())}
-          kind="quiet"
-          disabled={!playback().frames}
-          onPress={() => props.store.toggleHomeCameraAudio()}
-        />
-        <ActionButton
-          testID="home-camera-retry"
-          label={t("cameraReconnect")}
-          kind="quiet"
-          onPress={() => handleRetry()}
-        />
+        <View class="flex-row items-center gap-2 shrink-0">
+          <Button
+            testID="home-camera-audio"
+            accessibilityLabel={audioLabel(playback())}
+            selected={playback().audio === "playing"}
+            disabled={!playback().frames}
+            class={inlineIconButtonClass}
+            onPress={() => props.store.toggleHomeCameraAudio()}
+          >
+            <CameraAudioIcon playback={playback()} />
+          </Button>
+          <Button
+            testID="home-camera-retry"
+            accessibilityLabel={t("cameraReconnect")}
+            class={inlineIconButtonClass}
+            onPress={handleRetry}
+          >
+            <ActionIcon name="refresh" size={20} />
+          </Button>
+        </View>
       </View>
 
       <Dialog

@@ -13,16 +13,18 @@ export type ActionIconName =
   | "dry"
   | "locate"
   | "dispense"
+  | "sound_on"
+  | "sound_off"
   | "refresh"
   | "scan"
   | "new_chat"
   | "back"
-  | "edit"
-  | "check"
   | "pencil"
   | "trash"
   | "copy"
   | "close"
+  | "edit"
+  | "check"
   | "swap"
   | "move_left"
   | "move_right"
@@ -257,6 +259,33 @@ export function ActionIcon(props: {
             cx.stroke();
             break;
           }
+          case "sound_on":
+          case "sound_off": {
+            cx.beginPath();
+            cx.moveTo(3, 9);
+            cx.lineTo(7, 9);
+            cx.lineTo(12, 5);
+            cx.lineTo(12, 19);
+            cx.lineTo(7, 15);
+            cx.lineTo(3, 15);
+            cx.closePath();
+            cx.stroke();
+            if (props.name === "sound_on") {
+              for (const radius of [5, 9]) {
+                cx.beginPath();
+                cx.arc(12, 12, radius, -Math.PI / 4, Math.PI / 4);
+                cx.stroke();
+              }
+            } else {
+              cx.beginPath();
+              cx.moveTo(16, 10);
+              cx.lineTo(21, 15);
+              cx.moveTo(21, 10);
+              cx.lineTo(16, 15);
+              cx.stroke();
+            }
+            break;
+          }
           case "refresh": {
             cx.beginPath();
             cx.arc(12, 12, 7, Math.PI / 6, Math.PI * 1.75, false);
@@ -308,35 +337,6 @@ export function ActionIcon(props: {
             cx.stroke();
             break;
           }
-          case "edit": {
-            // 4 Bento grid squares
-            cx.beginPath();
-            cx.roundRect(4, 4, 6.8, 6.8, 1.5);
-            cx.roundRect(13.2, 4, 6.8, 6.8, 1.5);
-            cx.roundRect(4, 13.2, 6.8, 6.8, 1.5);
-            cx.roundRect(13.2, 13.2, 6.8, 6.8, 1.5);
-            cx.stroke();
-            break;
-          }
-          case "check": {
-            cx.beginPath();
-            cx.moveTo(5, 12.5);
-            cx.lineTo(9.8, 17.2);
-            cx.lineTo(19, 7);
-            cx.stroke();
-            break;
-          }
-          case "swap": {
-            cx.beginPath();
-            cx.moveTo(6, 8.5);
-            cx.lineTo(18, 8.5);
-            cx.moveTo(14.5, 5.2);
-            cx.lineTo(18, 8.5);
-            cx.lineTo(14.5, 11.8);
-            cx.moveTo(18, 15.5);
-            cx.lineTo(6, 15.5);
-            cx.moveTo(9.5, 12.2);
-            cx.lineTo(6, 15.5);
           case "pencil": {
             cx.beginPath();
             cx.moveTo(4, 20);
@@ -392,6 +392,35 @@ export function ActionIcon(props: {
             cx.stroke();
             break;
           }
+          case "edit": {
+            // 4 Bento grid squares
+            cx.beginPath();
+            cx.roundRect(4, 4, 6.8, 6.8, 1.5);
+            cx.roundRect(13.2, 4, 6.8, 6.8, 1.5);
+            cx.roundRect(4, 13.2, 6.8, 6.8, 1.5);
+            cx.roundRect(13.2, 13.2, 6.8, 6.8, 1.5);
+            cx.stroke();
+            break;
+          }
+          case "check": {
+            cx.beginPath();
+            cx.moveTo(5, 12.5);
+            cx.lineTo(9.8, 17.2);
+            cx.lineTo(19, 7);
+            cx.stroke();
+            break;
+          }
+          case "swap": {
+            cx.beginPath();
+            cx.moveTo(6, 8.5);
+            cx.lineTo(18, 8.5);
+            cx.moveTo(14.5, 5.2);
+            cx.lineTo(18, 8.5);
+            cx.lineTo(14.5, 11.8);
+            cx.moveTo(18, 15.5);
+            cx.lineTo(6, 15.5);
+            cx.moveTo(9.5, 12.2);
+            cx.lineTo(6, 15.5);
             cx.lineTo(9.5, 18.8);
             cx.stroke();
             break;
