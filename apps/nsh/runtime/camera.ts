@@ -26,6 +26,8 @@ export interface NativeCamera {
   cancelLogin(): void;
   logout(): Promise<void>;
   openPreview(did: string): Promise<string>;
+  setPreviewAudio(sessionId: string, enabled: boolean): void;
+  previewAudioState(sessionId: string): string;
   closePreview(sessionId: string): void;
   panTilt(did: string, direction: CameraPtzDirection): Promise<void>;
   beginCapture(did: string): string;

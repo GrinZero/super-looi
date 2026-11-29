@@ -1,5 +1,9 @@
 # 当前待办
 
+## 米家摄像头现场声音
+
+- [ ] 在横屏真机连接米家摄像头，分别通过局域网和中继打开现场声音，确认能听见现场说话，切换全屏后声音连续，关闭或退出预览后立即静音。
+
 ## 飞书连接器插件真机横屏验收
 
 依据 [飞书连接器方案](docs/plans/feishu-connector-plugin-plan.md) 与 [飞书一键扫码绑定方案](docs/plans/feishu-one-click-binding-plan.md)。

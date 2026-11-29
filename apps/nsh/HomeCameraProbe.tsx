@@ -22,6 +22,7 @@ function Probe() {
     width?: number;
     height?: number;
     frames?: number;
+    audio?: "off" | "playing";
     error?: string;
   }>({
     phase: "loading",
@@ -162,6 +163,9 @@ function Probe() {
     homeRefreshing: () => false,
     homeConnection: () => undefined,
     homeCamera: () => cameraState(),
+    toggleHomeCameraAudio: () => cameraState.update(state => ({
+      ...state, audio: state.audio === "playing" ? "off" : "playing",
+    })),
     homeCameraPtzBusy: () => ptzBusy(),
     retryHomeCamera: () => retryCount.update((n) => n + 1),
     panTiltHomeCamera: async (

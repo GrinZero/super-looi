@@ -24,6 +24,9 @@ test("camera fullscreen works in landscape light/dark and reducedMotion, survive
     await app.press("Set playing");
     expect(app.texts()).toContain("1920 × 1080");
 
+    await app.press("id:home-camera-audio");
+    expect(app.texts()).toContain("关闭声音");
+
     // Open fullscreen viewer by tapping the video trigger.
     await app.press("id:home-camera-fullscreen-trigger");
     await app.waitFor("id:home-camera-fullscreen-video");
@@ -33,6 +36,10 @@ test("camera fullscreen works in landscape light/dark and reducedMotion, survive
     expect(app.shows("id:home-camera-fullscreen-retry")).toBe(true);
     expect(app.texts()).toContain("Camera");
     expect(app.texts().some((txt) => txt.includes("1920 × 1080"))).toBe(true);
+
+    expect(app.texts()).toContain("关闭声音");
+    await app.press("id:home-camera-fullscreen-audio");
+    expect(app.texts()).toContain("打开声音");
 
     // Trigger fullscreen retry and PTZ directional control.
     await app.press("id:home-camera-fullscreen-retry");

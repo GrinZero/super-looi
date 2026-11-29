@@ -640,6 +640,8 @@ export function createAppStore() {
     requestedAt?: number;
     preparedAt?: number;
     progressAt?: number;
+    audio?: "off" | "waiting" | "playing";
+    audioError?: string;
     firstTimestampMs?: number;
     frames?: number;
   }>({ phase: "idle", sessionId: null, seconds: 0, buffering: false });
@@ -2404,6 +2406,17 @@ export function createAppStore() {
     },
     homeCamera: () => homeCamera(),
     homeCameraPtzBusy: () => homeCameraPtzBusy(),
+    toggleHomeCameraAudio() {
+      const { sessionId, audio } = homeCamera();
+      if (!sessionId || !cameraHost) return;
+      const enabled = audio !== "waiting" && audio !== "playing";
+      try {
+        cameraHost.setPreviewAudio(sessionId, enabled);
+        homeCamera.update(state => ({ ...state, audio: enabled ? "waiting" : "off", audioError: undefined }));
+      } catch (error) {
+        homeCamera.update(state => ({ ...state, audio: "off", audioError: String(error) }));
+      }
+    },
     retryHomeCamera() {
       cameraRetry.update((value) => value + 1);
     },
@@ -2432,10 +2445,13 @@ export function createAppStore() {
         homeCamera.set({ phase: "error", sessionId: null, seconds: 0, buffering: false, error: event.failure ?? "camera_session_closed" });
         return;
       }
+      const audioState = cameraHost?.previewAudioState(event.sessionId) ?? "off";
+      const audio = audioState === "waiting" || audioState === "playing" ? audioState : "off";
+      const audioError = audioState === audio ? undefined : audioState;
       homeCamera.update(state => {
         const progress = event.frames > (state.frames ?? 0);
         const firstTimestampMs = state.firstTimestampMs ?? (event.frames > 0 ? event.timestampMs : undefined);
-        return { ...state, width:event.width, height:event.height, frames:event.frames, firstTimestampMs,
+        return { ...state, audio, audioError, width:event.width, height:event.height, frames:event.frames, firstTimestampMs,
           seconds:firstTimestampMs === undefined ? 0 : Math.max(0,(event.timestampMs-firstTimestampMs)/1000),
           phase:event.displayed === true ? "playing" : event.frames > 0 ? "prepared" : "loading",
           buffering:event.frames > 0 && !progress && Date.now()-(state.progressAt ?? Date.now()) > 2000,

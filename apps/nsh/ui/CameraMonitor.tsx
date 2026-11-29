@@ -51,6 +51,11 @@ function resolvePlaybackStatusLabel(
   }
 }
 
+function audioLabel(playback: HomeCameraPlayback) {
+  if (playback.audio === "waiting") return t("cameraCancelAudio");
+  return t(playback.audio === "playing" ? "cameraMuteAudio" : "cameraEnableAudio");
+}
+
 function resolveStatusDotClass(playback: HomeCameraPlayback): string {
   if (playback.phase === "playing" && !playback.buffering) {
     return "w-2 h-2 rounded-full shrink-0 bg-verified";
@@ -148,6 +153,7 @@ function CameraFullscreenContent(props: {
   hudOpacity: AnimatedValue;
   onVideoState: (event: CameraVideoState) => void;
   onToggleHud: () => void;
+  onToggleAudio: () => void;
   onRetry: () => void;
   onPanTilt: (direction: PtzDirection) => void;
   onClose: () => void;
@@ -159,6 +165,7 @@ function CameraFullscreenContent(props: {
     const pb = props.playback();
     const status = resolvePlaybackStatusLabel(pb, props.statusText());
     const res = resolveResolutionLabel(pb, props.resolutionBadge());
+    if (pb.audioError) return pb.audioError;
     return res ? `${status} · ${res}` : status;
   };
 
@@ -292,6 +299,16 @@ function CameraFullscreenContent(props: {
             class="flex-row items-center gap-2 shrink-0"
             style={{ pointerEvents: "box-none" }}
           >
+            <Button
+              testID="home-camera-fullscreen-audio"
+              accessibilityLabel={audioLabel(props.playback())}
+              disabled={!props.playback().frames}
+              selected={props.playback().audio === "playing"}
+              onPress={props.onToggleAudio}
+              class={hudActionButtonClass}
+            >
+              <Text class="text-stage-fg text-xs font-semibold">{audioLabel(props.playback())}</Text>
+            </Button>
             <Button
               testID="home-camera-fullscreen-retry"
               accessibilityLabel={t("cameraReconnect")}
@@ -580,7 +597,7 @@ export function CameraMonitor(props: CameraMonitorProps) {
             testID="home-camera-status"
             class="text-foreground text-sm font-semibold"
           >
-            {resolvePlaybackStatusLabel(playback(), props.statusText)}
+            {playback().audioError ?? resolvePlaybackStatusLabel(playback(), props.statusText)}
           </Text>
           <If when={Boolean(playback().width && playback().height)}>
             <Text
@@ -596,6 +613,13 @@ export function CameraMonitor(props: CameraMonitorProps) {
             </Text>
           </If>
         </View>
+        <ActionButton
+          testID="home-camera-audio"
+          label={audioLabel(playback())}
+          kind="quiet"
+          disabled={!playback().frames}
+          onPress={() => props.store.toggleHomeCameraAudio()}
+        />
         <ActionButton
           testID="home-camera-retry"
           label={t("cameraReconnect")}
@@ -634,6 +658,7 @@ export function CameraMonitor(props: CameraMonitorProps) {
           hudOpacity={hudOpacity}
           onVideoState={handleVideoState}
           onToggleHud={toggleHud}
+          onToggleAudio={() => props.store.toggleHomeCameraAudio()}
           onRetry={handleRetry}
           onPanTilt={handlePanTilt}
           onClose={closeFullscreen}

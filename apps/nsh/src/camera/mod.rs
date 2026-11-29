@@ -792,6 +792,7 @@ impl XiaomiCameraHost {
             .await
             .map_err(|_| "camera_start_failed")?
     }
+    /// Toggle camera sound for the attached preview consumer.
     pub fn set_preview_audio(&self, session_id: String, enabled: bool) -> Result<(), String> {
         let owned = self.host.owned.lock().unwrap();
         let session = owned.get(&session_id).ok_or("camera_session_closed")?;
@@ -801,6 +802,7 @@ impl XiaomiCameraHost {
         session.request_audio(enabled);
         Ok(())
     }
+    /// Return off, waiting, playing, or the audio failure with its native stage.
     pub fn preview_audio_state(&self, session_id: String) -> String {
         self.host
             .owned
