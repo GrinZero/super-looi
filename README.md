@@ -199,10 +199,13 @@ Tasks, conversations, and home settings are stored on the phone. Credentials use
 With the build environment above, run:
 
 ```sh
+pnpm lint
 pnpm typecheck
 pnpm test
 pnpm build
 ```
+
+`pnpm install` sets up the Git pre-commit hook. On commit, Oxlint checks staged JavaScript and TypeScript files under `apps/` and `packages/`. Fix any reported issues and stage the changes before retrying.
 
 See the [NSH app guide](apps/nsh/README.md) for platform probes, packaging, and targeted verification commands. Native capabilities are added through build plugins registered in [`native/plugins.json`](apps/nsh/native/plugins.json).
 

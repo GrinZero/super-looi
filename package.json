@@ -12,9 +12,14 @@
     "clean": "pnpm --recursive run clean",
     "dev:ios": "pnpm --filter @super-looi/nsh dev:ios",
     "mobile": "pnpm --filter @super-looi/nsh ios",
-    "ios": "pnpm --filter @super-looi/nsh ios"
+    "ios": "pnpm --filter @super-looi/nsh ios",
+    "prepare": "husky",
+    "lint": "oxlint apps packages"
   },
   "devDependencies": {
+    "husky": "9",
+    "lint-staged": "^17.6.3",
+    "oxlint": "^1.95.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2"
   },
