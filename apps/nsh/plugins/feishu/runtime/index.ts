@@ -29,6 +29,7 @@ import type {
   FeishuPluginState,
   FeishuReceiveIdType,
   FeishuRecentMessage,
+  FeishuTestTargetSource,
   FeishuVoiceAlertConfig,
 } from "../contracts.js";
 import { FEISHU_CONNECTOR_SERVICE_ID, FEISHU_PLUGIN_ID, feishuManifest } from "../manifest.js";
@@ -68,6 +69,7 @@ const STORAGE_KEYS = {
   appId: "appId",
   botName: "botName",
   botOpenId: "botOpenId",
+  installerOpenId: "installerOpenId",
   voiceAlertEnabled: "voiceAlertEnabled",
   voiceAlertPrompt: "voiceAlertPrompt",
   chatSessionSeq: "chatSessionSeq",
@@ -81,6 +83,8 @@ const SECRET_KEYS = {
 const MAX_RECENT_MESSAGES = 30;
 const MAX_BOT_QUEUE = 20;
 const MAX_VOICE_ALERT_QUEUE = 10;
+const CHAT_LIST_CACHE_TTL_MS = 60_000;
+const DEFAULT_FEISHU_TEST_MESSAGE = "你好，这是来自 LOOI 的飞书测试消息";
 
 const listChatsSchema = obj({
   pageSize: opt(int({ minimum: 1, maximum: 100, description: "Page size (1-100)" })),
@@ -173,10 +177,42 @@ function readStoredVoiceAlert(storage: PluginStorage): FeishuVoiceAlertConfig {
   };
 }
 
+function readRecentP2pChatId(recentMessages: readonly FeishuRecentMessage[]): string | undefined {
+  for (let i = recentMessages.length - 1; i >= 0; i--) {
+    const msg = recentMessages[i];
+    if (
+      msg &&
+      msg.direction === "inbound" &&
+      msg.chatType === "p2p" &&
+      msg.chatId &&
+      msg.chatId !== "reply"
+    ) {
+      return msg.chatId;
+    }
+  }
+  return undefined;
+}
+
+function resolveTestTargetSource(
+  installerOpenId: string,
+  recentMessages: readonly FeishuRecentMessage[],
+): FeishuTestTargetSource | undefined {
+  if (installerOpenId.trim()) {
+    return "bound_user";
+  }
+  if (readRecentP2pChatId(recentMessages)) {
+    return "recent_p2p";
+  }
+  return undefined;
+}
+
 function readInitialFeishuState(storage: PluginStorage): FeishuPluginState {
   const appId = storage.get<string>(STORAGE_KEYS.appId) ?? "";
   const botName = storage.get<string>(STORAGE_KEYS.botName);
   const botOpenId = storage.get<string>(STORAGE_KEYS.botOpenId);
+  const installerOpenId = (storage.get<string>(STORAGE_KEYS.installerOpenId) ?? "").trim();
+  const recentMessages = readStoredRecentMessages(storage);
+  const testTargetSource = resolveTestTargetSource(installerOpenId, recentMessages);
   return {
     domain: readStoredDomain(storage),
     appId,
@@ -184,9 +220,10 @@ function readInitialFeishuState(storage: PluginStorage): FeishuPluginState {
     connectionState: "unconfigured",
     ...(botName ? { botName } : {}),
     ...(botOpenId ? { botOpenId } : {}),
+    ...(testTargetSource ? { testTargetSource } : {}),
     pendingBotTasks: 0,
     voiceAlert: readStoredVoiceAlert(storage),
-    recentMessages: readStoredRecentMessages(storage),
+    recentMessages,
   };
 }
 
@@ -211,12 +248,14 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
   private readonly skillPath: string;
   private readonly activeAbortControllers = new Set<AbortController>();
   private readonly chatSessionSeq: Record<string, number>;
+  private readonly chatNameCache = new Map<string, string>();
 
   private client?: FeishuClient;
   private ws?: FeishuLongConnection;
   private readonly registrationRunner: FeishuRegistrationRunner;
   private stopped = false;
   private connectEpoch = 0;
+  private lastChatListFetchMs = 0;
   private lifecycleQueue: Promise<void> = Promise.resolve();
 
   private botQueueChain: Promise<void> = Promise.resolve();
@@ -273,7 +312,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
           this.ctx.setLastError(registration.error);
         }
       },
-      onAuthorized: async ({ domain, appId, appSecret }, isCurrent) => {
+      onAuthorized: async ({ domain, appId, appSecret, installerOpenId }, isCurrent) => {
         await this.enqueueLifecycle(async () => {
           if (!isCurrent() || this.stopped || !this.ctx.scope.active) {
             return;
@@ -296,27 +335,49 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             }));
             return;
           }
+          const previousAppId = this.readAppId();
+          const appChanged = Boolean(previousAppId && previousAppId !== appId);
+          const normalizedInstallerOpenId = installerOpenId?.trim() ?? "";
           this.ctx.secrets.set(SECRET_KEYS.appSecret, appSecret);
           this.ctx.storage.set(STORAGE_KEYS.domain, domain);
           this.ctx.storage.set(STORAGE_KEYS.appId, appId);
           this.ctx.storage.delete(STORAGE_KEYS.botName);
           this.ctx.storage.delete(STORAGE_KEYS.botOpenId);
+          if (appChanged) {
+            for (const key of Object.keys(this.chatSessionSeq)) {
+              delete this.chatSessionSeq[key];
+            }
+            this.ctx.storage.delete(STORAGE_KEYS.chatSessionSeq);
+            this.ctx.storage.delete(STORAGE_KEYS.recentMessages);
+          }
+          if (normalizedInstallerOpenId) {
+            this.ctx.storage.set(STORAGE_KEYS.installerOpenId, normalizedInstallerOpenId);
+          } else {
+            this.ctx.storage.delete(STORAGE_KEYS.installerOpenId);
+          }
           this.client = undefined;
+          this.chatNameCache.clear();
+          this.lastChatListFetchMs = 0;
           this.ctx.setLastError(undefined);
-          this.updateState((prev) => ({
-            ...prev,
-            domain,
-            appId,
-            hasAppSecret: true,
-            botName: undefined,
-            botOpenId: undefined,
-            lastTestResult: undefined,
-            registration: {
-              status: "succeeded",
+          this.updateState((prev) => {
+            const nextRecent = appChanged ? [] : prev.recentMessages;
+            return {
+              ...prev,
               domain,
-              completedAt: new Date(this.now()).toISOString(),
-            },
-          }));
+              appId,
+              hasAppSecret: true,
+              botName: undefined,
+              botOpenId: undefined,
+              recentMessages: nextRecent,
+              testTargetSource: resolveTestTargetSource(normalizedInstallerOpenId, nextRecent),
+              lastTestResult: undefined,
+              registration: {
+                status: "succeeded",
+                domain,
+                completedAt: new Date(this.now()).toISOString(),
+              },
+            };
+          });
           await this.connectConfigured();
         });
       },
@@ -337,6 +398,79 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     return (this.ctx.secrets?.get(SECRET_KEYS.appSecret) ?? "").trim();
   }
 
+  private readInstallerOpenId(): string {
+    return (this.ctx.storage.get<string>(STORAGE_KEYS.installerOpenId) ?? "").trim();
+  }
+
+  private resolveTestTarget():
+    | { receiveId: string; receiveIdType: FeishuReceiveIdType; source: FeishuTestTargetSource }
+    | undefined {
+    const installerOpenId = this.readInstallerOpenId();
+    if (installerOpenId) {
+      return {
+        receiveId: installerOpenId,
+        receiveIdType: "open_id",
+        source: "bound_user",
+      };
+    }
+    const recentChatId = readRecentP2pChatId(this.ctx.getState().recentMessages);
+    if (recentChatId) {
+      return {
+        receiveId: recentChatId,
+        receiveIdType: "chat_id",
+        source: "recent_p2p",
+      };
+    }
+    return undefined;
+  }
+
+  private async refreshChatNamesIfNeeded(
+    client: FeishuClient,
+    requiredChatId?: string,
+  ): Promise<void> {
+    if (this.stopped || !this.ctx.scope.active || this.client !== client) return;
+    if (requiredChatId && this.chatNameCache.has(requiredChatId)) return;
+    const nowMs = this.now();
+    if (this.lastChatListFetchMs > 0 && nowMs - this.lastChatListFetchMs < CHAT_LIST_CACHE_TTL_MS) {
+      return;
+    }
+    this.lastChatListFetchMs = nowMs;
+
+    try {
+      const page = await client.listChats({ pageSize: 100 });
+      if (this.stopped || !this.ctx.scope.active || this.client !== client) return;
+      let updatedCache = false;
+      for (const item of page.items) {
+        const trimmedName = item.name?.trim();
+        if (item.chatId && trimmedName && trimmedName !== item.chatId) {
+          this.chatNameCache.set(item.chatId, trimmedName);
+          updatedCache = true;
+        }
+      }
+      if (!updatedCache) return;
+
+      const currentRecent = this.ctx.getState().recentMessages;
+      let changed = false;
+      const patchedRecent = currentRecent.map((msg) => {
+        if (msg.chatName || !msg.chatId) return msg;
+        const resolvedName = this.chatNameCache.get(msg.chatId);
+        if (!resolvedName) return msg;
+        changed = true;
+        return { ...msg, chatName: resolvedName };
+      });
+      if (changed) {
+        this.ctx.storage.set(STORAGE_KEYS.recentMessages, patchedRecent);
+        this.updateState((prev) => ({
+          ...prev,
+          recentMessages: patchedRecent,
+        }));
+      }
+    } catch (error) {
+      const failure = extractPluginFailure(error, "feishu.api.list_chats", "ERR_FEISHU_LIST_CHATS");
+      console.error("Feishu chat name refresh failed", failure);
+    }
+  }
+
   private updateState(updater: (prev: FeishuPluginState) => FeishuPluginState): FeishuPluginState {
     let nextState!: FeishuPluginState;
     this.ctx.setState((prev) => {
@@ -349,9 +483,11 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
   private recordMessage(msg: FeishuRecentMessage): void {
     const nextList = [...this.ctx.getState().recentMessages, msg].slice(-MAX_RECENT_MESSAGES);
     this.ctx.storage.set(STORAGE_KEYS.recentMessages, nextList);
+    const testTargetSource = resolveTestTargetSource(this.readInstallerOpenId(), nextList);
     this.updateState((prev) => ({
       ...prev,
       recentMessages: nextList,
+      testTargetSource,
     }));
   }
 
@@ -685,6 +821,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     title?: string;
   }): Promise<{ messageId: string; chatId?: string }> {
     const client = this.requireConfiguredClient("feishu.tool.send_message");
+    const epoch = this.connectEpoch;
     if (!input.receiveId?.trim() && !input.replyToMessageId?.trim()) {
       throw new PluginKernelError({
         stage: "feishu.tool.send_message",
@@ -758,10 +895,35 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     }
 
     const receipt = lastReceipt!;
+    if (epoch !== this.connectEpoch) return receipt;
+    const resolvedChatId =
+      receipt.chatId ??
+      (target.receiveIdType === "chat_id" || target.receiveIdType === undefined
+        ? target.receiveId
+        : undefined) ??
+      "reply";
+    const recentList = this.ctx.getState().recentMessages;
+    let existingChat: FeishuRecentMessage | undefined;
+    for (let i = recentList.length - 1; i >= 0; i--) {
+      const m = recentList[i];
+      if (m && (m.chatId === resolvedChatId || (target.replyToMessageId && m.messageId === target.replyToMessageId))) {
+        existingChat = m;
+        break;
+      }
+    }
+    const inferredChatType: FeishuRecentMessage["chatType"] =
+      target.receiveIdType === "open_id" || target.receiveIdType === "user_id"
+        ? "p2p"
+        : existingChat?.chatType ?? "unknown";
+    const resolvedChatName =
+      existingChat?.chatName ??
+      (resolvedChatId && resolvedChatId !== "reply" ? this.chatNameCache.get(resolvedChatId) : undefined);
+
     this.recordMessage({
       messageId: receipt.messageId,
-      chatId: receipt.chatId ?? target.receiveId ?? "reply",
-      chatType: target.receiveIdType === "open_id" || target.receiveIdType === "user_id" ? "p2p" : "unknown",
+      chatId: resolvedChatId,
+      chatType: inferredChatType,
+      ...(resolvedChatName ? { chatName: resolvedChatName } : {}),
       messageType: input.markdown ? "interactive" : input.imagePath ? "image" : input.filePath ? "file" : "text",
       senderId: this.ctx.getState().botOpenId || "bot",
       text: summaryParts.join("\n").slice(0, 500),
@@ -832,6 +994,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         botName: botInfo!.appName,
         botOpenId: botInfo!.openId,
       }));
+      void this.refreshChatNamesIfNeeded(client);
     } catch (error) {
       if (this.stopped || !this.ctx.scope.active || epoch !== this.connectEpoch) {
         return;
@@ -935,6 +1098,9 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     const shouldDriveBot =
       parsed.chatType === "p2p" || (parsed.chatType === "group" && parsed.mentionedBot);
 
+    const cachedChatName =
+      parsed.chatType === "group" ? this.chatNameCache.get(parsed.chatId) : undefined;
+
     this.updateState((prev) => ({
       ...prev,
       lastEventAt: new Date(this.now()).toISOString(),
@@ -943,6 +1109,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       messageId: parsed.messageId,
       chatId: parsed.chatId,
       chatType: parsed.chatType,
+      ...(cachedChatName ? { chatName: cachedChatName } : {}),
       messageType: parsed.messageType,
       senderId: parsed.senderId,
       text: parsed.text,
@@ -951,6 +1118,10 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       mentionedBot: parsed.mentionedBot,
       handledByBot: shouldDriveBot,
     });
+
+    if (parsed.chatType === "group" && !cachedChatName && this.client) {
+      void this.refreshChatNamesIfNeeded(this.client, parsed.chatId);
+    }
 
     if (shouldDriveBot) {
       this.enqueueBotTurn(parsed);
@@ -1226,19 +1397,46 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             });
           }
 
+          const previousAppId = this.readAppId();
+          const appChanged = Boolean(previousAppId && previousAppId !== appId);
           if (providedSecret) {
             this.ctx.secrets.set(SECRET_KEYS.appSecret, providedSecret);
+          }
+          if (appChanged) {
+            this.ctx.storage.delete(STORAGE_KEYS.installerOpenId);
+            this.ctx.storage.delete(STORAGE_KEYS.botName);
+            this.ctx.storage.delete(STORAGE_KEYS.botOpenId);
+            this.ctx.storage.delete(STORAGE_KEYS.chatSessionSeq);
+            this.ctx.storage.delete(STORAGE_KEYS.recentMessages);
+            for (const key of Object.keys(this.chatSessionSeq)) {
+              delete this.chatSessionSeq[key];
+            }
+            this.chatNameCache.clear();
+            this.lastChatListFetchMs = 0;
           }
           this.ctx.storage.set(STORAGE_KEYS.domain, domain);
           this.ctx.storage.set(STORAGE_KEYS.appId, appId);
           this.registrationRunner.cancel(false);
-          this.updateState((prev) => ({
-            ...prev,
-            domain,
-            appId,
-            hasAppSecret: true,
-            registration: undefined,
-          }));
+          const installerOpenId = this.readInstallerOpenId();
+          this.updateState((prev) => {
+            const nextRecent = appChanged ? [] : prev.recentMessages;
+            return {
+              ...prev,
+              domain,
+              appId,
+              hasAppSecret: true,
+              ...(appChanged
+                ? {
+                    botName: undefined,
+                    botOpenId: undefined,
+                    lastTestResult: undefined,
+                  }
+                : {}),
+              recentMessages: nextRecent,
+              testTargetSource: resolveTestTargetSource(installerOpenId, nextRecent),
+              registration: undefined,
+            };
+          });
           await this.connectConfigured();
           return this.ctx.getState();
         });
@@ -1254,9 +1452,17 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             this.ws = undefined;
           }
           this.client = undefined;
+          this.chatNameCache.clear();
+          this.lastChatListFetchMs = 0;
+          for (const key of Object.keys(this.chatSessionSeq)) {
+            delete this.chatSessionSeq[key];
+          }
           this.ctx.storage.delete(STORAGE_KEYS.appId);
           this.ctx.storage.delete(STORAGE_KEYS.botName);
           this.ctx.storage.delete(STORAGE_KEYS.botOpenId);
+          this.ctx.storage.delete(STORAGE_KEYS.installerOpenId);
+          this.ctx.storage.delete(STORAGE_KEYS.chatSessionSeq);
+          this.ctx.storage.delete(STORAGE_KEYS.recentMessages);
           this.ctx.secrets?.delete(SECRET_KEYS.appSecret);
           this.ctx.setLastError(undefined);
           return this.updateState((prev) => ({
@@ -1265,6 +1471,8 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             hasAppSecret: false,
             botName: undefined,
             botOpenId: undefined,
+            recentMessages: [],
+            testTargetSource: undefined,
             connectedAt: undefined,
             connectionState: "unconfigured",
             lastTestResult: undefined,
@@ -1352,13 +1560,26 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       }
 
       case "send_test_message": {
+        const epoch = this.connectEpoch;
         const at = new Date(this.now()).toISOString();
         try {
+          const target = this.resolveTestTarget();
+          if (!target) {
+            throw new PluginKernelError({
+              stage: "feishu.command.send_test_message",
+              code: "ERR_FEISHU_NO_TEST_TARGET",
+              pluginId: FEISHU_PLUGIN_ID,
+              reason:
+                "No Feishu test recipient available yet. Bind via QR code or send a direct message to the bot first.",
+            });
+          }
+          const text = command.text?.trim() || DEFAULT_FEISHU_TEST_MESSAGE;
           const receipt = await this.executeSendMessage({
-            receiveId: command.receiveId,
-            receiveIdType: command.receiveIdType ?? "chat_id",
-            text: command.text,
+            receiveId: target.receiveId,
+            receiveIdType: target.receiveIdType,
+            text,
           });
+          if (epoch !== this.connectEpoch) return this.ctx.getState();
           this.ctx.setLastError(undefined);
           return this.updateState((prev) => ({
             ...prev,
@@ -1369,6 +1590,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             },
           }));
         } catch (error) {
+          if (epoch !== this.connectEpoch) throw error;
           const failure = extractPluginFailure(
             error,
             "feishu.command.send_test_message",

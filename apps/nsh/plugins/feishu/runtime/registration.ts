@@ -8,6 +8,11 @@ export const DEFAULT_POLL_INTERVAL_SEC = 5;
 export const DEFAULT_EXPIRE_IN_SEC = 600;
 export const MAX_CONSECUTIVE_NETWORK_ERRORS = 5;
 
+export {
+  buildFeishuAppLinkUrl,
+  resolveFeishuAppLinkDomain,
+} from "../contracts.js";
+
 export function resolveFeishuAccountsDomain(domain: FeishuDomain): string {
   return domain === "lark" ? "https://accounts.larksuite.com" : "https://accounts.feishu.cn";
 }

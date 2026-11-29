@@ -27,11 +27,23 @@ import {
 import { QrCodeCanvas } from "../../../ui/QrCodeCanvas";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
-import type {
-  FeishuDomain,
-  FeishuPluginCommand,
-  FeishuPluginState,
+import {
+  buildFeishuAppLinkUrl,
+  type FeishuDomain,
+  type FeishuPluginCommand,
+  type FeishuPluginState,
+  type FeishuRecentMessage,
 } from "../contracts";
+
+function formatRecentChatLabel(item: FeishuRecentMessage): string {
+  if (item.chatType === "p2p") {
+    return t("feishuChatTypeP2p");
+  }
+  if (item.chatType === "group") {
+    return item.chatName?.trim() || t("feishuChatTypeGroup");
+  }
+  return item.chatName?.trim() || t("feishuChatTypeUnknown");
+}
 
 export function FeishuSettingsView(props: {
   ctx: PluginViewContext<FeishuPluginState, FeishuPluginCommand>;
@@ -43,7 +55,6 @@ export function FeishuSettingsView(props: {
   const qrLinkCopied = signal(false);
   const alertEnabled = signal(true);
   const alertPrompt = signal("");
-  const testReceiveId = signal("");
   const testText = signal("");
 
   const wide = () => windowSize().width >= 600;
@@ -54,7 +65,6 @@ export function FeishuSettingsView(props: {
   let syncedCredsKey = "";
   let syncedSwitchedDomainKey = "";
   let syncedVoiceAlertKey = "";
-  let prefilledReceiveId = false;
   effect(() => {
     const st = state();
     if (!st) return;
@@ -90,17 +100,6 @@ export function FeishuSettingsView(props: {
       syncedVoiceAlertKey = nextVoiceKey;
       alertEnabled.set(st.voiceAlert?.enabled ?? true);
       alertPrompt.set(st.voiceAlert?.prompt ?? "");
-    }
-
-    if (!prefilledReceiveId && st.recentMessages?.length) {
-      for (let i = st.recentMessages.length - 1; i >= 0; i--) {
-        const candidate = st.recentMessages[i]?.chatId;
-        if (candidate && candidate !== "reply") {
-          prefilledReceiveId = true;
-          testReceiveId.set(candidate);
-          break;
-        }
-      }
     }
   });
 
@@ -208,6 +207,9 @@ export function FeishuSettingsView(props: {
 
   const activeRegDomain = (): FeishuDomain =>
     reg()?.domain === "lark" ? "lark" : "feishu";
+
+  const qrAppLinkUrl = () =>
+    buildFeishuAppLinkUrl(reg()?.qrCodeUrl ?? "", activeRegDomain());
 
   const handleOpenQrUrl = (rawUrl: string) => {
     const url = rawUrl.trim();
@@ -443,8 +445,9 @@ export function FeishuSettingsView(props: {
                 <View class="flex-row items-start gap-3">
                   <QrCodeCanvas
                     testID="feishu-bind-qr"
-                    value={reg()?.qrCodeUrl ?? ""}
-                    size={96}
+                    value={qrAppLinkUrl()}
+                    copyValue={reg()?.qrCodeUrl ?? ""}
+                    size={132}
                     label={t("feishuQrDialogTitle")}
                     description={t("feishuQrDialogDesc")}
                     emptyLabel={t("feishuQrStarting")}
@@ -491,14 +494,13 @@ export function FeishuSettingsView(props: {
                             : t("feishuQrOpenInApp")
                         }
                         disabled={busy() || !enabled()}
-                        onPress={() => handleOpenQrUrl(reg()?.qrCodeUrl ?? "")}
+                        onPress={() => handleOpenQrUrl(qrAppLinkUrl())}
                       />
 
                       <IconButton
                         icon={qrLinkCopied() ? "check" : "copy"}
                         kind="outline"
                         testID="feishu-qr-copy-url"
-                        compact
                         label={
                           qrLinkCopied()
                             ? t("feishuQrLinkCopied")
@@ -811,7 +813,7 @@ export function FeishuSettingsView(props: {
                           {item().direction === "inbound"
                             ? t("feishuDirectionInbound")
                             : t("feishuDirectionOutbound")}{" "}
-                          · {item().chatType} · {item().chatId}
+                          · {formatRecentChatLabel(item())}
                         </Text>
                         <Text class="text-muted-foreground text-xs font-mono">
                           {formatDate(item().createdAt, { hour: "2-digit", minute: "2-digit" })}
@@ -838,17 +840,15 @@ export function FeishuSettingsView(props: {
               {t("feishuTestSendSection")}
             </Text>
 
-            <TextField
-              testID="feishu-test-receive-id"
-              compact
-              label={t("feishuReceiveIdLabel")}
-              value={testReceiveId()}
-              onChange={(value) => {
-                prefilledReceiveId = true;
-                testReceiveId.set(value);
-              }}
-              placeholder={t("feishuReceiveIdPlaceholder")}
-            />
+            <Text testID="feishu-test-send-hint" class="text-muted-foreground text-xs">
+              {!configured()
+                ? t("feishuTestSendUnconfiguredHint")
+                : state()?.testTargetSource === "bound_user"
+                  ? t("feishuTestSendSelfHint")
+                  : state()?.testTargetSource === "recent_p2p"
+                    ? t("feishuTestSendRecentHint")
+                    : t("feishuTestSendNeedDmHint")}
+            </Text>
 
             <TextField
               testID="feishu-test-message-text"
@@ -864,26 +864,26 @@ export function FeishuSettingsView(props: {
                 testID="feishu-send-test-btn"
                 compact
                 kind="primary"
-                label={t("feishuSendMessageButton")}
+                label={t(
+                  state()?.testTargetSource === "recent_p2p"
+                    ? "feishuSendTestToRecentButton"
+                    : "feishuSendTestToSelfButton",
+                )}
                 disabled={
                   busy() ||
                   !enabled() ||
                   !configured() ||
-                  !testReceiveId().trim() ||
-                  !testText().trim()
+                  !state()?.testTargetSource
                 }
                 onPress={() => {
-                  const target = testReceiveId().trim();
-                  const body = testText().trim();
+                  const body = testText().trim() || t("feishuTestMessagePlaceholder");
                   void props.ctx
-                    .sendCommand({
+                    .sendCommand<FeishuPluginState>({
                       type: "send_test_message",
-                      receiveId: target,
-                      receiveIdType: "chat_id",
                       text: body,
                     })
                     .then((res) => {
-                      if (res && !props.ctx.uiError()) {
+                      if (res?.lastTestResult?.ok && !props.ctx.uiError()) {
                         testText.set("");
                         props.ctx.notify(t("feishuSendSuccess"));
                       }

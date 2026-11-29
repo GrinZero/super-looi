@@ -31,9 +31,11 @@ import {
 } from "../plugins/feishu/runtime/voice-alert.js";
 import {
   beginFeishuRegistration,
+  buildFeishuAppLinkUrl,
   decorateFeishuQrUrl,
   pollFeishuRegistration,
   resolveFeishuAccountsDomain,
+  resolveFeishuAppLinkDomain,
 } from "../plugins/feishu/runtime/registration.js";
 import { FeishuLongConnection } from "../plugins/feishu/runtime/ws-connection.js";
 import { createEffectScope } from "../runtime/plugins/effect-scope.js";
@@ -1270,6 +1272,8 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
 test("registration protocol helpers cover RFC 8628 begin/poll, HTTP 400 pending/slow_down, symmetric brand switch, and redaction", async () => {
   assert.equal(resolveFeishuAccountsDomain("feishu"), "https://accounts.feishu.cn");
   assert.equal(resolveFeishuAccountsDomain("lark"), "https://accounts.larksuite.com");
+  assert.equal(resolveFeishuAppLinkDomain("feishu"), "https://applink.feishu.cn");
+  assert.equal(resolveFeishuAppLinkDomain("lark"), "https://applink.larksuite.com");
 
   const decorated = decorateFeishuQrUrl("https://open.feishu.cn/page/launcher?user_code=ABCD-1234", {
     namePreset: "LOOI",
@@ -1280,6 +1284,25 @@ test("registration protocol helpers cover RFC 8628 begin/poll, HTTP 400 pending/
   assert.equal(parsedQr.searchParams.get("tp"), "sdk");
   assert.equal(parsedQr.searchParams.get("source"), "super-looi");
   assert.equal(parsedQr.searchParams.get("name"), "LOOI");
+
+  const feishuAppLink = buildFeishuAppLinkUrl(decorated, "feishu");
+  const parsedFeishuAppLink = new URL(feishuAppLink);
+  assert.equal(parsedFeishuAppLink.origin, "https://applink.feishu.cn");
+  assert.equal(parsedFeishuAppLink.pathname, "/client/web_url/open");
+  assert.equal(parsedFeishuAppLink.searchParams.get("mode"), "window");
+  assert.equal(parsedFeishuAppLink.searchParams.get("url"), decorated);
+  assert.equal(buildFeishuAppLinkUrl(feishuAppLink, "feishu"), feishuAppLink);
+
+  const larkDecorated = decorateFeishuQrUrl("https://open.larksuite.com/page/launcher?user_code=LARK-9999", {
+    namePreset: "LOOI",
+  });
+  const larkAppLink = buildFeishuAppLinkUrl(larkDecorated, "lark");
+  const parsedLarkAppLink = new URL(larkAppLink);
+  assert.equal(parsedLarkAppLink.origin, "https://applink.larksuite.com");
+  assert.equal(parsedLarkAppLink.pathname, "/client/web_url/open");
+  assert.equal(parsedLarkAppLink.searchParams.get("mode"), "window");
+  assert.equal(parsedLarkAppLink.searchParams.get("url"), larkDecorated);
+  assert.equal(buildFeishuAppLinkUrl("  ", "feishu"), "");
 
   assert.throws(
     () => decorateFeishuQrUrl("javascript:alert(1)"),
@@ -1851,4 +1874,261 @@ test("FeishuPlugin wakes QR poll immediately on foreground return and preserves 
 
   await host.close();
   assert.equal(wsSocket!.closed, true);
+});
+
+test("FeishuPlugin self-test send targets installerOpenId or recent p2p, populates group chatName, and resets on credential change", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-self-test-"));
+  const db = new DatabaseSync(":memory:");
+  const vault = createMemoryVault();
+
+  let wsSocket: MockWebSocketConnection | undefined;
+  const sentRequests: Array<{ receiveIdType: string; receiveId: string; text: string }> = [];
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/oauth/v1/app/registration")) {
+      const params = new URLSearchParams(String(init?.body ?? ""));
+      if (params.get("action") === "begin") {
+        return new Response(
+          JSON.stringify({
+            device_code: "dev_self_test_1",
+            user_code: "SELF-1234",
+            verification_uri_complete: "https://open.feishu.cn/page/launcher?user_code=SELF-1234",
+            expires_in: 3600,
+            interval: 5,
+          }),
+          { status: 200 },
+        );
+      }
+      if (params.get("action") === "poll") {
+        return new Response(
+          JSON.stringify({
+            client_id: "cli_qr_self_1",
+            client_secret: "sec_qr_self_1",
+            user_info: { open_id: "ou_installer_self", tenant_brand: "feishu" },
+          }),
+          { status: 200 },
+        );
+      }
+    }
+    if (url.endsWith("/tenant_access_token/internal")) {
+      return new Response(JSON.stringify({ code: 0, tenant_access_token: "t-self", expire: 7200 }), {
+        status: 200,
+      });
+    }
+    if (url.endsWith("/bot/v3/info")) {
+      return new Response(
+        JSON.stringify({ code: 0, bot: { app_name: "Self Test Bot", open_id: "ou_bot_self" } }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/callback/ws/endpoint")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: { URL: "wss://ws.feishu.cn/v2?service_id=99", ClientConfig: { PingInterval: 120 } },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/open-apis/im/v1/chats")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            items: [{ chat_id: "oc_group_alpha", name: "产品研发群", chat_type: "group" }],
+            has_more: false,
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/open-apis/im/v1/messages?")) {
+      const parsed = new URL(url);
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        receive_id: string;
+        content: string;
+      };
+      const contentObj = JSON.parse(body.content) as { text: string };
+      sentRequests.push({
+        receiveIdType: parsed.searchParams.get("receive_id_type") ?? "",
+        receiveId: body.receive_id,
+        text: contentObj.text,
+      });
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: { message_id: `om_out_${sentRequests.length}`, chat_id: "oc_dm_self" },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  const host = new PluginHost(
+    db,
+    [
+      feishuDefinition({
+        fetcher: mockFetch,
+        registrationPollDelayMs: () => 2,
+      }),
+    ],
+    {
+      vault,
+      connectWebSocket: async () => {
+        wsSocket = new MockWebSocketConnection();
+        return wsSocket;
+      },
+      resolvePluginPaths: (id) => ({
+        dataDir: path.join(tempDir, id),
+        cacheDir: path.join(tempDir, id, "cache"),
+      }),
+    },
+  );
+  t.after(async () => {
+    await host.close();
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  await host.startStartupPlugins();
+
+  // 1. QR bind stores installerOpenId -> testTargetSource = "bound_user" and sends via open_id
+  await host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" });
+  for (let i = 0; i < 40; i++) {
+    if ((host.snapshot("feishu").state as any).connectionState === "connected") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const qrState = host.snapshot("feishu").state as any;
+  assert.equal(qrState.testTargetSource, "bound_user");
+  assert.ok(!JSON.stringify(qrState).includes("ou_installer_self"));
+
+  await host.sendCommand("feishu", { type: "send_test_message" });
+  assert.deepEqual(sentRequests[0], {
+    receiveIdType: "open_id",
+    receiveId: "ou_installer_self",
+    text: "你好，这是来自 LOOI 的飞书测试消息",
+  });
+
+  // 2. Inbound group message gets chatName from listChats
+  const groupFrame = encodeFrame({
+    seqId: 1n,
+    logId: 1n,
+    service: 99,
+    method: PBBP2_METHOD_DATA,
+    headers: [{ key: "type", value: "event" }],
+    payload: new TextEncoder().encode(
+      JSON.stringify({
+        header: { event_type: "im.message.receive_v1", event_id: "evt_grp_1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_other" }, sender_type: "user" },
+          message: {
+            message_id: "om_grp_1",
+            chat_id: "oc_group_alpha",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "大家好" }),
+          },
+        },
+      }),
+    ),
+  });
+  wsSocket!.pushServerMessage(groupFrame);
+  for (let i = 0; i < 30; i++) {
+    const msgs = (host.snapshot("feishu").state as any).recentMessages as any[];
+    if (msgs.some((m) => m.messageId === "om_grp_1" && m.chatName === "产品研发群")) break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const afterGroup = (host.snapshot("feishu").state as any).recentMessages as any[];
+  assert.equal(afterGroup.find((m) => m.messageId === "om_grp_1")?.chatName, "产品研发群");
+
+  // 3. Switching to a different manual appId clears installerOpenId and prior app's recentMessages/testTargetSource
+  await host.sendCommand("feishu", {
+    type: "save_credentials",
+    domain: "feishu",
+    appId: "cli_manual_new",
+    appSecret: "sec_manual_new",
+  });
+  const switchedState = host.snapshot("feishu").state as any;
+  assert.equal(switchedState.testTargetSource, undefined);
+  assert.deepEqual(switchedState.recentMessages, []);
+
+  await host.sendCommand("feishu", { type: "clear_credentials" });
+  assert.equal((host.snapshot("feishu").state as any).testTargetSource, undefined);
+  assert.deepEqual((host.snapshot("feishu").state as any).recentMessages, []);
+
+  // Manual setup without recent p2p has no target and rejects with ERR_FEISHU_NO_TEST_TARGET
+  const freshDb = new DatabaseSync(":memory:");
+  const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-manual-test-"));
+  let freshWs: MockWebSocketConnection | undefined;
+  const freshHost = new PluginHost(
+    freshDb,
+    [feishuDefinition({ fetcher: mockFetch })],
+    {
+      vault: createMemoryVault(),
+      connectWebSocket: async () => {
+        freshWs = new MockWebSocketConnection();
+        return freshWs;
+      },
+      resolvePluginPaths: (id) => ({
+        dataDir: path.join(freshDir, id),
+        cacheDir: path.join(freshDir, id, "cache"),
+      }),
+    },
+  );
+  t.after(async () => {
+    await freshHost.close();
+    freshDb.close();
+    fs.rmSync(freshDir, { recursive: true, force: true });
+  });
+  await freshHost.startStartupPlugins();
+  await freshHost.sendCommand("feishu", {
+    type: "save_credentials",
+    domain: "feishu",
+    appId: "cli_fresh_manual",
+    appSecret: "sec_fresh_manual",
+  });
+  assert.equal((freshHost.snapshot("feishu").state as any).testTargetSource, undefined);
+  await assert.rejects(
+    () => freshHost.sendCommand("feishu", { type: "send_test_message" }),
+    (err: any) => err?.code === "ERR_FEISHU_NO_TEST_TARGET",
+  );
+
+  // Receiving a p2p message promotes testTargetSource to "recent_p2p" and sends via chat_id
+  const p2pFrame = encodeFrame({
+    seqId: 2n,
+    logId: 2n,
+    service: 99,
+    method: PBBP2_METHOD_DATA,
+    headers: [{ key: "type", value: "event" }],
+    payload: new TextEncoder().encode(
+      JSON.stringify({
+        header: { event_type: "im.message.receive_v1", event_id: "evt_p2p_1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_dm_user" }, sender_type: "user" },
+          message: {
+            message_id: "om_p2p_1",
+            chat_id: "oc_dm_from_user",
+            chat_type: "p2p",
+            message_type: "text",
+            content: JSON.stringify({ text: "hello bot" }),
+          },
+        },
+      }),
+    ),
+  });
+  freshWs!.pushServerMessage(p2pFrame);
+  for (let i = 0; i < 30; i++) {
+    if ((freshHost.snapshot("feishu").state as any).testTargetSource === "recent_p2p") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal((freshHost.snapshot("feishu").state as any).testTargetSource, "recent_p2p");
+  await freshHost.sendCommand("feishu", { type: "send_test_message", text: "custom ping" });
+  const lastSent = sentRequests[sentRequests.length - 1];
+  assert.deepEqual(lastSent, {
+    receiveIdType: "chat_id",
+    receiveId: "oc_dm_from_user",
+    text: "custom ping",
+  });
 });

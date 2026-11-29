@@ -52,12 +52,32 @@ test("FeishuSettingsView supports one-click QR binding, zoom modal, region switc
         ),
       );
 
-      // 4. Completion saves credentials, hides QR panel, shows summary & connected badge
+      // 4. Completion saves credentials, hides QR panel, shows summary & connected badge,
+      //    displays human-readable chat labels without raw chat_id, and supports one-click self test send
       await app.press("probe-complete-bind");
       await app.waitFor("feishu-qr-succeeded");
       await app.waitFor("feishu-configured-summary");
       expect(app.texts()).toContain("cli_qr_lark_1 · Lark");
       expect(app.texts()).toContain(cfg.locale === "zh-CN" ? "已连接" : "Connected");
+      expect(app.shows("id:feishu-test-receive-id")).toBe(false);
+      expect(app.texts().some((line) => line.includes("oc_probe_"))).toBe(false);
+      expect(app.texts().some((line) => line.includes("LOOI 产品群"))).toBe(true);
+
+      await app.press("feishu-send-test-btn");
+      await app.waitUntil(() =>
+        app.texts().some((line) =>
+          cfg.locale === "zh-CN"
+            ? line.includes("测试消息已发送")
+            : line.includes("Test message sent"),
+        ),
+      );
+      expect(
+        app.texts().some((line) =>
+          cfg.locale === "zh-CN"
+            ? line.includes("发出 · 私聊")
+            : line.includes("OUT · Direct message"),
+        ),
+      ).toBe(true);
 
       // 5. Expiry shows single inline error without duplicate top banner; unrelated uiError still surfaces
       await app.press("feishu-qr-bind-start");

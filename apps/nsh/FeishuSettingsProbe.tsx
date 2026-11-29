@@ -78,15 +78,19 @@ function FeishuSettingsProbe() {
         }
         case "save_credentials": {
           lastError.set(undefined);
-          state.update((prev) => ({
-            ...prev,
-            domain: command.domain,
-            appId: command.appId,
-            hasAppSecret: true,
-            connectionState: "connected",
-            botName: "Manual Bot",
-            registration: undefined,
-          }));
+          state.update((prev) => {
+            const appChanged = Boolean(prev.appId && prev.appId !== command.appId);
+            return {
+              ...prev,
+              domain: command.domain,
+              appId: command.appId,
+              hasAppSecret: true,
+              connectionState: "connected",
+              botName: "Manual Bot",
+              ...(appChanged ? { testTargetSource: undefined, recentMessages: [] } : {}),
+              registration: undefined,
+            };
+          });
           return state() as unknown as TResult;
         }
         case "clear_credentials": {
@@ -96,8 +100,31 @@ function FeishuSettingsProbe() {
             appId: "",
             hasAppSecret: false,
             botName: undefined,
+            testTargetSource: undefined,
+            recentMessages: [],
             connectionState: "unconfigured",
             registration: undefined,
+          }));
+          return state() as unknown as TResult;
+        }
+        case "send_test_message": {
+          const text = command.text?.trim() || "你好，这是来自 LOOI 的飞书测试消息";
+          state.update((prev) => ({
+            ...prev,
+            lastTestResult: { ok: true, at: "2026-11-29T00:30:00.000Z", message: "Message sent" },
+            recentMessages: [
+              ...prev.recentMessages,
+              {
+                messageId: `om_probe_${prev.recentMessages.length + 1}`,
+                chatId: "oc_probe_dm",
+                chatType: "p2p",
+                messageType: "text",
+                senderId: "ou_bot_probe",
+                text,
+                createdAt: "2026-11-29T00:30:00.000Z",
+                direction: "outbound",
+              },
+            ],
           }));
           return state() as unknown as TResult;
         }
@@ -151,6 +178,21 @@ function FeishuSettingsProbe() {
                 hasAppSecret: true,
                 connectionState: "connected",
                 botName: "LOOI Lark",
+                testTargetSource: "bound_user",
+                recentMessages: [
+                  {
+                    messageId: "om_probe_group_1",
+                    chatId: "oc_probe_group_1",
+                    chatType: "group",
+                    chatName: "LOOI 产品群",
+                    messageType: "text",
+                    senderId: "ou_member_1",
+                    text: "帮我看一下今天日程",
+                    createdAt: "2026-11-29T00:18:00.000Z",
+                    direction: "inbound",
+                    mentionedBot: true,
+                  },
+                ],
                 registration: {
                   status: "succeeded",
                   domain: "lark",

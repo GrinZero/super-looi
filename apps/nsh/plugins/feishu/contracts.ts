@@ -1,6 +1,24 @@
 export type FeishuDomain = "feishu" | "lark";
 
+export function resolveFeishuAppLinkDomain(domain: FeishuDomain): string {
+  return domain === "lark" ? "https://applink.larksuite.com" : "https://applink.feishu.cn";
+}
+
+export function buildFeishuAppLinkUrl(targetUrl: string, domain: FeishuDomain): string {
+  const trimmed = targetUrl.trim();
+  if (!trimmed) return "";
+  if (
+    trimmed.startsWith("https://applink.feishu.cn/") ||
+    trimmed.startsWith("https://applink.larksuite.com/")
+  ) {
+    return trimmed;
+  }
+  return `${resolveFeishuAppLinkDomain(domain)}/client/web_url/open?mode=window&url=${encodeURIComponent(trimmed)}`;
+}
+
 export type FeishuReceiveIdType = "chat_id" | "open_id" | "user_id" | "email";
+
+export type FeishuTestTargetSource = "bound_user" | "recent_p2p";
 
 export type FeishuConnectionState =
   | "unconfigured"
@@ -55,6 +73,7 @@ export interface FeishuRecentMessage {
   messageId: string;
   chatId: string;
   chatType: "p2p" | "group" | "unknown";
+  chatName?: string;
   messageType: string;
   senderId: string;
   text: string;
@@ -72,6 +91,7 @@ export interface FeishuPluginState {
   connectionState: FeishuConnectionState;
   botName?: string;
   botOpenId?: string;
+  testTargetSource?: FeishuTestTargetSource;
   connectedAt?: string;
   lastEventAt?: string;
   pendingBotTasks: number;
@@ -119,9 +139,7 @@ export type FeishuPluginCommand =
     }
   | {
       type: "send_test_message";
-      receiveId: string;
-      receiveIdType?: FeishuReceiveIdType;
-      text: string;
+      text?: string;
     };
 
 export interface FeishuChatSummary {
