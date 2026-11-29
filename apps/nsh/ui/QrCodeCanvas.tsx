@@ -565,6 +565,87 @@ function resolveQrState(raw: string): QrRenderState {
   }
 }
 
+export interface QrDrawRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+/**
+ * Computes run-length merged dark module rectangles in floating-point logical coordinates
+ * without `Math.floor` quantization, plus thin vertical seam bridges strictly inside
+ * adjacent dark modules so retina rasterization avoids 2:1 module distortion and hairline gaps.
+ */
+export function computeQrDrawRects(
+  matrix: readonly (readonly boolean[])[],
+  width: number,
+  height: number,
+  quietModules = 4,
+): QrDrawRect[] {
+  const moduleCount = matrix.length;
+  if (moduleCount === 0 || width <= 0 || height <= 0) {
+    return [];
+  }
+
+  const totalGrid = moduleCount + quietModules * 2;
+  const side = Math.min(width, height);
+  const step = side / totalGrid;
+  const originX = (width - side) / 2;
+  const originY = (height - side) / 2;
+  const rects: QrDrawRect[] = [];
+
+  for (let r = 0; r < moduleCount; r += 1) {
+    const row = matrix[r]!;
+    const y = originY + (r + quietModules) * step;
+    let c = 0;
+    while (c < moduleCount) {
+      if (!row[c]) {
+        c += 1;
+        continue;
+      }
+      const cStart = c;
+      while (c < moduleCount && row[c]) {
+        c += 1;
+      }
+      rects.push({
+        x: originX + (cStart + quietModules) * step,
+        y,
+        w: (c - cStart) * step,
+        h: step,
+      });
+    }
+  }
+
+  const bleed = Math.min(0.25, step * 0.1);
+  if (bleed > 0) {
+    for (let r = 0; r < moduleCount - 1; r += 1) {
+      const row = matrix[r]!;
+      const nextRow = matrix[r + 1]!;
+      const yEdge = originY + (r + 1 + quietModules) * step;
+      let c = 0;
+      while (c < moduleCount) {
+        if (!(row[c] && nextRow[c])) {
+          c += 1;
+          continue;
+        }
+        const cStart = c;
+        while (c < moduleCount && row[c] && nextRow[c]) {
+          c += 1;
+        }
+        rects.push({
+          x: originX + (cStart + quietModules) * step,
+          y: yEdge - bleed,
+          w: (c - cStart) * step,
+          h: bleed * 2,
+        });
+      }
+    }
+  }
+
+  return rects;
+}
+
 function QrMatrixCanvas(props: {
   state: () => QrRenderState;
   locale: () => "zh-CN" | "en-US";
@@ -602,31 +683,17 @@ function QrMatrixCanvas(props: {
           cx.clearRect(0, 0, canvasSize.width, canvasSize.height);
           const matrix = props.state().matrix;
           if (!matrix) return;
-          const moduleCount = matrix.length;
-          const quietModules = 4;
-          const totalGrid = moduleCount + quietModules * 2;
-          const side = Math.min(canvasSize.width, canvasSize.height);
-          const step = side / totalGrid;
-          const originX = (canvasSize.width - side) / 2;
-          const originY = (canvasSize.height - side) / 2;
 
           cx.fillStyle = token("face-ivory-core");
           cx.fillRect(0, 0, canvasSize.width, canvasSize.height);
 
           cx.fillStyle = token("stage-bg");
-          for (let r = 0; r < moduleCount; r += 1) {
-            const row = matrix[r]!;
-            const y0 = Math.floor(originY + (r + quietModules) * step);
-            const y1 = Math.floor(originY + (r + quietModules + 1) * step);
-            const hPx = Math.max(1, y1 - y0);
-            for (let c = 0; c < moduleCount; c += 1) {
-              if (row[c]) {
-                const x0 = Math.floor(originX + (c + quietModules) * step);
-                const x1 = Math.floor(originX + (c + quietModules + 1) * step);
-                const wPx = Math.max(1, x1 - x0);
-                cx.fillRect(x0, y0, wPx, hPx);
-              }
-            }
+          for (const rect of computeQrDrawRects(
+            matrix,
+            canvasSize.width,
+            canvasSize.height,
+          )) {
+            cx.fillRect(rect.x, rect.y, rect.w, rect.h);
           }
         }}
       />
@@ -640,6 +707,7 @@ function QrMatrixCanvas(props: {
  */
 export function QrCodeCanvas(props: {
   value: string;
+  copyValue?: string;
   size?: number;
   label?: string;
   description?: string;
@@ -660,6 +728,7 @@ export function QrCodeCanvas(props: {
   const isEn = () => loc() === "en-US";
   const boxSize = () => props.size ?? 136;
   const qrState = computed(() => resolveQrState(props.value));
+  const displayAndCopyUrl = () => (props.copyValue ?? props.value).trim();
   const canZoom = () => Boolean(qrState().matrix);
   const cardTestId = () => props.testID ?? "werewolf-qr-card";
   const smallCanvasTestId = () =>
@@ -692,8 +761,10 @@ export function QrCodeCanvas(props: {
 
   const isStageSurface = () => props.surface === "stage";
 
-  const baseCardClass = () =>
-    `rounded-2xl border ${borderClass()} p-0 items-center justify-center shrink-0 overflow-hidden`;
+  const baseCardClass = () => {
+    const radiusClass = boxSize() < 160 ? "rounded-lg" : "rounded-xl";
+    return `${radiusClass} border ${borderClass()} p-0 items-center justify-center shrink-0 overflow-hidden`;
+  };
 
   const triggerFocusClass = () =>
     props.surface === "stage"
@@ -738,17 +809,39 @@ export function QrCodeCanvas(props: {
   });
 
   let prevUrl = props.value;
+  let prevCopyUrl = props.copyValue;
   let wasExpanded = false;
   effect(() => {
     const nextUrl = props.value;
+    const nextCopyUrl = props.copyValue;
     const isExpanded = expanded();
-    if (nextUrl !== prevUrl || isExpanded !== wasExpanded) {
+    if (nextUrl !== prevUrl || nextCopyUrl !== prevCopyUrl || isExpanded !== wasExpanded) {
       prevUrl = nextUrl;
+      prevCopyUrl = nextCopyUrl;
       wasExpanded = isExpanded;
       copied.set(false);
       copyError.set("");
     }
   });
+
+  const copyZoomUrl = () => {
+    const url = displayAndCopyUrl();
+    if (!url) return;
+    void Clipboard.writeText(url)
+      .then(() => {
+        copyError.set("");
+        copied.set(true);
+      })
+      .catch((err) => {
+        const detail = err instanceof Error ? err.message : String(err);
+        const message = detail.includes("code=")
+          ? detail
+          : `[stage=qr.copy code=ERR_CLIPBOARD_WRITE] ${detail || "Clipboard write failed"}`;
+        copied.set(false);
+        copyError.set(message);
+        props.onNotify?.(message);
+      });
+  };
 
   effect(() => {
     if (!copied()) return;
@@ -894,7 +987,7 @@ export function QrCodeCanvas(props: {
                   }
                   style={{ numberOfLines: 2 }}
                 >
-                  {props.value}
+                  {props.copyValue ?? props.value}
                 </Text>
               </View>
 
@@ -938,25 +1031,7 @@ export function QrCodeCanvas(props: {
                             ? "Copy URL"
                             : "复制链接"
                       }
-                      onPress={() => {
-                        const url = props.value.trim();
-                        if (!url) return;
-                        void Clipboard.writeText(url)
-                          .then(() => {
-                            copyError.set("");
-                            copied.set(true);
-                          })
-                          .catch((err) => {
-                            const detail =
-                              err instanceof Error ? err.message : String(err);
-                            const message = detail.includes("code=")
-                              ? detail
-                              : `[stage=qr.copy code=ERR_CLIPBOARD_WRITE] ${detail || "Clipboard write failed"}`;
-                            copied.set(false);
-                            copyError.set(message);
-                            props.onNotify?.(message);
-                          });
-                      }}
+                      onPress={copyZoomUrl}
                     />
                     <ActionButton
                       testID={`${cardTestId()}-zoom-close`}
@@ -971,25 +1046,7 @@ export function QrCodeCanvas(props: {
                 <View class="flex-row flex-wrap items-center gap-2">
                   <Button
                     testID={`${cardTestId()}-zoom-copy`}
-                    onPress={() => {
-                      const url = props.value.trim();
-                      if (!url) return;
-                      void Clipboard.writeText(url)
-                        .then(() => {
-                          copyError.set("");
-                          copied.set(true);
-                        })
-                        .catch((err) => {
-                          const detail =
-                            err instanceof Error ? err.message : String(err);
-                          const message = detail.includes("code=")
-                            ? detail
-                            : `[stage=qr.copy code=ERR_CLIPBOARD_WRITE] ${detail || "Clipboard write failed"}`;
-                          copied.set(false);
-                          copyError.set(message);
-                          props.onNotify?.(message);
-                        });
-                    }}
+                    onPress={copyZoomUrl}
                     class="min-h-11 px-4 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center active:opacity-75 focus-visible:border-stage-pill-fg"
                   >
                     <Text class="text-stage-pill-fg text-xs font-semibold">

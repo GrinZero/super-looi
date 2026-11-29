@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { encodeQrMatrix } from "./plugins/werewolf-judge/ui/QrCodeCanvas";
+import { computeQrDrawRects } from "./ui/QrCodeCanvas";
 
 function assertFinderPatternAt(
   matrix: boolean[][],
@@ -98,6 +99,69 @@ test("encodeQrMatrix produces ISO/IEC 18004 compliant finder patterns, separator
   }
   expect(Boolean(oversizeErr)).toBe(true);
   expect((oversizeErr as { code?: string }).code).toBe("ERR_QR_PAYLOAD_TOO_LONG");
+});
+
+test("computeQrDrawRects preserves uniform floating-point module size, covers all dark modules, and never intrudes on light modules or quiet zone", () => {
+  const sampleCases: Array<{ url: string; expectedModules: number }> = [
+    {
+      url: "https://open.feishu.cn/page/launcher?user_code=TEST-0000&from=sdk&tp=sdk&source=super-looi&name=LOOI",
+      expectedModules: 41,
+    },
+    {
+      url: `https://applink.feishu.cn/client/web_url/open?mode=window&url=${encodeURIComponent(
+        "https://open.feishu.cn/page/launcher?user_code=TEST-0000&from=sdk&tp=sdk&source=super-looi&name=LOOI",
+      )}`,
+      expectedModules: 49,
+    },
+    {
+      url: `https://applink.larksuite.com/client/web_url/open?mode=window&url=${encodeURIComponent(
+        "https://open.larksuite.com/page/launcher?user_code=TEST-0000&from=sdk&tp=sdk&source=super-looi&name=LOOI",
+      )}`,
+      expectedModules: 53,
+    },
+  ];
+
+  for (const sample of sampleCases) {
+    const matrix = encodeQrMatrix(sample.url);
+    const n = matrix.length;
+    expect(n).toBe(sample.expectedModules);
+
+    for (const canvasSide of [130, 94]) {
+      const rects = computeQrDrawRects(matrix, canvasSide, canvasSide);
+      const quietModules = 4;
+      const step = canvasSide / (n + quietModules * 2);
+      const bleed = Math.min(0.25, step * 0.1);
+      const minCoord = quietModules * step - 1e-6;
+      const maxCoord = (n + quietModules) * step + 1e-6;
+
+      const mainRects = rects.filter((rect) => Math.abs(rect.h - step) < 1e-6);
+      const bridgeRects = rects.filter((rect) => Math.abs(rect.h - bleed * 2) < 1e-6);
+      expect(mainRects.length).toBeGreaterThan(0);
+      expect(mainRects.length + bridgeRects.length).toBe(rects.length);
+
+      for (const rect of rects) {
+        expect(rect.x).toBeGreaterThanOrEqual(minCoord);
+        expect(rect.y).toBeGreaterThanOrEqual(minCoord);
+        expect(rect.x + rect.w).toBeLessThanOrEqual(maxCoord);
+        expect(rect.y + rect.h).toBeLessThanOrEqual(maxCoord);
+      }
+
+      for (let r = 0; r < n; r += 1) {
+        for (let c = 0; c < n; c += 1) {
+          const cx = (c + quietModules + 0.5) * step;
+          const cy = (r + quietModules + 0.5) * step;
+          const covered = rects.some(
+            (rect) =>
+              cx >= rect.x - 1e-9 &&
+              cx <= rect.x + rect.w + 1e-9 &&
+              cy >= rect.y - 1e-9 &&
+              cy <= rect.y + rect.h + 1e-9,
+          );
+          expect(covered).toBe(matrix[r]![c]!);
+        }
+      }
+    }
+  }
 });
 
 async function runFullLandscapeMatch(variant: {
