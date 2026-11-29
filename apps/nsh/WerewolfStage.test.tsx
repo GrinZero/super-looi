@@ -57,7 +57,7 @@ test("encodeQrMatrix produces ISO/IEC 18004 compliant finder patterns, separator
     expect(matrixA[n - 8]![8]).toBe(true);
   }
 
-  // Empty string and UTF-8 multibyte URLs encode cleanly; >134 UTF-8 bytes throws structured error
+  // Empty string and UTF-8 multibyte URLs encode cleanly; Versions 6-9 extend capacity to 230 UTF-8 bytes
   const emptyMatrix = encodeQrMatrix("");
   expect(emptyMatrix.length).toBe(21);
   assertFinderPatternAt(emptyMatrix, 0, 0);
@@ -69,9 +69,30 @@ test("encodeQrMatrix produces ISO/IEC 18004 compliant finder patterns, separator
   const max134Matrix = encodeQrMatrix("x".repeat(134));
   expect(max134Matrix.length).toBe(41);
 
+  const v7Matrix = encodeQrMatrix("x".repeat(154));
+  expect(v7Matrix.length).toBe(45);
+  assertFinderPatternAt(v7Matrix, 0, 0);
+  // Version 7 BCH(18,6) version info = 0x07c94 placed in top-right (cols n-11..n-9, rows 0..5) and bottom-left (cols 0..5, rows n-11..n-9)
+  const v7Bits = 0x07c94;
+  for (let i = 0; i < 6; i += 1) {
+    for (let j = 0; j < 3; j += 1) {
+      const dark = ((v7Bits >>> (i * 3 + j)) & 1) !== 0;
+      expect(v7Matrix[i]![45 - 11 + j]).toBe(dark);
+      expect(v7Matrix[45 - 11 + j]![i]).toBe(dark);
+    }
+  }
+
+  const v8Matrix = encodeQrMatrix("x".repeat(192));
+  expect(v8Matrix.length).toBe(49);
+  assertFinderPatternAt(v8Matrix, 0, 49 - 7);
+
+  const v9Matrix = encodeQrMatrix("x".repeat(230));
+  expect(v9Matrix.length).toBe(53);
+  assertFinderPatternAt(v9Matrix, 53 - 7, 0);
+
   let oversizeErr: unknown = null;
   try {
-    encodeQrMatrix("x".repeat(135));
+    encodeQrMatrix("x".repeat(231));
   } catch (error) {
     oversizeErr = error;
   }

@@ -1,0 +1,212 @@
+import { host, locale, mount, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { bindLocale, resolveLocale } from "./i18n";
+import type {
+  FeishuPluginCommand,
+  FeishuPluginState,
+} from "./plugins/feishu/contracts";
+import { feishuManifest } from "./plugins/feishu/manifest";
+import { DEFAULT_FEISHU_VOICE_ALERT_PROMPT } from "./plugins/feishu/runtime/voice-alert";
+import { FeishuSettingsView } from "./plugins/feishu/ui/SettingsView";
+import type { PluginFailure } from "./runtime/plugins/shared-types";
+import type { PluginViewContext } from "./ui/plugins/ui-contracts";
+
+function FeishuSettingsProbe() {
+  const launchParams = (host.params ?? {}) as { hideProbeBar?: boolean };
+  const effectiveLocale = () => resolveLocale("system", locale());
+  bindLocale(effectiveLocale);
+
+  const state = signal<FeishuPluginState>({
+    domain: "feishu",
+    appId: "",
+    hasAppSecret: false,
+    connectionState: "unconfigured",
+    pendingBotTasks: 0,
+    voiceAlert: {
+      enabled: true,
+      prompt: DEFAULT_FEISHU_VOICE_ALERT_PROMPT,
+    },
+    recentMessages: [],
+  });
+  const lastError = signal<PluginFailure | undefined>(undefined);
+  const uiError = signal("");
+  const notice = signal("");
+
+  const ctx: PluginViewContext<FeishuPluginState, FeishuPluginCommand> = {
+    pluginId: "feishu",
+    manifest: () => feishuManifest,
+    state: () => state(),
+    configuration: () => ({}),
+    enabled: () => true,
+    lifecycle: () => "active",
+    dependencies: () => [],
+    busy: () => false,
+    uiError: () => uiError(),
+    auth: () => undefined,
+    lastExecution: () => undefined,
+    lastError: () => lastError(),
+    stagePresentation: () => undefined,
+    locale: effectiveLocale,
+    sendCommand: async <TResult = unknown,>(command: FeishuPluginCommand) => {
+      switch (command.type) {
+        case "begin_registration": {
+          const domain = command.domain === "lark" ? "lark" : "feishu";
+          const host = domain === "lark" ? "open.larksuite.com" : "open.feishu.cn";
+          lastError.set(undefined);
+          state.update((prev) => ({
+            ...prev,
+            registration: {
+              status: "pending",
+              domain,
+              userCode: "LOOI-8888",
+              qrCodeUrl: `https://${host}/page/launcher?user_code=LOOI-8888&from=sdk&tp=sdk&source=super-looi&name=LOOI`,
+              expiresAt: "2026-11-29T01:00:00.000Z",
+              pollIntervalSec: 5,
+            },
+          }));
+          return state() as unknown as TResult;
+        }
+        case "cancel_registration": {
+          if (lastError()?.stage.startsWith("feishu.registration")) {
+            lastError.set(undefined);
+          }
+          state.update((prev) => ({
+            ...prev,
+            registration: undefined,
+          }));
+          return state() as unknown as TResult;
+        }
+        case "save_credentials": {
+          lastError.set(undefined);
+          state.update((prev) => ({
+            ...prev,
+            domain: command.domain,
+            appId: command.appId,
+            hasAppSecret: true,
+            connectionState: "connected",
+            botName: "Manual Bot",
+            registration: undefined,
+          }));
+          return state() as unknown as TResult;
+        }
+        case "clear_credentials": {
+          lastError.set(undefined);
+          state.update((prev) => ({
+            ...prev,
+            appId: "",
+            hasAppSecret: false,
+            botName: undefined,
+            connectionState: "unconfigured",
+            registration: undefined,
+          }));
+          return state() as unknown as TResult;
+        }
+        default:
+          return state() as unknown as TResult;
+      }
+    },
+    configure: async () => {},
+    refresh: async () => {},
+    beginLogin: async () => {},
+    cancelLogin: async () => {},
+    logout: async () => {},
+    notify: (msg) => notice.set(msg),
+    exitStage: () => {},
+    openStage: () => {},
+    openPluginSettings: () => {},
+  };
+
+  return (
+    <View class="flex-1 min-h-0 bg-background p-3 gap-2">
+      <If when={!launchParams.hideProbeBar}>
+        <View class="flex-row items-center gap-2 shrink-0">
+          <Button
+            testID="probe-switch-lark"
+            onPress={() => {
+              state.update((prev) => ({
+                ...prev,
+                registration: prev.registration
+                  ? {
+                      ...prev.registration,
+                      domain: "lark",
+                      switchedDomain: true,
+                    }
+                  : undefined,
+              }));
+            }}
+            class="px-2 py-1 rounded border border-border bg-card"
+          >
+            <Text class="text-foreground text-xs">Switch Lark</Text>
+          </Button>
+
+          <Button
+            testID="probe-complete-bind"
+            onPress={() => {
+              uiError.set("");
+              lastError.set(undefined);
+              state.update((prev) => ({
+                ...prev,
+                domain: "lark",
+                appId: "cli_qr_lark_1",
+                hasAppSecret: true,
+                connectionState: "connected",
+                botName: "LOOI Lark",
+                registration: {
+                  status: "succeeded",
+                  domain: "lark",
+                  completedAt: "2026-11-29T00:20:00.000Z",
+                },
+              }));
+            }}
+            class="px-2 py-1 rounded border border-border bg-card"
+          >
+            <Text class="text-foreground text-xs">Complete Bind</Text>
+          </Button>
+
+          <Button
+            testID="probe-expire-bind"
+            onPress={() => {
+              const failure: PluginFailure = {
+                stage: "feishu.registration.poll",
+                code: "expired_token",
+                reason: "Registration QR code expired",
+              };
+              lastError.set(failure);
+              state.update((prev) => ({
+                ...prev,
+                registration: {
+                  status: "expired",
+                  domain: "lark",
+                  error: failure,
+                },
+              }));
+            }}
+            class="px-2 py-1 rounded border border-border bg-card"
+          >
+            <Text class="text-foreground text-xs">Expire Bind</Text>
+          </Button>
+
+          <Button
+            testID="probe-set-ui-error"
+            onPress={() => {
+              uiError.set("[stage=feishu.command.save_credentials code=ERR_FEISHU_INVALID_APP_ID] App ID cannot be empty");
+            }}
+            class="px-2 py-1 rounded border border-border bg-card"
+          >
+            <Text class="text-foreground text-xs">Set UI Error</Text>
+          </Button>
+
+          <If when={Boolean(notice())}>
+            <Text testID="probe-notice" class="text-muted-foreground text-xs">
+              {notice()}
+            </Text>
+          </If>
+        </View>
+      </If>
+
+      <FeishuSettingsView ctx={ctx} />
+    </View>
+  );
+}
+
+mount(FeishuSettingsProbe);

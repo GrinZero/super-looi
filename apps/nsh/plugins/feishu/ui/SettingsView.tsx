@@ -1,6 +1,29 @@
-import { effect, Scroll, signal, Text, View, windowSize } from "nsh";
-import { t, formatDate } from "../../../i18n";
-import { ActionButton, SelectField, SwitchRow, TextField } from "../../../ui/Controls";
+import {
+  Clipboard,
+  effect,
+  openUrl,
+  Scroll,
+  signal,
+  Text,
+  View,
+  windowSize,
+} from "nsh";
+import {
+  Accordion,
+  AccordionHeader,
+  AccordionItem,
+  AccordionPanel,
+  AccordionTrigger,
+} from "nsh/base";
+import { formatDate, t } from "../../../i18n";
+import {
+  ActionButton,
+  LoadingIndicator,
+  SelectField,
+  SwitchRow,
+  TextField,
+} from "../../../ui/Controls";
+import { QrCodeCanvas } from "../../../ui/QrCodeCanvas";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import type {
@@ -15,6 +38,8 @@ export function FeishuSettingsView(props: {
   const domain = signal<FeishuDomain>("feishu");
   const appId = signal("");
   const appSecret = signal("");
+  const manualExpanded = signal(false);
+  const qrLinkCopied = signal(false);
   const alertEnabled = signal(true);
   const alertPrompt = signal("");
   const testReceiveId = signal("");
@@ -26,6 +51,7 @@ export function FeishuSettingsView(props: {
   const state = () => props.ctx.state();
 
   let syncedCredsKey = "";
+  let syncedSwitchedDomainKey = "";
   let syncedVoiceAlertKey = "";
   let prefilledReceiveId = false;
   effect(() => {
@@ -42,6 +68,16 @@ export function FeishuSettingsView(props: {
       syncedCredsKey = nextCredsKey;
       domain.set(st.domain === "lark" ? "lark" : "feishu");
       appId.set(st.appId ?? "");
+    }
+
+    if (st.registration?.switchedDomain) {
+      const nextSwitchKey = `${props.ctx.pluginId}:${st.registration.domain}`;
+      if (syncedSwitchedDomainKey !== nextSwitchKey) {
+        syncedSwitchedDomainKey = nextSwitchKey;
+        domain.set(st.registration.domain === "lark" ? "lark" : "feishu");
+      }
+    } else {
+      syncedSwitchedDomainKey = "";
     }
 
     const nextVoiceKey = JSON.stringify([
@@ -67,9 +103,20 @@ export function FeishuSettingsView(props: {
     }
   });
 
+  effect(() => {
+    if (!qrLinkCopied()) return;
+    const timer = setTimeout(() => qrLinkCopied.set(false), 1800);
+    return () => clearTimeout(timer);
+  });
+
   const connState = () => state()?.connectionState ?? "unconfigured";
   const hasSecret = () => Boolean(state()?.hasAppSecret);
   const configured = () => Boolean(state()?.appId) && hasSecret();
+  const reg = () => state()?.registration;
+  const regStatus = () => reg()?.status ?? "idle";
+  const isRegInFlight = () => regStatus() === "starting" || regStatus() === "pending";
+  const isRegTerminalError = () =>
+    regStatus() === "error" || regStatus() === "expired" || regStatus() === "denied";
 
   const statusDotClass = () => {
     if (!enabled()) return "w-2 h-2 rounded-full bg-subtle-text";
@@ -108,11 +155,85 @@ export function FeishuSettingsView(props: {
   };
 
   const diagnosticError = () => {
+    const uiErr = props.ctx.uiError();
+    if (uiErr) return uiErr;
     const failure = props.ctx.lastError();
     if (failure) {
       return `[stage=${failure.stage}${failure.code === undefined ? "" : ` code=${failure.code}`}] ${failure.reason}`;
     }
-    return props.ctx.uiError();
+    return "";
+  };
+
+  const showTopDiagnosticError = () => {
+    const uiErr = props.ctx.uiError();
+    if (uiErr) {
+      return !(isRegTerminalError() && uiErr.includes("feishu.registration"));
+    }
+    const failure = props.ctx.lastError();
+    if (!failure) return false;
+    return !(isRegTerminalError() && failure.stage.startsWith("feishu.registration"));
+  };
+
+  const qrErrorText = () => {
+    const cur = reg();
+    if (!cur) return "";
+    if (cur.status === "expired") {
+      return cur.error
+        ? `${t("feishuQrExpired")} [stage=${cur.error.stage}${cur.error.code === undefined ? "" : ` code=${cur.error.code}`}]`
+        : t("feishuQrExpired");
+    }
+    if (cur.status === "denied") {
+      return cur.error
+        ? `${t("feishuQrDenied")} [stage=${cur.error.stage}${cur.error.code === undefined ? "" : ` code=${cur.error.code}`}]`
+        : t("feishuQrDenied");
+    }
+    if (cur.error) {
+      return `[stage=${cur.error.stage}${cur.error.code === undefined ? "" : ` code=${cur.error.code}`}] ${cur.error.reason}`;
+    }
+    return t("feishuQrError");
+  };
+
+  const waitingStatusText = () => {
+    const cur = reg();
+    if (cur?.switchedDomain) {
+      return cur.domain === "lark"
+        ? t("feishuQrSwitchedToLark")
+        : t("feishuQrSwitchedToFeishu");
+    }
+    return activeRegDomain() === "lark"
+      ? t("feishuQrWaitingScanLark")
+      : t("feishuQrWaitingScan");
+  };
+
+  const activeRegDomain = (): FeishuDomain =>
+    reg()?.domain === "lark" ? "lark" : "feishu";
+
+  const handleOpenQrUrl = (rawUrl: string) => {
+    const url = rawUrl.trim();
+    if (!url) return;
+    void openUrl(url)
+      .then(({ opened }) => {
+        if (!opened) {
+          props.ctx.notify(`openUrl ${url}: ${t("linkNoHandler")}`);
+        }
+      })
+      .catch((cause) => {
+        const code =
+          cause && typeof cause === "object" && "code" in cause
+            ? ` [${String((cause as { code?: unknown }).code)}]`
+            : "";
+        props.ctx.notify(
+          `openUrl${code} ${url}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+      });
+  };
+
+  const handleBeginRegistration = () => {
+    qrLinkCopied.set(false);
+    void props.ctx.sendCommand({
+      type: "begin_registration",
+      domain: domain(),
+    });
   };
 
   const recentFeed = () => {
@@ -128,10 +249,11 @@ export function FeishuSettingsView(props: {
           : "flex-1 min-h-0 gap-3"
       }
     >
-      {/* Left Column: Connection & Credentials */}
+      {/* Left Column: Connection Status + One-Click QR Binding + Collapsible Manual Config */}
       <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
-        <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
-          <View class="gap-2.5">
+        <Scroll class="flex-1 min-h-0" contentClass="p-3 gap-2.5">
+          {/* Connection Status Header */}
+          <View class="gap-2">
             <Text class="text-foreground text-sm font-bold" role="header">
               {t("feishuConnectionSection")}
             </Text>
@@ -163,99 +285,42 @@ export function FeishuSettingsView(props: {
                       </Text>
                     </If>
                   </View>
+                  <If when={configured()}>
+                    <Text
+                      testID="feishu-configured-summary"
+                      class="text-muted-foreground text-xs font-mono"
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {state()?.appId} ·{" "}
+                      {state()?.domain === "lark" ? "Lark" : "Feishu"}
+                    </Text>
+                  </If>
                 </View>
               </View>
             </View>
 
-            <If when={Boolean(diagnosticError())}>
-              <View class="rounded-xl bg-muted border border-destructive px-3 py-2">
-                <Text testID="feishu-error" class="text-destructive text-xs font-mono">
-                  {diagnosticError()}
-                </Text>
-              </View>
-            </If>
+            <If when={configured() || hasSecret()}>
+              <View class="flex-row flex-wrap items-center gap-2">
+                <ActionButton
+                  testID="feishu-test-connection"
+                  compact
+                  label={t("feishuTestConnection")}
+                  disabled={busy() || !enabled() || !configured()}
+                  onPress={() => {
+                    void props.ctx.sendCommand({ type: "test_connection" });
+                  }}
+                />
 
-            <SelectField<FeishuDomain>
-              testID="feishu-domain-select"
-              compact
-              label={t("feishuDomainLabel")}
-              value={domain()}
-              disabled={busy() || !enabled()}
-              items={[
-                { value: "feishu", title: t("feishuDomainCn") },
-                { value: "lark", title: t("feishuDomainLark") },
-              ]}
-              onChange={(value) => domain.set(value)}
-            />
+                <ActionButton
+                  testID="feishu-reconnect"
+                  compact
+                  label={t("feishuReconnect")}
+                  disabled={busy() || !enabled() || !configured()}
+                  onPress={() => {
+                    void props.ctx.sendCommand({ type: "reconnect" });
+                  }}
+                />
 
-            <TextField
-              testID="feishu-app-id"
-              compact
-              label={t("feishuAppIdLabel")}
-              value={appId()}
-              onChange={appId.set}
-              placeholder={t("feishuAppIdPlaceholder")}
-            />
-
-            <TextField
-              testID="feishu-app-secret"
-              compact
-              masked
-              label={t("feishuAppSecretLabel")}
-              value={appSecret()}
-              onChange={appSecret.set}
-              placeholder={
-                hasSecret()
-                  ? t("feishuAppSecretSavedPlaceholder")
-                  : t("feishuAppSecretPlaceholder")
-              }
-            />
-
-            <View class="flex-row flex-wrap items-center gap-2 pt-0.5">
-              <ActionButton
-                testID="feishu-save-connect"
-                compact
-                kind="primary"
-                label={t("feishuSaveAndConnect")}
-                disabled={busy() || !enabled() || !appId().trim() || (!appSecret().trim() && !hasSecret())}
-                onPress={() => {
-                  const nextSecret = appSecret().trim();
-                  void props.ctx
-                    .sendCommand({
-                      type: "save_credentials",
-                      domain: domain(),
-                      appId: appId().trim(),
-                      ...(nextSecret ? { appSecret: nextSecret } : {}),
-                    })
-                    .then((res) => {
-                      if (res && !props.ctx.uiError()) {
-                        appSecret.set("");
-                      }
-                    });
-                }}
-              />
-
-              <ActionButton
-                testID="feishu-test-connection"
-                compact
-                label={t("feishuTestConnection")}
-                disabled={busy() || !enabled() || !configured()}
-                onPress={() => {
-                  void props.ctx.sendCommand({ type: "test_connection" });
-                }}
-              />
-
-              <ActionButton
-                testID="feishu-reconnect"
-                compact
-                label={t("feishuReconnect")}
-                disabled={busy() || !enabled() || !configured()}
-                onPress={() => {
-                  void props.ctx.sendCommand({ type: "reconnect" });
-                }}
-              />
-
-              <If when={configured() || hasSecret()}>
                 <ActionButton
                   testID="feishu-clear-credentials"
                   compact
@@ -263,17 +328,27 @@ export function FeishuSettingsView(props: {
                   label={t("feishuClearCredentials")}
                   disabled={busy() || !enabled()}
                   onPress={() => {
-                    void props.ctx.sendCommand({ type: "clear_credentials" }).then((res) => {
-                      if (res && !props.ctx.uiError()) {
-                        appId.set("");
-                        appSecret.set("");
-                        props.ctx.notify(t("feishuCredentialsCleared"));
-                      }
-                    });
+                    void props.ctx
+                      .sendCommand({ type: "clear_credentials" })
+                      .then((res) => {
+                        if (res && !props.ctx.uiError()) {
+                          appId.set("");
+                          appSecret.set("");
+                          props.ctx.notify(t("feishuCredentialsCleared"));
+                        }
+                      });
                   }}
                 />
-              </If>
-            </View>
+              </View>
+            </If>
+
+            <If when={showTopDiagnosticError()}>
+              <View class="rounded-xl bg-muted border border-destructive px-3 py-2">
+                <Text testID="feishu-error" class="text-destructive text-xs font-mono">
+                  {diagnosticError()}
+                </Text>
+              </View>
+            </If>
 
             <If when={Boolean(state()?.lastTestResult)}>
               <View class="rounded-xl bg-muted border border-border px-3 py-2">
@@ -293,14 +368,312 @@ export function FeishuSettingsView(props: {
 
           <View class="h-px bg-border" />
 
-          <View class="gap-1.5 rounded-xl bg-muted border border-border p-3">
-            <Text class="text-foreground text-xs font-bold">
-              {t("feishuSetupGuideTitle")}
+          {/* Primary Onboarding: One-Click QR Binding */}
+          <View class="gap-2">
+            <Text class="text-foreground text-sm font-bold" role="header">
+              {t("feishuQrBindSection")}
             </Text>
-            <Text class="text-muted-foreground text-xs">{t("feishuSetupStep1")}</Text>
-            <Text class="text-muted-foreground text-xs">{t("feishuSetupStep2")}</Text>
-            <Text class="text-muted-foreground text-xs">{t("feishuSetupStep3")}</Text>
+
+            <SelectField<FeishuDomain>
+              testID="feishu-domain-select"
+              compact
+              label={t("feishuDomainLabel")}
+              value={domain()}
+              disabled={busy() || !enabled() || isRegInFlight()}
+              items={[
+                { value: "feishu", title: t("feishuDomainCn") },
+                { value: "lark", title: t("feishuDomainLark") },
+              ]}
+              onChange={(value) => domain.set(value)}
+            />
+
+            <If when={regStatus() === "idle" || regStatus() === "succeeded"}>
+              <Text class="text-muted-foreground text-xs">
+                {t("feishuQrBindHint")}
+              </Text>
+
+              <If when={regStatus() === "succeeded"}>
+                <View class="rounded-xl bg-muted border border-border px-3 py-2">
+                  <Text
+                    testID="feishu-qr-succeeded"
+                    class="text-verified text-xs font-medium"
+                  >
+                    {t("feishuQrSucceeded")}
+                  </Text>
+                </View>
+              </If>
+
+              <View class="flex-row flex-wrap items-center gap-2">
+                <ActionButton
+                  testID="feishu-qr-bind-start"
+                  compact
+                  kind={configured() ? "quiet" : "primary"}
+                  label={
+                    configured()
+                      ? t("feishuQrRebind")
+                      : domain() === "lark"
+                        ? t("feishuQrBindStartLark")
+                        : t("feishuQrBindStartFeishu")
+                  }
+                  disabled={busy() || !enabled()}
+                  onPress={handleBeginRegistration}
+                />
+              </View>
+            </If>
+
+            <If when={regStatus() === "starting"}>
+              <View class="rounded-xl bg-muted border border-border px-3 py-3">
+                <LoadingIndicator
+                  testID="feishu-qr-starting"
+                  inline
+                  label={t("feishuQrStarting")}
+                />
+              </View>
+            </If>
+
+            <If when={regStatus() === "pending" && Boolean(reg()?.qrCodeUrl)}>
+              <View class="rounded-xl bg-muted border border-border p-3 gap-2.5">
+                <LoadingIndicator
+                  testID="feishu-qr-waiting"
+                  inline
+                  label={waitingStatusText()}
+                />
+
+                <View class="flex-row items-start gap-3">
+                  <QrCodeCanvas
+                    testID="feishu-bind-qr"
+                    value={reg()?.qrCodeUrl ?? ""}
+                    size={96}
+                    label={t("feishuQrDialogTitle")}
+                    description={t("feishuQrDialogDesc")}
+                    emptyLabel={t("feishuQrStarting")}
+                    openUrlLabel={
+                      activeRegDomain() === "lark"
+                        ? t("feishuQrOpenInLark")
+                        : t("feishuQrOpenInApp")
+                    }
+                    onOpenUrl={handleOpenQrUrl}
+                    locale={props.ctx.locale()}
+                    surface="card"
+                    onNotify={(msg) => props.ctx.notify(msg)}
+                  />
+
+                  <View class="flex-1 min-w-0 gap-2">
+                    <Text class="text-muted-foreground text-xs">
+                      {activeRegDomain() === "lark"
+                        ? t("feishuQrScanHintLark")
+                        : t("feishuQrScanHint")}
+                    </Text>
+
+                    <If when={Boolean(reg()?.userCode)}>
+                      <View class="flex-row items-center gap-1.5">
+                        <Text class="text-muted-foreground text-xs">
+                          {t("feishuQrUserCodeLabel")}
+                        </Text>
+                        <Text
+                          testID="feishu-qr-user-code"
+                          class="text-foreground text-xs font-mono font-semibold"
+                        >
+                          {reg()?.userCode}
+                        </Text>
+                      </View>
+                    </If>
+
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <ActionButton
+                        testID="feishu-qr-open-url"
+                        compact
+                        kind="primary"
+                        label={
+                          activeRegDomain() === "lark"
+                            ? t("feishuQrOpenInLark")
+                            : t("feishuQrOpenInApp")
+                        }
+                        disabled={busy() || !enabled()}
+                        onPress={() => handleOpenQrUrl(reg()?.qrCodeUrl ?? "")}
+                      />
+
+                      <ActionButton
+                        testID="feishu-qr-copy-url"
+                        compact
+                        label={
+                          qrLinkCopied()
+                            ? t("feishuQrLinkCopied")
+                            : t("feishuQrCopyLink")
+                        }
+                        disabled={busy() || !enabled()}
+                        onPress={() => {
+                          const url = reg()?.qrCodeUrl?.trim();
+                          if (!url) return;
+                          void Clipboard.writeText(url)
+                            .then(() => {
+                              qrLinkCopied.set(true);
+                            })
+                            .catch((err) => {
+                              const detail =
+                                err instanceof Error ? err.message : String(err);
+                              const message = detail.includes("code=")
+                                ? detail
+                                : `[stage=feishu.qr.copy code=ERR_CLIPBOARD_WRITE] ${detail || "Clipboard write failed"}`;
+                              qrLinkCopied.set(false);
+                              props.ctx.notify(message);
+                            });
+                        }}
+                      />
+
+                      <ActionButton
+                        testID="feishu-qr-cancel"
+                        compact
+                        label={t("feishuQrCancel")}
+                        disabled={busy()}
+                        onPress={() => {
+                          qrLinkCopied.set(false);
+                          void props.ctx.sendCommand({ type: "cancel_registration" });
+                        }}
+                      />
+                    </View>
+                  </View>
+                </View>
+              </View>
+            </If>
+
+            <If when={isRegTerminalError()}>
+              <View class="gap-2">
+                <View class="rounded-xl bg-muted border border-destructive px-3 py-2">
+                  <Text
+                    testID="feishu-qr-error"
+                    class="text-destructive text-xs font-mono"
+                  >
+                    {qrErrorText()}
+                  </Text>
+                </View>
+
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <ActionButton
+                    testID="feishu-qr-retry"
+                    compact
+                    kind="primary"
+                    label={t("feishuQrRetry")}
+                    disabled={busy() || !enabled()}
+                    onPress={handleBeginRegistration}
+                  />
+                  <ActionButton
+                    testID="feishu-qr-dismiss"
+                    compact
+                    label={t("feishuQrCancel")}
+                    disabled={busy()}
+                    onPress={() => {
+                      void props.ctx.sendCommand({ type: "cancel_registration" });
+                    }}
+                  />
+                </View>
+              </View>
+            </If>
           </View>
+
+          <View class="h-px bg-border" />
+
+          {/* Collapsible Fallback: Manual App ID / App Secret */}
+          <Accordion
+            value={manualExpanded() ? ["manual"] : []}
+            onChange={(event) => manualExpanded.set(event.value.includes("manual"))}
+          >
+            <AccordionItem value="manual">
+              <AccordionHeader>
+                <AccordionTrigger
+                  testID="feishu-manual-toggle"
+                  accessibilityLabel={t("feishuManualSectionTitle")}
+                  class="min-h-11 rounded-xl px-2 -mx-2 py-1 flex-row items-center justify-between gap-2 hover:bg-muted active:bg-muted focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card transition-colors duration-150"
+                >
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text class="text-foreground text-sm font-bold">
+                      {t("feishuManualSectionTitle")}
+                    </Text>
+                    <Text
+                      class="text-muted-foreground text-xs"
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {t("feishuManualSectionHint")}
+                    </Text>
+                  </View>
+                  <PluginVectorIcon
+                    name={manualExpanded() ? "chevron_down" : "chevron_right"}
+                    tone="muted"
+                    size={16}
+                  />
+                </AccordionTrigger>
+              </AccordionHeader>
+
+              <AccordionPanel
+                reveal={true}
+                accessibilityLabel={t("feishuManualSectionTitle")}
+              >
+                <View class="gap-2.5 pt-2.5">
+                  <TextField
+                    testID="feishu-app-id"
+                    compact
+                    label={t("feishuAppIdLabel")}
+                    value={appId()}
+                    onChange={appId.set}
+                    placeholder={t("feishuAppIdPlaceholder")}
+                  />
+
+                  <TextField
+                    testID="feishu-app-secret"
+                    compact
+                    masked
+                    label={t("feishuAppSecretLabel")}
+                    value={appSecret()}
+                    onChange={appSecret.set}
+                    placeholder={
+                      hasSecret()
+                        ? t("feishuAppSecretSavedPlaceholder")
+                        : t("feishuAppSecretPlaceholder")
+                    }
+                  />
+
+                  <View class="flex-row flex-wrap items-center gap-2 pt-0.5">
+                    <ActionButton
+                      testID="feishu-save-connect"
+                      compact
+                      kind="primary"
+                      label={t("feishuSaveAndConnect")}
+                      disabled={
+                        busy() ||
+                        !enabled() ||
+                        !appId().trim() ||
+                        (!appSecret().trim() && !hasSecret())
+                      }
+                      onPress={() => {
+                        const nextSecret = appSecret().trim();
+                        void props.ctx
+                          .sendCommand({
+                            type: "save_credentials",
+                            domain: domain(),
+                            appId: appId().trim(),
+                            ...(nextSecret ? { appSecret: nextSecret } : {}),
+                          })
+                          .then((res) => {
+                            if (res && !props.ctx.uiError()) {
+                              appSecret.set("");
+                            }
+                          });
+                      }}
+                    />
+                  </View>
+
+                  <View class="gap-1.5 rounded-xl bg-muted border border-border p-3">
+                    <Text class="text-foreground text-xs font-bold">
+                      {t("feishuSetupGuideTitle")}
+                    </Text>
+                    <Text class="text-muted-foreground text-xs">{t("feishuSetupStep1")}</Text>
+                    <Text class="text-muted-foreground text-xs">{t("feishuSetupStep2")}</Text>
+                    <Text class="text-muted-foreground text-xs">{t("feishuSetupStep3")}</Text>
+                  </View>
+                </View>
+              </AccordionPanel>
+            </AccordionItem>
+          </Accordion>
         </Scroll>
       </View>
 

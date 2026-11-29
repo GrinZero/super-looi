@@ -110,8 +110,12 @@ export function LoadingIndicator(props: {
       <Text
         class={
           props.stage
-            ? "text-stage-fg text-xs font-medium"
-            : "text-muted-foreground text-sm"
+            ? props.inline
+              ? "flex-1 min-w-0 text-stage-fg text-xs font-medium"
+              : "text-stage-fg text-xs font-medium"
+            : props.inline
+              ? "flex-1 min-w-0 text-muted-foreground text-sm"
+              : "text-muted-foreground text-sm"
         }
         style={{ numberOfLines: 1 }}
       >

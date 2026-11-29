@@ -10,6 +10,31 @@ export type FeishuConnectionState =
   | "stopped"
   | "error";
 
+export type FeishuRegistrationStatus =
+  | "idle"
+  | "starting"
+  | "pending"
+  | "succeeded"
+  | "expired"
+  | "denied"
+  | "error";
+
+export interface FeishuRegistrationState {
+  status: FeishuRegistrationStatus;
+  domain: FeishuDomain;
+  qrCodeUrl?: string;
+  userCode?: string;
+  expiresAt?: string;
+  pollIntervalSec?: number;
+  switchedDomain?: boolean;
+  completedAt?: string;
+  error?: {
+    stage: string;
+    code?: string | number;
+    reason: string;
+  };
+}
+
 export interface FeishuVoiceAlertConfig {
   enabled: boolean;
   prompt: string;
@@ -58,9 +83,17 @@ export interface FeishuPluginState {
     at: string;
     message: string;
   };
+  registration?: FeishuRegistrationState;
 }
 
 export type FeishuPluginCommand =
+  | {
+      type: "begin_registration";
+      domain: FeishuDomain;
+    }
+  | {
+      type: "cancel_registration";
+    }
   | {
       type: "save_credentials";
       domain: FeishuDomain;

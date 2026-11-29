@@ -29,6 +29,12 @@ import {
   DEFAULT_FEISHU_VOICE_ALERT_PROMPT,
   evaluateFeishuVoiceAlert,
 } from "../plugins/feishu/runtime/voice-alert.js";
+import {
+  beginFeishuRegistration,
+  decorateFeishuQrUrl,
+  pollFeishuRegistration,
+  resolveFeishuAccountsDomain,
+} from "../plugins/feishu/runtime/registration.js";
 import { FeishuLongConnection } from "../plugins/feishu/runtime/ws-connection.js";
 import { createEffectScope } from "../runtime/plugins/effect-scope.js";
 import { PluginKernelError } from "../runtime/plugins/errors.js";
@@ -1256,6 +1262,592 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   assert.equal((clearedState as any).connectionState, "unconfigured");
   assert.equal((clearedState as any).hasAppSecret, false);
   assert.equal(vault.dump()["plugin.feishu"], undefined);
+
+  await host.close();
+  assert.equal(wsSocket!.closed, true);
+});
+
+test("registration protocol helpers cover RFC 8628 begin/poll, HTTP 400 pending/slow_down, symmetric brand switch, and redaction", async () => {
+  assert.equal(resolveFeishuAccountsDomain("feishu"), "https://accounts.feishu.cn");
+  assert.equal(resolveFeishuAccountsDomain("lark"), "https://accounts.larksuite.com");
+
+  const decorated = decorateFeishuQrUrl("https://open.feishu.cn/page/launcher?user_code=ABCD-1234", {
+    namePreset: "LOOI",
+  });
+  const parsedQr = new URL(decorated);
+  assert.equal(parsedQr.searchParams.get("user_code"), "ABCD-1234");
+  assert.equal(parsedQr.searchParams.get("from"), "sdk");
+  assert.equal(parsedQr.searchParams.get("tp"), "sdk");
+  assert.equal(parsedQr.searchParams.get("source"), "super-looi");
+  assert.equal(parsedQr.searchParams.get("name"), "LOOI");
+
+  assert.throws(
+    () => decorateFeishuQrUrl("javascript:alert(1)"),
+    (err: any) => err instanceof PluginKernelError && err.code === "ERR_FEISHU_INVALID_QR_URL",
+  );
+
+  // Begin parses both expire_in and expires_in and verifies form-urlencoded payload
+  const seenBeginBodies: string[] = [];
+  const beginRes = await beginFeishuRegistration({
+    domain: "lark",
+    namePreset: "LOOI",
+    fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      assert.equal(String(input), "https://accounts.larksuite.com/oauth/v1/app/registration");
+      assert.equal((init?.headers as Record<string, string>)["content-type"], "application/x-www-form-urlencoded");
+      seenBeginBodies.push(String(init?.body ?? ""));
+      return new Response(
+        JSON.stringify({
+          device_code: "dev_code_secret_1",
+          verification_uri_complete: "https://open.larksuite.com/page/launcher?user_code=LARK-9999",
+          expire_in: 1800,
+          interval: 7,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch,
+  });
+  assert.ok(seenBeginBodies[0]?.includes("action=begin"));
+  assert.ok(seenBeginBodies[0]?.includes("archetype=PersonalAgent"));
+  assert.ok(seenBeginBodies[0]?.includes("auth_method=client_secret"));
+  assert.ok(seenBeginBodies[0]?.includes("request_user_info=open_id"));
+  assert.equal(beginRes.domain, "lark");
+  assert.equal(beginRes.deviceCode, "dev_code_secret_1");
+  assert.equal(beginRes.userCode, "LARK-9999");
+  assert.equal(beginRes.intervalSec, 7);
+  assert.equal(beginRes.expiresInSec, 1800);
+
+  // HTTP 400 JSON authorization_pending & slow_down
+  const pendingRes = await pollFeishuRegistration({
+    domain: "feishu",
+    deviceCode: "dev_code_secret_1",
+    fetcher: (async () =>
+      new Response(JSON.stringify({ error: "authorization_pending" }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch,
+  });
+  assert.deepEqual(pendingRes, { kind: "pending" });
+
+  const slowDownRes = await pollFeishuRegistration({
+    domain: "feishu",
+    deviceCode: "dev_code_secret_1",
+    fetcher: (async () =>
+      new Response(JSON.stringify({ error: "slow_down" }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch,
+  });
+  assert.deepEqual(slowDownRes, { kind: "slow_down" });
+
+  // Symmetric tenant_brand domain switching
+  const switchToLark = await pollFeishuRegistration({
+    domain: "feishu",
+    deviceCode: "dev_code_secret_1",
+    fetcher: (async () =>
+      new Response(JSON.stringify({ user_info: { tenant_brand: "lark" } }), { status: 200 })) as typeof fetch,
+  });
+  assert.deepEqual(switchToLark, { kind: "switch_domain", domain: "lark" });
+
+  const switchToFeishu = await pollFeishuRegistration({
+    domain: "lark",
+    deviceCode: "dev_code_secret_1",
+    fetcher: (async () =>
+      new Response(JSON.stringify({ user_info: { tenant_brand: "feishu" } }), { status: 200 })) as typeof fetch,
+  });
+  assert.deepEqual(switchToFeishu, { kind: "switch_domain", domain: "feishu" });
+
+  // Terminal denied / expired / partial credentials
+  const deniedRes = await pollFeishuRegistration({
+    domain: "feishu",
+    deviceCode: "dev_code_secret_1",
+    fetcher: (async () =>
+      new Response(
+        JSON.stringify({ error: "access_denied", error_description: "User rejected dev_code_secret_1" }),
+        { status: 400 },
+      )) as typeof fetch,
+  });
+  assert.equal(deniedRes.kind, "failed");
+  if (deniedRes.kind === "failed") {
+    assert.equal(deniedRes.status, "denied");
+    assert.equal(deniedRes.failure.code, "access_denied");
+    assert.ok(!deniedRes.failure.reason.includes("dev_code_secret_1"));
+    assert.ok(deniedRes.failure.reason.includes("[redacted]"));
+  }
+
+  const expiredRes = await pollFeishuRegistration({
+    domain: "feishu",
+    deviceCode: "dev_code_secret_1",
+    fetcher: (async () =>
+      new Response(JSON.stringify({ error: "expired_token" }), { status: 400 })) as typeof fetch,
+  });
+  assert.equal(expiredRes.kind, "failed");
+  if (expiredRes.kind === "failed") {
+    assert.equal(expiredRes.status, "expired");
+    assert.equal(expiredRes.failure.code, "expired_token");
+  }
+
+  const partialRes = await pollFeishuRegistration({
+    domain: "feishu",
+    deviceCode: "dev_code_secret_1",
+    fetcher: (async () =>
+      new Response(JSON.stringify({ client_id: "cli_partial" }), { status: 200 })) as typeof fetch,
+  });
+  assert.equal(partialRes.kind, "failed");
+  if (partialRes.kind === "failed") {
+    assert.equal(partialRes.failure.code, "ERR_FEISHU_INVALID_RESPONSE");
+  }
+
+  // Success returns minted credentials (and honors tenant_brand when returned in the same payload)
+  const okRes = await pollFeishuRegistration({
+    domain: "feishu",
+    deviceCode: "dev_code_secret_1",
+    fetcher: (async () =>
+      new Response(
+        JSON.stringify({
+          client_id: "cli_minted_1",
+          client_secret: "sec_minted_1",
+          user_info: { open_id: "ou_owner_1", tenant_brand: "lark" },
+        }),
+        { status: 200 },
+      )) as typeof fetch,
+  });
+  assert.deepEqual(okRes, {
+    kind: "authorized",
+    domain: "lark",
+    appId: "cli_minted_1",
+    appSecret: "sec_minted_1",
+    installerOpenId: "ou_owner_1",
+  });
+
+  // HTTP 200 non-JSON response yields ERR_FEISHU_INVALID_JSON instead of HTTP 200 code
+  const badJsonRes = await pollFeishuRegistration({
+    domain: "feishu",
+    deviceCode: "dev_code_secret_1",
+    fetcher: (async () => new Response("<html>gateway</html>", { status: 200 })) as typeof fetch,
+  });
+  assert.equal(badJsonRes.kind, "failed");
+  if (badJsonRes.kind === "failed") {
+    assert.equal(badJsonRes.failure.code, "ERR_FEISHU_INVALID_JSON");
+  }
+
+  // Network rejection preserves ERR_FEISHU_NETWORK and redacts deviceCode
+  await assert.rejects(
+    () =>
+      pollFeishuRegistration({
+        domain: "feishu",
+        deviceCode: "dev_net_secret_xyz",
+        fetcher: (async () => {
+          throw new Error("socket reset dev_net_secret_xyz");
+        }) as typeof fetch,
+      }),
+    (err: any) =>
+      err instanceof PluginKernelError &&
+      err.stage === "feishu.registration.poll" &&
+      err.code === "ERR_FEISHU_NETWORK" &&
+      !err.toFailure().reason.includes("dev_net_secret_xyz") &&
+      err.toFailure().reason.includes("[redacted]"),
+  );
+});
+
+test("FeishuPlugin one-click QR binding handles slow_down, transient network retry, cross-region switch, vault persistence, cancellation, and terminal failures", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-qr-e2e-"));
+  const db = new DatabaseSync(":memory:");
+  const vault = createMemoryVault();
+
+  let wsSocket: MockWebSocketConnection | undefined;
+  let pollStep = 0;
+  let scenario: "success_with_switch" | "expired" | "denied" | "cancel_pending" = "success_with_switch";
+  const pollHosts: string[] = [];
+  const openApiHosts: string[] = [];
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/oauth/v1/app/registration")) {
+      const bodyStr = String(init?.body ?? "");
+      const params = new URLSearchParams(bodyStr);
+      const action = params.get("action");
+      const host = new URL(url).origin;
+
+      if (action === "begin") {
+        pollStep = 0;
+        return new Response(
+          JSON.stringify({
+            device_code: "dev_qr_secret_999",
+            user_code: "LOOI-8888",
+            verification_uri_complete: "https://open.feishu.cn/page/launcher?user_code=LOOI-8888",
+            expires_in: 3600,
+            interval: 5,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (action === "poll") {
+        pollHosts.push(host);
+        pollStep += 1;
+
+        if (scenario === "expired") {
+          return new Response(JSON.stringify({ error: "expired_token" }), { status: 400 });
+        }
+        if (scenario === "denied") {
+          return new Response(JSON.stringify({ error: "access_denied" }), { status: 400 });
+        }
+        if (scenario === "cancel_pending") {
+          return new Response(JSON.stringify({ error: "authorization_pending" }), { status: 400 });
+        }
+
+        if (pollStep === 1) {
+          return new Response(JSON.stringify({ error: "authorization_pending" }), { status: 400 });
+        }
+        if (pollStep === 2) {
+          return new Response(JSON.stringify({ error: "slow_down" }), { status: 400 });
+        }
+        if (pollStep === 3) {
+          throw new Error("temporary socket drop while switching apps");
+        }
+        if (pollStep === 4) {
+          return new Response(JSON.stringify({ user_info: { tenant_brand: "lark" } }), { status: 200 });
+        }
+        assert.equal(host, "https://accounts.larksuite.com");
+        return new Response(
+          JSON.stringify({
+            client_id: "cli_qr_lark_1",
+            client_secret: "sec_qr_lark_secret_xyz",
+            user_info: { open_id: "ou_installer_qr", tenant_brand: "lark" },
+          }),
+          { status: 200 },
+        );
+      }
+    }
+
+    const parsed = new URL(url);
+    openApiHosts.push(parsed.origin);
+
+    if (url.endsWith("/tenant_access_token/internal")) {
+      return new Response(
+        JSON.stringify({ code: 0, tenant_access_token: "t-qr-lark-tok", expire: 7200 }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/bot/v3/info")) {
+      return new Response(
+        JSON.stringify({ code: 0, bot: { app_name: "LOOI Lark Bot", open_id: "ou_lark_bot" } }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/callback/ws/endpoint")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: { URL: "wss://ws.larksuite.com/v2?service_id=77", ClientConfig: { PingInterval: 120 } },
+        }),
+        { status: 200 },
+      );
+    }
+
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  const host = new PluginHost(
+    db,
+    [
+      feishuDefinition({
+        fetcher: mockFetch,
+        registrationPollDelayMs: () => 5,
+      }),
+    ],
+    {
+      vault,
+      connectWebSocket: async () => {
+        wsSocket = new MockWebSocketConnection();
+        return wsSocket;
+      },
+      resolvePluginPaths: (id) => ({
+        dataDir: path.join(tempDir, id),
+        cacheDir: path.join(tempDir, id, "cache"),
+      }),
+    },
+  );
+  t.after(async () => {
+    await host.close();
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  await host.startStartupPlugins();
+
+  // 1. begin_registration returns immediately in "pending", never leaks device_code
+  const beginSnapState = (await host.sendCommand("feishu", {
+    type: "begin_registration",
+    domain: "feishu",
+  })) as any;
+  assert.equal(beginSnapState.registration.status, "pending");
+  assert.equal(beginSnapState.registration.userCode, "LOOI-8888");
+  assert.ok(beginSnapState.registration.qrCodeUrl.includes("from=sdk"));
+  assert.ok(beginSnapState.registration.qrCodeUrl.includes("name=LOOI"));
+  assert.ok(!JSON.stringify(host.snapshot("feishu")).includes("dev_qr_secret_999"));
+
+  // Wait for background polling + brand switch + connectConfigured to finish
+  for (let i = 0; i < 60; i++) {
+    const snap = host.snapshot("feishu");
+    if ((snap.state as any).connectionState === "connected") break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+
+  const connectedSnap = host.snapshot("feishu");
+  const st = connectedSnap.state as any;
+  assert.equal(st.connectionState, "connected");
+  assert.equal(st.domain, "lark");
+  assert.equal(st.appId, "cli_qr_lark_1");
+  assert.equal(st.hasAppSecret, true);
+  assert.equal(st.botName, "LOOI Lark Bot");
+  assert.equal(st.registration.status, "succeeded");
+  assert.equal(st.registration.domain, "lark");
+  assert.ok(!JSON.stringify(connectedSnap).includes("sec_qr_lark_secret_xyz"));
+  assert.ok(!JSON.stringify(connectedSnap).includes("dev_qr_secret_999"));
+  assert.ok(vault.dump()["plugin.feishu"]?.includes("sec_qr_lark_secret_xyz"));
+  const kvRows = db.prepare("SELECT value FROM plugin_kv_storage").all() as Array<{ value: string }>;
+  assert.ok(kvRows.every((r) => !r.value.includes("sec_qr_lark_secret_xyz") && !r.value.includes("dev_qr_secret_999")));
+  assert.equal(pollHosts[0], "https://accounts.feishu.cn");
+  assert.equal(pollHosts[pollHosts.length - 1], "https://accounts.larksuite.com");
+  assert.ok(openApiHosts.every((origin) => origin === "https://open.larksuite.com"));
+
+  // 2. expired_token surfaces terminal "expired" state without erasing existing credentials
+  scenario = "expired";
+  await host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" });
+  for (let i = 0; i < 40; i++) {
+    if ((host.snapshot("feishu").state as any).registration?.status === "expired") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal((host.snapshot("feishu").state as any).registration?.status, "expired");
+  assert.equal(host.snapshot("feishu").lastError?.code, "expired_token");
+  assert.equal((host.snapshot("feishu").state as any).appId, "cli_qr_lark_1");
+
+  // 3. access_denied surfaces terminal "denied" state
+  scenario = "denied";
+  await host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" });
+  for (let i = 0; i < 40; i++) {
+    if ((host.snapshot("feishu").state as any).registration?.status === "denied") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal((host.snapshot("feishu").state as any).registration?.status, "denied");
+  assert.equal(host.snapshot("feishu").lastError?.code, "access_denied");
+
+  // 4. cancel_registration clears state and aborts polling
+  scenario = "cancel_pending";
+  await host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" });
+  assert.equal((host.snapshot("feishu").state as any).registration?.status, "pending");
+  await host.sendCommand("feishu", { type: "cancel_registration" });
+  assert.equal((host.snapshot("feishu").state as any).registration, undefined);
+  assert.equal(host.snapshot("feishu").lastError, undefined);
+  const pollCountAfterCancel = pollHosts.length;
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(pollHosts.length, pollCountAfterCancel);
+
+  // 5. Invalid save_credentials during pending QR flow does NOT abort the active QR registration
+  await host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" });
+  assert.equal((host.snapshot("feishu").state as any).registration?.status, "pending");
+  await assert.rejects(
+    () =>
+      host.sendCommand("feishu", {
+        type: "save_credentials",
+        domain: "feishu",
+        appId: "   ",
+        appSecret: "sec_unused",
+      }),
+    (err: any) => err?.code === "ERR_FEISHU_INVALID_APP_ID",
+  );
+  assert.equal((host.snapshot("feishu").state as any).registration?.status, "pending");
+
+  // 6. Valid save_credentials during pending QR flow cancels QR registration
+  await host.sendCommand("feishu", {
+    type: "save_credentials",
+    domain: "feishu",
+    appId: "cli_manual_override",
+    appSecret: "sec_manual_override",
+  });
+  assert.equal((host.snapshot("feishu").state as any).registration, undefined);
+  assert.equal((host.snapshot("feishu").state as any).appId, "cli_manual_override");
+
+  // 7. begin_registration is rejected cleanly after stop() (host.setEnabled(false))
+  await host.setEnabled("feishu", false);
+  await assert.rejects(
+    () => host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" }),
+    (err: any) => err?.code === "ERR_PLUGIN_DISABLED" || err?.code === "ERR_PLUGIN_SCOPE_DISPOSED",
+  );
+
+  await host.close();
+  assert.equal(wsSocket!.closed, true);
+});
+
+test("FeishuPlugin wakes QR poll immediately on foreground return and preserves ERR_FEISHU_NETWORK after 5 consecutive failures", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-qr-wake-"));
+  const db = new DatabaseSync(":memory:");
+  const vault = createMemoryVault();
+
+  let wsSocket: MockWebSocketConnection | undefined;
+  let mode: "wake_authorize" | "net_fail" = "wake_authorize";
+  let netFailures = 0;
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/oauth/v1/app/registration")) {
+      const params = new URLSearchParams(String(init?.body ?? ""));
+      const action = params.get("action");
+      if (action === "begin") {
+        netFailures = 0;
+        return new Response(
+          JSON.stringify({
+            device_code: "dev_wake_secret_1",
+            user_code: "WAKE-1111",
+            verification_uri_complete: "https://open.feishu.cn/page/launcher?user_code=WAKE-1111",
+            expires_in: 3600,
+            interval: 60,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (action === "poll") {
+        if (mode === "net_fail") {
+          netFailures += 1;
+          throw new Error(`network unreachable attempt ${netFailures}`);
+        }
+        return new Response(
+          JSON.stringify({
+            client_id: "cli_wake_ok",
+            client_secret: "sec_wake_ok",
+            user_info: { open_id: "ou_wake_user", tenant_brand: "feishu" },
+          }),
+          { status: 200 },
+        );
+      }
+    }
+    if (url.endsWith("/tenant_access_token/internal")) {
+      return new Response(JSON.stringify({ code: 0, tenant_access_token: "t-wake", expire: 7200 }), {
+        status: 200,
+      });
+    }
+    if (url.endsWith("/bot/v3/info")) {
+      return new Response(
+        JSON.stringify({ code: 0, bot: { app_name: "Wake Bot", open_id: "ou_wake_bot" } }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/callback/ws/endpoint")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: { URL: "wss://ws.feishu.cn/v2?service_id=88", ClientConfig: { PingInterval: 120 } },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  let delayMode: "long" | "short" = "long";
+  const host = new PluginHost(
+    db,
+    [
+      feishuDefinition({
+        fetcher: mockFetch,
+        registrationPollDelayMs: () => (delayMode === "long" ? 60_000 : 2),
+      }),
+    ],
+    {
+      vault,
+      connectWebSocket: async () => {
+        wsSocket = new MockWebSocketConnection();
+        return wsSocket;
+      },
+      resolvePluginPaths: (id) => ({
+        dataDir: path.join(tempDir, id),
+        cacheDir: path.join(tempDir, id, "cache"),
+      }),
+    },
+  );
+  t.after(async () => {
+    await host.close();
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  await host.startStartupPlugins();
+
+  // 1. With a 60s poll timer, transitioning background -> foreground triggers an immediate poll and connects in < 500ms
+  const startedAt = Date.now();
+  await host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" });
+  await new Promise((r) => setTimeout(r, 10));
+  host.setForegroundActive(false);
+  host.setForegroundActive(true);
+  for (let i = 0; i < 30; i++) {
+    if ((host.snapshot("feishu").state as any).connectionState === "connected") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal((host.snapshot("feishu").state as any).connectionState, "connected");
+  assert.equal((host.snapshot("feishu").state as any).appId, "cli_wake_ok");
+  assert.ok(Date.now() - startedAt < 500);
+
+  // 2. Five consecutive transient network failures stop with exact stage + ERR_FEISHU_NETWORK
+  mode = "net_fail";
+  delayMode = "short";
+  await host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" });
+  for (let i = 0; i < 60; i++) {
+    if ((host.snapshot("feishu").state as any).registration?.status === "error") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const errSnap = host.snapshot("feishu");
+  assert.equal(netFailures, 5);
+  assert.equal((errSnap.state as any).registration?.status, "error");
+  assert.equal((errSnap.state as any).registration?.error?.stage, "feishu.registration.poll");
+  assert.equal((errSnap.state as any).registration?.error?.code, "ERR_FEISHU_NETWORK");
+  assert.equal(errSnap.lastError?.stage, "feishu.registration.poll");
+  assert.equal(errSnap.lastError?.code, "ERR_FEISHU_NETWORK");
+
+  // 3. Vault write failure in onAuthorized preserves existing storage and redacts appSecret
+  mode = "wake_authorize";
+  const throwingVault: Vault = {
+    get: (key) => vault.get(key),
+    set: (_key, value) => {
+      throw new Error(`keychain locked while storing ${value}`);
+    },
+    remove: (key) => vault.remove(key),
+  };
+  const errDb = new DatabaseSync(":memory:");
+  const errTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-vault-err-"));
+  const errHost = new PluginHost(
+    errDb,
+    [
+      feishuDefinition({
+        fetcher: mockFetch,
+        registrationPollDelayMs: () => 2,
+      }),
+    ],
+    {
+      vault: throwingVault,
+      connectWebSocket: async () => new MockWebSocketConnection(),
+      resolvePluginPaths: (id) => ({
+        dataDir: path.join(errTempDir, id),
+        cacheDir: path.join(errTempDir, id, "cache"),
+      }),
+    },
+  );
+  t.after(async () => {
+    await errHost.close();
+    errDb.close();
+    fs.rmSync(errTempDir, { recursive: true, force: true });
+  });
+  await errHost.startStartupPlugins();
+  await errHost.sendCommand("feishu", { type: "begin_registration", domain: "feishu" });
+  for (let i = 0; i < 60; i++) {
+    if ((errHost.snapshot("feishu").state as any).registration?.status === "error") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const vaultErrSnap = errHost.snapshot("feishu");
+  assert.equal((vaultErrSnap.state as any).appId, "");
+  assert.equal((vaultErrSnap.state as any).registration?.status, "error");
+  assert.ok(!vaultErrSnap.lastError?.reason.includes("sec_wake_ok"));
+  assert.ok(vaultErrSnap.lastError?.reason.includes("[redacted]"));
 
   await host.close();
   assert.equal(wsSocket!.closed, true);

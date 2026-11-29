@@ -45,6 +45,7 @@ import {
   type ParsedInboundFeishuMessage,
 } from "./message-codec.js";
 import { DEFAULT_FEISHU_VOICE_ALERT_PROMPT, evaluateFeishuVoiceAlert } from "./voice-alert.js";
+import { FeishuRegistrationRunner } from "./registration.js";
 import { FeishuLongConnection } from "./ws-connection.js";
 
 const SKILL_MARKDOWN = `---
@@ -192,6 +193,7 @@ function readInitialFeishuState(storage: PluginStorage): FeishuPluginState {
 export interface FeishuPluginOptions {
   fetcher?: typeof fetch;
   now?: () => number;
+  registrationPollDelayMs?: (intervalSec: number) => number;
 }
 
 export function feishuDefinition(
@@ -212,6 +214,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
 
   private client?: FeishuClient;
   private ws?: FeishuLongConnection;
+  private readonly registrationRunner: FeishuRegistrationRunner;
   private stopped = false;
   private connectEpoch = 0;
   private lifecycleQueue: Promise<void> = Promise.resolve();
@@ -247,9 +250,82 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       hasAppSecret,
     }));
 
+    this.registrationRunner = new FeishuRegistrationRunner({
+      scope: this.ctx.scope,
+      fetcher: this.options.fetcher,
+      now: this.now,
+      pollDelayMsOverride: this.options.registrationPollDelayMs,
+      onStateChange: (registration) => {
+        if (this.stopped && registration !== undefined) {
+          return;
+        }
+        this.updateState((prev) => ({
+          ...prev,
+          registration,
+        }));
+        if (
+          registration?.status === "starting" ||
+          registration?.status === "pending" ||
+          registration?.status === "succeeded"
+        ) {
+          this.ctx.setLastError(undefined);
+        } else if (registration?.error) {
+          this.ctx.setLastError(registration.error);
+        }
+      },
+      onAuthorized: async ({ domain, appId, appSecret }, isCurrent) => {
+        await this.enqueueLifecycle(async () => {
+          if (!isCurrent() || this.stopped || !this.ctx.scope.active) {
+            return;
+          }
+          if (!this.ctx.secrets) {
+            const failure = new PluginKernelError({
+              stage: "feishu.registration.save",
+              code: "ERR_FEISHU_SECRETS_UNAVAILABLE",
+              pluginId: FEISHU_PLUGIN_ID,
+              reason: "Host credential vault capability (storage.secrets) is unavailable",
+            }).toFailure();
+            this.ctx.setLastError(failure);
+            this.updateState((prev) => ({
+              ...prev,
+              registration: {
+                status: "error",
+                domain,
+                error: failure,
+              },
+            }));
+            return;
+          }
+          this.ctx.secrets.set(SECRET_KEYS.appSecret, appSecret);
+          this.ctx.storage.set(STORAGE_KEYS.domain, domain);
+          this.ctx.storage.set(STORAGE_KEYS.appId, appId);
+          this.ctx.storage.delete(STORAGE_KEYS.botName);
+          this.ctx.storage.delete(STORAGE_KEYS.botOpenId);
+          this.client = undefined;
+          this.ctx.setLastError(undefined);
+          this.updateState((prev) => ({
+            ...prev,
+            domain,
+            appId,
+            hasAppSecret: true,
+            botName: undefined,
+            botOpenId: undefined,
+            lastTestResult: undefined,
+            registration: {
+              status: "succeeded",
+              domain,
+              completedAt: new Date(this.now()).toISOString(),
+            },
+          }));
+          await this.connectConfigured();
+        });
+      },
+    });
+
     this.registerAiAndServices();
     this.ctx.onAppForegroundChange((active) => {
       this.ws?.notifyForegroundActive(active);
+      this.registrationRunner.notifyForegroundActive(active);
     }, this.ctx.scope);
   }
 
@@ -823,6 +899,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
   async stop(reason: "disabled" | "dependency_lost" | "app_shutdown"): Promise<void> {
     this.stopped = true;
     this.connectEpoch += 1;
+    this.registrationRunner.cancel(false);
     for (const controller of this.activeAbortControllers) {
       controller.abort(new Error(`Plugin stopped: ${reason}`));
     }
@@ -837,6 +914,9 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         ...prev,
         connectionState: prev.appId && prev.hasAppSecret ? "stopped" : "unconfigured",
         pendingBotTasks: 0,
+        ...(prev.registration?.status === "starting" || prev.registration?.status === "pending"
+          ? { registration: undefined }
+          : {}),
       }));
     });
   }
@@ -1090,6 +1170,29 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
 
   async handleCommand(command: FeishuPluginCommand): Promise<FeishuPluginState> {
     switch (command.type) {
+      case "begin_registration": {
+        if (this.stopped || !this.ctx.scope.active) {
+          throw new PluginKernelError({
+            stage: "feishu.registration.begin",
+            code: "ERR_PLUGIN_SCOPE_DISPOSED",
+            pluginId: FEISHU_PLUGIN_ID,
+            reason: "Feishu plugin is stopped",
+          });
+        }
+        const domain: FeishuDomain = command.domain === "lark" ? "lark" : "feishu";
+        await this.registrationRunner.start(domain, { namePreset: "LOOI" });
+        return this.ctx.getState();
+      }
+
+      case "cancel_registration": {
+        this.registrationRunner.cancel(true);
+        const lastError = this.ctx.getLastError();
+        if (lastError?.stage.startsWith("feishu.registration")) {
+          this.ctx.setLastError(undefined);
+        }
+        return this.ctx.getState();
+      }
+
       case "save_credentials": {
         return this.enqueueLifecycle(async () => {
           const domain: FeishuDomain = command.domain === "lark" ? "lark" : "feishu";
@@ -1123,16 +1226,18 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             });
           }
 
-          this.ctx.storage.set(STORAGE_KEYS.domain, domain);
-          this.ctx.storage.set(STORAGE_KEYS.appId, appId);
           if (providedSecret) {
             this.ctx.secrets.set(SECRET_KEYS.appSecret, providedSecret);
           }
+          this.ctx.storage.set(STORAGE_KEYS.domain, domain);
+          this.ctx.storage.set(STORAGE_KEYS.appId, appId);
+          this.registrationRunner.cancel(false);
           this.updateState((prev) => ({
             ...prev,
             domain,
             appId,
             hasAppSecret: true,
+            registration: undefined,
           }));
           await this.connectConfigured();
           return this.ctx.getState();
@@ -1140,6 +1245,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       }
 
       case "clear_credentials": {
+        this.registrationRunner.cancel(false);
         this.connectEpoch += 1;
         return this.enqueueLifecycle(async () => {
           this.connectEpoch += 1;
@@ -1162,6 +1268,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             connectedAt: undefined,
             connectionState: "unconfigured",
             lastTestResult: undefined,
+            registration: undefined,
           }));
         });
       }

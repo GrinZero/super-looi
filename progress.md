@@ -1,3 +1,16 @@
+## 飞书一键扫码绑定（2026-11-29）
+
+依据 [飞书一键扫码绑定方案](docs/plans/feishu-one-click-binding-plan.md)。
+
+- [x] Step 1 — 创建方案文档 `docs/plans/feishu-one-click-binding-plan.md` 与 `progress.md` 清单。
+- [x] Step 2 — 提升共享组件 `apps/nsh/ui/QrCodeCanvas.tsx`（支持 QR Version 7–9 至 230 字节与 BCH(18,6) 版本块，保留狼人杀兼容导出并扩充单测）。
+- [x] Step 3 — 扩展 `apps/nsh/plugins/feishu/contracts.ts` 状态与命令契约。
+- [x] Step 4 — 实现 `apps/nsh/plugins/feishu/runtime/registration.ts`（RFC 8628 设备流、HTTP 400 轮询态解析、跨区自动切换、密钥脱敏与生命周期取消）。
+- [x] Step 5 — 将注册状态机接入 `apps/nsh/plugins/feishu/runtime/index.ts`（异步轮询、自动落库建连、前后台唤醒、停止/手动保存/清除时互斥清理）。
+- [x] Step 6 — 补齐 `apps/nsh/i18n/plugins-catalog.ts` 双语词条。
+- [x] Step 7 — 升级 `apps/nsh/plugins/feishu/ui/SettingsView.tsx`（一键扫码首屏主路径 + 同机跳转/复制 + 折叠手动配置）并同步 `apps/nsh/DESIGN.md` 与 `todo.md`。
+- [x] Step 8 — 补充运行时与无头横屏 UI 回归测试，执行全套测试与构建，完成独立只读子 Agent 审查与 8 项修复，并通过 macOS 真渲染横屏截图验收收敛提交。
+
 ## 飞书连接器插件与插件内核 v2.1 扩展（2026-11-28）
 
 依据 [飞书连接器方案](docs/plans/feishu-connector-plugin-plan.md)。

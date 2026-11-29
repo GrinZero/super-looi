@@ -2,9 +2,9 @@
 
 ## 飞书连接器插件真机横屏验收
 
-依据 [飞书连接器方案](docs/plans/feishu-connector-plugin-plan.md)。
+依据 [飞书连接器方案](docs/plans/feishu-connector-plugin-plan.md) 与 [飞书一键扫码绑定方案](docs/plans/feishu-one-click-binding-plan.md)。
 
-- [ ] 在物理真机横屏页面配置真实飞书／Lark 应用 `App ID` 与 `App Secret`，验证实时 WebSocket 长连接上线、切网／前后台切换重连及清除凭据后的连接退出与系统密钥清理。
+- [ ] 在物理真机横屏页面验证飞书／Lark 一键扫码绑定（手机飞书扫码确认、同机「在飞书中打开」跳转授权、选错区域跨区自动切换、`App Secret` 仅落入系统密钥库与长连接自动上线），同时复核折叠区手动配置 `App ID` / `App Secret`、切网／前后台切换重连及清除凭据后的连接退出与密钥清理。
 - [ ] 实测私聊与群聊 `@机器人` 多模态消息（图片、文件、Markdown 卡片回复及 `/new` 重置会话），核对普通未 `@机器人` 群消息仅入收件箱与评估提醒而不触发自动回复。
 - [ ] 在 `ask` / `local_auto` / `yolo` 三种全局任务审批模式下分别通过飞书驱动任务与在实时语音对话中调用 `feishu_send_message`，核对拦截提示及自动放行行为。
 - [ ] 开启智能语音提醒并自定义提示词，验证停留在非陪伴／非语音页时命中提醒能完整完成 `muted_broadcast` 播报，以及命中全局勿扰时段时跳过判定与发声。
