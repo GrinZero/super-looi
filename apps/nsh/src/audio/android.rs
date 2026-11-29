@@ -575,6 +575,9 @@ impl Audio {
     }
     pub fn clear_playback(&mut self) { /* Worker observes generation and flushes native output. */
     }
+    pub fn set_playback_gain(&mut self, _gain_linear: f64, _ramp_ms: u32) -> Result<(), String> {
+        Ok(())
+    }
     pub fn refresh(&mut self) {
         if self.running.load(Ordering::Acquire) && report_interruption(&self.shared) {
             self.running.store(false, Ordering::Release);
@@ -606,4 +609,15 @@ impl Drop for Audio {
         }
         end_streams();
     }
+}
+
+pub struct SystemTts;
+impl SystemTts {
+    pub fn new(_: Arc<std::sync::Mutex<super::SharedAudio>>) -> Self {
+        Self
+    }
+    pub fn speak(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+        Err("tts.system:ERR_UNSUPPORTED_PLATFORM:System TTS not yet implemented on Android".into())
+    }
+    pub fn stop(&self) {}
 }

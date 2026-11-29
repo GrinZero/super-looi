@@ -1,5 +1,6 @@
 //! App-owned raw PCM bridge. Construction never opens a microphone.
 use nsh_core::prelude::*;
+use serde::Deserialize;
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -9,11 +10,17 @@ use std::{
     },
 };
 
+#[path = "audio/asr.rs"]
+mod asr;
+#[path = "audio/gate.rs"]
+mod gate;
 #[cfg(target_os = "ios")]
 #[path = "audio/ios.rs"]
 mod ios;
 #[path = "audio/kws.rs"]
 mod kws;
+#[path = "audio/mel.rs"]
+mod mel;
 #[path = "audio/pcm.rs"]
 mod pcm;
 #[cfg(target_os = "ios")]
@@ -27,10 +34,133 @@ use android as platform;
 static AUDIO_OWNER: AtomicBool = AtomicBool::new(false);
 type SharedAudio = Arc<Mutex<AudioBuffers>>;
 const MAX_KWS_CHUNKS: usize = 50;
+const MAX_GATE_CHUNKS: usize = 100;
+const MAX_CASCADED_EVENTS: usize = 256;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CaptureMode {
     KwsStandby,
     RealtimeCapture,
+    CascadedCall,
+}
+
+#[derive(Clone, Default)]
+struct CascadedSettings {
+    gate: gate::GateConfig,
+    streaming_enabled: bool,
+    zipformer_dir: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CascadedConfigInput {
+    pause_preset: Option<String>,
+    vad_threshold_idle: Option<f32>,
+    vad_threshold_speaking: Option<f32>,
+    settle_ms: Option<u32>,
+    pre_roll_ms: Option<u32>,
+    streaming_enabled: Option<bool>,
+    sense_voice_dir: Option<String>,
+    zipformer_dir: Option<String>,
+}
+
+struct GateWorker {
+    stop: Arc<AtomicBool>,
+    settings: Arc<Mutex<(gate::GateConfig, bool, Option<PathBuf>, u64)>>,
+}
+
+impl GateWorker {
+    fn start(
+        active_shared: Arc<Mutex<SharedAudio>>,
+        trial_dir: PathBuf,
+        initial: CascadedSettings,
+    ) -> Result<Self, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let settings = Arc::new(Mutex::new((
+            initial.gate.clone(),
+            initial.streaming_enabled,
+            initial.zipformer_dir.clone(),
+            1u64,
+        )));
+        let (stopping, cfg_ref) = (stop.clone(), settings.clone());
+        std::thread::Builder::new()
+            .name("looi-gate".into())
+            .spawn(move || {
+                let (mut neural_gate, init_degraded) = gate::mobile::build_gate(initial.gate, Some(&trial_dir));
+                if let Some((stage, reason)) = init_degraded
+                    && let Ok(shared) = active_shared.lock()
+                    && let Ok(mut buf) = shared.lock()
+                {
+                    buf.push_cascaded_event(CascadedAudioEvent::gate_degraded(stage, reason));
+                }
+                let mut seen_epoch = u64::MAX;
+                let mut seen_cfg_ver = 0u64;
+                let mut streaming: Option<asr::StreamingAsrRunner> = None;
+                while !stopping.load(Ordering::Acquire) {
+                    if let Ok(g) = cfg_ref.lock() && g.3 != seen_cfg_ver {
+                        seen_cfg_ver = g.3;
+                        neural_gate.update_config(g.0.clone());
+                        streaming = if g.1 {
+                            g.2.as_deref().and_then(|dir| {
+                                let sink = active_shared.clone();
+                                asr::StreamingAsrRunner::start(dir, move |p| {
+                                    if let Ok(sh) = sink.lock() && let Ok(mut b) = sh.lock() {
+                                        b.push_cascaded_event(CascadedAudioEvent::streaming_partial(p.text, p.is_endpoint));
+                                    }
+                                }).ok()
+                            })
+                        } else {
+                            None
+                        };
+                    }
+                    let shared = match active_shared.lock() { Ok(s) => s.clone(), Err(_) => break };
+                    let (epoch, chunks, ai_speaking) = {
+                        let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        while state.gate_queue.is_empty() && !stopping.load(Ordering::Acquire) {
+                            let sig = state.gate_notify.clone();
+                            state = sig.wait(state).unwrap_or_else(|e| e.into_inner());
+                        }
+                        let ai = state.pending_samples > state.cue_pending_samples || state.system_tts_speaking;
+                        (state.gate_epoch, state.gate_queue.drain(..).collect::<Vec<_>>(), ai)
+                    };
+                    if stopping.load(Ordering::Acquire) { break; }
+                    if epoch != seen_epoch {
+                        neural_gate.reset();
+                        seen_epoch = epoch;
+                    }
+                    for chunk in chunks {
+                        if let Some(runner) = &streaming { runner.push_pcm16(&chunk); }
+                        for ev in neural_gate.process_pcm16(&chunk, ai_speaking) {
+                            let mapped = match ev {
+                                gate::GateOutput::SpeechStart { duration_ms, rms } => CascadedAudioEvent::speech_start(duration_ms, rms),
+                                gate::GateOutput::UtteranceWav { wav, duration_ms, rms } => CascadedAudioEvent::utterance_wav(wav, duration_ms, rms),
+                                gate::GateOutput::Degraded { stage, reason } => CascadedAudioEvent::gate_degraded(stage, reason),
+                            };
+                            if let Ok(mut state) = shared.lock() {
+                                state.push_cascaded_event(mapped);
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|_| "gate.init:ERR_THREAD_SPAWN:Cannot start neural gate worker")?;
+        Ok(Self { stop, settings })
+    }
+
+    fn update(&self, next: &CascadedSettings) {
+        if let Ok(mut g) = self.settings.lock() {
+            g.0 = next.gate.clone();
+            g.1 = next.streaming_enabled;
+            g.2 = next.zipformer_dir.clone();
+            g.3 = g.3.wrapping_add(1);
+        }
+    }
+
+    fn stop(&mut self, shared: &SharedAudio) {
+        self.stop.store(true, Ordering::Release);
+        if let Ok(state) = shared.lock() {
+            state.gate_notify.notify_all();
+        }
+    }
 }
 
 struct KwsWorker {
@@ -115,6 +245,11 @@ pub(super) struct AudioBuffers {
     kws_notify: Arc<Condvar>,
     detected_wake_word: Option<String>,
     suppress_until_sample: u64,
+    gate_queue: VecDeque<Vec<u8>>,
+    gate_epoch: u64,
+    gate_notify: Arc<Condvar>,
+    cascaded_events: VecDeque<CascadedAudioEvent>,
+    pub(super) system_tts_speaking: bool,
 }
 
 impl Default for AudioBuffers {
@@ -138,6 +273,11 @@ impl Default for AudioBuffers {
             kws_notify: Arc::new(Condvar::new()),
             detected_wake_word: None,
             suppress_until_sample: 0,
+            gate_queue: VecDeque::with_capacity(MAX_GATE_CHUNKS),
+            gate_epoch: 0,
+            gate_notify: Arc::new(Condvar::new()),
+            cascaded_events: VecDeque::with_capacity(MAX_CASCADED_EVENTS),
+            system_tts_speaking: false,
         }
     }
 }
@@ -147,16 +287,26 @@ impl Default for AudioBuffers {
     allow(dead_code)
 )]
 impl AudioBuffers {
+    pub(super) fn push_cascaded_event(&mut self, ev: CascadedAudioEvent) {
+        if self.cascaded_events.len() == MAX_CASCADED_EVENTS {
+            self.cascaded_events.pop_front();
+        }
+        self.cascaded_events.push_back(ev);
+    }
     fn switch_mode(&mut self, next: CaptureMode) {
         self.mode = next;
         self.muted = false;
         self.capture.clear();
         self.partial.clear();
         self.kws_queue.clear();
+        self.gate_queue.clear();
+        self.cascaded_events.clear();
         self.detected_wake_word = None;
         self.kws_epoch = self.kws_epoch.wrapping_add(1);
+        self.gate_epoch = self.gate_epoch.wrapping_add(1);
         self.suppress_until_sample = self.captured_samples + 2400;
         self.kws_notify.notify_one();
+        self.gate_notify.notify_one();
     }
     fn captured(&mut self, bytes: &[u8]) {
         if !self.error.is_empty() {
@@ -165,7 +315,9 @@ impl AudioBuffers {
         if self.muted || self.captured_samples < self.suppress_until_sample {
             self.partial.clear();
             self.kws_queue.clear();
+            self.gate_queue.clear();
             self.kws_epoch = self.kws_epoch.wrapping_add(1);
+            self.gate_epoch = self.gate_epoch.wrapping_add(1);
             self.captured_samples += (bytes.len() / 2) as u64;
             return;
         }
@@ -177,6 +329,15 @@ impl AudioBuffers {
             }
             self.kws_queue.push_back(bytes.to_vec());
             self.kws_notify.notify_one();
+            return;
+        }
+        if self.mode == CaptureMode::CascadedCall {
+            self.captured_samples += (bytes.len() / 2) as u64;
+            if self.gate_queue.len() == MAX_GATE_CHUNKS {
+                self.gate_queue.pop_front();
+            }
+            self.gate_queue.push_back(bytes.to_vec());
+            self.gate_notify.notify_one();
             return;
         }
         self.partial.extend_from_slice(bytes);
@@ -237,16 +398,60 @@ pub struct VoiceAudioStatus {
     pub kws_ready: bool,
 }
 
+#[derive(Clone, Default, JsObject)]
+pub struct CascadedAudioEvent {
+    pub kind: String,
+    pub pcm: Vec<u8>,
+    pub duration_ms: u32,
+    pub rms: f64,
+    pub text: String,
+    pub is_endpoint: bool,
+    pub stage: String,
+    pub reason: String,
+    pub utterance_id: String,
+    pub char_offset: u32,
+    pub char_length: u32,
+    pub cancelled: bool,
+}
+
+impl CascadedAudioEvent {
+    fn speech_start(duration_ms: u32, rms: f64) -> Self {
+        Self { kind: "speech_start".into(), duration_ms, rms, ..Default::default() }
+    }
+    fn utterance_wav(pcm: Vec<u8>, duration_ms: u32, rms: f64) -> Self {
+        Self { kind: "utterance_wav".into(), pcm, duration_ms, rms, ..Default::default() }
+    }
+    fn streaming_partial(text: String, is_endpoint: bool) -> Self {
+        Self { kind: "streaming_partial".into(), text, is_endpoint, ..Default::default() }
+    }
+    fn gate_degraded(stage: String, reason: String) -> Self {
+        Self { kind: "gate_degraded".into(), stage, reason, ..Default::default() }
+    }
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+    pub(super) fn system_tts_progress(utterance_id: String, char_offset: u32, char_length: u32) -> Self {
+        Self { kind: "system_tts_progress".into(), stage: "tts.system".into(), utterance_id, char_offset, char_length, ..Default::default() }
+    }
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+    pub(super) fn system_tts_done(utterance_id: String, cancelled: bool) -> Self {
+        Self { kind: "system_tts_done".into(), stage: "tts.system".into(), utterance_id, cancelled, ..Default::default() }
+    }
+}
+
 /// Explicit-lifetime mobile PCM capture/playback. Call stop on background/disconnect.
 #[class]
 pub struct VoiceAudio {
     shared: SharedAudio,
+    active_shared: Arc<Mutex<SharedAudio>>,
     native: Option<platform::Audio>,
     capture: bool,
     owns_session: bool,
     kws_worker: Option<KwsWorker>,
+    gate_worker: Option<GateWorker>,
     kws_directory: PathBuf,
     wake_generation: u32,
+    cascaded: CascadedSettings,
+    sense_voice: Arc<asr::SenseVoiceRunner>,
+    system_tts: platform::SystemTts,
 }
 
 #[class]
@@ -262,14 +467,21 @@ impl VoiceAudio {
                 .authorize_file_with_paths(data, data, &sys.paths, write)
                 .map_err(|_| "Wake model storage access denied")?;
         }
+        let shared = Arc::new(Mutex::new(AudioBuffers::default()));
+        let active_shared = Arc::new(Mutex::new(shared.clone()));
         Ok(Self {
-            shared: Arc::new(Mutex::new(AudioBuffers::default())),
+            shared,
+            active_shared: active_shared.clone(),
             native: None,
             capture: false,
             owns_session: false,
             kws_worker: None,
+            gate_worker: None,
             kws_directory: data.join("kws"),
             wake_generation: 0,
+            cascaded: CascadedSettings::default(),
+            sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
+            system_tts: platform::SystemTts::new(active_shared),
         })
     }
 
@@ -402,11 +614,12 @@ impl VoiceAudio {
         })
     }
 
-    /// Change local wake listening and realtime capture without restarting devices.
+    /// Change local wake listening, realtime capture, or cascaded call gating without restarting devices.
     pub fn set_capture_mode(&mut self, mode: String) -> Result<(), String> {
         let next = match mode.as_str() {
             "kws" => CaptureMode::KwsStandby,
             "conversation" => CaptureMode::RealtimeCapture,
+            "cascaded" => CaptureMode::CascadedCall,
             _ => return Err("Unsupported capture mode".into()),
         };
         if self.native.is_none() || !self.capture {
@@ -418,9 +631,101 @@ impl VoiceAudio {
                 self.kws_directory.clone(),
             )?);
         }
+        if next == CaptureMode::CascadedCall && self.gate_worker.is_none() {
+            self.gate_worker = Some(GateWorker::start(
+                self.active_shared.clone(),
+                self.kws_directory.clone(),
+                self.cascaded.clone(),
+            )?);
+        }
         let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
         state.switch_mode(next);
         Ok(())
+    }
+
+    pub fn set_cascaded_config(&mut self, config_json: String) -> Result<(), String> {
+        let input: CascadedConfigInput = serde_json::from_str(&config_json)
+            .map_err(|e| format!("gate.config:ERR_INVALID_JSON:{e}"))?;
+        if let Some(preset) = input.pause_preset.as_deref() {
+            self.cascaded.gate.pause_preset = gate::PausePreset::from_str(preset);
+        }
+        if let Some(v) = input.vad_threshold_idle {
+            self.cascaded.gate.vad_threshold_idle = v.clamp(0.05, 0.99);
+        }
+        if let Some(v) = input.vad_threshold_speaking {
+            self.cascaded.gate.vad_threshold_speaking = v.clamp(0.05, 0.99);
+        }
+        if let Some(v) = input.settle_ms {
+            self.cascaded.gate.settle_ms = v;
+        }
+        if let Some(v) = input.pre_roll_ms {
+            self.cascaded.gate.pre_roll_ms = v;
+        }
+        if let Some(v) = input.streaming_enabled {
+            self.cascaded.streaming_enabled = v;
+        }
+        if let Some(dir) = input.sense_voice_dir {
+            let trimmed = dir.trim();
+            self.sense_voice
+                .set_model_dir((!trimmed.is_empty()).then(|| PathBuf::from(trimmed)));
+        }
+        if let Some(dir) = input.zipformer_dir {
+            let trimmed = dir.trim();
+            self.cascaded.zipformer_dir = (!trimmed.is_empty()).then(|| PathBuf::from(trimmed));
+        }
+        if let Some(worker) = &self.gate_worker {
+            worker.update(&self.cascaded);
+            if let Ok(state) = self.shared.lock() {
+                state.gate_notify.notify_one();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_playback_gain(&mut self, gain_linear: f64, ramp_ms: Option<u32>) -> Result<(), String> {
+        if !gain_linear.is_finite() || !(0.0..=2.0).contains(&gain_linear) {
+            return Err("audio.duck:ERR_INVALID_GAIN:Gain must be finite in [0.0, 2.0]".into());
+        }
+        self.refresh_native();
+        let Some(native) = self.native.as_mut() else {
+            return Err("audio.duck:ERR_NOT_RUNNING:Voice audio is not running".into());
+        };
+        native.set_playback_gain(gain_linear, ramp_ms.unwrap_or(40))
+    }
+
+    pub fn drain_cascaded_events(&mut self) -> Vec<CascadedAudioEvent> {
+        self.refresh_native();
+        self.shared
+            .lock()
+            .map(|mut b| b.cascaded_events.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    pub async fn transcribe_local(
+        this: Instance<Self>,
+        wav_or_pcm: Vec<u8>,
+        sample_rate: u32,
+    ) -> Result<String, String> {
+        let runner = this.with(|audio| audio.sense_voice.clone());
+        blocking(move || runner.transcribe(wav_or_pcm, sample_rate))
+            .await
+            .map_err(|_| asr::asr_error("ERR_THREAD_CANCELLED", "Local ASR task cancelled"))?
+    }
+
+    pub fn speak_system_tts(
+        &mut self,
+        utterance_id: String,
+        text: String,
+        lang: String,
+    ) -> Result<(), String> {
+        self.system_tts.speak(&utterance_id, &text, &lang)
+    }
+
+    pub fn stop_system_tts(&mut self) {
+        self.system_tts.stop();
+        if let Ok(mut b) = self.shared.lock() {
+            b.system_tts_speaking = false;
+        }
     }
 
     /// A short two-note cue through the existing 24 kHz output stream.
@@ -576,10 +881,12 @@ impl VoiceAudio {
             wake_focus: self.wake_focus(),
             capture_mode: if self.native.is_none() {
                 "idle"
-            } else if buffers.mode == CaptureMode::KwsStandby {
-                "kws"
             } else {
-                "conversation"
+                match buffers.mode {
+                    CaptureMode::KwsStandby => "kws",
+                    CaptureMode::RealtimeCapture => "conversation",
+                    CaptureMode::CascadedCall => "cascaded",
+                }
             }
             .into(),
             wake_word: buffers.detected_wake_word.take().unwrap_or_default(),
@@ -597,7 +904,11 @@ impl VoiceAudio {
 
 impl VoiceAudio {
     fn clear_streams(&mut self) {
+        self.system_tts.stop();
         if let Some(mut worker) = self.kws_worker.take() {
+            worker.stop(&self.shared);
+        }
+        if let Some(mut worker) = self.gate_worker.take() {
             worker.stop(&self.shared);
         }
         self.native.take();
@@ -627,6 +938,9 @@ impl VoiceAudio {
         // Completion handlers from a stopped session retain its old buffers;
         // they can never decrement a subsequent session's playback counters.
         self.shared = Arc::new(Mutex::new(AudioBuffers::default()));
+        if let Ok(mut active) = self.active_shared.lock() {
+            *active = self.shared.clone();
+        }
         #[cfg(target_os = "android")]
         let started = platform::Audio::start(self.shared.clone(), capture, resume_focus);
         #[cfg(not(target_os = "android"))]
@@ -669,6 +983,9 @@ impl VoiceAudio {
             if let Some(mut worker) = self.kws_worker.take() {
                 worker.stop(&self.shared);
             }
+            if let Some(mut worker) = self.gate_worker.take() {
+                worker.stop(&self.shared);
+            }
         }
         if self.native.is_none() && self.owns_session && self.wake_focus().is_empty() {
             #[cfg(target_os = "android")]
@@ -694,7 +1011,16 @@ impl Drop for VoiceAudio {
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod platform {
     use super::SharedAudio;
+    use std::sync::{Arc, Mutex};
     pub struct Audio;
+    pub struct SystemTts;
+    impl SystemTts {
+        pub fn new(_: Arc<Mutex<SharedAudio>>) -> Self { Self }
+        pub fn speak(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Err("tts.system:ERR_UNSUPPORTED_PLATFORM:System TTS requires iOS".into())
+        }
+        pub fn stop(&self) {}
+    }
     pub fn permission() -> String {
         "unavailable".into()
     }
@@ -709,6 +1035,9 @@ mod platform {
             Ok(())
         }
         pub fn clear_playback(&mut self) {}
+        pub fn set_playback_gain(&mut self, _: f64, _: u32) -> Result<(), String> {
+            Ok(())
+        }
         pub fn refresh(&mut self) {}
         pub fn route(&self) -> String {
             "unavailable".into()
@@ -777,6 +1106,25 @@ mod tests {
     }
 
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    fn test_audio(shared: SharedAudio, capture: bool) -> VoiceAudio {
+        let active_shared = Arc::new(Mutex::new(shared.clone()));
+        VoiceAudio {
+            shared,
+            active_shared: active_shared.clone(),
+            native: None,
+            capture,
+            owns_session: false,
+            kws_worker: None,
+            gate_worker: None,
+            kws_directory: PathBuf::new(),
+            wake_generation: 0,
+            cascaded: CascadedSettings::default(),
+            sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
+            system_tts: platform::SystemTts::new(active_shared),
+        }
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     #[test]
     fn native_error_reset_still_wakes_waiting_kws_worker() {
         use std::sync::mpsc;
@@ -804,15 +1152,7 @@ mod tests {
             let mut state = shared.lock().unwrap();
             state.error = "Native microphone interrupted".into();
         }
-        let mut audio = VoiceAudio {
-            shared: shared.clone(),
-            native: None,
-            capture: true,
-            owns_session: false,
-            kws_worker: None,
-            kws_directory: PathBuf::new(),
-            wake_generation: 0,
-        };
+        let mut audio = test_audio(shared.clone(), true);
         audio.refresh_native();
         stopping.store(true, Ordering::Release);
         shared.lock().unwrap().kws_notify.notify_all();
@@ -830,15 +1170,7 @@ mod tests {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     #[test]
     fn construction_is_idle_and_unsupported_start_is_observable() {
-        let mut audio = VoiceAudio {
-            shared: Arc::new(Mutex::new(AudioBuffers::default())),
-            native: None,
-            capture: false,
-            owns_session: false,
-            kws_worker: None,
-            kws_directory: PathBuf::new(),
-            wake_generation: 0,
-        };
+        let mut audio = test_audio(Arc::new(Mutex::new(AudioBuffers::default())), false);
         let idle = audio.status();
         assert_eq!(idle.state, "idle");
         assert!(!idle.capture);
@@ -847,5 +1179,7 @@ mod tests {
         assert!(audio.drain_capture().is_empty());
         audio.stop();
         assert_eq!(audio.status().state, "idle");
+        assert!(audio.set_cascaded_config(r#"{"pausePreset":"fast","streamingEnabled":true}"#.into()).is_ok());
+        assert!(audio.set_playback_gain(0.2512, Some(40)).is_err());
     }
 }
