@@ -3270,3 +3270,34 @@
   - [x] Step 6：运行 Phase 2 全量类型检查、Node 测试与 QuickJS 验收。
   - [x] Step 7：通过只读 `research` 子 Agent 完成独立架构与 Diff 审查，修复问题并完成 Commit 2。
 - [x] 额外修复 — `packages/looi-runtime` 保留 Pi 结构化 `sections` 系统提示词分段（消除 `forceSystemPrompt` 拍扁与 `llm-observer` 回放同步）。
+
+
+## 低成本级联语音方案（Cascaded Voice Pipeline，2026-11-30）
+
+- [x] Step 0 — 构建与外部接口前置核查
+  - [x] 锁定 `k2-fsa/sherpa-onnx` 升级版本（`v2.0.3`，内置 `onnxruntime 1.28.2`）双端资产 URL、SHA-256 与 16 KB ELF 对齐及 Rust `OrtGetApiBase()` 链接方案（iOS 需链接 `CoreML` framework）
+  - [x] 核对小米 MiMo (`mimo-v2.5-tts`) 与 OpenAI (`gpt-4o-mini-tts`) 接口参数契约（当前 `.env` 无对应 Key，待真机凭据联调）
+  - [x] 实测 ModelScope `SenseVoiceSmall INT8`（含 `v4/silero_vad.onnx`）与流式 `Zipformer`（`pkufool/.../resolve/d8cac598`）下载可达性、`206` Range 续传与 SHA-256 校验值
+- [x] Step 1 — Session 接缝、工具解耦与配置扩展
+  - [x] 新增 `apps/nsh/runtime/voice/session.ts` 定义 `VoiceSession` 并让 `LiveVoiceSession` 实现
+  - [x] 新增 `apps/nsh/runtime/voice/tools/definitions.ts` 剥离 `@openai/agents-realtime` 依赖，`tools/index.ts` 改为薄适配
+  - [x] 扩展 `credentials.ts` 与 `runtime.ts` 支持 `"cascaded"` 入口与配置，且 `typecheck` & `test:voice-runtime` 全绿
+- [ ] Step 2 — 双端 `sherpa-onnx` / ORT 升级与端侧神经门控（iOS 优先）
+  - [ ] 升级 `prepare-sherpa-kws.mjs` 与 `build.rs`，纳入 `silero_vad.onnx` v6.2 与 `smart-turn-v3.2-cpu.onnx` 并验证 KWS 唤醒无回归
+  - [ ] 新增 `apps/nsh/src/audio/gate.rs`（`WhisperMel`、`OrtSmartTurn`、`NeuralGate`、`EnergyGate`、`NativeTrial` 崩溃熔断）及 Rust 单测
+  - [ ] 扩展 `audio.rs` / `ios.rs` 支持 `CaptureMode::CascadedCall` 与 `set_playback_gain`（−12 dB Ducking 与平滑恢复）
+- [ ] Step 3 — 端侧双模型下载管理与双轨 ASR（iOS 优先）
+  - [x] 新增 `apps/nsh/runtime/voice/cascaded/model-manager.ts`（独立双卡片、磁盘空间检查、Range 续传、30 s 停滞超时、SHA-256 校验、staging 原子替换）及单测（9/9 通过）
+  - [ ] 新增 `apps/nsh/src/audio/asr.rs`（`SenseVoiceRunner` 90 s 闲置释放 + `StreamingAsrRunner` 50 帧有界队列丢新帧）
+  - [ ] 新增 `apps/nsh/runtime/voice/cascaded/asr.ts` 统一端侧精识、OpenAI 兼容云端识别与旁路流式字幕
+- [ ] Step 4 — 级联会话核心、LLM 协同与 TTS 后端（iOS 优先）
+  - [x] 新增 `turn-words.ts` 与 `chunker.ts`（`overWords`、`sanitizeSpeakableText`、`SpeechChunker`、24 kHz 正弦思考提示音）及单测
+  - [ ] 新增 `llm-turn.ts`（复用 `LlmModelManager` + `pi-ai` 流式输出、压低/关闭 reasoning、共享 `tools/definitions.ts`）
+  - [ ] 新增 `tts.ts`（MiMo WAV 解头与重采样、OpenAI `pcm`、自定义端点、iOS `AVSpeechSynthesizer` 兜底、并发预取 ≤ 2）
+  - [ ] 新增 `cascaded/session.ts` 并在 `runtime.ts` 激活，补全 `test:voice-cascaded` 自动化测试全绿
+- [ ] Step 5 — 语音 UI 集成与 iOS 真机横屏验收
+  - [ ] 扩展 `doubao-voices.ts`、`store.ts`、`VoiceSpaceView.tsx` 与新建 `CascadedVoiceSettings.tsx`（第 4 模式、三槽位设置、停顿三档、双下载卡片、横屏字幕与打断反馈）
+  - [ ] `pnpm dev:ios` 构建并完成 iOS 横屏端到端验收矩阵
+- [ ] Step 6 — Android 原生对齐与真机横屏验收
+  - [ ] 在 `android.rs` 实现 `AAudio` 动态 Ducking 与 `VOICE_COMMUNICATION` / AEC + `gate.rs` 协同
+  - [ ] 接入 Android `TextToSpeech` 兜底（`canDuck = false` + `onRangeStart`）并验证 16 KB ELF 对齐与真机验收
