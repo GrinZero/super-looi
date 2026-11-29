@@ -1,30 +1,21 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import fsPromises from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import { join } from "node:path";
+import type { Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
-import {
-  generateThinkingTonePcm24k,
-  sanitizeSpeakableText,
-  SpeechChunker,
-} from "../runtime/voice/cascaded/chunker.js";
-import {
-  CASCADED_MODEL_MANIFESTS,
-  CascadedModelError,
-  CascadedModelManager,
-  type ModelManifest,
-} from "../runtime/voice/cascaded/model-manager.js";
+import { generateThinkingTonePcm24k, sanitizeSpeakableText, SpeechChunker } from "../runtime/voice/cascaded/chunker.js";
+import { CASCADED_MODEL_MANIFESTS, CascadedModelError, CascadedModelManager, closeWriteStream, type ModelManifest } from "../runtime/voice/cascaded/model-manager.js";
 import { overWords } from "../runtime/voice/cascaded/turn-words.js";
 
-const sha256Hex = (data: Uint8Array | string) =>
-  createHash("sha256").update(data).digest("hex");
+const sha256Hex = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
 
 function dftMagnitude(pcm: Uint8Array, startSample: number, sampleCount: number, freqHz: number, sampleRate = 24000): number {
   const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-  let re = 0;
-  let im = 0;
+  let re = 0, im = 0;
   const omega = (2 * Math.PI * freqHz) / sampleRate;
   for (let i = 0; i < sampleCount; i++) {
     const sample = view.getInt16((startSample + i) * 2, true) / 32768;
@@ -40,10 +31,7 @@ async function createTempDir(t: TestContext): Promise<string> {
   return dir;
 }
 
-async function startTestServer(
-  t: TestContext,
-  handler: http.RequestListener,
-): Promise<string> {
+async function startTestServer(t: TestContext, handler: http.RequestListener): Promise<string> {
   const server = http.createServer(handler);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
@@ -298,25 +286,10 @@ test("CascadedModelManager enforces disk space, stall timeout, HTTP error redact
   );
 
   const stallManager = new CascadedModelManager({
-    baseDir,
-    diskSpaceMarginBytes: 1024,
-    stallTimeoutMs: 80,
+    baseDir, diskSpaceMarginBytes: 1024, stallTimeoutMs: 80,
     manifests: {
-      sensevoice: {
-        id: "sensevoice", label: "SV", totalBytes: 100,
-        files: [{ filename: "stall.bin", bytes: 100, sha256: sha256Hex("x"), url: `${baseUrl}/stall` }],
-      },
-      zipformer: {
-        id: "zipformer", label: "ZF", totalBytes: payload.byteLength,
-        files: [
-          {
-            filename: "secret.bin",
-            bytes: payload.byteLength,
-            sha256: sha256Hex(payload),
-            url: `${baseUrl}/fail?token=my_super_secret`,
-          },
-        ],
-      },
+      sensevoice: { id: "sensevoice", label: "SV", totalBytes: 100, files: [{ filename: "stall.bin", bytes: 100, sha256: sha256Hex("x"), url: `${baseUrl}/stall` }] },
+      zipformer: { id: "zipformer", label: "ZF", totalBytes: payload.byteLength, files: [{ filename: "secret.bin", bytes: payload.byteLength, sha256: sha256Hex(payload), url: `${baseUrl}/fail?token=my_super_secret` }] },
     },
   });
 
@@ -457,4 +430,50 @@ test("CascadedModelManager rolls back SHA-256 mismatch, preserves existing model
   const swapped = await swapManager.download("sensevoice");
   assert.equal(swapped.state, "ready");
   assert.deepEqual(await fsPromises.readFile(join(finalDir, "a.bin")), good);
+});
+
+test("CascadedModelManager skips statfs on ERR_NOT_SUPPORTED while preserving real statfs failures", async (t) => {
+  const baseDir = await createTempDir(t);
+  const payload = Buffer.from("sandbox-statfs-ok");
+  const baseUrl = await startTestServer(t, (_req, res) => {
+    res.writeHead(200, { "Content-Length": String(payload.byteLength) });
+    res.end(payload);
+  });
+  const manifest: ModelManifest = {
+    id: "sensevoice", label: "SV", totalBytes: payload.byteLength,
+    files: [{ filename: "a.bin", bytes: payload.byteLength, sha256: sha256Hex(payload), url: `${baseUrl}/ok` }],
+  };
+  const errDenied = new CascadedModelManager({
+    baseDir, manifests: { sensevoice: manifest },
+    statfs: async () => { throw Object.assign(new Error("permission denied"), { code: "EACCES" }); },
+  });
+  await assert.rejects(() => errDenied.download("sensevoice"), (e: unknown) => e instanceof CascadedModelError && e.stage === "model.disk_space" && e.code === "EACCES");
+  const unsupported = new CascadedModelManager({
+    baseDir, manifests: { sensevoice: manifest },
+    statfs: async () => { throw Object.assign(new Error("statfs is unavailable in the mobile sandbox"), { code: "ERR_NOT_SUPPORTED" }); },
+  });
+  assert.equal((await unsupported.download("sensevoice")).state, "ready");
+});
+
+test("closeWriteStream resolves finish-only Writable streams and passes no callback to end()", async () => {
+  const endCalls: unknown[][] = [];
+  class FinishOnlyWritable extends EventEmitter {
+    closed = false; writableFinished = false; errored: Error | null = null;
+    end(...args: unknown[]) {
+      endCalls.push(args);
+      this.writableFinished = true;
+      this.emit("finish");
+      return this;
+    }
+  }
+  const stream = new FinishOnlyWritable();
+  await closeWriteStream(stream as unknown as Writable);
+  assert.equal(endCalls.length, 1);
+  assert.equal(endCalls[0]!.length, 0);
+  await closeWriteStream(stream as unknown as Writable);
+  const failing = Object.assign(new EventEmitter(), {
+    closed: false, writableFinished: false, errored: null as Error | null,
+    end() { this.emit("error", new Error("disk write failed")); return this; },
+  });
+  await assert.rejects(() => closeWriteStream(failing as unknown as Writable), /disk write failed/);
 });

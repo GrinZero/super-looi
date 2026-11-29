@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { Writable } from "node:stream";
 
 export type CascadedModelId = "sensevoice" | "zipformer";
 export type ModelErrorStage = "model.disk_space" | "model.download" | "model.verify";
@@ -154,27 +155,33 @@ function parseContentRangeStart(header: string | null): number | null {
   return match ? Number(match[1]) : null;
 }
 
-function writeChunk(writer: fs.WriteStream, chunk: Uint8Array): Promise<void> {
+function writeChunk(writer: Writable, chunk: Uint8Array): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const onError = (err: Error) => { writer.off("drain", onDrain); reject(err); };
     const onDrain = () => { writer.off("error", onError); resolve(); };
     writer.once("error", onError);
-    if (writer.write(chunk)) {
-      writer.off("error", onError);
-      resolve();
-    } else {
-      writer.once("drain", onDrain);
-    }
+    try {
+      if (writer.write(chunk)) { writer.off("error", onError); resolve(); }
+      else { writer.once("drain", onDrain); }
+    } catch (err) { writer.off("error", onError); reject(err); }
   });
 }
 
-function closeWriteStream(writer: fs.WriteStream): Promise<void> {
+export function closeWriteStream(writer: Writable): Promise<void> {
+  if (writer.errored) return Promise.reject(writer.errored);
+  if (writer.closed || writer.writableFinished) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     let settled = false;
-    const done = (err?: Error | null) => { if (!settled) { settled = true; err ? reject(err) : resolve(); } };
-    writer.once("error", done);
-    writer.once("close", () => done());
-    writer.end(() => { if ((writer as { closed?: boolean }).closed === undefined) queueMicrotask(() => done()); });
+    const finish = (err?: Error | null) => {
+      if (settled) return;
+      settled = true;
+      writer.off("error", finish); writer.off("finish", onDone); writer.off("close", onDone);
+      if (err) reject(err); else resolve();
+    };
+    const onDone = () => finish();
+    writer.once("error", finish); writer.once("finish", onDone); writer.once("close", onDone);
+    writer.end();
+    if (!settled && (writer.closed || writer.writableFinished)) onDone();
   });
 }
 
@@ -257,15 +264,12 @@ export class CascadedModelManager {
     if (pendingDelete) await pendingDelete;
     const existing = this.activeDownloads.get(modelId);
     if (existing) { await existing.promise; return this.status(modelId); }
-
     const controller = new AbortController();
     const externalSignal = options.signal;
     const onExternalAbort = () => controller.abort(externalSignal?.reason instanceof Error ? externalSignal.reason : new CascadedModelError("model.download", "ERR_DOWNLOAD_CANCELLED", "Model download cancelled"));
     if (externalSignal) {
-      if (externalSignal.aborted) onExternalAbort();
-      else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      if (externalSignal.aborted) onExternalAbort(); else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
-
     const active: ActiveDownload = { controller, promise: Promise.resolve(), deleteRequested: false };
     active.promise = this.executeDownload(modelId, active, options.onProgress)
       .catch((error) => {
@@ -273,10 +277,7 @@ export class CascadedModelManager {
         this.lastErrors.set(modelId, { stage: wrapped.stage, code: wrapped.code, ...(wrapped.statusCode !== undefined ? { statusCode: wrapped.statusCode } : {}), message: wrapped.message });
         throw wrapped;
       })
-      .finally(() => {
-        externalSignal?.removeEventListener("abort", onExternalAbort);
-        if (this.activeDownloads.get(modelId) === active) this.activeDownloads.delete(modelId);
-      });
+      .finally(() => { externalSignal?.removeEventListener("abort", onExternalAbort); if (this.activeDownloads.get(modelId) === active) this.activeDownloads.delete(modelId); });
     this.activeDownloads.set(modelId, active);
     await active.promise;
     return this.status(modelId);
@@ -368,7 +369,11 @@ export class CascadedModelManager {
 
   private async checkDiskSpace(missingBytes: number): Promise<void> {
     const requiredBytes = missingBytes + this.diskSpaceMarginBytes;
-    const stats = await this.statfsImpl(this.baseDir).catch((err) => { throw this.wrapError("model.disk_space", err, "ERR_DISK_SPACE_CHECK"); });
+    let stats: StatFsResult;
+    try { stats = await this.statfsImpl(this.baseDir); } catch (err) {
+      if ((err as { code?: unknown } | undefined)?.code === "ERR_NOT_SUPPORTED") return;
+      throw this.wrapError("model.disk_space", err, "ERR_DISK_SPACE_CHECK");
+    }
     const availableBytes = Number(stats.bavail) * Number(stats.bsize);
     if (!Number.isFinite(availableBytes) || availableBytes < requiredBytes) {
       throw new CascadedModelError("model.disk_space", "ERR_INSUFFICIENT_DISK_SPACE", `Insufficient disk space: need ${formatMiB(requiredBytes)} (${formatMiB(missingBytes)} model + ${formatMiB(this.diskSpaceMarginBytes)} margin), available ${formatMiB(Math.max(0, availableBytes))}`);
@@ -407,7 +412,7 @@ export class CascadedModelManager {
     if (signal.aborted) onOuterAbort();
     else signal.addEventListener("abort", onOuterAbort, { once: true });
 
-    let writer: fs.WriteStream | undefined;
+    let writer: Writable | undefined;
     try {
       await fsPromises.mkdir(dirname(partPath), { recursive: true });
       armStallTimer();
@@ -471,10 +476,7 @@ export class CascadedModelManager {
   }
 
   private async commitStagingSwap(modelId: CascadedModelId, stageDir: string, finalDir: string): Promise<void> {
-    if ((await fsPromises.stat(finalDir).catch(() => null)) === null) {
-      await fsPromises.rename(stageDir, finalDir);
-      return;
-    }
+    if ((await fsPromises.stat(finalDir).catch(() => null)) === null) { await fsPromises.rename(stageDir, finalDir); return; }
     const backupDir = join(this.baseDir, ".staging", `${modelId}.backup-${Date.now()}`);
     await fsPromises.rm(backupDir, { recursive: true, force: true });
     await fsPromises.rename(finalDir, backupDir);
@@ -487,9 +489,8 @@ export class CascadedModelManager {
 
   private throwIfAborted(signal: AbortSignal, active: ActiveDownload): void {
     if (active.deleteRequested) throw new CascadedModelError("model.download", "ERR_DOWNLOAD_CANCELLED", "Model deleted");
-    if (signal.aborted) {
-      if (signal.reason instanceof CascadedModelError) throw signal.reason;
-      throw new CascadedModelError("model.download", "ERR_DOWNLOAD_CANCELLED", "Model download cancelled", { cause: signal.reason });
-    }
+    if (!signal.aborted) return;
+    if (signal.reason instanceof CascadedModelError) throw signal.reason;
+    throw new CascadedModelError("model.download", "ERR_DOWNLOAD_CANCELLED", "Model download cancelled", { cause: signal.reason });
   }
 }

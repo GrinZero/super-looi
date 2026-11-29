@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 use serde::Deserialize;
 use std::{
     collections::VecDeque,
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -85,7 +85,8 @@ impl GateWorker {
         std::thread::Builder::new()
             .name("looi-gate".into())
             .spawn(move || {
-                let (mut neural_gate, init_degraded) = gate::mobile::build_gate(initial.gate, Some(&trial_dir));
+                let (mut neural_gate, init_degraded) =
+                    gate::mobile::build_gate(initial.gate, Some(&trial_dir));
                 if let Some((stage, reason)) = init_degraded
                     && let Ok(shared) = active_shared.lock()
                     && let Ok(mut buf) = shared.lock()
@@ -96,44 +97,74 @@ impl GateWorker {
                 let mut seen_cfg_ver = 0u64;
                 let mut streaming: Option<asr::StreamingAsrRunner> = None;
                 while !stopping.load(Ordering::Acquire) {
-                    if let Ok(g) = cfg_ref.lock() && g.3 != seen_cfg_ver {
+                    if let Ok(g) = cfg_ref.lock()
+                        && g.3 != seen_cfg_ver
+                    {
                         seen_cfg_ver = g.3;
                         neural_gate.update_config(g.0.clone());
                         streaming = if g.1 {
                             g.2.as_deref().and_then(|dir| {
                                 let sink = active_shared.clone();
                                 asr::StreamingAsrRunner::start(dir, move |p| {
-                                    if let Ok(sh) = sink.lock() && let Ok(mut b) = sh.lock() {
-                                        b.push_cascaded_event(CascadedAudioEvent::streaming_partial(p.text, p.is_endpoint));
+                                    if let Ok(sh) = sink.lock()
+                                        && let Ok(mut b) = sh.lock()
+                                    {
+                                        b.push_cascaded_event(
+                                            CascadedAudioEvent::streaming_partial(
+                                                p.text,
+                                                p.is_endpoint,
+                                            ),
+                                        );
                                     }
-                                }).ok()
+                                })
+                                .ok()
                             })
                         } else {
                             None
                         };
                     }
-                    let shared = match active_shared.lock() { Ok(s) => s.clone(), Err(_) => break };
+                    let shared = match active_shared.lock() {
+                        Ok(s) => s.clone(),
+                        Err(_) => break,
+                    };
                     let (epoch, chunks, ai_speaking) = {
                         let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                         while state.gate_queue.is_empty() && !stopping.load(Ordering::Acquire) {
                             let sig = state.gate_notify.clone();
                             state = sig.wait(state).unwrap_or_else(|e| e.into_inner());
                         }
-                        let ai = state.pending_samples > state.cue_pending_samples || state.system_tts_speaking;
-                        (state.gate_epoch, state.gate_queue.drain(..).collect::<Vec<_>>(), ai)
+                        let ai = state.pending_samples > state.cue_pending_samples
+                            || state.system_tts_speaking;
+                        (
+                            state.gate_epoch,
+                            state.gate_queue.drain(..).collect::<Vec<_>>(),
+                            ai,
+                        )
                     };
-                    if stopping.load(Ordering::Acquire) { break; }
+                    if stopping.load(Ordering::Acquire) {
+                        break;
+                    }
                     if epoch != seen_epoch {
                         neural_gate.reset();
                         seen_epoch = epoch;
                     }
                     for chunk in chunks {
-                        if let Some(runner) = &streaming { runner.push_pcm16(&chunk); }
+                        if let Some(runner) = &streaming {
+                            runner.push_pcm16(&chunk);
+                        }
                         for ev in neural_gate.process_pcm16(&chunk, ai_speaking) {
                             let mapped = match ev {
-                                gate::GateOutput::SpeechStart { duration_ms, rms } => CascadedAudioEvent::speech_start(duration_ms, rms),
-                                gate::GateOutput::UtteranceWav { wav, duration_ms, rms } => CascadedAudioEvent::utterance_wav(wav, duration_ms, rms),
-                                gate::GateOutput::Degraded { stage, reason } => CascadedAudioEvent::gate_degraded(stage, reason),
+                                gate::GateOutput::SpeechStart { duration_ms, rms } => {
+                                    CascadedAudioEvent::speech_start(duration_ms, rms)
+                                }
+                                gate::GateOutput::UtteranceWav {
+                                    wav,
+                                    duration_ms,
+                                    rms,
+                                } => CascadedAudioEvent::utterance_wav(wav, duration_ms, rms),
+                                gate::GateOutput::Degraded { stage, reason } => {
+                                    CascadedAudioEvent::gate_degraded(stage, reason)
+                                }
                             };
                             if let Ok(mut state) = shared.lock() {
                                 state.push_cascaded_event(mapped);
@@ -416,24 +447,62 @@ pub struct CascadedAudioEvent {
 
 impl CascadedAudioEvent {
     fn speech_start(duration_ms: u32, rms: f64) -> Self {
-        Self { kind: "speech_start".into(), duration_ms, rms, ..Default::default() }
+        Self {
+            kind: "speech_start".into(),
+            duration_ms,
+            rms,
+            ..Default::default()
+        }
     }
     fn utterance_wav(pcm: Vec<u8>, duration_ms: u32, rms: f64) -> Self {
-        Self { kind: "utterance_wav".into(), pcm, duration_ms, rms, ..Default::default() }
+        Self {
+            kind: "utterance_wav".into(),
+            pcm,
+            duration_ms,
+            rms,
+            ..Default::default()
+        }
     }
     fn streaming_partial(text: String, is_endpoint: bool) -> Self {
-        Self { kind: "streaming_partial".into(), text, is_endpoint, ..Default::default() }
+        Self {
+            kind: "streaming_partial".into(),
+            text,
+            is_endpoint,
+            ..Default::default()
+        }
     }
     fn gate_degraded(stage: String, reason: String) -> Self {
-        Self { kind: "gate_degraded".into(), stage, reason, ..Default::default() }
+        Self {
+            kind: "gate_degraded".into(),
+            stage,
+            reason,
+            ..Default::default()
+        }
     }
     #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
-    pub(super) fn system_tts_progress(utterance_id: String, char_offset: u32, char_length: u32) -> Self {
-        Self { kind: "system_tts_progress".into(), stage: "tts.system".into(), utterance_id, char_offset, char_length, ..Default::default() }
+    pub(super) fn system_tts_progress(
+        utterance_id: String,
+        char_offset: u32,
+        char_length: u32,
+    ) -> Self {
+        Self {
+            kind: "system_tts_progress".into(),
+            stage: "tts.system".into(),
+            utterance_id,
+            char_offset,
+            char_length,
+            ..Default::default()
+        }
     }
     #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
     pub(super) fn system_tts_done(utterance_id: String, cancelled: bool) -> Self {
-        Self { kind: "system_tts_done".into(), stage: "tts.system".into(), utterance_id, cancelled, ..Default::default() }
+        Self {
+            kind: "system_tts_done".into(),
+            stage: "tts.system".into(),
+            utterance_id,
+            cancelled,
+            ..Default::default()
+        }
     }
 }
 
@@ -448,6 +517,7 @@ pub struct VoiceAudio {
     kws_worker: Option<KwsWorker>,
     gate_worker: Option<GateWorker>,
     kws_directory: PathBuf,
+    node_compat_files_dir: PathBuf,
     wake_generation: u32,
     cascaded: CascadedSettings,
     sense_voice: Arc<asr::SenseVoiceRunner>,
@@ -478,6 +548,7 @@ impl VoiceAudio {
             kws_worker: None,
             gate_worker: None,
             kws_directory: data.join("kws"),
+            node_compat_files_dir: data.join("node-compat/files"),
             wake_generation: 0,
             cascaded: CascadedSettings::default(),
             sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
@@ -643,9 +714,20 @@ impl VoiceAudio {
         Ok(())
     }
 
+    /// Update cascaded VAD/turn thresholds, streaming ASR toggle, and local model directories.
     pub fn set_cascaded_config(&mut self, config_json: String) -> Result<(), String> {
         let input: CascadedConfigInput = serde_json::from_str(&config_json)
             .map_err(|e| format!("gate.config:ERR_INVALID_JSON:{e}"))?;
+        let sense_voice_dir = input
+            .sense_voice_dir
+            .as_deref()
+            .map(|dir| self.resolve_model_dir(dir))
+            .transpose()?;
+        let zipformer_dir = input
+            .zipformer_dir
+            .as_deref()
+            .map(|dir| self.resolve_model_dir(dir))
+            .transpose()?;
         if let Some(preset) = input.pause_preset.as_deref() {
             self.cascaded.gate.pause_preset = gate::PausePreset::from_str(preset);
         }
@@ -664,14 +746,11 @@ impl VoiceAudio {
         if let Some(v) = input.streaming_enabled {
             self.cascaded.streaming_enabled = v;
         }
-        if let Some(dir) = input.sense_voice_dir {
-            let trimmed = dir.trim();
-            self.sense_voice
-                .set_model_dir((!trimmed.is_empty()).then(|| PathBuf::from(trimmed)));
+        if let Some(dir) = sense_voice_dir {
+            self.sense_voice.set_model_dir(dir);
         }
-        if let Some(dir) = input.zipformer_dir {
-            let trimmed = dir.trim();
-            self.cascaded.zipformer_dir = (!trimmed.is_empty()).then(|| PathBuf::from(trimmed));
+        if let Some(dir) = zipformer_dir {
+            self.cascaded.zipformer_dir = dir;
         }
         if let Some(worker) = &self.gate_worker {
             worker.update(&self.cascaded);
@@ -682,7 +761,12 @@ impl VoiceAudio {
         Ok(())
     }
 
-    pub fn set_playback_gain(&mut self, gain_linear: f64, ramp_ms: Option<u32>) -> Result<(), String> {
+    /// Set the linear playback gain (ducking) with an optional ramp duration in milliseconds.
+    pub fn set_playback_gain(
+        &mut self,
+        gain_linear: f64,
+        ramp_ms: Option<u32>,
+    ) -> Result<(), String> {
         if !gain_linear.is_finite() || !(0.0..=2.0).contains(&gain_linear) {
             return Err("audio.duck:ERR_INVALID_GAIN:Gain must be finite in [0.0, 2.0]".into());
         }
@@ -693,6 +777,7 @@ impl VoiceAudio {
         native.set_playback_gain(gain_linear, ramp_ms.unwrap_or(40))
     }
 
+    /// Drain queued cascaded gate, streaming ASR, and system TTS events on the engine thread.
     pub fn drain_cascaded_events(&mut self) -> Vec<CascadedAudioEvent> {
         self.refresh_native();
         self.shared
@@ -701,6 +786,7 @@ impl VoiceAudio {
             .unwrap_or_default()
     }
 
+    /// Run offline SenseVoice ASR on a WAV or mono PCM16LE buffer on a blocking worker thread.
     pub async fn transcribe_local(
         this: Instance<Self>,
         wav_or_pcm: Vec<u8>,
@@ -712,6 +798,7 @@ impl VoiceAudio {
             .map_err(|_| asr::asr_error("ERR_THREAD_CANCELLED", "Local ASR task cancelled"))?
     }
 
+    /// Speak text using the platform system TTS engine, emitting progress and completion events.
     pub fn speak_system_tts(
         &mut self,
         utterance_id: String,
@@ -721,6 +808,7 @@ impl VoiceAudio {
         self.system_tts.speak(&utterance_id, &text, &lang)
     }
 
+    /// Stop any active platform system TTS playback immediately.
     pub fn stop_system_tts(&mut self) {
         self.system_tts.stop();
         if let Ok(mut b) = self.shared.lock() {
@@ -903,6 +991,30 @@ impl VoiceAudio {
 }
 
 impl VoiceAudio {
+    fn resolve_model_dir(&self, raw: &str) -> Result<Option<PathBuf>, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if trimmed != "/home" && !trimmed.starts_with("/home/") {
+            return Ok(Some(PathBuf::from(trimmed)));
+        }
+        if trimmed.contains('\0') || trimmed.contains('\\') {
+            return Err("gate.config:ERR_INVALID_PATH:Invalid sandbox model directory".into());
+        }
+        let mut rel = PathBuf::new();
+        for component in Path::new(trimmed).components() {
+            match component {
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(part) => rel.push(part),
+                Component::ParentDir | Component::Prefix(_) => {
+                    return Err("gate.config:ERR_INVALID_PATH:Path traversal '..' is not allowed in model directory".into());
+                }
+            }
+        }
+        Ok(Some(self.node_compat_files_dir.join(rel)))
+    }
+
     fn clear_streams(&mut self) {
         self.system_tts.stop();
         if let Some(mut worker) = self.kws_worker.take() {
@@ -1015,7 +1127,9 @@ mod platform {
     pub struct Audio;
     pub struct SystemTts;
     impl SystemTts {
-        pub fn new(_: Arc<Mutex<SharedAudio>>) -> Self { Self }
+        pub fn new(_: Arc<Mutex<SharedAudio>>) -> Self {
+            Self
+        }
         pub fn speak(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             Err("tts.system:ERR_UNSUPPORTED_PLATFORM:System TTS requires iOS".into())
         }
@@ -1117,6 +1231,7 @@ mod tests {
             kws_worker: None,
             gate_worker: None,
             kws_directory: PathBuf::new(),
+            node_compat_files_dir: PathBuf::new(),
             wake_generation: 0,
             cascaded: CascadedSettings::default(),
             sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
@@ -1179,7 +1294,85 @@ mod tests {
         assert!(audio.drain_capture().is_empty());
         audio.stop();
         assert_eq!(audio.status().state, "idle");
-        assert!(audio.set_cascaded_config(r#"{"pausePreset":"fast","streamingEnabled":true}"#.into()).is_ok());
+        assert!(
+            audio
+                .set_cascaded_config(r#"{"pausePreset":"fast","streamingEnabled":true}"#.into())
+                .is_ok()
+        );
         assert!(audio.set_playback_gain(0.2512, Some(40)).is_err());
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn cascaded_config_resolves_sandbox_home_paths_and_rejects_traversal() {
+        use std::time::Duration;
+        let seen_sv_dir = Arc::new(Mutex::new(None::<PathBuf>));
+        let seen_sv_clone = seen_sv_dir.clone();
+        struct OkAsr;
+        impl asr::SenseVoiceBackend for OkAsr {
+            fn decode(&mut self, _: u32, _: &[f32]) -> Result<String, String> {
+                Ok("ok".into())
+            }
+        }
+        let mut audio = test_audio(Arc::new(Mutex::new(AudioBuffers::default())), false);
+        audio.node_compat_files_dir = PathBuf::from("/app-data/node-compat/files");
+        audio.sense_voice = Arc::new(asr::SenseVoiceRunner::with_loader(
+            Duration::from_secs(1),
+            Arc::new(move |dir| {
+                *seen_sv_clone.lock().unwrap() = Some(dir.to_path_buf());
+                Ok(Box::new(OkAsr))
+            }),
+        ));
+
+        audio
+            .set_cascaded_config(
+                r#"{"senseVoiceDir":"/home/voice-models/sensevoice","zipformerDir":"/home/voice-models/zipformer"}"#
+                    .into(),
+            )
+            .unwrap();
+        assert_eq!(
+            audio.cascaded.zipformer_dir,
+            Some(PathBuf::from(
+                "/app-data/node-compat/files/home/voice-models/zipformer"
+            ))
+        );
+        assert_eq!(
+            audio.sense_voice.transcribe(vec![0; 640], 16000).unwrap(),
+            "ok"
+        );
+        assert_eq!(
+            *seen_sv_dir.lock().unwrap(),
+            Some(PathBuf::from(
+                "/app-data/node-compat/files/home/voice-models/sensevoice"
+            ))
+        );
+
+        assert_eq!(
+            audio.resolve_model_dir("/home").unwrap(),
+            Some(PathBuf::from("/app-data/node-compat/files/home"))
+        );
+        assert_eq!(
+            audio.resolve_model_dir("/var/mobile/models").unwrap(),
+            Some(PathBuf::from("/var/mobile/models"))
+        );
+
+        for bad in [
+            r#"{"senseVoiceDir":"/home/../secret"}"#,
+            r#"{"zipformerDir":"/home/voice-models/../../etc"}"#,
+            r#"{"senseVoiceDir":"/home/voice-models/sensevoice","zipformerDir":"/home/.."}"#,
+        ] {
+            let err = audio.set_cascaded_config(bad.into()).unwrap_err();
+            assert!(
+                err.starts_with("gate.config:ERR_INVALID_PATH:"),
+                "unexpected error: {err}"
+            );
+        }
+        assert_eq!(
+            audio.cascaded.zipformer_dir,
+            Some(PathBuf::from(
+                "/app-data/node-compat/files/home/voice-models/zipformer"
+            )),
+            "failed config update must not overwrite previously valid zipformer_dir"
+        );
     }
 }
