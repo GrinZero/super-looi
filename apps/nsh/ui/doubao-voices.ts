@@ -2,7 +2,7 @@ import type { MessageKey } from "../i18n";
 import { MOSS_DEFAULT_VOICE_ID } from "../voice-defaults";
 export { MOSS_DEFAULT_VOICE_ID };
 
-export type VoiceProviderId = "doubao" | "moss" | "openai";
+export type VoiceProviderId = "doubao" | "moss" | "openai" | "cascaded";
 
 export const VOICE_PROVIDERS: ReadonlyArray<{
   id: VoiceProviderId;
@@ -20,6 +20,10 @@ export const VOICE_PROVIDERS: ReadonlyArray<{
   {
     id: "openai", label: "OpenAI",
     docsUrl: "https://developers.openai.com/api/docs/guides/realtime",
+  },
+  {
+    id: "cascaded", label: "@looi:runtimeCascadedVoice",
+    docsUrl: "",
   },
 ];
 
@@ -94,20 +98,67 @@ export function openaiVoicePreset(voiceId: string) {
   return OPENAI_VOICES.find((voice) => voice.id === (voiceId || OPENAI_DEFAULT_VOICE_ID));
 }
 
+export const MIMO_TTS_DEFAULT_VOICE_ID = "mimo_default";
+
+export const MIMO_TTS_VOICES: ReadonlyArray<{
+  id: string;
+  name: MessageKey;
+  group: "voiceRecommendedPresets" | "voiceMorePresets" | "voiceClassicPresets";
+}> = [
+  { id: MIMO_TTS_DEFAULT_VOICE_ID, name: "voiceNameMimoDefault", group: "voiceRecommendedPresets" },
+  { id: "default_zh", name: "voiceNameMimoDefaultZh", group: "voiceRecommendedPresets" },
+  { id: "default_en", name: "voiceNameMimoDefaultEn", group: "voiceMorePresets" },
+];
+
+export const OPENAI_TTS_DEFAULT_VOICE_ID = "alloy";
+
+export const OPENAI_TTS_VOICES: ReadonlyArray<{
+  id: string;
+  name: MessageKey;
+  group: "voiceRecommendedPresets" | "voiceMorePresets" | "voiceClassicPresets";
+}> = [
+  { id: "marin", name: "voiceNameMarin", group: "voiceRecommendedPresets" },
+  { id: "cedar", name: "voiceNameCedar", group: "voiceRecommendedPresets" },
+  { id: OPENAI_TTS_DEFAULT_VOICE_ID, name: "voiceNameAlloy", group: "voiceRecommendedPresets" },
+  { id: "ash", name: "voiceNameAsh", group: "voiceMorePresets" },
+  { id: "ballad", name: "voiceNameBallad", group: "voiceMorePresets" },
+  { id: "coral", name: "voiceNameCoral", group: "voiceMorePresets" },
+  { id: "echo", name: "voiceNameEcho", group: "voiceMorePresets" },
+  { id: "fable", name: "voiceNameFable", group: "voiceMorePresets" },
+  { id: "nova", name: "voiceNameNova", group: "voiceMorePresets" },
+  { id: "onyx", name: "voiceNameOnyx", group: "voiceMorePresets" },
+  { id: "sage", name: "voiceNameSage", group: "voiceMorePresets" },
+  { id: "shimmer", name: "voiceNameShimmer", group: "voiceMorePresets" },
+  { id: "verse", name: "voiceNameVerse", group: "voiceMorePresets" },
+];
+
+export function cascadedTtsPresets(channel: "mimo" | "openai" | "custom") {
+  if (channel === "mimo") return MIMO_TTS_VOICES;
+  return OPENAI_TTS_VOICES;
+}
+
 export function defaultVoiceIdForProvider(providerId: string): string {
   if (providerId === "moss") return MOSS_DEFAULT_VOICE_ID;
   if (providerId === "openai") return OPENAI_DEFAULT_VOICE_ID;
+  if (providerId === "cascaded") return "";
   return DOUBAO_DEFAULT_VOICE_ID;
 }
 
 export function voicePresetsForProvider(providerId: string) {
   if (providerId === "moss") return MOSS_VOICES;
   if (providerId === "openai") return OPENAI_VOICES;
+  if (providerId === "cascaded") return MIMO_TTS_VOICES;
   return DOUBAO_VOICES;
 }
 
 export function voicePresetForProvider(providerId: string, voiceId: string) {
   if (providerId === "moss") return mossVoicePreset(voiceId);
   if (providerId === "openai") return openaiVoicePreset(voiceId);
+  if (providerId === "cascaded") {
+    return (
+      MIMO_TTS_VOICES.find((v) => v.id === voiceId) ??
+      OPENAI_TTS_VOICES.find((v) => v.id === voiceId)
+    );
+  }
   return doubaoVoicePreset(voiceId);
 }

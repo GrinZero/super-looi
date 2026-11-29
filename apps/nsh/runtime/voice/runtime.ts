@@ -2,10 +2,18 @@ import { randomUUID } from "node:crypto";
 import {
   VoiceCredentialStore,
   type CascadedVoiceConfig,
+  type CascadedVoiceConfigurationSnapshot,
   type VoiceConfigurationSnapshot,
 } from "./credentials.js";
 import { LiveVoiceSession } from "./live-session.js";
 import { CascadedVoiceSession } from "./cascaded/session.js";
+import {
+  CascadedModelError,
+  CascadedModelManager,
+  type CascadedModelId,
+  type ModelCardStatus,
+  type ModelDownloadProgress,
+} from "./cascaded/model-manager.js";
 import type { VoiceSession } from "./session.js";
 import { VoiceConversationWindow } from "./conversation-window.js";
 import { VoiceHomeReferences } from "./tools/home.js";
@@ -16,13 +24,34 @@ import {
   type RealtimeProtocolAdapter,
 } from "./protocol.js";
 import type {
+  VoiceAudioPort,
   VoiceProactiveNotice,
   VoiceRuntimeOptions,
   VoiceState,
 } from "./types.js";
 
+export interface CascadedModelCardSnapshot extends ModelCardStatus {
+  readonly progress?: ModelDownloadProgress;
+}
+
+export type CascadedModelsSnapshot = Record<CascadedModelId, CascadedModelCardSnapshot>;
+
+export interface CascadedStageState {
+  readonly activity: "idle" | "listening" | "thinking" | "speaking";
+  readonly ducking: boolean;
+  readonly interrupted: boolean;
+  readonly gateDegradedReason?: string;
+}
+
 const STANDBY_POLL_MS = 60;
 const PERMISSION_POLL_MS = 250;
+const MODEL_PROGRESS_THROTTLE_MS = 100;
+const INTERRUPTED_BADGE_HOLD_MS = 3_000;
+const DEFAULT_CASCADED_STAGE: CascadedStageState = {
+  activity: "idle",
+  ducking: false,
+  interrupted: false,
+};
 
 /**
  * Foreground voice supervisor: coordinates microphone permission, local KWS
@@ -49,11 +78,25 @@ export class VoiceRuntime {
   private sessionOpenedForBroadcast = false;
   private pluginListening?: { session: VoiceSession; deadlineMs: number };
   private prePreviewTranscript?: string;
+  private readonly modelManager?: CascadedModelManager;
+  private readonly modelSubscribers = new Set<(snapshot: CascadedModelsSnapshot) => void>();
+  private readonly modelProgress: Partial<Record<CascadedModelId, ModelDownloadProgress>> = {};
+  private cascadedModelsCache?: CascadedModelsSnapshot;
+  private cascadedStage: CascadedStageState = DEFAULT_CASCADED_STAGE;
+  private readonly stageSubscribers = new Set<(state: CascadedStageState) => void>();
+  private manualInterruptPending = false;
+  private interruptedClearTimer?: ReturnType<typeof setTimeout>;
   private closed = false;
 
   constructor(private readonly options: VoiceRuntimeOptions) {
     this.pluginContextNote = (options.initialPluginContext?.() ?? "").trim();
     this.credentials = new VoiceCredentialStore(options.vault);
+    if (options.cascadedModelsDir?.trim()) {
+      this.modelManager = new CascadedModelManager({
+        baseDir: options.cascadedModelsDir.trim(),
+        redactSecrets: options.redactSecrets,
+      });
+    }
     const initialProvider =
       options.protocol?.providerId ??
       (this.credentials.selectedProviderId || process.env.VOICE_PROVIDER || "").trim();
@@ -89,12 +132,95 @@ export class VoiceRuntime {
     return this.credentials.cascadedConfig;
   }
 
+  cascadedConfigSnapshot(): CascadedVoiceConfigurationSnapshot {
+    return this.credentials.cascadedSnapshot();
+  }
+
   setCascadedConfig(patch: Partial<CascadedVoiceConfig>): VoiceConfigurationSnapshot {
     if (this.closed) throw new Error("@looi:runtimeVoiceClosed");
     const next = this.credentials.setCascadedConfig(patch);
     if (next.cloudAsrApiKey) this.options.tracer?.registerSecret(next.cloudAsrApiKey);
     if (next.ttsCustomApiKey) this.options.tracer?.registerSecret(next.ttsCustomApiKey);
     return this.refreshCredentials(this.state.wakeEnabled);
+  }
+
+  async cascadedModelsStatus(): Promise<CascadedModelsSnapshot> {
+    const manager = this.requireCascadedModelManager();
+    const raw = await manager.listStatuses();
+    return this.updateCascadedModelsSnapshot(raw);
+  }
+
+  async downloadCascadedModel(modelId: CascadedModelId): Promise<CascadedModelsSnapshot> {
+    if (this.closed) throw new Error("@looi:runtimeVoiceClosed");
+    const manager = this.requireCascadedModelManager();
+    const current = this.cascadedModelsCache?.[modelId] ?? (await manager.status(modelId));
+    this.modelProgress[modelId] = {
+      modelId,
+      file: "",
+      fileIndex: 0,
+      fileCount: current.files.length,
+      downloadedBytes: current.installedBytes,
+      totalBytes: current.totalBytes,
+      percent: current.totalBytes > 0 ? Math.round((current.installedBytes / current.totalBytes) * 1000) / 10 : 0,
+    };
+    this.emitDownloadingOverlay(modelId);
+    let lastEmitAt = 0;
+    try {
+      await manager.download(modelId, {
+        onProgress: (progress) => {
+          this.modelProgress[modelId] = progress;
+          const now = Date.now();
+          if (now - lastEmitAt >= MODEL_PROGRESS_THROTTLE_MS || progress.percent >= 100) {
+            lastEmitAt = now;
+            this.emitDownloadingOverlay(modelId);
+          }
+        },
+      });
+      return await this.cascadedModelsStatus();
+    } catch (error) {
+      await this.cascadedModelsStatus().catch(() => {});
+      throw error;
+    } finally {
+      delete this.modelProgress[modelId];
+    }
+  }
+
+  async cancelCascadedModelDownload(modelId: CascadedModelId): Promise<CascadedModelsSnapshot> {
+    const manager = this.requireCascadedModelManager();
+    delete this.modelProgress[modelId];
+    await manager.cancel(modelId);
+    return this.cascadedModelsStatus();
+  }
+
+  async deleteCascadedModel(modelId: CascadedModelId): Promise<CascadedModelsSnapshot> {
+    const manager = this.requireCascadedModelManager();
+    delete this.modelProgress[modelId];
+    await manager.delete(modelId);
+    return this.cascadedModelsStatus();
+  }
+
+  subscribeCascadedModels(listener: (snapshot: CascadedModelsSnapshot) => void): () => void {
+    this.modelSubscribers.add(listener);
+    if (this.cascadedModelsCache) {
+      listener(this.cascadedModelsCache);
+    } else if (this.modelManager && !this.closed) {
+      void this.cascadedModelsStatus().catch(() => {});
+    }
+    return () => {
+      this.modelSubscribers.delete(listener);
+    };
+  }
+
+  cascadedStageState(): CascadedStageState {
+    return { ...this.cascadedStage };
+  }
+
+  subscribeCascadedStageState(listener: (state: CascadedStageState) => void): () => void {
+    this.stageSubscribers.add(listener);
+    listener(this.cascadedStageState());
+    return () => {
+      this.stageSubscribers.delete(listener);
+    };
   }
 
   selectProvider(providerId: string): VoiceConfigurationSnapshot {
@@ -606,6 +732,11 @@ export class VoiceRuntime {
     const session: VoiceSession = isCascaded
       ? new CascadedVoiceSession({
           ...sharedConversationHooks,
+          audio: this.createCascadedAudioObserver(this.options.audio),
+          onConversationActivity: () => {
+            this.updateCascadedStage({ activity: "thinking", ducking: false, interrupted: false });
+            sharedConversationHooks.onConversationActivity();
+          },
           config: this.credentials.cascadedConfig,
           credentials: this.credentials,
           vault: this.options.vault,
@@ -613,6 +744,8 @@ export class VoiceRuntime {
           cascadedModelsDir: this.options.cascadedModelsDir,
           onStatePatch: (patch) => {
             if (this.session === session) {
+              const prevPhase = this.state.phase;
+              this.applyCascadedStatePatchToStage(prevPhase, patch);
               this.publish(patch.phase === "listening" ? { ...patch, wakeNeedsConfiguration: false } : patch);
             }
           },
@@ -758,6 +891,9 @@ export class VoiceRuntime {
   }
 
   interrupt(trigger: "manual" | "server_vad" = "manual"): void {
+    if (this.providerId === "cascaded" && this.state.phase === "speaking") {
+      this.manualInterruptPending = true;
+    }
     this.session?.interrupt(trigger);
   }
 
@@ -867,6 +1003,7 @@ export class VoiceRuntime {
       this.options.onAudioLevel?.(0);
     }
     (this.options.onSessionEnd ?? this.options.cancelTask)?.();
+    this.resetCascadedStage();
     const canResumeWake =
       this.state.wakeEnabled &&
       !this.closed &&
@@ -924,6 +1061,7 @@ export class VoiceRuntime {
     }
     this.options.audio.stop();
     this.options.onAudioLevel?.(0);
+    this.resetCascadedStage();
     (this.options.onSessionEnd ?? this.options.cancelTask)?.();
     this.publish({
       phase: error ? "error" : preparingPreview ? "connecting" : "idle",
@@ -938,6 +1076,10 @@ export class VoiceRuntime {
   close(): void {
     this.closed = true;
     this.stop();
+    void this.modelManager?.cancel("sensevoice").catch(() => {});
+    void this.modelManager?.cancel("zipformer").catch(() => {});
+    this.modelSubscribers.clear();
+    this.stageSubscribers.clear();
     for (const pending of this.pendingNotices.splice(0)) {
       this.settleNotice(pending, "runtime_closed");
     }
@@ -1070,6 +1212,173 @@ export class VoiceRuntime {
   private clearCueStopTimer(): void {
     if (this.cueStopTimer) clearTimeout(this.cueStopTimer);
     this.cueStopTimer = undefined;
+  }
+
+  private requireCascadedModelManager(): CascadedModelManager {
+    if (!this.modelManager) {
+      throw new CascadedModelError(
+        "model.disk_space",
+        "ERR_CASCADED_MODELS_DIR_UNCONFIGURED",
+        "Cascaded models directory is not configured",
+      );
+    }
+    return this.modelManager;
+  }
+
+  private updateCascadedModelsSnapshot(
+    raw: Record<CascadedModelId, ModelCardStatus>,
+  ): CascadedModelsSnapshot {
+    const mergeCard = (id: CascadedModelId): CascadedModelCardSnapshot => {
+      const card = raw[id];
+      const progress = this.modelProgress[id];
+      if (!progress) return card;
+      return {
+        ...card,
+        state: "downloading",
+        installedBytes: Math.max(card.installedBytes, progress.downloadedBytes),
+        missingBytes: Math.max(0, card.totalBytes - Math.max(card.installedBytes, progress.downloadedBytes)),
+        progress,
+      };
+    };
+    const next: CascadedModelsSnapshot = {
+      sensevoice: mergeCard("sensevoice"),
+      zipformer: mergeCard("zipformer"),
+    };
+    this.cascadedModelsCache = next;
+    for (const listener of this.modelSubscribers) {
+      try { listener(next); } catch {}
+    }
+    return next;
+  }
+
+  private emitDownloadingOverlay(modelId: CascadedModelId): void {
+    const progress = this.modelProgress[modelId];
+    if (!progress || !this.cascadedModelsCache) return;
+    const prev = this.cascadedModelsCache[modelId];
+    const downloaded = Math.min(prev.totalBytes, Math.max(prev.installedBytes, progress.downloadedBytes));
+    const next: CascadedModelsSnapshot = {
+      ...this.cascadedModelsCache,
+      [modelId]: {
+        ...prev,
+        state: "downloading",
+        installedBytes: downloaded,
+        missingBytes: Math.max(0, prev.totalBytes - downloaded),
+        lastError: undefined,
+        progress,
+      },
+    };
+    this.cascadedModelsCache = next;
+    for (const listener of this.modelSubscribers) {
+      try { listener(next); } catch {}
+    }
+  }
+
+  private createCascadedAudioObserver(base: VoiceAudioPort): VoiceAudioPort {
+    return {
+      requestPermission: () => base.requestPermission(),
+      start: (capture) => base.start(capture),
+      beginWake: () => base.beginWake(),
+      startWake: (ticket, resumeFocus) => base.startWake(ticket, resumeFocus),
+      stop: () => base.stop(),
+      enqueue: (pcm, rate) => base.enqueue(pcm, rate),
+      clearPlayback: () => base.clearPlayback(),
+      setMuted: (muted) => base.setMuted(muted),
+      setCaptureMode: (mode) => base.setCaptureMode(mode),
+      playReadyCue: () => base.playReadyCue(),
+      ...(base.playDockCue ? { playDockCue: (docked: boolean) => base.playDockCue!(docked) } : {}),
+      ...(base.setCascadedConfig ? { setCascadedConfig: (cfg: string) => base.setCascadedConfig!(cfg) } : {}),
+      ...(base.setPlaybackGain
+        ? {
+            setPlaybackGain: (gainLinear: number, rampMs?: number) => {
+              base.setPlaybackGain!(gainLinear, rampMs);
+              this.updateCascadedStage({ ducking: gainLinear < 0.99 });
+            },
+          }
+        : {}),
+      ...(base.drainCascadedEvents
+        ? {
+            drainCascadedEvents: () => {
+              const events = base.drainCascadedEvents!();
+              for (const evt of events) {
+                if (evt.kind === "gate_degraded") {
+                  this.updateCascadedStage({ gateDegradedReason: evt.reason || evt.stage || "gate.init" });
+                } else if (evt.kind === "speech_start") {
+                  this.updateCascadedStage({ interrupted: false });
+                } else if (evt.kind === "streaming_partial" && evt.text.trim()) {
+                  this.updateCascadedStage({ interrupted: false });
+                }
+              }
+              return events;
+            },
+          }
+        : {}),
+      ...(base.transcribeLocal
+        ? { transcribeLocal: (wavOrPcm: Uint8Array, sampleRate: number) => base.transcribeLocal!(wavOrPcm, sampleRate) }
+        : {}),
+      ...(base.speakSystemTts
+        ? { speakSystemTts: (id: string, text: string, lang: string) => base.speakSystemTts!(id, text, lang) }
+        : {}),
+      ...(base.stopSystemTts ? { stopSystemTts: () => base.stopSystemTts!() } : {}),
+      drainCapture: () => base.drainCapture(),
+      status: () => base.status(),
+    };
+  }
+
+  private applyCascadedStatePatchToStage(prevPhase: VoiceState["phase"], patch: Partial<VoiceState>): void {
+    if (patch.phase === "speaking") {
+      this.manualInterruptPending = false;
+      this.updateCascadedStage({ activity: "speaking", interrupted: false });
+      return;
+    }
+    if (patch.phase === "listening") {
+      const wasInterrupted =
+        prevPhase === "speaking" &&
+        (this.manualInterruptPending || "transcript" in patch);
+      this.manualInterruptPending = false;
+      this.updateCascadedStage({
+        activity: "listening",
+        ducking: false,
+        interrupted: wasInterrupted,
+      });
+      if (wasInterrupted) {
+        if (this.interruptedClearTimer) clearTimeout(this.interruptedClearTimer);
+        const timer = setTimeout(() => {
+          if (this.interruptedClearTimer === timer) this.interruptedClearTimer = undefined;
+          if (!this.closed && this.cascadedStage.interrupted) {
+            this.updateCascadedStage({ interrupted: false });
+          }
+        }, INTERRUPTED_BADGE_HOLD_MS);
+        (timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+        this.interruptedClearTimer = timer;
+      }
+      return;
+    }
+    if (patch.phase && patch.phase !== "connecting") {
+      this.resetCascadedStage();
+    }
+  }
+
+  private resetCascadedStage(): void {
+    this.manualInterruptPending = false;
+    if (this.interruptedClearTimer) clearTimeout(this.interruptedClearTimer);
+    this.interruptedClearTimer = undefined;
+    this.updateCascadedStage({ activity: "idle", ducking: false, interrupted: false });
+  }
+
+  private updateCascadedStage(patch: Partial<CascadedStageState>): void {
+    const next: CascadedStageState = { ...this.cascadedStage, ...patch };
+    if (
+      next.activity === this.cascadedStage.activity &&
+      next.ducking === this.cascadedStage.ducking &&
+      next.interrupted === this.cascadedStage.interrupted &&
+      next.gateDegradedReason === this.cascadedStage.gateDegradedReason
+    ) {
+      return;
+    }
+    this.cascadedStage = next;
+    for (const listener of this.stageSubscribers) {
+      try { listener(this.cascadedStageState()); } catch {}
+    }
   }
 
   private publish(patch: Partial<VoiceState>): void {
