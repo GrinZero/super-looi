@@ -205,6 +205,8 @@ pnpm build
 
 `pnpm install` 会安装 Git 提交钩子。每次提交时，Oxlint 会检查 `apps/` 和 `packages/` 中已暂存的 JavaScript 和 TypeScript 文件。根据诊断修复问题并重新暂存后即可再次提交。
 
+提交标题使用 `type(scope): English summary`，例如 `fix(camera): restore live audio`。标题最多 100 个可打印 ASCII 字符，摘要至少包含一个英文字母。范围使用小写字母、数字和连字符，可在右括号后加 `!` 标记破坏性变更。类型支持 `feat`、`fix`、`docs`、`style`、`refactor`、`perf`、`test`、`build`、`ci`、`chore`、`revert` 和 `design`。标题与正文之间留一行空行，正文可以使用中文。钩子放行常用的 Git 合并、回退和自动压缩提交标题。
+
 平台探针、打包和更多定向验证命令见 [NSH 应用说明](apps/nsh/README.md)。新增原生能力通过 [`native/plugins.json`](apps/nsh/native/plugins.json) 注册的构建插件接入。
 
 ### 文档导航

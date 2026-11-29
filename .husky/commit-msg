@@ -1,0 +1,29 @@
+title=$(sed -n '/[^[:space:]]/{p;q;}' "$1") || exit 1
+
+# Git generates these subjects when merging, reverting or preparing an autosquash.
+case "$title" in
+  "Merge branch "*|"Merge remote-tracking branch "*|"Merge pull request "*|"Merge tag "*|"Merge commit "*|'Revert "'*'"'|"fixup! "*|"squash! "*|"amend! "*) exit 0 ;;
+esac
+
+next_line=$(sed -n '/[^[:space:]]/{n;p;q;}' "$1") || exit 1
+if [ -n "$next_line" ]; then
+  echo "Separate the commit title and body with a blank line." >&2
+  exit 1
+fi
+
+export LC_ALL=C
+if [ "${#title}" -gt 100 ]; then
+  echo "Commit title exceeds 100 characters." >&2
+  exit 1
+fi
+
+if ! printf '%s\n' "$title" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|design)\([a-z0-9][a-z0-9-]*\)!?: [!-~][ -~]*$'; then
+  echo "Use type(scope): English summary, e.g. fix(camera): restore live audio." >&2
+  echo "Types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert, design." >&2
+  exit 1
+fi
+
+case "${title#*: }" in
+  *[a-zA-Z]*) ;;
+  *) echo "Include an English description after the colon." >&2; exit 1 ;;
+esac

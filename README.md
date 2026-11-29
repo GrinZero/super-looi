@@ -207,6 +207,8 @@ pnpm build
 
 `pnpm install` sets up the Git pre-commit hook. On commit, Oxlint checks staged JavaScript and TypeScript files under `apps/` and `packages/`. Fix any reported issues and stage the changes before retrying.
 
+Use `type(scope): English summary` for commit titles, for example `fix(camera): restore live audio`. Use up to 100 printable ASCII characters with at least one letter in the summary. Use lowercase letters, digits and hyphens for the scope. An optional `!` after the scope marks a breaking change. Allowed types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert` and `design`. Separate the title from the body with a blank line. The body may use any language. The hook accepts common Git merge, revert and autosquash subjects.
+
 See the [NSH app guide](apps/nsh/README.md) for platform probes, packaging, and targeted verification commands. Native capabilities are added through build plugins registered in [`native/plugins.json`](apps/nsh/native/plugins.json).
 
 ### Documentation
