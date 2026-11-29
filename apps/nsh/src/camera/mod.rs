@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 use tokio::time::{Instant, interval, sleep_until, timeout_at};
+mod audio;
 mod cloud;
 mod crypto;
 mod media;
@@ -40,6 +41,8 @@ struct Session {
     id: String,
     did: String,
     decoder: media::Decoder,
+    audio: Mutex<audio::Audio>,
+    audio_requested: tokio::sync::watch::Sender<bool>,
     runtime: tokio::runtime::Handle,
     cancelled: AtomicBool,
     error: Mutex<Option<String>>,
@@ -53,12 +56,18 @@ impl Drop for Session {
     }
 }
 impl Session {
+    fn request_audio(&self, enabled: bool) {
+        let mut audio = self.audio.lock().unwrap();
+        audio.request(enabled, &self.decoder);
+        self.audio_requested.send_replace(enabled);
+    }
     fn close(&self) {
         self.cancelled.store(true, Ordering::Release);
         *self.command.lock().unwrap() = None;
         if let Some(worker) = self.worker.lock().unwrap().take() {
             worker.abort();
         }
+        self.request_audio(false);
         self.decoder.close();
     }
     fn create(did: String) -> Result<Arc<Self>, String> {
@@ -68,6 +77,8 @@ impl Session {
             id,
             did,
             decoder,
+            audio: Mutex::default(),
+            audio_requested: tokio::sync::watch::channel(false).0,
             runtime: tokio::runtime::Handle::current(),
             cancelled: AtomicBool::new(false),
             error: Mutex::new(None),
@@ -134,7 +145,7 @@ impl Session {
             tokio::select! {
                 _ = sleep_until(deadline) => {},
                 _ = decoded.tick() => {},
-                packet = miss.video() => {
+                packet = miss.video(|_, _, _| {}) => {
                     let packet = packet?;
                     let mut job = self.decode(packet);
                     let result = match timeout_at(deadline, &mut job).await {
@@ -155,6 +166,61 @@ impl Session {
             }
         }
     }
+    async fn audio_commands(&self, command: transport::CommandHandle) -> Result<(), String> {
+        let mut requested = self.audio_requested.subscribe();
+        requested.mark_changed();
+        let mut sent = Some(false);
+        loop {
+            requested
+                .changed()
+                .await
+                .map_err(|_| "camera_session_closed")?;
+            let enabled = *requested.borrow_and_update();
+            if sent == Some(enabled) {
+                continue;
+            }
+            match command.set_audio(enabled).await {
+                Ok(()) => sent = Some(enabled),
+                Err(error) => {
+                    sent = None;
+                    let mut audio = self.audio.lock().unwrap();
+                    if !requested.has_changed().unwrap_or(false) {
+                        audio.fail(error, &self.decoder);
+                        if enabled {
+                            self.audio_requested.send_replace(false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn receive_preview(self: &Arc<Self>, miss: &mut transport::Miss) -> Result<(), String> {
+        loop {
+            let packet = miss
+                .video(|codec, flags, bytes| {
+                    let mut audio = self.audio.lock().unwrap();
+                    if let Err(error) = audio.receive(codec, flags, &bytes, &self.decoder) {
+                        audio.fail(error, &self.decoder);
+                        self.audio_requested.send_replace(false);
+                    }
+                })
+                .await
+                .map_err(StartFailure::reason)?;
+            {
+                let mut audio = self.audio.lock().unwrap();
+                if let Err(error) = audio.check_deadline() {
+                    audio.fail(error, &self.decoder);
+                    self.audio_requested.send_replace(false);
+                }
+            }
+            if self.cancelled.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            self.feed(packet).await?;
+        }
+    }
+
     async fn open_playback(
         self: &Arc<Self>,
         host: &Weak<Host>,
@@ -295,6 +361,7 @@ impl Host {
         let mut consumers = session.consumers.lock().unwrap();
         if preview {
             consumers.preview = false;
+            session.request_audio(false);
         } else {
             consumers.captures -= 1;
         }
@@ -455,13 +522,10 @@ impl Host {
                         *command = Some(miss.command_handle());
                         miss
                     };
-                    loop {
-                        let packet = miss.video().await.map_err(StartFailure::reason)?;
-                        let session = weak.upgrade().ok_or("camera_session_closed")?;
-                        if session.cancelled.load(Ordering::Acquire) {
-                            return Ok(());
-                        }
-                        session.feed(packet).await?;
+                    let session = weak.upgrade().ok_or("camera_session_closed")?;
+                    tokio::select! {
+                        result = session.audio_commands(miss.command_handle()) => result,
+                        result = session.receive_preview(&mut miss) => result,
                     }
                 }
                 .await;
@@ -471,6 +535,7 @@ impl Host {
                         #[cfg(target_os = "android")]
                         session.decoder.fail(&error);
                         *session.error.lock().unwrap() = Some(error);
+                        session.request_audio(false);
                         session.decoder.close();
                     }
                 }
@@ -726,6 +791,24 @@ impl XiaomiCameraHost {
         background(async move { host.acquire(&did, true, token).map(|s| s.id.clone()) })
             .await
             .map_err(|_| "camera_start_failed")?
+    }
+    pub fn set_preview_audio(&self, session_id: String, enabled: bool) -> Result<(), String> {
+        let owned = self.host.owned.lock().unwrap();
+        let session = owned.get(&session_id).ok_or("camera_session_closed")?;
+        if !session.consumers.lock().unwrap().preview || session.cancelled.load(Ordering::Acquire) {
+            return Err("camera_preview_closed".into());
+        }
+        session.request_audio(enabled);
+        Ok(())
+    }
+    pub fn preview_audio_state(&self, session_id: String) -> String {
+        self.host
+            .owned
+            .lock()
+            .unwrap()
+            .get(&session_id)
+            .map(|session| session.audio.lock().unwrap().status().to_owned())
+            .unwrap_or_else(|| "off".into())
     }
     /// Detach preview without interrupting an in-flight Agent capture.
     pub fn close_preview(&self, session_id: String) {

@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.opengl.*;
@@ -270,6 +273,50 @@ public final class CameraMedia {
             }
         });
     }
+    private AudioTrack audioTrack;
+    private short[] pendingAudio = new short[0];
+
+    public void stopAudio() {
+        pendingAudio = new short[0];
+        if (audioTrack != null) {
+            if (audioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                audioTrack.pause();
+                audioTrack.flush();
+            }
+            audioTrack.release();
+            audioTrack = null;
+        }
+    }
+
+    public String playAudio(int rate, short[] samples) {
+        try {
+            if (audioTrack == null || audioTrack.getSampleRate() != rate) {
+                stopAudio();
+                int minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                if (minimum < 0) return "getMinBufferSize code=" + minimum;
+                audioTrack = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                    .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                    .setBufferSizeInBytes(Math.max(minimum, rate / 2))
+                    .setTransferMode(AudioTrack.MODE_STREAM).build();
+                audioTrack.play();
+            }
+            if (pendingAudio.length > 0) {
+                short[] combined = Arrays.copyOf(pendingAudio, pendingAudio.length + samples.length);
+                System.arraycopy(samples, 0, combined, pendingAudio.length, samples.length);
+                samples = combined;
+            }
+            int written = audioTrack.write(samples, 0, samples.length, AudioTrack.WRITE_NON_BLOCKING);
+            if (written < 0) return "AudioTrack.write code=" + written;
+            if (samples.length - written > rate / 2) return "AudioTrack playback queue exceeded 500 ms";
+            pendingAudio = Arrays.copyOfRange(samples, written, samples.length);
+            return written == 0 ? "" : null;
+        } catch (RuntimeException error) {
+            return error.toString();
+        }
+    }
+
     public void close() {
         if(closed) return; closed=true; sessions.remove(id);
         handler.post(() -> {

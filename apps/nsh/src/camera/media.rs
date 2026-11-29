@@ -30,6 +30,13 @@ pub mod ios {
         fn looi_camera_media_create() -> *mut c_void;
         fn looi_camera_media_release(handle: *mut c_void);
         fn looi_camera_media_close(handle: *mut c_void);
+        fn looi_camera_audio_stop(handle: *mut c_void);
+        fn looi_camera_audio_play(
+            handle: *mut c_void,
+            rate: u32,
+            samples: *const i16,
+            count: usize,
+        ) -> *mut std::ffi::c_char;
         fn looi_camera_media_reset(handle: *mut c_void);
         fn looi_camera_media_feed(
             handle: *mut c_void,
@@ -71,6 +78,21 @@ pub mod ios {
             unsafe {
                 looi_camera_media_close(self.0);
             }
+        }
+        pub fn stop_audio(&self) {
+            unsafe { looi_camera_audio_stop(self.0) }
+        }
+        pub fn play_audio(&self, rate: u32, samples: &[i16]) -> Result<bool, String> {
+            let error =
+                unsafe { looi_camera_audio_play(self.0, rate, samples.as_ptr(), samples.len()) };
+            if error.is_null() {
+                return Ok(true);
+            }
+            let reason = unsafe { std::ffi::CStr::from_ptr(error) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { libc::free(error.cast()) };
+            Err(format!("[stage=camera.audio.ios] {reason}"))
         }
         pub fn reset(&self) -> Result<(), String> {
             unsafe { looi_camera_media_reset(self.0) };
@@ -152,6 +174,10 @@ impl Decoder {
         Err("camera_decoder_unavailable".into())
     }
     pub fn close(&self) {}
+    pub fn stop_audio(&self) {}
+    pub fn play_audio(&self, _: u32, _: &[i16]) -> Result<bool, String> {
+        Err("camera_audio_unavailable".into())
+    }
     pub fn reset(&self) -> Result<(), String> {
         Err("camera_decoder_unavailable".into())
     }

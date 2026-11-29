@@ -103,6 +103,13 @@ impl CommandHandle {
         send_packet(&self.sender, message(0xd0, &data)).await
     }
 
+    pub async fn set_audio(&self, enabled: bool) -> Result<(), String> {
+        let command: u32 = if enabled { 0x104 } else { 0x105 };
+        timeout(Duration::from_secs(4), self.send_raw(0x1001, &crypto::encrypt_media(&self.key, &command.to_be_bytes())))
+            .await.map_err(|_| "[stage=camera.audio.command code=camera_send_timeout] audio command send deadline elapsed".to_string())?
+            .map_err(|error| format!("[stage=camera.audio.command cmd={command:#x}] {error}"))
+    }
+
     pub async fn pan_tilt(&self, direction: &str) -> Result<(), String> {
         let operation = match direction {
             "left" => 1,
@@ -431,14 +438,20 @@ impl Miss {
             key: self.key,
         }
     }
-    pub async fn video(&mut self) -> Result<VideoPacket, StartFailure> {
+    pub async fn video(
+        &mut self,
+        on_audio: impl FnMut(u32, u32, Vec<u8>),
+    ) -> Result<VideoPacket, StartFailure> {
         let route = self.route;
-        timeout(Duration::from_secs(15), self.read_video())
+        timeout(Duration::from_secs(15), self.read_video(on_audio))
             .await
             .map_err(|_| StartFailure::Transport(format!("[stage=camera.{route}.media code=camera_media_timeout] no video packet before deadline")))?
     }
 
-    async fn read_video(&mut self) -> Result<VideoPacket, StartFailure> {
+    async fn read_video(
+        &mut self,
+        mut on_audio: impl FnMut(u32, u32, Vec<u8>),
+    ) -> Result<VideoPacket, StartFailure> {
         let failure = |reason: &str| {
             StartFailure::Transport(format!("[stage=camera.{}.media] {reason}", self.route))
         };
@@ -469,6 +482,12 @@ impl Miss {
             }
             let codec = u32::from_le_bytes(data[4..8].try_into().unwrap());
             if ![4, 5].contains(&codec) {
+                if codec >= 1024 {
+                    let flags = u32::from_le_bytes(data[12..16].try_into().unwrap());
+                    let payload = crypto::decrypt_media(&self.key, &data[32..])
+                        .map_err(|error| failure(&error))?;
+                    on_audio(codec, flags, payload);
+                }
                 continue;
             }
             return Ok(VideoPacket {
@@ -517,6 +536,42 @@ fn video_start_rejection(bytes: &[u8], key: &[u8; 32]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn audio_and_video_share_the_encrypted_media_channel() {
+        let key = [7; 32];
+        let (incoming, receiver) = mpsc::channel(2);
+        let (sender, _) = mpsc::channel(1);
+        let connection = Connection {
+            receiver,
+            sender,
+            sequence: Arc::new(AtomicU16::new(0)),
+            reader: tokio::spawn(async {}),
+            writer: None,
+        };
+        let mut miss = Miss {
+            connection,
+            key,
+            route: "lan",
+        };
+        for (codec, bytes) in [(1027u32, &[0xd5, 0x55][..]), (5, &[0, 0, 1, 0x26][..])] {
+            let payload = crypto::encrypt_media(&key, bytes);
+            let mut packet = vec![0; 32];
+            packet[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+            packet[4..8].copy_from_slice(&codec.to_le_bytes());
+            packet[12..16].copy_from_slice(&8u32.to_le_bytes());
+            packet.extend(payload);
+            incoming.send(Ok((2, packet))).await.unwrap();
+        }
+        let mut received = Vec::new();
+        let video = miss
+            .video(|codec, flags, bytes| received.push((codec, flags, bytes)))
+            .await
+            .map_err(StartFailure::reason)
+            .unwrap();
+        assert_eq!(received, vec![(1027, 8, vec![0xd5, 0x55])]);
+        assert_eq!(video.data, [0, 0, 1, 0x26]);
+    }
 
     #[test]
     fn only_explicit_start_rejection_is_terminal() {

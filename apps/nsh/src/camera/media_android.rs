@@ -78,6 +78,35 @@ impl Decoder {
             Ok(())
         });
     }
+    pub fn stop_audio(&self) {
+        let _ = java(|env, _| {
+            env.call_method(self.object.as_obj(), "stopAudio", "()V", &[])?;
+            Ok(())
+        });
+    }
+    pub fn play_audio(&self, rate: u32, samples: &[i16]) -> Result<bool, String> {
+        let error: Option<String> = java(|env, _| {
+            let buffer = env.new_short_array(samples.len() as i32)?;
+            env.set_short_array_region(&buffer, 0, samples)?;
+            let result = env
+                .call_method(
+                    self.object.as_obj(),
+                    "playAudio",
+                    "(I[S)Ljava/lang/String;",
+                    &[JValue::Int(rate as i32), JValue::Object(&buffer)],
+                )?
+                .l()?;
+            if result.is_null() {
+                return Ok(None);
+            }
+            Ok(Some(env.get_string(&JString::from(result))?.into()))
+        })?;
+        match error {
+            Some(reason) if reason.is_empty() => Ok(false),
+            Some(reason) => Err(format!("[stage=camera.audio.android] {reason}")),
+            None => Ok(true),
+        }
+    }
     pub fn reset(&self) -> Result<(), String> {
         let mut format = self.format.lock().unwrap();
         java(|env, _| {

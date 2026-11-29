@@ -12,6 +12,10 @@
 @public
     dispatch_queue_t _queue;
     NSLock *_lock;
+    AVAudioEngine *_audioEngine;
+    AVAudioPlayerNode *_audioPlayer;
+    AVAudioFormat *_audioFormat;
+    NSUInteger _queuedAudioFrames;
     VTDecompressionSessionRef _decoder;
     CMVideoFormatDescriptionRef _format;
     CVPixelBufferRef _latest;
@@ -181,6 +185,57 @@ void *looi_camera_media_create(void) {
     });
     return (__bridge_retained void *)[LCCameraMedia new];
 }
+// Rust serializes audio commands per session. Completion handlers only touch the queue count.
+void looi_camera_audio_stop(void *handle) {
+    LCCameraMedia *media = (__bridge LCCameraMedia *)handle;
+    @synchronized (media) {
+        media->_audioPlayer = nil;
+        media->_queuedAudioFrames = 0;
+    }
+    [media->_audioEngine stop];
+    media->_audioEngine = nil;
+    media->_audioFormat = nil;
+}
+
+char *looi_camera_audio_play(void *handle, uint32_t rate, const int16_t *samples, size_t count) {
+    LCCameraMedia *media = (__bridge LCCameraMedia *)handle;
+    @autoreleasepool {
+        if (media->_audioFormat.sampleRate != rate) {
+            looi_camera_audio_stop(handle);
+            media->_audioEngine = [AVAudioEngine new];
+            media->_audioPlayer = [AVAudioPlayerNode new];
+            media->_audioFormat = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:1];
+            [media->_audioEngine attachNode:media->_audioPlayer];
+            [media->_audioEngine connect:media->_audioPlayer to:media->_audioEngine.mainMixerNode format:media->_audioFormat];
+            NSError *error = nil;
+            if (![media->_audioEngine startAndReturnError:&error]) {
+                return strdup(error.description.UTF8String ?: "AVAudioEngine start failed");
+            }
+            [media->_audioPlayer play];
+        }
+        if (!media->_audioEngine.running) return strdup("AVAudioEngine interrupted");
+        AVAudioPlayerNode *player = media->_audioPlayer;
+        @synchronized (media) {
+            if (media->_queuedAudioFrames > rate / 2) return strdup("AVAudioPlayerNode playback queue exceeded 500 ms");
+            media->_queuedAudioFrames += count;
+        }
+        AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:media->_audioFormat frameCapacity:(AVAudioFrameCount)count];
+        buffer.frameLength = (AVAudioFrameCount)count;
+        float *pcm = buffer.floatChannelData[0];
+        for (size_t i = 0; i < count; i++) pcm[i] = samples[i] / 32768.f;
+        __weak LCCameraMedia *weakMedia = media;
+        __weak AVAudioPlayerNode *weakPlayer = player;
+        [player scheduleBuffer:buffer completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack completionHandler:^(AVAudioPlayerNodeCompletionCallbackType type) {
+            LCCameraMedia *owner = weakMedia;
+            if (!owner) return;
+            @synchronized (owner) {
+                if (owner->_audioPlayer && owner->_audioPlayer == weakPlayer) owner->_queuedAudioFrames -= count;
+            }
+        }];
+        return NULL;
+    }
+}
+
 void looi_camera_media_close(void *handle) { [(__bridge LCCameraMedia *)handle close]; }
 void looi_camera_media_reset(void *handle) {
     LCCameraMedia *media = (__bridge LCCameraMedia *)handle;
