@@ -1,0 +1,476 @@
+import { Buffer } from "node:buffer";
+import { resolveProviderBaseUrl } from "@super-looi/runtime/agent/llm-providers";
+import type { Vault } from "../../vault.js";
+import type { CascadedVoiceConfig, VoiceCredentialStore } from "../credentials.js";
+import type { VoiceAudioPort } from "../types.js";
+import { CascadedStageError, isAbortError } from "./asr.js";
+import { parseWavToPcm24k, resamplePcm16LeMono, TtsSynthesisQueue } from "./tts-audio.js";
+
+export { parseWavToPcm24k, resamplePcm16LeMono, TtsSynthesisQueue };
+
+export type TtsStage = "tts.mimo" | "tts.openai" | "tts.custom" | "tts.system";
+export type ResolvedTtsChannel = "mimo" | "openai" | "custom" | "system";
+
+export interface TtsBackendOptions {
+  readonly audio: VoiceAudioPort;
+  readonly vault: Vault;
+  readonly credentials: VoiceCredentialStore;
+  readonly config: () => CascadedVoiceConfig;
+  readonly fetch?: typeof globalThis.fetch;
+  readonly redactSecrets?: (text: string) => string;
+}
+
+export interface ResolvedTtsTarget {
+  readonly channel: ResolvedTtsChannel;
+  readonly stage: TtsStage;
+  readonly canDuck: boolean;
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly model: string;
+  readonly voiceId: string;
+}
+
+const MIMO_PROVIDER_IDS = [
+  "xiaomi",
+  "xiaomi-token-plan-cn",
+  "xiaomi-token-plan-sgp",
+  "xiaomi-token-plan-ams",
+] as const;
+
+function resolveSpeechEndpoint(baseUrl: string): string {
+  const normalized = baseUrl.trim().replace(/\/+$/, "");
+  return normalized.endsWith("/audio/speech") ? normalized : `${normalized}/audio/speech`;
+}
+
+function extractHttpErrorMeta(bodyText: string, status: number): { code: string; message: string } {
+  const trimmed = bodyText.trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { message?: unknown; code?: unknown; type?: unknown }; message?: unknown };
+      const errObj = parsed.error;
+      const code =
+        (typeof errObj?.code === "string" && errObj.code) ||
+        (typeof errObj?.type === "string" && errObj.type) ||
+        `HTTP_${status}`;
+      const message =
+        (typeof errObj?.message === "string" && errObj.message) ||
+        (typeof parsed.message === "string" && parsed.message) ||
+        trimmed;
+      return { code, message };
+    } catch {
+      return { code: `HTTP_${status}`, message: trimmed };
+    }
+  }
+  return { code: `HTTP_${status}`, message: `TTS request failed with HTTP ${status}` };
+}
+
+function resolveMiMoCredential(vault: Vault): { baseUrl: string; apiKey: string } | undefined {
+  try {
+    const modelVault = JSON.parse(vault.get("model") || "{}") as {
+      active?: { providerId?: string };
+      credentials?: Record<string, { type?: string; key?: string }>;
+    };
+    const creds = modelVault.credentials ?? {};
+    const orderedIds =
+      modelVault.active?.providerId && MIMO_PROVIDER_IDS.includes(modelVault.active.providerId as (typeof MIMO_PROVIDER_IDS)[number])
+        ? [modelVault.active.providerId, ...MIMO_PROVIDER_IDS.filter((id) => id !== modelVault.active?.providerId)]
+        : [...MIMO_PROVIDER_IDS];
+    for (const providerId of orderedIds) {
+      const cred = creds[providerId];
+      if (cred?.type === "api_key" && typeof cred.key === "string" && cred.key.trim()) {
+        return {
+          baseUrl: resolveProviderBaseUrl(providerId) ?? "https://api.xiaomimimo.com/v1",
+          apiKey: cred.key.trim(),
+        };
+      }
+    }
+  } catch {
+    // Ignore malformed vault JSON.
+  }
+  return undefined;
+}
+
+/**
+ * Unified TTS synthesizer supporting Xiaomi MiMo WAV, OpenAI streaming PCM,
+ * custom OpenAI-compatible endpoints, and zero-cost system TTS fallback.
+ */
+export class TtsBackend {
+  private readonly fetchImpl: typeof globalThis.fetch;
+  private readonly systemWaiters = new Map<string, { resolve: () => void; reject: (err: Error) => void }>();
+  private systemUtteranceSeq = 0;
+
+  constructor(private readonly options: TtsBackendOptions) {
+    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+  }
+
+  private redact(text: string, secret = ""): string {
+    let out = secret ? text.replaceAll(secret, "[redacted]") : text;
+    if (this.options.redactSecrets) out = this.options.redactSecrets(out);
+    return out;
+  }
+
+  resolveTarget(): ResolvedTtsTarget {
+    const cfg = this.options.config();
+    const voiceId = cfg.ttsVoiceId.trim();
+    const mimo = resolveMiMoCredential(this.options.vault);
+    const openaiKey = this.options.credentials.resolveApiKey("openai").trim();
+    const customUrl = cfg.ttsCustomBaseUrl.trim();
+
+    const buildMimo = (): ResolvedTtsTarget => {
+      if (!mimo) {
+        throw new CascadedStageError("tts.mimo", "Xiaomi MiMo TTS API key is not configured", {
+          code: "ERR_MIMO_TTS_UNCONFIGURED",
+        });
+      }
+      return {
+        channel: "mimo",
+        stage: "tts.mimo",
+        canDuck: true,
+        baseUrl: mimo.baseUrl,
+        apiKey: mimo.apiKey,
+        model: "mimo-v2.5-tts",
+        voiceId: voiceId || "mimo_default",
+      };
+    };
+
+    const buildOpenAi = (): ResolvedTtsTarget => {
+      if (!openaiKey) {
+        throw new CascadedStageError("tts.openai", "OpenAI TTS API key is not configured", {
+          code: "ERR_OPENAI_TTS_UNCONFIGURED",
+        });
+      }
+      return {
+        channel: "openai",
+        stage: "tts.openai",
+        canDuck: true,
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: openaiKey,
+        model: "gpt-4o-mini-tts",
+        voiceId: voiceId || "alloy",
+      };
+    };
+
+    const buildCustom = (): ResolvedTtsTarget => {
+      if (!customUrl) {
+        throw new CascadedStageError("tts.custom", "Custom TTS baseUrl is not configured", {
+          code: "ERR_CUSTOM_TTS_UNCONFIGURED",
+        });
+      }
+      return {
+        channel: "custom",
+        stage: "tts.custom",
+        canDuck: true,
+        baseUrl: customUrl,
+        apiKey: cfg.ttsCustomApiKey.trim(),
+        model: cfg.ttsCustomModel.trim() || "tts-1",
+        voiceId: voiceId || "alloy",
+      };
+    };
+
+    const buildSystem = (): ResolvedTtsTarget => ({
+      channel: "system",
+      stage: "tts.system",
+      canDuck: false,
+      baseUrl: "",
+      apiKey: "",
+      model: "system",
+      voiceId,
+    });
+
+    switch (cfg.ttsSource) {
+      case "mimo": return buildMimo();
+      case "openai": return buildOpenAi();
+      case "custom": return buildCustom();
+      case "system": return buildSystem();
+      case "auto":
+        if (mimo) return buildMimo();
+        if (openaiKey) return buildOpenAi();
+        if (customUrl) return buildCustom();
+        return buildSystem();
+    }
+  }
+
+  get canDuck(): boolean {
+    try {
+      return this.resolveTarget().canDuck;
+    } catch {
+      return true;
+    }
+  }
+
+  notifySystemTtsDone(utteranceId: string, cancelled: boolean): void {
+    const waiter = this.systemWaiters.get(utteranceId);
+    if (!waiter) return;
+    this.systemWaiters.delete(utteranceId);
+    if (cancelled) {
+      waiter.reject(new CascadedStageError("tts.system", "System TTS cancelled", { code: "ERR_TTS_ABORTED" }));
+    } else {
+      waiter.resolve();
+    }
+  }
+
+  stopSystemTts(): void {
+    this.options.audio.stopSystemTts?.();
+    for (const [id, waiter] of this.systemWaiters) {
+      this.systemWaiters.delete(id);
+      waiter.reject(new CascadedStageError("tts.system", "System TTS stopped", { code: "ERR_TTS_ABORTED" }));
+    }
+  }
+
+  async synthesizeChunk(
+    text: string,
+    target: ResolvedTtsTarget,
+    options: {
+      readonly lang: string;
+      readonly signal: AbortSignal;
+      readonly onPcmChunk: (pcm24k: Uint8Array) => void;
+      readonly onSystemUtterance?: (utteranceId: string, text: string) => void;
+    },
+  ): Promise<void> {
+    if (options.signal.aborted) {
+      throw new CascadedStageError(target.stage, "TTS aborted", { code: "ERR_TTS_ABORTED" });
+    }
+    if (target.channel === "mimo") return this.synthesizeMiMo(text, target, options);
+    if (target.channel === "openai" || target.channel === "custom") {
+      return this.synthesizeOpenAiCompatible(text, target, options);
+    }
+    return this.synthesizeSystem(text, options);
+  }
+
+  private async synthesizeMiMo(
+    text: string,
+    target: ResolvedTtsTarget,
+    options: { readonly signal: AbortSignal; readonly onPcmChunk: (pcm24k: Uint8Array) => void },
+  ): Promise<void> {
+    const url = `${target.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+    const response = await this.performFetch(
+      target.stage,
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${target.apiKey}` },
+        body: JSON.stringify({
+          model: target.model,
+          messages: [{ role: "user", content: text }],
+          audio: { format: "wav", voice: target.voiceId },
+        }),
+        signal: options.signal,
+      },
+      target.apiKey,
+    );
+
+    const rawText = await response.text().catch(() => "");
+    if (!response.ok) {
+      const meta = extractHttpErrorMeta(rawText, response.status);
+      throw new CascadedStageError(target.stage, this.redact(meta.message, target.apiKey), {
+        code: meta.code,
+        statusCode: response.status,
+      });
+    }
+
+    let audioBase64 = "";
+    try {
+      const parsed = JSON.parse(rawText) as {
+        choices?: Array<{ message?: { audio?: { data?: unknown } } }>;
+        data?: unknown;
+      };
+      const candidate = parsed.choices?.[0]?.message?.audio?.data ?? parsed.data;
+      if (typeof candidate === "string") audioBase64 = candidate.trim();
+    } catch (error) {
+      throw new CascadedStageError(target.stage, "MiMo TTS returned invalid JSON", {
+        code: "ERR_INVALID_TTS_RESPONSE",
+        statusCode: response.status,
+        cause: error,
+      });
+    }
+    if (!audioBase64) {
+      throw new CascadedStageError(target.stage, "MiMo TTS response missing audio data", {
+        code: "ERR_INVALID_TTS_RESPONSE",
+        statusCode: response.status,
+      });
+    }
+    const pcm24k = parseWavToPcm24k(Buffer.from(audioBase64, "base64"), target.stage);
+    if (pcm24k.byteLength > 0) options.onPcmChunk(pcm24k);
+  }
+
+  private async synthesizeOpenAiCompatible(
+    text: string,
+    target: ResolvedTtsTarget,
+    options: { readonly signal: AbortSignal; readonly onPcmChunk: (pcm24k: Uint8Array) => void },
+  ): Promise<void> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (target.apiKey) headers.Authorization = `Bearer ${target.apiKey}`;
+    const response = await this.performFetch(
+      target.stage,
+      resolveSpeechEndpoint(target.baseUrl),
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: target.model,
+          input: text,
+          voice: target.voiceId,
+          response_format: "pcm",
+        }),
+        signal: options.signal,
+      },
+      target.apiKey,
+    );
+
+    if (!response.ok) {
+      const rawText = await response.text().catch(() => "");
+      const meta = extractHttpErrorMeta(rawText, response.status);
+      throw new CascadedStageError(target.stage, this.redact(meta.message, target.apiKey), {
+        code: meta.code,
+        statusCode: response.status,
+      });
+    }
+
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (contentType.includes("audio/wav") || contentType.includes("audio/x-wav")) {
+      const pcm24k = parseWavToPcm24k(new Uint8Array(await response.arrayBuffer()), target.stage);
+      if (pcm24k.byteLength > 0) options.onPcmChunk(pcm24k);
+      return;
+    }
+
+    if (!response.body) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength >= 44 && String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF") {
+        options.onPcmChunk(parseWavToPcm24k(bytes, target.stage));
+      } else {
+        const aligned = bytes.subarray(0, bytes.byteLength - (bytes.byteLength % 2));
+        if (aligned.byteLength > 0) options.onPcmChunk(aligned);
+      }
+      return;
+    }
+
+    const reader = response.body.getReader();
+    let carry: number | undefined;
+    let sniffedWav = false;
+    const wavChunks: Uint8Array[] = [];
+    let checkedHeader = false;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        if (options.signal.aborted) {
+          throw new CascadedStageError(target.stage, "TTS stream aborted", { code: "ERR_TTS_ABORTED" });
+        }
+
+        if (!checkedHeader && target.channel === "custom" && value.byteLength >= 4) {
+          checkedHeader = true;
+          if (value[0] === 0x52 && value[1] === 0x49 && value[2] === 0x46 && value[3] === 0x46) {
+            sniffedWav = true;
+          }
+        } else {
+          checkedHeader = true;
+        }
+
+        if (sniffedWav) {
+          wavChunks.push(value);
+          continue;
+        }
+
+        let combined: Uint8Array;
+        if (carry !== undefined) {
+          combined = new Uint8Array(1 + value.byteLength);
+          combined[0] = carry;
+          combined.set(value, 1);
+          carry = undefined;
+        } else {
+          combined = value;
+        }
+        if (combined.byteLength % 2 === 1) {
+          carry = combined[combined.byteLength - 1];
+          combined = combined.subarray(0, combined.byteLength - 1);
+        }
+        if (combined.byteLength > 0) options.onPcmChunk(combined);
+      }
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      if (isAbortError(error, options.signal)) {
+        throw new CascadedStageError(target.stage, "TTS stream aborted", { code: "ERR_TTS_ABORTED", cause: error });
+      }
+      if (error instanceof CascadedStageError) throw error;
+      throw new CascadedStageError(
+        target.stage,
+        this.redact(error instanceof Error ? error.message : String(error), target.apiKey),
+        { code: "ERR_TTS_STREAM_READ", cause: error },
+      );
+    }
+
+    if (sniffedWav && wavChunks.length > 0) {
+      const total = wavChunks.reduce((sum, c) => sum + c.byteLength, 0);
+      const merged = new Uint8Array(total);
+      let pos = 0;
+      for (const c of wavChunks) {
+        merged.set(c, pos);
+        pos += c.byteLength;
+      }
+      const pcm24k = parseWavToPcm24k(merged, target.stage);
+      if (pcm24k.byteLength > 0) options.onPcmChunk(pcm24k);
+    }
+  }
+
+  private async synthesizeSystem(
+    text: string,
+    options: {
+      readonly lang: string;
+      readonly signal: AbortSignal;
+      readonly onSystemUtterance?: (utteranceId: string, text: string) => void;
+    },
+  ): Promise<void> {
+    const speak = this.options.audio.speakSystemTts;
+    if (!speak) {
+      throw new CascadedStageError("tts.system", "Native system TTS is unavailable on VoiceAudioPort", {
+        code: "ERR_SYSTEM_TTS_UNAVAILABLE",
+      });
+    }
+    const utteranceId = `sys_tts_${++this.systemUtteranceSeq}`;
+    options.onSystemUtterance?.(utteranceId, text);
+
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        this.systemWaiters.delete(utteranceId);
+        this.options.audio.stopSystemTts?.();
+        reject(new CascadedStageError("tts.system", "System TTS aborted", { code: "ERR_TTS_ABORTED" }));
+      };
+      if (options.signal.aborted) { onAbort(); return; }
+      this.systemWaiters.set(utteranceId, {
+        resolve: () => { options.signal.removeEventListener("abort", onAbort); resolve(); },
+        reject: (err) => { options.signal.removeEventListener("abort", onAbort); reject(err); },
+      });
+      options.signal.addEventListener("abort", onAbort, { once: true });
+      try {
+        speak(utteranceId, text, options.lang);
+      } catch (error) {
+        options.signal.removeEventListener("abort", onAbort);
+        this.systemWaiters.delete(utteranceId);
+        reject(
+          new CascadedStageError("tts.system", error instanceof Error ? error.message : String(error), {
+            code: "ERR_SYSTEM_TTS_FAILED",
+            cause: error,
+          }),
+        );
+      }
+    });
+  }
+
+  private async performFetch(stage: TtsStage, url: string, init: RequestInit, secret: string): Promise<Response> {
+    try {
+      return await this.fetchImpl(url, init);
+    } catch (error) {
+      if (isAbortError(error, init.signal ?? undefined)) {
+        throw new CascadedStageError(stage, "TTS request aborted", { code: "ERR_TTS_ABORTED", cause: error });
+      }
+      const errObj = error as { code?: unknown } | undefined;
+      throw new CascadedStageError(
+        stage,
+        this.redact(error instanceof Error ? error.message : String(error), secret),
+        { code: typeof errObj?.code === "string" && errObj.code ? errObj.code : "ERR_TTS_NETWORK", cause: error },
+      );
+    }
+  }
+}

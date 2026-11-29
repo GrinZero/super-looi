@@ -12,6 +12,29 @@ import type {
   VoiceSessionFailure,
 } from "@super-looi/runtime/telemetry";
 
+export type CascadedAudioEventKind =
+  | "speech_start"
+  | "utterance_wav"
+  | "streaming_partial"
+  | "gate_degraded"
+  | "system_tts_progress"
+  | "system_tts_done";
+
+export interface CascadedAudioEvent {
+  kind: CascadedAudioEventKind | string;
+  pcm: Uint8Array;
+  durationMs: number;
+  rms: number;
+  text: string;
+  isEndpoint: boolean;
+  stage: string;
+  reason: string;
+  utteranceId: string;
+  charOffset: number;
+  charLength: number;
+  cancelled: boolean;
+}
+
 export interface VoiceAudioPort {
   requestPermission(): string;
   start(capture: boolean): void;
@@ -24,6 +47,12 @@ export interface VoiceAudioPort {
   setCaptureMode(mode: string): void;
   playReadyCue(): void;
   playDockCue?(docked: boolean): void;
+  setCascadedConfig?(configJson: string): void;
+  setPlaybackGain?(gainLinear: number, rampMs?: number): void;
+  drainCascadedEvents?(): CascadedAudioEvent[];
+  transcribeLocal?(wavOrPcm: Uint8Array, sampleRate: number): Promise<string>;
+  speakSystemTts?(utteranceId: string, text: string, lang: string): void;
+  stopSystemTts?(): void;
   drainCapture(): Array<{
     pcm: Uint8Array;
     timestampMs: number;
@@ -157,6 +186,8 @@ export interface VoiceRuntimeOptions {
   cancelTask?: () => void;
   protocol?: RealtimeProtocolAdapter;
   tracer?: LangfuseTracer;
+  llmModelManager?: () => import("../agent/models.js").LlmModelManager | undefined;
+  cascadedModelsDir?: string;
   initialPluginContext?: () => string;
   pluginVoiceTools?: () => readonly PluginVoiceTool[];
   evaluateVoiceToolCall?: (call: {
