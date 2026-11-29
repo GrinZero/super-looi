@@ -9,7 +9,7 @@ import type {
   LlmModelItem,
 } from "../generated/looi-runtime.js";
 import type { createAppStore } from "../store";
-import { ActionButton, TextField } from "./Controls";
+import { ActionButton, IconButton, TextField } from "./Controls";
 
 export function ModelsSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
@@ -532,10 +532,11 @@ export function ModelsSpaceView(props: {
                             }
                           />
                         </View>
-                        <ActionButton
+                        <IconButton
+                          icon="copy"
+                          kind="outline"
                           label={t("copyLink")}
                           testID="oauth-copy-login-url"
-                          compact={true}
                           onPress={copyOAuthLoginUrl}
                         />
                       </View>

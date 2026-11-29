@@ -21,13 +21,21 @@ import {
 import { Button, Input, Dialog, Link, Select, Switch, Slider, Tooltip, type SelectItem } from "nsh/base";
 import { ActionIcon, type ActionIconName } from "./HomeIcons";
 
+const iconButtonStyles = {
+  muted: { classes: "bg-muted border-border hover:bg-accent", tone: "foreground" },
+  primary: { classes: "bg-primary border-transparent", tone: "primaryFg" },
+  outline: { classes: "bg-card border-border hover:bg-muted", tone: "foreground" },
+  danger: { classes: "bg-card border-destructive", tone: "destructive" },
+  stage: { classes: "bg-stage-tile border-stage-pill-border", tone: "stageFg" },
+} as const;
+
 /** Shared toolbar geometry and loading motion; callers own the action and state. */
 export function IconButton(props: {
   icon: ActionIconName;
   label: string;
   onPress: () => void;
   testID?: string;
-  kind?: "primary" | "outline";
+  kind?: "primary" | "outline" | "danger" | "stage";
   disabled?: boolean;
   busy?: boolean;
 }) {
@@ -41,6 +49,8 @@ export function IconButton(props: {
     return () => rotation.stop();
   });
 
+  const appearance = () => iconButtonStyles[props.kind ?? "muted"];
+
   return (
     <Button
       testID={props.testID}
@@ -52,18 +62,12 @@ export function IconButton(props: {
           <Text class="text-popover-foreground text-xs">{props.label}</Text>
         </Tooltip>
       }
-      class={`w-11 h-11 shrink-0 rounded-full border items-center justify-center active:opacity-70 transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card ${
-        props.kind === "primary"
-          ? "bg-primary border-transparent"
-          : props.kind === "outline"
-            ? "bg-card border-border hover:bg-muted"
-            : "bg-muted border-border hover:bg-accent"
-      } ${props.busy ? "disabled:opacity-60" : "disabled:opacity-35"}`}
+      class={`w-11 h-11 shrink-0 rounded-full border items-center justify-center active:opacity-70 transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card ${appearance().classes} ${props.busy ? "disabled:opacity-60" : "disabled:opacity-35"}`}
     >
       <View class="w-5 h-5" style={rotation.style}>
         <ActionIcon
           name={props.icon}
-          tone={props.kind === "primary" ? "primaryFg" : "foreground"}
+          tone={appearance().tone}
           size={20}
         />
       </View>
@@ -687,7 +691,7 @@ export function Panel(props: {
             {props.title}
           </Text>
           <If when={props.dismissible !== false}>
-            <ActionButton label={t("close")} onPress={() => props.onClose()} />
+            <IconButton icon="close" kind="outline" label={t("close")} onPress={() => props.onClose()} />
           </If>
         </View>
         <Scroll testID="panel-content" class="flex-1" style={{ minHeight: 0 }}>

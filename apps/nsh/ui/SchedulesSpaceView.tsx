@@ -817,8 +817,9 @@ export function SchedulesSpaceView(props: {
           <View class="gap-3.5">
             <If when={!wide()}>
               <View class="flex-row items-center">
-                <ActionButton
-                  compact
+                <IconButton
+                  icon="back"
+                  kind="outline"
                   testID="schedule-back-to-list-btn"
                   label={t("back")}
                   onPress={() => props.store.selectScheduleRule(null)}
@@ -908,8 +909,9 @@ export function SchedulesSpaceView(props: {
                     onPress={() => {}}
                   />
                 </If>
-                <ActionButton
-                  compact
+                <IconButton
+                  icon="pencil"
+                  kind="outline"
                   testID="schedule-edit-rule-btn"
                   label={t("editEllipsis")}
                   onPress={() => {
@@ -917,8 +919,8 @@ export function SchedulesSpaceView(props: {
                     if (rule) openEditRuleDialog(rule);
                   }}
                 />
-                <ActionButton
-                  compact
+                <IconButton
+                  icon="trash"
                   kind="danger"
                   testID="schedule-delete-rule-btn"
                   label={t("delete")}
@@ -1447,17 +1449,18 @@ export function SchedulesSpaceView(props: {
                     />
                   </View>
                   <View class="flex-row items-center justify-end gap-2">
-                    <ActionButton
-                      compact
+                    <IconButton
+                      icon="pencil"
+                      kind="outline"
                       testID={`quiet-window-edit-${win().id}`}
-                      label={t("editEllipsis")}
+                      label={`${t("editEllipsis")} · ${win().label || formatQuietRange(win())}`}
                       onPress={() => openEditQuietDialog(win())}
                     />
-                    <ActionButton
-                      compact
+                    <IconButton
+                      icon="trash"
                       kind="danger"
                       testID={`quiet-window-delete-${win().id}`}
-                      label={t("delete")}
+                      label={`${t("delete")} · ${win().label || formatQuietRange(win())}`}
                       onPress={() => props.store.removeQuietHoursWindow(win().id)}
                     />
                   </View>

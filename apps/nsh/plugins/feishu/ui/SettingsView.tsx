@@ -18,6 +18,7 @@ import {
 import { formatDate, t } from "../../../i18n";
 import {
   ActionButton,
+  IconButton,
   LoadingIndicator,
   SelectField,
   SwitchRow,
@@ -493,7 +494,9 @@ export function FeishuSettingsView(props: {
                         onPress={() => handleOpenQrUrl(reg()?.qrCodeUrl ?? "")}
                       />
 
-                      <ActionButton
+                      <IconButton
+                        icon={qrLinkCopied() ? "check" : "copy"}
+                        kind="outline"
                         testID="feishu-qr-copy-url"
                         compact
                         label={

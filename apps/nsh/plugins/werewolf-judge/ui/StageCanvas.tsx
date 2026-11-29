@@ -13,6 +13,7 @@ import {
   View,
 } from "nsh";
 import { Button } from "nsh/base";
+import { IconButton } from "../../../ui/Controls";
 import { DeviceCameraPreview } from "../../../ui/DeviceCameraPreview";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
@@ -1625,14 +1626,12 @@ export function WerewolfNightActionBody(props: {
           </Text>
           <View class="flex-row items-center gap-2">
             <If when={Boolean(props.onCollapseLanOverride)}>
-              <Button
+              <IconButton
+                icon="move_down"
+                kind="stage"
+                label={loc() === "en-US" ? "Collapse" : "收起"}
                 onPress={() => props.onCollapseLanOverride?.()}
-                class="min-h-11 px-4 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center active:opacity-75"
-              >
-                <Text class="text-stage-pill-fg text-xs font-medium">
-                  {loc() === "en-US" ? "Collapse" : "收起"}
-                </Text>
-              </Button>
+              />
             </If>
             <Button
               testID="werewolf-night-gate-btn"
@@ -1722,14 +1721,12 @@ export function WerewolfNightActionBody(props: {
 
           <View class="flex-row items-center gap-1.5 shrink-0">
             <If when={Boolean(props.onCollapseLanOverride)}>
-              <Button
+              <IconButton
+                icon="move_down"
+                kind="stage"
+                label={loc() === "en-US" ? "Collapse" : "收起"}
                 onPress={() => props.onCollapseLanOverride?.()}
-                class="min-h-11 px-3 rounded-xl border border-stage-pill-border bg-stage-tile items-center justify-center active:opacity-75"
-              >
-                <Text class="text-stage-pill-fg text-xs font-medium">
-                  {loc() === "en-US" ? "Collapse" : "收起"}
-                </Text>
-              </Button>
+              />
             </If>
             <Button
               testID="werewolf-night-gate-lock-btn"

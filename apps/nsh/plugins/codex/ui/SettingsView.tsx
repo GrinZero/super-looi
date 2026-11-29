@@ -10,7 +10,7 @@ import {
 } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../../i18n";
-import { ActionButton, SelectField, TextField } from "../../../ui/Controls";
+import { ActionButton, IconButton, SelectField, TextField } from "../../../ui/Controls";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import type { CodexPluginCommand, CodexPluginState } from "../contracts";
@@ -251,8 +251,9 @@ export function CodexSettingsView(props: {
                     );
                   }}
                 />
-                <ActionButton
-                  compact
+                <IconButton
+                  icon="copy"
+                  kind="outline"
                   label={t("copyLink")}
                   onPress={() => {
                     const url = auth()?.url;

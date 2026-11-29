@@ -2,6 +2,7 @@ import { Clipboard, effect, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import {
   ActionButton,
+  IconButton,
   SelectField,
   SwitchRow,
 } from "../../../ui/Controls";
@@ -710,9 +711,10 @@ export function WerewolfSettingsView(props: {
                       {st().lan.baseUrl}
                     </Text>
                     <View class="flex-row flex-wrap items-center gap-2">
-                      <ActionButton
+                      <IconButton
+                        icon="copy"
+                        kind="outline"
                         testID="werewolf-settings-copy-lan"
-                        compact
                         label={loc() === "en-US" ? "Copy URL" : "复制链接"}
                         onPress={() => {
                           const url = st().lan.baseUrl;
@@ -727,9 +729,10 @@ export function WerewolfSettingsView(props: {
                           });
                         }}
                       />
-                      <ActionButton
+                      <IconButton
+                        icon="refresh"
+                        kind="outline"
                         testID="werewolf-settings-refresh-lan"
-                        compact
                         label={loc() === "en-US" ? "Refresh" : "刷新地址"}
                         onPress={() => {
                           void props.ctx.sendCommand({

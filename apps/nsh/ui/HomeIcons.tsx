@@ -19,6 +19,10 @@ export type ActionIconName =
   | "back"
   | "edit"
   | "check"
+  | "pencil"
+  | "trash"
+  | "copy"
+  | "close"
   | "swap"
   | "move_left"
   | "move_right"
@@ -333,6 +337,61 @@ export function ActionIcon(props: {
             cx.lineTo(6, 15.5);
             cx.moveTo(9.5, 12.2);
             cx.lineTo(6, 15.5);
+          case "pencil": {
+            cx.beginPath();
+            cx.moveTo(4, 20);
+            cx.lineTo(8.5, 19);
+            cx.lineTo(20, 7.5);
+            cx.quadraticCurveTo(21, 6.5, 20, 5.5);
+            cx.lineTo(18.5, 4);
+            cx.quadraticCurveTo(17.5, 3, 16.5, 4);
+            cx.lineTo(5, 15.5);
+            cx.closePath();
+            cx.moveTo(14.5, 6);
+            cx.lineTo(18, 9.5);
+            cx.stroke();
+            break;
+          }
+          case "trash": {
+            cx.beginPath();
+            cx.moveTo(4, 7);
+            cx.lineTo(20, 7);
+            cx.moveTo(9, 7);
+            cx.lineTo(9, 4.5);
+            cx.lineTo(15, 4.5);
+            cx.lineTo(15, 7);
+            cx.moveTo(6.5, 7);
+            cx.lineTo(7.3, 20);
+            cx.lineTo(16.7, 20);
+            cx.lineTo(17.5, 7);
+            cx.moveTo(10, 10.5);
+            cx.lineTo(10, 16);
+            cx.moveTo(14, 10.5);
+            cx.lineTo(14, 16);
+            cx.stroke();
+            break;
+          }
+          case "copy": {
+            cx.beginPath();
+            cx.roundRect(8, 8, 12, 13, 2);
+            cx.moveTo(15, 5);
+            cx.quadraticCurveTo(15, 3, 13, 3);
+            cx.lineTo(5, 3);
+            cx.quadraticCurveTo(3, 3, 3, 5);
+            cx.lineTo(3, 15);
+            cx.quadraticCurveTo(3, 17, 5, 17);
+            cx.stroke();
+            break;
+          }
+          case "close": {
+            cx.beginPath();
+            cx.moveTo(6, 6);
+            cx.lineTo(18, 18);
+            cx.moveTo(18, 6);
+            cx.lineTo(6, 18);
+            cx.stroke();
+            break;
+          }
             cx.lineTo(9.5, 18.8);
             cx.stroke();
             break;
