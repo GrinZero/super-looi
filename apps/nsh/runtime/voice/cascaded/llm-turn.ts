@@ -39,6 +39,7 @@ export interface RunCascadedLlmTurnOptions {
   readonly modelsRegistry?: ModelsRegistry;
   readonly tools?: readonly VoiceToolDefinition[];
   readonly signal: AbortSignal;
+  readonly deferToolCallsUntil?: Promise<"proceed" | "abort">;
   readonly maxTokens?: number;
   readonly redactSecrets?: (text: string) => string;
   readonly onTextDelta: (delta: string) => void;
@@ -53,39 +54,58 @@ export interface CascadedLlmTurnResult {
   readonly modelId: string;
 }
 
+const abortedLlmError = (cause?: unknown) =>
+  new CascadedStageError("llm.stream", "LLM turn aborted", { code: "ERR_LLM_ABORTED", ...(cause !== undefined ? { cause } : {}) });
+
 const EMPTY_USAGE: PiAssistantMessage["usage"] = {
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 0,
+  input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
+
+/** Keeps the most recent non-empty messages within count and character budgets, preserving at least the last turn. */
+export function trimCascadedHistory(
+  history: readonly VoiceConversationMessage[] | undefined,
+  maxMessages = 24,
+  maxChars = 12_000,
+): VoiceConversationMessage[] {
+  if (!history?.length || maxMessages <= 0) return [];
+  const nonEmpty = history.filter((m) => m.content.trim().length > 0);
+  if (nonEmpty.length === 0) return [];
+  const capped = nonEmpty.slice(-maxMessages);
+  const kept: VoiceConversationMessage[] = [];
+  let totalChars = 0;
+  for (let i = capped.length - 1; i >= 0; i--) {
+    const msg = capped[i]!;
+    if (kept.length > 0 && totalChars + msg.content.length > maxChars) break;
+    kept.push(msg);
+    totalChars += msg.content.length;
+  }
+  return kept.reverse();
+}
 
 function buildHistoryMessages(
   history: readonly VoiceConversationMessage[] | undefined,
   model: PiModel,
 ): PiMessage[] {
-  if (!history?.length) return [];
-  const baseTs = Date.now() - history.length * 1000;
-  return history
-    .filter((m) => m.content.trim().length > 0)
-    .map((m, idx): PiMessage => {
-      const timestamp = baseTs + idx * 1000;
-      if (m.role === "user") {
-        return { role: "user", content: m.content, timestamp };
-      }
-      return {
-        role: "assistant",
-        content: [{ type: "text", text: m.content }],
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        usage: EMPTY_USAGE,
-        stopReason: "stop",
-        timestamp,
-      };
-    });
+  const trimmed = trimCascadedHistory(history);
+  if (!trimmed.length) return [];
+  const baseTs = Date.now() - trimmed.length * 1000;
+  return trimmed.map((m, idx): PiMessage => {
+    const timestamp = baseTs + idx * 1000;
+    if (m.role === "user") {
+      return { role: "user", content: m.content, timestamp };
+    }
+    return {
+      role: "assistant",
+      content: [{ type: "text", text: m.content }],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: EMPTY_USAGE,
+      stopReason: "stop",
+      timestamp,
+    };
+  });
 }
 
 function buildSystemPrompt(options: RunCascadedLlmTurnOptions): string {
@@ -240,13 +260,82 @@ function extractStreamError(
   });
 }
 
+function wrapStreamFailure(
+  error: unknown,
+  assistantError: PiAssistantMessage | undefined,
+  lastHttpStatus: number | undefined,
+  redact: (s: string) => string,
+): CascadedStageError {
+  const wrapped = extractStreamError(error, assistantError, redact);
+  if (lastHttpStatus !== undefined && wrapped.statusCode === undefined) {
+    return new CascadedStageError("llm.stream", wrapped.message, { code: wrapped.code, statusCode: lastHttpStatus, cause: wrapped.cause });
+  }
+  return wrapped;
+}
+
 function serializeToolResult(result: unknown): string {
   if (typeof result === "string") return result;
+  try { return JSON.stringify(result ?? null); } catch { return String(result); }
+}
+
+type ToolCallBlock = Extract<PiAssistantMessage["content"][number], { type: "toolCall" }>;
+
+async function awaitToolCallGate(
+  gate: Promise<"proceed" | "abort">,
+  signal: AbortSignal,
+): Promise<"proceed" | "abort"> {
+  if (signal.aborted) return "abort";
+  let onAbort: (() => void) | undefined;
   try {
-    return JSON.stringify(result ?? null);
-  } catch {
-    return String(result);
+    return await Promise.race([
+      gate,
+      new Promise<"abort">((resolve) => {
+        onAbort = () => resolve("abort");
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
+}
+
+async function executeToolCallsParallel(
+  toolCalls: readonly ToolCallBlock[],
+  toolByName: ReadonlyMap<string, VoiceToolDefinition>,
+  options: Pick<RunCascadedLlmTurnOptions, "signal" | "onToolStart" | "onToolEnd">,
+  redact: (s: string) => string,
+): Promise<Array<{ readonly executed: boolean; readonly message: PiMessage }>> {
+  return Promise.all(
+    toolCalls.map(async (call) => {
+      const def = toolByName.get(call.name);
+      const startedAt = Date.now();
+      options.onToolStart?.(call.name);
+      let resultText = "";
+      let isError = false;
+      let executed = false;
+      try {
+        if (!def) {
+          isError = true;
+          resultText = JSON.stringify({ error: { stage: `tool.${call.name}`, code: "ERR_UNKNOWN_TOOL", message: `Unknown voice tool: ${call.name}` } });
+        } else if (call.argumentsError) {
+          isError = true;
+          resultText = def.formatError(Object.assign(new Error(call.argumentsError), { code: "ERR_INVALID_TOOL_ARGUMENTS" }));
+        } else {
+          resultText = serializeToolResult(await def.execute(call.arguments as Record<string, unknown>, call.id, options.signal));
+          executed = true;
+        }
+      } catch (error) {
+        isError = true;
+        resultText = def ? def.formatError(error) : redact(error instanceof Error ? error.message : String(error));
+      } finally {
+        options.onToolEnd?.(call.name);
+      }
+      return {
+        executed,
+        message: { role: "toolResult" as const, toolCallId: call.id, toolName: call.name, content: [{ type: "text" as const, text: resultText }], isError, timestamp: Date.now(), durationMs: Math.max(0, Date.now() - startedAt) },
+      };
+    }),
+  );
 }
 
 /**
@@ -265,23 +354,15 @@ export async function runCascadedLlmTurn(
     return out;
   };
 
-  if (options.signal.aborted) {
-    throw new CascadedStageError("llm.stream", "LLM turn aborted", { code: "ERR_LLM_ABORTED" });
-  }
+  if (options.signal.aborted) throw abortedLlmError();
 
   try {
     const auth = await registry.getAuth(model, { signal: options.signal });
     if (!auth) {
-      throw new CascadedStageError(
-        "llm.stream",
-        `Credentials for LLM provider "${model.provider}" are not configured`,
-        { code: "ERR_LLM_AUTH_UNCONFIGURED" },
-      );
+      throw new CascadedStageError("llm.stream", `Credentials for LLM provider "${model.provider}" are not configured`, { code: "ERR_LLM_AUTH_UNCONFIGURED" });
     }
   } catch (error) {
-    if (isAbortError(error, options.signal)) {
-      throw new CascadedStageError("llm.stream", "LLM turn aborted", { code: "ERR_LLM_ABORTED", cause: error });
-    }
+    if (isAbortError(error, options.signal)) throw abortedLlmError(error);
     throw extractStreamError(error, undefined, redact);
   }
 
@@ -306,9 +387,7 @@ export async function runCascadedLlmTurn(
   let toolCallsExecuted = 0;
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    if (options.signal.aborted) {
-      throw new CascadedStageError("llm.stream", "LLM turn aborted", { code: "ERR_LLM_ABORTED" });
-    }
+    if (options.signal.aborted) throw abortedLlmError();
 
     const context: PiContext = {
       systemPrompt,
@@ -333,9 +412,7 @@ export async function runCascadedLlmTurn(
         },
       });
       for await (const event of eventStream) {
-        if (options.signal.aborted) {
-          throw new CascadedStageError("llm.stream", "LLM turn aborted", { code: "ERR_LLM_ABORTED" });
-        }
+        if (options.signal.aborted) throw abortedLlmError();
         if (event.type === "text_delta" && event.delta) {
           fullText += event.delta;
           options.onTextDelta(event.delta);
@@ -349,96 +426,34 @@ export async function runCascadedLlmTurn(
         finalMessage = await eventStream.result();
       }
     } catch (error) {
-      if (isAbortError(error, options.signal)) {
-        throw new CascadedStageError("llm.stream", "LLM turn aborted", { code: "ERR_LLM_ABORTED", cause: error });
-      }
-      const wrapped = extractStreamError(error, streamErrorMessage, redact);
-      if (lastHttpStatus !== undefined && wrapped.statusCode === undefined) {
-        throw new CascadedStageError("llm.stream", wrapped.message, {
-          code: wrapped.code,
-          statusCode: lastHttpStatus,
-          cause: wrapped.cause,
-        });
-      }
-      throw wrapped;
+      if (isAbortError(error, options.signal)) throw abortedLlmError(error);
+      throw wrapStreamFailure(error, streamErrorMessage, lastHttpStatus, redact);
     }
 
     if (streamErrorMessage || finalMessage?.stopReason === "error") {
-      const errMsg = streamErrorMessage ?? finalMessage;
-      const wrapped = extractStreamError(undefined, errMsg, redact);
-      if (lastHttpStatus !== undefined && wrapped.statusCode === undefined) {
-        throw new CascadedStageError("llm.stream", wrapped.message, {
-          code: wrapped.code,
-          statusCode: lastHttpStatus,
-          cause: wrapped.cause,
-        });
-      }
-      throw wrapped;
+      throw wrapStreamFailure(undefined, streamErrorMessage ?? finalMessage, lastHttpStatus, redact);
     }
-
-    if (finalMessage?.stopReason === "aborted" || options.signal.aborted) {
-      throw new CascadedStageError("llm.stream", "LLM turn aborted", { code: "ERR_LLM_ABORTED" });
-    }
-
+    if (finalMessage?.stopReason === "aborted" || options.signal.aborted) throw abortedLlmError();
     if (!finalMessage) {
-      throw new CascadedStageError("llm.stream", "LLM stream ended without a final message", {
-        code: "ERR_LLM_EMPTY_STREAM",
-      });
+      throw new CascadedStageError("llm.stream", "LLM stream ended without a final message", { code: "ERR_LLM_EMPTY_STREAM" });
     }
 
     messages.push(finalMessage);
-    const toolCalls = finalMessage.content.filter(
-      (block): block is Extract<PiAssistantMessage["content"][number], { type: "toolCall" }> =>
-        block.type === "toolCall",
-    );
+    const toolCalls = finalMessage.content.filter((block): block is ToolCallBlock => block.type === "toolCall");
+    if (toolCalls.length === 0 && finalMessage.stopReason !== "toolUse") break;
 
-    if (toolCalls.length === 0 && finalMessage.stopReason !== "toolUse") {
-      break;
-    }
-
-    for (const call of toolCalls) {
-      if (options.signal.aborted) {
-        throw new CascadedStageError("llm.stream", "LLM turn aborted", { code: "ERR_LLM_ABORTED" });
+    if (toolCalls.length > 0) {
+      if (options.signal.aborted) throw abortedLlmError();
+      if (options.deferToolCallsUntil) {
+        const gate = await awaitToolCallGate(options.deferToolCallsUntil, options.signal);
+        if (gate === "abort" || options.signal.aborted) throw abortedLlmError();
       }
-      const def = toolByName.get(call.name);
-      const startedAt = Date.now();
-      options.onToolStart?.(call.name);
-      let resultText = "";
-      let isError = false;
-      try {
-        if (!def) {
-          isError = true;
-          resultText = JSON.stringify({
-            error: { stage: `tool.${call.name}`, code: "ERR_UNKNOWN_TOOL", message: `Unknown voice tool: ${call.name}` },
-          });
-        } else if (call.argumentsError) {
-          isError = true;
-          resultText = def.formatError(
-            Object.assign(new Error(call.argumentsError), { code: "ERR_INVALID_TOOL_ARGUMENTS" }),
-          );
-        } else {
-          const raw = await def.execute(call.arguments as Record<string, unknown>, call.id);
-          resultText = serializeToolResult(raw);
-          toolCallsExecuted++;
-        }
-      } catch (error) {
-        isError = true;
-        resultText = def
-          ? def.formatError(error)
-          : redact(error instanceof Error ? error.message : String(error));
-      } finally {
-        options.onToolEnd?.(call.name);
+      const results = await executeToolCallsParallel(toolCalls, toolByName, options, redact);
+      if (options.signal.aborted) throw abortedLlmError();
+      for (const entry of results) {
+        if (entry.executed) toolCallsExecuted++;
+        messages.push(entry.message);
       }
-
-      messages.push({
-        role: "toolResult",
-        toolCallId: call.id,
-        toolName: call.name,
-        content: [{ type: "text", text: resultText }],
-        isError,
-        timestamp: Date.now(),
-        durationMs: Math.max(0, Date.now() - startedAt),
-      });
     }
   }
 

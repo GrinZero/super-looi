@@ -16,6 +16,7 @@ export type CascadedAudioEventKind =
   | "speech_start"
   | "utterance_wav"
   | "streaming_partial"
+  | "mic_level"
   | "gate_degraded"
   | "system_tts_progress"
   | "system_tts_done";
@@ -42,6 +43,7 @@ export interface VoiceAudioPort {
   startWake(ticket: number, resumeFocus?: boolean): Promise<boolean>;
   stop(): void;
   enqueue(pcm: Uint8Array, rate: number): void;
+  enqueueCue?(pcm: Uint8Array, rate: number): void;
   clearPlayback(): void;
   setMuted(muted: boolean): void;
   setCaptureMode(mode: string): void;
@@ -50,6 +52,7 @@ export interface VoiceAudioPort {
   setCascadedConfig?(configJson: string): void;
   setPlaybackGain?(gainLinear: number, rampMs?: number): void;
   drainCascadedEvents?(): CascadedAudioEvent[];
+  prewarmLocalAsr?(): void;
   transcribeLocal?(wavOrPcm: Uint8Array, sampleRate: number): Promise<string>;
   speakSystemTts?(utteranceId: string, text: string, lang: string): void;
   stopSystemTts?(): void;

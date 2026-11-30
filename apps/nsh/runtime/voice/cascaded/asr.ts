@@ -172,6 +172,12 @@ export class AsrBackend {
     };
   }
 
+  prewarmLocal(): void {
+    if (this.options.config().asrMode === "local") {
+      this.options.audio.prewarmLocalAsr?.();
+    }
+  }
+
   ingestPartialEvent(event: CascadedAudioEvent): void {
     if (event.kind !== "streaming_partial") return;
     const payload: AsrPartialEvent = {

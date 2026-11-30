@@ -21,7 +21,7 @@ export interface VoiceToolNormalizedSchema {
 
 export interface VoiceToolDefinition {
   readonly schema: VoiceToolNormalizedSchema;
-  execute(args: Record<string, unknown>, callId?: string): Promise<unknown>;
+  execute(args: Record<string, unknown>, callId?: string, signal?: AbortSignal): Promise<unknown>;
   formatError(error: unknown): string;
 }
 
@@ -29,8 +29,49 @@ type RawVoiceToolDefinition = {
   readonly schema: Omit<VoiceToolNormalizedSchema, "type"> & {
     readonly type?: "function";
   };
-  execute(args: Record<string, unknown>, callId: string): unknown;
+  execute(args: Record<string, unknown>, callId: string, signal?: AbortSignal): unknown;
 };
+
+function createToolSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): { readonly signal: AbortSignal; readonly cleanup: () => void } {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!externalSignal) {
+    return { signal: timeoutSignal, cleanup: () => {} };
+  }
+  if (typeof AbortSignal.any === "function") {
+    return {
+      signal: AbortSignal.any([timeoutSignal, externalSignal]),
+      cleanup: () => {},
+    };
+  }
+  const controller = new AbortController();
+  const abortFrom = (source: AbortSignal) => {
+    if (!controller.signal.aborted) {
+      controller.abort(source.reason);
+    }
+  };
+  if (externalSignal.aborted) {
+    abortFrom(externalSignal);
+    return { signal: controller.signal, cleanup: () => {} };
+  }
+  if (timeoutSignal.aborted) {
+    abortFrom(timeoutSignal);
+    return { signal: controller.signal, cleanup: () => {} };
+  }
+  const onExternalAbort = () => abortFrom(externalSignal);
+  const onTimeoutAbort = () => abortFrom(timeoutSignal);
+  externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  timeoutSignal.addEventListener("abort", onTimeoutAbort, { once: true });
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+      timeoutSignal.removeEventListener("abort", onTimeoutAbort);
+    },
+  };
+}
 
 export function createVoiceRedactor(
   host: Pick<VoiceToolHost, "redactSecrets">,
@@ -147,11 +188,17 @@ export function createVoiceToolDefinitions(
         description: pluginTool.description,
         parameters,
       },
-      execute: (args) =>
-        pluginTool.execute(args, {
-          sessionId: host.sessionId ?? "",
-          signal: AbortSignal.timeout(30_000),
-        }),
+      execute: async (args, _callId, signal) => {
+        const { signal: combinedSignal, cleanup } = createToolSignal(30_000, signal);
+        try {
+          return await pluginTool.execute(args, {
+            sessionId: host.sessionId ?? "",
+            signal: combinedSignal,
+          });
+        } finally {
+          cleanup();
+        }
+      },
     };
   });
 
@@ -163,10 +210,24 @@ export function createVoiceToolDefinitions(
         description: schema.description,
         parameters: schema.parameters,
       },
-      execute: async (args, callId = "") => {
+      execute: async (args, callId = "", signal) => {
+        if (signal?.aborted) {
+          throw Object.assign(new Error("Tool execution aborted"), {
+            stage: `tool.${schema.name}`,
+            code: "ERR_TOOL_ABORTED",
+            ...(signal.reason !== undefined ? { cause: signal.reason } : {}),
+          });
+        }
         const record = (args ?? {}) as Record<string, unknown>;
         await guardVoiceTool(host, schema.name, record);
-        return execute(record, callId);
+        if (signal?.aborted) {
+          throw Object.assign(new Error("Tool execution aborted"), {
+            stage: `tool.${schema.name}`,
+            code: "ERR_TOOL_ABORTED",
+            ...(signal.reason !== undefined ? { cause: signal.reason } : {}),
+          });
+        }
+        return execute(record, callId, signal);
       },
       formatError: (error) =>
         redactText(
