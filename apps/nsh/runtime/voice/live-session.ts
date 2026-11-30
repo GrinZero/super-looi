@@ -30,6 +30,7 @@ import type {
   ToolCallBailResult,
   UserTurnBailResult,
 } from "../plugins/contracts.js";
+import type { VoiceSession } from "./session.js";
 import type {
   VoiceAudioPort,
   VoiceProactiveNotice,
@@ -118,7 +119,7 @@ export interface LiveVoiceSessionOptions {
  * Owns the complete lifecycle of one foreground Realtime WebSocket session,
  * including turn gating and `WHEN_IDLE` proactive background-task announcements.
  */
-export class LiveVoiceSession {
+export class LiveVoiceSession implements VoiceSession {
   private readonly audioPipeline = new VoiceAudioPipeline();
   private previewPcm?: Uint8Array;
   private previewOffset = 0;
@@ -1149,7 +1150,6 @@ ${JSON.stringify(this.previewSample())}`;
         } else {
           audio.setCaptureMode("conversation");
           audio.setMuted(this.muted);
-          audio.playReadyCue();
         }
       } catch (error) {
         const status = audio.status();

@@ -1,0 +1,459 @@
+import { t, translateMessage } from "../i18n";
+import { nativeErrorReason, uiMessage } from "../runtime/messages";
+import { Clipboard, signal, Text, View } from "nsh";
+import { Button, Input } from "nsh/base";
+import type { createAppStore } from "../store";
+import { ActionButton, SelectField } from "./Controls";
+import { VoiceInlineIcon } from "./VoiceStagePane";
+import {
+  defaultVoiceIdForProvider,
+  voicePresetForProvider,
+  voicePresetsForProvider,
+} from "./doubao-voices";
+
+/** Credential drawer and timbre audition controls for Realtime voice providers (Doubao, MOSS-Live, OpenAI). */
+export function RealtimeVoiceSettings(props: {
+  store: ReturnType<typeof createAppStore>;
+  resetKey: () => string;
+}) {
+  const voiceKey = signal("");
+  const showPlainKey = signal(false);
+  const editingKey = signal<boolean | null>(null);
+  const replacingKey = signal(false);
+  const keyError = signal("");
+
+  const editingVoice = signal(false);
+  const voiceModeTab = signal<"preset" | "custom">("preset");
+  const voiceIdDraft = signal("");
+  const voiceError = signal("");
+  let lastResetKey = props.resetKey();
+
+  const syncProviderReset = () => {
+    const current = props.resetKey();
+    if (current !== lastResetKey) {
+      lastResetKey = current;
+      editingKey.set(null);
+      replacingKey.set(false);
+      voiceKey.set("");
+      showPlainKey.set(false);
+      keyError.set("");
+      editingVoice.set(false);
+      voiceModeTab.set("preset");
+      voiceIdDraft.set("");
+      voiceError.set("");
+    }
+  };
+
+  const state = () => props.store.voiceState();
+  const isPreviewing = () => state().purpose === "preview";
+  const active = () => ["connecting", "listening", "speaking"].includes(state().phase);
+  const connected = () => ["listening", "speaking"].includes(state().phase);
+  const inConversation = () => active() && !isPreviewing();
+
+  const keyDrawerOpen = () => {
+    syncProviderReset();
+    const manual = editingKey();
+    if (manual !== null) return manual;
+    return !props.store.voiceConfigured();
+  };
+  const keyInputOpen = () => !props.store.voiceConfigured() || replacingKey();
+  const providerDefaultVoiceId = () => defaultVoiceIdForProvider(props.store.voiceProviderId());
+
+  const effectivePreviewVoiceId = () => {
+    if (editingVoice() && voiceModeTab() === "custom") return voiceIdDraft().trim();
+    return props.store.voiceId();
+  };
+
+  const currentTimbreSummary = () => {
+    const saved = props.store.voiceId();
+    const preset = voicePresetForProvider(props.store.voiceProviderId(), saved);
+    if (preset) return t(preset.name);
+    return saved || t("defaultVoice");
+  };
+
+  const saveKeyButtonLabel = () => {
+    if (isPreviewing() && active()) return t("voiceSaveAndStopPreview");
+    if (inConversation()) return t("voiceSaveAndEndCall");
+    return t("voiceSaveKeyBtn");
+  };
+
+  const saveVoiceKey = () => {
+    const trimmed = voiceKey().trim();
+    if (!props.store.ready() || !trimmed) return;
+    try {
+      props.store.configureVoice(trimmed);
+      voiceKey.set("");
+      showPlainKey.set(false);
+      keyError.set("");
+      replacingKey.set(false);
+      editingKey.set(false);
+      props.store.notify("@looi:voiceKeySavedToast");
+    } catch (cause) {
+      keyError.set(cause instanceof Error ? cause.message : "@looi:couldNotSaveVoiceSettings");
+    }
+  };
+
+  const readClipboard = async () => {
+    try {
+      const text = (await Clipboard.readText()).trim();
+      if (!text) props.store.notify(uiMessage("voiceClipboardEmpty"));
+      return text;
+    } catch (error) {
+      props.store.notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
+    }
+  };
+
+  const pasteKeyFromClipboard = async () => {
+    const text = await readClipboard();
+    if (!text) return;
+    voiceKey.set(text);
+    keyError.set("");
+  };
+
+  const pasteSpeakerIdFromClipboard = async () => {
+    const text = await readClipboard();
+    if (!text) return;
+    voiceModeTab.set("custom");
+    voiceIdDraft.set(text);
+    voiceError.set("");
+  };
+
+  const saveVoiceId = () => {
+    if (!props.store.ready()) return;
+    const candidate = voiceIdDraft().trim();
+    if (!candidate) return;
+    const nextId = candidate === providerDefaultVoiceId() ? "" : candidate;
+    try {
+      if (isPreviewing() && active()) props.store.stopVoice();
+      props.store.configureVoiceId(nextId);
+      voiceError.set("");
+      editingVoice.set(false);
+      props.store.notify("@looi:voiceSpeakerSavedToast");
+    } catch (cause) {
+      voiceError.set(cause instanceof Error ? cause.message : "@looi:couldNotSaveSpeakerId");
+    }
+  };
+
+  const handlePreviewVoice = () => {
+    if (!props.store.ready() || !props.store.voiceConfigured()) return;
+    if (isPreviewing() && active()) {
+      props.store.stopVoice();
+      return;
+    }
+    const candidate = effectivePreviewVoiceId();
+    if (
+      editingVoice() &&
+      voiceModeTab() === "custom" &&
+      candidate &&
+      !/^[A-Za-z0-9_-]{1,256}$/.test(candidate)
+    ) {
+      voiceError.set("@looi:runtimeEnterAValidDoubaoSpeakerId");
+      return;
+    }
+    voiceError.set("");
+    void props.store.previewVoice(candidate);
+  };
+
+  return (
+    <View class="gap-2.5">
+      {/* Active Provider Credential Status Bar */}
+      <View class="min-h-9 rounded-xl border border-border bg-muted px-3 py-1 flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-2 flex-1 min-w-0">
+          <View class={props.store.voiceConfigured() ? "w-2 h-2 rounded-full bg-verified shrink-0" : "w-2 h-2 rounded-full bg-warning shrink-0"} />
+          <Text class={props.store.voiceConfigured() ? "text-verified text-xs font-semibold shrink-0" : "text-muted-foreground text-xs font-medium shrink-0"}>
+            {props.store.voiceConfigured() ? t("voiceConfiguredBadge") : t("voiceUnconfiguredBadge")}
+          </Text>
+          <If when={props.store.voiceConfigured() && Boolean(props.store.voiceKeyHint())}>
+            <Text class="text-muted-foreground text-xs font-mono flex-1 min-w-0" style={{ numberOfLines: 1 }}>
+              {`· ${props.store.voiceKeyHint()}`}
+            </Text>
+          </If>
+        </View>
+        <Button
+          testID="edit-voice-key"
+          hitSlop={6}
+          onPress={() => {
+            if (keyDrawerOpen()) {
+              editingKey.set(false);
+              replacingKey.set(false);
+              voiceKey.set("");
+              showPlainKey.set(false);
+              keyError.set("");
+            } else {
+              editingKey.set(true);
+              replacingKey.set(!props.store.voiceConfigured());
+            }
+          }}
+          class="min-h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center active:bg-muted"
+        >
+          <Text class="text-foreground text-xs font-medium">
+            {keyDrawerOpen() ? t("voiceCollapseAction") : props.store.voiceConfigured() ? t("voiceChangeKey") : t("voiceConfigureAction")}
+          </Text>
+        </Button>
+      </View>
+
+      {/* Modern Key Management Drawer */}
+      <If when={keyDrawerOpen()}>
+        <View class="rounded-xl border border-border bg-background p-3 gap-2.5">
+          <If
+            when={keyInputOpen()}
+            else={
+              <View class="gap-2.5">
+                <View class="flex-row items-center justify-between gap-2">
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text class="text-muted-foreground text-xs">{t("voiceKeySecurityHint")}</Text>
+                    <Text class="text-foreground text-xs font-mono font-semibold">{props.store.voiceKeyHint() || "••••••••••••"}</Text>
+                  </View>
+                  <View class="px-2 py-0.5 rounded-full bg-muted border border-border flex-row items-center gap-1.5">
+                    <View class="w-1.5 h-1.5 rounded-full bg-verified" />
+                    <Text class="text-verified text-xs font-medium">{t("voiceCredentialsSaved")}</Text>
+                  </View>
+                </View>
+                <View class="flex-row items-center justify-end gap-2 pt-2 border-t border-border">
+                  <ActionButton
+                    label={t("voiceClearKey")}
+                    testID="clear-voice-key-btn"
+                    kind="danger"
+                    compact={true}
+                    onPress={() => {
+                      props.store.clearVoiceCredentials();
+                      if (props.store.voiceConfigured()) {
+                        replacingKey.set(false);
+                        editingKey.set(false);
+                      } else {
+                        replacingKey.set(true);
+                        editingKey.set(true);
+                      }
+                      props.store.notify("@looi:voiceKeyClearedToast");
+                    }}
+                  />
+                  <ActionButton
+                    label={t("voiceReplaceKey")}
+                    testID="replace-voice-key-btn"
+                    compact={true}
+                    onPress={() => {
+                      replacingKey.set(true);
+                      voiceKey.set("");
+                      keyError.set("");
+                    }}
+                  />
+                </View>
+              </View>
+            }
+          >
+            <View class="gap-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-muted-foreground text-xs font-medium">API Key</Text>
+                <View class="flex-row items-center gap-1.5">
+                  <Button testID="paste-voice-key-btn" hitSlop={6} onPress={() => void pasteKeyFromClipboard()} class="min-h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
+                    <Text class="text-foreground text-xs font-medium">{t("voicePasteKey")}</Text>
+                  </Button>
+                  <Button testID="toggle-voice-key-mask" hitSlop={6} onPress={() => showPlainKey.set(!showPlainKey())} class="min-h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
+                    <Text class="text-muted-foreground text-xs font-medium">{showPlainKey() ? t("voiceHideKey") : t("voiceShowKey")}</Text>
+                  </Button>
+                </View>
+              </View>
+              <Input
+                testID="voice-key"
+                value={voiceKey()}
+                onChange={(e) => { voiceKey.set(e.value); keyError.set(""); }}
+                masked={!showPlainKey()}
+                placeholder={t("enterProviderKey", { provider: props.store.voiceProviderLabel() })}
+                autoCorrect={false}
+                autoCapitalize="none"
+                maxLength={8192}
+                onSubmit={saveVoiceKey}
+                class="h-10 rounded-xl border border-input bg-card px-3.5 text-foreground text-xs font-mono focus:border-ring"
+              />
+              <If when={keyError()}>
+                <Text role="alert" class="text-destructive text-xs">{translateMessage(keyError())}</Text>
+              </If>
+              <View class="flex-row items-center justify-end gap-2">
+                <ActionButton
+                  label={t("cancel")}
+                  compact={true}
+                  onPress={() => { replacingKey.set(false); editingKey.set(false); voiceKey.set(""); showPlainKey.set(false); keyError.set(""); }}
+                />
+                <ActionButton
+                  label={saveKeyButtonLabel()}
+                  testID="save-voice-btn"
+                  kind="primary"
+                  compact={true}
+                  disabled={!props.store.ready() || !voiceKey().trim()}
+                  onPress={saveVoiceKey}
+                />
+              </View>
+            </View>
+          </If>
+        </View>
+      </If>
+
+      {/* Section 2: Voice Timbre & Inline Audition */}
+      <View class="border-t border-border pt-2 gap-1.5">
+        <View class="flex-row items-center justify-between gap-2">
+          <Text role="header" class="text-foreground text-sm font-bold">{t("voiceTimbreSection")}</Text>
+          <Button
+            testID="edit-voice-id"
+            hitSlop={8}
+            disabled={!props.store.ready()}
+            onPress={() => {
+              if (editingVoice()) {
+                editingVoice.set(false);
+                voiceModeTab.set("preset");
+                voiceError.set("");
+              } else {
+                const saved = props.store.voiceId();
+                const providerId = props.store.voiceProviderId();
+                voiceModeTab.set("custom");
+                voiceIdDraft.set(voicePresetForProvider(providerId, saved) ? "" : saved);
+                voiceError.set("");
+                editingVoice.set(true);
+              }
+            }}
+            class="min-h-7 px-2 rounded-lg flex-row items-center gap-1 active:bg-muted disabled:opacity-40"
+          >
+            <Text class="text-muted-foreground text-xs font-medium" style={{ numberOfLines: 1, maxWidth: 160 }}>
+              {editingVoice()
+                ? t("voiceCollapseAction")
+                : voicePresetForProvider(props.store.voiceProviderId(), props.store.voiceId())
+                  ? t("voiceCustomize")
+                  : currentTimbreSummary()}
+            </Text>
+          </Button>
+        </View>
+
+        <View class="flex-row items-center gap-2">
+          <View class="flex-1 min-w-0">
+            <SelectField
+              accessibilityLabel={t("voiceOutputVoice")}
+              testID="voice-preset-select"
+              compact={true}
+              disabled={!props.store.ready()}
+              items={[
+                ...voicePresetsForProvider(props.store.voiceProviderId()).map((voice) => ({
+                  value: voice.id,
+                  title: t(voice.name),
+                  group: t(voice.group),
+                })),
+                { value: "custom", title: t("voiceUseCustomId"), group: t("voiceCustomPresetGroup") },
+              ]}
+              value={
+                editingVoice() && voiceModeTab() === "custom"
+                  ? "custom"
+                  : voicePresetForProvider(props.store.voiceProviderId(), props.store.voiceId())
+                    ? props.store.voiceId() || providerDefaultVoiceId()
+                    : "custom"
+              }
+              onChange={(id) => {
+                if (id === "custom") {
+                  voiceModeTab.set("custom");
+                  voiceIdDraft.set(voicePresetForProvider(props.store.voiceProviderId(), props.store.voiceId()) ? "" : props.store.voiceId());
+                  voiceError.set("");
+                  editingVoice.set(true);
+                  return;
+                }
+                const nextId = id === providerDefaultVoiceId() ? "" : id;
+                try {
+                  if (isPreviewing() && active()) props.store.stopVoice();
+                  props.store.configureVoiceId(nextId);
+                  voiceModeTab.set("preset");
+                  voiceIdDraft.set(id);
+                  voiceError.set("");
+                  editingVoice.set(false);
+                } catch (cause) {
+                  voiceError.set(cause instanceof Error ? cause.message : "@looi:couldNotSaveSpeakerId");
+                }
+              }}
+            />
+          </View>
+          <Button
+            testID="preview-voice-btn"
+            hitSlop={6}
+            disabled={
+              !props.store.ready() ||
+              (!props.store.voiceConfigured() && !isPreviewing()) ||
+              (!isPreviewing() && editingVoice() && voiceModeTab() === "custom" && !voiceIdDraft().trim())
+            }
+            onPress={handlePreviewVoice}
+            class="min-h-9 px-3 rounded-xl border border-border bg-muted flex-row items-center justify-center gap-1.5 shrink-0 active:bg-card focus:border-ring disabled:opacity-35"
+          >
+            <VoiceInlineIcon kind={isPreviewing() && active() ? "stop" : "play"} tone="foreground" size={11} />
+            <Text class="text-foreground text-xs font-semibold">
+              {isPreviewing() && active() ? t("voiceStopPreview") : inConversation() ? t("voiceEndAndPreview") : t("voicePreviewBtn")}
+            </Text>
+          </Button>
+        </View>
+
+        <If when={!editingVoice() && Boolean(voiceError())}>
+          <Text role="alert" class="text-destructive text-xs">{translateMessage(voiceError())}</Text>
+        </If>
+
+        <If when={editingVoice()}>
+          <View class="rounded-xl border border-border bg-background p-3 gap-2.5">
+            <View class="gap-1.5">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-muted-foreground text-xs font-medium">{t("speakerId")}</Text>
+                <Button testID="paste-voice-id-btn" hitSlop={6} onPress={() => void pasteSpeakerIdFromClipboard()} class="min-h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
+                  <Text class="text-foreground text-xs font-medium">{t("voicePasteKey")}</Text>
+                </Button>
+              </View>
+              <Input
+                testID="voice-id"
+                value={voiceIdDraft()}
+                onChange={(e) => { voiceModeTab.set("custom"); voiceIdDraft.set(e.value); voiceError.set(""); }}
+                placeholder={t("enterAClonedSpeakerIdEgS")}
+                autoCorrect={false}
+                autoCapitalize="none"
+                maxLength={256}
+                onSubmit={saveVoiceId}
+                class="h-10 rounded-xl border border-input bg-card px-3.5 text-foreground text-xs font-mono focus:border-ring"
+              />
+            </View>
+            <If when={voiceError()}>
+              <Text role="alert" class="text-destructive text-xs">{translateMessage(voiceError())}</Text>
+            </If>
+            <View class="flex-row flex-wrap items-center justify-end gap-2">
+              <If when={Boolean(props.store.voiceId()) && props.store.voiceId() !== providerDefaultVoiceId()}>
+                <ActionButton
+                  label={t("resetToDefault")}
+                  testID="restore-voice-id-btn"
+                  compact={true}
+                  onPress={() => {
+                    try {
+                      props.store.configureVoiceId("");
+                      voiceIdDraft.set("");
+                      voiceModeTab.set("preset");
+                      voiceError.set("");
+                      editingVoice.set(false);
+                      props.store.notify("@looi:voiceSpeakerSavedToast");
+                    } catch (cause) {
+                      voiceError.set(cause instanceof Error ? cause.message : "@looi:couldNotSaveSpeakerId");
+                    }
+                  }}
+                />
+              </If>
+              <ActionButton
+                label={t("cancel")}
+                testID="cancel-voice-id"
+                compact={true}
+                onPress={() => { editingVoice.set(false); voiceModeTab.set("preset"); voiceIdDraft.set(""); voiceError.set(""); }}
+              />
+              <ActionButton
+                label={t("voiceSaveSelection")}
+                testID="save-voice-id-btn"
+                kind="primary"
+                compact={true}
+                disabled={
+                  !props.store.ready() ||
+                  !voiceIdDraft().trim() ||
+                  voiceIdDraft().trim() === (props.store.voiceId() || providerDefaultVoiceId())
+                }
+                onPress={saveVoiceId}
+              />
+            </View>
+          </View>
+        </If>
+      </View>
+    </View>
+  );
+}

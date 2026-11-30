@@ -108,6 +108,18 @@ export function ModelsSpaceView(props: {
   const isGloballyActiveChannel = () =>
     props.store.llm().active?.providerId === channel().providerId;
 
+  const pasteApiKey = async () => {
+    const providerId = channel().providerId;
+    try {
+      const text = (await Clipboard.readText()).trim();
+      if (channel().providerId !== providerId) return;
+      if (text) apiKey.set(text);
+      else props.store.notify(uiMessage("voiceClipboardEmpty"));
+    } catch (error) {
+      props.store.notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
+    }
+  };
+
   const saveConfiguration = async () => {
     if (saving()) return;
     saving.set(true);
@@ -403,8 +415,14 @@ export function ModelsSpaceView(props: {
               onSubmit={saveConfiguration}
             />
 
-            <View class="flex-row items-center justify-between gap-2 pt-1">
-              <View>
+            <View class="flex-row flex-wrap items-center justify-between gap-2 pt-1">
+              <View class="flex-row items-center gap-2">
+                <ActionButton
+                  label={t("voicePasteKey")}
+                  testID="paste-model-key"
+                  compact={true}
+                  onPress={pasteApiKey}
+                />
                 <If when={channel().hasApiKey || channel().hasOAuth}>
                   <ActionButton
                     label={t("clearCredentials")}

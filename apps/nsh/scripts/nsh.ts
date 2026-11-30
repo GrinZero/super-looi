@@ -17,6 +17,8 @@ const revision = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359";
 const config = existsSync(resolve(repo, ".env"))
   ? parseEnv(readFileSync(resolve(repo, ".env"), "utf8"))
   : {};
+// NSH also runs Cargo in its external CLI checkout and generated host projects.
+process.env.CARGO_BUILD_RUSTC_WRAPPER ??= "kache";
 const valid = (binary: string) => {
   const result = spawnSync(binary, ["--version"], { encoding: "utf8" });
   return (
@@ -32,9 +34,10 @@ if (!binary) {
   const checkout = resolve(homedir(), ".cache/super-looi/nsh", revision);
   const run = (command: string, args: string[], cwd?: string) => {
     const result = spawnSync(command, args, { cwd, stdio: "inherit" });
+    if (result.error) throw result.error;
     if (result.status !== 0)
       throw new Error(
-        `${command} failed while preparing NSH ${revision.slice(0, 7)}`,
+        `${command} ${args.join(" ")} failed while preparing NSH ${revision.slice(0, 7)} (${result.signal ?? result.status})`,
       );
   };
   if (!existsSync(resolve(checkout, ".git"))) {

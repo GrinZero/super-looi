@@ -63,6 +63,7 @@ export interface LlmChannelSpec {
   label: string;
   baseUrl: string;
   protocolLabel: string;
+  modelListBaseUrl?: string;
   authTypes: readonly AuthType[];
   defaultModelId: string;
   hint?: string;
@@ -131,6 +132,7 @@ export const LLM_PROVIDER_CATALOG: readonly LlmBrandSpec[] = [
         providerId: "minimax-cn",
         label: "国内站 (minimaxi.com)",
         baseUrl: "https://api.minimaxi.com/anthropic",
+        modelListBaseUrl: "https://api.minimaxi.com/v1",
         protocolLabel: "Anthropic Messages",
         authTypes: ["api_key"],
         defaultModelId: "MiniMax-M3.1-Flash",
@@ -139,6 +141,7 @@ export const LLM_PROVIDER_CATALOG: readonly LlmBrandSpec[] = [
         providerId: "minimax",
         label: "国际站 (minimax.io)",
         baseUrl: "https://api.minimax.io/anthropic",
+        modelListBaseUrl: "https://api.minimax.io/v1",
         protocolLabel: "Anthropic Messages",
         authTypes: ["api_key"],
         defaultModelId: "MiniMax-M3.1-Flash",

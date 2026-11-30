@@ -42,6 +42,12 @@ import {
   VoiceTaskCoordinator,
   MiotLoginFlow,
   type VoiceState,
+  type VoiceConfigurationSnapshot,
+  type CascadedModelId,
+  type CascadedModelsSnapshot,
+  type CascadedStageState,
+  type CascadedVoiceConfig,
+  type CascadedVoiceConfigurationSnapshot,
   openRuntime,
   RobotFaceController,
   isWithinQuietHours,
@@ -117,6 +123,25 @@ const WAKE_GUIDE_DISMISSED_KEY = "wake-guide-dismissed";
 const LANGUAGE_PREFERENCE_KEY = "language-preference";
 const APPEARANCE_PREFERENCE_KEY = "appearance-preference";
 const TASK_APPROVAL_MODE_KEY = "task-approval-mode";
+const DEFAULT_CASCADED_CONFIG_SNAPSHOT: CascadedVoiceConfigurationSnapshot = {
+  asrMode: "local",
+  cloudAsrBaseUrl: "",
+  hasCloudAsrApiKey: false,
+  cloudAsrModel: "",
+  llmOverride: null,
+  ttsSource: "auto",
+  ttsVoiceId: "",
+  ttsCustomBaseUrl: "",
+  hasTtsCustomApiKey: false,
+  ttsCustomModel: "",
+  pausePreset: "balanced",
+  streamingSubtitleEnabled: false,
+};
+const DEFAULT_CASCADED_STAGE: CascadedStageState = {
+  activity: "idle",
+  ducking: false,
+  interrupted: false,
+};
 
 export const INITIAL_LLM_SNAPSHOT: LlmCatalogSnapshot = {
   brands: [
@@ -451,7 +476,20 @@ export function createAppStore() {
   const voiceKeyHint = signal("");
   const voiceProviderId = signal("doubao");
   const voiceId = signal("");
+  const cascadedConfig = signal<CascadedVoiceConfigurationSnapshot>(DEFAULT_CASCADED_CONFIG_SNAPSHOT);
+  const cascadedModels = signal<CascadedModelsSnapshot | null>(null);
+  const cascadedStage = signal<CascadedStageState>(DEFAULT_CASCADED_STAGE);
   let voice: VoiceRuntime | undefined;
+  let unsubscribeCascadedModels: (() => void) | undefined;
+  let unsubscribeCascadedStage: (() => void) | undefined;
+  const syncVoiceConfig = (cfg: VoiceConfigurationSnapshot) => {
+    voiceProviderId.set(cfg.providerId);
+    voiceConfigured.set(cfg.hasKey);
+    voiceConfiguredProviders.set(cfg.configuredProviders);
+    voiceKeyHint.set(cfg.keyHint ?? "");
+    voiceId.set(cfg.voiceId);
+    if (voice) cascadedConfig.set(voice.cascadedConfigSnapshot());
+  };
   let voiceTaskCoordinator: VoiceTaskCoordinator | undefined;
   const stopVoiceSessionMotion = () => {
     if (!alive || !runtime) return;
@@ -1591,6 +1629,8 @@ export function createAppStore() {
         conversationId: () => opened.agent.voiceConversationId(),
         defaultLanguage: effectiveLocale,
         tracer: opened.tracer,
+        llmModelManager: () => opened.agent.models,
+        cascadedModelsDir: "/home/voice-models",
         audio: new VoiceAudio(),
         canAutoStandby,
         previewInput: async () => new Uint8Array(await (await fetch(mossPreviewInputUrl)).arrayBuffer()),
@@ -1696,13 +1736,17 @@ export function createAppStore() {
       if (wakePreferenceTouched) {
         voice.setWakeEnabled(voiceState().wakeEnabled, { autoStandby: false });
       }
-      const voiceCfg = voice.configuration();
-      voiceConfigured.set(voiceCfg.hasKey);
-      voiceConfiguredProviders.set(voiceCfg.configuredProviders);
-      voiceKeyHint.set(voiceCfg.keyHint ?? "");
-      voiceProviderId.set(voiceCfg.providerId);
-      voiceId.set(voiceCfg.voiceId);
+      syncVoiceConfig(voice.configuration());
       voiceState.set(voice.snapshot());
+      unsubscribeCascadedModels = voice.subscribeCascadedModels((snap) => {
+        if (alive) {
+          cascadedModels.set(snap);
+          if (voice) syncVoiceConfig(voice.configuration());
+        }
+      });
+      unsubscribeCascadedStage = voice.subscribeCascadedStageState((next) => {
+        if (alive) cascadedStage.set(next);
+      });
       configuration.set(opened.agent.models.configuration());
       llmSnapshot.set(opened.agent.models.snapshot());
       homeLogin = new MiotLoginFlow({
@@ -1752,6 +1796,8 @@ export function createAppStore() {
     unsubscribeScheduleActivity?.();
     unsubscribeScheduleInteractions?.();
     unsubscribePlugins?.();
+    unsubscribeCascadedModels?.();
+    unsubscribeCascadedStage?.();
     if (toastTimer) clearTimeout(toastTimer);
     if (dockExpressionTimer) clearTimeout(dockExpressionTimer);
     if (scheduleExpressionTimer) clearTimeout(scheduleExpressionTimer);
@@ -2050,9 +2096,12 @@ export function createAppStore() {
       const snap = await runtime.agent.models.saveApiKey(input, action());
       llmSnapshot.set(snap);
       const refreshedVoice = voice?.refreshCredentials(canAutoStandby(), input.providerId);
-      voiceConfigured.set(refreshedVoice?.hasKey ?? false);
-      voiceConfiguredProviders.set(refreshedVoice?.configuredProviders ?? {});
-      voiceKeyHint.set(refreshedVoice?.keyHint ?? "");
+      if (refreshedVoice) syncVoiceConfig(refreshedVoice);
+      else {
+        voiceConfigured.set(false);
+        voiceConfiguredProviders.set({});
+        voiceKeyHint.set("");
+      }
       if (input.providerId !== "custom") {
         await api.refreshProviderModels(input.providerId);
       }
@@ -2087,9 +2136,12 @@ export function createAppStore() {
         );
         llmSnapshot.set(snap);
         const refreshedVoice = voice?.refreshCredentials(canAutoStandby(), providerId);
-        voiceConfigured.set(refreshedVoice?.hasKey ?? false);
-        voiceConfiguredProviders.set(refreshedVoice?.configuredProviders ?? {});
-        voiceKeyHint.set(refreshedVoice?.keyHint ?? "");
+        if (refreshedVoice) syncVoiceConfig(refreshedVoice);
+        else {
+          voiceConfigured.set(false);
+          voiceConfiguredProviders.set({});
+          voiceKeyHint.set("");
+        }
         configuration.set(runtime.agent.models.configuration());
         notify("@looi:runtimeProviderCredentialsRemoved");
       } catch (error) {
@@ -2245,13 +2297,60 @@ export function createAppStore() {
         voiceProviderId.set(providerId);
         return;
       }
-      const nextCfg = voice.selectProvider(providerId);
-      voiceProviderId.set(nextCfg.providerId);
-      voiceConfigured.set(nextCfg.hasKey);
-      voiceConfiguredProviders.set(nextCfg.configuredProviders);
-      voiceKeyHint.set(nextCfg.keyHint ?? "");
-      voiceId.set(nextCfg.voiceId);
+      syncVoiceConfig(voice.selectProvider(providerId));
       voiceState.set(voice.snapshot());
+    },
+    cascadedConfig: () => cascadedConfig(),
+    cascadedModels: () => cascadedModels(),
+    cascadedStage: () => cascadedStage(),
+    updateCascadedConfig(patch: Partial<CascadedVoiceConfig>) {
+      if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
+      syncVoiceConfig(voice.setCascadedConfig(patch));
+    },
+    async refreshCascadedModels() {
+      if (!voice) return null;
+      const snap = await voice.cascadedModelsStatus();
+      if (alive) {
+        cascadedModels.set(snap);
+        syncVoiceConfig(voice.configuration());
+      }
+      return snap;
+    },
+    async downloadCascadedModel(id: CascadedModelId) {
+      if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
+      try {
+        const snap = await voice.downloadCascadedModel(id);
+        if (alive) {
+          cascadedModels.set(snap);
+          syncVoiceConfig(voice.configuration());
+        }
+      } catch (error) {
+        if (alive) {
+          await voice.cascadedModelsStatus().then((snap) => {
+            if (alive) {
+              cascadedModels.set(snap);
+              if (voice) syncVoiceConfig(voice.configuration());
+            }
+          }).catch(() => {});
+        }
+        throw error;
+      }
+    },
+    async cancelCascadedModelDownload(id: CascadedModelId) {
+      if (!voice) return;
+      const snap = await voice.cancelCascadedModelDownload(id);
+      if (alive) {
+        cascadedModels.set(snap);
+        syncVoiceConfig(voice.configuration());
+      }
+    },
+    async deleteCascadedModel(id: CascadedModelId) {
+      if (!voice) return;
+      const snap = await voice.deleteCascadedModel(id);
+      if (alive) {
+        cascadedModels.set(snap);
+        syncVoiceConfig(voice.configuration());
+      }
     },
     async startVoice() {
       api.dismissWakeGuide();
@@ -2306,23 +2405,17 @@ export function createAppStore() {
     configureVoice(key: string) {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
       voice.configure(key);
-      const nextCfg = voice.configuration();
-      voiceConfigured.set(nextCfg.hasKey);
-      voiceConfiguredProviders.set(nextCfg.configuredProviders);
-      voiceKeyHint.set(nextCfg.keyHint ?? "");
+      syncVoiceConfig(voice.configuration());
     },
     clearVoiceCredentials() {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
       voice.clearCredentials();
-      const nextCfg = voice.configuration();
-      voiceConfigured.set(nextCfg.hasKey);
-      voiceConfiguredProviders.set(nextCfg.configuredProviders);
-      voiceKeyHint.set(nextCfg.keyHint ?? "");
+      syncVoiceConfig(voice.configuration());
     },
     configureVoiceId(id: string) {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
       voice.configureVoiceId(id);
-      voiceId.set(voice.configuration().voiceId);
+      syncVoiceConfig(voice.configuration());
     },
     ready: () => ready(),
     busy: () => busy(),

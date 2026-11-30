@@ -21,11 +21,29 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     println!("cargo:rustc-env=LOOI_KWS_MODEL_DIR={}", model.display());
+    let gate = cache.join("gate");
+    let silero_vad = gate.join("silero_vad.onnx");
+    let smart_turn = gate.join("smart-turn-v3.2-cpu.onnx");
+    assert!(
+        silero_vad.is_file(),
+        "Missing Silero VAD model: {}",
+        silero_vad.display()
+    );
+    assert!(
+        smart_turn.is_file(),
+        "Missing Smart-Turn model: {}",
+        smart_turn.display()
+    );
+    println!("cargo:rerun-if-changed={}", silero_vad.display());
+    println!("cargo:rerun-if-changed={}", smart_turn.display());
+    println!("cargo:rustc-env=LOOI_SILERO_VAD_PATH={}", silero_vad.display());
+    println!("cargo:rustc-env=LOOI_SMART_TURN_PATH={}", smart_turn.display());
     if target == "ios" {
         println!("cargo:rerun-if-changed=native/ios/CameraMedia.m");
         println!("cargo:rerun-if-changed=native/ios/DeviceCamera.m");
         println!("cargo:rerun-if-changed=native/ios/DeviceMotion.m");
         println!("cargo:rerun-if-changed=native/ios/ScheduleNative.m");
+        println!("cargo:rerun-if-changed=native/ios/SystemTts.m");
         cc::Build::new()
             .file("native/ios/CameraMedia.m")
             .file("native/ios/DeviceCamera.m")
@@ -38,6 +56,11 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("looi_schedule_native");
+        cc::Build::new()
+            .file("native/ios/SystemTts.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("looi_system_tts");
         for framework in [
             "UIKit",
             "AVFoundation",
@@ -119,35 +142,22 @@ fn main() {
         assert!(status.success(), "Cannot thin Clang builtins");
         println!("cargo:rustc-link-search=native={}", output.display());
         println!("cargo:rustc-link-lib=static={runtime}");
-        let base = cache.join("ios/build-ios-no-tts");
         let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-        let derived = cache.join("ios/derived").join(format!(
-            "{}-sim",
-            if arch == "x86_64" { "x86_64" } else { "arm64" }
-        ));
-        println!(
-            "cargo:rustc-link-search=native={}",
-            if simulator {
-                derived.clone()
-            } else {
-                base.join("sherpa-onnx.xcframework/ios-arm64")
-            }
-            .display()
-        );
+        let derived = cache.join("ios/derived").join(if simulator {
+            format!(
+                "{}-sim",
+                if arch == "x86_64" { "x86_64" } else { "arm64" }
+            )
+        } else {
+            "arm64-device".to_string()
+        });
+        println!("cargo:rustc-link-search=native={}", derived.display());
         println!("cargo:rustc-link-lib=static=sherpa-onnx");
-        println!(
-            "cargo:rustc-link-search=native={}",
-            if simulator {
-                derived
-            } else {
-                base.join("ios-onnxruntime/1.17.1/onnxruntime.xcframework/ios-arm64")
-            }
-            .display()
-        );
         println!("cargo:rustc-link-lib=static=onnxruntime");
         println!("cargo:rustc-link-lib=c++");
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=Accelerate");
+        println!("cargo:rustc-link-lib=framework=CoreML");
     } else {
         let abi = match env::var("CARGO_CFG_TARGET_ARCH")
             .unwrap_or_default()

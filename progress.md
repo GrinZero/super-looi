@@ -1,3 +1,15 @@
+## MiniMax 语音合成
+
+- [x] Step 1 — 核对 TTS、音色与实时接口。
+- [x] Step 2 — 复用地区密钥，接入音色选择、试听与对话播报。
+- [x] Step 3 — 国内站合成返回 77,462 字节 PCM；19 项级联测试与 NSH 检查通过。
+
+## Kache 跨工作树构建缓存
+
+- [x] Step 1 — 定位 Cargo 工程及仓库外的 NSH CLI 编译入口。
+- [x] Step 2 — 接入本地缓存，记录工具用法与接入成本。
+- [x] Step 3 — 两个独立工作树构建 libsqlite3-sys（5.70s / 1.46s，8 次命中）；macOS 与 iOS 真机目标 Cargo 检查通过，已按独立审查修正包装器覆盖顺序。
+
 ## 米家摄像头现场声音
 
 - [x] Step 1 — 核对 MISS 命令、媒体帧头和共享会话。
@@ -3270,3 +3282,36 @@
   - [x] Step 6：运行 Phase 2 全量类型检查、Node 测试与 QuickJS 验收。
   - [x] Step 7：通过只读 `research` 子 Agent 完成独立架构与 Diff 审查，修复问题并完成 Commit 2。
 - [x] 额外修复 — `packages/looi-runtime` 保留 Pi 结构化 `sections` 系统提示词分段（消除 `forceSystemPrompt` 拍扁与 `llm-observer` 回放同步）。
+
+
+## 低成本级联语音方案（Cascaded Voice Pipeline，2026-11-30）
+
+- [x] Step 0 — 构建与外部接口前置核查
+  - [x] 锁定 `k2-fsa/sherpa-onnx` 升级版本（`v2.0.3`，内置 `onnxruntime 1.28.2`）双端资产 URL、SHA-256 与 16 KB ELF 对齐及 Rust `OrtGetApiBase()` 链接方案（iOS 需链接 `CoreML` framework）
+  - [x] 核对小米 MiMo (`mimo-v2.5-tts`) 与 OpenAI (`gpt-4o-mini-tts`) 接口参数契约（当前 `.env` 无对应 Key，待真机凭据联调）
+  - [x] 实测 ModelScope `SenseVoiceSmall INT8`（含 `v4/silero_vad.onnx`）与流式 `Zipformer`（`pkufool/.../resolve/d8cac598`）下载可达性、`206` Range 续传与 SHA-256 校验值
+- [x] Step 1 — Session 接缝、工具解耦与配置扩展
+  - [x] 新增 `apps/nsh/runtime/voice/session.ts` 定义 `VoiceSession` 并让 `LiveVoiceSession` 实现
+  - [x] 新增 `apps/nsh/runtime/voice/tools/definitions.ts` 剥离 `@openai/agents-realtime` 依赖，`tools/index.ts` 改为薄适配
+  - [x] 扩展 `credentials.ts` 与 `runtime.ts` 支持 `"cascaded"` 入口与配置，且 `typecheck` & `test:voice-runtime` 全绿
+- [x] Step 2 — 双端 `sherpa-onnx` / ORT 升级与端侧神经门控（iOS 优先）
+  - [x] 升级 `prepare-sherpa-kws.mjs` 与 `build.rs`，纳入 `silero_vad.onnx` v6.2 与 `smart-turn-v3.2-cpu.onnx` 并验证 KWS 唤醒无回归
+  - [x] 新增 `apps/nsh/src/audio/gate.rs`（`WhisperMel`、`OrtSmartTurn`、`NeuralGate`、`EnergyGate`、`NativeTrial` 崩溃熔断）及 Rust 单测（与 `mel.rs` 协同通过）
+  - [x] 扩展 `audio.rs` / `ios.rs` 支持 `CaptureMode::CascadedCall` 与 `set_playback_gain`（−12 dB Ducking 与平滑恢复）
+- [x] Step 3 — 端侧双模型下载管理与双轨 ASR（iOS 优先）
+  - [x] 新增 `apps/nsh/runtime/voice/cascaded/model-manager.ts`（独立双卡片、磁盘空间检查、Range 续传、30 s 停滞超时、SHA-256 校验、staging 原子替换）及单测（9/9 通过）
+  - [x] 新增 `apps/nsh/src/audio/asr.rs`（`SenseVoiceRunner` 90 s 闲置释放 + `StreamingAsrRunner` 50 帧有界队列丢新帧）
+  - [x] 新增 `apps/nsh/runtime/voice/cascaded/asr.ts` 统一端侧精识、OpenAI 兼容云端识别与旁路流式字幕
+- [x] Step 4 — 级联会话核心、LLM 协同与 TTS 后端（iOS 优先）
+  - [x] 新增 `turn-words.ts` 与 `chunker.ts`（`overWords`、`sanitizeSpeakableText`、`SpeechChunker`、24 kHz 正弦思考提示音）及单测
+  - [x] 新增 `llm-turn.ts`（复用 `LlmModelManager` + `pi-ai` 流式输出、压低/关闭 reasoning、共享 `tools/definitions.ts`）
+  - [x] 新增 `tts.ts`（MiMo WAV 解头与重采样、OpenAI `pcm`、自定义端点、iOS `AVSpeechSynthesizer` 兜底、并发预取 ≤ 2）
+  - [x] 新增 `cascaded/session.ts` 并在 `runtime.ts` 激活，补全 `test:voice-cascaded` 自动化测试全绿（5/5 套件通过）
+- [ ] Step 5 — 语音 UI 集成与 iOS 真机横屏验收
+  - [x] 扩展 `doubao-voices.ts`、`store.ts`、`VoiceSpaceView.tsx` 与新建 `CascadedVoiceSettings.tsx` / `CascadedTtsSlot.tsx` / `CascadedModelCard.tsx` / `VoiceStagePane.tsx` / `RealtimeVoiceSettings.tsx`（第 4 模式、三槽位设置、停顿三档、双下载卡片、横屏字幕与打断反馈；新增 Rust 原生流式下载器 `model_download*.rs` + `sha256.rs` 与 `SystemTts.m` 修复）
+  - [x] iOS 模拟器（`iPhone 16e`，iOS 26.3，横屏 `844x390` 浅/深色）端到端实测通过：ModelScope `silero_vad.onnx` 原生下载/SHA-256 校验/原子替换与断点取消删除、`AVSpeechSynthesizer` 试听与进度回调、三槽位交互、`SileroVad` + `OrtSmartTurn` 门控开聊及实时停顿档位切换全部跑通
+  - [ ] 连接已签名 iOS 真机执行 `pnpm dev:ios` 补测物理外放回声打断与真机 90 s 内存释放曲线（当前 `xcrun devicectl list devices` 未连接真机，见 `todo.md`）
+- [ ] Step 6 — Android 原生对齐与真机横屏验收
+  - [x] 在 `android.rs` 实现 `AAudio` 动态 Ducking 与 `VOICE_COMMUNICATION` / AEC + `gate.rs` 协同
+  - [x] 接入 Android `TextToSpeech` 兜底（`canDuck = false` + `onRangeStart`）并验证 16 KB ELF 对齐与 `test_plugin.py` / 3 架构 `cargo check`
+  - [ ] 连接 Android 真机完成横屏端到端语音验收（当前 `adb devices` 未连接设备，待真机补测，见 `todo.md`）

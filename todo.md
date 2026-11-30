@@ -1,5 +1,9 @@
 # 当前待办
 
+## MiniMax 语音
+
+- [ ] 在横屏真机选择 MiniMax 音色，确认试听与对话回复均从扬声器播放所选音色。
+
 ## 米家摄像头现场声音
 
 - [ ] 在横屏真机连接米家摄像头，分别通过局域网和中继打开现场声音，确认能听见现场说话，切换全屏后声音连续，关闭或退出预览后立即静音。
@@ -328,3 +332,13 @@
 ## 飞书群名查询
 
 - [ ] 支持显示首批 100 个会话以外的群名。当前群名缓存只读取飞书会话列表的第一页，后续页的群在收发记录里显示为「群聊」。
+
+
+## 低成本级联语音真机横屏验收（2026-11-30）
+
+- [ ] 连接 iOS 真机执行 `pnpm dev:ios` 并在横屏下补测物理硬件相关项目（`iPhone 16e` 模拟器已完成模型流式下载/断点续传/SHA-256、`SystemTts` 试听、`NeuralGate` 启动、三槽位交互与横屏浅深色 UI 实测；当前 `xcrun devicectl list devices` 返回空）：
+  - [ ] SenseVoiceSmall（~241 MB）冷加载耗时、通话峰值内存与停聊 90 s 后实例自动释放及二次唤醒恢复
+  - [ ] 物理外放回声 AEC 不误打断与真机麦克风两段式打断（`<350 ms` 忽略 / 附和词 `-12 dB` 恢复 / 停机词静音 / `>=1.6 s` 或流式 `>=4` 字快断 + `chunkId` 已听截断回写）
+  - [ ] 开启可选流式字幕时高负载丢新帧不积压延迟
+- [ ] 连接 Android 真机在横屏下对齐复测 `AAudio` 动态 Ducking、`VOICE_COMMUNICATION` + `AcousticEchoCanceler`、`TextToSpeech` `onRangeStart` 兜底播报及骁龙设备 `libonnxruntime.so` 1.28.2 无 `SIGILL` 闪退（当前 `adb devices` 未连接设备）。
+- [ ] 在真机设置或 `.env` 配置真实小米 MiMo（`mimo-v2.5-tts`）与 OpenAI（`gpt-4o-mini-tts`）Key 后，实测 MiMo 返回 WAV 头采样率/耗时与 OpenAI `pcm` 首包延迟（当前 `.env` 未包含对应 Key）。

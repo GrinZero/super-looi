@@ -36,6 +36,7 @@ Super-LOOI 是运行在手机上的个人 AI Agent（智能体）。平时，它
 | --- | --- |
 | JavaScript | Node.js **24.9+**，pnpm **9.15.9**（仓库固定版本） |
 | Rust | **1.97+**，以及目标平台的 Rust 编译目标 |
+| Rust 编译缓存 | Kache **2.4.0**。每台开发机安装一次：在仓库外运行 `cargo install kache --version 2.4.0 --locked`。[跨工作树构建与缓存诊断](docs/kache.md) |
 | iOS | macOS、Xcode、已连接的 iPhone，以及开发签名和 provisioning profile（描述文件） |
 | Android | Android SDK / NDK、JDK，以及开启 USB 调试的 Android 手机 |
 | Linux 环境构建 | macOS 上安装 `meson`、`ninja`、`llvm`、`lld`、`libarchive`；详见 [Linux Shell 构建说明](docs/nsh-linux-shell.md#构建) |
@@ -93,7 +94,7 @@ pnpm ios --device "<IPHONE_UDID>"
 
 1. **选择模型**：从主页右上角进入管理空间，在「模型」选择服务商与接入渠道，填写 API Key 或完成 OAuth（账号授权），再选择模型。
 2. **发起任务**：回到主页打开文字对话，输入一个任务；在「任务」查看执行过程、终端输出和结果，继续追问或停止任务。
-3. **开启语音**：在「语音」保存实时语音凭证。自动唤醒默认开启，前台待机时说「Hey LOOI」，听到提示音后开始说话；也可点击主页语音入口。回复后继续聆听，静默 12 秒返回待机。
+3. **开启语音**：在「语音」保存实时语音凭证。自动唤醒默认开启，前台待机时说「Hey LOOI」，进入聆听状态后即可说话；也可点击主页语音入口。回复后继续聆听，静默 12 秒返回待机。
 4. **连接家居**：在「家居」绑定米家或 Home Assistant；首次体验可选择「离线演示」。连接方式见 [家居连接说明](apps/nsh/README.md#家居连接)。
 5. **连接底座**：有 LOOI 时，在「底座」扫描并连接蓝牙设备，使用方向轮盘、俯仰和补光控制。
 

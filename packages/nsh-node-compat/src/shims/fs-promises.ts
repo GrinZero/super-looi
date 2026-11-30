@@ -68,27 +68,6 @@ export async function open(path: string, flags: string | number = "r") {
     },
   };
 }
-export default {
-  readFile,
-  writeFile,
-  appendFile,
-  stat,
-  lstat,
-  utimes,
-  access,
-  mkdir,
-  readdir,
-  rm,
-  unlink,
-  rmdir,
-  rename,
-  copyFile,
-  realpath,
-  chmod,
-  watch,
-  open,
-};
-
 export async function mkdtemp(prefix: string) {
   const path = prefix + call<string>("uuid");
   fs.mkdirSync(path);
@@ -108,3 +87,27 @@ export async function opendir(path: string) {
   };
 }
 export const statfs = async (_path: string) => unsupported("statfs");
+
+export default {
+  readFile,
+  writeFile,
+  appendFile,
+  stat,
+  lstat,
+  utimes,
+  access,
+  mkdir,
+  readdir,
+  rm,
+  unlink,
+  rmdir,
+  rename,
+  copyFile,
+  realpath,
+  chmod,
+  watch,
+  open,
+  mkdtemp,
+  opendir,
+  statfs,
+};
