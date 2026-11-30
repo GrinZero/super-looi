@@ -25,6 +25,7 @@
 | 实施方案 | [计划目录](plans/) |
 | Agent 记忆与上下文 | [机制调研](agent-memory-context-research.md) |
 | 语音委派与多任务 | [社区架构](voice-agent-community-architecture-research.md) · [只读 Shell 与委派](voice-agent-readonly-shell-and-handoff-research.md) |
+| 级联语音方案 | [端侧门控与级联调研](cascaded-voice-pipeline-research.md) · [实施方案](plans/cascaded-voice-pipeline-plan.md) |
 | Agents SDK 会话层 | [接入记录](openai-agents-sdk-integration-2026-11-14.md) · [SDK／GPT-Live 边界](gpt-live-and-realtime-sdk-boundaries-2026-11-14.md) |
 | 回声与自动休眠 | [AEC 与轮次](voice-duplex-aec-and-turn-taking.md) · [可移植音频处理](realtime-portability-and-aec-research.md) · [自动休眠诊断](voice-auto-sleep-diagnosis-2026-11-14.md) |
 | MOSS 播放与建连 | [试听修复](moss-preview-playback-diagnosis.md) · [主页 E2E](moss-home-realtime-e2e-2026-11-14.md) · [TLS 诊断](moss-live-tls-diagnosis.md) |

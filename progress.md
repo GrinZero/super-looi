@@ -3296,8 +3296,9 @@
   - [x] 新增 `tts.ts`（MiMo WAV 解头与重采样、OpenAI `pcm`、自定义端点、iOS `AVSpeechSynthesizer` 兜底、并发预取 ≤ 2）
   - [x] 新增 `cascaded/session.ts` 并在 `runtime.ts` 激活，补全 `test:voice-cascaded` 自动化测试全绿（5/5 套件通过）
 - [ ] Step 5 — 语音 UI 集成与 iOS 真机横屏验收
-  - [x] 扩展 `doubao-voices.ts`、`store.ts`、`VoiceSpaceView.tsx` 与新建 `CascadedVoiceSettings.tsx` / `CascadedTtsSlot.tsx` / `CascadedModelCard.tsx` / `VoiceStagePane.tsx` / `RealtimeVoiceSettings.tsx`（第 4 模式、三槽位设置、停顿三档、双下载卡片、横屏字幕与打断反馈；修复 `nsh-node-compat` 流关闭/`statfs` 与 `/home/...` 原生路径映射）
-  - [ ] `pnpm dev:ios` 构建并完成 iOS 横屏端到端验收矩阵（当前 `xcrun devicectl list devices` 未连接真机，待连接真机补测，见 `todo.md`）
+  - [x] 扩展 `doubao-voices.ts`、`store.ts`、`VoiceSpaceView.tsx` 与新建 `CascadedVoiceSettings.tsx` / `CascadedTtsSlot.tsx` / `CascadedModelCard.tsx` / `VoiceStagePane.tsx` / `RealtimeVoiceSettings.tsx`（第 4 模式、三槽位设置、停顿三档、双下载卡片、横屏字幕与打断反馈；新增 Rust 原生流式下载器 `model_download*.rs` + `sha256.rs` 与 `SystemTts.m` 修复）
+  - [x] iOS 模拟器（`iPhone 16e`，iOS 26.3，横屏 `844x390` 浅/深色）端到端实测通过：ModelScope `silero_vad.onnx` 原生下载/SHA-256 校验/原子替换与断点取消删除、`AVSpeechSynthesizer` 试听与进度回调、三槽位交互、`SileroVad` + `OrtSmartTurn` 门控开聊及实时停顿档位切换全部跑通
+  - [ ] 连接已签名 iOS 真机执行 `pnpm dev:ios` 补测物理外放回声打断与真机 90 s 内存释放曲线（当前 `xcrun devicectl list devices` 未连接真机，见 `todo.md`）
 - [ ] Step 6 — Android 原生对齐与真机横屏验收
   - [x] 在 `android.rs` 实现 `AAudio` 动态 Ducking 与 `VOICE_COMMUNICATION` / AEC + `gate.rs` 协同
   - [x] 接入 Android `TextToSpeech` 兜底（`canDuck = false` + `onRangeStart`）并验证 16 KB ELF 对齐与 `test_plugin.py` / 3 架构 `cargo check`
