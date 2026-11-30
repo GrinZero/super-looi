@@ -124,15 +124,15 @@ export function CascadedModelCard(props: {
       <If when={state() === "downloading" || state() === "verifying" || state() === "partial"}>
         <View class="gap-1">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-muted-foreground text-xs font-mono tabular-nums flex-1 min-w-0" style={{ numberOfLines: 1 }}>
-              {props.card?.progress?.file
-                ? t("cascadedModelFileProgress", {
-                    index: props.card.progress.fileIndex + 1,
-                    count: props.card.progress.fileCount,
-                    file: props.card.progress.file,
-                  })
-                : `${formatDecimalMB(installedBytes())} / ${formatDecimalMB(totalBytes())}`}
-            </Text>
+            <If when={Boolean(props.card?.progress?.file)} else={<View class="flex-1" />}>
+              <Text class="text-muted-foreground text-xs font-mono tabular-nums flex-1 min-w-0" style={{ numberOfLines: 1 }}>
+                {t("cascadedModelFileProgress", {
+                  index: props.card!.progress!.fileIndex + 1,
+                  count: props.card!.progress!.fileCount,
+                  file: props.card!.progress!.file,
+                })}
+              </Text>
+            </If>
             <Text class="text-foreground text-xs font-mono tabular-nums shrink-0">
               {`${formatDecimalMB(installedBytes())} / ${formatDecimalMB(totalBytes())}`}
             </Text>

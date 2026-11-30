@@ -82,7 +82,10 @@ fn wait_for_terminal(mgr: &ModelDownloadManager, model_id: &str) -> Value {
         if matches!(state, "ready" | "error" | "cancelled") {
             return snap;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for {model_id}: {snap}");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {model_id}: {snap}"
+        );
         thread::sleep(Duration::from_millis(15));
     }
 }
@@ -264,7 +267,11 @@ fn sha256_mismatch_deletes_part_and_reports_verify_error() {
     assert_eq!(snap["state"], "error");
     assert_eq!(snap["error"]["stage"], "model.verify");
     assert_eq!(snap["error"]["code"], "ERR_SHA256_MISMATCH");
-    assert!(!tmp.path().join("home/models/.staging/badhash/m.onnx.part").exists());
+    assert!(
+        !tmp.path()
+            .join("home/models/.staging/badhash/m.onnx.part")
+            .exists()
+    );
 }
 
 #[test]
@@ -328,7 +335,8 @@ fn http_error_preserves_status_code_and_redacts_secrets() {
     let tmp = tempfile::tempdir().unwrap();
     let (base_url, stop, srv) = spawn_server(|mut stream, _| {
         let _ = read_http_request(&mut stream);
-        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     });
     let mgr = ModelDownloadManager::with_config(
         tmp.path().to_path_buf(),
@@ -420,8 +428,12 @@ fn statvfs_disk_space_check_and_sandbox_traversal_rejection() {
     assert_eq!(snap["error"]["code"], "ERR_INSUFFICIENT_DISK_SPACE");
 
     assert_eq!(
-        resolve_sandbox_path("/home/voice-models", Path::new("/data/files"), "model.download")
-            .unwrap(),
+        resolve_sandbox_path(
+            "/home/voice-models",
+            Path::new("/data/files"),
+            "model.download"
+        )
+        .unwrap(),
         Path::new("/data/files/home/voice-models")
     );
     let err: DownloadErrorInfo =
@@ -429,4 +441,51 @@ fn statvfs_disk_space_check_and_sandbox_traversal_rejection() {
             .unwrap_err();
     assert_eq!(err.code, "ERR_INVALID_PATH");
     assert!(mgr.delete_model_dir("/home/../secret").is_err());
+}
+
+#[test]
+fn sends_non_empty_user_agent_header() {
+    let tmp = tempfile::tempdir().unwrap();
+    let payload = b"ua-check-ok";
+    let expected = sha256_hex(payload);
+    let captured_ua = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_ua_srv = captured_ua.clone();
+    let (base_url, stop, srv) = spawn_server(move |mut stream, _| {
+        let req = read_http_request(&mut stream);
+        for line in req.lines() {
+            if let Some(val) = line
+                .strip_prefix("user-agent:")
+                .or_else(|| line.strip_prefix("User-Agent:"))
+            {
+                *captured_ua_srv.lock().unwrap() = val.trim().to_string();
+            }
+        }
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            payload.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.write_all(payload);
+    });
+    let mgr = ModelDownloadManager::with_config(
+        tmp.path().to_path_buf(),
+        DownloaderConfig {
+            disk_space_margin_bytes: 0,
+            ..DownloaderConfig::default()
+        },
+    );
+    mgr.start_model_download(&format!(
+        r#"{{"modelId":"ua","baseDir":"/home/models","files":[{{"name":"f.bin","size":{},"sha256":"{expected}","urls":["{base_url}/f.bin"]}}]}}"#,
+        payload.len()
+    ))
+    .unwrap();
+    let snap = wait_for_terminal(&mgr, "ua");
+    assert_eq!(snap["state"], "ready");
+    let ua = captured_ua.lock().unwrap().clone();
+    assert!(
+        !ua.is_empty(),
+        "User-Agent header must be non-empty, got empty"
+    );
+    stop.store(true, Ordering::Release);
+    let _ = srv.join();
 }

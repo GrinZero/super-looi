@@ -83,7 +83,13 @@ async fn run_job_inner(task: &DownloadTask) -> Result<(), JobOutcome> {
 
     let initial_bytes: u64 = prepared
         .iter()
-        .map(|p| if p.already_installed { p.spec.size } else { p.part_bytes })
+        .map(|p| {
+            if p.already_installed {
+                p.spec.size
+            } else {
+                p.part_bytes
+            }
+        })
         .sum();
     let total_bytes: u64 = task.files.iter().map(|f| f.size).sum();
     let missing_bytes = total_bytes.saturating_sub(initial_bytes);
@@ -115,6 +121,7 @@ async fn run_job_inner(task: &DownloadTask) -> Result<(), JobOutcome> {
     })?;
 
     let client = Client::builder()
+        .user_agent("super-looi/1.0")
         .connect_timeout(task.config.stall_timeout)
         .build()
         .map_err(|e| {
@@ -152,14 +159,17 @@ async fn run_job_inner(task: &DownloadTask) -> Result<(), JobOutcome> {
         verify_part_file(&item.spec, &part_path, &task.cancel_flag).await?;
         check_cancelled(&task.cancel_flag)?;
 
-        fs::rename(&part_path, &staged_path).map_err(|e| {
-            DownloadErrorInfo::new("model.verify", "ERR_FILESYSTEM", None, e.to_string())
-        })?;
+        fs::rename(&part_path, &staged_path)
+            .map_err(|e| verify_err("ERR_FILESYSTEM", e.to_string()))?;
     }
 
     check_cancelled(&task.cancel_flag)?;
     commit_staging_swap(&task.model_id, &task.base_dir, &stage_dir, &final_dir)?;
     Ok(())
+}
+
+fn verify_err(code: &str, msg: impl Into<String>) -> DownloadErrorInfo {
+    DownloadErrorInfo::new("model.verify", code, None, msg)
 }
 
 async fn prepare_files(
@@ -180,9 +190,7 @@ async fn prepare_files(
                     Sha256::hash_file(&path_clone, Some(&flag_clone))
                 })
                 .await
-                .map_err(|_| {
-                    DownloadErrorInfo::new("model.verify", "ERR_VERIFY_TASK", None, "Verify task aborted")
-                })?;
+                .map_err(|_| verify_err("ERR_VERIFY_TASK", "Verify task aborted"))?;
                 match hash {
                     Ok(digest) if digest.eq_ignore_ascii_case(&spec.sha256) => {
                         installed_source = Some(candidate);
@@ -427,10 +435,8 @@ async fn verify_part_file(
     let actual_size = fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
     if actual_size != spec.size {
         let _ = fs::remove_file(part_path);
-        return Err(DownloadErrorInfo::new(
-            "model.verify",
+        return Err(verify_err(
             "ERR_SIZE_MISMATCH",
-            None,
             format!(
                 "Size mismatch for {}: expected {} bytes, got {actual_size}",
                 spec.name, spec.size
@@ -440,30 +446,22 @@ async fn verify_part_file(
     }
     let path_clone = part_path.to_path_buf();
     let flag_clone = cancel_flag.clone();
-    let digest = tokio::task::spawn_blocking(move || Sha256::hash_file(&path_clone, Some(&flag_clone)))
-        .await
-        .map_err(|_| {
-            DownloadErrorInfo::new("model.verify", "ERR_VERIFY_TASK", None, "Verify task aborted")
-        })?
-        .map_err(|e| {
-            if e.kind() == io::ErrorKind::Interrupted {
-                JobOutcome::Cancelled
-            } else {
-                let _ = fs::remove_file(part_path);
-                JobOutcome::Failed(DownloadErrorInfo::new(
-                    "model.verify",
-                    "ERR_VERIFY_HASH",
-                    None,
-                    e.to_string(),
-                ))
-            }
-        })?;
+    let digest =
+        tokio::task::spawn_blocking(move || Sha256::hash_file(&path_clone, Some(&flag_clone)))
+            .await
+            .map_err(|_| verify_err("ERR_VERIFY_TASK", "Verify task aborted"))?
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::Interrupted {
+                    JobOutcome::Cancelled
+                } else {
+                    let _ = fs::remove_file(part_path);
+                    JobOutcome::Failed(verify_err("ERR_VERIFY_HASH", e.to_string()))
+                }
+            })?;
     if !digest.eq_ignore_ascii_case(&spec.sha256) {
         let _ = fs::remove_file(part_path);
-        return Err(DownloadErrorInfo::new(
-            "model.verify",
+        return Err(verify_err(
             "ERR_SHA256_MISMATCH",
-            None,
             format!(
                 "SHA-256 mismatch for {}: expected {}, got {digest}",
                 spec.name, spec.sha256
