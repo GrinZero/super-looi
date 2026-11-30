@@ -162,6 +162,9 @@ test("locked manifests match exact byte totals, SHA-256 lengths, and verified Mo
   assert.ok(sv.files[2]!.url.includes("/v4/silero_vad.onnx"));
 
   const zf = CASCADED_MODEL_MANIFESTS.zipformer;
+  for (const file of [...sv.files, ...zf.files]) {
+    assert.match(file.sha256, /^[a-f0-9]{64}$/, file.filename);
+  }
   assert.equal(zf.files.length, 4);
   assert.equal(zf.files.reduce((s, f) => s + f.bytes, 0), zf.totalBytes);
   assert.equal(zf.totalBytes, 198_270_793);
