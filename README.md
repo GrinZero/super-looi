@@ -36,6 +36,7 @@ To build from source, you need:
 | --- | --- |
 | JavaScript | Node.js **24.9+**, pnpm **9.15.9** (pinned by the repository) |
 | Rust | **1.97+**, with the compilation targets for your platform |
+| Rust compiler cache | Kache **2.4.0**. Install once per build machine by running `cargo install kache --version 2.4.0 --locked` outside the checkout. [Worktree builds and cache diagnostics](docs/kache.md) |
 | iOS | macOS, Xcode, a connected iPhone, a development signing identity, and a provisioning profile |
 | Android | Android SDK / NDK, a JDK, and an Android phone with USB debugging enabled |
 | Linux guest build | On macOS, install `meson`, `ninja`, `llvm`, `lld`, and `libarchive`. See the [Linux Shell build guide](docs/nsh-linux-shell.md#构建). |

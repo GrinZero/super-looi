@@ -1,0 +1,8 @@
+[build]
+rustc-wrapper = "kache"
+
+# cc-rs uses HOST_* for host builds and keeps the SDK compiler for mobile targets.
+[env]
+HOST_CC = "kache cc"
+HOST_CXX = "kache c++"
+CC_KNOWN_WRAPPER_CUSTOM = "kache"
