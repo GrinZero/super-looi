@@ -240,8 +240,10 @@ export class VoiceCredentialStore {
     return this.resolveModelVaultKey(providerId);
   }
 
-  isProviderReady(providerId: string): boolean {
-    return providerId === "cascaded" ? this.isCascadedReady() : Boolean(this.resolveApiKey(providerId));
+  isProviderReady(providerId: string, options?: { isLocalAsrReady?: boolean }): boolean {
+    return providerId === "cascaded"
+      ? this.isCascadedReady(options?.isLocalAsrReady)
+      : Boolean(this.resolveApiKey(providerId));
   }
 
   cascadedSnapshot(): CascadedVoiceConfigurationSnapshot {
@@ -265,7 +267,7 @@ export class VoiceCredentialStore {
     };
   }
 
-  configuration(providerId: string): VoiceConfigurationSnapshot {
+  configuration(providerId: string, options?: { isLocalAsrReady?: boolean }): VoiceConfigurationSnapshot {
     const providerLabel =
       providerId === "doubao"
         ? "@looi:runtimeDoubao"
@@ -274,13 +276,14 @@ export class VoiceCredentialStore {
           : providerId === "openai"
             ? "OpenAI"
             : providerId === "cascaded"
-              ? "Cascaded"
+              ? "@looi:runtimeCascadedVoice"
               : providerId;
     const isCascaded = providerId === "cascaded";
     const key = isCascaded ? "" : this.resolveApiKey(providerId);
     const tail = key.length >= 4 ? key.slice(-4) : "";
+    const cascadedReady = this.isCascadedReady(options?.isLocalAsrReady);
     return {
-      hasKey: isCascaded ? this.isCascadedReady() : Boolean(key),
+      hasKey: isCascaded ? cascadedReady : Boolean(key),
       ...(tail ? { keyHint: `••••••••${tail}` } : {}),
       providerId,
       providerLabel,
@@ -289,7 +292,7 @@ export class VoiceCredentialStore {
         doubao: Boolean(this.resolveApiKey("doubao")),
         moss: Boolean(this.resolveApiKey("moss")),
         openai: Boolean(this.resolveApiKey("openai")),
-        cascaded: this.isCascadedReady(),
+        cascaded: cascadedReady,
       },
       ...(isCascaded ? { cascaded: this.cascadedSnapshot() } : {}),
     };
@@ -395,9 +398,12 @@ export class VoiceCredentialStore {
     }
   }
 
-  private isCascadedReady(): boolean {
+  private isCascadedReady(isLocalAsrReady = false): boolean {
     if (this.corruptOnLoad) return false;
-    const asrReady = this.cascadedState.asrMode === "local" || Boolean(this.cascadedState.cloudAsrApiKey);
+    const asrReady =
+      this.cascadedState.asrMode === "local"
+        ? isLocalAsrReady
+        : Boolean(this.cascadedState.cloudAsrApiKey);
     if (!asrReady) return false;
     switch (this.cascadedState.ttsSource) {
       case "auto":

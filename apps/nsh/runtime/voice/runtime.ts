@@ -94,6 +94,7 @@ export class VoiceRuntime {
     if (options.cascadedModelsDir?.trim()) {
       this.modelManager = new CascadedModelManager({
         baseDir: options.cascadedModelsDir.trim(),
+        audio: options.audio,
         redactSecrets: options.redactSecrets,
       });
     }
@@ -122,10 +123,20 @@ export class VoiceRuntime {
         ? "@looi:runtimeVoiceCredentialsUnavailableConfigureThemAgain"
         : "",
     };
+    if (this.modelManager) {
+      void this.cascadedModelsStatus().catch(() => {});
+    }
+  }
+
+  private isLocalAsrReady(): boolean {
+    if (!this.modelManager) return true;
+    return this.cascadedModelsCache?.sensevoice.state === "ready";
   }
 
   configuration(): VoiceConfigurationSnapshot {
-    return this.credentials.configuration(this.providerId);
+    return this.credentials.configuration(this.providerId, {
+      isLocalAsrReady: this.isLocalAsrReady(),
+    });
   }
 
   cascadedConfig(): CascadedVoiceConfig {
@@ -141,6 +152,9 @@ export class VoiceRuntime {
     const next = this.credentials.setCascadedConfig(patch);
     if (next.cloudAsrApiKey) this.options.tracer?.registerSecret(next.cloudAsrApiKey);
     if (next.ttsCustomApiKey) this.options.tracer?.registerSecret(next.ttsCustomApiKey);
+    if (this.session instanceof CascadedVoiceSession && !this.session.isDisposed) {
+      this.session.updateCascadedConfig(next);
+    }
     return this.refreshCredentials(this.state.wakeEnabled);
   }
 
@@ -170,19 +184,19 @@ export class VoiceRuntime {
         onProgress: (progress) => {
           this.modelProgress[modelId] = progress;
           const now = Date.now();
-          if (now - lastEmitAt >= MODEL_PROGRESS_THROTTLE_MS || progress.percent >= 100) {
+          if (now - lastEmitAt >= MODEL_PROGRESS_THROTTLE_MS || progress.percent >= 100 || progress.state === "verifying") {
             lastEmitAt = now;
             this.emitDownloadingOverlay(modelId);
           }
         },
       });
-      return await this.cascadedModelsStatus();
     } catch (error) {
+      delete this.modelProgress[modelId];
       await this.cascadedModelsStatus().catch(() => {});
       throw error;
-    } finally {
-      delete this.modelProgress[modelId];
     }
+    delete this.modelProgress[modelId];
+    return await this.cascadedModelsStatus();
   }
 
   async cancelCascadedModelDownload(modelId: CascadedModelId): Promise<CascadedModelsSnapshot> {
@@ -243,7 +257,7 @@ export class VoiceRuntime {
     this.stop();
     if (
       this.state.wakeEnabled &&
-      this.credentials.isProviderReady(this.providerId)
+      this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })
     ) {
       void this.enterStandby();
     }
@@ -291,6 +305,9 @@ export class VoiceRuntime {
   configureVoiceId(value: string): void {
     if (this.closed) throw new Error("@looi:runtimeVoiceClosed");
     this.credentials.setVoiceId(this.providerId, value);
+    if (this.providerId === "cascaded" && this.session instanceof CascadedVoiceSession && !this.session.isDisposed) {
+      this.session.updateCascadedConfig(this.credentials.cascadedConfig);
+    }
     if (this.state.wakeNeedsConfiguration) {
       this.publish({ wakeNeedsConfiguration: false });
       void this.enterStandby();
@@ -305,7 +322,7 @@ export class VoiceRuntime {
     if (
       enabled &&
       options.autoStandby !== false &&
-      this.credentials.isProviderReady(this.providerId) &&
+      this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() }) &&
       ["idle", "error", "permission"].includes(this.state.phase)
     ) {
       void this.enterStandby();
@@ -371,7 +388,7 @@ export class VoiceRuntime {
       this.closed ||
       signal.aborted ||
       this.options.audio.status().permission !== "granted" ||
-      !this.credentials.isProviderReady(this.providerId) ||
+      !this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() }) ||
       this.session?.sessionPurpose === "preview"
     ) {
       return;
@@ -442,7 +459,7 @@ export class VoiceRuntime {
 
     const mutedBroadcast = options.capturePolicy === "muted_broadcast";
     if (!this.session || this.session.sessionPurpose !== "conversation" || this.session.isDisposed) {
-      if (!this.credentials.isProviderReady(this.providerId)) {
+      if (!this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })) {
         return { completed: false, interruptedReason: "voice_provider_unconfigured" };
       }
       if (this.options.audio.status().permission !== "granted") {
@@ -536,7 +553,7 @@ export class VoiceRuntime {
       this.closed ||
       this.options.canAutoStandby?.() === false ||
       this.state.wakeNeedsConfiguration ||
-      !this.credentials.isProviderReady(this.providerId) ||
+      !this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() }) ||
       !this.state.wakeEnabled
     ) {
       return;
@@ -834,7 +851,7 @@ export class VoiceRuntime {
           llmModelManager: this.options.llmModelManager?.(),
           cascadedModelsDir: this.options.cascadedModelsDir,
           initialLanguage,
-          audio: this.options.audio,
+          audio: this.createCascadedAudioObserver(this.options.audio),
           tracer: this.options.tracer,
           redactSecrets: this.options.redactSecrets,
           onStatePatch: (patch) => {
@@ -1228,13 +1245,14 @@ export class VoiceRuntime {
   private updateCascadedModelsSnapshot(
     raw: Record<CascadedModelId, ModelCardStatus>,
   ): CascadedModelsSnapshot {
+    const prevReady = this.cascadedModelsCache?.sensevoice.state === "ready";
     const mergeCard = (id: CascadedModelId): CascadedModelCardSnapshot => {
       const card = raw[id];
       const progress = this.modelProgress[id];
-      if (!progress) return card;
+      if (!progress || card.state === "ready") return card;
       return {
         ...card,
-        state: "downloading",
+        state: card.state === "verifying" || progress.state === "verifying" ? "verifying" : "downloading",
         installedBytes: Math.max(card.installedBytes, progress.downloadedBytes),
         missingBytes: Math.max(0, card.totalBytes - Math.max(card.installedBytes, progress.downloadedBytes)),
         progress,
@@ -1248,6 +1266,10 @@ export class VoiceRuntime {
     for (const listener of this.modelSubscribers) {
       try { listener(next); } catch {}
     }
+    const nextReady = next.sensevoice.state === "ready";
+    if (prevReady !== nextReady && !this.closed) {
+      this.refreshCredentials(this.state.wakeEnabled);
+    }
     return next;
   }
 
@@ -1260,7 +1282,7 @@ export class VoiceRuntime {
       ...this.cascadedModelsCache,
       [modelId]: {
         ...prev,
-        state: "downloading",
+        state: progress.state === "verifying" ? "verifying" : "downloading",
         installedBytes: downloaded,
         missingBytes: Math.max(0, prev.totalBytes - downloaded),
         lastError: undefined,

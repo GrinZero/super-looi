@@ -30,6 +30,11 @@ export interface ResolvedTtsTarget {
   readonly voiceId: string;
 }
 
+const MIMO_PRESET_IDS = new Set(["mimo_default", "default_zh", "default_en"]);
+const OPENAI_PRESET_IDS = new Set([
+  "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse",
+]);
+
 const MIMO_PROVIDER_IDS = [
   "xiaomi",
   "xiaomi-token-plan-cn",
@@ -122,6 +127,7 @@ export class TtsBackend {
           code: "ERR_MIMO_TTS_UNCONFIGURED",
         });
       }
+      const effectiveVoice = OPENAI_PRESET_IDS.has(voiceId) ? "mimo_default" : voiceId || "mimo_default";
       return {
         channel: "mimo",
         stage: "tts.mimo",
@@ -129,7 +135,7 @@ export class TtsBackend {
         baseUrl: mimo.baseUrl,
         apiKey: mimo.apiKey,
         model: "mimo-v2.5-tts",
-        voiceId: voiceId || "mimo_default",
+        voiceId: effectiveVoice,
       };
     };
 
@@ -139,6 +145,7 @@ export class TtsBackend {
           code: "ERR_OPENAI_TTS_UNCONFIGURED",
         });
       }
+      const effectiveVoice = MIMO_PRESET_IDS.has(voiceId) ? "alloy" : voiceId || "alloy";
       return {
         channel: "openai",
         stage: "tts.openai",
@@ -146,7 +153,7 @@ export class TtsBackend {
         baseUrl: "https://api.openai.com/v1",
         apiKey: openaiKey,
         model: "gpt-4o-mini-tts",
-        voiceId: voiceId || "alloy",
+        voiceId: effectiveVoice,
       };
     };
 
@@ -422,8 +429,7 @@ export class TtsBackend {
       readonly onSystemUtterance?: (utteranceId: string, text: string) => void;
     },
   ): Promise<void> {
-    const speak = this.options.audio.speakSystemTts;
-    if (!speak) {
+    if (typeof this.options.audio.speakSystemTts !== "function") {
       throw new CascadedStageError("tts.system", "Native system TTS is unavailable on VoiceAudioPort", {
         code: "ERR_SYSTEM_TTS_UNAVAILABLE",
       });
@@ -444,7 +450,7 @@ export class TtsBackend {
       });
       options.signal.addEventListener("abort", onAbort, { once: true });
       try {
-        speak(utteranceId, text, options.lang);
+        this.options.audio.speakSystemTts!(utteranceId, text, options.lang);
       } catch (error) {
         options.signal.removeEventListener("abort", onAbort);
         this.systemWaiters.delete(utteranceId);

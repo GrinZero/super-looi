@@ -31,9 +31,11 @@ export function CascadedVoiceSettings(props: {
   const cloudAsrKeyDraft = signal("");
   const showCloudAsrKey = signal(false);
   const asrError = signal("");
+  const llmCustomExpanded = signal(initial.llmOverride !== null);
   const modelActionBusy = signal<CascadedModelId | null>(null);
 
   const cfg = () => props.store.cascadedConfig();
+  const isLlmCustomSelected = () => llmCustomExpanded() || cfg().llmOverride !== null;
   const models = () => props.store.cascadedModels();
 
   const patchConfig = (patch: Partial<CascadedVoiceConfig>, toastKey?: string): boolean => {
@@ -100,12 +102,17 @@ export function CascadedVoiceSettings(props: {
 
   const saveCloudAsr = () => {
     asrError.set("");
+    const key = cloudAsrKeyDraft().trim();
+    if (!key && !cfg().hasCloudAsrApiKey) {
+      asrError.set("@looi:cascadedAsrCloudMissingHint");
+      return;
+    }
     try {
       props.store.updateCascadedConfig({
         asrMode: "cloud",
         cloudAsrBaseUrl: cloudAsrUrlDraft().trim(),
         cloudAsrModel: cloudAsrModelDraft().trim(),
-        ...(cloudAsrKeyDraft().trim() ? { cloudAsrApiKey: cloudAsrKeyDraft().trim() } : {}),
+        ...(key ? { cloudAsrApiKey: key } : {}),
       });
       cloudAsrKeyDraft.set("");
       showCloudAsrKey.set(false);
@@ -265,18 +272,22 @@ export function CascadedVoiceSettings(props: {
         <View class="rounded-xl border border-border bg-muted p-1 flex-row items-center gap-1">
           <Button
             testID="cascaded-llm-follow-app"
-            selected={cfg().llmOverride === null}
-            onPress={() => patchConfig({ llmOverride: null })}
-            class={segmentBtnClass(cfg().llmOverride === null)}
+            selected={!isLlmCustomSelected()}
+            onPress={() => {
+              llmCustomExpanded.set(false);
+              if (cfg().llmOverride !== null) patchConfig({ llmOverride: null });
+            }}
+            class={segmentBtnClass(!isLlmCustomSelected())}
           >
-            <Text class={cfg().llmOverride === null ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
+            <Text class={!isLlmCustomSelected() ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
               {t("cascadedLlmFollowApp")}
             </Text>
           </Button>
           <Button
             testID="cascaded-llm-custom"
-            selected={cfg().llmOverride !== null}
+            selected={isLlmCustomSelected()}
             onPress={() => {
+              llmCustomExpanded.set(true);
               if (cfg().llmOverride) return;
               const first = llmModelChoices()[0];
               if (first) {
@@ -287,15 +298,15 @@ export function CascadedVoiceSettings(props: {
                 if (activeSel) patchConfig({ llmOverride: { providerId: activeSel.providerId, modelId: activeSel.modelId } });
               }
             }}
-            class={segmentBtnClass(cfg().llmOverride !== null)}
+            class={segmentBtnClass(isLlmCustomSelected())}
           >
-            <Text class={cfg().llmOverride !== null ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
+            <Text class={isLlmCustomSelected() ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
               {t("cascadedLlmCustomOverride")}
             </Text>
           </Button>
         </View>
         <If
-          when={cfg().llmOverride !== null}
+          when={isLlmCustomSelected()}
           else={<Text class="text-muted-foreground text-xs font-mono">{activeLlmSummary()}</Text>}
         >
           <If

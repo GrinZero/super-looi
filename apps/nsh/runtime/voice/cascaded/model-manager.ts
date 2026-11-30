@@ -3,125 +3,47 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
+import type { VoiceAudioPort } from "../types.js";
+import {
+  CASCADED_MODEL_MANIFESTS,
+  CascadedModelError,
+  DEFAULT_STALL_TIMEOUT_MS,
+  DISK_SPACE_MARGIN_BYTES,
+  defaultRedact,
+  type CascadedModelId,
+  type DownloadModelOptions,
+  type ModelAssetSpec,
+  type ModelCardStatus,
+  type ModelDownloadProgress,
+  type ModelErrorStage,
+  type ModelInstallState,
+  type ModelManagerOptions,
+  type ModelManifest,
+  type StatFsResult,
+} from "./model-types.js";
+import {
+  deleteNativeModelDir,
+  hasNativeDownloader,
+  inspectNativeModelStatus,
+  runNativeModelDownload,
+} from "./native-model-downloader.js";
 
-export type CascadedModelId = "sensevoice" | "zipformer";
-export type ModelErrorStage = "model.disk_space" | "model.download" | "model.verify";
-export type ModelInstallState = "not_installed" | "partial" | "downloading" | "ready";
-
-export interface ModelAssetSpec {
-  readonly filename: string;
-  readonly bytes: number;
-  readonly sha256: string;
-  readonly url: string;
-  readonly fallbackUrl?: string;
-}
-
-export interface ModelManifest {
-  readonly id: CascadedModelId;
-  readonly label: string;
-  readonly totalBytes: number;
-  readonly files: readonly ModelAssetSpec[];
-}
-
-export interface ModelCardStatus {
-  readonly modelId: CascadedModelId;
-  readonly label: string;
-  readonly state: ModelInstallState;
-  readonly dir: string;
-  readonly installedBytes: number;
-  readonly totalBytes: number;
-  readonly missingBytes: number;
-  readonly files: ReadonlyArray<{ readonly filename: string; readonly bytes: number; readonly ready: boolean; readonly partBytes: number }>;
-  readonly lastError?: { readonly stage: ModelErrorStage; readonly code: string; readonly statusCode?: number; readonly message: string };
-}
-
-export interface ModelDownloadProgress {
-  readonly modelId: CascadedModelId;
-  readonly file: string;
-  readonly fileIndex: number;
-  readonly fileCount: number;
-  readonly downloadedBytes: number;
-  readonly totalBytes: number;
-  readonly percent: number;
-}
-
-export interface StatFsResult {
-  readonly bavail: number | bigint;
-  readonly bsize: number | bigint;
-}
-
-export interface ModelManagerOptions {
-  readonly baseDir: string;
-  readonly diskSpaceMarginBytes?: number;
-  readonly stallTimeoutMs?: number;
-  readonly manifests?: Partial<Record<CascadedModelId, ModelManifest>>;
-  readonly fetch?: typeof globalThis.fetch;
-  readonly statfs?: (path: string) => Promise<StatFsResult>;
-  readonly redactSecrets?: (value: string) => string;
-}
-
-export interface DownloadModelOptions {
-  readonly signal?: AbortSignal;
-  readonly onProgress?: (progress: ModelDownloadProgress) => void;
-}
-
-export const DISK_SPACE_MARGIN_BYTES = 100 * 1024 * 1024;
-export const DEFAULT_STALL_TIMEOUT_MS = 30_000;
-
-const SV_BASE = "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/resolve/73eca476";
-const ZF_MS = "https://www.modelscope.cn/models/pkufool/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/d8cac598";
-const ZF_HF = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/98590b7e";
-const zf = (filename: string, bytes: number, sha256: string): ModelAssetSpec => ({
-  filename, bytes, sha256, url: `${ZF_MS}/${filename}`, fallbackUrl: `${ZF_HF}/${filename}`,
-});
-
-export const CASCADED_MODEL_MANIFESTS: Readonly<Record<CascadedModelId, ModelManifest>> = {
-  sensevoice: {
-    id: "sensevoice",
-    label: "SenseVoiceSmall INT8",
-    totalBytes: 241_357_257,
-    files: [
-      { filename: "model.int8.onnx", bytes: 239_233_841, sha256: "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51", url: `${SV_BASE}/model.int8.onnx` },
-      { filename: "tokens.txt", bytes: 315_894, sha256: "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc", url: `${SV_BASE}/tokens.txt` },
-      { filename: "silero_vad.onnx", bytes: 1_807_522, sha256: "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28", url: "https://www.modelscope.cn/models/pengzhendong/silero-vad/resolve/370539c7/v4/silero_vad.onnx" },
-    ],
-  },
-  zipformer: {
-    id: "zipformer",
-    label: "Streaming Zipformer Bilingual",
-    totalBytes: 198_270_793,
-    files: [
-      zf("encoder-epoch-99-avg-1.int8.onnx", 181_895_032, "8fa764187a261844f859d7143ebaa563af5d10adfece4c18a8f414c88cba2a9b"),
-      zf("decoder-epoch-99-avg-1.int8.onnx", 13_091_040, "1a70c593d71e53f023f5f55b0b4cfff5055abb786ee3992e5f63dc2e273cc4fa"),
-      zf("joiner-epoch-99-avg-1.int8.onnx", 3_228_404, "1ed689c5ed19dbaa725d9d9191bb4822b5f4855a39e1ffd28cbc1f340d25b2ee0"),
-      zf("tokens.txt", 56_317, "a8e0e4ec53810e433789b54a5c0134a7eaa2ffca595a6334d54c00da858841d3"),
-    ],
-  },
+export {
+  CASCADED_MODEL_MANIFESTS,
+  CascadedModelError,
+  DEFAULT_STALL_TIMEOUT_MS,
+  DISK_SPACE_MARGIN_BYTES,
+  type CascadedModelId,
+  type DownloadModelOptions,
+  type ModelAssetSpec,
+  type ModelCardStatus,
+  type ModelDownloadProgress,
+  type ModelErrorStage,
+  type ModelInstallState,
+  type ModelManagerOptions,
+  type ModelManifest,
+  type StatFsResult,
 };
-
-const SECRET_QUERY_RE = /([?&](?:token|key|api_key|apikey|secret|auth|sig|signature|password)=)[^&#\s]+/gi;
-const BASIC_AUTH_URL_RE = /(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi;
-const BEARER_RE = /(Bearer\s+)[A-Za-z0-9._\-~+/]+=*/gi;
-
-function defaultRedact(value: string, custom?: (text: string) => string): string {
-  const out = value.replace(SECRET_QUERY_RE, "$1[redacted]").replace(BASIC_AUTH_URL_RE, "$1[redacted]:[redacted]@").replace(BEARER_RE, "$1[redacted]");
-  return custom ? custom(out) : out;
-}
-
-export class CascadedModelError extends Error {
-  readonly stage: ModelErrorStage;
-  readonly code: string;
-  readonly statusCode?: number;
-  override readonly cause?: unknown;
-  constructor(stage: ModelErrorStage, code: string, message: string, options?: { statusCode?: number; cause?: unknown }) {
-    super(message);
-    this.name = "CascadedModelError";
-    this.stage = stage;
-    this.code = code;
-    this.statusCode = options?.statusCode;
-    this.cause = options?.cause;
-  }
-}
 
 interface ActiveDownload {
   readonly controller: AbortController;
@@ -190,6 +112,7 @@ const formatMiB = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 /** Manages independent download, Range resume, disk-space preflight, SHA-256 verification, and staging swap. */
 export class CascadedModelManager {
   private readonly baseDir: string;
+  private readonly audio?: VoiceAudioPort;
   private readonly diskSpaceMarginBytes: number;
   private readonly stallTimeoutMs: number;
   private readonly manifests: Record<CascadedModelId, ModelManifest>;
@@ -202,6 +125,7 @@ export class CascadedModelManager {
 
   constructor(options: ModelManagerOptions) {
     this.baseDir = options.baseDir;
+    this.audio = options.audio;
     this.diskSpaceMarginBytes = options.diskSpaceMarginBytes ?? DISK_SPACE_MARGIN_BYTES;
     this.stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
     this.manifests = {
@@ -209,7 +133,11 @@ export class CascadedModelManager {
       zipformer: options.manifests?.zipformer ?? CASCADED_MODEL_MANIFESTS.zipformer,
     };
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
-    this.statfsImpl = options.statfs ?? ((target) => fsPromises.statfs(target));
+    this.statfsImpl = options.statfs ?? ((target) =>
+      typeof fsPromises.statfs === "function"
+        ? fsPromises.statfs(target)
+        : Promise.reject(Object.assign(new Error("statfs unavailable"), { code: "ERR_NOT_SUPPORTED" }))
+    );
     this.customRedact = options.redactSecrets;
   }
 
@@ -237,6 +165,18 @@ export class CascadedModelManager {
   async status(modelId: CascadedModelId): Promise<ModelCardStatus> {
     const manifest = this.manifests[modelId];
     const finalDir = this.modelDir(modelId);
+    if (hasNativeDownloader(this.audio)) {
+      return inspectNativeModelStatus(
+        this.audio,
+        modelId,
+        manifest,
+        this.baseDir,
+        finalDir,
+        this.activeDownloads.has(modelId),
+        this.lastErrors.get(modelId),
+        this.redactText,
+      );
+    }
     const stageDir = this.stagingDir(modelId);
     const files = await Promise.all(
       manifest.files.map(async (asset) => {
@@ -271,7 +211,9 @@ export class CascadedModelManager {
       if (externalSignal.aborted) onExternalAbort(); else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
     const active: ActiveDownload = { controller, promise: Promise.resolve(), deleteRequested: false };
-    active.promise = this.executeDownload(modelId, active, options.onProgress)
+    active.promise = (hasNativeDownloader(this.audio)
+      ? this.executeNativeDownload(modelId, this.audio, active, options.onProgress)
+      : this.executeDownload(modelId, active, options.onProgress))
       .catch((error) => {
         const wrapped = this.wrapError("model.download", error, "ERR_MODEL_DOWNLOAD");
         this.lastErrors.set(modelId, { stage: wrapped.stage, code: wrapped.code, ...(wrapped.statusCode !== undefined ? { statusCode: wrapped.statusCode } : {}), message: wrapped.message });
@@ -285,6 +227,9 @@ export class CascadedModelManager {
 
   async cancel(modelId: CascadedModelId): Promise<void> {
     const active = this.activeDownloads.get(modelId);
+    if (hasNativeDownloader(this.audio)) {
+      try { this.audio.cancelModelDownload(modelId); } catch {}
+    }
     if (!active) return;
     active.controller.abort(new CascadedModelError("model.download", "ERR_DOWNLOAD_CANCELLED", "Model download cancelled"));
     await active.promise.catch(() => {});
@@ -299,12 +244,32 @@ export class CascadedModelManager {
         active.controller.abort(new CascadedModelError("model.download", "ERR_DOWNLOAD_CANCELLED", "Model deleted"));
         await active.promise.catch(() => {});
       }
-      await fsPromises.rm(this.modelDir(modelId), { recursive: true, force: true });
-      await fsPromises.rm(this.stagingDir(modelId), { recursive: true, force: true });
+      if (hasNativeDownloader(this.audio)) {
+        deleteNativeModelDir(this.audio, this.modelDir(modelId), this.redactText);
+      } else {
+        await fsPromises.rm(this.modelDir(modelId), { recursive: true, force: true });
+        await fsPromises.rm(this.stagingDir(modelId), { recursive: true, force: true });
+      }
       this.lastErrors.delete(modelId);
     });
     this.deleteQueues.set(modelId, task);
     try { await task; } finally { if (this.deleteQueues.get(modelId) === task) this.deleteQueues.delete(modelId); }
+  }
+
+  private async executeNativeDownload(
+    modelId: CascadedModelId,
+    audio: NonNullable<VoiceAudioPort> & {
+      startModelDownload(requestJson: string): void;
+      pollModelDownload(modelId: string): string;
+      cancelModelDownload(modelId: string): void;
+      inspectModelDir(requestJson: string): string;
+      deleteModelDir(virtualDir: string): void;
+    },
+    active: ActiveDownload,
+    onProgress?: (p: ModelDownloadProgress) => void,
+  ): Promise<void> {
+    this.lastErrors.delete(modelId);
+    await runNativeModelDownload(audio, modelId, this.manifests[modelId], this.baseDir, active.controller.signal, onProgress, this.redactText);
   }
 
   private async executeDownload(modelId: CascadedModelId, active: ActiveDownload, onProgress?: (p: ModelDownloadProgress) => void): Promise<void> {

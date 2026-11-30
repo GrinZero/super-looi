@@ -3,8 +3,8 @@ import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { CascadedModelCardSnapshot, CascadedModelId } from "../generated/looi-runtime.js";
 
-function formatMiB(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+function formatDecimalMB(bytes: number): string {
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
 }
 
 /** Independent on-demand download card for a local cascaded ASR model (SenseVoice or Zipformer). */
@@ -39,10 +39,12 @@ export function CascadedModelCard(props: {
     switch (state()) {
       case "ready":
         return t("cascadedModelStateReady");
+      case "verifying":
+        return t("githubPatVerifying");
       case "downloading":
         return `${t("cascadedModelStateDownloading")} ${percent().toFixed(0)}%`;
       case "partial":
-        return `${t("cascadedModelStatePartial")} · ${formatMiB(installedBytes())}`;
+        return `${t("cascadedModelStatePartial")} · ${formatDecimalMB(installedBytes())}`;
       default:
         return t("cascadedModelStateNotInstalled");
     }
@@ -53,6 +55,7 @@ export function CascadedModelCard(props: {
       case "ready":
         return "px-2 py-0.5 rounded-full border border-verified/30 bg-verified/15";
       case "downloading":
+      case "verifying":
         return "px-2 py-0.5 rounded-full border border-warning/40 bg-warning/15";
       default:
         return "px-2 py-0.5 rounded-full border border-border bg-muted";
@@ -64,6 +67,7 @@ export function CascadedModelCard(props: {
       case "ready":
         return "text-verified text-xs font-semibold tabular-nums";
       case "downloading":
+      case "verifying":
         return "text-warning text-xs font-semibold tabular-nums";
       default:
         return "text-muted-foreground text-xs font-medium tabular-nums";
@@ -117,7 +121,7 @@ export function CascadedModelCard(props: {
       </If>
 
       {/* Progress Bar & Bytes */}
-      <If when={state() === "downloading" || state() === "partial"}>
+      <If when={state() === "downloading" || state() === "verifying" || state() === "partial"}>
         <View class="gap-1">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-muted-foreground text-xs font-mono tabular-nums flex-1 min-w-0" style={{ numberOfLines: 1 }}>
@@ -127,10 +131,10 @@ export function CascadedModelCard(props: {
                     count: props.card.progress.fileCount,
                     file: props.card.progress.file,
                   })
-                : `${formatMiB(installedBytes())} / ${formatMiB(totalBytes())}`}
+                : `${formatDecimalMB(installedBytes())} / ${formatDecimalMB(totalBytes())}`}
             </Text>
             <Text class="text-foreground text-xs font-mono tabular-nums shrink-0">
-              {`${formatMiB(installedBytes())} / ${formatMiB(totalBytes())}`}
+              {`${formatDecimalMB(installedBytes())} / ${formatDecimalMB(totalBytes())}`}
             </Text>
           </View>
           <View class="h-1.5 w-full rounded-full bg-muted overflow-hidden">
@@ -162,7 +166,7 @@ export function CascadedModelCard(props: {
       {/* Footer Metadata + Independent Actions */}
       <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border">
         <Text class="text-muted-foreground text-xs font-mono tabular-nums">
-          {`~${formatMiB(totalBytes())}`}
+          {`~${formatDecimalMB(totalBytes())}`}
         </Text>
         <View class="flex-row items-center gap-2">
           <If when={state() === "ready" || state() === "partial"}>
@@ -176,7 +180,7 @@ export function CascadedModelCard(props: {
               <Text class="text-destructive text-xs font-medium">{t("cascadedModelDeleteBtn")}</Text>
             </Button>
           </If>
-          <If when={state() === "downloading"}>
+          <If when={state() === "downloading" || state() === "verifying"}>
             <Button
               testID={`cascaded-model-cancel-${props.modelId}`}
               hitSlop={4}

@@ -13,14 +13,9 @@ import { BargeInController } from "./barge-in.js";
 import { formatTruncatedTurnNote } from "./playback-ledger.js";
 import { TtsBackend } from "./tts.js";
 import {
-  buildCascadedToolDefinitions,
-  clearTurnThinkingCue,
-  emitCascadedSessionFailure,
-  executeLlmBackedTurn,
-  executeVerbatimTurn,
-  type ActiveTurnState,
-  type CascadedVoiceSessionOptions,
-  type TurnExecutionHost,
+  buildCascadedToolDefinitions, clearTurnThinkingCue, emitCascadedSessionFailure,
+  executeLlmBackedTurn, executeVerbatimTurn,
+  type ActiveTurnState, type CascadedVoiceSessionOptions, type TurnExecutionHost,
 } from "./turn-runner.js";
 
 export type { CascadedVoiceSessionOptions };
@@ -85,15 +80,13 @@ export class CascadedVoiceSession implements VoiceSession {
       onFastInterrupt: (reason) => {
         void this.options.stopVoiceMotion?.().catch(() => {});
         this.abortActiveTurn(reason, { flushTruncation: true });
-        this.phase = "listening";
-        this.turnActivity = "user_speaking";
+        this.phase = "listening"; this.turnActivity = "user_speaking";
         this.publish({ phase: "listening", transcript: this.transcript });
       },
       onSystemBargeStop: () => {
         this.tts.stopSystemTts();
         this.abortActiveTurn("barge_in_system_stop", { flushTruncation: true });
-        this.phase = "listening";
-        this.turnActivity = "user_speaking";
+        this.phase = "listening"; this.turnActivity = "user_speaking";
         this.publish({ phase: "listening" });
       },
       onDuckError: (error) => this.failWithCause("audio.duck", error),
@@ -108,14 +101,9 @@ export class CascadedVoiceSession implements VoiceSession {
 
   private turnHost(): TurnExecutionHost {
     return {
-      purpose: this.purpose,
-      audio: this.options.audio,
-      audioPipeline: this.audioPipeline,
-      tts: this.tts,
-      vault: this.options.vault,
-      llmModelManager: this.options.llmModelManager,
-      getConfig: () => this.config,
-      getLanguage: () => this.conversationLanguage,
+      purpose: this.purpose, audio: this.options.audio, audioPipeline: this.audioPipeline, tts: this.tts,
+      vault: this.options.vault, llmModelManager: this.options.llmModelManager,
+      getConfig: () => this.config, getLanguage: () => this.conversationLanguage,
       getContinuingLanguage: () => this.continuingLanguage,
       setLanguage: (lang, continuing) => { this.conversationLanguage = lang; this.continuingLanguage = continuing; },
       getHistory: () => this.conversationHistory,
@@ -160,12 +148,7 @@ export class CascadedVoiceSession implements VoiceSession {
       if (this.purpose === "preview") {
         if (status.state !== "running") audio.start(false);
       } else {
-        const nativeCfg: Record<string, unknown> = { pausePreset: this.config.pausePreset, streamingEnabled: this.config.streamingSubtitleEnabled };
-        if (this.options.cascadedModelsDir) {
-          nativeCfg.senseVoiceDir = `${this.options.cascadedModelsDir}/sensevoice`;
-          nativeCfg.zipformerDir = `${this.options.cascadedModelsDir}/zipformer`;
-        }
-        audio.setCascadedConfig?.(JSON.stringify(nativeCfg));
+        audio.setCascadedConfig?.(this.nativeCascadedConfigJson());
         audio.setCaptureMode("cascaded");
         audio.setMuted(this.muted);
         audio.playReadyCue();
@@ -288,9 +271,25 @@ export class CascadedVoiceSession implements VoiceSession {
   updateContextNote(note: string, _syncImmediately?: boolean): void { if (!this.disposed) this.contextNote = note.trim(); }
   updatePluginContext(note: string, _syncImmediately?: boolean): void { if (!this.disposed) this.pluginContextNote = note.trim(); }
   updatePluginVoiceTools(pluginTools: readonly PluginVoiceTool[], _syncImmediately?: boolean): void {
-    if (!this.disposed && this.purpose !== "preview") {
-      this.toolDefinitions = buildCascadedToolDefinitions(this.options, this.sessionId, this.config, pluginTools);
+    if (!this.disposed && this.purpose !== "preview") this.toolDefinitions = buildCascadedToolDefinitions(this.options, this.sessionId, this.config, pluginTools);
+  }
+  updateCascadedConfig(next: CascadedVoiceConfig): void {
+    if (this.disposed) return;
+    this.config = next;
+    if (next.cloudAsrApiKey) this.options.tracer?.registerSecret(next.cloudAsrApiKey);
+    if (next.ttsCustomApiKey) this.options.tracer?.registerSecret(next.ttsCustomApiKey);
+    if (this.purpose === "conversation") {
+      this.options.audio.setCascadedConfig?.(this.nativeCascadedConfigJson());
+      this.publish({ activeVoiceId: next.ttsVoiceId });
     }
+  }
+  private nativeCascadedConfigJson(): string {
+    const modelsDir = this.options.cascadedModelsDir;
+    return JSON.stringify({
+      pausePreset: this.config.pausePreset,
+      streamingEnabled: this.config.streamingSubtitleEnabled,
+      ...(modelsDir ? { senseVoiceDir: `${modelsDir}/sensevoice`, zipformerDir: `${modelsDir}/zipformer` } : {}),
+    });
   }
   holdIdleFor(durationMs: number): void {
     if (this.disposed || durationMs <= 0) return;
@@ -493,8 +492,5 @@ export class CascadedVoiceSession implements VoiceSession {
     try { notice.onResult(result); } catch {}
   }
   private publish(patch: VoiceSessionStatePatch): void { if (!this.disposed) this.options.onStatePatch(patch); }
-
-  private failWithCause(stage: string, error: unknown): void {
-    if (!this.disposed) emitCascadedSessionFailure(this.options, this.sessionId, this.config, stage, error);
-  }
+  private failWithCause(stage: string, error: unknown): void { if (!this.disposed) emitCascadedSessionFailure(this.options, this.sessionId, this.config, stage, error); }
 }

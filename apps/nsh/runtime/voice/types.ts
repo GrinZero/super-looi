@@ -53,6 +53,11 @@ export interface VoiceAudioPort {
   transcribeLocal?(wavOrPcm: Uint8Array, sampleRate: number): Promise<string>;
   speakSystemTts?(utteranceId: string, text: string, lang: string): void;
   stopSystemTts?(): void;
+  startModelDownload?(requestJson: string): void;
+  pollModelDownload?(modelId: string): string;
+  cancelModelDownload?(modelId: string): void;
+  inspectModelDir?(requestJson: string): string;
+  deleteModelDir?(virtualDir: string): void;
   drainCapture(): Array<{
     pcm: Uint8Array;
     timestampMs: number;

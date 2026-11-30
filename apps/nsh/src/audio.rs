@@ -703,6 +703,11 @@ impl VoiceAudio {
         if self.native.is_none() || !self.capture {
             self.start(true)?;
         }
+        // Clear stale queued events before spawning GateWorker so early gate_degraded events are preserved.
+        {
+            let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            state.switch_mode(next);
+        }
         if next == CaptureMode::KwsStandby && self.kws_worker.is_none() {
             self.kws_worker = Some(KwsWorker::start(
                 self.shared.clone(),
@@ -716,8 +721,6 @@ impl VoiceAudio {
                 self.cascaded.clone(),
             )?);
         }
-        let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
-        state.switch_mode(next);
         Ok(())
     }
 
@@ -1446,7 +1449,9 @@ mod tests {
         assert_eq!(partial["state"], "partial");
         assert_eq!(partial["installedBytes"], 5);
 
-        audio.delete_model_dir("/home/voice-models/sensevoice".into()).unwrap();
+        audio
+            .delete_model_dir("/home/voice-models/sensevoice".into())
+            .unwrap();
         assert!(!stage_dir.exists());
     }
 }

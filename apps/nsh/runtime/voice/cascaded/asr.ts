@@ -213,8 +213,7 @@ export class AsrBackend {
     sampleRate: number,
     signal?: AbortSignal,
   ): Promise<string> {
-    const fn = this.options.audio.transcribeLocal;
-    if (!fn) {
+    if (typeof this.options.audio.transcribeLocal !== "function") {
       throw new CascadedStageError(
         "asr.local",
         "Native local ASR (transcribeLocal) is unavailable on VoiceAudioPort",
@@ -222,7 +221,7 @@ export class AsrBackend {
       );
     }
     try {
-      const text = await fn(wavOrPcm, sampleRate);
+      const text = await this.options.audio.transcribeLocal(wavOrPcm, sampleRate);
       if (signal?.aborted) {
         throw new CascadedStageError("asr.local", "Local ASR request aborted", {
           code: "ERR_ASR_ABORTED",

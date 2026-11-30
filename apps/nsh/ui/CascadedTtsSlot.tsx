@@ -77,6 +77,46 @@ export function CascadedTtsSlot(props: {
     return "";
   };
 
+  const presetChannel = (): "mimo" | "openai" | "custom" => {
+    const ch = effectiveTtsChannel();
+    return ch === "mimo" ? "mimo" : ch === "openai" ? "openai" : "custom";
+  };
+
+  const isPresetForOtherChannel = (voiceId: string): boolean => {
+    const trimmed = voiceId.trim();
+    if (!trimmed) return false;
+    return !voicePresetForProvider("cascaded", trimmed, presetChannel()) && Boolean(voicePresetForProvider("cascaded", trimmed));
+  };
+
+  const isTtsChannelPreviewReady = (): boolean => {
+    switch (cfg().ttsSource) {
+      case "auto":
+      case "system":
+        return true;
+      case "mimo":
+        return hasMimoKey();
+      case "openai":
+        return hasOpenAiKey();
+      case "custom":
+        return Boolean(cfg().ttsCustomBaseUrl.trim());
+    }
+  };
+
+  const selectTtsSource = (nextSource: CascadedTtsSource) => {
+    const nextChannel = nextSource === "auto" ? resolvedAutoTtsChannel() : nextSource;
+    const currentVoiceId = cfg().ttsVoiceId.trim();
+    const keepVoice =
+      nextChannel !== "system" &&
+      Boolean(currentVoiceId) &&
+      Boolean(voicePresetForProvider("cascaded", currentVoiceId, nextChannel));
+    editingVoice.set(false);
+    voiceModeTab.set("preset");
+    props.onPatch({
+      ttsSource: nextSource,
+      ...(currentVoiceId && !keepVoice ? { ttsVoiceId: "" } : {}),
+    });
+  };
+
   const readClipboard = async () => {
     try {
       const text = (await Clipboard.readText()).trim();
@@ -106,12 +146,19 @@ export function CascadedTtsSlot(props: {
   };
 
   const handlePreviewVoice = () => {
-    if (!props.store.ready() || !props.store.voiceConfigured()) return;
+    if (!props.store.ready()) return;
     if (isPreviewing() && active()) {
       props.store.stopVoice();
       return;
     }
-    const draft = editingVoice() && voiceModeTab() === "custom" ? voiceIdDraft().trim() : props.store.voiceId();
+    if (!isTtsChannelPreviewReady()) return;
+    const saved = props.store.voiceId();
+    const draft =
+      editingVoice() && voiceModeTab() === "custom"
+        ? voiceIdDraft().trim()
+        : isPresetForOtherChannel(saved)
+          ? ""
+          : saved;
     ttsError.set("");
     void props.store.previewVoice(draft);
   };
@@ -129,7 +176,7 @@ export function CascadedTtsSlot(props: {
           <Button
             testID={`cascaded-tts-${src.id}`}
             selected={cfg().ttsSource === src.id}
-            onPress={() => props.onPatch({ ttsSource: src.id })}
+            onPress={() => selectTtsSource(src.id)}
             class={segmentBtnClass(cfg().ttsSource === src.id)}
           >
             <Text class={cfg().ttsSource === src.id ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
@@ -225,7 +272,7 @@ export function CascadedTtsSlot(props: {
               compact={true}
               disabled={!props.store.ready()}
               items={[
-                ...cascadedTtsPresets(effectiveTtsChannel() === "mimo" ? "mimo" : effectiveTtsChannel() === "openai" ? "openai" : "custom").map((voice) => ({
+                ...cascadedTtsPresets(presetChannel()).map((voice) => ({
                   value: voice.id,
                   title: t(voice.name),
                   group: t(voice.group),
@@ -235,16 +282,21 @@ export function CascadedTtsSlot(props: {
               value={
                 editingVoice() && voiceModeTab() === "custom"
                   ? "custom"
-                  : voicePresetForProvider("cascaded", cfg().ttsVoiceId)
+                  : voicePresetForProvider("cascaded", cfg().ttsVoiceId, presetChannel())
                     ? cfg().ttsVoiceId
-                    : cfg().ttsVoiceId
+                    : cfg().ttsVoiceId && !isPresetForOtherChannel(cfg().ttsVoiceId)
                       ? "custom"
                       : defaultVoiceForChannel(effectiveTtsChannel())
               }
               onChange={(id) => {
                 if (id === "custom") {
                   voiceModeTab.set("custom");
-                  voiceIdDraft.set(voicePresetForProvider("cascaded", cfg().ttsVoiceId) ? "" : cfg().ttsVoiceId);
+                  const current = cfg().ttsVoiceId;
+                  voiceIdDraft.set(
+                    voicePresetForProvider("cascaded", current, presetChannel()) || isPresetForOtherChannel(current)
+                      ? ""
+                      : current,
+                  );
                   editingVoice.set(true);
                   return;
                 }
@@ -259,7 +311,7 @@ export function CascadedTtsSlot(props: {
         <Button
           testID="preview-voice-btn"
           hitSlop={6}
-          disabled={!props.store.ready() || (!props.store.voiceConfigured() && !isPreviewing())}
+          disabled={!props.store.ready() || (!isTtsChannelPreviewReady() && !(isPreviewing() && active()))}
           onPress={handlePreviewVoice}
           class="min-h-9 px-3 rounded-xl border border-border bg-muted flex-row items-center justify-center gap-1.5 shrink-0 active:bg-card focus:border-ring disabled:opacity-35"
         >

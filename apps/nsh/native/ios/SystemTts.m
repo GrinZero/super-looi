@@ -35,6 +35,18 @@ typedef void (*LooiSystemTtsDoneCallback)(
 
 @implementation LooiSystemTtsSession
 
+- (AVSpeechSynthesizer *)ensureSynthesizer {
+    if (!self.synthesizer) {
+        AVSpeechSynthesizer *synth = [AVSpeechSynthesizer new];
+        if ([synth respondsToSelector:@selector(setUsesApplicationAudioSession:)]) {
+            synth.usesApplicationAudioSession = YES;
+        }
+        synth.delegate = self;
+        self.synthesizer = synth;
+    }
+    return self.synthesizer;
+}
+
 - (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer
     willSpeakRangeOfSpeechString:(NSRange)characterRange
                        utterance:(AVSpeechUtterance *)utterance {
@@ -75,6 +87,14 @@ typedef void (*LooiSystemTtsDoneCallback)(
 
 @end
 
+static void looi_run_on_main(dispatch_block_t block) {
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), block);
+    }
+}
+
 void *looi_system_tts_create(
     void *ctx,
     LooiSystemTtsProgressCallback on_progress,
@@ -86,12 +106,13 @@ void *looi_system_tts_create(
         session.ctx = ctx;
         session.onProgress = on_progress;
         session.onDone = on_done;
-        AVSpeechSynthesizer *synth = [AVSpeechSynthesizer new];
-        if ([synth respondsToSelector:@selector(setUsesApplicationAudioSession:)]) {
-            synth.usesApplicationAudioSession = YES;
-        }
-        synth.delegate = session;
-        session.synthesizer = synth;
+        looi_run_on_main(^{
+            @synchronized(session.lockToken) {
+                if (session.active) {
+                    [session ensureSynthesizer];
+                }
+            }
+        });
         return (__bridge_retained void *)session;
     }
 }
@@ -107,7 +128,8 @@ int32_t looi_system_tts_speak(
         NSString *uid = [NSString stringWithUTF8String:utterance_id] ?: @"";
         NSString *body = [NSString stringWithUTF8String:text] ?: @"";
         NSString *langStr = lang ? ([NSString stringWithUTF8String:lang] ?: @"") : @"";
-        if (body.length == 0) {
+        NSString *trimmed = [body stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (trimmed.length == 0) {
             @synchronized(session.lockToken) {
                 if (session.active && session.onDone) {
                     session.onDone(session.ctx, uid.UTF8String ?: "", 0);
@@ -115,7 +137,10 @@ int32_t looi_system_tts_speak(
             }
             return 0;
         }
-        LooiSpeechUtterance *utterance = [LooiSpeechUtterance speechUtteranceWithString:body];
+        @synchronized(session.lockToken) {
+            if (!session.active) return -2;
+        }
+        LooiSpeechUtterance *utterance = [[LooiSpeechUtterance alloc] initWithString:body];
         utterance.looiUtteranceId = uid;
         if (langStr.length > 0) {
             AVSpeechSynthesisVoice *voice = [AVSpeechSynthesisVoice voiceWithLanguage:langStr];
@@ -123,13 +148,16 @@ int32_t looi_system_tts_speak(
                 utterance.voice = voice;
             }
         }
-        @synchronized(session.lockToken) {
-            if (!session.active) return -2;
-            if (session.synthesizer.isSpeaking) {
-                [session.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        looi_run_on_main(^{
+            @synchronized(session.lockToken) {
+                if (!session.active) return;
+                AVSpeechSynthesizer *synth = [session ensureSynthesizer];
+                if (synth.isSpeaking) {
+                    [synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+                }
+                [synth speakUtterance:utterance];
             }
-            [session.synthesizer speakUtterance:utterance];
-        }
+        });
         return 0;
     }
 }
@@ -138,10 +166,12 @@ void looi_system_tts_stop(void *handle) {
     if (!handle) return;
     @autoreleasepool {
         LooiSystemTtsSession *session = (__bridge LooiSystemTtsSession *)handle;
-        @synchronized(session.lockToken) {
-            if (!session.active) return;
-            [session.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
-        }
+        looi_run_on_main(^{
+            @synchronized(session.lockToken) {
+                if (!session.active || !session.synthesizer) return;
+                [session.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+            }
+        });
     }
 }
 
@@ -154,9 +184,17 @@ void looi_system_tts_destroy(void *handle) {
             session.onProgress = NULL;
             session.onDone = NULL;
             session.ctx = NULL;
-            [session.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
-            session.synthesizer.delegate = nil;
         }
+        looi_run_on_main(^{
+            AVSpeechSynthesizer *synth = session.synthesizer;
+            if (synth) {
+                if (synth.isSpeaking) {
+                    [synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+                }
+                synth.delegate = nil;
+                session.synthesizer = nil;
+            }
+        });
     }
 }
 

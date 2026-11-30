@@ -1739,7 +1739,10 @@ export function createAppStore() {
       syncVoiceConfig(voice.configuration());
       voiceState.set(voice.snapshot());
       unsubscribeCascadedModels = voice.subscribeCascadedModels((snap) => {
-        if (alive) cascadedModels.set(snap);
+        if (alive) {
+          cascadedModels.set(snap);
+          if (voice) syncVoiceConfig(voice.configuration());
+        }
       });
       unsubscribeCascadedStage = voice.subscribeCascadedStageState((next) => {
         if (alive) cascadedStage.set(next);
@@ -2307,18 +2310,27 @@ export function createAppStore() {
     async refreshCascadedModels() {
       if (!voice) return null;
       const snap = await voice.cascadedModelsStatus();
-      if (alive) cascadedModels.set(snap);
+      if (alive) {
+        cascadedModels.set(snap);
+        syncVoiceConfig(voice.configuration());
+      }
       return snap;
     },
     async downloadCascadedModel(id: CascadedModelId) {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
       try {
         const snap = await voice.downloadCascadedModel(id);
-        if (alive) cascadedModels.set(snap);
+        if (alive) {
+          cascadedModels.set(snap);
+          syncVoiceConfig(voice.configuration());
+        }
       } catch (error) {
         if (alive) {
           await voice.cascadedModelsStatus().then((snap) => {
-            if (alive) cascadedModels.set(snap);
+            if (alive) {
+              cascadedModels.set(snap);
+              if (voice) syncVoiceConfig(voice.configuration());
+            }
           }).catch(() => {});
         }
         throw error;
@@ -2327,12 +2339,18 @@ export function createAppStore() {
     async cancelCascadedModelDownload(id: CascadedModelId) {
       if (!voice) return;
       const snap = await voice.cancelCascadedModelDownload(id);
-      if (alive) cascadedModels.set(snap);
+      if (alive) {
+        cascadedModels.set(snap);
+        syncVoiceConfig(voice.configuration());
+      }
     },
     async deleteCascadedModel(id: CascadedModelId) {
       if (!voice) return;
       const snap = await voice.deleteCascadedModel(id);
-      if (alive) cascadedModels.set(snap);
+      if (alive) {
+        cascadedModels.set(snap);
+        syncVoiceConfig(voice.configuration());
+      }
     },
     async startVoice() {
       api.dismissWakeGuide();

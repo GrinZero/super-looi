@@ -406,3 +406,86 @@ test("CascadedVoiceSession two-stage barge-in, chunkId truncation writeback, tur
     runtime.close();
   });
 });
+
+test("VoiceAudio class this-binding, local ASR standby gating, cross-channel voice reset, and live cascaded config sync", async () => {
+  let installed = false;
+  let state = "idle";
+  let captureMode = "idle";
+  let kwsReady = false;
+  const nativeConfigs: string[] = [];
+  const spoken: string[] = [];
+
+  class StrictVoiceAudio implements VoiceAudioPort {
+    private assertThis() { if (!(this instanceof StrictVoiceAudio)) throw new Error("Illegal invocation: not a VoiceAudio"); }
+    requestPermission() { this.assertThis(); return "granted"; }
+    start() { this.assertThis(); state = "running"; }
+    beginWake() { this.assertThis(); return 1; }
+    async startWake() { this.assertThis(); state = "running"; captureMode = "kws"; kwsReady = true; return true; }
+    stop() { this.assertThis(); state = "idle"; captureMode = "idle"; kwsReady = false; }
+    enqueue() { this.assertThis(); }
+    clearPlayback() { this.assertThis(); }
+    setMuted() { this.assertThis(); }
+    setCaptureMode(m: string) { this.assertThis(); state = "running"; captureMode = m; }
+    playReadyCue() { this.assertThis(); }
+    setCascadedConfig(json: string) { this.assertThis(); nativeConfigs.push(json); }
+    drainCascadedEvents(): CascadedAudioEvent[] { this.assertThis(); return []; }
+    async transcribeLocal() { this.assertThis(); return "测试本地识别"; }
+    speakSystemTts(_id: string, text: string) { this.assertThis(); spoken.push(text); }
+    stopSystemTts() { this.assertThis(); }
+    startModelDownload() { this.assertThis(); }
+    pollModelDownload() { this.assertThis(); installed = true; return JSON.stringify({ state: "ready", downloadedBytes: 10, totalBytes: 10, currentFile: "silero_vad.onnx" }); }
+    cancelModelDownload() { this.assertThis(); }
+    inspectModelDir(reqJson: string) {
+      this.assertThis();
+      const req = JSON.parse(reqJson) as { files: Array<{ name: string; size: number }> };
+      return JSON.stringify({ state: installed ? "ready" : "not_installed", installedBytes: installed ? 10 : 0, totalBytes: 10, missingBytes: installed ? 0 : 10, files: req.files.map((f) => ({ name: f.name, size: f.size, ready: installed, partBytes: 0 })) });
+    }
+    deleteModelDir() { this.assertThis(); installed = false; }
+    drainCapture() { this.assertThis(); return []; }
+    status() { this.assertThis(); return { state, permission: "granted", error: "", queuedPlaybackMs: 0, captureMode, wakeWord: "", kwsReady }; }
+  }
+
+  const audio = new StrictVoiceAudio();
+  const vault = makeVault({ voice: JSON.stringify({ providerId: "cascaded", apiKeys: { openai: "sk-oai" }, cascaded: { asrMode: "local", ttsSource: "system" } }) });
+  const store = new VoiceCredentialStore(vault);
+  assert.equal(await new AsrBackend({ audio, config: () => store.cascadedConfig }).transcribe(new Uint8Array(320), 16000), "测试本地识别");
+
+  const states: Array<{ phase: string; error: string }> = [];
+  const runtime = new VoiceRuntime({
+    vault,
+    audio,
+    cascadedModelsDir: "/home/voice-models",
+    connect: async () => { throw new Error("unused"); },
+    onState: (s) => states.push({ phase: s.phase, error: s.error }),
+  });
+
+  await flush();
+  const initialCfg = runtime.configuration();
+  assert.equal(initialCfg.providerLabel, "@looi:runtimeCascadedVoice");
+  assert.equal(initialCfg.hasKey, false);
+  assert.equal(initialCfg.configuredProviders.cascaded, false);
+  await runtime.enterStandby();
+  assert.notEqual(runtime.snapshot().phase, "standby");
+
+  await runtime.preview({ sampleText: "试听测试" });
+  assert.deepEqual(spoken, ["试听测试"]);
+  assert.equal(runtime.snapshot().error, "");
+  runtime.stop();
+
+  await runtime.downloadCascadedModel("sensevoice");
+  assert.equal(runtime.configuration().hasKey, true);
+  assert.equal(runtime.configuration().configuredProviders.cascaded, true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(runtime.snapshot().phase, "standby");
+
+  await runtime.start();
+  runtime.setCascadedConfig({ pausePreset: "fast", streamingSubtitleEnabled: true, ttsSource: "openai", ttsVoiceId: "default_zh" });
+  assert.ok(nativeConfigs.some((c) => c.includes('"pausePreset":"fast"') && c.includes('"streamingEnabled":true')));
+  const ttsTarget = new TtsBackend({ audio, vault, credentials: store, config: () => ({ ...store.cascadedConfig, ttsSource: "openai", ttsVoiceId: "default_zh" }) }).resolveTarget();
+  assert.equal(ttsTarget.voiceId, "alloy");
+
+  await runtime.deleteCascadedModel("sensevoice");
+  assert.equal(runtime.configuration().hasKey, false);
+  assert.equal(runtime.snapshot().phase, "idle");
+  runtime.close();
+});

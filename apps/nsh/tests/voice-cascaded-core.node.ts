@@ -43,36 +43,17 @@ async function startTestServer(t: TestContext, handler: http.RequestListener): P
 test("overWords classifies Chinese and English backchannels, stop words, reduplications, and speech", () => {
   for (const text of [
     "嗯", "嗯嗯嗯", "嗯哼", "哦", "哦哦", "好的", "好的好的", "对", "对对", "是的",
-    "行", "明白", "明白明白", "yeah", "yeah yeah", "uh-huh", "uh huh",
-    "ok", "ok ok", "okay", "right", "got it", "mm-hmm",
-    "嗯！", "（好的）", "OK, got it.", "嗯，好的。", "", "   ...？！ ",
-  ]) {
-    assert.equal(overWords(text), "backchannel", `expected backchannel for ${JSON.stringify(text)}`);
-  }
-
+    "行", "明白", "明白明白", "yeah", "yeah yeah", "uh-huh", "uh huh", "ok", "ok ok",
+    "okay", "right", "got it", "mm-hmm", "嗯！", "（好的）", "OK, got it.", "嗯，好的。", "", "   ...？！ ",
+  ]) assert.equal(overWords(text), "backchannel", `expected backchannel for ${JSON.stringify(text)}`);
   for (const text of [
     "停", "停停", "停下", "停一下", "闭嘴", "别说了", "安静", "等一下", "打住",
-    "stop", "stop stop", "quiet", "be quiet", "shut up", "hold on",
-    "停！", "Stop...", "Shut up!", "嗯，停下！", "ok, stop",
-  ]) {
-    assert.equal(overWords(text), "stop", `expected stop for ${JSON.stringify(text)}`);
-  }
-
+    "stop", "stop stop", "quiet", "be quiet", "shut up", "hold on", "停！", "Stop...", "Shut up!", "嗯，停下！", "ok, stop",
+  ]) assert.equal(overWords(text), "stop", `expected stop for ${JSON.stringify(text)}`);
   for (const text of [
-    "今天天气怎么样",
-    "好的，帮我打开客厅的灯",
-    "嗯，明天早上八点提醒我开会",
-    "好不好",
-    "行不行",
-    "对不对",
-    "停止播放音乐",
-    "停下来帮我查一下日程",
-    "stop talking about that and check my mail",
-    "right now I want to know the time",
-    "okay what is the weather today",
-  ]) {
-    assert.equal(overWords(text), "speech", `expected speech for ${JSON.stringify(text)}`);
-  }
+    "今天天气怎么样", "好的，帮我打开客厅的灯", "嗯，明天早上八点提醒我开会", "好不好", "行不行", "对不对",
+    "停止播放音乐", "停下来帮我查一下日程", "stop talking about that and check my mail", "right now I want to know the time", "okay what is the weather today",
+  ]) assert.equal(overWords(text), "speech", `expected speech for ${JSON.stringify(text)}`);
 });
 
 test("sanitizeSpeakableText strips Markdown cleanly while preserving labels and identifiers", () => {
@@ -459,12 +440,7 @@ test("closeWriteStream resolves finish-only Writable streams and passes no callb
   const endCalls: unknown[][] = [];
   class FinishOnlyWritable extends EventEmitter {
     closed = false; writableFinished = false; errored: Error | null = null;
-    end(...args: unknown[]) {
-      endCalls.push(args);
-      this.writableFinished = true;
-      this.emit("finish");
-      return this;
-    }
+    end(...args: unknown[]) { endCalls.push(args); this.writableFinished = true; this.emit("finish"); return this; }
   }
   const stream = new FinishOnlyWritable();
   await closeWriteStream(stream as unknown as Writable);
@@ -476,4 +452,43 @@ test("closeWriteStream resolves finish-only Writable streams and passes no callb
     end() { this.emit("error", new Error("disk write failed")); return this; },
   });
   await assert.rejects(() => closeWriteStream(failing as unknown as Writable), /disk write failed/);
+});
+
+test("CascadedModelManager delegates to native VoiceAudio downloader, preserves this, verifying state, and structured errors", async () => {
+  let pollStep = 0;
+  let mode: "ok" | "fail_verify" = "ok";
+  let installed = false;
+  class StrictNativeAudio {
+    requestPermission = () => "granted"; start = () => {}; beginWake = () => 0; startWake = async () => true;
+    stop = () => {}; enqueue = () => {}; clearPlayback = () => {}; setMuted = () => {};
+    setCaptureMode = () => {}; playReadyCue = () => {}; drainCapture = () => [];
+    status = () => ({ state: "idle", permission: "granted", error: "", queuedPlaybackMs: 0, captureMode: "idle", wakeWord: "", kwsReady: true });
+    startModelDownload(reqJson: string) { if (!(this instanceof StrictNativeAudio)) throw new Error("Illegal invocation"); assert.ok(JSON.parse(reqJson).modelId === "sensevoice"); pollStep = 0; }
+    pollModelDownload(id: string) {
+      if (!(this instanceof StrictNativeAudio)) throw new Error("Illegal invocation");
+      assert.equal(id, "sensevoice");
+      pollStep++;
+      if (pollStep === 1) return JSON.stringify({ state: "downloading", downloadedBytes: 120, totalBytes: 241_357_257, currentFile: "model.int8.onnx" });
+      if (pollStep === 2) return JSON.stringify({ state: "verifying", downloadedBytes: 241_357_257, totalBytes: 241_357_257, currentFile: "model.int8.onnx" });
+      if (mode === "fail_verify") return JSON.stringify({ state: "error", downloadedBytes: 0, totalBytes: 241_357_257, currentFile: "", error: { stage: "model.verify", code: "ERR_SHA256_MISMATCH", statusCode: 404, message: "bad hash https://u:p@host/x?token=sec123" } });
+      installed = true;
+      return JSON.stringify({ state: "ready", downloadedBytes: 241_357_257, totalBytes: 241_357_257, currentFile: "silero_vad.onnx" });
+    }
+    cancelModelDownload() { if (!(this instanceof StrictNativeAudio)) throw new Error("Illegal invocation"); }
+    inspectModelDir(reqJson: string) {
+      if (!(this instanceof StrictNativeAudio)) throw new Error("Illegal invocation");
+      const req = JSON.parse(reqJson) as { files: Array<{ name: string; size: number }> };
+      return JSON.stringify({ state: pollStep === 2 && !installed ? "verifying" : installed ? "ready" : "not_installed", installedBytes: installed ? 241_357_257 : 0, totalBytes: 241_357_257, missingBytes: installed ? 0 : 241_357_257, files: req.files.map((f) => ({ name: f.name, size: f.size, ready: installed, partBytes: 0 })) });
+    }
+    deleteModelDir(dir: string) { if (!(this instanceof StrictNativeAudio)) throw new Error("Illegal invocation"); assert.ok(dir.endsWith("/sensevoice")); installed = false; }
+  }
+  const manager = new CascadedModelManager({ baseDir: "/home/voice-models", audio: new StrictNativeAudio() });
+  const seenStates: Array<string | undefined> = [];
+  const res = await manager.download("sensevoice", { onProgress: (p) => seenStates.push(p.state) });
+  assert.equal(res.state, "ready");
+  assert.ok(seenStates.includes("verifying"));
+  await manager.delete("sensevoice");
+  assert.equal((await manager.status("sensevoice")).state, "not_installed");
+  mode = "fail_verify";
+  await assert.rejects(() => manager.download("sensevoice"), (e: unknown) => e instanceof CascadedModelError && e.stage === "model.verify" && e.code === "ERR_SHA256_MISMATCH" && e.statusCode === 404 && !e.message.includes("sec123"));
 });

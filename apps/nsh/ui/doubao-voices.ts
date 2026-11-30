@@ -137,6 +137,10 @@ export function cascadedTtsPresets(channel: "mimo" | "openai" | "custom") {
   return OPENAI_TTS_VOICES;
 }
 
+export function cascadedTtsPreset(channel: "mimo" | "openai" | "custom", voiceId: string) {
+  return cascadedTtsPresets(channel).find((v) => v.id === voiceId);
+}
+
 export function defaultVoiceIdForProvider(providerId: string): string {
   if (providerId === "moss") return MOSS_DEFAULT_VOICE_ID;
   if (providerId === "openai") return OPENAI_DEFAULT_VOICE_ID;
@@ -151,10 +155,15 @@ export function voicePresetsForProvider(providerId: string) {
   return DOUBAO_VOICES;
 }
 
-export function voicePresetForProvider(providerId: string, voiceId: string) {
+export function voicePresetForProvider(
+  providerId: string,
+  voiceId: string,
+  cascadedChannel?: "mimo" | "openai" | "custom",
+) {
   if (providerId === "moss") return mossVoicePreset(voiceId);
   if (providerId === "openai") return openaiVoicePreset(voiceId);
   if (providerId === "cascaded") {
+    if (cascadedChannel) return cascadedTtsPreset(cascadedChannel, voiceId);
     return (
       MIMO_TTS_VOICES.find((v) => v.id === voiceId) ??
       OPENAI_TTS_VOICES.find((v) => v.id === voiceId)

@@ -117,7 +117,7 @@ export function VoiceStagePane(props: {
     if (!cfg) return true;
     if (cfg.asrMode === "cloud") return cfg.hasCloudAsrApiKey;
     const models = cascadedModels();
-    if (models && models.sensevoice.state !== "ready") return false;
+    if (!models || models.sensevoice.state !== "ready") return false;
     return true;
   };
 
@@ -347,10 +347,12 @@ export function VoiceStagePane(props: {
         </If>
 
         <If when={state().error && state().phase !== "permission"}>
-          <Scroll class="w-full" style={{ maxHeight: 80 }}>
-            <Text testID="voice-session-error" role="alert" class="text-destructive text-xs text-center px-3">
-              {state().error}
-            </Text>
+          <Scroll class="w-full min-w-0" contentClass="px-3 py-1" style={{ maxHeight: props.compact ? 110 : 140 }}>
+            <View class="w-full min-w-0" selectable={true}>
+              <Text testID="voice-session-error" role="alert" class="w-full text-destructive text-xs text-center leading-4">
+                {state().error}
+              </Text>
+            </View>
           </Scroll>
         </If>
       </View>
