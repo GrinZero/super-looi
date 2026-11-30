@@ -191,7 +191,7 @@ export class TtsBackend {
         baseUrl: customUrl,
         apiKey: cfg.ttsCustomApiKey.trim(),
         model: cfg.ttsCustomModel.trim() || "tts-1",
-        voiceId: isMiniMaxPreset ? "alloy" : voiceId || "alloy",
+        voiceId: voiceId || "alloy",
       };
     };
 

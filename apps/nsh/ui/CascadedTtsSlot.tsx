@@ -91,7 +91,7 @@ export function CascadedTtsSlot(props: {
 
   const isPresetForOtherChannel = (voiceId: string): boolean => {
     const trimmed = voiceId.trim();
-    if (!trimmed) return false;
+    if (!trimmed || effectiveTtsChannel() === "custom") return false;
     return !voicePresetForProvider("cascaded", trimmed, presetChannel()) && Boolean(voicePresetForProvider("cascaded", trimmed));
   };
 
@@ -117,7 +117,7 @@ export function CascadedTtsSlot(props: {
     const keepVoice =
       nextChannel !== "system" &&
       Boolean(currentVoiceId) &&
-      Boolean(voicePresetForProvider("cascaded", currentVoiceId, nextChannel));
+      (nextChannel === "custom" || Boolean(voicePresetForProvider("cascaded", currentVoiceId, nextChannel)));
     editingVoice.set(false);
     voiceModeTab.set("preset");
     props.onPatch({
