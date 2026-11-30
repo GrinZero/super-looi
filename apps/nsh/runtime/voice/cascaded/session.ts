@@ -151,7 +151,6 @@ export class CascadedVoiceSession implements VoiceSession {
         audio.setCascadedConfig?.(this.nativeCascadedConfigJson());
         audio.setCaptureMode("cascaded");
         audio.setMuted(this.muted);
-        audio.playReadyCue();
       }
       const after = audio.status();
       if (after.errorCode) throw nativeAudioFailure(after);

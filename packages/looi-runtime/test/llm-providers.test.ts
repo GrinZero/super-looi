@@ -101,6 +101,13 @@ test("1. LLM Provider Catalog integrity and Zhipu/Z.AI endpoint distinction", ()
   );
   assert.equal(resolveProviderBaseUrl("custom"), undefined);
 
+  assert.deepEqual(
+    LLM_PROVIDER_CATALOG.find((brand) => brand.brandId === "minimax")?.channels.map(
+      (channel) => channel.modelListBaseUrl,
+    ),
+    ["https://api.minimaxi.com/v1", "https://api.minimax.io/v1"],
+  );
+
   // Verify registry contains correctly configured models
   const dummyVault: BackingVault = {
     get: () => "",

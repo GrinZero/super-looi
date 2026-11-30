@@ -1150,7 +1150,6 @@ ${JSON.stringify(this.previewSample())}`;
         } else {
           audio.setCaptureMode("conversation");
           audio.setMuted(this.muted);
-          audio.playReadyCue();
         }
       } catch (error) {
         const status = audio.status();

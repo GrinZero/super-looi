@@ -96,7 +96,7 @@ point me to the exact setting or step I need to complete.
 
 1. **Choose a model:** open the management space from the top-right corner of the companion screen. In **Models**, choose a provider and connection type, enter an API key or sign in with OAuth, then select a model.
 2. **Start a task:** return to the companion screen, open text chat, and enter a task. In **Tasks**, view progress, terminal output, and results, continue the conversation, or stop the task.
-3. **Enable voice:** save your live voice credentials in **Voice**. Wake word detection is enabled by default. Say “Hey LOOI” while the app is in the foreground, wait for the cue, and start speaking. You can also tap the voice button. It keeps listening after a reply and returns to standby after 12 seconds of silence.
+3. **Enable voice:** save your live voice credentials in **Voice**. Wake word detection is enabled by default. Say “Hey LOOI” while the app is in the foreground, wait for LOOI to enter listening mode, and start speaking. You can also tap the voice button. It keeps listening after a reply and returns to standby after 12 seconds of silence.
 4. **Connect your home:** link Xiaomi Home or Home Assistant in **Home**, or choose the offline demo to try it out. See [home connections](apps/nsh/README.md#家居连接).
 5. **Connect the dock:** if you have a LOOI dock, scan for it in **Dock** and connect over Bluetooth. Try the direction pad, head tilt, and light controls.
 
