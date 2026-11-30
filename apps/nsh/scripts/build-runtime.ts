@@ -121,7 +121,7 @@ export async function buildRuntime(options: { release?: boolean; debugTelemetry?
     `
 export interface VoiceState {phase:"idle"|"standby"|"permission"|"connecting"|"listening"|"speaking"|"error";muted:boolean;wakeEnabled:boolean;wakeNeedsConfiguration?:boolean;transcript:string;userTranscript?:string;purpose?:"conversation"|"preview";broadcast?:boolean;activeVoiceId?:string;error:string}
 export type CascadedAsrMode = "local" | "cloud";
-export type CascadedTtsSource = "auto" | "mimo" | "openai" | "custom" | "system";
+export type CascadedTtsSource = "auto" | "mimo" | "minimax" | "openai" | "custom" | "system";
 export type CascadedPausePreset = "fast" | "balanced" | "patient";
 export interface CascadedLlmOverride {providerId:string;modelId:string}
 export interface CascadedVoiceConfig {asrMode:CascadedAsrMode;cloudAsrBaseUrl:string;cloudAsrApiKey:string;cloudAsrModel:string;llmOverride:CascadedLlmOverride|null;ttsSource:CascadedTtsSource;ttsVoiceId:string;ttsCustomBaseUrl:string;ttsCustomApiKey:string;ttsCustomModel:string;pausePreset:CascadedPausePreset;streamingSubtitleEnabled:boolean}

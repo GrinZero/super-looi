@@ -1,3 +1,4 @@
+import { MINIMAX_TTS_VOICES } from "../runtime/voice/minimax-voices";
 import { t, translateMessage } from "../i18n";
 import { nativeErrorReason, uiMessage } from "../runtime/messages";
 import { Clipboard, signal, Text, View } from "nsh";
@@ -22,10 +23,11 @@ const MIMO_PROVIDER_IDS = new Set([
 
 const TTS_SOURCES: ReadonlyArray<{
   id: CascadedTtsSource;
-  labelKey: "cascadedTtsAuto" | "cascadedTtsMimo" | "cascadedTtsOpenai" | "cascadedTtsCustom" | "cascadedTtsSystem";
+  labelKey: "cascadedTtsAuto" | "cascadedTtsMimo" | "cascadedTtsMinimax" | "cascadedTtsOpenai" | "cascadedTtsCustom" | "cascadedTtsSystem";
 }> = [
   { id: "auto", labelKey: "cascadedTtsAuto" },
   { id: "mimo", labelKey: "cascadedTtsMimo" },
+  { id: "minimax", labelKey: "cascadedTtsMinimax" },
   { id: "openai", labelKey: "cascadedTtsOpenai" },
   { id: "custom", labelKey: "cascadedTtsCustom" },
   { id: "system", labelKey: "cascadedTtsSystem" },
@@ -57,29 +59,34 @@ export function CascadedTtsSlot(props: {
     props.store.llm().brands.some(
       (b) => b.brandId === "xiaomi" && b.channels.some((c) => MIMO_PROVIDER_IDS.has(c.providerId) && c.hasApiKey),
     );
+  const hasMinimaxKey = () => props.store.llm().brands.some(
+    (brand) => brand.brandId === "minimax" && brand.channels.some((channel) => channel.hasApiKey),
+  );
   const hasOpenAiKey = () => props.store.isVoiceProviderConfigured("openai");
 
-  const resolvedAutoTtsChannel = (): "mimo" | "openai" | "custom" | "system" => {
+  const resolvedAutoTtsChannel = (): "mimo" | "minimax" | "openai" | "custom" | "system" => {
     if (hasMimoKey()) return "mimo";
     if (hasOpenAiKey()) return "openai";
+    if (hasMinimaxKey()) return "minimax";
     if (cfg().ttsCustomBaseUrl.trim()) return "custom";
     return "system";
   };
 
-  const effectiveTtsChannel = (): "mimo" | "openai" | "custom" | "system" => {
+  const effectiveTtsChannel = (): "mimo" | "minimax" | "openai" | "custom" | "system" => {
     const source = cfg().ttsSource;
     return source === "auto" ? resolvedAutoTtsChannel() : source;
   };
 
-  const defaultVoiceForChannel = (ch: "mimo" | "openai" | "custom" | "system"): string => {
+  const defaultVoiceForChannel = (ch: "mimo" | "minimax" | "openai" | "custom" | "system"): string => {
+    if (ch === "minimax") return MINIMAX_TTS_VOICES[0].id;
     if (ch === "mimo") return MIMO_TTS_DEFAULT_VOICE_ID;
     if (ch === "openai" || ch === "custom") return OPENAI_TTS_DEFAULT_VOICE_ID;
     return "";
   };
 
-  const presetChannel = (): "mimo" | "openai" | "custom" => {
+  const presetChannel = (): "mimo" | "minimax" | "openai" | "custom" => {
     const ch = effectiveTtsChannel();
-    return ch === "mimo" ? "mimo" : ch === "openai" ? "openai" : "custom";
+    return ch === "system" ? "custom" : ch;
   };
 
   const isPresetForOtherChannel = (voiceId: string): boolean => {
@@ -93,6 +100,8 @@ export function CascadedTtsSlot(props: {
       case "auto":
       case "system":
         return true;
+      case "minimax":
+        return hasMinimaxKey();
       case "mimo":
         return hasMimoKey();
       case "openai":
@@ -194,6 +203,9 @@ export function CascadedTtsSlot(props: {
       </If>
       <If when={cfg().ttsSource === "mimo" && !hasMimoKey()}>
         <Text class="text-warning text-xs">{t("cascadedTtsMissingMimoKey")}</Text>
+      </If>
+      <If when={cfg().ttsSource === "minimax" && !hasMinimaxKey()}>
+        <Text class="text-warning text-xs">{t("cascadedTtsMissingMinimaxKey")}</Text>
       </If>
       <If when={cfg().ttsSource === "openai" && !hasOpenAiKey()}>
         <Text class="text-warning text-xs">{t("cascadedTtsMissingOpenaiKey")}</Text>

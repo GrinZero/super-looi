@@ -148,6 +148,35 @@ test("AsrBackend local error parsing and cloud multipart upload with error stage
   });
 });
 
+test("MiniMax TTS uses the selected region's model key and saved voice, including provider errors on HTTP 200", async () => {
+  const vault = makeVault({ model: JSON.stringify({
+    active: { providerId: "minimax" },
+    credentials: {
+      "minimax-cn": { type: "api_key", key: "domestic" },
+      minimax: { type: "api_key", key: "international" },
+    },
+  }) });
+  const credentials = new VoiceCredentialStore(vault);
+  credentials.setCascadedConfig({ ttsSource: "minimax", ttsVoiceId: "Chinese (Mandarin)_Gentleman" });
+  let rejected = false;
+  const backend = new TtsBackend({
+    audio: makeAudioHarness().audio, vault, credentials, config: () => credentials.cascadedConfig,
+    fetch: async (url, init) => {
+      assert.equal(url, "https://api.minimax.io/v1/t2a_v2");
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer international");
+      assert.equal(JSON.parse(String(init?.body)).voice_setting.voice_id, credentials.cascadedConfig.ttsVoiceId);
+      return Response.json(rejected ? { base_resp: { status_code: 1004, status_msg: "login fail" } } : {
+        base_resp: { status_code: 0 }, data: { audio: Buffer.from(makeWav(24000, 240)).toString("hex") },
+      });
+    },
+  });
+  const options = { lang: "zh-CN", signal: new AbortController().signal, onPcmChunk: (pcm: Uint8Array) => { assert.equal(pcm.length, 480); } };
+  await backend.synthesizeChunk("你好", backend.resolveTarget(), options);
+  rejected = true;
+  await assert.rejects(() => backend.synthesizeChunk("你好", backend.resolveTarget(), options),
+    (err: unknown) => err instanceof CascadedStageError && err.stage === "tts.minimax" && err.code === "1004" && err.message === "login fail");
+});
+
 test("TtsBackend MiMo WAV header stripping + resampling, OpenAI PCM streaming, and no silent fallback", async () => {
   const h = makeAudioHarness();
   await withMockServer(async (req, res) => {

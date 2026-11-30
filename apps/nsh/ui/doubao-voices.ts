@@ -1,3 +1,4 @@
+import { MINIMAX_TTS_VOICES } from "../runtime/voice/minimax-voices";
 import type { MessageKey } from "../i18n";
 import { MOSS_DEFAULT_VOICE_ID } from "../voice-defaults";
 export { MOSS_DEFAULT_VOICE_ID };
@@ -132,12 +133,15 @@ export const OPENAI_TTS_VOICES: ReadonlyArray<{
   { id: "verse", name: "voiceNameVerse", group: "voiceMorePresets" },
 ];
 
-export function cascadedTtsPresets(channel: "mimo" | "openai" | "custom") {
+const minimaxPresets = MINIMAX_TTS_VOICES.map((voice) => ({ ...voice, group: "voiceRecommendedPresets" as const }));
+
+export function cascadedTtsPresets(channel: "mimo" | "minimax" | "openai" | "custom") {
+  if (channel === "minimax") return minimaxPresets;
   if (channel === "mimo") return MIMO_TTS_VOICES;
   return OPENAI_TTS_VOICES;
 }
 
-export function cascadedTtsPreset(channel: "mimo" | "openai" | "custom", voiceId: string) {
+export function cascadedTtsPreset(channel: "mimo" | "minimax" | "openai" | "custom", voiceId: string) {
   return cascadedTtsPresets(channel).find((v) => v.id === voiceId);
 }
 
@@ -158,13 +162,14 @@ export function voicePresetsForProvider(providerId: string) {
 export function voicePresetForProvider(
   providerId: string,
   voiceId: string,
-  cascadedChannel?: "mimo" | "openai" | "custom",
+  cascadedChannel?: "mimo" | "minimax" | "openai" | "custom",
 ) {
   if (providerId === "moss") return mossVoicePreset(voiceId);
   if (providerId === "openai") return openaiVoicePreset(voiceId);
   if (providerId === "cascaded") {
     if (cascadedChannel) return cascadedTtsPreset(cascadedChannel, voiceId);
     return (
+      minimaxPresets.find((v) => v.id === voiceId) ??
       MIMO_TTS_VOICES.find((v) => v.id === voiceId) ??
       OPENAI_TTS_VOICES.find((v) => v.id === voiceId)
     );

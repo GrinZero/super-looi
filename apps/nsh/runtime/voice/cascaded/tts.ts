@@ -1,3 +1,4 @@
+import { MINIMAX_TTS_VOICES } from "../minimax-voices.js";
 import { Buffer } from "node:buffer";
 import { resolveProviderBaseUrl } from "@super-looi/runtime/agent/llm-providers";
 import type { Vault } from "../../vault.js";
@@ -8,8 +9,8 @@ import { createTrailingSilencePcm24k, parseWavToPcm24k, resamplePcm16LeMono, SHO
 
 export { createTrailingSilencePcm24k, parseWavToPcm24k, resamplePcm16LeMono, SHORT_REPLY_MIN_MS, TtsSynthesisQueue };
 
-export type TtsStage = "tts.mimo" | "tts.openai" | "tts.custom" | "tts.system";
-export type ResolvedTtsChannel = "mimo" | "openai" | "custom" | "system";
+export type TtsStage = "tts.mimo" | "tts.minimax" | "tts.openai" | "tts.custom" | "tts.system";
+export type ResolvedTtsChannel = "mimo" | "minimax" | "openai" | "custom" | "system";
 
 export interface TtsBackendOptions {
   readonly audio: VoiceAudioPort;
@@ -69,7 +70,7 @@ function extractHttpErrorMeta(bodyText: string, status: number): { code: string;
   return { code: `HTTP_${status}`, message: `TTS request failed with HTTP ${status}` };
 }
 
-function resolveMiMoCredential(vault: Vault): { baseUrl: string; apiKey: string } | undefined {
+function resolveModelCredential(vault: Vault, providerIds: readonly string[]): { baseUrl: string; apiKey: string } | undefined {
   try {
     const modelVault = JSON.parse(vault.get("model") || "{}") as {
       active?: { providerId?: string };
@@ -77,14 +78,14 @@ function resolveMiMoCredential(vault: Vault): { baseUrl: string; apiKey: string 
     };
     const creds = modelVault.credentials ?? {};
     const orderedIds =
-      modelVault.active?.providerId && MIMO_PROVIDER_IDS.includes(modelVault.active.providerId as (typeof MIMO_PROVIDER_IDS)[number])
-        ? [modelVault.active.providerId, ...MIMO_PROVIDER_IDS.filter((id) => id !== modelVault.active?.providerId)]
-        : [...MIMO_PROVIDER_IDS];
+      modelVault.active?.providerId && providerIds.includes(modelVault.active.providerId)
+        ? [modelVault.active.providerId, ...providerIds.filter((id) => id !== modelVault.active?.providerId)]
+        : providerIds;
     for (const providerId of orderedIds) {
       const cred = creds[providerId];
       if (cred?.type === "api_key" && typeof cred.key === "string" && cred.key.trim()) {
         return {
-          baseUrl: resolveProviderBaseUrl(providerId) ?? "https://api.xiaomimimo.com/v1",
+          baseUrl: resolveProviderBaseUrl(providerId)!,
           apiKey: cred.key.trim(),
         };
       }
@@ -117,7 +118,9 @@ export class TtsBackend {
   resolveTarget(): ResolvedTtsTarget {
     const cfg = this.options.config();
     const voiceId = cfg.ttsVoiceId.trim();
-    const mimo = resolveMiMoCredential(this.options.vault);
+    const mimo = resolveModelCredential(this.options.vault, MIMO_PROVIDER_IDS);
+    const minimax = resolveModelCredential(this.options.vault, ["minimax-cn", "minimax"]);
+    const isMiniMaxPreset = MINIMAX_TTS_VOICES.some((voice) => voice.id === voiceId);
     const openaiKey = this.options.credentials.resolveApiKey("openai").trim();
     const customUrl = cfg.ttsCustomBaseUrl.trim();
 
@@ -127,7 +130,7 @@ export class TtsBackend {
           code: "ERR_MIMO_TTS_UNCONFIGURED",
         });
       }
-      const effectiveVoice = OPENAI_PRESET_IDS.has(voiceId) ? "mimo_default" : voiceId || "mimo_default";
+      const effectiveVoice = isMiniMaxPreset || OPENAI_PRESET_IDS.has(voiceId) ? "mimo_default" : voiceId || "mimo_default";
       return {
         channel: "mimo",
         stage: "tts.mimo",
@@ -139,13 +142,31 @@ export class TtsBackend {
       };
     };
 
+    const buildMiniMax = (): ResolvedTtsTarget => {
+      if (!minimax) {
+        throw new CascadedStageError("tts.minimax", "MiniMax API key is not configured", {
+          code: "ERR_MINIMAX_TTS_UNCONFIGURED",
+        });
+      }
+      return {
+        channel: "minimax",
+        stage: "tts.minimax",
+        canDuck: true,
+        baseUrl: new URL(minimax.baseUrl).origin,
+        apiKey: minimax.apiKey,
+        model: "speech-2.8-turbo",
+        voiceId: !voiceId || MIMO_PRESET_IDS.has(voiceId) || OPENAI_PRESET_IDS.has(voiceId)
+          ? MINIMAX_TTS_VOICES[0].id : voiceId,
+      };
+    };
+
     const buildOpenAi = (): ResolvedTtsTarget => {
       if (!openaiKey) {
         throw new CascadedStageError("tts.openai", "OpenAI TTS API key is not configured", {
           code: "ERR_OPENAI_TTS_UNCONFIGURED",
         });
       }
-      const effectiveVoice = MIMO_PRESET_IDS.has(voiceId) ? "alloy" : voiceId || "alloy";
+      const effectiveVoice = isMiniMaxPreset || MIMO_PRESET_IDS.has(voiceId) ? "alloy" : voiceId || "alloy";
       return {
         channel: "openai",
         stage: "tts.openai",
@@ -170,7 +191,7 @@ export class TtsBackend {
         baseUrl: customUrl,
         apiKey: cfg.ttsCustomApiKey.trim(),
         model: cfg.ttsCustomModel.trim() || "tts-1",
-        voiceId: voiceId || "alloy",
+        voiceId: isMiniMaxPreset ? "alloy" : voiceId || "alloy",
       };
     };
 
@@ -186,12 +207,14 @@ export class TtsBackend {
 
     switch (cfg.ttsSource) {
       case "mimo": return buildMimo();
+      case "minimax": return buildMiniMax();
       case "openai": return buildOpenAi();
       case "custom": return buildCustom();
       case "system": return buildSystem();
       case "auto":
         if (mimo) return buildMimo();
         if (openaiKey) return buildOpenAi();
+        if (minimax) return buildMiniMax();
         if (customUrl) return buildCustom();
         return buildSystem();
     }
@@ -237,11 +260,55 @@ export class TtsBackend {
     if (options.signal.aborted) {
       throw new CascadedStageError(target.stage, "TTS aborted", { code: "ERR_TTS_ABORTED" });
     }
+    if (target.channel === "minimax") return this.synthesizeMiniMax(text, target, options);
     if (target.channel === "mimo") return this.synthesizeMiMo(text, target, options);
     if (target.channel === "openai" || target.channel === "custom") {
       return this.synthesizeOpenAiCompatible(text, target, options);
     }
     return this.synthesizeSystem(text, options);
+  }
+
+  private async synthesizeMiniMax(
+    text: string,
+    target: ResolvedTtsTarget,
+    options: { readonly signal: AbortSignal; readonly onPcmChunk: (pcm24k: Uint8Array) => void },
+  ): Promise<void> {
+    const response = await this.performFetch(target.stage, `${target.baseUrl}/v1/t2a_v2`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${target.apiKey}` },
+      body: JSON.stringify({
+        model: target.model,
+        text,
+        voice_setting: { voice_id: target.voiceId },
+        audio_setting: { format: "wav", sample_rate: 24000, channel: 1 },
+        output_format: "hex",
+      }),
+      signal: options.signal,
+    }, target.apiKey);
+    let raw: string;
+    try {
+      raw = await response.text();
+    } catch (error) {
+      this.throwStreamError(target.stage, error, options.signal, target.apiKey);
+    }
+    let payload: { base_resp?: { status_code: number; status_msg: string }; data?: { audio?: string } };
+    try {
+      payload = JSON.parse(raw);
+    } catch (cause) {
+      throw new CascadedStageError(target.stage, this.redact(raw || "MiniMax returned an empty response", target.apiKey), {
+        code: response.ok ? "ERR_INVALID_TTS_RESPONSE" : `HTTP_${response.status}`, statusCode: response.status, cause,
+      });
+    }
+    const status = payload?.base_resp;
+    if (!response.ok || (status && status.status_code !== 0)) {
+      const error = extractHttpErrorMeta(raw, response.status);
+      throw new CascadedStageError(target.stage, this.redact(status?.status_msg || error.message, target.apiKey), {
+        code: status ? String(status.status_code) : error.code, statusCode: response.status,
+      });
+    }
+    const hex = payload?.data?.audio;
+    if (!hex) throw new CascadedStageError(target.stage, "MiniMax response missing audio", { code: "ERR_INVALID_TTS_RESPONSE", statusCode: response.status });
+    options.onPcmChunk(parseWavToPcm24k(Buffer.from(hex, "hex"), target.stage));
   }
 
   private async synthesizeMiMo(

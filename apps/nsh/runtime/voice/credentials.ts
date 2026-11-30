@@ -2,7 +2,7 @@ import type { Vault } from "../vault.js";
 import { MOSS_DEFAULT_VOICE_ID } from "../../voice-defaults.js";
 
 export type CascadedAsrMode = "local" | "cloud";
-export type CascadedTtsSource = "auto" | "mimo" | "openai" | "custom" | "system";
+export type CascadedTtsSource = "auto" | "mimo" | "minimax" | "openai" | "custom" | "system";
 export type CascadedPausePreset = "fast" | "balanced" | "patient";
 
 export interface CascadedLlmOverride {
@@ -53,7 +53,7 @@ export interface VoiceConfigurationSnapshot {
 }
 
 const VALID_ASR_MODES = new Set<CascadedAsrMode>(["local", "cloud"]);
-const VALID_TTS_SOURCES = new Set<CascadedTtsSource>(["auto", "mimo", "openai", "custom", "system"]);
+const VALID_TTS_SOURCES = new Set<CascadedTtsSource>(["auto", "mimo", "minimax", "openai", "custom", "system"]);
 const VALID_PAUSE_PRESETS = new Set<CascadedPausePreset>(["fast", "balanced", "patient"]);
 const MIMO_MODEL_PROVIDERS = [
   "xiaomi",
@@ -409,6 +409,8 @@ export class VoiceCredentialStore {
       case "auto":
       case "system":
         return true;
+      case "minimax":
+        return ["minimax-cn", "minimax"].some((id) => Boolean(this.resolveModelVaultKey(id)));
       case "mimo":
         return MIMO_MODEL_PROVIDERS.some((id) => Boolean(this.resolveModelVaultKey(id)));
       case "openai":
