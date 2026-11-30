@@ -6,7 +6,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -67,10 +67,16 @@ struct CascadedConfigInput {
     zipformer_dir: Option<String>,
 }
 
+type GateSettingsState = (gate::GateConfig, bool, Option<PathBuf>, u64);
+
 struct GateWorker {
     stop: Arc<AtomicBool>,
-    settings: Arc<Mutex<(gate::GateConfig, bool, Option<PathBuf>, u64)>>,
+    cfg_ver: Arc<AtomicU64>,
+    settings: Arc<Mutex<GateSettingsState>>,
 }
+
+type StreamingFactory =
+    Box<dyn FnMut(&Path, Arc<Mutex<SharedAudio>>) -> Option<asr::StreamingAsrRunner> + Send>;
 
 impl GateWorker {
     fn start(
@@ -78,54 +84,80 @@ impl GateWorker {
         trial_dir: PathBuf,
         initial: CascadedSettings,
     ) -> Result<Self, String> {
+        let (neural_gate, init_degraded) =
+            gate::mobile::build_gate(initial.gate.clone(), Some(&trial_dir));
+        let streaming_factory: StreamingFactory = Box::new(|dir, sink| {
+            asr::StreamingAsrRunner::start(dir, move |p| {
+                if let Ok(sh) = sink.lock()
+                    && let Ok(mut b) = sh.lock()
+                {
+                    b.push_cascaded_event(CascadedAudioEvent::streaming_partial(
+                        p.text,
+                        p.is_endpoint,
+                    ));
+                }
+            })
+            .ok()
+        });
+        Self::with_runner(
+            active_shared,
+            initial,
+            neural_gate,
+            init_degraded,
+            streaming_factory,
+        )
+    }
+
+    fn with_runner(
+        active_shared: Arc<Mutex<SharedAudio>>,
+        initial: CascadedSettings,
+        mut neural_gate: gate::NeuralGate,
+        init_degraded: Option<(String, String)>,
+        mut streaming_factory: StreamingFactory,
+    ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let cfg_ver = Arc::new(AtomicU64::new(1));
         let settings = Arc::new(Mutex::new((
             initial.gate.clone(),
             initial.streaming_enabled,
             initial.zipformer_dir.clone(),
             1u64,
         )));
-        let (stopping, cfg_ref) = (stop.clone(), settings.clone());
+        let (stopping, ver_ref, cfg_ref) = (stop.clone(), cfg_ver.clone(), settings.clone());
         std::thread::Builder::new()
             .name("looi-gate".into())
             .spawn(move || {
-                let (mut neural_gate, init_degraded) =
-                    gate::mobile::build_gate(initial.gate, Some(&trial_dir));
                 if let Some((stage, reason)) = init_degraded
                     && let Ok(shared) = active_shared.lock()
                     && let Ok(mut buf) = shared.lock()
                 {
                     buf.push_cascaded_event(CascadedAudioEvent::gate_degraded(stage, reason));
                 }
-                let mut seen_epoch = u64::MAX;
+                let mut seen_epoch = active_shared
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.lock().ok().map(|b| b.gate_epoch))
+                    .unwrap_or(0);
                 let mut seen_cfg_ver = 0u64;
+                let mut seen_streaming_cfg: (bool, Option<PathBuf>) = (false, None);
                 let mut streaming: Option<asr::StreamingAsrRunner> = None;
+                let (mut mic_sum_sq, mut mic_count, mut mic_zero_emitted) = (0.0f64, 0usize, false);
                 while !stopping.load(Ordering::Acquire) {
                     if let Ok(g) = cfg_ref.lock()
                         && g.3 != seen_cfg_ver
                     {
                         seen_cfg_ver = g.3;
                         neural_gate.update_config(g.0.clone());
-                        streaming = if g.1 {
-                            g.2.as_deref().and_then(|dir| {
-                                let sink = active_shared.clone();
-                                asr::StreamingAsrRunner::start(dir, move |p| {
-                                    if let Ok(sh) = sink.lock()
-                                        && let Ok(mut b) = sh.lock()
-                                    {
-                                        b.push_cascaded_event(
-                                            CascadedAudioEvent::streaming_partial(
-                                                p.text,
-                                                p.is_endpoint,
-                                            ),
-                                        );
-                                    }
-                                })
-                                .ok()
-                            })
-                        } else {
-                            None
-                        };
+                        let next_streaming = (g.1, g.2.clone());
+                        if next_streaming != seen_streaming_cfg {
+                            seen_streaming_cfg = next_streaming;
+                            streaming = if g.1 {
+                                g.2.as_deref()
+                                    .and_then(|dir| streaming_factory(dir, active_shared.clone()))
+                            } else {
+                                None
+                            };
+                        }
                     }
                     let shared = match active_shared.lock() {
                         Ok(s) => s.clone(),
@@ -133,7 +165,11 @@ impl GateWorker {
                     };
                     let (epoch, chunks, ai_speaking) = {
                         let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
-                        while state.gate_queue.is_empty() && !stopping.load(Ordering::Acquire) {
+                        while state.gate_queue.is_empty()
+                            && state.gate_epoch == seen_epoch
+                            && ver_ref.load(Ordering::Acquire) == seen_cfg_ver
+                            && !stopping.load(Ordering::Acquire)
+                        {
                             let sig = state.gate_notify.clone();
                             state = sig.wait(state).unwrap_or_else(|e| e.into_inner());
                         }
@@ -150,13 +186,50 @@ impl GateWorker {
                     }
                     if epoch != seen_epoch {
                         neural_gate.reset();
+                        if let Some(runner) = &streaming {
+                            runner.reset();
+                        }
+                        mic_sum_sq = 0.0;
+                        mic_count = 0;
+                        if !mic_zero_emitted {
+                            if let Ok(mut state) = shared.lock() {
+                                state.push_cascaded_event(CascadedAudioEvent::mic_level(0.0));
+                            }
+                            mic_zero_emitted = true;
+                        }
                         seen_epoch = epoch;
                     }
                     for chunk in chunks {
-                        if let Some(runner) = &streaming {
-                            runner.push_pcm16(&chunk);
+                        mic_zero_emitted = false;
+                        for pair in chunk.as_chunks::<2>().0 {
+                            let s = i16::from_le_bytes(*pair);
+                            let f = f64::from(s) / 32768.0;
+                            mic_sum_sq += f * f;
+                            mic_count += 1;
+                            if mic_count >= 640 {
+                                let level = ((mic_sum_sq / mic_count as f64).sqrt() * 3.2).min(1.0);
+                                mic_sum_sq = 0.0;
+                                mic_count = 0;
+                                if let Ok(mut state) = shared.lock() {
+                                    state.push_cascaded_event(CascadedAudioEvent::mic_level(level));
+                                }
+                            }
                         }
-                        for ev in neural_gate.process_pcm16(&chunk, ai_speaking) {
+                        let outputs = neural_gate.step_chunk_with_streaming(
+                            &chunk,
+                            ai_speaking,
+                            |stream_ev| {
+                                if let Some(runner) = &streaming {
+                                    match stream_ev {
+                                        gate::GateStreamEvent::Reset => runner.reset(),
+                                        gate::GateStreamEvent::Pcm16(samples) => {
+                                            runner.push_i16(samples);
+                                        }
+                                    }
+                                }
+                            },
+                        );
+                        for ev in outputs {
                             let mapped = match ev {
                                 gate::GateOutput::SpeechStart { duration_ms, rms } => {
                                     CascadedAudioEvent::speech_start(duration_ms, rms)
@@ -178,7 +251,11 @@ impl GateWorker {
                 }
             })
             .map_err(|_| "gate.init:ERR_THREAD_SPAWN:Cannot start neural gate worker")?;
-        Ok(Self { stop, settings })
+        Ok(Self {
+            stop,
+            cfg_ver,
+            settings,
+        })
     }
 
     fn update(&self, next: &CascadedSettings) {
@@ -187,6 +264,7 @@ impl GateWorker {
             g.1 = next.streaming_enabled;
             g.2 = next.zipformer_dir.clone();
             g.3 = g.3.wrapping_add(1);
+            self.cfg_ver.store(g.3, Ordering::Release);
         }
     }
 
@@ -348,11 +426,15 @@ impl AudioBuffers {
             return;
         }
         if self.muted || self.captured_samples < self.suppress_until_sample {
+            let had_gate = !self.gate_queue.is_empty();
             self.partial.clear();
             self.kws_queue.clear();
             self.gate_queue.clear();
             self.kws_epoch = self.kws_epoch.wrapping_add(1);
             self.gate_epoch = self.gate_epoch.wrapping_add(1);
+            if had_gate {
+                self.gate_notify.notify_one();
+            }
             self.captured_samples += (bytes.len() / 2) as u64;
             return;
         }
@@ -450,6 +532,13 @@ pub struct CascadedAudioEvent {
 }
 
 impl CascadedAudioEvent {
+    fn mic_level(rms: f64) -> Self {
+        Self {
+            kind: "mic_level".into(),
+            rms,
+            ..Default::default()
+        }
+    }
     fn speech_start(duration_ms: u32, rms: f64) -> Self {
         Self {
             kind: "speech_start".into(),
@@ -808,6 +897,11 @@ impl VoiceAudio {
             .map_err(|_| asr::asr_error("ERR_THREAD_CANCELLED", "Local ASR task cancelled"))?
     }
 
+    /// Preload the local SenseVoice recognizer in the background if a model directory is set.
+    pub fn prewarm_local_asr(&self) {
+        self.sense_voice.prewarm();
+    }
+
     /// Speak text using the platform system TTS engine, emitting progress and completion events.
     pub fn speak_system_tts(
         &mut self,
@@ -851,6 +945,24 @@ impl VoiceAudio {
         self.downloader.delete_model_dir(&virtual_dir)
     }
 
+    /// Queue a non-interruptible audio cue without counting toward `queued_playback_ms` or capture suppression.
+    pub fn enqueue_cue(&mut self, pcm: Vec<u8>, sample_rate: u32) -> Result<(), String> {
+        let cue_samples = pcm.len() / 2;
+        {
+            let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            state.cue_pending_samples += cue_samples;
+            state.cue_queued_samples += cue_samples;
+        }
+        let result = self.enqueue(pcm, sample_rate);
+        if result.is_err()
+            && let Ok(mut state) = self.shared.lock()
+        {
+            state.cue_pending_samples = state.cue_pending_samples.saturating_sub(cue_samples);
+            state.cue_queued_samples = state.cue_queued_samples.saturating_sub(cue_samples);
+        }
+        result
+    }
+
     /// A short two-note cue through the existing 24 kHz output stream.
     pub fn play_ready_cue(&mut self) -> Result<(), String> {
         let mut pcm = Vec::with_capacity(2880 * 2);
@@ -869,17 +981,8 @@ impl VoiceAudio {
             state.suppress_until_sample = state.captured_samples + 3200;
             state.capture.clear();
             state.partial.clear();
-            state.cue_pending_samples += 2880;
-            state.cue_queued_samples += 2880;
         }
-        let result = self.enqueue(pcm, 24000);
-        if result.is_err() {
-            if let Ok(mut state) = self.shared.lock() {
-                state.cue_pending_samples = state.cue_pending_samples.saturating_sub(2880);
-                state.cue_queued_samples = state.cue_queued_samples.saturating_sub(2880);
-            }
-        }
-        result
+        self.enqueue_cue(pcm, 24000)
     }
 
     /// Tactile magnetic snap / undock cue through the 24 kHz output stream with KWS echo suppression.
@@ -932,17 +1035,8 @@ impl VoiceAudio {
                 state.kws_queue.clear();
                 state.kws_epoch = state.kws_epoch.wrapping_add(1);
             }
-            state.cue_pending_samples += total_samples;
-            state.cue_queued_samples += total_samples;
         }
-        let result = self.enqueue(pcm, 24000);
-        if result.is_err() {
-            if let Ok(mut state) = self.shared.lock() {
-                state.cue_pending_samples = state.cue_pending_samples.saturating_sub(total_samples);
-                state.cue_queued_samples = state.cue_queued_samples.saturating_sub(total_samples);
-            }
-        }
-        result
+        self.enqueue_cue(pcm, 24000)
     }
 
     /// Suppress capture and discard already queued microphone packets.
@@ -952,6 +1046,14 @@ impl VoiceAudio {
             buffers.capture.clear();
             buffers.captured_samples += (buffers.partial.len() / 2) as u64;
             buffers.partial.clear();
+            if muted {
+                buffers.kws_queue.clear();
+                buffers.gate_queue.clear();
+                buffers.kws_epoch = buffers.kws_epoch.wrapping_add(1);
+                buffers.gate_epoch = buffers.gate_epoch.wrapping_add(1);
+                buffers.kws_notify.notify_one();
+                buffers.gate_notify.notify_one();
+            }
         }
     }
 
@@ -1453,5 +1555,235 @@ mod tests {
             .delete_model_dir("/home/voice-models/sensevoice".into())
             .unwrap();
         assert!(!stage_dir.exists());
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn enqueue_cue_accounting_and_rollback_and_prewarm_local_asr() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        let shared = Arc::new(Mutex::new(AudioBuffers::default()));
+        let mut audio = test_audio(shared.clone(), false);
+        assert!(audio.enqueue_cue(vec![0u8; 4800], 24000).is_err());
+        {
+            let buf = shared.lock().unwrap();
+            assert_eq!(buf.cue_pending_samples, 0);
+            assert_eq!(buf.cue_queued_samples, 0);
+        }
+
+        audio.native = Some(platform::Audio);
+        audio.enqueue_cue(vec![0u8; 4800], 24000).unwrap();
+        assert_eq!(audio.status().queued_playback_ms, 0.0);
+        {
+            let buf = shared.lock().unwrap();
+            assert_eq!(buf.pending_samples, 2400);
+            assert_eq!(buf.cue_pending_samples, 2400);
+            assert_eq!(buf.cue_queued_samples, 2400);
+            assert_eq!(buf.suppress_until_sample, 0);
+            assert!(buf.pending_samples <= buf.cue_pending_samples);
+        }
+
+        assert!(audio.enqueue_cue(vec![0u8; 4800], 16000).is_err());
+        {
+            let buf = shared.lock().unwrap();
+            assert_eq!(buf.cue_pending_samples, 2400);
+            assert_eq!(buf.cue_queued_samples, 2400);
+        }
+
+        let loads = Arc::new(AtomicUsize::new(0));
+        let loads_c = loads.clone();
+        struct OkAsr;
+        impl asr::SenseVoiceBackend for OkAsr {
+            fn decode(&mut self, _: u32, _: &[f32]) -> Result<String, String> {
+                Ok("ok".into())
+            }
+        }
+        audio.sense_voice = Arc::new(asr::SenseVoiceRunner::with_loader(
+            Duration::from_secs(1),
+            Arc::new(move |_| {
+                loads_c.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(OkAsr))
+            }),
+        ));
+        audio
+            .set_cascaded_config(r#"{"senseVoiceDir":"/tmp/sv-prewarm"}"#.into())
+            .unwrap();
+        audio.prewarm_local_asr();
+        for _ in 0..40 {
+            if audio.sense_voice.is_loaded() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(audio.sense_voice.is_loaded());
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn gate_worker_emits_mic_level_and_isolates_streaming_asr() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        struct TestVad;
+        impl gate::VadBackend for TestVad {
+            fn speech_prob(&mut self, frame: &[f32]) -> Result<f32, String> {
+                let rms = (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
+                Ok(if rms > 0.05 { 0.9 } else { 0.05 })
+            }
+            fn reset(&mut self) {}
+        }
+        struct TestTurn;
+        impl gate::TurnBackend for TestTurn {
+            fn is_complete(&mut self, _: &[f32]) -> Result<bool, String> {
+                Ok(true)
+            }
+        }
+        struct MockStream {
+            samples_fed: Arc<AtomicUsize>,
+            resets: Arc<AtomicUsize>,
+        }
+        impl asr::StreamingBackend for MockStream {
+            fn accept_and_decode(
+                &mut self,
+                samples: &[f32],
+            ) -> Result<Option<asr::StreamingPartial>, String> {
+                self.samples_fed.fetch_add(samples.len(), Ordering::SeqCst);
+                Ok(None)
+            }
+            fn reset(&mut self) {
+                self.resets.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let shared = Arc::new(Mutex::new(AudioBuffers::default()));
+        shared
+            .lock()
+            .unwrap()
+            .switch_mode(CaptureMode::CascadedCall);
+        let active_shared = Arc::new(Mutex::new(shared.clone()));
+        let mut audio = test_audio(shared.clone(), true);
+        audio.active_shared = active_shared.clone();
+
+        let (fed, resets) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (fed_c, resets_c) = (fed.clone(), resets.clone());
+        let cfg = CascadedSettings {
+            gate: gate::GateConfig {
+                pause_preset: gate::PausePreset::Fast,
+                ..Default::default()
+            },
+            streaming_enabled: true,
+            zipformer_dir: Some(PathBuf::from("/tmp/zipformer")),
+        };
+        let neural_gate = gate::NeuralGate::new(
+            cfg.gate.clone(),
+            Some(Box::new(TestVad)),
+            Some(Box::new(TestTurn)),
+        );
+        let mut worker = GateWorker::with_runner(
+            active_shared,
+            cfg,
+            neural_gate,
+            None,
+            Box::new(move |_, _| {
+                Some(asr::StreamingAsrRunner::with_backend(
+                    Box::new(MockStream {
+                        samples_fed: fed_c.clone(),
+                        resets: resets_c.clone(),
+                    }),
+                    |_| {},
+                ))
+            }),
+        )
+        .unwrap();
+
+        let silence_320 = vec![0u8; 640];
+        {
+            let mut buf = shared.lock().unwrap();
+            buf.suppress_until_sample = 0;
+            buf.captured(&silence_320);
+            buf.captured(&silence_320);
+        }
+        for _ in 0..40 {
+            if !shared.lock().unwrap().cascaded_events.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let silent_evs = audio.drain_cascaded_events();
+        assert_eq!(silent_evs.len(), 1);
+        assert_eq!(silent_evs[0].kind, "mic_level");
+        assert_eq!(silent_evs[0].rms, 0.0);
+        assert_eq!(
+            fed.load(Ordering::SeqCst),
+            0,
+            "silence must not feed streaming"
+        );
+
+        let speech_512: Vec<u8> = 6000i16.to_le_bytes().repeat(512);
+        {
+            let mut buf = shared.lock().unwrap();
+            for _ in 0..4 {
+                buf.captured(&speech_512);
+            }
+        }
+        for _ in 0..40 {
+            if fed.load(Ordering::SeqCst) >= 4 * 512 && resets.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let speech_evs = audio.drain_cascaded_events();
+        assert!(
+            speech_evs
+                .iter()
+                .any(|e| e.kind == "mic_level" && e.rms > 0.5)
+        );
+        assert!(speech_evs.iter().any(|e| e.kind == "speech_start"));
+        assert!(fed.load(Ordering::SeqCst) >= 4 * 512);
+
+        let silence_512 = vec![0u8; 1024];
+        {
+            let mut buf = shared.lock().unwrap();
+            for _ in 0..8 {
+                buf.captured(&silence_512);
+            }
+        }
+        for _ in 0..40 {
+            if resets.load(Ordering::SeqCst) >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let end_evs = audio.drain_cascaded_events();
+        assert!(end_evs.iter().any(|e| e.kind == "utterance_wav"));
+        assert!(
+            resets.load(Ordering::SeqCst) >= 2,
+            "UtteranceWav must immediately reset streaming ASR"
+        );
+
+        audio.set_muted(true);
+        for _ in 0..40 {
+            let has_zero = shared
+                .lock()
+                .unwrap()
+                .cascaded_events
+                .iter()
+                .any(|e| e.kind == "mic_level" && e.rms == 0.0);
+            if has_zero {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mute_evs = audio.drain_cascaded_events();
+        assert_eq!(
+            mute_evs
+                .iter()
+                .filter(|e| e.kind == "mic_level" && e.rms == 0.0)
+                .count(),
+            1
+        );
+        worker.stop(&shared);
     }
 }

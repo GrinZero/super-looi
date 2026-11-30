@@ -68,15 +68,24 @@ impl WhisperMel {
     /// Shorter inputs are left-padded with zeros; longer inputs keep the trailing 8 seconds.
     pub fn compute(&self, samples: &[f32]) -> Vec<f32> {
         let mut padded = vec![0.0f32; MEL_WINDOW_SAMPLES];
+        let mut mel_spec = vec![0.0f32; N_MELS * N_FRAMES];
+        self.compute_into(samples, &mut padded, &mut mel_spec);
+        mel_spec
+    }
+
+    /// Compute `[1, 80, 800]` log-Mel features into caller-owned reusable buffers (`128_000` and `64_000` floats).
+    pub fn compute_into(&self, samples: &[f32], padded: &mut [f32], mel_spec: &mut [f32]) {
+        assert_eq!(padded.len(), MEL_WINDOW_SAMPLES);
+        assert_eq!(mel_spec.len(), N_MELS * N_FRAMES);
         if samples.len() >= MEL_WINDOW_SAMPLES {
             let start = samples.len() - MEL_WINDOW_SAMPLES;
             padded.copy_from_slice(&samples[start..]);
         } else {
             let offset = MEL_WINDOW_SAMPLES - samples.len();
+            padded[..offset].fill(0.0);
             padded[offset..].copy_from_slice(samples);
         }
 
-        let mut mel_spec = vec![0.0f32; N_MELS * N_FRAMES];
         let mut frame = [0.0f32; N_FFT];
         let mut power = [0.0f32; N_BINS];
 
@@ -100,16 +109,15 @@ impl WhisperMel {
         }
 
         let mut max_val = f32::NEG_INFINITY;
-        for &v in &mel_spec {
+        for &v in mel_spec.iter() {
             if v > max_val {
                 max_val = v;
             }
         }
         let floor = max_val - 8.0;
-        for v in &mut mel_spec {
+        for v in mel_spec.iter_mut() {
             *v = (v.max(floor) + 4.0) / 4.0;
         }
-        mel_spec
     }
 
     /// 400-point real-input power spectrum via 16x25 Cooley-Tukey decomposition.
@@ -259,7 +267,6 @@ fn build_slaney_mel_filterbank() -> Vec<f32> {
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(super) mod ort_mobile {
-    use super::WhisperMel;
     use std::{ffi::{CStr, c_char, c_void}, ptr, sync::OnceLock};
 
     const ORT_API_VERSION: u32 = 28;
@@ -331,23 +338,33 @@ pub(super) mod ort_mobile {
             Ok(val)
         }
     }
-    pub(crate) fn run_smart_turn(session: *mut c_void, mel: &WhisperMel, samples_16k: &[f32]) -> Result<bool, String> {
-        let ctx = ort()?;
-        let mut feat = mel.compute(samples_16k);
+    pub(crate) unsafe fn release_value(ctx: &OrtCtx, val: *mut c_void) {
+        if !val.is_null() {
+            unsafe {
+                let rel: unsafe extern "C" fn(*mut c_void) = api_fn(ctx.api, 96);
+                rel(val);
+            }
+        }
+    }
+    pub(crate) unsafe fn release_session(ctx: &OrtCtx, sess: *mut c_void) {
+        if !sess.is_null() {
+            unsafe {
+                let rel: unsafe extern "C" fn(*mut c_void) = api_fn(ctx.api, 95);
+                rel(sess);
+            }
+        }
+    }
+    pub(crate) unsafe fn run_session(
+        ctx: &OrtCtx,
+        session: *mut c_void,
+        in_names: &[*const c_char],
+        ins: &[*mut c_void],
+        out_names: &[*const c_char],
+        outs: &mut [*mut c_void],
+    ) -> Result<(), String> {
         unsafe {
-            let rel: unsafe extern "C" fn(*mut c_void) = api_fn(ctx.api, 96);
-            let in_t = tensor(ctx, &mut feat, &[1, 80, 800], 1)?;
-            let (in_n, out_n) = ([c"input_features".as_ptr()], [c"logits".as_ptr()]);
-            let mut out_t = [ptr::null_mut::<c_void>(); 1];
             let run: unsafe extern "C" fn(*mut c_void, *const c_void, *const *const c_char, *const *mut c_void, usize, *const *const c_char, usize, *mut *mut c_void) -> *mut c_void = api_fn(ctx.api, 9);
-            let res = check(ctx.api, run(session, ptr::null(), in_n.as_ptr(), &in_t, 1, out_n.as_ptr(), 1, out_t.as_mut_ptr()));
-            rel(in_t);
-            if let Err(e) = res { if !out_t[0].is_null() { rel(out_t[0]); } return Err(e); }
-            let gd: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> *mut c_void = api_fn(ctx.api, 51);
-            let mut p = ptr::null_mut();
-            let r = check(ctx.api, gd(out_t[0], &mut p));
-            let prob = if r.is_ok() && !p.is_null() { *(p as *const f32) } else { 0.0 };
-            rel(out_t[0]); r?; Ok(prob >= 0.5)
+            check(ctx.api, run(session, ptr::null(), in_names.as_ptr(), ins.as_ptr(), ins.len(), out_names.as_ptr(), outs.len(), outs.as_mut_ptr()))
         }
     }
 }
@@ -397,6 +414,13 @@ mod tests {
             (18..=30).contains(&best_bin),
             "expected 1 kHz peak near mel bin 24, got {best_bin}"
         );
+
+        let mut padded = vec![9.0f32; MEL_WINDOW_SAMPLES];
+        let mut reused = vec![9.0f32; N_MELS * N_FRAMES];
+        mel.compute_into(&sine, &mut padded, &mut reused);
+        assert_eq!(reused, spec_sine);
+        mel.compute_into(&silence, &mut padded, &mut reused);
+        assert_eq!(reused, spec_silence);
     }
 
     #[test]

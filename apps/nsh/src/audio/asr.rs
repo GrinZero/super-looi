@@ -8,6 +8,9 @@ use std::{
     time::Duration,
 };
 
+#[path = "asr_mobile.rs"]
+mod mobile;
+
 pub const SENSEVOICE_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 pub const MAX_STREAMING_FRAMES: usize = 50; // 1 second at 20 ms/frame
 
@@ -99,6 +102,7 @@ type SenseVoiceLoader = Arc<dyn Fn(&Path) -> Result<Box<dyn SenseVoiceBackend>, 
 
 enum SenseVoiceMsg {
     SetDir(Option<PathBuf>),
+    Prewarm,
     Transcribe { wav_or_pcm: Vec<u8>, sample_rate: u32, reply: mpsc::Sender<Result<String, String>> },
     Shutdown,
 }
@@ -132,6 +136,14 @@ impl SenseVoiceRunner {
         let (lock, cv) = &*self.queue;
         if let Ok(mut g) = lock.lock() {
             g.items.push_back(SenseVoiceMsg::SetDir(dir));
+            cv.notify_one();
+        }
+    }
+
+    pub fn prewarm(&self) {
+        let (lock, cv) = &*self.queue;
+        if let Ok(mut g) = lock.lock() {
+            g.items.push_back(SenseVoiceMsg::Prewarm);
             cv.notify_one();
         }
     }
@@ -175,6 +187,14 @@ impl SenseVoiceRunner {
             match msg {
                 SenseVoiceMsg::Shutdown => break,
                 SenseVoiceMsg::SetDir(next) => if next != dir { dir = next; loaded = None; },
+                SenseVoiceMsg::Prewarm => {
+                    if loaded.is_none() && let Some(d) = dir.as_deref()
+                        && let Ok(backend) = loader(d)
+                    {
+                        loaded = Some(backend);
+                    }
+                    if let Ok(mut g) = lock.lock() { g.loaded = loaded.is_some(); }
+                }
                 SenseVoiceMsg::Transcribe { wav_or_pcm, sample_rate, reply } => {
                     let res = (|| -> Result<String, String> {
                         let (rate, samples) = parse_wav_or_pcm16(&wav_or_pcm, sample_rate)?;
@@ -200,27 +220,33 @@ impl Drop for SenseVoiceRunner {
     }
 }
 /// Bounded 50-frame (1s) streaming queue that drops NEWEST incoming frames on overflow.
-pub struct BoundedFrameQueue { frames: VecDeque<Vec<f32>>, capacity: usize, dropped_newest: u64, stopped: bool }
+pub struct BoundedFrameQueue { frames: VecDeque<(u64, Vec<f32>)>, capacity: usize, dropped_newest: u64, stopped: bool, epoch: u64, pending_reset: bool }
 impl BoundedFrameQueue {
-    pub fn new(capacity: usize) -> Self { Self { frames: VecDeque::with_capacity(capacity), capacity, dropped_newest: 0, stopped: false } }
+    pub fn new(capacity: usize) -> Self { Self { frames: VecDeque::with_capacity(capacity), capacity, dropped_newest: 0, stopped: false, epoch: 0, pending_reset: false } }
     pub fn push_drop_newest(&mut self, frame: Vec<f32>) -> bool {
         if self.stopped || self.frames.len() >= self.capacity { self.dropped_newest += 1; return false; }
-        self.frames.push_back(frame); true
+        self.frames.push_back((self.epoch, frame)); true
     }
-    pub fn pop(&mut self) -> Option<Vec<f32>> { self.frames.pop_front() }
+    pub fn pop_tagged(&mut self) -> Option<(u64, Vec<f32>)> { self.frames.pop_front() }
+    fn reset(&mut self) -> u64 {
+        self.frames.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pending_reset = true;
+        self.epoch
+    }
     pub fn len(&self) -> usize { self.frames.len() }
     pub fn dropped_newest(&self) -> u64 { self.dropped_newest }
 }
 
 pub trait StreamingBackend: Send {
     fn accept_and_decode(&mut self, samples: &[f32]) -> Result<Option<StreamingPartial>, String>;
-    #[allow(dead_code)]
     fn reset(&mut self);
 }
 
 pub struct StreamingAsrRunner {
     queue: Arc<(Mutex<BoundedFrameQueue>, Condvar)>,
     dropped_counter: Arc<AtomicU64>,
+    reset_epoch: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -233,33 +259,49 @@ impl StreamingAsrRunner {
     pub fn with_backend(mut backend: Box<dyn StreamingBackend>, on_partial: impl Fn(StreamingPartial) + Send + Sync + 'static) -> Self {
         let pair = Arc::new((Mutex::new(BoundedFrameQueue::new(MAX_STREAMING_FRAMES)), Condvar::new()));
         let dropped_counter = Arc::new(AtomicU64::new(0));
+        let reset_epoch = Arc::new(AtomicU64::new(0));
         let running = Arc::new(AtomicBool::new(true));
-        let (wp, wd, wr) = (pair.clone(), dropped_counter.clone(), running.clone());
+        let (wp, wd, we, wr) = (pair.clone(), dropped_counter.clone(), reset_epoch.clone(), running.clone());
         let worker = thread::Builder::new()
             .name("looi-streaming-asr".into())
             .spawn(move || {
                 let (lock, cv) = &*wp;
                 while wr.load(Ordering::Acquire) {
-                    let frame = {
+                    let (need_reset, item) = {
                         let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        while g.len() == 0 && !g.stopped && wr.load(Ordering::Acquire) {
+                        while g.len() == 0 && !g.pending_reset && !g.stopped && wr.load(Ordering::Acquire) {
                             g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
                         }
                         if g.stopped || !wr.load(Ordering::Acquire) { break; }
-                        g.pop()
+                        let need_reset = std::mem::take(&mut g.pending_reset);
+                        (need_reset, g.pop_tagged())
                     };
-                    if let Some(frame) = frame {
-                        if let Ok(Some(partial)) = backend.accept_and_decode(&frame) { on_partial(partial); }
+                    if need_reset { backend.reset(); }
+                    if let Some((frame_epoch, frame)) = item {
+                        if frame_epoch == we.load(Ordering::Acquire)
+                            && let Ok(Some(partial)) = backend.accept_and_decode(&frame)
+                            && frame_epoch == we.load(Ordering::Acquire)
+                        {
+                            on_partial(partial);
+                        }
                         if let Ok(g) = lock.lock() { wd.store(g.dropped_newest(), Ordering::Release); }
                     }
                 }
             })
             .ok();
-        Self { queue: pair, dropped_counter, running, worker }
+        Self { queue: pair, dropped_counter, reset_epoch, running, worker }
     }
 
     pub fn push_pcm16(&self, bytes: &[u8]) -> bool {
         let Ok(samples) = pcm16_to_mono_f32(bytes, 1) else { return false };
+        self.push_samples(samples)
+    }
+
+    pub fn push_i16(&self, samples: &[i16]) -> bool {
+        self.push_samples(samples.iter().map(|&s| s as f32 / 32768.0).collect())
+    }
+
+    fn push_samples(&self, samples: Vec<f32>) -> bool {
         if samples.is_empty() { return false; }
         let (lock, cv) = &*self.queue;
         let Ok(mut g) = lock.lock() else { return false };
@@ -267,6 +309,15 @@ impl StreamingAsrRunner {
         self.dropped_counter.store(g.dropped_newest(), Ordering::Release);
         if ok { cv.notify_one(); }
         ok
+    }
+
+    pub fn reset(&self) {
+        let (lock, cv) = &*self.queue;
+        if let Ok(mut g) = lock.lock() {
+            let next = g.reset();
+            self.reset_epoch.store(next, Ordering::Release);
+            cv.notify_one();
+        }
     }
 
     pub fn dropped_newest(&self) -> u64 { self.dropped_counter.load(Ordering::Acquire) }
@@ -281,140 +332,6 @@ impl Drop for StreamingAsrRunner {
     }
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
-mod mobile {
-    use super::*;
-    use std::ffi::{CStr, CString, c_char, c_void};
-
-    #[repr(C)] #[derive(Clone, Copy)] struct FeatureConfig { sample_rate: i32, feature_dim: i32 }
-    #[repr(C)] #[derive(Clone, Copy)] struct Hr { dict_dir: *const c_char, lexicon: *const c_char, rule_fsts: *const c_char }
-    #[repr(C)] #[derive(Clone, Copy)] struct Transducer { encoder: *const c_char, decoder: *const c_char, joiner: *const c_char }
-    #[repr(C)] #[derive(Clone, Copy)] struct Single { model: *const c_char }
-    #[repr(C)] #[derive(Clone, Copy)] struct Dual { encoder: *const c_char, decoder: *const c_char }
-    #[repr(C)] #[derive(Clone, Copy)] struct Whisper { encoder: *const c_char, decoder: *const c_char, language: *const c_char, task: *const c_char, tail: i32, tok_ts: i32, seg_ts: i32 }
-    #[repr(C)] #[derive(Clone, Copy)] struct SenseVoice { model: *const c_char, language: *const c_char, use_itn: i32 }
-    #[repr(C)] #[derive(Clone, Copy)] struct Moonshine { pre: *const c_char, enc: *const c_char, uncached: *const c_char, cached: *const c_char, merged: *const c_char }
-    #[repr(C)] #[derive(Clone, Copy)] struct Canary { enc: *const c_char, dec: *const c_char, src: *const c_char, tgt: *const c_char, pnc: i32 }
-    #[repr(C)] #[derive(Clone, Copy)] struct FunasrNano { ea: *const c_char, llm: *const c_char, emb: *const c_char, tok: *const c_char, sp: *const c_char, up: *const c_char, mnt: i32, temp: f32, tp: f32, seed: i32, lang: *const c_char, itn: i32, hw: *const c_char }
-    #[repr(C)] #[derive(Clone, Copy)] struct Qwen3Asr { cf: *const c_char, enc: *const c_char, dec: *const c_char, tok: *const c_char, mtl: i32, mnt: i32, temp: f32, tp: f32, seed: i32, hw: *const c_char }
-    #[repr(C)] #[derive(Clone, Copy)] struct Cohere { enc: *const c_char, dec: *const c_char, lang: *const c_char, punct: i32, itn: i32 }
-    #[repr(C)] #[derive(Clone, Copy)] struct OfflineModelConfig { transducer: Transducer, paraformer: Single, nemo_ctc: Single, whisper: Whisper, tdnn: Single, tokens: *const c_char, num_threads: i32, debug: i32, provider: *const c_char, model_type: *const c_char, modeling_unit: *const c_char, bpe_vocab: *const c_char, telespeech_ctc: *const c_char, sense_voice: SenseVoice, moonshine: Moonshine, fire_red_asr: Dual, dolphin: Single, zipformer_ctc: Single, canary: Canary, wenet_ctc: Single, omnilingual: Single, medasr: Single, funasr_nano: FunasrNano, fire_red_asr_ctc: Single, qwen3_asr: Qwen3Asr, cohere_transcribe: Cohere }
-    #[repr(C)] #[derive(Clone, Copy)] struct OfflineLm { model: *const c_char, scale: f32 }
-    #[repr(C)] #[derive(Clone, Copy)] struct CtcFst { graph: *const c_char, max_active: i32 }
-    #[repr(C)] #[derive(Clone, Copy)] struct OfflineRecognizerConfig { feat_config: FeatureConfig, model_config: OfflineModelConfig, lm_config: OfflineLm, decoding_method: *const c_char, max_active_paths: i32, hotwords_file: *const c_char, hotwords_score: f32, rule_fsts: *const c_char, rule_fars: *const c_char, blank_penalty: f32, hr: Hr, ctc_fst_decoder_config: CtcFst }
-    #[repr(C)] #[derive(Clone, Copy)] struct OnlineModelConfig { transducer: Transducer, paraformer: Dual, zipformer2_ctc: Single, tokens: *const c_char, num_threads: i32, provider: *const c_char, debug: i32, model_type: *const c_char, modeling_unit: *const c_char, bpe_vocab: *const c_char, tokens_buf: *const c_char, tokens_buf_size: i32, nemo_ctc: Single, t_one_ctc: Single }
-    #[repr(C)] #[derive(Clone, Copy)] struct OnlineRecognizerConfig { feat_config: FeatureConfig, model_config: OnlineModelConfig, decoding_method: *const c_char, max_active_paths: i32, enable_endpoint: i32, r1: f32, r2: f32, r3: f32, hotwords_file: *const c_char, hotwords_score: f32, ctc_fst: CtcFst, rule_fsts: *const c_char, rule_fars: *const c_char, blank_penalty: f32, hotwords_buf: *const c_char, hotwords_buf_size: i32, hr: Hr }
-    #[repr(C)] struct AsrResult { text: *const c_char }
-    unsafe extern "C" {
-        fn SherpaOnnxCreateOfflineRecognizer(c: *const OfflineRecognizerConfig) -> *const c_void;
-        fn SherpaOnnxDestroyOfflineRecognizer(r: *const c_void);
-        fn SherpaOnnxCreateOfflineStream(r: *const c_void) -> *const c_void;
-        fn SherpaOnnxDestroyOfflineStream(s: *const c_void);
-        fn SherpaOnnxAcceptWaveformOffline(s: *const c_void, sr: i32, samples: *const f32, n: i32);
-        fn SherpaOnnxDecodeOfflineStream(r: *const c_void, s: *const c_void);
-        fn SherpaOnnxGetOfflineStreamResult(s: *const c_void) -> *const AsrResult;
-        fn SherpaOnnxDestroyOfflineRecognizerResult(r: *const AsrResult);
-        fn SherpaOnnxCreateOnlineRecognizer(c: *const OnlineRecognizerConfig) -> *const c_void;
-        fn SherpaOnnxDestroyOnlineRecognizer(r: *const c_void);
-        fn SherpaOnnxCreateOnlineStream(r: *const c_void) -> *const c_void;
-        fn SherpaOnnxDestroyOnlineStream(s: *const c_void);
-        fn SherpaOnnxOnlineStreamAcceptWaveform(s: *const c_void, sr: i32, samples: *const f32, n: i32);
-        fn SherpaOnnxIsOnlineStreamReady(r: *const c_void, s: *const c_void) -> i32;
-        fn SherpaOnnxDecodeOnlineStream(r: *const c_void, s: *const c_void);
-        fn SherpaOnnxGetOnlineStreamResult(r: *const c_void, s: *const c_void) -> *const AsrResult;
-        fn SherpaOnnxDestroyOnlineRecognizerResult(r: *const AsrResult);
-        fn SherpaOnnxOnlineStreamIsEndpoint(r: *const c_void, s: *const c_void) -> i32;
-        fn SherpaOnnxOnlineStreamReset(r: *const c_void, s: *const c_void);
-    }
-    fn c_path(p: &Path) -> Result<CString, String> {
-        if !p.is_file() { return Err(asr_error("ERR_MODEL_MISSING", format!("Missing file {}", p.display()))); }
-        CString::new(p.to_string_lossy().as_bytes()).map_err(|_| asr_error("ERR_MODEL_PATH", "Invalid model path"))
-    }
-    pub struct SherpaSenseVoice { recognizer: *const c_void }
-    unsafe impl Send for SherpaSenseVoice {}
-    impl Drop for SherpaSenseVoice { fn drop(&mut self) { unsafe { SherpaOnnxDestroyOfflineRecognizer(self.recognizer) }; } }
-    impl SenseVoiceBackend for SherpaSenseVoice {
-        fn decode(&mut self, sr: u32, samples: &[f32]) -> Result<String, String> {
-            unsafe {
-                let s = SherpaOnnxCreateOfflineStream(self.recognizer);
-                if s.is_null() { return Err(asr_error("ERR_STREAM_CREATE", "SherpaOnnxCreateOfflineStream failed")); }
-                SherpaOnnxAcceptWaveformOffline(s, sr as i32, samples.as_ptr(), samples.len() as i32);
-                SherpaOnnxDecodeOfflineStream(self.recognizer, s);
-                let r = SherpaOnnxGetOfflineStreamResult(s);
-                let txt = if !r.is_null() && !(*r).text.is_null() { CStr::from_ptr((*r).text).to_string_lossy().into_owned() } else { String::new() };
-                if !r.is_null() { SherpaOnnxDestroyOfflineRecognizerResult(r); }
-                SherpaOnnxDestroyOfflineStream(s);
-                Ok(txt)
-            }
-        }
-    }
-    pub fn load_sensevoice(dir: &Path) -> Result<Box<dyn SenseVoiceBackend>, String> {
-        let (model, tokens) = (c_path(&dir.join("model.int8.onnx"))?, c_path(&dir.join("tokens.txt"))?);
-        let mut cfg: OfflineRecognizerConfig = unsafe { std::mem::zeroed() };
-        cfg.feat_config = FeatureConfig { sample_rate: 16000, feature_dim: 80 };
-        cfg.model_config.sense_voice = SenseVoice { model: model.as_ptr(), language: c"auto".as_ptr(), use_itn: 1 };
-        cfg.model_config.tokens = tokens.as_ptr();
-        cfg.model_config.num_threads = 2;
-        cfg.model_config.provider = c"cpu".as_ptr();
-        cfg.decoding_method = c"greedy_search".as_ptr();
-        let recognizer = unsafe { SherpaOnnxCreateOfflineRecognizer(&cfg) };
-        if recognizer.is_null() { return Err(asr_error("ERR_INIT_FAILED", "Failed to load SenseVoiceSmall INT8")); }
-        Ok(Box::new(SherpaSenseVoice { recognizer }))
-    }
-    pub struct SherpaZipformer { recognizer: *const c_void, stream: *const c_void, last_text: String }
-    unsafe impl Send for SherpaZipformer {}
-    impl Drop for SherpaZipformer {
-        fn drop(&mut self) { unsafe { SherpaOnnxDestroyOnlineStream(self.stream); SherpaOnnxDestroyOnlineRecognizer(self.recognizer); } }
-    }
-    impl StreamingBackend for SherpaZipformer {
-        fn reset(&mut self) { self.last_text.clear(); unsafe { SherpaOnnxOnlineStreamReset(self.recognizer, self.stream) }; }
-        fn accept_and_decode(&mut self, samples: &[f32]) -> Result<Option<StreamingPartial>, String> {
-            unsafe {
-                SherpaOnnxOnlineStreamAcceptWaveform(self.stream, 16000, samples.as_ptr(), samples.len() as i32);
-                while SherpaOnnxIsOnlineStreamReady(self.recognizer, self.stream) != 0 { SherpaOnnxDecodeOnlineStream(self.recognizer, self.stream); }
-                let r = SherpaOnnxGetOnlineStreamResult(self.recognizer, self.stream);
-                let txt = if !r.is_null() && !(*r).text.is_null() { CStr::from_ptr((*r).text).to_string_lossy().trim().to_string() } else { String::new() };
-                if !r.is_null() { SherpaOnnxDestroyOnlineRecognizerResult(r); }
-                let ep = SherpaOnnxOnlineStreamIsEndpoint(self.recognizer, self.stream) != 0;
-                if ep { self.last_text.clear(); SherpaOnnxOnlineStreamReset(self.recognizer, self.stream); return Ok(if txt.is_empty() { None } else { Some(StreamingPartial { text: txt, is_endpoint: true }) }); }
-                if txt != self.last_text && !txt.is_empty() { self.last_text = txt.clone(); return Ok(Some(StreamingPartial { text: txt, is_endpoint: false })); }
-                Ok(None)
-            }
-        }
-    }
-    pub fn load_zipformer(dir: &Path) -> Result<SherpaZipformer, String> {
-        let enc = c_path(&dir.join("encoder-epoch-99-avg-1.int8.onnx"))?;
-        let dec = c_path(&dir.join("decoder-epoch-99-avg-1.int8.onnx"))?;
-        let join = c_path(&dir.join("joiner-epoch-99-avg-1.int8.onnx"))?;
-        let tok = c_path(&dir.join("tokens.txt"))?;
-        let mut cfg: OnlineRecognizerConfig = unsafe { std::mem::zeroed() };
-        cfg.feat_config = FeatureConfig { sample_rate: 16000, feature_dim: 80 };
-        cfg.model_config.transducer = Transducer { encoder: enc.as_ptr(), decoder: dec.as_ptr(), joiner: join.as_ptr() };
-        cfg.model_config.tokens = tok.as_ptr();
-        cfg.model_config.num_threads = 1;
-        cfg.model_config.provider = c"cpu".as_ptr();
-        cfg.decoding_method = c"greedy_search".as_ptr();
-        cfg.enable_endpoint = 1; cfg.r1 = 2.4; cfg.r2 = 1.2; cfg.r3 = 20.0;
-        let rec = unsafe { SherpaOnnxCreateOnlineRecognizer(&cfg) };
-        if rec.is_null() { return Err(asr_error("ERR_INIT_FAILED", "Failed to load Streaming Zipformer")); }
-        let stream = unsafe { SherpaOnnxCreateOnlineStream(rec) };
-        if stream.is_null() { unsafe { SherpaOnnxDestroyOnlineRecognizer(rec) }; return Err(asr_error("ERR_STREAM_CREATE", "Failed to create online ASR stream")); }
-        Ok(SherpaZipformer { recognizer: rec, stream, last_text: String::new() })
-    }
-}
-
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
-mod mobile {
-    use super::*;
-    pub struct SherpaZipformer;
-    impl StreamingBackend for SherpaZipformer {
-        fn accept_and_decode(&mut self, _: &[f32]) -> Result<Option<StreamingPartial>, String> { Ok(None) }
-        fn reset(&mut self) {}
-    }
-    pub fn load_sensevoice(_: &Path) -> Result<Box<dyn SenseVoiceBackend>, String> { Err(asr_error("ERR_UNSUPPORTED_PLATFORM", "Local SenseVoice requires iOS or Android")) }
-    pub fn load_zipformer(_: &Path) -> Result<SherpaZipformer, String> { Err(asr_error("ERR_UNSUPPORTED_PLATFORM", "Streaming Zipformer requires iOS or Android")) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +339,7 @@ mod tests {
 
     struct SlowStreamingBackend {
         seen: Arc<Mutex<Vec<f32>>>,
+        resets: Arc<AtomicUsize>,
         started: Option<mpsc::Sender<()>>,
         gate: mpsc::Receiver<()>,
         decoded_tx: mpsc::Sender<()>,
@@ -430,11 +348,12 @@ mod tests {
         fn accept_and_decode(&mut self, samples: &[f32]) -> Result<Option<StreamingPartial>, String> {
             if let Some(tx) = self.started.take() { let _ = tx.send(()); }
             let _ = self.gate.recv();
+            let v = (samples[0] * 32768.0).round() as i32;
             self.seen.lock().unwrap().push(samples[0]);
             let _ = self.decoded_tx.send(());
-            Ok(Some(StreamingPartial { text: format!("s{}", samples[0] as i32), is_endpoint: false }))
+            Ok(Some(StreamingPartial { text: format!("s{v}"), is_endpoint: false }))
         }
-        fn reset(&mut self) {}
+        fn reset(&mut self) { self.resets.fetch_add(1, Ordering::SeqCst); }
     }
 
     #[test]
@@ -444,7 +363,7 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel::<()>(100);
         let (decoded_tx, decoded_rx) = mpsc::channel();
         let runner = StreamingAsrRunner::with_backend(
-            Box::new(SlowStreamingBackend { seen: seen.clone(), started: Some(started_tx), gate: rx, decoded_tx }),
+            Box::new(SlowStreamingBackend { seen: seen.clone(), resets: Arc::new(AtomicUsize::new(0)), started: Some(started_tx), gate: rx, decoded_tx }),
             |_| {},
         );
         assert!(runner.push_pcm16(&1000i16.to_le_bytes().repeat(320)));
@@ -466,6 +385,31 @@ mod tests {
     }
 
     #[test]
+    fn streaming_asr_reset_clears_queue_drops_stale_partials_and_resets_backend() {
+        let (seen, resets, partials) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let ((started_tx, started_rx), (tx, rx), (decoded_tx, decoded_rx)) = (mpsc::channel(), mpsc::sync_channel::<()>(16), mpsc::channel());
+        let partials_c = partials.clone();
+        let runner = StreamingAsrRunner::with_backend(
+            Box::new(SlowStreamingBackend { seen: seen.clone(), resets: resets.clone(), started: Some(started_tx), gate: rx, decoded_tx }),
+            move |p| partials_c.lock().unwrap().push(p.text),
+        );
+        assert!(runner.push_pcm16(&1i16.to_le_bytes().repeat(320)));
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(runner.push_pcm16(&2i16.to_le_bytes().repeat(320)));
+        assert!(runner.push_pcm16(&3i16.to_le_bytes().repeat(320)));
+        runner.reset();
+        assert!(runner.push_i16(&[99i16; 320]));
+        let _ = tx.send(());
+        decoded_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let _ = tx.send(());
+        decoded_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        drop(runner);
+        assert_eq!(resets.load(Ordering::SeqCst), 1, "backend.reset() must run on worker");
+        assert_eq!(seen.lock().unwrap().len(), 2, "queued stale frames 2 and 3 must be dropped");
+        assert_eq!(partials.lock().unwrap().as_slice(), ["s99"], "in-flight stale partial s1 must be dropped");
+    }
+
+    #[test]
     fn sensevoice_idle_unload_lazy_reload_and_error_format() {
         let loads = Arc::new(AtomicUsize::new(0));
         let loads_c = loads.clone();
@@ -477,15 +421,29 @@ mod tests {
             loads_c.fetch_add(1, Ordering::SeqCst);
             Ok(Box::new(EchoAsr))
         }));
+        runner.prewarm();
         let err = runner.transcribe(vec![0; 640], 16000).unwrap_err();
         assert!(err.starts_with("asr.local:ERR_MODEL_DIR_UNSET:"), "got {err}");
         runner.set_model_dir(Some(PathBuf::from("/tmp/sv")));
         assert_eq!(runner.transcribe(vec![0; 640], 16000).unwrap(), "你好世界。");
-        assert!(runner.is_loaded());
-        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert!(runner.is_loaded() && loads.load(Ordering::SeqCst) == 1);
         thread::sleep(Duration::from_millis(140));
         assert!(!runner.is_loaded(), "model should unload after idle timeout");
+        runner.prewarm();
+        for _ in 0..40 {
+            if runner.is_loaded() { break; }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(runner.is_loaded(), "prewarm should load model in background");
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
         assert_eq!(runner.transcribe(vec![0; 640], 16000).unwrap(), "你好世界。");
-        assert_eq!(loads.load(Ordering::SeqCst), 2, "should lazily reload on next request");
+        assert_eq!(loads.load(Ordering::SeqCst), 2, "transcribe should reuse prewarmed model");
+        thread::sleep(Duration::from_millis(140));
+        assert!(!runner.is_loaded(), "prewarmed model must still unload after idle timeout");
+
+        let fail_runner = SenseVoiceRunner::with_loader(Duration::from_millis(60), Arc::new(|_| Err("bad model".into())));
+        fail_runner.set_model_dir(Some(PathBuf::from("/tmp/bad")));
+        fail_runner.prewarm();
+        assert_eq!(fail_runner.transcribe(vec![0; 640], 16000).unwrap_err(), "bad model");
     }
 }
