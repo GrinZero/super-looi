@@ -4,9 +4,9 @@ import type { Vault } from "../../vault.js";
 import type { CascadedVoiceConfig, VoiceCredentialStore } from "../credentials.js";
 import type { VoiceAudioPort } from "../types.js";
 import { CascadedStageError, isAbortError } from "./asr.js";
-import { parseWavToPcm24k, resamplePcm16LeMono, TtsSynthesisQueue } from "./tts-audio.js";
+import { createTrailingSilencePcm24k, parseWavToPcm24k, resamplePcm16LeMono, SHORT_REPLY_MIN_MS, TtsSynthesisQueue } from "./tts-audio.js";
 
-export { parseWavToPcm24k, resamplePcm16LeMono, TtsSynthesisQueue };
+export { createTrailingSilencePcm24k, parseWavToPcm24k, resamplePcm16LeMono, SHORT_REPLY_MIN_MS, TtsSynthesisQueue };
 
 export type TtsStage = "tts.mimo" | "tts.openai" | "tts.custom" | "tts.system";
 export type ResolvedTtsChannel = "mimo" | "openai" | "custom" | "system";
@@ -266,13 +266,12 @@ export class TtsBackend {
       target.apiKey,
     );
 
-    const rawText = await response.text().catch(() => "");
-    if (!response.ok) {
-      const meta = extractHttpErrorMeta(rawText, response.status);
-      throw new CascadedStageError(target.stage, this.redact(meta.message, target.apiKey), {
-        code: meta.code,
-        statusCode: response.status,
-      });
+    await this.ensureResponseOk(target.stage, response, target.apiKey);
+    let rawText: string;
+    try {
+      rawText = await response.text();
+    } catch (error) {
+      this.throwStreamError(target.stage, error, options.signal, target.apiKey);
     }
 
     let audioBase64 = "";
@@ -324,24 +323,17 @@ export class TtsBackend {
       target.apiKey,
     );
 
-    if (!response.ok) {
-      const rawText = await response.text().catch(() => "");
-      const meta = extractHttpErrorMeta(rawText, response.status);
-      throw new CascadedStageError(target.stage, this.redact(meta.message, target.apiKey), {
-        code: meta.code,
-        statusCode: response.status,
-      });
-    }
+    await this.ensureResponseOk(target.stage, response, target.apiKey);
 
     const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
     if (contentType.includes("audio/wav") || contentType.includes("audio/x-wav")) {
-      const pcm24k = parseWavToPcm24k(new Uint8Array(await response.arrayBuffer()), target.stage);
+      const pcm24k = parseWavToPcm24k(await this.readArrayBuffer(target.stage, response, options.signal, target.apiKey), target.stage);
       if (pcm24k.byteLength > 0) options.onPcmChunk(pcm24k);
       return;
     }
 
     if (!response.body) {
-      const bytes = new Uint8Array(await response.arrayBuffer());
+      const bytes = await this.readArrayBuffer(target.stage, response, options.signal, target.apiKey);
       if (bytes.byteLength >= 44 && String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF") {
         options.onPcmChunk(parseWavToPcm24k(bytes, target.stage));
       } else {
@@ -397,15 +389,7 @@ export class TtsBackend {
       }
     } catch (error) {
       await reader.cancel().catch(() => {});
-      if (isAbortError(error, options.signal)) {
-        throw new CascadedStageError(target.stage, "TTS stream aborted", { code: "ERR_TTS_ABORTED", cause: error });
-      }
-      if (error instanceof CascadedStageError) throw error;
-      throw new CascadedStageError(
-        target.stage,
-        this.redact(error instanceof Error ? error.message : String(error), target.apiKey),
-        { code: "ERR_TTS_STREAM_READ", cause: error },
-      );
+      this.throwStreamError(target.stage, error, options.signal, target.apiKey);
     }
 
     if (sniffedWav && wavChunks.length > 0) {
@@ -462,6 +446,35 @@ export class TtsBackend {
         );
       }
     });
+  }
+
+  private async ensureResponseOk(stage: TtsStage, response: Response, secret: string): Promise<void> {
+    if (response.ok) return;
+    const rawText = await response.text().catch(() => "");
+    const meta = extractHttpErrorMeta(rawText, response.status);
+    throw new CascadedStageError(stage, this.redact(meta.message, secret), {
+      code: meta.code,
+      statusCode: response.status,
+    });
+  }
+
+  private throwStreamError(stage: TtsStage, error: unknown, signal: AbortSignal, secret: string): never {
+    if (isAbortError(error, signal)) {
+      throw new CascadedStageError(stage, "TTS stream aborted", { code: "ERR_TTS_ABORTED", cause: error });
+    }
+    if (error instanceof CascadedStageError) throw error;
+    throw new CascadedStageError(stage, this.redact(error instanceof Error ? error.message : String(error), secret), {
+      code: "ERR_TTS_STREAM_READ",
+      cause: error,
+    });
+  }
+
+  private async readArrayBuffer(stage: TtsStage, response: Response, signal: AbortSignal, secret: string): Promise<Uint8Array> {
+    try {
+      return new Uint8Array(await response.arrayBuffer());
+    } catch (error) {
+      this.throwStreamError(stage, error, signal, secret);
+    }
   }
 
   private async performFetch(stage: TtsStage, url: string, init: RequestInit, secret: string): Promise<Response> {

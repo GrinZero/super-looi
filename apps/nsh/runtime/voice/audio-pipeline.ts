@@ -74,8 +74,10 @@ export class VoiceAudioPipeline {
     turnId?: string;
     chunkId?: string;
     durationMs: number;
+    rms: number;
     completesChunks?: CompletedAudioChunk[];
   }> = [];
+  private activePlaybackLevel = 0;
   private playedByItem = new Map<string, number>();
   private playedByChunk = new Map<string, number>();
   private completedChunks: CompletedAudioChunk[] = [];
@@ -193,6 +195,7 @@ export class VoiceAudioPipeline {
         }
       }
     }
+    this.activePlaybackLevel = this.playback.length > 0 ? this.playback[0].rms : 0;
   }
 
   takeCompletedChunks(queuedPlaybackMs?: number): CompletedAudioChunk[] {
@@ -202,15 +205,10 @@ export class VoiceAudioPipeline {
     return this.completedChunks.splice(0);
   }
 
-  stopProgress(queuedPlaybackMs: number): {
-    completedChunks: CompletedAudioChunk[];
-    stopped?: StoppedAudioProgress;
-  } {
-    this.syncPlayback(queuedPlaybackMs);
-    const completedChunks = this.completedChunks.splice(0);
+  private activeHeadProgress(): StoppedAudioProgress | undefined {
     const head = this.playback[0] ?? this.outputFrames[0];
     if (!head?.responseId || !head?.turnId) {
-      return { completedChunks };
+      return undefined;
     }
     const playedMs = head.chunkId
       ? Math.max(
@@ -221,13 +219,31 @@ export class VoiceAudioPipeline {
         )
       : 0;
     return {
-      completedChunks,
-      stopped: {
-        responseId: head.responseId,
-        turnId: head.turnId,
-        playedMs,
-      },
+      responseId: head.responseId,
+      turnId: head.turnId,
+      playedMs,
     };
+  }
+
+  playbackProgress(queuedPlaybackMs: number): {
+    completedChunks: CompletedAudioChunk[];
+    active?: StoppedAudioProgress;
+  } {
+    this.syncPlayback(queuedPlaybackMs);
+    const active = this.activeHeadProgress();
+    return active
+      ? { completedChunks: [...this.completedChunks], active }
+      : { completedChunks: [...this.completedChunks] };
+  }
+
+  stopProgress(queuedPlaybackMs: number): {
+    completedChunks: CompletedAudioChunk[];
+    stopped?: StoppedAudioProgress;
+  } {
+    this.syncPlayback(queuedPlaybackMs);
+    const completedChunks = this.completedChunks.splice(0);
+    const stopped = this.activeHeadProgress();
+    return stopped ? { completedChunks, stopped } : { completedChunks };
   }
 
   playedPosition(queuedPlaybackMs: number): PlayedAudioPosition | undefined {
@@ -245,7 +261,6 @@ export class VoiceAudioPipeline {
     muted: boolean,
   ): { peakLevel: number; drained: boolean; completedChunks: CompletedAudioChunk[] } {
     this.syncPlayback(audio.status().queuedPlaybackMs);
-    let peakLevel = 0;
     for (let count = 0; count < MAX_ENQUEUE_PER_TICK && this.outputFrames.length; count++) {
       const frame = this.outputFrames[0];
       const durationMs = frame.pcm.length / OUTPUT_BYTES_PER_MS;
@@ -254,7 +269,7 @@ export class VoiceAudioPipeline {
       }
       this.outputFrames.shift();
       this.outputBytes -= frame.pcm.length;
-      peakLevel = Math.max(peakLevel, pcm16Rms(frame.pcm));
+      const rms = pcm16Rms(frame.pcm);
       audio.enqueue(frame.pcm, OUTPUT_SAMPLE_RATE);
       this.playback.push({
         itemId: frame.itemId,
@@ -263,16 +278,18 @@ export class VoiceAudioPipeline {
         turnId: frame.turnId,
         chunkId: frame.chunkId,
         durationMs,
+        rms,
         completesChunks: frame.completesChunks,
       });
     }
     this.syncPlayback(audio.status().queuedPlaybackMs);
+    let capturePeakLevel = 0;
     for (const packet of audio.drainCapture()) {
       if (packet.sampleRate !== CAPTURE_SAMPLE_RATE || packet.pcm.length !== CAPTURE_FRAME_BYTES) {
         throw new Error("Invalid capture frame");
       }
       if (!muted) {
-        peakLevel = Math.max(peakLevel, pcm16Rms(packet.pcm));
+        capturePeakLevel = Math.max(capturePeakLevel, pcm16Rms(packet.pcm));
       }
       this.captureFrames.push(packet.pcm);
     }
@@ -281,7 +298,7 @@ export class VoiceAudioPipeline {
     }
     const drained = this.outputFrames.length === 0 && audio.status().queuedPlaybackMs <= 0;
     return {
-      peakLevel,
+      peakLevel: Math.max(this.activePlaybackLevel, capturePeakLevel),
       drained,
       completedChunks: this.completedChunks.splice(0),
     };
@@ -299,6 +316,7 @@ export class VoiceAudioPipeline {
     this.outputFrames = [];
     this.outputBytes = 0;
     this.playback = [];
+    this.activePlaybackLevel = 0;
     this.playedByItem.clear();
     this.playedByChunk.clear();
     this.completedChunks = [];

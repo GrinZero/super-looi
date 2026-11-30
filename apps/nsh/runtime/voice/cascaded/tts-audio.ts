@@ -3,6 +3,17 @@ import type { ResolvedTtsTarget, TtsBackend, TtsStage } from "./tts.js";
 
 const TARGET_SAMPLE_RATE = 24_000;
 const MAX_PREFETCH_CONCURRENCY = 2;
+const DEFAULT_MAX_AHEAD_CHUNKS = 2;
+const DEFAULT_MAX_BUFFERED_MS = 12_000;
+
+export const SHORT_REPLY_MIN_MS = 600;
+
+/** Creates zero-filled 24 kHz mono PCM16LE trailing silence for short replies. */
+export function createTrailingSilencePcm24k(durationMs = 120): Uint8Array {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return new Uint8Array(0);
+  const samples = Math.round((durationMs * TARGET_SAMPLE_RATE) / 1000);
+  return new Uint8Array(samples * 2);
+}
 
 /** Parses a RIFF/WAV buffer, validates PCM16LE, downmixes stereo, and resamples to 24 kHz mono. */
 export function parseWavToPcm24k(wavBytes: Uint8Array, stage: TtsStage): Uint8Array {
@@ -104,16 +115,22 @@ interface QueuedChunk {
   state: "pending" | "synthesizing" | "ready" | "error";
   readonly bufferedPcm: Uint8Array[];
   subIndex: number;
+  played: boolean;
   error?: unknown;
 }
 
 /**
- * Pipelined sentence synthesis queue with strict prefetch concurrency <= 2 and in-order PCM emission.
+ * Pipelined sentence synthesis queue with bounded prefetch concurrency, optional
+ * playback-ahead / buffered-duration gating, and strict in-order PCM emission.
  */
 export class TtsSynthesisQueue {
   private readonly items: QueuedChunk[] = [];
   private inFlight = 0;
   private flushIndex = 0;
+  private playedIndex = 0;
+  private readonly playbackGated: boolean;
+  private readonly maxAheadChunks: number;
+  private readonly maxBufferedMs: number;
   private finishedEnqueue = false;
   private aborted = false;
   private settled = false;
@@ -134,8 +151,17 @@ export class TtsSynthesisQueue {
       readonly onChunkPcm: (chunkId: string, subIndex: number, pcm24k: Uint8Array) => void;
       readonly onChunkSynthDone?: (chunkId: string) => void;
       readonly onSystemUtterance?: (utteranceId: string, text: string, chunkId: string) => void;
+      readonly maxAheadChunks?: number;
+      readonly maxBufferedMs?: number;
+      readonly getBufferedPlaybackMs?: () => number;
     },
   ) {
+    this.playbackGated =
+      options.getBufferedPlaybackMs !== undefined ||
+      options.maxAheadChunks !== undefined ||
+      options.maxBufferedMs !== undefined;
+    this.maxAheadChunks = Math.max(0, options.maxAheadChunks ?? DEFAULT_MAX_AHEAD_CHUNKS);
+    this.maxBufferedMs = Math.max(0, options.maxBufferedMs ?? DEFAULT_MAX_BUFFERED_MS);
     if (options.signal.aborted) {
       this.abort();
     } else {
@@ -145,7 +171,27 @@ export class TtsSynthesisQueue {
 
   enqueue(chunkId: string, text: string): void {
     if (this.aborted || this.settled || !text.trim()) return;
-    this.items.push({ chunkId, text, state: "pending", bufferedPcm: [], subIndex: 0 });
+    this.items.push({ chunkId, text, state: "pending", bufferedPcm: [], subIndex: 0, played: false });
+    this.pump();
+  }
+
+  notifyChunkCompleted(chunkId: string): void {
+    if (this.aborted || this.settled) return;
+    for (let i = this.playedIndex; i < this.items.length; i++) {
+      const item = this.items[i]!;
+      if (!item.played && item.chunkId === chunkId) {
+        item.played = true;
+        break;
+      }
+    }
+    while (this.playedIndex < this.items.length && this.items[this.playedIndex]!.played) {
+      this.playedIndex++;
+    }
+    this.pump();
+  }
+
+  notifyPlaybackProgress(): void {
+    if (this.aborted || this.settled) return;
     this.pump();
   }
 
@@ -172,9 +218,24 @@ export class TtsSynthesisQueue {
     if (this.aborted || this.settled) return;
     const concurrencyLimit = this.target.canDuck ? MAX_PREFETCH_CONCURRENCY : 1;
     while (this.inFlight < concurrencyLimit) {
-      const next = this.items.find((item) => item.state === "pending");
-      if (!next) break;
-      this.startItem(next);
+      const nextIdx = this.items.findIndex((item) => item.state === "pending");
+      if (nextIdx < 0) break;
+      if (this.playbackGated && !(nextIdx === this.playedIndex && this.inFlight === 0)) {
+        let activeAheadCount = 0;
+        for (let i = this.playedIndex; i < this.items.length; i++) {
+          const s = this.items[i]!.state;
+          if (s === "synthesizing" || s === "ready") activeAheadCount++;
+        }
+        if (activeAheadCount >= this.maxAheadChunks) break;
+        if (
+          this.options.getBufferedPlaybackMs &&
+          nextIdx > this.playedIndex &&
+          this.options.getBufferedPlaybackMs() >= this.maxBufferedMs
+        ) {
+          break;
+        }
+      }
+      this.startItem(this.items[nextIdx]!);
     }
   }
 

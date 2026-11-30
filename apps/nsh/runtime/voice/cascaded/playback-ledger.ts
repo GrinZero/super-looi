@@ -117,8 +117,17 @@ export class TurnPlaybackLedger {
   markSystemDone(utteranceId: string, cancelled: boolean): void {
     const rec = this.systemMap.get(utteranceId);
     if (!rec) return;
-    rec.completed = true;
-    if (!cancelled) rec.charEnd = rec.text.length;
+    if (!cancelled) {
+      rec.completed = true;
+      rec.charEnd = rec.text.length;
+    }
+  }
+
+  currentHeardText(progress?: {
+    readonly completedChunks?: readonly CompletedAudioChunk[];
+    readonly active?: StoppedAudioProgress;
+  }): string {
+    return this.computePlaybackSummary(progress?.completedChunks, progress?.active).heardText;
   }
 
   resolveTruncation(stopProgress: {
@@ -126,12 +135,20 @@ export class TurnPlaybackLedger {
     readonly stopped?: StoppedAudioProgress;
   }): TruncatedPlaybackSummary {
     this.markCompleted(stopProgress.completedChunks);
+    return this.computePlaybackSummary(undefined, stopProgress.stopped);
+  }
+
+  private computePlaybackSummary(
+    completedChunks?: readonly CompletedAudioChunk[],
+    active?: StoppedAudioProgress,
+  ): TruncatedPlaybackSummary {
     const fullText = this.chunks.map((c) => c.text).join("");
 
     if (!this.canDuck && this.systemUtterances.length > 0) {
       let heard = "";
       for (const utt of this.systemUtterances) {
         heard += utt.completed ? utt.text : utt.text.slice(0, utt.charEnd);
+        if (!utt.completed && utt.charEnd < utt.text.length) break;
       }
       const sysFull = this.systemUtterances.map((u) => u.text).join("");
       const effectiveFull = fullText || sysFull;
@@ -143,11 +160,20 @@ export class TurnPlaybackLedger {
       };
     }
 
-    const stoppedPlayedMs =
-      stopProgress.stopped &&
-      stopProgress.stopped.responseId === this.responseId &&
-      stopProgress.stopped.turnId === this.turnId
-        ? stopProgress.stopped.playedMs
+    const completedSet = new Set<string>();
+    if (completedChunks) {
+      for (const item of completedChunks) {
+        if (item.responseId === this.responseId && item.turnId === this.turnId) {
+          completedSet.add(item.chunkId);
+        }
+      }
+    }
+    const isCompleted = (seg: SubSegmentRecord): boolean =>
+      seg.completed || completedSet.has(seg.subId);
+
+    const activePlayedMs =
+      active && active.responseId === this.responseId && active.turnId === this.turnId
+        ? active.playedMs
         : 0;
 
     let heardText = "";
@@ -156,7 +182,7 @@ export class TurnPlaybackLedger {
     for (let i = 0; i < this.chunks.length; i++) {
       const chunk = this.chunks[i]!;
       const hasSegments = chunk.subSegments.length > 0;
-      const allSegsCompleted = hasSegments && chunk.subSegments.every((s) => s.completed);
+      const allSegsCompleted = hasSegments && chunk.subSegments.every(isCompleted);
       const nextChunkHasAudio = this.chunks.slice(i + 1).some((c) => c.subSegments.length > 0);
       const isFullyDone = allSegsCompleted && (chunk.synthDone || nextChunkHasAudio);
 
@@ -168,9 +194,9 @@ export class TurnPlaybackLedger {
       if (!headConsumed && hasSegments) {
         headConsumed = true;
         const completedMs = chunk.subSegments
-          .filter((s) => s.completed)
+          .filter(isCompleted)
           .reduce((sum, s) => sum + s.durationMs, 0);
-        const totalPlayedMs = completedMs + stoppedPlayedMs;
+        const totalPlayedMs = completedMs + activePlayedMs;
         if (totalPlayedMs > 0) {
           const synthTotalMs = chunk.totalBytes / OUTPUT_BYTES_PER_MS;
           const denominatorMs = chunk.synthDone
