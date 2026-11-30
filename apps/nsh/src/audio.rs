@@ -21,8 +21,12 @@ mod ios;
 mod kws;
 #[path = "audio/mel.rs"]
 mod mel;
+#[path = "audio/model_download.rs"]
+mod model_download;
 #[path = "audio/pcm.rs"]
 mod pcm;
+#[path = "audio/sha256.rs"]
+mod sha256;
 #[cfg(target_os = "ios")]
 use ios as platform;
 #[cfg(target_os = "android")]
@@ -522,6 +526,7 @@ pub struct VoiceAudio {
     cascaded: CascadedSettings,
     sense_voice: Arc<asr::SenseVoiceRunner>,
     system_tts: platform::SystemTts,
+    downloader: model_download::ModelDownloadManager,
 }
 
 #[class]
@@ -539,6 +544,7 @@ impl VoiceAudio {
         }
         let shared = Arc::new(Mutex::new(AudioBuffers::default()));
         let active_shared = Arc::new(Mutex::new(shared.clone()));
+        let node_compat_files_dir = data.join("node-compat/files");
         Ok(Self {
             shared,
             active_shared: active_shared.clone(),
@@ -548,11 +554,12 @@ impl VoiceAudio {
             kws_worker: None,
             gate_worker: None,
             kws_directory: data.join("kws"),
-            node_compat_files_dir: data.join("node-compat/files"),
+            node_compat_files_dir: node_compat_files_dir.clone(),
             wake_generation: 0,
             cascaded: CascadedSettings::default(),
             sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
             system_tts: platform::SystemTts::new(active_shared),
+            downloader: model_download::ModelDownloadManager::new(node_compat_files_dir),
         })
     }
 
@@ -814,6 +821,31 @@ impl VoiceAudio {
         if let Ok(mut b) = self.shared.lock() {
             b.system_tts_speaking = false;
         }
+    }
+
+    /// Start streaming model download in the background with disk preflight, Range resume, and SHA-256 verification.
+    pub fn start_model_download(&mut self, request_json: String) -> Result<(), String> {
+        self.downloader.start_model_download(&request_json)
+    }
+
+    /// Poll live native model download progress, state, and stage-attributed error JSON for a model ID.
+    pub fn poll_model_download(&self, model_id: String) -> String {
+        self.downloader.poll_model_download(&model_id)
+    }
+
+    /// Cancel an active native model download and wait for background file handles to close cleanly.
+    pub fn cancel_model_download(&mut self, model_id: String) -> Result<(), String> {
+        self.downloader.cancel_model_download(&model_id)
+    }
+
+    /// Inspect installed model files and `.part` staging progress natively without reading file contents into JS.
+    pub fn inspect_model_dir(&self, request_json: String) -> String {
+        self.downloader.inspect_model_dir(&request_json)
+    }
+
+    /// Cancel any active download for the target model directory and remove both final and staging files.
+    pub fn delete_model_dir(&mut self, virtual_dir: String) -> Result<(), String> {
+        self.downloader.delete_model_dir(&virtual_dir)
     }
 
     /// A short two-note cue through the existing 24 kHz output stream.
@@ -1236,6 +1268,7 @@ mod tests {
             cascaded: CascadedSettings::default(),
             sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
             system_tts: platform::SystemTts::new(active_shared),
+            downloader: model_download::ModelDownloadManager::new(PathBuf::new()),
         }
     }
 
@@ -1374,5 +1407,46 @@ mod tests {
             )),
             "failed config update must not overwrite previously valid zipformer_dir"
         );
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn voice_audio_model_download_bridge_inspect_cancel_and_delete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut audio = test_audio(Arc::new(Mutex::new(AudioBuffers::default())), false);
+        audio.node_compat_files_dir = tmp.path().to_path_buf();
+        audio.downloader = model_download::ModelDownloadManager::new(tmp.path().to_path_buf());
+
+        let idle: serde_json::Value =
+            serde_json::from_str(&audio.poll_model_download("sensevoice".into())).unwrap();
+        assert_eq!(idle["state"], "idle");
+
+        let inspected: serde_json::Value = serde_json::from_str(&audio.inspect_model_dir(
+            r#"{"modelId":"sensevoice","baseDir":"/home/voice-models","files":[{"name":"tokens.txt","size":10}]}"#.into(),
+        ))
+        .unwrap();
+        assert_eq!(inspected["state"], "not_installed");
+        assert_eq!(inspected["missingBytes"], 10);
+
+        let bad_start = audio
+            .start_model_download(
+                r#"{"modelId":"../escape","baseDir":"/home/voice-models","files":[]}"#.into(),
+            )
+            .unwrap_err();
+        assert!(bad_start.starts_with("model.download:ERR_INVALID_PATH:"));
+
+        audio.cancel_model_download("sensevoice".into()).unwrap();
+        let stage_dir = tmp.path().join("home/voice-models/.staging/sensevoice");
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        std::fs::write(stage_dir.join("tokens.txt.part"), b"12345").unwrap();
+        let partial: serde_json::Value = serde_json::from_str(&audio.inspect_model_dir(
+            r#"{"modelId":"sensevoice","baseDir":"/home/voice-models","files":[{"name":"tokens.txt","size":10}]}"#.into(),
+        ))
+        .unwrap();
+        assert_eq!(partial["state"], "partial");
+        assert_eq!(partial["installedBytes"], 5);
+
+        audio.delete_model_dir("/home/voice-models/sensevoice".into()).unwrap();
+        assert!(!stage_dir.exists());
     }
 }
