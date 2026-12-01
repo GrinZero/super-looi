@@ -40,3 +40,5 @@ apt 3.0.4 的 Worker::Start 使用 WaitFd 和 ReadMessages 等待辅助进程。
 | 真实 Codex 任务 | 通过插件的 workspace-write 会话收到 DEBIAN_PLUGIN_OK 与 turn.completed，退出 0 |
 
 App 内的 iSH 通过 getifaddrs 返回实际接口地址。glibc 的 DNS 请求可以使用已连接的 UDP socket。对于 IP_RECVERR，适配层允许设置该选项，Linux 扩展 ICMP 错误队列仍未实现。APT::Cache-Start 与 Dpkg::Use-Pty 写入 guest 系统配置，apt 子进程继承同一配置。
+
+Android 开发 APK 通过 apksigner 签名验证。解包确认 ARM64 PRoot 与 Debian 13.8 根文件系统已打入 APK，镜像含 CA 证书和移动端 apt 配置。Android 本次只完成打包验证，尚未上机运行。
