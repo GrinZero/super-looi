@@ -977,7 +977,12 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
     }),
   };
 
-  const host = new PluginHost(db, [feishuDefinition({ fetcher: mockFetch }), consumerPlugin], {
+  const cliOperations: Array<{ operation: string; appId?: string }> = [];
+  const plugin = feishuDefinition({
+    syncCli: async (operation, account) => { cliOperations.push({ operation, appId: account?.appId }); },
+    fetcher: mockFetch,
+  });
+  const host = new PluginHost(db, [plugin, consumerPlugin], {
     vault,
     connectWebSocket: async () => {
       wsSocket = new MockWebSocketConnection();
@@ -1036,6 +1041,7 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
     appSecret: "super_secret_feishu_xyz",
   });
   await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(cliOperations.slice(-2), [{ operation: "enable", appId: undefined }, { operation: "enable", appId: "cli_live_1" }]);
   const connSnap = host.snapshot("feishu");
   assert.equal((connSnap.state as any).connectionState, "connected");
   assert.equal((connSnap.state as any).hasAppSecret, true);
@@ -1207,7 +1213,7 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
     commandTimeoutMs: 5000,
   });
   const sendTool = contrib.tools.find((tool) => tool.name === "feishu_send_message")!;
-  const listMsgsTool = contrib.tools.find((tool) => tool.name === "feishu_list_messages")!;
+  assert.deepEqual(contrib.tools.filter((tool) => tool.name.startsWith("feishu_")).map((tool) => tool.name), ["feishu_send_message"]);
   assert.ok(contrib.skillPaths.some((p) => fs.existsSync(p)));
   const voiceTools = host.ai.voiceTools().filter((v) => v.name.startsWith("feishu_"));
   assert.equal(voiceTools.length, 4);
@@ -1239,21 +1245,13 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   assert.equal(sendRes.isError, false);
   assert.ok(sentOutbound.some((s) => s.body.msg_type === "image"));
 
-  const listRes: any = await listMsgsTool.execute(
-    "call_2",
-    { chatId: "oc_team", downloadResources: true },
-    new AbortController().signal,
-  );
-  assert.equal(listRes.isError, false);
-  assert.ok(fs.existsSync(listRes.details.items[0].attachmentPaths[0]));
-
-  const inboxRes: any = await listMsgsTool.execute(
-    "call_3",
-    { chatId: "oc_team", source: "inbox" },
-    new AbortController().signal,
-  );
-  assert.equal(inboxRes.details.source, "inbox");
-  assert.ok(inboxRes.details.items.length >= 2);
+  const listMessages = voiceTools.find((tool) => tool.name === "feishu_list_messages")!;
+  const voiceContext = { sessionId: "s", signal: new AbortController().signal };
+  const listRes: any = await listMessages.execute({ chatId: "oc_team", downloadResources: true }, voiceContext);
+  assert.ok(fs.existsSync(listRes.items[0].attachmentPaths[0]));
+  const inboxRes: any = await listMessages.execute({ chatId: "oc_team", source: "inbox" }, voiceContext);
+  assert.equal(inboxRes.source, "inbox");
+  assert.ok(inboxRes.items.length >= 2);
 
   const guardAsk = await host.ai.evaluateToolCall({
     channel: "voice",
@@ -1383,6 +1381,7 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   });
 
   const clearedState = await host.sendCommand("feishu", { type: "clear_credentials" });
+  assert.equal(cliOperations.at(-1)?.operation, "clear");
   assert.equal((clearedState as any).connectionState, "unconfigured");
   assert.equal((clearedState as any).hasAppSecret, false);
   assert.equal(vault.dump()["plugin.feishu"], undefined);
@@ -1693,10 +1692,12 @@ test("FeishuPlugin one-click QR binding handles slow_down, transient network ret
     return new Response("Not Found", { status: 404 });
   }) as typeof fetch;
 
+  const cliCalls: Array<[string, string | undefined]> = [];
   const host = new PluginHost(
     db,
     [
       feishuDefinition({
+        syncCli: async (op, account) => { cliCalls.push([op, account?.appId]); },
         fetcher: mockFetch,
         registrationPollDelayMs: () => 5,
       }),
@@ -1813,9 +1814,11 @@ test("FeishuPlugin one-click QR binding handles slow_down, transient network ret
   });
   assert.equal((host.snapshot("feishu").state as any).registration, undefined);
   assert.equal((host.snapshot("feishu").state as any).appId, "cli_manual_override");
+  assert.deepEqual(cliCalls.slice(-2), [["clear", undefined], ["enable", "cli_manual_override"]]);
 
   // 7. begin_registration is rejected cleanly after stop() (host.setEnabled(false))
   await host.setEnabled("feishu", false);
+  assert.deepEqual(cliCalls.at(-1), ["disable", undefined]);
   await assert.rejects(
     () => host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" }),
     (err: any) => err?.code === "ERR_PLUGIN_DISABLED" || err?.code === "ERR_PLUGIN_SCOPE_DISPOSED",
@@ -1895,6 +1898,7 @@ test("FeishuPlugin wakes QR poll immediately on foreground return and preserves 
     db,
     [
       feishuDefinition({
+        syncCli: async () => {},
         fetcher: mockFetch,
         registrationPollDelayMs: () => (delayMode === "long" ? 60_000 : 2),
       }),
@@ -1964,6 +1968,7 @@ test("FeishuPlugin wakes QR poll immediately on foreground return and preserves 
     errDb,
     [
       feishuDefinition({
+        syncCli: async () => {},
         fetcher: mockFetch,
         registrationPollDelayMs: () => 2,
       }),
@@ -2092,6 +2097,7 @@ test("FeishuPlugin self-test send targets installerOpenId or recent p2p, populat
     db,
     [
       feishuDefinition({
+        syncCli: async () => {},
         fetcher: mockFetch,
         registrationPollDelayMs: () => 2,
       }),
@@ -2186,7 +2192,7 @@ test("FeishuPlugin self-test send targets installerOpenId or recent p2p, populat
   let freshWs: MockWebSocketConnection | undefined;
   const freshHost = new PluginHost(
     freshDb,
-    [feishuDefinition({ fetcher: mockFetch })],
+    [feishuDefinition({ syncCli: async () => {}, fetcher: mockFetch })],
     {
       vault: createMemoryVault(),
       connectWebSocket: async () => {

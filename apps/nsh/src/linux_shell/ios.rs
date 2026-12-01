@@ -69,7 +69,7 @@ fn install_cloud_client(root: &Path) -> Result<PathBuf, String> {
     }
     let source = PathBuf::from(unsafe { CStr::from_ptr(path) }.to_string_lossy().as_ref());
     let failure = |error: std::io::Error| {
-        format!("Cloud client installation failed (stage=linux.codex.install): {error}")
+        format!("Linux tool installation failed (stage=linux.tools.install): {error}")
     };
     let version = std::fs::read_to_string(source.join("version")).map_err(failure)?;
     let destination = root.parent().unwrap().join("linux-tools");
@@ -80,11 +80,13 @@ fn install_cloud_client(root: &Path) -> Result<PathBuf, String> {
     };
     if installed.as_deref() != Some(version.as_str()) {
         std::fs::create_dir_all(&destination).map_err(failure)?;
-        let staging = destination.join("looi-cloud.installing");
-        std::fs::copy(source.join("looi-cloud"), &staging).map_err(failure)?;
-        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555))
-            .map_err(failure)?;
-        std::fs::rename(staging, destination.join("looi-cloud")).map_err(failure)?;
+        for name in ["looi-cloud", "lark-cli"] {
+            let staging = destination.join(format!("{name}.installing"));
+            std::fs::copy(source.join(name), &staging).map_err(failure)?;
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555))
+                .map_err(failure)?;
+            std::fs::rename(staging, destination.join(name)).map_err(failure)?;
+        }
         for old in ["codex", "codex-code-mode-host"] {
             if let Err(error) = std::fs::remove_file(destination.join(old)) {
                 if error.kind() != std::io::ErrorKind::NotFound {

@@ -9,6 +9,7 @@ const app = resolve(import.meta.dirname, "..");
 export const linuxLock = JSON.parse(readFileSync(join(app, "native/linux/sources.lock.json"), "utf8"));
 export const linuxCache = join(homedir(), "Library/Caches/super-looi-linux");
 export const cloudBinary = join(app, ".nsh/linux/looi-cloud");
+export const larkBinary = join(app, ".nsh/linux/lark-cli");
 const upstream = join(linuxCache, "openminis");
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
@@ -55,6 +56,9 @@ export async function prepareLinuxShell(target, buildEnvironment = process.env) 
   }
   await download(linuxLock.alpine.url, join(linuxCache, "alpine-minirootfs.tar.gz"), linuxLock.alpine.sha256);
   mkdirSync(join(app, ".nsh/linux"), { recursive: true });
+  const larkArchive = join(linuxCache, `lark-cli-${linuxLock.larkCli.version}-linux-arm64.tar.gz`);
+  await download(linuxLock.larkCli.url, larkArchive, linuxLock.larkCli.sha256);
+  run("tar", ["-xzf", larkArchive, "-C", join(app, ".nsh/linux"), "lark-cli"]);
   run("go", ["build", "-trimpath", "-ldflags=-s -w -R 65536", "-o", cloudBinary, "."], {
     cwd: join(app, "native/codex-cloud"),
     env: { ...process.env, GOOS: "linux", GOARCH: "arm64", CGO_ENABLED: "0" },
@@ -78,6 +82,8 @@ export async function prepareLinuxShell(target, buildEnvironment = process.env) 
     }
     const loader = join(destination, "libproot-loader.so");
     await download(`https://raw.githubusercontent.com/OpenMinis/OpenMinis/${linuxLock.openminis}/${linuxLock.loader.path}`, loader, linuxLock.loader.sha256);
+    copyFileSync(larkBinary, join(destination, "liblark-cli.so"));
+    checkElfAlignment(larkBinary);
     checkElfAlignment(proot);
     checkElfAlignment(loader);
     copyFileSync(cloudBinary, join(destination, "liblooi-cloud.so"));

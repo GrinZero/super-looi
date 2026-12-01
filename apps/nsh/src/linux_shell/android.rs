@@ -95,6 +95,11 @@ pub fn run(
             "{}:/opt/looi/looi-cloud",
             host.libraries.join("liblooi-cloud.so").display()
         ))
+        .arg("-b")
+        .arg(format!(
+            "{}:/opt/looi/lark-cli",
+            host.libraries.join("liblark-cli.so").display()
+        ))
         .arg("-w")
         .arg(&request.cwd)
         .args(["/bin/sh", "-c", &wrapper])

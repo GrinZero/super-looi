@@ -17,7 +17,6 @@ import type {
   PluginDefinition,
   PluginRuntime,
   PluginStorage,
-  PluginTaskContext,
 } from "../../../runtime/plugins/contracts.js";
 import { extractPluginFailure, PluginKernelError } from "../../../runtime/plugins/errors.js";
 import type { PluginVoiceTool } from "../../../runtime/plugins/shared-types.js";
@@ -48,15 +47,16 @@ import {
 import { DEFAULT_FEISHU_VOICE_ALERT_PROMPT, evaluateFeishuVoiceAlert } from "./voice-alert.js";
 import { FeishuRegistrationRunner } from "./registration.js";
 import { FeishuLongConnection } from "./ws-connection.js";
+import { syncFeishuCli } from "./guest-cli.js";
 
 const SKILL_MARKDOWN = `---
 name: feishu
-description: Interact with Feishu / Lark via the App's native Feishu Connector plugin: list chats, read chat messages, download attachments, and send text, Markdown cards, images, or files.
+description: Read Feishu or Lark as the connected bot using lark-cli in the App Linux shell.
 ---
-Use the Feishu tools provided by the App's built-in Feishu Connector plugin:
-- \`feishu_list_chats\`: List accessible group chats and P2P chats (\`chatId\`, \`name\`).
-- \`feishu_list_messages\`: Read recent messages from remote Feishu chat history (\`source="remote"\`) or local real-time inbox cache (\`source="inbox"\`). Set \`downloadResources=true\` to save attachments locally and receive \`attachmentPaths\`.
-- \`feishu_download_resource\`: Download a specific \`fileKey\` from a known \`messageId\` (\`type="image"\` or \`"file"\`) to local cache.
+For background tasks, run \`lark-cli\` with the bash tool. The plugin configures bot identity automatically.
+Use \`lark-cli im +chat-messages-list --as bot --chat-id CHAT_ID --page-size 50 --format json\` for history.
+Use \`lark-cli im --help\` for chat and attachment commands, and \`lark-cli --help\` for other domains.
+Save downloaded files under /workspace. For outbound messages use the plugin sender:
 - \`feishu_send_message\`: Unified outbound sender. Supports \`receiveId\` (\`receiveIdType\` defaults to \`chat_id\`) or \`replyToMessageId\`, plus \`text\`, \`markdown\` (renders rich card), \`imagePath\` (auto-uploads local image), or \`filePath\` (auto-uploads local file).
 
 Rules:
@@ -228,6 +228,7 @@ function readInitialFeishuState(storage: PluginStorage): FeishuPluginState {
 }
 
 export interface FeishuPluginOptions {
+  syncCli?: typeof syncFeishuCli;
   fetcher?: typeof fetch;
   now?: () => number;
   registrationPollDelayMs?: (intervalSec: number) => number;
@@ -336,6 +337,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             return;
           }
           const previousAppId = this.readAppId();
+          if (previousAppId) await (this.options.syncCli ?? syncFeishuCli)("clear");
           const appChanged = Boolean(previousAppId && previousAppId !== appId);
           const normalizedInstallerOpenId = installerOpenId?.trim() ?? "";
           this.ctx.secrets.set(SECRET_KEYS.appSecret, appSecret);
@@ -530,7 +532,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       {
         skillPaths: [this.skillPath],
         voiceTools: this.buildVoiceTools(),
-        taskTools: (taskContext) => this.buildTaskTools(taskContext),
+        taskTools: () => this.buildTaskTools(),
       },
       this.ctx.scope,
     );
@@ -626,38 +628,8 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     ];
   }
 
-  private buildTaskTools(_taskContext: PluginTaskContext): readonly AgentTool<any>[] {
+  private buildTaskTools(): readonly AgentTool<any>[] {
     return [
-      {
-        name: "feishu_list_chats",
-        label: "Feishu List Chats",
-        description: "List accessible Feishu/Lark chats and return their chatId and name.",
-        parameters: listChatsSchema,
-        execute: async (_id, params) =>
-          this.runToolAction("feishu.tool.list_chats", "ERR_FEISHU_LIST_CHATS", () =>
-            this.executeListChats(params),
-          ),
-      },
-      {
-        name: "feishu_list_messages",
-        label: "Feishu List Messages",
-        description: "List messages from a Feishu chat (remote OpenAPI or local inbox) with optional local attachment download.",
-        parameters: listMessagesSchema,
-        execute: async (_id, params) =>
-          this.runToolAction("feishu.tool.list_messages", "ERR_FEISHU_LIST_MESSAGES", () =>
-            this.executeListMessages(params),
-          ),
-      },
-      {
-        name: "feishu_download_resource",
-        label: "Feishu Download Resource",
-        description: "Download a Feishu message image or file attachment into App local cache.",
-        parameters: downloadResourceSchema,
-        execute: async (_id, params) =>
-          this.runToolAction("feishu.tool.download_resource", "ERR_FEISHU_DOWNLOAD_RESOURCE", () =>
-            this.executeDownloadResource(params),
-          ),
-      },
       {
         name: "feishu_send_message",
         label: "Feishu Send Message",
@@ -957,6 +929,9 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
 
     const appId = this.readAppId();
     const appSecret = this.readAppSecret();
+    await (this.options.syncCli ?? syncFeishuCli)("enable", appId && appSecret
+      ? { appId, appSecret, brand: readStoredDomain(this.ctx.storage) }
+      : undefined);
     if (!appId || !appSecret) {
       this.client = undefined;
       this.ctx.setLastError(undefined);
@@ -1073,6 +1048,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         await this.ws.stop("stopped");
         this.ws = undefined;
       }
+      if (reason !== "app_shutdown") await (this.options.syncCli ?? syncFeishuCli)("disable");
       this.updateState((prev) => ({
         ...prev,
         connectionState: prev.appId && prev.hasAppSecret ? "stopped" : "unconfigured",
@@ -1421,6 +1397,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
           }
 
           const previousAppId = this.readAppId();
+          if (previousAppId) await (this.options.syncCli ?? syncFeishuCli)("clear");
           const appChanged = Boolean(previousAppId && previousAppId !== appId);
           if (providedSecret) {
             this.ctx.secrets.set(SECRET_KEYS.appSecret, providedSecret);
@@ -1480,6 +1457,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
           for (const key of Object.keys(this.chatSessionSeq)) {
             delete this.chatSessionSeq[key];
           }
+          await (this.options.syncCli ?? syncFeishuCli)("clear");
           this.ctx.storage.delete(STORAGE_KEYS.appId);
           this.ctx.storage.delete(STORAGE_KEYS.botName);
           this.ctx.storage.delete(STORAGE_KEYS.botOpenId);

@@ -9,8 +9,8 @@
    - 支持文本、富文本（`post`）、图片、文件、音频、视频及交互卡片解析与附件下载；图片直传多模态 LLM 上下文，文件/音视频落盘提供本地路径。
    - 按飞书 `chat_id` 持久化维护多轮会话上下文，支持 `/new` 重置对话。
    - 写操作权限始终跟随 App「设置 -> 任务审批模式」的全局配置：处于 `ask` 时拒绝并向飞书回复原因与设置提示，处于 `local_auto` / `yolo` 时按对应策略执行；执行记录自动进入 App「任务」页。
-2. **飞书消息双向收发（语音 + 文字双环统一工具）**：
-   - 借鉴官方 `lark-cli` 的工具语义，在后台任务环（`taskTools`）与实时语音环（`voiceTools`）注入 `feishu_list_chats`、`feishu_list_messages`、`feishu_send_message`、`feishu_download_resource`，支持文本、Markdown 卡片、图片与文件自动上传发送以及附件按需下载。
+2. **飞书消息双向收发**：
+   - 后台任务通过 Alpine 中的 `lark-cli` 查询云端消息和资源，实时语音保留原生查询工具。发送消息和附件使用 `feishu_send_message`，对当前入站消息的最终答复由连接器发送。
 3. **可自定义提示词的智能语音提醒**：
    - 用户可在配置页开关飞书语音提醒，并编辑判断提示词（内置默认规则）。
    - 收到飞书消息时（避开全局免打扰时段），复用当前激活的 LLM 进行单轮 JSON 判定，命中时通过 `VoiceRuntime.speak` 在机器人端主动播报简短口语摘要，并在插件配置页展示最近一次判定结论与原因。
@@ -34,7 +34,7 @@
 
 ### 2.2 协议选型：零依赖 `pbbp2` + OpenAPI 直连
 
-- 不打包体积庞大且依赖 Node API 的 `@larksuiteoapi/node-sdk` 或外部 `lark-cli` 二进制；
+- 官方 Linux ARM64 版 `lark-cli` 随移动端分发。插件启用时安装命令入口，按当前飞书或 Lark 绑定在私有 guest 中配置机器人身份。换绑先清除旧身份，停用时移除入口和 CLI 配置。
 - 使用约 150 行零依赖纯 TypeScript 实现飞书长连接 Protobuf 帧（`pbbp2.Frame` / `Header`，`SeqID` 与 `LogID` 使用 `bigint` 保真 64 位整数）、分片重组与心跳/ACK；
 - 借鉴 `lark-cli` 的“一体化发送 + 自动上传/下载资源 + `SKILL.md`”交互抽象，使用 NSH 原生 `fetch` 与手动构建的 `Uint8Array` `multipart/form-data` 请求体直接对接飞书 OpenAPI（适配移动端 QuickJS 运行时）。
 

@@ -3353,3 +3353,9 @@
 - [x] Android AAudio 的暂停、清空和启动分别等待目标状态；失败保留操作、原生返回码和流状态。
 - [x] 发牌等已开始的提示播完再换座，快速翻过的待播提示可取消。夜间闭眼词播完后开放下一角色，白天发言交接等待上一条播报。
 - [x] 魅族 20 Pro、豆包实时语音六人局：1–6 号提示完整，狼人和女巫的闭眼词均在原角色画面结束，白天连续点下一位可听到完整的 1、2 号提示。已独立核对录影音轨和画面。[发牌](docs/artifacts/werewolf-e2e/2026-12-01/android-dealing-audio-fixed.mp4) · [首夜](docs/artifacts/werewolf-e2e/2026-12-01/android-night-audio-fixed.mp4) · [白天](docs/artifacts/werewolf-e2e/2026-12-01/android-day-audio-fixed.mp4)
+
+## 飞书插件安装后台 Lark CLI
+
+- [x] Step 1 — 对接 Alpine 安装和插件凭据生命周期。
+- [x] Step 2 — 将后台主动读取切换到 CLI，保留事件和回复入口。
+- [x] Step 3 — 独立审查后修复 Shell 参数传递与换绑顺序。iOS 26.3 模拟器复用机器人身份，经 CLI 读取既有私聊一条云端消息。

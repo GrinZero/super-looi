@@ -15,5 +15,10 @@
   "talloc": {
     "url": "https://download.samba.org/pub/talloc/talloc-2.4.2.tar.gz",
     "sha256": "85ecf9e465e20f98f9950a52e9a411e14320bc555fa257d87697b7e7a9b1d8a6"
+  },
+  "larkCli": {
+    "version": "1.0.100",
+    "url": "https://github.com/larksuite/cli/releases/download/v1.0.100/lark-cli-1.0.100-linux-arm64.tar.gz",
+    "sha256": "166e95ffaec34f82123f50316480250329884c09e71a6f92313047e2c5c3fa5d"
   }
 }
