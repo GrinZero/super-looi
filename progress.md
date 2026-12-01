@@ -3,6 +3,7 @@
 - [x] Step 1 — 确认双端使用 NSH package 和原生插件。
 - [x] Step 2 — 配置构建工具、触发条件与产物上传。
 - [x] Step 3 — actionlint 与独立审查通过。本地完成 iOS arm64 真机包归档；Android arm64 APK 通过 apksigner v2/v3 签名验证。
+- [x] Step 4 — [GitHub 托管构建](https://github.com/GrinZero/super-looi/actions/runs/46699202362) 双端通过。下载产物后确认 Android v2/v3 签名有效，iOS 主程序的目标平台为 IOS、架构为 arm64。
 
 ## 狼人杀语音预热与发言交接
 
