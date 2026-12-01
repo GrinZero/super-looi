@@ -15,7 +15,7 @@ import type {
 import type { CodexPluginCommand, CodexPluginState } from "../contracts.js";
 import { codexManifest } from "../manifest.js";
 import { extractPluginFailure, PluginKernelError } from "../../../runtime/plugins/errors.js";
-import { cliArchive, downloadCliArchive, latestCliVersion, versionIsNewer } from "./cli-update.js";
+import { cliArchive, downloadCliArchive, latestCliVersion, missingCli, versionIsNewer } from "./cli-update.js";
 import { readCloudDirectory } from "./cloud-directory.js";
 import { createCodexRunner, type CliHandle, type CliRunner } from "./process.js";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
@@ -102,7 +102,7 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
       this.account(async () => {
         const wasActive = this.ctx.lifecycle() === "active";
         await this.ctx.ensureStarted();
-        if (wasActive && !this.login && !this.stopFailure && this.ctx.lifecycle() === "active") {
+        if (wasActive && !this.ctx.getState().cliInstallRequired && !this.login && !this.stopFailure && this.ctx.lifecycle() === "active") {
           await this.readAccount();
         }
       }),
@@ -251,9 +251,11 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
             latestCliVersion: version,
             cliUpdateAvailable: versionIsNewer(version, prev.cliVersion ?? ""),
           }));
-        } else if (command.type === "install_cli_update") {
-          const { cliVersion, latestCliVersion: version } = this.ctx.getState();
-          if (!version || !cliVersion || !versionIsNewer(version, cliVersion)) return this.ctx.getState();
+        } else if (command.type === "install_cli_update" || command.type === "install_cli") {
+          const { cliVersion, latestCliVersion: checkedVersion, cliInstallRequired } = this.ctx.getState();
+          const firstInstall = command.type === "install_cli";
+          if (firstInstall && !cliInstallRequired) return this.ctx.getState();
+          if (!firstInstall && (!cliVersion || !checkedVersion || !versionIsNewer(checkedVersion, cliVersion))) return this.ctx.getState();
           if (this.runningTools || this.login) {
             throw new PluginKernelError({ stage: "codex.update.prepare", code: "ERR_CODEX_BUSY", reason: "Finish the running Codex task or login before updating" });
           }
@@ -261,6 +263,7 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
           this.cliUpdate = controller;
           const destination = path.join(this.options.archiveDirectory ?? "/workspace", `.looi-codex-${randomUUID()}.tgz`);
           try {
+            const version = firstInstall ? await latestCliVersion(controller.signal) : checkedVersion!;
             const archive = await cliArchive(version, controller.signal);
             if (!this.ctx.enabled() || this.closed) {
               throw new PluginKernelError({ stage: "codex.update.prepare", code: "ERR_PLUGIN_DISABLED", reason: "Codex plugin is disabled" });
@@ -280,6 +283,10 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
             this.checkCleanup(execution);
             if (!succeeded(execution)) this.throwReceipt(execution);
             this.setCliVersion(version);
+            if (firstInstall) {
+              await this.readAccount();
+              return this.ctx.getState();
+            }
           } finally {
             this.cliUpdate = undefined;
             try {
@@ -314,6 +321,7 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
     this.ctx.setState((prev) => ({
       ...prev,
       cliVersion,
+      cliInstallRequired: false,
       cliUpdateAvailable: Boolean(prev.latestCliVersion && versionIsNewer(prev.latestCliVersion, cliVersion)),
     }));
   }
@@ -339,7 +347,7 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
     if (!this.ctx.enabled()) return;
 
     this.ctx.setLastError(undefined);
-    const receipt = await this.runner.run({ stage: "codex.version", args: ["--version"], timeoutMs: 60_000 }).promise;
+    const receipt = await this.runner.run({ stage: "codex.version", operation: "probe_cli", args: ["--version"], timeoutMs: 60_000 }).promise;
     this.checkCleanup(receipt);
     if (!succeeded(receipt)) {
       const failure = receipt.failure ?? { stage: "codex.version", reason: receipt.stderr || receipt.stdout };
@@ -347,6 +355,11 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
       return;
     }
 
+    if (plain(receipt.stdout).trim() === missingCli) {
+      this.ctx.setState(prev => ({ ...prev, cliInstallRequired: true, cliVersion: undefined, cliUpdateAvailable: false }));
+      this.ctx.setAuth({ state: "signed_out" });
+      return;
+    }
     const cliVersion = plain(receipt.stdout).trim().replace(/^codex-cli\s+/, "");
     this.setCliVersion(cliVersion);
     if (this.closed || !this.ctx.enabled()) return;
@@ -380,6 +393,9 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
       throw new Error(this.ctx.getLastError()?.reason ?? "Codex could not start");
     }
 
+    if (this.ctx.getState().cliInstallRequired) throw new PluginKernelError({
+      stage: "codex.install", code: "ERR_CODEX_NOT_INSTALLED", reason: "Install Codex on the Plugins page",
+    });
     const id = randomUUID();
     this.ctx.setAuth({ state: "authorizing", sessionId: id });
     this.ctx.setState((prev) => ({ ...prev, cloudEnvironments: undefined }));
@@ -512,6 +528,9 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
     const lastError = this.ctx.getLastError();
     if (this.ctx.lifecycle() !== "active") {
       return this.unavailable(stage, lastError?.reason ?? "Codex could not start", String(lastError?.code ?? "cli_unavailable"));
+    }
+    if (this.ctx.getState().cliInstallRequired) {
+      return this.unavailable("codex.install", "Install Codex on the Plugins page", "ERR_CODEX_NOT_INSTALLED");
     }
     const auth = this.ctx.getAuth();
     if (auth?.state === "unavailable" && lastError) {

@@ -82,7 +82,7 @@
 
 ## Codex Cloud 插件
 
-- [ ] 在 iOS／Android 真机横屏验证从内置 CLI 升级、重启后的 CLI 版本和登录态，以及登录后加载账号环境。当前未发现已连接的真机。见 [CLI 升级与云端目录](docs/plans/codex-cli-update-and-cloud-picker.md)。
+- [ ] 在 iOS／Android 真机横屏验证从插件详情页首次下载 CLI、升级、重启后的 CLI 版本和登录态，以及登录后加载账号环境。当前未发现已连接的真机。见 [CLI 升级与云端目录](docs/plans/codex-cli-update-and-cloud-picker.md)。
 - [ ] 确认新版环境详情的仓库和分支字段，显示实际分支。环境选择目录返回名称和配置 ID。
 - [ ] 在真机用过期的 App 登录令牌核对 CLI 刷新后加载个人和工作区环境。
 

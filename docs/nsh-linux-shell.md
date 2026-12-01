@@ -31,7 +31,7 @@ npm install -g pnpm
 
 ## 构建
 
-先安装 `pnpm`、Rust、Go 1.24 或更高版本、Xcode、Android SDK/NDK，以及 Homebrew `meson ninja llvm lld libarchive`。工具链环境变量放在仓库 `.env`。依赖版本和下载摘要见 `apps/nsh/native/linux/sources.lock.json`。Go 将 App 的 Codex Cloud 客户端交叉编译成 Linux ARM64，可执行文件位于工作树的 `apps/nsh/.nsh/linux/`。官方 CLI 和 rootfs 下载到 `~/Library/Caches/super-looi-linux/`。
+先安装 `pnpm`、Rust、Go 1.24 或更高版本、Xcode、Android SDK/NDK，以及 Homebrew `meson ninja llvm lld libarchive`。工具链环境变量放在仓库 `.env`。依赖版本和下载摘要见 `apps/nsh/native/linux/sources.lock.json`。Go 将 App 的 Codex Cloud 客户端交叉编译成 Linux ARM64，可执行文件位于工作树的 `apps/nsh/.nsh/linux/`。rootfs 下载到 `~/Library/Caches/super-looi-linux/`。在插件详情页选择「安装 Codex」时，App 从 npm 获取最新稳定版 Linux ARM64 CLI，校验归档后安装到设备上的 Alpine。
 
 ```sh
 pnpm install --frozen-lockfile

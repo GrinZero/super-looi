@@ -6,7 +6,7 @@ const registry = "https://registry.npmjs.org/@openai%2fcodex";
 const stableVersion = /^(\d+)\.(\d+)\.(\d+)$/;
 
 export const installedBin = "/root/.looi-codex/v172/current";
-export const bundledBin = "/usr/local/bin";
+export const missingCli = "codex-cli not installed";
 
 export function versionIsNewer(candidate: string, installed: string): boolean {
   const left = stableVersion.exec(candidate);
@@ -29,8 +29,8 @@ async function npmManifest(tag: string, signal?: AbortSignal) {
   return response.json();
 }
 
-export async function latestCliVersion(): Promise<string> {
-  const { version } = await npmManifest("latest");
+export async function latestCliVersion(signal?: AbortSignal): Promise<string> {
+  const { version } = await npmManifest("latest", signal);
   if (typeof version !== "string" || !stableVersion.test(version)) {
     throw new PluginKernelError({ stage: "codex.update.registry", code: "ERR_CODEX_VERSION", reason: "npm latest did not return a stable Codex version" });
   }
@@ -70,6 +70,26 @@ export async function downloadCliArchive(url: string, destination: string, signa
   }
 }
 
+// Old iOS installs can have a link into the former bundle mount.
+const linkCliCommands = String.raw`mkdir -p /usr/local/bin
+for name in codex codex-code-mode-host; do
+  link=/usr/local/bin/$name
+  if [ ! -e "$link" ] || [ "$(readlink "$link" || :)" = "/opt/looi/$name" ]; then
+    ln -sfn "$current/$name" "$link"
+  fi
+done`;
+
+export const probeCliScript = String.raw`
+set -eu
+current=${installedBin}
+if [ ! -e "$current" ] && [ ! -L "$current" ]; then
+  echo "${missingCli}"
+  exit 0
+fi
+${linkCliCommands}
+exec "$current/codex" --version
+`;
+
 // Alpine's BusyBox extracts the archive staged through the App's workspace mount.
 // Both executables switch together only after the staged CLI runs in the guest.
 export const installCliScript = String.raw`
@@ -105,6 +125,7 @@ if [ "$actual" != "codex-cli $3" ]; then
   exit 1
 fi
 stage=activate
+${linkCliCommands}
 ln -s "$staging/bin" "$staging/next"
 mv -Tf "$staging/next" "$current"
 case "$old" in "$base"/install.*/bin) rm -rf "${"$"}{old%/bin}" ;; esac

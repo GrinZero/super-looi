@@ -21,7 +21,7 @@ export function CodexSettingsView(props: {
   const environment = signal("");
   const details = signal(false);
   const cloudLoading = signal(false);
-  const updateAction = signal<"check_cli_update" | "install_cli_update" | undefined>(undefined);
+  const updateAction = signal<"install_cli" | "check_cli_update" | "install_cli_update" | undefined>(undefined);
 
   const wide = () => windowSize().width >= 600;
   const busy = () => props.ctx.busy();
@@ -51,7 +51,7 @@ export function CodexSettingsView(props: {
     }
   };
   const updateCli = async () => {
-    const type = state()?.cliUpdateAvailable ? "install_cli_update" : "check_cli_update";
+    const type = state()?.cliInstallRequired ? "install_cli" : state()?.cliUpdateAvailable ? "install_cli_update" : "check_cli_update";
     updateAction.set(type);
     try {
       await props.ctx.sendCommand({ type });
@@ -60,8 +60,9 @@ export function CodexSettingsView(props: {
     }
   };
   const updateLabel = () => {
-    if (updateAction() === "install_cli_update") return t("pluginCliInstalling");
+    if (updateAction() === "install_cli" || updateAction() === "install_cli_update") return t("pluginCliInstalling");
     if (updateAction() === "check_cli_update") return t("pluginCliChecking");
+    if (state()?.cliInstallRequired) return t("pluginCliFirstInstall");
     if (state()?.cliUpdateAvailable) return `${t("pluginCliInstall")} ${state()?.latestCliVersion}`;
     return t("pluginCliCheck");
   };
@@ -106,6 +107,7 @@ export function CodexSettingsView(props: {
 
   const statusLabel = () => {
     if (!enabled()) return t("pluginDisabled");
+    if (state()?.cliInstallRequired) return t("pluginCliMissing");
     if (authorizing()) return t("pluginAuthorizing");
     if (signedIn()) return t("pluginSignedIn");
     if (auth()?.state === "unavailable") return t("pluginAccountUnavailable");
@@ -180,7 +182,7 @@ export function CodexSettingsView(props: {
               </View>
 
               <View class="shrink-0">
-                <If when={!signedIn() && !authorizing()}>
+                <If when={Boolean(state()?.cliVersion) && !signedIn() && !authorizing()}>
                   <ActionButton
                     testID="plugin-login"
                     compact
@@ -269,11 +271,11 @@ export function CodexSettingsView(props: {
               </Text>
             </If>
 
-            <If when={Boolean(state()?.cliVersion)}>
+            <If when={Boolean(state()?.cliVersion || state()?.cliInstallRequired)}>
               <View class="border-t border-border pt-2.5 flex-row flex-wrap items-center justify-between gap-2">
                 <View class="gap-0.5">
                   <Text testID="plugin-cli-version" class="text-foreground text-xs font-mono">
-                    Codex CLI {state()?.cliVersion}
+                    Codex CLI {state()?.cliVersion ?? ""}
                   </Text>
                   <If when={Boolean(state()?.latestCliVersion && !state()?.cliUpdateAvailable)}>
                     <Text class="text-muted-foreground text-xs">{t("pluginCliUpToDate")}</Text>

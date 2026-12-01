@@ -21,7 +21,7 @@ const context = {
   commandTimeoutMs: 30_000,
 };
 
-function fixture() {
+function fixture(installedVersion = "0.172.0") {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "looi-codex-"));
   const database = new DatabaseSync(":memory:");
   const requests: CliRequest[] = [];
@@ -58,7 +58,7 @@ function fixture() {
       pending.add(handle);
       void handle.promise.then(() => pending.delete(handle));
       queueMicrotask(() => {
-        if (request.stage === "codex.version") finish({ stdout: "codex-cli 0.172.0\n" });
+        if (request.stage === "codex.version") finish({ stdout: `codex-cli ${installedVersion || "not installed"}\n` });
         else if (request.stage === "codex.account")
           finish(
             signedIn
@@ -73,6 +73,7 @@ function fixture() {
           request.onOutput?.("stdout", JSON.stringify({ tokens: { access_token: "test-token", account_id: "test-account" } }));
           finish();
         } else if (request.operation === "install_cli") {
+          installedVersion = request.args[2]!;
           const content = fs.readFileSync(request.args[0]!);
           finish({ stdout: `codex-cli ${request.args[2]}\n`, stderr: content.toString("hex") });
         } else if (request.stage === "cloud.submit") finish({ stdout: JSON.stringify({ id: "task_cloud_1", messageId: request.args[2] }), ...cloud });
@@ -500,6 +501,41 @@ test("CLI settings install the checked stable Linux package and update the activ
     assert.equal(installedVersion, version);
     assert.equal(f.snapshot().state.cliVersion, version);
     assert.equal(f.snapshot().state.cliUpdateAvailable, false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Fresh Codex opens offline, retries a refused download, and reuses the installed CLI", async (t) => {
+  const f = fixture("");
+  const version = "0.173.0";
+  const tarball = `https://registry.npmjs.org/@openai/codex/-/codex-${version}-linux-arm64.tgz`;
+  let rejectDownload = true;
+  const fetches = t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === tarball) return rejectDownload
+      ? new Response("registry unavailable", { status: 503 })
+      : new Response(new Uint8Array([1, 2, 3]));
+    if (url.endsWith("/latest")) return Response.json({ version });
+    return Response.json({ dist: { tarball, integrity: `sha512-${Buffer.alloc(64, 1).toString("base64")}` } });
+  });
+  try {
+    await f.plugin.auth.refresh();
+    assert.equal(f.snapshot().state.cliInstallRequired, true);
+    assert.equal(fetches.mock.callCount(), 0);
+    assert.equal(f.requests.some(request => request.stage === "codex.account"), false);
+    const install = () => f.host.sendCommand("codex", { type: "install_cli" });
+    await assert.rejects(install, /registry unavailable/);
+    assert.equal(f.snapshot().lastError?.stage, "codex.update.download");
+    assert.equal(f.snapshot().lastError?.code, 503);
+    rejectDownload = false;
+    await Promise.all([install(), install()]);
+    assert.equal(f.requests.filter(request => request.operation === "install_cli").length, 1);
+    assert.equal(f.snapshot().state.cliVersion, version);
+    const count = fetches.mock.callCount();
+    await f.host.setEnabled("codex", false);
+    await f.host.setEnabled("codex", true);
+    assert.equal(f.snapshot().state.cliVersion, version);
+    assert.equal(fetches.mock.callCount(), count);
   } finally {
     await f.close();
   }

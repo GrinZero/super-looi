@@ -3320,3 +3320,8 @@
 - [x] 更新内置 Linux CLI 至 0.172.0，校验 Linux ARM64 官方归档。
 - [x] 迁移至新版环境目录与 ThreadService 的 Prewarm、AddUserMessage、ListTurns、ListItems。
 - [x] 验证插件、任务查询、gRPC 回环、Android 打包、iSH 中的 CLI 版本与只读鉴权错误，并独立审查。
+
+## Codex CLI 随插件安装
+- [x] 移除移动安装包内的官方 CLI 和 code-mode-host。
+- [x] 接通插件详情页的首次安装、已安装探测及升级。
+- [x] 核验 iOS 资源与 Android 打包回归；用真实 npm 归档在 iSH 安装、启动 Codex 并修复旧命令链接。

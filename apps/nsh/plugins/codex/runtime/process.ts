@@ -3,14 +3,14 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import { bundledBin, installedBin, installCliScript } from "./cli-update.js";
+import { installedBin, installCliScript, probeCliScript } from "./cli-update.js";
 import type { CliReceipt } from "../../../runtime/plugins/contracts.js";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
 
 export interface CliRequest {
   stage: string;
   args: string[];
-  operation?: "read_credentials" | "install_cli";
+  operation?: "read_credentials" | "install_cli" | "probe_cli";
   cwd?: string;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -44,12 +44,17 @@ export function createCodexRunner(options: {
         const receipt: CliReceipt = { id, stage: request.stage, args: request.args, state: "not_started", exitCode: null, stdout: "", stderr: "" };
         const privateOutput = request.operation === "read_credentials";
         const cloud = request.stage === "cloud.submit" || request.stage === "cloud.status";
-        const executable = cloud || privateOutput ? "/opt/looi/looi-cloud" : request.operation ? "/bin/busybox" : "codex";
-        const args = request.operation === "read_credentials"
-          ? ["credentials"]
-          : request.operation === "install_cli"
-            ? ["sh", "-c", installCliScript, "install-codex", ...request.args]
-            : cloud ? request.args : ["-c", 'cli_auth_credentials_store="file"', ...request.args];
+        let executable = `${installedBin}/codex`;
+        let args = ["-c", 'cli_auth_credentials_store="file"', ...request.args];
+        if (cloud || privateOutput) {
+          executable = "/opt/looi/looi-cloud";
+          args = privateOutput ? ["credentials"] : request.args;
+        } else if (request.operation === "probe_cli" || request.operation === "install_cli") {
+          executable = "/bin/busybox";
+          args = request.operation === "probe_cli"
+            ? ["sh", "-c", probeCliScript]
+            : ["sh", "-c", installCliScript, "install-codex", ...request.args];
+        }
         const observation = options.tracer?.start(request.stage, "tool", options.traceContext?.(), {
           "langfuse.observation.input": { executable, args: request.args, cwd: request.cwd },
         });
@@ -88,7 +93,7 @@ export function createCodexRunner(options: {
             timeout: request.timeoutMs,
             env: {
               HOME: "/root",
-              PATH: `${installedBin}:${bundledBin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+              PATH: `${installedBin}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
               SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
               ...(process.env.LOOI_CODEX_PROXY
                 ? { HTTP_PROXY: process.env.LOOI_CODEX_PROXY, HTTPS_PROXY: process.env.LOOI_CODEX_PROXY, NO_PROXY: "localhost,127.0.0.1,::1" }
