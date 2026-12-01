@@ -3315,3 +3315,9 @@
   - [x] 在 `android.rs` 实现 `AAudio` 动态 Ducking 与 `VOICE_COMMUNICATION` / AEC + `gate.rs` 协同
   - [x] 接入 Android `TextToSpeech` 兜底（`canDuck = false` + `onRangeStart`）并验证 16 KB ELF 对齐与 `test_plugin.py` / 3 架构 `cargo check`
   - [ ] 连接 Android 真机完成横屏端到端语音验收（当前 `adb devices` 未连接设备，待真机补测，见 `todo.md`）
+
+## 飞书消息接收反馈（#38）
+
+- [x] 确认机器人接收条件、队列入口和回复发送路径。
+- [x] 在入队时发起表情回复，送达后按原消息和表情 ID 清理。
+- [x] 覆盖并发时序、发送失败和表情接口失败，运行飞书插件检查。

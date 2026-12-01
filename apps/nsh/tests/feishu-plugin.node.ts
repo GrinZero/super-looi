@@ -860,8 +860,25 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   const botRuns: Array<{ prompt: string; options?: PluginBackgroundTaskOptions }> = [];
   const spokenAlerts: PluginSpeakOptions[] = [];
 
+  const reactionRequests: string[] = [];
+  let beforeAnswer: (() => Promise<void>) | undefined;
+  let overrideResponse: ((path: string, init?: RequestInit) => Promise<Response | undefined>) | undefined;
+
   const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    const pathname = new URL(url).pathname;
+    if (pathname.includes("/reactions")) {
+      reactionRequests.push(`${init?.method} ${pathname}`);
+    }
+    const override = await overrideResponse?.(pathname, init);
+    if (override) return override;
+    if (pathname.endsWith("/reactions")) {
+      assert.deepEqual(JSON.parse(String(init?.body)), { reaction_type: { emoji_type: "Typing" } });
+      return Response.json({ code: 0, data: { reaction_id: "reaction/" + pathname.split("/").at(-2) } });
+    }
+    if (init?.method === "DELETE" && pathname.includes("/reactions/")) {
+      return Response.json({ code: 0 });
+    }
     if (url.endsWith("/tenant_access_token/internal")) {
       return new Response(
         JSON.stringify({ code: 0, tenant_access_token: "t-e2e-secret", expire: 7200 }),
@@ -983,6 +1000,7 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
       },
       runBackgroundTask: async ({ prompt, options }) => {
         botRuns.push({ prompt, options });
+        await beforeAnswer?.();
         if (globalApprovalMode === "ask") {
           return {
             sessionId: options?.sessionId ?? "s",
@@ -1259,6 +1277,110 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   assert.equal(consumerService.isConnected(), true);
   const chats = await consumerService.listChats({ pageSize: 5 });
   assert.equal(chats.items[0]?.chatId, "oc_team");
+
+  const pushText = (messageId: string) => pushEvent({
+    header: { event_id: `e_${messageId}`, event_type: "im.message.receive_v1" },
+    event: {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_user" } },
+      message: {
+        message_id: messageId, chat_id: "oc_p2p_1", chat_type: "p2p",
+        message_type: "text", content: JSON.stringify({ text: messageId }),
+      },
+    },
+  });
+
+  await t.test("acknowledges queued messages immediately and cleans up each delivered reply", async () => {
+    const answer = Promise.withResolvers<void>();
+    const lateReaction = Promise.withResolvers<Response>();
+    const firstReply = Promise.withResolvers<Response>();
+    const firstReplyStarted = Promise.withResolvers<void>();
+    beforeAnswer = () => answer.promise;
+    overrideResponse = async (pathname) => {
+      if (pathname.endsWith("/om_second/reactions")) return lateReaction.promise;
+      if (pathname.endsWith("/om_first/reply")) {
+        firstReplyStarted.resolve();
+        return firstReply.promise;
+      }
+    };
+    const prefix = "/open-apis/im/v1/messages";
+    const start = reactionRequests.length;
+    await pushText("om_first");
+    await pushText("om_second");
+    assert.deepEqual(reactionRequests.slice(start), [
+      `POST ${prefix}/om_first/reactions`, `POST ${prefix}/om_second/reactions`,
+    ]);
+    assert.ok(botRuns.at(-1)?.prompt.includes("om_first"));
+    assert.ok(!sentOutbound.some((s) => s.url.includes("/om_first/reply")));
+    answer.resolve();
+    await firstReplyStarted.promise;
+    assert.ok(!reactionRequests.some((req) => req.startsWith("DELETE") && req.includes("om_first")));
+    firstReply.resolve(Response.json({ code: 0, data: { message_id: "om_first_reply" } }));
+    // A third event passes through the same serial queue while the second add is pending.
+    await pushText("om_third");
+    assert.ok(sentOutbound.some((s) => s.url.includes("/om_second/reply")));
+    assert.ok(sentOutbound.some((s) => s.url.includes("/om_third/reply")));
+    assert.ok(reactionRequests.includes(`DELETE ${prefix}/om_first/reactions/reaction%2Fom_first`));
+    lateReaction.resolve(Response.json({ code: 0, data: { reaction_id: "late-id" } }));
+    await t.waitFor(() => assert.equal(reactionRequests.at(-1), `DELETE ${prefix}/om_second/reactions/late-id`));
+    assert.ok(!reactionRequests.some((req) => req.includes("om_grp_plain")));
+    beforeAnswer = undefined;
+    overrideResponse = undefined;
+  });
+
+  await t.test("cleans the original message after a successful chat-level reply", async () => {
+    const receipt = Promise.withResolvers<Response>();
+    const fallbackStarted = Promise.withResolvers<void>();
+    overrideResponse = async (pathname, init) => {
+      if (pathname.endsWith("/om_fallback/reply")) {
+        return Response.json({ code: 230001, msg: "reply rejected" });
+      }
+      if (init?.method === "POST" && pathname.endsWith("/messages")) {
+        fallbackStarted.resolve();
+        return receipt.promise;
+      }
+    };
+    await pushText("om_fallback");
+    await fallbackStarted.promise;
+    const cleanup = "DELETE /open-apis/im/v1/messages/om_fallback/reactions/reaction%2Fom_fallback";
+    assert.ok(!reactionRequests.includes(cleanup));
+    receipt.resolve(Response.json({ code: 0, data: { message_id: "om_chat_reply" } }));
+    await t.waitFor(() => assert.ok(reactionRequests.includes(cleanup)));
+    overrideResponse = undefined;
+  });
+
+  await t.test("keeps the reaction when every reply attempt fails", async () => {
+    const attempts: string[] = [];
+    overrideResponse = async (pathname, init) => {
+      if (pathname.endsWith("/reply") || (init?.method === "POST" && pathname.endsWith("/messages"))) {
+        attempts.push(pathname);
+        return Response.json({ code: 230001, msg: "send rejected" });
+      }
+    };
+    await pushText("om_failed");
+    assert.equal(attempts.length, 3);
+    assert.deepEqual(reactionRequests.filter((req) => req.includes("om_failed")), [
+      "POST /open-apis/im/v1/messages/om_failed/reactions",
+    ]);
+    assert.equal(host.snapshot("feishu").lastError?.code, 230001);
+    overrideResponse = undefined;
+  });
+
+  await t.test("reaction rejections leave bot replies and subsequent turns operational", async () => {
+    overrideResponse = async (pathname, init) => {
+      if (pathname.endsWith("/om_no_add/reactions") || init?.method === "DELETE") {
+        return Response.json({ code: 99991672, msg: "reaction rejected" });
+      }
+    };
+    await pushText("om_no_add");
+    await pushText("om_no_remove");
+    await pushText("om_after");
+    for (const id of ["om_no_add", "om_no_remove", "om_after"]) {
+      assert.ok(sentOutbound.some((s) => s.url.endsWith(`/${id}/reply`)));
+    }
+    assert.ok(!reactionRequests.some((req) => req.startsWith("DELETE") && req.includes("om_no_add")));
+    assert.ok(reactionRequests.some((req) => req.endsWith("/om_no_remove/reactions/reaction%2Fom_no_remove")));
+    overrideResponse = undefined;
+  });
 
   const clearedState = await host.sendCommand("feishu", { type: "clear_credentials" });
   assert.equal((clearedState as any).connectionState, "unconfigured");
