@@ -1,7 +1,9 @@
 import {
   Clipboard,
   effect,
+  platform,
   reduceMotion,
+  safeArea,
   Scroll,
   signal,
   Text,
@@ -484,6 +486,10 @@ export function WerewolfStageCapsule(props: {
         <Menu
           offset={6}
           popupClass={menuPopupClass}
+          popupStyle={platform.idiom === "phone" ? {
+            paddingLeft: safeArea().left + 6,
+            paddingRight: safeArea().right + 6,
+          } : undefined}
           backdropClass="bg-backdrop"
           trigger={
             <View
