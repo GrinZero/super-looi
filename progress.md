@@ -3359,3 +3359,8 @@
 - [x] Step 1 — 对接 Alpine 安装和插件凭据生命周期。
 - [x] Step 2 — 将后台主动读取切换到 CLI，保留事件和回复入口。
 - [x] Step 3 — 独立审查后修复 Shell 参数传递与换绑顺序。iOS 26.3 模拟器复用机器人身份，经 CLI 读取既有私聊一条云端消息。
+
+## Debian ARM64 的 iOS 模拟器验证
+
+- [x] 使用现有 App 的 iSH 宿主执行 Debian 13 slim 的动态链接 Shell 与 apt。
+- [x] 验证工作区写入、Codex 版本命令和本地 deb 安装；在线 apt 返回 100，保留 Alpine。独立复核见 [模拟器记录](docs/debian-ios-shell-verification.md)。
