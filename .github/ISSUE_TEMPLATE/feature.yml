@@ -1,0 +1,24 @@
+name: Feature request / 功能需求
+description: Propose a new capability or improvement
+title: "feat(scope): "
+body:
+  - type: markdown
+    attributes:
+      value: Replace scope with the owning module; use enhance instead of feat for improvements to existing features.
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case / 使用场景
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Desired outcome / 预期能力
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria / 验收条件
+      placeholder: Describe how to verify the result.

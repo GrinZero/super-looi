@@ -1,0 +1,23 @@
+name: Research / 技术调研
+description: Investigate feasibility or compare technical options
+title: "research(scope): "
+body:
+  - type: markdown
+    attributes:
+      value: Replace scope with the module under investigation.
+  - type: textarea
+    id: question
+    attributes:
+      label: Research question / 调研目标
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence and constraints / 所需证据与约束
+  - type: textarea
+    id: deliverable
+    attributes:
+      label: Deliverable / 交付结果
+    validations:
+      required: true

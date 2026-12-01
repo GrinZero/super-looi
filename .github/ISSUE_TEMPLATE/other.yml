@@ -1,0 +1,17 @@
+name: Other project issue / 其他项目事项
+description: Tests, refactoring, maintenance, docs, questions or discussions
+title: "type(scope): "
+body:
+  - type: markdown
+    attributes:
+      value: Replace both type and scope using the rules in CONTRIBUTING.md. Chinese and English are welcome.
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective / 目标
+    validations:
+      required: true
+  - type: textarea
+    id: completion
+    attributes:
+      label: Completion criteria or context / 完成条件或背景
