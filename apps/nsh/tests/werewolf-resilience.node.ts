@@ -501,10 +501,18 @@ test("rapid dealing waits for audible speech and skips pending seats on the same
   voice.setWakeEnabled(false);
   voice.configure("TEST_KEY");
   await h.host.startAll();
-  await h.send({ type: "open_lobby", presetId: "6p_joy" });
+  const calls: string[] = [];
   h.host.ai.setBridge({
-    speak: (options) => voice.speak(options),
-    listenUntil: (deadlineMs, signal, receive) => voice.listenUntil(deadlineMs, signal, receive),
+    prepareBroadcast: (pluginId) => {
+      calls.push("prepare");
+      return voice.prepareBroadcast(pluginId);
+    },
+    releaseBroadcast: (pluginId) => voice.releaseBroadcast(pluginId),
+    speak: (options) => {
+      calls.push("speak");
+      return voice.speak(options);
+    },
+    listenUntil: (deadlineMs, signal, receive, pluginId) => voice.listenUntil(deadlineMs, signal, receive, pluginId),
   });
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
   const event = async (data: Record<string, unknown>) => {
@@ -514,9 +522,17 @@ test("rapid dealing waits for audible speech and skips pending seats on the same
   const spoken = () => writes.filter((frame) => frame.type === "speech_text_buffer.commit").map((frame) => frame.text);
   const cancelled = () => writes.filter((frame) => frame.type === "response.cancel").length;
 
+  await h.send({ type: "open_lobby", presetId: "6p_joy" });
+  await settle();
+  assert.deepEqual(calls, ["prepare", "speak"]);
+  assert.deepEqual(spoken(), []);
+  await event({ type: "session.created" });
+  assert.match(spoken().at(-1) ?? "", /欢迎/);
+  assert.ok(writes.some((frame) => frame.type === "input_audio_mute.commit"));
+  await event({ type: "response.done", response: { id: "welcome", status: "completed" } });
+  writes.length = 0;
   await h.send({ type: "start_dealing" });
   await settle();
-  await event({ type: "session.created" });
   assert.match(spoken().at(-1) ?? "", /1 号玩家/);
   await event({ type: "response.output_audio.delta", response_id: "seat1", delta: Buffer.alloc(9600, 1).toString("base64") });
   await new Promise<void>((resolve) => setTimeout(resolve, 60));
@@ -1149,7 +1165,7 @@ test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after conne
     connect: async () => {
       if (failConnectOnce) {
         failConnectOnce = false;
-        throw new Error("[stage=ws.connect code=ECONNREFUSED] simulated initial connect error");
+        throw Object.assign(new Error("simulated initial connect error"), { code: "ECONNREFUSED" });
       }
       const incoming: string[] = [];
       let reader: ((v: string | null) => void) | undefined;
@@ -1191,8 +1207,8 @@ test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after conne
   voice.setWakeEnabled(true);
   voice.configure("TEST_KEY");
 
-  // A failed connection restores local wake listening.
-  await voice.start().catch(() => {});
+  // Preparation reports the original handshake failure even when wake listening resumes.
+  await assert.rejects(voice.prepareBroadcast(WEREWOLF_PLUGIN_ID), { stage: "websocket.connect", code: "ECONNREFUSED" });
   assert.equal(voice.snapshot().phase, "standby");
   assert.equal(voice.snapshot().error, "");
 
@@ -1227,6 +1243,23 @@ test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after conne
   assert.equal(voice.snapshot().muted, false);
   countdownCapture.abort();
   assert.equal(voice.snapshot().muted, true);
+
+  const handshakes = () => socketWrites.filter((frame) => frame.type === "session.create").length;
+  const seatTranscripts: string[] = [];
+  for (const seat of [1, 2, 3]) {
+    const controller = new AbortController();
+    const turn = voice.listenUntil(Date.now() + 10_000, controller.signal, (text) => {
+      seatTranscripts.push(seat + ":" + text);
+      return true;
+    });
+    activeSocketPush!({ type: "input_audio_buffer.speech_started", item_id: String(seat) });
+    activeSocketPush!({ type: "conversation.item.input_audio_transcription.completed", item_id: String(seat), text: "发言" + seat });
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort();
+    await turn;
+  }
+  assert.deepEqual(seatTranscripts, ["1:发言1", "2:发言2", "3:发言3"]);
+  assert.equal(handshakes(), 1);
 
   // Day speak with closeToStandbyOnComplete=true automatically returns cleanly to standby with no error
   const daySpeakPromise = voice.speak({

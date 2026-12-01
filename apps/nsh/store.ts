@@ -1692,7 +1692,10 @@ export function createAppStore() {
         redactSecrets: (text) => (runtime ? runtime.redactSecrets(text) : text),
       });
       opened.plugins.setAiBridge({
+        prepareBroadcast: async (pluginId) => { if (alive) await voice?.prepareBroadcast(pluginId); },
+        releaseBroadcast: (pluginId) => voice?.releaseBroadcast(pluginId),
         speak: ({
+          pluginId,
           spokenText,
           contextNote,
           delivery,
@@ -1705,6 +1708,7 @@ export function createAppStore() {
         }) =>
           voice
             ? voice.speak({
+                pluginId,
                 spokenText,
                 contextNote,
                 delivery,
@@ -1716,11 +1720,11 @@ export function createAppStore() {
                 signal,
               })
             : Promise.resolve({ completed: false, interruptedReason: "voice_unavailable" }),
-        listenUntil: async (deadlineMs, signal, onTranscript) => {
+        listenUntil: async (deadlineMs, signal, onTranscript, pluginId) => {
           if (alive && !voice && onTranscript) {
             throw Object.assign(new Error("语音服务尚未就绪"), { stage: "voice.listen", code: "ERR_VOICE_UNAVAILABLE" });
           }
-          if (alive) await voice?.listenUntil(deadlineMs, signal, onTranscript);
+          if (alive) await voice?.listenUntil(deadlineMs, signal, onTranscript, pluginId);
         },
         onVoiceContextUpdated: (summaryPrompt) => {
           if (alive) voice?.setPluginContext(summaryPrompt, true);

@@ -52,7 +52,6 @@ export class JudgeSpeechCoordinator {
   private mutedByHost = false;
   private lastSpokenText: string | null = null;
   private lastContextNote: string;
-  private lastCloseToStandby = false;
   private lastInterruptedReason: string | null = null;
   private degradedToSubtitles = false;
 
@@ -116,7 +115,6 @@ export class JudgeSpeechCoordinator {
     this.lastSpokenText = null;
     this.lastInterruptedReason = null;
     this.degradedToSubtitles = false;
-    this.lastCloseToStandby = false;
     this.lastContextNote = `[${this.options.pluginId}] 法官台词播报`;
   }
 
@@ -130,7 +128,6 @@ export class JudgeSpeechCoordinator {
   async speakSequential(options: {
     readonly text: string;
     readonly contextNote?: string;
-    readonly closeToStandbyOnComplete?: boolean;
     readonly dealing?: "seat" | "phase";
   }): Promise<void> {
     const clean = options.text.trim();
@@ -141,7 +138,6 @@ export class JudgeSpeechCoordinator {
     if (options.contextNote) {
       this.lastContextNote = options.contextNote;
     }
-    this.lastCloseToStandby = Boolean(options.closeToStandbyOnComplete);
 
     if (this.mutedByHost) {
       this.degradedToSubtitles = false;
@@ -166,7 +162,6 @@ export class JudgeSpeechCoordinator {
     const myEpoch = this.epoch;
     const stale = () => signal.aborted;
     const contextNote = options.contextNote ?? this.lastContextNote;
-    const closeToStandbyOnComplete = Boolean(options.closeToStandbyOnComplete);
 
     const task = this.speakBarrier.then(async () => {
       if (ready) await ready;
@@ -193,7 +188,6 @@ export class JudgeSpeechCoordinator {
               capturePolicy: "muted_broadcast",
               verbatim: true,
               holdAliveMs: 20_000,
-              closeToStandbyOnComplete,
               signal,
             });
           } catch (error) {
@@ -277,7 +271,6 @@ export class JudgeSpeechCoordinator {
     await this.speakSequential({
       text: this.lastSpokenText,
       contextNote: this.lastContextNote,
-      closeToStandbyOnComplete: this.lastCloseToStandby,
       dealing: inDealing ? "phase" : undefined,
     });
   }

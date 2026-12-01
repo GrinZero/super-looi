@@ -78,6 +78,10 @@ export class VoiceRuntime {
   private standbyPreparing?: number;
   private suppressAutoStandbyPrompt = false;
   private sessionOpenedForBroadcast = false;
+  // Set only while one plugin has exclusive use of this broadcast session.
+  private broadcastPluginId?: string;
+  private broadcastRequests = 0;
+  private broadcastHandshake?: { ready: Promise<void>; finish: (error?: Error) => void };
   private pluginListening?: { session: VoiceSession; deadlineMs: number; onTranscript?: (text: string) => boolean; fail?: (cause: unknown) => void };
   private prePreviewTranscript?: string;
   private readonly modelManager?: CascadedModelManager;
@@ -400,8 +404,41 @@ export class VoiceRuntime {
     }
   }
 
+  /** Starts a silent Doubao session while the plugin prepares its stage. */
+  async prepareBroadcast(pluginId: string): Promise<void> {
+    if (this.closed || this.providerId !== "doubao") return;
+    if (this.session && !this.session.isDisposed) {
+      if (this.sessionOpenedForBroadcast && this.broadcastPluginId === pluginId && this.broadcastHoldTimer) {
+        this.scheduleBroadcastStandby(this.session, 20_000);
+      }
+      return this.broadcastHandshake?.ready;
+    }
+    if (this.options.audio.status().permission !== "granted" || !this.credentials.isProviderReady(this.providerId)) return;
+
+    const opening = this.start({ initialMuted: true });
+    const active = this.session;
+    if (active && this.sessionOpenedForBroadcast) {
+      this.broadcastPluginId = pluginId;
+      this.scheduleBroadcastStandby(active, 20_000);
+      if (this.state.phase === "connecting") {
+        let finish!: (error?: Error) => void;
+        const ready = new Promise<void>((resolve, reject) => {
+          finish = (error) => error ? reject(error) : resolve();
+        });
+        this.broadcastHandshake = { ready, finish };
+        await Promise.all([opening, ready]);
+        return;
+      }
+    }
+    await opening;
+  }
+
+  releaseBroadcast(pluginId: string): void {
+    if (this.sessionOpenedForBroadcast && this.broadcastPluginId === pluginId) this.endSession();
+  }
+
   /** Temporarily enables capture on a session opened for plugin broadcasts. */
-  async listenUntil(deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean): Promise<void> {
+  async listenUntil(deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean, pluginId?: string): Promise<void> {
     if (signal.aborted) return;
     const permission = this.options.audio.status().permission;
     const reason = this.closed ? "voice_closed"
@@ -423,7 +460,11 @@ export class VoiceRuntime {
         signal.addEventListener("abort", () => resolve(), { once: true });
       }) : undefined;
       const ownsMic = this.sessionOpenedForBroadcast;
-      if (ownsMic) this.clearBroadcastHoldTimer();
+      if (ownsMic) {
+        if (opening) this.broadcastPluginId = pluginId;
+        else if (this.broadcastPluginId !== pluginId) this.broadcastPluginId = undefined;
+        this.clearBroadcastHoldTimer();
+      }
       const listening = { session: active, deadlineMs, onTranscript, fail };
       this.pluginListening = listening;
       if (ownsMic) active.mute(false);
@@ -449,6 +490,7 @@ export class VoiceRuntime {
    * or `{ completed: false, interruptedReason }` if interrupted, closed, or inactive.
    */
   async speak(options: {
+    pluginId?: string;
     spokenText: string;
     contextNote?: string;
     delivery?: "when_idle" | "interrupt";
@@ -493,7 +535,9 @@ export class VoiceRuntime {
       }
       if (["idle", "standby", "error", "permission"].includes(this.state.phase)) {
         try {
-          await this.start({ initialMuted: mutedBroadcast });
+          const opening = this.start({ initialMuted: mutedBroadcast });
+          if (this.sessionOpenedForBroadcast) this.broadcastPluginId = options.pluginId;
+          await opening;
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
           return {
@@ -524,6 +568,7 @@ export class VoiceRuntime {
       return { completed: false, interruptedReason: "quiet_hours_suppressed" };
     }
 
+    if (this.broadcastPluginId !== options.pluginId) this.broadcastPluginId = undefined;
     const previousMuted = active.isMuted;
     const listeningDuringBroadcast = this.pluginListening?.session === active && this.sessionOpenedForBroadcast;
     if (mutedBroadcast && !previousMuted) {
@@ -533,6 +578,7 @@ export class VoiceRuntime {
       active.mute(false);
     }
 
+    this.broadcastRequests++;
     return new Promise((resolve) => {
       const cancel = () => active.cancelNotice(notice);
       const notice: VoiceProactiveNotice = {
@@ -544,6 +590,7 @@ export class VoiceRuntime {
         respectQuietHours: options.respectQuietHours,
         onResult: (result) => {
           signal?.removeEventListener("abort", cancel);
+          if (this.session === active) this.broadcastRequests--;
           if (mutedBroadcast && this.session === active && !active.isDisposed) {
             const listening = this.pluginListening;
             if (this.sessionOpenedForBroadcast && (listeningDuringBroadcast || listening?.session === active)) {
@@ -713,6 +760,8 @@ export class VoiceRuntime {
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     if (!fromStandby) this.stop();
+    this.broadcastRequests = 0;
+    this.broadcastPluginId = undefined;
     this.sessionOpenedForBroadcast = broadcastHold;
 
     if (this.options.audio.status().permission !== "granted") {
@@ -1019,6 +1068,7 @@ export class VoiceRuntime {
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     this.clearBroadcastHoldTimer();
+    this.finishBroadcastHandshake();
     this.sessionOpenedForBroadcast = false;
     this.pluginListening = undefined;
     const active = this.session;
@@ -1082,6 +1132,7 @@ export class VoiceRuntime {
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     this.clearBroadcastHoldTimer();
+    this.finishBroadcastHandshake();
     this.sessionOpenedForBroadcast = false;
     this.pluginListening = undefined;
     const active = this.session;
@@ -1194,7 +1245,9 @@ export class VoiceRuntime {
   }
 
   private fail(message: string, failure?: VoiceSessionFailure): void {
-    this.pluginListening?.fail?.(Object.assign(new Error(message), failure));
+    const cause = Object.assign(new Error(message), failure);
+    this.finishBroadcastHandshake(cause);
+    this.pluginListening?.fail?.(cause);
     const status = this.options.audio.status();
     const code = failure?.code;
     const audioCode = status.errorCode || (failure?.stage.startsWith("audio.") ? code : undefined);
@@ -1229,6 +1282,7 @@ export class VoiceRuntime {
   }
 
   private scheduleBroadcastStandby(active: VoiceSession, delayMs: number): void {
+    if (this.broadcastRequests > 0) return;
     this.clearBroadcastHoldTimer();
     active.holdIdleFor(delayMs + 500);
     const timer = setTimeout(() => {
@@ -1431,7 +1485,14 @@ export class VoiceRuntime {
     }
   }
 
+  private finishBroadcastHandshake(error?: Error): void {
+    const handshake = this.broadcastHandshake;
+    this.broadcastHandshake = undefined;
+    handshake?.finish(error);
+  }
+
   private publish(patch: Partial<VoiceState>): void {
+    if (patch.phase === "listening") this.finishBroadcastHandshake();
     const next: VoiceState = { ...this.state, ...patch };
     if (this.sessionOpenedForBroadcast) {
       next.broadcast = true;

@@ -93,19 +93,6 @@ function isMatchActivePhase(phase: WerewolfPhase): boolean {
   return phase !== "idle" && phase !== "lobby" && phase !== "game_over";
 }
 
-function shouldCloseVoiceToStandby(phase: WerewolfPhase): boolean {
-  return (
-    phase === "dawn_announce" ||
-    phase === "sheriff_election" ||
-    phase === "leave_resolution" ||
-    phase === "day_discussion" ||
-    phase === "day_voting" ||
-    phase === "day_pk_speech" ||
-    phase === "day_pk_voting" ||
-    phase === "game_over"
-  );
-}
-
 function shouldRunSpeakerClock(
   phase: WerewolfPhase,
   sheriffSubphase: WerewolfPublicState["sheriffSubphase"],
@@ -1302,6 +1289,12 @@ export class WerewolfJudgePluginRuntime
   private async ensureMatchStageMounted(): Promise<void> {
     if (!this.matchStageScope || !this.matchStageScope.active) {
       this.matchStageScope = this.ctx.forkScope("werewolf-match-stage");
+      this.matchStageScope.onDispose(() => this.ctx.ai?.releaseBroadcast?.());
+    }
+    if (this.engine.getPhase() === "lobby" && this.appForegroundActive && !this.speechCoordinator.isMutedByHost()) {
+      void this.ctx.ai?.prepareBroadcast?.().catch((error) => {
+        this.ctx.setLastError(toPluginFailure(error, "judge_voice_prepare"));
+      });
     }
     await this.choreographer.ensureMatchLeases(this.matchStageScope);
     this.syncPublicState();
@@ -1346,6 +1339,7 @@ export class WerewolfJudgePluginRuntime
 
   private async handleForegroundChanged(active: boolean): Promise<void> {
     if (!active) {
+      this.ctx.ai?.releaseBroadcast?.();
       this.speechCoordinator.cancelDealingSpeech();
       this.stopFirstNightCountdown();
       this.stopSpeakerClock();
@@ -1956,7 +1950,6 @@ export class WerewolfJudgePluginRuntime
     await this.speechCoordinator.speakSequential({
       text,
       contextNote: `[${WEREWOLF_PLUGIN_ID}] 法官台词播报`,
-      closeToStandbyOnComplete: shouldCloseVoiceToStandby(this.ctx.getState().phase),
       dealing: this.engine.getPhase() === "dealing" ? (dealingSeatPrompt ? "seat" : "phase") : undefined,
     });
   }

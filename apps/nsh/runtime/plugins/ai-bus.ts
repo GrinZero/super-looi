@@ -32,7 +32,9 @@ export interface DualLoopAiBusBridge {
     closeToStandbyOnComplete?: boolean;
     signal?: AbortSignal;
   }) => Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>;
-  listenUntil?: (deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean) => Promise<void>;
+  prepareBroadcast?: (pluginId: string) => Promise<void>;
+  releaseBroadcast?: (pluginId: string) => void;
+  listenUntil?: (deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean, pluginId?: string) => Promise<void>;
   isQuietHoursNow?: () => boolean;
   complete?: (options: {
     pluginId: string;
@@ -578,6 +580,15 @@ export class DualLoopAiBus {
         });
       },
 
+      prepareBroadcast: async () => {
+        assertPermission(manifest, "ai.proactive", "plugin.ai.prepareBroadcast");
+        if (defaultScope.active) await this.bridge.prepareBroadcast?.(manifest.id);
+      },
+      releaseBroadcast: () => {
+        assertPermission(manifest, "ai.proactive", "plugin.ai.releaseBroadcast");
+        this.bridge.releaseBroadcast?.(manifest.id);
+      },
+
       listenUntil: async (deadlineMs, signal, onTranscript) => {
         assertPermission(manifest, "ai.proactive", "plugin.ai.listenUntil");
         if (defaultScope.active && !signal.aborted) {
@@ -585,7 +596,7 @@ export class DualLoopAiBus {
             throw new PluginKernelError({ stage: "plugin.ai.listenUntil", code: "ERR_VOICE_BRIDGE_UNAVAILABLE",
               pluginId: manifest.id, reason: "Host voice capture bridge is unavailable" });
           }
-          await this.bridge.listenUntil?.(deadlineMs, signal, onTranscript);
+          await this.bridge.listenUntil?.(deadlineMs, signal, onTranscript, manifest.id);
         }
       },
 
