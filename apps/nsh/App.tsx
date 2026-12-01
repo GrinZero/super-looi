@@ -12,10 +12,11 @@ import { MorphableStage } from "./ui/stage/MorphableStage";
 function App() {
   const store = createAppStore();
   const development = developmentHost || appInfo().development;
-  const toolsOpen = signal(false);
+  const debugPage = signal<"home" | "registry" | null>(null);
+  const backFromDebug = () => debugPage.set(debugPage() === "registry" ? "home" : null);
   BackHandler.on("press", () => {
-    if (!toolsOpen()) return store.goBack();
-    toolsOpen.set(false);
+    if (!debugPage()) return store.goBack();
+    backFromDebug();
     return true;
   });
   const missingCutout = signal({ left: 0, right: 0 });
@@ -122,10 +123,10 @@ function App() {
           : "flex-1 bg-background"
       }
     >
-      <View class="flex-1 min-h-0" style={{ display: toolsOpen() ? "none" : "flex" }}>
+      <View class="flex-1 min-h-0" style={{ display: debugPage() ? "none" : "flex" }}>
       <RetainedPage active={store.activeSpace() === "face"}>
         <MorphableStage
-          active={store.activeSpace() === "face"}
+          active={store.activeSpace() === "face" && debugPage() === null}
           ready={store.ready()}
           busy={store.busy()}
           cutoutInsets={missingCutout()}
@@ -146,7 +147,7 @@ function App() {
           onToggleCompose={() => compose.set(!compose())}
           onChangeDraft={(value) => draft.set(value)}
           onSubmitDraft={send}
-          onOpenAgentTools={development ? () => toolsOpen.set(true) : undefined}
+          onOpenAgentTools={development ? () => debugPage.set("home") : undefined}
           onOpenSettings={() => store.openSpace("models")}
           onOpenResponse={() => responseOpen.set(true)}
           onExitStage={(id) => store.exitPluginStage(id)}
@@ -174,8 +175,9 @@ function App() {
 
       </View>
 
-      <If when={development && toolsOpen()}>
-        <DeveloperToolsView cutoutInsets={missingCutout()} store={store} onClose={() => toolsOpen.set(false)} />
+      <If when={development && debugPage() !== null}>
+        <DeveloperToolsView cutoutInsets={missingCutout()} store={store} page={debugPage() ?? "home"}
+          onOpenRegistry={() => debugPage.set("registry")} onBack={backFromDebug} />
       </If>
 
       {/* Global View Response Modal */}

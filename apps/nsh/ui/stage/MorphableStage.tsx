@@ -1020,7 +1020,7 @@ export function MorphableStage(props: MorphableStageProps) {
                 <Button
                   testID="open-agent-tools"
                   disabled={!props.ready}
-                  accessibilityLabel={t("debugTools")}
+                  accessibilityLabel={t("devWorkspace")}
                   onPress={() => props.onOpenAgentTools?.()}
                   class="w-11 h-11 shrink-0 rounded-full border border-stage-pill-border bg-stage-pill-bg items-center justify-center active:opacity-75 focus:border-stage-pill-fg"
                 >
