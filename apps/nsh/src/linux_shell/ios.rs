@@ -10,7 +10,13 @@ use std::{
 unsafe extern "C" {
     fn looi_ish_archive() -> *const c_char;
     fn looi_ish_codex_directory() -> *const c_char;
-    fn looi_ish_boot(root: *const c_char, workspace: *const c_char, dns: *const c_char, codex: *const c_char, failed_stage: *mut *const c_char) -> i32;
+    fn looi_ish_boot(
+        root: *const c_char,
+        workspace: *const c_char,
+        dns: *const c_char,
+        codex: *const c_char,
+        failed_stage: *mut *const c_char,
+    ) -> i32;
     fn looi_ish_start(
         command: *const c_char,
         cwd: *const c_char,
@@ -60,7 +66,9 @@ fn install_codex(root: &Path) -> Result<PathBuf, String> {
         return Err("Bundled Codex CLI directory is missing (stage=linux.codex.resource)".into());
     }
     let source = PathBuf::from(unsafe { CStr::from_ptr(path) }.to_string_lossy().as_ref());
-    let failure = |error: std::io::Error| format!("Codex CLI installation failed (stage=linux.codex.install): {error}");
+    let failure = |error: std::io::Error| {
+        format!("Codex CLI installation failed (stage=linux.codex.install): {error}")
+    };
     let version = std::fs::read_to_string(source.join("version")).map_err(failure)?;
     let destination = root.parent().unwrap().join("linux-tools");
     let installed = match std::fs::read_to_string(destination.join("version")) {
@@ -70,11 +78,16 @@ fn install_codex(root: &Path) -> Result<PathBuf, String> {
     };
     if installed.as_deref() != Some(version.as_str()) {
         std::fs::create_dir_all(&destination).map_err(failure)?;
-        for name in ["codex", "codex-code-mode-host"] {
-            let failure = |error: std::io::Error| format!("Codex executable {name} installation failed (stage=linux.codex.install): {error}");
+        for name in ["codex", "codex-code-mode-host", "looi-cloud"] {
+            let failure = |error: std::io::Error| {
+                format!(
+                    "Codex executable {name} installation failed (stage=linux.codex.install): {error}"
+                )
+            };
             let staging = destination.join(format!("{name}.installing"));
             std::fs::copy(source.join(name), &staging).map_err(failure)?;
-            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555)).map_err(failure)?;
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555))
+                .map_err(failure)?;
             std::fs::rename(staging, destination.join(name)).map_err(failure)?;
         }
         std::fs::write(destination.join("version"), version).map_err(failure)?;
@@ -98,10 +111,20 @@ pub fn run(
             let codex = install_codex(root)?;
             let codex_path = cstr(codex.to_string_lossy())?;
             let mut failed_stage = std::ptr::null();
-            let result = unsafe { looi_ish_boot(root_data.as_ptr(), work.as_ptr(), dns.as_ptr(), codex_path.as_ptr(), &mut failed_stage) };
+            let result = unsafe {
+                looi_ish_boot(
+                    root_data.as_ptr(),
+                    work.as_ptr(),
+                    dns.as_ptr(),
+                    codex_path.as_ptr(),
+                    &mut failed_stage,
+                )
+            };
             if result != 0 {
                 let stage = unsafe { CStr::from_ptr(failed_stage) }.to_string_lossy();
-                return Err(format!("Alpine iSH initialization failed (stage={stage}, code={result})"));
+                return Err(format!(
+                    "Alpine iSH initialization failed (stage={stage}, code={result})"
+                ));
             }
             Ok(root.to_path_buf())
         })
@@ -170,7 +193,8 @@ pub fn run(
             break;
         }
         if stop.elapsed() >= Duration::from_millis(2500) {
-            failure = Some("ERR_SHELL_CLEANUP: Alpine iSH process cleanup was not confirmed".into());
+            failure =
+                Some("ERR_SHELL_CLEANUP: Alpine iSH process cleanup was not confirmed".into());
             halt.store(true, Ordering::Relaxed);
             break;
         }

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { obj, str, opt, int } from "@earendil-works/pi-schema";
+import { obj, str, opt } from "@earendil-works/pi-schema";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type {
   CliReceipt,
@@ -12,7 +12,7 @@ import type {
   PluginStorage,
   PluginTaskContext,
 } from "../../../runtime/plugins/contracts.js";
-import { lastLegacyCloudCliVersion, type CodexPluginCommand, type CodexPluginState } from "../contracts.js";
+import type { CodexPluginCommand, CodexPluginState } from "../contracts.js";
 import { codexManifest } from "../manifest.js";
 import { extractPluginFailure, PluginKernelError } from "../../../runtime/plugins/errors.js";
 import { cliArchive, downloadCliArchive, latestCliVersion, versionIsNewer } from "./cli-update.js";
@@ -25,10 +25,10 @@ name: codex
 description: Delegate natural-language tasks to the App’s Codex agent, start Codex Cloud tasks, or inspect Cloud task status.
 ---
 Use codex_exec for natural-language work: investigate, create or configure a cloud environment, plan steps, or continue a Codex session. Include the returned sessionId to continue; Cloud task IDs are different from session IDs.
-Use codex_cloud when the goal is directly starting a remote coding task in an existing environment. It returns an accepted task ID and URL, not the completed coding result.
+Use codex_cloud when the goal is directly starting a remote coding task in an existing environment. It returns an accepted Cloud thread ID, not the completed coding result.
 Use codex_cloud_status with that Cloud task ID to inspect remote progress or results read-only without launching a local write agent. Do not submit the same goal again if Codex has already submitted it.
 After submitting a codex_cloud task or creating/updating a GitHub PR via codex_exec, quietly call manage_schedule (origin="agent_inferred", executionPolicy="check_only", unique dedupeKey) with a self-contained prompt carrying exact owner/repo/pullNumber or taskId; subsequent automated checks will use only github_pr_status or codex_cloud_status.
-All tools use the App's own Linux CLI and Codex login. Account setup is on the Plugins page. Respect actual execution failures and include their stage and provider reason. Full CLI output is available at the receipt's outputFiles paths.
+Cloud tools use the App’s Cloud client and Codex login. Account setup is on the Plugins page. Respect actual execution failures and include their stage and provider reason. Full CLI output is available at the receipt's outputFiles paths.
 `;
 
 const execParams = obj({
@@ -40,8 +40,6 @@ const execParams = obj({
 const cloudParams = obj({
   prompt: str({ description: "Coding task to start in Codex Cloud" }),
   environment: opt(str({ description: "Cloud environment ID or unique name; defaults to plugin setting" })),
-  branch: opt(str({ description: "Git branch; defaults to plugin setting" })),
-  attempts: opt(int({ description: "Number of Cloud attempts, 1–4", minimum: 1, maximum: 4 })),
 });
 
 const cloudStatusParams = obj({
@@ -67,11 +65,10 @@ export interface CodexPluginOptions {
 }
 
 function readInitialCodexState(storage: PluginStorage): CodexPluginState {
+  storage.delete("branch");
   const environment = storage.get<string>("environment");
-  const branch = storage.get<string>("branch");
   return {
-    environment: typeof environment === "string" ? environment : "video2rig",
-    branch: typeof branch === "string" ? branch : "main",
+    environment: typeof environment === "string" ? environment : "asenvcfg_base",
   };
 }
 
@@ -204,15 +201,13 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
   async configure(values: Record<string, string>): Promise<void> {
     const current = this.ctx.getState();
     const environment = values.environment !== undefined ? values.environment.trim() : current.environment;
-    const branch = values.branch !== undefined ? values.branch.trim() : current.branch;
     this.ctx.storage.set("environment", environment);
-    this.ctx.storage.set("branch", branch);
-    this.ctx.setState((prev) => ({ ...prev, environment, branch }));
+    this.ctx.setState((prev) => ({ ...prev, environment }));
   }
 
   async handleCommand(command: CodexPluginCommand): Promise<CodexPluginState> {
     if (command.type === "save_cloud_defaults") {
-      await this.configure({ environment: command.environment, branch: command.branch });
+      await this.configure({ environment: command.environment });
       return this.ctx.getState();
     }
 
@@ -233,7 +228,7 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
             stage: "cloud.directory.auth",
             operation: "read_credentials",
             args: [],
-            timeoutMs: 10_000,
+            timeoutMs: 60_000,
             onOutput: (stream, text) => { if (stream === "stdout") credentials += text; },
           }).promise;
           this.checkCleanup(receipt);
@@ -320,7 +315,6 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
       ...prev,
       cliVersion,
       cliUpdateAvailable: Boolean(prev.latestCliVersion && versionIsNewer(prev.latestCliVersion, cliVersion)),
-      currentCloudSubmitUnsupported: cliVersion === lastLegacyCloudCliVersion || versionIsNewer(lastLegacyCloudCliVersion, cliVersion),
     }));
   }
 
@@ -541,13 +535,13 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
 
   tools(context: PluginTaskContext): AgentTool<any>[] {
     const state = this.ctx.getState();
-    const defaults = `Default Cloud environment: ${state.environment || "unset"}; branch: ${state.branch || "CLI default"}.`;
+    const defaults = `Default Cloud environment: ${state.environment || "unset"}.`;
 
     const cloudStatusTool: AgentTool<typeof cloudStatusParams> = {
       name: "codex_cloud_status",
       label: "Codex Cloud Status",
       description:
-        "Read-only status lookup for an existing Codex Cloud task ID via the App's Codex CLI (`codex cloud status`). Does not modify files or start a local agent.",
+        "Read-only status lookup for an existing Codex Cloud task ID via the Cloud thread history service. Does not modify files or start a local agent.",
       parameters: cloudStatusParams,
       executionMode: "sequential",
       execute: async (_id, params, signal) => {
@@ -569,37 +563,34 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
         const receipt = await this.invoke(
           context,
           "cloud.status",
-          ["cloud", "status", "--", taskId],
+          ["status", taskId],
           signal,
         );
         if (succeeded(receipt)) {
+          let output = receipt.stdout;
+          if (receipt.outputFiles) {
+            try {
+              output = fs.readFileSync(receipt.outputFiles.stdout, "utf8");
+            } catch (error) {
+              const failure = extractPluginFailure(error, "cloud.history.output");
+              this.recordOperation(failure.stage, failure);
+              return result({ taskId, outcome: "failed", execution: receipt, failure }, true);
+            }
+          }
           return result(
             {
               taskId,
               outcome: "ok",
-              statusText: plain(receipt.stdout).trim(),
+              statusText: plain(output).trim(),
               execution: receipt,
             },
             false,
           );
         }
-        const combinedOutput = receipt.stderr + receipt.stdout;
-        const httpMatch = combinedOutput.match(
-          /HTTP status (?:client|server) error \((4\d\d|5\d\d)\b|(?:HTTP(?:\/\S+)?|status(?: code)?)[:=\s]+(4\d\d|5\d\d)\b/i,
-        );
-        const httpCode = httpMatch ? Number(httpMatch.slice(1).find(Boolean)) : NaN;
-        const baseFailure: PluginFailure = receipt.failure
-          ? { ...receipt.failure }
-          : {
-              stage: receipt.stage || "cloud.status",
-              code: receipt.exitCode ?? "ERR_CODEX_CLOUD_STATUS",
-              reason:
-                plain(receipt.stderr || receipt.stdout).trim() ||
-                `Codex cloud status exited (${receipt.state})`,
-            };
-        if (Number.isFinite(httpCode) && httpCode >= 400) {
-          baseFailure.code = httpCode;
-        }
+        const baseFailure = receipt.failure ?? {
+          stage: receipt.stage, code: receipt.exitCode ?? "ERR_CODEX_CLOUD_STATUS",
+          reason: receipt.stderr.trim() || `Cloud status ended with ${receipt.state}`,
+        };
         const outcome =
           receipt.state === "cancelled" ||
           receipt.state === "timed_out" ||
@@ -701,13 +692,13 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
       {
         name: "codex_cloud",
         label: "Codex Cloud",
-        description: `Start a coding task directly in Codex Cloud. Returns accepted task ID and URL; remote execution continues after return. Use codex_cloud_status to inspect that task later. ${defaults}`,
+        description: `Start a coding task directly in Codex Cloud. Returns accepted Cloud thread ID; remote execution continues after return. Use codex_cloud_status to inspect that task later. ${defaults}`,
         parameters: cloudParams,
         executionMode: "sequential",
         execute: async (_id, params, signal) => {
           const latestState = this.ctx.getState();
           const environment = params.environment ?? latestState.environment;
-          const branch = params.branch ?? latestState.branch;
+
           if (!environment?.trim()) {
             return result(
               {
@@ -717,49 +708,44 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
               true,
             );
           }
-          const entries = latestState.cloudEnvironments ?? [];
-          const matching = entries.filter((entry) => entry.name === environment);
-          const selected = entries.find((entry) => entry.id === environment) ?? (matching.length === 1 ? matching[0] : undefined);
-          const currentCloud = Boolean(selected && selected.scope !== "legacy") || /(?:^|~)asenvcfg_/.test(environment);
-          if (this.ctx.getAuth()?.state === "signed_in" && latestState.currentCloudSubmitUnsupported && currentCloud) {
-            const outcome = "not_submitted";
-            const execution = this.unavailable(
-              "cloud.submit.compatibility",
-              "The installed CLI only submits to legacy environments. This environment uses the current Codex Cloud.",
-              "ERR_CODEX_CLOUD_ENVIRONMENT_UNSUPPORTED",
-            );
+          let configId = environment.trim();
+          if (!/(?:^|~)asenvcfg_[^\s]+$/.test(configId)) {
+            try {
+              await this.ctx.ensureStarted();
+              const catalog = await this.handleCommand({ type: "load_cloud_environments" });
+              const matches = catalog.cloudEnvironments?.filter(entry => entry.name === configId) ?? [];
+              const catalogError = this.ctx.getLastError();
+              if (catalogError) throw new PluginKernelError({ ...catalogError, code: catalogError.code ?? "ERR_CLOUD_DIRECTORY" });
+              if (matches.length !== 1) throw new PluginKernelError({
+                stage: "cloud.configuration", code: "ERR_CLOUD_ENVIRONMENT",
+                reason: matches.length ? `Multiple environments named ${configId}; select an ID` : `Cloud environment not found: ${configId}`,
+              });
+              configId = matches[0]!.id;
+            } catch (error) {
+              const failure = extractPluginFailure(error, "cloud.configuration");
+              this.recordOperation(failure.stage, failure);
+              return result({ outcome: "not_submitted", failure }, true);
+            }
+          }
+          const messageId = randomUUID();
+          const execution = await this.invoke(context, "cloud.submit", ["submit", configId, messageId, params.prompt], signal);
+          if (succeeded(execution)) {
+            try {
+              const task = JSON.parse(execution.stdout.trim().split("\n").at(-1)!);
+              if (task.messageId === messageId && typeof task.id === "string" && CLOUD_TASK_ID_RE.test(task.id)) {
+                return result({ outcome: "accepted", task, execution });
+              }
+            } catch { /* Missing admission receipt leaves the message unconfirmed. */ }
+            execution.failure = { stage: "cloud.admission", code: "ERR_CLOUD_RECEIPT", reason: "Missing Cloud admission receipt" };
             this.ctx.setLastExecution(execution);
             this.ctx.publish({ type: "execution_finished", pluginId: "codex", receipt: execution });
-            return result({ outcome, execution, failure: execution.failure }, true);
           }
-          const args = ["cloud", "exec", "--env", environment];
-          if (branch) args.push("--branch", branch);
-          if (params.attempts !== undefined) args.push("--attempts", String(params.attempts));
-          args.push("--", params.prompt);
-          const receipt = await this.invoke(context, "cloud.submit", args, signal);
-          const url = plain(receipt.stdout).match(/https:\/\/[^\s]+\/(?:tasks?|task)\/[a-zA-Z0-9_-]+/)?.[0];
-          const id = url?.split("/").pop();
-          const beforeSubmission =
-            /no cloud environments are available|environment id must not be empty|environment '[^\n]+' not found|environment label '[^\n]+' is ambiguous|^error: (?:invalid value|unexpected argument|the following required arguments|a value is required)/im.test(
-              receipt.stderr,
-            );
-          const httpCode = Number(
-            (receipt.stderr + receipt.stdout)
-              .match(/HTTP status client error \((4\d\d)\b|(?:HTTP(?:\/\S+)?|status(?: code)?)[:=\s]+(4\d\d)\b/i)
-              ?.slice(1)
-              .find(Boolean) ?? receipt.failure?.code,
-          );
-          if (httpCode >= 400 && httpCode < 500 && receipt.failure) receipt.failure.code = httpCode;
-          const outcome =
-            url && id
-              ? "accepted"
-              : receipt.state === "not_started" ||
-                  receipt.state === "start_failed" ||
-                  beforeSubmission ||
-                  (httpCode >= 400 && httpCode < 500)
-                ? "not_submitted"
-                : "submission_unconfirmed";
-          return result({ outcome, ...(id ? { task: { id, url } } : {}), execution: receipt, failure: receipt.failure }, outcome !== "accepted");
+          const stage = execution.failure?.stage ?? execution.stage;
+          const beforeAdmission = ["cloud.prewarm", "cloud.auth", "cloud.auth.refresh", "cloud.connect", "cloud.configuration"].includes(stage);
+          const outcome = beforeAdmission || execution.state === "not_started" || execution.state === "start_failed"
+            ? "not_submitted" : "submission_unconfirmed";
+          const prepared = execution.stdout.match(/^\{"preparedThreadId":"([a-zA-Z0-9_-]+)"\}$/m)?.[1];
+          return result({ outcome, messageId, ...(prepared ? { task: { id: prepared } } : {}), execution, failure: execution.failure }, true);
         },
       },
       cloudStatusTool,

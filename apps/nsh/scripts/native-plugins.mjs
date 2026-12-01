@@ -17,7 +17,7 @@ import {
 import { dirname, resolve, join, delimiter } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { codexBinary, codexCodeModeBinary, linuxCache, linuxLock } from "./prepare-linux-shell.mjs";
+import { cloudBinary, codexBinary, codexCodeModeBinary, linuxCache, linuxLock } from "./prepare-linux-shell.mjs";
 import { cache as sherpaCache } from "./prepare-sherpa-kws.mjs";
 
 const app = resolve(import.meta.dirname, ".."),
@@ -86,6 +86,7 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
     "native/linux/sources.lock.json",
     ...readdirSync(join(app,"native/linux/licenses")).map(name=>`native/linux/licenses/${name}`),
   ]) pluginHash.update(readFileSync(join(app,source)));
+  pluginHash.update(readFileSync(cloudBinary));
   const pluginStamp = join(app,".nsh/android-plugin.stamp"), digest = pluginHash.digest("hex");
   if (!existsSync(pluginStamp) || readFileSync(pluginStamp,"utf8") !== digest) {
     for (const stamp of [".nsh/android/runtime.stamp", ".nsh/test/android/runtime.stamp"])
@@ -170,7 +171,8 @@ export function patchIosApp(target) {
   mkdirSync(join(target, "LinuxTools"), { recursive: true });
   copyFileSync(codexBinary, join(target, "LinuxTools/codex"));
   copyFileSync(codexCodeModeBinary, join(target, "LinuxTools/codex-code-mode-host"));
-  writeFileSync(join(target, "LinuxTools/version"), `${linuxLock.codex.version}\ncode-mode-host\n`);
+  copyFileSync(cloudBinary, join(target, "LinuxTools/looi-cloud"));
+  writeFileSync(join(target, "LinuxTools/version"), `${linuxLock.codex.version}\n${createHash("sha256").update(readFileSync(cloudBinary)).digest("hex")}\n`);
   cpSync(join(app,"native/linux/licenses"),join(target,"ThirdPartyLicenses/LinuxShell"),{recursive:true});
   cpSync(join(app,"native/licenses/xiaomi-camera"),join(target,"ThirdPartyLicenses/XiaomiCamera"),{recursive:true});
   run("plutil", ["-replace", "NSMicrophoneUsageDescription", "-string", config.ios.microphoneUsageDescription, plist]);

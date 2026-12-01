@@ -1,0 +1,31 @@
+// Field numbers from openai/codex rust-v0.172.0, codex-rs/cloud-client/src.
+syntax = "proto3";
+package cloud;
+option go_package = "super-looi/codex-cloud/wire";
+
+message Prewarm { EnvironmentList environments = 10; Plugins plugins = 28; bool deferred = 29; }
+message Plugins { string product = 1; }
+message EnvironmentList { repeated Selection values = 1; }
+message Selection { Environment managed = 1; }
+message Environment { string config_id = 1; }
+message Prepared { Thread thread = 14; }
+message Thread { string id = 14; }
+
+message Add { string message_id = 4; Input input = 11; string thread_id = 23; int32 mode = 30; }
+message Input { repeated UserInput values = 1; }
+message UserInput { Text text = 1; }
+message Text { string text = 1; }
+message Admission { Turn turn = 1; int32 outcome = 2; string message_id = 3; Queued queued = 5; }
+message Queued { string id = 1; string message_id = 3; }
+message Turn { TurnError error = 3; string id = 4; int32 status = 8; }
+message TurnError { string details = 1; string message = 3; }
+
+message ListTurns { string thread_id = 1; uint32 limit = 3; int32 order = 4; }
+message TurnsPage { Turns data = 1; }
+message Turns { repeated Turn values = 1; }
+message ListItems { string thread_id = 1; string turn_id = 2; string cursor = 3; int32 order = 5; }
+message ItemsPage { Items data = 1; string next_cursor = 2; }
+message Items { repeated Entry values = 1; }
+message Entry { string turn_id = 1; Item item = 2; }
+message Item { AgentMessage agent_message = 3; }
+message AgentMessage { string text = 6; }

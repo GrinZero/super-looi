@@ -622,7 +622,7 @@ test("Codex plugin exposes codex_cloud_status in normal & check_only modes and e
 
   const db = new DatabaseSync(":memory:");
   let lastCmdArgs: string[] = [];
-  let cliMode: "ok" | "unauth" | "http404" = "ok";
+  let cliMode: "ok" | "unauth" | "notFound" = "ok";
 
   const codexDef = codexDefinition({
     directory: path.join(tempCodexRoot, "plugins", "codex"),
@@ -676,7 +676,7 @@ test("Codex plugin exposes codex_cloud_status in normal & check_only modes and e
           };
         }
         lastCmdArgs = [...req.args];
-        if (cliMode === "http404") {
+        if (cliMode === "notFound") {
           return {
             id,
             cancel: () => {},
@@ -687,11 +687,11 @@ test("Codex plugin exposes codex_cloud_status in normal & check_only modes and e
               state: "execution_failed",
               exitCode: 1,
               stdout: "",
-              stderr: "GET https://chatgpt.com/backend-api/wham/tasks/task_x failed: HTTP 404 Not Found",
+              stderr: "Thread not found",
               failure: {
                 stage: req.stage,
-                code: 1,
-                reason: "GET https://chatgpt.com/backend-api/wham/tasks/task_x failed: HTTP 404 Not Found",
+                code: 5,
+                reason: "Thread not found",
               },
             }),
           };
@@ -752,7 +752,7 @@ test("Codex plugin exposes codex_cloud_status in normal & check_only modes and e
       new AbortController().signal,
     );
     assert.equal(Boolean((okRes as any).isError), false, JSON.stringify(okRes));
-    assert.deepEqual(lastCmdArgs, ["cloud", "status", "--", "task_cloud_1234"]);
+    assert.deepEqual(lastCmdArgs, ["status", "task_cloud_1234"]);
     assert.match((okRes.content[0] as { text: string }).text, /completed/);
 
     // Invalid taskId (non-matching characters) rejected cleanly
@@ -764,15 +764,15 @@ test("Codex plugin exposes codex_cloud_status in normal & check_only modes and e
     assert.equal((badRes as any).isError, true);
     assert.equal((badRes.details as any).failure.code, "ERR_INVALID_ARGUMENT");
 
-    // HTTP 404 failure preserves exact status code in details.failure
-    cliMode = "http404";
-    const err404Res = await statusTool.execute(
+    // Preserve the gRPC NOT_FOUND code in the tool receipt.
+    cliMode = "notFound";
+    const notFoundRes = await statusTool.execute(
       "call_3",
       { taskId: "task_cloud_9999" },
       new AbortController().signal,
     );
-    assert.equal((err404Res as any).isError, true);
-    assert.equal((err404Res.details as any).failure.code, 404);
+    assert.equal((notFoundRes as any).isError, true);
+    assert.equal((notFoundRes.details as any).failure.code, 5);
     cliMode = "ok";
 
     // Unauthenticated status failure returns structured details.failure

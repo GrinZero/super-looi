@@ -11,6 +11,7 @@ export const linuxCache = join(homedir(), "Library/Caches/super-looi-linux");
 const codexDirectory = join(linuxCache, "codex", linuxLock.codex.version);
 export const codexBinary = join(codexDirectory, "package/vendor", linuxLock.codex.target, "bin/codex");
 export const codexCodeModeBinary = join(codexDirectory, "package/vendor", linuxLock.codex.target, "bin/codex-code-mode-host");
+export const cloudBinary = join(app, ".nsh/linux/looi-cloud");
 const upstream = join(linuxCache, "openminis");
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
@@ -62,6 +63,11 @@ export async function prepareLinuxShell(target, buildEnvironment = process.env) 
   if (!existsSync(codexBinary) || !existsSync(codexCodeModeBinary)) {
     run("tar", ["-xzf", codexArchive, "-C", codexDirectory, ...["codex", "codex-code-mode-host"].map(name => `package/vendor/${linuxLock.codex.target}/bin/${name}`)]);
   }
+  mkdirSync(join(app, ".nsh/linux"), { recursive: true });
+  run("go", ["build", "-trimpath", "-ldflags=-s -w -R 65536", "-o", cloudBinary, "."], {
+    cwd: join(app, "native/codex-cloud"),
+    env: { ...process.env, GOOS: "linux", GOARCH: "arm64", CGO_ENABLED: "0" },
+  });
   chmodSync(codexBinary, 0o755);
   chmodSync(codexCodeModeBinary, 0o755);
   if (android) {
@@ -87,6 +93,8 @@ export async function prepareLinuxShell(target, buildEnvironment = process.env) 
     checkElfAlignment(loader);
     copyFileSync(codexBinary, join(destination, "liblooi-codex.so"));
     checkElfAlignment(join(destination, "liblooi-codex.so"));
+    copyFileSync(cloudBinary, join(destination, "liblooi-cloud.so"));
+    checkElfAlignment(join(destination, "liblooi-cloud.so"));
     copyFileSync(codexCodeModeBinary, join(destination, "liblooi-codex-code-mode-host.so"));
     checkElfAlignment(join(destination, "liblooi-codex-code-mode-host.so"));
   }

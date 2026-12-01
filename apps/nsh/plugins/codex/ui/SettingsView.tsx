@@ -10,7 +10,7 @@ import {
 } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../../i18n";
-import { ActionButton, IconButton, SelectField, TextField } from "../../../ui/Controls";
+import { ActionButton, IconButton, SelectField } from "../../../ui/Controls";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import type { CodexPluginCommand, CodexPluginState } from "../contracts";
@@ -19,7 +19,6 @@ export function CodexSettingsView(props: {
   ctx: PluginViewContext<CodexPluginState, CodexPluginCommand>;
 }) {
   const environment = signal("");
-  const branch = signal("");
   const details = signal(false);
   const cloudLoading = signal(false);
   const updateAction = signal<"check_cli_update" | "install_cli_update" | undefined>(undefined);
@@ -71,12 +70,10 @@ export function CodexSettingsView(props: {
     const st = props.ctx.state();
     const cfg = props.ctx.configuration();
     const envVal = st?.environment ?? cfg.environment ?? "";
-    const branchVal = st?.branch ?? cfg.branch ?? "";
-    const nextKey = JSON.stringify([props.ctx.pluginId, envVal, branchVal]);
+    const nextKey = JSON.stringify([props.ctx.pluginId, envVal]);
     if (syncedKey !== nextKey) {
       syncedKey = nextKey;
       environment.set(envVal);
-      branch.set(branchVal);
     }
   });
 
@@ -377,33 +374,19 @@ export function CodexSettingsView(props: {
                     ...(catalog() ?? []).map((entry) => ({
                       value: entry.id,
                       title: entry.name,
-                      group: t(entry.scope === "legacy" ? "pluginCloudLegacy" : entry.scope === "workspace" ? "pluginCloudWorkspace" : "pluginCloudPersonal"),
+                      group: t(entry.scope === "workspace" ? "pluginCloudWorkspace" : "pluginCloudPersonal"),
                     })),
                   ]}
                   value={selectedEnvironment()?.id ?? ""}
                   disabled={busy()}
                   onChange={(value) => {
-                    if (selectedEnvironment()?.id !== value) branch.set("");
                     environment.set(value);
                   }}
                 />
               </If>
 
-              <If when={selectedEnvironment()?.scope === "legacy"}>
-                <TextField
-                  testID="plugin-branch"
-                  compact
-                  label={t("pluginBranch")}
-                  value={branch()}
-                  onChange={branch.set}
-                  placeholder={t("pluginBranchCliDefault")}
-                />
-              </If>
-              <If when={Boolean(selectedEnvironment() && selectedEnvironment()?.scope !== "legacy")}>
+              <If when={Boolean(selectedEnvironment())}>
                 <Text class="text-muted-foreground text-xs">{t("pluginCloudSavedBranch")}</Text>
-                <If when={Boolean(state()?.currentCloudSubmitUnsupported)}>
-                  <Text testID="plugin-cloud-compatibility" class="text-foreground text-xs font-medium">{t("pluginCloudCurrentUnavailable")}</Text>
-                </If>
               </If>
 
               <View class="flex-row flex-wrap justify-between gap-2 pt-0.5">
@@ -429,7 +412,6 @@ export function CodexSettingsView(props: {
                       if (!selected) return;
                       void props.ctx.configure({
                         environment: selected.id,
-                        branch: selected.scope === "legacy" ? branch() : "",
                       }).then(() => {
                         if (!props.ctx.uiError()) props.ctx.notify(t("pluginSettingsSaved"));
                       });

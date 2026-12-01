@@ -91,9 +91,22 @@ pub fn run(
         .arg("-b")
         .arg(format!("{}:/etc/resolv.conf", dns.display()))
         .arg("-b")
-        .arg(format!("{}:/usr/local/bin/codex", host.libraries.join("liblooi-codex.so").display()))
+        .arg(format!(
+            "{}:/usr/local/bin/codex",
+            host.libraries.join("liblooi-codex.so").display()
+        ))
         .arg("-b")
-        .arg(format!("{}:/usr/local/bin/codex-code-mode-host", host.libraries.join("liblooi-codex-code-mode-host.so").display()))
+        .arg(format!(
+            "{}:/usr/local/bin/codex-code-mode-host",
+            host.libraries
+                .join("liblooi-codex-code-mode-host.so")
+                .display()
+        ))
+        .arg("-b")
+        .arg(format!(
+            "{}:/opt/looi/looi-cloud",
+            host.libraries.join("liblooi-cloud.so").display()
+        ))
         .arg("-w")
         .arg(&request.cwd)
         .args(["/bin/sh", "-c", &wrapper])
@@ -170,8 +183,11 @@ pub fn run(
         match child.try_wait() {
             Ok(Some(exit)) => {
                 if status.is_none() {
-                    status = std::fs::read_to_string(&receipt).ok()
-                        .and_then(|s| s.ends_with('\n').then(|| s.trim().parse::<i32>().ok()).flatten());
+                    status = std::fs::read_to_string(&receipt).ok().and_then(|s| {
+                        s.ends_with('\n')
+                            .then(|| s.trim().parse::<i32>().ok())
+                            .flatten()
+                    });
                 }
                 if status.is_none() && !cancelled && !timed_out {
                     failure = Some(format!("Alpine command exited without a receipt: {exit}"));

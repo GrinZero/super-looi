@@ -15,7 +15,7 @@
     "test:ecosystem": "node --import tsx --test tests/plugin-ecosystem-v2.node.ts",
     "test:werewolf": "node --import tsx --test tests/werewolf-plugin.node.ts tests/werewolf-resilience.node.ts",
     "test:home-power": "node --import tsx --test tests/home-power-state.node.ts",
-    "test:codex": "node --import tsx --test tests/codex-plugin.node.ts",
+    "test:codex": "node --import tsx --test tests/codex-plugin.node.ts && go -C native/codex-cloud test ./...",
     "test:feishu": "node --import tsx --test tests/feishu-plugin.node.ts",
     "test:schedule-runtime": "node --import tsx --test tests/schedule-runtime.node.ts",
     "test:schedule-voice": "node --import tsx --test tests/schedule-voice-tools.node.ts",

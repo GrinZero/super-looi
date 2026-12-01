@@ -43,12 +43,13 @@ export function createCodexRunner(options: {
       handle.promise = new Promise((resolve) => {
         const receipt: CliReceipt = { id, stage: request.stage, args: request.args, state: "not_started", exitCode: null, stdout: "", stderr: "" };
         const privateOutput = request.operation === "read_credentials";
-        const executable = request.operation ? "/bin/busybox" : "codex";
+        const cloud = request.stage === "cloud.submit" || request.stage === "cloud.status";
+        const executable = cloud || privateOutput ? "/opt/looi/looi-cloud" : request.operation ? "/bin/busybox" : "codex";
         const args = request.operation === "read_credentials"
-          ? ["cat", "/root/.codex/auth.json"]
+          ? ["credentials"]
           : request.operation === "install_cli"
             ? ["sh", "-c", installCliScript, "install-codex", ...request.args]
-            : ["-c", 'cli_auth_credentials_store="file"', ...request.args];
+            : cloud ? request.args : ["-c", 'cli_auth_credentials_store="file"', ...request.args];
         const observation = options.tracer?.start(request.stage, "tool", options.traceContext?.(), {
           "langfuse.observation.input": { executable, args: request.args, cwd: request.cwd },
         });
@@ -141,6 +142,12 @@ export function createCodexRunner(options: {
                 ? receipt.stderr.match(/\[stage=(codex\.update\.\w+) code=\d+\]/)?.[1] ?? request.stage
                 : request.stage;
               receipt.failure = { stage, code: code ?? undefined, reason: receipt.stderr.trim() || receipt.stdout.trim() || `Codex exited with code ${code}` };
+            }
+            if ((cloud || privateOutput) && receipt.state === "exited" && code !== 0) {
+              try {
+                const failure = JSON.parse(receipt.stderr);
+                if (typeof failure.stage === "string" && typeof failure.reason === "string") receipt.failure = failure;
+              } catch { /* Keep the process failure if the guest did not emit a Cloud diagnostic. */ }
             }
             finish();
           });

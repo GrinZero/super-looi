@@ -84,10 +84,10 @@
 
 - [ ] 在 iOS／Android 真机横屏验证从内置 CLI 升级、重启后的 CLI 版本和登录态，以及登录后加载账号环境。当前未发现已连接的真机。见 [CLI 升级与云端目录](docs/plans/codex-cli-update-and-cloud-picker.md)。
 - [ ] 确认新版环境详情的仓库和分支字段，显示实际分支。环境选择目录返回名称和配置 ID。
-- [ ] 用 Codex app-server 的 `account/read(refreshToken: true)` 处理目录的过期凭据，复用 CLI 自己的 OAuth 刷新。直接读取返回 401 时，设置页提供重新登录入口。
+- [ ] 在真机用过期的 App 登录令牌核对 CLI 刷新后加载个人和工作区环境。
 
 - [ ] 在 App 内通过 `codex_exec` 委派创建／配置环境，再通过 `codex_cloud` 在该环境启动任务，核对真实受理回执；按实际执行结果处理缺少的能力或访问条件，不将单独实现环境管理 API 作为前置条件。
-- [ ] 让 Cloud 封装支持新版环境的会话创建、任务提交与结果查询。同账号的新版目录已返回 `video2rig`。上游 `0.172.0-alpha.1` 的实验性终端交互入口已接入已发布环境，`0.170.0` 和该预发布版的非交互 `cloud exec` 均仍查询旧目录。见 [Cloud 兼容性调研](docs/codex-cloud-cli-compatibility-research.md)。
+- [ ] 在真机选择 `video2rig`，核对 Prewarm、首条消息受理、按会话 ID 查询最新状态与最终回复。
 - [ ] 处理 Codex EXEC 默认 sandbox 策略：App Linux 的 PR_SET_PDEATHSIG／getppid 修复及四组回归已通过，CLI 在 App Linux 隔离边界内实际执行 pwd 成功；默认 workspace-write 依赖当前 guest 未提供的 bubblewrap。
 - [ ] 定位 iSH 中 vendored OpenSSL 的记录解密错误：reqwest 0.12.28／native-tls 0.2.14 返回 `0A000119 decryption failed or bad record mac`，X509VerifyResult=ok；同一进程的 rustls 路径成功。Codex 当前已固定使用验证通过的 rustls 路径。
 - [ ] 补齐固定 NSH 版本的 Android 打包 runtime 后完成 APK 编译；本轮命令报告 `/private/tmp/super-looi-nsh-v040/target/android/debug` 不存在，Android 插件打包回归已通过。

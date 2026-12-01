@@ -56,23 +56,14 @@ export async function readCloudDirectory(rawCredentials: string): Promise<{
         throw new PluginKernelError({ stage, code: "ERR_CODEX_DIRECTORY_FORMAT", reason: "Cloud catalog response did not include an environment list" });
       }
       for (const { id, name } of page.data) {
-        if (id !== "asenvcfg_base") entries.push({ id, name, scope });
+        entries.push({ id, name, scope });
       }
       cursor = page.next_cursor;
     } while (cursor);
     return entries;
   }
 
-  async function listLegacy(): Promise<CodexCloudEnvironment[]> {
-    const stage = "cloud.directory.legacy";
-    const page = await read<{ id: string; label?: string }[]>(stage, new URL("https://chatgpt.com/backend-api/wham/environments"));
-    if (!Array.isArray(page)) {
-      throw new PluginKernelError({ stage, code: "ERR_CODEX_DIRECTORY_FORMAT", reason: "Legacy catalog response did not include an environment list" });
-    }
-    return page.map(({ id, label }) => ({ id, name: label || id, scope: "legacy" }));
-  }
-
-  const scopes = await Promise.allSettled([listSaved("user"), listSaved("workspace"), listLegacy()]);
+  const scopes = await Promise.allSettled([listSaved("user"), listSaved("workspace")]);
   const environments = new Map<string, CodexCloudEnvironment>();
   const failures: PluginFailure[] = [];
   for (const scope of scopes) {

@@ -3318,5 +3318,5 @@
 
 ## Codex Cloud 新版运行路径
 - [x] 更新内置 Linux CLI 至 0.172.0，校验 Linux ARM64 官方归档。
-- [ ] 核对稳定版的 Cloud 会话入口，迁移目录、提交和查询。
-- [ ] 运行插件回归并独立审查。
+- [x] 迁移至新版环境目录与 ThreadService 的 Prewarm、AddUserMessage、ListTurns、ListItems。
+- [x] 验证插件、任务查询、gRPC 回环、Android 打包、iSH 中的 CLI 版本与只读鉴权错误，并独立审查。
