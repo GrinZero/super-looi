@@ -1043,7 +1043,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
           this.ctx.setLastError(undefined);
         }
       },
-      onEvent: (event) => this.handleIncomingEvent(event),
+      onEvent: (event) => this.handleIncomingEvent(event, client),
       onError: (stage, code, reason) => {
         if (epoch !== this.connectEpoch) return;
         this.ctx.setLastError({ stage, ...(code !== undefined ? { code } : {}), reason });
@@ -1084,7 +1084,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     });
   }
 
-  private async handleIncomingEvent(payload: Record<string, unknown>): Promise<void> {
+  private async handleIncomingEvent(payload: Record<string, unknown>, client: FeishuClient): Promise<void> {
     if (this.stopped || !this.ctx.scope.active) return;
 
     const stateSnapshot = this.ctx.getState();
@@ -1124,7 +1124,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     }
 
     if (shouldDriveBot) {
-      this.enqueueBotTurn(parsed);
+      this.enqueueBotTurn(parsed, client);
     }
 
     if (this.ctx.getState().voiceAlert.enabled) {
@@ -1132,25 +1132,10 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     }
   }
 
-  private enqueueBotTurn(message: ParsedInboundFeishuMessage): void {
+  private enqueueBotTurn(message: ParsedInboundFeishuMessage, client: FeishuClient): void {
     const trimmed = message.text.trim();
-    if (trimmed === "/new" || trimmed === "/reset") {
-      this.botQueueChain = this.botQueueChain
-        .then(async () => {
-          if (this.stopped || !this.ctx.scope.active) return;
-          const nextSeq = (this.chatSessionSeq[message.chatId] ?? 1) + 1;
-          this.chatSessionSeq[message.chatId] = nextSeq;
-          this.ctx.storage.set(STORAGE_KEYS.chatSessionSeq, { ...this.chatSessionSeq });
-          await this.replySafely(message.messageId, message.chatId, "已开启新对话，之前的上下文已重置。");
-        })
-        .catch((error) => {
-          const failure = extractPluginFailure(error, "feishu.bot.reset", "ERR_FEISHU_BOT_RESET");
-          this.ctx.setLastError(failure);
-        });
-      return;
-    }
-
-    if (this.botQueueDepth >= MAX_BOT_QUEUE) {
+    const reset = trimmed === "/new" || trimmed === "/reset";
+    if (!reset && this.botQueueDepth >= MAX_BOT_QUEUE) {
       void this.replySafely(
         message.messageId,
         message.chatId,
@@ -1159,11 +1144,46 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       return;
     }
 
+    const reaction = client.addProcessingReaction(message.messageId).catch((error) => {
+      console.error(
+        "Feishu processing reaction failed", message.messageId,
+        extractPluginFailure(error, "feishu.api.add_reaction", "ERR_FEISHU_ADD_REACTION"),
+      );
+    });
+    const afterReply = (sent: boolean) => {
+      if (!sent) return;
+      void reaction.then((reactionId) => {
+        if (reactionId) return client.removeReaction(message.messageId, reactionId);
+      }).catch((error) => {
+        console.error(
+          "Feishu processing reaction cleanup failed", message.messageId,
+          extractPluginFailure(error, "feishu.api.remove_reaction", "ERR_FEISHU_REMOVE_REACTION"),
+        );
+      });
+    };
+
+    if (reset) {
+      this.botQueueChain = this.botQueueChain
+        .then(async () => {
+          if (this.stopped || !this.ctx.scope.active) return;
+          const nextSeq = (this.chatSessionSeq[message.chatId] ?? 1) + 1;
+          this.chatSessionSeq[message.chatId] = nextSeq;
+          this.ctx.storage.set(STORAGE_KEYS.chatSessionSeq, { ...this.chatSessionSeq });
+          afterReply(await this.replySafely(message.messageId, message.chatId, "已开启新对话，之前的上下文已重置。"));
+        })
+        .catch((error) => {
+          const failure = extractPluginFailure(error, "feishu.bot.reset", "ERR_FEISHU_BOT_RESET");
+          this.ctx.setLastError(failure);
+        });
+      return;
+    }
+
     this.botQueueDepth += 1;
     this.updateState((prev) => ({ ...prev, pendingBotTasks: this.botQueueDepth }));
 
     this.botQueueChain = this.botQueueChain
       .then(() => this.processBotTurn(message))
+      .then(afterReply)
       .catch((error) => {
         const failure = extractPluginFailure(error, "feishu.bot.queue", "ERR_FEISHU_BOT_QUEUE");
         this.ctx.setLastError(failure);
@@ -1174,15 +1194,14 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       });
   }
 
-  private async processBotTurn(message: ParsedInboundFeishuMessage): Promise<void> {
-    if (this.stopped || !this.ctx.scope.active) return;
+  private async processBotTurn(message: ParsedInboundFeishuMessage): Promise<boolean> {
+    if (this.stopped || !this.ctx.scope.active) return false;
     if (!this.ctx.ai) {
-      await this.replySafely(
+      return await this.replySafely(
         message.messageId,
         message.chatId,
         "当前宿主未提供 AI 执行能力，无法处理消息。",
       );
-      return;
     }
 
     const controller = new AbortController();
@@ -1247,13 +1266,13 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       }
 
       const replyBody = sections.join("\n\n").trim() || "任务已执行完成，但未生成文本回复。";
-      await this.replyFormatted(message.messageId, message.chatId, replyBody);
+      return await this.replyFormatted(message.messageId, message.chatId, replyBody);
     } catch (error) {
-      if (this.stopped || controller.signal.aborted) return;
+      if (this.stopped || controller.signal.aborted) return false;
       const failure = extractPluginFailure(error, "feishu.bot.turn", "ERR_FEISHU_BOT_FAILED");
       this.ctx.setLastError(failure);
       const codePart = failure.code !== undefined ? ` code=${failure.code}` : "";
-      await this.replySafely(
+      return await this.replySafely(
         message.messageId,
         message.chatId,
         `处理消息失败 [stage=${failure.stage}${codePart}]：${failure.reason}`,
@@ -1267,17 +1286,18 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     replyToMessageId: string,
     chatId: string,
     markdownOrText: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       await this.executeSendMessage({
         replyToMessageId,
         markdown: markdownOrText,
       });
+      return true;
     } catch (error) {
       const failure = extractPluginFailure(error, "feishu.bot.reply_card", "ERR_FEISHU_REPLY_CARD");
       this.ctx.setLastError(failure);
       // Surface the real failure stage/code and still fall back cleanly only if sending card failed.
-      await this.replySafely(
+      return await this.replySafely(
         replyToMessageId,
         chatId,
         `${markdownOrText}\n\n[卡片发送失败 stage=${failure.stage}${failure.code !== undefined ? ` code=${failure.code}` : ""}]`,
@@ -1289,12 +1309,13 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     replyToMessageId: string,
     chatId: string,
     text: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       await this.executeSendMessage({
         replyToMessageId,
         text,
       });
+      return true;
     } catch {
       try {
         await this.executeSendMessage({
@@ -1302,9 +1323,11 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
           receiveIdType: "chat_id",
           text,
         });
+        return true;
       } catch (error) {
         const failure = extractPluginFailure(error, "feishu.bot.reply", "ERR_FEISHU_REPLY_FAILED");
         this.ctx.setLastError(failure);
+        return false;
       }
     }
   }

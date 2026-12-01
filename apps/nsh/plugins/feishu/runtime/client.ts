@@ -586,6 +586,32 @@ export class FeishuClient {
     };
   }
 
+  async addProcessingReaction(messageId: string): Promise<string> {
+    const stage = "feishu.api.add_reaction";
+    const response = await this.requestAuthedJson<{ data?: { reaction_id?: string } }>(
+      stage,
+      "POST",
+      `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions`,
+      {
+        contentType: "application/json; charset=utf-8",
+        body: JSON.stringify({ reaction_type: { emoji_type: "Typing" } }),
+      },
+    );
+    const reactionId = response.data?.reaction_id;
+    if (!reactionId) {
+      throw this.makeError(stage, "ERR_FEISHU_EMPTY_REACTION_ID", "Feishu did not return reaction_id");
+    }
+    return reactionId;
+  }
+
+  async removeReaction(messageId: string, reactionId: string): Promise<void> {
+    await this.requestAuthedJson(
+      "feishu.api.remove_reaction",
+      "DELETE",
+      `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(reactionId)}`,
+    );
+  }
+
   async replyMessage(options: {
     messageId: string;
     msgType: string;
