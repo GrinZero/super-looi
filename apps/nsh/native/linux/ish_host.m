@@ -250,7 +250,7 @@ int looi_ish_boot(const char *root, const char *workspace, const char *dns, cons
     return error;
 }
 const char *looi_ish_archive(void) {
-    return [[NSBundle.mainBundle pathForResource:@"alpine-fakefs" ofType:@"tar.gz"] fileSystemRepresentation];
+    return [[NSBundle.mainBundle pathForResource:@"debian-fakefs" ofType:@"tar.gz"] fileSystemRepresentation];
 }
 const char *looi_ish_codex_directory(void) {
     return [[NSBundle.mainBundle pathForResource:@"LinuxTools" ofType:nil] fileSystemRepresentation];

@@ -52,7 +52,8 @@ function commandTouchesOutsideWorkspace(
     return true;
   if (/(?:^|[\s"'=><;|&(`])~(?:\/|$|\s)/.test(command)) return true;
   if (/\$HOME\b|\$\{HOME\}/.test(command)) return true;
-  if (/\bapk\s+(?:(?:--?[^\s]+)\s+)*(?:add|del|fix|upgrade|update)\b/i.test(command)) return true;
+  if (/\bapt(?:-get)?\b[^;|&\n]*\b(?:install|reinstall|remove|purge|autoremove|update|upgrade|full-upgrade|dist-upgrade|clean|autoclean|build-dep|satisfy)\b/i.test(command)) return true;
+  if (/\bdpkg\b[^;|&\n]*\s(?:-[iPr]|--(?:install|unpack|configure|remove|purge))(?:\s|$)/.test(command)) return true;
   if (/\b(?:npm|pnpm)\b[^;|&\n]*(?:--global\b|(?:^|\s)-[a-z]*g[a-z]*(?:\s|$))/i.test(command)) return true;
   const matches = command.matchAll(/(?:^|[\s"'=><;|&(`:])(\/[^\s"';|&><)`]+)/g);
   for (const match of matches) {

@@ -115,7 +115,7 @@ public final class SuperLooiApplication extends Application {
     }
 
     public static void copyLinuxArchive(String destination) throws java.io.IOException {
-        try (java.io.InputStream input = instance.getAssets().open("alpine-minirootfs.tar.gz");
+        try (java.io.InputStream input = instance.getAssets().open("debian-13.8-arm64.tar.gz");
              java.io.OutputStream output = new java.io.FileOutputStream(destination)) {
             byte[] buffer = new byte[65536];
             int count;

@@ -25,7 +25,7 @@ Connect a LOOI dock to give your companion a body that can turn, tilt its head, 
 | 🎙️ **Wake word and live voice** | Local “Hey LOOI” detection while the app is in the foreground, with Doubao Duplex V3 or OpenAI Realtime for conversations. Voice can start agent tasks and check their progress. |
 | 🧠 **Bring your own model** | Connect OpenAI / ChatGPT, Kimi, MiniMax, Xiaomi MiMo, Zhipu / Z.AI, or a custom compatible API. Use an API key or subscription sign-in where available. |
 | 🛠️ **Get work done on your phone** | The agent reads and writes workspace files, runs shell commands, and asks you questions when it needs input. View progress, artifacts, terminal output, and conversation history in Tasks. Official OpenAI connections support web search with clickable sources. |
-| 🐧 **Linux inside your phone** | Embedded Alpine Linux runs through PRoot on Android and iSH on iOS. Install Git, Python, Node.js, pnpm, and other tools as needed. |
+| 🐧 **Linux inside your phone** | Embedded Debian Linux runs through PRoot on Android and iSH on iOS. Install Git, Python, Node.js, pnpm, and other tools as needed. |
 | 🏠 **A shared space for your home** | Connect directly to Xiaomi Home or use Home Assistant. Group devices by room and control lights, switches, and other capabilities with resizable tiles. Try the offline demo without any devices. |
 | 🤖 **Give LOOI a body** | Connect the dock over Bluetooth. Use the direction pad, head tilt slider, and light control manually, or ask the agent to operate them through text or voice. |
 | 🌗 **Make it your own** | Light and dark management themes, landscape layouts, and Simplified Chinese / English. Model and voice credentials are kept in system-backed secure storage. |
@@ -134,10 +134,10 @@ Refresh a connected provider's model list from its account API. See [`llm-provid
 
 ### Files and terminal
 
-Task files and the shell share `/workspace`. The embedded image includes basic Alpine / BusyBox commands. Ask the agent to install additional tools, or have it run:
+Task files and the shell share `/workspace`. The embedded image includes basic Debian / GNU commands. Ask the agent to install additional tools, or have it run:
 
 ```sh
-apk add git python3 nodejs npm ripgrep
+apt-get update && apt-get install -y git python3 nodejs npm ripgrep
 npm install -g pnpm
 ```
 

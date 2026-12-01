@@ -46,6 +46,8 @@ function command(file: string, args: string[], options: Options) {
     const index = args.findIndex((arg) => arg === "-c" || arg === "-lc");
     if (index < 0 || !args[index + 1])
       unsupported("shell invocation without -c");
+    // Preserve the shell name ($0) and positional arguments supplied after the script.
+    if (index + 2 < args.length) return [file, ...args].map(quote).join(" ");
     return args[index + 1];
   }
   if (options.shell) return [file, ...args].join(" ");

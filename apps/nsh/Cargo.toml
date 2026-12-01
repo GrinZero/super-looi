@@ -39,6 +39,7 @@ flate2 = "1"
 security-framework = "=3.7.0"
 
 [target.'cfg(target_os = "ios")'.dependencies]
+rusqlite = "0.38"
 nsh-platform-ios = { git = "https://github.com/longbridge/nsh", rev = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359", default-features = false }
 objc2-ui-kit = { version = "=0.3.2", features = ["UIView"] }
 objc2 = "=0.6.5"

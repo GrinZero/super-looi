@@ -83,14 +83,20 @@ export const probeCliScript = String.raw`
 set -eu
 current=${installedBin}
 if [ ! -e "$current" ] && [ ! -L "$current" ]; then
-  echo "${missingCli}"
-  exit 0
+  legacy=/root/.looi-codex/current
+  if [ -x "$legacy/codex" ] && [ -x "$legacy/codex-code-mode-host" ]; then
+    mkdir -p /root/.looi-codex/v172
+    ln -sfn "$legacy" "$current"
+  else
+    echo "${missingCli}"
+    exit 0
+  fi
 fi
 ${linkCliCommands}
 exec "$current/codex" --version
 `;
 
-// Alpine's BusyBox extracts the archive staged through the App's workspace mount.
+// The guest extracts the archive staged through the App's workspace mount.
 // Both executables switch together only after the staged CLI runs in the guest.
 export const installCliScript = String.raw`
 set -eu

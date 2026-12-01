@@ -92,7 +92,7 @@ test("signal termination reaches Pi as the corresponding shell exit status", asy
 });
 
 test("local_auto requests approval for guest package and global npm changes", async () => {
-  for (const command of ["apk add git", "apk del git", "npm install -g pnpm", "pnpm add --global typescript", "printf x > /usr/bin/looi-policy-probe", "rm /bin/looi-policy-probe"]) {
+  for (const command of ["apt-get install git", "apt-get remove git", "npm install -g pnpm", "pnpm add --global typescript", "printf x > /usr/bin/looi-policy-probe", "rm /bin/looi-policy-probe"]) {
     const f = fixture(command);
     let asked = false;
     try {

@@ -27,3 +27,16 @@ apt 3.0.4 的 Worker::Start 使用 WaitFd 和 ReadMessages 等待辅助进程。
 | 临时接受 IP_RECVERR，关闭 netlink 模拟 | 0 | 0 |
 
 最后一组实验从 Debian 官方仓库获取 10.2 MB 索引。默认索引缓存从 24 MiB 扩至 25 MiB 时，mremap(MREMAP_MAYMOVE) 返回 ENOMEM（12）。将父进程 APT::Cache-Start 设为 96 MiB 后，update 通过，在线安装 tree 2.2.1-1 并执行 tree --version，最终退出 0。安装子进程 apt-extracttemplates 未继承父命令的缓存选项，仍报告缓存扩容失败；伪终端日志仍报告 posix_openpt ENOENT。实验接受 socket 选项仅用于因果对照，没有实现 Linux 异步错误队列。正式 App 的默认运行环境未改动。
+
+## 完整 App 升级验证
+
+2026-12-01，使用 pnpm dev:ios 构建开发包并启动独立的 iPhone 16e 模拟器（iOS 26.3）。起始数据来自已有 App 的 Alpine 私有根目录。App 首页以横屏加载。临时测试入口使用正常 NodeCompat Shell 与 Codex 插件执行器，测试入口未打入交付版本。
+
+| 验证项 | App 内执行结果 |
+| --- | --- |
+| 首次解包与用户目录升级 | 读取 /etc/debian_version 得到 13.8，glibc 2.41。旧 App 的 Codex 安装与 ChatGPT 登录态可用 |
+| 默认网络与包管理 | getent 返回仓库 IPv4 地址。apt 从三个 Debian 源获取 10.2 MB 索引，安装 tree 2.2.1-1，tree --version 正常 |
+| Codex 插件探测和登录状态 | 插件执行器报告 codex-cli 0.172.0，登录状态已登录，两次退出码均为 0 |
+| 真实 Codex 任务 | 通过插件的 workspace-write 会话收到 DEBIAN_PLUGIN_OK 与 turn.completed，退出 0 |
+
+App 内的 iSH 通过 getifaddrs 返回实际接口地址。glibc 的 DNS 请求可以使用已连接的 UDP socket。对于 IP_RECVERR，适配层允许设置该选项，Linux 扩展 ICMP 错误队列仍未实现。APT::Cache-Start 与 Dpkg::Use-Pty 写入 guest 系统配置，apt 子进程继承同一配置。

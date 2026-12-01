@@ -17,7 +17,7 @@ import {
 import { dirname, resolve, join, delimiter } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { cloudBinary, larkBinary, linuxCache } from "./prepare-linux-shell.mjs";
+import { cloudBinary, larkBinary, linuxCache, linuxRootfs, iosRootfs } from "./prepare-linux-shell.mjs";
 import { cache as sherpaCache } from "./prepare-sherpa-kws.mjs";
 
 const app = resolve(import.meta.dirname, ".."),
@@ -36,7 +36,7 @@ function run(command, args, options = {}) {
 /** App-local SDK overlay registers a pre-sign plugin without editing NSH,
  * the installed SDK, or Expo prebuild outputs. */
 export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
-  const env = { ...process.env, ...buildVariables, LOOI_SHERPA_CACHE_DIR: sherpaCache, LOOI_LINUX_CACHE_DIR: linuxCache };
+  const env = { ...process.env, ...buildVariables, LOOI_SHERPA_CACHE_DIR: sherpaCache, LOOI_LINUX_CACHE_DIR: linuxCache, LOOI_LINUX_ROOTFS: linuxRootfs };
   if (env.JAVA_HOME)
     env.PATH = join(env.JAVA_HOME, "bin") + delimiter + env.PATH;
   if (targets.ios) env.PATH = bin + delimiter + env.PATH;
@@ -165,9 +165,10 @@ export function patchIosApp(target) {
   if (config.orientation !== "landscape")
     throw new Error("Unsupported app orientation");
   const plist = join(target, "Info.plist");
-  const archive = join(linuxCache, "ios/rootfs.tar.gz");
+  const archive = iosRootfs;
   if (!existsSync(archive)) throw new Error("Prepare iSH rootfs before packaging iOS");
-  copyFileSync(archive, join(target, "alpine-fakefs.tar.gz"));
+  rmSync(join(target, "alpine-fakefs.tar.gz"), { force: true });
+  copyFileSync(archive, join(target, "debian-fakefs.tar.gz"));
   mkdirSync(join(target, "LinuxTools"), { recursive: true });
   rmSync(join(target, "LinuxTools/codex"), { force: true });
   rmSync(join(target, "LinuxTools/codex-code-mode-host"), { force: true });

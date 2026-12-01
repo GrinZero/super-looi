@@ -350,7 +350,3 @@
 ## 飞书群列表访问
 
 - [ ] iOS 模拟器已绑定机器人读取既有私聊成功，飞书群列表接口 `GET /open-apis/im/v1/chats` 返回 `230027`。需核对该机器人的租户授权与目标群可见性。
-
-## Debian iOS Shell
-
-- [ ] 将已定位的 pselect、网络接口枚举、IP_RECVERR 与 apt 缓存扩容问题落实到 iSH 集成，在完整 App 中验证在线安装与 Codex 会话。见 [模拟器记录](docs/debian-ios-shell-verification.md)。

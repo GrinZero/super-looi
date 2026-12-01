@@ -460,7 +460,7 @@ test("a login cleanup failure ends the authorization challenge and retains its a
       failure: {
         stage: "codex.login",
         code: "ERR_SHELL_CLEANUP",
-        reason: "Alpine iSH process cleanup was not confirmed",
+        reason: "Debian iSH process cleanup was not confirmed",
       },
     });
     await new Promise((resolve) => setImmediate(resolve));

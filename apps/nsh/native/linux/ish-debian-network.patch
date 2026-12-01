@@ -1,0 +1,101 @@
+--- a/fs/sock.c
++++ b/fs/sock.c
+@@ -1,4 +1,6 @@
+ #include <fcntl.h>
++#include <ifaddrs.h>
++#include <net/if.h>
+ #include <netinet/tcp.h>
+ #include <poll.h>
+ #include <string.h>
+@@ -77,6 +79,59 @@
+     return cached == 1;
+ }
+ 
++// Translate Darwin interface addresses into Linux RTM_NEWADDR records for
++// RTM_GETADDR. glibc uses the interface index and IFA_LOCAL to implement
++// AI_ADDRCONFIG; an empty dump suppresses even routable DNS answers.
++static int netlink_reply_addresses(int peer, uint32_t seq, uint32_t pid, unsigned family) {
++    struct ifaddrs *interfaces;
++    if (getifaddrs(&interfaces) < 0)
++        return errno_map();
++    int result = 0;
++    for (struct ifaddrs *it = interfaces; it; it = it->ifa_next) {
++        if (!it->ifa_addr) continue;
++        int af = it->ifa_addr->sa_family;
++        if (af != AF_INET && af != AF_INET6) continue;
++        unsigned linux_family = af == AF_INET ? 2 : 10;
++        if (family && family != linux_family) continue;
++        struct {
++            struct nlmsghdr_ header;
++            uint8_t family, prefix, flags, scope;
++            uint32_t index;
++            uint16_t attr_len, attr_type;
++            uint8_t address[16];
++        } msg = {0};
++        unsigned len = af == AF_INET ? 4 : 16;
++        size_t offset = af == AF_INET ? offsetof(struct sockaddr_in, sin_addr)
++                                      : offsetof(struct sockaddr_in6, sin6_addr);
++        msg.header.nlmsg_len = offsetof(typeof(msg), address) + len;
++        msg.header.nlmsg_type = 20; // RTM_NEWADDR
++        msg.header.nlmsg_flags = 2; // NLM_F_MULTI
++        msg.header.nlmsg_seq = seq;
++        msg.header.nlmsg_pid = pid;
++        msg.family = linux_family;
++        msg.index = if_nametoindex(it->ifa_name);
++        msg.scope = (it->ifa_flags & IFF_LOOPBACK) ? 254 : 0;
++        if (it->ifa_netmask) {
++            unsigned mask_len = len;
++#ifdef __APPLE__
++            size_t bytes = it->ifa_netmask->sa_len;
++            if (bytes < offset + len) mask_len = bytes > offset ? bytes - offset : 0;
++#endif
++            for (unsigned i = 0; i < mask_len; ++i)
++                msg.prefix += __builtin_popcount(((const uint8_t *)it->ifa_netmask)[offset + i]);
++        }
++        msg.attr_type = 2; // IFA_LOCAL
++        msg.attr_len = 4 + len;
++        memcpy(msg.address, (const uint8_t *)it->ifa_addr + offset, len);
++        if (write(peer, &msg, msg.header.nlmsg_len) < 0) {
++            result = errno_map();
++            break;
++        }
++    }
++    freeifaddrs(interfaces);
++    return result;
++}
++
+ // A netlink fd is backed by a real host socketpair(AF_UNIX, SOCK_DGRAM):
+ // fd->real_fd is the guest-facing end, netlink_peer_fd the end this stub
+ // writes replies into. That buys working poll/epoll/read/close/refcounting
+@@ -102,6 +157,10 @@
+     int peer = fd->socket.netlink_peer_fd;
+     if (peer < 0)
+         return _EINVAL;
++    if (req_len >= sizeof(struct nlmsghdr_) + 1 && ((const struct nlmsghdr_ *)req)->nlmsg_type == 22) {
++        int err = netlink_reply_addresses(peer, seq, pid, ((const uint8_t *)req)[sizeof(struct nlmsghdr_)]);
++        if (err < 0) return err;
++    }
+     if (write(peer, &done, sizeof(done)) < 0)
+         return errno_map();
+     {   // [STAGE-0 PROBE] log the request's RTM type so we can see exactly
+@@ -1080,6 +1139,9 @@
+     if (user_read(value_addr, value, value_len))
+         return _EFAULT;
+ 
++    // Darwin delivers connected UDP errors directly. glibc requests Linux
++    // extended ICMP reporting before issuing even its first DNS query.
++    if (level == IPPROTO_IP && option == 11 /* IP_RECVERR */) return 0;
+     // ICMP6_FILTER can only be set on real SOCK_RAW
+     if (level == IPPROTO_ICMPV6 && option == ICMP6_FILTER_)
+         return 0;
+--- a/kernel/poll.c
++++ b/kernel/poll.c
+@@ -224,6 +224,8 @@
+         timeout_ts = convert_timespec(timeout_timespec);
+         timeout_ts_addr = &timeout_ts;
+     }
++    if (!sigmask_addr)
++        return select_common(nfds, readfds_addr, writefds_addr, exceptfds_addr, timeout_ts_addr, "pselect");
+     // a system call can only take 6 parameters, so the last two need to be passed as a pointer to a struct
+     struct {
+         addr_t mask_addr;

@@ -50,10 +50,10 @@ export function createCodexRunner(options: {
           executable = "/opt/looi/looi-cloud";
           args = privateOutput ? ["credentials"] : request.args;
         } else if (request.operation === "probe_cli" || request.operation === "install_cli") {
-          executable = "/bin/busybox";
+          executable = "/bin/sh";
           args = request.operation === "probe_cli"
-            ? ["sh", "-c", probeCliScript]
-            : ["sh", "-c", installCliScript, "install-codex", ...request.args];
+            ? ["-c", probeCliScript]
+            : ["-c", installCliScript, "install-codex", ...request.args];
         }
         const observation = options.tracer?.start(request.stage, "tool", options.traceContext?.(), {
           "langfuse.observation.input": { executable, args: request.args, cwd: request.cwd },

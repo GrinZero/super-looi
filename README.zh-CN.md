@@ -25,7 +25,7 @@ Super-LOOI 是运行在手机上的个人 AI Agent（智能体）。平时，它
 | 🎙️ **唤醒与实时对话** | 前台待机时本地识别「Hey LOOI」，接入豆包 Duplex V3 或 OpenAI Realtime；语音可以发起 Agent 任务并查询进度。 |
 | 🧠 **选择自己的模型** | 接入 OpenAI / ChatGPT、Kimi、MiniMax、小米 MiMo、智谱 / Z.AI，或自定义兼容 API；按服务商选择 API Key 或订阅授权。 |
 | 🛠️ **在手机上完成任务** | Agent 读写工作区文件、运行 Shell、提问并等待你的回答；任务页查看过程、产物、终端输出与历史会话。官方 OpenAI 通道支持联网搜索和可点击来源。 |
-| 🐧 **手机内的 Linux 环境** | 内嵌 Alpine Linux，Android 通过 PRoot、iOS 通过 iSH 执行命令；按需安装 Git、Python、Node.js、pnpm 等工具。 |
+| 🐧 **手机内的 Linux 环境** | 内嵌 Debian Linux，Android 通过 PRoot、iOS 通过 iSH 执行命令；按需安装 Git、Python、Node.js、pnpm 等工具。 |
 | 🏠 **一个家居控制空间** | 接入米家直连与 Home Assistant，按房间聚合设备，以多尺寸卡片控制灯光、开关等能力；没有设备也能体验离线演示。 |
 | 🤖 **连接 LOOI 身体** | 蓝牙连接底座，用方向轮盘、头部滑条与补光滑杆手动控制，也能通过文字或语音调用底座工具。 |
 | 🌗 **适应日常使用** | 管理空间支持浅色 / 深色主题、横屏管理布局和简体中文 / English；模型与语音凭证保存在系统安全存储。 |
@@ -132,10 +132,10 @@ pnpm ios --device "<IPHONE_UDID>"
 
 ### 文件与终端
 
-任务文件与 Shell 共享 `/workspace`。内嵌镜像提供 Alpine / BusyBox 基础命令，需要其他工具时，可以让 Agent 安装，也可以让它执行：
+任务文件与 Shell 共享 `/workspace`。内嵌镜像提供 Debian / GNU 基础命令，需要其他工具时，可以让 Agent 安装，也可以让它执行：
 
 ```sh
-apk add git python3 nodejs npm ripgrep
+apt-get update && apt-get install -y git python3 nodejs npm ripgrep
 npm install -g pnpm
 ```
 

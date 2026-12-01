@@ -33,10 +33,10 @@ export async function verifyLinuxShell(onOutput: (event: AgentShellOutput) => vo
   const pass = (name:string) => console.log(`PASS Linux Shell: ${name}`);
   fs.mkdirSync("/workspace/linux-probe",{recursive:true});
   fs.writeFileSync("/workspace/linux-probe/from-file","文件工具");
-  let result = await command("pwd; printf '%s\\n' \"$PATH\" \"$HOME\"; command -v apk");
+  let result = await command("pwd; printf '%s\\n' \"$PATH\" \"$HOME\"; command -v apt-get");
   equal(result.status,0);
   assert(result.stdout.includes("/workspace\n/usr/local/sbin:"),result.stdout);
-  assert(result.stdout.includes("\n/root\n/sbin/apk\n"),result.stdout);
+  assert(result.stdout.includes("\n/root\n/usr/bin/apt-get\n"),result.stdout);
   result = await command("printf '%s|%s|%s' \"$HOME\" \"$CUSTOM\" \"$PATH\"",{env:{HOME:"/custom",CUSTOM:"中文"}});
   assert(result.stdout.startsWith("/custom|中文|/usr/local/sbin:"),result.stdout);
   pass("guest default environment and overrides");
@@ -94,7 +94,7 @@ export async function verifyLinuxShell(onOutput: (event: AgentShellOutput) => vo
   pass("relative/absolute links, hardlinks and external link rejection");
   if (installPackages) {
     const faux = fauxProvider(), models = createModels(); models.setProvider(faux.provider);
-    const scripts = ["apk add git python3 nodejs npm ripgrep", "npm install -g pnpm", "git --version && python3 -c 'print(123)' && node -v && pnpm -v && rg --version && printf artifact >> z-linux-hardlink"];
+    const scripts = ["apt-get update && apt-get install -y git python3 nodejs npm ripgrep", "npm install -g pnpm", "git --version && python3 -c 'print(123)' && node -v && pnpm -v && rg --version && printf artifact >> z-linux-hardlink"];
     faux.setResponses([...scripts.map(script=>fauxAssistantMessage(fauxToolCall("bash",{command:script}),{stopReason:"toolUse"})),fauxAssistantMessage("Packages ready")]);
     const executor = new PiAgentExecutor({stateDirectory:"/home/agent/linux-probe",workspaceRoot:"/workspace",modelSpec:faux.getModel(),modelsRegistry: models, streamFn: models.streamSimple.bind(models),commandTimeoutMs:300_000,deadlineMs:600_000});
     let approvals=0;
@@ -110,7 +110,7 @@ export async function verifyLinuxShell(onOutput: (event: AgentShellOutput) => vo
       assert(report.artifacts?.some(item=>item.path==="z-linux-hardlink"),"hardlink artifact was lost after an external symlink");
       assert(!report.artifacts?.some(item=>item.path==="a-linux-external"),"external symlink became an artifact");
     } finally { await executor.close(); }
-    pass("approved apk/npm installation and executable versions");
+    pass("approved apt/npm installation and executable versions");
   }
   result = await command("git --version && python3 -c 'print(123)' && node -v && pnpm -v && rg --version");
   equal(result.status,0);

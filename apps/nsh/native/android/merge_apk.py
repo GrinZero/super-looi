@@ -74,11 +74,11 @@ def merge(original, dex, out, application, backup, orientation, permissions=()):
                 linux_sources[name] = source
                 with source.open("rb") as file:
                     native_libs[name] = hashlib.file_digest(file, "sha256").hexdigest()
-            linux_sources["assets/alpine-minirootfs.tar.gz"] = Path(linux) / "alpine-minirootfs.tar.gz"
+            linux_sources["assets/debian-13.8-arm64.tar.gz"] = Path(os.environ["LOOI_LINUX_ROOTFS"])
             for license in (Path(__file__).parents[1] / "linux/licenses").iterdir():
                 if license.is_file(): linux_sources[f"assets/licenses/linux-shell/{license.name}"] = license
         for item in src.infolist():
-            if item.filename.startswith("META-INF/") or item.filename in ("AndroidManifest.xml", marker, owned) or item.filename in (previous or {}).get("native_libs", {}) or item.filename in native_libs or item.filename in linux_sources:
+            if item.filename == "assets/alpine-minirootfs.tar.gz" or item.filename.startswith("META-INF/") or item.filename in ("AndroidManifest.xml", marker, owned) or item.filename in (previous or {}).get("native_libs", {}) or item.filename in native_libs or item.filename in linux_sources:
                 continue
             with src.open(item) as reader, dst.open(item, "w") as writer:
                 shutil.copyfileobj(reader, writer, 1024 * 1024)

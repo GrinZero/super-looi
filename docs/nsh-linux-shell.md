@@ -1,19 +1,19 @@
 # NSH Linux Shell
 
-Android ARM64 通过独立 PRoot 进程执行 Alpine Linux；iOS ARM64 通过静态链接的 iSH 内核执行同一 Alpine `/bin/sh`。Pi Agent 的 `bash` 工具使用此通路，任务详情显示最近 16 KiB 输出，任务回执保留合计最多 8 KiB 的 stdout/stderr 尾部。
+Android ARM64 通过独立 PRoot 进程执行 Debian Linux；iOS ARM64 通过静态链接的 iSH 内核执行同一 Debian `/bin/sh`。Pi Agent 的 `bash` 工具使用此通路，任务详情显示最近 16 KiB 输出，任务回执保留合计最多 8 KiB 的 stdout/stderr 尾部。
 
 ## 使用
 
 命令从 `/workspace` 开始。文件工具与 Shell 直接访问同一个工作区；Shell 的 `/root`、`/tmp`、系统目录和软件包数据库位于独立 guest，宿主 `/home/agent` 账本不挂载给 guest。
 
-镜像是 Alpine 3.21.3 aarch64 minirootfs，只包含基础 BusyBox 命令。需要的软件通过工具安装：
+镜像是 Debian 13.8 ARM64 slim，包含 GNU 基础命令和 apt。需要的软件通过工具安装：
 
 ```sh
-apk add git python3 nodejs npm ripgrep
+apt-get update && apt-get install -y git python3 nodejs npm ripgrep
 npm install -g pnpm
 ```
 
-`local_auto` 对工作区内命令自动允许，对 `apk` 系统变更、`npm/pnpm` 全局安装和工作区外路径变更请求确认。软件包写入私有 guest，关闭应用和应用升级保留已有安装。工具名 `bash` 对应 `/bin/sh -c`，需要 Bash 专用语法时先安装 Bash。
+`local_auto` 对工作区内命令自动允许，对 `apt` 系统变更、`npm/pnpm` 全局安装和工作区外路径变更请求确认。从 Alpine 升级时导入旧环境的 /root、/usr/local/bin 和全局 Node 模块，保留原有工作区和旧根目录。Alpine 的发行版软件包需在 Debian 中用 apt 重新安装。软件包写入私有 guest，关闭应用和应用升级保留已有安装。工具名 `bash` 对应 `/bin/sh -c`，需要 Bash 专用语法时显式调用 bash。
 
 单命令默认期限为五分钟，移动端任务总期限为十分钟。取消后继续读取已写入管道的输出，进程回收完成才发出终态。回收未确认时任务保留 `unknown`，`runtimeExited` 为 `false`。
 
@@ -31,7 +31,7 @@ npm install -g pnpm
 
 ## 构建
 
-先安装 `pnpm`、Rust、Go 1.24 或更高版本、Xcode、Android SDK/NDK，以及 Homebrew `meson ninja llvm lld libarchive`。工具链环境变量放在仓库 `.env`。依赖版本和下载摘要见 `apps/nsh/native/linux/sources.lock.json`。Go 将 App 的 Codex Cloud 客户端交叉编译成 Linux ARM64，可执行文件位于工作树的 `apps/nsh/.nsh/linux/`。rootfs 下载到 `~/Library/Caches/super-looi-linux/`。在插件详情页选择「安装 Codex」时，App 从 npm 获取最新稳定版 Linux ARM64 CLI，校验归档后安装到设备上的 Alpine。
+先安装 `pnpm`、Rust、Go 1.24 或更高版本、Xcode、Android SDK/NDK，以及 Homebrew `meson ninja llvm lld libarchive`。工具链环境变量放在仓库 `.env`。依赖版本和下载摘要见 `apps/nsh/native/linux/sources.lock.json`。Go 将 App 的 Codex Cloud 客户端交叉编译成 Linux ARM64，可执行文件位于工作树的 `apps/nsh/.nsh/linux/`。rootfs 下载到 `~/Library/Caches/super-looi-debian/`。在插件详情页选择「安装 Codex」时，App 从 npm 获取最新稳定版 Linux ARM64 CLI，校验归档后安装到设备上的 Debian。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -70,7 +70,7 @@ Linux 专项探针实际运行包安装命令，并使用测试模型触发 `loc
 
 主仓库使用 GPL-3.0-only。iSH 的 GPLv3 与 `LICENSE.IOS` 文本、PRoot 的版权声明和 GPLv2 文本、talloc 的 LGPLv3 文本保存在 `apps/nsh/native/linux/licenses/`，并随 APK 的 `assets/licenses/linux-shell/`、iOS `.app/ThirdPartyLicenses/LinuxShell/` 分发。
 
-iOS 链接后应用的对应源码包括：本仓库完整源码与 `pnpm-lock.yaml`、`apps/nsh/Cargo.lock`，锁定 NSH 与 Rust 依赖，固定 iSH 源码，以及 sherpa-onnx v1.12.26 和 ONNX Runtime v1.17.1 的源码与构建脚本。iSH 内核桥在 `apps/nsh/native/linux/ish_host.m`；iSH 原库没有另加源代码 patch。App 的准备、编译、资源打包和签名入口均在 `apps/nsh/scripts/` 与 `apps/nsh/build.rs`。
+iOS 链接后应用的对应源码包括：本仓库完整源码与 `pnpm-lock.yaml`、`apps/nsh/Cargo.lock`，锁定 NSH 与 Rust 依赖，固定 iSH 源码，以及 sherpa-onnx v1.12.26 和 ONNX Runtime v1.17.1 的源码与构建脚本。iSH 内核桥在 `apps/nsh/native/linux/ish_host.m`；进程生命周期、ARM64 指令、父进程退出信号以及 Debian 网络适配补丁位于同目录，由 prepare-linux-shell.mjs 按顺序应用。App 的准备、编译、资源打包和签名入口均在 `apps/nsh/scripts/` 与 `apps/nsh/build.rs`。
 
 发布 iOS 二进制时，将对应版本源码与二进制放在同一下载位置。源码材料可按以下步骤整理，保留上游许可证与构建脚本：
 
@@ -80,8 +80,8 @@ git archive --format=tar --prefix=super-looi/ HEAD -o super-looi-source.tar
 # 将锁定的 Rust 依赖源码及 Cargo 源替换配置一并提供。
 cargo vendor --locked --manifest-path apps/nsh/Cargo.toml vendor > vendor-config.toml
 # 准备脚本检出的固定上游保存在以下目录，分别导出原始源码。
-git -C ~/Library/Caches/super-looi-linux/openminis archive --format=tar HEAD -o /tmp/openminis-source.tar
-git -C ~/Library/Caches/super-looi-linux/openminis/deps/ish archive --format=tar HEAD -o /tmp/ish-source.tar
+git -C ~/Library/Caches/super-looi-debian/openminis archive --format=tar HEAD -o /tmp/openminis-source.tar
+git -C ~/Library/Caches/super-looi-debian/openminis/deps/ish archive --format=tar HEAD -o /tmp/ish-source.tar
 ```
 
-同时提供 [sherpa-onnx v1.12.26](https://github.com/k2-fsa/sherpa-onnx/tree/v1.12.26)、[ONNX Runtime v1.17.1](https://github.com/microsoft/onnxruntime/tree/v1.17.1) 的源码快照。它们的 iOS 构建脚本与本仓库 `prepare-sherpa-kws.mjs` 的固定下载版本共同说明语音静态库来源。Alpine 镜像内容及安装包的源码由其 [v3.21 软件包仓库](https://pkgs.alpinelinux.org/packages?branch=v3.21&arch=aarch64) 的对应版本提供。
+同时提供 [sherpa-onnx v1.12.26](https://github.com/k2-fsa/sherpa-onnx/tree/v1.12.26)、[ONNX Runtime v1.17.1](https://github.com/microsoft/onnxruntime/tree/v1.17.1) 的源码快照。它们的 iOS 构建脚本与本仓库 `prepare-sherpa-kws.mjs` 的固定下载版本共同说明语音静态库来源。Debian 镜像内容及安装包的源码由其 [Debian trixie 软件包仓库](https://sources.debian.org/) 的对应版本提供。

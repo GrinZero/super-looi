@@ -8,7 +8,7 @@ export interface FeishuCliAccount {
   brand: FeishuDomain;
 }
 
-// Keep the plugin's CLI profile separate from any profiles created manually in Alpine.
+// Keep the plugin's CLI profile separate from any profiles created manually in Debian.
 const provision = `set -eu
 umask 077
 profile=/root/.looi-feishu
@@ -45,7 +45,7 @@ export async function syncFeishuCli(operation: "enable" | "disable" | "clear", a
     apps: [{ ...account, defaultAs: "bot", users: [] }],
   }) : "";
   await new Promise<void>((resolve, reject) => {
-    const child = spawn("/bin/busybox", ["sh", "-c", provision, "feishu-cli", operation], {
+    const child = spawn("/bin/sh", ["-c", provision, "feishu-cli", operation], {
       cwd: "/workspace",
       env: { LOOI_LARK_CONFIG: config },
       stdio: ["ignore", "pipe", "pipe"],

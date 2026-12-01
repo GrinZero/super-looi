@@ -2,11 +2,6 @@
   "openminis": "1a71df0f381cefde80bf912b723de6f9831bc177",
   "ish": "0fd17a135e78b7a0cf08a4f5831217bbb76ed22f",
   "proot": "8b31a69345730692f2f49a88694fdcaec78b2031",
-  "alpine": {
-    "version": "3.21.3",
-    "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.3-aarch64.tar.gz",
-    "sha256": "ead8a4b37867bd19e7417dd078748e2312c0aea364403d96758d63ea8ff261ea"
-  },
   "loader": {
     "version": "Termux proot 5.1.107-70",
     "path": "src/android/app/src/main/jniLibs/arm64-v8a/libproot-loader.so",
@@ -20,5 +15,15 @@
     "version": "1.0.100",
     "url": "https://github.com/larksuite/cli/releases/download/v1.0.100/lark-cli-1.0.100-linux-arm64.tar.gz",
     "sha256": "166e95ffaec34f82123f50316480250329884c09e71a6f92313047e2c5c3fa5d"
+  },
+  "debian": {
+    "version": "13.8",
+    "url": "https://registry-1.docker.io/v2/library/debian/blobs/sha256:48fb00926fe468d83ca04ee6775f36350d17e0f328dfcb03aadb5de0c52ae3f6",
+    "sha256": "48fb00926fe468d83ca04ee6775f36350d17e0f328dfcb03aadb5de0c52ae3f6"
+  },
+  "caCertificates": {
+    "version": "20250419+deb13u1",
+    "url": "https://deb.debian.org/debian/pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb",
+    "sha256": "c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54"
   }
 }

@@ -12,7 +12,7 @@
 | SQLite | 任务快照与执行观测等本机数据，见 [存储实现](../packages/looi-runtime/src/storage/sqlite.ts) |
 | NodeCompat | QuickJS 所需的 Node API 子集、文件与 SQLite 桥接、codemode 宿主，见 [兼容包说明](../packages/nsh-node-compat/README.md) |
 | CredentialVault | iOS Keychain／Android Keystore 支持的凭据存储，见 [credentials.rs](../apps/nsh/src/credentials.rs) |
-| Linux Shell | Android PRoot／iOS iSH 的 Alpine 执行环境，见 [Linux Shell](nsh-linux-shell.md) |
+| Linux Shell | Android PRoot／iOS iSH 的 Debian 13 ARM64 执行环境，见 [Linux Shell](nsh-linux-shell.md) |
 
 Agent 的 `/workspace` 与 `/home/agent` 映射到应用自己的文件空间。Pi JSONL 保存消息、工具结果和压缩检查点；SQLite 保存任务状态与观测。跨会话个人事实的写入、纠正、遗忘与检索仍由产品层另行接通，具体待办见 [todo.md](../todo.md#agent-记忆与上下文管理)。
 

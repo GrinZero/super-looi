@@ -53,7 +53,7 @@ pub fn archive(stage: &Path) -> Result<PathBuf, String> {
     )
     .map_err(|e| {
         let _ = env.exception_clear();
-        format!("Cannot read bundled Alpine archive: {e}")
+        format!("Cannot read bundled Debian archive: {e}")
     })?;
     Ok(path)
 }
@@ -128,7 +128,7 @@ pub fn run(
     }
     let mut child = process
         .spawn()
-        .map_err(|e| format!("Alpine PRoot launch failed: {e}"))?;
+        .map_err(|e| format!("Debian PRoot launch failed: {e}"))?;
     let halt = Arc::new(AtomicBool::new(false));
     let stdout = super::read_pipe(
         child.stdout.take().unwrap(),
@@ -183,7 +183,7 @@ pub fn run(
                     });
                 }
                 if status.is_none() && !cancelled && !timed_out {
-                    failure = Some(format!("Alpine command exited without a receipt: {exit}"));
+                    failure = Some(format!("Debian command exited without a receipt: {exit}"));
                 }
                 break;
             }
@@ -202,7 +202,7 @@ pub fn run(
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
             let _ = child.wait();
-            failure = Some("ERR_SHELL_CLEANUP: Alpine process cleanup was not confirmed".into());
+            failure = Some("ERR_SHELL_CLEANUP: Debian process cleanup was not confirmed".into());
             halt.store(true, Ordering::Relaxed);
             break;
         }
@@ -210,7 +210,7 @@ pub fn run(
     }
     let reads = [stdout.join(), stderr.join()];
     for read in reads {
-        read.map_err(|_| "Alpine output reader failed")??;
+        read.map_err(|_| "Debian output reader failed")??;
     }
     let _ = std::fs::remove_file(started);
     let _ = std::fs::remove_file(receipt);

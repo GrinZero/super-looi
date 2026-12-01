@@ -30,7 +30,7 @@ export function nshPiCodingToolsPlugin(): Plugin {
     setup(build) {
       // The desktop SDK prepends its host tool-cache bin directory and, with
       // an empty process.env, replaces guest PATH with that directory alone.
-      // Pass only explicit overrides; ShellRunner owns the Alpine defaults.
+      // Pass only explicit overrides; ShellRunner owns the Debian defaults.
       build.onResolve({ filter: /utils\/shell\.js$/ }, (args) => {
         if (!args.importer.startsWith(packageRoot) || args.namespace === "nsh-pi-shell-env") return undefined;
         return {path:join(packageRoot,"utils/shell.js"),namespace:"nsh-pi-shell-env"};

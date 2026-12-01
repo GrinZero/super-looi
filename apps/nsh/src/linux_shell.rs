@@ -14,6 +14,8 @@ mod android;
 #[cfg(target_os = "ios")]
 mod ios;
 
+mod migrate;
+
 pub struct LinuxShell {
     root: PathBuf,
     workspace: PathBuf,
@@ -29,7 +31,7 @@ static INSTALLATIONS: OnceLock<Installations> = OnceLock::new();
 
 impl LinuxShell {
     pub fn new(data: &Path) -> Result<Self, String> {
-        let root = data.join("linux");
+        let root = data.join("debian-linux");
         let workspace = data.join("files/workspace");
         std::fs::create_dir_all(&workspace).map_err(|e| e.to_string())?;
         let workspace = std::fs::canonicalize(workspace).map_err(|e| e.to_string())?;
@@ -96,7 +98,7 @@ fn install(root: &Path) -> Result<(), String> {
     if stage.exists() {
         std::fs::remove_dir_all(&stage).map_err(|e| e.to_string())?;
     }
-    // An installed guest survives app upgrades, including packages added with apk.
+    // An installed guest survives app upgrades, including packages added with apt.
     if !root.join(".installed").is_file() {
         std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
         #[cfg(target_os = "android")]
@@ -106,19 +108,13 @@ fn install(root: &Path) -> Result<(), String> {
         let file = std::fs::File::open(&archive).map_err(|e| e.to_string())?;
         tar::Archive::new(flate2::read::GzDecoder::new(file))
             .unpack(&stage)
-            .map_err(|e| format!("Alpine extraction failed: {e}"))?;
+            .map_err(|e| format!("Debian extraction failed: {e}"))?;
         #[cfg(target_os = "android")]
         std::fs::remove_file(archive).map_err(|e| e.to_string())?;
-        std::fs::write(stage.join(".installed"), "alpine-3.21.3-aarch64\n")
+        migrate::import(&root.with_file_name("linux"), &stage)?;
+        std::fs::write(stage.join(".installed"), "debian-13.8-arm64\n")
             .map_err(|e| e.to_string())?;
         std::fs::rename(&stage, root).map_err(|e| e.to_string())?;
-    }
-    #[cfg(target_os = "android")]
-    let apk_lock = root.join("lib/apk/db/lock");
-    #[cfg(target_os = "ios")]
-    let apk_lock = root.join("data/lib/apk/db/lock");
-    if apk_lock.exists() {
-        std::fs::remove_file(apk_lock).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

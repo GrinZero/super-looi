@@ -34,7 +34,7 @@ static KERNEL: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 pub fn archive() -> Result<PathBuf, String> {
     let path = unsafe { looi_ish_archive() };
     if path.is_null() {
-        return Err("Bundled Alpine fakefs archive is missing".into());
+        return Err("Bundled Debian fakefs archive is missing".into());
     }
     Ok(PathBuf::from(
         unsafe { CStr::from_ptr(path) }
@@ -127,7 +127,7 @@ pub fn run(
             if result != 0 {
                 let stage = unsafe { CStr::from_ptr(failed_stage) }.to_string_lossy();
                 return Err(format!(
-                    "Alpine iSH initialization failed (stage={stage}, code={result})"
+                    "Debian iSH initialization failed (stage={stage}, code={result})"
                 ));
             }
             Ok(root.to_path_buf())
@@ -170,7 +170,7 @@ pub fn run(
         cancelled = ready == 0 && request.cancelled.load(Ordering::Relaxed);
         timed_out = ready == 0 && !cancelled && start.elapsed() >= request.timeout;
         if ready < 0 {
-            failure = Some(format!("Alpine iSH launch failed: {ready}"));
+            failure = Some(format!("Debian iSH launch failed: {ready}"));
             break;
         }
         if ready > 0 || cancelled || timed_out {
@@ -198,7 +198,7 @@ pub fn run(
         }
         if stop.elapsed() >= Duration::from_millis(2500) {
             failure =
-                Some("ERR_SHELL_CLEANUP: Alpine iSH process cleanup was not confirmed".into());
+                Some("ERR_SHELL_CLEANUP: Debian iSH process cleanup was not confirmed".into());
             halt.store(true, Ordering::Relaxed);
             break;
         }
@@ -207,7 +207,7 @@ pub fn run(
     for reader in [stdout, stderr] {
         reader
             .join()
-            .map_err(|_| "Alpine iSH output reader failed")??;
+            .map_err(|_| "Debian iSH output reader failed")??;
     }
     unsafe {
         looi_ish_release(job);
