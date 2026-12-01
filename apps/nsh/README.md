@@ -34,6 +34,15 @@ pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package --ta
 
 Linux Shell 的构建依赖和平台实现见 [Linux Shell 说明](../../docs/nsh-linux-shell.md)。
 
+## GitHub Actions 移动端构建
+
+修改 App、工作区依赖、图标或构建配置的 PR，以及合入 `main` 的对应提交，会触发 **Mobile builds**。也可以从 Actions 页面选择分支并点击 **Run workflow**。两端独立构建，成功的产物可在该次运行的 **Artifacts** 中下载，保留 7 天。
+
+| 平台 | 下载内容 | 用途 |
+| --- | --- | --- |
+| Android | `Super LOOI.apk` | arm64 真机包，使用该次 runner 生成的调试密钥签名。 |
+| iOS | `Super-LOOI-ios-unsigned.zip` | 包含 arm64 真机版 `Super LOOI.app`，安装到 iPhone 前需要使用匹配的证书和描述文件签名。 |
+
 ## 构建与验证命令
 
 ```sh

@@ -1,0 +1,122 @@
+name: Mobile builds
+
+on:
+  pull_request:
+    paths: &build-inputs
+      - '.github/workflows/mobile-build.yml'
+      - '.cargo/**'
+      - 'apps/nsh/**'
+      - 'packages/**'
+      - 'assets/**'
+      - 'package.json'
+      - 'pnpm-*.yaml'
+      - 'tsconfig*.json'
+  push:
+    branches: [main]
+    paths: *build-inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Package ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ios
+            runner: macos-26
+            target: aarch64-apple-ios
+            kache-target: aarch64-apple-darwin
+            kache-sha256: 547c95dc178d02d8db72a0b6217086dfc71d339640b072ccf9eece52a5f621f7
+            artifact: Super-LOOI-ios-unsigned.zip
+          - platform: android
+            runner: ubuntu-24.04
+            target: aarch64-linux-android
+            kache-target: x86_64-unknown-linux-musl
+            kache-sha256: 6dc5feb2fdcc982538869bc0d0f63ad0da2c8f1a2c22649e7707ff4eb4dbaab7
+            artifact: Super LOOI.apk
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      HUSKY: '0'
+      KACHE_MAX_SIZE: 2GiB
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Cache native dependency downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cache/super-looi/sherpa-onnx/*/downloads
+          key: native-deps-${{ matrix.platform }}-${{ hashFiles('apps/nsh/Cargo.lock', 'apps/nsh/scripts/prepare-sherpa-kws.mjs') }}
+
+      - name: Prepare iOS toolchain
+        if: matrix.platform == 'ios'
+        run: brew install meson ninja llvm lld libarchive pkgconf
+
+      - name: Prepare Android toolchain
+        if: matrix.platform == 'android'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+
+      - name: Install Kache
+        env:
+          ARCHIVE: kache-${{ matrix.kache-target }}.tar.gz
+          SHA256: ${{ matrix.kache-sha256 }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 -O \
+            "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/$ARCHIVE"
+          echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
+          mkdir kache-bin
+          tar -xzf "$ARCHIVE" -C kache-bin kache kache-engine
+          echo "$RUNNER_TEMP/kache-bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Package iOS device app
+        if: matrix.platform == 'ios'
+        run: |
+          pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package \
+            --target ios --out "$RUNNER_TEMP/mobile"
+          cd "$RUNNER_TEMP/mobile"
+          ditto -c -k --keepParent "Super LOOI.app" Super-LOOI-ios-unsigned.zip
+
+      - name: Package Android arm64 APK
+        if: matrix.platform == 'android'
+        run: |
+          pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package \
+            --target android --abi arm64-v8a --out "$RUNNER_TEMP/mobile"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: super-looi-${{ matrix.platform }}-${{ github.sha }}
+          path: ${{ runner.temp }}/mobile/${{ matrix.artifact }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
