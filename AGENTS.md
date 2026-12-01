@@ -19,3 +19,4 @@
 17. 产品运行能力必须由 App 自身承载，并由 App 直接连接目标云服务。Codex 等集成所需的客户端、登录与凭据管理也必须归 App 所有；严格禁止复用开发机／个人 Mac 上的 CLI、登录态、服务或中转进程作为产品运行依赖。开发机仅用于构建、安装和调试；在 iOS／Android 系统模拟器中验证时，同样遵守此边界。
 18. iOS 模拟器开发包使用 `pnpm dev:ios` 构建和启动。每次宿主启动最多自动重连两次，帧超限立即停止并显示底层错误。验收以横屏首页实际加载为准。连接失败时保留首个可定位的错误，修复后再手动启动。
 19. Rust 和 NSH 构建默认使用 Kache 编译缓存。每台开发机安装一次，之后照常运行 pnpm 或 Cargo 命令。各工作树保留独立的 Cargo `target` 目录，通过 Kache 复用同机编译产物。用 `kache stats --last-build` 查看命中情况，用 `kache explain <crate_name>` 排查指定 Rust 包重新编译的原因。安装、实时监控与缓存清理见 [Kache 使用指南](docs/kache.md)。
+20. 创建或修改 GitHub Issue 时，遵守 [Issue 标题与正文规范](CONTRIBUTING.md)：标题采用 `type(scope): description`，使用明确的模块、简洁的目标或问题描述，并在正文提供对应的背景和验收条件。历史 Issue 整理时保留原意和已有元数据。

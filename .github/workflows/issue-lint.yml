@@ -1,0 +1,51 @@
+name: Issue title lint
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+permissions:
+  issues: write
+
+concurrency:
+  group: issue-title-lint-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  title:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check issue title and manage guidance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        shell: bash
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const { REPO, ISSUE_NUMBER } = process.env;
+          const endpoint = `repos/${REPO}/issues/${ISSUE_NUMBER}`;
+          const api = (...args) => execFileSync('gh', ['api', ...args], { encoding: 'utf8' });
+          // Read the current title rather than a potentially stale event payload.
+          const { title } = JSON.parse(api(endpoint));
+          const pattern = /^(feat|bug|enhance|refactor|perf|research|test|docs|chore|security|question|discussion)\([a-z][a-z0-9-]*\): \S.*$/u;
+          const valid = pattern.test(title) && !/^[^(]+\(scope\):/.test(title);
+          const marker = '<!-- super-looi:issue-title-lint -->';
+          const comments = JSON.parse(api('--paginate', '--slurp', `${endpoint}/comments?per_page=100`)).flat();
+          const previous = comments.find(comment =>
+            comment.user?.login === 'github-actions[bot]' && comment.body?.includes(marker)
+          );
+          if (valid) {
+            if (previous) api('--method', 'DELETE', `repos/${REPO}/issues/comments/${previous.id}`);
+          } else if (!previous) {
+            const body = [
+              marker,
+              'Please update the title to `type(scope): description` / 请将标题调整为该格式。',
+              'Example: `bug(feishu): App 扫码绑定无法打开授权页`',
+              'Use a concrete module instead of the placeholder `scope`. Chinese and English are welcome.',
+              `[Issue title conventions](https://github.com/${REPO}/blob/main/CONTRIBUTING.md#issue-titles--issue-标题)`
+            ].join('\n\n');
+            api('--method', 'POST', `${endpoint}/comments`, '-f', `body=${body}`);
+          }
+          NODE
