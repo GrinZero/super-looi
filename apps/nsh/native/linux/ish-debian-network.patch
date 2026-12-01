@@ -7,7 +7,7 @@
  #include <netinet/tcp.h>
  #include <poll.h>
  #include <string.h>
-@@ -77,6 +79,59 @@
+@@ -77,6 +79,68 @@
      return cached == 1;
  }
  
@@ -18,6 +18,8 @@
 +    struct ifaddrs *interfaces;
 +    if (getifaddrs(&interfaces) < 0)
 +        return errno_map();
++    uint8_t batch[4096]; // Matches netlink_stub_recvmsg() buffer size.
++    size_t used = 0;
 +    int result = 0;
 +    for (struct ifaddrs *it = interfaces; it; it = it->ifa_next) {
 +        if (!it->ifa_addr) continue;
@@ -55,11 +57,18 @@
 +        msg.attr_type = 2; // IFA_LOCAL
 +        msg.attr_len = 4 + len;
 +        memcpy(msg.address, (const uint8_t *)it->ifa_addr + offset, len);
-+        if (write(peer, &msg, msg.header.nlmsg_len) < 0) {
-+            result = errno_map();
-+            break;
++        if (used + msg.header.nlmsg_len > sizeof(batch)) {
++            if (write(peer, batch, used) < 0) {
++                result = errno_map();
++                break;
++            }
++            used = 0;
 +        }
++        memcpy(batch + used, &msg, msg.header.nlmsg_len);
++        used += msg.header.nlmsg_len;
 +    }
++    if (!result && used && write(peer, batch, used) < 0)
++        result = errno_map();
 +    freeifaddrs(interfaces);
 +    return result;
 +}
@@ -67,7 +76,7 @@
  // A netlink fd is backed by a real host socketpair(AF_UNIX, SOCK_DGRAM):
  // fd->real_fd is the guest-facing end, netlink_peer_fd the end this stub
  // writes replies into. That buys working poll/epoll/read/close/refcounting
-@@ -102,6 +157,10 @@
+@@ -102,6 +166,10 @@
      int peer = fd->socket.netlink_peer_fd;
      if (peer < 0)
          return _EINVAL;
@@ -78,7 +87,7 @@
      if (write(peer, &done, sizeof(done)) < 0)
          return errno_map();
      {   // [STAGE-0 PROBE] log the request's RTM type so we can see exactly
-@@ -1080,6 +1139,9 @@
+@@ -1080,6 +1148,9 @@
      if (user_read(value_addr, value, value_len))
          return _EFAULT;
  

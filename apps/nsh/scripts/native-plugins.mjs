@@ -83,7 +83,7 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
     "native/android/com/superlooi/nsh/SuperLooiApplication.java",
     "native/android/com/superlooi/nsh/MiotLoginDialog.java", "native/android/com/superlooi/nsh/LooiBleBridge.java", "native/android/com/superlooi/nsh/CameraMedia.java", "native/android/com/superlooi/nsh/DeviceCameraBridge.java",
     "native/android/com/superlooi/nsh/ScheduleBridge.java", "native/android/com/superlooi/nsh/ScheduleKeepAliveService.java", "native/android/com/superlooi/nsh/ScheduleAlarmReceiver.java",
-    "native/linux/sources.lock.json",
+    "native/linux/sources.lock.json", "scripts/debian-rootfs.py",
     ...readdirSync(join(app,"native/linux/licenses")).map(name=>`native/linux/licenses/${name}`),
   ]) pluginHash.update(readFileSync(join(app,source)));
   pluginHash.update(readFileSync(cloudBinary));
