@@ -3315,3 +3315,8 @@
   - [x] 在 `android.rs` 实现 `AAudio` 动态 Ducking 与 `VOICE_COMMUNICATION` / AEC + `gate.rs` 协同
   - [x] 接入 Android `TextToSpeech` 兜底（`canDuck = false` + `onRangeStart`）并验证 16 KB ELF 对齐与 `test_plugin.py` / 3 架构 `cargo check`
   - [ ] 连接 Android 真机完成横屏端到端语音验收（当前 `adb devices` 未连接设备，待真机补测，见 `todo.md`）
+
+## Codex Cloud 新版运行路径
+- [x] 更新内置 Linux CLI 至 0.172.0，校验 Linux ARM64 官方归档。
+- [ ] 核对稳定版的 Cloud 会话入口，迁移目录、提交和查询。
+- [ ] 运行插件回归并独立审查。

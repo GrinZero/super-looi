@@ -5,7 +5,7 @@ import { PluginKernelError } from "../../../runtime/plugins/errors.js";
 const registry = "https://registry.npmjs.org/@openai%2fcodex";
 const stableVersion = /^(\d+)\.(\d+)\.(\d+)$/;
 
-export const installedBin = "/root/.looi-codex/current";
+export const installedBin = "/root/.looi-codex/v172/current";
 export const bundledBin = "/usr/local/bin";
 
 export function versionIsNewer(candidate: string, installed: string): boolean {
@@ -76,7 +76,7 @@ export const installCliScript = String.raw`
 set -eu
 stage=prepare
 trap 'status=$?; if [ "$status" -ne 0 ]; then printf "[stage=codex.update.%s code=%s] Command failed\n" "$stage" "$status" >&2; fi' EXIT
-base=/root/.looi-codex
+base=/root/.looi-codex/v172
 mkdir -p "$base"
 current=$base/current
 old=$(readlink "$current" || :)
