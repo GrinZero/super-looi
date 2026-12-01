@@ -345,5 +345,4 @@
 
 ## 狼人杀安卓真机实时播报
 
-- [ ] 魅族 20 Pro 豆包六人局快速换座时，3 号提示只播出“请三号”。同场记录两次 `audio.pipeline` 失败。Android 的 `Api::await_state` 将底层非零返回统一改写为 `Native audio state transition failed or timed out`，需保留操作、返回码和实际流状态，复测取消过时台词后下一句能否正常衔接。[发牌录屏](docs/artifacts/werewolf-e2e/2026-12-01/android-dealing-audio.mp4)
-- [ ] 夜间交接先发布下一角色的行动界面，再播上一角色的闭眼提示。女巫界面可见时仍播“狼人请闭眼”，预言家界面可见时仍播“女巫请闭眼”。复测时对齐上一角色台词结束与下一角色操作开放的顺序。[首夜录屏](docs/artifacts/werewolf-e2e/2026-12-01/android-night-audio.mp4)
+- [ ] 魅族 20 Pro 首轮白天复测记录一次豆包 `websocket.read / EPROTO`，底层原因是连接在关闭握手前被重置。最终轮连续点下一位时两条提示完整；连接重置的触发条件仍待定位。

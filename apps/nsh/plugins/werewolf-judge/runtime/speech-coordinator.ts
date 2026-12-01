@@ -45,7 +45,7 @@ function isNonRetryableReason(reason: string): boolean {
  * muted broadcast isolation, single transient retry, subtitle retention, and replay.
  */
 export class JudgeSpeechCoordinator {
-  private epoch = 0;
+  private epoch = new AbortController();
   private dealingSpeech: AbortController | null = null;
   private speakBarrier: Promise<void> = Promise.resolve();
   private speaking = false;
@@ -89,13 +89,23 @@ export class JudgeSpeechCoordinator {
     this.options.onStatusChange();
   }
 
+  waitForSpeech(): Promise<void> {
+    return this.speakBarrier;
+  }
+
+  async finishDealingPrompt(): Promise<void> {
+    if (this.speaking) await this.speakBarrier;
+    else this.cancelDealingSpeech();
+  }
+
   cancelDealingSpeech(): void {
     this.dealingSpeech?.abort();
     this.dealingSpeech = null;
   }
 
   bumpEpoch(): void {
-    this.epoch += 1;
+    this.epoch.abort();
+    this.epoch = new AbortController();
     this.cancelDealingSpeech();
     this.speaking = false;
   }
@@ -149,12 +159,12 @@ export class JudgeSpeechCoordinator {
 
     const dealingSpeech = options.dealing ? new AbortController() : null;
     if (dealingSpeech) this.dealingSpeech = dealingSpeech;
-    const signal = dealingSpeech?.signal;
+    const signal = dealingSpeech?.signal ?? this.epoch.signal;
     const ready = options.dealing === "seat"
       ? this.options.sleep(DEALING_SEAT_SPEECH_DELAY_MS, signal)
       : undefined;
     const myEpoch = this.epoch;
-    const stale = () => signal?.aborted || myEpoch !== this.epoch;
+    const stale = () => signal.aborted;
     const contextNote = options.contextNote ?? this.lastContextNote;
     const closeToStandbyOnComplete = Boolean(options.closeToStandbyOnComplete);
 
@@ -184,7 +194,7 @@ export class JudgeSpeechCoordinator {
               verbatim: true,
               holdAliveMs: 20_000,
               closeToStandbyOnComplete,
-              ...(signal ? { signal } : {}),
+              signal,
             });
           } catch (error) {
             if (stale()) return;

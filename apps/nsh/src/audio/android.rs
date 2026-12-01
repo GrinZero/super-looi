@@ -254,42 +254,61 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 
 impl Api {
-    fn await_state(
+    fn transition_output(
         &self,
         handle: Handle,
-        expected: i32,
         running: &AtomicBool,
-    ) -> Result<(), String> {
-        for _ in 0..10 {
+        operation: &str,
+        request: ResultCall,
+        expected: i32,
+    ) -> Result<(), (String, String)> {
+        const AAUDIO_ERROR_TIMEOUT: i32 = -885;
+        let failure = |code, state| {
+            (
+                format!("AAUDIO_{code}"),
+                format!(
+                    "AAudio output {operation}: result={code}, state={state}, expected={expected}"
+                ),
+            )
+        };
+        let result = unsafe { request(handle) };
+        if result != 0 {
+            return Err(failure(result, unsafe { (self.state)(handle) }));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
             if !running.load(Ordering::Acquire) {
-                return Err("Voice audio was stopped".into());
-            }
-            let current = unsafe { (self.state)(handle) };
-            if current == expected {
                 return Ok(());
             }
-            let mut next = current;
-            let result = unsafe { (self.wait)(handle, current, &mut next, 20_000_000) };
-            if result != 0 {
-                return Err("Native audio state transition failed or timed out".into());
+            let state = unsafe { (self.state)(handle) };
+            if state == expected {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(failure(AAUDIO_ERROR_TIMEOUT, state));
+            }
+            let mut next = state;
+            let result =
+                unsafe { (self.wait)(handle, state, &mut next, remaining.as_nanos() as i64) };
+            if result != 0 && result != AAUDIO_ERROR_TIMEOUT {
+                return Err(failure(result, next));
             }
         }
-        Err("Native audio state transition did not complete".into())
     }
 
-    fn clear_output(&self, handle: Handle, running: &AtomicBool) -> Result<(), String> {
-        if unsafe { (self.pause)(handle) } != 0 {
-            return Err("Native speaker could not pause safely".into());
+    fn clear_output(&self, handle: Handle, running: &AtomicBool) -> Result<(), (String, String)> {
+        for (operation, request, expected) in [
+            ("pause", self.pause, 6), // PAUSED
+            ("flush", self.flush, 8), // FLUSHED
+            ("start", self.start, 4), // STARTED
+        ] {
+            if !running.load(Ordering::Acquire) {
+                break;
+            }
+            self.transition_output(handle, running, operation, request, expected)?;
         }
-        self.await_state(handle, 6, running)?; // PAUSED
-        if unsafe { (self.flush)(handle) } != 0 {
-            return Err("Native speaker could not clear queued speech".into());
-        }
-        self.await_state(handle, 8, running)?; // FLUSHED
-        if unsafe { (self.start)(handle) } != 0 {
-            return Err("Native speaker could not resume".into());
-        }
-        self.await_state(handle, 4, running) // STARTED
+        Ok(())
     }
 
     fn get() -> Result<&'static Self, String> {
@@ -714,9 +733,10 @@ impl Audio {
                 };
                 if generation != seen_generation {
                     played_chunks.clear();
-                    if let Err(error) = api.clear_output(output.handle as Handle, &running) {
+                    if let Err((code, error)) = api.clear_output(output.handle as Handle, &running)
+                    {
                         if running.load(Ordering::Acquire) {
-                            fail(&shared, "", &error);
+                            fail(&shared, &code, &error);
                         }
                         running.store(false, Ordering::Release);
                         break;

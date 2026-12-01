@@ -1608,6 +1608,11 @@ export function WerewolfNightActionBody(props: {
     st().seats.length <= 9 ? "grid grid-cols-3 gap-2" : "grid grid-cols-4 gap-1.5";
 
   return (
+    <If when={Boolean(prompt())} else={
+      <View class="flex-1 items-center justify-center">
+        <Text class="text-stage-fg text-base font-bold">{st().voiceStatus.lastSpokenText}</Text>
+      </View>
+    }>
     <If
       when={unlocked()}
       else={
@@ -2266,6 +2271,7 @@ export function WerewolfNightActionBody(props: {
           </View>
         </If>
       </View>
+    </If>
     </If>
   );
 }

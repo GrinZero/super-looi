@@ -452,7 +452,7 @@ test("Dealing keeps Doubao connected during repeated card reveals on a slow sock
   assert.doesNotMatch(writes.findLast((frame) => frame.type === "session.update")?.session?.instructions ?? "", /狼人杀公开台面状态/);
 });
 
-test("rapid dealing changes stop old playback and announce only the current seat on the same connection", async (t) => {
+test("rapid dealing waits for audible speech and skips pending seats on the same connection", async (t) => {
   let releaseSeatPrompt: (() => void) | undefined;
   const h = await createHarness({
     sleep: (ms, signal) => {
@@ -522,27 +522,30 @@ test("rapid dealing changes stop old playback and announce only the current seat
   await new Promise<void>((resolve) => setTimeout(resolve, 60));
   assert.ok(playbackBytes > 0, "opening announcement is audible");
 
-  await h.send({ type: "confirm_seat_dealt", seat: 1 });
-  assert.equal(playbackBytes, 0, "switching seats clears native playback immediately");
+  const advance = h.send({ type: "confirm_seat_dealt", seat: 1 });
+  await settle();
+  assert.equal(h.readState().dealingCurrentSeat, 1);
+  assert.ok(playbackBytes > 0);
+  await event({ type: "response.output_audio.done", response_id: "seat1" });
+  await event({ type: "response.done", response: { id: "seat1", status: "completed" } });
+  assert.equal(h.readState().dealingCurrentSeat, 1);
+  playbackBytes = 0;
+  await advance;
   await h.send({ type: "confirm_seat_dealt", seat: 2 });
   await h.send({ type: "step_back_deal" });
   assert.equal(h.readState().dealingCurrentSeat, 2);
-  assert.equal(spoken().length, 1, "intermediate seat prompts do not reach the provider");
-  assert.equal(cancelled(), 1);
-  await event({ type: "response.output_audio.delta", response_id: "seat1", delta: Buffer.alloc(9600, 1).toString("base64") });
-  assert.equal(playbackBytes, 0, "late audio from the cancelled response is discarded");
-  await event({ type: "response.done", response: { id: "seat1", status: "cancelled" } });
+  assert.equal(spoken().length, 1);
+  assert.equal(cancelled(), 0);
   releaseSeatPrompt?.();
   await settle();
   assert.deepEqual(spoken().slice(1), ["已退回至 2 号玩家，请重新查看并确认底牌。"]);
 
-  await event({ type: "response.canceled", response_id: "seat1" });
-  assert.equal(h.readState().voiceStatus.speaking, true, "late cancellation does not finish the new prompt");
+  assert.equal(h.readState().voiceStatus.speaking, true);
 
   // The latest request was sent but the provider has yet to start producing it.
   await h.send({ type: "set_judge_voice_muted", muted: true });
   await settle();
-  assert.equal(cancelled(), 2);
+  assert.equal(cancelled(), 1);
   await event({ type: "response.done", response: { id: "seat2", status: "cancelled" } });
   await h.send({ type: "confirm_seat_dealt", seat: 2 });
   assert.equal(spoken().length, 2);
@@ -560,6 +563,62 @@ test("rapid dealing changes stop old playback and announce only the current seat
   assert.equal(connections, 1);
   assert.deepEqual(errors, []);
   assert.equal(h.readState().voiceStatus.degradedToSubtitles, false);
+});
+
+test("muting or leaving the stage releases a seat change waiting on playback", async (t) => {
+  for (const interrupt of ["mute", "exit"]) {
+    const started = Promise.withResolvers<void>();
+    const h = await createHarness({
+      speakImpl: async ({ signal }) => {
+        started.resolve();
+        await new Promise<void>((resolve) => {
+          if (signal!.aborted) resolve();
+          else signal!.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return { completed: false, interruptedReason: "preempted" };
+      },
+    });
+    t.after(async () => { await h.dispose(); h.db.close(); });
+    await h.host.startAll();
+    await h.send({ type: "open_lobby", presetId: "6p_joy" });
+    await h.send({ type: "start_dealing" });
+    await started.promise;
+    const advance = h.send({ type: "confirm_seat_dealt", seat: 1 });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(h.readState().dealingCurrentSeat, 1);
+    if (interrupt === "mute") await h.send({ type: "set_judge_voice_muted", muted: true });
+    else h.host.stage.exitPluginStage(WEREWOLF_PLUGIN_ID);
+    await advance;
+    assert.equal(h.readState().dealingCurrentSeat, 2);
+  }
+});
+
+test("the outgoing night role stays masked until its close-eyes line finishes", async (t) => {
+  const started = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<void>();
+  const h = await createHarness({
+    speakImpl: async ({ spokenText }) => {
+      if (spokenText === "狼人请闭眼。") {
+        started.resolve();
+        await finished.promise;
+      }
+      return { completed: true };
+    },
+  });
+  t.after(async () => { finished.resolve(); await h.dispose(); h.db.close(); });
+  await h.host.startAll();
+  await h.send({ type: "open_lobby", presetId: "6p_joy" });
+  await h.send({ type: "start_dealing" });
+  for (let seat = 1; seat <= 6; seat++) await h.send({ type: "confirm_seat_dealt", seat });
+  await h.send({ type: "begin_first_night" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const next = h.send({ type: "submit_wolf_action", targetSeat: null });
+  await started.promise;
+  assert.equal(h.readState().phase, "night_wolf");
+  assert.equal(h.readState().nightPrompt, null);
+  finished.resolve();
+  await next;
+  assert.equal(h.readState().phase, "night_witch");
 });
 
 async function advance6pMatchToDay(
@@ -997,6 +1056,7 @@ test("Scenario 2: Cold reboot restores persisted match_checkpoint_v1 into hostPa
       await run2.send({ type: "confirm_seat_dealt", seat: s });
     }
     await run2.send({ type: "begin_first_night" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
     await run2.send({ type: "submit_wolf_action", targetSeat: 5 });
     assert.equal(run2.readState().phase, "night_witch");
     await run2.send({ type: "set_night_gate", unlocked: true });

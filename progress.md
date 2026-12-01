@@ -3347,3 +3347,9 @@
 - [x] Step 1 在魅族 20 Pro 安装当前工作树开发包并进入横屏首页。
 - [x] Step 2 豆包六人局发牌时，2 号提示完整，3 号只播出“请三号”。[发牌录屏](docs/artifacts/werewolf-e2e/2026-12-01/android-dealing-audio.mp4)
 - [x] Step 3 女巫和预言家界面出现后，分别播出上一角色的闭眼提示。[首夜录屏](docs/artifacts/werewolf-e2e/2026-12-01/android-night-audio.mp4)
+
+## 狼人杀语音交接修复
+
+- [x] Android AAudio 的暂停、清空和启动分别等待目标状态；失败保留操作、原生返回码和流状态。
+- [x] 发牌等已开始的提示播完再换座，快速翻过的待播提示可取消。夜间闭眼词播完后开放下一角色，白天发言交接等待上一条播报。
+- [x] 魅族 20 Pro、豆包实时语音六人局：1–6 号提示完整，狼人和女巫的闭眼词均在原角色画面结束，白天连续点下一位可听到完整的 1、2 号提示。已独立核对录影音轨和画面。[发牌](docs/artifacts/werewolf-e2e/2026-12-01/android-dealing-audio-fixed.mp4) · [首夜](docs/artifacts/werewolf-e2e/2026-12-01/android-night-audio-fixed.mp4) · [白天](docs/artifacts/werewolf-e2e/2026-12-01/android-day-audio-fixed.mp4)

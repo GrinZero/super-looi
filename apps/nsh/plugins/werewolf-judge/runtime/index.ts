@@ -330,6 +330,7 @@ export class WerewolfJudgePluginRuntime
   } | null = null;
   private hostPaused = false;
   private playerSpeech?: { key: string; listening: AbortController; latest: string; failed: boolean };
+  private closingNightRole: Promise<void> | null = null;
   private appForegroundActive = true;
   private readonly pendingMvpReviews = new Map<string, symbol>();
   private history: MatchHistory;
@@ -379,7 +380,7 @@ export class WerewolfJudgePluginRuntime
     this.speechCoordinator = new JudgeSpeechCoordinator({
       ai: ctx.ai,
       pluginId: WEREWOLF_PLUGIN_ID,
-      isPaused: () => this.hostPaused,
+      isPaused: () => this.hostPaused || !this.appForegroundActive,
       sleep: (ms, signal) => this.sleep(ms, signal),
       onStatusChange: () => {
         this.syncPublicState();
@@ -413,11 +414,15 @@ export class WerewolfJudgePluginRuntime
 
     // 2. Host top-right "Exit Stage" synchronization
     this.ctx.stage?.onHostExit(() => {
+      this.hostPaused = true;
+      this.speechCoordinator.bumpEpoch();
       void this.enqueueOperation(() => this.handleHostStageExited());
     }, this.ctx.scope);
 
     // 3. Foreground/background synchronization for leases, checkpoint & LAN recovery
     this.ctx.onAppForegroundChange?.((active) => {
+      this.appForegroundActive = active;
+      if (!active) this.speechCoordinator.bumpEpoch();
       void this.enqueueOperation(() => this.handleForegroundChanged(active));
     }, this.ctx.scope);
 
@@ -486,9 +491,11 @@ export class WerewolfJudgePluginRuntime
   }
 
   async stop(): Promise<void> {
+    this.hostPaused = true;
     this.stopFirstNightCountdown();
     this.stopSpeakerClock();
     this.speechCoordinator.bumpEpoch();
+    await this.opQueue;
     this.persistCheckpoint();
     this.ctx.stage?.setResumableSession(null);
     await this.teardownAllSubScopes({ clearLanTokens: false });
@@ -521,6 +528,12 @@ export class WerewolfJudgePluginRuntime
   handleCommand(command: MatchCommand): Promise<WerewolfPublicState>;
   handleCommand(command: WerewolfCommand): Promise<WerewolfPublicState | WerewolfMatchRecord>;
   async handleCommand(command: WerewolfCommand): Promise<WerewolfPublicState | WerewolfMatchRecord> {
+    if (command.type === "set_judge_voice_muted" && command.muted) {
+      this.speechCoordinator.setMutedByHost(true);
+    } else if (command.type === "exit_to_idle" || command.type === "abort_match_to_lobby") {
+      this.hostPaused = true;
+      this.speechCoordinator.bumpEpoch();
+    }
     return this.enqueueOperation(async () => {
       try {
         if (command.type === "read_match_replay") {
@@ -737,6 +750,7 @@ export class WerewolfJudgePluginRuntime
         if (this.personTracker && seatView && !seatView.portraitDataUri) {
           await this.capturePortraitForSeat(command.seat).catch(() => {});
         }
+        if (this.engine.getDealingCurrentSeat() === command.seat) await this.speechCoordinator.finishDealingPrompt();
         const outcome = this.engine.confirmSeatDealt(command.seat);
         this.dealingFaceAligned = false;
         if (this.engine.getDealingCurrentSeat() !== null) {
@@ -752,6 +766,7 @@ export class WerewolfJudgePluginRuntime
       }
 
       case "step_back_deal": {
+        await this.speechCoordinator.finishDealingPrompt();
         const outcome = this.engine.stepBackDeal();
         this.dealingFaceAligned = false;
         this.syncDealingCameraSubscription();
@@ -799,6 +814,7 @@ export class WerewolfJudgePluginRuntime
             "请先回到狼人杀舞台",
           );
         }
+        await this.speechCoordinator.finishDealingPrompt();
         const outcome = this.engine.beginFirstNight();
         this.stopFirstNightCountdown();
         await this.stopDealingCameraSubscription();
@@ -860,18 +876,21 @@ export class WerewolfJudgePluginRuntime
       }
 
       case "lock_sheriff_candidates": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.lockSheriffCandidates();
         await this.applyPostTransitionEffects(outcome);
         return;
       }
 
       case "sheriff_drop_out": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.sheriffDropOut(command.seat);
         await this.applyPostTransitionEffects(outcome);
         return;
       }
 
       case "advance_speaker": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.advanceSpeaker();
         void this.choreographer
           .pivotClockwiseToNextSeat(
@@ -892,6 +911,7 @@ export class WerewolfJudgePluginRuntime
       }
 
       case "start_voting": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.startVoting();
         await this.applyPostTransitionEffects(outcome);
         return;
@@ -907,30 +927,35 @@ export class WerewolfJudgePluginRuntime
       }
 
       case "finalize_votes": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.finalizeVotes();
         await this.applyPostTransitionEffects(outcome);
         return;
       }
 
       case "acknowledge_dawn": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.acknowledgeDawn();
         await this.applyPostTransitionEffects(outcome);
         return;
       }
 
       case "resolve_hunter_shot": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.resolveHunterShot(command.targetSeat);
         await this.applyPostTransitionEffects(outcome);
         return;
       }
 
       case "resolve_sheriff_transfer": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.resolveSheriffTransfer(command.targetSeat);
         await this.applyPostTransitionEffects(outcome);
         return;
       }
 
       case "finish_last_words": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.finishLastWords();
         await this.applyPostTransitionEffects(outcome);
         return;
@@ -949,6 +974,7 @@ export class WerewolfJudgePluginRuntime
                 command.wolfSeat,
                 command.whiteWolfTargetSeat,
               );
+        this.speechCoordinator.bumpEpoch();
         await this.applyPostTransitionEffects(outcome);
         return;
       }
@@ -996,6 +1022,7 @@ export class WerewolfJudgePluginRuntime
     switch (payload.action) {
       case "confirm_deal": {
         const previousSeat = this.engine.getDealingCurrentSeat();
+        if (previousSeat === seat) await this.speechCoordinator.finishDealingPrompt();
         const outcome = this.engine.confirmSeatDealt(seat);
         const seatChanged = previousSeat !== this.engine.getDealingCurrentSeat();
         await this.applyPostTransitionEffects(seatChanged ? outcome : { ...outcome, announcement: undefined }, {
@@ -1051,11 +1078,13 @@ export class WerewolfJudgePluginRuntime
         return;
       }
       case "sheriff_drop_out": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.sheriffDropOut(seat);
         await this.applyPostTransitionEffects(outcome);
         return;
       }
       case "cast_vote": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.castVote(seat, payload.targetSeat, {
           autoFinalizeWhenAllVoted: true,
         });
@@ -1068,22 +1097,26 @@ export class WerewolfJudgePluginRuntime
         return;
       }
       case "hunter_shoot": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.resolveHunterShot(payload.targetSeat, seat);
         await this.applyPostTransitionEffects(outcome);
         return;
       }
       case "sheriff_transfer": {
+        await this.speechCoordinator.waitForSpeech();
         const outcome = this.engine.resolveSheriffTransfer(payload.targetSeat, seat);
         await this.applyPostTransitionEffects(outcome);
         return;
       }
       case "white_wolf_drag": {
         const outcome = this.engine.resolveWhiteWolfExplodeTarget(payload.targetSeat, seat);
+        this.speechCoordinator.bumpEpoch();
         await this.applyPostTransitionEffects(outcome);
         return;
       }
       case "wolf_self_explode": {
         const outcome = this.engine.triggerWolfExplode(seat, payload.whiteWolfTargetSeat);
+        this.speechCoordinator.bumpEpoch();
         await this.applyPostTransitionEffects(outcome);
         return;
       }
@@ -1098,21 +1131,31 @@ export class WerewolfJudgePluginRuntime
     closeEyesSpeech: string,
     nextOutcome: EngineTransitionOutcome,
   ): Promise<void> {
-    await this.applyPostTransitionEffects(nextOutcome, {
-      afterSettlement: async () => {
+    if (!nextOutcome.gameEnded) {
+      this.persistCheckpoint();
+      this.closingNightRole = Promise.resolve().then(async () => {
+        await this.speakJudgeLine(closeEyesSpeech);
+        if (!this.hostPaused && this.appForegroundActive) {
+          await this.choreographer.performAcousticDecoySweep(this.engine.getRules().motionMode);
+        }
+      });
+      try {
         this.syncPublicState();
-        void this.speakJudgeLine(closeEyesSpeech);
-        await this.choreographer.performAcousticDecoySweep(this.engine.getRules().motionMode);
-      },
-    });
+        await this.closingNightRole;
+      } finally {
+        this.closingNightRole = null;
+      }
+    }
+    await this.applyPostTransitionEffects(nextOutcome);
   }
 
   private async applyPostTransitionEffects(
     outcome: EngineTransitionOutcome,
-    options?: { afterSettlement?: () => Promise<void>; dealingSeatPrompt?: boolean },
+    options?: { dealingSeatPrompt?: boolean },
   ): Promise<void> {
     let settlementFailure: PluginFailure | undefined;
     if (outcome.gameEnded) {
+      this.speechCoordinator.bumpEpoch();
       this.currentMatch();
       try {
         // Keep a completed checkpoint until the replay is durably archived.
@@ -1123,13 +1166,14 @@ export class WerewolfJudgePluginRuntime
         this.ctx.setLastError(settlementFailure);
       }
     }
-    if (options?.afterSettlement) await options.afterSettlement();
     if (this.engine.getPhase() !== "dealing") this.speechCoordinator.cancelDealingSpeech();
     const startedFirstNightCountdown = this.syncFirstNightCountdown();
     if (!outcome.gameEnded) {
       this.persistCheckpoint();
     }
-    this.syncPublicState();
+    const announcing = Boolean(outcome.announcement && !startedFirstNightCountdown);
+    if (announcing) this.stopPlayerSpeech();
+    this.syncPublicState(announcing);
     this.syncLifecycleScopesForCurrentPhase();
     this.syncDealingCameraSubscription();
     this.syncStagePresentation();
@@ -1174,7 +1218,7 @@ export class WerewolfJudgePluginRuntime
     this.nightTaskAbort = ac;
 
     void (async () => {
-      await this.sleep(this.nightIntroDelayMs, ac.signal);
+      await Promise.all([this.sleep(this.nightIntroDelayMs, ac.signal), this.speechCoordinator.waitForSpeech()]);
       if (ac.signal.aborted || this.hostPaused || this.engine.getPhase() !== "night_intro") {
         return;
       }
@@ -1222,7 +1266,7 @@ export class WerewolfJudgePluginRuntime
       ) {
         return;
       }
-      void this.speakJudgeLine(closeLine);
+      await this.speakJudgeLine(closeLine);
       await this.choreographer.performAcousticDecoySweep(
         this.engine.getRules().motionMode,
         ac.signal,
@@ -1301,7 +1345,6 @@ export class WerewolfJudgePluginRuntime
   }
 
   private async handleForegroundChanged(active: boolean): Promise<void> {
-    this.appForegroundActive = active;
     if (!active) {
       this.speechCoordinator.cancelDealingSpeech();
       this.stopFirstNightCountdown();
@@ -1574,7 +1617,10 @@ export class WerewolfJudgePluginRuntime
       const session = await this.ctx.lan.openRoom({
         scope,
         preferredPort: options?.keepExistingTokens ? this.lastLanPort : undefined,
-        onRequest: (req) => this.lanCompanion.handleHttpRequest(req),
+        onRequest: async (req) => {
+          if (this.closingNightRole) await this.closingNightRole;
+          return this.lanCompanion.handleHttpRequest(req);
+        },
       });
       this.lanSession = session;
       this.lastLanPort = session.port;
@@ -1707,6 +1753,7 @@ export class WerewolfJudgePluginRuntime
     if (this.speakerInterval || this.speakerTickMs <= 0) return;
     this.speakerInterval = setInterval(() => {
       if (this.hostPaused || !this.appForegroundActive) return;
+      if (this.speechCoordinator.status().speaking) return;
       const { expired, remainingSec } = this.engine.tickSpeakerTimer(1);
       if (expired) {
         void this.enqueueOperation(async () => {
@@ -1909,7 +1956,7 @@ export class WerewolfJudgePluginRuntime
     await this.speechCoordinator.speakSequential({
       text,
       contextNote: `[${WEREWOLF_PLUGIN_ID}] 法官台词播报`,
-      closeToStandbyOnComplete: shouldCloseVoiceToStandby(this.engine.getPhase()),
+      closeToStandbyOnComplete: shouldCloseVoiceToStandby(this.ctx.getState().phase),
       dealing: this.engine.getPhase() === "dealing" ? (dealingSeatPrompt ? "seat" : "phase") : undefined,
     });
   }
@@ -2050,7 +2097,13 @@ export class WerewolfJudgePluginRuntime
     });
   }
 
-  private syncPublicState(): void {
+  private syncPublicState(deferPlayerSpeech = false): void {
+    if (this.closingNightRole) {
+      // The rule engine has accepted the action. Keep the outgoing role on
+      // screen with its private panel hidden until the closing line drains.
+      this.ctx.setState({ ...this.ctx.getState(), nightPrompt: null, voiceStatus: this.speechCoordinator.status() });
+      return;
+    }
     if (this.lanSession) {
       this.lastLanPort = this.lanSession.port;
     }
@@ -2086,7 +2139,7 @@ export class WerewolfJudgePluginRuntime
     });
 
     if (!nextState.completedMatchId) this.terminalMatch = null;
-    this.syncPlayerSpeech(nextState);
+    if (!deferPlayerSpeech) this.syncPlayerSpeech(nextState);
     this.ctx.setState({ ...nextState, playerTranscript: this.playerSpeech?.latest, ...this.history.state, matchHistoryVersion: this.matchHistoryVersion });
     this.syncResumableSession();
     this.lanSession?.notifyRevision(nextState.revision);
