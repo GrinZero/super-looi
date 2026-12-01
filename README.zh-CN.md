@@ -13,6 +13,10 @@ Super-LOOI 是运行在手机上的个人 AI Agent（智能体）。平时，它
 
 接上 LOOI 底座后，手机上的伙伴有了可以转向、抬头和补光的身体。Agent 与任务运行时在手机本机运行，手机直接连接模型、语音和家居服务；模型推理与实时语音需要对应的云端服务账号。
 
+## 欢迎贡献者
+
+**我们明确欢迎并积极接受社区 PR！** 欢迎大家[提交 Issue](https://github.com/GrinZero/super-looi/issues/new/choose)、分享想法、完善文档或[提交 PR](https://github.com/GrinZero/super-looi/pulls)，共同建设 Super-LOOI。欢迎首次参与开源的贡献者，小型 PR 无需提前获得批准。详见[开放贡献者计划](CONTRIBUTING.md#open-contributor-program--开放贡献者计划)。
+
 ## 它能做什么
 
 | 能力 | 你可以怎样使用 |

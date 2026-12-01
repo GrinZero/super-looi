@@ -13,6 +13,10 @@ Super-LOOI is a personal AI agent that runs on your phone. Warm, expressive eyes
 
 Connect a LOOI dock to give your companion a body that can turn, tilt its head, and adjust its light. The agent and task runtime run on the phone, which connects directly to model, voice, and home services. Model inference and live voice use your accounts with the respective cloud providers.
 
+## Contributors welcome
+
+**We actively welcome and accept community PRs!** Help shape Super-LOOI by [opening issues](https://github.com/GrinZero/super-looi/issues/new/choose), proposing ideas, improving documentation, or [submitting pull requests](https://github.com/GrinZero/super-looi/pulls). First-time contributors are welcome, and small PRs need no prior approval. See our [open contributor program](CONTRIBUTING.md#open-contributor-program--开放贡献者计划).
+
 ## What it can do
 
 | Capability | What you can do with it |
