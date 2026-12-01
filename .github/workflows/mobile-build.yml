@@ -58,6 +58,10 @@ jobs:
         with:
           node-version: '24'
           cache: pnpm
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: apps/nsh/native/codex-cloud/go.mod
+          cache-dependency-path: apps/nsh/native/codex-cloud/go.sum
       - run: pnpm install --frozen-lockfile
 
       - name: Cache native dependency downloads
