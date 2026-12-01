@@ -353,4 +353,4 @@
 
 ## Debian iOS Shell
 
-- [ ] 定位 iSH 下 glibc 域名解析失败，恢复 apt 在线安装后再验证 App 与 Codex 会话。见 [模拟器记录](docs/debian-ios-shell-verification.md)。
+- [ ] 将已定位的 pselect、网络接口枚举、IP_RECVERR 与 apt 缓存扩容问题落实到 iSH 集成，在完整 App 中验证在线安装与 Codex 会话。见 [模拟器记录](docs/debian-ios-shell-verification.md)。

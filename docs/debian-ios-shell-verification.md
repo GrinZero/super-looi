@@ -14,3 +14,16 @@ Debian 官方 trixie-slim ARM64 压缩层 SHA-256 为 `48fb00926fe468d83ca04ee67
 | 同一模拟器使用 223.5.5.5 解析 deb.debian.org | Alpine 的 nslookup 返回 IPv4 地址。Debian 的 getent ahostsv4 退出 2。强制 apt 使用 IPv4 后仍失败 |
 
 apt 3.0.4 的 Worker::Start 使用 WaitFd 和 ReadMessages 等待辅助进程。iSH 的 sys_pselect 会读取空的第六参数；临时让该分支直接进入 select_common 后，握手错误消失。此改动仅链接进实验探针。Debian 地址解析探针的系统调用记录包含 netlink 空应答，单独禁用 iSH 的 netlink 模拟也未恢复 apt 域名解析。在线安装的阻塞原因仍须进一步定位。
+
+## DNS 故障定位与在线安装对照
+
+沿用同一 Debian 根文件系统、模拟器、DNS 服务器与 pselect 实验修正。跟踪系统调用时，跳过地址配置筛选的 glibc 查询创建了 IPv4 UDP socket，随后 setsockopt(IPPROTO_IP, IP_RECVERR) 返回 EINVAL（22），在发送查询前退出。glibc 的 resolv/res_send.c 在启用 ICMP 错误报告失败时关闭 socket。默认地址查询还会经 netlink 枚举接口，当前 iSH 对该请求只返回空列表。
+
+| iSH 实验条件 | getent ahostsv4 deb.debian.org | 同命令加 --no-addrconfig |
+| --- | --- | --- |
+| IP_RECVERR 返回 ENOPROTOOPT，保留空接口应答 | 2 | 2 |
+| IP_RECVERR 返回 ENOPROTOOPT，关闭 netlink 模拟 | 2 | 2 |
+| 临时接受 IP_RECVERR，保留空接口应答 | 2 | 0 |
+| 临时接受 IP_RECVERR，关闭 netlink 模拟 | 0 | 0 |
+
+最后一组实验从 Debian 官方仓库获取 10.2 MB 索引。默认索引缓存从 24 MiB 扩至 25 MiB 时，mremap(MREMAP_MAYMOVE) 返回 ENOMEM（12）。将父进程 APT::Cache-Start 设为 96 MiB 后，update 通过，在线安装 tree 2.2.1-1 并执行 tree --version，最终退出 0。安装子进程 apt-extracttemplates 未继承父命令的缓存选项，仍报告缓存扩容失败；伪终端日志仍报告 posix_openpt ENOENT。实验接受 socket 选项仅用于因果对照，没有实现 Linux 异步错误队列。正式 App 的默认运行环境未改动。
