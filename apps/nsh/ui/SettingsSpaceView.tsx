@@ -1,9 +1,8 @@
 import { t, type LanguagePreference } from "../i18n";
-import { appInfo, effect, signal, Scroll, Text, View, windowSize } from "nsh";
+import { Scroll, Text, View, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import type { AppearancePreference, TaskApprovalMode, createAppStore } from "../store";
-import { developmentHost } from "../generated/looi-runtime.js";
-import { ActionButton, SelectField } from "./Controls";
+import { SelectField } from "./Controls";
 
 export function SettingsSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
@@ -165,61 +164,14 @@ export function SettingsSpaceView(props: {
     </View>
   );
 
-  const development = developmentHost || appInfo().development;
-  const inspecting = signal(false);
-  effect(() => {
-    if (props.store.activeSpace() !== "settings") inspecting.set(false);
-  });
-  const inventory = signal<ReturnType<typeof props.store.agentToolInventory>>();
-  const readTools = () => inventory.set(props.store.agentToolInventory());
-  const renderToolsEntry = () => (
-    <If when={development}>
-      <ActionButton label={t("debugTools")} testID="open-agent-tools" compact
-        disabled={!props.store.ready()} onPress={() => { readTools(); inspecting.set(true); }} />
-    </If>
-  );
-  const groups = [
-    { id: "voice", title: "debugVoice" },
-    { id: "foreground", title: "debugForeground" },
-    { id: "background", title: "debugBackground" },
-  ] as const;
-  const renderTools = () => (
-    <View class="flex-1 min-h-0 gap-2">
-      <View class="flex-row items-center gap-3">
-        <ActionButton label={t("back")} compact onPress={() => inspecting.set(false)} />
-        <Text class="flex-1 text-foreground text-lg font-semibold" role="header">{t("debugTools")}</Text>
-        <ActionButton label={t("refresh")} compact onPress={readTools} />
-      </View>
-      <Scroll class="flex-1" contentClass="flex-row items-start gap-2 pb-3">
-        <Each of={[...groups]} key={(group) => group.id}>
-          {(group) => {
-            const data = () => inventory()?.[group().id];
-            return (
-              <View class="flex-1 min-w-0 rounded-xl bg-card border border-border p-3 gap-2">
-                <Text class="text-foreground text-sm font-semibold" role="header">{t(group().title)}</Text>
-                <Text class="text-muted-foreground text-xs">
-                  {t(data()?.source === "session" ? "debugSession" : "debugConfigured")}
-                </Text>
-                <Text class="text-foreground text-xs font-mono">
-                  {data()?.names.join("\n") || t(data() ? "debugEmpty" : "debugUnavailable")}
-                </Text>
-              </View>
-            );
-          }}
-        </Each>
-      </Scroll>
-    </View>
-  );
-
   const wide = () => windowSize().width >= 600;
 
-  const renderSettings = () => (
+  return (
     <If
       when={wide()}
       else={
         <Scroll class="flex-1" contentClass="gap-3.5 pb-6">
           {renderAppearanceCard()}
-          {renderToolsEntry()}
           {renderLanguageCard()}
           {renderTaskApprovalCard()}
         </Scroll>
@@ -229,7 +181,6 @@ export function SettingsSpaceView(props: {
         <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
           <Scroll class="flex-1" contentClass="gap-3 pb-2">
             {renderAppearanceCard()}
-            {renderToolsEntry()}
           </Scroll>
         </View>
         <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
@@ -241,5 +192,4 @@ export function SettingsSpaceView(props: {
       </View>
     </If>
   );
-  return <If when={development && inspecting()} else={renderSettings()}>{renderTools()}</If>;
 }

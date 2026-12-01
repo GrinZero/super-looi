@@ -27,6 +27,11 @@
       "import": "./dist/agent/prompts/conversation-language.js",
       "default": "./dist/agent/prompts/conversation-language.js"
     },
+    "./agent/tool-inventory": {
+      "types": "./dist/agent/core/tool-inventory.d.ts",
+      "import": "./dist/agent/core/tool-inventory.js",
+      "default": "./dist/agent/core/tool-inventory.js"
+    },
     "./agent/shell-output": {
       "types": "./dist/agent/shell-output.d.ts",
       "import": "./dist/agent/shell-output.js",

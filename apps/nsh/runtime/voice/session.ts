@@ -21,7 +21,7 @@ export type VoiceSessionStatePatch = Partial<
  * and Cascaded (`CascadedVoiceSession`) pipelines.
  */
 export interface VoiceSession {
-  registeredToolNames(): string[];
+  registeredTools(): import("@super-looi/runtime/agent/tool-inventory").ToolDetails[];
   readonly isDisposed: boolean;
   readonly sessionPurpose: VoiceSessionPurpose;
   readonly isMuted: boolean;

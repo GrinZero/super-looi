@@ -1,3 +1,4 @@
+import { describeTool } from "@super-looi/runtime/agent/tool-inventory";
 import { randomUUID } from "node:crypto";
 import {
   VoiceCredentialStore,
@@ -91,7 +92,7 @@ export class VoiceRuntime {
 
   toolInventory() {
     if (this.session && !this.session.isDisposed) {
-      return { source: "session" as const, names: this.session.registeredToolNames().sort() };
+      return { source: "session" as const, tools: this.session.registeredTools() };
     }
     const home = this.options.home?.();
     const tools = createVoiceToolDefinitions({
@@ -102,7 +103,7 @@ export class VoiceRuntime {
       schedule: this.options.schedule?.(),
       pluginTools: this.options.pluginVoiceTools?.(),
     });
-    return { source: "configured" as const, names: tools.map((tool) => tool.schema.name).sort() };
+    return { source: "configured" as const, tools: tools.map((tool) => describeTool(tool.schema)) };
   }
 
   constructor(private readonly options: VoiceRuntimeOptions) {

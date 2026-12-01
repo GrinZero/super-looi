@@ -3,6 +3,9 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { InMemoryCredentialStore, type CredentialStore } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
+  createReadTool, createWriteTool, createEditTool,
+  createPowerShellTool, createFindTool, createLsTool, createGrepTool,
+  type ExtensionAPI,
   createCodemodeExtension,
   createMcpExtension,
   createToolSearchExtension,
@@ -67,8 +70,10 @@ export interface PiSessionConfig extends ModelStreamConfig {
   resources?: Omit<ConstructorParameters<typeof DefaultResourceLoader>[0], "cwd" | "agentDir" | "settingsManager">;
 }
 
-import { ASK_USER_QUESTION_TOOL } from "../tools/ask-user-question.js";
-import { SESSIONS_TOOL } from "../tools/sessions.js";
+import { workspaceBashDefinition } from "../tools/bash.js";
+import { describeTool, type ToolDetails } from "./tool-inventory.js";
+import { questionToolDefinition } from "../tools/ask-user-question.js";
+import { sessionsToolDefinition } from "../tools/sessions.js";
 
 const DEFAULT_ACTIVE_TOOLS = ["read", "bash", "edit", "write", "codemode", "tool_search"];
 const BUILTIN_PI_TOOL_NAMES = [
@@ -82,8 +87,19 @@ const BUILTIN_PI_TOOL_NAMES = [
   "ls",
 ] as const;
 
-export function configuredTaskToolNames(): string[] {
-  return [...new Set([...BUILTIN_PI_TOOL_NAMES, ...DEFAULT_ACTIVE_TOOLS, ASK_USER_QUESTION_TOOL, SESSIONS_TOOL])];
+export function configuredTaskTools(workspace: string): ToolDetails[] {
+  const tools = [
+    createReadTool(workspace), createWriteTool(workspace), createEditTool(workspace),
+    workspaceBashDefinition(workspace), createPowerShellTool(workspace), createFindTool(workspace),
+    createLsTool(workspace), createGrepTool(workspace), questionToolDefinition, sessionsToolDefinition,
+  ].map(describeTool);
+  // These SDK extensions publish their definitions synchronously through registerTool.
+  const registry: Pick<ExtensionAPI, "registerTool"> = {
+    registerTool: (definition) => { tools.push(describeTool(definition)); },
+  };
+  createCodemodeExtension()(registry as ExtensionAPI);
+  createToolSearchExtension()(registry as ExtensionAPI);
+  return tools;
 }
 
 /** Bind the official SDK to App-owned credentials, resources, and model observations. */

@@ -1,5 +1,13 @@
 export const extraZh = {
   debugTools: "Agent 工具",
+  devWorkspace: "开发调试",
+  devRegistry: "工具注册表",
+  devInputs: "输入参数",
+  devRequired: "必填",
+  devOptional: "选填",
+  devNoInputs: "无需参数",
+  devRaw: "原始定义",
+  devFields: "参数列表",
   debugVoice: "语音",
   debugForeground: "前台任务",
   debugBackground: "后台任务",
@@ -522,6 +530,14 @@ export const extraZh = {
 } as const;
 export const extraEn: Record<keyof typeof extraZh, string> = {
   debugTools: "Agent tools",
+  devWorkspace: "Developer tools",
+  devRegistry: "Tool registry",
+  devInputs: "Input parameters",
+  devRequired: "Required",
+  devOptional: "Optional",
+  devNoInputs: "No parameters",
+  devRaw: "Raw definition",
+  devFields: "Parameters",
   debugVoice: "Voice",
   debugForeground: "Foreground tasks",
   debugBackground: "Background tasks",

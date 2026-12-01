@@ -9,7 +9,7 @@ export function nshPiSdkPlugin(): Plugin {
   );
   const exports = [
     [
-      "createAgentSession,createAgentSessionFromServices,createAgentSessionRuntime,createAgentSessionServices,createReadTool,createWriteTool,createEditTool,createBashTool,createGrepTool,createFindTool,createLsTool",
+      "createAgentSession,createAgentSessionFromServices,createAgentSessionRuntime,createAgentSessionServices,createReadTool,createWriteTool,createEditTool,createBashTool,createGrepTool,createFindTool,createLsTool,createPowerShellTool",
       "core/sdk.js",
     ],
     ["AgentSession", "core/agent-session.js"],

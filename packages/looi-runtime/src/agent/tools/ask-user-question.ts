@@ -20,15 +20,19 @@ const askUserParams = obj({
  * Creates `ask_user_question` for suspending the task until the user answers
  * one or more structured questions.
  */
+export const questionToolDefinition = {
+  name: ASK_USER_QUESTION_TOOL,
+  label: "Ask User Question",
+  description:
+    "Ask the user one or more structured questions and wait for their answer.",
+  parameters: askUserParams,
+};
+
 export function createAskUserQuestionTool(
   host: Pick<WorkspaceToolsHost, "askUserQuestion">,
 ): AgentTool<typeof askUserParams> {
   return {
-    name: ASK_USER_QUESTION_TOOL,
-    label: "Ask User Question",
-    description:
-      "Ask the user one or more structured questions and wait for their answer.",
-    parameters: askUserParams,
+    ...questionToolDefinition,
     executionMode: "sequential",
     execute: async (toolCallId, params, signal) => {
       const answer = await host.askUserQuestion(
