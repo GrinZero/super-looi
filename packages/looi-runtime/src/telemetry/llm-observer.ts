@@ -5,12 +5,15 @@ import type { LangfuseTracer, TraceContext } from "./langfuse.js";
 export function wrapStreamFnWithLangfuse(baseStreamFn: StreamFn, options: {
   tracer: LangfuseTracer;
   getTraceContext: () => TraceContext | undefined;
+  getStep?: () => number;
   onGeneration?: (context: TraceContext) => void;
 }): (...args: Parameters<StreamFn>) => ReturnType<typeof createAssistantMessageEventStream> {
   return (model, context, streamOptions) => {
     const system = getCurrentSystemMessage(context.messages);
     const systemPrompt = system ? getSystemMessageText(system) : undefined;
+    const step = options.getStep?.();
     const observation = options.tracer.start("llm.chat", "generation", options.getTraceContext(), {
+      ...(step ? { "langfuse.observation.metadata.step": step } : {}),
       "langfuse.observation.model.name": model.id,
       "langfuse.observation.model.parameters": { samplingParams: model.samplingParams, thinkingLevel: streamOptions?.reasoning },
       "langfuse.observation.input": { systemPrompt, messages: context.messages, tools: system?.toolsAdded },

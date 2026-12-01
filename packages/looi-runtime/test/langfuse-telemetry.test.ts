@@ -9,7 +9,7 @@ import { PiAgentExecutor } from "../src/agent/core/pi-executor.js";
 import { createLangfuseTracer, NOOP_TRACER } from "../src/telemetry/langfuse.js";
 import { observeVoiceSocket } from "../src/telemetry/realtime-observer.js";
 import { wrapStreamFnWithLangfuse } from "../src/telemetry/llm-observer.js";
-import { createDoubaoDuplexV3Protocol, createOpenAiRealtimeProtocol } from "../src/voice/realtime-protocol.js";
+import { createDoubaoDuplexV3Protocol, createMossLiveProtocol, createOpenAiRealtimeProtocol } from "../src/voice/realtime-protocol.js";
 
 function fixture() {
   const requests: any[] = [];
@@ -94,9 +94,39 @@ test("voice observer folds audio and finalizes root synchronously", async () => 
   const generation = spans().find((span: any) => span.name === "realtime.response");
   assert.deepEqual(JSON.parse(attrs(generation)["langfuse.observation.input"].stringValue), [{ role: "user", content: "开灯" }]);
   assert.deepEqual(JSON.parse(attrs(generation)["langfuse.observation.output"].stringValue), [{ role: "assistant", content: "好的" }]);
+  assert.equal(attrs(turn)["langfuse.observation.metadata.turn"].intValue, "1");
+  assert.equal(generation.parentSpanId, turn.spanId);
   assert.equal(attrs(generation)["langfuse.observation.metadata.outputFrames"].intValue, "50");
   assert.equal(attrs(generation)["langfuse.observation.metadata.outputBytes"].intValue, "150");
   assert.equal(typeof attrs(generation)["langfuse.observation.completion_start_time"].stringValue, "string");
+});
+
+test("MOSS attributes overlapping replies and interruptions by provider turn and run ID", async () => {
+  const { tracer, spans, attrs } = fixture();
+  const messages = [
+    { action: "input.speech.started", data: { turn_id: "u1" } },
+    { action: "input.transcript.done", data: { turn_id: "u1", text: "first" } },
+    { action: "input.speech.started", data: { turn_id: "u2" } },
+    { action: "input.transcript.done", data: { turn_id: "u2", text: "second" } },
+    { action: "response.audio.started", data: { turn_id: "u1", run_id: "A" } },
+    { action: "response.function_call_arguments.done", data: { turn_id: "u2", run_id: "B", call_id: "c", name: "read", arguments: "{}" } },
+    { action: "response.interrupted", data: { run_id: "B", turn_id: "u2" } },
+    { action: "response.ended", data: { run_id: "A", status: "completed" } },
+  ].map(JSON.stringify);
+  const socket = observeVoiceSocket({ read: async () => messages.shift() ?? null, write: async () => {}, close: async () => {} }, {
+    tracer, protocol: createMossLiveProtocol(), sessionId: "overlap", fromWakeWord: false,
+  });
+  while (messages.length) await socket.read();
+  socket.finalizeSession();
+  await tracer.shutdown();
+  const replies = spans().filter(span => span.name === "realtime.response");
+  const byRun = (id: string) => replies.find(span => attrs(span)["langfuse.observation.metadata.responseId"].stringValue === id);
+  const turn = (n: string) => spans().find(span => span.name === "realtime.user_turn" && attrs(span)["langfuse.observation.metadata.turn"].intValue === n);
+  assert.equal(byRun("A").parentSpanId, turn("1").spanId);
+  assert.equal(byRun("B").parentSpanId, turn("2").spanId);
+  assert.equal(attrs(byRun("A"))["langfuse.observation.metadata.cancelled"].boolValue, false);
+  assert.equal(attrs(byRun("B"))["langfuse.observation.metadata.cancelled"].boolValue, true);
+  assert.equal(spans().find(span => span.name === "realtime.interruption").parentSpanId, byRun("B").spanId);
 });
 
 test("OpenAI transcript arriving after response remains on its user turn", async () => {

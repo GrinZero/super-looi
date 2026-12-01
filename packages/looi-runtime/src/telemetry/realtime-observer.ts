@@ -16,7 +16,8 @@ export interface ObservedVoiceSocket extends Socket {
   finalizeSession(reason?: string, failure?: VoiceSessionFailure): void;
   getToolTraceContext(callId: string): TraceContext | undefined;
   recordToolOutput(callId: string, output: unknown): TraceContext | undefined;
-  setResponseTraceContext(context?: TraceContext): void;
+  takeContinuationContext(responseId: string, callIds: string[]): TraceContext | undefined;
+  setResponseTraceContext(context?: TraceContext, callIds?: string[]): () => void;
 }
 export interface VoiceSessionFailure {
   stage: string;
@@ -43,11 +44,16 @@ export function observeVoiceSocket(socket: Socket, options: {
   type Turn = { observation: Observation; order: number; frames: number; bytes: number; transcript: string; itemId?: string };
   let turn: Turn | undefined;
   const pendingTurns: Turn[] = [];
-  let response: Observation | undefined, responseStarted = 0, responseOrder = 0, responseTurnOrder = 0, firstAudio = 0, responseFrames = 0, responseBytes = 0, responseText = "";
-  let committedSpeech = "";
+  type Reply = {
+    id: string; observation: Observation; startedAt: number; order: number; turnOrder: number;
+    firstAudio: number; frames: number; bytes: number; text: string; requestedSpeech: string;
+  };
+  const replies = new Map<string, Reply>();
+  let currentReply: Reply | undefined;
   let nextResponseContext: TraceContext | undefined;
+  let continuationIds: string[] | undefined;
   let sessionError: string | undefined;
-  let cancelRequest: { eventId?: string; observation: Observation } | undefined;
+  let cancelRequest: { eventId?: string; observation: Observation; reply?: Reply } | undefined;
   const transcripts: string[] = [], assistantTranscripts: string[] = [];
   const conversation: Array<{ role: "user" | "assistant"; content: string; order: number }> = [];
   const publishConversation = () => options.onConversation?.(
@@ -55,6 +61,24 @@ export function observeVoiceSocket(socket: Socket, options: {
   );
   let eventOrder = 0;
   let latestTurnOrder = 0;
+  let turnNumber = 0;
+  const turnsById = new Map<string, Turn>();
+  let pendingReplyTurn: Turn | undefined;
+  const identifyTurn = (target: Turn, id?: string) => {
+    if (id) {
+      target.itemId = id;
+      turnsById.set(id, target);
+    }
+  };
+  const beginUserTurn = (id?: string) => {
+    const observation = tracer.start("realtime.user_turn", "span", root.context, {
+      "langfuse.observation.metadata.turn": ++turnNumber,
+    });
+    turn = { observation, order: ++eventOrder, frames: 0, bytes: 0, transcript: "" };
+    latestTurnOrder = turn.order;
+    identifyTurn(turn, id);
+    pendingReplyTurn = turn;
+  };
   const completedTurns = new Set<number>();
   const pendingResponses: Array<{ turnOrder: number; end: () => void }> = [];
   const flushResponses = () => {
@@ -64,6 +88,7 @@ export function observeVoiceSocket(socket: Socket, options: {
     }
   };
   const toolSpans = new Map<string, Observation>();
+  const responseTools = new Map<string, { model: TraceContext; calls: Map<string, TraceContext> }>();
   const seenToolCalls = new Set<string>();
   const recordToolOutput = (callId: string, output: unknown): TraceContext | undefined => {
     const span = toolSpans.get(callId);
@@ -91,19 +116,22 @@ export function observeVoiceSocket(socket: Socket, options: {
   };
   const parkTurn = (itemId?: string) => {
     if (!turn) {
-      if (itemId && pendingTurns.length) pendingTurns[pendingTurns.length - 1].itemId ??= itemId;
+      if (itemId && pendingTurns.length) identifyTurn(pendingTurns[pendingTurns.length - 1], itemId);
       return;
     }
-    turn.itemId = itemId;
+    identifyTurn(turn, itemId);
     pendingTurns.push(turn);
     turn = undefined;
     if (pendingTurns.length > 32) finishTurn(pendingTurns.shift()!);
   };
   const finishTranscript = (transcript: string, itemId?: string) => {
     const index = itemId ? pendingTurns.findIndex((item) => item.itemId === itemId) : -1;
-    const target = index >= 0 ? pendingTurns.splice(index, 1)[0] : pendingTurns.shift() ?? turn;
+    let target: Turn | undefined;
+    if (index >= 0) target = pendingTurns.splice(index, 1)[0];
+    else if (itemId && turn?.itemId === itemId) target = turn;
+    else target = pendingTurns.shift() ?? turn;
     if (target === turn) turn = undefined;
-    if (target) finishTurn(target, transcript);
+    if (target) { identifyTurn(target, itemId); finishTurn(target, transcript); }
     else if (transcript) {
       transcripts.push(transcript);
       const order = latestTurnOrder && !completedTurns.has(latestTurnOrder) ? latestTurnOrder : ++eventOrder;
@@ -113,31 +141,47 @@ export function observeVoiceSocket(socket: Socket, options: {
       publishConversation();
     }
   };
-  const ensureResponse = () => {
-    if (!response) {
-      response = tracer.start("realtime.response", "generation", nextResponseContext ?? root.context, {
-        "langfuse.observation.model.name": protocol.model,
-        "langfuse.observation.metadata.voiceSessionTraceId": root.context.traceId,
-        "langfuse.observation.metadata.inputKind": "observed_transcripts",
-      });
-      nextResponseContext = undefined;
-      responseStarted = Date.now();
-      responseOrder = ++eventOrder;
-      responseTurnOrder = latestTurnOrder;
-      firstAudio = responseFrames = responseBytes = 0;
-      responseText = "";
-      committedSpeech = "";
+  // Provider IDs keep overlapping audio, tool batches and cancellations on their originating response.
+  const ensureResponse = (id = "", turnId?: string): Reply => {
+    const known = id ? replies.get(id) : currentReply;
+    if (known) return known;
+    const anonymous = replies.get("");
+    if (id && anonymous) {
+      replies.delete("");
+      anonymous.id = id;
+      replies.set(id, anonymous);
+      return anonymous;
     }
+    const source = turnId ? turnsById.get(turnId) ?? (!pendingReplyTurn?.itemId ? pendingReplyTurn : undefined) : pendingReplyTurn;
+    const startedAt = Date.now();
+    const observation = tracer.start("realtime.response", "generation", nextResponseContext ?? source?.observation.context ?? root.context, {
+      "langfuse.observation.model.name": protocol.model,
+      "langfuse.observation.metadata.voiceSessionTraceId": root.context.traceId,
+      "langfuse.observation.metadata.inputKind": "observed_transcripts",
+      ...(id ? { "langfuse.observation.metadata.responseId": id } : {}),
+      ...(nextResponseContext && continuationIds ? { "langfuse.observation.metadata.sourceCallIds": continuationIds } : {}),
+    }, startedAt);
+    if (!nextResponseContext && source === pendingReplyTurn) pendingReplyTurn = undefined;
+    nextResponseContext = undefined;
+    continuationIds = undefined;
+    const reply: Reply = { id, observation, startedAt, order: ++eventOrder, turnOrder: source?.order ?? latestTurnOrder,
+      firstAudio: 0, frames: 0, bytes: 0, text: "", requestedSpeech: "" };
+    replies.set(id, reply);
+    currentReply = reply;
+    return reply;
   };
-  const finishResponse = (cancelled = false, statusCode?: string, error?: string, failureStage?: string) => {
-    if (!response) return;
-    const observation = response, order = responseOrder, turnOrder = responseTurnOrder;
-    const output = responseText || (responseFrames > 0 ? committedSpeech : "");
-    const requestedSpeech = committedSpeech;
-    const finishedAt = Date.now(), completedAt = firstAudio, startedAt = responseStarted, frames = responseFrames, outputBytes = responseBytes;
+  const findReply = (id?: string) => id ? replies.get(id) ?? replies.get("") : currentReply;
+  const finishResponse = (reply: Reply | undefined, end: { cancelled?: boolean; code?: string; error?: string; stage?: string; usage?: Record<string, number>; interrupted?: boolean } = {}) => {
+    if (!reply) return;
+    const { observation, order, turnOrder, requestedSpeech, startedAt, firstAudio: completedAt, frames, bytes: outputBytes } = reply;
+    const { cancelled = false, code: statusCode, error, stage: failureStage, usage } = end;
+    replies.delete(reply.id);
+    if (currentReply === reply) currentReply = [...replies.values()].at(-1);
+    const output = reply.text || (frames > 0 ? requestedSpeech : "");
+    const finishedAt = Date.now();
     if (output) {
       assistantTranscripts.push(output);
-      conversation.push({ role: "assistant", content: output, order: responseOrder });
+      conversation.push({ role: "assistant", content: output, order });
     }
     pendingResponses.push({ turnOrder, end: () => {
       const input = conversation.filter((message) => message.order < order).sort((left, right) => left.order - right.order)
@@ -147,17 +191,18 @@ export function observeVoiceSocket(socket: Socket, options: {
         "langfuse.observation.output": output ? [{ role: "assistant", content: output }] : [],
         ...(requestedSpeech ? { "langfuse.observation.metadata.requestedSpeech": requestedSpeech } : {}),
         ...(completedAt ? { "langfuse.observation.completion_start_time": completedAt, "langfuse.observation.metadata.ttfaMs": completedAt - startedAt } : {}),
+        ...(usage ? { "langfuse.observation.usage_details": usage } : {}),
         "langfuse.observation.metadata.outputFrames": frames,
         "langfuse.observation.metadata.outputBytes": outputBytes,
         "langfuse.observation.metadata.audioDurationMs": Math.round(outputBytes / 48),
         "langfuse.observation.metadata.cancelled": cancelled,
+        ...(end.interrupted ? { "langfuse.observation.metadata.interrupted": true } : {}),
         ...(error ? { "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": error } : {}),
         ...(statusCode ? { "langfuse.observation.metadata.statusCode": statusCode } : {}),
         ...(failureStage ? { "langfuse.observation.metadata.failureStage": failureStage } : {}),
       }, finishedAt);
     } });
     flushResponses();
-    response = undefined;
     publishConversation();
   };
   const finalizeSession = (reason = "close", failure?: VoiceSessionFailure) => {
@@ -178,13 +223,15 @@ export function observeVoiceSocket(socket: Socket, options: {
     turn = undefined;
     for (const pending of pendingTurns) finishTurn(pending);
     pendingTurns.length = 0;
-    finishResponse(false, failure?.code, failure?.message, failure?.stage);
+    for (const reply of replies.values()) finishResponse(reply, { code: failure?.code, error: failure?.message, stage: failure?.stage, interrupted: !failure });
     cancelRequest?.observation.end({ "langfuse.observation.output": { status: "interrupted" } });
     cancelRequest = undefined;
     for (const pending of pendingResponses) pending.end();
     pendingResponses.length = 0;
     for (const span of toolSpans.values()) span.end({ "langfuse.observation.output": { status: "interrupted" } });
     toolSpans.clear();
+    responseTools.clear();
+    turnsById.clear();
     conversation.sort((left, right) => left.order - right.order);
     const messages = conversation.map(({ role, content }) => ({ role, content }));
     const lastIsAssistant = messages.at(-1)?.role === "assistant";
@@ -210,7 +257,21 @@ export function observeVoiceSocket(socket: Socket, options: {
     finalizeSession,
     getToolTraceContext: (callId) => toolSpans.get(callId)?.context,
     recordToolOutput,
-    setResponseTraceContext: (context) => { nextResponseContext = context; },
+    takeContinuationContext: (responseId, callIds) => {
+      const batch = responseTools.get(responseId);
+      responseTools.delete(responseId);
+      return callIds.length === 1 ? batch?.calls.get(callIds[0]) : batch?.model;
+    },
+    setResponseTraceContext: (context, callIds) => {
+      nextResponseContext = context;
+      continuationIds = callIds;
+      return () => {
+        if (nextResponseContext === context) {
+          nextResponseContext = undefined;
+          continuationIds = undefined;
+        }
+      };
+    },
     async read() {
       const raw = await socket.read();
       if (raw === null || closed) return raw;
@@ -228,16 +289,10 @@ export function observeVoiceSocket(socket: Socket, options: {
           if (!ready) { ready = true; handshake.end({ "langfuse.observation.metadata.handshakeMs": Date.now() - started }); }
           break;
         case "user_speech_started":
-          if (!turn) {
-            turn = { observation: tracer.start("realtime.user_turn", "span", root.context), order: ++eventOrder, frames: 0, bytes: 0, transcript: "" };
-            latestTurnOrder = turn.order;
-          }
+          if (!turn) beginUserTurn(normalized.itemId);
           break;
         case "user_transcription_started":
-          if (!turn && !pendingTurns.length) {
-            turn = { observation: tracer.start("realtime.user_turn", "span", root.context), order: ++eventOrder, frames: 0, bytes: 0, transcript: "" };
-            latestTurnOrder = turn.order;
-          }
+          if (!turn && !pendingTurns.length) beginUserTurn(normalized.itemId);
           break;
         case "user_transcription_update": {
           const target = (normalized.itemId && pendingTurns.find((item) => item.itemId === normalized.itemId)) || turn || pendingTurns[pendingTurns.length - 1];
@@ -252,30 +307,45 @@ export function observeVoiceSocket(socket: Socket, options: {
         case "response_started":
         case "audio_started":
           parkTurn();
-          ensureResponse();
+          ensureResponse(normalized.responseId, normalized.turnId);
           break;
-        case "audio_delta":
-          ensureResponse();
-          if (!firstAudio) firstAudio = Date.now();
-          responseFrames++;
-          responseBytes += normalized.pcmBytes ? normalized.pcmBytes.byteLength : bytes(normalized.pcmBase64);
+        case "audio_delta": {
+          const reply = ensureResponse(normalized.responseId, normalized.turnId);
+          if (!reply.firstAudio) reply.firstAudio = Date.now();
+          reply.frames++;
+          reply.bytes += normalized.pcmBytes ? normalized.pcmBytes.byteLength : bytes(normalized.pcmBase64);
           break;
-        case "text_delta":
-          ensureResponse();
-          responseText = normalized.snapshot ? normalized.delta : responseText + normalized.delta;
+        }
+        case "text_delta": {
+          const reply = ensureResponse(normalized.responseId, normalized.turnId);
+          reply.text = normalized.snapshot ? normalized.delta : reply.text + normalized.delta;
           break;
-        case "text_done": ensureResponse(); responseText = normalized.text; break;
+        }
+        case "text_done": ensureResponse(normalized.responseId, normalized.turnId).text = normalized.text; break;
         case "tool_calls":
           for (const call of normalized.calls) {
             if (!call.callId || seenToolCalls.has(call.callId)) continue;
             seenToolCalls.add(call.callId);
-            toolSpans.set(call.callId, tracer.start("realtime.tool_call", "tool", response?.context ?? root.context, { "langfuse.observation.input": { name: call.name, arguments: call.argumentsJson }, "langfuse.observation.metadata.callId": call.callId }));
+            const model = ensureResponse(normalized.responseId, normalized.turnId).observation.context;
+            const span = tracer.start("realtime.tool_call", "tool", model, {
+              "langfuse.observation.input": { name: call.name, arguments: call.argumentsJson },
+              "langfuse.observation.metadata.callId": call.callId,
+              "langfuse.observation.metadata.responseId": normalized.responseId,
+            });
+            toolSpans.set(call.callId, span);
+            if (protocol.providerId !== "doubao") {
+              const batch = responseTools.get(normalized.responseId) ?? { model, calls: new Map<string, TraceContext>() };
+              batch.calls.set(call.callId, span.context);
+              responseTools.set(normalized.responseId, batch);
+            }
             tools++;
           }
+          if (normalized.final) finishResponse(findReply(normalized.responseId));
           break;
         case "audio_stop":
-        case "response_cancelled":
-          tracer.start("realtime.interruption", "span", response?.context ?? root.context, {
+        case "response_cancelled": {
+          const reply = findReply(normalized.responseId);
+          tracer.start("realtime.interruption", "span", reply?.observation.context ?? root.context, {
             "langfuse.observation.input": event,
             "langfuse.observation.metadata.stage": `provider.${normalized.kind}`,
             "langfuse.observation.metadata.responseId": normalized.responseId,
@@ -283,30 +353,31 @@ export function observeVoiceSocket(socket: Socket, options: {
             "langfuse.observation.metadata.reason": normalized.reason,
           }).end();
           if (normalized.kind === "audio_stop") break;
-          if (normalized.text && !responseText) responseText = normalized.text;
-          finishResponse(true, normalized.reason);
-          cancelRequest?.observation.end({ "langfuse.observation.output": event });
-          cancelRequest = undefined;
-          nextResponseContext = undefined;
+          if (reply && normalized.text && !reply.text) reply.text = normalized.text;
+          finishResponse(reply, { cancelled: true, code: normalized.reason });
+          if (cancelRequest && cancelRequest.reply === reply) {
+            cancelRequest.observation.end({ "langfuse.observation.output": event });
+            cancelRequest = undefined;
+          }
           break;
-        case "response_done": finishResponse(); break;
+        }
+        case "response_done": finishResponse(findReply(normalized.responseId), { usage: normalized.usage }); break;
         case "error":
           // LiveVoiceSession treats a matching cancel error as its cancellation receipt.
           if (normalized.clientEventId && normalized.clientEventId === cancelRequest?.eventId) {
+            const cancelRequestReply = cancelRequest.reply;
             cancelRequest.observation.end({ "langfuse.observation.output": event });
             cancelRequest = undefined;
-            finishResponse(true);
-            nextResponseContext = undefined;
+            finishResponse(cancelRequestReply, { cancelled: true });
             break;
           }
           sessionError = normalized.message;
-          if (nextResponseContext) ensureResponse();
-          if (response) finishResponse(false, normalized.code, normalized.message, "provider.error");
+          const failedReply = findReply(normalized.responseId) ?? (nextResponseContext ? ensureResponse(normalized.responseId) : undefined);
+          if (failedReply) finishResponse(failedReply, { code: normalized.code, error: normalized.message, stage: "provider.error" });
           else tracer.start("realtime.error", "span", root.context, { "langfuse.observation.input": event }).end({
             "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": normalized.message,
           });
           if (!ready) handshake.end({ "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": normalized.message });
-          nextResponseContext = undefined;
           break;
       }
       return raw;
@@ -326,18 +397,17 @@ export function observeVoiceSocket(socket: Socket, options: {
           const frameType = String(event.type || event.action || "");
           if (frameType === "response.cancel") {
             cancelRequest?.observation.end({ "langfuse.observation.output": { status: "superseded" } });
-            cancelRequest = { eventId: event.event_id, observation: tracer.start("realtime.cancel", "span", response?.context ?? root.context, { "langfuse.observation.input": event }) };
+            const reply = findReply(event.response_id);
+            cancelRequest = { eventId: event.event_id, reply, observation: tracer.start("realtime.cancel", "span", reply?.observation.context ?? root.context, { "langfuse.observation.input": event }) };
           }
           if (frameType === "session.create" || frameType === "session.update") {
             tracer.start("realtime.context", "span", root.context, { "langfuse.observation.input": event }).end();
           }
           if (frameType === "speech_text_buffer.commit" && typeof event.text === "string" && event.text.trim()) {
-            ensureResponse();
-            committedSpeech = event.text;
+            ensureResponse().requestedSpeech = event.text;
           }
           if (frameType === "session.commentary.append" && typeof event.content === "string" && event.content.trim()) {
-            ensureResponse();
-            committedSpeech = event.content;
+            ensureResponse().requestedSpeech = event.content;
           }
           if (frameType === "input_audio_buffer.append" && typeof event.audio === "string") {
             if (turn) {

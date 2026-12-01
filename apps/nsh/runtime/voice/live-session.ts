@@ -1029,7 +1029,7 @@ ${JSON.stringify(this.previewSample())}`;
       (this.previewPcm && normalized.kind.startsWith("user_"))
     )
       return false;
-    const responseId = "responseId" in normalized ? normalized.responseId : "";
+    const responseId = "responseId" in normalized ? normalized.responseId ?? "" : "";
     if (
       responseId && this.cancelledResponses.has(responseId) &&
       (!this.discardOutput || responseId !== this.responseId)

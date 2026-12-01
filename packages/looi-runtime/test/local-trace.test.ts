@@ -129,7 +129,7 @@ test("repeated tools retain separate calls, actual arguments, errors and generat
     tracer, stateDirectory: directory, taskPersistence: storage.tasks,
     workspaceRoot: join(directory, "work"), modelSpec: faux.getModel(), modelsRegistry: models, streamFn: models.streamSimple.bind(models),
     customTools: [{ name: "ping", label: "ping", description: "ping", parameters: { type: "object", properties: { value: { type: "string" } } }, execute: async (_id, args) => {
-      if (args.value === "second") throw new Error("second call failed");
+      if (args.value === "second") throw new Error("[ERR_PING] second call failed");
       return { content: [{ type: "text", text: `pong ${args.value}` }], details: {} };
     } }],
   });
@@ -141,8 +141,13 @@ test("repeated tools retain separate calls, actual arguments, errors and generat
     assert.equal(tools.length, 2);
     assert.notEqual(tools[0].spanId, tools[1].spanId);
     assert.deepEqual(tools.map(node => node.attributes["langfuse.observation.input"]), [{ value: "first" }, { value: "second" }]);
-    assert.ok(nodes.some(node => node.name === "llm.chat" && node.spanId === tools[0].parentSpanId));
+    const modelSteps = nodes.filter(node => node.name === "llm.chat");
+    assert.deepEqual(modelSteps.map(node => node.attributes["langfuse.observation.metadata.step"]), [1, 2, 3]);
+    assert.equal(modelSteps[0].spanId, tools[0].parentSpanId);
     assert.equal(tools[1].attributes["langfuse.observation.level"], "ERROR");
+    assert.equal(tools[1].attributes["langfuse.observation.metadata.failureStage"], "tool.ping");
+    assert.equal(tools[1].attributes["langfuse.observation.metadata.errorCode"], "ERR_PING");
+    assert.equal(tools[1].attributes["langfuse.observation.status_message"], "second call failed");
     assert.match(JSON.stringify(tools[1].attributes["langfuse.observation.output"]), /second call failed/);
     assert.equal(nodes.find(node => node.spanId === task.trace!.spanId)!.attributes["langfuse.observation.output"], result.answer);
     assert.equal(storage.tasks.load()[0].trace?.spanId, task.trace?.spanId);

@@ -39,9 +39,12 @@ export function readVoiceToolCall(node: TraceObservation) {
   const failed = (result?.error !== undefined && result.error !== null && result.error !== false)
     || result?.ok === false || result?.success === false
     || status === "failed" || status === "rejected" || status === "error" || attributes["langfuse.observation.level"] === "ERROR";
-  const stage = text(failure?.stage);
-  const code = text(failure?.code);
-  const error = failed ? [stage, code, text(failure?.message) ?? text(result?.error)
+  const diagnostics = object(receipt?.diagnostics);
+  const upstream = object(diagnostics?.error);
+  const stage = text(failure?.stage) ?? text(diagnostics?.stage) ?? text(attributes["langfuse.observation.metadata.failureStage"]);
+  const rawCode = failure?.code ?? upstream?.code ?? attributes["langfuse.observation.metadata.errorCode"];
+  const code = typeof rawCode === "number" ? String(rawCode) : text(rawCode);
+  const error = failed ? [stage, code, text(failure?.message) ?? text(result?.error) ?? text(upstream?.message)
     ?? text(receipt?.reason_code) ?? text(result?.reason_code) ?? text(result?.reason)
     ?? text(attributes["langfuse.observation.status_message"])].filter(Boolean).join(" · ") : undefined;
   return { input, output, status, failed, interrupted, error };

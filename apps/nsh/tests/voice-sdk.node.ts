@@ -231,6 +231,8 @@ test("OpenAI writes both tool results before requesting one continuation after r
 
 test("MOSS combines confirmed tool outputs into one continuation and ignores repeated acknowledgments", async (t) => {
   const h = await fixture(t, createMossLiveProtocol(), [fixtureTool()]);
+  h.push({ action: "input.speech.started", data: { turn_id: "u" } });
+  h.push({ action: "input.transcript.done", data: { turn_id: "u", text: "查两个文件" } });
   h.push({
     action: "response.function_call_arguments.done",
     data: { run_id: "r", call_id: "c1", name: "read", arguments: "{}" },
@@ -289,7 +291,16 @@ test("MOSS combines confirmed tool outputs into one continuation and ignores rep
     h.writes.filter((frame) => frame.action === "response.create").length,
     1,
   );
+  h.push({ action: "response.audio.started", data: { run_id: "continued" } });
+  await flush();
+  const turn = h.records.find(node => node.name === "realtime.user_turn")!;
+  const initial = h.records.find(node => node.attributes["langfuse.observation.metadata.responseId"] === "r" && node.type === "generation")!;
+  assert.equal(initial.parentSpanId, turn.spanId);
+  const continued = h.records.find(node => node.attributes["langfuse.observation.metadata.responseId"] === "continued")!;
+  assert.equal(continued.parentSpanId, initial.spanId);
+  assert.deepEqual(continued.attributes["langfuse.observation.metadata.sourceCallIds"], ["c1", "c2"]);
   const calls = h.records.filter(record => record.name === "realtime.tool_call");
+  assert.ok(calls.every(call => call.parentSpanId === initial.spanId));
   assert.equal(new Set(calls.map(record => record.spanId)).size, 2);
   assert.equal(calls.filter(record => record.endedAt !== undefined).length, 2);
 });

@@ -580,7 +580,12 @@ export class NativeRealtimeTransport
         this.options.protocol.providerId === "moss"
           ? { action: "response.create", response: { call_ids: [...callIds] } }
           : { type: "response.create" };
-      void this.sendFrames([frame], "tool.continue");
+      const sources = [...callIds];
+      const trace = this.socket?.takeContinuationContext(responseId, sources);
+      const clearPendingTrace = trace ? this.socket?.setResponseTraceContext(trace, sources) : undefined;
+      void this.sendFrames([frame], "tool.continue", trace).then(sent => {
+        if (!sent) clearPendingTrace?.();
+      });
       break;
     }
   }

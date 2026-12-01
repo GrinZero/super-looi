@@ -36,11 +36,11 @@ export type NormalizedRealtimeEvent =
   | { kind: "audio_stop"; responseId: string; turnId?: string; reason?: string }
   | { kind: "text_delta"; responseId: string; turnId?: string; delta: string; snapshot?: boolean }
   | { kind: "text_done"; responseId: string; turnId?: string; text: string }
-  | { kind: "tool_calls"; responseId: string; calls: Array<{ callId: string; name: string; argumentsJson: string }> }
+  | { kind: "tool_calls"; responseId: string; turnId?: string; final?: boolean; calls: Array<{ callId: string; name: string; argumentsJson: string }> }
   | { kind: "tool_output_confirmed"; callId: string; itemId?: string; followUpMessages: Record<string, unknown>[] }
   | { kind: "response_cancelled"; responseId: string; turnId?: string; text?: string; reason?: string }
   | { kind: "response_done"; responseId: string; turnId?: string; usage?: Record<string, number> }
-  | { kind: "error"; message: string; code?: string; clientEventId?: string }
+  | { kind: "error"; message: string; code?: string; responseId?: string; clientEventId?: string }
   | { kind: "ignored"; rawType: string };
 
 export type RealtimeProactiveSpeech = {
@@ -622,6 +622,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
             return {
               kind: "error",
               code: "response_failed",
+              responseId: runId || currentRunId || undefined,
               message: `MOSS-Live response failed (run_id=${runId || currentRunId || "unknown"})`,
             };
           }
@@ -642,6 +643,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
         case "response.function_call_arguments.done":
           return {
             kind: "tool_calls",
+            turnId: turnId || undefined,
             responseId: runId || currentRunId,
             calls: [
               {
@@ -665,6 +667,8 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
           if (calls.length > 0) {
             return {
               kind: "tool_calls",
+              final: true,
+              turnId: turnId || undefined,
               responseId: string(response.id) || runId || currentRunId,
               calls,
             };
