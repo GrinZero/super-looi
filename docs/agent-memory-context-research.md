@@ -22,6 +22,14 @@
 
 `CLAUDE.md` 记录人工规则，auto memory 记录有用经验，包含 user、feedback、project、reference 等类型。自动记忆按仓库存储，同一仓库的 worktree 共享；`MEMORY.md` 是入口，启动加载前 200 行或 25KB，以先达到者为准，主题文件按需读取。这是一种“少量内容常驻，详细内容查到再读”的结构。[官方 memory 文档](https://code.claude.com/docs/en/memory)
 
+#### 写入索引的提示词
+
+本机 Claude Code 2.1.299 发行包中的提示词片段给出了索引格式 `- [Title](file.md) — one-line hook`，并说明 “It has no frontmatter.”。这些片段描述两个连续动作：先把一条长期记忆写进独立主题文件，再向索引加入相对链接和一行检索线索。主题文件的前置字段包括 `name`、`description`、`type`。同主题优先修改已有文件；失效的事实和索引需要一起维护。官方文档也说明主题正文通过普通文件工具按需读取。[Claude Code 自动记忆](https://code.claude.com/docs/en/memory#how-it-works)
+
+Super-LOOI 的文字会话使用小写 `memory.md`，载入前 200 行或 150 KiB。索引行示例为 `- [提醒时间](偏好/提醒时间.md) — 安排晨间提醒前查阅`。运行时交给模型的中文写作提示词见 [memory.ts](../apps/nsh/runtime/agent/memory.ts)。
+
+Claude Platform 的客户端 `memory` 工具让模型用命令操作文件，应用负责执行。Super-LOOI 的 [memory 工具](../apps/nsh/runtime/agent/memory-tool.ts) 采用其中五个命令：`view` 查看目录或正文，`create` 新建主题，`insert` 添加索引行，`str_replace` 修订唯一匹配的原文，`delete` 遗忘单个主题。工具直接接收索引里的相对路径；添加或删除主题后的索引编辑由 Agent 单独调用。这样可以更新现有手写索引，并沿用 App 的文件操作审批。[Claude Platform 工具命令](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool#tool-commands)
+
 ### 2.2 工作上下文：延迟加载与独立窗口
 
 技能先提供描述，调用时再加载正文；普通 subagent 在独立窗口处理任务，向主会话返回结果。这样大量探索性读取可以留在子任务中。采用它的成本是额外模型请求以及主任务的结果整合，而非获得免费的上下文空间。[工作原理](https://code.claude.com/docs/en/how-claude-code-works)、[subagent 文档](https://code.claude.com/docs/en/sub-agents)

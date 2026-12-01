@@ -121,6 +121,7 @@ function setupStandaloneAgent(
     database,
     storage,
     uiSessionId,
+    stateDirectory,
     action: () => makeAction(uiSessionId),
   };
 }
@@ -581,4 +582,60 @@ test("AgentRuntime supports plugin session reuse, multimodal images, global appr
       String(err?.message).includes("[redacted]") &&
       !String(err?.message).includes("sk-secret-key-9876"),
   );
+});
+
+test("foreground text writes a topic and index, then recalls the index in a new conversation", async (t) => {
+  const { agent, action, stateDirectory } = setupStandaloneAgent(t);
+  await agent.models.configureLegacy({
+    baseUrl: "https://mock-agent.local/v1", model: "mock-gpt", apiKey: "sk-mock",
+  });
+  const directory = path.join(stateDirectory, "memory");
+  const entry = "- [Morning reminders](preferences/morning.md) — scheduling";
+  const writes = [
+    { command: "create", path: "preferences/morning.md", file_text: "After 9 am." },
+    { command: "insert", path: "memory.md", insert_line: 0, insert_text: entry },
+  ];
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    requests.push(JSON.stringify(body.messages));
+    const write = writes.shift();
+    if (!write) return sseResponse(openAiTextChunk("OK"));
+    return sseResponse([{
+      id: "chat_write", object: "chat.completion.chunk",
+      choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{
+        index: 0, id: `write_${requests.length}`, type: "function",
+        function: { name: "memory", arguments: JSON.stringify(write) },
+      }] }, finish_reason: "tool_calls" }],
+    }, "[DONE]"]);
+  });
+  await agent.run("Remember my preference", action(), () => {}, { approvalMode: "yolo" });
+  assert.equal(fs.readFileSync(path.join(directory, "memory.md"), "utf8"), entry);
+  assert.equal(fs.readFileSync(path.join(directory, "preferences/morning.md"), "utf8"), "After 9 am.");
+  agent.newConversation(action());
+  await agent.run("Plan my morning", action(), () => {});
+  assert.ok(requests.at(-1)?.includes(entry));
+  assert.ok(!requests.at(-1)?.includes("After 9 am."));
+  await agent.runPluginBackgroundTask("feishu", "Hello");
+  assert.ok(!requests.at(-1)?.includes(entry));
+});
+
+test("memory edits require a unique match and preserve filesystem failures", async (t) => {
+  const { createMemoryTool } = await import("../runtime/agent/memory-tool.js");
+  const { stateDirectory } = setupStandaloneAgent(t);
+  const tool = createMemoryTool(stateDirectory);
+  const run = (input: Parameters<typeof tool.execute>[1]) => tool.execute("memory-test", input);
+  const path = "偏好/提醒.md";
+  await run({ command: "create", path, file_text: "九点，九点" });
+  const duplicate = await run({ command: "str_replace", path, old_str: "九点", new_str: "十点" });
+  assert.equal(duplicate.isError, true);
+  assert.equal(duplicate.details.failure.code, "EINVAL");
+  await run({ command: "str_replace", path, old_str: "九点，九点", new_str: "十点" });
+  assert.deepEqual((await run({ command: "view", path })).content, [{ type: "text", text: "十点" }]);
+  assert.deepEqual((await run({ command: "view", path: "." })).content, [{ type: "text", text: "偏好/" }]);
+  await run({ command: "delete", path });
+  const missing = await run({ command: "view", path });
+  assert.equal(missing.isError, true);
+  assert.equal(missing.details.failure.stage, "agent.memory.view");
+  assert.equal(missing.details.failure.code, "ENOENT");
 });

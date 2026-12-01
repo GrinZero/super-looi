@@ -15,6 +15,8 @@ import {
 import type { TraceContext } from "@super-looi/runtime/telemetry";
 import { VoiceConversationWindow } from "../voice/conversation-window.js";
 import { TaskHistoryStore } from "./history.js";
+import { createMemoryTool } from "./memory-tool.js";
+import { personalMemoryContext } from "./memory.js";
 import { LlmModelManager } from "./models.js";
 import type {
   AgentRunInputOptions,
@@ -38,6 +40,7 @@ export class AgentRuntime {
   private conversationId = `session_${randomUUID()}`;
   private conversationPersisted = false;
   private foregroundTaskId?: string;
+  private memoryTaskId?: string;
   private foregroundBusy = false;
   private readonly activePluginTaskIds = new Set<string>();
   private lastDefaultLanguage: "zh-CN" | "en-US" = "zh-CN";
@@ -237,6 +240,17 @@ export class AgentRuntime {
       },
       approvalUiSessionId: this.options.uiSessionId,
       requireApprovalForAllWrites: true,
+      toolApprovalRules: {
+        memory: ({ arguments: args, approvalMode }) => {
+          const details = { path: args.path, arguments: args, title: `memory · ${args.command}` };
+          if (args.command === "view") return approvalMode === "ask" ? { ...details, operation: "read" } : undefined;
+          if (args.command === "delete") return { ...details, operation: "delete" };
+          const content = args.command === "str_replace"
+            ? `- ${args.old_str}\n+ ${args.new_str ?? ""}`
+            : args.file_text ?? args.insert_text;
+          return { ...details, operation: "write", content };
+        },
+      },
       maxConcurrentTasks: 3,
       laneLimits: {
         foreground: 1,
@@ -265,9 +279,17 @@ export class AgentRuntime {
       ...(this.options.beforeToolCall
         ? { beforeToolCall: this.options.beforeToolCall }
         : {}),
-      ...(this.options.assembleTurnContext
-        ? { assembleTurnContext: this.options.assembleTurnContext }
-        : {}),
+      assembleTurnContext: async (turn) => {
+        const assembled = await this.options.assembleTurnContext?.(turn);
+        if (turn.taskId !== this.memoryTaskId) {
+          return assembled;
+        }
+        const memory = personalMemoryContext(stateDirectory);
+        return {
+          ...assembled,
+          contextText: [assembled?.contextText, memory].filter(Boolean).join("\n\n"),
+        };
+      },
       ...(this.options.approvalRequiredTools
         ? { approvalRequiredTools: this.options.approvalRequiredTools }
         : {}),
@@ -328,9 +350,11 @@ export class AgentRuntime {
         options.defaultLanguage ?? this.lastDefaultLanguage;
       taskId = `task_${randomUUID()}`;
       this.foregroundTaskId = taskId;
+      this.memoryTaskId = options.mode === "voice" ? undefined : taskId;
       const result = await this.executor.run(text, {
         taskId,
         lane: "foreground",
+        ...(this.memoryTaskId ? { extraTools: [createMemoryTool(this.options.stateDirectory ?? "/home/agent")] } : {}),
         sessionId,
         mode: options.mode,
         approvalMode: options.approvalMode,
@@ -361,6 +385,7 @@ export class AgentRuntime {
       if (options.mode === "voice") this.voiceConversation.finish();
       this.foregroundBusy = false;
       this.foregroundTaskId = undefined;
+      this.memoryTaskId = undefined;
     }
   }
 
