@@ -9,8 +9,6 @@ import {
   previewCronOccurrences,
   type BodyStatusSnapshot,
   type CreateScheduleRuleInput,
-  type GitHubCredentialStatus,
-  type GitHubTokenVerificationResult,
   type HomeConfiguration,
   type HomeConnection,
   type NativePermissionStatusResult,
@@ -39,7 +37,6 @@ export interface SchedulesProbeProps {
   initialSpace?: AppSpace;
   initialSubView?: ScheduleSubView;
   exactAlarmDegraded?: boolean;
-  verifyFailMode?: boolean;
   nowIso?: string;
 }
 
@@ -220,10 +217,6 @@ function SchedulesSpaceProbe() {
     isWithinQuietHours(new Date(scheduleClockTick()), scheduleSettings()),
   );
 
-  let savedToken = "";
-  const githubCredential = signal<GitHubCredentialStatus>({ configured: false });
-  const githubVerifyResult = signal<GitHubTokenVerificationResult | null>(null);
-  const githubBusy = signal(false);
 
   const pendingInteractions = signal<PendingInteractionItem[]>([]);
   const interaction = computed(() => pendingInteractions()[0]);
@@ -369,9 +362,6 @@ function SchedulesSpaceProbe() {
     scheduleRunningRuleId: () => scheduleRunningRuleId(),
     scheduleClockTick: () => scheduleClockTick(),
     composeRequestNonce: () => 0,
-    githubCredential: () => githubCredential(),
-    githubVerifyResult: () => githubVerifyResult(),
-    githubBusy: () => githubBusy(),
     setScheduleSubView: (view: ScheduleSubView) => scheduleSubView.set(view),
     setScheduleRuleFilter: (filter: ScheduleRuleFilter) => scheduleRuleFilter.set(filter),
     selectScheduleRule: (id: string | null) => selectedScheduleRuleId.set(id),
@@ -508,52 +498,6 @@ function SchedulesSpaceProbe() {
         quietHours: prev.quietHours.filter((w) => w.id !== id),
       }));
     },
-    saveGitHubToken: (token: string) => {
-      const trimmed = typeof token === "string" ? token.trim() : "";
-      if (!trimmed || trimmed.length > 8192 || /[\r\n\s]/.test(trimmed)) {
-        throw new Error("@looi:runtimeEnterAValidGithubToken");
-      }
-      savedToken = trimmed;
-      const hint = trimmed.length >= 4 ? `••••••••${trimmed.slice(-4)}` : "••••";
-      const next = { configured: true, tokenHint: hint };
-      githubCredential.set(next);
-      githubVerifyResult.set(null);
-      toast.set(t("githubPatSavedToast"));
-      return next;
-    },
-    verifyGitHubToken: async () => {
-      githubBusy.set(true);
-      const res: GitHubTokenVerificationResult = launchParams.verifyFailMode
-        ? {
-            valid: false,
-            configured: Boolean(savedToken),
-            tokenHint: savedToken
-              ? savedToken.length >= 4
-                ? `••••••••${savedToken.slice(-4)}`
-                : "••••"
-              : undefined,
-            failure: { stage: "github.verify", code: 401, reason: "Bad credentials" },
-          }
-        : {
-            valid: true,
-            configured: Boolean(savedToken),
-            tokenHint: savedToken
-              ? savedToken.length >= 4
-                ? `••••••••${savedToken.slice(-4)}`
-                : "••••"
-              : undefined,
-            rateLimit: { limit: 5000, remaining: 4991, resetAt: formatDate(baseNowMs + 3600_000) },
-          };
-      githubVerifyResult.set(res);
-      githubBusy.set(false);
-      return res;
-    },
-    clearGitHubToken: () => {
-      savedToken = "";
-      githubCredential.set({ configured: false });
-      githubVerifyResult.set(null);
-      toast.set(t("githubPatClearedToast"));
-    },
     inspectScheduleTask: (taskId: string) => {
       activeSpace.set("tasks");
       task.set(tasksMap[taskId]);
@@ -661,7 +605,6 @@ function SchedulesSpaceProbe() {
         <View class="flex-1 min-h-0">
           <ManagementShell
             store={probeStore as unknown as ReturnType<typeof import("./store").createAppStore>}
-            onNewConversation={() => {}}
           />
           <View class="px-3 py-1 bg-card border-t border-border flex-row items-center gap-2">
             <ActionButton

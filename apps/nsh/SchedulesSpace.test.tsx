@@ -216,7 +216,7 @@ test("Schedules rules master-detail: filter, toggle, unconfirmed banner, CRUD, A
   expect(app.shows("id:probe-face-surface >> text:compose:open")).toBe(true);
 });
 
-test("Quiet hours multi-window cross-midnight, exact alarm degraded, and GitHub PAT save/verify/clear", async () => {
+test("Quiet hours multi-window cross-midnight and exact alarm settings", async () => {
   const app = await open("./SchedulesSpaceProbe.tsx", {
     width: 844,
     height: 390,
@@ -274,57 +274,7 @@ test("Quiet hours multi-window cross-midnight, exact alarm degraded, and GitHub 
   await app.press("schedule-open-exact-alarm-settings");
   await app.waitUntil(() => app.shows("id:probe-opened-exact-count >> text:opened:1"));
 
-  // Invalid PAT containing whitespace surfaces translated runtime error (never raw @looi: key)
-  await app.type("github-pat-input", "bad token");
-  await app.press("github-pat-save-btn");
-  await app.waitFor("github-pat-error");
-  expect(app.shows("github-pat-error")).toBe(true);
-  expect(app.texts()).toContain("请填写有效的 GitHub 只读访问令牌");
-  expect(app.texts().some((line) => line.includes("@looi:"))).toBe(false);
-  await app.clear("github-pat-input");
-
-  // GitHub PAT save (clears plaintext input!), verify OK, and clear
-  await app.type("github-pat-input", "github_pat_test_secret_7890");
-  await app.press("github-pat-save-btn");
-  await app.waitUntil(() => app.value("github-pat-input") === "");
-  expect(
-    app.shows("id:github-pat-status-badge >> text:已配置 · 令牌 ••••••••7890"),
-  ).toBe(true);
-
-  await app.press("github-pat-verify-btn");
-  await app.waitFor("github-pat-verify-ok");
-  expect(app.shows("id:github-pat-verify-ok >> text:校验通过 · 配额剩余 4991 / 5000")).toBe(
-    true,
-  );
-
-  await app.press("github-pat-clear-btn");
-  await app.waitUntil(() => app.shows("id:github-pat-status-badge >> text:未配置"));
-
-  // GitHub verify error preserves stage/code/reason
-  const failApp = await open("./SchedulesSpaceProbe.tsx", {
-    width: 844,
-    height: 390,
-    locale: "zh-CN",
-    colorScheme: "dark",
-    reducedMotion: true,
-    host: {
-      params: {
-        initialSpace: "schedules",
-        initialSubView: "quiet",
-        verifyFailMode: true,
-      },
-    },
-  });
-  await failApp.waitFor("github-pat-input");
-  await failApp.type("github-pat-input", "github_pat_bad_0001");
-  await failApp.press("github-pat-save-btn");
-  await failApp.press("github-pat-verify-btn");
-  await failApp.waitFor("github-pat-verify-error");
-  expect(
-    failApp.shows(
-      "id:github-pat-verify-error >> text:[stage=github.verify code=401] Bad credentials",
-    ),
-  ).toBe(true);
+  expect(app.shows("github-pat-card")).toBe(false);
 });
 
 test("Multi-task pendingInteractions UI queue isolation, dark mode, reducedMotion, and English i18n", async () => {
@@ -381,6 +331,6 @@ test("Multi-task pendingInteractions UI queue isolation, dark mode, reducedMotio
   expect(enApp.texts()).toContain("Schedules");
   expect(enApp.texts()).toContain("Rules · 3");
   expect(enApp.texts()).toContain("Quiet hours");
-  expect(enApp.texts()).toContain("GitHub read-only PAT");
+  expect(enApp.texts()).toContain("Quiet windows");
   enApp.dispose();
 });

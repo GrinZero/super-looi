@@ -81,8 +81,6 @@ import {
   type NativePermissionStatusResult,
   type NativeScheduleExactAlarmStatus,
   type NativeScheduleHost,
-  type GitHubCredentialStatus,
-  type GitHubTokenVerificationResult,
 } from "./generated/looi-runtime.js";
 type TraceContext = { traceId: string; parentSpanId?: string; traceName: string; sessionId?: string };
 
@@ -942,9 +940,6 @@ export function createAppStore() {
   const scheduleRunningRuleId = signal<string | null>(null);
   const scheduleClockTick = signal(Date.now());
   const composeRequestNonce = signal(0);
-  const githubCredential = signal<GitHubCredentialStatus>({ configured: false });
-  const githubVerifyResult = signal<GitHubTokenVerificationResult | null>(null);
-  const githubBusy = signal(false);
   const driver = new RobotFaceController({
     onStateChange: () => face.set(driver.getState()),
   });
@@ -1064,7 +1059,6 @@ export function createAppStore() {
     if (permission) schedulePermission.set(permission);
     if (runtime) {
       scheduleExactAlarm.set(runtime.schedule.exactAlarmStatus());
-      githubCredential.set(runtime.github.status());
     }
   };
   const syncScheduleSync = () => {
@@ -3196,20 +3190,6 @@ export function createAppStore() {
     closeTask() {
       task.set(undefined);
     },
-    newConversation() {
-      if (!runtime || busy()) return false;
-      try {
-        runtime.agent.newConversation(action());
-        voice?.setContextNote("", true);
-        message.set("");
-        notify("@looi:runtimeNewConversationStarted");
-        status.set("@looi:runtimeStandingBy");
-        return true;
-      } catch (error) {
-        fail(error);
-        return false;
-      }
-    },
     pendingInteractions: () => pendingInteractions(),
     interaction: () => interaction(),
     interactionQueueCount: () => pendingInteractions().length,
@@ -3227,9 +3207,6 @@ export function createAppStore() {
     scheduleRunningRuleId: () => scheduleRunningRuleId(),
     scheduleClockTick: () => scheduleClockTick(),
     composeRequestNonce: () => composeRequestNonce(),
-    githubCredential: () => githubCredential(),
-    githubVerifyResult: () => githubVerifyResult(),
-    githubBusy: () => githubBusy(),
     setScheduleSubView(view: ScheduleSubView) {
       scheduleSubView.set(view);
       if (view === "quiet" && ready()) {
@@ -3380,44 +3357,6 @@ export function createAppStore() {
       try {
         runtime.schedule.removeQuietHoursWindow(id, action());
         syncScheduleSync();
-      } catch (error) {
-        fail(error);
-      }
-    },
-    saveGitHubToken(token: string) {
-      if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
-      const next = runtime.github.save(token, action());
-      githubCredential.set(next);
-      githubVerifyResult.set(null);
-      notify(t("githubPatSavedToast"));
-      return next;
-    },
-    async verifyGitHubToken() {
-      if (!runtime || githubBusy()) return null;
-      githubBusy.set(true);
-      try {
-        const result = await runtime.github.verify(action());
-        if (!alive) return result;
-        githubVerifyResult.set(result);
-        githubCredential.set({
-          configured: result.configured,
-          ...(result.tokenHint ? { tokenHint: result.tokenHint } : {}),
-        });
-        return result;
-      } catch (error) {
-        if (alive) fail(error);
-        return null;
-      } finally {
-        if (alive) githubBusy.set(false);
-      }
-    },
-    clearGitHubToken() {
-      if (!runtime) return;
-      try {
-        const next = runtime.github.clear(action());
-        githubCredential.set(next);
-        githubVerifyResult.set(null);
-        notify(t("githubPatClearedToast"));
       } catch (error) {
         fail(error);
       }

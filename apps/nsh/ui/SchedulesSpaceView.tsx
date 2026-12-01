@@ -331,7 +331,7 @@ export function SchedulesContextBar(props: {
   );
 }
 
-/** Schedules & Quiet Hours workspace implementing Layer 4 rules, runs, quiet windows, and GitHub PAT settings. */
+/** Schedules & Quiet Hours workspace implementing Layer 4 rules, runs, and quiet windows. */
 export function SchedulesSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
   createRuleNonce: () => number;
@@ -608,10 +608,6 @@ export function SchedulesSpaceView(props: {
       quietDialogError.set(extractInlineError(error));
     }
   };
-
-  // --- GitHub PAT local draft (never echoes plaintext back after saving) ---
-  const patDraft = signal("");
-  const patError = signal("");
 
   // React to header action button triggers from SchedulesContextBar
   let lastCreateRuleNonce = 0;
@@ -1234,149 +1230,6 @@ export function SchedulesSpaceView(props: {
                 </View>
               </If>
             </View>
-          </If>
-        </View>
-
-        {/* Lightweight GitHub Read-Only PAT Card */}
-        <View
-          testID="github-pat-card"
-          class="rounded-2xl bg-card border border-border p-4 gap-3"
-        >
-          <View class="flex-row flex-wrap items-center justify-between gap-2">
-            <Text class="text-foreground text-sm font-semibold shrink-0">
-              {t("githubPatTitle")}
-            </Text>
-            <View
-              testID="github-pat-status-badge"
-              class={
-                props.store.githubCredential().configured
-                  ? "max-w-full rounded-full bg-verified/15 px-2.5 py-0.5"
-                  : "max-w-full rounded-full bg-muted px-2.5 py-0.5"
-              }
-            >
-              <Text
-                class={
-                  props.store.githubCredential().configured
-                    ? "text-verified text-xs font-medium"
-                    : "text-muted-foreground text-xs"
-                }
-                style={{ numberOfLines: 1 }}
-              >
-                {props.store.githubCredential().configured
-                  ? t("githubPatConfigured", {
-                      hint: props.store.githubCredential().tokenHint ?? "••••",
-                    })
-                  : t("githubPatUnconfigured")}
-              </Text>
-            </View>
-          </View>
-
-          <Text class="text-subtle-text text-xs">{t("githubPatScopeHint")}</Text>
-
-          <TextField
-            compact
-            testID="github-pat-input"
-            label={t("githubPatTitle")}
-            placeholder={t("githubPatPlaceholder")}
-            masked
-            value={patDraft()}
-            onChange={(value) => {
-              patDraft.set(value);
-              if (patError()) patError.set("");
-            }}
-          />
-
-          <If when={Boolean(patError())}>
-            <Text testID="github-pat-error" class="text-destructive text-xs">
-              {patError()}
-            </Text>
-          </If>
-
-          <View class="flex-row flex-wrap items-center gap-2">
-            <ActionButton
-              compact
-              kind="primary"
-              testID="github-pat-save-btn"
-              label={t("githubPatSave")}
-              disabled={!patDraft().trim() || props.store.githubBusy()}
-              onPress={() => {
-                patError.set("");
-                const token = patDraft().trim();
-                try {
-                  props.store.saveGitHubToken(token);
-                  patDraft.set("");
-                } catch (error) {
-                  patError.set(extractInlineError(error));
-                }
-              }}
-            />
-            <ActionButton
-              compact
-              testID="github-pat-verify-btn"
-              label={
-                props.store.githubBusy()
-                  ? t("githubPatVerifying")
-                  : t("githubPatVerify")
-              }
-              disabled={!props.store.githubCredential().configured || props.store.githubBusy()}
-              onPress={() => {
-                patError.set("");
-                void props.store.verifyGitHubToken();
-              }}
-            />
-            <ActionButton
-              compact
-              kind="danger"
-              testID="github-pat-clear-btn"
-              label={t("githubPatClear")}
-              disabled={!props.store.githubCredential().configured || props.store.githubBusy()}
-              onPress={() => {
-                patDraft.set("");
-                patError.set("");
-                props.store.clearGitHubToken();
-              }}
-            />
-          </View>
-
-          <If when={props.store.githubBusy()}>
-            <LoadingIndicator
-              inline
-              testID="github-pat-verifying-indicator"
-              label={t("githubPatVerifying")}
-            />
-          </If>
-
-          <If when={Boolean(props.store.githubVerifyResult())}>
-            <If
-              when={Boolean(props.store.githubVerifyResult()?.valid)}
-              else={
-                <View
-                  testID="github-pat-verify-error"
-                  class="rounded-xl bg-destructive/10 border border-destructive/30 p-2.5"
-                >
-                  <Text class="text-destructive text-xs">
-                    {props.store.githubVerifyResult()?.failure
-                      ? formatFailureLine(props.store.githubVerifyResult()!.failure!)
-                      : t("scheduleStateUnconfirmed")}
-                  </Text>
-                </View>
-              }
-            >
-              <View
-                testID="github-pat-verify-ok"
-                class="rounded-xl bg-verified/15 border border-verified/30 p-2.5"
-              >
-                <Text
-                  class="text-verified text-xs font-medium"
-                  style={{ fontVariant: ["tabular-nums"] }}
-                >
-                  {t("githubPatVerifyOk", {
-                    remaining: props.store.githubVerifyResult()?.rateLimit?.remaining ?? "?",
-                    limit: props.store.githubVerifyResult()?.rateLimit?.limit ?? "?",
-                  })}
-                </Text>
-              </View>
-            </If>
           </If>
         </View>
       </Scroll>

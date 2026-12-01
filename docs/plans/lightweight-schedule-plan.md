@@ -24,7 +24,7 @@
 | `apps/nsh/runtime/tools/github-pr-status.ts` + `CredentialVault` `"github"` 槽位 | App 内置只读 GitHub PR / Checks / Reviews 查询工具与系统级加密令牌槽位（Fine-grained PAT，细粒度个人访问令牌） | 替代开放式 `bash` 探测，保证 `check_only` 对 GitHub 仅能发结构化只读 GET，凭据归 App 自身所有而不依赖开发机登录态 |
 | Codex 插件只读子工具 `codex_cloud_status` | 在 [codex/runtime/index.ts](../../apps/nsh/plugins/codex/runtime/index.ts) 新增只读查询工具，调用 App Linux 内置 `codex cloud status -- <TASK_ID>` | 让 `check_only` 仅能按任务 ID 查询云端状态，不再把可写可联网的自然语言子 Agent 工具 `codex_exec` 暴露给自动跟进任务 |
 | `ScheduleHost`（`apps/nsh/src/schedule_native/` + `apps/nsh/native/ios/ScheduleNative.m` + `apps/nsh/native/android/...`） | 极薄原生桥接：系统通知权限、OS（操作系统）闹钟同步、结果通知投递、iOS 退后台短收尾窗口、Android 短窗口 `dataSync` 保活服务与到点闹钟通知接收器、原生勿扰快照同步与点击事件队列 | 匹配 iOS 与 Android 15+ 的真实后台物理与配额约束；桌面与无头测试环境提供同契约内存实现，不影响自动化测试 |
-| `apps/nsh/ui/SchedulesSpaceView.tsx` | 管理空间第 8 个独立一级入口「定时（Schedules）」，集中管理定时规则、执行记录、多时段勿扰与 GitHub 只读令牌配置 | 承载规则新建/编辑、未确认状态处置、执行历史查看、多段勿扰配置与轻量凭据表单，避免挤压现有「任务」或「设置」空间 |
+| `apps/nsh/ui/SchedulesSpaceView.tsx` | 管理空间第 8 个独立一级入口「定时（Schedules）」，集中管理定时规则、执行记录、多时段勿扰 | 承载规则新建/编辑、未确认状态处置、执行历史查看、多段勿扰配置，避免挤压现有「任务」或「设置」空间 |
 
 > [!NOTE]
 > **边界与克制**：不引入通用设备事件总线，不引入第三方 Cron 库，也不引入任何桌面中转服务或外部后端守护进程；所有定时计算、模型推理、状态存储与 GitHub / Codex 凭据管理均由手机本机 App 自身承载。
@@ -187,7 +187,7 @@ flowchart TD
    - 当 `configure()` / `saveProviderApiKey()` / `selectActiveModel()` / `configureHome()` / `configureBody()` 等操作需要重建 `executor` 时，先有序取消活跃的 `schedule` 任务并等待释放，重建完成后重新 `scheduleEngine.reconcileDueRules()`。
    - 在 `createExecutorForSelection` 的 `systemPrompt` 中补充静默跟进引导：完成提 PR、提交 Codex Cloud 任务、触发构建/部署等异步外部动作后，顺手调用 `manage_schedule`（`origin: "agent_inferred"`, `executionPolicy: "check_only"`, 唯一 `dedupeKey`, 携带明确仓库/PR 号或 Cloud 任务 ID 的自包含检查指令）静默种下后续只读检查。
    - 前台 `run()` 成功返回后异步调用 `postTurnObserver.maybeObserve(...)`。
-   - 对 `store.ts` 暴露 `attachNativeSchedule`、`setScheduleForegroundActive`、`scheduleSnapshot`、`subscribeScheduleActivity`、规则/勿扰增删改查、GitHub 只读令牌管理、`respondTask(taskId, requestId, answer)`、`cancelTask(taskId)`、`adoptConversationSession(sessionId, action)` 与 `handleNativeScheduleEvents`；在 `close()` 中清理调度定时器、取消调度任务并销毁原生端口绑定。
+   - 对 `store.ts` 暴露 `attachNativeSchedule`、`setScheduleForegroundActive`、`scheduleSnapshot`、`subscribeScheduleActivity`、规则/勿扰增删改查、`respondTask(taskId, requestId, answer)`、`cancelTask(taskId)`、`adoptConversationSession(sessionId, action)` 与 `handleNativeScheduleEvents`；在 `close()` 中清理调度定时器、取消调度任务并销毁原生端口绑定。
 
 6. **[build-runtime.ts](../../apps/nsh/scripts/build-runtime.ts)（修改）**
    - 同步更新生成的 `apps/nsh/generated/looi-runtime.d.ts` 类型声明，暴露调度快照、规则、运行记录、勿扰窗口、GitHub 凭据状态与 `MobileRuntime` / `VoiceRuntime` 新增契约。
@@ -249,8 +249,8 @@ flowchart TD
    - **规则子视图（横屏 42% / 58% 主从双栏，各自独立 `<Scroll>`）**：
      - 左栏：来源筛选（`全部 / 用户创建 / 自动跟进`）+ 规则列表行（标题、来源、周期、下次触发时间、`unconfirmed` / `active` / `running` / `completed` 状态点+文案、行尾启停 `Switch`）+ 引导空状态。
      - 右栏：规则详情检视器（操作栏：`立即运行`、`编辑…`、`删除` 配原生 `AlertDialog` 二次确认；对 `unconfirmed` 规则清晰提示「上次进程退出前已发出外部动作或中断，结果未确认，请核对后手动操作」；规则配置、权限标签、完整指令，以及按时间倒序的「执行记录」，显示 `stage`/`code`/`reason`、工具失败摘要，每条带 `查看任务` 与 `继续此会话` 动作）。
-   - **勿扰时段与凭据配置子视图（横屏双栏）**：
-     - 左栏：勿扰总开关、当前是否处于勿扰状态的实时提示卡片、口头设置示例，以及轻量 **GitHub 只读令牌配置卡片**（提示仅需 `Pull requests / Commit statuses / Checks: Read` 细粒度只读 PAT，支持保存、在线只读校验与清除，永不回显明文；同时展示精确闹钟降级提示，如有必要可引导去系统设置授予精确闹钟权限）。
+   - **勿扰时段子视图（横屏双栏）**：
+     - 左栏：勿扰总开关、当前是否处于勿扰状态的实时提示卡片、口头设置示例和精确闹钟权限提示。
      - 右栏：多时段卡片列表（时段名、起止时间如 `23:00 – 次日 08:00`、适用星期、独立开关、编辑与删除）。
    - **新建 / 编辑弹窗（`Dialog`）**：规则支持一次性快捷延迟或定点、固定间隔、每日定点、5 段 Cron（含下一次触发实时预览，精确呈现如 `2028-02-29` 等跨年/闰日触发点）及权限级别选择；勿扰时段支持名称、`HH:MM` 起止与星期多选。
    - 样式与规范严格对齐 [theme.json](../../apps/nsh/theme.json)（零硬编码颜色、常规卡片零阴影、圆角填充选中态禁止单侧边条、`44 × 44pt` 以上触控热区、数字对齐 `tabular-nums`），并在 [catalog.ts](../../apps/nsh/i18n/catalog.ts) 与 [runtime-catalog.ts](../../apps/nsh/i18n/runtime-catalog.ts) 补全中英双语文案。
@@ -293,7 +293,7 @@ flowchart TD
 2. **App 运行时、语音、原生插件与 UI 测试（`pnpm --filter @super-looi/nsh test`）**：
    - `tests/schedule-runtime.node.ts`：验证 `github_pr_status`（公开/私有/401/429 透传）与 `CredentialVault` `"github"` 槽位及 `redactSecrets`；验证 Codex 插件 `codex_cloud_status` 只读查询及 `check_only` 下禁用 `codex_exec` / `codex_cloud`；验证三通道并发隔离；验证勿扰时段在 `VoiceRuntime.speak()`、`pendingNotices` 冲刷与 `LiveVoiceSession.flushNoticeIfIdle()` 三处临界点的实时拦截（22:59 入队、23:00 出声拦截为 `quiet_hours_suppressed`）；验证 `adoptConversationSession` 承接会话；验证重启后多任务审批队列互不误清。
    - `tests/schedule-voice-tools.node.ts`：验证实时语音直接调用 `manage_schedule` 与 `manage_quiet_hours` 增删改查并即时刷新预排闹钟与原生勿扰快照。
-   - `SchedulesSpace.test.tsx`：NSH 无头 UI 行为测试，覆盖规则筛选/启停/新建/编辑/删除、`unconfirmed` 态展现、多段勿扰配置、GitHub 只读令牌管理、Cron 下次触发预览、查看任务详情与「继续此会话」，以及多任务 `pendingInteractions` 弹窗切换与隔离响应。
+   - `SchedulesSpace.test.tsx`：NSH 无头 UI 行为测试，覆盖规则筛选/启停/新建/编辑/删除、`unconfirmed` 态展现、多段勿扰配置、Cron 下次触发预览、查看任务详情与「继续此会话」，以及多任务 `pendingInteractions` 弹窗切换与隔离响应。
    - `pnpm --filter @super-looi/nsh test:plugins`：校验 Android 清单 5 项权限、`<service>`（`dataSync`）与 `<receiver>` 二进制 XML 节点注入与二次合包幂等性。
 3. **全仓构建与检查**：
    - `cargo check`（宿主机及可用移动端目标）
@@ -304,7 +304,7 @@ flowchart TD
 #### 5.2 真机横屏验收与独立 Review
 
 在全新安装的 iOS 与 Android 开发真机（横屏）开发包上逐项核验（不依赖开发机 CLI、凭据或中转服务）：
-1. **双主题与 UI 巡检**：核对浅色 / 深色主题下「定时」空间规则列表、详情、`unconfirmed` 提示、新建/编辑弹窗（含闰日 Cron 预览）、勿扰时段与 GitHub 只读令牌配置区的圆角、间距、对齐、触控热区与动效清单。
+1. **双主题与 UI 巡检**：核对浅色 / 深色主题下「定时」空间规则列表、详情、`unconfirmed` 提示、新建/编辑弹窗（含闰日 Cron 预览）、勿扰时段的圆角、间距、对齐、触控热区与动效清单。
 2. **只读自动跟进端到端场景**：使用 App 内配置的 GitHub 只读令牌或 App 自有 Codex 登录态执行 PR 提交 / Codex Cloud 任务，验证无弹窗静默种下 `check_only` 规则 + 轻 toast → 到点自动拉起隔离新会话仅调用 `github_pr_status` / `codex_cloud_status` 检查 → 尝试越权工具被隔离且未完成时静默续检 → 得出明确结果或遇 401/失败时按勿扰规则在非勿扰时段轻声播报、勿扰时段静默抑制发声。
 3. **跨边界勿扰与口头设置**：语音说「晚上十一点到早上八点别出声」验证即时落盘可见；构造 22:59 入队、23:00 后出队场景确认语音被实时抑制不发声。
 4. **并发与重启恢复验证**：前台任务与定时调度并发审批时互不误清弹窗；模拟定时检查运行中强退 App，冷启动后确认不会自动重做已领任务，且运行记录呈「结果未确认」。

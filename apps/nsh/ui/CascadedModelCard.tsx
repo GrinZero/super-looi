@@ -40,7 +40,7 @@ export function CascadedModelCard(props: {
       case "ready":
         return t("cascadedModelStateReady");
       case "verifying":
-        return t("githubPatVerifying");
+        return t("modelVerifying");
       case "downloading":
         return `${t("cascadedModelStateDownloading")} ${percent().toFixed(0)}%`;
       case "partial":
