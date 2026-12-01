@@ -36,8 +36,14 @@ fn main() {
     );
     println!("cargo:rerun-if-changed={}", silero_vad.display());
     println!("cargo:rerun-if-changed={}", smart_turn.display());
-    println!("cargo:rustc-env=LOOI_SILERO_VAD_PATH={}", silero_vad.display());
-    println!("cargo:rustc-env=LOOI_SMART_TURN_PATH={}", smart_turn.display());
+    println!(
+        "cargo:rustc-env=LOOI_SILERO_VAD_PATH={}",
+        silero_vad.display()
+    );
+    println!(
+        "cargo:rustc-env=LOOI_SMART_TURN_PATH={}",
+        smart_turn.display()
+    );
     if target == "ios" {
         println!("cargo:rerun-if-changed=native/ios/CameraMedia.m");
         println!("cargo:rerun-if-changed=native/ios/DeviceCamera.m");
@@ -92,7 +98,10 @@ fn main() {
             println!("cargo:rerun-if-env-changed=LOOI_LINUX_CACHE_DIR");
             println!("cargo:rerun-if-changed=native/linux/ish_host.m");
             for library in ["ish", "ish_emu", "fakefs"] {
-                println!("cargo:rerun-if-changed={}", build.join(format!("lib{library}.a")).display());
+                println!(
+                    "cargo:rerun-if-changed={}",
+                    build.join(format!("lib{library}.a")).display()
+                );
                 println!("cargo:rustc-link-search=native={}", build.display());
                 println!("cargo:rustc-link-lib=static={library}");
             }
@@ -144,12 +153,9 @@ fn main() {
         println!("cargo:rustc-link-lib=static={runtime}");
         let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
         let derived = cache.join("ios/derived").join(if simulator {
-            format!(
-                "{}-sim",
-                if arch == "x86_64" { "x86_64" } else { "arm64" }
-            )
+            format!("{}-sim", if arch == "x86_64" { "x86_64" } else { "arm64" })
         } else {
-            "arm64-device".to_string()
+            "arm64-device-thin".to_string()
         });
         println!("cargo:rustc-link-search=native={}", derived.display());
         println!("cargo:rustc-link-lib=static=sherpa-onnx");

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
@@ -129,14 +129,18 @@ async function ensureDownloaded(name, spec) {
 function prepareIosArchives() {
   const sherpaBase = join(cache, "ios/sherpa/sherpa-onnx.xcframework");
   const ortBase = join(cache, "ios/ort/onnxruntime.xcframework");
-  const deviceOut = join(cache, "ios/derived/arm64-device");
+  const deviceOut = join(cache, "ios/derived/arm64-device-thin");
   mkdirSync(deviceOut, { recursive: true });
-  for (const [lib, source] of [
-    ["libsherpa-onnx.a", join(sherpaBase, "ios-arm64/SherpaOnnxC.framework/SherpaOnnxC")],
-    ["libonnxruntime.a", join(ortBase, "ios-arm64/onnxruntime.framework/onnxruntime")],
-  ]) {
-    const outputFile = join(deviceOut, lib);
-    if (!existsSync(outputFile)) copyFileSync(source, outputFile);
+  const sherpaDevice = join(deviceOut, "libsherpa-onnx.a");
+  if (!existsSync(sherpaDevice))
+    copyFileSync(join(sherpaBase, "ios-arm64/SherpaOnnxC.framework/SherpaOnnxC"), sherpaDevice);
+  // Rust requires an ar archive, even when the universal container has only one slice.
+  const ortDevice = join(deviceOut, "libonnxruntime.a");
+  if (!existsSync(ortDevice)) {
+    const staged = `${ortDevice}.${process.pid}.tmp`;
+    execFileSync("xcrun", ["lipo", "-thin", "arm64",
+      join(ortBase, "ios-arm64/onnxruntime.framework/onnxruntime"), "-output", staged], { stdio: "inherit" });
+    renameSync(staged, ortDevice);
   }
   for (const arch of ["arm64", "x86_64"]) {
     const output = join(cache, "ios/derived", `${arch}-sim`);
