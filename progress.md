@@ -3341,3 +3341,9 @@
 - [x] 接通主持端录音、识别及座位轮次归档。
 - [x] 在开发包验证发言、遗言和历史复盘，完成独立审查。
 - [x] 六个扫码副屏逐席验证确认键在看牌前禁用、揭牌后可用。第 1 天复盘可查看 [2 号遗言与 3 号发言](docs/artifacts/werewolf-e2e/2026-12-01/dev-player-transcript-replay.png)。
+
+## 安卓真机狼人杀语音衔接
+
+- [x] Step 1 在魅族 20 Pro 安装当前工作树开发包并进入横屏首页。
+- [x] Step 2 豆包六人局发牌时，2 号提示完整，3 号只播出“请三号”。[发牌录屏](docs/artifacts/werewolf-e2e/2026-12-01/android-dealing-audio.mp4)
+- [x] Step 3 女巫和预言家界面出现后，分别播出上一角色的闭眼提示。[首夜录屏](docs/artifacts/werewolf-e2e/2026-12-01/android-night-audio.mp4)
