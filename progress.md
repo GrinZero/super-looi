@@ -2,7 +2,7 @@
 
 - [x] Step 1 — 确认双端使用 NSH package 和原生插件。
 - [x] Step 2 — 配置构建工具、触发条件与产物上传。
-- [ ] Step 3 — 验证打包命令和工作流，完成独立审查。
+- [x] Step 3 — actionlint 与独立审查通过。本地完成 iOS arm64 真机包归档；Android arm64 APK 通过 apksigner v2/v3 签名验证。
 
 ## 狼人杀语音预热与发言交接
 
