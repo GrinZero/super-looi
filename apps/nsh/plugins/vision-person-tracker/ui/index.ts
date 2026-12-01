@@ -1,3 +1,4 @@
+import logo from "./logo.png";
 import type { PluginUiModule } from "../../../ui/plugins/ui-contracts";
 import type {
   VisionPersonTrackerCommand,
@@ -12,5 +13,6 @@ export const visionPersonTrackerUiModule: PluginUiModule<
   VisionPersonTrackerCommand
 > = {
   pluginId: "vision-person-tracker",
+  logo,
   SettingsView: VisionPersonTrackerSettingsView,
 };

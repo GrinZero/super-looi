@@ -1,6 +1,7 @@
 import {
   computed,
   ErrorBoundary,
+  Image,
   Scroll,
   signal,
   Text,
@@ -22,6 +23,33 @@ import {
   PluginVectorIcon,
 } from "./plugins/PluginVectorIcon";
 import { getPluginUiModule } from "./plugins/registry";
+
+function PluginLogo(props: { plugin?: PluginSnapshot; size: number }) {
+  const logo = () => getPluginUiModule(props.plugin?.id ?? "")?.logo;
+  return (
+    <If
+      when={Boolean(logo())}
+      else={
+        <View
+          class="rounded-lg bg-primary items-center justify-center shrink-0"
+          style={{ width: props.size, height: props.size }}
+        >
+          <PluginVectorIcon
+            name={normalizePluginIconName(props.plugin?.manifest?.icon)}
+            tone="primaryFg"
+            size={Math.round(props.size / 2)}
+          />
+        </View>
+      }
+    >
+      <Image
+        src={logo()!}
+        class="shrink-0"
+        style={{ width: props.size, height: props.size }}
+      />
+    </If>
+  );
+}
 
 function categoryLabel(cat: PluginCategory): string {
   switch (cat) {
@@ -218,13 +246,7 @@ export function PluginsContextBar(props: {
             </Text>
           </Button>
           <View class="w-px h-4 bg-border shrink-0" />
-          <View class="w-7 h-7 rounded-lg bg-primary items-center justify-center shrink-0">
-            <PluginVectorIcon
-              name={normalizePluginIconName(plugin()?.manifest?.icon)}
-              tone="primaryFg"
-              size={15}
-            />
-          </View>
+          <PluginLogo plugin={plugin()} size={28} />
           <Text
             class="text-foreground text-base font-bold shrink min-w-0"
             style={{ numberOfLines: 1 }}
@@ -567,15 +589,7 @@ export function PluginsSpaceView(props: {
                       <View class="gap-2 min-w-0">
                         <View class="flex-row items-center justify-between gap-2">
                           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                            <View class="w-9 h-9 rounded-xl bg-primary items-center justify-center shrink-0">
-                              <PluginVectorIcon
-                                name={normalizePluginIconName(
-                                  item().manifest?.icon,
-                                )}
-                                tone="primaryFg"
-                                size={18}
-                              />
-                            </View>
+                            <PluginLogo plugin={item()} size={36} />
                             <View class="flex-1 min-w-0 gap-0.5">
                               <Text
                                 class="text-foreground text-sm font-bold"

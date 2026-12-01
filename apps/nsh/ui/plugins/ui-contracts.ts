@@ -1,4 +1,4 @@
-import type { JSX } from "nsh";
+import type { ImageAsset, JSX } from "nsh";
 import type {
   CliReceipt,
   FaceStagePosture,
@@ -60,6 +60,7 @@ export interface PluginUiModule<
   TCommand = any,
 > {
   readonly pluginId: string;
+  readonly logo?: ImageAsset;
   readonly SettingsView?: (props: {
     ctx: PluginViewContext<TState, TCommand>;
   }) => JSX.Element;

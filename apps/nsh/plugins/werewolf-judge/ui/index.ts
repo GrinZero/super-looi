@@ -1,3 +1,4 @@
+import logo from "./logo.png";
 import type { PluginUiModule } from "../../../ui/plugins/ui-contracts";
 import {
   WEREWOLF_PLUGIN_ID,
@@ -26,6 +27,7 @@ export const werewolfJudgeUiModule: PluginUiModule<
   WerewolfCommand
 > = {
   pluginId: WEREWOLF_PLUGIN_ID,
+  logo,
   SettingsView: WerewolfSettingsView,
   StageCapsule: WerewolfStageCapsule,
   StageCompanion: WerewolfStageCompanion,
