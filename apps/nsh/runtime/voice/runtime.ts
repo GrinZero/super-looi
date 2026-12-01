@@ -76,7 +76,7 @@ export class VoiceRuntime {
   private standbyPreparing?: number;
   private suppressAutoStandbyPrompt = false;
   private sessionOpenedForBroadcast = false;
-  private pluginListening?: { session: VoiceSession; deadlineMs: number };
+  private pluginListening?: { session: VoiceSession; deadlineMs: number; onTranscript?: (text: string) => boolean; fail?: (cause: unknown) => void };
   private prePreviewTranscript?: string;
   private readonly modelManager?: CascadedModelManager;
   private readonly modelSubscribers = new Set<(snapshot: CascadedModelsSnapshot) => void>();
@@ -383,39 +383,44 @@ export class VoiceRuntime {
   }
 
   /** Temporarily enables capture on a session opened for plugin broadcasts. */
-  async listenUntil(deadlineMs: number, signal: AbortSignal): Promise<void> {
-    if (
-      this.closed ||
-      signal.aborted ||
-      this.options.audio.status().permission !== "granted" ||
-      !this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() }) ||
-      this.session?.sessionPurpose === "preview"
-    ) {
+  async listenUntil(deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean): Promise<void> {
+    if (signal.aborted) return;
+    const permission = this.options.audio.status().permission;
+    const reason = this.closed ? "voice_closed"
+      : permission !== "granted" ? `microphone_permission_${permission}`
+      : this.session?.sessionPurpose === "preview" ? "voice_preview_active"
+      : !this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() }) ? "voice_provider_unconfigured"
+      : undefined;
+    if (reason) {
+      if (onTranscript) throw Object.assign(new Error(reason), { stage: "voice.listen", code: reason });
       return;
     }
-
-    // Keep an existing user session and its microphone setting.
     const current = this.session;
-    if (current && !current.isDisposed && !this.sessionOpenedForBroadcast) {
-      if (!current.isMuted) current.holdIdleFor(deadlineMs - Date.now());
-      return;
-    }
     const opening = !current || current.isDisposed ? this.start({ initialMuted: true }) : undefined;
     const active = this.session;
-    if (active && this.sessionOpenedForBroadcast) {
-      this.clearBroadcastHoldTimer();
-      const listening = { session: active, deadlineMs };
+    if (active && !active.isDisposed) {
+      let fail: ((cause: unknown) => void) | undefined;
+      const finished = onTranscript ? new Promise<void>((resolve, reject) => {
+        fail = reject;
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      }) : undefined;
+      const ownsMic = this.sessionOpenedForBroadcast;
+      if (ownsMic) this.clearBroadcastHoldTimer();
+      const listening = { session: active, deadlineMs, onTranscript, fail };
       this.pluginListening = listening;
-      active.mute(false);
-      active.holdIdleFor(deadlineMs - Date.now());
+      if (ownsMic) active.mute(false);
+      if (!active.isMuted) active.holdIdleFor(deadlineMs - Date.now());
       signal.addEventListener("abort", () => {
         if (this.pluginListening !== listening) return;
         this.pluginListening = undefined;
-        if (this.session === active && !active.isDisposed && this.sessionOpenedForBroadcast) {
+        if (this.session !== active || active.isDisposed) return;
+        if (ownsMic && this.sessionOpenedForBroadcast) {
           active.mute(true);
           this.scheduleBroadcastStandby(active, 20_000);
         }
       }, { once: true });
+      await Promise.all([opening, finished]);
+      return;
     }
     await opening;
   }
@@ -502,7 +507,7 @@ export class VoiceRuntime {
     }
 
     const previousMuted = active.isMuted;
-    const listeningDuringBroadcast = this.pluginListening?.session === active;
+    const listeningDuringBroadcast = this.pluginListening?.session === active && this.sessionOpenedForBroadcast;
     if (mutedBroadcast && !previousMuted) {
       active.mute(true);
     } else if (options.capturePolicy === "duplex" && previousMuted) {
@@ -523,11 +528,14 @@ export class VoiceRuntime {
           signal?.removeEventListener("abort", cancel);
           if (mutedBroadcast && this.session === active && !active.isDisposed) {
             const listening = this.pluginListening;
-            if (listeningDuringBroadcast || listening?.session === active) {
+            if (this.sessionOpenedForBroadcast && (listeningDuringBroadcast || listening?.session === active)) {
               if (listening?.session === active) {
                 active.mute(false);
                 active.holdIdleFor(listening.deadlineMs - Date.now());
               }
+            } else if (listening?.session === active) {
+              active.mute(previousMuted);
+              if (!previousMuted) active.holdIdleFor(listening.deadlineMs - Date.now());
             } else if (options.closeToStandbyOnComplete) {
               this.scheduleBroadcastStandby(active, 600);
             } else if (this.sessionOpenedForBroadcast) {
@@ -659,7 +667,7 @@ export class VoiceRuntime {
     const broadcastHold = options.initialMuted === true;
     if (!broadcastHold) {
       this.sessionOpenedForBroadcast = false;
-      this.pluginListening = undefined;
+      if (!this.pluginListening?.onTranscript) this.pluginListening = undefined;
       if (
         this.session &&
         this.session.sessionPurpose === "conversation" &&
@@ -717,6 +725,7 @@ export class VoiceRuntime {
         : this.pluginContextNote,
       pluginVoiceTools: this.options.pluginVoiceTools?.(),
       evaluateVoiceToolCall: this.options.evaluateVoiceToolCall,
+      transcriptReceiver: () => this.pluginListening?.onTranscript,
       evaluateVoiceUserTurn: this.options.evaluateVoiceUserTurn,
       assembleVoiceTurn: this.options.assembleVoiceTurn,
       sessionId: conversationId,
@@ -902,7 +911,7 @@ export class VoiceRuntime {
     if (this.sessionOpenedForBroadcast) {
       this.clearBroadcastHoldTimer();
       this.sessionOpenedForBroadcast = false;
-      this.pluginListening = undefined;
+      if (!this.pluginListening?.onTranscript) this.pluginListening = undefined;
     }
     this.session?.mute(value);
   }
@@ -1167,6 +1176,7 @@ export class VoiceRuntime {
   }
 
   private fail(message: string, failure?: VoiceSessionFailure): void {
+    this.pluginListening?.fail?.(Object.assign(new Error(message), failure));
     const status = this.options.audio.status();
     const code = failure?.code;
     const audioCode = status.errorCode || (failure?.stage.startsWith("audio.") ? code : undefined);

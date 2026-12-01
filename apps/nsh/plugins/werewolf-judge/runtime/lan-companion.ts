@@ -471,6 +471,7 @@ export function renderCompanionMobileHtml(): string {
   let view = null;
   let rev = 0;
   let peekingRole = false;
+  let sawDealRole = false;
   let draftTarget = null;
   let confirmExplodeArmed = false;
   let errorMsg = "";
@@ -614,6 +615,7 @@ export function renderCompanionMobileHtml(): string {
     }
 
     const p = view.actionPrompt;
+    if (p?.kind !== "confirm_deal") sawDealRole = false;
     let actionHtml = '<p>当前无需操作，请听从桌面 LOOI 法官主持。</p>';
     if (view.phase === "game_over") {
       actionHtml =
@@ -623,7 +625,7 @@ export function renderCompanionMobileHtml(): string {
         (view.aiMvpReviewText ? '<p style="margin-top:10px;color:var(--fg)">🎙️ AI 法官复盘：' + esc(view.aiMvpReviewText) + '</p>' : '');
     } else if (p) {
       if (p.kind === "confirm_deal") {
-        actionHtml = '<button class="primary" id="act-deal">我已记住底牌</button>';
+        actionHtml = '<button class="primary" id="act-deal"' + (sawDealRole ? '' : ' disabled') + '>我已记住底牌</button>';
       } else if (p.kind === "sheriff_signup") {
         actionHtml = '<button class="primary" id="act-signup">' + (p.alreadySubmitted ? '取消上警报名' : '报名竞选警长') + '</button>';
       } else if (p.kind === "sheriff_drop") {
@@ -687,7 +689,12 @@ export function renderCompanionMobileHtml(): string {
 
     const shield = document.getElementById("role-shield");
     if (shield) {
-      shield.onpointerdown = () => { peekingRole = true; render(); };
+      shield.onpointerdown = () => {
+        if (!view.myRoleLabel) return;
+        peekingRole = true;
+        if (p?.kind === "confirm_deal") sawDealRole = true;
+        render();
+      };
       shield.onpointerup = shield.onpointercancel = shield.onpointerleave = () => { if (peekingRole) { peekingRole = false; render(); } };
     }
     root.querySelectorAll("[data-pick]").forEach(btn => {

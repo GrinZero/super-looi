@@ -329,6 +329,7 @@ export class WerewolfJudgePluginRuntime
     readonly listening: AbortController;
   } | null = null;
   private hostPaused = false;
+  private playerSpeech?: { key: string; listening: AbortController; latest: string; failed: boolean };
   private appForegroundActive = true;
   private readonly pendingMvpReviews = new Map<string, symbol>();
   private history: MatchHistory;
@@ -774,6 +775,7 @@ export class WerewolfJudgePluginRuntime
             "法官语音当前处于静音状态，请先取消静音或查看屏幕字幕",
           );
         }
+        if (this.playerSpeech?.failed) this.stopPlayerSpeech();
         void this.speechCoordinator.replayLast(this.engine.getPhase() === "dealing").catch((err) => {
           this.ctx.setLastError(
             toPluginFailure(err, "replay_last_speech", "ERR_JUDGE_SPEECH_FAILED"),
@@ -1983,7 +1985,7 @@ export class WerewolfJudgePluginRuntime
 
   private writeMatchHistory(
     records: readonly WerewolfMatchRecord[],
-    stage: "history.write" | "history.delete" | "history.mvp",
+    stage: "history.write" | "history.delete" | "history.mvp" | "history.player_speech",
   ): void {
     try {
       this.ctx.storage.set(STORAGE_MATCH_HISTORY_KEY, records);
@@ -2084,7 +2086,8 @@ export class WerewolfJudgePluginRuntime
     });
 
     if (!nextState.completedMatchId) this.terminalMatch = null;
-    this.ctx.setState({ ...nextState, ...this.history.state, matchHistoryVersion: this.matchHistoryVersion });
+    this.syncPlayerSpeech(nextState);
+    this.ctx.setState({ ...nextState, playerTranscript: this.playerSpeech?.latest, ...this.history.state, matchHistoryVersion: this.matchHistoryVersion });
     this.syncResumableSession();
     this.lanSession?.notifyRevision(nextState.revision);
 
@@ -2093,7 +2096,65 @@ export class WerewolfJudgePluginRuntime
     }
   }
 
+  private stopPlayerSpeech(): void {
+    const previous = this.playerSpeech;
+    this.playerSpeech = undefined;
+    previous?.listening.abort();
+  }
+
+  private syncPlayerSpeech(state: ReturnType<WerewolfEngine["projectPublicState"]>): void {
+    const ai = this.ctx.ai;
+    const lastWords = state.phase === "leave_resolution" && state.pendingLeaveReason === "last_words";
+    const seat = lastWords ? state.pendingLeaveSeat :
+      shouldRunSpeakerClock(state.phase, state.sheriffSubphase) ? state.speakingSeat : null;
+    if (!ai || !seat || this.hostPaused || !this.appForegroundActive || !this.ctx.scope.active) {
+      this.stopPlayerSpeech();
+      return;
+    }
+    const key = `${state.day}/${state.phase}/${state.sheriffSubphase}/${seat}`;
+    if (this.playerSpeech?.key === key) return;
+    this.stopPlayerSpeech();
+    if (state.voiceStatus.speaking) return;
+    const turn = { key, listening: new AbortController(), latest: "", failed: false };
+    this.playerSpeech = turn;
+    const record = this.engine.playerSpeechRecorder(state.day, seat, lastWords);
+    void ai.listenUntil(Date.now() + state.rules.speechSeconds * 1000, turn.listening.signal, (text) => {
+      const clean = text.trim();
+      if (!clean) return true;
+      if (record(clean)) {
+        turn.latest = clean;
+        try {
+          const completed = this.engine.getCompletedMatch();
+          if (completed) {
+            // Recognition may finish after the host advances the final seat.
+            this.terminalMatch = null;
+            this.terminalCheckpoint = null;
+            const updated = this.currentMatch()?.record;
+            if (updated?.replay && this.history.records.some((entry) => entry.id === completed.id)) {
+              const events = updated.replay.events;
+              this.writeMatchHistory(this.history.records.map((entry) => entry.id === completed.id && entry.replay
+                ? { ...entry, replay: { ...entry.replay, events } }
+                : entry), "history.player_speech");
+            }
+          }
+          this.persistCheckpoint();
+        } catch (error) {
+          this.ctx.setLastError(toPluginFailure(error, "player_speech.checkpoint", "ERR_WEREWOLF_CHECKPOINT"));
+        }
+        this.syncPublicState();
+      }
+      // An explicitly addressed question can still go to the judge.
+      return !/^(?:hey[ ,，]+)?(?:looi|洛伊|法官)(?:[ ,，。！!？?]|请)/iu.test(clean);
+    }).catch((error) => {
+      if (!turn.listening.signal.aborted) {
+        turn.failed = true;
+        this.ctx.setLastError(toPluginFailure(error, "player_speech", "ERR_WEREWOLF_TRANSCRIPTION"));
+      }
+    });
+  }
+
   private async teardownAllSubScopes(options?: { readonly clearLanTokens?: boolean }): Promise<void> {
+    this.stopPlayerSpeech();
     this.stopFirstNightCountdown();
     this.cancelActiveNightTask();
     await this.stopDealingCameraSubscription();

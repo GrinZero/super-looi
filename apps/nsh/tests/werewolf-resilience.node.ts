@@ -504,7 +504,7 @@ test("rapid dealing changes stop old playback and announce only the current seat
   await h.send({ type: "open_lobby", presetId: "6p_joy" });
   h.host.ai.setBridge({
     speak: (options) => voice.speak(options),
-    listenUntil: (deadlineMs, signal) => voice.listenUntil(deadlineMs, signal),
+    listenUntil: (deadlineMs, signal, receive) => voice.listenUntil(deadlineMs, signal, receive),
   });
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
   const event = async (data: Record<string, unknown>) => {
@@ -1200,6 +1200,20 @@ test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after conne
   assert.equal(voice.snapshot().muted, false);
   captureFromStandby.abort();
   assert.equal(voice.snapshot().muted, true);
+  const seatCapture = new AbortController();
+  const heard: string[] = [];
+  const seatListening = voice.listenUntil(Date.now() + 10_000, seatCapture.signal, (text) => {
+    heard.push(text);
+    return true;
+  });
+  voice.mute(true);
+  voice.mute(false);
+  activeSocketPush!({ type: "input_audio_buffer.speech_started", item_id: "seat-speech" });
+  activeSocketPush!({ type: "conversation.item.input_audio_transcription.completed", item_id: "seat-speech", text: "蓝色雨伞" });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(heard, ["蓝色雨伞"]);
+  seatCapture.abort();
+  await seatListening;
   voice.mute(true);
   const captureWithMutedMic = new AbortController();
   await voice.listenUntil(Date.now() + 10_000, captureWithMutedMic.signal);

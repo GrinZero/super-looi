@@ -2387,6 +2387,11 @@ function TabletopRingStage(props: {
 
       <View class="h-px bg-stage-pill-border shrink-0" />
 
+      <If when={Boolean(st().playerTranscript)}>
+        <Text testID="werewolf-speaker-transcript" class="text-stage-fg text-sm" style={{ numberOfLines: 2 }}>
+          {st().playerTranscript}
+        </Text>
+      </If>
       {/* Tabletop Seat Grid */}
       <Scroll class="flex-1 min-h-0" contentClass="min-h-full justify-center gap-2">
         <View class={seatGridClass()}>
@@ -3341,7 +3346,7 @@ function LeaveResolutionStagePanel(props: {
           <View class="flex-1 items-center justify-center gap-2 px-4">
             <WerewolfStageIcon name="waveform" tone="amber" size={28} />
             <Text class="text-stage-pill-muted text-sm text-center">
-              {st().lastJudgeSpeech ||
+              {st().playerTranscript || st().lastJudgeSpeech ||
                 (loc() === "en-US"
                   ? "Tap Finish Last Words once the player concludes."
                   : "玩家发表遗言完毕后，点击下方按钮继续游戏流程。")}

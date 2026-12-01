@@ -915,6 +915,7 @@ test("Day 1 Sheriff election before Night 1 death announce: PK tie, double-tie b
     engine.castVote(6, 5);
     engine.finalizeVotes();
 
+    const recordLastWords = engine.playerSpeechRecorder(1, 9, true);
     const postElectionPub = engine.projectPublicState(DEFAULT_PUBLIC_EXTRAS);
     assert.equal(postElectionPub.sheriffSeat, null);
     assert.deepEqual(postElectionPub.dawnDeathsToday, [9]);
@@ -930,6 +931,13 @@ test("Day 1 Sheriff election before Night 1 death announce: PK tie, double-tie b
     const dawn = events.find((event) => event.type === "dawn");
     assert.equal(dawn?.round, "night");
     assert.ok(dawn && ballots[1] && dawn.sequence > ballots[1].sequence);
+    engine.finishLastWords();
+    assert.equal(recordLastWords("蓝色雨伞"), true);
+    const saved = engine.exportCheckpoint({ lanSeatTokens: [], mutedByHost: false });
+    assert.deepEqual(saved?.replayEvents?.at(-1), {
+      day: 1, round: "day", type: "event", visibility: "public", seats: [9],
+      sequence: saved?.replayEvents?.length, text: "9 号遗言：蓝色雨伞",
+    });
   }
 
   // Part B: Elected Sheriff speaks last, carries 1.5 vote weight to break 1-vs-1 tie, and transfers badge on death

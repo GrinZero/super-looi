@@ -358,7 +358,7 @@ export interface PluginAiCapability {
     scope?: EffectScope,
   ): Dispose;
   speak(options: PluginSpeakOptions): Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>;
-  listenUntil(deadlineMs: number, signal: AbortSignal): Promise<void>;
+  listenUntil(deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean): Promise<void>;
   isQuietHoursNow(): boolean;
   complete(request: PluginLlmCompleteRequest): Promise<{ readonly text: string }>;
   runBackgroundTask(

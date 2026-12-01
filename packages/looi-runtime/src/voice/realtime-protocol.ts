@@ -13,8 +13,8 @@ export type RealtimeInterruptContext = {
 export type NormalizedRealtimeEvent =
   | { kind: "session_attached"; sessionId?: string; followUpMessages: Record<string, unknown>[] }
   | { kind: "session_ready"; sessionId?: string }
-  | { kind: "user_speech_started" }
-  | { kind: "user_transcription_started" }
+  | { kind: "user_speech_started"; itemId?: string }
+  | { kind: "user_transcription_started"; itemId?: string }
   /** The latest full user transcript, including recognition revisions. */
   | { kind: "user_transcription_update"; text: string; itemId?: string }
   | { kind: "user_speech_stopped"; transcript?: string; itemId?: string; transcriptionFinal?: boolean }
@@ -136,8 +136,8 @@ export function createDoubaoDuplexV3Protocol(options: { instructions?: string; m
         case "response.output_audio.done": return { kind: "audio_done", responseId: id, statusCode: String(event.status_code ?? "") };
         case "response.output_text.delta": return { kind: "text_delta", responseId: id, delta: string(event.delta) };
         case "response.output_text.done": return { kind: "text_done", responseId: id, text: string(event.text) };
-        case "input_audio_buffer.speech_started": return { kind: "user_speech_started" };
-        case "conversation.item.input_audio_transcription.started": return { kind: "user_transcription_started" };
+        case "input_audio_buffer.speech_started": return { kind: "user_speech_started", ...(event.item_id ? { itemId: string(event.item_id) } : {}) };
+        case "conversation.item.input_audio_transcription.started": return { kind: "user_transcription_started", ...(event.item_id ? { itemId: string(event.item_id) } : {}) };
         // Doubao's delta contains the full current hypothesis, not an append-only fragment.
         case "conversation.item.input_audio_transcription.delta": return { kind: "user_transcription_update", text: string(event.delta), itemId: string(event.item_id) || undefined };
         case "input_audio_buffer.committed":
@@ -289,7 +289,7 @@ export function createOpenAiRealtimeProtocol(options: { instructions?: string; m
         case "response.output_audio_transcript.done":
         case "response.audio_transcript.done":
         case "response.output_text.done": return { kind: "text_done", responseId: id, text: string(event.transcript) || string(event.text) };
-        case "input_audio_buffer.speech_started": return { kind: "user_speech_started" };
+        case "input_audio_buffer.speech_started": return { kind: "user_speech_started", ...(event.item_id ? { itemId: string(event.item_id) } : {}) };
         case "input_audio_buffer.speech_stopped":
         case "input_audio_buffer.committed": return { kind: "user_speech_stopped", itemId: string(event.item_id) || undefined };
         case "conversation.item.input_audio_transcription.completed": return { kind: "user_speech_stopped", transcript: string(event.transcript) || undefined, itemId: string(event.item_id) || undefined, transcriptionFinal: true };
@@ -546,7 +546,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
           return { kind: "ignored", rawType: action };
         }
         case "input.speech.started":
-          return { kind: "user_speech_started" };
+          return { kind: "user_speech_started", ...(turnId ? { itemId: turnId } : {}) };
         case "input.speech.stopped":
           return { kind: "user_speech_stopped", itemId: turnId || undefined };
         case "input.transcript.updated":

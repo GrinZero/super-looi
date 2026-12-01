@@ -376,6 +376,19 @@ export class WerewolfEngine {
     return this.speakingSeat;
   }
 
+  /** Bind delayed recognition results to the match, day and seat that owned the microphone. */
+  playerSpeechRecorder(day: number, seat: number, lastWords: boolean): (text: string) => boolean {
+    const events = this.replayEvents;
+    return (text) => {
+      if (this.replayEvents !== events || this.phase === "idle") return false;
+      const summary = `${seat} 号${lastWords ? "遗言" : "发言"}：${text}`;
+      events.push({ day, round: "day", sequence: events.length + 1, type: "event", visibility: "public", seats: [seat], text: summary });
+      this.truthTimeline.push({ day, summary, actors: [seat] });
+      this.bumpRevision();
+      return true;
+    };
+  }
+
   getPlayerCount(): number {
     return this.rules.playerCount;
   }

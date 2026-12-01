@@ -1716,8 +1716,11 @@ export function createAppStore() {
                 signal,
               })
             : Promise.resolve({ completed: false, interruptedReason: "voice_unavailable" }),
-        listenUntil: async (deadlineMs, signal) => {
-          if (alive) await voice?.listenUntil(deadlineMs, signal);
+        listenUntil: async (deadlineMs, signal, onTranscript) => {
+          if (alive && !voice && onTranscript) {
+            throw Object.assign(new Error("语音服务尚未就绪"), { stage: "voice.listen", code: "ERR_VOICE_UNAVAILABLE" });
+          }
+          if (alive) await voice?.listenUntil(deadlineMs, signal, onTranscript);
         },
         onVoiceContextUpdated: (summaryPrompt) => {
           if (alive) voice?.setPluginContext(summaryPrompt, true);

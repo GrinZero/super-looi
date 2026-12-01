@@ -315,6 +315,7 @@ export interface WerewolfPublicState {
   readonly aiMvpReview: WerewolfAiMvpReview;
   readonly hostPaused: boolean;
   readonly lastJudgeSpeech: string;
+  readonly playerTranscript?: string;
   readonly voiceStatus: WerewolfJudgeVoiceStatus;
   readonly hasResumableMatch: boolean;
   readonly canStepBackDeal: boolean;

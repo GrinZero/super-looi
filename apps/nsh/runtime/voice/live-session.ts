@@ -58,6 +58,7 @@ export interface LiveVoiceSessionOptions {
     toolName: string;
     arguments: Record<string, unknown>;
   }) => Promise<(Exclude<ToolCallBailResult, undefined> & { readonly pluginId?: string }) | undefined>;
+  readonly transcriptReceiver?: () => ((text: string) => boolean) | undefined;
   evaluateVoiceUserTurn?: (
     text: string,
   ) => Promise<(Exclude<UserTurnBailResult, undefined> & { readonly pluginId?: string }) | undefined>;
@@ -150,6 +151,8 @@ export class LiveVoiceSession implements VoiceSession {
     "waiting_user";
   private silenceSince = 0;
   private idleHoldUntilMs = 0;
+  private utteranceReceiver?: (text: string) => boolean;
+  private readonly transcriptReceivers = new Map<string, ((text: string) => boolean) | undefined>();
   private currentUtteranceTranscript = "";
   private utteranceSeq = 0;
   private evaluatedUtteranceSeq = -1;
@@ -1383,6 +1386,10 @@ ${JSON.stringify(this.previewSample())}`;
         this.turnActivity !== "user_speaking"
       ) {
         ++this.utteranceSeq;
+        this.utteranceReceiver = this.muted ? undefined : this.options.transcriptReceiver?.();
+        if (normalized.itemId && !this.transcriptReceivers.has(normalized.itemId)) {
+          this.transcriptReceivers.set(normalized.itemId, this.utteranceReceiver);
+        }
         this.currentUtteranceTranscript = "";
         this.pendingAutoResponseCancel = false;
         if (this.turnWaterfallNote) {
@@ -1408,6 +1415,9 @@ ${JSON.stringify(this.previewSample())}`;
       this.currentUtteranceTranscript = normalized.text.trim().slice(-1024);
       this.publish({ userTranscript: this.userTranscript });
     } else if (normalized.kind === "user_speech_stopped") {
+      if (normalized.itemId && !normalized.transcriptionFinal && !this.transcriptReceivers.has(normalized.itemId)) {
+        this.transcriptReceivers.set(normalized.itemId, this.utteranceReceiver);
+      }
       this.options.onConversationActivity?.();
       if (normalized.transcript && normalized.transcript.trim()) {
         this.currentUtteranceTranscript = normalized.transcript.trim().slice(-1024);
@@ -1432,8 +1442,15 @@ ${JSON.stringify(this.previewSample())}`;
           if (utterance && this.evaluatedUtteranceSeq !== this.utteranceSeq) {
             const seq = this.utteranceSeq;
             this.evaluatedUtteranceSeq = seq;
-            if (this.options.evaluateVoiceUserTurn) {
-              const guard = await this.options.evaluateVoiceUserTurn(utterance);
+            const receiver = normalized.itemId && this.transcriptReceivers.has(normalized.itemId)
+              ? this.transcriptReceivers.get(normalized.itemId)
+              : this.utteranceReceiver;
+            if (normalized.itemId) this.transcriptReceivers.delete(normalized.itemId);
+            if (this.utteranceReceiver === receiver) this.utteranceReceiver = undefined;
+            if (receiver || this.options.evaluateVoiceUserTurn) {
+              const guard = receiver?.(normalized.transcript?.trim() || utterance)
+                ? { spokenReply: undefined }
+                : await this.options.evaluateVoiceUserTurn?.(utterance);
               if (this.disposed || seq !== this.utteranceSeq) return false;
               if (guard) {
                 if (this.turnWaterfallNote) {
@@ -1489,6 +1506,11 @@ ${JSON.stringify(this.previewSample())}`;
         this.startAwaitingTimer();
       }
     } else if (normalized.kind === "user_transcription_failed") {
+      if (normalized.itemId) this.transcriptReceivers.delete(normalized.itemId);
+      if (this.options.transcriptReceiver?.()) {
+        this.failWithCause("asr.realtime", new Error(normalized.message || "user_transcription_failed"));
+        return false;
+      }
       if (this.turnActivity === "user_speaking") {
         this.silenceSince = Date.now();
       }
@@ -1709,6 +1731,11 @@ ${JSON.stringify(this.previewSample())}`;
         this.toolsRunning === 0 &&
         this.noticeQueue.length === 0
       ) {
+        if (this.options.transcriptReceiver?.()) {
+          this.silenceSince = Date.now();
+          this.startIdleTimer();
+          return;
+        }
         this.options.onSessionComplete();
       }
     }, this.remainingSilenceMs());

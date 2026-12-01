@@ -55,6 +55,8 @@ export class CascadedVoiceSession implements VoiceSession {
   private idleHoldUntilMs = 0;
   private turnSeq = 0;
   private utteranceSeq = 0;
+  private utteranceReceiver?: ((text: string) => boolean) | null;
+  private transcriptionQueue: Promise<void> = Promise.resolve();
   private activeAsrController?: AbortController;
   private activeTurn?: ActiveTurnState;
   private tickTimer?: ReturnType<typeof setTimeout>;
@@ -330,13 +332,25 @@ export class CascadedVoiceSession implements VoiceSession {
         return;
       case "speech_start":
         if (this.purpose === "conversation" && !this.muted) {
+          this.utteranceReceiver = this.options.transcriptReceiver?.() ?? null;
           this.pauseIdleTimer();
           if (!this.isPlaybackActive()) { this.turnActivity = "user_speaking"; return; }
           this.bargeIn.onSpeechStart(this.activeTurn?.turnId ?? "", this.activeTurn ? this.activeTurn.canDuck : this.tts.canDuck);
         }
         return;
       case "utterance_wav":
-        if (this.purpose === "conversation" && !this.muted) void this.onUtteranceWav(event);
+        if (this.purpose === "conversation" && !this.muted) {
+          const receiver = this.utteranceReceiver === undefined ? this.options.transcriptReceiver?.() : this.utteranceReceiver;
+          this.utteranceReceiver = undefined;
+          if (receiver) {
+            // Conversation barge-in supersedes earlier recognition. A seat owns every completed phrase.
+            this.transcriptionQueue = this.transcriptionQueue.then(() => this.onUtteranceWav(event, receiver)).catch((error) => {
+              if (!this.disposed) this.failWithCause("asr.transcript", error);
+            });
+          } else {
+            void this.onUtteranceWav(event);
+          }
+        }
         return;
       case "system_tts_progress":
         this.activeTurn?.ledger.updateSystemProgress(event.utteranceId, event.charOffset, event.charLength);
@@ -352,7 +366,8 @@ export class CascadedVoiceSession implements VoiceSession {
     return this.phase === "speaking" || Boolean(this.activeTurn?.ttsQueue) || this.audioPipeline.bufferedOutputBytes > 0 || this.options.audio.status().queuedPlaybackMs > 0;
   }
 
-  private async onUtteranceWav(event: CascadedAudioEvent): Promise<void> {
+  private async onUtteranceWav(event: CascadedAudioEvent, receiver?: (text: string) => boolean): Promise<void> {
+    if (this.disposed) return;
     const { snapshot, ignoreShortNoise } = this.bargeIn.takeUtteranceSnapshot(event.durationMs);
     if (ignoreShortNoise) return;
     const seq = ++this.utteranceSeq;
@@ -374,6 +389,13 @@ export class CascadedVoiceSession implements VoiceSession {
     if (!text) {
       this.bargeIn.restoreGainIfIdle();
       if (!this.isPlaybackActive() && !this.activeTurn) { this.silenceSince = Date.now(); this.resumeWaiting(); }
+      return;
+    }
+    if (receiver?.(text)) {
+      this.userTranscript = text;
+      this.publish({ userTranscript: text });
+      this.silenceSince = Date.now();
+      this.resumeWaiting();
       return;
     }
     const decision = this.bargeIn.classifyTranscribedUtterance(snapshot, text, event.durationMs, Boolean(this.activeTurn));
@@ -478,6 +500,11 @@ export class CascadedVoiceSession implements VoiceSession {
     const waitMs = Math.max(0, IDLE_SLEEP_MS - (Date.now() - this.silenceSince), this.idleHoldUntilMs - Date.now());
     this.idleTimer = setTimeout(() => {
       if (!this.disposed && this.turnActivity === "waiting_user" && this.toolsRunning === 0 && this.noticeQueue.length === 0 && !this.activeTurn) {
+        if (this.options.transcriptReceiver?.()) {
+          this.silenceSince = Date.now();
+          this.startIdleTimer();
+          return;
+        }
         this.options.onSessionComplete();
       }
     }, waitMs);

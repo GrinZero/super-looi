@@ -28,6 +28,7 @@ export interface CascadedVoiceSessionOptions {
   readonly initialPluginContext?: string;
   readonly pluginVoiceTools?: readonly PluginVoiceTool[];
   readonly evaluateVoiceToolCall?: (call: { toolName: string; arguments: Record<string, unknown> }) => Promise<(Exclude<ToolCallBailResult, undefined> & { readonly pluginId?: string }) | undefined>;
+  readonly transcriptReceiver?: () => ((text: string) => boolean) | undefined;
   readonly evaluateVoiceUserTurn?: (text: string) => Promise<(Exclude<UserTurnBailResult, undefined> & { readonly pluginId?: string }) | undefined>;
   readonly assembleVoiceTurn?: (text: string) => Promise<AiTurnDraft>;
   readonly sessionId?: string;
