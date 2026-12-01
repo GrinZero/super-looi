@@ -1,4 +1,4 @@
-import { computed, Scroll, signal, Text, View, windowSize } from "nsh";
+import { computed, Scroll, signal, Text, View, windowSize, type JSX } from "nsh";
 import { Button, Tab, Tabs, TextView } from "nsh/base";
 import type { NativeTask, NativeTaskSummary } from "../generated/looi-runtime.js";
 import { formatDate, t, translateMessage } from "../i18n";
@@ -94,7 +94,50 @@ function TaskRow(props: {
   );
 }
 
-function TaskHistory(props: { store: TaskStore }) {
+type TaskScrollProps = {
+  onRevealBar?: () => void;
+  onScrollDelta?: (delta: number) => void;
+};
+
+function TaskScroll(props: TaskScrollProps & { contentClass: string; children?: JSX.Element }) {
+  let previousY: number | undefined;
+  let atTop = true;
+  let pullStart: { x: number; y: number } | undefined;
+  return (
+    <Scroll
+      class="flex-1 min-h-0"
+      contentClass={props.contentClass}
+      onTouchStartCapture={(event) => {
+        pullStart = atTop ? { x: event.pageX, y: event.pageY } : undefined;
+      }}
+      onTouchMoveCapture={(event) => {
+        if (!pullStart) return;
+        const down = event.pageY - pullStart.y;
+        if (down > 8 && down > Math.abs(event.pageX - pullStart.x)) {
+          props.onRevealBar?.();
+          pullStart = undefined;
+        }
+      }}
+      onScrollDragStart={(event) => { previousY = Math.max(0, event.offset.y); }}
+      onScrollDragEnd={() => { previousY = undefined; }}
+      onScroll={(event) => {
+        const limit = Math.max(0, event.contentSize.height - event.size.height);
+        const y = Math.min(limit, Math.max(0, event.offset.y));
+        atTop = y === 0;
+        if (!atTop) pullStart = undefined;
+        if (previousY === undefined) return;
+        const delta = y - Math.min(previousY, limit);
+        if (y === 0 && delta < 0) props.onRevealBar?.();
+        else if (delta) props.onScrollDelta?.(delta);
+        previousY = y;
+      }}
+    >
+      {props.children}
+    </Scroll>
+  );
+}
+
+function TaskHistory(props: TaskScrollProps & { store: TaskStore }) {
   const page = () => props.store.tasks();
   return (
     <View class={`${panel} flex-1`}>
@@ -111,7 +154,7 @@ function TaskHistory(props: { store: TaskStore }) {
       }>
         <Each of={[page().offset]} key={(offset) => offset}>
           {() => (
-            <Scroll class="flex-1 min-h-0" contentClass="px-2 py-2 gap-1">
+            <TaskScroll onRevealBar={props.onRevealBar} onScrollDelta={props.onScrollDelta} contentClass="px-2 py-2 gap-1">
               <Each of={page().items} key={(item) => item.id}>
                 {(item) => (
                   <TaskRow
@@ -121,7 +164,7 @@ function TaskHistory(props: { store: TaskStore }) {
                   />
                 )}
               </Each>
-            </Scroll>
+            </TaskScroll>
           )}
         </Each>
       </If>
@@ -157,7 +200,7 @@ function TaskHistory(props: { store: TaskStore }) {
 
 type TaskSection = "overview" | "activity" | "receipts";
 
-function TaskInspector(props: {
+function TaskInspector(props: TaskScrollProps & {
   task: NativeTask;
   output: ReturnType<TaskStore["shellOutput"]>;
   onBack?: () => void;
@@ -184,14 +227,14 @@ function TaskInspector(props: {
 
   return (
     <View class="flex-1 min-h-0 min-w-0">
-      <View class="min-h-11 px-4 flex-row items-center gap-2 min-w-0 shrink-0">
+      <View class="min-h-9 px-3 flex-row items-center gap-2 min-w-0 shrink-0">
         <If when={Boolean(props.onBack)}>
           <IconButton testID="task-detail-close" icon="back" label={t("backToTaskList")} onPress={() => props.onBack?.()} />
         </If>
-        <Text class="text-foreground text-sm font-semibold flex-1 min-w-0" role="header" style={{ numberOfLines: 1 }}>
+        <Text class="text-foreground text-xs font-semibold flex-1 min-w-0" role="header" style={{ numberOfLines: 1 }}>
           {taskTitle(props.task)}
         </Text>
-        <View class="px-2.5 py-1 rounded-full bg-muted shrink-0">
+        <View class="px-2 py-0.5 rounded-full bg-muted shrink-0">
           <TaskStatus state={props.task.state} />
         </View>
       </View>
@@ -205,9 +248,9 @@ function TaskInspector(props: {
               testID={`task-tab-${item().id}`}
               selected={section() === item().id}
               onPress={() => section.set(item().id)}
-              class="group flex-1 min-w-0 min-h-12 px-1 border border-transparent rounded-t-lg flex-row items-center justify-center gap-1 hover:bg-muted active:bg-accent focus-visible:border-ring"
+              class="group flex-1 min-w-0 min-h-11 px-1 border border-transparent rounded-t-lg flex-row items-center justify-center gap-1 hover:bg-muted active:bg-accent focus-visible:border-ring"
             >
-              <Text class="min-w-0 text-muted-foreground text-sm font-semibold group-selected:text-foreground" style={{ numberOfLines: 1 }}>
+              <Text class="min-w-0 text-muted-foreground text-xs font-medium group-selected:text-foreground" style={{ numberOfLines: 1 }}>
                 {item().label()}
               </Text>
               <If when={item().id === "receipts" && receiptCount() > 0}>
@@ -218,7 +261,7 @@ function TaskInspector(props: {
         </Each>
       </Tabs>
       <RetainedPage active={section() === "overview"}>
-        <Scroll class="flex-1 min-h-0" contentClass="px-4 py-3 gap-4">
+        <TaskScroll onRevealBar={props.onRevealBar} onScrollDelta={props.onScrollDelta} contentClass="px-4 py-3 gap-4">
           <If when={Boolean(props.task.error)}>
             <View class="rounded-xl border border-destructive bg-muted px-3 py-2.5 gap-1" selectable={true}>
               <Text class="text-destructive text-xs font-semibold" role="header">{t("traceError")}</Text>
@@ -251,24 +294,24 @@ function TaskInspector(props: {
             </Text>
             <Text class="text-muted-foreground text-xs font-mono">{t("taskIdentifier", { id: props.task.id })}</Text>
           </View>
-        </Scroll>
+        </TaskScroll>
       </RetainedPage>
       <RetainedPage active={section() === "activity"}>
-        <Scroll class="flex-1 min-h-0" contentClass="px-4 py-3 gap-4">
+        <TaskScroll onRevealBar={props.onRevealBar} onScrollDelta={props.onScrollDelta} contentClass="px-4 py-3 gap-4">
           <TaskShellOutput output={commandOutput()} taskId={props.task.id} live={active()} />
           <TaskTraceView task={props.task} />
-        </Scroll>
+        </TaskScroll>
       </RetainedPage>
       <RetainedPage active={section() === "receipts"}>
-        <Scroll class="flex-1 min-h-0" contentClass="px-4 py-3 gap-3">
+        <TaskScroll onRevealBar={props.onRevealBar} onScrollDelta={props.onScrollDelta} contentClass="px-4 py-3 gap-3">
           <TaskReceipts task={props.task} count={receiptCount()} />
-        </Scroll>
+        </TaskScroll>
       </RetainedPage>
     </View>
   );
 }
 
-export function TasksSpaceView(props: { store: TaskStore }) {
+export function TasksSpaceView(props: TaskScrollProps & { store: TaskStore }) {
   const wide = () => windowSize().width >= 600;
   const currentTask = () => props.store.task();
   const selected = computed(() => {
@@ -282,7 +325,7 @@ export function TasksSpaceView(props: { store: TaskStore }) {
         class="min-w-0 min-h-0"
         style={{ flex: wide() ? 4 : 1, display: wide() || !currentTask() ? "flex" : "none" }}
       >
-        <TaskHistory store={props.store} />
+        <TaskHistory store={props.store} onRevealBar={props.onRevealBar} onScrollDelta={props.onScrollDelta} />
       </View>
       <If when={wide() || Boolean(currentTask())}>
         <View class={panel} style={{ flex: wide() ? 8 : 1 }}>
@@ -296,6 +339,7 @@ export function TasksSpaceView(props: { store: TaskStore }) {
             <Each of={selected()} key={(task) => task.id}>
               {(task) => (
                 <TaskInspector
+                  onRevealBar={props.onRevealBar} onScrollDelta={props.onScrollDelta}
                   task={task()}
                   output={props.store.shellOutput()}
                   onBack={wide() ? undefined : () => props.store.closeTask()}

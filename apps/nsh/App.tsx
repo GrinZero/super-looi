@@ -164,12 +164,6 @@ function App() {
         <ManagementShell
           store={store}
           cutoutInsets={missingCutout()}
-          onNewConversation={() => {
-            if (store.newConversation()) {
-              store.backToFace();
-              compose.set(true);
-            }
-          }}
         />
       </RetainedPage>
 
