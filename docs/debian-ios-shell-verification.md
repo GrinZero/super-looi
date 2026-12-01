@@ -42,3 +42,9 @@ apt 3.0.4 的 Worker::Start 使用 WaitFd 和 ReadMessages 等待辅助进程。
 App 内的 iSH 通过 getifaddrs 返回实际接口地址。glibc 的 DNS 请求可以使用已连接的 UDP socket。对于 IP_RECVERR，适配层允许设置该选项，Linux 扩展 ICMP 错误队列仍未实现。APT::Cache-Start 与 Dpkg::Use-Pty 写入 guest 系统配置，apt 子进程继承同一配置。
 
 Android 开发 APK 通过 apksigner 签名验证。解包确认 ARM64 PRoot 与 Debian 13.8 根文件系统已打入 APK，镜像含 CA 证书和移动端 apt 配置。Android 本次只完成打包验证，尚未上机运行。
+
+## Debian 独立安装验证
+
+iPhone 16e 模拟器保留旧 Alpine 根目录，移开测试用 Debian 目录后，通过 `pnpm dev:ios` 重新构建并启动。横屏首页加载成功，新根目录带有 `debian-13.8-arm64` 标记。旧目录中的 `/root/.looi-codex` 没有出现在新环境。
+
+魅族 20 Pro 在独立的 ADB 测试目录使用 APK 内的 PRoot 和 Debian 镜像执行 `/bin/sh`。系统报告 Debian 13.8、arm64 和 apt 3.0.4，CA 证书可读。此次真机检查覆盖 guest 启动，未经过 Android App 界面。

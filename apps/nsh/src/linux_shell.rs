@@ -14,8 +14,6 @@ mod android;
 #[cfg(target_os = "ios")]
 mod ios;
 
-mod migrate;
-
 pub struct LinuxShell {
     root: PathBuf,
     workspace: PathBuf,
@@ -111,7 +109,6 @@ fn install(root: &Path) -> Result<(), String> {
             .map_err(|e| format!("Debian extraction failed: {e}"))?;
         #[cfg(target_os = "android")]
         std::fs::remove_file(archive).map_err(|e| e.to_string())?;
-        migrate::import(&root.with_file_name("linux"), &stage)?;
         std::fs::write(stage.join(".installed"), "debian-13.8-arm64\n")
             .map_err(|e| e.to_string())?;
         std::fs::rename(&stage, root).map_err(|e| e.to_string())?;

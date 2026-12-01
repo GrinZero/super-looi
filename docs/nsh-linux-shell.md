@@ -13,7 +13,7 @@ apt-get update && apt-get install -y git python3 nodejs npm ripgrep
 npm install -g pnpm
 ```
 
-`local_auto` 对工作区内命令自动允许，对 `apt` 系统变更、`npm/pnpm` 全局安装和工作区外路径变更请求确认。从 Alpine 升级时导入旧环境的 /root、/usr/local/bin 和全局 Node 模块，保留原有工作区和旧根目录。Alpine 的发行版软件包需在 Debian 中用 apt 重新安装。软件包写入私有 guest，关闭应用和应用升级保留已有安装。工具名 `bash` 对应 `/bin/sh -c`，需要 Bash 专用语法时显式调用 bash。
+`local_auto` 对工作区内命令自动允许，对 `apt` 系统变更、`npm/pnpm` 全局安装和工作区外路径变更请求确认。首次启动直接解包 Debian；CLI 和登录凭据在 Debian 中按需配置。后续启动沿用已有 Debian 环境。共享的 `/workspace` 由 App 单独保存。工具名 `bash` 对应 `/bin/sh -c`，需要 Bash 专用语法时显式调用 bash。
 
 单命令默认期限为五分钟，移动端任务总期限为十分钟。取消后继续读取已写入管道的输出，进程回收完成才发出终态。回收未确认时任务保留 `unknown`，`runtimeExited` 为 `false`。
 

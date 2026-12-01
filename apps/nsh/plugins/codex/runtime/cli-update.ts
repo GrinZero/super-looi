@@ -70,11 +70,10 @@ export async function downloadCliArchive(url: string, destination: string, signa
   }
 }
 
-// Old iOS installs can have a link into the former bundle mount.
 const linkCliCommands = String.raw`mkdir -p /usr/local/bin
 for name in codex codex-code-mode-host; do
   link=/usr/local/bin/$name
-  if [ ! -e "$link" ] || [ "$(readlink "$link" || :)" = "/opt/looi/$name" ]; then
+  if [ ! -e "$link" ] && [ ! -L "$link" ]; then
     ln -sfn "$current/$name" "$link"
   fi
 done`;
@@ -83,14 +82,8 @@ export const probeCliScript = String.raw`
 set -eu
 current=${installedBin}
 if [ ! -e "$current" ] && [ ! -L "$current" ]; then
-  legacy=/root/.looi-codex/current
-  if [ -x "$legacy/codex" ] && [ -x "$legacy/codex-code-mode-host" ]; then
-    mkdir -p /root/.looi-codex/v172
-    ln -sfn "$legacy" "$current"
-  else
-    echo "${missingCli}"
-    exit 0
-  fi
+  echo "${missingCli}"
+  exit 0
 fi
 ${linkCliCommands}
 exec "$current/codex" --version
