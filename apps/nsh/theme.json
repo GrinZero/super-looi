@@ -4,6 +4,10 @@
       "radius": "14px"
     },
     "light": {
+      "trace-model": "#60449B",
+      "trace-tool": "#865016",
+      "trace-context": "#28674D",
+      "trace-user": "#285D94",
       "background": "#F5F4F0",
       "sidebar": "#EBE9E2",
       "card": "#FFFFFF",
@@ -119,6 +123,10 @@
       "atmo-zero": "rgba(0, 0, 0, 0)"
     },
     "dark": {
+      "trace-model": "#C8AEFF",
+      "trace-tool": "#F3C179",
+      "trace-context": "#91D6B5",
+      "trace-user": "#A4C9F7",
       "background": "#111113",
       "sidebar": "#161619",
       "card": "#1B1B1F",

@@ -20,14 +20,26 @@ fn trace_inspector_expands_context_and_updates_the_same_tool_row() -> Result<(),
     app.press("task-tab-activity")?;
     app.wait_for("实际执行链路")?;
     app.wait_for("实时命令输出")?;
-    app.wait_for("本轮载入 1 条历史消息")?;
+    app.wait_for("我上一轮问了什么？ → 本轮载入 1 条历史消息")?;
+    app.press("trace-branch-model")?;
+    assert!(!app.shows("trace-search"));
+    app.press("trace-toggle-search")?;
+    app.type_text("trace-search-input", "web_search")?;
+    app.wait_for("trace-search")?;
+    assert!(!app.shows("trace-context"));
+    app.press("trace-toggle-search")?;
+    app.press("trace-branch-model")?;
+    app.press("trace-zoom")?;
+    app.wait_for("trace-reset-range")?;
+    assert!(!app.shows("trace-search"));
+    app.press("trace-reset-range")?;
     app.press("trace-context")?;
     app.wait_for("获取当前准确的具体时间，精确到时分秒")?;
     app.wait_for("真实系统指令")?;
     app.press("trace-context")?;
     app.press("trace-search")?;
     app.press("finish-search")?;
-    app.wait_for("真实搜索词")?;
+    app.wait_for("真实搜索词 → 已完成")?;
     assert!(app.screen().selected("task-tab-activity")?);
     assert!(!app.shows("实时命令输出"));
     assert_eq!(
@@ -46,6 +58,14 @@ fn trace_inspector_expands_context_and_updates_the_same_tool_row() -> Result<(),
     app.wait_for("/fixture/project")?;
     app.press("task-tab-activity")?;
     app.wait_for("搜索动作与状态")?;
+    app.press("detail-search-schema")?;
+    app.wait_for("工具定义")?;
+    app.press("detail-search-raw")?;
+    app.wait_for("完整记录与请求数据")?;
+    app.press("trace-model")?;
+    app.press("detail-model-time")?;
+    app.wait_for("等待首个 Token")?;
+    app.wait_for("7 ms")?;
 
     app.press("tasks-next")?;
     app.wait_for("第 2 / 2 页")?;
@@ -64,13 +84,30 @@ fn trace_inspector_expands_context_and_updates_the_same_tool_row() -> Result<(),
     app.wait_for("语音控制家居 · 大厅台灯")?;
     app.wait_for("tool.control_home_device · INVALID_ARGUMENT · expected integer, got string")?;
     app.press("task-tab-activity")?;
+    assert!(!app.shows("trace-brightness-applied"));
+    app.press("trace-change-scope")?;
+    app.wait_for("trace-brightness-applied")?;
+    app.wait_for("已验证")?;
+    app.wait_for("大厅台灯 · 亮度 255 → 回读 亮度 255")?;
+    app.press("trace-change-scope")?;
+    assert!(!app.shows("trace-brightness-applied"));
     app.press("trace-brightness-failed")?;
     app.wait_for("返回内容")?;
-    assert!(app.screen().texts().iter().any(|text| text.contains("INVALID_ARGUMENT")));
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("INVALID_ARGUMENT"))
+    );
     app.press("task-voice_tool_brightness-applied")?;
     app.press("task-tab-receipts")?;
     app.wait_for("返回内容")?;
-    assert!(app.screen().texts().iter().any(|text| text.contains("\"brightness\": 255")));
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("\"brightness\": 255"))
+    );
     app.press("task-fixture-task")?;
 
     app.set_viewport(size(Points(568.0), Points(320.0)))?;
