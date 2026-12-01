@@ -5,6 +5,8 @@ import { contentText } from "@earendil-works/pi-ai";
 import { SessionManager, type FileEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 
+export const SESSIONS_TOOL = "sessions";
+
 const params = obj({
   action: oneOf(["list", "search", "read"]),
   sessionId: opt(str({ description: "Required for read; optionally restrict search to one session." })),
@@ -53,7 +55,7 @@ export function createSessionsTool(host: {
   sessionId: string;
 }): AgentTool<typeof params> {
   return {
-    name: "sessions",
+    name: SESSIONS_TOOL,
     label: "Sessions",
     description:
       "需要时查阅 App 已保存的任务会话。查询范围排除当前会话。" +

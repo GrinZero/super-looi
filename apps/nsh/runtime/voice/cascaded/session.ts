@@ -96,6 +96,10 @@ export class CascadedVoiceSession implements VoiceSession {
     this.toolDefinitions = buildCascadedToolDefinitions(options, this.sessionId, this.config, options.pluginVoiceTools);
   }
 
+  registeredToolNames(): string[] {
+    return this.toolDefinitions.map((tool) => tool.schema.name);
+  }
+
   get isDisposed(): boolean { return this.disposed; }
   get sessionPurpose(): "conversation" | "preview" { return this.purpose; }
   get isMuted(): boolean { return this.muted; }

@@ -252,6 +252,10 @@ export class LiveVoiceSession implements VoiceSession {
     );
   }
 
+  registeredToolNames(): string[] {
+    return this.agent.tools.map((tool) => tool.name);
+  }
+
   get isDisposed(): boolean {
     return this.disposed;
   }

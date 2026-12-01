@@ -87,6 +87,19 @@ export class PiAgentExecutor implements AgentExecutor {
     this.sessionsDirectory = path.join(this.root, "sessions");
   }
 
+  registeredTaskTools(foreground: boolean): string[] | undefined {
+    const names = new Set<string>();
+    let hasSession = false;
+    for (const [id, runner] of this.runners) {
+      if ((this.runnerLanes.get(id) === "foreground") !== foreground) continue;
+      const tools = runner.registeredToolNames();
+      if (!tools) continue;
+      hasSession = true;
+      for (const name of tools) names.add(name);
+    }
+    return hasSession ? [...names].sort() : undefined;
+  }
+
   getTask(id: string): AgentTask | undefined {
     const task = this.store.get(id);
     return task ? structuredClone(task) : undefined;

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { UserActionRef } from "@super-looi/contracts";
 import {
   AgentExecutionError,
+  configuredTaskToolNames,
   PiAgentExecutor,
   completeSingleTurnLlm,
   type AgentInteractionAnswer,
@@ -105,6 +106,22 @@ export class AgentRuntime {
 
   private isClosed(): boolean {
     return this.closed || Boolean(this.options.isClosed?.());
+  }
+
+  taskToolInventory(isForegroundTask: boolean) {
+    const registered = this.executor?.registeredTaskTools(isForegroundTask);
+    if (registered) return { source: "session" as const, names: registered };
+    const contribution = this.options.resolveTaskTools?.({
+      taskId: "tool_inventory",
+      workspaceRoot: this.options.workspaceRoot ?? "/workspace",
+      approvalMode: this.globalApprovalMode,
+      commandTimeoutMs: 300_000,
+      isForegroundTask,
+    });
+    const tools = [...(this.options.additionalTools ?? []), ...(contribution?.tools ?? [])];
+    if (isForegroundTask) tools.push(createMemoryTool(this.options.stateDirectory ?? "/home/agent"));
+    const names = new Set([...configuredTaskToolNames(), ...tools.map((tool) => tool.name)]);
+    return { source: "configured" as const, names: [...names].sort() };
   }
 
   currentExecutor(): PiAgentExecutor | undefined {

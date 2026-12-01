@@ -107,7 +107,7 @@ if (command === "run" && androidDevice) {
 }
 // Generated business code must be fresh even for a clean checkout's direct run.
 const runtimeBuild = command !== "--help" && command !== "--version"
-  ? await buildRuntime({ release: command === "package" || command.startsWith("release-"), debugTelemetry: command === "run" || command === "dev", development: command === "dev", simulator: iosSimulator })
+  ? await buildRuntime({ release: command === "package" || command.startsWith("release-"), developmentHost: command === "run" || command === "dev", debugTelemetry: command === "run" || command === "dev", development: command === "dev", simulator: iosSimulator })
   : undefined;
 const buildVariables = pickBuildVariables(config);
 if (command === "build" || command === "package" || target === "android" || target === "ios" || target === "ios-simulator" || command.endsWith("-android") || command.endsWith("-ios"))
@@ -126,7 +126,7 @@ const nativeEnvironment = nativePluginEnvironment(buildVariables, {
 if (command === "dev" && target === "ios" && devToolchain) {
   nativeEnvironment.NSH_DEV_HOST_SOURCE = devToolchain.source;
 }
-if (command === "dev") {
+if (command === "dev" || command === "run") {
   const runtime = resolve(app, "generated/looi-runtime.dev.js");
   nativeEnvironment.NSH_DEV_RESOLVE_ALIAS = JSON.stringify({
     "./generated/looi-runtime.js": runtime,

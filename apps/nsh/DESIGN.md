@@ -275,3 +275,5 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 | **7. 拖拽与手势（Drag & Release）**：列表与表单滚动 | 仅使用原生 `<Scroll>` 滚动物理回弹，无自定义拖拽 | 原生滚动 |
 | **8. 加载与进度（Loading & Progress）**：规则 `running` 状态、GitHub 令牌在线校验 | 规则运行态徽章与 GitHub 令牌校验复用 `LoadingIndicator inline` 旋转圆弧 | 静止圆弧展示 |
 | **9. 实时连续状态（Live & Continuous）**：勿扰生效态指示、下次触发时间倒计时 | 按分钟边界离散刷新（仅基于 `scheduleClockTick` 与 `scheduleSettings` 计算），无高频闪烁 | 同样离散刷新 |
+
+开发版设置中的 Agent 工具清单复用设置页按钮的按压反馈；打开和返回沿用管理页切换，刷新时保留页面。

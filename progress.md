@@ -3364,3 +3364,8 @@
 
 - [x] 使用现有 App 的 iSH 宿主执行 Debian 13 slim 的动态链接 Shell 与 apt。
 - [x] 验证工作区写入、Codex 版本命令和本地 deb 安装；在线 apt 返回 100，保留 Alpine。独立复核见 [模拟器记录](docs/debian-ios-shell-verification.md)。
+
+## 开发版 Agent 工具清单
+
+- [x] 读取语音、前台、后台会话注册表和空闲配置。
+- [x] 接入开发版设置，验证 Android 真机横屏浅色、深色和刷新。

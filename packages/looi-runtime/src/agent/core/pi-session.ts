@@ -67,6 +67,10 @@ export interface PiSessionConfig extends ModelStreamConfig {
   resources?: Omit<ConstructorParameters<typeof DefaultResourceLoader>[0], "cwd" | "agentDir" | "settingsManager">;
 }
 
+import { ASK_USER_QUESTION_TOOL } from "../tools/ask-user-question.js";
+import { SESSIONS_TOOL } from "../tools/sessions.js";
+
+const DEFAULT_ACTIVE_TOOLS = ["read", "bash", "edit", "write", "codemode", "tool_search"];
 const BUILTIN_PI_TOOL_NAMES = [
   "read",
   "bash",
@@ -77,6 +81,10 @@ const BUILTIN_PI_TOOL_NAMES = [
   "find",
   "ls",
 ] as const;
+
+export function configuredTaskToolNames(): string[] {
+  return [...new Set([...BUILTIN_PI_TOOL_NAMES, ...DEFAULT_ACTIVE_TOOLS, ASK_USER_QUESTION_TOOL, SESSIONS_TOOL])];
+}
 
 /** Bind the official SDK to App-owned credentials, resources, and model observations. */
 export async function createPiSession(input: {
@@ -89,6 +97,7 @@ export async function createPiSession(input: {
   scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
   tracer?: LangfuseTracer;
   getTraceContext: () => TraceContext | undefined;
+  getStep: () => number;
   onGeneration: (context: TraceContext) => void;
 }) {
   const { config } = input;
@@ -115,6 +124,7 @@ export async function createPiSession(input: {
   modelRuntime.streamSimple = wrapStreamFnWithLangfuse(stream, {
     tracer: input.tracer ?? NOOP_TRACER,
     getTraceContext: input.getTraceContext,
+    getStep: input.getStep,
     onGeneration: input.onGeneration,
   });
 
@@ -144,7 +154,7 @@ export async function createPiSession(input: {
   if (isCheckOnly) {
     settingsManager.applyOverrides({ defaultTools: ["read", "ls", "find", "grep"] });
   } else if (settingsManager.getDefaultTools() === undefined) {
-    settingsManager.applyOverrides({ defaultTools: ["read", "bash", "edit", "write", "codemode", "tool_search"] });
+    settingsManager.applyOverrides({ defaultTools: [...DEFAULT_ACTIVE_TOOLS] });
   }
   const failures = resources.getExtensions().errors;
   if (failures.length) {

@@ -1,4 +1,12 @@
 export const extraZh = {
+  debugTools: "Agent 工具",
+  debugVoice: "语音",
+  debugForeground: "前台任务",
+  debugBackground: "后台任务",
+  debugSession: "当前会话",
+  debugConfigured: "已配置的应用工具",
+  debugEmpty: "暂无工具",
+  debugUnavailable: "运行时尚未就绪",
   voiceSaveSelection: "使用此音色",
   voiceRecommendedPresets: "推荐音色",
   voiceMorePresets: "更多音色",
@@ -513,6 +521,14 @@ export const extraZh = {
   cascadedSettingsInvalidToast: "保存级联设置失败：{{reason}}",
 } as const;
 export const extraEn: Record<keyof typeof extraZh, string> = {
+  debugTools: "Agent tools",
+  debugVoice: "Voice",
+  debugForeground: "Foreground tasks",
+  debugBackground: "Background tasks",
+  debugSession: "Current session",
+  debugConfigured: "Configured app tools",
+  debugEmpty: "No tools",
+  debugUnavailable: "Runtime not ready",
   voiceSaveSelection: "Use this voice",
   voiceRecommendedPresets: "Recommended voices",
   voiceMorePresets: "More voices",

@@ -21,6 +21,7 @@ export type VoiceSessionStatePatch = Partial<
  * and Cascaded (`CascadedVoiceSession`) pipelines.
  */
 export interface VoiceSession {
+  registeredToolNames(): string[];
   readonly isDisposed: boolean;
   readonly sessionPurpose: VoiceSessionPurpose;
   readonly isMuted: boolean;

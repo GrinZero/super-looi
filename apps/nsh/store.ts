@@ -2420,6 +2420,11 @@ export function createAppStore() {
       voice.configureVoiceId(id);
       syncVoiceConfig(voice.configuration());
     },
+    agentToolInventory: () => ({
+      voice: voice?.toolInventory(),
+      foreground: runtime?.agent.taskToolInventory(true),
+      background: runtime?.agent.taskToolInventory(false),
+    }),
     ready: () => ready(),
     busy: () => busy(),
     toast: () => translateMessage(toast()),

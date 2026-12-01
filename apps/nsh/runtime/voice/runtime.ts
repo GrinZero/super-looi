@@ -16,6 +16,7 @@ import {
 } from "./cascaded/model-manager.js";
 import type { VoiceSession } from "./session.js";
 import { VoiceConversationWindow } from "./conversation-window.js";
+import { createVoiceToolDefinitions } from "./tools/definitions.js";
 import { VoiceHomeReferences } from "./tools/home.js";
 import { describeVoiceFailure, nativeAudioFailure } from "./failure.js";
 import type { VoiceConversationMessage, VoiceSessionFailure } from "@super-looi/runtime/telemetry";
@@ -87,6 +88,22 @@ export class VoiceRuntime {
   private manualInterruptPending = false;
   private interruptedClearTimer?: ReturnType<typeof setTimeout>;
   private closed = false;
+
+  toolInventory() {
+    if (this.session && !this.session.isDisposed) {
+      return { source: "session" as const, names: this.session.registeredToolNames().sort() };
+    }
+    const home = this.options.home?.();
+    const tools = createVoiceToolDefinitions({
+      requestTask: this.options.requestTask,
+      taskBridge: this.options.taskBridge,
+      controlBody: this.options.controlBody,
+      home: home && { runtime: home, references: new VoiceHomeReferences() },
+      schedule: this.options.schedule?.(),
+      pluginTools: this.options.pluginVoiceTools?.(),
+    });
+    return { source: "configured" as const, names: tools.map((tool) => tool.schema.name).sort() };
+  }
 
   constructor(private readonly options: VoiceRuntimeOptions) {
     this.pluginContextNote = (options.initialPluginContext?.() ?? "").trim();

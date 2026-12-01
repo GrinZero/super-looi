@@ -2,6 +2,8 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import type { WorkspaceToolsHost } from "./types.js";
 
+export const ASK_USER_QUESTION_TOOL = "ask_user_question";
+
 const askUserParams = obj({
   questions: arr(
     obj({
@@ -22,7 +24,7 @@ export function createAskUserQuestionTool(
   host: Pick<WorkspaceToolsHost, "askUserQuestion">,
 ): AgentTool<typeof askUserParams> {
   return {
-    name: "ask_user_question",
+    name: ASK_USER_QUESTION_TOOL,
     label: "Ask User Question",
     description:
       "Ask the user one or more structured questions and wait for their answer.",

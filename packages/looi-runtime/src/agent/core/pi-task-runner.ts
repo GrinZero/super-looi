@@ -163,6 +163,10 @@ export class PiTaskRunner {
     this.promise = Promise.resolve().then(() => this.execute());
   }
 
+  registeredToolNames(): string[] | undefined {
+    return this.session?.getAllTools().map((tool) => tool.name);
+  }
+
   respond(requestId: string, answer: AgentInteractionAnswer): void {
     this.interactionGate.respond(requestId, answer);
   }
@@ -745,6 +749,7 @@ export class PiTaskRunner {
         scheduleExecutionPolicy: options.scheduleExecutionPolicy,
         tracer: config.tracer,
         getTraceContext: () => trace?.context,
+        getStep: () => step,
         onGeneration: (context) => { this.generationContext = context; },
       });
       this.session = session;
