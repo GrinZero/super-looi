@@ -214,12 +214,6 @@ static void *kernel_thread(void *opaque) {
                 generic_mkdirat(AT_PWD, "/usr/local", 0755);
                 generic_mkdirat(AT_PWD, "/usr/local/bin", 0755);
                 error = do_mount(&realfs, boot->codex, "/opt/looi", "", 0);
-                if (!error) {
-                    boot->stage = "linux.link-codex";
-                    int removed = generic_unlinkat(AT_PWD, "/usr/local/bin/codex");
-                    if (removed && removed != _ENOENT) error = removed;
-                    if (!error) error = generic_symlinkat("/opt/looi/codex", AT_PWD, "/usr/local/bin/codex");
-                }
             }
             exit_hook = process_exit;
         }

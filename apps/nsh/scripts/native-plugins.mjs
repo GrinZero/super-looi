@@ -17,7 +17,7 @@ import {
 import { dirname, resolve, join, delimiter } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { cloudBinary, codexBinary, codexCodeModeBinary, linuxCache, linuxLock } from "./prepare-linux-shell.mjs";
+import { cloudBinary, linuxCache } from "./prepare-linux-shell.mjs";
 import { cache as sherpaCache } from "./prepare-sherpa-kws.mjs";
 
 const app = resolve(import.meta.dirname, ".."),
@@ -169,10 +169,10 @@ export function patchIosApp(target) {
   if (!existsSync(archive)) throw new Error("Prepare iSH rootfs before packaging iOS");
   copyFileSync(archive, join(target, "alpine-fakefs.tar.gz"));
   mkdirSync(join(target, "LinuxTools"), { recursive: true });
-  copyFileSync(codexBinary, join(target, "LinuxTools/codex"));
-  copyFileSync(codexCodeModeBinary, join(target, "LinuxTools/codex-code-mode-host"));
+  rmSync(join(target, "LinuxTools/codex"), { force: true });
+  rmSync(join(target, "LinuxTools/codex-code-mode-host"), { force: true });
   copyFileSync(cloudBinary, join(target, "LinuxTools/looi-cloud"));
-  writeFileSync(join(target, "LinuxTools/version"), `${linuxLock.codex.version}\n${createHash("sha256").update(readFileSync(cloudBinary)).digest("hex")}\n`);
+  writeFileSync(join(target, "LinuxTools/version"), `${createHash("sha256").update(readFileSync(cloudBinary)).digest("hex")}\n`);
   cpSync(join(app,"native/linux/licenses"),join(target,"ThirdPartyLicenses/LinuxShell"),{recursive:true});
   cpSync(join(app,"native/licenses/xiaomi-camera"),join(target,"ThirdPartyLicenses/XiaomiCamera"),{recursive:true});
   run("plutil", ["-replace", "NSMicrophoneUsageDescription", "-string", config.ios.microphoneUsageDescription, plist]);

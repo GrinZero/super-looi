@@ -60,14 +60,16 @@ fn pipe() -> Result<(std::fs::File, std::fs::File), String> {
 
 /// iOS installs non-Mach-O bundle resources without execute bits. Install the
 /// bundled Linux ELF into this app's private data before exposing it to iSH.
-fn install_codex(root: &Path) -> Result<PathBuf, String> {
+fn install_cloud_client(root: &Path) -> Result<PathBuf, String> {
     let path = unsafe { looi_ish_codex_directory() };
     if path.is_null() {
-        return Err("Bundled Codex CLI directory is missing (stage=linux.codex.resource)".into());
+        return Err(
+            "Bundled Cloud client directory is missing (stage=linux.codex.resource)".into(),
+        );
     }
     let source = PathBuf::from(unsafe { CStr::from_ptr(path) }.to_string_lossy().as_ref());
     let failure = |error: std::io::Error| {
-        format!("Codex CLI installation failed (stage=linux.codex.install): {error}")
+        format!("Cloud client installation failed (stage=linux.codex.install): {error}")
     };
     let version = std::fs::read_to_string(source.join("version")).map_err(failure)?;
     let destination = root.parent().unwrap().join("linux-tools");
@@ -78,17 +80,17 @@ fn install_codex(root: &Path) -> Result<PathBuf, String> {
     };
     if installed.as_deref() != Some(version.as_str()) {
         std::fs::create_dir_all(&destination).map_err(failure)?;
-        for name in ["codex", "codex-code-mode-host", "looi-cloud"] {
-            let failure = |error: std::io::Error| {
-                format!(
-                    "Codex executable {name} installation failed (stage=linux.codex.install): {error}"
-                )
-            };
-            let staging = destination.join(format!("{name}.installing"));
-            std::fs::copy(source.join(name), &staging).map_err(failure)?;
-            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555))
-                .map_err(failure)?;
-            std::fs::rename(staging, destination.join(name)).map_err(failure)?;
+        let staging = destination.join("looi-cloud.installing");
+        std::fs::copy(source.join("looi-cloud"), &staging).map_err(failure)?;
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555))
+            .map_err(failure)?;
+        std::fs::rename(staging, destination.join("looi-cloud")).map_err(failure)?;
+        for old in ["codex", "codex-code-mode-host"] {
+            if let Err(error) = std::fs::remove_file(destination.join(old)) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(failure(error));
+                }
+            }
         }
         std::fs::write(destination.join("version"), version).map_err(failure)?;
     }
@@ -108,7 +110,7 @@ pub fn run(
             let root_data = cstr(root.join("data").to_string_lossy())?;
             let work = cstr(workspace.to_string_lossy())?;
             let dns = cstr(dns.to_string_lossy())?;
-            let codex = install_codex(root)?;
+            let codex = install_cloud_client(root)?;
             let codex_path = cstr(codex.to_string_lossy())?;
             let mut failed_stage = std::ptr::null();
             let result = unsafe {
