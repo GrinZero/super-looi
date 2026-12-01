@@ -412,7 +412,7 @@ export class PiTaskRunner {
           step, phase: "tool_start", toolName, summary: `Pi · ${toolName}`,
         });
       };
-      const recordToolFailureIfAny = (
+      const resolveToolFailure = (
         callId: string,
         toolName: string,
         result: unknown,
@@ -421,11 +421,10 @@ export class PiTaskRunner {
         const blocked = blockedFailures.get(callId);
         if (blocked) {
           blockedFailures.delete(callId);
-          toolFailures.push({
+          return {
             ...blocked,
             reason: this.sanitize(blocked.reason),
-          });
-          return;
+          };
         }
         const resultObj =
           result && typeof result === "object" ? (result as Record<string, unknown>) : undefined;
@@ -479,13 +478,13 @@ export class PiTaskRunner {
         }
         code ??= extractErrorCodeFromMessage(reason);
 
-        toolFailures.push({
+        return {
           callId,
           toolName,
           stage,
           ...(code !== undefined ? { code } : {}),
           reason: this.sanitize(reason),
-        });
+        };
       };
       const endTool = (
         callId: string,
@@ -494,10 +493,16 @@ export class PiTaskRunner {
         isError?: boolean,
         durationMs?: number,
       ) => {
-        recordToolFailureIfAny(callId, toolName, result, isError);
+        const failure = resolveToolFailure(callId, toolName, result, isError);
+        if (failure) toolFailures.push(failure);
         toolTraces.get(callId)?.end({
           "langfuse.observation.output": result,
-          ...(isError ? { "langfuse.observation.level": "ERROR" } : {}),
+          ...(failure ? {
+            "langfuse.observation.level": "ERROR",
+            "langfuse.observation.status_message": failure.reason,
+            "langfuse.observation.metadata.failureStage": failure.stage,
+            ...(failure.code !== undefined ? { "langfuse.observation.metadata.errorCode": failure.code } : {}),
+          } : {}),
           ...(durationMs !== undefined
             ? { "langfuse.observation.metadata.durationMs": durationMs }
             : {}),
