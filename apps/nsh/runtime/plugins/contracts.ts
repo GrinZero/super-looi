@@ -342,6 +342,7 @@ export interface PluginAiCapability {
   interceptToolCall(
     guard: (call: {
       channel: "voice" | "task";
+      sessionId?: string;
       toolName: string;
       approvalMode: string;
       arguments: Record<string, unknown>;

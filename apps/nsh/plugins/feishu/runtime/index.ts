@@ -247,6 +247,7 @@ export function feishuDefinition(
 export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPluginState> {
   private readonly now: () => number;
   private readonly skillPath: string;
+  private activeBotTurn?: { sessionId: string; message: ParsedInboundFeishuMessage };
   private readonly activeAbortControllers = new Set<AbortController>();
   private readonly chatSessionSeq: Record<string, number>;
   private readonly chatNameCache = new Map<string, string>();
@@ -537,7 +538,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       this.ctx.scope,
     );
 
-    this.ctx.ai?.interceptToolCall(({ toolName, approvalMode, arguments: args, scheduleExecutionPolicy }) => {
+    this.ctx.ai?.interceptToolCall(({ sessionId, toolName, approvalMode, arguments: args, scheduleExecutionPolicy }) => {
       if (
         toolName === "feishu_list_chats" ||
         toolName === "feishu_list_messages" ||
@@ -553,6 +554,23 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             code: "ERR_FEISHU_CHECK_ONLY_DENIED",
             reason: "feishu_send_message is denied under check_only schedule policy",
           };
+        }
+        const turn = this.activeBotTurn;
+        if (turn && turn.sessionId === sessionId && !args.imagePath && !args.filePath) {
+          const source = turn.message;
+          const replyId = typeof args.replyToMessageId === "string" && args.replyToMessageId.trim();
+          const recipient = typeof args.receiveId === "string" && args.receiveId.trim();
+          const targetsSource = replyId
+            ? replyId === source.messageId
+            : recipient === source.chatId || (source.chatType === "p2p" && recipient === source.senderId);
+          if (targetsSource) {
+            return {
+              decision: "deny",
+              stage: "feishu.tool.send_message",
+              code: "ERR_FEISHU_USE_TURN_REPLY",
+              reason: "Return the reply text as your final answer. The connector delivers it to this chat.",
+            };
+          }
         }
         if (approvalMode === "ask") {
           return {
@@ -1209,6 +1227,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       );
 
       const promptParts = [
+        "请直接回答下面的飞书用户。你的最终回答会自动回复到原消息。仅在用户要求代发消息或发送附件时调用 feishu_send_message。",
         `来自飞书${message.chatType === "p2p" ? "私聊" : "群聊"}的消息（chat_id: ${message.chatId}, sender_id: ${message.senderId}）：`,
         message.text || "(无文字内容)",
       ];
@@ -1219,6 +1238,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       const seq = this.chatSessionSeq[message.chatId] ?? 1;
       const sessionId = chatIdToSessionId(message.chatId, seq);
 
+      this.activeBotTurn = { sessionId, message };
       // Omit approvalMode so the host inherits global Settings -> Task Approval Mode.
       const runResult = await this.ctx.ai.runBackgroundTask(promptParts.join("\n"), {
         sessionId,
@@ -1254,6 +1274,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         `处理消息失败 [stage=${failure.stage}${codePart}]：${failure.reason}`,
       );
     } finally {
+      this.activeBotTurn = undefined;
       this.activeAbortControllers.delete(controller);
     }
   }

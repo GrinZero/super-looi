@@ -1066,6 +1066,29 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
     await new Promise((r) => setTimeout(r, 50));
   };
 
+  beforeAnswer = async () => {
+    const tools = host.contribution({
+      taskId: "feishu_turn",
+      workspaceRoot: tempDir,
+      approvalMode: "local_auto",
+      commandTimeoutMs: 5000,
+    }).tools;
+    const send = tools.find((tool) => tool.name === "feishu_send_message")!;
+    for (const target of [{ receiveId: "oc_p2p_1" }, { replyToMessageId: "om_p2p_1" }, { receiveId: "ou_user", receiveIdType: "open_id" }]) {
+      const decision = await host.ai.evaluateToolCall({
+        channel: "task", toolName: send.name, approvalMode: "ask",
+        sessionId: botRuns.at(-1)?.options?.sessionId,
+        arguments: { ...target, text: "收到" },
+      });
+      assert.equal(decision?.code, "ERR_FEISHU_USE_TURN_REPLY");
+    }
+    assert.equal(await host.ai.evaluateToolCall({
+      channel: "task", toolName: send.name, approvalMode: "local_auto",
+      sessionId: botRuns.at(-1)?.options?.sessionId,
+      arguments: { receiveId: "oc_team", text: "转发到研发群" },
+    }), undefined);
+    await send.execute("forward", { receiveId: "oc_team", text: "转发到研发群" }, new AbortController().signal);
+  };
   // 3. P2P multimodal image drives BOT + multi-turn sessionId reuse + /new rotation
   await pushEvent({
     header: { event_id: "e_p2p_1", event_type: "im.message.receive_v1" },
@@ -1086,7 +1109,11 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   assert.equal(botRuns[0]?.options?.images?.length, 1);
   const firstSession = botRuns[0]?.options?.sessionId;
   assert.ok(firstSession?.endsWith("_s1"));
-  assert.ok(sentOutbound.some((s) => s.url.includes("om_p2p_1/reply")));
+  beforeAnswer = undefined;
+  assert.deepEqual(sentOutbound.map((s) => s.body.receive_id ?? s.url.split("/").slice(-2).join("/")), [
+    "oc_team",
+    "om_p2p_1/reply",
+  ]);
 
   // Follow-up in same p2p reuses same sessionId
   await pushEvent({

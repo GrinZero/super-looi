@@ -79,13 +79,7 @@ interface RegisteredUserGuard {
 
 interface RegisteredToolGuard {
   readonly pluginId: string;
-  readonly fn: (call: {
-    channel: "voice" | "task";
-    toolName: string;
-    approvalMode: string;
-    arguments: Record<string, unknown>;
-    scheduleExecutionPolicy?: "check_only" | "authorized_action";
-  }) => Promise<ToolCallBailResult> | ToolCallBailResult;
+  readonly fn: Parameters<PluginAiCapability["interceptToolCall"]>[0];
 }
 
 interface RegisteredContribution {
@@ -233,6 +227,7 @@ export class DualLoopAiBus {
    */
   async evaluateToolCall(call: {
     channel: "voice" | "task";
+    sessionId?: string;
     toolName: string;
     approvalMode: string;
     arguments: Record<string, unknown>;

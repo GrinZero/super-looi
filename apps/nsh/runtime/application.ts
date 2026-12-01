@@ -175,6 +175,7 @@ export class MobileRuntime {
         beforeToolCall: (call) =>
           this.plugins.ai.evaluateToolCall({
             channel: "task",
+            sessionId: call.sessionId,
             toolName: call.toolName,
             approvalMode: call.approvalMode,
             arguments: call.arguments,
