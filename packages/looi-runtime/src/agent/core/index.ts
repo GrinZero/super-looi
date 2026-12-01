@@ -1,4 +1,5 @@
-export { configuredTaskToolNames } from "./pi-session.js";
+export { describeTool, type ToolDetails } from "./tool-inventory.js";
+export { configuredTaskTools } from "./pi-session.js";
 export {
   completeSingleTurnLlm,
   dispatchModelContext,

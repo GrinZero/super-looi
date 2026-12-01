@@ -7,6 +7,16 @@ import type { WorkspaceToolsHost } from "./types.js";
 
 const STREAM_TAIL_BYTES = 4096;
 
+export function workspaceBashDefinition(workspaceRoot: string): ReturnType<typeof createPiBashTool> & { defaultActive: false } {
+  const standard = createPiBashTool(workspaceRoot);
+  return {
+    ...standard,
+    defaultActive: false as const,
+    description:
+      "Execute a foreground command in the workspace. NSH ARM64 mobile uses Debian 13 /bin/sh with GNU core utilities. Additional tools can be installed with apt-get and persist across restarts; Git, Python, Node, pnpm, ripgrep and fd are not preinstalled. System package changes require approval. Use dedicated tools for device capabilities.",
+  };
+}
+
 /**
  * Creates `bash` for sequential shell execution with process-group termination,
  * bounded 4 KiB UTF-8 stdout/stderr tail capture, and artifact scanning.
@@ -25,14 +35,10 @@ export function createBashTool(
     | "onShellOutput"
   >,
 ): ReturnType<typeof createPiBashTool> & { defaultActive: false } {
-  const standard = createPiBashTool(host.workspaceRoot);
   return {
-    ...standard,
-    defaultActive: false,
-    description:
-      "Execute a foreground command in the workspace. NSH ARM64 mobile uses Debian 13 /bin/sh with GNU core utilities. Additional tools can be installed with apt-get and persist across restarts; Git, Python, Node, pnpm, ripgrep and fd are not preinstalled. System package changes require approval. Use dedicated tools for device capabilities.",
+    ...workspaceBashDefinition(host.workspaceRoot),
     executionMode: "sequential" as const,
-    execute: async (...args: Parameters<typeof standard.execute>) => {
+    execute: async (...args: Parameters<ReturnType<typeof createPiBashTool>["execute"]>) => {
       const [toolCallId] = args;
       const tool = createPiBashTool(host.workspaceRoot, {
         operations: {

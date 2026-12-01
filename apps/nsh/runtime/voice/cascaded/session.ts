@@ -1,3 +1,4 @@
+import { describeTool } from "@super-looi/runtime/agent/tool-inventory";
 import { randomUUID } from "node:crypto";
 import type { ConversationLanguage } from "@super-looi/runtime/agent/language";
 import type { VoiceConversationMessage } from "@super-looi/runtime/telemetry";
@@ -96,8 +97,8 @@ export class CascadedVoiceSession implements VoiceSession {
     this.toolDefinitions = buildCascadedToolDefinitions(options, this.sessionId, this.config, options.pluginVoiceTools);
   }
 
-  registeredToolNames(): string[] {
-    return this.toolDefinitions.map((tool) => tool.schema.name);
+  registeredTools() {
+    return this.toolDefinitions.map((tool) => describeTool(tool.schema));
   }
 
   get isDisposed(): boolean { return this.disposed; }

@@ -127,6 +127,8 @@ function extractObjectCode(error: unknown): string | number | undefined {
  * Binds one official Pi AgentSession to App task records, shell handles,
  * interaction UI, execution budgets and bounded shutdown.
  */
+import { describeTool } from "./tool-inventory.js";
+
 export class PiTaskRunner {
   readonly promise: Promise<AgentRunResult>;
   private session?: AgentSession;
@@ -163,8 +165,8 @@ export class PiTaskRunner {
     this.promise = Promise.resolve().then(() => this.execute());
   }
 
-  registeredToolNames(): string[] | undefined {
-    return this.session?.getAllTools().map((tool) => tool.name);
+  registeredTools() {
+    return this.session?.getAllTools().map(describeTool);
   }
 
   respond(requestId: string, answer: AgentInteractionAnswer): void {

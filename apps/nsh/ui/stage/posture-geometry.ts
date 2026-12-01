@@ -21,6 +21,7 @@ export interface StageLayoutInput {
   readonly posture: FaceStagePosture;
   readonly drawerDetent: StageDrawerDetent;
   readonly hasDrawer: boolean;
+  readonly hasAgentToolsButton?: boolean;
   readonly hasCapsule?: boolean;
   readonly capsulePlacement?: "below_top" | "top_bar";
   readonly hasCompanion?: boolean;
@@ -84,6 +85,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 export function computeStageLayout(input: StageLayoutInput): StageLayoutMetrics {
+  const rightControlsWidth = STAGE_TOP_RIGHT_CONTROLS_RESERVED_WIDTH + (input.hasAgentToolsButton ? 44 + 8 : 0);
   const width = Math.max(320, input.viewport.width);
   const height = Math.max(240, input.viewport.height);
   const safeLeft = clamp(input.insets.left, 0, width * 0.25);
@@ -155,7 +157,7 @@ export function computeStageLayout(input: StageLayoutInput): StageLayoutMetrics 
       const faceVisualSpanH = isFrameless ? 220 : STAGE_BASE_PILL_HEIGHT;
       const pillVisualHalfW = (faceVisualSpanW * baseFaceScale * targetScale) / 2;
       const pillVisualHalfH = (faceVisualSpanH * baseFaceScale * targetScale) / 2;
-      const rightControlsLeftX = width - safeRight - STAGE_TOP_RIGHT_CONTROLS_RESERVED_WIDTH;
+      const rightControlsLeftX = width - safeRight - rightControlsWidth;
       const minLeftCenterX = safeLeft + 16 + pillVisualHalfW;
       const maxClearCenterX = rightControlsLeftX - 8 - pillVisualHalfW;
       if (isFrameless) {
@@ -323,7 +325,7 @@ export function computeStageLayout(input: StageLayoutInput): StageLayoutMetrics 
   let topBarCapsuleMaxWidth: number | null = null;
   if (capsulePlacement === "top_bar" && input.hasCapsule) {
     const leftStart = safeLeft + 16;
-    const rightLimit = width - safeRight - STAGE_TOP_RIGHT_CONTROLS_RESERVED_WIDTH;
+    const rightLimit = width - safeRight - rightControlsWidth;
     if (
       (posture.kind === "floating_top" || posture.kind === "minimized_pill") &&
       targetCenterY <= safeTop + STAGE_TOP_BAR_HEIGHT

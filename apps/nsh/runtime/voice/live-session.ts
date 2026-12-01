@@ -1,3 +1,4 @@
+import { describeTool } from "@super-looi/runtime/agent/tool-inventory";
 import { randomUUID } from "node:crypto";
 import {
   replyTextLanguage,
@@ -252,8 +253,8 @@ export class LiveVoiceSession implements VoiceSession {
     );
   }
 
-  registeredToolNames(): string[] {
-    return this.agent.tools.map((tool) => tool.name);
+  registeredTools() {
+    return this.agent.tools.filter((tool) => tool.type === "function").map(describeTool);
   }
 
   get isDisposed(): boolean {

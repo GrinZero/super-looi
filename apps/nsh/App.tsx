@@ -1,15 +1,23 @@
 import { t } from "./i18n";
-import { effect, host, mount, signal, Text, View } from "nsh";
+import { appInfo, effect, host, mount, signal, Text, View } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import { createAppStore } from "./store";
 import { ActionButton, Panel, TextField } from "./ui/Controls";
+import { developmentHost } from "./generated/looi-runtime.js";
+import { DeveloperToolsView } from "./ui/DeveloperToolsView";
 import { ManagementShell } from "./ui/ManagementShell";
 import { RetainedPage } from "./ui/RetainedPage";
 import { MorphableStage } from "./ui/stage/MorphableStage";
 
 function App() {
   const store = createAppStore();
-  BackHandler.on("press", () => store.goBack());
+  const development = developmentHost || appInfo().development;
+  const toolsOpen = signal(false);
+  BackHandler.on("press", () => {
+    if (!toolsOpen()) return store.goBack();
+    toolsOpen.set(false);
+    return true;
+  });
   const missingCutout = signal({ left: 0, right: 0 });
   host.on<{ left: number; right: number }>("super-looi/display-cutout", (insets) => {
     if (missingCutout().left !== insets.left || missingCutout().right !== insets.right)
@@ -114,6 +122,7 @@ function App() {
           : "flex-1 bg-background"
       }
     >
+      <View class="flex-1 min-h-0" style={{ display: toolsOpen() ? "none" : "flex" }}>
       <RetainedPage active={store.activeSpace() === "face"}>
         <MorphableStage
           active={store.activeSpace() === "face"}
@@ -137,6 +146,7 @@ function App() {
           onToggleCompose={() => compose.set(!compose())}
           onChangeDraft={(value) => draft.set(value)}
           onSubmitDraft={send}
+          onOpenAgentTools={development ? () => toolsOpen.set(true) : undefined}
           onOpenSettings={() => store.openSpace("models")}
           onOpenResponse={() => responseOpen.set(true)}
           onExitStage={(id) => store.exitPluginStage(id)}
@@ -161,6 +171,12 @@ function App() {
           }}
         />
       </RetainedPage>
+
+      </View>
+
+      <If when={development && toolsOpen()}>
+        <DeveloperToolsView cutoutInsets={missingCutout()} store={store} onClose={() => toolsOpen.set(false)} />
+      </If>
 
       {/* Global View Response Modal */}
       <Panel

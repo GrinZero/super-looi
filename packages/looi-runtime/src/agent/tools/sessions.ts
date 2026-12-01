@@ -49,20 +49,24 @@ function historyEntry(entry: SessionEntry) {
 }
 
 /** Read App-owned Pi logs without opening a writable SessionManager. */
+export const sessionsToolDefinition = {
+  name: SESSIONS_TOOL,
+  label: "Sessions",
+  description:
+    "需要时查阅 App 已保存的任务会话。查询范围排除当前会话。" +
+    "可以列出会话、按关键词进行字面匹配，或分页读取会话的活动分支，包括压缩前的原始消息和工具结果。" +
+    "请自行判断历史记录是否相关，系统不会自动加载这些记录。" +
+    "先用 list 或 search 找到 sessionId，再用 read 读取。若返回 nextCursor，可用它继续翻页。",
+  parameters: params,
+};
+
 export function createSessionsTool(host: {
   sessionsDirectory: string;
   workspaceRoot: string;
   sessionId: string;
 }): AgentTool<typeof params> {
   return {
-    name: SESSIONS_TOOL,
-    label: "Sessions",
-    description:
-      "需要时查阅 App 已保存的任务会话。查询范围排除当前会话。" +
-      "可以列出会话、按关键词进行字面匹配，或分页读取会话的活动分支，包括压缩前的原始消息和工具结果。" +
-      "请自行判断历史记录是否相关，系统不会自动加载这些记录。" +
-      "先用 list 或 search 找到 sessionId，再用 read 读取。若返回 nextCursor，可用它继续翻页。",
-    parameters: params,
+    ...sessionsToolDefinition,
     executionMode: "sequential",
     execute: async (_callId, input, signal) => {
       const cursor = input.cursor ?? 0, limit = input.limit ?? 20;

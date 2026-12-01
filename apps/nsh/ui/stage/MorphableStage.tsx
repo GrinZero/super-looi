@@ -76,6 +76,7 @@ export interface MorphableStageProps {
   readonly onToggleCompose: () => void;
   readonly onChangeDraft: (value: string) => void;
   readonly onSubmitDraft: () => void;
+  readonly onOpenAgentTools?: () => void;
   readonly onOpenSettings: () => void;
   readonly onOpenResponse: () => void;
   readonly onExitStage: (pluginId?: string) => void;
@@ -91,7 +92,7 @@ export interface MorphableStageProps {
 const FULL_POSTURE: FaceStagePosture = { kind: "full" };
 
 function HomeHeaderIcon(props: {
-  kind: "chat" | "settings" | "exit" | "chevronDown";
+  kind: "terminal" | "chat" | "settings" | "exit" | "chevronDown";
   active?: boolean;
 }) {
   return (
@@ -107,7 +108,15 @@ function HomeHeaderIcon(props: {
         cx.lineCap = "round";
         cx.lineJoin = "round";
 
-        if (props.kind === "chat") {
+        if (props.kind === "terminal") {
+          cx.beginPath();
+          cx.moveTo(4, 6);
+          cx.lineTo(10, 12);
+          cx.lineTo(4, 18);
+          cx.moveTo(13, 18);
+          cx.lineTo(20, 18);
+          cx.stroke();
+        } else if (props.kind === "chat") {
           cx.beginPath();
           cx.moveTo(7, 4.5);
           cx.lineTo(17, 4.5);
@@ -311,6 +320,7 @@ export function MorphableStage(props: MorphableStageProps) {
       posture: effectivePosture(),
       drawerDetent: effectiveDrawerDetent(),
       hasDrawer: hasStageDrawer(),
+      hasAgentToolsButton: Boolean(props.onOpenAgentTools),
       hasCapsule: hasStageCapsule(),
       capsulePlacement: capsulePlacement(),
       hasCompanion: hasStageCompanion(),
@@ -1006,6 +1016,17 @@ export function MorphableStage(props: MorphableStageProps) {
               class="flex-row items-center gap-2"
               style={{ pointerEvents: "auto" }}
             >
+              <If when={Boolean(props.onOpenAgentTools)}>
+                <Button
+                  testID="open-agent-tools"
+                  disabled={!props.ready}
+                  accessibilityLabel={t("debugTools")}
+                  onPress={() => props.onOpenAgentTools?.()}
+                  class="w-11 h-11 shrink-0 rounded-full border border-stage-pill-border bg-stage-pill-bg items-center justify-center active:opacity-75 focus:border-stage-pill-fg"
+                >
+                  <HomeHeaderIcon kind="terminal" />
+                </Button>
+              </If>
               <If
                 when={Boolean(
                   props.activeStage && props.activeStage.presentation.active,
