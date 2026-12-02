@@ -828,7 +828,7 @@ test("plugin decisions follow the saved host selection across restarts and prese
   };
   await assert.rejects(plugin.decide(request), { code: "ERR_DECISION_UNCONFIGURED" });
   await assert.rejects(capability(["ai.llm"]).decide(request), { code: "ERR_PLUGIN_PERMISSION_DENIED" });
-  const endpoint = settings.snapshot().endpoint;
+  const endpoint = settings.snapshot().profiles.find(profile => profile.id === "jev")!.endpoint;
   settings.save({ endpoint, model: "jev-latest", apiKey: "private-key" });
   settings.save({ endpoint, model: "another-model", apiKey: "" });
   assert.throws(() => settings.save({ endpoint: "https://other.example/decide", model: "third", apiKey: "" }));
@@ -917,4 +917,67 @@ test("a selected package retains disabled state across update and restart, then 
     await host.close();
     db.close();
   }
+});
+
+test("decision providers keep legacy Jev settings and translate native Decisions requests", async (t) => {
+  const { DecisionModels } = await import("../runtime/decision.js");
+  let stored = JSON.stringify({ model: "jev-local", endpoint: "https://jev.example/decide", apiKey: "legacy" });
+  const models = new DecisionModels({ get: () => stored, set: (_, value) => { stored = value; }, remove: () => {} });
+  const [jev, openai, google] = models.snapshot().profiles;
+  assert.equal(jev.model, "jev-local");
+  assert.equal(jev.hasKey, true);
+  const request = { state: { approved: true }, questions: {
+    ready: { type: "noul" as const, instructions: "Ready?", criteria: { true: "Approved" } },
+    next: { type: "choice" as const, instructions: "Next?", criteria: { go: null, wait: "Wait" } },
+    priority: { type: "score" as const, instructions: "Priority?", criteria: ["Low", "High"] },
+  } };
+  const answers = {
+    ready: { type: "noul", noul: 0.8 },
+    next: { type: "choice", choice: "go", confidence: 0.7, probabilities: { go: 0.9, wait: 0.1 } },
+    priority: { type: "score", score: 0.9, confidence: 0.7, probabilities: { 0: 0.1, 1: 0.9 }, legend: { 0: "Low", 1: "High" } },
+  };
+  models.save({ ...openai, provider: "openai", apiKey: "openai-key" });
+  const network = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, openai.endpoint);
+    assert.equal(init.headers.Authorization, "Bearer openai-key");
+    assert.deepEqual(JSON.parse(init.body), {
+      model: openai.model, input: JSON.stringify(request.state), questions: [
+        { type: "predicate", name: "ready", instructions: "Ready?\nTrue: Approved" },
+        { type: "choice", name: "next", instructions: "Next?", choices: [{ value: "go" }, { value: "wait", description: "Wait" }] },
+        { type: "score", name: "priority", instructions: "Priority?", levels: [{ label: "Low" }, { label: "High" }] },
+      ],
+    });
+    return Response.json({ model: openai.model, answers: [
+      { type: "predicate", name: "ready", probability: 0.8 },
+      { ...answers.next, name: "next", probabilities: [{ value: "go", probability: 0.9 }, { value: "wait", probability: 0.1 }] },
+      { ...answers.priority, name: "priority", probabilities: [{ value: 0, label: "Low", probability: 0.1 }, { value: 1, label: "High", probability: 0.9 }] },
+    ] });
+  });
+  assert.deepEqual(await models.decide(request), { model: openai.model, answers });
+  network.mock.mockImplementation(async () => Response.json({ model: openai.model, answers: [{ name: "ready", type: "refusal" }] }));
+  await assert.rejects(models.decide(request), { code: "refusal" });
+
+  models.save({ ...google, provider: "google", apiKey: "google-key" });
+  network.mock.mockImplementation(async (url, init) => {
+    assert.equal(url, google.endpoint);
+    assert.deepEqual(init.headers, { "x-goog-api-key": "google-key", "Content-Type": "application/json" });
+    assert.deepEqual(JSON.parse(init.body), {
+      model: google.model, input: JSON.stringify(request.state), questions: {
+        ready: { type: "noul", instructions: "Ready?", criteria: { true_description: "Approved" } },
+        next: { type: "choice", instructions: "Next?", criteria: { go: "go", wait: "Wait" } },
+        priority: request.questions.priority,
+      },
+    });
+    return Response.json({ answers });
+  });
+  assert.deepEqual(await models.decide(request), { model: google.model, answers });
+  const sparseScore = { type: "score", score: 1.8, confidence: 0.9,
+    legend: { 0: "Low", 2: "High" }, probabilities: { 0: 0.1, 2: 0.9 } };
+  network.mock.mockImplementation(async () => Response.json({ answers: { priority: sparseScore } }));
+  assert.deepEqual((await models.decide({ state: "Urgent", questions: {
+    priority: { ...request.questions.priority, criteria: ["Low", "", "High"] },
+  } })).answers.priority, sparseScore);
+  models.save({ ...jev, provider: "jev", apiKey: "" });
+  assert.equal(models.snapshot().active, "jev");
+  assert.ok(models.snapshot().profiles.every(profile => profile.hasKey));
 });

@@ -22,7 +22,8 @@ export function ManagementShell(props: {
   const insets = safeAreaInsets();
   const leftInset = () => insets().left + (props.cutoutInsets?.left ?? 0);
   const rightInset = () => insets().right + (props.cutoutInsets?.right ?? 0);
-  const showingDecision = signal(false);
+  const selectedDecision = signal<import("../runtime/decision-providers").DecisionProviderId | null>(null);
+  const decisionProvider = () => selectedDecision() ?? props.store.decisionSettings()?.active ?? "jev";
   const selectedBrandId = signal<LlmBrandId>("openai");
   const homeModeTab = signal<"direct_miot" | "external_ha" | "simulation">(
     "direct_miot",
@@ -154,11 +155,9 @@ export function ManagementShell(props: {
           class="flex-1 h-11"
           contentClass="flex-row items-center gap-1 h-11 pr-1"
         >
-          <ActionButton compact={true} label={t("decisionModels")} testID="decision-models-tab"
-            kind={showingDecision() ? "primary" : "quiet"} onPress={() => showingDecision.set(true)} />
           <Each of={props.store.llm().brands} key={(b) => b.brandId}>
             {(b) => {
-              const isSelected = () => !showingDecision() && selectedBrandId() === b().brandId;
+              const isSelected = () => selectedBrandId() === b().brandId;
               const hasCreds = () =>
                 b().configured ||
                 b().channels.some((c) => c.hasApiKey || c.hasOAuth);
@@ -166,7 +165,7 @@ export function ManagementShell(props: {
               return (
                 <Button
                   testID={`brand-${b().brandId}`}
-                  onPress={() => { showingDecision.set(false); selectedBrandId.set(b().brandId); }}
+                  onPress={() => selectedBrandId.set(b().brandId)}
                   class={
                     isSelected()
                       ? "min-h-11 px-2.5 rounded-full bg-primary border border-transparent flex-row items-center gap-1.5 transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
@@ -193,6 +192,16 @@ export function ManagementShell(props: {
         </Scroll>
       </If>
 
+      <If when={props.store.activeSpace() === "decisions"}>
+        <View class="flex-row items-center gap-2">
+          <Each of={props.store.decisionSettings()?.profiles ?? []} key={profile => profile.id}>
+            {profile => <ActionButton compact={true} label={profile().label}
+              testID={`decision-provider-${profile().id}`}
+              kind={decisionProvider() === profile().id ? "primary" : "quiet"}
+              onPress={() => selectedDecision.set(profile().id)} />}
+          </Each>
+        </View>
+      </If>
       <If when={props.store.activeSpace() === "plugins"}>
         <PluginsContextBar store={props.store} />
       </If>
@@ -393,11 +402,13 @@ export function ManagementShell(props: {
   const renderActiveWorkspace = () => (
     <View class="flex-1 min-h-0">
       <RetainedPage active={props.store.activeSpace() === "models"}>
-        <If when={showingDecision()}><DecisionModelSettings store={props.store} /></If>
-        <If when={!showingDecision()}><ModelsSpaceView
+        <ModelsSpaceView
           store={props.store}
           selectedBrandId={() => selectedBrandId()}
-        /></If>
+        />
+      </RetainedPage>
+      <RetainedPage active={props.store.activeSpace() === "decisions"}>
+        <DecisionModelSettings store={props.store} provider={decisionProvider()} />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "voice"}>
         <VoiceSpaceView store={props.store} />
@@ -498,6 +509,7 @@ export function ManagementShell(props: {
             }}
           >
             {renderNavButton("models", () => t("models"), "nav-models")}
+            {renderNavButton("decisions", () => t("decisionModels"), "nav-decisions")}
             {renderNavButton("voice", () => t("voice"), "nav-voice")}
             {renderNavButton("home", () => t("home"), "nav-home")}
             {renderNavButton("body", () => t("body"), "nav-body")}
@@ -539,6 +551,7 @@ export function ManagementShell(props: {
             contentClass="w-full px-1.5 gap-1 items-center justify-center grow"
           >
             {renderNavButton("models", () => t("models"), "nav-models", true)}
+            {renderNavButton("decisions", () => t("decisionModels"), "nav-decisions", true)}
             {renderNavButton("voice", () => t("voice"), "nav-voice", true)}
             {renderNavButton("home", () => t("home"), "nav-home", true)}
             {renderNavButton("body", () => t("body"), "nav-body", true)}

@@ -1,3 +1,4 @@
+import { decisionPayload, decisionProviders, decisionResponse, type DecisionProviderId } from "./decision-providers.js";
 import type { Vault } from "./vault.js";
 import { extractPluginFailure, PluginKernelError } from "./plugins/errors.js";
 
@@ -21,62 +22,80 @@ export interface DecisionResult {
   answers: Record<string, DecisionAnswer>;
 }
 
-export const defaultDecisionSettings = {
-  endpoint: "https://api.typesafe.ai/v1/systemone",
-  model: "jev-latest",
-  hasKey: false,
-};
-
 type SavedSettings = { endpoint: string; model: string; apiKey: string };
+type DecisionConfiguration = {
+  active: DecisionProviderId;
+  profiles: Partial<Record<DecisionProviderId, SavedSettings>>;
+};
 
 export class DecisionModels {
   constructor(private readonly vault: Vault) {}
 
-  private read(): SavedSettings {
+  private read(): DecisionConfiguration {
     const raw = this.vault.get("decision");
-    return raw ? JSON.parse(raw) : { ...defaultDecisionSettings, apiKey: "" };
+    if (!raw) return { active: "jev", profiles: {} };
+    const stored: DecisionConfiguration | SavedSettings = JSON.parse(raw);
+    if ("profiles" in stored) return stored;
+    return { active: "jev", profiles: { jev: stored } };
+  }
+
+  private describe(config: DecisionConfiguration) {
+    const profiles = (Object.keys(decisionProviders) as DecisionProviderId[]).map(id => {
+      const defaults = decisionProviders[id];
+      const saved = config.profiles[id];
+      return { id, label: defaults.label, model: saved?.model ?? defaults.model,
+        endpoint: saved?.endpoint ?? defaults.endpoint, hasKey: Boolean(saved?.apiKey) };
+    });
+    return { active: config.active, profiles };
   }
 
   snapshot() {
-    const { endpoint, model, apiKey } = this.read();
-    return { endpoint, model, hasKey: Boolean(apiKey) };
+    return this.describe(this.read());
   }
 
-  save(input: SavedSettings) {
+  save(input: SavedSettings & { provider?: DecisionProviderId }) {
+    const provider = input.provider ?? "jev";
     const endpoint = new URL(input.endpoint.trim());
     if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password) {
       throw new Error("@looi:decisionHttpsRequired");
     }
-    const previous = this.read();
+    const config = this.read();
+    const previous = config.profiles[provider];
     const model = input.model.trim();
-    const apiKey = input.apiKey.trim() || (endpoint.href === previous.endpoint ? previous.apiKey : "");
+    const apiKey = input.apiKey.trim() || (endpoint.href === previous?.endpoint ? previous.apiKey : "");
     if (!model || !apiKey) throw new Error("@looi:decisionCredentialsRequired");
-    this.vault.set("decision", JSON.stringify({ endpoint: endpoint.href, model, apiKey }));
-    return { endpoint: endpoint.href, model, hasKey: true };
+    config.profiles[provider] = { endpoint: endpoint.href, model, apiKey };
+    config.active = provider;
+    this.vault.set("decision", JSON.stringify(config));
+    return this.describe(config);
   }
 
   async decide(request: DecisionRequest): Promise<DecisionResult> {
     let stage = "decision.configuration";
     let secret = "";
     try {
-      const { endpoint, model, apiKey } = this.read();
+      const { active, profiles } = this.read();
+      const profile = profiles[active];
+      if (!profile?.apiKey) throw new PluginKernelError({ stage, code: "ERR_DECISION_UNCONFIGURED", reason: "Decision model credentials are missing" });
+      const { endpoint, model, apiKey } = profile;
       secret = apiKey;
-      if (!apiKey) throw new PluginKernelError({ stage, code: "ERR_DECISION_UNCONFIGURED", reason: "Decision model credentials are missing" });
       stage = "decision.request";
       const response = await fetch(endpoint, {
         method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model, state: request.state, questions: request.questions }),
+        headers: active === "google"
+          ? { "x-goog-api-key": apiKey, "Content-Type": "application/json" }
+          : { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify(decisionPayload(active, model, request)),
       });
       stage = "decision.response";
       if (!response.ok) {
         throw new PluginKernelError({ stage, code: response.status, reason: (await response.text()) || response.statusText || String(response.status) });
       }
-      const result = await response.json() as DecisionResult;
+      const result = decisionResponse(active, model, await response.json());
       if (typeof result?.model !== "string") throw new Error("Missing decision response model");
       for (const [name, question] of Object.entries(request.questions)) {
         const answer = result.answers?.[name];
-        if (!answer || answer.type !== question.type || !validAnswer(answer, question)) {
+        if (!answer || answer.type !== question.type || !validAnswer(answer, question, active)) {
           throw new Error(`Invalid ${question.type} answer for "${name}"`);
         }
       }
@@ -89,7 +108,7 @@ export class DecisionModels {
   }
 }
 
-function validAnswer(answer: DecisionAnswer, question: DecisionQuestion): boolean {
+function validAnswer(answer: DecisionAnswer, question: DecisionQuestion, provider: DecisionProviderId): boolean {
   const probability = (n: number) => Number.isFinite(n) && n >= 0 && n <= 1;
   if (answer.type === "noul") return probability(answer.noul);
   if (!probability(answer.confidence) || !answer.probabilities) return false;
@@ -98,5 +117,6 @@ function validAnswer(answer: DecisionAnswer, question: DecisionQuestion): boolea
       Object.keys(question.criteria).every(key => probability(answer.probabilities[key]));
   }
   return question.type === "score" && answer.type === "score" && Number.isFinite(answer.score) &&
-    question.criteria.every((_, index) => probability(answer.probabilities[index]) && typeof answer.legend?.[index] === "string");
+    question.criteria.every((label, index) => (provider === "google" && label === "") ||
+      (probability(answer.probabilities[index]) && typeof answer.legend?.[index] === "string"));
 }

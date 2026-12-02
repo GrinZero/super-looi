@@ -87,6 +87,7 @@ type TraceContext = { traceId: string; parentSpanId?: string; traceName: string;
 
 export type AppSpace =
   | "face"
+  | "decisions"
   | "models"
   | "voice"
   | "home"
@@ -572,7 +573,7 @@ export function createAppStore() {
   let taskApprovalModeTouched = false;
   let wakePreferenceTouched = false;
   let wakeGuideTouched = false;
-  const decisionSettings = signal<{ endpoint: string; model: string; hasKey: boolean } | null>(null);
+  const decisionSettings = signal<ReturnType<NativeRuntime["decision"]["snapshot"]> | null>(null);
   const llmSnapshot = signal<LlmCatalogSnapshot>(INITIAL_LLM_SNAPSHOT);
   const localizedLlm = computed(() => {
     effectiveLocale();
@@ -2081,7 +2082,7 @@ export function createAppStore() {
       });
     },
     decisionSettings: () => decisionSettings(),
-    saveDecisionSettings(input: { endpoint: string; model: string; apiKey: string }) {
+    saveDecisionSettings(input: Parameters<NativeRuntime["decision"]["save"]>[0]) {
       if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
       decisionSettings.set(runtime.decision.save(input));
       notify("@looi:runtimeModelSettingsSavedAndApplied");
