@@ -1,6 +1,6 @@
 import { nativeErrorReason, uiMessage } from "../runtime/messages";
 import { t, translateMessage, formatDate } from "../i18n";
-import { effect, openUrl, Clipboard, signal, Text, View, Scroll, windowSize } from "nsh";
+import { effect, openUrl, Clipboard, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type {
   LlmBrandId,
@@ -9,6 +9,7 @@ import type {
   LlmModelItem,
 } from "../generated/looi-runtime.js";
 import type { createAppStore } from "../store";
+import { ModelSettingsLayout } from "./ModelSettingsLayout";
 import { ActionButton, IconButton, TextField } from "./Controls";
 
 export function ModelsSpaceView(props: {
@@ -771,30 +772,5 @@ export function ModelsSpaceView(props: {
     </View>
   );
 
-  const wide = () => windowSize().width >= 600;
-
-  return (
-    <If
-      when={wide()}
-      else={
-        <Scroll class="flex-1" contentClass="gap-3.5 pb-6">
-          {renderLeftCard()}
-          {renderRightCard()}
-        </Scroll>
-      }
-    >
-      <View class="flex-1 flex-row gap-3.5 min-h-0">
-        <View style={{ flex: 7, minWidth: 0, minHeight: 0 }}>
-          <Scroll class="flex-1" contentClass="gap-3 pb-4">
-            {renderLeftCard()}
-          </Scroll>
-        </View>
-        <View style={{ flex: 5, minWidth: 0, minHeight: 0 }}>
-          <Scroll class="flex-1" contentClass="gap-3 pb-4">
-            {renderRightCard()}
-          </Scroll>
-        </View>
-      </View>
-    </If>
-  );
+  return <ModelSettingsLayout left={renderLeftCard} right={renderRightCard} />;
 }

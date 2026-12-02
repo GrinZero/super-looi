@@ -195,7 +195,7 @@ export function ManagementShell(props: {
       </If>
 
       <If when={props.store.activeSpace() === "decisions"}>
-        <View class="flex-row items-center gap-2">
+        <Scroll horizontal={true} scrollbar={false} class="flex-1 h-11" contentClass="flex-row items-center gap-1 h-11 pr-1">
           <Each of={props.store.decisionSettings()?.profiles.filter(p => !isCustomDecision(p.id)) ?? []} key={profile => profile.id}>
             {profile => <ActionButton compact={true} label={profile().label}
               testID={`decision-provider-${profile().id}`}
@@ -208,7 +208,7 @@ export function ManagementShell(props: {
               const active = props.store.decisionSettings()?.active;
               selectedDecision.set(lastCustomDecision() ?? (active && isCustomDecision(active) ? active : "openrouter"));
             }} />
-        </View>
+        </Scroll>
       </If>
       <If when={props.store.activeSpace() === "plugins"}>
         <PluginsContextBar store={props.store} />
