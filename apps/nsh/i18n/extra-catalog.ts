@@ -1,5 +1,11 @@
 export const extraZh = {
   decisionModels: "决策模型",
+  decisionCustom: "自定义",
+  decisionManual: "手动配置",
+  decisionGetKey: "获取密钥",
+  decisionSetupHint: "填写所选服务的 API 密钥，保存后插件将使用此决策模型。",
+  decisionManualHint: "选择端点支持的决策协议，填写完整 HTTPS 请求地址、模型 ID 和该服务的密钥。",
+  decisionProtocolDocs: "协议文档",
   decisionHttpsRequired: "请输入 HTTPS 服务端点",
   decisionCredentialsRequired: "请填写模型 ID 和此端点的 API 密钥",
   debugTools: "Agent 工具",
@@ -523,6 +529,12 @@ export const extraZh = {
 } as const;
 export const extraEn: Record<keyof typeof extraZh, string> = {
   decisionModels: "Decision models",
+  decisionCustom: "Custom",
+  decisionManual: "Manual setup",
+  decisionGetKey: "Get API key",
+  decisionSetupHint: "Enter an API key for this service and save to use this decision model in plugins.",
+  decisionManualHint: "Choose the protocol your service supports. Enter its full HTTPS request URL, model ID and API key.",
+  decisionProtocolDocs: "Protocol docs",
   decisionHttpsRequired: "Enter an HTTPS service endpoint",
   decisionCredentialsRequired: "Enter a model ID and API key for this endpoint",
   debugTools: "Agent tools",

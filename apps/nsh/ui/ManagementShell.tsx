@@ -4,6 +4,7 @@ import { Button } from "nsh/base";
 import type { LlmBrandId } from "../generated/looi-runtime.js";
 import type { createAppStore, AppSpace } from "../store";
 import { ActionButton, IconButton, LightToast } from "./Controls";
+import { isCustomDecision, type DecisionProviderId } from "../runtime/decision-catalog";
 import { DecisionModelSettings } from "./DecisionModelSettings";
 import { ModelsSpaceView } from "./ModelsSpaceView";
 import { VoiceServiceBar, VoiceSpaceView } from "./VoiceSpaceView";
@@ -22,7 +23,8 @@ export function ManagementShell(props: {
   const insets = safeAreaInsets();
   const leftInset = () => insets().left + (props.cutoutInsets?.left ?? 0);
   const rightInset = () => insets().right + (props.cutoutInsets?.right ?? 0);
-  const selectedDecision = signal<import("../runtime/decision-providers").DecisionProviderId | null>(null);
+  const selectedDecision = signal<DecisionProviderId | null>(null);
+  const lastCustomDecision = signal<DecisionProviderId | null>(null);
   const decisionProvider = () => selectedDecision() ?? props.store.decisionSettings()?.active ?? "jev";
   const selectedBrandId = signal<LlmBrandId>("openai");
   const homeModeTab = signal<"direct_miot" | "external_ha" | "simulation">(
@@ -194,12 +196,18 @@ export function ManagementShell(props: {
 
       <If when={props.store.activeSpace() === "decisions"}>
         <View class="flex-row items-center gap-2">
-          <Each of={props.store.decisionSettings()?.profiles ?? []} key={profile => profile.id}>
+          <Each of={props.store.decisionSettings()?.profiles.filter(p => !isCustomDecision(p.id)) ?? []} key={profile => profile.id}>
             {profile => <ActionButton compact={true} label={profile().label}
               testID={`decision-provider-${profile().id}`}
               kind={decisionProvider() === profile().id ? "primary" : "quiet"}
               onPress={() => selectedDecision.set(profile().id)} />}
           </Each>
+          <ActionButton compact={true} label={t("decisionCustom")} testID="decision-provider-custom"
+            kind={isCustomDecision(decisionProvider()) ? "primary" : "quiet"}
+            onPress={() => {
+              const active = props.store.decisionSettings()?.active;
+              selectedDecision.set(lastCustomDecision() ?? (active && isCustomDecision(active) ? active : "openrouter"));
+            }} />
         </View>
       </If>
       <If when={props.store.activeSpace() === "plugins"}>
@@ -408,7 +416,7 @@ export function ManagementShell(props: {
         />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "decisions"}>
-        <DecisionModelSettings store={props.store} provider={decisionProvider()} />
+        <DecisionModelSettings store={props.store} provider={decisionProvider()} onSelect={id => { lastCustomDecision.set(id); selectedDecision.set(id); }} />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "voice"}>
         <VoiceSpaceView store={props.store} />

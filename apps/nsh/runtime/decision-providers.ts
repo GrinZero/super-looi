@@ -1,14 +1,9 @@
 import type { DecisionAnswer, DecisionRequest, DecisionResult } from "./decision.js";
 import { PluginKernelError } from "./plugins/errors.js";
 
-export const decisionProviders = {
-  jev: { label: "TypeSafe · Jev", endpoint: "https://api.typesafe.ai/v1/systemone", model: "jev-latest" },
-  openai: { label: "OpenAI", endpoint: "https://api.openai.com/v1/decisions", model: "gpt-6-luna" },
-  google: { label: "Google", endpoint: "https://generativelanguage.googleapis.com/v1beta/decisions", model: "gemini-decision-1" },
-} as const;
-export type DecisionProviderId = keyof typeof decisionProviders;
+import type { DecisionProtocol } from "./decision-catalog.js";
 
-export function decisionPayload(provider: DecisionProviderId, model: string, request: DecisionRequest) {
+export function decisionPayload(provider: DecisionProtocol, model: string, request: DecisionRequest) {
   const { questions, state } = request;
   if (provider === "jev") return { model, state, questions };
   const input = typeof state === "string" ? state : JSON.stringify(state);
@@ -49,7 +44,7 @@ type OpenAiAnswer = { name: string } & (
 
 function openAiAnswer(answer: OpenAiAnswer): DecisionAnswer {
   if (answer.type === "refusal") throw new PluginKernelError({
-    stage: "decision.response", code: "refusal", reason: `OpenAI declined question "${answer.name}"`,
+    stage: "decision.response", code: "refusal", reason: `Decision service declined question "${answer.name}"`,
   });
   if (answer.type === "predicate") return { type: "noul", noul: answer.probability };
   const probabilities = Object.fromEntries(answer.probabilities.map(p => [p.value, p.probability]));
@@ -58,7 +53,7 @@ function openAiAnswer(answer: OpenAiAnswer): DecisionAnswer {
   return { type: "score", score: answer.score, confidence: answer.confidence, probabilities, legend };
 }
 
-export function decisionResponse(provider: DecisionProviderId, model: string, body: unknown): DecisionResult {
+export function decisionResponse(provider: DecisionProtocol, model: string, body: unknown): DecisionResult {
   if (provider === "openai") {
     const data = body as { model: string; answers: OpenAiAnswer[] };
     return { model: data.model, answers: Object.fromEntries(data.answers.map(answer => [answer.name, openAiAnswer(answer)])) };

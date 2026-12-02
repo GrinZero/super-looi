@@ -979,5 +979,49 @@ test("decision providers keep legacy Jev settings and translate native Decisions
   } })).answers.priority, sparseScore);
   models.save({ ...jev, provider: "jev", apiKey: "" });
   assert.equal(models.snapshot().active, "jev");
-  assert.ok(models.snapshot().profiles.every(profile => profile.hasKey));
+  assert.deepEqual(models.snapshot().profiles.filter(profile => profile.hasKey).map(profile => profile.id), ["jev", "openai", "google"]);
+});
+
+test("gateway presets and a manual endpoint select independent credentials and wire protocols", async t => {
+  const { DecisionModels } = await import("../runtime/decision.js");
+  let record = "";
+  const vault = { get: () => record, set: (_: string, value: string) => { record = value; }, remove: () => {} };
+  const settings = new DecisionModels(vault);
+  const profiles = settings.snapshot().profiles;
+  const request = { state: "ready", questions: { check: { type: "noul" as const, instructions: "Ready?" } } };
+  let expectedUrl = "", expectedKey = "", expectedModel = "";
+  let protocol: "jev" | "openai" | "google" = "jev";
+  const network = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, expectedUrl);
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, expectedModel);
+    assert.equal(protocol === "google" ? init.headers["x-goog-api-key"] : init.headers.Authorization,
+      protocol === "google" ? expectedKey : "Bearer " + expectedKey);
+    const answers = { check: { type: "noul", noul: 0.9 } };
+    if (protocol === "openai") {
+      assert.deepEqual(body.questions, [{ name: "check", type: "predicate", instructions: "Ready?" }]);
+      return Response.json({ model: body.model, answers: [{ name: "check", type: "predicate", probability: 0.9 }] });
+    }
+    assert.deepEqual(body.questions, request.questions);
+    assert.equal(body[protocol === "jev" ? "state" : "input"], "ready");
+    return Response.json({ model: body.model, answers });
+  });
+  for (const id of ["openrouter", "vercel", "custom", "openrouter"] as const) {
+    const profile = profiles.find(item => item.id === id)!;
+    protocol = id === "custom" ? "google" : profile.protocol;
+    expectedUrl = profile.endpoint || "https://custom.example/decide";
+    expectedModel = profile.model || "custom-model";
+    expectedKey = id + "-key";
+    const configured = settings.snapshot().profiles.find(item => item.id === id)!.hasKey;
+    settings.save({ provider: id, protocol, endpoint: expectedUrl, model: expectedModel, apiKey: configured ? "" : expectedKey });
+    const restored = new DecisionModels(vault);
+    assert.equal(restored.snapshot().active, id);
+    assert.equal((await restored.decide(request)).answers.check.type, "noul");
+  }
+  network.mock.mockImplementation(async () => Response.json({ model: expectedModel, answers: { check: { type: "refusal" } } }));
+  await assert.rejects(settings.decide(request), { stage: "decision.response", code: "refusal" });
+  network.mock.mockImplementation(async () => Response.json({ model: expectedModel, answers: { check: { type: "choice", choice: "go" } } }));
+  await assert.rejects(settings.decide({ state: "ready", questions: {
+    check: { type: "choice", instructions: "Next?", criteria: { go: "Ready", wait: "Pending" } },
+  } }), { stage: "decision.response", code: "ERR_DECISION_INCOMPLETE_ANSWER" });
 });
