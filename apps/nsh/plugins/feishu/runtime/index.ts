@@ -32,7 +32,9 @@ import type {
   FeishuVoiceAlertConfig,
 } from "../contracts.js";
 import { FEISHU_CONNECTOR_SERVICE_ID, FEISHU_PLUGIN_ID, feishuManifest } from "../manifest.js";
-import { FeishuClient, type FeishuBotInfo } from "./client.js";
+import { feishuAppPermission, feishuPermissionRequest } from "./permissions.js";
+import type { PluginPermissionRequest } from "../../../runtime/plugins/shared-types.js";
+import { FeishuClient, resolveFeishuBaseUrl, type FeishuBotInfo } from "./client.js";
 import {
   buildMarkdownCardContent,
   chatIdToSessionId,
@@ -246,6 +248,7 @@ export function feishuDefinition(
 }
 
 export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPluginState> {
+  private readonly permissionStages = new Set<string>();
   private readonly now: () => number;
   private readonly skillPath: string;
   private activeBotTurn?: { sessionId: string; message: ParsedInboundFeishuMessage };
@@ -338,6 +341,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             }));
             return;
           }
+          this.clearPermissionPrompts();
           const previousAppId = this.readAppId();
           if (previousAppId) await (this.options.syncCli ?? syncFeishuCli)("clear");
           const appChanged = Boolean(previousAppId && previousAppId !== appId);
@@ -495,6 +499,48 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     }));
   }
 
+  readonly guestCommand = {
+    executable: "lark-cli",
+    onResult: (command: string, error?: Record<string, unknown>) => {
+      const stage = `feishu.cli.${command}`;
+      if (!error) {
+        this.reportPermission(stage);
+        return;
+      }
+      const code = typeof error.code === "number" ? error.code : undefined;
+      const msg = typeof error.message === "string" ? error.message : undefined;
+      const scopes: string[] = Array.isArray(error.missing_scopes)
+        ? error.missing_scopes.filter((item): item is string => typeof item === "string" && item.length > 0)
+        : [];
+      const appId = this.readAppId();
+      const baseUrl = resolveFeishuBaseUrl(readStoredDomain(this.ctx.storage));
+      const missingBotScopes = error.subtype === "missing_scope" && error.identity === "bot" && scopes.length > 0;
+      const request = missingBotScopes
+        ? feishuAppPermission(appId, baseUrl, stage, [...new Set(scopes)].sort(), msg)
+        : feishuPermissionRequest(appId, baseUrl, stage, {
+          code, msg, data: { challenge_url: error.challenge_url }, error: { permission_violations: scopes.map(subject => ({ subject })) },
+        });
+      if (request) {
+        this.ctx.setLastError({ stage, code: code ?? String(error.subtype), reason: msg || stage });
+        this.reportPermission(stage, request);
+      }
+    },
+  };
+
+  private reportPermission(operation: string, request?: PluginPermissionRequest): void {
+    if (this.stopped || !this.ctx.scope.active) return;
+    if (request) this.permissionStages.add(operation);
+    else if (!this.permissionStages.delete(operation)) return;
+    this.ctx.publish({ type: "permission_changed", pluginId: FEISHU_PLUGIN_ID, operation, request });
+  }
+
+  private clearPermissionPrompts(): void {
+    for (const operation of this.permissionStages) {
+      this.ctx.publish({ type: "permission_changed", pluginId: FEISHU_PLUGIN_ID, operation });
+    }
+    this.permissionStages.clear();
+  }
+
   private createClient(appId: string, appSecret: string, domain: FeishuDomain): FeishuClient {
     return new FeishuClient({
       appId,
@@ -502,6 +548,10 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       domain,
       fetcher: this.options.fetcher,
       now: this.now,
+      onPermission: (operation, request) => {
+        if (this.stopped || !this.ctx.scope.active || appId !== this.readAppId() || domain !== readStoredDomain(this.ctx.storage)) return;
+        this.reportPermission(operation, request);
+      },
     });
   }
 
@@ -1055,6 +1105,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
 
   async stop(reason: "disabled" | "dependency_lost" | "app_shutdown"): Promise<void> {
     this.stopped = true;
+    this.clearPermissionPrompts();
     this.connectEpoch += 1;
     this.registrationRunner.cancel(false);
     for (const controller of this.activeAbortControllers) {
@@ -1418,6 +1469,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             });
           }
 
+          this.clearPermissionPrompts();
           const previousAppId = this.readAppId();
           if (previousAppId) await (this.options.syncCli ?? syncFeishuCli)("clear");
           const appChanged = Boolean(previousAppId && previousAppId !== appId);
@@ -1465,6 +1517,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       }
 
       case "clear_credentials": {
+        this.clearPermissionPrompts();
         this.registrationRunner.cancel(false);
         this.connectEpoch += 1;
         return this.enqueueLifecycle(async () => {
@@ -1502,6 +1555,20 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             registration: undefined,
           }));
         });
+      }
+
+      case "check_group_message_permission": {
+        const stage = "feishu.permissions.group_messages";
+        try {
+          await this.requireConfiguredClient(stage).checkGroupMessagePermission();
+        } catch (error) {
+          this.ctx.setLastError(extractPluginFailure(error, stage, "ERR_FEISHU_PERMISSION_CHECK"));
+          throw error;
+        }
+        if (this.ctx.getLastError()?.stage === stage || this.ctx.getLastError()?.stage === "feishu.api.read_app_scopes") {
+          this.ctx.setLastError(undefined);
+        }
+        return this.ctx.getState();
       }
 
       case "test_connection": {

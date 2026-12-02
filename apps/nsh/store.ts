@@ -1,3 +1,4 @@
+import { updatePermissionPrompts, type PendingPluginPermission } from "./runtime/plugins/permission-prompts";
 import { preparePluginUi } from "./ui/plugins/registry";
 import mossPreviewInputUrl from "./assets/moss-preview-greeting.pcm?url";
 import { VideoAccount, type XiaomiVideoLoginState, type XiaomiVideoAuthState } from "./runtime/video-account";
@@ -503,6 +504,7 @@ export function createAppStore() {
   const configuration = signal({ baseUrl: "", model: "", hasKey: false });
   const activeSpace = signal<AppSpace>("face");
   const plugins = signal<PluginSnapshot[]>([]);
+  const permissionPrompts = signal<PendingPluginPermission[]>([]);
   const activeStage = signal<{
     pluginId: string;
     revision?: number;
@@ -573,6 +575,8 @@ export function createAppStore() {
           ? `[stage=${stage}${code !== undefined ? ` code=${code}` : ""}] ${msg}`
           : msg;
         setPluginUiError(id, formatted);
+        if (stage) permissionPrompts.update(items => items.map(item =>
+          item.pluginId === id && item.operations.includes(stage) ? { ...item, dismissed: false } : item));
       }
       return undefined;
     } finally {
@@ -1381,7 +1385,13 @@ export function createAppStore() {
       resumableStage.set(opened.plugins.resumableStage());
       unsubscribePlugins = opened.plugins.subscribe(event => {
         if (!alive) return;
+        if (event.type === "permission_changed") {
+          permissionPrompts.update(items => updatePermissionPrompts(items, event));
+        }
         if (event.type === "state_changed") {
+          if (!event.snapshot.enabled || event.snapshot.installed === false) {
+            permissionPrompts.update(items => items.filter(item => item.pluginId !== event.pluginId));
+          }
           plugins.update(current => {
             const idx = current.findIndex(item => item.id === event.pluginId);
             if (idx < 0) return [...current, event.snapshot];
@@ -1848,6 +1858,12 @@ export function createAppStore() {
 
   const api = {
     plugins: () => plugins(),
+    permissionPrompts,
+    activePermissionPrompt: () => lifecycle() === "active" ? permissionPrompts().find(item => !item.dismissed) : undefined,
+    setPermissionDismissed(pluginId: string, key: string, dismissed: boolean) {
+      permissionPrompts.update(items => items.map(item =>
+        item.pluginId === pluginId && item.key === key ? { ...item, dismissed } : item));
+    },
     activeStage: () => activeStage(),
     resumableStage: () => resumableStage(),
     registerStageBackInterceptor(fn: (() => boolean) | null) {

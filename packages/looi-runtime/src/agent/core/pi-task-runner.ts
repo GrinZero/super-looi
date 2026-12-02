@@ -557,6 +557,7 @@ export class PiTaskRunner {
             killShells: this.killShells,
             isStopped: () => this.stopped,
             onShellOutput: options.onShellOutput,
+            onShellExit: config.onShellExit,
             askUserQuestion: (requestId, questions, signal) =>
               this.waitForInteraction(
                 "question",

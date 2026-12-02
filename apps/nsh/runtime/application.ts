@@ -231,6 +231,7 @@ export class MobileRuntime {
             void this.schedule.reconcileDueRules().catch(() => {});
           }
         },
+        onShellExit: (command, code, stderr) => this.plugins.reportGuestCommand(command, code, this.redactSecrets(stderr)),
         onTaskPersisted: (task) => this.schedule.handlePersistedTask(task),
         onForegroundTurnSucceeded: (input) =>
           this.schedule.observeForegroundTurn(input),

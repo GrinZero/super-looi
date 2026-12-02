@@ -338,6 +338,10 @@ export class PluginController {
     return this.host.ai.assembleTurn({ channel: "voice", userText: text });
   }
 
+  reportGuestCommand(command: string, exitCode: number | null, stderr: string) {
+    this.host.reportGuestCommand(command, exitCode, stderr);
+  }
+
   subscribe(listener: (event: PluginEvent) => void) {
     return this.host.subscribe(listener);
   }

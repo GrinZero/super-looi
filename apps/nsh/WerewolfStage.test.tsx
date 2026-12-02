@@ -91,9 +91,10 @@ test("encodeQrMatrix produces ISO/IEC 18004 compliant finder patterns, separator
   expect(v9Matrix.length).toBe(53);
   assertFinderPatternAt(v9Matrix, 53 - 7, 0);
 
+  expect(encodeQrMatrix("x".repeat(300)).length).toBe(61);
   let oversizeErr: unknown = null;
   try {
-    encodeQrMatrix("x".repeat(231));
+    encodeQrMatrix("x".repeat(2954));
   } catch (error) {
     oversizeErr = error;
   }

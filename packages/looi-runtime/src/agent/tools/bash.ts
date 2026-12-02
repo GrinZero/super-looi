@@ -32,6 +32,7 @@ export function createBashTool(
     | "pendingShell"
     | "killShells"
     | "isStopped"
+    | "onShellExit"
     | "onShellOutput"
   >,
 ): ReturnType<typeof createPiBashTool> & { defaultActive: false } {
@@ -157,6 +158,11 @@ export function createBashTool(
                   stderr,
                 });
 
+                try {
+                  host.onShellExit?.(command, code, stderr);
+                } catch (error) {
+                  console.error("Shell result notification failed", error);
+                }
                 host.artifacts.scanRecentTopLevel();
 
                 child.stdout?.removeAllListeners();

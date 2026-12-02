@@ -248,6 +248,7 @@ export class AgentRuntime {
       stateDirectory,
       workspaceRoot,
       redactSecrets: this.options.redactSecrets,
+      onShellExit: this.options.onShellExit,
       taskPersistence: {
         load: this.options.storage.tasks.load,
         save: (task) => {

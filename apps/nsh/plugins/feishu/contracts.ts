@@ -107,6 +107,7 @@ export interface FeishuPluginState {
 }
 
 export type FeishuPluginCommand =
+  | { type: "check_group_message_permission" }
   | {
       type: "begin_registration";
       domain: FeishuDomain;

@@ -59,7 +59,7 @@ export interface PluginServiceDependency {
   readonly optional?: boolean;
 }
 
-export const HOST_PLUGIN_API_VERSION = 3;
+export const HOST_PLUGIN_API_VERSION = 4;
 
 export interface PluginManifest {
   readonly id: string;
@@ -192,7 +192,19 @@ export interface PluginSnapshot<TState = Record<string, unknown>> {
   stagePresentation?: PluginStagePresentation;
 }
 
+/** Cross-device recovery provided by the plugin that owns the identity and URL. */
+export interface PluginPermissionRequest {
+  key: string;
+  actor: "user" | "admin";
+  title: LocalizedText;
+  description: LocalizedText;
+  scopes: string[];
+  url: string;
+  copyText: LocalizedText;
+}
+
 export type PluginEvent =
+  | { type: "permission_changed"; pluginId: string; operation: string; request?: PluginPermissionRequest }
   | { type: "state_changed"; pluginId: string; snapshot: PluginSnapshot<any> }
   | { type: "auth_challenge"; pluginId: string; sessionId: string; url: string }
   | { type: "execution_output"; pluginId: string; callId: string; stream: "stdout" | "stderr"; text: string }

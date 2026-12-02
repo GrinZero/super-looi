@@ -71,6 +71,7 @@ interface ManagedPluginEntry {
   lifecycle: PluginLifecycleState;
   state: Record<string, unknown>;
   auth?: PluginAuthSnapshot;
+  permissions?: Map<string, Extract<PluginEvent, { type: "permission_changed" }>>;
   lastExecution?: CliReceipt;
   lastError?: PluginFailure;
   scope?: EffectScope;
@@ -634,7 +635,17 @@ export class PluginHost {
         entry.lastError = structuredClone(failure);
         this.publishSnapshot(entry);
       },
-      publish: (event) => this.emit(event),
+      publish: (event) => {
+        if (!scope.active) return;
+        if (event.type === "permission_changed") {
+          const update = { ...event, pluginId: manifest.id };
+          if (update.request) (entry.permissions ??= new Map()).set(update.operation, structuredClone(update));
+          else entry.permissions?.delete(update.operation);
+          this.emit(update);
+          return;
+        }
+        this.emit(event);
+      },
       face: this.drivers.createFaceCapability?.(manifest, scope),
       body: this.drivers.createBodyCapability?.(manifest, scope),
       vision: this.drivers.createVisionCapability?.(manifest, scope),
@@ -645,6 +656,13 @@ export class PluginHost {
       ai: this.ai.createScopedCapability(manifest, scope),
       stage: this.stage.createScopedCapability(manifest, scope),
     };
+
+    scope.onDispose(() => {
+      for (const operation of entry.permissions?.keys() ?? []) {
+        this.emit({ type: "permission_changed", pluginId: manifest.id, operation });
+      }
+      entry.permissions = undefined;
+    });
 
     try {
       entry.runtime = entry.definition.create(context);
@@ -738,8 +756,36 @@ export class PluginHost {
     return this.buildSnapshot(this.requireEntry(id));
   }
 
+  reportGuestCommand(command: string, exitCode: number | null, stderr: string): void {
+    // Only direct CLI invocations can attribute a shell result to one plugin.
+    const invocation = /^\s*(?:\/usr\/local\/bin\/)?([\w-]+)\s+([\w-]+)\s+([+\w-]+)(?:\s|$)/.exec(command);
+    if (!invocation) return;
+    for (const entry of this.entries.values()) {
+      const cli = entry.runtime?.guestCommand;
+      if (!entry.enabled || !entry.scope?.active || !cli || cli.executable !== invocation[1]) continue;
+      const operation = invocation[2] + "." + invocation[3];
+      if (stderr.trim()) {
+        const json = stderr.slice(stderr.indexOf("{")).trim();
+        let envelope;
+        try {
+          envelope = JSON.parse(json);
+        } catch { /* Commands may also emit plain-text diagnostics. */ }
+        if (envelope?.ok === false && (envelope.error?.type === "authorization" || envelope.error?.subtype === "challenge_required")) {
+          cli.onResult(operation, envelope.error);
+          return;
+        }
+      }
+      if (exitCode === 0 && !/[|;&\n]/.test(command) && !/(?:^|\s)--(?:dry-run|help)(?:\s|$)/.test(command)) cli.onResult(operation);
+    }
+  }
+
   subscribe(listener: (event: PluginEvent) => void): () => void {
     this.listeners.add(listener);
+    for (const entry of this.entries.values()) {
+      if (entry.enabled && entry.scope?.active) {
+        for (const update of entry.permissions?.values() ?? []) listener(structuredClone(update));
+      }
+    }
     return () => {
       this.listeners.delete(listener);
     };

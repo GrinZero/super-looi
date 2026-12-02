@@ -1,3 +1,5 @@
+import { feishuAppPermission, feishuPermissionRequest } from "./permissions.js";
+import type { PluginPermissionRequest } from "../../../runtime/plugins/shared-types.js";
 import { PluginKernelError } from "../../../runtime/plugins/errors.js";
 import type { FeishuChatSummary, FeishuDomain, FeishuReceiveIdType } from "../contracts.js";
 
@@ -16,6 +18,7 @@ export interface FeishuClientConfig {
   domain: FeishuDomain;
   fetcher?: typeof fetch;
   now?: () => number;
+  onPermission?: (stage: string, request?: PluginPermissionRequest) => void;
 }
 
 export interface FeishuWsClientConfig {
@@ -145,7 +148,7 @@ export class FeishuClient {
   private tokenVersion = 0;
   private tokenInFlight?: { version: number; promise: Promise<string> };
 
-  constructor(config: FeishuClientConfig) {
+  constructor(private readonly config: FeishuClientConfig) {
     this.appId = config.appId.trim();
     this.appSecret = config.appSecret;
     this.domain = config.domain;
@@ -210,6 +213,15 @@ export class FeishuClient {
     }
   }
 
+  private observePermission(stage: string, ok: boolean, envelope: { code?: number; msg?: string; error?: unknown; data?: unknown }) {
+    if (!this.config.onPermission) return;
+    if (ok && !envelope.code) this.config.onPermission(stage);
+    else {
+      const request = feishuPermissionRequest(this.appId, this.baseUrl, stage, { ...envelope, msg: envelope.msg && this.redact(envelope.msg) });
+      if (request) this.config.onPermission(stage, request);
+    }
+  }
+
   private async parseJsonEnvelope<T>(
     stage: string,
     response: Response,
@@ -243,6 +255,7 @@ export class FeishuClient {
       );
     }
 
+    this.observePermission(stage, response.ok, parsed);
     return parsed as { code?: number; msg?: string; data?: T; [key: string]: unknown };
   }
 
@@ -428,6 +441,26 @@ export class FeishuClient {
       serviceId,
       clientConfig: envelope.data?.ClientConfig ?? {},
     };
+  }
+
+  async checkGroupMessagePermission(): Promise<void> {
+    const stage = "feishu.permissions.group_messages";
+    const result = await this.requestAuthedJson<{
+      data?: { app?: { scopes?: { scope: string; token_types?: string[] }[] } };
+    }>("feishu.api.read_app_scopes", "GET", `/open-apis/application/v6/applications/${encodeURIComponent(this.appId)}?lang=zh_cn`);
+    const scopes = result.data?.app?.scopes;
+    if (!Array.isArray(scopes)) {
+      throw this.makeError(stage, "ERR_FEISHU_SCOPE_LIST_UNAVAILABLE", "Feishu did not return data.app.scopes");
+    }
+    if (scopes.some(item => ["im:message.group_msg", "im:message.group_msg:readonly"].includes(item.scope)
+      && (item.token_types == null || item.token_types.includes("tenant")))) {
+      this.observePermission(stage, true, {});
+      return;
+    }
+    const reason = "当前应用的已开通权限中缺少获取群组中所有消息的权限";
+    const request = feishuAppPermission(this.appId, this.baseUrl, stage, ["im:message.group_msg"]);
+    this.config.onPermission?.(stage, request);
+    throw this.makeError(stage, "ERR_FEISHU_GROUP_SCOPE_MISSING", reason);
   }
 
   async getBotInfo(): Promise<FeishuBotInfo> {
@@ -773,6 +806,7 @@ export class FeishuClient {
         if (rawText) {
           try {
             const parsed = JSON.parse(rawText) as { code?: number; msg?: string };
+            this.observePermission(stage, false, parsed);
             if (typeof parsed.code === "number") code = parsed.code;
             if (typeof parsed.msg === "string" && parsed.msg) reason = parsed.msg;
           } catch {
@@ -793,6 +827,7 @@ export class FeishuClient {
         const rawText = await response.text();
         try {
           const parsed = JSON.parse(rawText) as { code?: number; msg?: string };
+          this.observePermission(stage, true, parsed);
           if (typeof parsed.code === "number" && parsed.code !== 0) {
             if (attempt === 0 && TOKEN_INVALID_CODES.has(parsed.code)) {
               this.cachedToken = undefined;
@@ -816,6 +851,7 @@ export class FeishuClient {
       }
 
       const buffer = await response.arrayBuffer();
+      this.observePermission(stage, true, {});
       const fileName = extractFilenameFromDisposition(response.headers.get("content-disposition"));
       return {
         bytes: new Uint8Array(buffer),

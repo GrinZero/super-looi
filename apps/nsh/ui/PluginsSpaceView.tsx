@@ -353,6 +353,10 @@ function PluginDetailPane(props: {
           </View>
         </If>
 
+        <Each of={props.store.permissionPrompts().filter(item => item.pluginId === props.pluginId && item.dismissed)} key={item => item.key}>
+          {(item) => <ActionButton compact label={item().title[locale()]}
+            onPress={() => props.store.setPermissionDismissed(item().pluginId, item().key, false)} />}
+        </Each>
         <If when={showHostStageCrashBanner()}>
           <View
             testID="plugin-stage-crash-banner"

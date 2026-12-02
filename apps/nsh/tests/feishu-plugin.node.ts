@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { updatePermissionPrompts } from "../runtime/plugins/permission-prompts.js";
+import type { PluginEvent } from "../runtime/plugins/shared-types.js";
 import { feishuDefinition } from "../plugins/feishu/runtime/index.js";
 import { FeishuClient, buildMultipartBody } from "../plugins/feishu/runtime/client.js";
 import {
@@ -1407,6 +1409,35 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
     overrideResponse = undefined;
   });
 
+  await t.test("keeps confirmed scope failures for the homepage and clears them after a successful retry", async () => {
+    const cmd = "lark-cli im +chat-messages-list --as bot";
+    const source = JSON.stringify({ ok: false, error: { type: "authorization", code: 99991672,
+      message: "Access denied", missing_scopes: ["im:message.group_msg"] } });
+    host.reportGuestCommand(cmd, 3, source);
+    const events: Extract<PluginEvent, { type: "permission_changed" }>[] = [];
+    const off = host.subscribe(event => {
+      if (event.type === "permission_changed" && event.operation === "feishu.cli.im.+chat-messages-list") events.push(event);
+    });
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.request?.actor, "admin");
+    assert.match(events[0]!.request!.copyText["zh-CN"], /im:message.group_msg/);
+    assert.equal(new URL(events[0]!.request!.url).hostname, "open.feishu.cn");
+    const initial = updatePermissionPrompts([], events[0]!);
+    const dismissed = initial.map(item => ({ ...item, dismissed: true }));
+    assert.deepEqual(updatePermissionPrompts(dismissed, events[0]!), dismissed);
+    host.reportGuestCommand(cmd + " --dry-run", 0, "");
+    assert.equal(events.length, 1);
+    host.reportGuestCommand(cmd, 0, "");
+    assert.deepEqual(updatePermissionPrompts(dismissed, events[1]!), []);
+    host.reportGuestCommand(cmd, 3, JSON.stringify({ ok: false, error: {
+      type: "authorization", subtype: "missing_scope", identity: "bot",
+      missing_scopes: ["im:message.group_msg"], message: "Missing bot scope",
+    } }));
+    assert.deepEqual(events[2]?.request?.scopes, ["im:message.group_msg"]);
+    assert.equal(events[2]?.request?.actor, "admin");
+    off();
+  });
+
   const clearedState = await host.sendCommand("feishu", { type: "clear_credentials" });
   assert.equal(cliOperations.at(-1)?.operation, "clear");
   assert.equal((clearedState as any).connectionState, "unconfigured");
@@ -2286,4 +2317,20 @@ test("FeishuPlugin self-test send targets installerOpenId or recent p2p, populat
     receiveId: "oc_dm_from_user",
     text: "custom ping",
   });
+});
+
+
+test("group permission checks distinguish unavailable scope data from an ungranted tenant scope", async () => {
+  let app: Record<string, unknown> = {};
+  const client = new FeishuClient({ appId: "cli_test", appSecret: "secret", domain: "lark",
+    fetcher: async input => Response.json(String(input).includes("tenant_access_token")
+      ? { code: 0, tenant_access_token: "token", expire: 7200 } : { code: 0, data: { app } }),
+  });
+  await assert.rejects(client.checkGroupMessagePermission(), { code: "ERR_FEISHU_SCOPE_LIST_UNAVAILABLE" });
+  for (const token_types of [[], ["user"]]) {
+    app = { scopes: [{ scope: "im:message.group_msg", token_types }] };
+    await assert.rejects(client.checkGroupMessagePermission(), { code: "ERR_FEISHU_GROUP_SCOPE_MISSING" });
+  }
+  app = { scopes: [{ scope: "im:message.group_msg", token_types: ["tenant"] }] };
+  await client.checkGroupMessagePermission();
 });

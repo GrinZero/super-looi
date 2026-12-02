@@ -24,6 +24,7 @@ export interface WorkspaceToolsHost {
   pendingShell: Set<string>;
   killShells: Set<() => void>;
   isStopped: () => boolean;
+  onShellExit?: (command: string, exitCode: number | null, stderr: string) => void;
   onShellOutput?: AgentRunOptions["onShellOutput"];
   askUserQuestion: (
     requestId: string,

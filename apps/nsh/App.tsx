@@ -5,6 +5,7 @@ import { createAppStore } from "./store";
 import { ActionButton, Panel, TextField } from "./ui/Controls";
 import { developmentHost } from "./generated/looi-runtime.js";
 import { DeveloperToolsView } from "./ui/DeveloperToolsView";
+import { PluginPermissionPanel } from "./ui/PluginPermissionPanel";
 import { ManagementShell } from "./ui/ManagementShell";
 import { RetainedPage } from "./ui/RetainedPage";
 import { MorphableStage } from "./ui/stage/MorphableStage";
@@ -174,6 +175,14 @@ function App() {
           onOpenRegistry={() => debugPage.set("registry")} onBack={backFromDebug} />
       </If>
 
+      <PluginPermissionPanel
+        request={store.interaction() || responseOpen() ? undefined : store.activePermissionPrompt()}
+        locale={store.effectiveLocale()}
+        onClose={() => {
+          const prompt = store.activePermissionPrompt();
+          if (prompt) store.setPermissionDismissed(prompt.pluginId, prompt.key, true);
+        }}
+      />
       {/* Global View Response Modal */}
       <Panel
         open={responseOpen()}

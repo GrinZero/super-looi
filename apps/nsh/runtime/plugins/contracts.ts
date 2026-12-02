@@ -410,6 +410,10 @@ export interface PluginContext<TState = Record<string, unknown>> {
 
 export interface PluginRuntime<TCommand = unknown, TResult = unknown> {
   start(): Promise<void>;
+  readonly guestCommand?: {
+    readonly executable: string;
+    onResult(operation: string, error?: Record<string, unknown>): void;
+  };
   stop?(reason: "disabled" | "dependency_lost" | "app_shutdown"): Promise<void>;
   configure?(values: Record<string, string>): Promise<void>;
   handleCommand?(command: TCommand): Promise<TResult>;

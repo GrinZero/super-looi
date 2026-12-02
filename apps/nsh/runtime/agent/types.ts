@@ -172,6 +172,7 @@ export interface AgentRuntimeOptions {
   };
   approvalRequiredTools?: readonly string[];
   evaluateUserTurn?: (text: string) => Promise<AgentUserTurnGuardResult | undefined>;
+  onShellExit?: PiExecutorConfig["onShellExit"];
   beforeToolCall?: PiExecutorConfig["beforeToolCall"];
   assembleTurnContext?: PiExecutorConfig["assembleTurnContext"];
   beforeExecutorClose?: () => Promise<void>;

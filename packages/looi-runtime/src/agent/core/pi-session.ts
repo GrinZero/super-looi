@@ -29,6 +29,7 @@ export interface PiSessionConfig extends ModelStreamConfig {
     commandTimeoutMs: number;
     scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
   }) => { tools: AgentTool<any>[]; skillPaths?: readonly string[] };
+  onShellExit?: (command: string, exitCode: number | null, stderr: string) => void;
   beforeToolCall?: (context: {
     callId: string;
     toolName: string;

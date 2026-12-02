@@ -315,6 +315,18 @@ export function FeishuSettingsView(props: {
                 />
 
                 <ActionButton
+                  testID="feishu-group-permission"
+                  compact
+                  label={props.ctx.locale() === "zh-CN" ? "检查群消息权限" : "Check group access"}
+                  disabled={busy() || !enabled() || !configured()}
+                  onPress={() => {
+                    void props.ctx.sendCommand({ type: "check_group_message_permission" }).then(result => {
+                      if (result && !props.ctx.uiError()) props.ctx.notify(props.ctx.locale() === "zh-CN"
+                        ? "群消息读取权限已开通" : "Group message access is enabled");
+                    });
+                  }}
+                />
+                <ActionButton
                   testID="feishu-reconnect"
                   compact
                   label={t("feishuReconnect")}
