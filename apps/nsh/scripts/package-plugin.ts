@@ -4,6 +4,9 @@ import { createHash } from "node:crypto";
 import {
   cpSync,
   mkdirSync,
+  copyFileSync,
+  existsSync,
+  renameSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -79,12 +82,15 @@ try {
         },
       },
     );
+    const digest = createHash("sha256")
+      .update(readFileSync(helper))
+      .digest("hex");
     define["process.env.LOOI_CODEX_HELPER_URL"] = JSON.stringify(
-      `https://github.com/GrinZero/super-looi/releases/download/${tag}/looi-cloud`,
+      process.argv.includes("--development")
+        ? `file:/workspace/.looi-plugin-tools/${digest}`
+        : `https://github.com/GrinZero/super-looi/releases/download/${tag}/looi-cloud`,
     );
-    define["process.env.LOOI_CODEX_HELPER_SHA256"] = JSON.stringify(
-      createHash("sha256").update(readFileSync(helper)).digest("hex"),
-    );
+    define["process.env.LOOI_CODEX_HELPER_SHA256"] = JSON.stringify(digest);
   }
   const runtime = await build({
     stdin: {
@@ -192,22 +198,41 @@ export function createUi(hostTranslations) {
     }),
   );
   const archive = join(out, id + ".nshpkg");
-  execFileSync(
-    nsh,
-    [
-      "publish",
-      join(pkg, "Entry.ts"),
-      "--key",
-      resolve(key),
-      "--cert",
-      resolve(certificate),
-      "--source-map",
-      "none",
-      "-o",
-      archive,
-    ],
-    { stdio: "inherit" },
-  );
+  // Development rebuilds can reuse the signature when the module, identity and metadata match.
+  const cache = join(app, ".nsh/development-plugins/signed");
+  const cacheKey = createHash("sha256")
+    .update(module)
+    .update(readFileSync(join(pkg, "nsh.json")))
+    .update(readFileSync(resolve(certificate)))
+    .update(readFileSync(resolve(rootPublicKey)))
+    .digest("hex");
+  const cached = join(cache, cacheKey + ".nshpkg");
+  if (process.argv.includes("--development") && existsSync(cached)) {
+    copyFileSync(cached, archive);
+  } else {
+    execFileSync(
+      nsh,
+      [
+        "publish",
+        join(pkg, "Entry.ts"),
+        "--key",
+        resolve(key),
+        "--cert",
+        resolve(certificate),
+        "--source-map",
+        "none",
+        "-o",
+        archive,
+      ],
+      { stdio: "inherit" },
+    );
+    if (process.argv.includes("--development")) {
+      mkdirSync(cache, { recursive: true });
+      const temp = join(work, "signed.nshpkg");
+      copyFileSync(archive, temp);
+      renameSync(temp, cached);
+    }
+  }
   execFileSync(nsh, ["verify", archive, "--root", resolve(rootPublicKey)], {
     stdio: "inherit",
   });

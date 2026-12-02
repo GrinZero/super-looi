@@ -123,3 +123,28 @@ test("discovers a new release, keeps the compatible version offline and retains 
   distribution.remove(manifest.id);
   assert.deepEqual(distribution.catalog([]), []);
 });
+
+test("development refresh detects same-version edits only for installed plugins", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "looi-live-plugins-"));
+  const db = new DatabaseSync(":memory:");
+  t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
+  const manifest = (await import("../plugins/werewolf-judge/manifest.js")).default;
+  let digest = "a".repeat(64);
+  const stage = t.mock.fn(async (_digest: string, _tool: boolean) => {});
+  const development = new PluginDistribution(db, {}, undefined, directory, {
+    catalog: async () => ({entries: [{manifest,digest,tools:[]}], errors:[]}), stage
+  });
+  await development.refresh(() => false);
+  assert.deepEqual(development.catalog([]).map(p => [p.id, p.installed]), [[manifest.id, false]]);
+  assert.deepEqual(development.developmentUpdates(), []);
+  assert.deepEqual(await development.download(manifest.id), {digest,version:manifest.version});
+  assert.deepEqual(stage.mock.calls[0]?.arguments,[digest,false]);
+  development.save(manifest, digest);
+  digest = "b".repeat(64);
+  await development.refresh(() => false);
+  assert.deepEqual(development.developmentUpdates().map(entry => entry.digest), [digest]);
+  development.save(manifest, digest);
+  assert.deepEqual(development.developmentUpdates(), []);
+  development.remove(manifest.id);
+  assert.deepEqual(development.developmentUpdates(), []);
+});

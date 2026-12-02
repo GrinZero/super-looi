@@ -22,7 +22,7 @@ import {
   normalizePluginIconName,
   PluginVectorIcon,
 } from "./plugins/PluginVectorIcon";
-import { getPluginUiModule } from "./plugins/registry";
+import { getPluginUiModule, pluginUiRevision } from "./plugins/registry";
 
 function PluginLogo(props: { plugin?: PluginSnapshot; size: number }) {
   const logo = () => getPluginUiModule(props.plugin?.id ?? "")?.logo;
@@ -459,7 +459,7 @@ export function PluginsSpaceView(props: {
 
   const inspectedIds = () => {
     const id = props.store.inspectedPluginId();
-    return id ? [id] : [];
+    return id ? [{ id, revision: pluginUiRevision(id) }] : [];
   };
 
   return (
@@ -654,8 +654,8 @@ export function PluginsSpaceView(props: {
         </View>
       }
     >
-      <Each of={inspectedIds()} key={(id) => id}>
-        {(id) => <PluginDetailPane pluginId={id()} store={props.store} />}
+      <Each of={inspectedIds()} key={(item) => item.id + "/" + item.revision}>
+        {(item) => <PluginDetailPane pluginId={item().id} store={props.store} />}
       </Each>
     </If>
   );

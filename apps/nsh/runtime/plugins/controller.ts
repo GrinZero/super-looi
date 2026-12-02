@@ -3,7 +3,8 @@ import type { UserActionRef } from "@super-looi/contracts";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
 import type { RobotFaceController } from "@super-looi/runtime/face";
 import { visionPersonTrackerDefinition } from "../../plugins/vision-person-tracker/runtime/index.js";
-import { PluginDistribution, type PluginUiLoader } from "./distribution.js";
+import { PluginKernelError, extractPluginFailure } from "./errors.js";
+import { PluginDistribution, type DevelopmentPackages, type PluginUiLoader } from "./distribution.js";
 import type { BodyRuntime } from "../body.js";
 import {
   VisionBroker,
@@ -60,6 +61,7 @@ export class PluginController {
     private readonly options: {
       database: DatabaseSync;
       preparePluginUi?: PluginUiLoader;
+      developmentPackages?: DevelopmentPackages;
       vault?: Vault;
       body: BodyRuntime;
       tracer: LangfuseTracer;
@@ -82,7 +84,7 @@ export class PluginController {
     },
   ) {
     this.distribution = new PluginDistribution(options.database,
-      { tracer: options.tracer, traceContext: options.traceContext }, options.preparePluginUi);
+      { tracer: options.tracer, traceContext: options.traceContext }, options.preparePluginUi, undefined, options.developmentPackages);
     this.host = new PluginHost(
       options.database,
       [visionPersonTrackerDefinition()],
@@ -162,8 +164,35 @@ export class PluginController {
     return this.host.reportStageCrash(id, slot, error);
   }
 
+  get watchesDevelopmentPackages() { return Boolean(this.options.developmentPackages); }
+
+  private refreshing?: Promise<void>;
   refreshCatalog() {
-    return this.distribution.refresh(this.options.isClosed);
+    if (!this.watchesDevelopmentPackages) return this.distribution.refresh(this.options.isClosed);
+    this.refreshing ??= this.distribution.refresh(this.options.isClosed).then(() => {
+      const update = async () => {
+        if (this.options.isClosed()) return;
+        const failures = [...this.distribution.developmentBuildErrors];
+        for (const { manifest } of this.distribution.developmentUpdates()) {
+          if (this.options.isClosed()) return;
+          try {
+            await this.loadPackage(manifest.id);
+          } catch (error) {
+            const failure = extractPluginFailure(error, "plugin.dev.reload");
+            failures.push(`${manifest.id} [${failure.stage} ${failure.code ?? ""}] ${failure.reason}`);
+          } finally {
+            if (!this.options.isClosed()) this.distribution.prune();
+          }
+        }
+        if (failures.length) throw new PluginKernelError({
+          stage: "plugin.dev.reload", code: "ERR_PLUGIN_RELOAD", reason: failures.join("\n"),
+        });
+      };
+      const result = this.packageQueue.then(update);
+      this.packageQueue = result.catch(() => {});
+      return result;
+    }).finally(() => { this.refreshing = undefined; });
+    return this.refreshing;
   }
 
   async restorePackages() {
@@ -181,6 +210,17 @@ export class PluginController {
     this.distribution.prune();
   }
 
+  private async loadPackage(id: string) {
+    const { digest, version } = await this.distribution.download(id);
+    const prepared = await this.distribution.prepare(id, digest);
+    if (prepared.definition.manifest.version !== version) throw new Error(`Package version differs from release ${version}`);
+    if (this.options.isClosed()) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
+    await this.host.installDefinition(prepared.definition, { mounted: () => {
+      this.distribution.save(prepared.definition.manifest, digest);
+      prepared.applyUi?.();
+    } });
+  }
+
   changePackage(id: string, operation: "install" | "uninstall", action: UserActionRef) {
     this.options.assertUiAction(action);
     const run = async () => {
@@ -195,14 +235,7 @@ export class PluginController {
           }
           return;
         }
-        const { digest, version } = await this.distribution.download(id);
-        const prepared = await this.distribution.prepare(id, digest);
-        if (prepared.definition.manifest.version !== version) throw new Error(`Package version differs from release ${version}`);
-        if (this.options.isClosed()) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
-        await this.host.installDefinition(prepared.definition, { mounted: () => {
-          this.distribution.save(prepared.definition.manifest, digest);
-          prepared.applyUi?.();
-        } });
+        await this.loadPackage(id);
       } finally {
         if (!this.options.isClosed()) this.distribution.prune();
       }
@@ -363,6 +396,7 @@ export class PluginController {
 
   async close(): Promise<void> {
     try {
+      await this.packageQueue;
       await this.host.close();
     } finally {
       this.lanRoomBroker.close();

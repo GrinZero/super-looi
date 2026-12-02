@@ -2,6 +2,14 @@
 
 飞书（`feishu`）、Codex（`codex`）和狼人杀（`werewolf-judge`）各自使用插件清单里的版本号。视觉座位追踪随 App 提供。
 
+## 热更新调试插件
+
+在仓库根目录运行 `pnpm dev:ios` 启动 iOS 模拟器开发宿主。Android 真机使用 `pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts dev --target android --device <设备序列号>`。保持开发命令运行，从 App 首页点齿轮 → 插件 → 选中插件 → 安装。
+
+保存 `apps/nsh/plugins/<id>/` 下的运行代码、界面或资源后，终端输出该插件的新签名包摘要。运行中的 App 自动加载已安装插件的新摘要，重新挂载插件界面，并保留安装状态、启停设置和持久化数据。插件自己的内存状态随重新激活而重建。同一版本号可以反复调试。
+
+Android 真机默认通过 ADB 的 USB 端口转发访问开发服务，iPhone 真机通过局域网访问终端打印的地址。多网卡机器可以在仓库根目录的 `.env` 指定 `LOOI_PLUGIN_DEV_HOST`（设备可访问的开发机 IP）和 `LOOI_PLUGIN_DEV_PORT`（默认 38371）。开发服务只提供调试用签名包和工具，插件逻辑、CLI 与账号授权都在设备运行。
+
 ## 签名配置
 
 iOS 和 Android 构建把同一把 Ed25519 根公钥编译进 NSH 引擎。使用固定版本的 NSH CLI 通过 `nsh keygen` 生成根密钥和发行密钥，通过 `nsh certify` 用根密钥为发行公钥签发允许 `com.superlooi.plugin.*` 的证书。

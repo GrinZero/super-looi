@@ -1,5 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { networkInterfaces } from "node:os";
+import { developmentKeys } from "./development-plugins.js";
 import { resolveNsh, revision } from "./resolve-nsh.js";
 import { resolve } from "node:path";
 import { parseEnv } from "node:util";
@@ -32,6 +34,33 @@ const isIos = command.endsWith("-ios") || target === "ios" || target === "ios-si
 const isAndroid = command.endsWith("-android") || target === "android";
 const iosSimulator = isIosSimulatorBuild(command, target, option("--device"));
 process.env.LOOI_PLUGIN_PUBLIC_KEY = (process.env.LOOI_PLUGIN_PUBLIC_KEY || config.LOOI_PLUGIN_PUBLIC_KEY || "").trim();
+delete process.env.LOOI_PLUGIN_DEV_URL;
+if ((command === "dev" || command === "run") && !args.includes("--help")) {
+  const keys = developmentKeys(binary);
+  process.env.LOOI_PLUGIN_PUBLIC_KEY = readFileSync(resolve(keys, "root.pub"), "utf8").trim();
+  const addresses = Object.values(networkInterfaces()).flat();
+  const host = process.env.LOOI_PLUGIN_DEV_HOST ?? config.LOOI_PLUGIN_DEV_HOST ??
+    (iosSimulator || isAndroid || (command === "dev" && target === "ios") ? "127.0.0.1" : addresses.find(a => a?.family === "IPv4" && !a.internal)?.address ?? "127.0.0.1");
+  const port = process.env.LOOI_PLUGIN_DEV_PORT ?? config.LOOI_PLUGIN_DEV_PORT ?? "38371";
+  if (isAndroid && host === "127.0.0.1") {
+    const serial = option("--device");
+    const forwarded = spawnSync("adb", [...(serial ? ["-s", serial] : []), "reverse", `tcp:${port}`, `tcp:${port}`], {encoding:"utf8"});
+    if (forwarded.status !== 0) throw new Error(`plugin.dev.adb: ${forwarded.error ?? forwarded.stderr}`);
+  }
+  process.env.LOOI_PLUGIN_DEV_URL = `http://${host}:${port}`;
+  console.log(`[plugin.dev] ${process.env.LOOI_PLUGIN_DEV_URL}`);
+  const watcher = spawn(process.execPath, ["--import","tsx","scripts/watch-plugins.ts"], {
+    cwd: app, env: {...process.env, LOOI_PLUGIN_DEV_PORT:port, NSH_CLI_PATH:binary}, stdio:["ignore","inherit","inherit","ipc"],
+  });
+  await new Promise<void>((done,reject) => {
+    watcher.once("message", () => done());
+    watcher.once("error", reject);
+    watcher.once("exit", code => reject(new Error(`plugin.dev server exited: ${code}`)));
+  });
+  process.once("exit", () => watcher.kill());
+  watcher.unref();
+  watcher.channel?.unref();
+}
 if (command === "package" && !(/^[A-Za-z0-9+/]{43}=$/.test(process.env.LOOI_PLUGIN_PUBLIC_KEY) && Buffer.from(process.env.LOOI_PLUGIN_PUBLIC_KEY, "base64").toString("base64") === process.env.LOOI_PLUGIN_PUBLIC_KEY)) {
   throw new Error("Mobile packages require a 32-byte base64 LOOI_PLUGIN_PUBLIC_KEY");
 }
@@ -96,8 +125,10 @@ if (isAndroid && option("--device")) {
   const connected = inventory.split("\n").map(line=>line.trim().split(/\s+/)).some(fields=>fields[0]===requested && fields[1]==="device");
   if (!connected) throw new Error(`Android device is not connected: ${requested}`);
   const index = args.indexOf("--device");
-  if (index >= 0) args.splice(index,2);
-  else args.splice(args.findIndex(arg=>arg.startsWith("--device=")),1);
+  if (command !== "run" && command !== "dev") {
+    if (index >= 0) args.splice(index,2);
+    else args.splice(args.findIndex(arg=>arg.startsWith("--device=")),1);
+  }
 }
 if (isIos && (command === "run" || command.startsWith("probe-") || command.startsWith("linux-"))) {
   const device = option("--device");

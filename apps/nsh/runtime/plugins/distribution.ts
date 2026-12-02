@@ -155,12 +155,29 @@ async function request(url: string) {
   return response;
 }
 
+interface DevelopmentEntry {
+  manifest: PluginManifest;
+  digest: string;
+  tools: string[];
+}
+
+export interface DevelopmentPackages {
+  catalog(): Promise<{ entries: DevelopmentEntry[]; errors: string[] }>;
+  stage(digest: string, tool: boolean): Promise<void>;
+}
+
 export class PluginDistribution {
   private readonly errors = new Map<
     string,
     ReturnType<typeof extractPluginFailure>
   >();
   private entries: CatalogEntry[];
+  private developmentEntries: DevelopmentEntry[] = [];
+  developmentBuildErrors: string[] = [];
+  developmentUpdates() {
+    const installed = new Map(this.installed().map(row => [row.id, row.digest]));
+    return this.developmentEntries.filter(({manifest,digest}) => installed.has(manifest.id) && installed.get(manifest.id) !== digest);
+  }
   private refreshing?: Promise<void>;
 
   constructor(
@@ -168,6 +185,7 @@ export class PluginDistribution {
     private readonly runtimeOptions: object,
     private readonly prepareUi?: PluginUiLoader,
     private readonly directory = "/home/plugin-packages",
+    private readonly development?: DevelopmentPackages,
   ) {
     db.exec(
       "CREATE TABLE IF NOT EXISTS plugin_packages (id TEXT PRIMARY KEY, digest TEXT NOT NULL, manifest TEXT)",
@@ -191,6 +209,11 @@ export class PluginDistribution {
   }
 
   refresh(isClosed: () => boolean) {
+    if (this.development) return this.development.catalog().then(({entries, errors}) => {
+      if (isClosed()) return;
+      this.developmentEntries = entries;
+      this.developmentBuildErrors = errors;
+    });
     this.refreshing ??= publishedCatalog(this.entries)
       .then(({ entries, errors }) => {
         if (isClosed()) return;
@@ -257,6 +280,13 @@ export class PluginDistribution {
   }
 
   async download(id: string) {
+    if (this.development) {
+      const entry = this.developmentEntries.find(entry => entry.manifest.id === id);
+      if (!entry) throw new PluginKernelError({stage:"plugin.dev.catalog", code:"ERR_PLUGIN_NO_RELEASE",reason:id});
+      for (const digest of entry.tools) await this.development.stage(digest, true);
+      await this.development.stage(entry.digest, false);
+      return { digest:entry.digest, version:entry.manifest.version };
+    }
     const entry = this.entries.find((entry) => entry.manifest.id === id);
     if (!entry)
       throw new PluginKernelError({
@@ -311,7 +341,7 @@ export class PluginDistribution {
 
   catalog(installed: PluginSnapshot<any>[]): PluginSnapshot<any>[] {
     const manifests = new Map(
-      this.entries.map((entry) => [entry.manifest.id, entry.manifest]),
+      (this.development ? this.developmentEntries : this.entries).map(entry => entry.manifest).map(manifest => [manifest.id, manifest]),
     );
     for (const id of this.errors.keys()) {
       const row = this.db

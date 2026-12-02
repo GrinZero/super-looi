@@ -79,16 +79,26 @@ for name in codex codex-code-mode-host; do
   fi
 done`;
 
+const helperUrl = process.env.LOOI_CODEX_HELPER_URL;
+const helperSha = process.env.LOOI_CODEX_HELPER_SHA256;
+const developmentHelper = helperUrl?.startsWith("file:/workspace/") ? helperUrl.slice(5) : undefined;
+export const removeStagedHelper = developmentHelper ? `rm -f '${developmentHelper}'` : "";
+const prepareHelper = developmentHelper
+  ? `cp '${developmentHelper}' "$stage/looi-cloud"
+    printf '%s  %s\\n' '${helperSha}' "$stage/looi-cloud" | sha256sum -c - >&2`
+  : `/usr/lib/apt/apt-helper -o APT::Sandbox::User=root download-file '${helperUrl}' "$stage/looi-cloud" 'SHA256:${helperSha}' >&2`;
+
 export const probeCliScript = String.raw`
 set -eu
 if [ ! -x "${cloudHelper}" ]; then
   mkdir -p /root/.looi-codex/cloud
   stage=$(mktemp -d /root/.looi-codex/cloud/install.XXXXXX)
   trap 'rm -rf "$stage"' EXIT
-  /usr/lib/apt/apt-helper -o APT::Sandbox::User=root download-file '${process.env.LOOI_CODEX_HELPER_URL}' "$stage/looi-cloud" 'SHA256:${process.env.LOOI_CODEX_HELPER_SHA256}' >&2
+  ${prepareHelper}
   chmod 755 "$stage/looi-cloud"
   mv "$stage/looi-cloud" "${cloudHelper}"
 fi
+${removeStagedHelper}
 current=${installedBin}
 if [ ! -e "$current" ] && [ ! -L "$current" ]; then
   echo "${missingCli}"

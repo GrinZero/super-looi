@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import { cloudHelper, installedBin, installCliScript, probeCliScript } from "./cli-update.js";
+import { cloudHelper, installedBin, installCliScript, probeCliScript, removeStagedHelper } from "./cli-update.js";
 import type { CliReceipt } from "../../../runtime/plugins/contracts.js";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
 
@@ -55,6 +55,7 @@ export function createCodexRunner(options: {
             link=/usr/local/bin/$name
             if [ "$(readlink "$link")" = "${installedBin}/$name" ]; then rm "$link"; fi
           done
+          ${removeStagedHelper}
           rm -rf /root/.looi-codex`];
         } else if (request.operation === "probe_cli" || request.operation === "install_cli") {
           executable = "/bin/sh";

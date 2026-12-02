@@ -61,7 +61,7 @@ export class MobileRuntime {
   constructor(
     private readonly vault: Vault,
     private readonly releaseHost: () => void,
-    options?: { connect?: PluginWebSocketConnector; preparePluginUi?: import("./plugins/distribution.js").PluginUiLoader },
+    options?: { developmentPackages?: import("./plugins/distribution.js").DevelopmentPackages; connect?: PluginWebSocketConnector; preparePluginUi?: import("./plugins/distribution.js").PluginUiLoader },
   ) {
     try {
       new AgentTaskStore("/home/agent/tasks", this.storage.tasks);
@@ -117,6 +117,7 @@ export class MobileRuntime {
         traceContext: () => this.agent?.activeForegroundTraceContext("codex"),
         connectWebSocket: options?.connect,
         preparePluginUi: options?.preparePluginUi,
+        developmentPackages: options?.developmentPackages,
         isQuietHoursNow: () => this.schedule?.isQuietHoursNow() ?? false,
         getDefaultApprovalMode: () => this.agent?.defaultApprovalMode() ?? "ask",
         completePluginLlm: ({ pluginId, request }) =>

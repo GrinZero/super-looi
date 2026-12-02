@@ -7,11 +7,15 @@ const uiModules = signal<Record<string, PluginUiModule>>({
   [visionPersonTrackerUiModule.pluginId]: visionPersonTrackerUiModule,
 });
 
+const revisions = signal<Record<string, number>>({});
+export function pluginUiRevision(id: string) { return revisions()[id] ?? 0; }
+
 export function registerPluginUiModule(module: PluginUiModule): void {
   uiModules.update((current) => ({
     ...current,
     [module.pluginId]: module,
   }));
+  revisions.update(current => ({...current, [module.pluginId]: (current[module.pluginId] ?? 0) + 1}));
 }
 
 export function unregisterPluginUiModule(pluginId: string): void {

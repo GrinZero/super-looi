@@ -528,13 +528,17 @@ export function createAppStore() {
   };
   const pluginContexts = new Map<string, PluginViewContext<any, any>>();
   let unsubscribePlugins: (() => void) | undefined;
+  let stopDevelopmentPoll = () => {};
+  let previousCatalogError = "";
   const refreshPluginCatalog = async () => {
     const opened = runtime;
     if (!opened) return;
     try {
       await opened.plugins.refreshCatalog();
+      previousCatalogError = "";
     } catch (error) {
-      if (alive && runtime === opened && activeSpace() === "plugins") {
+      if (alive && runtime === opened && (activeSpace() === "plugins" || opened.plugins.watchesDevelopmentPackages) && previousCatalogError !== String(error)) {
+        previousCatalogError = String(error);
         const failure = error as { stage?: string; code?: string | number };
         notify(`[${failure?.stage ?? "plugin.catalog"} ${failure?.code ?? ""}] ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -1363,7 +1367,16 @@ export function createAppStore() {
       } catch {}
       opened.plugins.setForegroundActive(lifecycle() === "active");
       plugins.set(opened.plugins.snapshots());
-      if (activeSpace() === "plugins") void refreshPluginCatalog();
+      if (opened.plugins.watchesDevelopmentPackages) {
+        let stopped = false;
+        let timer: ReturnType<typeof setTimeout>;
+        const poll = async () => {
+          await refreshPluginCatalog();
+          if (!stopped) timer = setTimeout(poll, 1200);
+        };
+        stopDevelopmentPoll = () => { stopped = true; clearTimeout(timer); };
+        void poll();
+      } else if (activeSpace() === "plugins") void refreshPluginCatalog();
       activeStage.set(opened.plugins.activeStagePresentation());
       resumableStage.set(opened.plugins.resumableStage());
       unsubscribePlugins = opened.plugins.subscribe(event => {
@@ -1815,6 +1828,7 @@ export function createAppStore() {
     unsubscribeTaskActivity?.();
     unsubscribeScheduleActivity?.();
     unsubscribeScheduleInteractions?.();
+    stopDevelopmentPoll();
     unsubscribePlugins?.();
     unsubscribeCascadedModels?.();
     unsubscribeCascadedStage?.();
