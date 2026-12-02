@@ -38,6 +38,8 @@ Linux Shell 的构建依赖和平台实现见 [Linux Shell 说明](../../docs/ns
 
 修改 App、工作区依赖、图标或构建配置的 PR，以及合入 `main` 的对应提交，会触发 **Mobile builds**。也可以从 Actions 页面选择分支并点击 **Run workflow**。两端独立构建，成功的产物可在该次运行的 **Artifacts** 中下载，保留 7 天。
 
+在要发布的提交上创建数字版本 tag（如 `v0.2.0`），然后用 `git push origin v0.2.0` 推送该 tag。Android 和 iOS 都打包成功后，流水线会发布对应的 **GitHub Release**，并在 **Assets** 中提供 `Super-LOOI-android-arm64.apk` 和 `Super-LOOI-ios-unsigned.zip`。
+
 | 平台 | 下载内容 | 用途 |
 | --- | --- | --- |
 | Android | `Super LOOI.apk` | arm64 真机包，使用该次 runner 生成的调试密钥签名。 |

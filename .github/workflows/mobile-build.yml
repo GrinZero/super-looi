@@ -13,6 +13,7 @@ on:
       - 'tsconfig*.json'
   push:
     branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
     paths: *build-inputs
   workflow_dispatch:
 
@@ -21,7 +22,7 @@ permissions:
 
 concurrency:
   group: mobile-build-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   package:
@@ -124,3 +125,43 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  release:
+    name: Publish mobile release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: super-looi-*-${{ github.sha }}
+          path: mobile
+          merge-multiple: true
+
+      - name: Publish Android APK and unsigned iOS app
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          cd mobile
+          mv "Super LOOI.apk" Super-LOOI-android-arm64.apk
+          files=(Super-LOOI-android-arm64.apk Super-LOOI-ios-unsigned.zip)
+
+          if ! release=$(gh release view "$RELEASE_TAG" --json isDraft,assets); then
+            gh release create "$RELEASE_TAG" "${files[@]}" --verify-tag --generate-notes
+            exit
+          fi
+
+          for file in "${files[@]}"; do
+            if ! jq -e --arg file "$file" 'any(.assets[]; .name == $file and .state == "uploaded")' <<< "$release" > /dev/null; then
+              gh release upload "$RELEASE_TAG" "$file" --clobber
+            fi
+          done
+
+          if jq -e '.isDraft' <<< "$release" > /dev/null; then
+            gh release edit "$RELEASE_TAG" --draft=false
+          fi
