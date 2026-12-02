@@ -4,12 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       plugin:
-        description: Plugin to package
-        type: choice
+        description: Plugin directory ID
+        type: string
         required: true
-        options: [feishu, codex, werewolf-judge]
   push:
-    tags: ['plugin-feishu-v*', 'plugin-codex-v*', 'plugin-werewolf-judge-v*']
+    tags: ['plugin-*-v*']
 
 permissions:
   contents: read
@@ -37,7 +36,7 @@ jobs:
             id="${GITHUB_REF_NAME#plugin-}"
             id="${id%-v*}"
           fi
-          case "$id" in feishu|codex|werewolf-judge) ;; *) exit 1 ;; esac
+          [[ "$id" =~ ^[a-z0-9][a-z0-9-]{1,47}$ && -f "apps/nsh/plugins/$id/manifest.ts" ]]
           echo "PLUGIN_ID=$id" >> "$GITHUB_ENV"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         if: env.PLUGIN_ID == 'codex'
@@ -57,9 +56,8 @@ jobs:
       - run: pnpm --filter "@super-looi/runtime..." build
       - name: Test selected plugin
         run: |
-          suite="$PLUGIN_ID"
-          if [[ "$suite" == werewolf-judge ]]; then suite=werewolf; fi
-          pnpm --filter @super-looi/nsh "test:$suite"
+          pnpm --filter @super-looi/nsh test:plugin-host
+          pnpm --filter @super-looi/nsh run --if-present "test:$PLUGIN_ID"
       - name: Prepare release certificate
         env:
           RELEASE_SECRET: ${{ secrets.LOOI_PLUGIN_RELEASE_KEY }}

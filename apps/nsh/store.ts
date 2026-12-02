@@ -528,11 +528,25 @@ export function createAppStore() {
   };
   const pluginContexts = new Map<string, PluginViewContext<any, any>>();
   let unsubscribePlugins: (() => void) | undefined;
+  const refreshPluginCatalog = async () => {
+    const opened = runtime;
+    if (!opened) return;
+    try {
+      await opened.plugins.refreshCatalog();
+    } catch (error) {
+      if (alive && runtime === opened && activeSpace() === "plugins") {
+        const failure = error as { stage?: string; code?: string | number };
+        notify(`[${failure?.stage ?? "plugin.catalog"} ${failure?.code ?? ""}] ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } finally {
+      if (alive && runtime === opened) plugins.set(opened.plugins.snapshots());
+    }
+  };
   const pluginAction = async <TResult = unknown>(
     id: string,
     run: (host: NativeRuntime) => Promise<TResult>,
   ): Promise<TResult | undefined> => {
-    if (!runtime || pluginBusyById()[id]) return undefined;
+    if (!runtime || pluginBusyById()[id] === true) return undefined;
     setPluginBusy(id, true);
     setPluginUiError(id, "");
     try {
@@ -1349,6 +1363,7 @@ export function createAppStore() {
       } catch {}
       opened.plugins.setForegroundActive(lifecycle() === "active");
       plugins.set(opened.plugins.snapshots());
+      if (activeSpace() === "plugins") void refreshPluginCatalog();
       activeStage.set(opened.plugins.activeStagePresentation());
       resumableStage.set(opened.plugins.resumableStage());
       unsubscribePlugins = opened.plugins.subscribe(event => {
@@ -1889,12 +1904,12 @@ export function createAppStore() {
     },
     pluginBusy: () => {
       const inspected = inspectedPluginId();
-      if (inspected && pluginBusyById()[inspected]) return inspected;
+      if (inspected && pluginBusyById()[inspected] === true) return inspected;
       return Object.keys(pluginBusyById())[0] ?? "";
     },
     pluginUiError: () => {
       const inspected = inspectedPluginId();
-      return inspected ? (pluginUiErrorById()[inspected] ?? "") : "";
+      return inspected && Object.hasOwn(pluginUiErrorById(), inspected) ? pluginUiErrorById()[inspected]! : "";
     },
     refreshPlugin: (id: string) => pluginAction(id, host => host.plugins.refresh(id)),
     configurePlugin: (id: string, values: Record<string, string>) => pluginAction(id, host => host.plugins.configure(id, plugins().find(item => item.id === id)?.enabled ?? true, values, action())),
@@ -1930,8 +1945,8 @@ export function createAppStore() {
           enabled: () => snap()?.enabled ?? false,
           lifecycle: () => snap()?.lifecycle ?? "stopped",
           dependencies: () => snap()?.dependencies ?? [],
-          busy: () => Boolean(pluginBusyById()[id]),
-          uiError: () => pluginUiErrorById()[id] ?? "",
+          busy: () => pluginBusyById()[id] === true,
+          uiError: () => Object.hasOwn(pluginUiErrorById(), id) ? pluginUiErrorById()[id]! : "",
           auth: () => snap()?.auth,
           lastExecution: () => snap()?.lastExecution,
           lastError: () => snap()?.lastError,
@@ -1996,6 +2011,7 @@ export function createAppStore() {
       }
       if (space !== "home" && homeSubView() === "video_login") api.cancelXiaomiVideoLogin();
       activeSpace.set(space);
+      if (space === "plugins") void refreshPluginCatalog();
       if (space === "tasks" && ready()) {
         api.refreshTasks(tasks().offset);
       }

@@ -44,3 +44,5 @@ export const feishuManifest: PluginManifest = {
     },
   ],
 };
+
+export default feishuManifest;

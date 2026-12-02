@@ -21,3 +21,5 @@ export const codexManifest: PluginManifest = {
   permissions: ["ai.tools", "ai.intercept", "linux.exec", "network.https"],
   activation: "on_demand",
 };
+
+export default codexManifest;

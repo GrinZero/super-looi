@@ -41,3 +41,5 @@ export const werewolfJudgeManifest: PluginManifest = {
     },
   ],
 };
+
+export default werewolfJudgeManifest;

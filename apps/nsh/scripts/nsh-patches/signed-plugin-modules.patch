@@ -28,7 +28,7 @@
      core: Core<M>,
      published_content_height: Option<Points>,
      /// The design tokens JS has (`token()`): the core's when they were
-@@ -3290,6 +3295,35 @@
+@@ -3290,6 +3295,37 @@
      Task(u32),
  }
  
@@ -38,7 +38,9 @@
 +        .and_then(|id| id.strip_suffix(".js"))
 +        .and_then(|id| id.rsplit_once('-'))
 +        .ok_or_else(|| format!("plugin.module.name: {id}"))?;
-+    if !matches!(plugin, "codex" | "feishu" | "werewolf-judge")
++    if !(2..=48).contains(&plugin.len()) || plugin.starts_with('-')
++        || !plugin.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
++        || plugin == "vision-person-tracker"
 +        || hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
 +        return Err(format!("plugin.module.name: {id}"));
 +    }
@@ -64,7 +66,7 @@
  /// Requests between the app (JS and Rust components' tasks) and the
  /// platform's network stack.
  struct Net {
-@@ -3772,6 +3806,17 @@
+@@ -3772,6 +3808,17 @@
          let mut ids = Vec::new();
          script.take_chunk_requests(&mut ids);
          for id in ids {

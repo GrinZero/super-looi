@@ -1636,3 +1636,5 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
 }
 
 export { sanitizeFsSegment };
+
+export default feishuDefinition;

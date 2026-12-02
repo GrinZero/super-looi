@@ -2243,3 +2243,5 @@ export {
   shuffleRolesCsprng,
   validateRulesConfig,
 } from "./presets.js";
+
+export default werewolfJudgeDefinition;

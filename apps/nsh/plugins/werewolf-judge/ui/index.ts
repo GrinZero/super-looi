@@ -34,3 +34,5 @@ export const werewolfJudgeUiModule: PluginUiModule<
   StageDrawer: WerewolfStageDrawer,
   StageCanvas: WerewolfStageCanvas,
 };
+
+export default werewolfJudgeUiModule;

@@ -23,7 +23,8 @@ export function unregisterPluginUiModule(pluginId: string): void {
 }
 
 export function getPluginUiModule(pluginId: string): PluginUiModule | undefined {
-  return uiModules()[pluginId];
+  const modules = uiModules();
+  return Object.hasOwn(modules, pluginId) ? modules[pluginId] : undefined;
 }
 
 export function preparePluginUi(id: string, factory?: (translations: object) => PluginUiModule): () => void {

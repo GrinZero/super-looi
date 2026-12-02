@@ -48,7 +48,7 @@ globalThis.LOOI_ARCH = {
         { path: "apps/nsh/runtime/home-controller.ts", entry: "export class HomeController" },
         { path: "apps/nsh/runtime/plugins/controller.ts", entry: "export class PluginController" },
         { path: "apps/nsh/runtime/plugins/host.ts", entry: "export class PluginHost" },
-        { path: "apps/nsh/plugins/registry.ts", entry: "export function createBuiltinPluginDefinitions" },
+        { path: "apps/nsh/runtime/plugins/distribution.ts", entry: "export class PluginDistribution" },
         { path: "apps/nsh/plugins/vision-person-tracker/runtime/index.ts", entry: "export function visionPersonTrackerDefinition" },
         { path: "apps/nsh/plugins/werewolf-judge/runtime/index.ts", entry: "export class WerewolfJudgePluginRuntime" },
         { path: "apps/nsh/plugins/werewolf-judge/runtime/engine.ts", entry: "export class WerewolfEngine" },

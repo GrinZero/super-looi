@@ -162,11 +162,18 @@ export class PluginController {
     return this.host.reportStageCrash(id, slot, error);
   }
 
+  refreshCatalog() {
+    return this.distribution.refresh(this.options.isClosed);
+  }
+
   async restorePackages() {
     for (const { id, digest } of this.distribution.installed()) {
       try {
         const prepared = await this.distribution.prepare(id, digest);
-        await this.host.installDefinition(prepared.definition, { restoring: true, mounted: prepared.applyUi });
+        await this.host.installDefinition(prepared.definition, { restoring: true, mounted: () => {
+          this.distribution.save(prepared.definition.manifest, digest);
+          prepared.applyUi?.();
+        } });
       } catch (error) {
         this.distribution.failed(id, error);
       }
@@ -193,7 +200,7 @@ export class PluginController {
         if (prepared.definition.manifest.version !== version) throw new Error(`Package version differs from release ${version}`);
         if (this.options.isClosed()) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
         await this.host.installDefinition(prepared.definition, { mounted: () => {
-          this.distribution.save(id, digest);
+          this.distribution.save(prepared.definition.manifest, digest);
           prepared.applyUi?.();
         } });
       } finally {

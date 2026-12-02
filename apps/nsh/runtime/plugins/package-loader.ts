@@ -10,7 +10,7 @@ import { uint8ArrayToBase64 } from "./embodied-drivers.js";
 import { PluginKernelError } from "./errors.js";
 import { parseSemVer, satisfiesSemVerRange } from "./semver.js";
 
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
+export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
 const SERVICE_ID_RE = /^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9.-]*$/;
 
 const VALID_PERMISSIONS: ReadonlySet<PluginPermission> = new Set<PluginPermission>(
@@ -363,7 +363,7 @@ function isLocalizedText(val: unknown): val is { "zh-CN": string; "en-US": strin
   );
 }
 
-function validateNshPkgManifest(
+export function validateNshPkgManifest(
   rawManifest: unknown,
   hostApiVersion: number,
 ): PluginManifest {

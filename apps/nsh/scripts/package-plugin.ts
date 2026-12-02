@@ -9,21 +9,44 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { zh, en } from "../i18n/catalog.js";
 import { pluginsZh, pluginsEn } from "../i18n/plugins-catalog.js";
 import { extraZh, extraEn } from "../i18n/extra-catalog.js";
 import { runtimeZh, runtimeEn } from "../i18n/runtime-catalog.js";
-import { optionalPlugins } from "../plugins/registry.js";
+import { pathToFileURL } from "node:url";
+import {
+  PLUGIN_ID_RE,
+  validateNshPkgManifest,
+} from "../runtime/plugins/package-loader.js";
 import { resolveNsh } from "./resolve-nsh.js";
 
 const [id, outputDirectory, key, certificate, rootPublicKey] =
   process.argv.slice(2);
-const manifest = optionalPlugins.find((plugin) => plugin.id === id);
-if (!manifest || !outputDirectory || !key || !certificate || !rootPublicKey) {
+
+if (
+  !id ||
+  !PLUGIN_ID_RE.test(id) ||
+  !outputDirectory ||
+  !key ||
+  !certificate ||
+  !rootPublicKey
+) {
   throw new Error(
-    "Usage: pnpm package:plugin <feishu|codex|werewolf-judge> <output> <release.secret> <release.cert> <root.pub>",
+    "Usage: pnpm package:plugin <plugin-id> <output> <release.secret> <release.cert> <root.pub>",
   );
+}
+const app = resolve(import.meta.dirname, "..");
+const { default: sourceManifest } = await import(
+  pathToFileURL(join(app, "plugins", id, "manifest.ts")).href
+);
+const manifest = validateNshPkgManifest(sourceManifest, Infinity);
+if (
+  manifest.id !== id ||
+  manifest.builtinCore ||
+  !/^\d+\.\d+\.\d+$/.test(manifest.version)
+) {
+  throw new Error(`Expected a stable optional plugin manifest for ${id}`);
 }
 const tag = `plugin-${id}-v${manifest.version}`;
 if (
@@ -32,19 +55,12 @@ if (
 )
   throw new Error(`Expected tag ${tag}`);
 process.env.CARGO_BUILD_RUSTC_WRAPPER ??= "kache";
-const app = resolve(import.meta.dirname, "..");
 const out = resolve(outputDirectory);
 mkdirSync(out, { recursive: true });
 mkdirSync(join(app, ".nsh"), { recursive: true });
 const work = mkdtempSync(join(app, ".nsh/package-"));
 const nsh = resolveNsh();
 const pkg = join(work, "package");
-const symbols: Record<string, string> = {
-  feishu: "feishu",
-  codex: "codex",
-  "werewolf-judge": "werewolfJudge",
-};
-const symbol = symbols[id!]!;
 const define: Record<string, string> = {};
 try {
   if (id === "codex") {
@@ -72,7 +88,7 @@ try {
   }
   const runtime = await build({
     stdin: {
-      contents: `export { ${symbol}Definition as create } from "./plugins/${id}/runtime/index.ts"`,
+      contents: `export { default as create } from "./plugins/${id}/runtime/index.ts"`,
       resolveDir: app,
     },
     bundle: true,
@@ -103,28 +119,40 @@ try {
   );
   writeFileSync(
     join(work, "View.ts"),
-    `export { ${symbol}UiModule as default } from "./plugins/${id}/ui";`,
+    `export { default } from "./plugins/${id}/ui";`,
   );
   const compiled = join(work, "compiled");
   execFileSync(nsh, ["build", join(work, "View.ts"), "-o", compiled], {
     stdio: "inherit",
   });
+  const imageTypes: Record<string, string> = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+  };
   const uiSource = readFileSync(join(compiled, "bundle.js"), "utf8").replace(
-    /"asset:\/([^"]+\.png)"/g,
-    (_, name) =>
-      JSON.stringify(
-        "data:image/png;base64," +
-          readFileSync(join(compiled, "assets", name)).toString("base64"),
-      ),
+    /"asset:\/([^"]+)"/g,
+    (_, name: string) => {
+      const mime = imageTypes[extname(name).toLowerCase()];
+      if (!mime) throw new Error(`Unsupported signed UI asset: ${name}`);
+      return JSON.stringify(
+        `data:${mime};base64,${readFileSync(join(compiled, "assets", name)).toString("base64")}`,
+      );
+    },
   );
   const ui = await transform(uiSource, {
     format: "cjs",
     target: "es2022",
     minify: true,
   });
-  const messages = (catalog: Record<string, string>) => Object.fromEntries(
-    Object.entries(catalog).filter(([key]) => uiSource.includes(JSON.stringify(key))),
-  );
+  const messages = (catalog: Record<string, string>) =>
+    Object.fromEntries(
+      Object.entries(catalog).filter(([key]) =>
+        uiSource.includes(JSON.stringify(key)),
+      ),
+    );
   const locales = {
     "zh-CN": messages({ ...zh, ...pluginsZh, ...extraZh, ...runtimeZh }),
     "en-US": messages({ ...en, ...pluginsEn, ...extraEn, ...runtimeEn }),
@@ -183,6 +211,10 @@ export function createUi(hostTranslations) {
   execFileSync(nsh, ["verify", archive, "--root", resolve(rootPublicKey)], {
     stdio: "inherit",
   });
+  writeFileSync(
+    join(out, "manifest.json"),
+    JSON.stringify(manifest, null, 2) + "\n",
+  );
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

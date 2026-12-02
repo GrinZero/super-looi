@@ -782,3 +782,5 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
     ];
   }
 }
+
+export default codexDefinition;

@@ -14,9 +14,21 @@ iOS 和 Android 构建把同一把 Ed25519 根公钥编译进 NSH 引擎。使�
 
 根私钥离线保管。轮换发行密钥时，用同一根密钥签发新证书并替换流水线中的发行密钥和证书。轮换根公钥需要发布新版 App。
 
+## 添加一个插件
+
+在 `apps/nsh/plugins/<id>/` 新建插件。目录名使用 2–48 位小写字母、数字或连字符，以字母或数字开头。三个默认导出是流水线的编译入口：
+
+| 文件 | 默认导出 |
+| --- | --- |
+| `manifest.ts` | `PluginManifest`，其中 `id` 与目录名相同，`minHostApiVersion` 表明所需的最低宿主 API 版本 |
+| `runtime/index.ts` | 创建 `PluginDefinition` 的函数 |
+| `ui/index.ts` | 含同一 `pluginId` 的 `PluginUiModule` |
+
+专属测试可注册为 `test:<id>`。每个 Release 携带自己的 `manifest.json` 和 `<id>.nshpkg`。插件页汇总正式 Release，为每个 ID 选择当前宿主支持的最高稳定版本。安装记录和最近一次成功读取的清单缓存在设备上，重启直接验证本机插件包。新增使用现有能力的插件只需发布该插件。
+
 ## 发布一个版本
 
-1. 修改目标插件的清单版本。在 Actions 的 **Plugin packages** 中选择插件并手动运行，可以下载该次构建签名并验签后的产物。
+1. 修改目标插件的清单版本。在 Actions 的 **Plugin packages** 中输入插件 ID并手动运行，可以下载该次构建签名并验签后的产物。
 2. 推送与清单版本相符的标签，例如 `plugin-feishu-v1.0.1`。流水线运行插件测试，编译运行模块和界面，签名后发布到该标签的 GitHub Release。Codex 的同一 Release 还包含 Linux ARM64 的 `looi-cloud`，其 SHA-256 已写入签名模块。
 3. 用户从 App 插件页安装或更新。App 查询已发布的稳定版，下载对应的 `.nshpkg`。NSH 引擎在首次加载和下次启动时验证证书、签名、内容摘要和插件身份。插件只在验证成功后注册运行能力与界面。
 

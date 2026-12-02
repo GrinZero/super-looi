@@ -9,3 +9,5 @@ export const codexUiModule: PluginUiModule<CodexPluginState, CodexPluginCommand>
   logo,
   SettingsView: CodexSettingsView,
 };
+
+export default codexUiModule;

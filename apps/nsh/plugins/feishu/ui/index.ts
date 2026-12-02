@@ -9,3 +9,5 @@ export const feishuUiModule: PluginUiModule<FeishuPluginState, FeishuPluginComma
   logo,
   SettingsView: FeishuSettingsView,
 };
+
+export default feishuUiModule;

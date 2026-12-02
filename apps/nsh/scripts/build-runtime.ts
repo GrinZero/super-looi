@@ -394,6 +394,7 @@ export interface NativeBodyRuntime {
  readPowerStatus():Promise<BodyStatusSnapshot>;
 }
 export interface NativePluginController {
+ refreshCatalog():Promise<void>;
  changePackage(id:string,operation:"install"|"uninstall",action:UiAction):Promise<void>;
  snapshots():PluginSnapshot[];
  startStartupPlugins():Promise<void>;
