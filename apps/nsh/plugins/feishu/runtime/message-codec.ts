@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import type { FeishuClient, FeishuRawMessageItem, FeishuUploadFileType } from "./client.js";
+import type { FeishuClient, FeishuUploadFileType } from "./client.js";
 
 export interface FeishuAttachmentRef {
   readonly kind: "image" | "file" | "audio" | "media";
@@ -529,33 +529,6 @@ export function parseInboundFeishuEvent(
       typeof message.create_time === "string" ? message.create_time : undefined,
       options?.nowMs ?? Date.now(),
     ),
-  };
-}
-
-export function formatRawMessageSummary(
-  item: FeishuRawMessageItem,
-  nowMs = Date.now(),
-): {
-  messageId: string;
-  chatId: string;
-  msgType: string;
-  senderId: string;
-  createdAt: string;
-  text: string;
-  attachments: FeishuAttachmentRef[];
-} | null {
-  const messageId = item.message_id ?? "";
-  if (!messageId) return null;
-  const msgType = item.msg_type ?? "text";
-  const decoded = decodeFeishuMessageContent(messageId, msgType, item.body?.content);
-  return {
-    messageId,
-    chatId: item.chat_id ?? "",
-    msgType,
-    senderId: item.sender?.id ?? item.sender?.sender_type ?? "unknown",
-    createdAt: normalizeCreateTimeIso(item.create_time, nowMs),
-    text: decoded.text,
-    attachments: decoded.attachments,
   };
 }
 

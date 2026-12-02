@@ -61,7 +61,7 @@ test("sanitizeSpeakableText strips Markdown cleanly while preserving labels and 
     "### 今日总结",
     "- 第一项：**重点内容** 与 *斜体* 和 ~~删除~~",
     "2. 查看 [文档链接](https://example.com/path?a=1) 和 ![图标](https://img.example/a.png)",
-    "> 调用 `run_agent_task` 检查 _status_ 与 1,000 条记录",
+    "> 调用 `delegate_task` 检查 _status_ 与 1,000 条记录",
     "```ts",
     "const x = 1;",
     "```",
@@ -74,7 +74,7 @@ test("sanitizeSpeakableText strips Markdown cleanly while preserving labels and 
       "今日总结",
       "第一项：重点内容 与 斜体 和 删除",
       "查看 文档链接 和 图标",
-      "调用 run_agent_task 检查 status 与 1,000 条记录",
+      "调用 delegate_task 检查 status 与 1,000 条记录",
       "const x = 1;",
     ].join("\n"),
   );

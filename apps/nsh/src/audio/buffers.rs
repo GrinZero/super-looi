@@ -1,0 +1,141 @@
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+pub(super) struct AudioBuffers {
+    capture: VecDeque<(Vec<u8>, u64)>,
+    partial: Vec<u8>,
+    playback: VecDeque<i16>,
+    captured_samples: u64,
+    dropped_packets: u32,
+    pending_samples: usize,
+    cue_pending_samples: usize,
+    cue_queued_samples: usize,
+    generation: u64,
+    muted: bool,
+    error: String,
+    error_code: String,
+    mode: CaptureMode,
+    kws_queue: VecDeque<Vec<u8>>,
+    kws_epoch: u64,
+    kws_notify: Arc<Condvar>,
+    detected_wake_word: Option<String>,
+    suppress_until_sample: u64,
+    gate_queue: VecDeque<Vec<u8>>,
+    gate_epoch: u64,
+    gate_notify: Arc<Condvar>,
+    cascaded_events: VecDeque<CascadedAudioEvent>,
+    pub(super) system_tts_speaking: bool,
+}
+
+impl Default for AudioBuffers {
+    fn default() -> Self {
+        Self {
+            capture: VecDeque::with_capacity(pcm::MAX_CAPTURE_PACKETS),
+            partial: Vec::with_capacity(2048),
+            playback: VecDeque::new(),
+            captured_samples: 0,
+            dropped_packets: 0,
+            pending_samples: 0,
+            cue_pending_samples: 0,
+            cue_queued_samples: 0,
+            generation: 0,
+            muted: false,
+            error: String::new(),
+            error_code: String::new(),
+            mode: CaptureMode::RealtimeCapture,
+            kws_queue: VecDeque::with_capacity(MAX_KWS_CHUNKS),
+            kws_epoch: 0,
+            kws_notify: Arc::new(Condvar::new()),
+            detected_wake_word: None,
+            suppress_until_sample: 0,
+            gate_queue: VecDeque::with_capacity(MAX_GATE_CHUNKS),
+            gate_epoch: 0,
+            gate_notify: Arc::new(Condvar::new()),
+            cascaded_events: VecDeque::with_capacity(MAX_CASCADED_EVENTS),
+            system_tts_speaking: false,
+        }
+    }
+}
+
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+impl AudioBuffers {
+    pub(super) fn push_cascaded_event(&mut self, ev: CascadedAudioEvent) {
+        if self.cascaded_events.len() == MAX_CASCADED_EVENTS {
+            self.cascaded_events.pop_front();
+        }
+        self.cascaded_events.push_back(ev);
+    }
+    fn switch_mode(&mut self, next: CaptureMode) {
+        self.mode = next;
+        self.muted = false;
+        self.capture.clear();
+        self.partial.clear();
+        self.kws_queue.clear();
+        self.gate_queue.clear();
+        self.cascaded_events.clear();
+        self.detected_wake_word = None;
+        self.kws_epoch = self.kws_epoch.wrapping_add(1);
+        self.gate_epoch = self.gate_epoch.wrapping_add(1);
+        self.suppress_until_sample = self.captured_samples + 2400;
+        self.kws_notify.notify_one();
+        self.gate_notify.notify_one();
+    }
+    fn captured(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() || !self.error.is_empty() {
+            return;
+        }
+        if self.muted || self.captured_samples < self.suppress_until_sample {
+            let had_gate = !self.gate_queue.is_empty();
+            self.partial.clear();
+            self.kws_queue.clear();
+            self.gate_queue.clear();
+            self.kws_epoch = self.kws_epoch.wrapping_add(1);
+            self.gate_epoch = self.gate_epoch.wrapping_add(1);
+            if had_gate {
+                self.gate_notify.notify_one();
+            }
+            self.captured_samples += (bytes.len() / 2) as u64;
+            return;
+        }
+        if self.mode == CaptureMode::KwsStandby {
+            self.captured_samples += (bytes.len() / 2) as u64;
+            if self.kws_queue.len() == MAX_KWS_CHUNKS {
+                self.kws_queue.clear();
+                self.kws_epoch = self.kws_epoch.wrapping_add(1);
+            }
+            self.kws_queue.push_back(bytes.to_vec());
+            self.kws_notify.notify_one();
+            return;
+        }
+        if self.mode == CaptureMode::CascadedCall {
+            self.captured_samples += (bytes.len() / 2) as u64;
+            if self.gate_queue.len() == MAX_GATE_CHUNKS {
+                self.gate_queue.pop_front();
+            }
+            self.gate_queue.push_back(bytes.to_vec());
+            self.gate_notify.notify_one();
+            return;
+        }
+        self.partial.extend_from_slice(bytes);
+        while self.partial.len() >= pcm::PACKET_SAMPLES * 2 {
+            let packet: Vec<u8> = self.partial.drain(..pcm::PACKET_SAMPLES * 2).collect();
+            if self.capture.len() == pcm::MAX_CAPTURE_PACKETS {
+                self.capture.pop_front();
+                self.dropped_packets += 1;
+            }
+            self.capture.push_back((packet, self.captured_samples));
+            self.captured_samples += pcm::PACKET_SAMPLES as u64;
+        }
+    }
+    fn clear_playback(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.playback.clear();
+        self.pending_samples = 0;
+        self.cue_pending_samples = 0;
+        self.cue_queued_samples = 0;
+    }
+}

@@ -1,13 +1,12 @@
-import { t, translateMessage, formatDate } from "../i18n";
+import { t } from "../i18n";
 import { effect, safeAreaInsets, signal, Text, View, Scroll, windowSize } from "nsh";
 import { Button } from "nsh/base";
-import type { LlmBrandId } from "../generated/looi-runtime.js";
 import type { createAppStore, AppSpace } from "../store";
-import { ActionButton, IconButton, LightToast } from "./Controls";
-import { isCustomDecision, type DecisionProviderId } from "../runtime/decision-catalog";
+import { IconButton, LightToast } from "./Controls";
 import { DecisionModelSettings } from "./DecisionModelSettings";
+import { ModelSegmentedTabs, ModelStatusBadge } from "./ModelPrimitives";
 import { ModelsSpaceView } from "./ModelsSpaceView";
-import { VoiceServiceBar, VoiceSpaceView } from "./VoiceSpaceView";
+import { VoiceSpaceView } from "./VoiceSpaceView";
 import { HomeSpaceView } from "./HomeSpaceView";
 import { BodySpaceView } from "./BodySpaceView";
 import { TasksSpaceView } from "./TasksSpaceView";
@@ -23,25 +22,11 @@ export function ManagementShell(props: {
   const insets = safeAreaInsets();
   const leftInset = () => insets().left + (props.cutoutInsets?.left ?? 0);
   const rightInset = () => insets().right + (props.cutoutInsets?.right ?? 0);
-  const selectedDecision = signal<DecisionProviderId | null>(null);
-  const lastCustomDecision = signal<DecisionProviderId | null>(null);
-  const decisionProvider = () => selectedDecision() ?? props.store.decisionSettings()?.active ?? "jev";
-  const selectedBrandId = signal<LlmBrandId>("openai");
   const homeModeTab = signal<"direct_miot" | "external_ha" | "simulation">(
     "direct_miot",
   );
   const scheduleCreateRuleNonce = signal(0);
   const scheduleAddQuietNonce = signal(0);
-
-  // Sync selectedBrandId only when active brand transitions
-  let lastSyncedActiveBrand: LlmBrandId | null = null;
-  effect(() => {
-    const activeBrand = props.store.llm().active?.brandId ?? null;
-    if (activeBrand && activeBrand !== lastSyncedActiveBrand) {
-      lastSyncedActiveBrand = activeBrand;
-      selectedBrandId.set(activeBrand);
-    }
-  });
 
   // Sync homeModeTab only when configured home mode transitions
   let lastSyncedHomeMode = "";
@@ -68,13 +53,36 @@ export function ManagementShell(props: {
     }
   };
 
+  const modelSections = [
+    { space: "models", id: "model-tab-text", label: "textModels" },
+    { space: "voice", id: "model-tab-voice", label: "voiceModels" },
+    { space: "decisions", id: "model-tab-decision", label: "decisionModels" },
+  ] as const;
+  const inModels = () => modelSections.some((section) => section.space === props.store.activeSpace());
+  const edgeToEdge = () => inModels() || props.store.activeSpace() === "plugins";
+  const activeDecisionReady = () => {
+    const settings = props.store.decisionSettings();
+    return Boolean(settings?.profiles.find((item) => item.id === settings.active)?.hasKey);
+  };
+  const activeModelSummary = () => {
+    const space = props.store.activeSpace();
+    if (space === "models") return props.store.llm().active?.modelId ?? "";
+    if (space === "voice") return props.store.voiceConfigured() ? props.store.voiceProviderLabel() : "";
+    if (space === "decisions") {
+      const settings = props.store.decisionSettings();
+      const profile = settings?.profiles.find((item) => item.id === settings.active);
+      return profile?.hasKey ? profile.model : "";
+    }
+    return "";
+  };
+
   const renderNavButton = (
     space: AppSpace,
     label: () => string,
     testId: string,
     rail = false,
   ) => {
-    const isSelected = () => props.store.activeSpace() === space;
+    const isSelected = () => space === "models" ? inModels() : props.store.activeSpace() === space;
     const widthClass = rail ? "w-full min-h-11 px-1" : "min-h-11 min-w-11 px-1.5";
     const focusRingClass = rail
       ? "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
@@ -94,7 +102,7 @@ export function ManagementShell(props: {
         testID={testId}
         selected={isSelected()}
         accessibilityLabel={label()}
-        onPress={() => props.store.openSpace(space)}
+        onPress={() => { if (space !== "models" || !inModels()) props.store.openSpace(space); }}
         class={
           isSelected()
             ? `${widthClass} rounded-xl bg-primary items-center justify-center transition-colors duration-150 active:opacity-75 ${focusRingClass}`
@@ -150,71 +158,41 @@ export function ManagementShell(props: {
 
   const renderContextPillBar = () => (
     <View class="flex-1 min-w-0 h-11 flex-row items-center">
-      <If when={props.store.activeSpace() === "models"}>
-        <Scroll
-          horizontal={true}
-          scrollbar={false}
-          class="flex-1 h-11"
-          contentClass="flex-row items-center gap-1 h-11 pr-1"
-        >
-          <Each of={props.store.llm().brands} key={(b) => b.brandId}>
-            {(b) => {
-              const isSelected = () => selectedBrandId() === b().brandId;
-              const hasCreds = () =>
-                b().configured ||
-                b().channels.some((c) => c.hasApiKey || c.hasOAuth);
-
-              return (
-                <Button
-                  testID={`brand-${b().brandId}`}
-                  onPress={() => selectedBrandId.set(b().brandId)}
-                  class={
-                    isSelected()
-                      ? "min-h-11 px-2.5 rounded-full bg-primary border border-transparent flex-row items-center gap-1.5 transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
-                      : "min-h-11 px-2.5 rounded-full border border-border bg-muted flex-row items-center gap-1.5 hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
-                  }
-                >
-                  <If when={hasCreds()}>
-                    <View class="w-1.5 h-1.5 rounded-full bg-verified" />
-                  </If>
-                  <Text
-                    class={
-                      isSelected()
-                        ? "text-primary-foreground text-xs font-semibold"
-                        : "text-muted-foreground text-xs font-medium"
-                    }
-                    style={{ numberOfLines: 1 }}
-                  >
-                    {b().label}
-                  </Text>
-                </Button>
-              );
-            }}
-          </Each>
-        </Scroll>
-      </If>
-
-      <If when={props.store.activeSpace() === "decisions"}>
-        <Scroll horizontal={true} scrollbar={false} class="flex-1 h-11" contentClass="flex-row items-center gap-1 h-11 pr-1">
-          <Each of={props.store.decisionSettings()?.profiles.filter(p => !isCustomDecision(p.id)) ?? []} key={profile => profile.id}>
-            {profile => <ActionButton compact={true} label={profile().label}
-              testID={`decision-provider-${profile().id}`}
-              kind={decisionProvider() === profile().id ? "primary" : "quiet"}
-              onPress={() => selectedDecision.set(profile().id)} />}
-          </Each>
-          <ActionButton compact={true} label={t("decisionCustom")} testID="decision-provider-custom"
-            kind={isCustomDecision(decisionProvider()) ? "primary" : "quiet"}
-            onPress={() => {
-              const active = props.store.decisionSettings()?.active;
-              selectedDecision.set(lastCustomDecision() ?? (active && isCustomDecision(active) ? active : "openrouter"));
-            }} />
-        </Scroll>
+      <If when={inModels()}>
+        <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-3">
+          <Scroll
+            horizontal={true}
+            scrollbar={false}
+            class="flex-1 min-w-0 h-11"
+            contentClass="flex-row items-center h-11"
+          >
+            <ModelSegmentedTabs
+              accessibilityLabel={t("models")}
+              value={props.store.activeSpace()}
+              items={modelSections.map((section) => ({
+                value: section.space,
+                testID: section.id,
+                label: t(section.label),
+                showDot: true,
+                ready:
+                  section.space === "models"
+                    ? Boolean(props.store.llm().active)
+                    : section.space === "voice"
+                      ? props.store.voiceConfigured()
+                      : activeDecisionReady(),
+              }))}
+              onChange={(space) => props.store.openSpace(space)}
+            />
+          </Scroll>
+          <If when={wide() && Boolean(activeModelSummary())}>
+            <View class="min-w-0 shrink">
+              <ModelStatusBadge tone="verified" label={activeModelSummary()} />
+            </View>
+          </If>
+        </View>
       </If>
       <If when={props.store.activeSpace() === "plugins"}>
         <PluginsContextBar store={props.store} />
-      </If>
-      <If when={props.store.activeSpace() === "voice"}>
-        <VoiceServiceBar store={props.store} />
       </If>
 
       <If when={props.store.activeSpace() === "home"}>
@@ -410,16 +388,13 @@ export function ManagementShell(props: {
   const renderActiveWorkspace = () => (
     <View class="flex-1 min-h-0">
       <RetainedPage active={props.store.activeSpace() === "models"}>
-        <ModelsSpaceView
-          store={props.store}
-          selectedBrandId={() => selectedBrandId()}
-        />
+        <ModelsSpaceView store={props.store} rightInset={rightInset} />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "decisions"}>
-        <DecisionModelSettings store={props.store} provider={decisionProvider()} onSelect={id => { lastCustomDecision.set(id); selectedDecision.set(id); }} />
+        <DecisionModelSettings store={props.store} rightInset={rightInset} />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "voice"}>
-        <VoiceSpaceView store={props.store} />
+        <VoiceSpaceView store={props.store} rightInset={rightInset} />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "home"}>
         <HomeSpaceView
@@ -441,7 +416,7 @@ export function ManagementShell(props: {
         />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "plugins"}>
-        <PluginsSpaceView store={props.store} />
+        <PluginsSpaceView store={props.store} rightInset={rightInset} />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "settings"}>
         <SettingsSpaceView store={props.store} />
@@ -496,8 +471,16 @@ export function ManagementShell(props: {
 
           {/* Main Workspace */}
           <View
-            class="flex-1 p-3 min-h-0 relative"
-            style={{ paddingLeft: leftInset() + 12, paddingRight: rightInset() + 12 }}
+            class={
+              inModels()
+                ? "flex-1 min-h-0 relative bg-background"
+                : "flex-1 p-3 min-h-0 relative"
+            }
+            style={
+              inModels()
+                ? { paddingLeft: leftInset(), paddingRight: rightInset() }
+                : { paddingLeft: leftInset() + 12, paddingRight: rightInset() + 12 }
+            }
           >
             {renderActiveWorkspace()}
             <If when={props.store.toast()}>
@@ -517,8 +500,6 @@ export function ManagementShell(props: {
             }}
           >
             {renderNavButton("models", () => t("models"), "nav-models")}
-            {renderNavButton("decisions", () => t("decisionModels"), "nav-decisions")}
-            {renderNavButton("voice", () => t("voice"), "nav-voice")}
             {renderNavButton("home", () => t("home"), "nav-home")}
             {renderNavButton("body", () => t("body"), "nav-body")}
             {renderNavButton("tasks", () => t("tasks"), "nav-tasks")}
@@ -559,8 +540,6 @@ export function ManagementShell(props: {
             contentClass="w-full px-1.5 gap-1 items-center justify-center grow"
           >
             {renderNavButton("models", () => t("models"), "nav-models", true)}
-            {renderNavButton("decisions", () => t("decisionModels"), "nav-decisions", true)}
-            {renderNavButton("voice", () => t("voice"), "nav-voice", true)}
             {renderNavButton("home", () => t("home"), "nav-home", true)}
             {renderNavButton("body", () => t("body"), "nav-body", true)}
             {renderNavButton("tasks", () => t("tasks"), "nav-tasks", true)}
@@ -613,13 +592,15 @@ export function ManagementShell(props: {
           {/* Bottom Workspace Body */}
           <View
             class={
-              props.store.activeSpace() === "voice"
+              inModels()
                 ? "flex-1 min-h-0 relative bg-card"
-                : "flex-1 px-3.5 pt-2.5 min-h-0 relative"
+                : edgeToEdge()
+                  ? "flex-1 min-h-0 relative bg-background"
+                  : "flex-1 px-3.5 pt-2.5 min-h-0 relative"
             }
             style={
-              props.store.activeSpace() === "voice"
-                ? { paddingRight: rightInset(), paddingBottom: insets().bottom }
+              edgeToEdge()
+                ? undefined
                 : { paddingRight: rightInset() + 14, paddingBottom: Math.max(10, insets().bottom) }
             }
           >

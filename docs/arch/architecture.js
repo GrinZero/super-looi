@@ -135,7 +135,7 @@ globalThis.LOOI_ARCH = {
         { path: "apps/nsh/runtime/voice/credentials.ts", entry: "export class VoiceCredentialStore" },
         { path: "apps/nsh/runtime/voice/tools/definitions.ts", entry: "export function createVoiceToolDefinitions", anchors: [{ label: "共享工具定义", match: "export function createVoiceToolDefinitions" }, { label: "执行守卫", match: "export async function guardVoiceTool" }, { label: "错误格式化", match: "export function toolFailure" }] },
         { path: "apps/nsh/runtime/voice/tools/index.ts", entry: "export function createVoiceTools", anchors: [{ label: "SDK 工具注册", match: "export function createVoiceTools" }, { label: "失败回执", match: "errorFunction:" }] },
-        { path: "apps/nsh/runtime/voice/tools/run-agent-task.ts", entry: "export function createRunAgentTask" },
+        { path: "apps/nsh/runtime/voice/tools/delegate-task.ts", entry: "export function createDelegateTask" },
         { path: "apps/nsh/runtime/voice/tools/manage-agent-task.ts", entry: "export function createManageAgentTask" },
         { path: "apps/nsh/runtime/voice/tools/control-looi-body.ts", entry: "export function createControlLooiBody" },
         { path: "apps/nsh/runtime/voice/prompts.ts", entry: "export const voicePrompts" },
@@ -178,7 +178,7 @@ globalThis.LOOI_ARCH = {
       files: [
         { path: "apps/nsh/runtime/voice/protocol.ts", entry: "export function createVoiceProtocol" },
         { path: "apps/nsh/runtime/voice/prompts.ts", entry: "export const voicePrompts" },
-        { path: "apps/nsh/runtime/voice/tools/run-agent-task.ts", entry: "export function createRunAgentTask" },
+        { path: "apps/nsh/runtime/voice/tools/delegate-task.ts", entry: "export function createDelegateTask" },
         { path: "apps/nsh/runtime/voice/tools/manage-agent-task.ts", entry: "export function createManageAgentTask" },
         { path: "apps/nsh/runtime/voice/tools/control-looi-body.ts", entry: "export function createControlLooiBody" },
         { path: "apps/nsh/runtime/voice/live-session.ts", entry: "async open()", anchors: [{ label: "建立连接", match: "async open()" }, { label: "处理活动与播放", match: "private async handleEvent(" }] },

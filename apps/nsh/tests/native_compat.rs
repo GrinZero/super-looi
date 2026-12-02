@@ -50,13 +50,17 @@ fn real_app_task_and_home_panels() -> Result<(), String> {
     app.press("compose")?;
     app.press("connection-settings")?;
     app.wait_for_within("OpenAI / ChatGPT", Duration::from_secs(5))?;
-    app.press("nav-voice")?;
+    app.press("model-tab-voice")?;
     app.wait_for_within("Voice service", Duration::from_secs(5))?;
     app.press("nav-settings")?;
     app.wait_for_within("Task approval mode", Duration::from_secs(5))?;
     app.press("task-approval-yolo")?;
     app.wait_until("YOLO setting saved", Duration::from_secs(5), |_| {
-        storage.entries().get("task-approval-mode").map(String::as_str) == Some("yolo")
+        storage
+            .entries()
+            .get("task-approval-mode")
+            .map(String::as_str)
+            == Some("yolo")
     })?;
     app.press("back-to-face")?;
     app.wait_for_within("Standing by", Duration::from_secs(5))?;

@@ -1,4 +1,8 @@
-use nsh_core::{Points, geometry::{point, size}, platform::Locale};
+use nsh_core::{
+    Points,
+    geometry::{point, size},
+    platform::Locale,
+};
 use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, MemoryStorage, compile_tsx};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -37,8 +41,10 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
         "小米 MiMo",
         "智谱 / Z.AI",
         "+ 兼容 API",
+        "文本模型",
+        "语音模型",
+        "决策模型",
         "模型",
-        "语音",
         "底座",
         "家居",
         "任务",
@@ -68,7 +74,7 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
         app.wait_for(label)?;
     }
 
-    app.press("nav-voice")?;
+    app.press("model-tab-voice")?;
     app.wait_for("语音服务")?;
     app.wait_for("音色")?;
     app.wait_for("试听")?;
@@ -129,15 +135,27 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     app.press("body-light-toggle")?;
     app.wait_for("补光灯 · 已开启")?;
     app.wait_for("50%")?;
-    app.drag("body-wheel-joystick", point(Points(2.0), Points(2.0)), Default::default())?;
+    app.drag(
+        "body-wheel-joystick",
+        point(Points(2.0), Points(2.0)),
+        Default::default(),
+    )?;
     app.wait_for("速度 0 · 转向 0")?;
-    app.drag_and_hold("body-wheel-joystick", point(Points(-28.0), Points(-32.0)), Default::default())?;
-    app.wait_until("stepless diagonal vector active", Duration::from_secs(3), |screen| {
-        screen
-            .texts()
-            .iter()
-            .any(|text| text.starts_with("速度 +") && text.contains("转向 +"))
-    })?;
+    app.drag_and_hold(
+        "body-wheel-joystick",
+        point(Points(-28.0), Points(-32.0)),
+        Default::default(),
+    )?;
+    app.wait_until(
+        "stepless diagonal vector active",
+        Duration::from_secs(3),
+        |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("速度 +") && text.contains("转向 +"))
+        },
+    )?;
     app.drop_held()?;
     app.wait_for("速度 0 · 转向 0")?;
     app.press("body-wheel-stop")?;
@@ -277,7 +295,8 @@ fn language_and_appearance_preferences_survive_reopening() -> Result<(), String>
     restored.press("language-select")?;
     restored.press("跟随系统")?;
     restored.wait_for("General settings")?;
-    restored.press("nav-voice")?;
+    restored.press("nav-models")?;
+    restored.press("model-tab-voice")?;
     restored.wait_for("Voice service")?;
     restored.press("nav-body")?;
     restored.wait_for("Directional Wheel")?;
@@ -304,19 +323,31 @@ fn navigation_preserves_model_draft_and_selection() -> Result<(), String> {
         app.press("brand-custom")?;
         app.wait_for("custom-model-id")?;
         app.type_text("custom-model-id", "navigation-draft")?;
-        let draft = app.screen().input_text("custom-model-id")?.unwrap().to_owned();
-        app.press("nav-voice")?;
+        let draft = app
+            .screen()
+            .input_text("custom-model-id")?
+            .unwrap()
+            .to_owned();
+        app.press("model-tab-voice")?;
         app.wait_for("edit-voice-id")?;
         assert!(!app.shows("custom-model-id"));
-        app.press("nav-models")?;
+        app.press("model-tab-decision")?;
+        app.wait_for("decision-provider-custom")?;
+        app.press("model-tab-text")?;
         app.wait_for("custom-model-id")?;
-        assert_eq!(app.screen().input_text("custom-model-id")?, Some(draft.as_str()));
+        assert_eq!(
+            app.screen().input_text("custom-model-id")?,
+            Some(draft.as_str())
+        );
         app.press("back-btn")?;
         app.wait_for("connection-settings")?;
         assert!(!app.shows("nav-models"));
         app.press("connection-settings")?;
         app.wait_for("custom-model-id")?;
-        assert_eq!(app.screen().input_text("custom-model-id")?, Some(draft.as_str()));
+        assert_eq!(
+            app.screen().input_text("custom-model-id")?,
+            Some(draft.as_str())
+        );
     }
     Ok(())
 }
@@ -343,8 +374,8 @@ fn back_traverses_home_subpages_before_leaving_management() -> Result<(), String
     app.back()?;
     app.wait_for("connection-settings")?;
     app.press("connection-settings")?;
-    app.wait_for("nav-voice")?;
-    app.press("nav-voice")?;
+    app.wait_for("model-tab-voice")?;
+    app.press("model-tab-voice")?;
     app.wait_for("edit-voice-id")?;
     app.back()?;
     app.wait_for("connection-settings")?;
@@ -402,10 +433,14 @@ fn werewolf_stage_resilience_reentry_and_controls_work_in_landscape() -> Result<
     app.press("connection-settings")?;
     app.wait_for("nav-plugins")?;
     app.press("nav-plugins")?;
-    app.wait_until("werewolf settings or plugin card", Duration::from_secs(5), |screen| {
-        screen.matches("werewolf-settings-resumable-banner") == Ok(true)
-            || screen.matches("plugin-werewolf-judge") == Ok(true)
-    })?;
+    app.wait_until(
+        "werewolf settings or plugin card",
+        Duration::from_secs(5),
+        |screen| {
+            screen.matches("werewolf-settings-resumable-banner") == Ok(true)
+                || screen.matches("plugin-werewolf-judge") == Ok(true)
+        },
+    )?;
     if app.screen().matches("plugin-werewolf-judge") == Ok(true) {
         app.press("plugin-werewolf-judge")?;
     }

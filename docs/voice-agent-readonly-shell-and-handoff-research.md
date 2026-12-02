@@ -49,7 +49,7 @@ NSH 的 Node 兼容层把 `spawn` 映射为 `shell.create`、`shell.drain`、`__
 
 本节和第 6 节的项目定位基于实施前版本 `643303b`；自然委派改动见[实施计划](plans/voice-natural-handoff-plan.md)。
 
-- `VoiceTaskCoordinator` 的默认快速窗口是 2,500 ms；`run_agent_task` 等待 `submit()` 回执，窗口之后才报告转后台。语音工具调用本身没有立即完成。[task-coordinator.ts](../apps/nsh/runtime/voice/task-coordinator.ts)、[run-agent-task.ts](../apps/nsh/runtime/voice/tools/run-agent-task.ts)
+- `VoiceTaskCoordinator` 的默认快速窗口是 2,500 ms；`delegate_task` 等待 `submit()` 回执，窗口之后才报告转后台。语音工具调用本身没有立即完成。[task-coordinator.ts](../apps/nsh/runtime/voice/task-coordinator.ts)、[delegate-task.ts](../apps/nsh/runtime/voice/tools/delegate-task.ts)
 - store 的 coordinator 回调仍调用 `runtime.run()`，并设置全局 `busy`、`status`、`message`。`App.tsx` 由 `store.busy()` 显示右下角 `stop-task`，因此后台语音工作也触发前台任务 UI。[store.ts](../apps/nsh/store.ts#L925)、[App.tsx](../apps/nsh/App.tsx#L265)
 - `LiveVoiceSession` 用 `tools.busy` 限制部分轮次恢复和状态推进。但 20 ms 的 tick 循环仍负责音频上传，不能仅凭这个 busy 条件断言麦克风采集被暂停，也不能排除同步工作或服务端响应造成的实际卡顿。[live-session.ts](../apps/nsh/runtime/voice/live-session.ts)
 - Store 的 `busy` 还参与 App 切后台时取消任务、文字提交、新对话及表情与状态显示。执行器自身也有单任务互斥。分离呈现状态时，需要保留执行占用、交互问题、任务结果与取消的正确归属。[store.ts](../apps/nsh/store.ts)、[application.ts](../apps/nsh/runtime/application.ts)

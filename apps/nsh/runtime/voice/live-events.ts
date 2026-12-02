@@ -1,0 +1,342 @@
+import type { SessionRuntime } from "./live-session.js";
+import type { NormalizedRealtimeEvent } from "./protocol.js";
+import { nativeAudioFailure } from "./failure.js";
+
+export async function handleEvent(
+  this: SessionRuntime,
+  normalized: NormalizedRealtimeEvent,
+  event: Record<string, unknown> | Uint8Array,
+): Promise<boolean> {
+  if (
+    this.disposed ||
+    (this.previewPcm && normalized.kind.startsWith("user_"))
+  )
+    return false;
+  const responseId = "responseId" in normalized ? normalized.responseId ?? "" : "";
+  if (
+    responseId && this.cancelledResponses.has(responseId) &&
+    (!this.discardOutput || responseId !== this.responseId)
+  ) {
+    return false;
+  }
+  if ("turnId" in normalized && normalized.turnId) {
+    this.turnId = normalized.turnId;
+  }
+
+  if (this.discardOutput && this.options.protocol.providerId === "moss") {
+    if (normalized.kind === "audio_stop") {
+      this.finishResponseCancellation(responseId);
+      return false;
+    }
+    if (normalized.kind === "audio_started" || normalized.kind === "audio_delta") {
+      if (responseId && this.turnId) {
+        this.flushStoppedPlayback(responseId, this.turnId);
+        this.finishResponseCancellation(responseId);
+      }
+      return false;
+    }
+  }
+
+  if (normalized.kind === "response_cancelled") {
+    if (this.discardOutput) {
+      this.finishResponseCancellation(responseId);
+      return false;
+    }
+    if (this.activeSpokenNotice) {
+      const cancelled = this.activeSpokenNotice;
+      this.activeSpokenNotice = undefined;
+      this.resolveSpokenNotice(cancelled, {
+        completed: false,
+        interruptedReason: "response_cancelled",
+      });
+    }
+    if (this.purpose === "preview" && !this.discardOutput) {
+      this.failWithCause("provider.response_cancelled", {
+        message: normalized.reason || "Provider cancelled preview response",
+        code: normalized.reason,
+        responseId,
+        turnId: normalized.turnId ?? this.turnId,
+      });
+      return false;
+    }
+    this.responseInProgress = false;
+    this.serverResponseDone = false;
+    if (responseId) this.toolCallResponseIds.delete(responseId);
+    if (normalized.text) {
+      this.transcript = normalized.text.slice(-4096);
+      this.transcriptTurnOpen = false;
+      this.transcriptResponseId = responseId;
+      this.publish({ transcript: this.transcript });
+    }
+    if (this.options.protocol.encodePlaybackStopped) {
+      if (
+        this.phase === "speaking" ||
+        this.audioPipeline.bufferedOutputBytes > 0 ||
+        this.options.audio.status().queuedPlaybackMs > 0
+      ) {
+        this.flushStoppedPlayback(
+          responseId || this.responseId,
+          normalized.turnId || this.turnId,
+        );
+        this.audioPipeline.clearOutput(this.options.audio);
+        this.options.onAudioLevel?.(0);
+        this.outputStreamDone = false;
+        this.phase = "listening";
+        this.publish({ phase: "listening" });
+      }
+      this.responseId = "";
+      this.turnId = "";
+      if (
+        this.toolsRunning === 0 &&
+        !this.dispatchingNotice &&
+        this.turnActivity !== "user_speaking"
+      ) {
+        this.resumeWaiting();
+      }
+    } else if (this.phase === "speaking") {
+      this.outputStreamDone = true;
+    }
+  }
+  if (normalized.kind === "response_done") {
+    this.responseInProgress = false;
+    if (this.discardOutput) {
+      this.finishResponseCancellation(responseId);
+      return false;
+    }
+  }
+  if (
+    normalized.kind === "error" &&
+    normalized.clientEventId &&
+    (normalized.code === "response_cancel_not_active" || normalized.message === "no active response")
+  ) {
+    if (normalized.clientEventId === this.cancelEventId) {
+      this.finishResponseCancellation(this.responseId);
+      return false;
+    }
+    if (normalized.clientEventId === this.lastSettledCancelEventId) return false;
+  }
+  if (
+    this.discardOutput &&
+    !(event instanceof Uint8Array) &&
+    String(event.type ?? event.event ?? "").startsWith("response.")
+  ) {
+    return false;
+  }
+  if (responseId) {
+    if (this.discardOutput) return false;
+    this.responseId = responseId;
+  }
+
+  if (normalized.kind === "session_ready") {
+    if (this.phase !== "connecting") return false;
+    if (this.deadlineTimer) clearTimeout(this.deadlineTimer);
+    this.deadlineTimer = undefined;
+    const audio = this.options.audio;
+    try {
+      const status = audio.status();
+      if (status.errorCode) throw nativeAudioFailure(status);
+      if (this.purpose === "preview") {
+        if (status.state !== "running") audio.start(false);
+      } else {
+        audio.setCaptureMode("conversation");
+        audio.setMuted(this.muted);
+      }
+    } catch (error) {
+      const status = audio.status();
+      this.failWithCause("audio.start", status.errorCode ? nativeAudioFailure(status) : error);
+      return true;
+    }
+    if (this.purpose === "preview") {
+      const sample = this.previewSample();
+      const previewFrames = this.options.protocol.encodePreviewSpeech
+        ? this.options.protocol.encodePreviewSpeech(sample)
+        : this.options.protocol.encodeProactiveSpeech({ spokenText: sample });
+      this.phase = "speaking";
+      this.muted = true;
+      this.responseInProgress = true;
+      this.serverResponseDone = false;
+      this.outputStreamDone = false;
+      this.transcript = sample;
+      this.publish({
+        phase: "speaking",
+        muted: false,
+        transcript: sample,
+        purpose: "preview",
+        activeVoiceId: this.options.voiceId,
+      });
+      for (const frame of previewFrames) {
+        await this.send(frame);
+      }
+      this.tick();
+      return true;
+    }
+    this.turnActivity = "waiting_user";
+    this.silenceSince = Date.now();
+    this.phase = "listening";
+    if (this.muted || this.options.protocol.providerId === "moss") {
+      const micFrame = this.options.protocol.encodeMute(this.muted);
+      if (micFrame) {
+        await this.send(micFrame);
+      }
+    }
+    this.publish({
+      phase: "listening",
+      muted: this.muted,
+      purpose: "conversation",
+      activeVoiceId: this.options.voiceId,
+    });
+    if (this.pendingInstructionSync) {
+      const syncStage = this.pendingInstructionSyncStage;
+      this.pendingInstructionSync = false;
+      try {
+        await this.syncInstructions();
+      } catch (error) {
+        this.failWithCause(syncStage, error);
+        return true;
+      }
+      if (this.disposed) return true;
+    }
+    if (!this.flushNoticeIfIdle()) {
+      this.startIdleTimer();
+    }
+    this.tick();
+  } else if (normalized.kind === "response_started") {
+    if (
+      this.pendingAutoResponseCancel &&
+      !this.dispatchingNotice &&
+      !this.activeSpokenNotice
+    ) {
+      this.pendingAutoResponseCancel = false;
+      this.responseInProgress = true;
+      this.serverResponseDone = false;
+      this.responseId = responseId;
+      this.applyInterrupt("manual", { preservePluginServo: true });
+      return false;
+    }
+    this.responseInProgress = true;
+    this.serverResponseDone = false;
+  } else if (normalized.kind === "audio_started") {
+    if (
+      this.pendingAutoResponseCancel &&
+      !this.dispatchingNotice &&
+      !this.activeSpokenNotice
+    ) {
+      this.pendingAutoResponseCancel = false;
+      this.responseInProgress = true;
+      this.serverResponseDone = false;
+      this.responseId = responseId;
+      this.applyInterrupt("manual", { preservePluginServo: true });
+      return false;
+    }
+    this.responseInProgress = true;
+    this.serverResponseDone = false;
+    this.audioPipeline.trackAudioItem(
+      normalized.itemId,
+      normalized.contentIndex,
+    );
+    this.enterSpeaking(responseId);
+  } else if (normalized.kind === "audio_delta" && !this.discardOutput) {
+    if (
+      this.pendingAutoResponseCancel &&
+      !this.dispatchingNotice &&
+      !this.activeSpokenNotice
+    ) {
+      this.pendingAutoResponseCancel = false;
+      this.responseInProgress = true;
+      this.serverResponseDone = false;
+      this.responseId = responseId;
+      this.applyInterrupt("manual", { preservePluginServo: true });
+      return false;
+    }
+    this.responseInProgress = true;
+    this.serverResponseDone = false;
+    if (
+      this.audioStartedResponseId !== responseId ||
+      this.phase !== "speaking"
+    ) {
+      this.enterSpeaking(responseId);
+    }
+    const activeTurnId = normalized.turnId ?? this.turnId;
+    const result = normalized.pcmBytes
+      ? this.audioPipeline.appendOutputPcm(
+          normalized.pcmBytes,
+          normalized.itemId,
+          normalized.contentIndex,
+          {
+            responseId,
+            turnId: activeTurnId,
+            chunkId: normalized.chunkId,
+          },
+        )
+      : this.audioPipeline.appendOutputBase64(
+          normalized.pcmBase64,
+          normalized.itemId,
+          normalized.contentIndex,
+          {
+            responseId,
+            turnId: activeTurnId,
+            chunkId: normalized.chunkId,
+          },
+        );
+    if (result === "overflow") {
+      this.interrupt();
+      this.publish({
+        error: "@looi:runtimePlaybackStoppedBecauseTheReplyWasTooLong",
+      });
+    }
+  } else if (normalized.kind === "audio_done") {
+    this.outputStreamDone = true;
+    this.audioDoneTurn = {
+      responseId: responseId || this.responseId,
+      turnId: normalized.turnId || this.turnId,
+    };
+    if (
+      this.phase !== "speaking" &&
+      this.audioPipeline.isDrained(this.options.audio)
+    ) {
+      const doneTurn = this.audioDoneTurn;
+      this.audioDoneTurn = undefined;
+      if (doneTurn.responseId || doneTurn.turnId) {
+        const frame =
+          this.options.protocol.encodePlaybackCompleted?.(doneTurn);
+        if (frame) {
+          await this.send(frame);
+        }
+      }
+    }
+  } else if (normalized.kind === "audio_stop") {
+    if (this.activeSpokenNotice) {
+      const stoppedNotice = this.activeSpokenNotice;
+      this.activeSpokenNotice = undefined;
+      this.resolveSpokenNotice(stoppedNotice, {
+        completed: false,
+        interruptedReason: "audio_stop",
+      });
+    }
+    if (this.purpose === "preview") {
+      this.failWithCause("provider.audio_stop", {
+        message: normalized.reason || "Provider stopped preview audio",
+        code: normalized.reason,
+        responseId,
+        turnId: normalized.turnId ?? this.turnId,
+      });
+      return false;
+    }
+    this.flushStoppedPlayback(
+      responseId || this.responseId,
+      normalized.turnId || this.turnId,
+    );
+    this.audioPipeline.clearOutput(this.options.audio);
+    this.options.onAudioLevel?.(0);
+    this.outputStreamDone = false;
+    this.responseInProgress = false;
+    this.serverResponseDone = false;
+    if (this.phase === "speaking") {
+      this.phase = "listening";
+      this.publish({ phase: "listening" });
+    }
+  } else {
+    return this.handleTurnEvent(normalized, responseId);
+  }
+  return true;
+}

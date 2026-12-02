@@ -304,8 +304,16 @@ export class VoiceAudioPipeline {
     };
   }
 
+  get captureQueueLength(): number {
+    return this.captureFrames.length;
+  }
+
+  shiftCapture(): Uint8Array | undefined {
+    return this.captureFrames.shift();
+  }
+
   shiftCaptureOrSilence(): Uint8Array {
-    return this.captureFrames.shift() ?? new Uint8Array(CAPTURE_FRAME_BYTES);
+    return this.shiftCapture() ?? new Uint8Array(CAPTURE_FRAME_BYTES);
   }
 
   clearCapture(): void {

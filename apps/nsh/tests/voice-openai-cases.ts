@@ -85,7 +85,7 @@ export async function verifyOpenAiVoiceRuntime() {
   socket.push({ type: "response.output_audio.delta", response_id: "r2", item_id: "item-2", content_index: 0, delta: Buffer.alloc(960).toString("base64") });
   await wait(45);
   check(voice.snapshot().phase === "speaking", "cancel race blocked next response");
-  socket.push({ type: "response.function_call_arguments.done", response_id: "r2", call_id: "task-1", name: "run_agent_task", arguments: '{"prompt":"开灯"}' });
+  socket.push({ type: "response.function_call_arguments.done", response_id: "r2", call_id: "task-1", name: "delegate_task", arguments: '{"prompt":"开灯"}' });
   await wait(35);
   check(socket.writes.some((item) => item.type === "conversation.item.create" && item.item?.type === "function_call_output" && typeof item.item.output === "string"), "OpenAI function output was not serialized");
   check(socket.writes.some((item) => item.type === "response.create"), "OpenAI tool did not continue response");

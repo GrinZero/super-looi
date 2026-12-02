@@ -233,7 +233,7 @@ test("voice prompts and tool host mount schedule tools cleanly without breaking 
   );
   assert.deepEqual(
     baselineTools.map((tool) => tool.name),
-    ["run_agent_task"],
+    ["delegate_task"],
   );
 
   const nowRef = { value: new Date(2026, 10, 22, 22, 50, 0) };
@@ -249,7 +249,7 @@ test("voice prompts and tool host mount schedule tools cleanly without breaking 
     );
     assert.deepEqual(
       fullTools.map((tool) => tool.name),
-      ["run_agent_task", "manage_schedule", "manage_quiet_hours"],
+      ["delegate_task", "manage_schedule", "manage_quiet_hours"],
     );
   } finally {
     await h.cleanup();

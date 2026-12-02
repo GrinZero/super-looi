@@ -1,7 +1,7 @@
 import { createControlLooiBody } from "./control-looi-body.js";
 import { createVoiceHomeTools } from "./home.js";
 import { createManageAgentTask } from "./manage-agent-task.js";
-import { createRunAgentTask } from "./run-agent-task.js";
+import { createDelegateTask } from "./delegate-task.js";
 import { createVoiceScheduleTools } from "./schedule.js";
 import type { VoiceToolHost } from "./types.js";
 
@@ -106,7 +106,7 @@ export async function guardVoiceTool(
   if (decision.decision === "ask") {
     throw Object.assign(
       new Error(
-        "Tool requires interactive user approval; delegate via run_agent_task or confirm in UI",
+        "Tool requires interactive user approval; delegate via delegate_task or confirm in UI",
       ),
       {
         stage: "plugin.voice.tool_guard",
@@ -152,7 +152,7 @@ export function createVoiceToolDefinitions(
   const redactText = createVoiceRedactor(host, secrets);
 
   const builtinDefinitions: RawVoiceToolDefinition[] = [
-    createRunAgentTask(host),
+    createDelegateTask(host),
     ...(host.taskBridge ? [createManageAgentTask(host)] : []),
     ...(host.controlBody ? [createControlLooiBody(host)] : []),
     ...(host.home

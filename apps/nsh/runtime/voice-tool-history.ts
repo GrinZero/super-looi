@@ -20,7 +20,7 @@ function text(value: unknown): string | undefined {
 export function directVoiceToolName(node: TraceObservation): string | undefined {
   if (node.name !== "realtime.tool_call") return;
   const name = object(node.attributes["langfuse.observation.input"])?.name;
-  if (typeof name === "string" && name && name !== "run_agent_task" && name !== "manage_agent_task") return name;
+  if (typeof name === "string" && name && name !== "delegate_task" && name !== "run_agent_task" && name !== "manage_agent_task") return name;
 }
 
 /** Decode the stored wire receipt while preserving the tool's original result and error. */

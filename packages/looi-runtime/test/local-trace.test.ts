@@ -59,7 +59,8 @@ test("task history pages merge historical voice tool observations with agent tas
     storage.saveObservation(control);
     storage.saveObservation({ ...control, spanId: "duplicate-control", startedAt: startedAt + 1 });
     storage.saveObservation(query);
-    storage.saveObservation(call("delegated", "run_agent_task"));
+    storage.saveObservation(call("delegated", "delegate_task"));
+    storage.saveObservation(call("legacy-delegated", "run_agent_task"));
     storage.saveObservation(call("manage", "manage_agent_task"));
     storage.saveObservation({ ...query, spanId: "chat", name: "realtime.response" });
     storage.tasks.save({

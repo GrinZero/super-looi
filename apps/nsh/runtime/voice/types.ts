@@ -46,6 +46,7 @@ export interface VoiceAudioPort {
   enqueueCue?(pcm: Uint8Array, rate: number): void;
   clearPlayback(): void;
   setMuted(muted: boolean): void;
+  setAecMode?(mode: string): void;
   setCaptureMode(mode: string): void;
   playReadyCue(): void;
   playDockCue?(docked: boolean): void;
@@ -67,6 +68,15 @@ export interface VoiceAudioPort {
     sampleRate: number;
   }>;
   status(): {
+    aecMode?: string;
+    aecBackend?: string;
+    aecActive?: boolean;
+    aecSystemAvailable?: boolean;
+    aecSystemEnabled?: boolean;
+    aecBypassed?: boolean;
+    aecDelayMs?: number;
+    aecErleDb?: number;
+    aecDetail?: string;
     state: string;
     permission: string;
     error: string;

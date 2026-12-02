@@ -161,7 +161,7 @@ export async function verifyVoiceRuntime() {
   check(
     Array.isArray(tools) &&
       tools.length === 1 &&
-      tools[0]?.name === "run_agent_task" &&
+      tools[0]?.name === "delegate_task" &&
       tools[0]?.parameters?.properties?.prompt?.type === "string" &&
       tools[0]?.parameters?.required?.includes("prompt") &&
       tools[0]?.parameters?.additionalProperties === false,
@@ -270,7 +270,7 @@ export async function verifyVoiceRuntime() {
   const tool = {
     type: "response.function_call_arguments.done",
     call_id: "voice_task_1",
-    name: "run_agent_task",
+    name: "delegate_task",
     arguments: JSON.stringify({ prompt: "打开演示灯" }),
   };
   event(tool);

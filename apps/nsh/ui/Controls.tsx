@@ -164,6 +164,7 @@ export function ActionButton(props: {
   label: string;
   onPress: () => void;
   disabled?: boolean;
+  selected?: boolean;
   kind?: "primary" | "quiet" | "danger";
   testID?: string;
   compact?: boolean;
@@ -202,6 +203,7 @@ export function ActionButton(props: {
     <Button
       testID={props.testID}
       disabled={props.disabled}
+      selected={props.selected}
       onPress={() => props.onPress()}
       class={containerClass()}
     >
@@ -213,24 +215,29 @@ export function ActionButton(props: {
 }
 
 export function TextField(props: {
-  label: string;
+  label?: string;
+  accessibilityLabel?: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
   masked?: boolean;
   multiline?: boolean;
+  mono?: boolean;
   onSubmit?: () => void;
   testID?: string;
   compact?: boolean;
 }) {
+  const fontClass = () => (props.mono ? "font-mono" : "");
   return (
-    <View class={props.compact ? "gap-1.5" : "gap-2"}>
-      <Text class={props.compact ? "text-muted-foreground text-xs font-medium" : "text-muted-foreground text-sm"}>
-        {props.label}
-      </Text>
+    <View class={props.label ? (props.compact ? "gap-1.5" : "gap-2") : ""}>
+      <If when={Boolean(props.label)}>
+        <Text class={props.compact ? "text-muted-foreground text-xs font-medium" : "text-muted-foreground text-sm"}>
+          {props.label}
+        </Text>
+      </If>
       <Input
         testID={props.testID}
-        accessibilityLabel={props.label}
+        accessibilityLabel={props.accessibilityLabel ?? props.label ?? props.placeholder ?? ""}
         value={props.value}
         onChange={(e) => props.onChange(e.value)}
         masked={props.masked}
@@ -242,10 +249,10 @@ export function TextField(props: {
         onSubmit={props.multiline ? undefined : () => props.onSubmit?.()}
         class={
           props.multiline
-            ? "min-h-24 py-2.5 rounded-xl border border-input bg-background px-3.5 text-foreground text-sm focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
+            ? `min-h-24 py-2.5 rounded-xl border border-input bg-background px-3.5 text-foreground text-sm ${fontClass()} focus:border-ring focus-visible:ring-2 focus-visible:ring-ring`
             : props.compact
-              ? "min-h-11 py-2 rounded-xl border border-input bg-background px-3.5 text-foreground text-sm focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
-              : "h-12 rounded-xl border border-input bg-background px-4 text-foreground text-base focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
+              ? `min-h-11 py-2 rounded-xl border border-input bg-background px-3.5 text-foreground text-sm ${fontClass()} focus:border-ring focus-visible:ring-2 focus-visible:ring-ring`
+              : `h-12 rounded-xl border border-input bg-background px-4 text-foreground text-base ${fontClass()} focus:border-ring focus-visible:ring-2 focus-visible:ring-ring`
         }
       />
     </View>

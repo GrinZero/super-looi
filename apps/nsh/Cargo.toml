@@ -8,6 +8,7 @@ license = "GPL-3.0-only"
 [workspace]
 
 [dependencies]
+sonora = "=0.3.0"
 nsh-core = { git = "https://github.com/longbridge/nsh", rev = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359" }
 nsh-base = { git = "https://github.com/longbridge/nsh", rev = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359" }
 nsh-node-compat-rs = { path = "../../packages/nsh-node-compat/rust" }

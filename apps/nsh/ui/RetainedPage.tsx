@@ -1,4 +1,4 @@
-import { computed, createMotion, effect, signal, View, type JSX } from "nsh";
+import { computed, createMotion, effect, reduceMotion, signal, View, type JSX } from "nsh";
 
 /** Builds a page on its first visit, then keeps its drafts and scroll position. */
 export function RetainedPage(props: { active: boolean; children?: JSX.Element }) {
@@ -12,6 +12,10 @@ export function RetainedPage(props: { active: boolean; children?: JSX.Element })
       return;
     }
     visited.set(true);
+    if (reduceMotion()) {
+      motion.reset();
+      return;
+    }
     void motion.play({
       keyframes: { opacity: [0.92, 1], translateY: [8, 0] },
       duration: 160,
@@ -22,7 +26,7 @@ export function RetainedPage(props: { active: boolean; children?: JSX.Element })
   return (
     <If when={visited()}>
       <View
-        class="flex-1 min-h-0 min-w-0"
+        class="flex-1 flex-col min-h-0 min-w-0"
         style={{
           display: active() ? "flex" : "none",
           opacity: motion.opacity,

@@ -8,7 +8,7 @@ import {
   resolveRealtimeProtocol,
 } from "../src/voice/realtime-protocol.js";
 
-const tool = { type: "function" as const, name: "run_agent_task", description: "task", parameters: { type: "object" } };
+const tool = { type: "function" as const, name: "delegate_task", description: "task", parameters: { type: "object" } };
 
 test("Doubao preserves its native wire format without model-controlled conversation exit", () => {
   const protocol = createDoubaoDuplexV3Protocol({ instructions: "hello" });
@@ -140,7 +140,7 @@ test("MOSS-Live official handshake, negotiated PCM, playback receipts and tool c
   });
   assert.deepEqual(protocol.encodePreviewSpeech?.("试听文本"), [{ action: "mic_state", enabled: true }]);
   const toolDone = protocol.parseServerEvent({ action: "response.done", data: { response: {
-    id: "run-1", output: [{ type: "function_call", call_id: "call-1", name: "run_agent_task", arguments: '{"prompt":"开灯"}' }],
+    id: "run-1", output: [{ type: "function_call", call_id: "call-1", name: "delegate_task", arguments: '{"prompt":"开灯"}' }],
   } } });
   assert.equal(toolDone.kind, "tool_calls");
   assert.deepEqual(protocol.encodeToolReply("call-1", { ok: true }), [{ action: "conversation.item.create", item: {

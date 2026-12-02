@@ -28,7 +28,7 @@ Super-LOOI 已经在二进制和运行时里建成了级联语音所需的大部
 | ONNX 推理底座 | [prepare-sherpa-kws.mjs](../apps/nsh/scripts/prepare-sherpa-kws.mjs)、[build.rs](../apps/nsh/build.rs)、[kws.rs](../apps/nsh/src/audio/kws.rs) 已链接 `sherpa-onnx v1.12.26` 与 `onnxruntime` | **双端差异**：Android 链接完整版 `sherpa-onnx-v1.12.26-android.tar.bz2`（含 VAD/ASR/TTS）；iOS 链接 `sherpa-onnx-v1.12.26-ios-no-tts.tar.bz2`（含 VAD/ASR，不含 TTS，且绑定 `onnxruntime 1.17.1`） |
 | 播放账本与音量 | [audio-pipeline.ts](../apps/nsh/runtime/voice/audio-pipeline.ts) 维护 24 kHz 队列、`pcm16Rms` 驱动嘴型／表情电平，以及基于 `chunkId` 的 `completedChunks` / `stopProgress` 播放进度追踪 | 级联按句送入 `chunkId` 即可直接复用播放账本，精确算出用户打断时实际听到的位置 |
 | 会话与协议层 | [runtime.ts](../apps/nsh/runtime/voice/runtime.ts) 管麦克风权限、KWS 待机、会话唯一性与主动播报；[live-session.ts](../apps/nsh/runtime/voice/live-session.ts) 与 [sdk-transport.ts](../apps/nsh/runtime/voice/sdk-transport.ts) 面向单个全双工 WebSocket | 级联不应强行适配进 `RealtimeProtocolAdapter`，接缝应开在 `VoiceRuntime` 下方的会话接口层 |
-| 前台语音工具 | [tools/index.ts](../apps/nsh/runtime/voice/tools/index.ts) 提供家居、本体、日程、`run_agent_task`、`manage_agent_task` 及插件贡献工具 | 当前耦合了 `@openai/agents-realtime` 的 `tool()` 包装；把 `{ schema, execute }`、守卫和脱敏抽离即可双通道共用 |
+| 前台语音工具 | [tools/index.ts](../apps/nsh/runtime/voice/tools/index.ts) 提供家居、本体、日程、`delegate_task`、`manage_agent_task` 及插件贡献工具 | 当前耦合了 `@openai/agents-realtime` 的 `tool()` 包装；把 `{ schema, execute }`、守卫和脱敏抽离即可双通道共用 |
 | LLM 模型与凭据 | [llm-providers.ts](../packages/looi-runtime/src/agent/llm-providers.ts)、[models.ts](../apps/nsh/runtime/agent/models.ts) 管理各家通道与密钥 | 级联可直接调用 `LlmModelManager` / `@earendil-works/pi-ai` 发起流式对话与 Function Calling（函数调用） |
 
 ## 3. `ccch1mneyyy/dsh-Go` 实现拆解

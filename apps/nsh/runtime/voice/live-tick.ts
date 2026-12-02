@@ -1,0 +1,200 @@
+import type { SessionRuntime } from "./live-session.js";
+import { nativeAudioFailure } from "./failure.js";
+
+const IDLE_SLEEP_MS = 12_000;
+const TICK_INTERVAL_MS = 20;
+
+export function tick(this: SessionRuntime): void {
+  if (this.disposed) return;
+  this.nextTickAt ??= performance.now();
+  try {
+    const status = this.options.audio.status();
+    if (status.state !== "running") {
+      throw nativeAudioFailure(status);
+    }
+    const { peakLevel, drained, completedChunks } = this.audioPipeline.step(
+      this.options.audio,
+      this.purpose === "preview" ? true : this.muted,
+    );
+    this.options.onAudioLevel?.(peakLevel);
+    for (const chunk of completedChunks) {
+      const frame =
+        this.options.protocol.encodePlaybackChunkCompleted?.(chunk);
+      if (frame) {
+        void this.send(frame).catch((error) =>
+          this.failWithCause("playback.chunk.completed", error),
+        );
+      }
+    }
+
+    if (
+      ((this.purpose !== "preview" && !this.muted) || this.previewPcm) &&
+      !this.audioWriting
+    ) {
+      this.audioWriting = true;
+      const captureFrame = this.previewPcm
+        ? this.previewOffset < this.previewPcm.length
+          ? this.previewPcm.subarray(
+              this.previewOffset,
+              (this.previewOffset += 640),
+            )
+          : new Uint8Array(640)
+        : this.audioPipeline.shiftCaptureOrSilence();
+      const extra = this.previewPcm ? 0 : Math.min(2, this.audioPipeline.captureQueueLength);
+      const sendBatch = async () => {
+        await this.sendAudio(captureFrame);
+        for (let i = 0; i < extra && !this.disposed && !this.muted; i++) {
+          const frame = this.audioPipeline.shiftCapture();
+          if (!frame) break;
+          await this.sendAudio(frame);
+        }
+      };
+      void sendBatch()
+        .catch((error) => {
+          this.failWithCause("audio.append", error);
+        })
+        .finally(() => {
+          if (!this.disposed) this.audioWriting = false;
+        });
+    }
+
+    if (this.phase === "speaking" && this.outputStreamDone && drained) {
+      const doneTurn = this.audioDoneTurn ?? {
+        responseId: this.responseId,
+        turnId: this.turnId,
+      };
+      this.audioDoneTurn = undefined;
+      if (doneTurn.responseId || doneTurn.turnId) {
+        const frame =
+          this.options.protocol.encodePlaybackCompleted?.(doneTurn);
+        if (frame) {
+          void this.send(frame).catch((error) =>
+            this.failWithCause("playback.completed", error),
+          );
+        }
+      }
+      if (this.previewPcm && !this.serverResponseDone) {
+        this.previewPlaybackReported = true;
+        this.outputStreamDone = false;
+        this.scheduleTick();
+        return;
+      }
+      this.outputStreamDone = false;
+      this.serverResponseDone = false;
+      this.responseInProgress = false;
+      this.responseId = "";
+      this.turnId = "";
+      if (this.activeSpokenNotice) {
+        const completedNotice = this.activeSpokenNotice;
+        this.activeSpokenNotice = undefined;
+        this.resolveSpokenNotice(completedNotice, { completed: true });
+      }
+      if (this.purpose === "preview") {
+        void this.writeQueue.then(() => {
+          if (!this.disposed) this.options.onSessionComplete();
+        });
+        return;
+      }
+      this.phase = "listening";
+      this.publish({ phase: "listening" });
+      this.silenceSince = Date.now();
+      if (this.turnActivity !== "user_speaking" && this.toolsRunning === 0) {
+        this.resumeWaiting();
+      }
+    }
+
+    this.scheduleTick();
+  } catch (error) {
+    const status = this.options.audio.status();
+    const detail = error instanceof Error ? error.message : String(error);
+    const cause = status.errorCode && status.error && detail.includes(status.error)
+      ? nativeAudioFailure(status)
+      : error;
+    this.failWithCause("audio.pipeline", cause);
+  }
+}
+
+export function scheduleTick(this: SessionRuntime): void {
+  const now = performance.now();
+  if (this.nextTickAt === undefined || now - this.nextTickAt > 200) this.nextTickAt = now;
+  const intervals = Math.max(1, Math.floor((now - this.nextTickAt) / TICK_INTERVAL_MS) + 1);
+  this.nextTickAt += intervals * TICK_INTERVAL_MS;
+  this.tickTimer = setTimeout(() => this.tick(), Math.max(0, this.nextTickAt - now));
+}
+
+export async function sendAudio(this: SessionRuntime, frame: Uint8Array): Promise<void> {
+  this.session.sendAudio(Uint8Array.from(frame).buffer);
+  await this.writeQueue;
+}
+
+export function pauseTurnTimers(this: SessionRuntime): void {
+  if (this.idleTimer) clearTimeout(this.idleTimer);
+  if (this.awaitingTimer) clearTimeout(this.awaitingTimer);
+  this.idleTimer = undefined;
+  this.awaitingTimer = undefined;
+}
+
+export function startIdleTimer(this: SessionRuntime): void {
+  this.pauseTurnTimers();
+  this.idleTimer = setTimeout(() => {
+    if (
+      !this.disposed &&
+      this.turnActivity === "waiting_user" &&
+      this.toolsRunning === 0 &&
+      this.noticeQueue.length === 0
+    ) {
+      if (this.options.transcriptReceiver?.()) {
+        this.silenceSince = Date.now();
+        this.startIdleTimer();
+        return;
+      }
+      this.options.onSessionComplete();
+    }
+  }, this.remainingSilenceMs());
+}
+
+export function startAwaitingTimer(this: SessionRuntime): void {
+  if (this.awaitingTimer) clearTimeout(this.awaitingTimer);
+  this.awaitingTimer = setTimeout(() => {
+    if (
+      !this.disposed &&
+      this.turnActivity === "awaiting_reply" &&
+      this.toolsRunning === 0 &&
+      this.phase === "listening"
+    ) {
+      if (this.noticeQueue.length > 0) {
+        this.silenceSince = Date.now();
+        this.resumeWaiting();
+        return;
+      }
+      this.options.onSessionComplete();
+    }
+  }, this.remainingSilenceMs());
+}
+
+export function remainingSilenceMs(this: SessionRuntime): number {
+  const sinceSilence = IDLE_SLEEP_MS - (Date.now() - this.silenceSince);
+  const untilHold = this.idleHoldUntilMs - Date.now();
+  return Math.max(0, sinceSilence, untilHold);
+}
+
+export function resumeWaiting(this: SessionRuntime): void {
+  this.turnActivity = "waiting_user";
+  if (this.flushNoticeIfIdle()) return;
+  this.startIdleTimer();
+}
+
+export function clearTimers(this: SessionRuntime): void {
+  for (const timer of [
+    this.tickTimer,
+    this.deadlineTimer,
+    this.idleTimer,
+    this.awaitingTimer,
+  ]) {
+    if (timer) clearTimeout(timer);
+  }
+  this.tickTimer = undefined;
+  this.deadlineTimer = undefined;
+  this.idleTimer = undefined;
+  this.awaitingTimer = undefined;
+}

@@ -8,7 +8,7 @@ function capInlineAnswer(raw: string): string {
     : raw;
 }
 
-export function createRunAgentTask(
+export function createDelegateTask(
   context: Pick<
     VoiceToolContext,
     "requestTask" | "taskBridge" | "toolTraceContext"
@@ -16,9 +16,9 @@ export function createRunAgentTask(
 ) {
   const schema: VoiceToolSchema = {
     type: "function",
-    name: "run_agent_task",
+    name: "delegate_task",
     description:
-      "执行本机任务、编写代码与复杂查询。可能直接返回完成结果，也可能先返回受理并稍后将结果带回对话；用户可以继续交流。工具审批方式由用户设置。",
+      "当前无法完成用户请求时，可以调用此工具，将目标、对象和已知上下文交给后台 Agent。可能直接返回完成结果，也可能先返回受理并稍后将结果带回对话；用户可以继续交流。工具审批方式由用户设置。",
     parameters: {
       type: "object",
       properties: { prompt: { type: "string" } },
@@ -40,7 +40,7 @@ export function createRunAgentTask(
       ) {
         throw Object.assign(
           new Error("prompt must be nonempty text of at most 4000 characters"),
-          { code: "INVALID_ARGUMENT", stage: "tool.run_agent_task.arguments" },
+          { code: "INVALID_ARGUMENT", stage: "tool.delegate_task.arguments" },
         );
       }
       let output: unknown;

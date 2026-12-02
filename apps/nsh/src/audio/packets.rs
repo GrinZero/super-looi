@@ -1,0 +1,130 @@
+/// A 20 ms, mono PCM16LE microphone packet. Timestamps are sample based.
+#[derive(Clone, JsObject)]
+pub struct VoiceCapturePacket {
+    /// Exactly 640 bytes at 16 kHz, never written to disk.
+    pub pcm: Vec<u8>,
+    /// Milliseconds since this capture session began.
+    pub timestamp_ms: f64,
+    /// Wire sample rate, always 16000.
+    pub sample_rate: u32,
+}
+
+/// Observable native audio state. AEC effectiveness requires physical hardware.
+#[derive(Clone, JsObject)]
+pub struct VoiceAudioStatus {
+    pub aec_mode: String,
+    pub aec_backend: String,
+    pub aec_active: bool,
+    pub aec_system_available: bool,
+    pub aec_system_enabled: bool,
+    pub aec_bypassed: bool,
+    pub aec_delay_ms: i32,
+    pub aec_erle_db: f64,
+    pub aec_detail: String,
+    /// idle, running, or error.
+    pub state: String,
+    /// granted, denied, undetermined, unavailable, or unknown.
+    pub permission: String,
+    /// Native output route or unavailable.
+    pub route: String,
+    /// Whether this explicitly started session captures a microphone.
+    pub capture: bool,
+    /// Whether captured packets are suppressed.
+    pub muted: bool,
+    /// Queued playback duration; capped at five seconds.
+    pub queued_playback_ms: f64,
+    /// Packets discarded because the caller did not drain in time.
+    pub dropped_capture_packets: u32,
+    /// Sanitized failure, without audio or credentials.
+    pub error: String,
+    pub error_code: String,
+    /// Android focus request retained for wake recovery: waiting, ready, or empty.
+    pub wake_focus: String,
+    pub capture_mode: String,
+    pub wake_word: String,
+    pub kws_ready: bool,
+}
+
+#[derive(Clone, Default, JsObject)]
+pub struct CascadedAudioEvent {
+    pub kind: String,
+    pub pcm: Vec<u8>,
+    pub duration_ms: u32,
+    pub rms: f64,
+    pub text: String,
+    pub is_endpoint: bool,
+    pub stage: String,
+    pub reason: String,
+    pub utterance_id: String,
+    pub char_offset: u32,
+    pub char_length: u32,
+    pub cancelled: bool,
+}
+
+impl CascadedAudioEvent {
+    fn mic_level(rms: f64) -> Self {
+        Self {
+            kind: "mic_level".into(),
+            rms,
+            ..Default::default()
+        }
+    }
+    fn speech_start(duration_ms: u32, rms: f64) -> Self {
+        Self {
+            kind: "speech_start".into(),
+            duration_ms,
+            rms,
+            ..Default::default()
+        }
+    }
+    fn utterance_wav(pcm: Vec<u8>, duration_ms: u32, rms: f64) -> Self {
+        Self {
+            kind: "utterance_wav".into(),
+            pcm,
+            duration_ms,
+            rms,
+            ..Default::default()
+        }
+    }
+    fn streaming_partial(text: String, is_endpoint: bool) -> Self {
+        Self {
+            kind: "streaming_partial".into(),
+            text,
+            is_endpoint,
+            ..Default::default()
+        }
+    }
+    fn gate_degraded(stage: String, reason: String) -> Self {
+        Self {
+            kind: "gate_degraded".into(),
+            stage,
+            reason,
+            ..Default::default()
+        }
+    }
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+    pub(super) fn system_tts_progress(
+        utterance_id: String,
+        char_offset: u32,
+        char_length: u32,
+    ) -> Self {
+        Self {
+            kind: "system_tts_progress".into(),
+            stage: "tts.system".into(),
+            utterance_id,
+            char_offset,
+            char_length,
+            ..Default::default()
+        }
+    }
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+    pub(super) fn system_tts_done(utterance_id: String, cancelled: bool) -> Self {
+        Self {
+            kind: "system_tts_done".into(),
+            stage: "tts.system".into(),
+            utterance_id,
+            cancelled,
+            ..Default::default()
+        }
+    }
+}

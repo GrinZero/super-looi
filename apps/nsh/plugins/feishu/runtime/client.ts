@@ -40,31 +40,6 @@ export interface FeishuBotInfo {
   activateStatus?: number;
 }
 
-export interface FeishuRawMessageItem {
-  message_id?: string;
-  root_id?: string;
-  parent_id?: string;
-  msg_type?: string;
-  create_time?: string;
-  chat_id?: string;
-  deleted?: boolean;
-  sender?: {
-    id?: string;
-    id_type?: string;
-    sender_type?: string;
-    tenant_key?: string;
-  };
-  body?: {
-    content?: string;
-  };
-  mentions?: Array<{
-    key?: string;
-    id?: string;
-    id_type?: string;
-    name?: string;
-  }>;
-}
-
 export interface MultipartFieldPart {
   name: string;
   value: string | Uint8Array;
@@ -525,53 +500,6 @@ export class FeishuClient {
 
     return {
       items,
-      ...(res.data?.page_token ? { pageToken: res.data.page_token } : {}),
-      hasMore: Boolean(res.data?.has_more),
-    };
-  }
-
-  async listMessages(options: {
-    containerId: string;
-    containerIdType?: "chat" | "thread";
-    pageSize?: number;
-    pageToken?: string;
-    startTime?: string;
-    endTime?: string;
-    sortType?: "ByCreateTimeAsc" | "ByCreateTimeDesc";
-  }): Promise<{
-    items: FeishuRawMessageItem[];
-    pageToken?: string;
-    hasMore: boolean;
-  }> {
-    const params = new URLSearchParams();
-    params.set("container_id_type", options.containerIdType ?? "chat");
-    params.set("container_id", options.containerId);
-    if (options.pageSize !== undefined) {
-      params.set("page_size", String(Math.max(1, Math.min(50, options.pageSize))));
-    }
-    if (options.pageToken) {
-      params.set("page_token", options.pageToken);
-    }
-    if (options.startTime) {
-      params.set("start_time", options.startTime);
-    }
-    if (options.endTime) {
-      params.set("end_time", options.endTime);
-    }
-    if (options.sortType) {
-      params.set("sort_type", options.sortType);
-    }
-
-    const res = await this.requestAuthedJson<{
-      data?: {
-        items?: FeishuRawMessageItem[];
-        page_token?: string;
-        has_more?: boolean;
-      };
-    }>("feishu.api.list_messages", "GET", `/open-apis/im/v1/messages?${params.toString()}`);
-
-    return {
-      items: res.data?.items ?? [],
       ...(res.data?.page_token ? { pageToken: res.data.page_token } : {}),
       hasMore: Boolean(res.data?.has_more),
     };

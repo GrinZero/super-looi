@@ -103,12 +103,12 @@
 
 ## 语音过早接话与重复收音
 
-- [ ] 在原生 `VoiceAudio` 选择并接入厂商无关的 AEC；优先比较 AEC3 / Sonora 与 LocalVQE 仅去回声模型，统一播放参考和采集时钟，在真机横屏核对外放与自然插话。协议与框架取舍见 [通用 Realtime 与独立 AEC 调研](docs/realtime-portability-and-aec-research.md)。
-  - iOS 已调用 `setVoiceProcessingEnabled(true)` 并读回启用状态，mixer 输出与输入 tap 共用处理格式；iPhone 16e／iOS 26.3 模拟器的真实采播与 KWS／会话切换探针通过。用户所报现象发生于该模拟器，当前使用 Mac 内置麦克风与扬声器；继续实测外放回声抑制与自然插话效果。
-  - Android 三项核查：实际使用 AAudio，输入已请求 `VOICE_COMMUNICATION`、输出已请求语音通信用途；未分配／读取音频会话 ID，未创建 AEC 或读取 `getEnabled()`，状态回执也无 AEC 字段。真机核对实际 input preset、AEC 绑定与启用返回值、采播设备及系统效果链；自定义 AAudio 播放和 16k／24k 采样率差异本身不能证明参考失配。2026-11-12 核查时 ADB 无连接真机。
+- [x] 原生 `VoiceAudio` 已接入 Sonora AEC3。Android 默认取增益调整后实际写入扬声器的 PCM 为参考；显式 `system` 模式报告 HAL 创建、启用及读回结果。iOS 默认使用 VoiceProcessingIO，检测到旁路时改用 mixer 参考驱动 Sonora。状态包含实际后端、系统启用／旁路、延迟、ERLE 与失败原因。
+- [x] 合成声学测试覆盖 40、60、100、180 ms 房间回声、播放清空后的重新收敛和双讲。收敛段抑制 42.7–42.8 dB，双讲时近端投影能量保留 49.6%–62.4%，信干比提升 10.5–13.0 dB。iOS arm64 真机、模拟器、Mac Catalyst 与 Android arm64、armv7、x86_64 的 Rust 目标均通过编译检查。
+- [ ] 在 Android 与 iOS 横屏真机用外放播放同一段语音。仅扬声器发声时核对上行残余和误转写；用户同时开口时确认能打断播放，首词完整，记录实际路由和 AEC 状态。
 - [ ] 核验用户提供的 `/Users/bugyaluwang/Downloads/aec.model`（100076 字节、SAMI 标识）与独立 SAMICore 运行库的兼容性，确认双路 PCM 推理接口、运行库获取与离线授权；音频处理结果继续交给现有 OpenAI／豆包 Realtime API。
 - [ ] 评估通用 Realtime 框架迁移：以 LiveKit 官方 OpenAI 插件＋社区 Seeduplex 插件为主要候选，核对工具结果回传、音频截断和判停控制缺口，比较新增框架进程、手机工具 RPC 与现有本机适配层的成本，再决定是否迁移。
-- [ ] 修正实时语音上行的 20ms 节拍：当前处理后再等待 20ms、每轮最多发一帧，缺少耗时补偿，500ms 缓冲超限丢旧帧。
+- [x] 实时语音上行按单调时钟的 20 ms 截止时间调度；每轮顺序补发最多三帧真实采集，空队列只发一帧静音。模拟定时器已验证执行耗时补偿、短时积压与超过 200 ms 暂停后的重新定时。
 - [ ] 在真机横屏复核句中停顿和外放插话，记录最后一帧人声到服务端判停的间隔，再决定是否调整停顿窗口；三次真实握手已发送 `end_smooth_window_ms=2500` 和 `enable_custom_vad=true`，现有观测不足以判断参数失效。
 
 ## NSH 开发包传输

@@ -310,7 +310,7 @@ test("Doubao initial context and audio-only proactive speech keep their text", a
   const socket = observeVoiceSocket({ read: async () => events.shift() ?? null, write: async () => {}, close: async () => {} }, {
     tracer, protocol: createDoubaoDuplexV3Protocol(), sessionId: "proactive-text", fromWakeWord: false,
   });
-  const initial = { type: "session.create", session: { instructions: "此前问过位置。", tools: [{ name: "run_agent_task" }] } };
+  const initial = { type: "session.create", session: { instructions: "此前问过位置。", tools: [{ name: "delegate_task" }] } };
   await socket.write(JSON.stringify(initial));
   await socket.write(JSON.stringify({ type: "speech_text_buffer.commit", text: "现在是 11 月 11 日。" }));
   events.push(...[

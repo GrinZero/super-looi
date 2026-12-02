@@ -45,7 +45,8 @@ function setup(
 }
 
 test("MOSS speech activity keeps playing until the explicit server interruption", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
   const incoming: Array<string | Uint8Array> = [];
   const writes: Record<string, unknown>[] = [];
   let reader: ((raw: string | Uint8Array | null) => void) | undefined;
@@ -96,7 +97,8 @@ test("MOSS speech activity keeps playing until the explicit server interruption"
 
 for (const provider of ["openai", "moss"] as const) {
   test(`${provider}: cancelling one proactive request leaves the replacement and connection intact`, async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    t.mock.method(performance, "now", () => Date.now());
     const writes: Record<string, unknown>[] = [];
     let read!: (raw: string) => void;
     const holdOpenAiWrite = Promise.withResolvers<void>();
@@ -177,7 +179,8 @@ for (const provider of ["openai", "moss"] as const) {
 }
 
 test("MOSS preview uses a real voice turn, acknowledges all PCM and waits for the provider terminal event", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
   const writes: Array<string | Uint8Array> = [];
   const incoming: Array<string | Uint8Array> = [];
   let reader: ((raw: string | Uint8Array | null) => void) | undefined;

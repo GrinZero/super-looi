@@ -34,7 +34,7 @@ const voiceToolCalls = `FROM runtime_observations WHERE rowid IN (
   WHERE json_extract(snapshot, '$.name') = 'realtime.tool_call'
     AND json_type(snapshot, '$.attributes."langfuse.observation.input".name') = 'text'
     AND json_extract(snapshot, '$.attributes."langfuse.observation.input".name')
-      NOT IN ('', 'run_agent_task', 'manage_agent_task')
+      NOT IN ('', 'delegate_task', 'run_agent_task', 'manage_agent_task')
   GROUP BY trace_id, coalesce(nullif(json_extract(snapshot, '$.attributes."langfuse.observation.metadata.callId"'), ''), span_id)
 )`;
 

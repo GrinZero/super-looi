@@ -385,3 +385,41 @@ test("a tool result survives a failed send and keeps the delivery error on its t
   assert.equal(failedDelivery?.attributes["langfuse.observation.metadata.errorCode"], "EPIPE");
   assert.match(String(failedDelivery?.attributes["langfuse.observation.status_message"]), /socket write rejected/);
 });
+
+test("capture ticks keep their deadline and drain at most three real frames", async (t) => {
+  const { tick, scheduleTick } = await import("../runtime/voice/live-tick.js");
+  const { VoiceAudioPipeline } = await import("../runtime/voice/audio-pipeline.js");
+  const pipeline = new VoiceAudioPipeline();
+  let time = 100;
+  t.mock.method(performance, "now", () => time);
+  let delay = 0;
+  t.mock.method(globalThis, "setTimeout", (_fn, ms) => { delay = ms; return 1; });
+  const frames = Array.from({ length: 5 }, (_, n) => ({
+    pcm: new Uint8Array(640).fill(n + 1), timestampMs: n * 20, sampleRate: 16000,
+  }));
+  const writes: number[] = [];
+  const audio = {
+    status: () => ({ state: "running", queuedPlaybackMs: 0 }),
+    drainCapture: () => frames.splice(0),
+  };
+  const session = {
+    options: { audio, onAudioLevel: () => { time += 7; } },
+    audioPipeline: pipeline, purpose: "conversation",
+    sendAudio: async (frame: Uint8Array) => { writes.push(frame[0]); },
+    scheduleTick, tick,
+  };
+  tick.call(session as any);
+  await flush();
+  assert.equal(delay, 13);
+  assert.deepEqual(writes, [1, 2, 3]);
+  time = 147;
+  tick.call(session as any);
+  await flush();
+  assert.equal(delay, 6);
+  assert.deepEqual(writes, [1, 2, 3, 4, 5]);
+  time = 500;
+  tick.call(session as any);
+  await flush();
+  assert.equal(delay, 20);
+  assert.deepEqual(writes, [1, 2, 3, 4, 5, 0]);
+});

@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { Canvas, reduceMotion, Scroll, Text, token, View } from "nsh";
+import { Canvas, reduceMotion, safeAreaInsets, Scroll, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import type { createAppStore } from "../store";
 
@@ -96,6 +96,7 @@ export function VoiceStagePane(props: {
   store: ReturnType<typeof createAppStore>;
   compact?: boolean;
 }) {
+  const insets = safeAreaInsets();
   const state = () => props.store.voiceState();
   const isCascaded = () => props.store.voiceProviderId() === "cascaded";
   const cascadedCfg = () => props.store.cascadedConfig?.();
@@ -217,12 +218,24 @@ export function VoiceStagePane(props: {
       class={
         props.compact
           ? "rounded-2xl border border-border bg-card px-4 py-3 items-center justify-between gap-2"
-          : "flex-1 px-4 py-4 items-center justify-between gap-3 bg-card"
+          : "flex-1 px-4 py-4 items-center justify-between gap-3 bg-background"
+      }
+      style={
+        props.compact
+          ? undefined
+          : { paddingBottom: Math.max(16, insets().bottom) }
       }
     >
       {/* Top Status Capsule + Cascaded Stage Indicators */}
       <View class="items-center gap-1.5">
-        <View testID="voice-stage-badge" class="px-3.5 py-1.5 rounded-full bg-muted flex-row items-center gap-2">
+        <View
+          testID="voice-stage-badge"
+          class={
+            props.compact
+              ? "px-3.5 py-1.5 rounded-full bg-muted flex-row items-center gap-2"
+              : "px-3.5 py-1.5 rounded-full bg-card border border-border flex-row items-center gap-2"
+          }
+        >
           <View class={stageDotClass()} />
           <Text class="text-foreground text-xs font-semibold">{stageBadgeText()}</Text>
         </View>

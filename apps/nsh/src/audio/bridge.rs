@@ -1,0 +1,483 @@
+#[class]
+impl VoiceAudio {
+    /// Create an idle bridge; neither capture nor permission prompts begin here.
+    pub fn new(sys: System) -> Result<Self, String> {
+        let data = sys
+            .data_dir
+            .as_ref()
+            .ok_or("Private app storage unavailable")?;
+        for write in [true, false] {
+            sys.access
+                .authorize_file_with_paths(data, data, &sys.paths, write)
+                .map_err(|_| "Wake model storage access denied")?;
+        }
+        let shared = Arc::new(Mutex::new(AudioBuffers::default()));
+        let active_shared = Arc::new(Mutex::new(shared.clone()));
+        let node_compat_files_dir = data.join("node-compat/files");
+        Ok(Self {
+            shared,
+            active_shared: active_shared.clone(),
+            aec_mode: Default::default(),
+            native: None,
+            capture: false,
+            owns_session: false,
+            kws_worker: None,
+            gate_worker: None,
+            kws_directory: data.join("kws"),
+            node_compat_files_dir: node_compat_files_dir.clone(),
+            wake_generation: 0,
+            cascaded: CascadedSettings::default(),
+            sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
+            system_tts: platform::SystemTts::new(active_shared),
+            downloader: model_download::ModelDownloadManager::new(node_compat_files_dir),
+        })
+    }
+
+    /// Select the mode for the next device start.
+    pub fn set_aec_mode(&mut self, mode: String) -> Result<(), String> {
+        self.aec_mode = aec::AecMode::parse(&mode)?;
+        Ok(())
+    }
+
+    /// Request microphone permission explicitly; poll status for the result.
+    pub fn request_permission(&self) -> Result<String, String> {
+        platform::request_permission()
+    }
+
+    /// Start output and optionally microphone capture after explicit user action.
+    pub fn start(&mut self, capture: bool) -> Result<(), String> {
+        self.stop();
+        self.start_device(capture, false)
+    }
+
+    /// Queue bounded 24 kHz mono PCM16LE. A full queue fails with backpressure.
+    pub fn enqueue(&mut self, pcm: Vec<u8>, sample_rate: u32) -> Result<(), String> {
+        self.refresh_native();
+        if self.native.is_none() {
+            let state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            return Err(if state.error.is_empty() {
+                "Voice audio is not running".into()
+            } else {
+                state.error.clone()
+            });
+        }
+        if sample_rate != pcm::PLAYBACK_RATE
+            || pcm.len() % 2 != 0
+            || pcm.len() > pcm::MAX_PLAYBACK_SAMPLES * 2
+        {
+            return Err("Expected bounded 24000 Hz mono PCM16LE".into());
+        }
+        {
+            let mut buffers = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            if !buffers.error.is_empty() {
+                return Err(buffers.error.clone());
+            }
+            if buffers.pending_samples + pcm.len() / 2 > pcm::MAX_PLAYBACK_SAMPLES {
+                return Err("Voice playback queue is full".into());
+            }
+            buffers.playback.extend(
+                pcm.chunks_exact(2)
+                    .map(|s| i16::from_le_bytes([s[0], s[1]])),
+            );
+            buffers.pending_samples += pcm.len() / 2;
+        }
+        let result = self.native.as_mut().unwrap().flush();
+        if let Err(error) = &result {
+            if let Ok(mut state) = self.shared.lock() {
+                state.error = error.clone();
+            }
+            self.refresh_native();
+        }
+        result
+    }
+
+    /// Stop queued speech immediately when the user interrupts.
+    pub fn clear_playback(&mut self) {
+        if let Ok(mut buffers) = self.shared.lock() {
+            buffers.clear_playback();
+        }
+        if let Some(native) = self.native.as_mut() {
+            native.clear_playback();
+        }
+    }
+
+    /// Reserve wake startup synchronously, before its async task is polled.
+    pub fn begin_wake(&mut self) -> u32 {
+        self.wake_generation = self.wake_generation.wrapping_add(1);
+        self.wake_generation
+    }
+
+    /// Load the wake model off the engine thread, then start local capture.
+    /// False means stop cancelled this preparation before capture began.
+    pub async fn start_wake(
+        this: Instance<Self>,
+        generation: u32,
+        resume_focus: Option<bool>,
+    ) -> Result<bool, String> {
+        let resume_focus = resume_focus == Some(true);
+        if this.with(|audio| audio.wake_generation != generation) {
+            return Ok(false);
+        }
+        let prepared = this.with_mut(|audio| -> Result<Option<PathBuf>, String> {
+            audio.refresh_native();
+            if audio.native.is_some() && audio.capture && audio.kws_worker.is_some() {
+                audio.set_capture_mode("kws".into())?;
+                return Ok(None);
+            }
+            Ok(Some(audio.kws_directory.clone()))
+        })?;
+        let Some(directory) = prepared else {
+            return Ok(true);
+        };
+        let spotter = blocking(move || kws::KeywordSpotter::new(&directory))
+            .await
+            .map_err(|_| "Cannot load local wake model")??;
+        if this.with(|audio| audio.wake_generation != generation) {
+            let _ = blocking(move || drop(spotter)).await;
+            return Ok(false);
+        }
+        this.with_mut(|audio| {
+            audio.refresh_native();
+            if resume_focus {
+                match audio.wake_focus().as_str() {
+                    "waiting" => return Ok(false),
+                    "ready" => {}
+                    _ => {
+                        let state = audio.shared.lock().map_err(|_| "Audio state unavailable")?;
+                        return Err(format!("{}: {}", state.error_code, state.error));
+                    }
+                }
+                audio.clear_streams();
+                if let Err(error) = audio.start_device(true, true) {
+                    if error.starts_with("AUDIO_FOCUS_NOT_READY:") && !audio.wake_focus().is_empty()
+                    {
+                        return Ok(false);
+                    }
+                    return Err(error);
+                }
+            } else {
+                audio.start(true)?;
+            }
+            audio.kws_worker = Some(KwsWorker::with_spotter(audio.shared.clone(), spotter)?);
+            audio
+                .shared
+                .lock()
+                .map_err(|_| "Audio state unavailable")?
+                .switch_mode(CaptureMode::KwsStandby);
+            Ok(true)
+        })
+    }
+
+    /// Change local wake listening, realtime capture, or cascaded call gating without restarting devices.
+    pub fn set_capture_mode(&mut self, mode: String) -> Result<(), String> {
+        let next = match mode.as_str() {
+            "kws" => CaptureMode::KwsStandby,
+            "conversation" => CaptureMode::RealtimeCapture,
+            "cascaded" => CaptureMode::CascadedCall,
+            _ => return Err("Unsupported capture mode".into()),
+        };
+        if self.native.is_none() || !self.capture {
+            self.start(true)?;
+        }
+        // Clear stale queued events before spawning GateWorker so early gate_degraded events are preserved.
+        {
+            let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            state.switch_mode(next);
+        }
+        if next == CaptureMode::KwsStandby && self.kws_worker.is_none() {
+            self.kws_worker = Some(KwsWorker::start(
+                self.shared.clone(),
+                self.kws_directory.clone(),
+            )?);
+        }
+        if next == CaptureMode::CascadedCall && self.gate_worker.is_none() {
+            self.gate_worker = Some(GateWorker::start(
+                self.active_shared.clone(),
+                self.kws_directory.clone(),
+                self.cascaded.clone(),
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Update cascaded VAD/turn thresholds, streaming ASR toggle, and local model directories.
+    pub fn set_cascaded_config(&mut self, config_json: String) -> Result<(), String> {
+        let input: CascadedConfigInput = serde_json::from_str(&config_json)
+            .map_err(|e| format!("gate.config:ERR_INVALID_JSON:{e}"))?;
+        let sense_voice_dir = input
+            .sense_voice_dir
+            .as_deref()
+            .map(|dir| self.resolve_model_dir(dir))
+            .transpose()?;
+        let zipformer_dir = input
+            .zipformer_dir
+            .as_deref()
+            .map(|dir| self.resolve_model_dir(dir))
+            .transpose()?;
+        if let Some(preset) = input.pause_preset.as_deref() {
+            self.cascaded.gate.pause_preset = gate::PausePreset::from_str(preset);
+        }
+        if let Some(v) = input.vad_threshold_idle {
+            self.cascaded.gate.vad_threshold_idle = v.clamp(0.05, 0.99);
+        }
+        if let Some(v) = input.vad_threshold_speaking {
+            self.cascaded.gate.vad_threshold_speaking = v.clamp(0.05, 0.99);
+        }
+        if let Some(v) = input.settle_ms {
+            self.cascaded.gate.settle_ms = v;
+        }
+        if let Some(v) = input.pre_roll_ms {
+            self.cascaded.gate.pre_roll_ms = v;
+        }
+        if let Some(v) = input.streaming_enabled {
+            self.cascaded.streaming_enabled = v;
+        }
+        if let Some(dir) = sense_voice_dir {
+            self.sense_voice.set_model_dir(dir);
+        }
+        if let Some(dir) = zipformer_dir {
+            self.cascaded.zipformer_dir = dir;
+        }
+        if let Some(worker) = &self.gate_worker {
+            worker.update(&self.cascaded);
+            if let Ok(state) = self.shared.lock() {
+                state.gate_notify.notify_one();
+            }
+        }
+        Ok(())
+    }
+
+    /// Set the linear playback gain (ducking) with an optional ramp duration in milliseconds.
+    pub fn set_playback_gain(
+        &mut self,
+        gain_linear: f64,
+        ramp_ms: Option<u32>,
+    ) -> Result<(), String> {
+        if !gain_linear.is_finite() || !(0.0..=2.0).contains(&gain_linear) {
+            return Err("audio.duck:ERR_INVALID_GAIN:Gain must be finite in [0.0, 2.0]".into());
+        }
+        self.refresh_native();
+        let Some(native) = self.native.as_mut() else {
+            return Err("audio.duck:ERR_NOT_RUNNING:Voice audio is not running".into());
+        };
+        native.set_playback_gain(gain_linear, ramp_ms.unwrap_or(40))
+    }
+
+    /// Drain queued cascaded gate, streaming ASR, and system TTS events on the engine thread.
+    pub fn drain_cascaded_events(&mut self) -> Vec<CascadedAudioEvent> {
+        self.refresh_native();
+        self.shared
+            .lock()
+            .map(|mut b| b.cascaded_events.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Run offline SenseVoice ASR on a WAV or mono PCM16LE buffer on a blocking worker thread.
+    pub async fn transcribe_local(
+        this: Instance<Self>,
+        wav_or_pcm: Vec<u8>,
+        sample_rate: u32,
+    ) -> Result<String, String> {
+        let runner = this.with(|audio| audio.sense_voice.clone());
+        blocking(move || runner.transcribe(wav_or_pcm, sample_rate))
+            .await
+            .map_err(|_| asr::asr_error("ERR_THREAD_CANCELLED", "Local ASR task cancelled"))?
+    }
+
+    /// Preload the local SenseVoice recognizer in the background if a model directory is set.
+    pub fn prewarm_local_asr(&self) {
+        self.sense_voice.prewarm();
+    }
+
+    /// Speak text using the platform system TTS engine, emitting progress and completion events.
+    pub fn speak_system_tts(
+        &mut self,
+        utterance_id: String,
+        text: String,
+        lang: String,
+    ) -> Result<(), String> {
+        self.system_tts.speak(&utterance_id, &text, &lang)
+    }
+
+    /// Stop any active platform system TTS playback immediately.
+    pub fn stop_system_tts(&mut self) {
+        self.system_tts.stop();
+        if let Ok(mut b) = self.shared.lock() {
+            b.system_tts_speaking = false;
+        }
+    }
+
+    /// Start streaming model download in the background with disk preflight, Range resume, and SHA-256 verification.
+    pub fn start_model_download(&mut self, request_json: String) -> Result<(), String> {
+        self.downloader.start_model_download(&request_json)
+    }
+
+    /// Poll live native model download progress, state, and stage-attributed error JSON for a model ID.
+    pub fn poll_model_download(&self, model_id: String) -> String {
+        self.downloader.poll_model_download(&model_id)
+    }
+
+    /// Cancel an active native model download and wait for background file handles to close cleanly.
+    pub fn cancel_model_download(&mut self, model_id: String) -> Result<(), String> {
+        self.downloader.cancel_model_download(&model_id)
+    }
+
+    /// Inspect installed model files and `.part` staging progress natively without reading file contents into JS.
+    pub fn inspect_model_dir(&self, request_json: String) -> String {
+        self.downloader.inspect_model_dir(&request_json)
+    }
+
+    /// Cancel any active download for the target model directory and remove both final and staging files.
+    pub fn delete_model_dir(&mut self, virtual_dir: String) -> Result<(), String> {
+        self.downloader.delete_model_dir(&virtual_dir)
+    }
+
+    /// Queue a non-interruptible audio cue without counting toward `queued_playback_ms` or capture suppression.
+    pub fn enqueue_cue(&mut self, pcm: Vec<u8>, sample_rate: u32) -> Result<(), String> {
+        let cue_samples = pcm.len() / 2;
+        {
+            let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            state.cue_pending_samples += cue_samples;
+            state.cue_queued_samples += cue_samples;
+        }
+        let result = self.enqueue(pcm, sample_rate);
+        if result.is_err()
+            && let Ok(mut state) = self.shared.lock()
+        {
+            state.cue_pending_samples = state.cue_pending_samples.saturating_sub(cue_samples);
+            state.cue_queued_samples = state.cue_queued_samples.saturating_sub(cue_samples);
+        }
+        result
+    }
+
+    /// A short two-note cue through the existing 24 kHz output stream.
+    pub fn play_ready_cue(&mut self) -> Result<(), String> {
+        let pcm = cues::ready();
+        {
+            let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            state.suppress_until_sample = state.captured_samples + 3200;
+            state.capture.clear();
+            state.partial.clear();
+        }
+        self.enqueue_cue(pcm, 24000)
+    }
+
+    /// Tactile magnetic snap / undock cue through the 24 kHz output stream with KWS echo suppression.
+    pub fn play_dock_cue(&mut self, docked: bool) -> Result<(), String> {
+        let total_samples: usize = if docked { 3600 } else { 2640 };
+        let pcm = cues::dock(docked, total_samples);
+        let suppress_16k = ((total_samples as u64) * 16000 / 24000) + 1400;
+        {
+            let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            state.suppress_until_sample = state
+                .suppress_until_sample
+                .max(state.captured_samples + suppress_16k);
+            if state.mode == CaptureMode::KwsStandby {
+                state.kws_queue.clear();
+                state.kws_epoch = state.kws_epoch.wrapping_add(1);
+            }
+        }
+        self.enqueue_cue(pcm, 24000)
+    }
+
+    /// Suppress capture and discard already queued microphone packets.
+    pub fn set_muted(&self, muted: bool) {
+        if let Ok(mut buffers) = self.shared.lock() {
+            buffers.muted = muted;
+            buffers.capture.clear();
+            buffers.captured_samples += (buffers.partial.len() / 2) as u64;
+            buffers.partial.clear();
+            if muted {
+                buffers.kws_queue.clear();
+                buffers.gate_queue.clear();
+                buffers.kws_epoch = buffers.kws_epoch.wrapping_add(1);
+                buffers.gate_epoch = buffers.gate_epoch.wrapping_add(1);
+                buffers.kws_notify.notify_one();
+                buffers.gate_notify.notify_one();
+            }
+        }
+    }
+
+    /// Drain at most 500 ms of captured data on the JS/engine thread.
+    pub fn drain_capture(&mut self) -> Vec<VoiceCapturePacket> {
+        self.refresh_native();
+        self.shared
+            .lock()
+            .map(|mut b| {
+                b.capture
+                    .drain(..)
+                    .map(|(pcm, timestamp)| VoiceCapturePacket {
+                        pcm,
+                        timestamp_ms: timestamp as f64 / 16.0,
+                        sample_rate: pcm::CAPTURE_RATE,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Poll native state; no audio thread invokes JavaScript callbacks.
+    pub fn status(&mut self) -> VoiceAudioStatus {
+        self.refresh_native();
+        let telemetry = self
+            .native
+            .as_ref()
+            .map(|a| a.aec_status(self.aec_mode))
+            .unwrap_or_else(|| aec::AecTelemetry::idle(self.aec_mode));
+        let mut buffers = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        VoiceAudioStatus {
+            aec_mode: telemetry.mode,
+            aec_backend: telemetry.backend,
+            aec_active: telemetry.active,
+            aec_system_available: telemetry.system_available,
+            aec_system_enabled: telemetry.system_enabled,
+            aec_bypassed: telemetry.bypassed,
+            aec_delay_ms: telemetry.delay_ms,
+            aec_erle_db: telemetry.erle_db,
+            aec_detail: telemetry.detail,
+            state: if !buffers.error.is_empty() {
+                "error"
+            } else if self.native.is_some() {
+                "running"
+            } else {
+                "idle"
+            }
+            .into(),
+            permission: platform::permission(),
+            route: self
+                .native
+                .as_ref()
+                .map(|a| a.route())
+                .unwrap_or_else(|| "unavailable".into()),
+            capture: self.capture && self.native.is_some(),
+            muted: buffers.muted,
+            queued_playback_ms: buffers
+                .pending_samples
+                .saturating_sub(buffers.cue_pending_samples) as f64
+                / 24.0,
+            dropped_capture_packets: buffers.dropped_packets,
+            error: buffers.error.clone(),
+            error_code: buffers.error_code.clone(),
+            wake_focus: self.wake_focus(),
+            capture_mode: if self.native.is_none() {
+                "idle"
+            } else {
+                match buffers.mode {
+                    CaptureMode::KwsStandby => "kws",
+                    CaptureMode::RealtimeCapture => "conversation",
+                    CaptureMode::CascadedCall => "cascaded",
+                }
+            }
+            .into(),
+            wake_word: buffers.detected_wake_word.take().unwrap_or_default(),
+            kws_ready: self.kws_worker.is_some(),
+        }
+    }
+
+    /// Idempotently stop devices, release audio focus, and discard all audio.
+    pub fn stop(&mut self) {
+        self.wake_generation = self.wake_generation.wrapping_add(1);
+        self.clear_streams();
+        self.release_owner();
+    }
+}

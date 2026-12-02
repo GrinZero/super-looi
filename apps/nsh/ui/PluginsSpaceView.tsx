@@ -1,55 +1,21 @@
-import {
-  computed,
-  ErrorBoundary,
-  Image,
-  Scroll,
-  signal,
-  Text,
-  View,
-  windowSize,
-} from "nsh";
+import { computed, ErrorBoundary, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Button, Input } from "nsh/base";
-import { t } from "../i18n";
 import type { PluginSnapshot } from "../generated/looi-runtime";
-import {
-  PLUGIN_CATEGORIES,
-  type PluginCategory,
-  type PluginDependencyStatus,
-} from "../runtime/plugins/shared-types";
+import { t } from "../i18n";
+import { PLUGIN_CATEGORIES, type PluginCategory } from "../runtime/plugins/shared-types";
 import type { createAppStore } from "../store";
-import { ActionButton, ToggleSwitch } from "./Controls";
+import { ActionButton } from "./Controls";
 import {
-  normalizePluginIconName,
-  PluginVectorIcon,
-} from "./plugins/PluginVectorIcon";
+  localizedPluginName,
+  localizedPluginSummary,
+  PluginDependencyChips,
+  PluginLogo,
+  PluginsContextBar,
+} from "./PluginsContextBar";
+import { PluginVectorIcon } from "./plugins/PluginVectorIcon";
 import { getPluginUiModule, pluginUiRevision } from "./plugins/registry";
 
-function PluginLogo(props: { plugin?: PluginSnapshot; size: number }) {
-  const logo = () => getPluginUiModule(props.plugin?.id ?? "")?.logo;
-  return (
-    <If
-      when={Boolean(logo())}
-      else={
-        <View
-          class="rounded-lg bg-primary items-center justify-center shrink-0"
-          style={{ width: props.size, height: props.size }}
-        >
-          <PluginVectorIcon
-            name={normalizePluginIconName(props.plugin?.manifest?.icon)}
-            tone="primaryFg"
-            size={Math.round(props.size / 2)}
-          />
-        </View>
-      }
-    >
-      <Image
-        src={logo()!}
-        class="shrink-0"
-        style={{ width: props.size, height: props.size }}
-      />
-    </If>
-  );
-}
+export { PluginsContextBar };
 
 function categoryLabel(cat: PluginCategory): string {
   switch (cat) {
@@ -70,28 +36,10 @@ function categoryLabel(cat: PluginCategory): string {
   }
 }
 
-function localizedPluginName(
-  item: PluginSnapshot | undefined,
-  locale: "zh-CN" | "en-US",
-): string {
-  if (!item) return "";
-  return item.manifest?.name?.[locale] ?? item.name;
-}
-
-function localizedPluginSummary(
-  item: PluginSnapshot | undefined,
-  locale: "zh-CN" | "en-US",
-): string {
-  if (!item) return "";
-  return item.manifest?.summary?.[locale] ?? item.description;
-}
-
 function cardStatusDotClass(item: PluginSnapshot | undefined): string {
   if (item?.lifecycle === "failed") return "w-2 h-2 rounded-full bg-destructive";
   if (!item?.enabled) return "w-2 h-2 rounded-full bg-subtle-text";
-  if (item.lifecycle === "waiting_dependency") {
-    return "w-2 h-2 rounded-full bg-warning";
-  }
+  if (item.lifecycle === "waiting_dependency") return "w-2 h-2 rounded-full bg-warning";
   if (item.auth) {
     if (item.auth.state === "signed_in") return "w-2 h-2 rounded-full bg-verified";
     if (item.auth.state === "authorizing") return "w-2 h-2 rounded-full bg-warning";
@@ -105,9 +53,7 @@ function cardStatusText(item: PluginSnapshot | undefined): string {
   if (item?.lifecycle === "failed") return t("pluginFailedState");
   if (item?.installed === false) return t("pluginNotInstalled");
   if (!item?.enabled) return t("pluginDisabled");
-  if (item.lifecycle === "waiting_dependency") {
-    return t("pluginWaitingDependency");
-  }
+  if (item.lifecycle === "waiting_dependency") return t("pluginWaitingDependency");
   if (item.auth) {
     if (item.auth.state === "authorizing") return t("pluginAuthorizing");
     if (item.auth.state === "signed_in") return t("pluginConnected");
@@ -117,214 +63,17 @@ function cardStatusText(item: PluginSnapshot | undefined): string {
   return t("pluginActive");
 }
 
-function dependencyHintText(
-  dep: PluginDependencyStatus,
-  locale: "zh-CN" | "en-US",
-): string {
-  if (dep.satisfied) return t("pluginDependencyReady");
-  if (dep.reason?.startsWith("version_mismatch")) {
-    return t("pluginDependencyVersionMismatch");
-  }
-  if (dep.optional) return t("pluginDependencyOptional");
-  if (dep.reason === "provider_inactive" && dep.providerName) {
-    return `${t("pluginDependencyProviderInactive")}${dep.providerName[locale]}`;
-  }
-  return t("pluginDependencyMissingProvider");
-}
-
-function compactDependencyStatus(
-  dep: PluginDependencyStatus,
-  locale: "zh-CN" | "en-US",
-): string {
-  if (dep.satisfied) return t("pluginDependencyReady");
-  if (dep.reason?.startsWith("version_mismatch")) {
-    return t("pluginDependencyVersionMismatch");
-  }
-  if (dep.optional) return t("pluginDependencyOptional");
-  return locale === "en-US" ? "Enable required" : "待启用";
-}
-
-function PluginDependencyChips(props: {
-  dependencies: PluginDependencyStatus[];
-  locale: "zh-CN" | "en-US";
-  onInspectPlugin: (id: string) => void;
-  compact?: boolean;
-}) {
-  return (
-    <Each of={props.dependencies} key={(dep) => dep.service}>
-      {(dep) => {
-        const providerTitle = () => dep().providerName?.[props.locale] ?? dep().service;
-        const statusText = () => compactDependencyStatus(dep(), props.locale);
-        return (
-          <Button
-            disabled={!dep().providerPluginId}
-            accessibilityLabel={`${providerTitle()} · ${dependencyHintText(dep(), props.locale)}`}
-            hitSlop={4}
-            onPress={() => {
-              const targetId = dep().providerPluginId;
-              if (targetId) {
-                props.onInspectPlugin(targetId);
-              }
-            }}
-            class={
-              props.compact
-                ? "max-w-52 min-h-11 px-3 rounded-full bg-muted border border-border flex-row items-center gap-1.5 shrink hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-100"
-                : "min-h-11 px-3 rounded-full bg-muted border border-border flex-row items-center gap-1.5 hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-100"
-            }
-          >
-            <View
-              class={
-                dep().satisfied
-                  ? "w-2 h-2 rounded-full bg-verified shrink-0"
-                  : dep().optional
-                    ? "w-2 h-2 rounded-full bg-muted-foreground shrink-0"
-                    : "w-2 h-2 rounded-full bg-warning shrink-0"
-              }
-            />
-            <Text
-              class="text-foreground text-xs font-medium shrink min-w-0"
-              style={{ numberOfLines: 1 }}
-            >
-              {providerTitle()}
-            </Text>
-            <Text class="text-muted-foreground text-xs shrink-0">
-              · {statusText()}
-            </Text>
-          </Button>
-        );
-      }}
-    </Each>
-  );
-}
-
-/** Top context bar for the Plugins space: switches between catalog title and detail breadcrumb + identity/dependencies + enable switch. */
-export function PluginsContextBar(props: {
-  store: ReturnType<typeof createAppStore>;
-}) {
-  const wide = () => windowSize().width >= 600;
-  const inspectedId = () => props.store.inspectedPluginId();
-  const plugin = () =>
-    props.store.plugins().find((item) => item.id === inspectedId());
-  const busy = () =>
-    Boolean(inspectedId()) && props.store.pluginBusy() === inspectedId();
-  const locale = () => props.store.effectiveLocale();
-
-  return (
-    <If
-      when={Boolean(inspectedId())}
-      else={
-        <View class="flex-1 min-w-0 h-11 flex-row items-baseline gap-2.5">
-          <Text
-            class="text-foreground text-base font-bold"
-            style={{ numberOfLines: 1 }}
-          >
-            {t("plugins")}
-          </Text>
-          <Text
-            class="text-muted-foreground text-xs flex-1"
-            style={{ numberOfLines: 1 }}
-          >
-            {t("pluginsDescription")}
-          </Text>
-        </View>
-      }
-    >
-      <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-2.5">
-        <View class="flex-row items-center gap-2 min-w-0 flex-1">
-          <Button
-            testID="plugin-back-to-list"
-            accessibilityLabel={t("pluginBackToList")}
-            onPress={() => props.store.setInspectedPluginId(null)}
-            class="min-h-11 px-2.5 -ml-1.5 rounded-xl flex-row items-center gap-1 shrink-0 hover:bg-muted active:bg-muted transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
-          >
-            <PluginVectorIcon name="chevron_left" tone="muted" size={16} />
-            <Text class="text-muted-foreground text-sm font-medium">
-              {t("pluginBackToList")}
-            </Text>
-          </Button>
-          <View class="w-px h-4 bg-border shrink-0" />
-          <PluginLogo plugin={plugin()} size={28} />
-          <Text
-            class="text-foreground text-base font-bold shrink min-w-0"
-            style={{ numberOfLines: 1 }}
-          >
-            {localizedPluginName(plugin(), locale())}
-          </Text>
-          <If when={wide() && Boolean(plugin()?.version)}>
-            <Text class="text-muted-foreground text-xs font-mono shrink-0">
-              v{plugin()?.version}
-            </Text>
-          </If>
-        </View>
-
-        <View class="flex-row items-center gap-2.5 shrink-0">
-          <If when={wide() && (plugin()?.dependencies?.length ?? 0) > 0}>
-            <PluginDependencyChips
-              dependencies={plugin()?.dependencies ?? []}
-              locale={locale()}
-              onInspectPlugin={(targetId) => props.store.setInspectedPluginId(targetId)}
-              compact
-            />
-          </If>
-
-          <If
-            when={Boolean(plugin()?.manifest?.builtinCore)}
-            else={
-              <View class="flex-row items-center gap-2 shrink-0">
-                <If when={plugin()?.installed !== false} else={
-                  <ActionButton label={t("pluginInstallPackage")} disabled={busy()}
-                    onPress={() => void props.store.changePluginPackage(inspectedId()!, "install")} />
-                }>
-                  <ActionButton label={t("pluginUpdatePackage")} disabled={busy()}
-                    onPress={() => void props.store.changePluginPackage(inspectedId()!, "install")} />
-                  <ActionButton label={t("pluginRemovePackage")} disabled={busy()}
-                    onPress={() => void props.store.changePluginPackage(inspectedId()!, "uninstall")} />
-                <Text class="text-foreground text-xs font-medium">
-                  {t("pluginEnabled")}
-                </Text>
-                <ToggleSwitch
-                  testID="plugin-enabled"
-                  accessibilityLabel={t("pluginEnabled")}
-                  checked={plugin()?.enabled ?? false}
-                  disabled={busy() || (plugin()?.lifecycle === "failed" && !plugin()?.enabled)}
-                  hitSlop={10}
-                  onChange={(checked) => {
-                    const id = inspectedId();
-                    if (id) {
-                      void props.store.setPluginEnabled(id, checked);
-                    }
-                  }}
-                />
-                </If>
-              </View>
-            }
-          >
-            <View
-              testID="plugin-builtin-core-badge"
-              class="min-h-8 px-3 rounded-full bg-secondary border border-border items-center justify-center shrink-0"
-            >
-              <Text class="text-secondary-foreground text-xs font-semibold">
-                {t("pluginBuiltinCoreBadge")}
-              </Text>
-            </View>
-          </If>
-        </View>
-      </View>
-    </If>
-  );
-}
-
 function PluginDetailPane(props: {
   pluginId: string;
   store: ReturnType<typeof createAppStore>;
+  rightInset?: () => number;
 }) {
+  const insets = safeAreaInsets();
   const wide = () => windowSize().width >= 600;
+  const rightPadding = () => props.rightInset?.() ?? 0;
   const locale = () => props.store.effectiveLocale();
-  const plugin = () =>
-    props.store.plugins().find((item) => item.id === props.pluginId);
-  const customSettingsView = computed(
-    () => getPluginUiModule(props.pluginId)?.SettingsView,
-  );
+  const plugin = () => props.store.plugins().find((item) => item.id === props.pluginId);
+  const customSettingsView = computed(() => getPluginUiModule(props.pluginId)?.SettingsView);
   const viewCtx = props.store.pluginViewContext(props.pluginId);
   const formattedDiagnosticError = () => {
     const uiErr = viewCtx.uiError();
@@ -336,13 +85,24 @@ function PluginDetailPane(props: {
   };
   const showHostStageCrashBanner = () => {
     const text = formattedDiagnosticError();
-    if (!text) return false;
-    return Boolean(customSettingsView()) && text.includes(":ui.Stage");
+    return Boolean(text && customSettingsView() && text.includes(":ui.Stage"));
   };
 
   return (
     <If when={Boolean(plugin())}>
-      <View class="flex-1 min-h-0 gap-2.5">
+      <View
+        class="flex-1 min-h-0 gap-2.5"
+        style={
+          wide()
+            ? {
+                paddingLeft: 14,
+                paddingTop: 10,
+                paddingRight: rightPadding() + 14,
+                paddingBottom: Math.max(10, insets().bottom),
+              }
+            : undefined
+        }
+      >
         <If when={!wide() && (plugin()?.dependencies?.length ?? 0) > 0}>
           <View class="flex-row flex-wrap gap-2 shrink-0">
             <PluginDependencyChips
@@ -353,9 +113,17 @@ function PluginDetailPane(props: {
           </View>
         </If>
 
-        <Each of={props.store.permissionPrompts().filter(item => item.pluginId === props.pluginId && item.dismissed)} key={item => item.key}>
-          {(item) => <ActionButton compact label={item().title[locale()]}
-            onPress={() => props.store.setPermissionDismissed(item().pluginId, item().key, false)} />}
+        <Each
+          of={props.store.permissionPrompts().filter((item) => item.pluginId === props.pluginId && item.dismissed)}
+          key={(item) => item.key}
+        >
+          {(item) => (
+            <ActionButton
+              compact
+              label={item().title[locale()]}
+              onPress={() => props.store.setPermissionDismissed(item().pluginId, item().key, false)}
+            />
+          )}
         </Each>
         <If when={showHostStageCrashBanner()}>
           <View
@@ -363,13 +131,10 @@ function PluginDetailPane(props: {
             class="rounded-xl border border-destructive bg-card px-3.5 py-2 flex-row items-center gap-2"
           >
             <PluginVectorIcon name="alert" tone="destructive" size={16} />
-            <Text class="flex-1 text-destructive text-xs font-mono">
-              {formattedDiagnosticError()}
-            </Text>
+            <Text class="flex-1 text-destructive text-xs font-mono">{formattedDiagnosticError()}</Text>
           </View>
         </If>
 
-        {/* Error-Boundary-Isolated Plugin Custom SettingsView */}
         <ErrorBoundary
           fallback={(error, reset) => (
             <View
@@ -377,18 +142,11 @@ function PluginDetailPane(props: {
               class="flex-1 min-h-0 rounded-2xl border border-destructive bg-card p-5 items-center justify-center gap-3"
             >
               <PluginVectorIcon name="alert" tone="destructive" size={24} />
-              <Text class="text-foreground text-sm font-bold">
-                {t("pluginViewCrashedTitle")}
-              </Text>
+              <Text class="text-foreground text-sm font-bold">{t("pluginViewCrashedTitle")}</Text>
               <Text class="text-destructive text-xs font-mono">
                 {error instanceof Error ? error.message : String(error)}
               </Text>
-              <ActionButton
-                testID="plugin-view-retry"
-                compact
-                label={t("pluginViewRetry")}
-                onPress={reset}
-              />
+              <ActionButton testID="plugin-view-retry" compact label={t("pluginViewRetry")} onPress={reset} />
             </View>
           )}
         >
@@ -408,9 +166,7 @@ function PluginDetailPane(props: {
                     </Text>
                   </View>
                 </If>
-                <Text class="text-muted-foreground text-xs text-center">
-                  {t("pluginNoCustomSettings")}
-                </Text>
+                <Text class="text-muted-foreground text-xs text-center">{t("pluginNoCustomSettings")}</Text>
               </View>
             }
           >
@@ -428,7 +184,10 @@ function PluginDetailPane(props: {
 /** Plugin catalog directory, category filtering, dependency indicators, and isolated custom SettingsView host. */
 export function PluginsSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
+  rightInset?: () => number;
 }) {
+  const insets = safeAreaInsets();
+  const rightPadding = () => props.rightInset?.() ?? 0;
   const searchQuery = signal("");
   const selectedCategory = signal<"all" | PluginCategory>("all");
 
@@ -442,9 +201,7 @@ export function PluginsSpaceView(props: {
     return props.store.plugins().filter((item) => {
       if (cat !== "all" && item.category !== cat) return false;
       if (!q) return true;
-      const provided = (item.manifest?.provides ?? [])
-        .map((svc) => svc.id)
-        .join(" ");
+      const provided = (item.manifest?.provides ?? []).map((svc) => svc.id).join(" ");
       const haystack = [
         item.id,
         localizedPluginName(item, loc),
@@ -470,18 +227,20 @@ export function PluginsSpaceView(props: {
     <If
       when={Boolean(props.store.inspectedPluginId())}
       else={
-        /* View 1: Plugins Directory / Marketplace-Ready Catalog */
-        <View class="flex-1 min-h-0 gap-2.5">
-          {/* Search bar + Category filter pills */}
-          <View class={wide() ? "flex-row items-center gap-2.5 shrink-0" : "gap-2.5 shrink-0"}>
+        <View class="flex-1 min-h-0 gap-2.5 bg-background">
+          {/* Search bar + Recessed category filter bar */}
+          <View
+            class={wide() ? "flex-row items-center gap-2.5 shrink-0 pt-2.5" : "gap-2.5 shrink-0"}
+            style={wide() ? { paddingLeft: 14 } : undefined}
+          >
             <View
               class={
                 wide()
-                  ? "w-60 shrink-0 min-h-11 rounded-full border border-border bg-card px-3.5 flex-row items-center gap-2"
-                  : "min-h-11 rounded-full border border-border bg-card px-3.5 flex-row items-center gap-2.5"
+                  ? "w-52 shrink-0 min-h-11 rounded-xl border border-input bg-card px-3 flex-row items-center gap-2"
+                  : "min-h-11 rounded-xl border border-input bg-card px-3 flex-row items-center gap-2"
               }
             >
-              <PluginVectorIcon name="search" tone="muted" size={17} />
+              <PluginVectorIcon name="search" tone="muted" size={16} />
               <Input
                 testID="plugin-search"
                 accessibilityLabel={t("pluginSearchPlaceholder")}
@@ -498,81 +257,93 @@ export function PluginsSpaceView(props: {
                   testID="plugin-search-clear"
                   hitSlop={6}
                   onPress={() => searchQuery.set("")}
-                  class="h-8 px-2.5 rounded-full bg-muted items-center justify-center shrink-0 hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                  class="h-8 px-2.5 rounded-lg bg-muted items-center justify-center shrink-0 hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <Text class="text-muted-foreground text-xs font-medium">
-                    {t("pluginClearSearch")}
-                  </Text>
+                  <Text class="text-muted-foreground text-xs font-medium">{t("pluginClearSearch")}</Text>
                 </Button>
               </If>
             </View>
 
-            {/* Category filter pills */}
             <Scroll
               horizontal={true}
               scrollbar={false}
               class={wide() ? "flex-1 min-w-0" : "shrink-0"}
-              contentClass="flex-row items-center gap-2 pr-2"
+              contentClass="flex-row items-center"
+              contentStyle={wide() ? { paddingRight: rightPadding() + 14 } : undefined}
             >
-              <Button
-                testID="plugin-category-all"
-                selected={selectedCategory() === "all"}
-                hitSlop={4}
-                onPress={() => selectedCategory.set("all")}
-                class={
-                  selectedCategory() === "all"
-                    ? "min-h-11 px-4 rounded-full bg-primary border border-transparent items-center justify-center transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-                    : "min-h-11 px-4 rounded-full bg-muted border border-border items-center justify-center hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-                }
-              >
-                <Text
+              <View class="rounded-xl border border-border bg-muted p-1 flex-row items-center gap-0.5">
+                <Button
+                  testID="plugin-category-all"
+                  selected={selectedCategory() === "all"}
+                  hitSlop={4}
+                  onPress={() => selectedCategory.set("all")}
                   class={
                     selectedCategory() === "all"
-                      ? "text-primary-foreground text-xs font-semibold"
-                      : "text-muted-foreground text-xs font-medium"
+                      ? "min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                      : "min-h-9 px-3 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                   }
                 >
-                  {t("pluginCategoryAll")}
-                </Text>
-              </Button>
-
-              <Each of={PLUGIN_CATEGORIES} key={(cat) => cat}>
-                {(cat) => (
-                  <Button
-                    testID={`plugin-category-${cat()}`}
-                    selected={selectedCategory() === cat()}
-                    hitSlop={4}
-                    onPress={() => selectedCategory.set(cat())}
+                  <Text
                     class={
-                      selectedCategory() === cat()
-                        ? "min-h-11 px-4 rounded-full bg-primary border border-transparent items-center justify-center transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-                        : "min-h-11 px-4 rounded-full bg-muted border border-border items-center justify-center hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                      selectedCategory() === "all"
+                        ? "text-foreground text-xs font-semibold"
+                        : "text-muted-foreground text-xs font-medium"
                     }
+                    style={{ numberOfLines: 1 }}
                   >
-                    <Text
+                    {t("pluginCategoryAll")}
+                  </Text>
+                </Button>
+
+                <Each of={PLUGIN_CATEGORIES} key={(cat) => cat}>
+                  {(cat) => (
+                    <Button
+                      testID={`plugin-category-${cat()}`}
+                      selected={selectedCategory() === cat()}
+                      hitSlop={4}
+                      onPress={() => selectedCategory.set(cat())}
                       class={
                         selectedCategory() === cat()
-                          ? "text-primary-foreground text-xs font-semibold"
-                          : "text-muted-foreground text-xs font-medium"
+                          ? "min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                          : "min-h-9 px-3 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                       }
                     >
-                      {categoryLabel(cat())}
-                    </Text>
-                  </Button>
-                )}
-              </Each>
+                      <Text
+                        class={
+                          selectedCategory() === cat()
+                            ? "text-foreground text-xs font-semibold"
+                            : "text-muted-foreground text-xs font-medium"
+                        }
+                        style={{ numberOfLines: 1 }}
+                      >
+                        {categoryLabel(cat())}
+                      </Text>
+                    </Button>
+                  )}
+                </Each>
+              </View>
             </Scroll>
           </View>
 
           {/* Plugin cards grid */}
-          <Scroll class="flex-1 min-h-0" contentClass="gap-3 pb-2">
+          <Scroll
+            class="flex-1 min-h-0"
+            contentClass="gap-3"
+            contentStyle={
+              wide()
+                ? {
+                    paddingLeft: 14,
+                    paddingRight: rightPadding() + 14,
+                    paddingBottom: Math.max(12, insets().bottom),
+                  }
+                : { paddingBottom: 8 }
+            }
+          >
             <If
               when={filteredPlugins().length > 0}
               else={
                 <View class="rounded-2xl border border-border bg-card p-6 items-center justify-center gap-2">
-                  <Text class="text-muted-foreground text-sm">
-                    {t("pluginNoMatch")}
-                  </Text>
+                  <Text class="text-muted-foreground text-sm">{t("pluginNoMatch")}</Text>
                 </View>
               }
             >
@@ -591,43 +362,28 @@ export function PluginsSpaceView(props: {
                     <Button
                       testID={`plugin-${item().id}`}
                       accessibilityLabel={`${localizedPluginName(item(), locale())} · ${cardStatusText(item())}`}
-                      onPress={() =>
-                        props.store.setInspectedPluginId(item().id)
-                      }
-                      class="min-w-0 rounded-2xl border border-border bg-card p-3.5 gap-2.5 items-stretch justify-between hover:bg-muted/40 active:bg-muted transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                      onPress={() => props.store.setInspectedPluginId(item().id)}
+                      class="min-w-0 rounded-2xl border border-border bg-card p-3.5 gap-2.5 items-stretch justify-between hover:bg-muted active:bg-accent transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                     >
                       <View class="gap-2 min-w-0">
                         <View class="flex-row items-center justify-between gap-2">
                           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
                             <PluginLogo plugin={item()} size={36} />
                             <View class="flex-1 min-w-0 gap-0.5">
-                              <Text
-                                class="text-foreground text-sm font-bold"
-                                style={{ numberOfLines: 1 }}
-                              >
+                              <Text class="text-foreground text-sm font-bold" style={{ numberOfLines: 1 }}>
                                 {localizedPluginName(item(), locale())}
                               </Text>
-                              <Text
-                                class="text-muted-foreground text-xs font-mono"
-                                style={{ numberOfLines: 1 }}
-                              >
+                              <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
                                 v{item().version}
                               </Text>
                             </View>
                           </View>
                           <View class="shrink-0">
-                            <PluginVectorIcon
-                              name="chevron_right"
-                              tone="muted"
-                              size={15}
-                            />
+                            <PluginVectorIcon name="chevron_right" tone="muted" size={15} />
                           </View>
                         </View>
 
-                        <Text
-                          class="text-muted-foreground text-xs"
-                          style={{ numberOfLines: 2 }}
-                        >
+                        <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 2 }}>
                           {localizedPluginSummary(item(), locale())}
                         </Text>
                       </View>
@@ -635,17 +391,11 @@ export function PluginsSpaceView(props: {
                       <View class="flex-row items-center justify-between gap-2 pt-0.5">
                         <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
                           <View class={cardStatusDotClass(item())} />
-                          <Text
-                            class="flex-1 min-w-0 text-muted-foreground text-xs font-medium"
-                            style={{ numberOfLines: 1 }}
-                          >
+                          <Text class="flex-1 min-w-0 text-muted-foreground text-xs font-medium" style={{ numberOfLines: 1 }}>
                             {cardStatusText(item())}
                           </Text>
                         </View>
-                        <Text
-                          class="text-muted-foreground text-xs shrink-0"
-                          style={{ numberOfLines: 1 }}
-                        >
+                        <Text class="text-muted-foreground text-xs shrink-0" style={{ numberOfLines: 1 }}>
                           {categoryLabel(item().category)}
                         </Text>
                       </View>
@@ -659,7 +409,7 @@ export function PluginsSpaceView(props: {
       }
     >
       <Each of={inspectedIds()} key={(item) => item.id + "/" + item.revision}>
-        {(item) => <PluginDetailPane pluginId={item().id} store={props.store} />}
+        {(item) => <PluginDetailPane pluginId={item().id} store={props.store} rightInset={props.rightInset} />}
       </Each>
     </If>
   );

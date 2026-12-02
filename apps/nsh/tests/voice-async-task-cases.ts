@@ -228,9 +228,9 @@ export async function verifyAsyncVoiceTasks() {
   const handshakeTools = s1.writes[0]?.session?.tools;
   check(
     Array.isArray(handshakeTools) &&
-      handshakeTools.some((t: any) => t.name === "run_agent_task") &&
+      handshakeTools.some((t: any) => t.name === "delegate_task") &&
       handshakeTools.some((t: any) => t.name === "manage_agent_task"),
-    "Doubao handshake did not expose both run_agent_task and manage_agent_task",
+    "Doubao handshake did not expose both delegate_task and manage_agent_task",
   );
 
   s1.push({ type: "session.created" });
@@ -240,7 +240,7 @@ export async function verifyAsyncVoiceTasks() {
   s1.push({
     type: "response.function_call_arguments.done",
     call_id: "call_slow_1",
-    name: "run_agent_task",
+    name: "delegate_task",
     arguments: JSON.stringify({ prompt: "重构登录模块并跑单测" }),
   });
   await wait(20);
@@ -289,7 +289,7 @@ export async function verifyAsyncVoiceTasks() {
   await wait(35);
   check(voice.snapshot().phase === "speaking", "session did not enter speaking");
 
-  // Query status via manage_agent_task while running, and verify concurrent run_agent_task returns busy.
+  // Query status via manage_agent_task while running, and verify concurrent delegate_task returns busy.
   s1.push({
     type: "response.function_call_arguments.done",
     call_id: "call_status_1",
@@ -299,7 +299,7 @@ export async function verifyAsyncVoiceTasks() {
   s1.push({
     type: "response.function_call_arguments.done",
     call_id: "call_busy_1",
-    name: "run_agent_task",
+    name: "delegate_task",
     arguments: JSON.stringify({ prompt: "再跑一个任务" }),
   });
   await wait(30);
@@ -313,7 +313,7 @@ export async function verifyAsyncVoiceTasks() {
   const busyPayload = readDoubaoToolOutput(s1.writes, "call_busy_1");
   check(
     busyPayload.status === "busy",
-    "concurrent run_agent_task did not return busy",
+    "concurrent delegate_task did not return busy",
   );
 
   // Background task finishes WHILE LOOI is actively speaking -> notice MUST stay queued!
@@ -362,7 +362,7 @@ export async function verifyAsyncVoiceTasks() {
   s1.push({
     type: "response.function_call_arguments.done",
     call_id: "call_survive_1",
-    name: "run_agent_task",
+    name: "delegate_task",
     arguments: JSON.stringify({ prompt: "整理整周会议纪要" }),
   });
   await wait(90);
@@ -406,7 +406,7 @@ export async function verifyAsyncVoiceTasks() {
   s2.push({
     type: "response.function_call_arguments.done",
     call_id: "call_pending_result",
-    name: "run_agent_task",
+    name: "delegate_task",
     arguments: JSON.stringify({ prompt: "查一下明天的会议" }),
   });
   await wait(20);
@@ -494,7 +494,7 @@ export async function verifyAsyncVoiceTasks() {
   os.push({
     type: "response.function_call_arguments.done",
     call_id: "oa_call_1",
-    name: "run_agent_task",
+    name: "delegate_task",
     arguments: JSON.stringify({ prompt: "Deploy preview build" }),
   });
   await wait(15);

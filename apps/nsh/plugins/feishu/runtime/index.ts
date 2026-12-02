@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
-  bool,
   compile,
   int,
   obj,
@@ -39,7 +38,6 @@ import {
   buildMarkdownCardContent,
   chatIdToSessionId,
   downloadAndPersistAttachments,
-  formatRawMessageSummary,
   inferFeishuFileType,
   parseInboundFeishuEvent,
   sanitizeFsSegment,
@@ -88,20 +86,9 @@ const MAX_VOICE_ALERT_QUEUE = 10;
 const CHAT_LIST_CACHE_TTL_MS = 60_000;
 const DEFAULT_FEISHU_TEST_MESSAGE = "你好，这是来自 LOOI 的飞书测试消息";
 
-const listChatsSchema = obj({
-  pageSize: opt(int({ minimum: 1, maximum: 100, description: "Page size (1-100)" })),
-  pageToken: opt(str({ description: "Pagination token" })),
-});
-
-const listMessagesSchema = obj({
-  chatId: opt(str({ description: "Feishu chat_id (required for source='remote'; optional filter for source='inbox')" })),
-  source: opt({
-    ...oneOf(["remote", "inbox"] as const, { description: "Read from Feishu OpenAPI ('remote') or local inbox ('inbox')" }),
-    type: "string",
-  } as Schema<"remote" | "inbox">),
-  pageSize: opt(int({ minimum: 1, maximum: 50, description: "Max messages to return (1-50)" })),
-  pageToken: opt(str({ description: "Pagination token for remote source" })),
-  downloadResources: opt(bool({ description: "Download image/file attachments locally and attach localPath" })),
+const inboxSchema = obj({
+  chatId: opt(str({ description: "只查看指定飞书会话的本地记录" })),
+  pageSize: opt(int({ minimum: 1, maximum: MAX_RECENT_MESSAGES, description: "返回的最近记录数，默认 20 条" })),
 });
 
 const sendMessageSchema = obj({
@@ -118,20 +105,8 @@ const sendMessageSchema = obj({
   filePath: opt(str({ description: "Local file path of file to upload and send" })),
 });
 
-const downloadResourceSchema = obj({
-  messageId: str({ description: "Feishu message_id containing the attachment" }),
-  fileKey: str({ description: "Attachment image_key or file_key" }),
-  type: {
-    ...oneOf(["image", "file"] as const, { description: "Resource type: image or file" }),
-    type: "string",
-  } as Schema<"image" | "file">,
-  fileName: opt(str({ description: "Optional local filename hint" })),
-});
-
-const listChatsValidator = compile(listChatsSchema, { coerce: true });
-const listMessagesValidator = compile(listMessagesSchema, { coerce: true });
+const inboxValidator = compile(inboxSchema, { coerce: true });
 const sendMessageValidator = compile(sendMessageSchema, { coerce: true });
-const downloadResourceValidator = compile(downloadResourceSchema, { coerce: true });
 
 function validateVoiceToolArgs<T>(
   validator: CoercingValidator<T>,
@@ -590,11 +565,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     );
 
     this.ctx.ai?.interceptToolCall(({ sessionId, toolName, approvalMode, arguments: args, scheduleExecutionPolicy }) => {
-      if (
-        toolName === "feishu_list_chats" ||
-        toolName === "feishu_list_messages" ||
-        toolName === "feishu_download_resource"
-      ) {
+      if (toolName === "feishu_read_inbox") {
         return { decision: "allow" };
       }
       if (toolName === "feishu_send_message") {
@@ -659,31 +630,15 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
   private buildVoiceTools(): readonly PluginVoiceTool[] {
     return [
       {
-        name: "feishu_list_chats",
-        description: "列出机器人可访问的飞书群聊和会话（返回 chatId、群名称、类型）。",
-        parametersJsonSchema: listChatsSchema,
-        execute: (params) =>
-          this.executeListChats(
-            validateVoiceToolArgs(listChatsValidator, params, "feishu.voice_tool.list_chats"),
-          ),
-      },
-      {
-        name: "feishu_list_messages",
-        description: "查询飞书会话中的最近消息（支持远程拉取或读取本地收件箱，可自动下载图片/文件到本地）。",
-        parametersJsonSchema: listMessagesSchema,
-        execute: (params) =>
-          this.executeListMessages(
-            validateVoiceToolArgs(listMessagesValidator, params, "feishu.voice_tool.list_messages"),
-          ),
-      },
-      {
-        name: "feishu_download_resource",
-        description: "下载飞书消息中的图片或文件附件到 App 本地缓存目录并返回本地路径。",
-        parametersJsonSchema: downloadResourceSchema,
-        execute: (params) =>
-          this.executeDownloadResource(
-            validateVoiceToolArgs(downloadResourceValidator, params, "feishu.voice_tool.download_resource"),
-          ),
+        name: "feishu_read_inbox",
+        description: "查看 App 本地最近收发的飞书消息。查询云端会话、聊天历史或下载附件时，直接调用 delegate_task，让后台 Agent 使用 lark-cli。",
+        parametersJsonSchema: inboxSchema,
+        execute: async (params) => {
+          const { chatId, pageSize = 20 } = validateVoiceToolArgs(inboxValidator, params, "feishu.voice_tool.read_inbox");
+          const messages = this.ctx.getState().recentMessages;
+          const items = chatId ? messages.filter((message) => message.chatId === chatId) : messages;
+          return { source: "inbox", items: items.slice(-pageSize), hasMore: items.length > pageSize };
+        },
       },
       {
         name: "feishu_send_message",
@@ -715,119 +670,6 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
   private async executeListChats(options?: { pageSize?: number; pageToken?: string }) {
     const client = this.requireConfiguredClient("feishu.tool.list_chats");
     return client.listChats(options);
-  }
-
-  private async executeDownloadResource(input: {
-    messageId: string;
-    fileKey: string;
-    type: "image" | "file";
-    fileName?: string;
-  }) {
-    const messageId = input.messageId?.trim();
-    const fileKey = input.fileKey?.trim();
-    if (!messageId || !fileKey) {
-      throw new PluginKernelError({
-        stage: "feishu.tool.download_resource",
-        code: "ERR_FEISHU_INVALID_ARGUMENT",
-        pluginId: FEISHU_PLUGIN_ID,
-        reason: "messageId and fileKey must be non-empty strings",
-      });
-    }
-    const client = this.requireConfiguredClient("feishu.tool.download_resource");
-    const [downloaded] = await downloadAndPersistAttachments(
-      client,
-      [
-        {
-          kind: input.type === "image" ? "image" : "file",
-          messageId,
-          fileKey,
-          ...(input.fileName ? { fileName: input.fileName } : {}),
-          downloadType: input.type,
-        },
-      ],
-      this.ctx.paths.cacheDir,
-    );
-    return {
-      localPath: downloaded!.localPath,
-      mimeType: downloaded!.mimeType,
-      byteLength: downloaded!.byteLength,
-    };
-  }
-
-  private async executeListMessages(input: {
-    chatId?: string;
-    source?: "remote" | "inbox";
-    pageSize?: number;
-    pageToken?: string;
-    downloadResources?: boolean;
-  }) {
-    if (input.source === "inbox") {
-      const limit = Math.max(1, Math.min(30, input.pageSize ?? 20));
-      const all = this.ctx.getState().recentMessages;
-      const filtered = input.chatId ? all.filter((m) => m.chatId === input.chatId) : all;
-      return {
-        source: "inbox" as const,
-        items: filtered.slice(-limit),
-        hasMore: false,
-      };
-    }
-
-    if (!input.chatId?.trim()) {
-      throw new PluginKernelError({
-        stage: "feishu.tool.list_messages",
-        code: "ERR_FEISHU_MISSING_CHAT_ID",
-        pluginId: FEISHU_PLUGIN_ID,
-        reason: "chatId is required when listing remote Feishu messages",
-      });
-    }
-
-    const client = this.requireConfiguredClient("feishu.tool.list_messages");
-    const rawPage = await client.listMessages({
-      containerId: input.chatId.trim(),
-      pageSize: input.pageSize,
-      pageToken: input.pageToken,
-      sortType: "ByCreateTimeDesc",
-    });
-
-    const items: Array<{
-      messageId: string;
-      chatId: string;
-      msgType: string;
-      senderId: string;
-      createdAt: string;
-      text: string;
-      attachmentPaths?: string[];
-    }> = [];
-
-    for (const rawItem of rawPage.items) {
-      const formatted = formatRawMessageSummary(rawItem, this.now());
-      if (!formatted) continue;
-      let attachmentPaths: string[] | undefined;
-      if (input.downloadResources && formatted.attachments.length > 0) {
-        const downloaded = await downloadAndPersistAttachments(
-          client,
-          formatted.attachments,
-          this.ctx.paths.cacheDir,
-        );
-        attachmentPaths = downloaded.map((d) => d.localPath);
-      }
-      items.push({
-        messageId: formatted.messageId,
-        chatId: formatted.chatId || input.chatId.trim(),
-        msgType: formatted.msgType,
-        senderId: formatted.senderId,
-        createdAt: formatted.createdAt,
-        text: formatted.text,
-        ...(attachmentPaths ? { attachmentPaths } : {}),
-      });
-    }
-
-    return {
-      source: "remote" as const,
-      items,
-      ...(rawPage.pageToken ? { pageToken: rawPage.pageToken } : {}),
-      hasMore: rawPage.hasMore,
-    };
   }
 
   private async dispatchSingleOutboundPayload(

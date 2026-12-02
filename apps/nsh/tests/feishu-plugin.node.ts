@@ -1245,7 +1245,7 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   assert.deepEqual(contrib.tools.filter((tool) => tool.name.startsWith("feishu_")).map((tool) => tool.name), ["feishu_send_message"]);
   assert.ok(contrib.skillPaths.some((p) => fs.existsSync(p)));
   const voiceTools = host.ai.voiceTools().filter((v) => v.name.startsWith("feishu_"));
-  assert.equal(voiceTools.length, 4);
+  assert.deepEqual(voiceTools.map((tool) => tool.name).sort(), ["feishu_read_inbox", "feishu_send_message"]);
   for (const vt of voiceTools) {
     const props = (vt.parametersJsonSchema as { properties?: Record<string, { type?: string }> }).properties ?? {};
     for (const [key, propSchema] of Object.entries(props)) {
@@ -1254,16 +1254,6 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
       }
     }
   }
-  const downloadVoiceTool = voiceTools.find((v) => v.name === "feishu_download_resource")!;
-  await assert.rejects(
-    () =>
-      downloadVoiceTool.execute(
-        { messageId: "m1", fileKey: "f1", type: "audio" },
-        { sessionId: "s", signal: new AbortController().signal },
-      ),
-    (err: any) => err?.code === "ERR_FEISHU_INVALID_ARGUMENT",
-  );
-
   const imgLocal = path.join(tempDir, "out.png");
   fs.writeFileSync(imgLocal, TINY_PNG_BYTES);
   const sendRes: any = await sendTool.execute(
@@ -1274,13 +1264,18 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   assert.equal(sendRes.isError, false);
   assert.ok(sentOutbound.some((s) => s.body.msg_type === "image"));
 
-  const listMessages = voiceTools.find((tool) => tool.name === "feishu_list_messages")!;
-  const voiceContext = { sessionId: "s", signal: new AbortController().signal };
-  const listRes: any = await listMessages.execute({ chatId: "oc_team", downloadResources: true }, voiceContext);
-  assert.ok(fs.existsSync(listRes.items[0].attachmentPaths[0]));
-  const inboxRes: any = await listMessages.execute({ chatId: "oc_team", source: "inbox" }, voiceContext);
+  const inboxTool = voiceTools.find((tool) => tool.name === "feishu_read_inbox")!;
+  const inboxRes: any = await inboxTool.execute({ chatId: "oc_team" }, {
+    sessionId: "s", signal: new AbortController().signal,
+  });
+  assert.ok(inboxRes.items.every((item: { chatId: string }) => item.chatId === "oc_team"));
   assert.equal(inboxRes.source, "inbox");
   assert.ok(inboxRes.items.length >= 2);
+  const latest: any = await inboxTool.execute({ chatId: "oc_team", pageSize: 1 }, {
+    sessionId: "s", signal: new AbortController().signal,
+  });
+  assert.deepEqual(latest.items, inboxRes.items.slice(-1));
+  assert.equal(latest.hasMore, true);
 
   const guardAsk = await host.ai.evaluateToolCall({
     channel: "voice",
