@@ -1,4 +1,7 @@
 export const extraZh = {
+  decisionModels: "决策模型",
+  decisionHttpsRequired: "请输入 HTTPS 服务端点",
+  decisionCredentialsRequired: "请填写模型 ID 和此端点的 API 密钥",
   debugTools: "Agent 工具",
   devWorkspace: "开发调试",
   devRegistry: "工具注册表",
@@ -519,6 +522,9 @@ export const extraZh = {
   cascadedSettingsInvalidToast: "保存级联设置失败：{{reason}}",
 } as const;
 export const extraEn: Record<keyof typeof extraZh, string> = {
+  decisionModels: "Decision models",
+  decisionHttpsRequired: "Enter an HTTPS service endpoint",
+  decisionCredentialsRequired: "Enter a model ID and API key for this endpoint",
   debugTools: "Agent tools",
   devWorkspace: "Developer tools",
   devRegistry: "Tool registry",

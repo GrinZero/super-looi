@@ -24,6 +24,8 @@ import {
   readGitHubToken,
   type GitHubCredentials,
 } from "./tools/index.js";
+import { DecisionModels } from "./decision.js";
+import { extractPluginFailure } from "./plugins/errors.js";
 import type { Vault } from "./vault.js";
 import { directVoiceToolName } from "./voice-tool-history.js";
 
@@ -51,6 +53,7 @@ export class MobileRuntime {
   readonly home: HomeController;
   readonly body: BodyRuntime;
   readonly plugins: PluginController;
+  readonly decision: DecisionModels;
   readonly github: GitHubCredentials;
   private closed = false;
   private closing?: Promise<void>;
@@ -87,7 +90,26 @@ export class MobileRuntime {
         },
       });
 
+      this.decision = new DecisionModels(vault);
       this.plugins = new PluginController({
+        decide: async (pluginId, request) => {
+          const span = this.tracer.start(`plugin.${pluginId}.ai_decide`, "generation");
+          try {
+            const result = await this.decision.decide(request);
+            span.end({ "langfuse.observation.metadata.model": result.model });
+            return result;
+          } catch (error) {
+            const failure = extractPluginFailure(error, "decision.request");
+            span.end({
+              "langfuse.observation.level": "ERROR",
+              "langfuse.observation.status_message": failure.reason,
+              "langfuse.observation.metadata.stage": failure.stage,
+              "langfuse.observation.metadata.code": failure.code,
+            });
+            throw error;
+          }
+        },
+
         database: this.database,
         vault,
         body: this.body,

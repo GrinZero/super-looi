@@ -808,3 +808,72 @@ test("PluginHost v2.1 provides isolated secrets, scoped WebSockets, paths, quiet
   }
 });
 
+
+test("plugin decisions follow the saved host selection across restarts and preserve service errors", async (t) => {
+  const { DecisionModels } = await import("../runtime/decision.js");
+  const slots = new Map<string, string>();
+  const vault = { get: (k: string) => slots.get(k) ?? "", set: (k: string, v: string) => { slots.set(k, v); }, remove: (k: string) => { slots.delete(k); } };
+  const settings = new DecisionModels(vault);
+  const bus = new DualLoopAiBus(undefined, { decide: (_, request) => new DecisionModels(vault).decide(request) });
+  const scope = createEffectScope("decision", "consumer");
+  const capability = (permissions: PluginManifest["permissions"]) => bus.createScopedCapability(makeManifest("consumer", { permissions }), scope)!;
+  const plugin = capability(["ai.decision"]);
+  const request = {
+    state: "Yes",
+    questions: {
+      ready: { type: "noul" as const, instructions: "Is the user ready?" },
+      action: { type: "choice" as const, instructions: "Next step?", criteria: { start: "Ready", wait: "Not ready" } },
+      urgency: { type: "score" as const, instructions: "How urgent?", criteria: ["Later", "Now"] },
+    },
+  };
+  await assert.rejects(plugin.decide(request), { code: "ERR_DECISION_UNCONFIGURED" });
+  await assert.rejects(capability(["ai.llm"]).decide(request), { code: "ERR_PLUGIN_PERMISSION_DENIED" });
+  const endpoint = settings.snapshot().endpoint;
+  settings.save({ endpoint, model: "jev-latest", apiKey: "private-key" });
+  settings.save({ endpoint, model: "another-model", apiKey: "" });
+  assert.throws(() => settings.save({ endpoint: "https://other.example/decide", model: "third", apiKey: "" }));
+  const answer = {
+    model: "another-model",
+    answers: {
+      ready: { type: "noul", noul: 0.92 },
+      action: { type: "choice", choice: "start", confidence: 0.9, probabilities: { start: 0.9, wait: 0.1 } },
+      urgency: { type: "score", score: 0.7, confidence: 0.8, probabilities: { 0: 0.3, 1: 0.7 }, legend: { 0: "Later", 1: "Now" } },
+    },
+  };
+  const network = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, endpoint);
+    assert.deepEqual(JSON.parse(init.body), { model: "another-model", ...request });
+    assert.equal(init.headers.Authorization, "Bearer private-key");
+    return Response.json(answer);
+  });
+  assert.deepEqual(await plugin.decide(request), answer);
+  network.mock.mockImplementation(async () => new Response("invalid private-key", { status: 401 }));
+  await assert.rejects(plugin.decide(request), { stage: "decision.response", code: 401, message: "invalid [redacted]" });
+  await scope.dispose();
+  await assert.rejects(plugin.decide(request), { code: "ERR_PLUGIN_INACTIVE" });
+});
+
+test("a restored startup plugin can decide while its context is created", async () => {
+  const db = new DatabaseSync(":memory:");
+  const answers: Array<Promise<unknown>> = [];
+  const definition: PluginDefinition = {
+    manifest: makeManifest("decision-consumer", { permissions: ["ai.decision"], activation: "startup", minHostApiVersion: 3 }),
+    initialState: () => ({}),
+    create(context) {
+      answers.push(context.ai!.decide({ state: "start", questions: { ready: { type: "noul", instructions: "Ready?" } } }));
+      return { async start() {} };
+    },
+  };
+  const result = { model: "test", answers: { ready: { type: "noul" as const, noul: 1 } } };
+  const drivers = { aiBridge: { decide: async () => result } };
+  let host = new PluginHost(db, [definition], drivers);
+  try {
+    await host.setEnabled("decision-consumer", true);
+    await host.close();
+    host = new PluginHost(db, [definition], drivers);
+    assert.deepEqual(await Promise.all(answers), [result, result]);
+  } finally {
+    await host.close();
+    db.close();
+  }
+});

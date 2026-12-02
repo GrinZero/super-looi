@@ -29,6 +29,7 @@ export const PLUGIN_PERMISSIONS = [
   "ai.context",
   "ai.intercept",
   "ai.llm",
+  "ai.decision",
   "ai.proactive",
   "stage.ui",
   "linux.exec",
@@ -58,7 +59,7 @@ export interface PluginServiceDependency {
   readonly optional?: boolean;
 }
 
-export const HOST_PLUGIN_API_VERSION = 2;
+export const HOST_PLUGIN_API_VERSION = 3;
 
 export interface PluginManifest {
   readonly id: string;

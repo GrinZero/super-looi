@@ -432,6 +432,7 @@ export interface NativeGitHubCredentials {
  clear(action:UiAction):GitHubCredentialStatus;
 }
 export interface NativeRuntime {
+ readonly decision: Pick<import("../runtime/decision.js").DecisionModels,"snapshot"|"save">;
  readonly uiSessionId:string;
  readonly tracer:{start(name:string,type:"span"|"agent"|"generation"|"tool",context?:TraceContext,attributes?:Record<string,unknown>):{end(attributes?:Record<string,unknown>):void}};
  readonly agent:NativeAgentRuntime;

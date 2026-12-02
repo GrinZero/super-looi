@@ -3,7 +3,8 @@ import { effect, safeAreaInsets, signal, Text, View, Scroll, windowSize } from "
 import { Button } from "nsh/base";
 import type { LlmBrandId } from "../generated/looi-runtime.js";
 import type { createAppStore, AppSpace } from "../store";
-import { IconButton, LightToast } from "./Controls";
+import { ActionButton, IconButton, LightToast } from "./Controls";
+import { DecisionModelSettings } from "./DecisionModelSettings";
 import { ModelsSpaceView } from "./ModelsSpaceView";
 import { VoiceServiceBar, VoiceSpaceView } from "./VoiceSpaceView";
 import { HomeSpaceView } from "./HomeSpaceView";
@@ -21,6 +22,7 @@ export function ManagementShell(props: {
   const insets = safeAreaInsets();
   const leftInset = () => insets().left + (props.cutoutInsets?.left ?? 0);
   const rightInset = () => insets().right + (props.cutoutInsets?.right ?? 0);
+  const showingDecision = signal(false);
   const selectedBrandId = signal<LlmBrandId>("openai");
   const homeModeTab = signal<"direct_miot" | "external_ha" | "simulation">(
     "direct_miot",
@@ -152,9 +154,11 @@ export function ManagementShell(props: {
           class="flex-1 h-11"
           contentClass="flex-row items-center gap-1 h-11 pr-1"
         >
+          <ActionButton compact={true} label={t("decisionModels")} testID="decision-models-tab"
+            kind={showingDecision() ? "primary" : "quiet"} onPress={() => showingDecision.set(true)} />
           <Each of={props.store.llm().brands} key={(b) => b.brandId}>
             {(b) => {
-              const isSelected = () => selectedBrandId() === b().brandId;
+              const isSelected = () => !showingDecision() && selectedBrandId() === b().brandId;
               const hasCreds = () =>
                 b().configured ||
                 b().channels.some((c) => c.hasApiKey || c.hasOAuth);
@@ -162,7 +166,7 @@ export function ManagementShell(props: {
               return (
                 <Button
                   testID={`brand-${b().brandId}`}
-                  onPress={() => selectedBrandId.set(b().brandId)}
+                  onPress={() => { showingDecision.set(false); selectedBrandId.set(b().brandId); }}
                   class={
                     isSelected()
                       ? "min-h-11 px-2.5 rounded-full bg-primary border border-transparent flex-row items-center gap-1.5 transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
@@ -389,10 +393,11 @@ export function ManagementShell(props: {
   const renderActiveWorkspace = () => (
     <View class="flex-1 min-h-0">
       <RetainedPage active={props.store.activeSpace() === "models"}>
-        <ModelsSpaceView
+        <If when={showingDecision()}><DecisionModelSettings store={props.store} /></If>
+        <If when={!showingDecision()}><ModelsSpaceView
           store={props.store}
           selectedBrandId={() => selectedBrandId()}
-        />
+        /></If>
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "voice"}>
         <VoiceSpaceView store={props.store} />

@@ -1,5 +1,4 @@
 import {
-  HOST_PLUGIN_API_VERSION,
   type PluginManifest,
 } from "../../runtime/plugins/shared-types.js";
 import { WEREWOLF_PLUGIN_ID } from "./contracts.js";
@@ -7,7 +6,7 @@ import { WEREWOLF_PLUGIN_ID } from "./contracts.js";
 export const werewolfJudgeManifest: PluginManifest = {
   id: WEREWOLF_PLUGIN_ID,
   version: "1.0.0",
-  minHostApiVersion: HOST_PLUGIN_API_VERSION,
+  minHostApiVersion: 2,
   category: "games_social",
   icon: "gamepad",
   name: {

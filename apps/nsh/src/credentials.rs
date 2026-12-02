@@ -38,7 +38,7 @@ fn is_valid_plugin_slot_id(plugin_id: &str) -> bool {
 fn validate_key(key: &str) -> Result<(), String> {
     if matches!(
         key,
-        "model" | "voice" | "home" | "body" | "camera" | "probe" | "github"
+        "model" | "decision" | "voice" | "home" | "body" | "camera" | "probe" | "github"
     ) || key
         .strip_prefix("plugin.")
         .is_some_and(is_valid_plugin_slot_id)
@@ -273,7 +273,10 @@ mod tests {
             vault.set("plugin.feishu".into(), "feishu_secret_123".into())?;
             vault.set("plugin.my-connector_1".into(), "connector_secret".into())?;
             assert_eq!(vault.get("plugin.feishu".into())?, "feishu_secret_123");
-            assert_eq!(vault.get("plugin.my-connector_1".into())?, "connector_secret");
+            assert_eq!(
+                vault.get("plugin.my-connector_1".into())?,
+                "connector_secret"
+            );
             vault.remove("plugin.feishu".into())?;
             vault.remove("plugin.my-connector_1".into())?;
             assert_eq!(vault.get("plugin.feishu".into())?, "");

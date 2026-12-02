@@ -318,7 +318,11 @@ export type PluginContextSlice = Dispose & {
   updateSummary(summary: string): void;
 };
 
+export type { DecisionAnswer, DecisionQuestion, DecisionRequest, DecisionResult } from "../decision.js";
+import type { DecisionRequest, DecisionResult } from "../decision.js";
+
 export interface PluginAiCapability {
+  decide(request: DecisionRequest): Promise<DecisionResult>;
   useContextSlice(
     slice: { readonly summary: string; readonly priority?: number },
     scope?: EffectScope,

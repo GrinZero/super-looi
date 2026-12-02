@@ -1,5 +1,4 @@
 import {
-  HOST_PLUGIN_API_VERSION,
   type PluginManifest,
 } from "../../runtime/plugins/shared-types.js";
 
@@ -9,7 +8,7 @@ export const FEISHU_CONNECTOR_SERVICE_ID = "connector.feishu" as const;
 export const feishuManifest: PluginManifest = {
   id: FEISHU_PLUGIN_ID,
   version: "1.0.0",
-  minHostApiVersion: HOST_PLUGIN_API_VERSION,
+  minHostApiVersion: 2,
   category: "connectors",
   icon: "message",
   name: {

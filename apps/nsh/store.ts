@@ -571,6 +571,7 @@ export function createAppStore() {
   let taskApprovalModeTouched = false;
   let wakePreferenceTouched = false;
   let wakeGuideTouched = false;
+  const decisionSettings = signal<{ endpoint: string; model: string; hasKey: boolean } | null>(null);
   const llmSnapshot = signal<LlmCatalogSnapshot>(INITIAL_LLM_SNAPSHOT);
   const localizedLlm = computed(() => {
     effectiveLocale();
@@ -1749,6 +1750,7 @@ export function createAppStore() {
         if (alive) cascadedStage.set(next);
       });
       configuration.set(opened.agent.models.configuration());
+      decisionSettings.set(opened.decision.snapshot());
       llmSnapshot.set(opened.agent.models.snapshot());
       homeLogin = new MiotLoginFlow({
         runtime: opened.home,
@@ -2075,6 +2077,12 @@ export function createAppStore() {
       void Storage.setItem(APPEARANCE_PREFERENCE_KEY, mode).catch((error) => {
         if (alive) fail(error);
       });
+    },
+    decisionSettings: () => decisionSettings(),
+    saveDecisionSettings(input: { endpoint: string; model: string; apiKey: string }) {
+      if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
+      decisionSettings.set(runtime.decision.save(input));
+      notify("@looi:runtimeModelSettingsSavedAndApplied");
     },
     llm: () => localizedLlm(),
     oauth: () => ({ ...oauthFlow(), instructions: translateMessage(oauthFlow().instructions), error: translateMessage(oauthFlow().error) }),

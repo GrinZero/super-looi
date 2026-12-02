@@ -20,6 +20,7 @@ export const VOICE_WATERFALL_BUDGET_MS = 80;
 export const TASK_WATERFALL_BUDGET_MS = 1500;
 
 export interface DualLoopAiBusBridge {
+  decide?: (pluginId: string, request: Parameters<PluginAiCapability["decide"]>[0]) => ReturnType<PluginAiCapability["decide"]>;
   speak?: (options: {
     pluginId: string;
     spokenText: string;
@@ -596,6 +597,19 @@ export class DualLoopAiBus {
       },
 
       isQuietHoursNow: () => this.bridge.isQuietHoursNow?.() ?? false,
+
+      decide: async (request) => {
+        const stage = "plugin.ai.decide";
+        assertPermission(manifest, "ai.decision", stage);
+        if (!defaultScope.active || !this.bridge.decide) {
+          throw new PluginKernelError({
+            stage, pluginId: manifest.id,
+            code: defaultScope.active ? "ERR_DECISION_BRIDGE_UNAVAILABLE" : "ERR_PLUGIN_INACTIVE",
+            reason: defaultScope.active ? "Host decision bridge is unavailable" : "Plugin is inactive",
+          });
+        }
+        return this.bridge.decide(manifest.id, request);
+      },
 
       complete: async (request: PluginLlmCompleteRequest) => {
         assertPermission(manifest, "ai.llm", "plugin.ai.complete");
