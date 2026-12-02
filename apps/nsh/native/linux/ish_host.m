@@ -159,7 +159,7 @@ static void process_exit(struct task *task, int code) {
     }
 }
 
-struct boot_data { char *root, *workspace, *dns, *codex; const char *stage; int result; pthread_mutex_t mutex; pthread_cond_t ready; bool done; };
+struct boot_data { char *root, *workspace, *dns; const char *stage; int result; pthread_mutex_t mutex; pthread_cond_t ready; bool done; };
 static void *kernel_thread(void *opaque) {
     struct boot_data *boot = opaque;
     @autoreleasepool {
@@ -207,14 +207,6 @@ static void *kernel_thread(void *opaque) {
                 boot->stage = "linux.mount-dns";
                 error = fakefs_bind_mount("/etc/resolv.conf", boot->dns, false);
             }
-            if (!error) {
-                boot->stage = "linux.mount-codex";
-                generic_mkdirat(AT_PWD, "/opt", 0755);
-                generic_mkdirat(AT_PWD, "/opt/looi", 0755);
-                generic_mkdirat(AT_PWD, "/usr/local", 0755);
-                generic_mkdirat(AT_PWD, "/usr/local/bin", 0755);
-                error = do_mount(&realfs, boot->codex, "/opt/looi", "", 0);
-            }
             exit_hook = process_exit;
         }
         pthread_mutex_lock(&boot->mutex);
@@ -232,8 +224,8 @@ static void *kernel_thread(void *opaque) {
         }
     }
 }
-int looi_ish_boot(const char *root, const char *workspace, const char *dns, const char *codex, const char **failed_stage) {
-    struct boot_data boot = { .root = strdup(root), .workspace = strdup(workspace), .dns = strdup(dns), .codex = strdup(codex), .stage = "linux.kernel-thread",
+int looi_ish_boot(const char *root, const char *workspace, const char *dns, const char **failed_stage) {
+    struct boot_data boot = { .root = strdup(root), .workspace = strdup(workspace), .dns = strdup(dns), .stage = "linux.kernel-thread",
         .mutex = PTHREAD_MUTEX_INITIALIZER, .ready = PTHREAD_COND_INITIALIZER };
     pthread_t thread;
     pthread_mutex_lock(&boot.mutex);
@@ -245,17 +237,13 @@ int looi_ish_boot(const char *root, const char *workspace, const char *dns, cons
     }
     pthread_mutex_unlock(&boot.mutex);
     *failed_stage = boot.stage;
-    free(boot.root); free(boot.workspace); free(boot.dns); free(boot.codex);
+    free(boot.root); free(boot.workspace); free(boot.dns);
     pthread_mutex_destroy(&boot.mutex); pthread_cond_destroy(&boot.ready);
     return error;
 }
 const char *looi_ish_archive(void) {
     return [[NSBundle.mainBundle pathForResource:@"debian-fakefs" ofType:@"tar.gz"] fileSystemRepresentation];
 }
-const char *looi_ish_codex_directory(void) {
-    return [[NSBundle.mainBundle pathForResource:@"LinuxTools" ofType:nil] fileSystemRepresentation];
-}
-
 static struct fd *host_fd(int number) {
     struct fd *fd = adhoc_fd_create(&realfs_fdops);
     fd->real_fd = number;

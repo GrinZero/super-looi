@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { resolveNsh, revision } from "./resolve-nsh.js";
+import { resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { nativePluginEnvironment, patchIosApp } from "./native-plugins.mjs";
 import { runIosDevice } from "./ios-device.mjs";
@@ -9,59 +9,17 @@ import { buildRuntime } from "./build-runtime.js";
 import { isIosSimulatorBuild, isLangfuseRunning, pickBuildVariables } from "./build-env.mjs";
 import { prepareLinuxShell } from "./prepare-linux-shell.mjs";
 import { prepareSherpaKws } from "./prepare-sherpa-kws.mjs";
-import { prepareDevCli } from "./prepare-dev-cli.mjs";
+import { prepareAndroidRuntime, prepareDevCli } from "./prepare-dev-cli.mjs";
 
 const app = resolve(import.meta.dirname, "..");
 const repo = resolve(app, "../..");
-const revision = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359";
+
 const config = existsSync(resolve(repo, ".env"))
   ? parseEnv(readFileSync(resolve(repo, ".env"), "utf8"))
   : {};
 // NSH also runs Cargo in its external CLI checkout and generated host projects.
 process.env.CARGO_BUILD_RUSTC_WRAPPER ??= "kache";
-const valid = (binary: string) => {
-  const result = spawnSync(binary, ["--version"], { encoding: "utf8" });
-  return (
-    result.status === 0 &&
-    result.stdout.includes("nsh 0.7.0") &&
-    result.stdout.includes(revision.slice(0, 7))
-  );
-};
-let binary = [config.NSH_CLI_PATH, process.env.NSH_CLI_PATH, "nsh"].find(
-  (candidate): candidate is string => Boolean(candidate && valid(candidate)),
-);
-if (!binary) {
-  const checkout = resolve(homedir(), ".cache/super-looi/nsh", revision);
-  const run = (command: string, args: string[], cwd?: string) => {
-    const result = spawnSync(command, args, { cwd, stdio: "inherit" });
-    if (result.error) throw result.error;
-    if (result.status !== 0)
-      throw new Error(
-        `${command} ${args.join(" ")} failed while preparing NSH ${revision.slice(0, 7)} (${result.signal ?? result.status})`,
-      );
-  };
-  if (!existsSync(resolve(checkout, ".git"))) {
-    mkdirSync(dirname(checkout), { recursive: true });
-    run("git", [
-      "clone",
-      "--filter=blob:none",
-      "--no-checkout",
-      "https://github.com/longbridge/nsh",
-      checkout,
-    ]);
-    run("git", ["checkout", "--detach", revision], checkout);
-  }
-  const actual = spawnSync("git", ["rev-parse", "HEAD"], {
-    cwd: checkout,
-    encoding: "utf8",
-  });
-  if (actual.status !== 0 || actual.stdout.trim() !== revision)
-    throw new Error("NSH cache revision mismatch");
-  binary = resolve(checkout, "target/debug/nsh");
-  if (!valid(binary))
-    run("cargo", ["build", "--locked", "-p", "nsh-cli"], checkout);
-  if (!valid(binary)) throw new Error("NSH CLI version verification failed");
-}
+let binary = resolveNsh(config);
 const [command = "check", ...args] = process.argv.slice(2);
 const option = (name: string) => {
   const index = args.indexOf(name);
@@ -73,13 +31,11 @@ const target = option("--target");
 const isIos = command.endsWith("-ios") || target === "ios" || target === "ios-simulator";
 const isAndroid = command.endsWith("-android") || target === "android";
 const iosSimulator = isIosSimulatorBuild(command, target, option("--device"));
-const devToolchain =
-  (command === "dev" ||
-    command === "run" ||
-    ((command === "test" || command.startsWith("ui-")) && (isIos || isAndroid))) &&
-  !args.includes("--help")
-    ? prepareDevCli(binary, revision)
-    : undefined;
+process.env.LOOI_PLUGIN_PUBLIC_KEY = (process.env.LOOI_PLUGIN_PUBLIC_KEY || config.LOOI_PLUGIN_PUBLIC_KEY || "").trim();
+if (command === "package" && !(/^[A-Za-z0-9+/]{43}=$/.test(process.env.LOOI_PLUGIN_PUBLIC_KEY) && Buffer.from(process.env.LOOI_PLUGIN_PUBLIC_KEY, "base64").toString("base64") === process.env.LOOI_PLUGIN_PUBLIC_KEY)) {
+  throw new Error("Mobile packages require a 32-byte base64 LOOI_PLUGIN_PUBLIC_KEY");
+}
+const devToolchain = args.includes("--help") ? undefined : prepareDevCli(binary, revision);
 if (devToolchain) binary = devToolchain.binary;
 // Keep mobile host bundles compact during development and on-device tests.
 if ((command === "dev" || command === "run" ||
@@ -123,6 +79,7 @@ const nativeEnvironment = nativePluginEnvironment(buildVariables, {
     command !== "package" &&
     (command.endsWith("-ios") || target === "ios" || target === "ios-simulator"),
 });
+if (isAndroid && devToolchain) prepareAndroidRuntime(revision, command !== "package", nativeEnvironment);
 if (command === "dev" && target === "ios" && devToolchain) {
   nativeEnvironment.NSH_DEV_HOST_SOURCE = devToolchain.source;
 }

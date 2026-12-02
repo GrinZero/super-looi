@@ -1,0 +1,99 @@
+--- a/crates/nsh-engine/src/lib.rs
++++ b/crates/nsh-engine/src/lib.rs
+@@ -2494,7 +2494,8 @@
+             transport: None,
+         });
+         core.set_storage(app_storage(&config));
+-        core.set_data_dir(data_dir(&config));
++        let package_data = data_dir(&config);
++        core.set_data_dir(package_data.clone());
+         // What a Rust app's `prompt_for_update` checks with; a JS app's VM
+         // gets its own below.
+         core.set_updater(match &config.app {
+@@ -2615,6 +2616,8 @@
+         }
+         let js_tokens = core.tokens().clone();
+         let state = State {
++            #[cfg(all(feature = "js-core", not(target_arch = "wasm32")))]
++            package_data,
+             core,
+             published_content_height: None,
+             js_tokens,
+@@ -3199,6 +3202,8 @@
+ }
+ 
+ struct State<M: TextEngine> {
++    #[cfg(all(feature = "js-core", not(target_arch = "wasm32")))]
++    package_data: Option<std::path::PathBuf>,
+     core: Core<M>,
+     published_content_height: Option<Points>,
+     /// The design tokens JS has (`token()`): the core's when they were
+@@ -3290,6 +3295,35 @@
+     Task(u32),
+ }
+ 
++#[cfg(all(feature = "js-core", not(target_arch = "wasm32")))]
++fn signed_plugin_chunk(data: Option<&std::path::Path>, id: &str) -> Result<Chunk, String> {
++    let (plugin, hash) = id.strip_prefix("looi-plugin-")
++        .and_then(|id| id.strip_suffix(".js"))
++        .and_then(|id| id.rsplit_once('-'))
++        .ok_or_else(|| format!("plugin.module.name: {id}"))?;
++    if !matches!(plugin, "codex" | "feishu" | "werewolf-judge")
++        || hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
++        return Err(format!("plugin.module.name: {id}"));
++    }
++    let root = option_env!("LOOI_PLUGIN_PUBLIC_KEY").unwrap_or("");
++    let key = nsh_package::PublicKey::from_base64(root)
++        .map_err(|e| format!("plugin.module.trust: {e}"))?;
++    let data = data.ok_or("plugin.module.read: missing App data directory")?;
++    let file = data.join("node-compat/files/home/plugin-packages").join(format!("{hash}.nshpkg"));
++    let bytes = std::fs::read(&file)
++        .map_err(|e| format!("plugin.module.read {}: {e}", file.display()))?;
++    let mut trust = nsh_package::TrustStore::new();
++    trust.add_root(key);
++    let verified = trust.verify(&bytes, "").map_err(|e| format!("plugin.module.verify: {e}"))?;
++    if verified.sha256 != hash || verified.app.id != format!("com.superlooi.plugin.{plugin}") {
++        return Err(format!("plugin.module.identity: {id}"));
++    }
++    let (_, module) = verified.assets.into_iter().find(|(name, _)| name == "plugin.mjs")
++        .ok_or("plugin.module.read: signed package lacks plugin.mjs")?;
++    let source = String::from_utf8(module).map_err(|e| format!("plugin.module.decode: {e}"))?;
++    Ok(Chunk::source(id, source))
++}
++
+ /// Requests between the app (JS and Rust components' tasks) and the
+ /// platform's network stack.
+ struct Net {
+@@ -3772,6 +3806,17 @@
+         let mut ids = Vec::new();
+         script.take_chunk_requests(&mut ids);
+         for id in ids {
++            #[cfg(all(feature = "js-core", not(target_arch = "wasm32")))]
++            if id.starts_with("looi-plugin-") {
++                let directory = self.package_data.clone();
++                let tx = self.net.tx.clone();
++                self.net.runtime.spawn_blocking(move || {
++                    let chunk = signed_plugin_chunk(directory.as_deref(), &id)
++                        .map_err(|error| (id, error));
++                    let _ = tx.send(Message::Chunk(chunk));
++                });
++                continue;
++            }
+             if !sink.load_chunk(&id) {
+                 let message = "this host does not load chunks (the app was built split)".to_owned();
+                 let _ = self.net.tx.send(Message::Chunk(Err((id, message))));
+--- a/crates/nsh-cli/src/rust_app.rs
++++ b/crates/nsh-cli/src/rust_app.rs
+@@ -582,7 +582,11 @@
+     /// resolution alone, for tests that use fixture checkouts). Mixed
+     /// sources stop the command before a build fails on two `nsh-core`s.
+     fn of(crates: &[AppCrate]) -> anyhow::Result<Nsh> {
+-        Self::of_with(crates, env!("NSH_GIT_SHA_FULL"))
++        let mut nsh = Self::of_with(crates, env!("NSH_GIT_SHA_FULL"))?;
++        if let Nsh::Git { checkout, .. } = &mut nsh {
++            *checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?;
++        }
++        Ok(nsh)
+     }
+ 
+     /// [`Nsh::of`] with the revision this `nsh` was built from, for tests.

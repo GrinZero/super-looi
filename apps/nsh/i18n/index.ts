@@ -32,6 +32,16 @@ export function bindLocale(reader: () => AppLocale): void { readLocale = reader;
 export function t(key: MessageKey, parameters?: Record<string, unknown>): string {
   return String(engine.t(key, { ...parameters, lng: readLocale() }));
 }
+/** Each signed UI carries the locale entries from its own release. */
+export function pluginTranslator(id: string, messages: Record<AppLocale, Record<string, string>>) {
+  const namespace = `plugin.${id}`;
+  for (const locale of ["en-US", "zh-CN"] as const) {
+    engine.removeResourceBundle(locale, namespace);
+    engine.addResourceBundle(locale, namespace, messages[locale]);
+  }
+  return (key: string, parameters?: Record<string, unknown>) =>
+    String(engine.t(key, { ...parameters, lng: readLocale(), ns: [namespace, "translation"] }));
+}
 export function formatDate(value: string | number | Date, options: Intl.DateTimeFormatOptions = {}): string {
   return new Intl.DateTimeFormat(readLocale(), options).format(new Date(value));
 }

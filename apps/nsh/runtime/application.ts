@@ -32,7 +32,7 @@ import { directVoiceToolName } from "./voice-tool-history.js";
 const AGENT_SYSTEM_PROMPT =
   deviceControlInstructions +
   "\n家居查询使用 list_home_devices；仅在用户要求控制时，再用返回的 entity_id 和 connectionId 调用 control_home_device。不要先检查底座状态。工具未提供时，说明当前未启用对应能力。" +
-  "\nPR 与云端任务只读查询：使用 github_pr_status 查询 GitHub PR 状态、checks 与 reviews；使用 codex_cloud_status 查询 Codex 云端任务状态。需要定时或延后无打扰复查同一 PR/任务时，调用 manage_schedule（origin 设为 \"agent_inferred\"，executionPolicy 设为 \"check_only\"，使用唯一 dedupeKey，prompt 必须自包含完整 owner/repo/pullNumber 或 taskId 等标识）。";
+  "\nPR 与云端任务只读查询：使用 github_pr_status 查询 GitHub PR 状态、checks 与 reviews；Codex 插件提供 codex_cloud_status 时，可查询 Codex 云端任务状态。需要定时或延后无打扰复查同一 PR/任务时，调用 manage_schedule（origin 设为 \"agent_inferred\"，executionPolicy 设为 \"check_only\"，使用唯一 dedupeKey，prompt 必须自包含完整 owner/repo/pullNumber 或 taskId 等标识）。";
 
 /** Composition root for the mobile runtime; owns shared resources and domain sub-facades. */
 export class MobileRuntime {
@@ -61,7 +61,7 @@ export class MobileRuntime {
   constructor(
     private readonly vault: Vault,
     private readonly releaseHost: () => void,
-    options?: { connect?: PluginWebSocketConnector },
+    options?: { connect?: PluginWebSocketConnector; preparePluginUi?: import("./plugins/distribution.js").PluginUiLoader },
   ) {
     try {
       new AgentTaskStore("/home/agent/tasks", this.storage.tasks);
@@ -116,6 +116,7 @@ export class MobileRuntime {
         tracer: this.tracer,
         traceContext: () => this.agent?.activeForegroundTraceContext("codex"),
         connectWebSocket: options?.connect,
+        preparePluginUi: options?.preparePluginUi,
         isQuietHoursNow: () => this.schedule?.isQuietHoursNow() ?? false,
         getDefaultApprovalMode: () => this.agent?.defaultApprovalMode() ?? "ask",
         completePluginLlm: ({ pluginId, request }) =>

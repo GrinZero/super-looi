@@ -90,16 +90,6 @@ pub fn run(
         .arg(format!("{}:/workspace", workspace.display()))
         .arg("-b")
         .arg(format!("{}:/etc/resolv.conf", dns.display()))
-        .arg("-b")
-        .arg(format!(
-            "{}:/opt/looi/looi-cloud",
-            host.libraries.join("liblooi-cloud.so").display()
-        ))
-        .arg("-b")
-        .arg(format!(
-            "{}:/opt/looi/lark-cli",
-            host.libraries.join("liblark-cli.so").display()
-        ))
         .arg("-w")
         .arg(&request.cwd)
         .args(["/bin/sh", "-c", &wrapper])

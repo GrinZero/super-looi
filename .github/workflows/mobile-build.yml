@@ -47,6 +47,7 @@ jobs:
     timeout-minutes: 150
     env:
       HUSKY: '0'
+      LOOI_PLUGIN_PUBLIC_KEY: ${{ vars.LOOI_PLUGIN_PUBLIC_KEY }}
       KACHE_MAX_SIZE: 2GiB
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'

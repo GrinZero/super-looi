@@ -1,4 +1,9 @@
 export const pluginsZh = {
+  pluginNotInstalled: "未安装",
+  pluginInstallPackage: "安装",
+  pluginUpdatePackage: "更新",
+  pluginRemovePackage: "卸载",
+
   "plugins": "插件",
   "pluginsDescription": "让 LOOI 连接更多能力",
   "pluginBackToList": "插件列表",
@@ -165,6 +170,11 @@ export const pluginsZh = {
   "feishuSendSuccess": "测试消息已发送"
 } as const;
 export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
+  pluginNotInstalled: "Not installed",
+  pluginInstallPackage: "Install",
+  pluginUpdatePackage: "Update",
+  pluginRemovePackage: "Uninstall",
+
   "plugins": "Plugins",
   "pluginsDescription": "Connect LOOI to more capabilities",
   "pluginBackToList": "Plugins",

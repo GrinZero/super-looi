@@ -1,3 +1,4 @@
+import { preparePluginUi } from "./ui/plugins/registry";
 import mossPreviewInputUrl from "./assets/moss-preview-greeting.pcm?url";
 import { VideoAccount, type XiaomiVideoLoginState, type XiaomiVideoAuthState } from "./runtime/video-account";
 import type { CameraVideoState } from "./ui/CameraVideo";
@@ -1325,7 +1326,7 @@ export function createAppStore() {
       } catch (error) {
         xiaomiVideoLogin.update(state => ({ ...state, error: String(error) }));
       }
-      const opened = await openRuntime(new NodeCompat(), vault, { connect });
+      const opened = await openRuntime(new NodeCompat(), vault, { connect, preparePluginUi });
       if (!alive) {
         await opened.close();
         return;
@@ -1896,6 +1897,7 @@ export function createAppStore() {
     },
     refreshPlugin: (id: string) => pluginAction(id, host => host.plugins.refresh(id)),
     configurePlugin: (id: string, values: Record<string, string>) => pluginAction(id, host => host.plugins.configure(id, plugins().find(item => item.id === id)?.enabled ?? true, values, action())),
+    changePluginPackage: (id: string, operation: "install" | "uninstall") => pluginAction(id, host => host.plugins.changePackage(id, operation, action())),
     setPluginEnabled: (id: string, enabled: boolean) => pluginAction(id, host => host.plugins.setEnabled(id, enabled, action())),
     sendPluginCommand: <TCommand = unknown, TResult = unknown>(id: string, command: TCommand) =>
       pluginAction<TResult>(id, host => host.plugins.sendCommand<TCommand, TResult>(id, command, action())),

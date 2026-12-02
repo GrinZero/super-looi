@@ -674,6 +674,7 @@ export class PluginHost {
       description: manifest.summary["zh-CN"],
       category: manifest.category,
       version: manifest.version,
+      installed: true,
       enabled: entry.enabled,
       lifecycle: entry.lifecycle,
       state: entry.state,
@@ -1233,10 +1234,36 @@ export class PluginHost {
       });
     }
 
-    const existingEntry = this.entries.get(verified.manifest.id);
+    return this.installDefinition(definition);
+  }
+
+  async uninstall(id: string, removed?: () => void): Promise<void> {
+    const entry = this.requireEntry(id);
+    if (entry.definition.manifest.builtinCore) throw new PluginKernelError({
+      stage: "plugin.uninstall", code: "ERR_PLUGIN_CORE", reason: id,
+    });
+    const topology = validateAndSortPluginTopology(this.snapshots().filter(p => p.id !== id).map(p => p.manifest));
+    await this.enqueue(entry, () => this.deactivateInternal(entry, "disabled"));
+    await entry.definition.uninstall?.();
+    this.database.exec("SAVEPOINT remove_plugin");
+    try {
+      this.database.prepare("DELETE FROM plugin_installations WHERE id = ?").run(id);
+      removed?.();
+      this.database.exec("RELEASE remove_plugin");
+    } catch (error) {
+      this.database.exec("ROLLBACK TO remove_plugin; RELEASE remove_plugin");
+      throw error;
+    }
+    this.entries.delete(id);
+    this.topology = topology;
+    this.services.updateTopology(topology);
+  }
+
+  async installDefinition(definition: PluginDefinition<any, any>, options: { restoring?: boolean; mounted?: () => void } = {}): Promise<PluginSnapshot<any>> {
+    const existingEntry = this.entries.get(definition.manifest.id);
     const nextManifests: PluginManifest[] = [];
     for (const id of this.topology.bootOrder) {
-      if (id === verified.manifest.id) {
+      if (id === definition.manifest.id) {
         nextManifests.push(definition.manifest);
       } else {
         nextManifests.push(this.entries.get(id)!.definition.manifest);
@@ -1285,6 +1312,7 @@ export class PluginHost {
         existingEntry.state = structuredClone(
           (definition.initialState(existingEntry.storage) ?? {}) as Record<string, unknown>,
         );
+        options.mounted?.();
         if (wasEnabled) {
           existingEntry.enabled = true;
           await this.activateInternal(existingEntry);
@@ -1307,8 +1335,8 @@ export class PluginHost {
       | undefined;
 
     const enabled = savedRow ? Boolean(savedRow.enabled) : true;
-    const installedVersion = savedRow ? savedRow.installed_version : definition.manifest.version;
-    if (!savedRow || savedRow.source !== "marketplace") {
+    const installedVersion = definition.migrate && savedRow ? savedRow.installed_version : definition.manifest.version;
+    if (!savedRow || savedRow.source !== "marketplace" || installedVersion !== savedRow.installed_version) {
       this.saveInstallationRow(
         definition.manifest.id,
         enabled,
@@ -1335,7 +1363,10 @@ export class PluginHost {
     this.topology = nextTopology;
     this.services.updateTopology(nextTopology);
 
-    if (enabled) {
+    options.mounted?.();
+    if (enabled && options.restoring && entry.migrated && this.services.areHardDependenciesSatisfied(definition.manifest)) {
+      this.mountEntrySync(entry);
+    } else if (enabled && (!options.restoring || !entry.migrated)) {
       await this.enqueue(entry, () => this.activateInternal(entry));
       await this.reconcileWaitingPlugins();
     } else {

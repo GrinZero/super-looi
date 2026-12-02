@@ -239,6 +239,7 @@ export function feishuDefinition(
 ): PluginDefinition<FeishuPluginState, FeishuPluginCommand> {
   return {
     manifest: feishuManifest,
+    uninstall: () => (options.syncCli ?? syncFeishuCli)("disable"),
     initialState: (storage) => readInitialFeishuState(storage),
     create: (context) => new FeishuPlugin(context, options),
   };

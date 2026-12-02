@@ -1,0 +1,188 @@
+import { build, transform } from "esbuild";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { zh, en } from "../i18n/catalog.js";
+import { pluginsZh, pluginsEn } from "../i18n/plugins-catalog.js";
+import { extraZh, extraEn } from "../i18n/extra-catalog.js";
+import { runtimeZh, runtimeEn } from "../i18n/runtime-catalog.js";
+import { optionalPlugins } from "../plugins/registry.js";
+import { resolveNsh } from "./resolve-nsh.js";
+
+const [id, outputDirectory, key, certificate, rootPublicKey] =
+  process.argv.slice(2);
+const manifest = optionalPlugins.find((plugin) => plugin.id === id);
+if (!manifest || !outputDirectory || !key || !certificate || !rootPublicKey) {
+  throw new Error(
+    "Usage: pnpm package:plugin <feishu|codex|werewolf-judge> <output> <release.secret> <release.cert> <root.pub>",
+  );
+}
+const tag = `plugin-${id}-v${manifest.version}`;
+if (
+  process.env.GITHUB_REF_TYPE === "tag" &&
+  process.env.GITHUB_REF_NAME !== tag
+)
+  throw new Error(`Expected tag ${tag}`);
+process.env.CARGO_BUILD_RUSTC_WRAPPER ??= "kache";
+const app = resolve(import.meta.dirname, "..");
+const out = resolve(outputDirectory);
+mkdirSync(out, { recursive: true });
+mkdirSync(join(app, ".nsh"), { recursive: true });
+const work = mkdtempSync(join(app, ".nsh/package-"));
+const nsh = resolveNsh();
+const pkg = join(work, "package");
+const symbols: Record<string, string> = {
+  feishu: "feishu",
+  codex: "codex",
+  "werewolf-judge": "werewolfJudge",
+};
+const symbol = symbols[id!]!;
+const define: Record<string, string> = {};
+try {
+  if (id === "codex") {
+    const helper = join(out, "looi-cloud");
+    execFileSync(
+      "go",
+      ["build", "-trimpath", "-ldflags=-s -w -R 65536", "-o", helper, "."],
+      {
+        cwd: join(app, "native/codex-cloud"),
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          GOOS: "linux",
+          GOARCH: "arm64",
+          CGO_ENABLED: "0",
+        },
+      },
+    );
+    define["process.env.LOOI_CODEX_HELPER_URL"] = JSON.stringify(
+      `https://github.com/GrinZero/super-looi/releases/download/${tag}/looi-cloud`,
+    );
+    define["process.env.LOOI_CODEX_HELPER_SHA256"] = JSON.stringify(
+      createHash("sha256").update(readFileSync(helper)).digest("hex"),
+    );
+  }
+  const runtime = await build({
+    stdin: {
+      contents: `export { ${symbol}Definition as create } from "./plugins/${id}/runtime/index.ts"`,
+      resolveDir: app,
+    },
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "es2022",
+    write: false,
+    minify: true,
+    define,
+  });
+  // Compile only the plugin's TSX with NSH. Shared controls read the running App's locale.
+  cpSync(join(app, "plugins", id!), join(work, "plugins", id!), {
+    recursive: true,
+  });
+  cpSync(join(app, "ui"), join(work, "ui"), { recursive: true });
+  cpSync(join(app, "theme.json"), join(work, "theme.json"));
+  writeFileSync(
+    join(work, "nsh.json"),
+    JSON.stringify({
+      name: id,
+      id: "com.superlooi.plugin." + id,
+      theme: "theme.json",
+    }),
+  );
+  writeFileSync(
+    join(work, "i18n.ts"),
+    "export const {t,translateMessage,formatNumber,formatDate} = pluginTranslations;",
+  );
+  writeFileSync(
+    join(work, "View.ts"),
+    `export { ${symbol}UiModule as default } from "./plugins/${id}/ui";`,
+  );
+  const compiled = join(work, "compiled");
+  execFileSync(nsh, ["build", join(work, "View.ts"), "-o", compiled], {
+    stdio: "inherit",
+  });
+  const uiSource = readFileSync(join(compiled, "bundle.js"), "utf8").replace(
+    /"asset:\/([^"]+\.png)"/g,
+    (_, name) =>
+      JSON.stringify(
+        "data:image/png;base64," +
+          readFileSync(join(compiled, "assets", name)).toString("base64"),
+      ),
+  );
+  const ui = await transform(uiSource, {
+    format: "cjs",
+    target: "es2022",
+    minify: true,
+  });
+  const messages = (catalog: Record<string, string>) => Object.fromEntries(
+    Object.entries(catalog).filter(([key]) => uiSource.includes(JSON.stringify(key))),
+  );
+  const locales = {
+    "zh-CN": messages({ ...zh, ...pluginsZh, ...extraZh, ...runtimeZh }),
+    "en-US": messages({ ...en, ...pluginsEn, ...extraEn, ...runtimeEn }),
+  };
+  mkdirSync(pkg);
+  const module = `
+import * as nsh from "nsh";
+import * as base from "nsh/base";
+import * as dom from "nsh:rt";
+export function createRuntime(modules, options) {
+  const require = name => modules[name];
+  const module = {exports:{}}, exports = module.exports;
+  ${runtime.outputFiles[0]!.text}
+  return module.exports.create(options);
+}
+export function createUi(hostTranslations) {
+  const pluginTranslations = {...hostTranslations, t: hostTranslations.pluginTranslator(${JSON.stringify(id)}, ${JSON.stringify(locales)})};
+  const modules = {"nsh":nsh, "nsh/base":base, "nsh:rt":{...dom,setup(){},i18n(){}}};
+  const require = name => modules[name];
+  const module = {exports:{}}, exports = module.exports;
+  ${ui.code}
+  return module.exports.default;
+}
+`;
+  writeFileSync(join(pkg, "plugin.mjs"), module);
+  writeFileSync(
+    join(pkg, "Entry.ts"),
+    'export { default as moduleUrl } from "./plugin.mjs?url";',
+  );
+  writeFileSync(
+    join(pkg, "nsh.json"),
+    JSON.stringify({
+      id: "com.superlooi.plugin." + id,
+      name: id,
+      version: manifest.version,
+      build: Number(process.env.GITHUB_RUN_NUMBER || 1),
+    }),
+  );
+  const archive = join(out, id + ".nshpkg");
+  execFileSync(
+    nsh,
+    [
+      "publish",
+      join(pkg, "Entry.ts"),
+      "--key",
+      resolve(key),
+      "--cert",
+      resolve(certificate),
+      "--source-map",
+      "none",
+      "-o",
+      archive,
+    ],
+    { stdio: "inherit" },
+  );
+  execFileSync(nsh, ["verify", archive, "--root", resolve(rootPublicKey)], {
+    stdio: "inherit",
+  });
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}

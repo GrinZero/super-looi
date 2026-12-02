@@ -40,7 +40,8 @@ import {
   registerDynamicFaceRecipe,
 } from "./ui/face-recipes";
 import { PluginsContextBar, PluginsSpaceView } from "./ui/PluginsSpaceView";
-import "./ui/plugins/registry";
+import { registerPluginUiModule } from "./ui/plugins/registry";
+import { werewolfJudgeUiModule } from "./plugins/werewolf-judge/ui";
 import type { PluginViewContext } from "./ui/plugins/ui-contracts";
 import { RetainedPage } from "./ui/RetainedPage";
 import { MorphableStage } from "./ui/stage/MorphableStage";
@@ -732,4 +733,5 @@ function WerewolfStageProbeApp() {
   );
 }
 
+registerPluginUiModule(werewolfJudgeUiModule);
 mount(WerewolfStageProbeApp);

@@ -34,7 +34,7 @@
 
 ### 2.2 协议选型：零依赖 `pbbp2` + OpenAPI 直连
 
-- 官方 Linux ARM64 版 `lark-cli` 随移动端分发。插件启用时安装命令入口，按当前飞书或 Lark 绑定在私有 guest 中配置机器人身份。换绑先清除旧身份，停用时移除入口和 CLI 配置。
+- 飞书插件在设备的 Debian 环境下载官方 Linux ARM64 版 `lark-cli`。插件启用时安装命令入口，按当前飞书或 Lark 绑定在私有 guest 中配置机器人身份。换绑先清除旧身份，停用时移除入口和 CLI 配置。
 - 使用约 150 行零依赖纯 TypeScript 实现飞书长连接 Protobuf 帧（`pbbp2.Frame` / `Header`，`SeqID` 与 `LogID` 使用 `bigint` 保真 64 位整数）、分片重组与心跳/ACK；
 - 借鉴 `lark-cli` 的“一体化发送 + 自动上传/下载资源 + `SKILL.md`”交互抽象，使用 NSH 原生 `fetch` 与手动构建的 `Uint8Array` `multipart/form-data` 请求体直接对接飞书 OpenAPI（适配移动端 QuickJS 运行时）。
 

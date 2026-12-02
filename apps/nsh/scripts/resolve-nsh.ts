@@ -1,0 +1,52 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { homedir } from "node:os";
+
+export const revision = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359";
+export function resolveNsh(config: Record<string, string> = {}): string {
+  const valid = (binary: string) => {
+    const result = spawnSync(binary, ["--version"], { encoding: "utf8" });
+    return (
+      result.status === 0 &&
+      result.stdout.includes("nsh 0.7.0") &&
+      result.stdout.includes(revision.slice(0, 7))
+    );
+  };
+  let binary = [config.NSH_CLI_PATH, process.env.NSH_CLI_PATH, "nsh"].find(
+    (candidate): candidate is string => Boolean(candidate && valid(candidate)),
+  );
+  if (!binary) {
+    const checkout = resolve(homedir(), ".cache/super-looi/nsh", revision);
+    const run = (command: string, args: string[], cwd?: string) => {
+      const result = spawnSync(command, args, { cwd, stdio: "inherit" });
+      if (result.error) throw result.error;
+      if (result.status !== 0)
+        throw new Error(
+          `${command} ${args.join(" ")} failed while preparing NSH ${revision.slice(0, 7)} (${result.signal ?? result.status})`,
+        );
+    };
+    if (!existsSync(resolve(checkout, ".git"))) {
+      mkdirSync(dirname(checkout), { recursive: true });
+      run("git", [
+        "clone",
+        "--filter=blob:none",
+        "--no-checkout",
+        "https://github.com/longbridge/nsh",
+        checkout,
+      ]);
+      run("git", ["checkout", "--detach", revision], checkout);
+    }
+    const actual = spawnSync("git", ["rev-parse", "HEAD"], {
+      cwd: checkout,
+      encoding: "utf8",
+    });
+    if (actual.status !== 0 || actual.stdout.trim() !== revision)
+      throw new Error("NSH cache revision mismatch");
+    binary = resolve(checkout, "target/debug/nsh");
+    if (!valid(binary))
+      run("cargo", ["build", "--locked", "-p", "nsh-cli"], checkout);
+    if (!valid(binary)) throw new Error("NSH CLI version verification failed");
+  }
+  return binary!;
+}

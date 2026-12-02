@@ -2,7 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type { UserActionRef } from "@super-looi/contracts";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
 import type { RobotFaceController } from "@super-looi/runtime/face";
-import { createBuiltinPluginDefinitions } from "../../plugins/registry.js";
+import { visionPersonTrackerDefinition } from "../../plugins/vision-person-tracker/runtime/index.js";
+import { PluginDistribution, type PluginUiLoader } from "./distribution.js";
 import type { BodyRuntime } from "../body.js";
 import {
   VisionBroker,
@@ -48,6 +49,8 @@ import type { UiActionGuard, Vault } from "../vault.js";
  */
 export class PluginController {
   readonly host: PluginHost;
+  private readonly distribution: PluginDistribution;
+  private packageQueue: Promise<unknown> = Promise.resolve();
   private readonly faceHub = new FaceDriverHub();
   private readonly visionBroker = new VisionBroker();
   private readonly motionBroker = new MotionBroker();
@@ -56,6 +59,7 @@ export class PluginController {
   constructor(
     private readonly options: {
       database: DatabaseSync;
+      preparePluginUi?: PluginUiLoader;
       vault?: Vault;
       body: BodyRuntime;
       tracer: LangfuseTracer;
@@ -77,14 +81,11 @@ export class PluginController {
       isClosed: () => boolean;
     },
   ) {
+    this.distribution = new PluginDistribution(options.database,
+      { tracer: options.tracer, traceContext: options.traceContext }, options.preparePluginUi);
     this.host = new PluginHost(
       options.database,
-      createBuiltinPluginDefinitions({
-        codex: {
-          tracer: options.tracer,
-          traceContext: options.traceContext,
-        },
-      }),
+      [visionPersonTrackerDefinition()],
       {
         createFaceCapability: (manifest, scope) =>
           this.faceHub.createCapability(manifest, scope),
@@ -126,7 +127,7 @@ export class PluginController {
   }
 
   snapshots() {
-    return this.host.snapshots();
+    return this.distribution.catalog(this.host.snapshots());
   }
 
   startStartupPlugins() {
@@ -159,6 +160,49 @@ export class PluginController {
     error: unknown,
   ) {
     return this.host.reportStageCrash(id, slot, error);
+  }
+
+  async restorePackages() {
+    for (const { id, digest } of this.distribution.installed()) {
+      try {
+        const prepared = await this.distribution.prepare(id, digest);
+        await this.host.installDefinition(prepared.definition, { restoring: true, mounted: prepared.applyUi });
+      } catch (error) {
+        this.distribution.failed(id, error);
+      }
+    }
+    this.distribution.prune();
+  }
+
+  changePackage(id: string, operation: "install" | "uninstall", action: UserActionRef) {
+    this.options.assertUiAction(action);
+    const run = async () => {
+      if (this.options.isClosed()) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
+      try {
+        if (operation === "uninstall") {
+          if (this.host.snapshots().some(plugin => plugin.id === id)) {
+            await this.host.uninstall(id, () => this.distribution.remove(id));
+          } else {
+            this.options.database.prepare("DELETE FROM plugin_installations WHERE id = ? AND source = 'marketplace'").run(id);
+            this.distribution.remove(id);
+          }
+          return;
+        }
+        const { digest, version } = await this.distribution.download(id);
+        const prepared = await this.distribution.prepare(id, digest);
+        if (prepared.definition.manifest.version !== version) throw new Error(`Package version differs from release ${version}`);
+        if (this.options.isClosed()) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
+        await this.host.installDefinition(prepared.definition, { mounted: () => {
+          this.distribution.save(id, digest);
+          prepared.applyUi?.();
+        } });
+      } finally {
+        if (!this.options.isClosed()) this.distribution.prune();
+      }
+    };
+    const result = this.packageQueue.then(run, run);
+    this.packageQueue = result.catch(() => {});
+    return result;
   }
 
   installMarketplacePackage(
@@ -260,7 +304,7 @@ export class PluginController {
 
   async refresh(id: string) {
     await this.host.get(id).auth?.refresh();
-    return this.host.snapshots();
+    return this.distribution.catalog(this.host.snapshots());
   }
 
   async setEnabled(id: string, enabled: boolean, action: UserActionRef) {

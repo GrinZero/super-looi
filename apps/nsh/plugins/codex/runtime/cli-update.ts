@@ -6,6 +6,7 @@ const registry = "https://registry.npmjs.org/@openai%2fcodex";
 const stableVersion = /^(\d+)\.(\d+)\.(\d+)$/;
 
 export const installedBin = "/root/.looi-codex/v172/current";
+export const cloudHelper = "/root/.looi-codex/cloud/" + process.env.LOOI_CODEX_HELPER_SHA256;
 export const missingCli = "codex-cli not installed";
 
 export function versionIsNewer(candidate: string, installed: string): boolean {
@@ -80,6 +81,14 @@ done`;
 
 export const probeCliScript = String.raw`
 set -eu
+if [ ! -x "${cloudHelper}" ]; then
+  mkdir -p /root/.looi-codex/cloud
+  stage=$(mktemp -d /root/.looi-codex/cloud/install.XXXXXX)
+  trap 'rm -rf "$stage"' EXIT
+  /usr/lib/apt/apt-helper -o APT::Sandbox::User=root download-file '${process.env.LOOI_CODEX_HELPER_URL}' "$stage/looi-cloud" 'SHA256:${process.env.LOOI_CODEX_HELPER_SHA256}' >&2
+  chmod 755 "$stage/looi-cloud"
+  mv "$stage/looi-cloud" "${cloudHelper}"
+fi
 current=${installedBin}
 if [ ! -e "$current" ] && [ ! -L "$current" ]; then
   echo "${missingCli}"

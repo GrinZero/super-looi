@@ -3,14 +3,14 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import { installedBin, installCliScript, probeCliScript } from "./cli-update.js";
+import { cloudHelper, installedBin, installCliScript, probeCliScript } from "./cli-update.js";
 import type { CliReceipt } from "../../../runtime/plugins/contracts.js";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
 
 export interface CliRequest {
   stage: string;
   args: string[];
-  operation?: "read_credentials" | "install_cli" | "probe_cli";
+  operation?: "read_credentials" | "install_cli" | "probe_cli" | "remove_cli";
   cwd?: string;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -47,8 +47,15 @@ export function createCodexRunner(options: {
         let executable = `${installedBin}/codex`;
         let args = ["-c", 'cli_auth_credentials_store="file"', ...request.args];
         if (cloud || privateOutput) {
-          executable = "/opt/looi/looi-cloud";
+          executable = cloudHelper;
           args = privateOutput ? ["credentials"] : request.args;
+        } else if (request.operation === "remove_cli") {
+          executable = "/bin/sh";
+          args = ["-ec", `for name in codex codex-code-mode-host; do
+            link=/usr/local/bin/$name
+            if [ "$(readlink "$link")" = "${installedBin}/$name" ]; then rm "$link"; fi
+          done
+          rm -rf /root/.looi-codex`];
         } else if (request.operation === "probe_cli" || request.operation === "install_cli") {
           executable = "/bin/sh";
           args = request.operation === "probe_cli"

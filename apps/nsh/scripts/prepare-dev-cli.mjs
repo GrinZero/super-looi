@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, copyFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, copyFileSync, symlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve, isAbsolute, basename } from "node:path";
 import { homedir } from "node:os";
 
-/** Prepare the pinned toolchain used by the development commands. */
+/** Prepare the pinned NSH toolchain shared by the mobile hosts. */
 export function prepareDevCli(binary, revision) {
-  const patches = ["dev-inputs.patch", "ios-dev-reconnect.patch"].map(
+  const patches = ["dev-inputs.patch", "ios-dev-reconnect.patch", "signed-plugin-modules.patch"].map(
     name => resolve(import.meta.dirname, "nsh-patches", name),
   );
   const hash = createHash("sha256");
@@ -51,4 +51,25 @@ export function prepareDevCli(binary, revision) {
     rmSync(stagedBinary, { force: true });
   }
   return toolchain;
+}
+
+// nsh package uses the pinned SDK's Java runtime and rebuilds the native library
+// from our patched Rust workspace. Its relocated CLI cannot discover classes.dex.
+export function prepareAndroidRuntime(revision, dev, env) {
+  if (env.NSH_RUNTIME) return;
+  const checkout = resolve(homedir(), ".cache/super-looi/nsh", revision);
+  const javaRuntime = resolve(checkout, "target/android", dev ? "debug-dev" : "debug");
+  if (!existsSync(resolve(javaRuntime, "classes.dex")) || !existsSync(resolve(javaRuntime, "lib/arm64-v8a"))) {
+    const args = ["xtask", "android", "--abi", "arm64-v8a"];
+    if (dev) args.push("--dev");
+    const result = spawnSync("cargo", args, { cwd: checkout, env, stdio: "inherit" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`Android Java runtime build failed (${result.status ?? result.signal})`);
+  }
+  const runtime = resolve(checkout, "target/looi-runtime");
+  mkdirSync(resolve(runtime, "android"), { recursive: true });
+  const variant = resolve(runtime, "android", dev ? "dev" : "release");
+  try { symlinkSync(javaRuntime, variant, "dir"); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  env.NSH_RUNTIME = runtime;
 }

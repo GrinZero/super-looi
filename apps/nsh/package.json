@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "package:plugin": "node --import tsx scripts/package-plugin.ts",
     "build:probe": "node --import tsx scripts/build-compat-probe.ts",
     "build": "pnpm build:probe && node --import tsx scripts/nsh.ts build",
     "typecheck": "pnpm build:probe && tsc -p tsconfig.runtime.json && node --import tsx scripts/nsh.ts check",

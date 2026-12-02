@@ -176,6 +176,7 @@ export interface PluginSnapshot<TState = Record<string, unknown>> {
   name: string;
   description: string;
   category: PluginCategory;
+  installed?: boolean;
   /** Strictly the plugin package SemVer from manifest.version */
   version: string;
   enabled: boolean;

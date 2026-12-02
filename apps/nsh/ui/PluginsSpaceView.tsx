@@ -87,12 +87,10 @@ function localizedPluginSummary(
 }
 
 function cardStatusDotClass(item: PluginSnapshot | undefined): string {
+  if (item?.lifecycle === "failed") return "w-2 h-2 rounded-full bg-destructive";
   if (!item?.enabled) return "w-2 h-2 rounded-full bg-subtle-text";
   if (item.lifecycle === "waiting_dependency") {
     return "w-2 h-2 rounded-full bg-warning";
-  }
-  if (item.lifecycle === "failed") {
-    return "w-2 h-2 rounded-full bg-destructive";
   }
   if (item.auth) {
     if (item.auth.state === "signed_in") return "w-2 h-2 rounded-full bg-verified";
@@ -104,12 +102,11 @@ function cardStatusDotClass(item: PluginSnapshot | undefined): string {
 }
 
 function cardStatusText(item: PluginSnapshot | undefined): string {
+  if (item?.lifecycle === "failed") return t("pluginFailedState");
+  if (item?.installed === false) return t("pluginNotInstalled");
   if (!item?.enabled) return t("pluginDisabled");
   if (item.lifecycle === "waiting_dependency") {
     return t("pluginWaitingDependency");
-  }
-  if (item.lifecycle === "failed") {
-    return t("pluginFailedState");
   }
   if (item.auth) {
     if (item.auth.state === "authorizing") return t("pluginAuthorizing");
@@ -274,6 +271,14 @@ export function PluginsContextBar(props: {
             when={Boolean(plugin()?.manifest?.builtinCore)}
             else={
               <View class="flex-row items-center gap-2 shrink-0">
+                <If when={plugin()?.installed !== false} else={
+                  <ActionButton label={t("pluginInstallPackage")} disabled={busy()}
+                    onPress={() => void props.store.changePluginPackage(inspectedId()!, "install")} />
+                }>
+                  <ActionButton label={t("pluginUpdatePackage")} disabled={busy()}
+                    onPress={() => void props.store.changePluginPackage(inspectedId()!, "install")} />
+                  <ActionButton label={t("pluginRemovePackage")} disabled={busy()}
+                    onPress={() => void props.store.changePluginPackage(inspectedId()!, "uninstall")} />
                 <Text class="text-foreground text-xs font-medium">
                   {t("pluginEnabled")}
                 </Text>
@@ -281,7 +286,7 @@ export function PluginsContextBar(props: {
                   testID="plugin-enabled"
                   accessibilityLabel={t("pluginEnabled")}
                   checked={plugin()?.enabled ?? false}
-                  disabled={busy()}
+                  disabled={busy() || (plugin()?.lifecycle === "failed" && !plugin()?.enabled)}
                   hitSlop={10}
                   onChange={(checked) => {
                     const id = inspectedId();
@@ -290,6 +295,7 @@ export function PluginsContextBar(props: {
                     }
                   }}
                 />
+                </If>
               </View>
             }
           >

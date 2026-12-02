@@ -877,3 +877,44 @@ test("a restored startup plugin can decide while its context is created", async 
     db.close();
   }
 });
+
+test("a selected package retains disabled state across update and restart, then unregisters on uninstall", async () => {
+  const db = new DatabaseSync(":memory:");
+  let starts = 0;
+  let removals = 0;
+  const definition = (version: string): PluginDefinition => ({
+    manifest: makeManifest("optional-game", { version }),
+    initialState: () => ({}),
+    create: () => ({ async start() { starts++; } }),
+    uninstall() { removals++; },
+  });
+  db.exec("CREATE TABLE saved_package (version TEXT)");
+  const persist = (version: string) => {
+    db.exec("DELETE FROM saved_package");
+    db.prepare("INSERT INTO saved_package VALUES (?)").run(version);
+  };
+  let host = new PluginHost(db, []);
+  try {
+    assert.equal(host.snapshots().length, 0);
+    await host.installDefinition(definition("1.0.0"), { mounted: () => persist("1.0.0") });
+    await host.setEnabled("optional-game", false);
+    await host.installDefinition(definition("1.1.0"), { mounted: () => persist("1.1.0") });
+    await host.close();
+
+    host = new PluginHost(db, []);
+    const { version } = db.prepare("SELECT version FROM saved_package").get()!;
+    const restored = await host.installDefinition(definition(String(version)), { restoring: true });
+    assert.equal(restored.version, "1.1.0");
+    assert.equal(restored.enabled, false);
+    assert.equal(starts, 1);
+
+    await host.uninstall("optional-game", () => db.exec("DELETE FROM saved_package"));
+    assert.equal(removals, 1);
+    assert.equal(host.snapshots().length, 0);
+    assert.equal(db.prepare("SELECT * FROM saved_package").get(), undefined);
+    assert.equal(db.prepare("SELECT * FROM plugin_installations WHERE id = 'optional-game'").get(), undefined);
+  } finally {
+    await host.close();
+    db.close();
+  }
+});

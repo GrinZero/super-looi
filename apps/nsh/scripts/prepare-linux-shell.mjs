@@ -13,8 +13,6 @@ const rootfsKey = createHash("sha256").update(readFileSync(rootfsBuilder))
   .update(linuxLock.debian.sha256).update(linuxLock.caCertificates.sha256).digest("hex").slice(0, 16);
 export const linuxRootfs = join(linuxCache, `debian-${rootfsKey}.tar.gz`);
 export const iosRootfs = join(linuxCache, `ios/debian-${rootfsKey}.tar.gz`);
-export const cloudBinary = join(app, ".nsh/linux/looi-cloud");
-export const larkBinary = join(app, ".nsh/linux/lark-cli");
 const upstream = join(linuxCache, "openminis");
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
@@ -62,13 +60,6 @@ export async function prepareLinuxShell(target, buildEnvironment = process.env) 
   }
   if (!existsSync(linuxRootfs)) run("python3", [rootfsBuilder, linuxCache, linuxRootfs]);
   mkdirSync(join(app, ".nsh/linux"), { recursive: true });
-  const larkArchive = join(linuxCache, `lark-cli-${linuxLock.larkCli.version}-linux-arm64.tar.gz`);
-  await download(linuxLock.larkCli.url, larkArchive, linuxLock.larkCli.sha256);
-  run("tar", ["-xzf", larkArchive, "-C", join(app, ".nsh/linux"), "lark-cli"]);
-  run("go", ["build", "-trimpath", "-ldflags=-s -w -R 65536", "-o", cloudBinary, "."], {
-    cwd: join(app, "native/codex-cloud"),
-    env: { ...process.env, GOOS: "linux", GOARCH: "arm64", CGO_ENABLED: "0" },
-  });
   if (android) {
     const destination = join(linuxCache, "android/jniLibs/arm64-v8a");
     mkdirSync(destination, { recursive: true });
@@ -88,12 +79,8 @@ export async function prepareLinuxShell(target, buildEnvironment = process.env) 
     }
     const loader = join(destination, "libproot-loader.so");
     await download(`https://raw.githubusercontent.com/OpenMinis/OpenMinis/${linuxLock.openminis}/${linuxLock.loader.path}`, loader, linuxLock.loader.sha256);
-    copyFileSync(larkBinary, join(destination, "liblark-cli.so"));
-    checkElfAlignment(larkBinary);
     checkElfAlignment(proot);
     checkElfAlignment(loader);
-    copyFileSync(cloudBinary, join(destination, "liblooi-cloud.so"));
-    checkElfAlignment(join(destination, "liblooi-cloud.so"));
   }
   if (ios) {
     const ish = join(upstream, "deps/ish");

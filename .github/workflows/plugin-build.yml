@@ -1,0 +1,97 @@
+name: Plugin packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: Plugin to package
+        type: choice
+        required: true
+        options: [feishu, codex, werewolf-judge]
+  push:
+    tags: ['plugin-feishu-v*', 'plugin-codex-v*', 'plugin-werewolf-judge-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-26
+    env:
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Select plugin
+        env:
+          SELECTED: ${{ inputs.plugin }}
+        run: |
+          id="$SELECTED"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            id="${GITHUB_REF_NAME#plugin-}"
+            id="${id%-v*}"
+          fi
+          case "$id" in feishu|codex|werewolf-judge) ;; *) exit 1 ;; esac
+          echo "PLUGIN_ID=$id" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        if: env.PLUGIN_ID == 'codex'
+        with:
+          go-version-file: apps/nsh/native/codex-cloud/go.mod
+          cache-dependency-path: apps/nsh/native/codex-cloud/go.sum
+      - name: Install Kache
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=kache-aarch64-apple-darwin.tar.gz
+          curl -fsSL --retry 3 -O "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/$archive"
+          echo "547c95dc178d02d8db72a0b6217086dfc71d339640b072ccf9eece52a5f621f7  $archive" | shasum -a 256 --check
+          mkdir kache-bin
+          tar -xzf "$archive" -C kache-bin kache kache-engine
+          echo "$RUNNER_TEMP/kache-bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@super-looi/runtime..." build
+      - name: Test selected plugin
+        run: |
+          suite="$PLUGIN_ID"
+          if [[ "$suite" == werewolf-judge ]]; then suite=werewolf; fi
+          pnpm --filter @super-looi/nsh "test:$suite"
+      - name: Prepare release certificate
+        env:
+          RELEASE_SECRET: ${{ secrets.LOOI_PLUGIN_RELEASE_KEY }}
+          CERTIFICATE: ${{ vars.LOOI_PLUGIN_RELEASE_CERT }}
+          TRUST_ROOT: ${{ vars.LOOI_PLUGIN_PUBLIC_KEY }}
+        run: |
+          umask 077
+          : "${RELEASE_SECRET:?Missing LOOI_PLUGIN_RELEASE_KEY}" "${CERTIFICATE:?Missing LOOI_PLUGIN_RELEASE_CERT}" "${TRUST_ROOT:?Missing LOOI_PLUGIN_PUBLIC_KEY}"
+          printf '%s' "$RELEASE_SECRET" > "$RUNNER_TEMP/release.secret"
+          printf '%s' "$CERTIFICATE" > "$RUNNER_TEMP/release.cert"
+          printf '%s' "$TRUST_ROOT" > "$RUNNER_TEMP/root.pub"
+      - name: Build and verify plugin
+        run: |
+          pnpm --filter @super-looi/nsh package:plugin "$PLUGIN_ID" "$RUNNER_TEMP/plugin" "$RUNNER_TEMP/release.secret" "$RUNNER_TEMP/release.cert" "$RUNNER_TEMP/root.pub"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: plugin-package
+          path: ${{ runner.temp }}/plugin/
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: plugin-package
+          path: package
+      - name: Publish plugin version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" package/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --latest=false

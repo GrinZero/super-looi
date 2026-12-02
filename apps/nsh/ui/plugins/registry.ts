@@ -1,15 +1,10 @@
+import * as translations from "../../i18n";
 import { signal } from "nsh";
-import { codexUiModule } from "../../plugins/codex/ui";
-import { feishuUiModule } from "../../plugins/feishu/ui";
 import { visionPersonTrackerUiModule } from "../../plugins/vision-person-tracker/ui";
-import { werewolfJudgeUiModule } from "../../plugins/werewolf-judge/ui";
 import type { PluginUiModule } from "./ui-contracts";
 
 const uiModules = signal<Record<string, PluginUiModule>>({
-  [codexUiModule.pluginId]: codexUiModule,
-  [feishuUiModule.pluginId]: feishuUiModule,
   [visionPersonTrackerUiModule.pluginId]: visionPersonTrackerUiModule,
-  [werewolfJudgeUiModule.pluginId]: werewolfJudgeUiModule,
 });
 
 export function registerPluginUiModule(module: PluginUiModule): void {
@@ -29,4 +24,11 @@ export function unregisterPluginUiModule(pluginId: string): void {
 
 export function getPluginUiModule(pluginId: string): PluginUiModule | undefined {
   return uiModules()[pluginId];
+}
+
+export function preparePluginUi(id: string, factory?: (translations: object) => PluginUiModule): () => void {
+  if (!factory) return () => unregisterPluginUiModule(id);
+  const ui = factory(translations);
+  if (ui.pluginId !== id) throw new Error(`Unexpected plugin UI: ${ui.pluginId}`);
+  return () => registerPluginUiModule(ui);
 }

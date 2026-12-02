@@ -424,6 +424,7 @@ export interface PluginRuntime<TCommand = unknown, TResult = unknown> {
 export interface PluginDefinition<TState = any, TCommand = any> {
   readonly manifest: PluginManifest;
   initialState(storage: PluginStorage): TState;
+  uninstall?(): Promise<void> | void;
   migrate?(fromVersion: string, toVersion: string, storage: PluginStorage): Promise<void> | void;
   create(context: PluginContext<TState>): PluginRuntime<TCommand>;
 }

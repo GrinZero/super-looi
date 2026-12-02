@@ -506,7 +506,7 @@ test("CLI settings install the checked stable Linux package and update the activ
   }
 });
 
-test("Fresh Codex opens offline, retries a refused download, and reuses the installed CLI", async (t) => {
+test("Fresh Codex installs automatically, retries a refused download, and reuses its CLI", async (t) => {
   const f = fixture("");
   const version = "0.173.0";
   const tarball = `https://registry.npmjs.org/@openai/codex/-/codex-${version}-linux-arm64.tgz`;
@@ -519,9 +519,9 @@ test("Fresh Codex opens offline, retries a refused download, and reuses the inst
     return Response.json({ dist: { tarball, integrity: `sha512-${Buffer.alloc(64, 1).toString("base64")}` } });
   });
   try {
-    await f.plugin.auth.refresh();
+    await assert.rejects(() => f.plugin.auth.refresh(), /registry unavailable/);
     assert.equal(f.snapshot().state.cliInstallRequired, true);
-    assert.equal(fetches.mock.callCount(), 0);
+    assert.equal(fetches.mock.callCount(), 3);
     assert.equal(f.requests.some(request => request.stage === "codex.account"), false);
     const install = () => f.host.sendCommand("codex", { type: "install_cli" });
     await assert.rejects(install, /registry unavailable/);

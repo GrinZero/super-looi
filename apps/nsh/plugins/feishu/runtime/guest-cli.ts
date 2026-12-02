@@ -12,12 +12,23 @@ export interface FeishuCliAccount {
 const provision = `set -eu
 umask 077
 profile=/root/.looi-feishu
+tools=/root/.looi-feishu-tools
 command=/usr/local/bin/lark-cli
 case "$1" in
-  disable) rm -f "$command"; rm -rf "$profile"; exit ;;
+  disable) rm -f "$command"; rm -rf "$profile" "$tools"; exit ;;
   clear) rm -rf "$profile"; exit ;;
 esac
-test -x /opt/looi/lark-cli || { echo 'Missing executable /opt/looi/lark-cli' >&2; exit 127; }
+binary="$tools/lark-cli-1.0.100"
+if [ ! -x "$binary" ]; then
+  mkdir -p "$tools"
+  staging=$(mktemp -d "$tools/install.XXXXXX")
+  trap 'rm -rf "$staging"' EXIT
+  /usr/lib/apt/apt-helper -o APT::Sandbox::User=root download-file \
+    'https://github.com/larksuite/cli/releases/download/v1.0.100/lark-cli-1.0.100-linux-arm64.tar.gz' "$staging/lark.tgz" 'SHA256:166e95ffaec34f82123f50316480250329884c09e71a6f92313047e2c5c3fa5d' >&2
+  tar -xzf "$staging/lark.tgz" -C "$staging" lark-cli
+  chmod 755 "$staging/lark-cli"
+  mv -f "$staging/lark-cli" "$binary"
+fi
 mkdir -p "$profile" /usr/local/bin
 if [ -n "$LOOI_LARK_CONFIG" ]; then
   printf '%s' "$LOOI_LARK_CONFIG" > "$profile/config.next"
@@ -28,7 +39,7 @@ fi
 cat > "$command.next" <<'SH'
 #!/bin/sh
 export LARKSUITE_CLI_CONFIG_DIR=/root/.looi-feishu
-exec /opt/looi/lark-cli "$@"
+exec /root/.looi-feishu-tools/lark-cli-1.0.100 "$@"
 SH
 chmod 755 "$command.next"
 mv -f "$command.next" "$command"
@@ -49,7 +60,7 @@ export async function syncFeishuCli(operation: "enable" | "disable" | "clear", a
       cwd: "/workspace",
       env: { LOOI_LARK_CONFIG: config },
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 60_000,
+      timeout: 600_000,
     });
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });

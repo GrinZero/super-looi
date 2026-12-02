@@ -17,7 +17,7 @@ import {
 import { dirname, resolve, join, delimiter } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { cloudBinary, larkBinary, linuxCache, linuxRootfs, iosRootfs } from "./prepare-linux-shell.mjs";
+import { linuxCache, linuxRootfs, iosRootfs } from "./prepare-linux-shell.mjs";
 import { cache as sherpaCache } from "./prepare-sherpa-kws.mjs";
 
 const app = resolve(import.meta.dirname, ".."),
@@ -86,7 +86,6 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
     "native/linux/sources.lock.json", "scripts/debian-rootfs.py",
     ...readdirSync(join(app,"native/linux/licenses")).map(name=>`native/linux/licenses/${name}`),
   ]) pluginHash.update(readFileSync(join(app,source)));
-  pluginHash.update(readFileSync(cloudBinary));
   const pluginStamp = join(app,".nsh/android-plugin.stamp"), digest = pluginHash.digest("hex");
   if (!existsSync(pluginStamp) || readFileSync(pluginStamp,"utf8") !== digest) {
     for (const stamp of [".nsh/android/runtime.stamp", ".nsh/test/android/runtime.stamp"])
@@ -169,12 +168,7 @@ export function patchIosApp(target) {
   if (!existsSync(archive)) throw new Error("Prepare iSH rootfs before packaging iOS");
   rmSync(join(target, "alpine-fakefs.tar.gz"), { force: true });
   copyFileSync(archive, join(target, "debian-fakefs.tar.gz"));
-  mkdirSync(join(target, "LinuxTools"), { recursive: true });
-  rmSync(join(target, "LinuxTools/codex"), { force: true });
-  rmSync(join(target, "LinuxTools/codex-code-mode-host"), { force: true });
-  copyFileSync(cloudBinary, join(target, "LinuxTools/looi-cloud"));
-  copyFileSync(larkBinary, join(target, "LinuxTools/lark-cli"));
-  writeFileSync(join(target, "LinuxTools/version"), `${createHash("sha256").update(readFileSync(cloudBinary)).update(readFileSync(larkBinary)).digest("hex")}\n`);
+  rmSync(join(target, "LinuxTools"), { recursive: true, force: true });
   cpSync(join(app,"native/linux/licenses"),join(target,"ThirdPartyLicenses/LinuxShell"),{recursive:true});
   cpSync(join(app,"native/licenses/xiaomi-camera"),join(target,"ThirdPartyLicenses/XiaomiCamera"),{recursive:true});
   run("plutil", ["-replace", "NSMicrophoneUsageDescription", "-string", config.ios.microphoneUsageDescription, plist]);

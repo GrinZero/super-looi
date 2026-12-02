@@ -60,7 +60,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     export {parseCron, previewCronOccurrences, isWithinQuietHours} from "@super-looi/runtime/schedule";
     export async function openRuntime(host,vault,options) {
       const release=installNshNativeCompat(host);
-      try {const {MobileRuntime}=await import("./runtime/application.ts");return new MobileRuntime(vault,release,options);}
+      try {const {MobileRuntime}=await import("./runtime/application.ts");const runtime=new MobileRuntime(vault,release,options);await runtime.plugins.restorePackages();return runtime;}
       catch(error){release();throw error;}
     }
   `,
@@ -394,6 +394,7 @@ export interface NativeBodyRuntime {
  readPowerStatus():Promise<BodyStatusSnapshot>;
 }
 export interface NativePluginController {
+ changePackage(id:string,operation:"install"|"uninstall",action:UiAction):Promise<void>;
  snapshots():PluginSnapshot[];
  startStartupPlugins():Promise<void>;
  activeStagePresentation():{pluginId:string;revision:number;presentation:PluginStagePresentation}|null;
@@ -460,7 +461,7 @@ export class RobotFaceController {
 }
 export function verifyEd25519Signature(message:Uint8Array,signature:Uint8Array,publicKey32:Uint8Array):boolean;
 export function verifyNshPackage(rawArchive:string|Uint8Array|{readonly format:"nshpkg-v1";readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string;readonly signature:string},options:{readonly trustedKeys:Readonly<Record<string,string|Uint8Array>>;readonly hostApiVersion?:number}):{readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string};
-export function openRuntime(host:{request(raw:string):string;begin(kind:string,raw:string):string;wait(ticket:string):Promise<string>;close():void},vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void},options?:{connect?:(url:string,options?:{headers?:Record<string,string>})=>Promise<PluginWebSocketConnection>}):Promise<NativeRuntime>;
+export function openRuntime(host:{request(raw:string):string;begin(kind:string,raw:string):string;wait(ticket:string):Promise<string>;close():void},vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void},options?:{preparePluginUi?:(id:string,factory?:(translations:object)=>{readonly pluginId:string})=>()=>void;connect?:(url:string,options?:{headers?:Record<string,string>})=>Promise<PluginWebSocketConnection>}):Promise<NativeRuntime>;
 `,
   );
   if (compiler) await compiler.watch();
