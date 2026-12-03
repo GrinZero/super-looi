@@ -131,6 +131,18 @@ impl AudioBuffers {
             self.captured_samples += pcm::PACKET_SAMPLES as u64;
         }
     }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    fn fail(&mut self, code: &str, error: &str) {
+        if !self.error.is_empty() {
+            return;
+        }
+        self.error = error.into();
+        self.error_code = code.into();
+        self.capture.clear();
+        self.partial.clear();
+        self.clear_playback();
+    }
+
     fn clear_playback(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.playback.clear();

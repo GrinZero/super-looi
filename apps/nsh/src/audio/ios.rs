@@ -1,5 +1,5 @@
 //! AVAudioEngine ownership stays in the app crate, independent of the NSH host.
-use super::aec::{AecEngine, AecMode, AecTelemetry};
+use super::aec::{AecEngine, AecMode, AecTelemetry, AntiAliasedResampler};
 use super::{CascadedAudioEvent, SharedAudio, pcm};
 use crate::application_lifecycle;
 use block2::RcBlock;
@@ -218,7 +218,7 @@ impl Audio {
                         flag
                     };
                     let t = &mut audio.telemetry;
-                    t.system_available = true;
+                    t.system_available = ok;
                     t.system_enabled = enabled;
                     t.bypassed = bypassed;
                     t.backend = "ios_vpio".into();
@@ -232,6 +232,19 @@ impl Audio {
                         if bypassed && ok {
                             t.detail =
                                 "iOS VoiceProcessingIO bypassed; fell back to Sonora AEC3".into();
+                        }
+                        if !ok || !enabled {
+                            let default_mode = NSString::from_str("AVAudioSessionModeDefault");
+                            error = ptr::null_mut();
+                            let configured: bool =
+                                msg_send![&audio.session,setMode:&*default_mode,error:&mut error];
+                            if !configured {
+                                return Err(format!(
+                                    "{}; {}",
+                                    t.detail,
+                                    audio_failure("fallback_set_mode", error.as_ref())
+                                ));
+                            }
                         }
                         t.software();
                     }
@@ -259,8 +272,7 @@ impl Audio {
                 let channels: u32 = msg_send![&format, channelCount];
                 let common_format: usize = msg_send![&format, commonFormat];
                 let interleaved: bool = msg_send![&format, isInterleaved];
-                if rate < 8_000.0
-                    || rate > 192_000.0
+                if !(8_000.0..=192_000.0).contains(&rate)
                     || channels == 0
                     || channels > 8
                     || common_format != 1
@@ -269,12 +281,12 @@ impl Audio {
                     return Err("Microphone PCM format unavailable".into());
                 }
                 if let Some(aec) = audio.aec.clone() {
-                    install_render_tap(&mixer, aec)?;
+                    install_render_tap(&mixer, &audio.session, aec, audio.shared.clone())?;
                     audio.mixer_tap = Some(mixer);
                 }
                 let aec = audio.aec.clone();
                 let capture_shared = audio.shared.clone();
-                let converter = std::sync::Mutex::new(pcm::Resampler::new(rate.round() as u32));
+                let converter = Mutex::new(AntiAliasedResampler::new(rate.round() as u32));
                 let tap = RcBlock::new(move |buffer: *mut AnyObject, _time: *mut AnyObject| {
                     let Some(buffer) = buffer.as_ref() else {
                         return;
@@ -297,25 +309,26 @@ impl Audio {
                             *to += from / channels as f32;
                         }
                     }
-                    let mut bytes = Vec::with_capacity(length as usize * 4);
-                    if let Ok(mut converter) = converter.lock() {
-                        converter.push(&mono, &mut bytes);
+                    let mut raw = Vec::with_capacity(length as usize);
+                    {
+                        let mut resampler = converter.lock().unwrap_or_else(|e| e.into_inner());
+                        for sample in mono {
+                            raw.extend(resampler.push(sample).map(pcm::quantize_sample));
+                        }
                     }
-                    if let Some(aec) = &aec {
-                        let raw = bytes
-                            .chunks_exact(2)
-                            .map(|p| i16::from_le_bytes([p[0], p[1]]))
-                            .collect::<Vec<_>>();
-                        let mut clean = Vec::new();
+                    let mut clean = Vec::new();
+                    let pcm = if let Some(aec) = &aec {
                         if let Err(e) = aec.process_capture_16k_i16(&raw, &mut clean) {
-                            let mut state = capture_shared.lock().unwrap();
-                            state.error = e;
-                            state.error_code = "AEC_PROCESS".into();
+                            if let Ok(mut state) = capture_shared.lock() {
+                                state.fail("AEC_PROCESS", &e);
+                            }
                             return;
                         }
-                        bytes.clear();
-                        bytes.extend(clean.into_iter().flat_map(i16::to_le_bytes));
-                    }
+                        clean
+                    } else {
+                        raw
+                    };
+                    let bytes: Vec<_> = pcm.into_iter().flat_map(i16::to_le_bytes).collect();
                     if let Ok(mut state) = capture_shared.lock() {
                         state.captured(&bytes);
                     }

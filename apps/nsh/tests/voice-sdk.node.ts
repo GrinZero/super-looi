@@ -422,4 +422,7 @@ test("capture ticks keep their deadline and drain at most three real frames", as
   await flush();
   assert.equal(delay, 20);
   assert.deepEqual(writes, [1, 2, 3, 4, 5, 0]);
+  delay = -1;
+  scheduleTick.call({ ...session, disposed: true } as any);
+  assert.equal(delay, -1);
 });

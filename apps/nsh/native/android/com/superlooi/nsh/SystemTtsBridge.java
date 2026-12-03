@@ -1,6 +1,5 @@
 package com.superlooi.nsh;
 
-import android.app.Application;
 import android.content.Context;
 import android.media.AudioAttributes;
 import android.os.Bundle;

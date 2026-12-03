@@ -193,8 +193,8 @@ impl Api {
             (self.set_format)(builder, 1); // AAUDIO_FORMAT_PCM_I16
             if input {
                 if let Some(set) = self.set_input_preset {
-                    // VOICE_COMMUNICATION may enable OEM effects; UNPROCESSED preserves the software reference path.
-                    set(builder, if system { 7 } else { 9 });
+                    // VOICE_COMMUNICATION may enable OEM effects; VOICE_RECOGNITION requests a calibrated speech input.
+                    set(builder, if system { 7 } else { 6 });
                 }
                 if system && let Some(set) = self.set_session_id {
                     set(builder, 0); // AAUDIO_SESSION_ID_ALLOCATE

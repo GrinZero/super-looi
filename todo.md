@@ -103,8 +103,8 @@
 
 ## 语音过早接话与重复收音
 
-- [x] 原生 `VoiceAudio` 已接入 Sonora AEC3。Android 默认取增益调整后实际写入扬声器的 PCM 为参考；显式 `system` 模式报告 HAL 创建、启用及读回结果。iOS 默认使用 VoiceProcessingIO，检测到旁路时改用 mixer 参考驱动 Sonora。状态包含实际后端、系统启用／旁路、延迟、ERLE 与失败原因。
-- [x] 合成声学测试覆盖 40、60、100、180 ms 房间回声、播放清空后的重新收敛和双讲。收敛段抑制 42.7–42.8 dB，双讲时近端投影能量保留 49.6%–62.4%，信干比提升 10.5–13.0 dB。iOS arm64 真机、模拟器、Mac Catalyst 与 Android arm64、armv7、x86_64 的 Rust 目标均通过编译检查。
+- [x] 原生 `VoiceAudio` 已接入 Sonora AEC3。Android 默认取增益调整后实际写入扬声器的 PCM 为参考；显式 `system` 模式报告 HAL 创建、启用及读回结果。iOS 自动模式读取 `isVoiceProcessingBypassed` 并报告旁路状态。VoiceProcessingIO 启用失败时恢复默认音频会话模式并切换 Sonora，系统已启用但报告旁路时也使用 Sonora。系统 TTS 回退直接使用系统合成器，其音频绕过软件 AEC 的播放参考。状态包含实际后端、系统启用／旁路、延迟、ERLE 与失败原因。
+- [x] 合成声学测试覆盖 40、60、100、180 ms 房间回声、播放清空后的重新收敛和双讲。收敛段抑制 42.7–42.8 dB，单讲结束时 ERLE 为 32.8–33.1 dB。80 ms 启动预填充、连续缺失两次 20 ms 参考回调、播放中途清空后的抑制分别为 43.7、43.1、43.8 dB。双讲时近端投影能量保留 49.6%–62.4%，信干比提升 10.5–13.0 dB。iOS arm64 真机、模拟器、Mac Catalyst 与 Android arm64、armv7、x86_64 的 Rust 目标均通过编译检查。
 - [ ] 在 Android 与 iOS 横屏真机用外放播放同一段语音。仅扬声器发声时核对上行残余和误转写；用户同时开口时确认能打断播放，首词完整，记录实际路由和 AEC 状态。
 - [ ] 核验用户提供的 `/Users/bugyaluwang/Downloads/aec.model`（100076 字节、SAMI 标识）与独立 SAMICore 运行库的兼容性，确认双路 PCM 推理接口、运行库获取与离线授权；音频处理结果继续交给现有 OpenAI／豆包 Realtime API。
 - [ ] 评估通用 Realtime 框架迁移：以 LiveKit 官方 OpenAI 插件＋社区 Seeduplex 插件为主要候选，核对工具结果回传、音频截断和判停控制缺口，比较新增框架进程、手机工具 RPC 与现有本机适配层的成本，再决定是否迁移。

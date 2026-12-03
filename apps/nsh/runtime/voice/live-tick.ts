@@ -115,6 +115,7 @@ export function tick(this: SessionRuntime): void {
 }
 
 export function scheduleTick(this: SessionRuntime): void {
+  if (this.disposed) return;
   const now = performance.now();
   if (this.nextTickAt === undefined || now - this.nextTickAt > 200) this.nextTickAt = now;
   const intervals = Math.max(1, Math.floor((now - this.nextTickAt) / TICK_INTERVAL_MS) + 1);

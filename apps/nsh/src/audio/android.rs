@@ -240,6 +240,8 @@ impl Audio {
             let running = audio.running.clone();
             audio.workers.push(thread::spawn(move || {
                 let mut buffer = [0i16; 320];
+                let mut bytes = Vec::with_capacity(buffer.len() * 2);
+                let mut clean = Vec::with_capacity(buffer.len());
                 while running.load(Ordering::Acquire) {
                     let count = unsafe {
                         (api.read)(
@@ -261,9 +263,8 @@ impl Audio {
                         break;
                     }
                     if count > 0 && running.load(Ordering::Acquire) {
-                        let mut bytes = Vec::with_capacity(count as usize * 2);
+                        bytes.clear();
                         let raw = &buffer[..count as usize];
-                        let mut clean = Vec::new();
                         let samples = if let Some(aec) = &aec {
                             if let Err(e) = aec.process_capture_16k_i16(raw, &mut clean) {
                                 fail(&shared, "AEC_PROCESS", &e);
@@ -376,14 +377,20 @@ impl Audio {
                     break;
                 }
                 let written_usize = written as usize;
-                if let Some(aec) = &aec {
+                if written_usize > 0
+                    && let Some(aec) = &aec
+                {
                     let handle = output.handle as Handle;
                     let queued =
                         unsafe { (api.frames_written)(handle) - (api.frames_read)(handle) }.max(0);
-                    aec.push_render_24k_i16(
+                    if let Err(e) = aec.push_render_24k_i16(
                         &scaled_buffer[..written_usize],
                         Some((queued / 24).min(500) as i32),
-                    );
+                    ) {
+                        fail(&shared, "AEC_RENDER", &e);
+                        running.store(false, Ordering::Release);
+                        break;
+                    }
                 }
                 if written_usize >= scaled_buffer.len() {
                     ramp = next_ramp;
@@ -450,14 +457,7 @@ impl Audio {
 
 fn fail(shared: &SharedAudio, code: &str, error: &str) {
     if let Ok(mut state) = shared.lock() {
-        if !state.error.is_empty() {
-            return;
-        }
-        state.error = error.into();
-        state.error_code = code.into();
-        state.capture.clear();
-        state.partial.clear();
-        state.clear_playback();
+        state.fail(code, error);
     }
 }
 

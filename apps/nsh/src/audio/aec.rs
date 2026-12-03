@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, sync::Mutex};
+use std::sync::Mutex;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum AecMode {
@@ -52,6 +52,7 @@ impl AecTelemetry {
             ..Self::default()
         }
     }
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
     pub fn software(&mut self) {
         self.backend = "sonora_aec3".into();
         self.active = true;
@@ -63,17 +64,18 @@ impl AecTelemetry {
 const TAPS: usize = 63;
 const PHASES: usize = 128;
 const RATE: u32 = 16000;
-struct Resampler {
+pub(super) struct AntiAliasedResampler {
     rate: u32,
     phase: u32,
     history: [f32; TAPS],
     cursor: usize,
     filters: Vec<[f32; TAPS]>,
 }
-impl Resampler {
-    fn new(rate: u32) -> Self {
+impl AntiAliasedResampler {
+    pub(super) fn new(rate: u32) -> Self {
         let cutoff = 0.46 * (RATE as f64 / rate as f64).min(1.);
-        let filters = (0..PHASES)
+        let phases = if rate == RATE { 0 } else { PHASES };
+        let filters = (0..phases)
             .map(|p| {
                 let mut taps = std::array::from_fn(|i| {
                     let x = i as f64 - 31.0 - p as f64 / PHASES as f64;
@@ -101,23 +103,31 @@ impl Resampler {
             filters,
         }
     }
-    fn push(&mut self, sample: f32, mut emit: impl FnMut(f32)) {
-        if self.rate == RATE {
-            emit(sample);
-            return;
-        }
-        self.history[self.cursor] = sample;
-        self.phase += RATE;
-        while self.phase >= self.rate {
-            self.phase -= self.rate;
-            let filter = &self.filters[self.phase as usize * PHASES / RATE as usize];
-            let mut sum = 0.;
-            for (i, t) in filter.iter().enumerate() {
-                sum += t * self.history[(self.cursor + TAPS - i) % TAPS];
+    fn reset(&mut self) {
+        self.history.fill(0.);
+        self.phase = 0;
+        self.cursor = 0;
+    }
+
+    pub(super) fn push(&mut self, sample: f32) -> impl Iterator<Item = f32> + '_ {
+        let cursor = self.cursor;
+        self.history[cursor] = sample;
+        self.cursor = (cursor + 1) % TAPS;
+        let accumulated = self.phase as u64 + RATE as u64;
+        let rate = u64::from(self.rate);
+        let count = accumulated.checked_div(rate).unwrap_or(0);
+        self.phase = (accumulated - count * rate) as u32;
+        (1..=count).map(move |n| {
+            if self.rate == RATE {
+                return sample;
             }
-            emit(sum);
-        }
-        self.cursor = (self.cursor + 1) % TAPS;
+            let phase = (accumulated - n * rate) as usize * PHASES / RATE as usize;
+            self.filters[phase]
+                .iter()
+                .enumerate()
+                .map(|(i, t)| t * self.history[(cursor + TAPS - i) % TAPS])
+                .sum()
+        })
     }
 }
 
@@ -125,8 +135,8 @@ const FRAME: usize = 160;
 type Frame = [f32; FRAME];
 struct Dsp {
     apm: sonora::AudioProcessing,
-    resampler: Option<Resampler>,
-    render: VecDeque<(Frame, Option<i32>)>,
+    resampler: Option<AntiAliasedResampler>,
+    latest_delay: Option<i32>,
     partial: Frame,
     used: usize,
     capture: Vec<i16>,
@@ -135,9 +145,11 @@ struct Dsp {
 }
 impl Dsp {
     fn reset_render(&mut self) {
-        let mut fresh = Self::new();
-        std::mem::swap(&mut fresh.capture, &mut self.capture);
-        *self = fresh;
+        if let Some(resampler) = &mut self.resampler {
+            resampler.reset();
+        }
+        self.used = 0;
+        self.latest_delay = None;
     }
     fn new() -> Self {
         let config = sonora::Config {
@@ -148,7 +160,7 @@ impl Dsp {
         Self {
             apm: sonora::AudioProcessing::builder().config(config).build(),
             resampler: None,
-            render: VecDeque::with_capacity(50),
+            latest_delay: None,
             partial: [0.; FRAME],
             used: 0,
             capture: Vec::with_capacity(FRAME),
@@ -163,45 +175,63 @@ impl AecEngine {
         Self(Mutex::new(Dsp::new()))
     }
     pub fn metrics(&self) -> (i32, f64) {
-        let s = self.0.lock().unwrap();
+        let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         (s.delay, s.erle)
     }
     pub fn reset_render(&self) {
-        self.0.lock().unwrap().reset_render();
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_render();
     }
-    pub fn push_render_24k_i16(&self, samples: &[i16], delay: Option<i32>) {
-        self.push(samples.iter().map(|&x| x as f32 / 32768.), 24000, delay);
+    pub fn push_render_24k_i16(&self, samples: &[i16], delay: Option<i32>) -> Result<(), String> {
+        self.push(samples.iter().map(|&x| x as f32 / 32768.), 24000, delay)
     }
-    pub fn push_render_f32(&self, samples: &[f32], rate: u32, delay: Option<i32>) {
-        self.push(samples.iter().copied(), rate, delay);
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+    pub fn push_render_f32(
+        &self,
+        samples: &[f32],
+        rate: u32,
+        delay: Option<i32>,
+    ) -> Result<(), String> {
+        self.push(samples.iter().copied(), rate, delay)
     }
-    fn push(&self, samples: impl Iterator<Item = f32>, rate: u32, delay: Option<i32>) {
-        assert!(rate > 0);
-        let mut state = self.0.lock().unwrap();
-        if state.resampler.as_ref().is_some_and(|r| r.rate != rate) {
-            state.reset_render();
+    fn push(
+        &self,
+        samples: impl Iterator<Item = f32>,
+        rate: u32,
+        delay: Option<i32>,
+    ) -> Result<(), String> {
+        if rate == 0 {
+            return Ok(());
         }
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.resampler.as_ref().is_some_and(|r| r.rate != rate) {
+            state.used = 0;
+            state.resampler = None;
+        }
+        state.latest_delay = delay;
         let Dsp {
             resampler,
             partial,
             used,
-            render,
+            apm,
             ..
         } = &mut *state;
-        let converter = resampler.get_or_insert_with(|| Resampler::new(rate));
-        for x in samples {
-            converter.push(x, |y| {
+        let converter = resampler.get_or_insert_with(|| AntiAliasedResampler::new(rate));
+        let mut scratch = [0.; FRAME];
+        for sample in samples {
+            for y in converter.push(sample) {
                 partial[*used] = y;
                 *used += 1;
                 if *used == FRAME {
-                    if render.len() == 50 {
-                        render.pop_front();
-                    }
-                    render.push_back((*partial, delay));
                     *used = 0;
+                    apm.process_render_f32(&[partial], &mut [&mut scratch])
+                        .map_err(|e| format!("audio.aec.render:{e:?}"))?;
                 }
-            });
+            }
         }
+        Ok(())
     }
     pub fn process_capture_16k_i16(
         &self,
@@ -209,7 +239,7 @@ impl AecEngine {
         out: &mut Vec<i16>,
     ) -> Result<(), String> {
         out.clear();
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         for &x in samples {
             state.capture.push(x);
             if state.capture.len() != FRAME {
@@ -217,13 +247,8 @@ impl AecEngine {
             }
             let mic: Frame = std::array::from_fn(|i| state.capture[i] as f32 / 32768.);
             state.capture.clear();
-            let (reference, delay) = state.render.pop_front().unwrap_or(([0.; FRAME], None));
             let mut result = [0.; FRAME];
-            state
-                .apm
-                .process_render_f32(&[&reference], &mut [&mut result])
-                .map_err(|e| format!("audio.aec.render:{e:?}"))?;
-            if let Some(ms) = delay {
+            if let Some(ms) = state.latest_delay {
                 state
                     .apm
                     .set_stream_delay_ms(ms.clamp(0, 500))
