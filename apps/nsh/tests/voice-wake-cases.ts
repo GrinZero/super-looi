@@ -156,8 +156,8 @@ export async function verifyWakeRuntime() {
     await wait(35);
     recovered.push(null);
     await wait(45);
-    check(voice.snapshot().phase === "standby" && !voice.snapshot().error &&
-      starts === initialStarts + 1, "a network failure did not reuse healthy audio for standby");
+    check(voice.snapshot().phase === "standby" && voice.snapshot().error.includes("websocket.read") &&
+      voice.snapshot().error.includes("WS_1006") && starts === initialStarts + 1, "a network failure did not reuse healthy audio for standby");
 
     state = "error";
     audioError = "AUDIOFOCUS_LOSS_TRANSIENT";

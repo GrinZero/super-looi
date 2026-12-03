@@ -37,6 +37,13 @@ export async function handleEvent(
     }
   }
 
+  if (
+    this.purpose === "conversation" && !this.discardOutput && !this.muted &&
+    (normalized.kind === "audio_stop" || normalized.kind === "response_cancelled") &&
+    normalized.reason === "playback_timeout"
+  ) {
+    this.publish({ error: "@looi:runtimeProviderPlaybackTimedOut" });
+  }
   if (normalized.kind === "response_cancelled") {
     if (this.discardOutput) {
       this.finishResponseCancellation(responseId);

@@ -1,0 +1,139 @@
+{
+  "正式路径_发牌和手动重播": [
+    {
+      "response.audio.started": 1,
+      "response.audio.context": 22,
+      "duration": 2000,
+      "response.audio.stop": 1,
+      "reason": "playback_timeout",
+      "response.interrupted": 1
+    },
+    {
+      "response.audio.started": 1,
+      "response.audio.context": 21,
+      "duration": 2000,
+      "response.audio.stop": 1,
+      "reason": "playback_timeout",
+      "response.interrupted": 1
+    }
+  ],
+  "实验_客户端确认后仍超时": [
+    {
+      "response.audio.started": 1,
+      "response.audio.context": 74,
+      "duration": 6640,
+      "playback.chunk.completed": 74,
+      "output.transcript.updated": 25,
+      "response.audio.done": 1,
+      "playback.completed": 1,
+      "response.interrupted": 1,
+      "reason": "playback_timeout"
+    }
+  ],
+  "实验_发牌逐字及额外前缀": [
+    {
+      "response.audio.started": 1,
+      "response.audio.context": 100,
+      "duration": 9200,
+      "playback.chunk.completed": 100,
+      "output.transcript.updated": 37,
+      "response.audio.done": 1,
+      "output.transcript.done": 1,
+      "words": "好的，我先把聚会大厅打开。开始顺时针发牌，请 1 号玩家正对屏幕，按住防窥盾查看底牌。",
+      "response.ended": 1,
+      "status": "completed",
+      "playback.completed": 1
+    },
+    {
+      "response.audio.started": 1,
+      "response.audio.context": 72,
+      "duration": 6640,
+      "output.transcript.updated": 26,
+      "playback.chunk.completed": 72,
+      "response.audio.done": 1,
+      "output.transcript.done": 1,
+      "words": "开始顺时针发牌，请 1 号玩家正对屏幕，按住防窥盾查看底牌。",
+      "response.ended": 1,
+      "status": "completed",
+      "playback.completed": 1
+    }
+  ],
+  "实验_连续短句": [
+    {
+      "response.audio.started": 1,
+      "response.audio.context": 22,
+      "duration": 2160,
+      "playback.chunk.completed": 22,
+      "output.transcript.updated": 10,
+      "response.audio.done": 1,
+      "output.transcript.done": 1,
+      "words": "请 2 号玩家确认底牌。",
+      "response.ended": 1,
+      "status": "completed",
+      "playback.completed": 1
+    },
+    {
+      "response.audio.started": 1,
+      "response.audio.context": 20,
+      "duration": 2000,
+      "playback.chunk.completed": 20,
+      "output.transcript.updated": 10,
+      "response.audio.done": 1,
+      "output.transcript.done": 1,
+      "words": "请 3 号玩家确认底牌。",
+      "response.ended": 1,
+      "status": "completed",
+      "playback.completed": 1
+    }
+  ],
+  "主页问答_提示回执": [
+    {
+      "response.audio.started": 1,
+      "response.audio.context": 42,
+      "duration": 4000,
+      "playback.chunk.completed": 42,
+      "output.transcript.updated": 3,
+      "response.audio.stop": 1,
+      "reason": "playback_timeout",
+      "playback.stopped": 1,
+      "response.interrupted": 1
+    }
+  ],
+  "主页问答_界面状态": [
+    {
+      "phase": "connecting",
+      "error": "",
+      "transcript": ""
+    },
+    {
+      "phase": "listening",
+      "error": "",
+      "transcript": ""
+    },
+    {
+      "phase": "speaking",
+      "error": "",
+      "transcript": ""
+    },
+    {
+      "phase": "speaking",
+      "error": "",
+      "transcript": "八"
+    },
+    {
+      "phase": "speaking",
+      "error": "",
+      "transcript": "八颗。"
+    },
+    {
+      "phase": "listening",
+      "error": "语音服务报告播放超时，回复已中断。可以继续提问。",
+      "transcript": "八颗。"
+    },
+    {
+      "phase": "standby",
+      "error": "",
+      "transcript": "八颗。"
+    }
+  ]
+}

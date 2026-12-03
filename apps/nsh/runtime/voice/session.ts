@@ -27,7 +27,7 @@ export interface VoiceSession {
   readonly isMuted: boolean;
 
   open(): Promise<void>;
-  dispose(mode: "graceful" | "immediate"): void;
+  dispose(mode: "graceful" | "immediate", reason?: string): void;
   mute(value: boolean): void;
   interrupt(trigger?: "manual" | "server_vad"): void;
   enqueueNotice(notice: VoiceProactiveNotice): void;

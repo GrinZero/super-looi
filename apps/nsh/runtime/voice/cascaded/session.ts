@@ -182,14 +182,14 @@ export class CascadedVoiceSession implements VoiceSession {
     this.tick();
   }
 
-  dispose(_mode: "graceful" | "immediate"): void {
+  dispose(_mode: "graceful" | "immediate", reason = "session_disposed"): void {
     if (this.disposed) return;
     this.disposed = true;
     this.activeAsrController?.abort();
     this.activeAsrController = undefined;
     this.bargeIn.clear(false);
-    this.abortActiveTurn("session_disposed", { flushTruncation: false });
-    for (const queued of this.noticeQueue.splice(0)) this.resolveNotice(queued, { completed: false, interruptedReason: "session_disposed" });
+    this.abortActiveTurn(reason, { flushTruncation: false });
+    for (const queued of this.noticeQueue.splice(0)) this.resolveNotice(queued, { completed: false, interruptedReason: reason });
     this.seenNoticeIds.clear();
     if (this.tickTimer) clearTimeout(this.tickTimer);
     if (this.idleTimer) clearTimeout(this.idleTimer);

@@ -26,6 +26,8 @@ const NON_RETRYABLE_REASONS = new Set([
   "queue_overflow",
   "barge_in",
   "preempted",
+  "provider.audio_stop: playback_timeout",
+  "provider.response_cancelled: playback_timeout",
 ]);
 
 function isNonRetryableReason(reason: string): boolean {

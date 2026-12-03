@@ -621,7 +621,7 @@ export class VoiceRuntime {
     });
   }
 
-  async enterStandby(): Promise<void> {
+  async enterStandby(sessionError = ""): Promise<void> {
     if (
       this.closed ||
       this.options.canAutoStandby?.() === false ||
@@ -665,7 +665,7 @@ export class VoiceRuntime {
         this.clearStandbyTimer();
         this.standbyTimer = setTimeout(() => {
           if (this.isStandbyGeneration(generation) && this.state.wakeEnabled) {
-            void this.enterStandby();
+            void this.enterStandby(sessionError);
           }
         }, PERMISSION_POLL_MS);
         return;
@@ -673,7 +673,7 @@ export class VoiceRuntime {
     }
 
     if (initial.wakeFocus === "waiting") {
-      this.waitForAudioFocus();
+      this.waitForAudioFocus(sessionError);
       return;
     }
 
@@ -689,7 +689,7 @@ export class VoiceRuntime {
       if (!this.isStandbyGeneration(generation)) return;
       const status = this.options.audio.status();
       if (!started) {
-        if (status.wakeFocus) this.waitForAudioFocus();
+        if (status.wakeFocus) this.waitForAudioFocus(sessionError);
         else if (resumeFocus) this.failWake("wake.focus", nativeAudioFailure(status));
         return;
       }
@@ -708,7 +708,7 @@ export class VoiceRuntime {
         muted: false,
         purpose: undefined,
         activeVoiceId: undefined,
-        error: "",
+        error: sessionError,
       });
       this.pollStandby(generation);
     } catch (error) {
@@ -1063,7 +1063,7 @@ export class VoiceRuntime {
     }
   }
 
-  endSession(preserveError = ""): void {
+  endSession(preserveError = "", standbyError = preserveError): void {
     ++this.standbyGeneration;
     this.clearStandbyTimer();
     this.clearCueStopTimer();
@@ -1082,12 +1082,12 @@ export class VoiceRuntime {
     if (active) {
       for (const pending of active.takePendingNotices()) {
         if (pending.onResult) {
-          this.settleNotice(pending, "session_ended");
+          this.settleNotice(pending, preserveError || "session_ended");
         } else {
           this.pushPendingNotice(pending);
         }
       }
-      active.dispose(preserveError ? "immediate" : "graceful");
+      active.dispose(preserveError ? "immediate" : "graceful", preserveError || undefined);
     } else {
       this.options.audio.clearPlayback();
       this.options.onAudioLevel?.(0);
@@ -1112,7 +1112,7 @@ export class VoiceRuntime {
         ...(restoredTranscript !== undefined ? { transcript: restoredTranscript } : {}),
         ...(preserveError ? { error: preserveError } : {}),
       });
-      void this.enterStandby();
+      void this.enterStandby(standbyError);
     } else {
       this.stop(restoredTranscript, preserveError);
     }
@@ -1147,12 +1147,12 @@ export class VoiceRuntime {
     if (active) {
       for (const pending of active.takePendingNotices()) {
         if (pending.onResult) {
-          this.settleNotice(pending, "session_stopped");
+          this.settleNotice(pending, error || "session_stopped");
         } else {
           this.pushPendingNotice(pending);
         }
       }
-      active.dispose("immediate");
+      active.dispose("immediate", error || undefined);
     }
     this.options.audio.stop();
     this.options.onAudioLevel?.(0);
@@ -1217,14 +1217,14 @@ export class VoiceRuntime {
     this.standbyTimer = setTimeout(() => this.pollStandby(generation), STANDBY_POLL_MS);
   }
 
-  private waitForAudioFocus(): void {
+  private waitForAudioFocus(sessionError = ""): void {
     const generation = ++this.standbyGeneration;
     this.clearStandbyTimer();
     this.standbyTimer = setTimeout(() => {
       if (!this.isStandbyGeneration(generation) || !this.state.wakeEnabled ||
           this.options.canAutoStandby?.() === false) return;
       const status = this.options.audio.status();
-      if (status.wakeFocus) void this.enterStandby();
+      if (status.wakeFocus) void this.enterStandby(sessionError);
       else if (status.errorCode === "ACTIVITY_PAUSED") this.stop();
       else this.failWake("wake.focus", nativeAudioFailure(status));
     }, PERMISSION_POLL_MS);
@@ -1264,7 +1264,7 @@ export class VoiceRuntime {
       this.stop(undefined, message);
       return;
     }
-    this.endSession(message);
+    this.endSession(message, code === "AUDIOFOCUS_LOSS_TRANSIENT" ? "" : message);
   }
 
   private isStandbyGeneration(generation: number): boolean {

@@ -304,7 +304,7 @@ class SessionRuntime implements VoiceSession {
   readonly markResponseCancelled = markResponseCancelled;
   readonly finishResponseCancellation = finishResponseCancellation;
 
-  dispose(mode: "graceful" | "immediate"): void {
+  dispose(mode: "graceful" | "immediate", reason = "session_disposed"): void {
     if (this.disposed) return;
     this.disposed = true;
 
@@ -313,13 +313,13 @@ class SessionRuntime implements VoiceSession {
       this.activeSpokenNotice = undefined;
       this.resolveSpokenNotice(active, {
         completed: false,
-        interruptedReason: "session_disposed",
+        interruptedReason: reason,
       });
     }
     for (const queued of this.noticeQueue) {
       this.resolveSpokenNotice(queued, {
         completed: false,
-        interruptedReason: "session_disposed",
+        interruptedReason: reason,
       });
     }
 

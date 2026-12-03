@@ -2,9 +2,9 @@
 
 ## MOSS Live 狼人杀法官播报
 
-- [ ] 修复六人局主动播报截断。iOS 模拟器发牌口令经 `session.commentary.append` 发出，约 2 秒 PCM 后服务端返回 `response.audio.stop / playback_timeout`，音频上下文的 `turn_id` 和 `chunk_id` 均为空。云端接受 `playback=server` 后同样截断。验收覆盖完整开场口令、切座和玩家发言交接，插件语音回执已保留服务端失败阶段和原因。
+- [ ] 修复六人局主动播报截断。iOS 模拟器发牌口令经 `session.commentary.append` 发出，约 2 秒 PCM 后服务端返回 `response.audio.stop / playback_timeout`，音频上下文的 `turn_id` 和 `chunk_id` 均为空。云端接受 `playback=server` 后同样截断。验收覆盖完整开场口令、切座和玩家发言交接，超时后已直接显示字幕并保留手动重播。预录问候实验可完成短句，长句出现添加前缀或整轮确认后仍超时，见[对照记录](docs/artifacts/werewolf-e2e/2026-12-03/moss-announcements.json)。
 
-- [ ] 复查主页长回复中途断连。本次接收到 8731 ms 音频时，WebSocket 读取报 EPROTO（连接重置，未完成关闭握手）。短问答完整播放。见[模拟器实测](docs/artifacts/werewolf-e2e/2026-12-03/README.md)。
+- [ ] 复查主页长回复中途断连。本次接收到 8731 ms 音频时，WebSocket 读取报 EPROTO（连接重置，未完成关闭握手）。另一次相同问题收到 6000 ms 音频后，服务端以 playback_timeout 中断对话。短问答完整播放。见[模拟器实测](docs/artifacts/werewolf-e2e/2026-12-03/README.md)。
 
 ## 插件按需安装与独立发版
 

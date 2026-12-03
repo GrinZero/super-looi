@@ -95,6 +95,15 @@ test("MOSS speech activity keeps playing until the explicit server interruption"
   assert.deepEqual(h.errors, []);
 });
 
+test("MOSS playback timeout surfaces during conversation and clears when the next reply starts", async (t) => {
+  const h = setup(t, async () => socket(), false, undefined, createMossLiveProtocol());
+  await h.session.handleEvent({ kind: "audio_stop", responseId: "r", reason: "playback_timeout" }, {});
+  assert.ok(h.patches.some(patch => patch.error === "@looi:runtimeProviderPlaybackTimedOut"));
+  await h.session.handleEvent({ kind: "audio_started", responseId: "next" }, {});
+  assert.equal(h.patches.at(-1)?.error, "");
+  assert.deepEqual(h.errors, []);
+});
+
 test("MOSS judge speech receipts retain the server interruption stage and reason", async (t) => {
   const h = setup(t, async () => socket(), false, undefined, createMossLiveProtocol());
   for (const kind of ["audio_stop", "response_cancelled"] as const) {

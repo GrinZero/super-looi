@@ -1210,7 +1210,8 @@ test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after conne
   // Preparation reports the original handshake failure even when wake listening resumes.
   await assert.rejects(voice.prepareBroadcast(WEREWOLF_PLUGIN_ID), { stage: "websocket.connect", code: "ECONNREFUSED" });
   assert.equal(voice.snapshot().phase, "standby");
-  assert.equal(voice.snapshot().error, "");
+  assert.match(voice.snapshot().error, /websocket.connect/);
+  assert.match(voice.snapshot().error, /ECONNREFUSED/);
 
   // Night muted_broadcast reconnects from standby and keeps the session muted.
   const nightSpeakPromise = voice.speak({
@@ -1377,6 +1378,34 @@ test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after conne
     { role: "assistant", content: "当前由 3 号玩家发言。" },
   ]);
   session.dispose("immediate");
+});
+
+test("judge keeps the timed-out line as a subtitle and lets the host replay it once", async () => {
+  const spoken: string[] = [];
+  let replay = false;
+  const h = await createHarness({
+    speakImpl: async ({ spokenText }) => {
+      spoken.push(spokenText);
+      return replay ? { completed: true } : { completed: false, interruptedReason: "provider.audio_stop: playback_timeout" };
+    },
+  });
+  try {
+    await h.host.startAll();
+    await h.send({ type: "open_lobby", presetId: "6p_joy" });
+    await h.send({ type: "start_dealing" });
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const failed = h.readState().voiceStatus;
+    assert.equal(failed.degradedToSubtitles, true);
+    assert.equal(failed.lastInterruptedReason, "provider.audio_stop: playback_timeout");
+    assert.equal(spoken.filter(text => text === failed.lastSpokenText).length, 1);
+    replay = true;
+    await h.send({ type: "replay_last_speech" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(spoken.filter(text => text === failed.lastSpokenText).length, 2);
+    assert.equal(h.readState().voiceStatus.degradedToSubtitles, false);
+  } finally {
+    await h.dispose();
+  }
 });
 
 test("Scenario 4: enqueueOperation mutex serialization + JudgeSpeechCoordinator retry, degraded error retention, mute, and replay", async () => {

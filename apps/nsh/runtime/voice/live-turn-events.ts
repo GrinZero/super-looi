@@ -265,5 +265,5 @@ export function enterSpeaking(this: SessionRuntime, responseId: string): void {
   this.outputStreamDone = false;
   this.audioStartedResponseId = responseId;
   this.phase = "speaking";
-  this.publish({ phase: "speaking" });
+  this.publish({ phase: "speaking", error: "" });
 }
