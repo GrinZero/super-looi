@@ -1,5 +1,9 @@
 # 当前待办
 
+## MOSS Live 狼人杀法官播报
+
+- [ ] 修复六人局主动播报截断。iOS 模拟器发牌口令经 `session.commentary.append` 发出，约 2 秒 PCM 后服务端返回 `response.audio.stop / playback_timeout`，音频上下文的 `turn_id` 和 `chunk_id` 均为空。云端接受 `playback=server` 后同样截断。验收覆盖完整开场口令、切座和玩家发言交接，原始原因需进入插件语音回执。
+
 ## 插件按需安装与独立发版
 
 - [ ] 配置仓库发行证书并发布首版插件后，在 iOS、Android 横屏真机从正式地址安装、登录、重启和卸载。
