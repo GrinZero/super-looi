@@ -36,7 +36,7 @@ jobs:
             target: aarch64-apple-ios
             kache-target: aarch64-apple-darwin
             kache-sha256: 547c95dc178d02d8db72a0b6217086dfc71d339640b072ccf9eece52a5f621f7
-            artifact: Super-LOOI-ios-unsigned.zip
+            artifact: Super-LOOI-ios-unsigned.ipa
           - platform: android
             runner: ubuntu-24.04
             target: aarch64-linux-android
@@ -105,13 +105,15 @@ jobs:
       - name: Install Rust target
         run: rustup target add ${{ matrix.target }}
 
-      - name: Package iOS device app
+      - name: Package unsigned iOS IPA
         if: matrix.platform == 'ios'
         run: |
           pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package \
             --target ios --out "$RUNNER_TEMP/mobile"
           cd "$RUNNER_TEMP/mobile"
-          ditto -c -k --keepParent "Super LOOI.app" Super-LOOI-ios-unsigned.zip
+          mkdir Payload
+          mv "Super LOOI.app" Payload/
+          ditto -c -k --norsrc --keepParent Payload Super-LOOI-ios-unsigned.ipa
 
       - name: Package Android arm64 APK
         if: matrix.platform == 'android'
@@ -141,7 +143,7 @@ jobs:
           path: mobile
           merge-multiple: true
 
-      - name: Publish Android APK and unsigned iOS app
+      - name: Publish Android APK and unsigned iOS IPA
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -150,7 +152,7 @@ jobs:
         run: |
           cd mobile
           mv "Super LOOI.apk" Super-LOOI-android-arm64.apk
-          files=(Super-LOOI-android-arm64.apk Super-LOOI-ios-unsigned.zip)
+          files=(Super-LOOI-android-arm64.apk Super-LOOI-ios-unsigned.ipa)
 
           if ! release=$(gh release view "$RELEASE_TAG" --json isDraft,assets); then
             gh release create "$RELEASE_TAG" "${files[@]}" --verify-tag --generate-notes
