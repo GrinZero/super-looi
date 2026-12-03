@@ -95,6 +95,18 @@ test("MOSS speech activity keeps playing until the explicit server interruption"
   assert.deepEqual(h.errors, []);
 });
 
+test("MOSS judge speech receipts retain the server interruption stage and reason", async (t) => {
+  const h = setup(t, async () => socket(), false, undefined, createMossLiveProtocol());
+  for (const kind of ["audio_stop", "response_cancelled"] as const) {
+    const results: unknown[] = [];
+    h.session.activeSpokenNotice = {
+      id: kind, spokenText: "请闭眼", onResult: result => results.push(result),
+    };
+    await h.session.handleEvent({ kind, responseId: kind, reason: "playback_timeout" }, {});
+    assert.deepEqual(results, [{ completed: false, interruptedReason: `provider.${kind}: playback_timeout` }]);
+  }
+});
+
 for (const provider of ["openai", "moss"] as const) {
   test(`${provider}: cancelling one proactive request leaves the replacement and connection intact`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });

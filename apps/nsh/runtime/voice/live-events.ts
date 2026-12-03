@@ -47,7 +47,7 @@ export async function handleEvent(
       this.activeSpokenNotice = undefined;
       this.resolveSpokenNotice(cancelled, {
         completed: false,
-        interruptedReason: "response_cancelled",
+        interruptedReason: normalized.reason ? `provider.response_cancelled: ${normalized.reason}` : "response_cancelled",
       });
     }
     if (this.purpose === "preview" && !this.discardOutput) {
@@ -310,7 +310,7 @@ export async function handleEvent(
       this.activeSpokenNotice = undefined;
       this.resolveSpokenNotice(stoppedNotice, {
         completed: false,
-        interruptedReason: "audio_stop",
+        interruptedReason: normalized.reason ? `provider.audio_stop: ${normalized.reason}` : "audio_stop",
       });
     }
     if (this.purpose === "preview") {
