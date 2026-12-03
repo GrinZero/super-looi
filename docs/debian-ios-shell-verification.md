@@ -48,3 +48,30 @@ Android 开发 APK 通过 apksigner 签名验证。解包确认 ARM64 PRoot 与 
 iPhone 16e 模拟器保留旧 Alpine 根目录，移开测试用 Debian 目录后，通过 `pnpm dev:ios` 重新构建并启动。横屏首页加载成功，新根目录带有 `debian-13.8-arm64` 标记。旧目录中的 `/root/.looi-codex` 没有出现在新环境。
 
 魅族 20 Pro 在独立的 ADB 测试目录使用 APK 内的 PRoot 和 Debian 镜像执行 `/bin/sh`。系统报告 Debian 13.8、arm64 和 apt 3.0.4，CA 证书可读。此次真机检查覆盖 guest 启动，未经过 Android App 界面。
+
+## 预置 jq/curl 与 Node.js / npm / npx 实测
+
+2026-12-03，iPhone 16e 模拟器（iOS 26.3），通过 `xcrun simctl spawn` 使用重编后的 `libish.a`、`libish_emu.a`、`libfakefs.a` 与全新生成的 `ios/debian-88b4c6c8f16d5088.tar.gz` 独立探针验证：
+
+- **镜像体积**：`sources.lock.json` 锁定 Debian 13.8 官方 `jq`（`1.7.1-6+deb13u4`）与 `curl`（`8.14.1-2+deb13u7`）共 26 个 `.deb`（5,072,552 字节），由 `debian-rootfs.py` 离线合并后，`debian-88b4c6c8f16d5088.tar.gz` 为 38 MiB（原 32 MiB），`ios/debian-88b4c6c8f16d5088.tar.gz` 为 37 MiB（原 31 MiB）。
+- **iSH 补丁验证**：
+  - `ish-arm64-smov.patch` 补齐 `SMOV` 指令（此前 `Node.js v22.23.5` 内 `simdjson::arm64` 执行 `0x0e012d2c` 触发 `SIGILL`），独立汇编回归 `arm64-smov` 输出 `ARM64 smov PASS`，退出 0。
+  - `ish-debian-network.patch` 为 `netlink_stub_reply` 补充 `RTM_GETLINK`（`RTM_NEWLINK`），并将 `netlink` 批量包上限从 4096 收紧为 1536 字节、增大 `SO_RCVBUF`/`SO_SNDBUF` 至 65536，解决了 glibc `getifaddrs()`（`os.networkInterfaces()`）因缺失链路索引引起的无限 `sendto` 重试挂起。
+
+| 验证命令（全新镜像，未运行 apt 安装） | 退出码 | 耗时 | 实测结果 |
+| --- | --- | --- | --- |
+| `/workspace/arm64-smov` | 0 | — | 输出 `ARM64 smov PASS` |
+| `jq --version && printf '{"a":[1,2,3]}\n' \| jq '.a \| add'` | 0 | — | `/usr/bin/jq`，输出 `jq-1.7` 与 `6` |
+| `curl -fsSL https://api.github.com/zen` | 0 | — | `curl 8.14.1`，返回 HTTP 200 文本 |
+| `dpkg --audit && apt-get check` | 0 | — | 零损坏或未配置软件包 |
+| `node -v`（官方 `v22.23.5` Linux ARM64） | 0 | 0.35s | 输出 `v22.23.5` |
+| `node -e 'Object.keys(require("os").networkInterfaces())'` | 0 | 0.93s | 返回 9 个网络接口（`lo0`、`en0` 等） |
+| `npm -v` / `npx --version` | 0 | 1.83s / 1.62s | 均输出 `10.9.9` |
+| `node -e 'fetch("https://registry.npmmirror.com/skills/latest")...'` | 0 | 4.63s | 返回 `STATUS: 200 1.10.0` |
+| `node -e 'fetch("https://registry.npmjs.org/skills/latest")...'` | 0 | 5.26s | 返回 `npmjs 200` |
+| `node -e 'fetch("https://open.feishu.cn/lark-cli/skills/regular")...'` | 0 | 3.80s | 返回 `feishu-skills 200` |
+| `node -e 'fetch("https://api.github.com/zen")...'` | 1 | 6.97s | 当前测试网络下两次遇到 TLS `ECONNRESET` |
+| `npx --yes --registry=https://registry.npmmirror.com skills --version` | 0 | 27.52s | 首次远程拉包并输出 `1.10.0` |
+| `npx --yes --registry=https://registry.npmmirror.com skills --help` | 0 | 12.02s | 命中缓存后打印帮助信息 |
+
+注：当前仅把 `jq` 和 `curl` 合入基础 Debian 镜像；官方 `Node.js v22.23.5` 压缩包为 29 MiB（解压后 207 MiB），本次作为独立验证数据，未默认打入基础镜像。

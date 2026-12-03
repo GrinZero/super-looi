@@ -22,8 +22,14 @@ def fetch(path, source, registry=False):
         request = urllib.request.Request(source["url"], headers=headers)
         with tempfile.TemporaryDirectory(dir=path.parent) as work:
             staged = Path(work) / path.name
-            with urllib.request.urlopen(request, timeout=90) as response, staged.open("wb") as output:
-                shutil.copyfileobj(response, output)
+            for attempt in range(3):
+                try:
+                    with urllib.request.urlopen(request, timeout=25) as response, staged.open("wb") as output:
+                        shutil.copyfileobj(response, output)
+                    break
+                except OSError:
+                    if attempt == 2:
+                        raise
             if hashlib.sha256(staged.read_bytes()).hexdigest() != source["sha256"]:
                 raise ValueError(f"Debian source digest mismatch: {source['url']}")
             staged.replace(path)
@@ -31,13 +37,159 @@ def fetch(path, source, registry=False):
         raise ValueError(f"Debian cache digest mismatch: {path}")
 
 
-def add(archive, name, data=None):
+def add(archive, name, data=None, mode=None):
     info = tarfile.TarInfo(name)
     if data is None:
-        info.type, info.mode = tarfile.DIRTYPE, 0o755
+        info.type, info.mode = tarfile.DIRTYPE, 0o755 if mode is None else mode
     else:
         info.size = len(data)
+        info.mode = 0o644 if mode is None else mode
     archive.addfile(info, io.BytesIO(data) if data is not None else None)
+
+
+def norm_path(name):
+    return name.lstrip("./").rstrip("/")
+
+
+def open_tar_bytes(member_name, payload):
+    if member_name.endswith(".xz"):
+        return tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz")
+    if member_name.endswith(".gz"):
+        return tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz")
+    if member_name.endswith(".bz2"):
+        return tarfile.open(fileobj=io.BytesIO(payload), mode="r:bz2")
+    if member_name.endswith(".tar"):
+        return tarfile.open(fileobj=io.BytesIO(payload), mode="r:")
+    raise ValueError(f"Unsupported Debian archive member compression: {member_name}")
+
+
+def parse_control_fields(control_text):
+    fields = {}
+    current_key = None
+    for line in control_text.splitlines():
+        if not line:
+            continue
+        if line[0].isspace():
+            if current_key is not None:
+                fields[current_key] = fields[current_key] + "\n" + line
+        elif ": " in line:
+            key, value = line.split(": ", 1)
+            fields[key] = value
+            current_key = key
+        elif ":" in line:
+            key, value = line.split(":", 1)
+            fields[key] = value.lstrip()
+            current_key = key
+    return fields
+
+
+def format_status_stanza(control_text):
+    lines = control_text.rstrip("\n").splitlines()
+    out = []
+    inserted = False
+    for line in lines:
+        out.append(line)
+        if not inserted and line.startswith("Package:"):
+            out.append("Status: install ok installed")
+            inserted = True
+    if not inserted:
+        raise ValueError(f"Debian control stanza missing Package header:\n{control_text}")
+    return "\n".join(out)
+
+
+def ensure_parent_dirs(archive, rel, seen):
+    parts = rel.split("/")
+    for i in range(1, len(parts)):
+        parent = "/".join(parts[:i])
+        if parent not in seen:
+            add(archive, parent)
+            seen.add(parent)
+
+
+def record_list_parents(list_entries, rel):
+    parts = rel.split("/")
+    for i in range(1, len(parts) + 1):
+        list_entries.add("/" + "/".join(parts[:i]))
+
+
+def merge_deb(deb_path, dest, seen, usrmerge_dirs, status_blocks):
+    members = subprocess.check_output(["ar", "t", str(deb_path)], text=True).splitlines()
+    control_name = next((m for m in members if m.startswith("control.tar")), None)
+    data_name = next((m for m in members if m.startswith("data.tar")), None)
+    if not control_name or not data_name:
+        raise ValueError(f"Malformed Debian package {deb_path}: members={members}")
+
+    control_bytes = subprocess.check_output(["ar", "p", str(deb_path), control_name])
+    control_files = {}
+    with open_tar_bytes(control_name, control_bytes) as control_tar:
+        for m in control_tar:
+            if not m.isfile():
+                continue
+            rel = norm_path(m.name)
+            if not rel:
+                continue
+            control_files[rel] = (control_tar.extractfile(m).read(), m.mode & 0o7777)
+
+    if "control" not in control_files:
+        raise ValueError(f"Debian package missing control file: {deb_path}")
+    control_text = control_files["control"][0].decode("utf-8")
+    fields = parse_control_fields(control_text)
+    package = fields["Package"]
+    arch = fields.get("Architecture", "all")
+    info_prefix = f"{package}:{arch}" if fields.get("Multi-Arch") == "same" else package
+    status_blocks.append(format_status_stanza(control_text))
+
+    ensure_parent_dirs(dest, f"var/lib/dpkg/info/{info_prefix}.list", seen)
+    for name, (content, mode) in sorted(control_files.items()):
+        if name == "control":
+            continue
+        info_path = f"var/lib/dpkg/info/{info_prefix}.{Path(name).name}"
+        if info_path in seen:
+            raise ValueError(f"Duplicate dpkg info entry {info_path}")
+        add(dest, info_path, content, mode=mode)
+        seen.add(info_path)
+
+    data_bytes = subprocess.check_output(["ar", "p", str(deb_path), data_name])
+    list_entries = {"/."}
+    with open_tar_bytes(data_name, data_bytes) as data_tar:
+        for member in data_tar:
+            rel = norm_path(member.name)
+            if not rel:
+                continue
+            head, *rest = rel.split("/", 1)
+            if head in usrmerge_dirs:
+                rel = usrmerge_dirs[head] + ("/" + rest[0] if rest else "")
+            record_list_parents(list_entries, rel)
+            if member.isdir():
+                if rel in seen:
+                    continue
+                ensure_parent_dirs(dest, rel, seen)
+                copy_member = copy.copy(member)
+                copy_member.name = rel
+                dest.addfile(copy_member)
+                seen.add(rel)
+                continue
+
+            if rel in seen:
+                raise ValueError(f"Debian package {package} conflicts with existing path {rel}")
+            ensure_parent_dirs(dest, rel, seen)
+            copy_member = copy.copy(member)
+            copy_member.name = rel
+            if member.islnk():
+                contents = data_tar.extractfile(member)
+                data = contents.read()
+                copy_member.type, copy_member.linkname, copy_member.size = tarfile.REGTYPE, "", len(data)
+                dest.addfile(copy_member, io.BytesIO(data))
+            else:
+                dest.addfile(copy_member, data_tar.extractfile(member) if member.isfile() else None)
+            seen.add(rel)
+
+    ordered = ["/."] + sorted(p for p in list_entries if p != "/.")
+    list_path = f"var/lib/dpkg/info/{info_prefix}.list"
+    if list_path in seen:
+        raise ValueError(f"Duplicate dpkg list entry {list_path}")
+    add(dest, list_path, ("\n".join(ordered) + "\n").encode("utf-8"), mode=0o644)
+    seen.add(list_path)
 
 
 def build(cache, target):
@@ -46,16 +198,38 @@ def build(cache, target):
     certs = cache / (sources["caCertificates"]["sha256"] + ".deb")
     fetch(base, sources["debian"], registry=True)
     fetch(certs, sources["caCertificates"])
+    packages = []
+    for pkg in sources.get("packages", []):
+        pkg_path = cache / (pkg["sha256"] + ".deb")
+        fetch(pkg_path, pkg)
+        packages.append(pkg_path)
+
     payload = subprocess.check_output(["ar", "p", str(certs), "data.tar.xz"])
     with tarfile.open(fileobj=io.BytesIO(payload)) as package:
         trust = b"".join(package.extractfile(m).read() for m in package
                          if m.name.startswith("./usr/share/ca-certificates/mozilla/") and m.name.endswith(".crt"))
     if not trust:
         raise ValueError("Debian ca-certificates contains no Mozilla certificates")
+
+    seen = set()
+    usrmerge_dirs = {}
+    dpkg_status_bytes = None
+    extra_status_blocks = []
+
     with tempfile.TemporaryDirectory(dir=cache) as work:
         staged = Path(work) / target.name
         with tarfile.open(base) as source, tarfile.open(staged, "w:gz", compresslevel=3) as dest:
             for member in source:
+                rel = norm_path(member.name)
+                if rel == "var/lib/dpkg/status":
+                    dpkg_status_bytes = source.extractfile(member).read()
+                    continue
+                if rel:
+                    seen.add(rel)
+                    if "/" not in rel and member.issym():
+                        target_rel = norm_path(member.linkname)
+                        if target_rel == f"usr/{rel}":
+                            usrmerge_dirs[rel] = target_rel
                 if member.islnk():
                     # Android extracts this tar before PRoot can emulate hard links.
                     contents = source.extractfile(member)
@@ -65,10 +239,26 @@ def build(cache, target):
                     dest.addfile(member, contents)
                 else:
                     dest.addfile(member, source.extractfile(member) if member.isfile() else None)
-            add(dest, "etc/ssl")
-            add(dest, "etc/ssl/certs")
-            add(dest, "etc/ssl/certs/ca-certificates.crt", trust)
-            add(dest, "etc/apt/apt.conf.d/90looi-mobile", b'APT::Cache-Start "100663296";\nDpkg::Use-Pty "0";\n')
+
+            if dpkg_status_bytes is None:
+                raise ValueError("Base Debian rootfs is missing var/lib/dpkg/status")
+
+            for pkg_path in packages:
+                merge_deb(pkg_path, dest, seen, usrmerge_dirs, extra_status_blocks)
+
+            ensure_parent_dirs(dest, "etc/ssl/certs/ca-certificates.crt", seen)
+            if "etc/ssl/certs/ca-certificates.crt" not in seen:
+                add(dest, "etc/ssl/certs/ca-certificates.crt", trust)
+                seen.add("etc/ssl/certs/ca-certificates.crt")
+            ensure_parent_dirs(dest, "etc/apt/apt.conf.d/90looi-mobile", seen)
+            if "etc/apt/apt.conf.d/90looi-mobile" not in seen:
+                add(dest, "etc/apt/apt.conf.d/90looi-mobile", b'APT::Cache-Start "100663296";\nDpkg::Use-Pty "0";\n')
+                seen.add("etc/apt/apt.conf.d/90looi-mobile")
+
+            merged_status = dpkg_status_bytes.decode("utf-8").rstrip()
+            if extra_status_blocks:
+                merged_status = merged_status + "\n\n" + "\n\n".join(extra_status_blocks)
+            add(dest, "var/lib/dpkg/status", (merged_status + "\n").encode("utf-8"), mode=0o644)
         staged.replace(target)
 
 

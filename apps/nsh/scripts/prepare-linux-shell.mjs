@@ -10,7 +10,8 @@ export const linuxLock = JSON.parse(readFileSync(join(app, "native/linux/sources
 export const linuxCache = join(homedir(), "Library/Caches/super-looi-debian");
 const rootfsBuilder = join(app, "scripts/debian-rootfs.py");
 const rootfsKey = createHash("sha256").update(readFileSync(rootfsBuilder))
-  .update(linuxLock.debian.sha256).update(linuxLock.caCertificates.sha256).digest("hex").slice(0, 16);
+  .update(linuxLock.debian.sha256).update(linuxLock.caCertificates.sha256)
+  .update(JSON.stringify(linuxLock.packages ?? [])).digest("hex").slice(0, 16);
 export const linuxRootfs = join(linuxCache, `debian-${rootfsKey}.tar.gz`);
 export const iosRootfs = join(linuxCache, `ios/debian-${rootfsKey}.tar.gz`);
 const upstream = join(linuxCache, "openminis");
@@ -84,7 +85,7 @@ export async function prepareLinuxShell(target, buildEnvironment = process.env) 
   }
   if (ios) {
     const ish = join(upstream, "deps/ish");
-    for (const name of ["ish-app-process-lifetime.patch", "ish-arm64-halfword-lanes.patch", "ish-parent-death-signal.patch", "ish-debian-network.patch"]) {
+    for (const name of ["ish-app-process-lifetime.patch", "ish-arm64-halfword-lanes.patch", "ish-arm64-smov.patch", "ish-parent-death-signal.patch", "ish-debian-network.patch"]) {
       const patch = join(app, "native/linux", name);
       const alreadyApplied = spawnSync("git", ["apply", "--reverse", "--check", patch], { cwd: ish, stdio: "ignore" }).status === 0;
       if (!alreadyApplied) run("git", ["apply", patch], { cwd: ish });

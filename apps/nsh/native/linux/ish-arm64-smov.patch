@@ -1,0 +1,146 @@
+diff --git a/asbestos/guest-arm64/gadgets-aarch64/math.S b/asbestos/guest-arm64/gadgets-aarch64/math.S
+index f39a1a3..ae72f72 100644
+--- a/asbestos/guest-arm64/gadgets-aarch64/math.S
++++ b/asbestos/guest-arm64/gadgets-aarch64/math.S
+@@ -4427,6 +4427,91 @@ msub_store:
+ .Lumov_done:
+     gret
+ 
++/*
++ * SMOV - Move vector element to GPR (sign-extend)
++ * Code stream: [gadget addr][rd | rn<<8 | elem_size<<16 | index<<20 | Q<<24]
++ *
++ * elem_size: 0=B, 1=H, 2=S
++ * index: element index within 128-bit vector
++ * Q: 0=32-bit Wd (zero upper 32 bits), 1=64-bit Xd
++ */
++.gadget smov_vec_to_gpr
++    ldr x8, [_pc]
++    add _pc, _pc, #8
++
++    and x9, x8, #0x1f       // rd
++    ubfx x10, x8, #8, #5    // rn
++    ubfx x11, x8, #16, #2   // elem_size
++    ubfx x12, x8, #20, #4   // index
++
++    // Load vector register
++    add x13, _cpu, #CPU_fp
++    lsl x14, x10, #4
++    add x14, x13, x14       // &Vn
++    ldr x15, [x14]          // low 64
++    ldr x16, [x14, #8]      // high 64
++
++    cmp x11, #0
++    b.eq .Lsmov_b
++    cmp x11, #1
++    b.eq .Lsmov_h
++    // elem_size == 2 (S, always Q=1)
++    cmp x12, #2
++    b.lt .Lsmov_s_low
++    sub x12, x12, #2
++    lsl x17, x12, #5
++    lsr x3, x16, x17
++    b .Lsmov_s_ext
++.Lsmov_s_low:
++    lsl x17, x12, #5
++    lsr x3, x15, x17
++.Lsmov_s_ext:
++    sxtw x3, w3
++    b .Lsmov_store
++
++.Lsmov_b:
++    cmp x12, #8
++    b.lt .Lsmov_b_low
++    sub x12, x12, #8
++    lsl x17, x12, #3
++    lsr x3, x16, x17
++    b .Lsmov_b_ext
++.Lsmov_b_low:
++    lsl x17, x12, #3
++    lsr x3, x15, x17
++.Lsmov_b_ext:
++    tbnz x8, #24, .Lsmov_b64
++    sxtb w3, w3
++    b .Lsmov_store
++.Lsmov_b64:
++    sxtb x3, w3
++    b .Lsmov_store
++
++.Lsmov_h:
++    cmp x12, #4
++    b.lt .Lsmov_h_low
++    sub x12, x12, #4
++    lsl x17, x12, #4
++    lsr x3, x16, x17
++    b .Lsmov_h_ext
++.Lsmov_h_low:
++    lsl x17, x12, #4
++    lsr x3, x15, x17
++.Lsmov_h_ext:
++    tbnz x8, #24, .Lsmov_h64
++    sxth w3, w3
++    b .Lsmov_store
++.Lsmov_h64:
++    sxth x3, w3
++
++.Lsmov_store:
++    add x14, _cpu, #CPU_x0
++    cmp x9, #31
++    b.eq .Lsmov_done
++    str x3, [x14, x9, lsl #3]
++.Lsmov_done:
++    gret
++
+ /*
+  * MOV/INS - Insert GPR into vector element (S size)
+  * Code stream: [gadget addr][rd | rn<<8 | index<<16]
+diff --git a/asbestos/guest-arm64/gen.c b/asbestos/guest-arm64/gen.c
+index 964f2f5..c19ebcb 100644
+--- a/asbestos/guest-arm64/gen.c
++++ b/asbestos/guest-arm64/gen.c
+@@ -279,6 +279,7 @@ extern void gadget_dup_elem_scalar(void);  // DUP <V>d, Vn.<T>[idx] (element to
+ extern void gadget_ins_elem_vec(void);     // INS Vd.<T>[idx1], Vn.<T>[idx2] (element to element)
+ extern void gadget_mov_v_to_gpr(void);     // MOV Xd, Vn.D[0]
+ extern void gadget_umov_vec_to_gpr(void);  // UMOV/MOV Wd, Vn.<T>[idx]
++extern void gadget_smov_vec_to_gpr(void);  // SMOV Wd/Xd, Vn.<T>[idx]
+ extern void gadget_ins_gpr_to_vec_s(void); // MOV Vd.S[idx], Wn (INS from GPR)
+ extern void gadget_ins_gpr_to_vec_d(void); // MOV Vd.D[idx], Xn (INS from GPR)
+ extern void gadget_ins_gpr_to_vec_b(void); // MOV Vd.B[idx], Wn (INS from GPR, byte)
+@@ -4819,6 +4820,37 @@ static int gen_simd_fp(struct gen_state *state, uint32_t insn) {
+         return 1;
+     }
+ 
++    // SMOV (to general) - extract and sign-extend vector element to GPR
++    // Pattern: 0Q001110 000 imm5 0 0101 1 Rn Rd
++    if ((insn & 0xbfe0fc00) == 0x0e002c00) {
++        uint32_t Q = (insn >> 30) & 1;
++        uint32_t imm5 = (insn >> 16) & 0x1f;
++        uint32_t rn = (insn >> 5) & 0x1f;
++        uint32_t rd = insn & 0x1f;
++
++        int elem_size = -1;
++        if (imm5 & 0x1) elem_size = 0;       // B
++        else if (imm5 & 0x2) elem_size = 1;  // H
++        else if (imm5 & 0x4) elem_size = 2;  // S
++
++        // Q=0 (32-bit Wd) permits B/H only; Q=1 (64-bit Xd) permits B/H/S.
++        if (elem_size < 0 || (!Q && elem_size >= 2)) {
++            gen_interrupt(state, INT_UNDEFINED);
++            return 0;
++        }
++
++        uint32_t index = imm5 >> (elem_size + 1);
++        uint32_t max_elems = 16u >> elem_size;
++        if (index >= max_elems) {
++            gen_interrupt(state, INT_UNDEFINED);
++            return 0;
++        }
++
++        gen(state, (unsigned long) gadget_smov_vec_to_gpr);
++        gen(state, rd | (rn << 8) | (elem_size << 16) | (index << 20) | (Q << 24));
++        return 1;
++    }
++
+     // STR (vector, immediate) - store 128-bit
+     // Pattern: 00111101 10 imm12 Rn Rt (scaled offset)
+     // Mask: check bits 31:30=00, 29:22=0x3d8 for Q variant
