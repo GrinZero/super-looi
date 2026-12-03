@@ -1,0 +1,901 @@
+{
+  "homeShort": {
+    "contextSample": {
+      "chunk_id": "1",
+      "duration_ms": 100,
+      "run_id": "run-19d20c86-2d41-40a2-b2f9-de3b27365a1e",
+      "turn_id": "1"
+    },
+    "events": {
+      "response.audio.started": 1,
+      "response.audio.context": 6,
+      "response.audio.done": 1,
+      "playback.chunk.completed": 6,
+      "playback.completed": 1,
+      "response.ended": 1
+    },
+    "outcome": [
+      {
+        "action": "response.ended",
+        "data": {
+          "run_id": "run-19d20c86-2d41-40a2-b2f9-de3b27365a1e",
+          "status": "completed",
+          "turn_id": "1"
+        }
+      }
+    ],
+    "answer": "蓝",
+    "response": {
+      "traceId": "f31ac50e434740b19e555605e2f00cb1",
+      "audioMs": 560,
+      "frames": 6,
+      "bytes": 26880,
+      "cancelled": false,
+      "error": null,
+      "message": null
+    }
+  },
+  "homeLong": {
+    "contextSample": {
+      "chunk_id": "1",
+      "duration_ms": 100,
+      "run_id": "run-6fa046b2-c34a-49bc-8f38-d3b3200c18af",
+      "turn_id": "1"
+    },
+    "events": {
+      "response.audio.started": 1,
+      "response.audio.context": 93,
+      "playback.chunk.completed": 92
+    },
+    "outcome": [],
+    "response": {
+      "traceId": "6ebed477722d48ddb607407f9ac817bd",
+      "audioMs": 8731,
+      "frames": 93,
+      "bytes": 419064,
+      "cancelled": false,
+      "error": "EPROTO",
+      "message": "WebSocket read failed: WebSocket protocol error: Connection reset without closing handshake; caused by: code=EPROTO: WebSocket read failed: WebSocket protocol error: Connection reset without closing handshake"
+    }
+  },
+  "judgeServerPlaybackExperiment": {
+    "contextSample": {
+      "chunk_id": "",
+      "duration_ms": 100,
+      "run_id": "run-07ed6f18-8f5a-4310-ad18-75b321013972",
+      "turn_id": ""
+    },
+    "events": {
+      "response.audio.started": 1,
+      "response.audio.context": 22,
+      "response.audio.stop": 1,
+      "response.interrupted": 1
+    },
+    "outcome": [
+      {
+        "action": "response.audio.stop",
+        "data": {
+          "reason": "playback_timeout",
+          "run_id": "run-07ed6f18-8f5a-4310-ad18-75b321013972",
+          "turn_id": ""
+        }
+      },
+      {
+        "action": "response.interrupted",
+        "data": {
+          "reason": "playback_timeout",
+          "run_id": "run-07ed6f18-8f5a-4310-ad18-75b321013972",
+          "text": ""
+        }
+      }
+    ]
+  },
+  "judgeDefault": {
+    "response": {
+      "traceId": "0f9bd0759b9b468ebffeafc411ed3910",
+      "audioMs": 2000,
+      "frames": 22,
+      "bytes": 96000,
+      "cancelled": true,
+      "error": "playback_timeout",
+      "message": null
+    }
+  },
+  "matches": [
+    {
+      "id": "ca197a8dcff29b399e363882354b3232",
+      "day": 2,
+      "winner": "good",
+      "preset": "6p_joy",
+      "review": "ready",
+      "events": [
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "底牌已下发至各位手机副屏，我将依次环视认座，请确认各自身份。",
+          "seats": [],
+          "day": 1,
+          "round": "deal",
+          "sequence": 1
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "第 1 夜开始，天黑请闭眼。",
+          "seats": [],
+          "day": 1,
+          "round": "night",
+          "sequence": 2
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "狼人阵营选择空刀",
+          "seats": [],
+          "day": 1,
+          "round": "night",
+          "sequence": 3
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "女巫选择不用药",
+          "seats": [],
+          "day": 1,
+          "round": "night",
+          "sequence": 4
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "预言家查验了 2 号，结果为【狼人查杀】",
+          "seats": [
+            2
+          ],
+          "day": 1,
+          "round": "night",
+          "sequence": 5
+        },
+        {
+          "type": "dawn",
+          "visibility": "public",
+          "text": "第 1 天天亮了，昨晚是平安夜。",
+          "seats": [],
+          "highlight": "peaceful_night",
+          "day": 1,
+          "round": "night",
+          "sequence": 6
+        },
+        {
+          "type": "speaking_order",
+          "kind": "discussion",
+          "seats": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 7
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "发言结束，现在开始放逐公投，请选择放逐目标或弃票。",
+          "seats": [],
+          "day": 1,
+          "round": "day",
+          "sequence": 8
+        },
+        {
+          "type": "ballot",
+          "kind": "exile",
+          "outcome": "exiled",
+          "seats": [
+            2
+          ],
+          "votes": {
+            "1": 2,
+            "2": null,
+            "3": 2,
+            "4": 2,
+            "5": 2,
+            "6": 2
+          },
+          "tallies": [
+            {
+              "targetSeat": 2,
+              "weightedVotes": 5,
+              "voterSeats": [
+                1,
+                3,
+                4,
+                5,
+                6
+              ]
+            }
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 9
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "2 号以 5 票被公投放逐出局。",
+          "seats": [
+            2
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 10
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "2 号发表完毕遗言",
+          "seats": [
+            2
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 11
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "第 2 夜开始，天黑请闭眼。",
+          "seats": [],
+          "day": 2,
+          "round": "night",
+          "sequence": 12
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "狼人阵营选择空刀",
+          "seats": [],
+          "day": 2,
+          "round": "night",
+          "sequence": 13
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "女巫选择不用药",
+          "seats": [],
+          "day": 2,
+          "round": "night",
+          "sequence": 14
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "预言家查验了 6 号，结果为【狼人查杀】",
+          "seats": [
+            6
+          ],
+          "day": 2,
+          "round": "night",
+          "sequence": 15
+        },
+        {
+          "type": "dawn",
+          "visibility": "public",
+          "text": "第 2 天天亮了，昨晚是平安夜。",
+          "seats": [],
+          "highlight": "peaceful_night",
+          "day": 2,
+          "round": "night",
+          "sequence": 16
+        },
+        {
+          "type": "speaking_order",
+          "kind": "discussion",
+          "seats": [
+            1,
+            3,
+            4,
+            5,
+            6
+          ],
+          "day": 2,
+          "round": "day",
+          "sequence": 17
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "发言结束，现在开始放逐公投，请选择放逐目标或弃票。",
+          "seats": [],
+          "day": 2,
+          "round": "day",
+          "sequence": 18
+        },
+        {
+          "type": "ballot",
+          "kind": "exile",
+          "outcome": "exiled",
+          "seats": [
+            6
+          ],
+          "votes": {
+            "1": 6,
+            "3": 6,
+            "4": 6,
+            "5": 6,
+            "6": null
+          },
+          "tallies": [
+            {
+              "targetSeat": 6,
+              "weightedVotes": 4,
+              "voterSeats": [
+                1,
+                3,
+                4,
+                5
+              ]
+            }
+          ],
+          "day": 2,
+          "round": "day",
+          "sequence": 19
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "6 号以 4 票被公投放逐出局。",
+          "seats": [
+            6
+          ],
+          "day": 2,
+          "round": "day",
+          "sequence": 20
+        }
+      ]
+    },
+    {
+      "id": "b3d0dc85f1f5cc32dd936d0de729c514",
+      "day": 2,
+      "winner": "good",
+      "preset": "6p_joy",
+      "review": "ready",
+      "events": [
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "底牌已下发至各位手机副屏，我将依次环视认座，请确认各自身份。",
+          "seats": [],
+          "day": 1,
+          "round": "deal",
+          "sequence": 1
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "第 1 夜开始，天黑请闭眼。",
+          "seats": [],
+          "day": 1,
+          "round": "night",
+          "sequence": 2
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "狼人阵营选择空刀",
+          "seats": [],
+          "day": 1,
+          "round": "night",
+          "sequence": 3
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "女巫选择不用药",
+          "seats": [],
+          "day": 1,
+          "round": "night",
+          "sequence": 4
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "预言家查验了 3 号，结果为【狼人查杀】",
+          "seats": [
+            3
+          ],
+          "day": 1,
+          "round": "night",
+          "sequence": 5
+        },
+        {
+          "type": "dawn",
+          "visibility": "public",
+          "text": "第 1 天天亮了，昨晚是平安夜。",
+          "seats": [],
+          "highlight": "peaceful_night",
+          "day": 1,
+          "round": "night",
+          "sequence": 6
+        },
+        {
+          "type": "speaking_order",
+          "kind": "discussion",
+          "seats": [
+            5,
+            6,
+            1,
+            2,
+            3,
+            4
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 7
+        },
+        {
+          "day": 1,
+          "round": "day",
+          "sequence": 8,
+          "type": "event",
+          "visibility": "public",
+          "seats": [
+            5
+          ],
+          "text": "5 号发言：我是好人，我认为四号比较可疑。"
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "发言结束，现在开始放逐公投，请选择放逐目标或弃票。",
+          "seats": [],
+          "day": 1,
+          "round": "day",
+          "sequence": 9
+        },
+        {
+          "type": "ballot",
+          "kind": "exile",
+          "outcome": "exiled",
+          "seats": [
+            3
+          ],
+          "votes": {
+            "1": 3,
+            "2": 3,
+            "3": null,
+            "4": 3,
+            "5": 3,
+            "6": 3
+          },
+          "tallies": [
+            {
+              "targetSeat": 3,
+              "weightedVotes": 5,
+              "voterSeats": [
+                1,
+                2,
+                4,
+                5,
+                6
+              ]
+            }
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 10
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "3 号以 5 票被公投放逐出局。",
+          "seats": [
+            3
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 11
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "3 号发表完毕遗言",
+          "seats": [
+            3
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 12
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "第 2 夜开始，天黑请闭眼。",
+          "seats": [],
+          "day": 2,
+          "round": "night",
+          "sequence": 13
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "狼人阵营选择空刀",
+          "seats": [],
+          "day": 2,
+          "round": "night",
+          "sequence": 14
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "女巫选择不用药",
+          "seats": [],
+          "day": 2,
+          "round": "night",
+          "sequence": 15
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "预言家查验了 4 号，结果为【狼人查杀】",
+          "seats": [
+            4
+          ],
+          "day": 2,
+          "round": "night",
+          "sequence": 16
+        },
+        {
+          "type": "dawn",
+          "visibility": "public",
+          "text": "第 2 天天亮了，昨晚是平安夜。",
+          "seats": [],
+          "highlight": "peaceful_night",
+          "day": 2,
+          "round": "night",
+          "sequence": 17
+        },
+        {
+          "type": "speaking_order",
+          "kind": "discussion",
+          "seats": [
+            1,
+            2,
+            4,
+            5,
+            6
+          ],
+          "day": 2,
+          "round": "day",
+          "sequence": 18
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "发言结束，现在开始放逐公投，请选择放逐目标或弃票。",
+          "seats": [],
+          "day": 2,
+          "round": "day",
+          "sequence": 19
+        },
+        {
+          "type": "ballot",
+          "kind": "exile",
+          "outcome": "exiled",
+          "seats": [
+            4
+          ],
+          "votes": {
+            "1": 4,
+            "2": 4,
+            "4": null,
+            "5": 4,
+            "6": 4
+          },
+          "tallies": [
+            {
+              "targetSeat": 4,
+              "weightedVotes": 4,
+              "voterSeats": [
+                1,
+                2,
+                5,
+                6
+              ]
+            }
+          ],
+          "day": 2,
+          "round": "day",
+          "sequence": 20
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "4 号以 4 票被公投放逐出局。",
+          "seats": [
+            4
+          ],
+          "day": 2,
+          "round": "day",
+          "sequence": 21
+        }
+      ]
+    },
+    {
+      "id": "c36196c21a1c54df57c7bf10e997fd4f",
+      "day": 2,
+      "winner": "good",
+      "preset": "6p_joy",
+      "review": "ready",
+      "events": [
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "开始顺时针发牌，请 1 号玩家正对屏幕，按住防窥盾查看底牌。",
+          "seats": [],
+          "day": 1,
+          "round": "deal",
+          "sequence": 1
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "第 1 夜开始，天黑请闭眼。",
+          "seats": [],
+          "day": 1,
+          "round": "night",
+          "sequence": 2
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "狼人阵营选择空刀",
+          "seats": [],
+          "day": 1,
+          "round": "night",
+          "sequence": 3
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "女巫选择不用药",
+          "seats": [],
+          "day": 1,
+          "round": "night",
+          "sequence": 4
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "预言家查验了 1 号，结果为【好人金水】",
+          "seats": [
+            1
+          ],
+          "day": 1,
+          "round": "night",
+          "sequence": 5
+        },
+        {
+          "type": "dawn",
+          "visibility": "public",
+          "text": "第 1 天天亮了，昨晚是平安夜。",
+          "seats": [],
+          "highlight": "peaceful_night",
+          "day": 1,
+          "round": "night",
+          "sequence": 6
+        },
+        {
+          "type": "speaking_order",
+          "kind": "discussion",
+          "seats": [
+            6,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 7
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "发言结束，现在开始放逐公投，请选择放逐目标或弃票。",
+          "seats": [],
+          "day": 1,
+          "round": "day",
+          "sequence": 8
+        },
+        {
+          "type": "ballot",
+          "kind": "exile",
+          "outcome": "exiled",
+          "seats": [
+            4
+          ],
+          "votes": {
+            "1": 4,
+            "2": 4,
+            "3": 4,
+            "4": null,
+            "5": 4,
+            "6": 4
+          },
+          "tallies": [
+            {
+              "targetSeat": 4,
+              "weightedVotes": 5,
+              "voterSeats": [
+                1,
+                2,
+                3,
+                5,
+                6
+              ]
+            }
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 9
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "4 号以 5 票被公投放逐出局。",
+          "seats": [
+            4
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 10
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "4 号发表完毕遗言",
+          "seats": [
+            4
+          ],
+          "day": 1,
+          "round": "day",
+          "sequence": 11
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "第 2 夜开始，天黑请闭眼。",
+          "seats": [],
+          "day": 2,
+          "round": "night",
+          "sequence": 12
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "狼人阵营选择空刀",
+          "seats": [],
+          "day": 2,
+          "round": "night",
+          "sequence": 13
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "女巫选择不用药",
+          "seats": [],
+          "day": 2,
+          "round": "night",
+          "sequence": 14
+        },
+        {
+          "type": "event",
+          "visibility": "postgame",
+          "text": "预言家查验了 1 号，结果为【好人金水】",
+          "seats": [
+            1
+          ],
+          "day": 2,
+          "round": "night",
+          "sequence": 15
+        },
+        {
+          "type": "dawn",
+          "visibility": "public",
+          "text": "第 2 天天亮了，昨晚是平安夜。",
+          "seats": [],
+          "highlight": "peaceful_night",
+          "day": 2,
+          "round": "night",
+          "sequence": 16
+        },
+        {
+          "type": "speaking_order",
+          "kind": "discussion",
+          "seats": [
+            1,
+            2,
+            3,
+            5,
+            6
+          ],
+          "day": 2,
+          "round": "day",
+          "sequence": 17
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "发言结束，现在开始放逐公投，请选择放逐目标或弃票。",
+          "seats": [],
+          "day": 2,
+          "round": "day",
+          "sequence": 18
+        },
+        {
+          "type": "ballot",
+          "kind": "exile",
+          "outcome": "exiled",
+          "seats": [
+            6
+          ],
+          "votes": {
+            "1": 6,
+            "2": 6,
+            "3": 6,
+            "5": 6,
+            "6": null
+          },
+          "tallies": [
+            {
+              "targetSeat": 6,
+              "weightedVotes": 4,
+              "voterSeats": [
+                1,
+                2,
+                3,
+                5
+              ]
+            }
+          ],
+          "day": 2,
+          "round": "day",
+          "sequence": 19
+        },
+        {
+          "type": "event",
+          "visibility": "public",
+          "text": "6 号以 4 票被公投放逐出局。",
+          "seats": [
+            6
+          ],
+          "day": 2,
+          "round": "day",
+          "sequence": 20
+        }
+      ]
+    }
+  ],
+  "judgeFailureReceipt": {
+    "provider": "moss",
+    "phase": "dealing",
+    "judge": {
+      "speaking": false,
+      "mutedByHost": false,
+      "lastSpokenText": "开始顺时针发牌，请 1 号玩家正对屏幕，按住防窥盾查看底牌。",
+      "lastInterruptedReason": "provider.audio_stop: playback_timeout",
+      "degradedToSubtitles": true
+    },
+    "lastError": {
+      "stage": "judge_speech",
+      "code": "ERR_JUDGE_SPEECH_INTERRUPTED",
+      "reason": "provider.audio_stop: playback_timeout"
+    }
+  }
+}
