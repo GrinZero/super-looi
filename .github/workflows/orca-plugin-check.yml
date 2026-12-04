@@ -1,0 +1,91 @@
+name: Orca Plugin & Protocol Check
+
+on:
+  pull_request:
+    paths: &orca-paths
+      - '.github/workflows/orca-plugin-check.yml'
+      - 'integrations/orca-plugin/**'
+      - 'packages/orca-bridge-protocol/**'
+      - 'scripts/sync-orca-protocol.mjs'
+  push:
+    branches: [main]
+    paths: *orca-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    env:
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check protocol sync parity
+        run: node scripts/sync-orca-protocol.mjs --check
+      - name: Typecheck and test @super-looi/orca-bridge-protocol
+        run: |
+          pnpm --filter @super-looi/orca-bridge-protocol typecheck
+          pnpm --filter @super-looi/orca-bridge-protocol test
+      - name: Validate Orca plugin structure, manifest, icon, and import fence
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const pluginRoot = "integrations/orca-plugin";
+            const manifest = JSON.parse(fs.readFileSync(path.join(pluginRoot, "orca-plugin.json"), "utf8"));
+            if (manifest.id !== "super-looi" || manifest.manifestVersion !== 2 || manifest.execution !== "trusted-worker") {
+              throw new Error("Invalid orca-plugin.json identity/execution");
+            }
+            if (!Array.isArray(manifest.capabilities) || manifest.capabilities.some((c) => !c || typeof c.kind !== "string")) {
+              throw new Error("Invalid capabilities format in orca-plugin.json");
+            }
+            const icon = fs.readFileSync(path.join(pluginRoot, manifest.icon));
+            const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+            if (!sig.every((b, i) => icon[i] === b)) throw new Error("Icon is not PNG");
+            const w = icon.readUInt32BE(16);
+            const h = icon.readUInt32BE(20);
+            if (w < 128 || h < 128 || w !== h) throw new Error(`Invalid square icon size ${w}x${h}`);
+            const pluginAbs = path.resolve(pluginRoot);
+            const walk = (dir) => {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (entry.name === ".orca" || entry.name === "node_modules") continue;
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(full);
+                else if (/\.(ts|tsx|mts|js|mjs)$/.test(entry.name)) {
+                  const text = fs.readFileSync(full, "utf8");
+                  for (const re of [/\bfrom\s+["\x27]([^"\x27]+)["\x27]/g, /\bimport\s*\(\s*["\x27]([^"\x27]+)["\x27]/g]) {
+                    for (const match of text.matchAll(re)) {
+                      const spec = match[1];
+                      if (spec === "@super-looi/orca-bridge-protocol" || spec.startsWith("@super-looi/orca-bridge-protocol/")) {
+                        throw new Error(`Forbidden workspace package import (${spec}) in ${full}`);
+                      }
+                      if (spec.startsWith(".")) {
+                        const target = path.resolve(path.dirname(full), spec);
+                        if (target !== pluginAbs && !target.startsWith(pluginAbs + path.sep)) {
+                          throw new Error(`Forbidden parent import (${spec}) escaping plugin root in ${full}`);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            };
+            walk(path.join(pluginRoot, "src"));
+            console.log(`Verified manifest=${manifest.id}@${manifest.version}, icon=${w}x${h}, zero escaping imports.`);
+          '
+      - name: Ensure no .orca generated artifacts are tracked in git
+        run: |
+          if git ls-files 'integrations/orca-plugin/.orca/**' | grep -q .; then
+            echo "Forbidden tracked .orca/ files detected"
+            exit 1
+          fi
