@@ -20,15 +20,17 @@ export class TaskHistoryStore {
     },
   ) {}
 
-  page(offset = 0) {
+  page(offset = 0, limit = 10) {
     if (this.options.isClosed()) throw new Error("@looi:runtimeRuntimeClosed");
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw new Error("@looi:runtimeInvalidTaskPage");
     }
-    const { total, entries } = this.options.storage.taskHistoryPage(offset, 10);
+    const clampedLimit = Math.max(1, Math.min(50, Math.floor(limit) || 10));
+    const { total, entries } = this.options.storage.taskHistoryPage(offset, clampedLimit);
     return {
       total,
       offset,
+      limit: clampedLimit,
       items: entries.map((entry) => {
         if (!("spanId" in entry)) return entry;
         const { id, voiceToolName, prompt, state, updatedAt } = voiceToolTask(

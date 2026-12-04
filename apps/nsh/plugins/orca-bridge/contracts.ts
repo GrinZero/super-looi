@@ -1,0 +1,43 @@
+import type { DisconnectReason, MacHostSnapshot } from "@super-looi/orca-bridge-protocol";
+
+export type OrcaBridgeConnectionState =
+  | "unpaired"
+  | "connecting"
+  | "connected"
+  | "backgrounded"
+  | "reconnecting"
+  | "disconnected"
+  | "error";
+
+export interface OrcaBridgeAuditEntry {
+  readonly id: string;
+  readonly direction: "mobile_to_mac" | "mac_to_mobile";
+  readonly method: string;
+  readonly ok: boolean;
+  readonly summary: string;
+  readonly timestamp: number;
+  readonly stage?: string;
+  readonly code?: string;
+}
+
+export interface OrcaBridgePluginState {
+  readonly connectionState: OrcaBridgeConnectionState;
+  readonly paired: boolean;
+  readonly macHost?: string;
+  readonly macPort?: number;
+  readonly macId?: string;
+  readonly macName?: string;
+  readonly mobileDeviceId: string;
+  readonly rttMs: number | null;
+  readonly trustPairedMacL2: boolean;
+  readonly disconnectReason?: DisconnectReason;
+  readonly lastHostSnapshot?: MacHostSnapshot;
+  readonly auditLogs: readonly OrcaBridgeAuditEntry[];
+}
+
+export type OrcaBridgePluginCommand =
+  | { readonly type: "pair_with_code"; readonly code: string }
+  | { readonly type: "reconnect" }
+  | { readonly type: "disconnect" }
+  | { readonly type: "unpair" }
+  | { readonly type: "set_trust_l2"; readonly trust: boolean };

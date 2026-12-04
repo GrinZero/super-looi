@@ -140,6 +140,14 @@ export class AgentRuntime {
     return this.foregroundTaskId;
   }
 
+  isForegroundBusy(): boolean {
+    return this.foregroundBusy;
+  }
+
+  activePluginTaskCount(): number {
+    return this.activePluginTaskIds.size;
+  }
+
   activeForegroundTraceContext(traceName: string): TraceContext | undefined {
     const trace = this.foregroundTaskId
       ? this.executor?.getTask(this.foregroundTaskId)?.trace

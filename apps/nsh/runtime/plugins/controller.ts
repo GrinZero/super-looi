@@ -30,11 +30,14 @@ import {
 import type { NativeSystemCalendarPort } from "./shared-types.js";
 import type { DualLoopAiBusBridge } from "./ai-bus.js";
 import type {
+  EffectScope,
   PluginBackgroundTaskOptions,
   PluginBackgroundTaskResult,
   PluginDefinition,
   PluginEvent,
   PluginLlmCompleteRequest,
+  PluginManagementCapability,
+  PluginManifest,
   PluginTaskContext,
 } from "./contracts.js";
 import {
@@ -75,6 +78,7 @@ export class PluginController {
       tracer: LangfuseTracer;
       traceContext: () => TraceContext | undefined;
       connectWebSocket?: PluginWebSocketConnector;
+      createManagementCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginManagementCapability | undefined;
       isQuietHoursNow?: () => boolean;
       getDefaultApprovalMode?: () => "ask" | "local_auto" | "yolo";
       decide?: DualLoopAiBusBridge["decide"];
@@ -111,6 +115,7 @@ export class PluginController {
           createLanRoomCapability(manifest, scope, this.lanRoomBroker),
         vault: options.vault,
         connectWebSocket: options.connectWebSocket,
+        createManagementCapability: options.createManagementCapability,
         onSecretValuesChanged: (_pluginId, values) => {
           for (const secret of values) {
             options.tracer.registerSecret(secret);

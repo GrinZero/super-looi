@@ -1,0 +1,418 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import type { Vault } from "../runtime/vault.js";
+import type { PluginWebSocketConnection } from "../runtime/plugins/shared-types.js";
+import { PluginHost } from "../runtime/plugins/host.js";
+import { AgentRuntime } from "../runtime/agent/runtime.js";
+import { MobileManagementFacade, createManagementCapability } from "../runtime/management.js";
+import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
+import { createLangfuseTracer } from "@super-looi/runtime/telemetry";
+import { orcaBridgeDefinition } from "../plugins/orca-bridge/runtime/index.js";
+import * as macWorkerMod from "../../../integrations/orca-plugin/src/worker.js";
+
+const macWorkerAny = ((macWorkerMod as any).default && typeof (macWorkerMod as any).default === "object"
+  ? (macWorkerMod as any).default
+  : macWorkerMod) as typeof macWorkerMod;
+const activateMacWorker = macWorkerAny.default;
+const deactivateMacWorker = macWorkerAny.deactivate;
+const __setWorkerTestHooks = macWorkerAny.__setWorkerTestHooks;
+
+function createMemoryVault(): Vault {
+  const map = new Map<string, string>();
+  return {
+    get: (k) => map.get(k) ?? null,
+    set: (k, v) => map.set(k, v),
+    remove: (k) => map.delete(k),
+  };
+}
+
+async function nativeConnectWebSocket(url: string): Promise<PluginWebSocketConnection> {
+  const ws = new WebSocket(url);
+  const queue: Array<string | Uint8Array | null> = [];
+  const waiters: Array<(val: string | Uint8Array | null) => void> = [];
+  let closed = false;
+  let closeCode: number | null = null;
+  let closeReason: string | null = null;
+
+  const push = (val: string | Uint8Array | null) => {
+    const w = waiters.shift();
+    if (w) w(val);
+    else queue.push(val);
+  };
+
+  ws.addEventListener("message", async (evt) => {
+    if (typeof evt.data === "string") push(evt.data);
+    else if (evt.data instanceof Blob) push(new Uint8Array(await evt.data.arrayBuffer()));
+    else if (evt.data instanceof ArrayBuffer) push(new Uint8Array(evt.data));
+  });
+  ws.addEventListener("close", (evt) => {
+    closed = true;
+    closeCode = evt.code;
+    closeReason = evt.reason || null;
+    while (waiters.length > 0) waiters.shift()!(null);
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener("open", () => resolve(), { once: true });
+    ws.addEventListener("error", () => reject(new Error(`WebSocket connect failed: ${url}`)), { once: true });
+  });
+
+  return {
+    write: async (data) => {
+      if (closed) throw new Error("Socket closed");
+      ws.send(typeof data === "string" ? data : new Uint8Array(data));
+    },
+    read: () => {
+      if (queue.length > 0) return Promise.resolve(queue.shift()!);
+      if (closed) return Promise.resolve(null);
+      return new Promise((resolve) => waiters.push(resolve));
+    },
+    close: async (code, reason) => {
+      if (closed) return;
+      closed = true;
+      closeCode = code ?? 1000;
+      closeReason = reason ?? null;
+      try {
+        ws.close(code ?? 1000, reason?.slice(0, 120) ?? undefined);
+      } catch {
+        // ignore
+      }
+      while (waiters.length > 0) waiters.shift()!(null);
+    },
+    get closeCode() {
+      return closeCode;
+    },
+    get closeReason() {
+      return closeReason;
+    },
+  };
+}
+
+function createFakeOrcaWorkerHost() {
+  const storage = new Map<string, unknown>();
+  const secrets = new Map<string, string>();
+  const settings: Record<string, unknown> = {
+    port: 0,
+    bindHost: "127.0.0.1",
+    allowRemoteControl: true,
+    pairingTtlSeconds: 300,
+  };
+  const panelHandlers = new Map<string, (input: any, ctx: any) => Promise<any>>();
+  const eventHandlers = new Map<string, Array<(payload: any) => any>>();
+  const statusUpdates: Array<Record<string, unknown>> = [];
+  const hostCalls: Array<{ method: string; params: unknown }> = [];
+  let allowRemoteControl = true;
+
+  const api: any = {
+    api: { major: 1, minor: 10 },
+    commands: { register: () => ({ dispose() {} }) },
+    events: {
+      on: (evt: string, fn: (payload: any) => any) => {
+        const list = eventHandlers.get(evt) ?? [];
+        list.push(fn);
+        eventHandlers.set(evt, list);
+        return { dispose() {} };
+      },
+    },
+    hooks: { on: () => ({ dispose() {} }) },
+    host: {
+      has: () => true,
+      call: async (method: string, params: any) => {
+        hostCalls.push({ method, params });
+        if (method === "statusBar.update") {
+          statusUpdates.push(params);
+          return { ok: true };
+        }
+        if (method === "workspace.list") {
+          return {
+            workspaces: [{ id: "ws-loop", kind: "worktree", name: "super-looi", path: "/repo", branch: "feat/49", hostId: "local" }],
+            truncated: false,
+          };
+        }
+        if (method === "workspace.readContext") {
+          return { workspaceId: "ws-loop", branch: "feat/49", displayName: "super-looi", terminals: [{ id: "term-1", title: "zsh" }] };
+        }
+        if (method === "agents.list") return { agents: [{ terminalId: "term-1", title: "Claude", agent: "claude", state: "working", stateStartedAt: 1 }] };
+        if (method === "workspace.open") return { opened: true };
+        if (method === "notifications.show") return { delivered: true };
+        return {};
+      },
+    },
+    panels: {
+      handle: (name: string, fn: (input: any, ctx: any) => Promise<any>) => {
+        panelHandlers.set(name, fn);
+        return { dispose() {} };
+      },
+      post: () => {},
+    },
+    storage: {
+      get: async (k: string) => storage.get(k) ?? null,
+      set: async (k: string, v: unknown) => { storage.set(k, v); },
+      delete: async (k: string) => { storage.delete(k); },
+      keys: async () => [...storage.keys()],
+      onDidChange: () => ({ dispose() {} }),
+    },
+    settings: {
+      get: async (k?: string) => (k ? (k === "allowRemoteControl" ? allowRemoteControl : settings[k]) : { ...settings, allowRemoteControl }),
+      set: async (k: string, v: unknown) => { settings[k] = v; },
+      onDidChange: () => ({ dispose() {} }),
+    },
+    secrets: {
+      get: async (k: string) => secrets.get(k) ?? null,
+      set: async (k: string, v: string) => { secrets.set(k, v); },
+      delete: async (k: string) => { secrets.delete(k); },
+    },
+    grantedCapabilities: ["storage:own", "secrets:own", "settings:own", "workspace:read", "workspace:write", "agent:read", "agent:launch", "terminal:read", "notifications:show"],
+    log: () => {},
+  };
+
+  return {
+    api,
+    requestPanel: (name: string, input?: unknown) =>
+      panelHandlers.get(name)!(input, { panel: { id: "p1", surface: "panel", contributionId: "control" }, signal: new AbortController().signal }),
+    setAllowRemoteControl: (val: boolean) => { allowRemoteControl = val; },
+    statusUpdates,
+    hostCalls,
+  };
+}
+
+test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and desktop Orca worker", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "looi-loopback-"));
+  const workspaceRoot = path.join(tmp, "workspace");
+  const stateDir = path.join(tmp, "agent");
+  fs.mkdirSync(path.join(workspaceRoot, "schedules/daily"), { recursive: true });
+  fs.mkdirSync(path.join(stateDir, "memory"), { recursive: true });
+  fs.writeFileSync(path.join(stateDir, "memory/memory.md"), "# Index\n- 横屏调试规范\n");
+  fs.writeFileSync(path.join(workspaceRoot, "schedules/daily/rule.json"), JSON.stringify({ id: "daily" }));
+
+  const macHost = createFakeOrcaWorkerHost();
+  __setWorkerTestHooks({
+    cliRunner: async (args) => ({ stdout: JSON.stringify({ ok: true, result: { args } }), stderr: "" }),
+  });
+  await activateMacWorker(macHost.api);
+
+  const db = new DatabaseSync(path.join(tmp, "looi.sqlite"));
+  const store = new SqliteRuntimeStore(db);
+  const tracer = createLangfuseTracer({});
+  const vault = createMemoryVault();
+  let runtimeClosed = false;
+  let cancelledId: string | undefined;
+
+  let facade!: MobileManagementFacade;
+  const host = new PluginHost(db, [orcaBridgeDefinition()], {
+    vault,
+    connectWebSocket: nativeConnectWebSocket,
+    createManagementCapability: (manifest, scope) => createManagementCapability(manifest, scope, () => facade),
+  });
+
+  const agent = new AgentRuntime({
+    vault,
+    database: db,
+    storage: store,
+    tracer,
+    workspaceRoot,
+    stateDirectory: stateDir,
+    uiSessionId: "ui_loopback",
+    assertUiAction: () => {},
+    redactSecrets: (s) => s,
+    isClosed: () => runtimeClosed,
+    beforeToolCall: (call) =>
+      host.ai.evaluateToolCall({
+        channel: "task",
+        sessionId: call.sessionId,
+        toolName: call.toolName,
+        approvalMode: call.approvalMode,
+        arguments: call.arguments,
+        scheduleExecutionPolicy: call.scheduleExecutionPolicy,
+      }),
+    resolveTaskTools: (ctx) => host.contribution(ctx),
+  });
+  // Seed one task & wrap cancelTask
+  store.tasks.save({
+    id: "task_cancel_1",
+    prompt: "Long job",
+    state: "running",
+    createdAt: 1000,
+    updatedAt: 1000,
+    steps: [],
+    lane: "foreground",
+  } as any);
+  const agentAdapter = Object.assign(Object.create(agent), {
+    defaultApprovalMode: () => agent.defaultApprovalMode(),
+    activeConversationId: () => agent.activeConversationId(),
+    isForegroundBusy: () => agent.isForegroundBusy(),
+    activeForegroundTaskId: () => agent.activeForegroundTaskId(),
+    activePluginTaskCount: () => agent.activePluginTaskCount(),
+    history: agent.history,
+    cancelTask: async (id: string) => {
+      cancelledId = id;
+      return { state: "cancelled", confirmed: true, runtimeExited: true } as const;
+    },
+  });
+  facade = new MobileManagementFacade({
+    agent: agentAdapter,
+    schedule: { snapshotSync: () => ({ rules: [] }) },
+    workspaceRoot,
+    stateDirectory: stateDir,
+    isClosed: () => runtimeClosed,
+    redactSecrets: (s) => s,
+  });
+
+  t.after(async () => {
+    runtimeClosed = true;
+    await host.close();
+    await agent.close();
+    store.close();
+    await deactivateMacWorker();
+    __setWorkerTestHooks({});
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  await host.startStartupPlugins();
+
+  // 1. Pair using Mac-generated code
+  const pairSnap = await macHost.requestPanel("bridge.startPairing", {});
+  assert.ok(pairSnap.pairing?.code);
+  const mobileState = await host.sendCommand<any, any>("orca-bridge", {
+    type: "pair_with_code",
+    code: pairSnap.pairing.code,
+  });
+  assert.equal(mobileState.connectionState, "connected");
+  assert.equal(mobileState.paired, true);
+
+  // 2. Verify L1 tool call over encrypted WebSocket
+  const tools = host.contribution({
+    taskId: "t1",
+    workspaceRoot,
+    approvalMode: "ask",
+    commandTimeoutMs: 10_000,
+  }).tools;
+  const wsListTool = tools.find((x) => x.name === "orca_workspace_list")!;
+  const cliStatusTool = tools.find((x) => x.name === "orca_cli_status")!;
+  const openWsTool = tools.find((x) => x.name === "orca_workspace_open")!;
+  assert.equal(tools.some((x) => x.name === "orca_exec"), false);
+
+  const wsRes = await wsListTool.execute("c1", { includeStatus: true }, new AbortController().signal);
+  assert.equal((wsRes.details as any).workspaces[0].id, "ws-loop");
+  const cliRes = await cliStatusTool.execute("c2", {}, new AbortController().signal);
+  assert.deepEqual((cliRes.details as any).result.args, ["status", "--json"]);
+
+  // 3. Verify L2 interception: ask & local_auto prompt by default; local_auto allows when trusted
+  assert.equal(
+    (await host.ai.evaluateToolCall({ channel: "task", toolName: "orca_workspace_open", approvalMode: "ask", arguments: { workspaceId: "ws-loop" } }))?.decision,
+    "ask",
+  );
+  assert.equal(
+    (await host.ai.evaluateToolCall({ channel: "task", toolName: "orca_workspace_open", approvalMode: "local_auto", arguments: { workspaceId: "ws-loop" } }))?.decision,
+    "ask",
+  );
+  await host.sendCommand("orca-bridge", { type: "set_trust_l2", trust: true });
+  assert.equal(
+    (await host.ai.evaluateToolCall({ channel: "task", toolName: "orca_workspace_open", approvalMode: "local_auto", arguments: { workspaceId: "ws-loop" } }))?.decision,
+    "allow",
+  );
+  const openRes = await openWsTool.execute("c3", { workspaceId: "ws-loop" }, new AbortController().signal);
+  assert.equal((openRes.details as any).opened, true);
+
+  // Unknown / L4 tool denied
+  const denyRes = await host.ai.evaluateToolCall({ channel: "task", toolName: "orca_exec", approvalMode: "yolo", arguments: {} });
+  assert.equal(denyRes?.decision, "deny");
+  assert.equal((denyRes as any).code, "ERR_RISK_TIER_DENIED");
+
+  // Mac-side allowRemoteControl=false rejects L2
+  macHost.setAllowRemoteControl(false);
+  const blockedByMac = await openWsTool.execute("c4", { workspaceId: "ws-loop" }, new AbortController().signal);
+  assert.equal(blockedByMac.isError, true);
+  assert.equal((blockedByMac.details as any).error.code, "ERR_REMOTE_CONTROL_DISABLED");
+
+  // 4. Mac Panel requests Mobile management APIs across encrypted tunnel
+  const overview = await macHost.requestPanel("mobile.overview.get");
+  assert.equal(overview.tasksTotal, 1);
+
+  const tasksPage = await macHost.requestPanel("mobile.tasks.list", { offset: 0, limit: 10 });
+  assert.equal(tasksPage.items[0].id, "task_cancel_1");
+
+  const cancelResult = await macHost.requestPanel("mobile.tasks.cancel", { taskId: "task_cancel_1" });
+  assert.equal(cancelResult.state, "cancelled");
+  assert.equal(cancelledId, "task_cancel_1");
+
+  const memSearch = await macHost.requestPanel("mobile.memory.search", { query: "横屏" });
+  assert.equal(memSearch.hits.length, 1);
+
+  const wsDir = await macHost.requestPanel("mobile.workspace.list", { dir: "." });
+  const schedItem = wsDir.entries.find((e: any) => e.path === "schedules");
+  assert.equal(schedItem.protectedSystemDir, true);
+
+  const schedRead = await macHost.requestPanel("mobile.workspace.read", { path: "schedules/daily/rule.json" });
+  assert.equal(schedRead.protectedSystemDir, true);
+
+  // 5. Background plugin lane automatically rejects L2 approval requests and records blockedApprovals
+  await host.sendCommand("orca-bridge", { type: "set_trust_l2", trust: false });
+  await agent.models.configureLegacy({
+    baseUrl: "https://mock-orca-loopback.local/v1",
+    model: "mock-gpt",
+    apiKey: "sk-loopback-test-1234",
+  });
+  let llmCall = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    llmCall++;
+    const events = llmCall === 1
+      ? [
+          {
+            id: "chat_1",
+            object: "chat.completion.chunk",
+            choices: [{
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [{
+                  index: 0,
+                  id: "tc_open_1",
+                  type: "function",
+                  function: { name: "orca_workspace_open", arguments: JSON.stringify({ workspaceId: "ws-loop" }) },
+                }],
+              },
+              finish_reason: null,
+            }],
+          },
+          { id: "chat_1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+          "[DONE]",
+        ]
+      : [
+          { id: "chat_2", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "blocked_ok" }, finish_reason: null }] },
+          { id: "chat_2", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+          "[DONE]",
+        ];
+    return new Response(
+      events.map((e) => (e === "[DONE]" ? "data: [DONE]\n\n" : `data: ${JSON.stringify(e)}\n\n`)).join(""),
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+  }) as typeof fetch;
+  try {
+    const bgRes = await agent.runPluginBackgroundTask("feishu", "Open workspace in background", { approvalMode: "local_auto" });
+    assert.ok(bgRes.blockedApprovals && bgRes.blockedApprovals.length === 1);
+    assert.equal(bgRes.blockedApprovals[0]?.toolName, "orca_workspace_open");
+    assert.equal(macHost.hostCalls.some((c) => c.method === "workspace.open"), true); // only from step 3, not step 5
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 6. Background transition sends offline_backgrounded, foreground reconnects with persisted key
+  host.setForegroundActive(false);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(host.snapshot("orca-bridge").state.connectionState, "backgrounded");
+  assert.equal((await macHost.requestPanel("bridge.state")).status, "backgrounded");
+
+  host.setForegroundActive(true);
+  for (let i = 0; i < 30; i++) {
+    if (host.snapshot("orca-bridge").state.connectionState === "connected") break;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  assert.equal(host.snapshot("orca-bridge").state.connectionState, "connected");
+  assert.equal((await macHost.requestPanel("bridge.state")).status, "connected");
+});
