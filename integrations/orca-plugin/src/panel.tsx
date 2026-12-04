@@ -119,6 +119,10 @@ export default function SuperLooiPanel() {
           </Callout>
         ) : null}
 
+        <Callout tone="accent" title="中间主区大屏工作台" icon="layers">
+          <Text size="xs">点击中间标签栏「+」→「Super LOOI 工作台」，可在主区域展开双栏二维码、审计表格、任务、记忆与工作区浏览器。</Text>
+        </Callout>
+
         <Tabs
           label="Super LOOI 管理视图"
           value={tab}

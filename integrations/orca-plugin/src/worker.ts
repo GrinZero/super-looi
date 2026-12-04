@@ -18,6 +18,11 @@ import { MacControlExecutor, type OrcaCliRunner } from "./mac-executor.js";
 import "./panel-contract.js";
 
 const MAX_RENDER_TEXT_CHARS = 14_000;
+const MAX_EDITOR_TEXT_CHARS = 240_000;
+
+export function resolveReadTextLimit(surface?: string): number {
+  return surface === "editor" ? MAX_EDITOR_TEXT_CHARS : MAX_RENDER_TEXT_CHARS;
+}
 
 export interface WorkerTestHooks {
   readonly cliRunner?: OrcaCliRunner;
@@ -162,9 +167,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle("mobile.memory.list", (input) =>
     callMobile<MobileMemoryListResult>("mobile.memory.list", { dir: input?.dir ?? "." }),
   );
-  orca.panels.handle("mobile.memory.read", async (input) => {
+  orca.panels.handle("mobile.memory.read", async (input, ctx) => {
     const res = await callMobile<MobileMemoryReadResult>("mobile.memory.read", { path: input.path });
-    const clamped = clampString(res.content);
+    const clamped = clampString(res.content, resolveReadTextLimit(ctx?.panel?.surface));
     return {
       ...res,
       content: clamped.text,
@@ -183,11 +188,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       maxEntries: input?.maxEntries ?? 120,
     }),
   );
-  orca.panels.handle("mobile.workspace.read", async (input) => {
+  orca.panels.handle("mobile.workspace.read", async (input, ctx) => {
     const res = await callMobile<MobileWorkspaceReadResult>("mobile.workspace.read", {
       path: input.path,
     });
-    const clamped = clampString(res.content);
+    const clamped = clampString(res.content, resolveReadTextLimit(ctx?.panel?.surface));
     return {
       ...res,
       content: clamped.text,

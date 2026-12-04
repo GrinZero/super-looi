@@ -38,6 +38,27 @@
         "ui": "components"
       }
     ],
+    "customEditors": [
+      {
+        "id": "workbench",
+        "title": "Super LOOI 工作台",
+        "icon": "assets/icon.png",
+        "extensions": [".superlooi"],
+        "entry": "src/workbench/index.html",
+        "priority": "default",
+        "contentKind": "text",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "workbench",
+        "title": "Super LOOI 工作台",
+        "extension": ".superlooi",
+        "template": "assets/workbench-template.superlooi",
+        "icon": "assets/icon.png"
+      }
+    ],
     "commands": [
       {
         "id": "super-looi.showPairing",
