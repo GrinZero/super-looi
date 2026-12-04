@@ -22,6 +22,7 @@ import {
   PLUGIN_ID_RE,
   validateNshPkgManifest,
 } from "../runtime/plugins/package-loader.js";
+import { createPortableSourcePlugin } from "./build-runtime.js";
 import { resolveNsh } from "./resolve-nsh.js";
 
 const [id, outputDirectory, key, certificate, rootPublicKey] =
@@ -131,6 +132,7 @@ try {
     target: "es2022",
     write: false,
     minify: true,
+    plugins: [createPortableSourcePlugin(app)],
     define,
   });
   // Compile only the plugin's TSX with NSH. Shared controls read the running App's locale.
