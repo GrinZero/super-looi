@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { int, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 import {
@@ -13,6 +16,20 @@ import type { SqliteRuntimeStore } from "../storage/sqlite.js";
 import type { LangfuseTracer } from "../telemetry/langfuse.js";
 import { isWithinQuietHours, nextCronOccurrence, parseCron } from "./cron.js";
 import {
+  normalizePrecheckConfig,
+  normalizeRuleId,
+  removeScheduleRuleDir,
+  resolvePrecheckEntryPath,
+  scanScheduleDirectory,
+  writeScheduleRuleFiles,
+} from "./manifest-store.js";
+import {
+  buildPrecheckPromptSection,
+  runSchedulePrecheck,
+  type SchedulePrecheckResult,
+  type SchedulePrecheckRunner,
+} from "./precheck.js";
+import {
   ScheduleError,
   type NativePermissionStatusResult,
   type NativeQuietHoursSnapshot,
@@ -23,7 +40,11 @@ import {
   type ScheduleExecutionPolicy,
   type ScheduleFailure,
   type ScheduleImportance,
+  type ScheduleManifestError,
   type ScheduleOrigin,
+  type SchedulePrecheck,
+  type SchedulePrecheckRunMeta,
+  type SchedulePrecheckRuntimeState,
   type ScheduleReportInput,
   type ScheduleRule,
   type ScheduleRuleState,
@@ -77,9 +98,12 @@ export interface ScheduleSnapshot {
   settings: ScheduleSettings;
   isQuietNow: boolean;
   permissionStatus?: NativePermissionStatusResult;
+  loadErrors?: ScheduleManifestError[];
+  schedulesDir?: string;
 }
 
 export interface CreateScheduleRuleInput {
+  id?: string;
   title: string;
   prompt: string;
   origin?: ScheduleOrigin;
@@ -94,6 +118,9 @@ export interface CreateScheduleRuleInput {
   followUpCount?: number;
   rootRuleId?: string;
   expiresAt?: string;
+  precheck?: SchedulePrecheck;
+  precheckScript?: string;
+  stopOnMatch?: boolean;
 }
 
 export interface UpdateScheduleRuleInput {
@@ -106,12 +133,18 @@ export interface UpdateScheduleRuleInput {
   misfireGraceSeconds?: number;
   maxFollowUps?: number;
   expiresAt?: string | null;
+  precheck?: SchedulePrecheck | null;
+  precheckScript?: string;
+  stopOnMatch?: boolean;
 }
 
 export interface ScheduleEngineOptions {
   store: SqliteRuntimeStore;
   getExecutor: () => ScheduleEngineExecutor | undefined;
   nativePort?: NativeSchedulePort;
+  schedulesDir?: string;
+  precheckRunner?: SchedulePrecheckRunner;
+  redactSecrets?: (text: string) => string;
   tracer?: LangfuseTracer;
   now?: () => Date;
   defaultLanguage?: () => "zh-CN" | "en-US";
@@ -335,6 +368,12 @@ export class ScheduleEngine {
     abortController: AbortController;
     promise: Promise<ScheduleRunRecord>;
   };
+  private activePrecheck?: {
+    ruleId: string;
+    abortController: AbortController;
+    promise: Promise<SchedulePrecheckResult>;
+  };
+  private lastLoadErrors: ScheduleManifestError[] = [];
   private iosGraceHandle?: string | null;
 
   constructor(private readonly options: ScheduleEngineOptions) {
@@ -344,6 +383,14 @@ export class ScheduleEngine {
     this.skippedReconcileBackoffMs =
       options.skippedReconcileBackoffMs ?? DEFAULT_SKIPPED_RECONCILE_BACKOFF_MS;
     this.nativePort = options.nativePort;
+    if (this.options.schedulesDir) {
+      this.exportExistingRulesToDisk();
+      this.syncFromDisk({ silent: true });
+    }
+  }
+
+  get schedulesDir(): string | undefined {
+    return this.options.schedulesDir;
   }
 
   private get store(): SqliteRuntimeStore {
@@ -456,6 +503,7 @@ export class ScheduleEngine {
   }
 
   listRules(filter?: { state?: ScheduleRuleState; origin?: ScheduleOrigin }): ScheduleRule[] {
+    this.syncFromDisk();
     return this.store.listScheduleRules(filter);
   }
 
@@ -472,12 +520,15 @@ export class ScheduleEngine {
   }
 
   snapshotSync(): Omit<ScheduleSnapshot, "permissionStatus"> {
+    this.syncFromDisk();
     const settings = this.getSettings();
     return {
-      rules: this.listRules(),
+      rules: this.store.listScheduleRules(),
       recentRuns: this.listRuns(undefined, 50),
       settings,
       isQuietNow: isWithinQuietHours(this.now(), settings),
+      ...(this.lastLoadErrors.length > 0 ? { loadErrors: [...this.lastLoadErrors] } : {}),
+      ...(this.options.schedulesDir ? { schedulesDir: this.options.schedulesDir } : {}),
     };
   }
 
@@ -491,6 +542,354 @@ export class ScheduleEngine {
       ...base,
       ...(permissionStatus ? { permissionStatus } : {}),
     };
+  }
+
+  private exportExistingRulesToDisk(): void {
+    const schedulesDir = this.options.schedulesDir;
+    if (!schedulesDir) return;
+    const { manifests, errors } = scanScheduleDirectory(schedulesDir);
+    const onDiskIds = new Set<string>([
+      ...manifests.map((m) => m.id),
+      ...errors.map((e) => e.ruleId),
+    ]);
+
+    this.store.inTransaction(() => {
+      for (const rule of this.store.listScheduleRules()) {
+        if (rule.state === "cancelled" || onDiskIds.has(rule.id)) continue;
+        try {
+          const { definitionHash } = writeScheduleRuleFiles(schedulesDir, rule);
+          this.store.updateScheduleRule({
+            ...rule,
+            definitionHash,
+          });
+        } catch {
+          // Do not block startup if a legacy ID cannot be exported.
+        }
+      }
+    });
+  }
+
+  syncFromDisk(options?: { silent?: boolean }): {
+    synced: number;
+    removed: number;
+    errors: ScheduleManifestError[];
+  } {
+    const schedulesDir = this.options.schedulesDir;
+    if (!schedulesDir || this.closed) {
+      return { synced: 0, removed: 0, errors: [] };
+    }
+    const { manifests, errors } = scanScheduleDirectory(schedulesDir);
+    const loadErrors = [...errors];
+    const diskMap = new Map(manifests.map((item) => [item.id, item]));
+    const errorIds = new Set(errors.map((item) => item.ruleId));
+    const now = this.now();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+
+    let synced = 0;
+    let removed = 0;
+
+    this.store.inTransaction(() => {
+      for (const manifest of manifests) {
+        const existing = this.store.getScheduleRule(manifest.id);
+        if (!existing) {
+          if (manifest.dedupeKey && manifest.enabled) {
+            const conflict = this.store.findActiveDedupeRule(
+              manifest.origin,
+              manifest.executionPolicy,
+              manifest.dedupeKey,
+            );
+            if (conflict && conflict.id !== manifest.id) {
+              loadErrors.push({
+                ruleId: manifest.id,
+                dirPath: manifest.ruleDir,
+                error: {
+                  stage: "schedule.manifest.sync",
+                  code: "ERR_SCHEDULE_DEDUPE_CONFLICT",
+                  reason: `Active rule "${conflict.id}" already owns dedupeKey "${manifest.dedupeKey}"`,
+                },
+              });
+              continue;
+            }
+          }
+          let nextRunAt: string | null = computeInitialNextRunAt(manifest.trigger, now);
+          let state: ScheduleRuleState = manifest.enabled ? "active" : "paused";
+          if (isExpiredAt(manifest.expiresAt, nowMs)) {
+            state = "expired";
+            nextRunAt = null;
+          }
+          const created: ScheduleRule = {
+            id: manifest.id,
+            title: manifest.title,
+            prompt: manifest.prompt,
+            origin: manifest.origin,
+            ...(manifest.dedupeKey ? { dedupeKey: manifest.dedupeKey } : {}),
+            trigger: manifest.trigger,
+            executionPolicy: manifest.executionPolicy,
+            enabled: manifest.enabled,
+            state,
+            nextRunAt,
+            ...(manifest.sourceSessionId ? { sourceSessionId: manifest.sourceSessionId } : {}),
+            ...(manifest.sourceTaskId ? { sourceTaskId: manifest.sourceTaskId } : {}),
+            chain: {
+              rootRuleId: manifest.rootRuleId,
+              followUpCount: manifest.followUpCount,
+              maxFollowUps: manifest.maxFollowUps,
+            },
+            misfireGraceSeconds: manifest.misfireGraceSeconds,
+            ...(manifest.expiresAt ? { expiresAt: manifest.expiresAt } : {}),
+            ...(manifest.precheck ? { precheck: manifest.precheck } : {}),
+            ...(manifest.stopOnMatch ? { stopOnMatch: true } : {}),
+            definitionHash: manifest.definitionHash,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          this.store.insertScheduleRule(created);
+          synced++;
+          continue;
+        }
+
+        if (existing.definitionHash === manifest.definitionHash || existing.state === "running") {
+          continue;
+        }
+
+        const triggerChanged =
+          JSON.stringify(existing.trigger) !== JSON.stringify(manifest.trigger);
+        let nextState = existing.state;
+        let nextRunAt = existing.nextRunAt;
+
+        if (!manifest.enabled) {
+          if (nextState === "active") nextState = "paused";
+        } else if (
+          nextState === "paused" ||
+          nextState === "active" ||
+          (existing.state === "cancelled" && !existing.enabled && manifest.enabled)
+        ) {
+          nextState = "active";
+          if (triggerChanged || !nextRunAt || existing.state !== "active") {
+            nextRunAt = computeInitialNextRunAt(manifest.trigger, now);
+          }
+        }
+        if (nextState === "active" && isExpiredAt(manifest.expiresAt, nowMs)) {
+          nextState = "expired";
+          nextRunAt = null;
+        }
+
+        const updated: ScheduleRule = {
+          ...existing,
+          title: manifest.title,
+          prompt: manifest.prompt,
+          origin: manifest.origin,
+          ...(manifest.dedupeKey ? { dedupeKey: manifest.dedupeKey } : {}),
+          trigger: manifest.trigger,
+          executionPolicy: manifest.executionPolicy,
+          enabled: manifest.enabled,
+          state: nextState,
+          nextRunAt,
+          ...(manifest.sourceSessionId ? { sourceSessionId: manifest.sourceSessionId } : {}),
+          ...(manifest.sourceTaskId ? { sourceTaskId: manifest.sourceTaskId } : {}),
+          chain: {
+            rootRuleId: manifest.rootRuleId,
+            followUpCount: manifest.followUpCount,
+            maxFollowUps: manifest.maxFollowUps,
+          },
+          misfireGraceSeconds: manifest.misfireGraceSeconds,
+          ...(manifest.expiresAt ? { expiresAt: manifest.expiresAt } : {}),
+          ...(manifest.precheck ? { precheck: manifest.precheck } : {}),
+          ...(manifest.stopOnMatch ? { stopOnMatch: true } : {}),
+          definitionHash: manifest.definitionHash,
+          updatedAt: nowIso,
+        };
+        if (!manifest.dedupeKey) delete updated.dedupeKey;
+        if (!manifest.expiresAt) delete updated.expiresAt;
+        if (!manifest.precheck) delete updated.precheck;
+        if (!manifest.stopOnMatch) delete updated.stopOnMatch;
+
+        this.store.updateScheduleRule(updated);
+        synced++;
+      }
+
+      for (const existing of this.store.listScheduleRules()) {
+        if (
+          existing.definitionHash &&
+          !diskMap.has(existing.id) &&
+          !errorIds.has(existing.id) &&
+          existing.state !== "running" &&
+          existing.state !== "cancelled" &&
+          existing.state !== "completed" &&
+          existing.state !== "expired"
+        ) {
+          this.store.updateScheduleRule({
+            ...existing,
+            enabled: false,
+            state: "cancelled",
+            nextRunAt: null,
+            updatedAt: nowIso,
+          });
+          removed++;
+        }
+      }
+    });
+
+    this.lastLoadErrors = loadErrors;
+    if ((synced > 0 || removed > 0) && !options?.silent) {
+      this.armNextTimer();
+      void this.syncNative();
+    }
+    return { synced, removed, errors: loadErrors };
+  }
+
+  private persistRuleToDiskInTx(
+    rule: ScheduleRule,
+    options?: { precheckScript?: string },
+  ): ScheduleRule {
+    const schedulesDir = this.options.schedulesDir;
+    if (!schedulesDir) return rule;
+    const { definitionHash } = writeScheduleRuleFiles(schedulesDir, rule, options);
+    return {
+      ...rule,
+      definitionHash,
+    };
+  }
+
+  async testPrecheck(input: {
+    ruleId?: string;
+    precheck?: SchedulePrecheck;
+    precheckScript?: string;
+    title?: string;
+    signal?: AbortSignal;
+  }): Promise<SchedulePrecheckResult> {
+    if (this.closed) {
+      throw new ScheduleError({
+        stage: "schedule.precheck.test",
+        code: "ERR_SCHEDULE_CLOSED",
+        reason: "ScheduleEngine is closed",
+      });
+    }
+    if (input.ruleId) {
+      this.syncFromDisk();
+      const rule = this.store.getScheduleRule(input.ruleId);
+      if (!rule) {
+        throw new ScheduleError({
+          stage: "schedule.precheck.test",
+          code: "ERR_SCHEDULE_NOT_FOUND",
+          reason: `Schedule rule "${input.ruleId}" was not found`,
+        });
+      }
+      const precheck = input.precheck
+        ? normalizePrecheckConfig(input.precheck, "schedule.precheck.test")
+        : rule.precheck;
+      if (!precheck) {
+        throw new ScheduleError({
+          stage: "schedule.precheck.test",
+          code: "ERR_PRECHECK_NOT_CONFIGURED",
+          reason: `Schedule rule "${input.ruleId}" does not configure a precheck`,
+        });
+      }
+      if (input.precheckScript !== undefined && this.options.schedulesDir) {
+        const ruleDir = path.join(this.options.schedulesDir, rule.id);
+        return this.runTemporaryPrecheck({
+          baseDir: this.options.schedulesDir,
+          ruleId: rule.id,
+          title: input.title ?? rule.title,
+          precheck,
+          script: input.precheckScript,
+          lastCheckedAt: rule.precheckState?.lastCheckedAt,
+          lastTriggeredAt: rule.precheckState?.lastTriggeredAt,
+          signal: input.signal,
+        });
+      }
+      const ruleDir = this.options.schedulesDir
+        ? path.join(this.options.schedulesDir, rule.id)
+        : "";
+      return runSchedulePrecheck({
+        ruleId: rule.id,
+        title: input.title ?? rule.title,
+        ruleDir,
+        precheck,
+        triggerReason: "manual_now",
+        dryRun: true,
+        now: this.now(),
+        lastCheckedAt: rule.precheckState?.lastCheckedAt,
+        lastTriggeredAt: rule.precheckState?.lastTriggeredAt,
+        runner: this.options.precheckRunner,
+        redactSecrets: this.options.redactSecrets,
+        signal: input.signal,
+      });
+    }
+
+    if (!input.precheck || input.precheckScript === undefined) {
+      throw new ScheduleError({
+        stage: "schedule.precheck.test",
+        code: "ERR_INVALID_ARGUMENT",
+        reason: "Supply either ruleId or both precheck and precheckScript",
+      });
+    }
+    const normalized = normalizePrecheckConfig(input.precheck, "schedule.precheck.test");
+    return this.runTemporaryPrecheck({
+      baseDir: this.options.schedulesDir,
+      ruleId: "dryrun",
+      title: input.title ?? "Precheck dry-run",
+      precheck: normalized,
+      script: input.precheckScript,
+      signal: input.signal,
+    });
+  }
+
+  private async runTemporaryPrecheck(input: {
+    baseDir?: string;
+    ruleId: string;
+    title: string;
+    precheck: SchedulePrecheck;
+    script: string;
+    lastCheckedAt?: string;
+    lastTriggeredAt?: string;
+    signal?: AbortSignal;
+  }): Promise<SchedulePrecheckResult> {
+    const tempRoot = input.baseDir
+      ? path.join(input.baseDir, `.dryrun-${randomUUID()}`)
+      : mkdtempSync(path.join(tmpdir(), "looi-precheck-"));
+    try {
+      const targetScript = resolvePrecheckEntryPath(
+        tempRoot,
+        input.precheck.entry,
+        "schedule.precheck.test",
+      );
+      mkdirSync(path.dirname(targetScript), { recursive: true });
+      writeFileSync(targetScript, input.script, "utf8");
+      return await runSchedulePrecheck({
+        ruleId: input.ruleId,
+        title: input.title,
+        ruleDir: tempRoot,
+        precheck: input.precheck,
+        triggerReason: "manual_now",
+        dryRun: true,
+        now: this.now(),
+        lastCheckedAt: input.lastCheckedAt,
+        lastTriggeredAt: input.lastTriggeredAt,
+        runner: this.options.precheckRunner,
+        redactSecrets: this.options.redactSecrets,
+        signal: input.signal,
+      });
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }
+
+  private expireOrEvictInferredRuleInTx(rule: ScheduleRule, nowIso: string): void {
+    this.store.updateScheduleRule({
+      ...rule,
+      state: "expired",
+      nextRunAt: null,
+      updatedAt: nowIso,
+    });
+    if (this.options.schedulesDir) {
+      try {
+        removeScheduleRuleDir(this.options.schedulesDir, rule.id);
+      } catch {
+        // ignore missing directory
+      }
+    }
   }
 
   private evictExcessInferredRules(maxActive: number, now: Date): void {
@@ -507,12 +906,7 @@ export class ScheduleEngine {
     const surviving: ScheduleRule[] = [];
     for (const candidate of activeInferred) {
       if (isExpiredAt(candidate.expiresAt, nowMs)) {
-        this.store.updateScheduleRule({
-          ...candidate,
-          state: "expired",
-          nextRunAt: null,
-          updatedAt: nowIso,
-        });
+        this.expireOrEvictInferredRuleInTx(candidate, nowIso);
       } else {
         surviving.push(candidate);
       }
@@ -521,12 +915,7 @@ export class ScheduleEngine {
     const limit = Math.max(1, maxActive);
     while (surviving.length >= limit) {
       const oldest = surviving.shift()!;
-      this.store.updateScheduleRule({
-        ...oldest,
-        state: "expired",
-        nextRunAt: null,
-        updatedAt: nowIso,
-      });
+      this.expireOrEvictInferredRuleInTx(oldest, nowIso);
     }
   }
 
@@ -538,6 +927,19 @@ export class ScheduleEngine {
         stage: "schedule.create",
         code: "ERR_INVALID_RULE",
         reason: "Schedule rule title and prompt are required",
+      });
+    }
+
+    const customId =
+      input.id !== undefined ? normalizeRuleId(input.id, "schedule.create") : undefined;
+    const precheck = input.precheck
+      ? normalizePrecheckConfig(input.precheck, "schedule.create")
+      : undefined;
+    if (input.precheckScript !== undefined && !precheck) {
+      throw new ScheduleError({
+        stage: "schedule.create",
+        code: "ERR_INVALID_PRECHECK",
+        reason: "precheckScript requires precheck configuration",
       });
     }
 
@@ -568,6 +970,7 @@ export class ScheduleEngine {
       (origin === "agent_inferred"
         ? new Date(now.getTime() + DEFAULT_INFERRED_EXPIRES_MS).toISOString()
         : undefined);
+    const stopOnMatch = input.stopOnMatch === true ? true : undefined;
 
     const outcome = this.store.inTransaction(() => {
       if (dedupeKey && state === "active") {
@@ -577,31 +980,46 @@ export class ScheduleEngine {
           dedupeKey,
         );
         if (existing) {
-          const updated: ScheduleRule = {
-            ...existing,
-            title,
-            prompt,
-            trigger,
-            nextRunAt,
-            misfireGraceSeconds,
-            ...(expiresAt !== undefined ? { expiresAt } : {}),
-            ...(input.sourceSessionId !== undefined
-              ? { sourceSessionId: input.sourceSessionId }
-              : {}),
-            ...(input.sourceTaskId !== undefined ? { sourceTaskId: input.sourceTaskId } : {}),
-            updatedAt: nowIso,
-          };
+          const updated: ScheduleRule = this.persistRuleToDiskInTx(
+            {
+              ...existing,
+              title,
+              prompt,
+              trigger,
+              nextRunAt,
+              misfireGraceSeconds,
+              ...(expiresAt !== undefined ? { expiresAt } : {}),
+              ...(input.sourceSessionId !== undefined
+                ? { sourceSessionId: input.sourceSessionId }
+                : {}),
+              ...(input.sourceTaskId !== undefined ? { sourceTaskId: input.sourceTaskId } : {}),
+              ...(precheck !== undefined ? { precheck } : {}),
+              ...(stopOnMatch !== undefined ? { stopOnMatch } : {}),
+              updatedAt: nowIso,
+            },
+            input.precheckScript !== undefined
+              ? { precheckScript: input.precheckScript }
+              : undefined,
+          );
           this.store.updateScheduleRule(updated);
           return { rule: updated, merged: true };
         }
+      }
+
+      if (customId && this.store.getScheduleRule(customId)) {
+        throw new ScheduleError({
+          stage: "schedule.create",
+          code: "ERR_SCHEDULE_RULE_EXISTS",
+          reason: `Schedule rule "${customId}" already exists`,
+        });
       }
 
       if (origin === "agent_inferred" && state === "active") {
         this.evictExcessInferredRules(settings.maxActiveInferredRules, now);
       }
 
-      const id = `srule_${randomUUID()}`;
-      const rule: ScheduleRule = {
+      const id = customId ?? `srule_${randomUUID()}`;
+      const baseRule: ScheduleRule = {
         id,
         title,
         prompt,
@@ -621,9 +1039,17 @@ export class ScheduleEngine {
         },
         misfireGraceSeconds,
         ...(expiresAt ? { expiresAt } : {}),
+        ...(precheck ? { precheck } : {}),
+        ...(stopOnMatch ? { stopOnMatch: true } : {}),
         createdAt: nowIso,
         updatedAt: nowIso,
       };
+      const rule = this.persistRuleToDiskInTx(
+        baseRule,
+        input.precheckScript !== undefined
+          ? { precheckScript: input.precheckScript }
+          : undefined,
+      );
       this.store.insertScheduleRule(rule);
       return { rule, merged: false };
     });
@@ -681,6 +1107,20 @@ export class ScheduleEngine {
           : patch.expiresAt !== undefined
             ? normalizeOptionalTimestamp(patch.expiresAt, "schedule.update")
             : current.expiresAt;
+      const precheck =
+        patch.precheck === null
+          ? undefined
+          : patch.precheck !== undefined
+            ? normalizePrecheckConfig(patch.precheck, "schedule.update")
+            : current.precheck;
+      if (patch.precheckScript !== undefined && !precheck) {
+        throw new ScheduleError({
+          stage: "schedule.update",
+          code: "ERR_INVALID_PRECHECK",
+          reason: "precheckScript requires precheck configuration",
+        });
+      }
+      const stopOnMatch = patch.stopOnMatch ?? current.stopOnMatch;
 
       let nextState = current.state;
       let nextRunAt = current.nextRunAt;
@@ -709,7 +1149,7 @@ export class ScheduleEngine {
         }
       }
 
-      const next: ScheduleRule = {
+      const nextBase: ScheduleRule = {
         ...current,
         title: patch.title !== undefined ? patch.title.trim() || current.title : current.title,
         prompt: patch.prompt !== undefined ? patch.prompt.trim() || current.prompt : current.prompt,
@@ -720,6 +1160,8 @@ export class ScheduleEngine {
         nextRunAt,
         ...(dedupeKey ? { dedupeKey } : {}),
         ...(expiresAt ? { expiresAt } : {}),
+        ...(precheck ? { precheck } : {}),
+        ...(stopOnMatch ? { stopOnMatch: true } : {}),
         misfireGraceSeconds: patch.misfireGraceSeconds ?? current.misfireGraceSeconds,
         chain: {
           ...current.chain,
@@ -727,9 +1169,17 @@ export class ScheduleEngine {
         },
         updatedAt: nowIso,
       };
-      if (!dedupeKey) delete next.dedupeKey;
-      if (!expiresAt) delete next.expiresAt;
+      if (!dedupeKey) delete nextBase.dedupeKey;
+      if (!expiresAt) delete nextBase.expiresAt;
+      if (!precheck) delete nextBase.precheck;
+      if (!stopOnMatch) delete nextBase.stopOnMatch;
 
+      const next = this.persistRuleToDiskInTx(
+        nextBase,
+        patch.precheckScript !== undefined
+          ? { precheckScript: patch.precheckScript }
+          : undefined,
+      );
       this.store.updateScheduleRule(next);
       return next;
     });
@@ -786,13 +1236,13 @@ export class ScheduleEngine {
         nextState = "active";
       }
 
-      const next: ScheduleRule = {
+      const next = this.persistRuleToDiskInTx({
         ...current,
         enabled,
         state: nextState,
         nextRunAt,
         updatedAt: nowIso,
-      };
+      });
       this.store.updateScheduleRule(next);
       return next;
     });
@@ -807,6 +1257,7 @@ export class ScheduleEngine {
     const nowIso = this.now().toISOString();
     let activeTaskIdToCancel: string | undefined;
     let activeRunPromise: Promise<ScheduleRunRecord> | undefined;
+    let activePrecheckPromise: Promise<SchedulePrecheckResult> | undefined;
 
     let updated = this.store.inTransaction(() => {
       const current = this.store.getScheduleRule(id);
@@ -816,6 +1267,16 @@ export class ScheduleEngine {
           code: "ERR_SCHEDULE_NOT_FOUND",
           reason: `Schedule rule "${id}" was not found`,
         });
+      }
+      if (this.activePrecheck?.ruleId === id) {
+        activePrecheckPromise = this.activePrecheck.promise;
+        this.activePrecheck.abortController.abort(
+          new ScheduleError({
+            stage: "schedule.cancel",
+            code: "ERR_AGENT_CANCELLED",
+            reason: "Schedule rule cancelled",
+          }),
+        );
       }
       if (this.activeRun?.ruleId === id) {
         activeTaskIdToCancel = this.activeRun.taskId;
@@ -828,17 +1289,21 @@ export class ScheduleEngine {
           }),
         );
       }
-      const next: ScheduleRule = {
+      const next = this.persistRuleToDiskInTx({
         ...current,
         enabled: false,
         state: "cancelled",
         nextRunAt: null,
         updatedAt: nowIso,
-      };
+      });
       this.store.updateScheduleRule(next);
       return next;
     });
 
+    if (activePrecheckPromise) {
+      await activePrecheckPromise.catch(() => {});
+      updated = this.store.getScheduleRule(id) ?? updated;
+    }
     if (activeTaskIdToCancel) {
       await this.options.getExecutor()?.cancel(activeTaskIdToCancel).catch(() => {});
     }
@@ -854,6 +1319,16 @@ export class ScheduleEngine {
   }
 
   async deleteRule(id: string): Promise<boolean> {
+    if (this.activePrecheck?.ruleId === id) {
+      this.activePrecheck.abortController.abort(
+        new ScheduleError({
+          stage: "schedule.delete",
+          code: "ERR_AGENT_CANCELLED",
+          reason: "Schedule rule deleted",
+        }),
+      );
+      await this.activePrecheck.promise.catch(() => {});
+    }
     if (this.activeRun?.ruleId === id) {
       const taskId = this.activeRun.taskId;
       this.activeRun.abortController.abort(
@@ -867,6 +1342,13 @@ export class ScheduleEngine {
       await this.activeRun?.promise.catch(() => {});
     }
     const deleted = this.store.deleteScheduleRule(id);
+    if (this.options.schedulesDir) {
+      try {
+        removeScheduleRuleDir(this.options.schedulesDir, id);
+      } catch {
+        // ignore invalid legacy id or already-removed directory
+      }
+    }
     if (deleted) {
       await this.nativePort?.cancelAlarm(id);
       this.emitActivity({ kind: "rule_deleted", ruleId: id });
@@ -874,6 +1356,290 @@ export class ScheduleEngine {
       void this.syncNative();
     }
     return deleted;
+  }
+
+  private async notifyPrecheckRunSettled(
+    run: ScheduleRunRecord,
+    rule: ScheduleRule,
+    at: Date,
+  ): Promise<void> {
+    this.emitActivity({
+      kind: "run_settled",
+      ruleId: rule.id,
+      runId: run.id,
+    });
+    try {
+      await this.options.onRunSettled?.({
+        run,
+        rule,
+        isQuietHours: isWithinQuietHours(at, this.getSettings()),
+        foregroundActive: this.foregroundActive,
+      });
+    } catch {
+      // do not fail settlement on delivery observer errors
+    }
+  }
+
+  private async releaseIosGrace(): Promise<void> {
+    if (this.iosGraceHandle && this.nativePort) {
+      const handle = this.iosGraceHandle;
+      this.iosGraceHandle = undefined;
+      await Promise.resolve(this.nativePort.endIosBackgroundGrace(handle)).catch(() => {});
+    }
+  }
+
+  private async ensureIosGrace(ruleId: string): Promise<void> {
+    if (!this.foregroundActive && this.nativePort && !this.iosGraceHandle) {
+      this.iosGraceHandle = await Promise.resolve(
+        this.nativePort.beginIosBackgroundGrace(`looi.sched.${ruleId}`),
+      ).catch(() => null);
+    }
+  }
+
+  private advanceRuleNextRun(
+    rule: ScheduleRule,
+    refTime: Date,
+    triggerReason: ScheduleRunTriggerReason,
+  ): { nextState: ScheduleRuleState; nextRunAt: string | null } {
+    if (triggerReason === "manual_now") {
+      return { nextState: rule.state, nextRunAt: rule.nextRunAt };
+    }
+    if (rule.trigger.kind === "once") {
+      return {
+        nextState: rule.enabled ? "completed" : "paused",
+        nextRunAt: null,
+      };
+    }
+    if (!rule.enabled) {
+      return {
+        nextState: "paused",
+        nextRunAt: computeNextRecurringRunAt(rule.trigger, refTime),
+      };
+    }
+    const nextRunAt = computeNextRecurringRunAt(rule.trigger, refTime);
+    const expiresAtMs = rule.expiresAt ? Date.parse(rule.expiresAt) : NaN;
+    if (nextRunAt && Number.isFinite(expiresAtMs) && Date.parse(nextRunAt) > expiresAtMs) {
+      return { nextState: "expired", nextRunAt: null };
+    }
+    return { nextState: "active", nextRunAt };
+  }
+
+  private async executePrecheckGate(
+    rule: ScheduleRule,
+    triggerReason: ScheduleRunTriggerReason,
+  ): Promise<
+    | { action: "matched"; rule: ScheduleRule; precheckMeta: SchedulePrecheckRunMeta }
+    | { action: "settled"; run?: ScheduleRunRecord }
+    | { action: "cancelled" }
+  > {
+    const precheck = rule.precheck!;
+    const ruleDir = this.options.schedulesDir
+      ? path.join(this.options.schedulesDir, rule.id)
+      : "";
+    const abortController = new AbortController();
+    const scheduledFor = rule.nextRunAt ?? this.now().toISOString();
+    const startedAt = this.now().toISOString();
+
+    await this.ensureIosGrace(rule.id);
+    const promise = runSchedulePrecheck({
+      ruleId: rule.id,
+      title: rule.title,
+      ruleDir,
+      precheck,
+      triggerReason,
+      dryRun: false,
+      now: this.now(),
+      lastCheckedAt: rule.precheckState?.lastCheckedAt,
+      lastTriggeredAt: rule.precheckState?.lastTriggeredAt,
+      runner: this.options.precheckRunner,
+      redactSecrets: this.options.redactSecrets,
+      signal: abortController.signal,
+    });
+    this.activePrecheck = { ruleId: rule.id, abortController, promise };
+
+    let result: SchedulePrecheckResult;
+    try {
+      result = await promise;
+    } finally {
+      if (this.activePrecheck?.promise === promise) {
+        this.activePrecheck = undefined;
+      }
+    }
+
+    const checkedAt = this.now();
+    const checkedAtIso = checkedAt.toISOString();
+    const fresh = this.store.getScheduleRule(rule.id);
+    if (
+      !fresh ||
+      fresh.state === "cancelled" ||
+      (!fresh.enabled && triggerReason !== "manual_now")
+    ) {
+      await this.releaseIosGrace();
+      return { action: "cancelled" };
+    }
+
+    if (result.outcome === "matched") {
+      const prev = fresh.precheckState;
+      const nextPrecheckState: SchedulePrecheckRuntimeState = {
+        lastCheckedAt: checkedAtIso,
+        lastTriggeredAt: checkedAtIso,
+        lastOutcome: "matched",
+        ...(result.summary !== undefined
+          ? { lastSummary: result.summary }
+          : prev?.lastSummary !== undefined
+            ? { lastSummary: prev.lastSummary }
+            : {}),
+        consecutiveUnmatched: 0,
+        consecutiveErrors: 0,
+      };
+      const updatedRule = this.store.inTransaction(() => {
+        const latest = this.store.getScheduleRule(rule.id) ?? fresh;
+        const updated: ScheduleRule = {
+          ...latest,
+          precheckState: nextPrecheckState,
+          updatedAt: checkedAtIso,
+        };
+        this.store.updateScheduleRule(updated);
+        return updated;
+      });
+      return {
+        action: "matched",
+        rule: updatedRule,
+        precheckMeta: {
+          outcome: "matched",
+          entry: result.entry,
+          runtime: result.runtime,
+          durationMs: result.durationMs,
+          ...(result.summary !== undefined ? { summary: result.summary } : {}),
+          ...(result.context !== undefined ? { context: result.context } : {}),
+        },
+      };
+    }
+
+    await this.releaseIosGrace();
+
+    if (result.outcome === "unmatched") {
+      const writeRun = triggerReason === "manual_now" || fresh.trigger.kind === "once";
+      const settled = this.store.inTransaction(() => {
+        const latest = this.store.getScheduleRule(rule.id) ?? fresh;
+        const prev = latest.precheckState;
+        const nextPrecheckState: SchedulePrecheckRuntimeState = {
+          lastCheckedAt: checkedAtIso,
+          ...(prev?.lastTriggeredAt ? { lastTriggeredAt: prev.lastTriggeredAt } : {}),
+          lastOutcome: "unmatched",
+          ...(result.summary !== undefined
+            ? { lastSummary: result.summary }
+            : prev?.lastSummary !== undefined
+              ? { lastSummary: prev.lastSummary }
+              : {}),
+          consecutiveUnmatched: (prev?.consecutiveUnmatched ?? 0) + 1,
+          consecutiveErrors: 0,
+        };
+        const { nextState, nextRunAt } = this.advanceRuleNextRun(latest, checkedAt, triggerReason);
+
+        let run: ScheduleRunRecord | undefined;
+        if (writeRun) {
+          run = {
+            id: `srun_${randomUUID()}`,
+            ruleId: latest.id,
+            ruleTitle: latest.title,
+            triggerReason,
+            scheduledFor,
+            startedAt,
+            finishedAt: checkedAtIso,
+            status: "precheck_unmatched",
+            sideEffectDispatched: false,
+            importance: "silent",
+            summary: result.summary ?? "Precheck condition not met",
+            precheck: {
+              outcome: "unmatched",
+              entry: result.entry,
+              runtime: result.runtime,
+              durationMs: result.durationMs,
+              ...(result.summary !== undefined ? { summary: result.summary } : {}),
+            },
+          };
+          this.store.insertScheduleRun(run);
+        }
+
+        const updatedRule: ScheduleRule = {
+          ...latest,
+          state: nextState,
+          nextRunAt,
+          precheckState: nextPrecheckState,
+          ...(run ? { lastRunAt: checkedAtIso, lastRunId: run.id } : {}),
+          updatedAt: checkedAtIso,
+        };
+        this.store.updateScheduleRule(updatedRule);
+        return { run, updatedRule };
+      });
+
+      if (settled.run) {
+        await this.notifyPrecheckRunSettled(settled.run, settled.updatedRule, checkedAt);
+      } else {
+        this.emitActivity({ kind: "rule_updated", ruleId: settled.updatedRule.id });
+      }
+      return { action: "settled", run: settled.run };
+    }
+
+    // result.outcome === "error"
+    const settled = this.store.inTransaction(() => {
+      const latest = this.store.getScheduleRule(rule.id) ?? fresh;
+      const prev = latest.precheckState;
+      const consecutiveErrors = (prev?.consecutiveErrors ?? 0) + 1;
+      const importance: ScheduleImportance =
+        triggerReason === "manual_now" ||
+        latest.trigger.kind === "once" ||
+        (consecutiveErrors >= 3 && consecutiveErrors % 3 === 0)
+          ? "notify"
+          : "silent";
+      const summary = truncateSummary(result.error.reason);
+      const nextPrecheckState: SchedulePrecheckRuntimeState = {
+        lastCheckedAt: checkedAtIso,
+        ...(prev?.lastTriggeredAt ? { lastTriggeredAt: prev.lastTriggeredAt } : {}),
+        lastOutcome: "error",
+        lastSummary: summary,
+        consecutiveUnmatched: 0,
+        consecutiveErrors,
+        lastError: result.error,
+      };
+      const { nextState, nextRunAt } = this.advanceRuleNextRun(latest, checkedAt, triggerReason);
+      const run: ScheduleRunRecord = {
+        id: `srun_${randomUUID()}`,
+        ruleId: latest.id,
+        ruleTitle: latest.title,
+        triggerReason,
+        scheduledFor,
+        startedAt,
+        finishedAt: checkedAtIso,
+        status: "failed",
+        sideEffectDispatched: false,
+        importance,
+        summary,
+        error: result.error,
+        precheck: {
+          outcome: "error",
+          entry: result.entry,
+          runtime: result.runtime,
+          durationMs: result.durationMs,
+        },
+      };
+      this.store.insertScheduleRun(run);
+      const updatedRule: ScheduleRule = {
+        ...latest,
+        state: nextState,
+        nextRunAt,
+        lastRunAt: checkedAtIso,
+        lastRunId: run.id,
+        precheckState: nextPrecheckState,
+        updatedAt: checkedAtIso,
+      };
+      this.store.updateScheduleRule(updatedRule);
+      return { run, updatedRule };
+    });
+
+    await this.notifyPrecheckRunSettled(settled.run, settled.updatedRule, checkedAt);
+    return { action: "settled", run: settled.run };
   }
 
   async runNow(id: string): Promise<ScheduleRunRecord> {
@@ -884,6 +1650,7 @@ export class ScheduleEngine {
         reason: "ScheduleEngine is closed",
       });
     }
+    this.syncFromDisk();
     const rule = this.store.getScheduleRule(id);
     if (!rule) {
       throw new ScheduleError({
@@ -899,27 +1666,50 @@ export class ScheduleEngine {
         reason: `Schedule rule "${id}" already has an active run`,
       });
     }
-    if (this.activeRun) {
+    if (this.activeRun || this.activePrecheck) {
       throw new ScheduleError({
         stage: "schedule.run_now",
         code: "ERR_AGENT_LANE_BUSY",
         reason: "Schedule execution lane is currently busy",
       });
     }
+
+    let targetRule = rule;
+    let precheckMeta: SchedulePrecheckRunMeta | undefined;
+    if (rule.precheck) {
+      const gate = await this.executePrecheckGate(rule, "manual_now");
+      if (gate.action === "cancelled") {
+        throw new ScheduleError({
+          stage: "schedule.run_now",
+          code: "ERR_AGENT_CANCELLED",
+          reason: `Schedule rule "${id}" was cancelled during precheck`,
+        });
+      }
+      if (gate.action === "settled") {
+        this.armNextTimer();
+        await this.syncNative();
+        return gate.run!;
+      }
+      targetRule = gate.rule;
+      precheckMeta = gate.precheckMeta;
+    }
+
     const executor = this.options.getExecutor();
     if (!executor) {
+      await this.releaseIosGrace();
       throw new ScheduleError({
         stage: "schedule.run_now",
         code: "ERR_EXECUTOR_UNAVAILABLE",
         reason: "No agent executor is configured",
       });
     }
-    const run = await this.claimAndExecute(rule, "manual_now", executor);
+    const run = await this.claimAndExecute(targetRule, "manual_now", executor, precheckMeta);
     if (!run) {
+      await this.releaseIosGrace();
       throw new ScheduleError({
         stage: "schedule.run_now",
         code: "ERR_SCHEDULE_CLAIM_FAILED",
-        reason: `Schedule rule "${id}" could not be claimed in state "${rule.state}"`,
+        reason: `Schedule rule "${id}" could not be claimed in state "${targetRule.state}"`,
       });
     }
     this.armNextTimer();
@@ -952,11 +1742,10 @@ export class ScheduleEngine {
         }
         do {
           this.pendingReconcile = false;
+          this.syncFromDisk({ silent: true });
           this.processExpiredAndMissedRules();
-          const executor = this.options.getExecutor();
-          if (!executor) break;
 
-          while (!this.closed && !this.activeRun) {
+          while (!this.closed && !this.activeRun && !this.activePrecheck) {
             const now = this.now();
             const nowIso = now.toISOString();
             const nextDue = this.findNextWithinGraceDueRule(now);
@@ -965,8 +1754,30 @@ export class ScheduleEngine {
             const lagMs = now.getTime() - Date.parse(nextDue.nextRunAt!);
             const reason: ScheduleRunTriggerReason =
               lagMs > this.misfireLagThresholdMs ? "misfire_catchup" : "scheduled";
-            const run = await this.claimAndExecute(nextDue, reason, executor);
+
+            let targetRule = nextDue;
+            let precheckMeta: SchedulePrecheckRunMeta | undefined;
+            if (nextDue.precheck) {
+              const gate = await this.executePrecheckGate(nextDue, reason);
+              if (gate.action === "cancelled") continue;
+              if (gate.action === "settled") {
+                if (gate.run) settledRuns.push(gate.run);
+                this.skippedBackoffUntilMs = 0;
+                continue;
+              }
+              targetRule = gate.rule;
+              precheckMeta = gate.precheckMeta;
+            }
+
+            const executor = this.options.getExecutor();
+            if (!executor) {
+              await this.releaseIosGrace();
+              break;
+            }
+
+            const run = await this.claimAndExecute(targetRule, reason, executor, precheckMeta);
             if (!run) {
+              await this.releaseIosGrace();
               // Avoid spinning if claim was skipped due to concurrent mutation or busy lane.
               if (nowIso === this.now().toISOString()) break;
               continue;
@@ -993,6 +1804,7 @@ export class ScheduleEngine {
         await this.syncNative();
         resolveRun(settledRuns);
       } catch (error) {
+        await this.releaseIosGrace();
         if (this.reconcilingPromise === promise) {
           this.reconcilingPromise = undefined;
         }
@@ -1086,6 +1898,7 @@ export class ScheduleEngine {
     rule: ScheduleRule,
     triggerReason: ScheduleRunTriggerReason,
     executor: ScheduleEngineExecutor,
+    precheckMeta?: SchedulePrecheckRunMeta,
   ): Promise<ScheduleRunRecord | undefined> {
     const now = this.now();
     const nowIso = now.toISOString();
@@ -1104,6 +1917,7 @@ export class ScheduleEngine {
       startedAt: nowIso,
       status: "running",
       sideEffectDispatched: false,
+      ...(precheckMeta ? { precheck: precheckMeta } : {}),
     };
 
     const allowedStates: readonly ScheduleRuleState[] =
@@ -1131,6 +1945,7 @@ export class ScheduleEngine {
       initialRun,
       executor,
       abortController.signal,
+      precheckMeta,
     );
     this.activeRun = {
       ruleId: rule.id,
@@ -1141,22 +1956,14 @@ export class ScheduleEngine {
     };
 
     try {
-      if (!this.foregroundActive && this.nativePort && !this.iosGraceHandle) {
-        this.iosGraceHandle = await Promise.resolve(
-          this.nativePort.beginIosBackgroundGrace(`looi.sched.${rule.id}`),
-        ).catch(() => null);
-      }
+      await this.ensureIosGrace(rule.id);
       void this.syncNative().catch(() => {});
       return await runPromise;
     } finally {
       if (this.activeRun?.runId === runId) {
         this.activeRun = undefined;
       }
-      if (this.iosGraceHandle && this.nativePort) {
-        const handle = this.iosGraceHandle;
-        this.iosGraceHandle = undefined;
-        await Promise.resolve(this.nativePort.endIosBackgroundGrace(handle)).catch(() => {});
-      }
+      await this.releaseIosGrace();
     }
   }
 
@@ -1201,10 +2008,18 @@ export class ScheduleEngine {
     initialRun: ScheduleRunRecord,
     executor: ScheduleEngineExecutor,
     signal: AbortSignal,
+    precheckMeta?: SchedulePrecheckRunMeta,
   ): Promise<ScheduleRunRecord> {
     let capturedReport: ScheduleReportInput | undefined;
     let execResult: AgentRunResult | undefined;
     let execError: unknown;
+
+    const ruleDir = this.options.schedulesDir
+      ? path.join(this.options.schedulesDir, rule.id)
+      : "";
+    const effectivePrompt = precheckMeta
+      ? `${buildPrecheckPromptSection(ruleDir, precheckMeta)}\n\n${rule.prompt}`
+      : rule.prompt;
 
     const reportTool = this.createScheduleReportTool((report) => {
       capturedReport = report;
@@ -1223,7 +2038,7 @@ export class ScheduleEngine {
         sessionId: initialRun.sessionId,
       },
       {
-        "langfuse.observation.input": rule.prompt,
+        "langfuse.observation.input": effectivePrompt,
         "langfuse.observation.metadata.ruleId": rule.id,
         "langfuse.observation.metadata.runId": initialRun.id,
         "langfuse.observation.metadata.executionPolicy": rule.executionPolicy,
@@ -1232,7 +2047,7 @@ export class ScheduleEngine {
     );
 
     try {
-      execResult = await executor.run(rule.prompt, {
+      execResult = await executor.run(effectivePrompt, {
         taskId: initialRun.taskId,
         sessionId: initialRun.sessionId,
         lane: "schedule",
@@ -1484,6 +2299,13 @@ export class ScheduleEngine {
       } else if (freshRule.trigger.kind === "once") {
         nextState = freshRule.enabled ? "completed" : "paused";
         nextRunAt = null;
+      } else if (
+        freshRule.stopOnMatch === true &&
+        status === "succeeded" &&
+        !followUpRuleId
+      ) {
+        nextState = freshRule.enabled ? "completed" : "paused";
+        nextRunAt = null;
       } else if (!freshRule.enabled) {
         nextState = "paused";
         nextRunAt = computeNextRecurringRunAt(freshRule.trigger, input.settledAt);
@@ -1567,7 +2389,7 @@ export class ScheduleEngine {
     }
 
     const childId = `srule_${randomUUID()}`;
-    const childRule: ScheduleRule = {
+    const childRule = this.persistRuleToDiskInTx({
       id: childId,
       title: parentRule.title,
       prompt,
@@ -1591,7 +2413,7 @@ export class ScheduleEngine {
       expiresAt,
       createdAt: nowIso,
       updatedAt: nowIso,
-    };
+    });
     this.store.insertScheduleRule(childRule);
     return childRule.id;
   }
@@ -1676,20 +2498,17 @@ export class ScheduleEngine {
   async setForegroundActive(active: boolean): Promise<void> {
     this.foregroundActive = active;
     if (!active) {
-      if (this.activeRun && this.nativePort && !this.iosGraceHandle) {
+      if ((this.activeRun || this.activePrecheck) && this.nativePort && !this.iosGraceHandle) {
+        const ruleId = this.activeRun?.ruleId ?? this.activePrecheck!.ruleId;
         this.iosGraceHandle = await this.nativePort.beginIosBackgroundGrace(
-          `looi.sched.${this.activeRun.ruleId}`,
+          `looi.sched.${ruleId}`,
         );
       }
       await this.syncNative();
       return;
     }
 
-    if (this.iosGraceHandle && this.nativePort) {
-      const handle = this.iosGraceHandle;
-      this.iosGraceHandle = undefined;
-      await Promise.resolve(this.nativePort.endIosBackgroundGrace(handle)).catch(() => {});
-    }
+    await this.releaseIosGrace();
     await this.reconcileDueRules();
   }
 
@@ -1710,6 +2529,15 @@ export class ScheduleEngine {
       } else if (event.kind === "alarm_fired") {
         shouldReconcile = true;
       } else if (event.kind === "ios_grace_expiring") {
+        if (this.activePrecheck && !this.foregroundActive) {
+          this.activePrecheck.abortController.abort(
+            new ScheduleError({
+              stage: "schedule.ios_grace",
+              code: "ERR_AGENT_CANCELLED",
+              reason: "iOS background grace window expired",
+            }),
+          );
+        }
         if (this.activeRun && !this.foregroundActive) {
           const taskId = this.activeRun.taskId;
           this.activeRun.abortController.abort(
@@ -1739,6 +2567,17 @@ export class ScheduleEngine {
   }
 
   async cancelActiveRun(): Promise<void> {
+    const runningPrecheck = this.activePrecheck;
+    if (runningPrecheck) {
+      runningPrecheck.abortController.abort(
+        new ScheduleError({
+          stage: "schedule.cancel",
+          code: "ERR_AGENT_CANCELLED",
+          reason: "Scheduled precheck cancelled",
+        }),
+      );
+      await runningPrecheck.promise.catch(() => {});
+    }
     const running = this.activeRun;
     if (!running) return;
     running.abortController.abort(
@@ -1759,11 +2598,7 @@ export class ScheduleEngine {
       this.timer = undefined;
     }
     await this.cancelActiveRun();
-    if (this.iosGraceHandle && this.nativePort) {
-      const handle = this.iosGraceHandle;
-      this.iosGraceHandle = undefined;
-      await Promise.resolve(this.nativePort.endIosBackgroundGrace(handle)).catch(() => {});
-    }
+    await this.releaseIosGrace();
     this.activityListeners.clear();
   }
 }

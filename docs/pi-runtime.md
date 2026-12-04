@@ -1,6 +1,6 @@
 # Pi 运行时与生态接入
 
-Super-LOOI 使用 Pi 1.5.0 的 `createAgentSession()` 创建执行会话。`AgentSession` 管理模型与工具轮次、自动压缩、错误重试、执行中输入及扩展生命周期。App 的 `PiTaskRunner` 将这些事件接入任务记录、执行预算、原生交互与 observation（执行观测）。
+Super-LOOI 使用 Pi 1.8.0 的 `createAgentSession()` 创建执行会话。`AgentSession` 管理模型与工具轮次、自动压缩、错误重试、执行中输入及扩展生命周期。App 的 `PiTaskRunner` 将这些事件接入任务记录、执行预算、原生交互与 observation（执行观测）。
 
 ## 资源与工具
 

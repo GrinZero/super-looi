@@ -1,6 +1,4 @@
-use super::{
-    SharedBle, active_shared, characteristic_key_from_uuid, encode_hex,
-};
+use super::{SharedBle, active_shared, characteristic_key_from_uuid, encode_hex};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::{
@@ -72,13 +70,11 @@ fn retrieve_or_cached_peripheral(
         let nsarray_cls = AnyClass::get(c"NSArray")?;
         let id_str = NSString::from_str(target_id);
         let alloc: Allocated<AnyObject> = msg_send![nsuuid_cls, alloc];
-        let uuid_obj: Option<Retained<AnyObject>> =
-            msg_send![alloc, initWithUUIDString: &*id_str];
+        let uuid_obj: Option<Retained<AnyObject>> = msg_send![alloc, initWithUUIDString: &*id_str];
         let uuid_obj = uuid_obj?;
         let canonical_ns: Retained<NSString> = msg_send![&uuid_obj, UUIDString];
         let canonical_id = canonical_ns.to_string();
-        let identifiers: Retained<AnyObject> =
-            msg_send![nsarray_cls, arrayWithObject: &*uuid_obj];
+        let identifiers: Retained<AnyObject> = msg_send![nsarray_cls, arrayWithObject: &*uuid_obj];
         let found: Option<Retained<AnyObject>> =
             msg_send![central, retrievePeripheralsWithIdentifiers: &*identifiers];
         let found = found?;
@@ -620,7 +616,9 @@ fn emergency_stop_on_main() {
             return;
         };
         unsafe {
-            let Some(nsdata_cls) = AnyClass::get(c"NSData") else { return };
+            let Some(nsdata_cls) = AnyClass::get(c"NSData") else {
+                return;
+            };
             let zero_bytes: [u8; 2] = [0x00, 0x00];
             let data: Retained<AnyObject> = msg_send![
                 nsdata_cls,
@@ -689,7 +687,9 @@ fn ensure_manager(mtm: MainThreadMarker, shared: &SharedBle) -> Result<(), Strin
             return;
         }
         unsafe {
-            let Some(center_cls) = AnyClass::get(c"NSNotificationCenter") else { return };
+            let Some(center_cls) = AnyClass::get(c"NSNotificationCenter") else {
+                return;
+            };
             let center: Retained<AnyObject> = msg_send![center_cls, defaultCenter];
             let block = RcBlock::new(move |_note: *mut AnyObject| {
                 emergency_stop_on_main();
@@ -953,10 +953,18 @@ pub(super) fn read(generation: u64, characteristic_uuid: &str) -> Result<(), Str
     on_main(|_mtm| {
         BLE_MANAGER.with(|slot| {
             let borrow = slot.borrow();
-            let Some(mgr) = borrow.as_ref() else { return Err("CoreBluetooth manager not initialized".into()); };
-            if mgr.generation != generation { return Err("Stale BLE generation".into()); }
-            let Some(peripheral) = mgr.active_peripheral.as_ref() else { return Err("No active BLE peripheral".into()); };
-            let Some(ch) = mgr.characteristics.get(key) else { return Err(format!("Characteristic {key} not discovered on peripheral")); };
+            let Some(mgr) = borrow.as_ref() else {
+                return Err("CoreBluetooth manager not initialized".into());
+            };
+            if mgr.generation != generation {
+                return Err("Stale BLE generation".into());
+            }
+            let Some(peripheral) = mgr.active_peripheral.as_ref() else {
+                return Err("No active BLE peripheral".into());
+            };
+            let Some(ch) = mgr.characteristics.get(key) else {
+                return Err(format!("Characteristic {key} not discovered on peripheral"));
+            };
             unsafe {
                 let _: () = msg_send![&**peripheral, readValueForCharacteristic: &**ch];
             }

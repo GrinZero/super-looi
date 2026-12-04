@@ -128,9 +128,7 @@ pub(super) fn format_backend_error(stage: &str, default_code: &str, detail: &str
             .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
             .unwrap_or(rest.len());
         let code = &trimmed[..4 + split_at];
-        let message = trimmed[4 + split_at..]
-            .trim_start_matches(':')
-            .trim();
+        let message = trimmed[4 + split_at..].trim_start_matches(':').trim();
         let reason = if message.is_empty() { code } else { message };
         return format!("[stage={stage} code={code}] {reason}");
     }
@@ -352,7 +350,8 @@ impl Session {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let backend = platform::PlatformSession::open(&id, normalized_facing, clamped_dim, clamped_fps)?;
+        let backend =
+            platform::PlatformSession::open(&id, normalized_facing, clamped_dim, clamped_fps)?;
         let session = Arc::new(Self {
             id: id.clone(),
             facing: normalized_facing.into(),
@@ -452,7 +451,8 @@ impl Session {
         match &self.backend {
             SessionBackend::Platform(p) => p.status(),
             SessionBackend::Sample(st) => {
-                let (w, h) = sample_jpeg::sample_dimensions(st.max_dimension.load(Ordering::Acquire));
+                let (w, h) =
+                    sample_jpeg::sample_dimensions(st.max_dimension.load(Ordering::Acquire));
                 NativeSessionStatus {
                     frames: st.frames.load(Ordering::Acquire),
                     width: w as i32,
@@ -547,7 +547,8 @@ impl Session {
                         let seq = st.frames.load(Ordering::Acquire);
                         let ts = st.captured_at_ms.load(Ordering::Acquire) as i64;
                         let mono_ms = crate::host_monotonic_ms();
-                        let effective_dim = clamped_dim.min(st.max_dimension.load(Ordering::Acquire));
+                        let effective_dim =
+                            clamped_dim.min(st.max_dimension.load(Ordering::Acquire));
                         let (jpeg, width, height) =
                             sample_jpeg::encode_sample_jpeg(&s.facing, effective_dim, seq);
                         let faces = build_sample_faces(&s.facing, seq);
@@ -565,7 +566,9 @@ impl Session {
                     }
                 })
                 .await
-                .map_err(|err| format!("[stage=device_camera.capture code=ERR_DEVICE_CAMERA_TASK_JOIN] {err}"))??;
+                .map_err(|err| {
+                    format!("[stage=device_camera.capture code=ERR_DEVICE_CAMERA_TASK_JOIN] {err}")
+                })??;
 
                 return Ok(DeviceCameraNativeFrame {
                     jpeg: encoded.jpeg,
@@ -616,7 +619,9 @@ impl Session {
                         let seq = st.frames.load(Ordering::Acquire);
                         let ts = st.captured_at_ms.load(Ordering::Acquire) as i64;
                         let mono_ms = crate::host_monotonic_ms();
-                        let (w, h) = sample_jpeg::sample_dimensions(st.max_dimension.load(Ordering::Acquire));
+                        let (w, h) = sample_jpeg::sample_dimensions(
+                            st.max_dimension.load(Ordering::Acquire),
+                        );
                         let faces = build_sample_faces(&s.facing, seq);
                         Ok(FacesOnlyFrame {
                             width: w,
@@ -631,7 +636,11 @@ impl Session {
                     }
                 })
                 .await
-                .map_err(|err| format!("[stage=device_camera.captureFaces code=ERR_DEVICE_CAMERA_TASK_JOIN] {err}"))??;
+                .map_err(|err| {
+                    format!(
+                        "[stage=device_camera.captureFaces code=ERR_DEVICE_CAMERA_TASK_JOIN] {err}"
+                    )
+                })??;
 
                 return Ok(DeviceCameraNativeFacesFrame {
                     width: faces_frame.width,
@@ -678,8 +687,16 @@ impl Session {
             ));
         }
         let s = self.clone();
-        let clamped_dim = if max_dimension > 0 { max_dimension.clamp(64, 1024) } else { 320 };
-        let clamped_quality = if jpeg_quality > 0 { jpeg_quality.clamp(40, 95) } else { 84 };
+        let clamped_dim = if max_dimension > 0 {
+            max_dimension.clamp(64, 1024)
+        } else {
+            320
+        };
+        let clamped_quality = if jpeg_quality > 0 {
+            jpeg_quality.clamp(40, 95)
+        } else {
+            84
+        };
         let cropped = tokio::task::spawn_blocking(move || match &s.backend {
             SessionBackend::Platform(p) => p.crop_jpeg(x, y, width, height, clamped_dim, clamped_quality),
             SessionBackend::Sample(st) => {
@@ -743,7 +760,11 @@ fn validate_portrait_id(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         static NEXT_PORTRAIT_ID: AtomicU64 = AtomicU64::new(1);
         let n = NEXT_PORTRAIT_ID.fetch_add(1, Ordering::Relaxed);
-        return Ok(format!("portrait-{}-{}", crate::host_monotonic_ms() as u64, n));
+        return Ok(format!(
+            "portrait-{}-{}",
+            crate::host_monotonic_ms() as u64,
+            n
+        ));
     }
     if trimmed.len() > 64
         || !trimmed
@@ -1213,7 +1234,8 @@ mod tests {
     async fn reopening_same_session_id_after_background_preserves_registry_across_late_drop() {
         let _guard = FOREGROUND_TEST_LOCK.lock().await;
         handle_platform_foreground_change(true);
-        let stale_session = Session::open_sample(Some("preview-rebind-1"), "front", 640, 20).unwrap();
+        let stale_session =
+            Session::open_sample(Some("preview-rebind-1"), "front", 640, 20).unwrap();
         assert!(Arc::ptr_eq(
             &lookup_session("preview-rebind-1").unwrap(),
             &stale_session

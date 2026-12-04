@@ -24,6 +24,11 @@ const fd = await open("/workspace/test/hello.txt");
 const buffer = Buffer.alloc(5);
 equal((await fd.read(buffer, 0, 5, 0)).bytesRead, 5);
 equal(buffer.toString(), "hello");
+const handleChunks: Buffer[] = [];
+for await (const chunk of fd.createReadStream({ end: 4, autoClose: false })) {
+  handleChunks.push(Buffer.from(chunk));
+}
+equal(Buffer.concat(handleChunks).toString(), "hello");
 await fd.close();
 throws(() => fs.readFileSync("/../../etc/passwd"), "EACCES");
 const lines: string[] = [];

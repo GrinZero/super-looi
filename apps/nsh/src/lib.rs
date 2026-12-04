@@ -1,21 +1,23 @@
 //! App-owned native capabilities, registered in the fixed NSH host.
 use nsh_core::prelude::*;
+#[cfg(target_os = "ios")]
+mod application_lifecycle;
 mod audio;
 mod ble;
+mod calendar_native;
+mod camera;
 mod compat;
 mod credentials;
-mod camera;
 mod device_camera;
 mod device_motion;
 mod lan_room;
-#[cfg(target_os = "ios")]
-mod application_lifecycle;
 #[cfg(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64"))]
 mod linux_shell;
 mod login_browser;
 mod schedule_native;
 use audio::VoiceAudio;
 use ble::LooiBle;
+use calendar_native::CalendarHost;
 use compat::NodeCompat;
 use credentials::CredentialVault;
 use login_browser::MiotLoginBrowser;
@@ -55,7 +57,8 @@ fn native(registry: &mut Registry) {
         .class::<device_camera::DeviceCameraHost>()
         .class::<device_motion::DeviceMotionHost>()
         .class::<lan_room::LanRoomHost>()
-        .class::<ScheduleHost>();
+        .class::<ScheduleHost>()
+        .class::<CalendarHost>();
 }
 
 #[cfg(target_os = "ios")]
@@ -66,5 +69,8 @@ fn components(components: &nsh_platform_ios::Components) {
     );
     schedule_native::ios::install();
     components.register("looi.CameraVideo", camera::view_ios::factory());
-    components.register("looi.DeviceCameraPreview", device_camera::view_ios::factory());
+    components.register(
+        "looi.DeviceCameraPreview",
+        device_camera::view_ios::factory(),
+    );
 }

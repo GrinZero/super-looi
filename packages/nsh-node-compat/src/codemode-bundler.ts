@@ -6,7 +6,7 @@ export function nshCodemodePlugin(): Plugin {
     import.meta.resolve("@earendil-works/pi-codemode/portable"),
   );
   return {
-    name: "nsh-codemode-native-1.5.0",
+    name: "nsh-codemode-native-1.8.0",
     setup(build) {
       build.onResolve({ filter: /^pi-codemode-native\/prelude$/ }, () => ({
         path: join(dirname(entry), "runtime/prelude-source.js"),

@@ -4,6 +4,81 @@ use notify::Watcher;
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom, Write};
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
+fn decode_base64_bytes(input: &str) -> std::io::Result<Vec<u8>> {
+    if input.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bytes = input.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid base64 length",
+        ));
+    }
+    // Conservative decoded upper bound check before allocation.
+    if ((bytes.len() / 4) * 3) as u64 > MAX_BYTES + 2 {
+        return Err(std::io::Error::other("write limit exceeded"));
+    }
+    let decode_char = |b: u8| -> std::io::Result<u8> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid base64 character",
+            )),
+        }
+    };
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+        let is_last = idx + 1 == bytes.len() / 4;
+        let pad = usize::from(chunk[2] == b'=') + usize::from(chunk[3] == b'=');
+        if chunk[0] == b'='
+            || chunk[1] == b'='
+            || (chunk[2] == b'=' && chunk[3] != b'=')
+            || (!is_last && pad > 0)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid base64 padding",
+            ));
+        }
+        let n0 = decode_char(chunk[0])?;
+        let n1 = decode_char(chunk[1])?;
+        let n2 = if chunk[2] == b'=' {
+            0
+        } else {
+            decode_char(chunk[2])?
+        };
+        let n3 = if chunk[3] == b'=' {
+            0
+        } else {
+            decode_char(chunk[3])?
+        };
+        out.push((n0 << 2) | (n1 >> 4));
+        if chunk[2] != b'=' {
+            out.push((n1 << 4) | (n2 >> 2));
+        }
+        if chunk[3] != b'=' {
+            out.push((n2 << 6) | n3);
+        }
+    }
+    Ok(out)
+}
+fn parse_write_bytes(v: &Value) -> std::io::Result<Vec<u8>> {
+    let bytes = if let Some(b64) = v["dataBase64"].as_str() {
+        decode_base64_bytes(b64)?
+    } else {
+        serde_json::from_value(v["data"].clone())?
+    };
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(std::io::Error::other("write limit exceeded"));
+    }
+    Ok(bytes)
+}
 fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
     v[key].as_str().ok_or_else(|| format!("missing {key}"))
 }
@@ -22,7 +97,10 @@ pub fn call(s: &Sandbox, op: &str, v: &Value) -> Result<Value, String> {
     })
 }
 fn run(s: &Sandbox, op: &str, v: &Value) -> std::io::Result<Value> {
-    let path = s.resolve(text(v, "path").map_err(std::io::Error::other)?, !matches!(op, "lstat" | "rm" | "rename"))?;
+    let path = s.resolve(
+        text(v, "path").map_err(std::io::Error::other)?,
+        !matches!(op, "lstat" | "rm" | "rename"),
+    )?;
     Ok(match op {
         "read" => {
             let mut file = s.dir.open(&path)?;
@@ -41,10 +119,7 @@ fn run(s: &Sandbox, op: &str, v: &Value) -> std::io::Result<Value> {
             json!(data)
         }
         "write" | "append" => {
-            let bytes: Vec<u8> = serde_json::from_value(v["data"].clone())?;
-            if bytes.len() as u64 > MAX_BYTES {
-                return Err(std::io::Error::other("write limit exceeded"));
-            }
+            let bytes = parse_write_bytes(v)?;
             let mut opt = cap_std::fs::OpenOptions::new();
             opt.write(true)
                 .create(true)
@@ -75,18 +150,25 @@ fn run(s: &Sandbox, op: &str, v: &Value) -> std::io::Result<Value> {
         }
         "utimes" => {
             let timestamp = |key: &str| -> std::io::Result<SystemTimeSpec> {
-                let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
-                let seconds = v[key].as_f64().ok_or_else(|| invalid(format!("invalid {key}")))?;
+                let invalid =
+                    |message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
+                let seconds = v[key]
+                    .as_f64()
+                    .ok_or_else(|| invalid(format!("invalid {key}")))?;
                 let duration = std::time::Duration::try_from_secs_f64(seconds.abs())
                     .map_err(|e| invalid(e.to_string()))?;
                 let time = if seconds < 0.0 {
                     std::time::UNIX_EPOCH.checked_sub(duration)
                 } else {
                     std::time::UNIX_EPOCH.checked_add(duration)
-                }.ok_or_else(|| invalid(format!("{key} out of range")))?;
-                Ok(SystemTimeSpec::Absolute(cap_std::time::SystemTime::from_std(time)))
+                }
+                .ok_or_else(|| invalid(format!("{key} out of range")))?;
+                Ok(SystemTimeSpec::Absolute(
+                    cap_std::time::SystemTime::from_std(time),
+                ))
             };
-            s.dir.set_times(path, Some(timestamp("atime")?), Some(timestamp("mtime")?))?;
+            s.dir
+                .set_times(path, Some(timestamp("atime")?), Some(timestamp("mtime")?))?;
             Value::Null
         }
         "readdir" => {
@@ -122,7 +204,10 @@ fn run(s: &Sandbox, op: &str, v: &Value) -> std::io::Result<Value> {
             Value::Null
         }
         "rename" | "copy" => {
-            let dest = s.resolve(text(v, "dest").map_err(std::io::Error::other)?, op == "copy")?;
+            let dest = s.resolve(
+                text(v, "dest").map_err(std::io::Error::other)?,
+                op == "copy",
+            )?;
             if op == "rename" {
                 s.dir.rename(path, &s.dir, dest)?;
             } else {
@@ -257,7 +342,7 @@ impl Handles {
                 let id = v["fd"].as_u64().ok_or_else(||std::io::Error::other("EBADF"))?;
                 if op == "close" { self.files.remove(&id).ok_or_else(||std::io::Error::other("EBADF"))?; return Ok(Some(Value::Null)); }
                 let file = self.files.get_mut(&id).ok_or_else(||std::io::Error::other("EBADF"))?;
-                if op == "writefd" {let bytes:Vec<u8>=serde_json::from_value(v["data"].clone())?;if bytes.len() as u64>MAX_BYTES{return Err(std::io::Error::other("write limit"));}file.write_all(&bytes)?;return Ok(Some(json!(bytes.len())));}
+                if op == "writefd" {let bytes = parse_write_bytes(v)?;file.write_all(&bytes)?;return Ok(Some(json!(bytes.len())));}
                 if op == "fstat" {let m=file.metadata()?; return Ok(Some(json!({"size":m.len(),"file":m.is_file(),"directory":m.is_dir(),"symlink":false,"mtimeMs":m.modified().ok().and_then(|t|t.into_std().duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_millis()).unwrap_or(0)})));}
                 let previous=if v["offset"].is_number(){Some(file.stream_position()?)}else{None};
                 if let Some(offset) = v["offset"].as_u64() { file.seek(SeekFrom::Start(offset))?; }
@@ -271,5 +356,88 @@ impl Handles {
         } else {
             call(s, op, v)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_base64_valid_and_invalid_cases() {
+        assert_eq!(decode_base64_bytes("").unwrap(), Vec::<u8>::new());
+        assert_eq!(decode_base64_bytes("Zg==").unwrap(), b"f");
+        assert_eq!(decode_base64_bytes("Zm8=").unwrap(), b"fo");
+        assert_eq!(decode_base64_bytes("Zm9v").unwrap(), b"foo");
+        assert_eq!(decode_base64_bytes("AAECAw==").unwrap(), &[0, 1, 2, 3]);
+        assert!(decode_base64_bytes("abc").is_err());
+        assert!(decode_base64_bytes("a===").is_err());
+        assert!(decode_base64_bytes("====").is_err());
+        assert!(decode_base64_bytes("ab=c").is_err());
+        assert!(decode_base64_bytes("Zg==Zm9v").is_err());
+        assert!(decode_base64_bytes("@@@@").is_err());
+    }
+
+    #[test]
+    fn write_append_and_writefd_support_base64_and_legacy_arrays() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox::new(dir.path()).unwrap();
+        let mut handles = Handles::new(dir.path().to_path_buf());
+
+        handles
+            .call(
+                &sandbox,
+                "write",
+                &json!({ "path": "/workspace/bin.dat", "dataBase64": "AQID" }),
+            )
+            .unwrap();
+        handles
+            .call(
+                &sandbox,
+                "append",
+                &json!({ "path": "/workspace/bin.dat", "dataBase64": "BAU=" }),
+            )
+            .unwrap();
+        let fd = handles
+            .call(
+                &sandbox,
+                "open",
+                &json!({ "path": "/workspace/bin.dat", "flags": "a" }),
+            )
+            .unwrap()
+            .as_u64()
+            .unwrap();
+        let written = handles
+            .call(
+                &sandbox,
+                "writefd",
+                &json!({ "fd": fd, "dataBase64": "Bgc=" }),
+            )
+            .unwrap();
+        assert_eq!(written, json!(2));
+        handles
+            .call(&sandbox, "close", &json!({ "fd": fd }))
+            .unwrap();
+
+        let read_back = handles
+            .call(&sandbox, "read", &json!({ "path": "/workspace/bin.dat" }))
+            .unwrap();
+        assert_eq!(read_back, json!([1, 2, 3, 4, 5, 6, 7]));
+
+        handles
+            .call(
+                &sandbox,
+                "write",
+                &json!({ "path": "/workspace/legacy.dat", "data": [9, 8] }),
+            )
+            .unwrap();
+        let legacy_read = handles
+            .call(
+                &sandbox,
+                "read",
+                &json!({ "path": "/workspace/legacy.dat" }),
+            )
+            .unwrap();
+        assert_eq!(legacy_read, json!([9, 8]));
     }
 }

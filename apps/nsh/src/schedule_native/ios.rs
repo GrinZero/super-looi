@@ -87,7 +87,9 @@ pub fn open_exact_alarm_settings() -> Result<bool, String> {
     Ok(false)
 }
 
-pub fn sync_upcoming_alarms(alarms: &[ScheduleAlarmInput]) -> Result<ScheduleAlarmSyncResult, String> {
+pub fn sync_upcoming_alarms(
+    alarms: &[ScheduleAlarmInput],
+) -> Result<ScheduleAlarmSyncResult, String> {
     let json = serde_json::to_string(alarms).map_err(|err| {
         format!("[stage=schedule_native.ios.syncUpcomingAlarms code=ERR_SERIALIZE_ALARMS] {err}")
     })?;

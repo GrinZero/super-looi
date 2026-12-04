@@ -33,6 +33,8 @@ SUPPORTED_PERMISSIONS = (
     "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
     "android.permission.WAKE_LOCK",
     "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.READ_CALENDAR",
+    "android.permission.WRITE_CALENDAR",
 )
 
 

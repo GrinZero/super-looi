@@ -1,4 +1,7 @@
+import type { CliDownloadProgress, PluginFailure } from "../../runtime/plugins/shared-types.js";
+
 export type FeishuDomain = "feishu" | "lark";
+export type FeishuCliStatus = "pending" | "installing" | "ready" | "error";
 
 export function resolveFeishuAppLinkDomain(domain: FeishuDomain): string {
   return domain === "lark" ? "https://applink.larksuite.com" : "https://applink.feishu.cn";
@@ -104,10 +107,15 @@ export interface FeishuPluginState {
     message: string;
   };
   registration?: FeishuRegistrationState;
+  cliStatus?: FeishuCliStatus;
+  cliVersion?: string;
+  cliProgress?: CliDownloadProgress;
+  cliError?: PluginFailure;
 }
 
 export type FeishuPluginCommand =
   | { type: "check_group_message_permission" }
+  | { type: "reinstall_cli" }
   | {
       type: "begin_registration";
       domain: FeishuDomain;
@@ -153,8 +161,30 @@ export interface FeishuChatSummary {
   ownerId?: string;
 }
 
+export interface FeishuUserOAuthTokenResult {
+  readonly accessToken: string;
+  readonly refreshToken?: string;
+  readonly expiresAtMs: number;
+  readonly refreshExpiresAtMs?: number;
+  readonly scope?: string;
+  readonly accountName?: string;
+  readonly openId?: string;
+}
+
 export interface FeishuConnectorService {
   isConnected(): boolean;
+  getAppIdentity?(): {
+    readonly domain: FeishuDomain;
+    readonly appId: string;
+    readonly configured: boolean;
+  };
+  onAppIdentityChanged?(listener: () => void): () => void;
+  exchangeUserOAuthCode?(input: {
+    code: string;
+    redirectUri: string;
+    codeVerifier?: string;
+  }): Promise<FeishuUserOAuthTokenResult>;
+  refreshUserOAuthToken?(refreshToken: string): Promise<FeishuUserOAuthTokenResult>;
   listChats(options?: {
     pageSize?: number;
     pageToken?: string;

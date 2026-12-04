@@ -6,10 +6,10 @@ Android ARM64 通过独立 PRoot 进程执行 Debian Linux；iOS ARM64 通过静
 
 命令从 `/workspace` 开始。文件工具与 Shell 直接访问同一个工作区；Shell 的 `/root`、`/tmp`、系统目录和软件包数据库位于独立 guest，宿主 `/home/agent` 账本不挂载给 guest。
 
-镜像是 Debian 13.8 ARM64 slim，包含 GNU 基础命令、apt、`jq` 与 `curl`。需要的软件通过工具安装：
+镜像是 Debian 13.8 ARM64 slim，包含 GNU 基础命令、apt、`jq`、`curl` 与 `python3`（含 `pip` 和 `venv`）。需要的软件通过工具安装：
 
 ```sh
-apt-get update && apt-get install -y git python3 nodejs npm ripgrep
+apt-get update && apt-get install -y git nodejs npm ripgrep
 npm install -g pnpm
 ```
 
@@ -70,7 +70,7 @@ Linux 专项探针实际运行包安装命令，并使用测试模型触发 `loc
 
 主仓库使用 GPL-3.0-only。iSH 的 GPLv3 与 `LICENSE.IOS` 文本、PRoot 的版权声明和 GPLv2 文本、talloc 的 LGPLv3 文本保存在 `apps/nsh/native/linux/licenses/`，并随 APK 的 `assets/licenses/linux-shell/`、iOS `.app/ThirdPartyLicenses/LinuxShell/` 分发。
 
-iOS 链接后应用的对应源码包括：本仓库完整源码与 `pnpm-lock.yaml`、`apps/nsh/Cargo.lock`，锁定 NSH 与 Rust 依赖，固定 iSH 源码，以及 sherpa-onnx v1.12.26 和 ONNX Runtime v1.17.1 的源码与构建脚本。iSH 内核桥在 `apps/nsh/native/linux/ish_host.m`；进程生命周期、ARM64 半字访存与 `SMOV` 扩展指令（`ish-arm64-halfword-lanes.patch`、`ish-arm64-smov.patch`）、父进程退出信号以及 Debian 网络适配补丁（`ish-debian-network.patch`，含 `RTM_GETLINK` / `RTM_GETADDR` 应答与 `IP_RECVERR` 兼容）位于同目录，由 prepare-linux-shell.mjs 按顺序应用。App 的准备、编译、资源打包和签名入口均在 `apps/nsh/scripts/` 与 `apps/nsh/build.rs`。
+iOS 链接后应用的对应源码包括：本仓库完整源码与 `pnpm-lock.yaml`、`apps/nsh/Cargo.lock`，锁定 NSH 与 Rust 依赖，固定 iSH 源码，以及 sherpa-onnx v1.12.26 和 ONNX Runtime v1.17.1 的源码与构建脚本。iSH 内核桥在 `apps/nsh/native/linux/ish_host.m`；进程生命周期、ARM64 半字访存与 `SMOV` 扩展指令（`ish-arm64-halfword-lanes.patch`、`ish-arm64-smov.patch`）、父进程退出信号、Debian 网络适配补丁（`ish-debian-network.patch`，含 `RTM_GETLINK` / `RTM_GETADDR` 应答与 `IP_RECVERR` 兼容）以及 `fakefsify` UTF-8 路径导入修复（`ish-fakefsify-utf8.patch`）位于同目录，由 prepare-linux-shell.mjs 按顺序应用。App 的准备、编译、资源打包和签名入口均在 `apps/nsh/scripts/` 与 `apps/nsh/build.rs`。
 
 发布 iOS 二进制时，将对应版本源码与二进制放在同一下载位置。源码材料可按以下步骤整理，保留上游许可证与构建脚本：
 

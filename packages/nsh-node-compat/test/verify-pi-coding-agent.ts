@@ -105,5 +105,5 @@ assert(
   ).includes("updated"),
 );
 console.log(
-  "PASS pi-coding-agent@1.5.0 headless source entries: SessionManager JSONL and seven real tools (image/TUI/download excluded; find/bash operations injected)",
+  "PASS pi-coding-agent@1.8.0 headless source entries: SessionManager JSONL and seven real tools (image/TUI/download excluded; find/bash operations injected)",
 );

@@ -10,7 +10,8 @@ import {
 } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../../i18n";
-import { ActionButton, IconButton, SelectField } from "../../../ui/Controls";
+import { ActionButton, IconButton, LoadingIndicator, SelectField } from "../../../ui/Controls";
+import { formatCliDownloadProgress } from "../../../ui/plugins/cli-progress";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import type { CodexPluginCommand, CodexPluginState } from "../contracts";
@@ -50,6 +51,11 @@ export function CodexSettingsView(props: {
       cloudLoading.set(false);
     }
   };
+  const isCliInstalling = () =>
+    state()?.cliStatus === "installing" ||
+    updateAction() === "install_cli" ||
+    updateAction() === "install_cli_update";
+  const isCliError = () => state()?.cliStatus === "error";
   const updateCli = async () => {
     const type = state()?.cliInstallRequired ? "install_cli" : state()?.cliUpdateAvailable ? "install_cli_update" : "check_cli_update";
     updateAction.set(type);
@@ -60,8 +66,9 @@ export function CodexSettingsView(props: {
     }
   };
   const updateLabel = () => {
-    if (updateAction() === "install_cli" || updateAction() === "install_cli_update") return t("pluginCliInstalling");
+    if (isCliInstalling()) return t("pluginCliInstalling");
     if (updateAction() === "check_cli_update") return t("pluginCliChecking");
+    if (isCliError() && state()?.cliInstallRequired) return t("pluginCliRetryInstall");
     if (state()?.cliInstallRequired) return t("pluginCliFirstInstall");
     if (state()?.cliUpdateAvailable) return `${t("pluginCliInstall")} ${state()?.latestCliVersion}`;
     return t("pluginCliCheck");
@@ -98,6 +105,8 @@ export function CodexSettingsView(props: {
 
   const statusDotClass = () => {
     if (!enabled()) return "w-2 h-2 rounded-full bg-subtle-text";
+    if (isCliInstalling()) return "w-2 h-2 rounded-full bg-warning";
+    if (isCliError()) return "w-2 h-2 rounded-full bg-destructive";
     const a = auth()?.state;
     if (a === "signed_in") return "w-2 h-2 rounded-full bg-verified";
     if (a === "authorizing") return "w-2 h-2 rounded-full bg-warning";
@@ -107,6 +116,8 @@ export function CodexSettingsView(props: {
 
   const statusLabel = () => {
     if (!enabled()) return t("pluginDisabled");
+    if (isCliInstalling()) return formatCliDownloadProgress(state()?.cliProgress, props.ctx.locale(), t("pluginCliInstalling"));
+    if (isCliError()) return t("pluginCliError");
     if (state()?.cliInstallRequired) return t("pluginCliMissing");
     if (authorizing()) return t("pluginAuthorizing");
     if (signedIn()) return t("pluginSignedIn");
@@ -271,32 +282,46 @@ export function CodexSettingsView(props: {
               </Text>
             </If>
 
-            <If when={Boolean(state()?.cliVersion || state()?.cliInstallRequired)}>
-              <View class="border-t border-border pt-2.5 flex-row flex-wrap items-center justify-between gap-2">
-                <View class="gap-0.5">
-                  <Text testID="plugin-cli-version" class="text-foreground text-xs font-mono">
-                    Codex CLI {state()?.cliVersion ?? ""}
-                  </Text>
-                  <If when={Boolean(state()?.latestCliVersion && !state()?.cliUpdateAvailable)}>
-                    <Text class="text-muted-foreground text-xs">{t("pluginCliUpToDate")}</Text>
-                  </If>
+            <If when={Boolean(state()?.cliVersion || state()?.cliInstallRequired || isCliInstalling() || isCliError())}>
+              <View class="border-t border-border pt-2.5 gap-2">
+                <View class="flex-row flex-wrap items-center justify-between gap-2">
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text testID="plugin-cli-version" class="text-foreground text-xs font-mono">
+                      Codex CLI {state()?.cliVersion ?? ""}
+                    </Text>
+                    <If when={Boolean(state()?.latestCliVersion && !state()?.cliUpdateAvailable)}>
+                      <Text class="text-muted-foreground text-xs">{t("pluginCliUpToDate")}</Text>
+                    </If>
+                  </View>
+                  <ActionButton
+                    testID="plugin-cli-update"
+                    compact
+                    kind={isCliError() ? "primary" : undefined}
+                    label={updateLabel()}
+                    disabled={busy() || authorizing() || !enabled() || isCliInstalling()}
+                    onPress={() => { void updateCli(); }}
+                  />
                 </View>
-                <ActionButton
-                  testID="plugin-cli-update"
-                  compact
-                  label={updateLabel()}
-                  disabled={busy() || authorizing() || !enabled()}
-                  onPress={() => { void updateCli(); }}
-                />
+
+                <If when={isCliInstalling()}>
+                  <LoadingIndicator
+                    inline
+                    label={formatCliDownloadProgress(
+                      state()?.cliProgress,
+                      props.ctx.locale(),
+                      t("pluginCliInstalling"),
+                    )}
+                  />
+                </If>
               </View>
             </If>
 
             <If when={!catalogFailure() && Boolean(diagnosticError())}>
-              <View class="rounded-xl bg-muted border border-destructive px-3 py-2">
-                <Text testID="plugin-error" class="text-destructive text-xs">
+              <Scroll class="max-h-28 rounded-xl bg-muted border border-destructive px-3 py-2">
+                <Text testID="plugin-error" class="text-destructive text-xs font-mono">
                   {diagnosticError()}
                 </Text>
-              </View>
+              </Scroll>
             </If>
           </View>
 

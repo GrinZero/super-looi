@@ -38,6 +38,41 @@ export type ScheduleTrigger =
 
 export type ScheduleOrigin = "user" | "agent_inferred";
 export type ScheduleExecutionPolicy = "check_only" | "authorized_action";
+export type SchedulePrecheckRuntime = "python3" | "sh";
+export type SchedulePrecheckOutcome = "matched" | "unmatched" | "error";
+
+export interface SchedulePrecheck {
+  kind: "script";
+  entry: string;
+  runtime?: SchedulePrecheckRuntime;
+  timeoutSeconds?: number;
+  description?: string;
+}
+
+export interface SchedulePrecheckRuntimeState {
+  lastCheckedAt?: string;
+  lastTriggeredAt?: string;
+  lastOutcome?: SchedulePrecheckOutcome;
+  lastSummary?: string;
+  consecutiveUnmatched: number;
+  consecutiveErrors: number;
+  lastError?: ScheduleFailure;
+}
+
+export interface SchedulePrecheckRunMeta {
+  outcome: SchedulePrecheckOutcome;
+  entry: string;
+  runtime: SchedulePrecheckRuntime;
+  durationMs: number;
+  summary?: string;
+  context?: unknown;
+}
+
+export interface ScheduleManifestError {
+  ruleId: string;
+  dirPath: string;
+  error: ScheduleFailure;
+}
 
 export type ScheduleRuleState =
   | "active"
@@ -60,7 +95,8 @@ export type ScheduleRunStatus =
   | "awaiting_user"
   | "result_unconfirmed"
   | "missed"
-  | "skipped";
+  | "skipped"
+  | "precheck_unmatched";
 
 export type ScheduleReportSource = "schedule_report" | "fallback_answer";
 export type ScheduleImportance = "silent" | "notify";
@@ -91,6 +127,10 @@ export interface ScheduleRule {
   chain: ScheduleChain;
   misfireGraceSeconds: number;
   expiresAt?: string;
+  precheck?: SchedulePrecheck;
+  stopOnMatch?: boolean;
+  precheckState?: SchedulePrecheckRuntimeState;
+  definitionHash?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -113,6 +153,7 @@ export interface ScheduleRunRecord {
   error?: ScheduleFailure;
   toolFailures?: ScheduleToolFailure[];
   followUpRuleId?: string;
+  precheck?: SchedulePrecheckRunMeta;
 }
 
 export interface QuietHoursWindow {

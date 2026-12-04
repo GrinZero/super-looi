@@ -43,7 +43,27 @@ const app = resolve(import.meta.dirname, "..");
 const { default: sourceManifest } = await import(
   pathToFileURL(join(app, "plugins", id, "manifest.ts")).href
 );
-const manifest = validateNshPkgManifest(sourceManifest, Infinity);
+const logoTypes: Array<{ ext: string; mime: string }> = [
+  { ext: ".png", mime: "image/png" },
+  { ext: ".webp", mime: "image/webp" },
+  { ext: ".jpg", mime: "image/jpeg" },
+  { ext: ".jpeg", mime: "image/jpeg" },
+  { ext: ".svg", mime: "image/svg+xml" },
+];
+let embeddedIconDataUrl = sourceManifest.iconDataUrl;
+if (!embeddedIconDataUrl) {
+  for (const { ext, mime } of logoTypes) {
+    const logoFile = join(app, "plugins", id, "ui", `logo${ext}`);
+    if (existsSync(logoFile)) {
+      embeddedIconDataUrl = `data:${mime};base64,${readFileSync(logoFile).toString("base64")}`;
+      break;
+    }
+  }
+}
+const manifest = validateNshPkgManifest(
+  embeddedIconDataUrl ? { ...sourceManifest, iconDataUrl: embeddedIconDataUrl } : sourceManifest,
+  Infinity,
+);
 if (
   manifest.id !== id ||
   manifest.builtinCore ||
@@ -91,6 +111,14 @@ try {
         : `https://github.com/GrinZero/super-looi/releases/download/${tag}/looi-cloud`,
     );
     define["process.env.LOOI_CODEX_HELPER_SHA256"] = JSON.stringify(digest);
+  }
+  if (id === "mail") {
+    define["process.env.LOOI_GMAIL_OAUTH_CLIENT_ID"] = JSON.stringify(
+      process.env.LOOI_GMAIL_OAUTH_CLIENT_ID ?? "",
+    );
+    define["process.env.LOOI_GMAIL_OAUTH_CLIENT_SECRET"] = JSON.stringify(
+      process.env.LOOI_GMAIL_OAUTH_CLIENT_SECRET ?? "",
+    );
   }
   const runtime = await build({
     stdin: {

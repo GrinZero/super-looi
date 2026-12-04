@@ -6,6 +6,9 @@ import {
   type ScheduleExecutionPolicy,
   type ScheduleFailure,
   type ScheduleOrigin,
+  type SchedulePrecheck,
+  type SchedulePrecheckRunMeta,
+  type SchedulePrecheckRuntimeState,
   type ScheduleRule,
   type ScheduleRuleState,
   type ScheduleRunRecord,
@@ -62,8 +65,14 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+function optionalJson<T>(value: unknown): T | undefined {
+  return typeof value === "string" && value.length > 0 ? (JSON.parse(value) as T) : undefined;
+}
+
 function decodeScheduleRule(row: Record<string, unknown>): ScheduleRule {
   const trigger = JSON.parse(String(row.trigger_json)) as ScheduleTrigger;
+  const precheck = optionalJson<SchedulePrecheck>(row.precheck_json);
+  const precheckState = optionalJson<SchedulePrecheckRuntimeState>(row.precheck_state_json);
   return {
     id: String(row.id),
     title: String(row.title),
@@ -89,12 +98,19 @@ function decodeScheduleRule(row: Record<string, unknown>): ScheduleRule {
     },
     misfireGraceSeconds: Number(row.misfire_grace_seconds),
     ...(optionalString(row.expires_at) ? { expiresAt: String(row.expires_at) } : {}),
+    ...(precheck ? { precheck } : {}),
+    ...(Number(row.stop_on_match ?? 0) !== 0 ? { stopOnMatch: true } : {}),
+    ...(precheckState ? { precheckState } : {}),
+    ...(optionalString(row.definition_hash)
+      ? { definitionHash: String(row.definition_hash) }
+      : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
 }
 
 function decodeScheduleRun(row: Record<string, unknown>): ScheduleRunRecord {
+  const precheck = optionalJson<SchedulePrecheckRunMeta>(row.precheck_json);
   return {
     id: String(row.id),
     ruleId: String(row.rule_id),
@@ -123,6 +139,7 @@ function decodeScheduleRun(row: Record<string, unknown>): ScheduleRunRecord {
     ...(optionalString(row.follow_up_rule_id)
       ? { followUpRuleId: String(row.follow_up_rule_id) }
       : {}),
+    ...(precheck ? { precheck } : {}),
   };
 }
 
@@ -166,6 +183,10 @@ export class SqliteRuntimeStore {
         max_follow_ups INTEGER NOT NULL DEFAULT 3,
         misfire_grace_seconds INTEGER NOT NULL,
         expires_at TEXT,
+        precheck_json TEXT,
+        stop_on_match INTEGER NOT NULL DEFAULT 0,
+        precheck_state_json TEXT,
+        definition_hash TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -192,7 +213,8 @@ export class SqliteRuntimeStore {
         summary TEXT,
         error TEXT,
         tool_failures TEXT,
-        follow_up_rule_id TEXT
+        follow_up_rule_id TEXT,
+        precheck_json TEXT
       );
       CREATE INDEX IF NOT EXISTS schedule_runs_rule_started
         ON schedule_runs(rule_id, started_at DESC);
@@ -202,6 +224,7 @@ export class SqliteRuntimeStore {
         settings_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );`);
+    this.migrateScheduleSchema();
     // Open observations belong to the previous runtime, which is no longer running.
     const interrupted = '$.attributes."langfuse.observation.metadata.interrupted"';
     db.prepare(`
@@ -272,6 +295,26 @@ export class SqliteRuntimeStore {
     this.db.prepare(sql).run(...values);
     const row = this.db.prepare("SELECT changes() AS changes").get();
     return Number(row?.changes ?? 0);
+  }
+
+  private migrateScheduleSchema(): void {
+    const ensureColumns = (table: string, additions: ReadonlyArray<readonly [string, string]>) => {
+      const existing = new Set(
+        this.db.prepare(`PRAGMA table_info(${table})`).all().map((row) => String(row.name)),
+      );
+      for (const [column, spec] of additions) {
+        if (!existing.has(column)) {
+          this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${spec}`);
+        }
+      }
+    };
+    ensureColumns("schedule_rules", [
+      ["precheck_json", "TEXT"],
+      ["stop_on_match", "INTEGER NOT NULL DEFAULT 0"],
+      ["precheck_state_json", "TEXT"],
+      ["definition_hash", "TEXT"],
+    ]);
+    ensureColumns("schedule_runs", [["precheck_json", "TEXT"]]);
   }
 
   private recoverInterruptedSchedules(): void {
@@ -468,8 +511,10 @@ export class SqliteRuntimeStore {
           execution_policy, enabled, state, active_run_id, next_run_at,
           last_run_at, last_run_id, source_session_id, source_task_id,
           root_rule_id, follow_up_count, max_follow_ups,
-          misfire_grace_seconds, expires_at, created_at, updated_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          misfire_grace_seconds, expires_at,
+          precheck_json, stop_on_match, precheck_state_json, definition_hash,
+          created_at, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         rule.id,
@@ -493,6 +538,10 @@ export class SqliteRuntimeStore {
         rule.chain.maxFollowUps,
         rule.misfireGraceSeconds,
         rule.expiresAt ?? null,
+        rule.precheck ? JSON.stringify(rule.precheck) : null,
+        rule.stopOnMatch ? 1 : 0,
+        rule.precheckState ? JSON.stringify(rule.precheckState) : null,
+        rule.definitionHash ?? null,
         rule.createdAt,
         rule.updatedAt,
       );
@@ -509,7 +558,8 @@ export class SqliteRuntimeStore {
           last_run_at = ?, last_run_id = ?, source_session_id = ?,
           source_task_id = ?, root_rule_id = ?, follow_up_count = ?,
           max_follow_ups = ?, misfire_grace_seconds = ?, expires_at = ?,
-          updated_at = ?
+          precheck_json = ?, stop_on_match = ?, precheck_state_json = ?,
+          definition_hash = ?, updated_at = ?
         WHERE id = ?`,
       )
       .run(
@@ -533,6 +583,10 @@ export class SqliteRuntimeStore {
         rule.chain.maxFollowUps,
         rule.misfireGraceSeconds,
         rule.expiresAt ?? null,
+        rule.precheck ? JSON.stringify(rule.precheck) : null,
+        rule.stopOnMatch ? 1 : 0,
+        rule.precheckState ? JSON.stringify(rule.precheckState) : null,
+        rule.definitionHash ?? null,
         rule.updatedAt,
         rule.id,
       );
@@ -579,8 +633,9 @@ export class SqliteRuntimeStore {
         `INSERT INTO schedule_runs(
           id, rule_id, rule_title, task_id, session_id, trigger_reason,
           scheduled_for, started_at, finished_at, status, side_effect_dispatched,
-          report_source, importance, summary, error, tool_failures, follow_up_rule_id
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          report_source, importance, summary, error, tool_failures, follow_up_rule_id,
+          precheck_json
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         run.id,
@@ -600,6 +655,7 @@ export class SqliteRuntimeStore {
         run.error ? JSON.stringify(run.error) : null,
         run.toolFailures ? JSON.stringify(run.toolFailures) : null,
         run.followUpRuleId ?? null,
+        run.precheck ? JSON.stringify(run.precheck) : null,
       );
   }
 
@@ -610,7 +666,8 @@ export class SqliteRuntimeStore {
         `UPDATE schedule_runs SET
           task_id = ?, session_id = ?, finished_at = ?, status = ?,
           side_effect_dispatched = ?, report_source = ?, importance = ?,
-          summary = ?, error = ?, tool_failures = ?, follow_up_rule_id = ?
+          summary = ?, error = ?, tool_failures = ?, follow_up_rule_id = ?,
+          precheck_json = ?
         WHERE id = ?`,
       )
       .run(
@@ -625,6 +682,7 @@ export class SqliteRuntimeStore {
         run.error ? JSON.stringify(run.error) : null,
         run.toolFailures ? JSON.stringify(run.toolFailures) : null,
         run.followUpRuleId ?? null,
+        run.precheck ? JSON.stringify(run.precheck) : null,
         run.id,
       );
   }

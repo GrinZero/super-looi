@@ -1,11 +1,18 @@
+import type { CliDownloadProgress, PluginFailure } from "../../runtime/plugins/shared-types.js";
+
 export interface CodexCloudEnvironment {
   id: string;
   name: string;
   scope: "user" | "workspace";
 }
 
+export type CodexCliStatus = "ready" | "installing" | "missing" | "error";
+
 export interface CodexPluginState {
   cliInstallRequired?: boolean;
+  cliStatus?: CodexCliStatus;
+  cliProgress?: CliDownloadProgress;
+  cliError?: PluginFailure;
   cliVersion?: string;
   latestCliVersion?: string;
   cliUpdateAvailable?: boolean;

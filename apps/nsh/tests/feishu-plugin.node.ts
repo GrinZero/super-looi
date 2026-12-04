@@ -2329,3 +2329,77 @@ test("group permission checks distinguish unavailable scope data from an ungrant
   app = { scopes: [{ scope: "im:message.group_msg", token_types: ["tenant"] }] };
   await client.checkGroupMessagePermission();
 });
+
+test("connector.feishu delegates user OAuth exchange and refresh without exposing appSecret", async () => {
+  const { exchangeFeishuUserOAuthCode, refreshFeishuUserOAuthToken } = await import(
+    "../plugins/feishu/runtime/user-oauth.js"
+  );
+  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+    requests.push({ url, body });
+    if (url.endsWith("/open-apis/authen/v2/oauth/token")) {
+      if (body?.grant_type === "authorization_code") {
+        return Response.json({
+          code: 0,
+          access_token: "u_tok_1",
+          refresh_token: "u_ref_1",
+          expires_in: 7200,
+          scope: "calendar:calendar",
+        });
+      }
+      if (body?.grant_type === "refresh_token" && body.refresh_token === "bad_refresh") {
+        return Response.json(
+          { code: 20003, msg: "refresh_token expired for sec_hidden_secret" },
+          { status: 400 },
+        );
+      }
+      return Response.json({
+        code: 0,
+        access_token: "u_tok_2",
+        refresh_token: "u_ref_2",
+        expires_in: 3600,
+      });
+    }
+    if (url.endsWith("/open-apis/authen/v1/user_info")) {
+      return Response.json({
+        code: 0,
+        data: { name: "Alice", open_id: "ou_alice" },
+      });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  const creds = {
+    domain: "feishu" as const,
+    appId: "cli_calendar",
+    appSecret: "sec_hidden_secret",
+    fetcher,
+    now: () => 1_700_000_000_000,
+  };
+  const exchanged = await exchangeFeishuUserOAuthCode(creds, {
+    code: "auth_code_1",
+    redirectUri: "http://127.0.0.1:4500/oauth/callback",
+    codeVerifier: "pkce_verifier",
+  });
+  assert.equal(exchanged.accessToken, "u_tok_1");
+  assert.equal(exchanged.refreshToken, "u_ref_1");
+  assert.equal(exchanged.accountName, "Alice");
+  assert.equal(exchanged.openId, "ou_alice");
+  assert.equal(requests[0]?.body?.client_secret, "sec_hidden_secret");
+
+  const refreshed = await refreshFeishuUserOAuthToken(creds, "u_ref_1");
+  assert.equal(refreshed.accessToken, "u_tok_2");
+  assert.equal(refreshed.refreshToken, "u_ref_2");
+
+  await assert.rejects(
+    refreshFeishuUserOAuthToken(creds, "bad_refresh"),
+    (err: unknown) =>
+      err instanceof PluginKernelError &&
+      err.stage === "feishu.oauth.refresh_token" &&
+      err.code === 20003 &&
+      !err.message.includes("sec_hidden_secret") &&
+      err.message.includes("[REDACTED]"),
+  );
+});

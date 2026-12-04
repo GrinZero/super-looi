@@ -25,7 +25,14 @@
           ],
           "methods": [
             "GET",
-            "POST"
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "HEAD",
+            "OPTIONS",
+            "PROPFIND",
+            "REPORT"
           ]
         },
         {

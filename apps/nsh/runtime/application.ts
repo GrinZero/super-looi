@@ -32,7 +32,8 @@ import { directVoiceToolName } from "./voice-tool-history.js";
 const AGENT_SYSTEM_PROMPT =
   deviceControlInstructions +
   "\n家居查询使用 list_home_devices；仅在用户要求控制时，再用返回的 entity_id 和 connectionId 调用 control_home_device。不要先检查底座状态。工具未提供时，说明当前未启用对应能力。" +
-  "\nPR 与云端任务只读查询：使用 github_pr_status 查询 GitHub PR 状态、checks 与 reviews；Codex 插件提供 codex_cloud_status 时，可查询 Codex 云端任务状态。需要定时或延后无打扰复查同一 PR/任务时，调用 manage_schedule（origin 设为 \"agent_inferred\"，executionPolicy 设为 \"check_only\"，使用唯一 dedupeKey，prompt 必须自包含完整 owner/repo/pullNumber 或 taskId 等标识）。";
+  "\nPR 与云端任务只读查询：使用 github_pr_status 查询 GitHub PR 状态、checks 与 reviews；Codex 插件提供 codex_cloud_status 时，可查询 Codex 云端任务状态。需要自动跟踪或延后无打扰复查同一 PR/任务时，调用 manage_schedule（origin 设为 \"agent_inferred\"，executionPolicy 设为 \"check_only\"，使用唯一 dedupeKey，prompt 必须自包含完整 owner/repo/pullNumber 或 taskId 等标识）。" +
+  "\n自动化任务（原定时规则）以声明式文件夹保存在 /workspace/schedules/<id>/（含 rule.json、prompt.md、可选 precheck.py/precheck.sh 与 state.json）。当创建需要轮询监控网页、接口、文件或外部状态变化的自动化任务时，创建时应先写好确定性的 precheck 脚本（推荐 Python 3）并通过干跑验证，避免无效触发唤醒大模型；配置 precheck 时务必同时填写简明、面向用户的 precheckDescription（说明“满足什么条件时触发”），因为底层脚本路径与代码仅用于 AI 自动执行，不会展示给用户。";
 
 /** Composition root for the mobile runtime; owns shared resources and domain sub-facades. */
 export class MobileRuntime {
@@ -138,6 +139,7 @@ export class MobileRuntime {
 
       this.schedule = new ScheduleRuntime({
         store: this.storage,
+        schedulesDir: "/workspace/schedules",
         getExecutor: () => this.agent?.currentExecutor(),
         getModelStreamConfig: () => this.agent?.models.resolveStreamConfig(),
         tracer: this.tracer,

@@ -186,8 +186,6 @@ export function WerewolfStageCapsule(props: {
   const explodeDialogOpen = signal(false);
   const explodeAttempted = signal(false);
   const seatManageDialogOpen = signal(false);
-  const errorDialogOpen = signal(false);
-  const errorCopied = signal(false);
   const st = () => readWerewolfState(props.ctx);
   const loc = () => props.ctx.locale();
   const diagnosticError = () => readWerewolfDiagnostic(props.ctx);
@@ -296,6 +294,28 @@ export function WerewolfStageCapsule(props: {
       return "text-face-amber-core text-xs font-semibold shrink-0";
     }
     return "text-stage-muted text-xs font-medium shrink-0";
+  };
+
+  const showDiagnostic = async () => {
+    const details = diagnosticError();
+    if (!details) return;
+    const english = loc() === "en-US";
+    const speechInterrupted = !props.ctx.uiError() &&
+      props.ctx.lastError()?.code === "ERR_JUDGE_SPEECH_INTERRUPTED";
+    const title = speechInterrupted
+      ? (english ? "Judge speech interrupted" : "法官语音播报中断")
+      : (english ? "Stage Error Details" : "舞台运行异常详情");
+    const { action } = await AlertDialog.show({
+      title,
+      description: details,
+      closeOnEscape: true,
+      closeOnBackdropPress: true,
+      actions: [
+        { id: "copy", label: english ? "Copy Details" : "复制详情" },
+        { id: "close", label: english ? "Close" : "关闭", role: "cancel" },
+      ],
+    });
+    if (action === "copy") await Clipboard.writeText(details);
   };
 
   const confirmEarlyFinalize = async () => {
@@ -439,10 +459,7 @@ export function WerewolfStageCapsule(props: {
             accessibilityLabel={
               loc() === "en-US" ? "View error details" : "查看异常详情"
             }
-            onPress={() => {
-              errorCopied.set(false);
-              errorDialogOpen.set(true);
-            }}
+            onPress={() => void showDiagnostic()}
             class="w-11 h-11 rounded-full border border-stage-rose-border bg-stage-rose-bg items-center justify-center active:opacity-75 focus-visible:border-face-rose-edge"
           >
             <WerewolfStageIcon name="alert" tone="rose" size={17} />
@@ -826,80 +843,6 @@ export function WerewolfStageCapsule(props: {
             >
               <Text class="text-stage-bg text-xs font-bold">
                 {loc() === "en-US" ? "Done" : "完成"}
-              </Text>
-            </Button>
-          </View>
-        </View>
-      </Dialog>
-
-      {/* Stage error diagnostic Dialog (Rule 16: exposes full stage/code/reason) */}
-      <Dialog
-        testID="werewolf-stage-error-dialog"
-        open={errorDialogOpen() && Boolean(diagnosticError())}
-        animation={reduceMotion() ? "none" : "fade"}
-        presentation="fullScreen"
-        accessibilityLabel={
-          loc() === "en-US" ? "Stage Error Diagnostic" : "舞台运行异常详情"
-        }
-        closeOnEscape={true}
-        closeOnBackdropPress={true}
-        onOpenChange={(e) => {
-          if (!e.open) errorDialogOpen.set(false);
-        }}
-        backdropClass="bg-backdrop"
-        class="m-auto rounded-2xl border border-stage-rose-border bg-stage-panel p-4 shadow-lg"
-        style={{
-          width: Math.min(480, windowSize().width - 32),
-          maxHeight: Math.max(180, windowSize().height - 32),
-        }}
-      >
-        <View class="gap-3">
-          <View class="flex-row items-center gap-2">
-            <WerewolfStageIcon name="alert" tone="rose" size={18} />
-            <Text class="text-face-rose-core text-base font-bold">
-              {loc() === "en-US" ? "Stage Error Details" : "舞台运行异常详情"}
-            </Text>
-          </View>
-
-          <Scroll class="max-h-40 rounded-xl border border-stage-pill-border bg-stage-tile">
-            <View class="px-3 py-2.5" selectable={true}>
-              <Text
-                testID="werewolf-stage-error-text"
-                class="text-face-rose-core text-xs font-mono"
-                role="alert"
-              >
-                {diagnosticError()}
-              </Text>
-            </View>
-          </Scroll>
-
-          <View class="flex-row items-center justify-end gap-2">
-            <Button
-              testID="werewolf-stage-error-copy-btn"
-              onPress={() => {
-                const text = diagnosticError();
-                if (!text) return;
-                void Clipboard.writeText(text).then(() => errorCopied.set(true));
-              }}
-              class="min-h-11 px-4 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center active:opacity-75"
-            >
-              <Text class="text-stage-pill-fg text-xs font-semibold">
-                {errorCopied()
-                  ? loc() === "en-US"
-                    ? "Copied"
-                    : "已复制"
-                  : loc() === "en-US"
-                    ? "Copy Details"
-                    : "复制详情"}
-              </Text>
-            </Button>
-            <Button
-              testID="werewolf-stage-error-close-btn"
-              onPress={() => errorDialogOpen.set(false)}
-              class="min-h-11 px-5 rounded-full bg-eye-core items-center justify-center active:opacity-75"
-            >
-              <Text class="text-stage-bg text-xs font-bold">
-                {loc() === "en-US" ? "Close" : "关闭"}
               </Text>
             </Button>
           </View>

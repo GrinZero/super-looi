@@ -114,14 +114,14 @@ function PluginDetailPane(props: {
         </If>
 
         <Each
-          of={props.store.permissionPrompts().filter((item) => item.pluginId === props.pluginId && item.dismissed)}
+          of={(props.store.permissionPrompts?.() ?? []).filter((item) => item.pluginId === props.pluginId && item.dismissed)}
           key={(item) => item.key}
         >
           {(item) => (
             <ActionButton
               compact
               label={item().title[locale()]}
-              onPress={() => props.store.setPermissionDismissed(item().pluginId, item().key, false)}
+              onPress={() => props.store.setPermissionDismissed?.(item().pluginId, item().key, false)}
             />
           )}
         </Each>
@@ -160,13 +160,47 @@ function PluginDetailPane(props: {
                   </Text>
                 </If>
                 <If when={Boolean(formattedDiagnosticError())}>
-                  <View class="w-full rounded-xl bg-muted border border-destructive px-3 py-2">
+                  <Scroll class="w-full max-h-28 rounded-xl bg-muted border border-destructive px-3 py-2">
                     <Text testID="plugin-error" class="text-destructive text-xs font-mono">
                       {formattedDiagnosticError()}
                     </Text>
-                  </View>
+                  </Scroll>
                 </If>
-                <Text class="text-muted-foreground text-xs text-center">{t("pluginNoCustomSettings")}</Text>
+                <If
+                  when={
+                    !plugin()?.manifest?.builtinCore &&
+                    (Boolean(formattedDiagnosticError()) || plugin()?.lifecycle === "failed" || plugin()?.installed === false)
+                  }
+                  else={
+                    <Text class="text-muted-foreground text-xs text-center">{t("pluginNoCustomSettings")}</Text>
+                  }
+                >
+                  <If when={Boolean(formattedDiagnosticError()) || plugin()?.lifecycle === "failed"}>
+                    <Text class="text-muted-foreground text-xs text-center">
+                      {t("pluginInstallFailedHint")}
+                    </Text>
+                  </If>
+                  <ActionButton
+                    testID="plugin-detail-install-or-retry"
+                    compact
+                    kind="primary"
+                    disabled={props.store.pluginBusy() === props.pluginId}
+                    label={
+                      Boolean(formattedDiagnosticError()) || plugin()?.lifecycle === "failed"
+                        ? plugin()?.installed === false
+                          ? t("pluginRetryInstall")
+                          : t("pluginRetryStart")
+                        : t("pluginInstallPackage")
+                    }
+                    onPress={() => {
+                      if (plugin()?.installed === false || (plugin()?.lifecycle === "failed" && !customSettingsView())) {
+                        void props.store.changePluginPackage(props.pluginId, "install");
+                      } else {
+                        void props.store.setPluginEnabled(props.pluginId, true);
+                      }
+                    }}
+                  />
+                </If>
               </View>
             }
           >

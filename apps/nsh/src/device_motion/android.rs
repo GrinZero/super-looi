@@ -75,17 +75,15 @@ struct NdkSensorApi {
     set_event_rate: unsafe extern "C" fn(*mut ASensorEventQueue, *const ASensor, i32) -> c_int,
     get_events: unsafe extern "C" fn(*mut ASensorEventQueue, *mut ASensorEvent, usize) -> isize,
     looper_prepare: unsafe extern "C" fn(c_int) -> *mut ALooper,
-    looper_poll_once: unsafe extern "C" fn(c_int, *mut c_int, *mut c_int, *mut *mut c_void) -> c_int,
+    looper_poll_once:
+        unsafe extern "C" fn(c_int, *mut c_int, *mut c_int, *mut *mut c_void) -> c_int,
     looper_wake: Option<unsafe extern "C" fn(*mut ALooper)>,
 }
 
 unsafe impl Send for NdkSensorApi {}
 unsafe impl Sync for NdkSensorApi {}
 
-unsafe fn resolve_symbol<T: Copy>(
-    handle: *mut c_void,
-    name: &'static CStr,
-) -> Result<T, String> {
+unsafe fn resolve_symbol<T: Copy>(handle: *mut c_void, name: &'static CStr) -> Result<T, String> {
     let sym = unsafe { libc::dlsym(handle, name.as_ptr()) };
     if sym.is_null() {
         return Err(format!(

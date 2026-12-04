@@ -1,6 +1,6 @@
 //! Foreground-bound local Wi-Fi HTTP companion room host (`LanRoomHost`).
 //! Serves mobile web companion clients over LAN/hotspot IPv4 with bounded concurrency,
-//! `16 KiB` request body caps, native `/api/wait` revision long-polling, and immediate background teardown.
+//! `20 MiB` request body caps, native `/api/wait` revision long-polling, and immediate background teardown.
 
 use nsh_core::prelude::*;
 use serde_json::{Map, Value, json};
@@ -23,10 +23,12 @@ use tokio::{
 
 const MAX_CONCURRENT_CONNECTIONS: usize = 24;
 const MAX_PENDING_QUEUE: usize = 32;
+const MAX_PENDING_QUEUE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 8 * 1024;
-const MAX_BODY_BYTES: usize = 16 * 1024;
+const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
+const BODY_READ_CHUNK_SIZE: usize = 64 * 1024;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
-const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDLER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_WAIT_TIMEOUT_MS: u64 = 20_000;
 const MIN_WAIT_TIMEOUT_MS: u64 = 50;
@@ -58,7 +60,7 @@ pub struct NativeLanHttpRequest {
     pub query_json: String,
     /// JSON object string containing lowercased HTTP request headers.
     pub headers_json: String,
-    /// UTF-8 request body string (`<= 16 KiB`).
+    /// UTF-8 request body string (`<= 20 MiB`).
     pub body_text: String,
     /// Peer socket address (`ip:port`).
     pub remote_addr: String,
@@ -108,6 +110,7 @@ struct QueuedRequest {
 #[derive(Default)]
 struct RoomBridgeState {
     pending: VecDeque<QueuedRequest>,
+    pending_bytes: usize,
     inflight: HashMap<String, oneshot::Sender<BridgeHttpResponse>>,
     active_conns: HashMap<u64, JoinHandle<()>>,
 }
@@ -225,7 +228,12 @@ impl RoomSession {
                     let _permit = permit;
                     let _ = stream.set_nodelay(true);
                     handle_connection(conn_room.clone(), stream, peer_addr).await;
-                    conn_room.state.lock().unwrap().active_conns.remove(&conn_id);
+                    conn_room
+                        .state
+                        .lock()
+                        .unwrap()
+                        .active_conns
+                        .remove(&conn_id);
                 });
 
                 let mut guard = room.state.lock().unwrap();
@@ -279,6 +287,9 @@ impl RoomSession {
                     return Err(format!("[stage=lan_room.nextRequest code={code}] {reason}"));
                 }
                 if let Some(queued) = state.pending.pop_front() {
+                    state.pending_bytes = state
+                        .pending_bytes
+                        .saturating_sub(queued.request.body_text.len());
                     state
                         .inflight
                         .insert(queued.request.request_id.clone(), queued.responder);
@@ -303,7 +314,10 @@ impl RoomSession {
             let clamped_status = status.clamp(100, 599) as u16;
             let _ = tx.send(BridgeHttpResponse {
                 status: clamped_status,
-                content_type: sanitize_header_value(&content_type, "application/json; charset=utf-8"),
+                content_type: sanitize_header_value(
+                    &content_type,
+                    "application/json; charset=utf-8",
+                ),
                 cache_control: sanitize_header_value(&cache_control, "no-store"),
                 body: body.into_bytes(),
             });
@@ -442,6 +456,7 @@ async fn handle_connection(room: Arc<RoomSession>, mut stream: TcpStream, peer_a
         remote_addr: peer_addr.to_string(),
     };
 
+    let body_len = native_req.body_text.len();
     let (tx, rx) = oneshot::channel::<BridgeHttpResponse>();
     let enqueue_err = {
         let mut state = room.state.lock().unwrap();
@@ -452,7 +467,9 @@ async fn handle_connection(room: Arc<RoomSession>, mut stream: TcpStream, peer_a
                 "ERR_LAN_ROOM_CLOSED",
                 "LAN room is closed",
             ))
-        } else if state.pending.len() >= MAX_PENDING_QUEUE {
+        } else if state.pending.len() >= MAX_PENDING_QUEUE
+            || state.pending_bytes.saturating_add(body_len) > MAX_PENDING_QUEUE_BYTES
+        {
             Some(BridgeHttpResponse::error_json(
                 429,
                 "lan_room.bridge",
@@ -460,6 +477,7 @@ async fn handle_connection(room: Arc<RoomSession>, mut stream: TcpStream, peer_a
                 "LAN room request queue is full",
             ))
         } else {
+            state.pending_bytes = state.pending_bytes.saturating_add(body_len);
             state.pending.push_back(QueuedRequest {
                 request: native_req,
                 responder: tx,
@@ -504,7 +522,13 @@ async fn handle_connection(room: Arc<RoomSession>, mut stream: TcpStream, peer_a
                         "LAN room handler channel closed",
                     ),
                     Err(_) => {
-                        room.state.lock().unwrap().inflight.remove(&request_id);
+                        let mut guard = room.state.lock().unwrap();
+                        guard.inflight.remove(&request_id);
+                        if let Some(pos) = guard.pending.iter().position(|q| q.request.request_id == request_id)
+                            && let Some(stale) = guard.pending.remove(pos)
+                        {
+                            guard.pending_bytes = guard.pending_bytes.saturating_sub(stale.request.body_text.len());
+                        }
                         BridgeHttpResponse::error_json(
                             504,
                             "lan_room.bridge",
@@ -520,7 +544,10 @@ async fn handle_connection(room: Arc<RoomSession>, mut stream: TcpStream, peer_a
     let _ = write_http_response(&mut stream, &response).await;
 }
 
-async fn handle_wait_request(room: &Arc<RoomSession>, query: &Map<String, Value>) -> BridgeHttpResponse {
+async fn handle_wait_request(
+    room: &Arc<RoomSession>,
+    query: &Map<String, Value>,
+) -> BridgeHttpResponse {
     let since_rev = query
         .get("sinceRev")
         .and_then(Value::as_str)
@@ -792,15 +819,30 @@ async fn read_http_request(stream: &mut TcpStream) -> ReadRequestOutcome {
         };
     }
 
-    let mut body_bytes = Vec::with_capacity(expected_len);
+    // Incremental chunked read prevents preallocating up to MAX_BODY_BYTES from an untrusted Content-Length header.
     let pre_copy = body_prefix.len().min(expected_len);
+    let mut body_bytes = Vec::with_capacity(pre_copy.min(BODY_READ_CHUNK_SIZE));
     body_bytes.extend_from_slice(&body_prefix[..pre_copy]);
 
     if body_bytes.len() < expected_len {
-        let start = body_bytes.len();
-        body_bytes.resize(expected_len, 0u8);
-        match timeout(BODY_READ_TIMEOUT, stream.read_exact(&mut body_bytes[start..])).await {
-            Ok(Ok(_)) => {}
+        let mut chunk = vec![0u8; BODY_READ_CHUNK_SIZE.min(expected_len - body_bytes.len())];
+        match timeout(BODY_READ_TIMEOUT, async {
+            while body_bytes.len() < expected_len {
+                let want = chunk.len().min(expected_len - body_bytes.len());
+                let n = stream.read(&mut chunk[..want]).await?;
+                if n == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "early EOF while reading HTTP request body",
+                    ));
+                }
+                body_bytes.extend_from_slice(&chunk[..n]);
+            }
+            Ok::<(), std::io::Error>(())
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 return ReadRequestOutcome::ImmediateResponse {
                     response: BridgeHttpResponse::error_json(
@@ -1165,7 +1207,10 @@ impl HostInner {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) async fn open_room(&self, requested_id: String) -> Result<NativeLanRoomInfo, String> {
+    pub(crate) async fn open_room(
+        &self,
+        requested_id: String,
+    ) -> Result<NativeLanRoomInfo, String> {
         self.open_room_with_port(requested_id, None).await
     }
 
@@ -1183,10 +1228,14 @@ impl HostInner {
         }
 
         let requested = (!requested_id.trim().is_empty()).then_some(requested_id);
-        let preferred_u16 = preferred_port.and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0);
+        let preferred_u16 = preferred_port
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p > 0);
         let session = RoomSession::bind(requested.as_deref(), preferred_u16).await?;
 
-        if !self.foreground.load(Ordering::Acquire) || self.epoch.load(Ordering::Acquire) != epoch_before {
+        if !self.foreground.load(Ordering::Acquire)
+            || self.epoch.load(Ordering::Acquire) != epoch_before
+        {
             session.close(true);
             return Err(
                 "[stage=lan_room.open code=ERR_LAN_ROOM_BACKGROUNDED] App entered background while binding LAN room"
@@ -1257,12 +1306,16 @@ impl LanRoomHost {
         preferred_port: Option<u32>,
     ) -> Result<NativeLanRoomInfo, String> {
         let inner = this.with(|s| s.inner.clone());
-        background(async move { inner.open_room_with_port(requested_id, preferred_port).await })
-            .await
-            .map_err(|_| {
-                "[stage=lan_room.open code=ERR_LAN_ROOM_OPEN_CANCELLED] LAN room open task cancelled"
-                    .to_string()
-            })?
+        background(async move {
+            inner
+                .open_room_with_port(requested_id, preferred_port)
+                .await
+        })
+        .await
+        .map_err(|_| {
+            "[stage=lan_room.open code=ERR_LAN_ROOM_OPEN_CANCELLED] LAN room open task cancelled"
+                .to_string()
+        })?
     }
 
     /// Await the next non-wait HTTP request (`GET` / `POST`) arriving on `room_id`.
@@ -1484,23 +1537,101 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_request_body_exceeding_16_kib_with_413() {
+    async fn accepts_large_webhook_payload_and_rejects_oversized_with_413() {
         let host = Arc::new(HostInner::new());
         let info = host.open_room("room-cap-1".to_string()).await.unwrap();
-        let client = reqwest::Client::new();
 
-        let oversized = "x".repeat(MAX_BODY_BYTES + 2048);
-        let resp = client
-            .post(local_url(info.port, "/api/action"))
+        let room = host.lookup("room-cap-1").unwrap();
+        let pump_room = room.clone();
+        let pump = tokio::spawn(async move {
+            let req = pump_room.clone().next_request().await.unwrap();
+            pump_room.respond_request(
+                &req.request_id,
+                200,
+                "application/json; charset=utf-8".to_string(),
+                "no-store".to_string(),
+                json!({ "ok": true, "bytes": req.body_text.len() }).to_string(),
+            );
+        });
+
+        let client = reqwest::Client::new();
+        let large_body = format!("{{\"payload\":\"{}\"}}", "x".repeat(128 * 1024));
+        let large_len = large_body.len();
+        let accepted = client
+            .post(local_url(info.port, "/webhook/gitlab"))
             .header("content-type", "application/json")
-            .body(oversized)
+            .body(large_body)
             .send()
             .await
             .unwrap();
+        assert_eq!(accepted.status(), 200);
+        let accepted_json: Value = accepted.json().await.unwrap();
+        assert_eq!(accepted_json["bytes"], large_len);
+        pump.await.unwrap();
 
-        assert_eq!(resp.status(), 413);
-        let payload: Value = resp.json().await.unwrap();
-        assert_eq!(payload["code"], "ERR_LAN_BODY_TOO_LARGE");
+        // Declare Content-Length exceeding MAX_BODY_BYTES via raw TCP so 413 rejects without allocating >20 MiB.
+        let mut raw_stream = TcpStream::connect(("127.0.0.1", info.port as u16))
+            .await
+            .unwrap();
+        let oversized_len = MAX_BODY_BYTES + 1;
+        let header = format!(
+            "POST /webhook/gitlab HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {oversized_len}\r\nConnection: close\r\n\r\n"
+        );
+        raw_stream.write_all(header.as_bytes()).await.unwrap();
+        let mut raw_response = Vec::new();
+        raw_stream.read_to_end(&mut raw_response).await.unwrap();
+        let response_text = String::from_utf8_lossy(&raw_response);
+        assert!(
+            response_text.starts_with("HTTP/1.1 413 "),
+            "unexpected response: {response_text}"
+        );
+        assert!(
+            response_text.contains("ERR_LAN_BODY_TOO_LARGE"),
+            "unexpected response: {response_text}"
+        );
+
+        // Early EOF with declared Content-Length fails cleanly without waiting for full allocation.
+        let mut eof_stream = TcpStream::connect(("127.0.0.1", info.port as u16))
+            .await
+            .unwrap();
+        let eof_req = "POST /webhook/gitlab HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n{\"partial\":";
+        eof_stream.write_all(eof_req.as_bytes()).await.unwrap();
+        eof_stream.shutdown().await.unwrap();
+        let mut eof_resp = Vec::new();
+        eof_stream.read_to_end(&mut eof_resp).await.unwrap();
+        let eof_text = String::from_utf8_lossy(&eof_resp);
+        assert!(
+            eof_text.starts_with("HTTP/1.1 400 "),
+            "unexpected response: {eof_text}"
+        );
+        assert!(
+            eof_text.contains("ERR_LAN_INCOMPLETE_BODY"),
+            "unexpected response: {eof_text}"
+        );
+
+        // Chunked body exceeding MAX_BODY_BYTES rejects with 413 ERR_LAN_BODY_TOO_LARGE.
+        let mut chunked_stream = TcpStream::connect(("127.0.0.1", info.port as u16))
+            .await
+            .unwrap();
+        let oversize_hex = format!("{:x}", MAX_BODY_BYTES + 1);
+        let chunk_req = format!(
+            "POST /webhook/gitlab HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{oversize_hex}\r\n"
+        );
+        chunked_stream
+            .write_all(chunk_req.as_bytes())
+            .await
+            .unwrap();
+        let mut chunked_resp = Vec::new();
+        chunked_stream.read_to_end(&mut chunked_resp).await.unwrap();
+        let chunked_text = String::from_utf8_lossy(&chunked_resp);
+        assert!(
+            chunked_text.starts_with("HTTP/1.1 413 "),
+            "unexpected response: {chunked_text}"
+        );
+        assert!(
+            chunked_text.contains("ERR_LAN_BODY_TOO_LARGE"),
+            "unexpected response: {chunked_text}"
+        );
 
         host.close_room("room-cap-1");
     }
@@ -1545,7 +1676,11 @@ mod tests {
         assert!(bg_open_err.contains("ERR_LAN_ROOM_BACKGROUNDED"));
 
         // Listener port is closed; new TCP connect fails or resets immediately
-        assert!(TcpStream::connect(("127.0.0.1", info.port as u16)).await.is_err());
+        assert!(
+            TcpStream::connect(("127.0.0.1", info.port as u16))
+                .await
+                .is_err()
+        );
 
         host.set_foreground(true);
         let reopened = host.open_room("room-bg-3".to_string()).await.unwrap();

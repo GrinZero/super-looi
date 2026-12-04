@@ -47,6 +47,15 @@ def add(archive, name, data=None, mode=None):
     archive.addfile(info, io.BytesIO(data) if data is not None else None)
 
 
+def add_symlink(archive, name, target):
+    """Add a symbolic link entry to the rootfs tar archive."""
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.SYMTYPE
+    info.linkname = target
+    info.mode = 0o777
+    archive.addfile(info)
+
+
 def norm_path(name):
     return name.lstrip("./").rstrip("/")
 
@@ -254,6 +263,26 @@ def build(cache, target):
             if "etc/apt/apt.conf.d/90looi-mobile" not in seen:
                 add(dest, "etc/apt/apt.conf.d/90looi-mobile", b'APT::Cache-Start "100663296";\nDpkg::Use-Pty "0";\n')
                 seen.add("etc/apt/apt.conf.d/90looi-mobile")
+            ensure_parent_dirs(dest, "usr/lib/ssl", seen)
+            if "usr/lib/ssl" not in seen:
+                add_symlink(dest, "usr/lib/ssl", "/etc/ssl")
+                seen.add("usr/lib/ssl")
+            ensure_parent_dirs(dest, "usr/local/lib/python3.13/dist-packages", seen)
+            if "usr/local/lib/python3.13/dist-packages" not in seen:
+                add(dest, "usr/local/lib/python3.13/dist-packages")
+                seen.add("usr/local/lib/python3.13/dist-packages")
+            ensure_parent_dirs(dest, "etc/python3/debian_config", seen)
+            if "etc/python3/debian_config" not in seen:
+                add(
+                    dest,
+                    "etc/python3/debian_config",
+                    b"[DEFAULT]\n# how to byte-compile (comma separated: standard, optimize)\nbyte-compile = standard\n",
+                )
+                seen.add("etc/python3/debian_config")
+            ensure_parent_dirs(dest, "etc/pip.conf", seen)
+            if "etc/pip.conf" not in seen:
+                add(dest, "etc/pip.conf", b"[global]\nbreak-system-packages = true\n")
+                seen.add("etc/pip.conf")
 
             merged_status = dpkg_status_bytes.decode("utf-8").rstrip()
             if extra_status_blocks:

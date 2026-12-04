@@ -120,7 +120,11 @@ unsafe fn take_c_string(ptr: *mut c_char) -> Option<String> {
 pub fn query_hfov(facing: &str) -> f64 {
     let facing_code = if facing == "back" { 1 } else { 0 };
     let val = unsafe { looi_device_camera_query_hfov(facing_code) };
-    if val.is_finite() && val > 0.0 { val } else { 0.0 }
+    if val.is_finite() && val > 0.0 {
+        val
+    } else {
+        0.0
+    }
 }
 
 pub fn permission() -> String {
@@ -251,7 +255,9 @@ impl PlatformSession {
             width: width.max(0) as u32,
             height: height.max(0) as u32,
             captured_at_ms,
-            captured_monotonic_ms: if captured_monotonic_ms.is_finite() && captured_monotonic_ms > 0.0 {
+            captured_monotonic_ms: if captured_monotonic_ms.is_finite()
+                && captured_monotonic_ms > 0.0
+            {
                 captured_monotonic_ms
             } else {
                 0.0
@@ -261,7 +267,11 @@ impl PlatformSession {
             } else {
                 0.0
             },
-            hfov_deg: if hfov_deg.is_finite() && hfov_deg > 0.0 { hfov_deg } else { 0.0 },
+            hfov_deg: if hfov_deg.is_finite() && hfov_deg > 0.0 {
+                hfov_deg
+            } else {
+                0.0
+            },
             seq,
             faces,
         })
@@ -309,7 +319,9 @@ impl PlatformSession {
             width: width.max(0) as u32,
             height: height.max(0) as u32,
             captured_at_ms,
-            captured_monotonic_ms: if captured_monotonic_ms.is_finite() && captured_monotonic_ms > 0.0 {
+            captured_monotonic_ms: if captured_monotonic_ms.is_finite()
+                && captured_monotonic_ms > 0.0
+            {
                 captured_monotonic_ms
             } else {
                 0.0
@@ -319,7 +331,11 @@ impl PlatformSession {
             } else {
                 0.0
             },
-            hfov_deg: if hfov_deg.is_finite() && hfov_deg > 0.0 { hfov_deg } else { 0.0 },
+            hfov_deg: if hfov_deg.is_finite() && hfov_deg > 0.0 {
+                hfov_deg
+            } else {
+                0.0
+            },
             seq,
             faces,
         })
@@ -364,7 +380,9 @@ impl PlatformSession {
             jpeg: data,
             width: out_w.max(0) as u32,
             height: out_h.max(0) as u32,
-            captured_monotonic_ms: if captured_monotonic_ms.is_finite() && captured_monotonic_ms > 0.0 {
+            captured_monotonic_ms: if captured_monotonic_ms.is_finite()
+                && captured_monotonic_ms > 0.0
+            {
                 captured_monotonic_ms
             } else {
                 0.0

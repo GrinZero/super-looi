@@ -392,7 +392,7 @@ export class PiTaskRunner {
         });
       }
       const manager = sessionFile
-        ? SessionManager.open(sessionFile)
+        ? SessionManager.open(sessionFile, host.sessionsDirectory)
         : SessionManager.create(task.workspaceRoot, host.sessionsDirectory, { id: task.sessionId });
       const startTool = (callId: string, toolName: string, args: unknown) => {
         if (this.stopped) return;

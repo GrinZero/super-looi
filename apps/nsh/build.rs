@@ -49,6 +49,7 @@ fn main() {
         println!("cargo:rerun-if-changed=native/ios/DeviceCamera.m");
         println!("cargo:rerun-if-changed=native/ios/DeviceMotion.m");
         println!("cargo:rerun-if-changed=native/ios/ScheduleNative.m");
+        println!("cargo:rerun-if-changed=native/ios/CalendarNative.m");
         println!("cargo:rerun-if-changed=native/ios/SystemTts.m");
         cc::Build::new()
             .file("native/ios/CameraMedia.m")
@@ -62,6 +63,11 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("looi_schedule_native");
+        cc::Build::new()
+            .file("native/ios/CalendarNative.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("looi_calendar_native");
         cc::Build::new()
             .file("native/ios/SystemTts.m")
             .flag("-fobjc-arc")
@@ -78,6 +84,7 @@ fn main() {
             "QuartzCore",
             "ImageIO",
             "UserNotifications",
+            "EventKit",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

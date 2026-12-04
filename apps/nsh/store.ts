@@ -25,6 +25,7 @@ import {
   windowSize,
 } from "nsh";
 import {
+  CalendarHost,
   CredentialVault,
   DeviceCameraHost,
   DeviceMotionHost,
@@ -99,6 +100,21 @@ export type AppSpace =
   | "plugins";
 
 export type ScheduleSubView = "rules" | "quiet";
+
+export type HostSystemPermissionKind = "calendar" | "notification" | "camera";
+export type HostSystemPermissionState =
+  | "granted"
+  | "write_only"
+  | "read_only"
+  | "denied"
+  | "undetermined"
+  | "unavailable";
+
+export interface HostSystemPermissionsSnapshot {
+  readonly calendar: HostSystemPermissionState;
+  readonly notification: HostSystemPermissionState;
+  readonly camera: HostSystemPermissionState;
+}
 export type ScheduleRuleFilter = "all" | "user" | "agent_inferred";
 export type PendingInteractionSource = "foreground" | "schedule";
 
@@ -981,8 +997,46 @@ export function createAppStore() {
   let unsubscribeScheduleInteractions: (() => void) | undefined;
   let scheduleMinuteTimer: ReturnType<typeof setTimeout> | undefined;
   let runtime: NativeRuntime | undefined,
+    hostCalendarBridge: CalendarHost | undefined,
+    hostScheduleBridge: ScheduleHost | undefined,
+    hostCameraBridge: DeviceCameraHost | undefined,
     alive = true,
     sequence = 0;
+  const systemPermissions = signal<HostSystemPermissionsSnapshot>({
+    calendar: "unavailable",
+    notification: "unavailable",
+    camera: "unavailable",
+  });
+  const normalizeHostPerm = (raw: string | undefined): HostSystemPermissionState => {
+    switch (raw?.trim()) {
+      case "granted":
+      case "write_only":
+      case "read_only":
+      case "denied":
+      case "undetermined":
+        return raw.trim() as HostSystemPermissionState;
+      default:
+        return "unavailable";
+    }
+  };
+  const isCalendarReadable = (perm: HostSystemPermissionState) =>
+    perm === "granted" || perm === "read_only";
+  const refreshSystemPermissions = (syncOnCalendarGrant = false) => {
+    const prevCal = systemPermissions().calendar;
+    const next: HostSystemPermissionsSnapshot = {
+      calendar: normalizeHostPerm(hostCalendarBridge?.permissionStatus()),
+      notification: normalizeHostPerm(hostScheduleBridge?.permissionStatus()),
+      camera: normalizeHostPerm(hostCameraBridge?.permission()),
+    };
+    systemPermissions.set(next);
+    if (syncOnCalendarGrant && !isCalendarReadable(prevCal) && isCalendarReadable(next.calendar)) {
+      const calPlugin = plugins().find((p) => p.id === "calendar");
+      if (calPlugin?.enabled) {
+        void api.sendPluginCommand("calendar", { type: "sync_now", force: true }).catch(() => {});
+      }
+    }
+    return next;
+  };
   const action = (): UiAction => {
     if (!runtime) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
     const now = Date.now();
@@ -1224,6 +1278,7 @@ export function createAppStore() {
         idle: "neutral",
       });
       if (enteredForeground && ready() && runtime) {
+        refreshSystemPermissions(true);
         void syncNativeScheduleOnForeground(runtime);
       }
     }
@@ -1359,7 +1414,9 @@ export function createAppStore() {
       opened.plugins.attachFaceController(driver);
       opened.plugins.setDeviceCameraForegroundActive(lifecycle() === "active");
       try {
-        opened.plugins.attachNativeDeviceCamera(new DeviceCameraHost());
+        const camHost = new DeviceCameraHost();
+        hostCameraBridge = camHost;
+        opened.plugins.attachNativeDeviceCamera(camHost);
       } catch {}
       opened.plugins.setDeviceMotionForegroundActive(lifecycle() === "active");
       try {
@@ -1368,6 +1425,11 @@ export function createAppStore() {
       opened.plugins.setLanRoomForegroundActive(lifecycle() === "active");
       try {
         opened.plugins.attachNativeLanRoom(new LanRoomHost());
+      } catch {}
+      try {
+        const calHost = new CalendarHost();
+        hostCalendarBridge = calHost;
+        opened.plugins.attachNativeSystemCalendarHost(calHost);
       } catch {}
       opened.plugins.setForegroundActive(lifecycle() === "active");
       plugins.set(opened.plugins.snapshots());
@@ -1520,6 +1582,8 @@ export function createAppStore() {
       });
       let deferInitialScheduleDrain = true;
       const scheduleHost = new ScheduleHost();
+      hostScheduleBridge = scheduleHost;
+      refreshSystemPermissions(false);
       const deferredScheduleHost: NativeScheduleHost = {
         permissionStatus: () => scheduleHost.permissionStatus(),
         requestPermission: () => scheduleHost.requestPermission(),
@@ -2048,6 +2112,9 @@ export function createAppStore() {
       if (space === "schedules" && ready()) {
         void api.refreshSchedules();
       }
+      if (space === "settings") {
+        refreshSystemPermissions(false);
+      }
     },
     backToFace() {
       if (oauthFlow().running) {
@@ -2110,6 +2177,28 @@ export function createAppStore() {
     },
     appearance: () => colorScheme(),
     appearanceMode: () => appearancePreference(),
+    systemPermissions: () => systemPermissions(),
+    refreshSystemPermissions: () => refreshSystemPermissions(false),
+    async openSystemAppSettings() {
+      if (!hostCalendarBridge) return false;
+      return await hostCalendarBridge.openSettings();
+    },
+    async requestSystemPermission(kind: HostSystemPermissionKind) {
+      const current = systemPermissions()[kind];
+      if (current === "denied") {
+        await hostCalendarBridge?.openSettings();
+        return refreshSystemPermissions(true)[kind];
+      }
+      if (kind === "calendar") {
+        await hostCalendarBridge?.requestPermission();
+      } else if (kind === "notification") {
+        await hostScheduleBridge?.requestPermission();
+        if (runtime) void syncNativeScheduleOnForeground(runtime);
+      } else if (kind === "camera") {
+        await hostCameraBridge?.requestPermission();
+      }
+      return refreshSystemPermissions(true)[kind];
+    },
     taskApprovalMode: () => taskApprovalMode(),
     setTaskApprovalMode(mode: TaskApprovalMode) {
       taskApprovalModeTouched = true;

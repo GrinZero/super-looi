@@ -34,6 +34,7 @@ import { FEISHU_CONNECTOR_SERVICE_ID, FEISHU_PLUGIN_ID, feishuManifest } from ".
 import { feishuAppPermission, feishuPermissionRequest } from "./permissions.js";
 import type { PluginPermissionRequest } from "../../../runtime/plugins/shared-types.js";
 import { FeishuClient, resolveFeishuBaseUrl, type FeishuBotInfo } from "./client.js";
+import { exchangeFeishuUserOAuthCode, refreshFeishuUserOAuthToken } from "./user-oauth.js";
 import {
   buildMarkdownCardContent,
   chatIdToSessionId,
@@ -47,7 +48,12 @@ import {
 import { DEFAULT_FEISHU_VOICE_ALERT_PROMPT, evaluateFeishuVoiceAlert } from "./voice-alert.js";
 import { FeishuRegistrationRunner } from "./registration.js";
 import { FeishuLongConnection } from "./ws-connection.js";
-import { syncFeishuCli } from "./guest-cli.js";
+import {
+  LARK_CLI_VERSION,
+  syncFeishuCli,
+  type FeishuCliAccount,
+  type FeishuCliSyncOptions,
+} from "./guest-cli.js";
 
 const SKILL_MARKDOWN = `---
 name: feishu
@@ -216,7 +222,9 @@ export function feishuDefinition(
 ): PluginDefinition<FeishuPluginState, FeishuPluginCommand> {
   return {
     manifest: feishuManifest,
-    uninstall: () => (options.syncCli ?? syncFeishuCli)("disable"),
+    uninstall: async () => {
+      await (options.syncCli ?? syncFeishuCli)("disable");
+    },
     initialState: (storage) => readInitialFeishuState(storage),
     create: (context) => new FeishuPlugin(context, options),
   };
@@ -230,10 +238,12 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
   private readonly activeAbortControllers = new Set<AbortController>();
   private readonly chatSessionSeq: Record<string, number>;
   private readonly chatNameCache = new Map<string, string>();
+  private readonly identityListeners = new Set<() => void>();
 
   private client?: FeishuClient;
   private ws?: FeishuLongConnection;
   private readonly registrationRunner: FeishuRegistrationRunner;
+  private cliAbortController?: AbortController;
   private stopped = false;
   private connectEpoch = 0;
   private lastChatListFetchMs = 0;
@@ -548,8 +558,47 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
   }
 
   private registerAiAndServices(): void {
+    const requireOAuthCreds = (stage: string) => {
+      const appId = this.readAppId();
+      const appSecret = this.readAppSecret();
+      if (!appId || !appSecret) {
+        throw new PluginKernelError({
+          stage,
+          code: "ERR_FEISHU_UNCONFIGURED",
+          pluginId: FEISHU_PLUGIN_ID,
+          reason: "Feishu App ID and App Secret are not configured yet",
+        });
+      }
+      return {
+        domain: readStoredDomain(this.ctx.storage),
+        appId,
+        appSecret,
+        fetcher: this.options.fetcher,
+        now: this.now,
+      };
+    };
+
     const service: FeishuConnectorService = {
       isConnected: () => this.ctx.getState().connectionState === "connected",
+      getAppIdentity: () => {
+        const appId = this.readAppId();
+        const appSecret = this.readAppSecret();
+        return {
+          domain: readStoredDomain(this.ctx.storage),
+          appId,
+          configured: Boolean(appId && appSecret),
+        };
+      },
+      onAppIdentityChanged: (listener) => {
+        this.identityListeners.add(listener);
+        return () => {
+          this.identityListeners.delete(listener);
+        };
+      },
+      exchangeUserOAuthCode: (input) =>
+        exchangeFeishuUserOAuthCode(requireOAuthCreds("feishu.oauth.exchange_code"), input),
+      refreshUserOAuthToken: (refreshToken) =>
+        refreshFeishuUserOAuthToken(requireOAuthCreds("feishu.oauth.refresh_token"), refreshToken),
       listChats: (opts) => this.executeListChats(opts),
       sendMessage: (input) => this.executeSendMessage(input),
     };
@@ -826,6 +875,50 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     return run;
   }
 
+  private async syncCliWithGuard(account?: FeishuCliAccount): Promise<void> {
+    if (this.stopped || !this.ctx.scope.active) return;
+    this.cliAbortController?.abort();
+    const controller = new AbortController();
+    this.cliAbortController = controller;
+    this.updateState((prev) => ({
+      ...prev,
+      cliStatus: "installing",
+      cliProgress: undefined,
+      cliError: undefined,
+    }));
+    try {
+      const options: FeishuCliSyncOptions = {
+        signal: controller.signal,
+        onProgress: (cliProgress) => {
+          if (this.stopped || controller.signal.aborted || this.cliAbortController !== controller) return;
+          this.updateState((prev) => ({ ...prev, cliStatus: "installing", cliProgress, cliError: undefined }));
+        },
+      };
+      const res = await (this.options.syncCli ?? syncFeishuCli)("enable", account, options);
+      if (this.stopped || !this.ctx.scope.active || controller.signal.aborted) return;
+      this.updateState((prev) => ({
+        ...prev,
+        cliStatus: "ready",
+        cliVersion: res?.version ?? LARK_CLI_VERSION,
+        cliProgress: undefined,
+        cliError: undefined,
+      }));
+    } catch (error) {
+      if (this.stopped || !this.ctx.scope.active || controller.signal.aborted) return;
+      const failure = extractPluginFailure(error, "feishu.cli.enable", "ERR_FEISHU_CLI_INSTALL");
+      this.updateState((prev) => ({
+        ...prev,
+        cliStatus: "error",
+        cliProgress: undefined,
+        cliError: failure,
+      }));
+    } finally {
+      if (this.cliAbortController === controller) {
+        this.cliAbortController = undefined;
+      }
+    }
+  }
+
   private async connectConfigured(): Promise<void> {
     const epoch = ++this.connectEpoch;
 
@@ -840,7 +933,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
 
     const appId = this.readAppId();
     const appSecret = this.readAppSecret();
-    await (this.options.syncCli ?? syncFeishuCli)("enable", appId && appSecret
+    await this.syncCliWithGuard(appId && appSecret
       ? { appId, appSecret, brand: readStoredDomain(this.ctx.storage) }
       : undefined);
     if (!appId || !appSecret) {
@@ -947,9 +1040,11 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
 
   async stop(reason: "disabled" | "dependency_lost" | "app_shutdown"): Promise<void> {
     this.stopped = true;
+    this.identityListeners.clear();
     this.clearPermissionPrompts();
     this.connectEpoch += 1;
     this.registrationRunner.cancel(false);
+    this.cliAbortController?.abort(new Error(`Plugin stopped: ${reason}`));
     for (const controller of this.activeAbortControllers) {
       controller.abort(new Error(`Plugin stopped: ${reason}`));
     }
@@ -960,11 +1055,18 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         await this.ws.stop("stopped");
         this.ws = undefined;
       }
-      if (reason !== "app_shutdown") await (this.options.syncCli ?? syncFeishuCli)("disable");
+      if (reason !== "app_shutdown") {
+        await (this.options.syncCli ?? syncFeishuCli)("disable").catch((err) => {
+          console.error("Feishu CLI disable cleanup failed", err);
+        });
+      }
       this.updateState((prev) => ({
         ...prev,
         connectionState: prev.appId && prev.hasAppSecret ? "stopped" : "unconfigured",
         pendingBotTasks: 0,
+        ...(reason !== "app_shutdown"
+          ? { cliStatus: "pending", cliVersion: undefined, cliProgress: undefined, cliError: undefined }
+          : {}),
         ...(prev.registration?.status === "starting" || prev.registration?.status === "pending"
           ? { registration: undefined }
           : {}),
@@ -1354,6 +1456,9 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             };
           });
           await this.connectConfigured();
+          for (const listener of this.identityListeners) {
+            try { listener(); } catch {}
+          }
           return this.ctx.getState();
         });
       }
@@ -1383,7 +1488,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
           this.ctx.storage.delete(STORAGE_KEYS.recentMessages);
           this.ctx.secrets?.delete(SECRET_KEYS.appSecret);
           this.ctx.setLastError(undefined);
-          return this.updateState((prev) => ({
+          const clearedState = this.updateState((prev) => ({
             ...prev,
             appId: "",
             hasAppSecret: false,
@@ -1396,6 +1501,10 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             lastTestResult: undefined,
             registration: undefined,
           }));
+          for (const listener of this.identityListeners) {
+            try { listener(); } catch {}
+          }
+          return clearedState;
         });
       }
 
@@ -1463,6 +1572,17 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       case "reconnect": {
         return this.enqueueLifecycle(async () => {
           await this.connectConfigured();
+          return this.ctx.getState();
+        });
+      }
+
+      case "reinstall_cli": {
+        return this.enqueueLifecycle(async () => {
+          const appId = this.readAppId();
+          const appSecret = this.readAppSecret();
+          await this.syncCliWithGuard(appId && appSecret
+            ? { appId, appSecret, brand: readStoredDomain(this.ctx.storage) }
+            : undefined);
           return this.ctx.getState();
         });
       }

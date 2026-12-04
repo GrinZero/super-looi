@@ -82,7 +82,7 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
     "scripts/native-plugins.mjs", "native/android/merge_apk.py", "native/android/patch_manifest.py",
     "native/android/com/superlooi/nsh/SuperLooiApplication.java",
     "native/android/com/superlooi/nsh/SystemTtsBridge.java", "native/android/com/superlooi/nsh/MiotLoginDialog.java", "native/android/com/superlooi/nsh/LooiBleBridge.java", "native/android/com/superlooi/nsh/CameraMedia.java", "native/android/com/superlooi/nsh/DeviceCameraBridge.java",
-    "native/android/com/superlooi/nsh/ScheduleBridge.java", "native/android/com/superlooi/nsh/ScheduleKeepAliveService.java", "native/android/com/superlooi/nsh/ScheduleAlarmReceiver.java",
+    "native/android/com/superlooi/nsh/ScheduleBridge.java", "native/android/com/superlooi/nsh/ScheduleKeepAliveService.java", "native/android/com/superlooi/nsh/ScheduleAlarmReceiver.java", "native/android/com/superlooi/nsh/CalendarBridge.java",
     "native/linux/sources.lock.json", "scripts/debian-rootfs.py",
     ...readdirSync(join(app,"native/linux/licenses")).map(name=>`native/linux/licenses/${name}`),
   ]) pluginHash.update(readFileSync(join(app,source)));
@@ -174,6 +174,8 @@ export function patchIosApp(target) {
   run("plutil", ["-replace", "NSMicrophoneUsageDescription", "-string", config.ios.microphoneUsageDescription, plist]);
   run("plutil", ["-replace", "NSLocalNetworkUsageDescription", "-string", config.ios.localNetworkUsageDescription, plist]);
   run("plutil", ["-replace", "NSCameraUsageDescription", "-string", config.ios.cameraUsageDescription, plist]);
+  run("plutil", ["-replace", "NSCalendarsUsageDescription", "-string", config.ios.calendarsUsageDescription, plist]);
+  run("plutil", ["-replace", "NSCalendarsFullAccessUsageDescription", "-string", config.ios.calendarsUsageDescription, plist]);
   const orientations = [
     "UIInterfaceOrientationLandscapeLeft",
     "UIInterfaceOrientationLandscapeRight",
@@ -252,6 +254,7 @@ function applyAndroidPlugin(apk, sdk, tools) {
       join(app, "native/android/com/superlooi/nsh/ScheduleBridge.java"),
       join(app, "native/android/com/superlooi/nsh/ScheduleKeepAliveService.java"),
       join(app, "native/android/com/superlooi/nsh/ScheduleAlarmReceiver.java"),
+      join(app, "native/android/com/superlooi/nsh/CalendarBridge.java"),
     ]);
     run(join(tools, "d8"), [
       "--lib",

@@ -71,6 +71,18 @@ function SchedulesSpaceProbe() {
       executionPolicy: "check_only",
       enabled: true,
       state: "active",
+      stopOnMatch: true,
+      precheck: {
+        kind: "script",
+        entry: "precheck.py",
+        runtime: "python3",
+        description: "当 PR #42 的所有检查通过且无阻塞评论时触发",
+      },
+      precheckState: {
+        consecutiveUnmatched: 2,
+        consecutiveErrors: 0,
+        lastSummary: "仍有 1 个检查运行中",
+      },
       nextRunAt: new Date(baseNowMs + 15 * 60_000).toISOString(),
       lastRunAt: new Date(baseNowMs - 10 * 60_000).toISOString(),
       lastRunId: "run-ci-newer",
@@ -404,6 +416,11 @@ function SchedulesSpaceProbe() {
               : {}),
             ...(patch.executionPolicy !== undefined
               ? { executionPolicy: patch.executionPolicy }
+              : {}),
+            ...(patch.precheck !== undefined
+              ? patch.precheck === null
+                ? { precheck: undefined }
+                : { precheck: patch.precheck }
               : {}),
             updatedAt: new Date(scheduleClockTick()).toISOString(),
           };

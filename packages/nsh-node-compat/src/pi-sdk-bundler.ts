@@ -24,7 +24,7 @@ export function nshPiSdkPlugin(): Plugin {
     ["loadSkills,loadSkillsFromDir,formatSkillsForPrompt", "core/skills.js"],
   ];
   return {
-    name: "nsh-pi-sdk-1.5.0",
+    name: "nsh-pi-sdk-1.8.0",
     setup(build) {
       // Select Pi's official embedded-module loader; mobile extensions are precompiled.
       build.initialOptions.define = { ...build.initialOptions.define, PI_BUNDLED_NODE: "true" };

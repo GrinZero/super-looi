@@ -36,10 +36,10 @@ export const feishuManifest: PluginManifest = {
   provides: [
     {
       id: FEISHU_CONNECTOR_SERVICE_ID,
-      version: "1.0.0",
+      version: "1.1.0",
       summary: {
-        "zh-CN": "飞书会话查询与消息收发服务",
-        "en-US": "Feishu chat listing and messaging service",
+        "zh-CN": "飞书会话查询、消息收发与用户态 OAuth 委托服务",
+        "en-US": "Feishu chat listing, messaging, and secret-safe user OAuth service",
       },
     },
   ],

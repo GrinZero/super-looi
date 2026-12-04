@@ -115,7 +115,7 @@ equal((await next.wait(context)).status, "done");
 await harness.close(context);
 await sandbox.close();
 console.log(
-  "PASS pi-durable@1.5.0: Harness, four upstream coding tools + native codemode orchestration, SQLite journal reopen and continuation",
+  "PASS pi-durable@1.8.0: Harness, four upstream coding tools + native codemode orchestration, SQLite journal reopen and continuation",
 );
 
 // Exercise the native receipt contract while using the real actor lifecycle.

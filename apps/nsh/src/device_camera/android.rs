@@ -92,7 +92,13 @@ pub fn query_hfov(facing: &str) -> f64 {
         env.call_static_method(class, "queryHfovDeg", "(I)F", &[JValue::Int(facing_code)])?
             .f()
     })
-    .map(|v| if v.is_finite() && v > 0.0 { v as f64 } else { 0.0 })
+    .map(|v| {
+        if v.is_finite() && v > 0.0 {
+            v as f64
+        } else {
+            0.0
+        }
+    })
     .unwrap_or(0.0)
 }
 

@@ -17,7 +17,11 @@ import {
   type ScheduleActivityEvent,
   type ScheduleDeliveryContext,
   type ScheduleFailure,
+  type ScheduleManifestError,
   type ScheduleOrigin,
+  type SchedulePrecheck,
+  type SchedulePrecheckResult,
+  type SchedulePrecheckRunner,
   type ScheduleRule,
   type ScheduleRuleState,
   type ScheduleRunRecord,
@@ -68,6 +72,8 @@ export interface ScheduleRuntimeOptions {
   store: SqliteRuntimeStore;
   getExecutor: () => PiAgentExecutor | undefined;
   getModelStreamConfig: () => LlmModelStreamConfig | undefined;
+  schedulesDir?: string;
+  precheckRunner?: SchedulePrecheckRunner;
   tracer: LangfuseTracer;
   defaultLanguage: () => "zh-CN" | "en-US";
   assertUiAction: UiActionGuard;
@@ -104,6 +110,9 @@ export class ScheduleRuntime {
     this.engine = new ScheduleEngine({
       store: options.store,
       getExecutor: options.getExecutor,
+      ...(options.schedulesDir ? { schedulesDir: options.schedulesDir } : {}),
+      ...(options.precheckRunner ? { precheckRunner: options.precheckRunner } : {}),
+      redactSecrets: options.redactSecrets,
       tracer: options.tracer,
       defaultLanguage: options.defaultLanguage,
       onRuleCreated: (rule, merged) => {
@@ -140,6 +149,30 @@ export class ScheduleRuntime {
     return this.engine;
   }
 
+  get schedulesDir(): string | undefined {
+    return this.engine.schedulesDir;
+  }
+
+  syncFromDisk(): {
+    synced: number;
+    removed: number;
+    errors: ScheduleManifestError[];
+  } {
+    if (this.isClosed()) throw new Error("@looi:runtimeRuntimeClosed");
+    return this.engine.syncFromDisk();
+  }
+
+  testPrecheck(input: {
+    ruleId?: string;
+    precheck?: SchedulePrecheck;
+    precheckScript?: string;
+    title?: string;
+    signal?: AbortSignal;
+  }): Promise<SchedulePrecheckResult> {
+    if (this.isClosed()) throw new Error("@looi:runtimeRuntimeClosed");
+    return this.engine.testPrecheck(input);
+  }
+
   createTaskTools(context: {
     taskId: string;
     sessionId?: string;
@@ -164,6 +197,9 @@ export class ScheduleRuntime {
     result: AgentRunResult;
     userPrompt: string;
   }): void {
+    if (!this.isClosed()) {
+      this.engine.syncFromDisk();
+    }
     const manageScheduleMutated = this.mutatedTaskIds.has(input.task.id);
     this.postTurnObserver.maybeObserve({
       task: input.task,

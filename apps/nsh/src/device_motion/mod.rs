@@ -586,7 +586,11 @@ impl DeviceMotionHost {
             .get(&session_id)
             .cloned()
             .ok_or_else(|| format!("[stage=device_motion.resetHeading code=ERR_DEVICE_MOTION_SESSION_NOT_FOUND] Unknown IMU session \"{session_id}\""))?;
-        let anchor = if heading_deg.is_finite() { heading_deg } else { 0.0 };
+        let anchor = if heading_deg.is_finite() {
+            heading_deg
+        } else {
+            0.0
+        };
         let mut st = session.state.lock().unwrap();
         st.acc.reset(anchor);
         let updated = if let Some(ref mut latest) = st.latest {
@@ -693,7 +697,11 @@ mod tests {
             angle_cw = (step as f64) * 30.0;
             let q = q_axis_angle([0.0, 0.0, 1.0], -angle_cw);
             let res = acc.update(q).unwrap();
-            assert!((res.0 - angle_cw).abs() < 1e-6, "step {step}: got {}", res.0);
+            assert!(
+                (res.0 - angle_cw).abs() < 1e-6,
+                "step {step}: got {}",
+                res.0
+            );
         }
         assert!((acc.heading_deg() - 720.0).abs() < 1e-6);
 
@@ -722,8 +730,14 @@ mod tests {
             let q_new_pitch = q_axis_angle([1.0, 0.0, 0.0], (pitch + 20.0).min(89.0));
             let q_combined = q_mul(q_yaw, q_new_pitch);
             let (heading, delta, _, pitch_out, _) = acc.update(q_combined).unwrap();
-            assert!((heading - 45.0).abs() < 1e-6, "pitch={pitch} got heading={heading}");
-            assert!((delta - 45.0).abs() < 1e-6, "pitch={pitch} got delta={delta}");
+            assert!(
+                (heading - 45.0).abs() < 1e-6,
+                "pitch={pitch} got heading={heading}"
+            );
+            assert!(
+                (delta - 45.0).abs() < 1e-6,
+                "pitch={pitch} got delta={delta}"
+            );
             assert!((pitch_out - (pitch + 20.0).min(89.0)).abs() < 1e-5);
         }
     }
@@ -781,7 +795,10 @@ mod tests {
         assert!((s2.yaw_deg - 42.5).abs() < 1e-5);
 
         session.close_with_status("paused_background");
-        assert!(sink.push_quaternion([1.0, 0.0, 0.0, 0.0], 140.0, "sample", 3).is_none());
+        assert!(
+            sink.push_quaternion([1.0, 0.0, 0.0, 0.0], 140.0, "sample", 3)
+                .is_none()
+        );
         assert_eq!(session.state.lock().unwrap().status, "paused_background");
     }
 }

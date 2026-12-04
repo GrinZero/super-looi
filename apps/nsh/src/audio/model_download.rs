@@ -125,9 +125,17 @@ impl ModelDownloadManager {
         let current_file = req.files[0].name.clone();
 
         {
-            let mut deleting = self.shared.deleting_dirs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut deleting = self
+                .shared
+                .deleting_dirs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             while deleting.contains(&final_dir) {
-                deleting = self.shared.cv.wait(deleting).unwrap_or_else(|e| e.into_inner());
+                deleting = self
+                    .shared
+                    .cv
+                    .wait(deleting)
+                    .unwrap_or_else(|e| e.into_inner());
             }
         }
 
@@ -219,15 +227,17 @@ impl ModelDownloadManager {
                 jobs.get(&id)
                     .map(|j| (j.snapshot.state, j.snapshot.error.clone()))
             });
-        let snap = inspect_model_dir_snapshot(request_json, &self.node_compat_files_dir, active_job);
+        let snap =
+            inspect_model_dir_snapshot(request_json, &self.node_compat_files_dir, active_job);
         serde_json::to_string(&snap).unwrap_or_else(|_| {
             r#"{"modelId":"","state":"error","installedBytes":0,"totalBytes":0,"missingBytes":0,"files":[],"error":{"stage":"model.inspect","code":"ERR_SERIALIZE","message":"Failed to serialize inspection snapshot"}}"#.into()
         })
     }
 
     pub fn delete_model_dir(&self, virtual_dir: &str) -> Result<(), String> {
-        let final_dir = resolve_sandbox_path(virtual_dir, &self.node_compat_files_dir, "model.delete")
-            .map_err(|e| e.as_bridge_err())?;
+        let final_dir =
+            resolve_sandbox_path(virtual_dir, &self.node_compat_files_dir, "model.delete")
+                .map_err(|e| e.as_bridge_err())?;
         let model_id = final_dir
             .file_name()
             .and_then(|s| s.to_str())
@@ -242,12 +252,22 @@ impl ModelDownloadManager {
             )
             .as_bridge_err());
         }
-        let stage_dir = final_dir.parent().map(|p| p.join(".staging").join(&model_id));
+        let stage_dir = final_dir
+            .parent()
+            .map(|p| p.join(".staging").join(&model_id));
 
         {
-            let mut deleting = self.shared.deleting_dirs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut deleting = self
+                .shared
+                .deleting_dirs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             while deleting.contains(&final_dir) {
-                deleting = self.shared.cv.wait(deleting).unwrap_or_else(|e| e.into_inner());
+                deleting = self
+                    .shared
+                    .cv
+                    .wait(deleting)
+                    .unwrap_or_else(|e| e.into_inner());
             }
             deleting.insert(final_dir.clone());
         }
@@ -351,8 +371,16 @@ impl Drop for ModelDownloadManager {
                 }
             }
         }
-        self.worker_tx.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = self.worker_thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        self.worker_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(handle) = self
+            .worker_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             let _ = handle.join();
         }
     }

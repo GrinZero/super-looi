@@ -23,6 +23,12 @@
   },
   "packages": [
     {
+      "package": "ca-certificates",
+      "version": "20250419+deb13u1",
+      "url": "https://deb.debian.org/debian/pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb",
+      "sha256": "c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54"
+    },
+    {
       "package": "curl",
       "version": "8.14.1-2+deb13u7",
       "url": "https://deb.debian.org/debian/pool/main/c/curl/curl_8.14.1-2+deb13u7_arm64.deb",
@@ -51,6 +57,12 @@
       "version": "8.14.1-2+deb13u7",
       "url": "https://deb.debian.org/debian/pool/main/c/curl/libcurl4t64_8.14.1-2+deb13u7_arm64.deb",
       "sha256": "264718feb6d2466fff82da4dd783a1f221ae73031fbda7a9e398cc5861fd2303"
+    },
+    {
+      "package": "libexpat1",
+      "version": "2.9.0-1~deb13u1",
+      "url": "https://deb.debian.org/debian/pool/main/e/expat/libexpat1_2.9.0-1~deb13u1_arm64.deb",
+      "sha256": "d9e1c50fcdad079fe16d77f1578adcc763be1bf7f2da7fa8adca7010b0c84c83"
     },
     {
       "package": "libffi8",
@@ -113,6 +125,12 @@
       "sha256": "38fae6af20d41e4b0a8ea1b96d0b81a7a5551a61595bc866c9af870eadfdf1bd"
     },
     {
+      "package": "libncursesw6",
+      "version": "6.5+20250216-2",
+      "url": "https://deb.debian.org/debian/pool/main/n/ncurses/libncursesw6_6.5+20250216-2_arm64.deb",
+      "sha256": "72121aeb08be2d915da321ddfae74f62a0764286f336279b2c2609ba07496d6d"
+    },
+    {
       "package": "libnghttp2-14",
       "version": "1.64.0-1.1+deb13u2",
       "url": "https://deb.debian.org/debian/pool/main/n/nghttp2/libnghttp2-14_1.64.0-1.1+deb13u2_arm64.deb",
@@ -141,6 +159,30 @@
       "version": "0.21.2-1.1+b1",
       "url": "https://deb.debian.org/debian/pool/main/libp/libpsl/libpsl5t64_0.21.2-1.1+b1_arm64.deb",
       "sha256": "7ea03d8a7d16edce7b1b1e94980c058c0f1fb3c595eb9154b0e8590d0e7f75af"
+    },
+    {
+      "package": "libpython3-stdlib",
+      "version": "3.13.5-1",
+      "url": "https://deb.debian.org/debian/pool/main/p/python3-defaults/libpython3-stdlib_3.13.5-1_arm64.deb",
+      "sha256": "0e5b09b3c90f34399a357c32e1be08a3f31b39d3c615464f00354b309f82e732"
+    },
+    {
+      "package": "libpython3.13-minimal",
+      "version": "3.13.5-2+deb13u5",
+      "url": "https://deb.debian.org/debian/pool/main/p/python3.13/libpython3.13-minimal_3.13.5-2+deb13u5_arm64.deb",
+      "sha256": "3655ef258b19142cf6fe38ef89731d5c630b2cf3309632494a720b28c1cfcd85"
+    },
+    {
+      "package": "libpython3.13-stdlib",
+      "version": "3.13.5-2+deb13u5",
+      "url": "https://deb.debian.org/debian/pool/main/p/python3.13/libpython3.13-stdlib_3.13.5-2+deb13u5_arm64.deb",
+      "sha256": "d1178d24e4d143cc6c577d9dc0f26dd982efccc2e600d25ce86361f168a22be0"
+    },
+    {
+      "package": "libreadline8t64",
+      "version": "8.2-6",
+      "url": "https://deb.debian.org/debian/pool/main/r/readline/libreadline8t64_8.2-6_arm64.deb",
+      "sha256": "f78ff432b2a627bc04f7eef0e6e2696501c9e06feca748a5b741d5e594429033"
     },
     {
       "package": "librtmp1",
@@ -177,6 +219,96 @@
       "version": "1.3-2",
       "url": "https://deb.debian.org/debian/pool/main/libu/libunistring/libunistring5_1.3-2_arm64.deb",
       "sha256": "4847467a0e47039837895e88f5a99a4a86a3d8266be40c3c896fc7c10d552dc7"
+    },
+    {
+      "package": "media-types",
+      "version": "13.0.0",
+      "url": "https://deb.debian.org/debian/pool/main/m/media-types/media-types_13.0.0_all.deb",
+      "sha256": "0788e4b0b72db1bcf74a19cb24c3511e7770ad0b341f0f30e361701c3072f53e"
+    },
+    {
+      "package": "netbase",
+      "version": "6.5",
+      "url": "https://deb.debian.org/debian/pool/main/n/netbase/netbase_6.5_all.deb",
+      "sha256": "76bafa92947ebd37b0a6f9ec6570412041f56edebc1c66d323731216d318471e"
+    },
+    {
+      "package": "openssl",
+      "version": "3.5.9-1~deb13u1",
+      "url": "https://deb.debian.org/debian/pool/main/o/openssl/openssl_3.5.9-1~deb13u1_arm64.deb",
+      "sha256": "fe9c979716871f260fa50a920298036896677dd0a74a34c5589c18635cdef4b5"
+    },
+    {
+      "package": "python3",
+      "version": "3.13.5-1",
+      "url": "https://deb.debian.org/debian/pool/main/p/python3-defaults/python3_3.13.5-1_arm64.deb",
+      "sha256": "8d5be256bf3bb4f07afce1aa86f0595c6939e1a6c2ea939bdcb7b36351cbe021"
+    },
+    {
+      "package": "python3-minimal",
+      "version": "3.13.5-1",
+      "url": "https://deb.debian.org/debian/pool/main/p/python3-defaults/python3-minimal_3.13.5-1_arm64.deb",
+      "sha256": "b1dff61d3e68c83c747b03399356ba707d491bcaf6e495b575d46be3143cdec8"
+    },
+    {
+      "package": "python3-packaging",
+      "version": "25.0-1",
+      "url": "https://deb.debian.org/debian/pool/main/p/python-packaging/python3-packaging_25.0-1_all.deb",
+      "sha256": "d70c8469f6e9c6105e1ebcd3ebdc963f11dadbeddd89d2d1a2a3cb1c97d2ecbc"
+    },
+    {
+      "package": "python3-pip",
+      "version": "25.1.1+dfsg-1",
+      "url": "https://deb.debian.org/debian/pool/main/p/python-pip/python3-pip_25.1.1+dfsg-1_all.deb",
+      "sha256": "065695050e5fe10f162201a5bbe8759837427c76c95b5fe57b0701bcd6070c56"
+    },
+    {
+      "package": "python3-pip-whl",
+      "version": "25.1.1+dfsg-1",
+      "url": "https://deb.debian.org/debian/pool/main/p/python-pip/python3-pip-whl_25.1.1+dfsg-1_all.deb",
+      "sha256": "e65351935aa4af2b10ae2abb5744f5059e9abad51aea6cd0cb825702010763f7"
+    },
+    {
+      "package": "python3-setuptools-whl",
+      "version": "78.1.1-0.1",
+      "url": "https://deb.debian.org/debian/pool/main/s/setuptools/python3-setuptools-whl_78.1.1-0.1_all.deb",
+      "sha256": "0caf134e73ab90ffeaa5ce2529d73ea7d48078b2a9251ed9d1b7b514a61e9483"
+    },
+    {
+      "package": "python3-venv",
+      "version": "3.13.5-1",
+      "url": "https://deb.debian.org/debian/pool/main/p/python3-defaults/python3-venv_3.13.5-1_arm64.deb",
+      "sha256": "08d23753825316cbffb69011c9cda39a6cc4adc4d51ea808c8d68d9981573dda"
+    },
+    {
+      "package": "python3-wheel",
+      "version": "0.46.1-2",
+      "url": "https://deb.debian.org/debian/pool/main/w/wheel/python3-wheel_0.46.1-2_all.deb",
+      "sha256": "17b788ad15f8231e5058ed386cd6841d42b31937075b56caf4cf63263910e992"
+    },
+    {
+      "package": "python3.13",
+      "version": "3.13.5-2+deb13u5",
+      "url": "https://deb.debian.org/debian/pool/main/p/python3.13/python3.13_3.13.5-2+deb13u5_arm64.deb",
+      "sha256": "3d027394c6afd08a2663c3da588824aa9ee0c54e3c2b4382bb9f644584bc99a1"
+    },
+    {
+      "package": "python3.13-minimal",
+      "version": "3.13.5-2+deb13u5",
+      "url": "https://deb.debian.org/debian/pool/main/p/python3.13/python3.13-minimal_3.13.5-2+deb13u5_arm64.deb",
+      "sha256": "95237a3ad99bf9366308e16f7c79449c9371c4cff9c883772fb7c254652467eb"
+    },
+    {
+      "package": "python3.13-venv",
+      "version": "3.13.5-2+deb13u5",
+      "url": "https://deb.debian.org/debian/pool/main/p/python3.13/python3.13-venv_3.13.5-2+deb13u5_arm64.deb",
+      "sha256": "bc37518ea1eb198d635be16ba234239263b66daf823f3a5cb02316805b88beba"
+    },
+    {
+      "package": "readline-common",
+      "version": "8.2-6",
+      "url": "https://deb.debian.org/debian/pool/main/r/readline/readline-common_8.2-6_all.deb",
+      "sha256": "f77e8aa0bf0de618f11cb0b21658a4ed60f177d63b3cf26d7fc3706b6d0eaaa9"
     }
   ]
 }

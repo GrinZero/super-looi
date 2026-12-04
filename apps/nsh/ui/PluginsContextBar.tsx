@@ -25,7 +25,9 @@ export function localizedPluginSummary(
 }
 
 export function PluginLogo(props: { plugin?: PluginSnapshot; size: number }) {
-  const logo = () => getPluginUiModule(props.plugin?.id ?? "")?.logo;
+  const logo = () =>
+    getPluginUiModule(props.plugin?.id ?? "")?.logo ??
+    props.plugin?.manifest?.iconDataUrl;
   return (
     <If
       when={Boolean(logo())}
@@ -163,6 +165,16 @@ export function PluginsContextBar(props: {
     props.store.plugins().find((item) => item.id === inspectedId());
   const busy = () =>
     Boolean(inspectedId()) && props.store.pluginBusy() === inspectedId();
+  const hasInstallOrRuntimeError = () => {
+    const id = inspectedId();
+    const snap = plugin();
+    if (!id || !snap) return false;
+    return (
+      snap.lifecycle === "failed" ||
+      Boolean(snap.lastError) ||
+      Boolean(props.store.pluginViewContext(id).uiError())
+    );
+  };
   const locale = () => props.store.effectiveLocale();
 
   return (
@@ -228,20 +240,38 @@ export function PluginsContextBar(props: {
             when={Boolean(plugin()?.manifest?.builtinCore)}
             else={
               <View class="flex-row items-center gap-2 shrink-0">
-                <If
-                  when={plugin()?.installed !== false}
-                  else={
+                  <If
+                    when={plugin()?.installed !== false}
+                    else={
+                      <ActionButton
+                        testID="plugin-install-retry"
+                        compact={true}
+                        kind="primary"
+                        label={hasInstallOrRuntimeError() ? t("pluginRetryInstall") : t("pluginInstallPackage")}
+                        disabled={busy()}
+                        onPress={() =>
+                          void props.store.changePluginPackage(inspectedId()!, "install")
+                        }
+                      />
+                    }
+                  >
+                  <If when={plugin()?.lifecycle === "failed"}>
                     <ActionButton
+                      testID="plugin-failed-retry"
                       compact={true}
                       kind="primary"
-                      label={t("pluginInstallPackage")}
+                      label={!getPluginUiModule(inspectedId()!) ? t("pluginRetryInstall") : t("pluginRetryStart")}
                       disabled={busy()}
-                      onPress={() =>
-                        void props.store.changePluginPackage(inspectedId()!, "install")
-                      }
+                      onPress={() => {
+                        const id = inspectedId()!;
+                        if (!getPluginUiModule(id)) {
+                          void props.store.changePluginPackage(id, "install");
+                        } else {
+                          void props.store.setPluginEnabled(id, true);
+                        }
+                      }}
                     />
-                  }
-                >
+                  </If>
                   <Text class="text-foreground text-xs font-medium">
                     {t("pluginEnabled")}
                   </Text>

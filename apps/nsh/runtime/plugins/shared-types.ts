@@ -24,6 +24,7 @@ export const PLUGIN_PERMISSIONS = [
   "camera.front",
   "camera.back",
   "sensor.motion",
+  "calendar.system",
   "storage.secrets",
   "ai.tools",
   "ai.context",
@@ -59,7 +60,7 @@ export interface PluginServiceDependency {
   readonly optional?: boolean;
 }
 
-export const HOST_PLUGIN_API_VERSION = 4;
+export const HOST_PLUGIN_API_VERSION = 5;
 
 export interface PluginManifest {
   readonly id: string;
@@ -68,6 +69,7 @@ export interface PluginManifest {
   readonly builtinCore?: boolean;
   readonly category: PluginCategory;
   readonly icon: string;
+  readonly iconDataUrl?: string;
   readonly name: LocalizedText;
   readonly summary: LocalizedText;
   readonly author: { readonly name: string; readonly verified?: boolean };
@@ -79,6 +81,14 @@ export interface PluginManifest {
     readonly packageUrl?: string;
     readonly changelog?: LocalizedText;
   };
+}
+
+export interface CliDownloadProgress {
+  readonly phase: "downloading" | "verifying" | "extracting";
+  readonly downloadedBytes: number;
+  readonly totalBytes?: number;
+  readonly attempt: number;
+  readonly maxAttempts: number;
 }
 
 export interface PluginFailure {
@@ -674,4 +684,87 @@ export interface PluginWebSocketConnection {
   readonly closeCode?: number | null;
   readonly closeReason?: string | null;
   dispose?(): void;
+}
+
+export type SystemCalendarPermissionStatus =
+  | "granted"
+  | "write_only"
+  | "read_only"
+  | "denied"
+  | "undetermined"
+  | "unavailable";
+
+export interface SystemCalendarInfo {
+  readonly id: string;
+  readonly title: string;
+  readonly accountName?: string;
+  readonly accountType?: string;
+  readonly color?: string;
+  readonly readOnly: boolean;
+  readonly isPrimary?: boolean;
+}
+
+export interface SystemCalendarAttendee {
+  readonly name?: string;
+  readonly email?: string;
+  readonly status?: "accepted" | "declined" | "tentative" | "needs_action";
+}
+
+export interface SystemCalendarEvent {
+  readonly id: string;
+  readonly calendarId: string;
+  readonly title: string;
+  readonly description?: string;
+  readonly location?: string;
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly allDay: boolean;
+  readonly timeZone?: string;
+  readonly url?: string;
+  readonly status?: "confirmed" | "tentative" | "cancelled";
+  readonly attendees?: readonly SystemCalendarAttendee[];
+  readonly organizer?: string;
+  readonly recurrenceRule?: string;
+  readonly occurrenceStartMs?: number;
+}
+
+export interface SystemCalendarEventsQuery {
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly calendarIds?: readonly string[];
+}
+
+export interface SystemCalendarEventInput {
+  readonly calendarId?: string;
+  readonly title: string;
+  readonly description?: string;
+  readonly location?: string;
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly allDay?: boolean;
+  readonly timeZone?: string;
+  readonly url?: string;
+}
+
+export interface SystemCalendarEventPatch {
+  readonly calendarId?: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly location?: string;
+  readonly startMs?: number;
+  readonly endMs?: number;
+  readonly allDay?: boolean;
+  readonly timeZone?: string;
+  readonly url?: string;
+}
+
+export interface NativeSystemCalendarPort {
+  permissionStatus(): SystemCalendarPermissionStatus;
+  requestPermission(): Promise<SystemCalendarPermissionStatus>;
+  openSettings?(): Promise<boolean>;
+  listCalendars(): Promise<readonly SystemCalendarInfo[]>;
+  listEvents(query: SystemCalendarEventsQuery): Promise<readonly SystemCalendarEvent[]>;
+  createEvent(input: SystemCalendarEventInput): Promise<SystemCalendarEvent>;
+  updateEvent(eventId: string, patch: SystemCalendarEventPatch): Promise<SystemCalendarEvent>;
+  deleteEvent(eventId: string, calendarId?: string): Promise<void>;
 }

@@ -29,7 +29,10 @@ fn default_true() -> bool {
     true
 }
 
-#[cfg_attr(not(any(target_os = "ios", target_os = "android", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
 pub(super) fn format_backend_error(stage: &str, default_code: &str, detail: &str) -> String {
     let trimmed = detail.trim();
     if trimmed.starts_with("[stage=") {
@@ -40,9 +43,7 @@ pub(super) fn format_backend_error(stage: &str, default_code: &str, detail: &str
             .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
             .unwrap_or(rest.len());
         let code = &trimmed[..4 + split_at];
-        let message = trimmed[4 + split_at..]
-            .trim_start_matches(':')
-            .trim();
+        let message = trimmed[4 + split_at..].trim_start_matches(':').trim();
         let reason = if message.is_empty() { code } else { message };
         return format!("[stage={stage} code={code}] {reason}");
     }
@@ -407,8 +408,8 @@ impl ScheduleHost {
     /// Construct an idle `ScheduleHost` without prompting for OS permissions.
     pub fn new(sys: System) -> Self {
         let os_name = sys.os.name().to_owned();
-        let use_platform = cfg!(any(target_os = "ios", target_os = "android"))
-            && os_name == std::env::consts::OS;
+        let use_platform =
+            cfg!(any(target_os = "ios", target_os = "android")) && os_name == std::env::consts::OS;
         if use_platform {
             #[cfg(any(target_os = "ios", target_os = "android"))]
             {
@@ -495,7 +496,10 @@ impl ScheduleHost {
     }
 
     /// Synchronize up to 32 upcoming scheduled alarms (`[{ ruleId, triggerAtMs, title, body, silent }]`).
-    pub fn sync_upcoming_alarms(&self, alarms_json: String) -> Result<ScheduleAlarmSyncResult, String> {
+    pub fn sync_upcoming_alarms(
+        &self,
+        alarms_json: String,
+    ) -> Result<ScheduleAlarmSyncResult, String> {
         let alarms = parse_and_validate_alarms(&alarms_json)?;
         match &self.backend {
             Backend::Desktop(sim) => {
@@ -574,10 +578,8 @@ impl ScheduleHost {
                         guard.permission
                     ));
                 }
-                let notif_id = format!(
-                    "looi.sched.post.{}",
-                    payload.id.as_deref().unwrap_or("msg")
-                );
+                let notif_id =
+                    format!("looi.sched.post.{}", payload.id.as_deref().unwrap_or("msg"));
                 guard.posted_notifications.push(payload);
                 Ok(notif_id)
             }
@@ -606,10 +608,8 @@ impl ScheduleHost {
                 if guard.keepalive_daily_used_ms >= ANDROID_DAILY_KEEPALIVE_CAP_MS {
                     guard.keepalive_active = false;
                     guard.keepalive_has_running_check = false;
-                    return Ok(guard.keepalive_state(
-                        true,
-                        "24h dataSync keepalive cap (5h) reached".into(),
-                    ));
+                    return Ok(guard
+                        .keepalive_state(true, "24h dataSync keepalive cap (5h) reached".into()));
                 }
                 if !guard.foreground
                     && guard.keepalive_session_used_ms >= ANDROID_SESSION_KEEPALIVE_CAP_MS
@@ -739,7 +739,14 @@ mod tests {
         assert!(!status.degraded);
         assert!(status.can_open_settings);
         assert_eq!(host.open_exact_alarm_settings().unwrap(), true);
-        assert_eq!(host.sim().unwrap().lock().unwrap().exact_alarm_settings_opened, 1);
+        assert_eq!(
+            host.sim()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .exact_alarm_settings_opened,
+            1
+        );
 
         let ios_host = host_with_os(Os::Ios);
         assert_eq!(ios_host.open_exact_alarm_settings().unwrap(), false);
@@ -805,20 +812,33 @@ mod tests {
     fn alarm_and_notification_and_quiet_validation_preserve_stage_and_code() {
         let host = host_with_os(Os::MacOs);
         let bad_json = host.sync_upcoming_alarms("not-json".into()).unwrap_err();
-        assert!(bad_json.contains("[stage=schedule_native.syncUpcomingAlarms code=ERR_INVALID_ALARMS_JSON]"));
+        assert!(
+            bad_json.contains(
+                "[stage=schedule_native.syncUpcomingAlarms code=ERR_INVALID_ALARMS_JSON]"
+            )
+        );
 
         let bad_entry = host
             .sync_upcoming_alarms(r#"[{"ruleId":"","triggerAtMs":1000,"title":"x"}]"#.into())
             .unwrap_err();
-        assert!(bad_entry.contains("[stage=schedule_native.syncUpcomingAlarms code=ERR_INVALID_ALARM_ENTRY]"));
+        assert!(
+            bad_entry.contains(
+                "[stage=schedule_native.syncUpcomingAlarms code=ERR_INVALID_ALARM_ENTRY]"
+            )
+        );
 
         let bad_cancel = host.cancel_alarm("   ".into()).unwrap_err();
-        assert!(bad_cancel.contains("[stage=schedule_native.cancelAlarm code=ERR_INVALID_RULE_ID]"));
+        assert!(
+            bad_cancel.contains("[stage=schedule_native.cancelAlarm code=ERR_INVALID_RULE_ID]")
+        );
 
         let bad_quiet = host
             .sync_quiet_hours(r#"{"quietHoursEnabled":true,"windows":[{"id":"w1","startMinute":1500,"endMinute":60}]}"#.into())
             .unwrap_err();
-        assert!(bad_quiet.contains("[stage=schedule_native.syncQuietHours code=ERR_INVALID_QUIET_SNAPSHOT]"));
+        assert!(
+            bad_quiet
+                .contains("[stage=schedule_native.syncQuietHours code=ERR_INVALID_QUIET_SNAPSHOT]")
+        );
 
         // Normalize weekday 7 -> 0 and accept alias `quietHours`
         host.sync_quiet_hours(
@@ -840,7 +860,9 @@ mod tests {
         let bad_notif = host
             .post_notification(r#"{"ruleId":"r1","title":"   "}"#.into())
             .unwrap_err();
-        assert!(bad_notif.contains("[stage=schedule_native.postNotification code=ERR_INVALID_NOTIFICATION_PAYLOAD]"));
+        assert!(bad_notif.contains(
+            "[stage=schedule_native.postNotification code=ERR_INVALID_NOTIFICATION_PAYLOAD]"
+        ));
 
         host.sim().unwrap().lock().unwrap().permission = "denied".into();
         let denied_notif = host
@@ -862,10 +884,21 @@ mod tests {
     fn event_queue_keepalive_caps_and_background_grace_behave_deterministically() {
         let host = host_with_os(Os::Android);
         let id = host
-            .post_notification(r#"{"ruleId":"r1","runId":"run-9","title":"Done","body":"OK","silent":false}"#.into())
+            .post_notification(
+                r#"{"ruleId":"r1","runId":"run-9","title":"Done","body":"OK","silent":false}"#
+                    .into(),
+            )
             .unwrap();
         assert!(id.starts_with("looi.sched.post."));
-        assert_eq!(host.sim().unwrap().lock().unwrap().posted_notifications.len(), 1);
+        assert_eq!(
+            host.sim()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .posted_notifications
+                .len(),
+            1
+        );
 
         for i in 0..300 {
             host.push_sim_event(ScheduleNativeEvent {
@@ -890,7 +923,11 @@ mod tests {
         assert!(ka.has_running_check);
         assert!(!ka.quota_exhausted);
         assert_eq!(
-            host.sim().unwrap().lock().unwrap().keepalive_next_trigger_at_ms,
+            host.sim()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .keepalive_next_trigger_at_ms,
             Some(1_700_000_000_000.0)
         );
 

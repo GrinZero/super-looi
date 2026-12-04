@@ -19,12 +19,13 @@ const path = (p: Path): string => {
 };
 const encoding = (options?: Encoding) =>
   typeof options === "string" ? options : options?.encoding;
-const bytes = (data: string | Uint8Array, options?: Encoding) =>
-  Array.from(
-    typeof data === "string"
-      ? Buffer.from(data, encoding(options) ?? "utf8")
-      : data,
-  );
+const encodeWriteData = (data: string | Uint8Array, options?: Encoding): string => {
+  if (typeof data === "string") {
+    return Buffer.from(data, encoding(options) ?? "utf8").toString("base64");
+  }
+  if (data.byteLength === 0) return "";
+  return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64");
+};
 export const constants = {
   F_OK: 0,
   R_OK: 4,
@@ -85,12 +86,12 @@ export function writeFileSync(
   options?: Encoding,
 ) {
   if (typeof p === "number") {
-    call("fs.writefd", { fd: p, data: bytes(data, options) });
+    call("fs.writefd", { fd: p, dataBase64: encodeWriteData(data, options) });
     return;
   }
   return call<void>("fs.write", {
     path: path(p),
-    data: bytes(data, options),
+    dataBase64: encodeWriteData(data, options),
     flush: typeof options === "object" && options?.flush,
   });
 }
@@ -99,7 +100,7 @@ export function appendFileSync(
   data: string | Uint8Array,
   options?: Encoding,
 ) {
-  return call<void>("fs.append", { path: path(p), data: bytes(data, options) });
+  return call<void>("fs.append", { path: path(p), dataBase64: encodeWriteData(data, options) });
 }
 export function statSync(p: Path) {
   return new Stats(call("fs.stat", { path: path(p) }));
@@ -192,38 +193,65 @@ export function closeSync(fd: number) {
 export function fstatSync(fd: number) {
   return new Stats(call("fs.fstat", { fd }));
 }
-export function createReadStream(
-  p: Path,
-  options?: {
-    start?: number;
-    end?: number;
-    highWaterMark?: number;
-    encoding?: BufferEncoding;
-  },
+export interface ReadStreamOptions {
+  start?: number;
+  end?: number;
+  highWaterMark?: number;
+  encoding?: BufferEncoding;
+  autoClose?: boolean;
+}
+
+function pumpFdToStream(
+  stream: Readable,
+  fd: number,
+  options?: ReadStreamOptions,
+  onClose?: () => void,
+) {
+  try {
+    let position = options?.start ?? 0;
+    const chunkSize = options?.highWaterMark ?? 65536;
+    while (!stream.destroyed) {
+      const length = Math.min(
+        chunkSize,
+        (options?.end ?? Infinity) - position + 1,
+      );
+      if (length <= 0) break;
+      const b = Buffer.alloc(length);
+      const n = readSync(fd, b, 0, length, position);
+      if (!n) break;
+      stream.push(b.subarray(0, n));
+      position += n;
+    }
+    if (!stream.destroyed) stream.push(null);
+  } finally {
+    if (options?.autoClose !== false) {
+      onClose ? onClose() : closeSync(fd);
+    }
+  }
+}
+
+export function createReadStreamFromFd(
+  fd: number,
+  options?: ReadStreamOptions,
+  onClose?: () => void,
 ) {
   const stream = new Readable();
   queueMicrotask(() => {
     try {
+      pumpFdToStream(stream, fd, options, onClose);
+    } catch (e) {
+      stream.destroy(e as Error);
+    }
+  });
+  return stream;
+}
+
+export function createReadStream(p: Path, options?: ReadStreamOptions) {
+  const stream = new Readable();
+  queueMicrotask(() => {
+    try {
       const fd = openSync(p);
-      try {
-        let position = options?.start ?? 0;
-        const chunkSize = options?.highWaterMark ?? 65536;
-        while (!stream.destroyed) {
-          const length = Math.min(
-            chunkSize,
-            (options?.end ?? Infinity) - position + 1,
-          );
-          if (length <= 0) break;
-          const b = Buffer.alloc(length);
-          const n = readSync(fd, b, 0, length, position);
-          if (!n) break;
-          stream.push(b.subarray(0, n));
-          position += n;
-        }
-        if (!stream.destroyed) stream.push(null);
-      } finally {
-        closeSync(fd);
-      }
+      pumpFdToStream(stream, fd, { ...options, autoClose: true });
     } catch (e) {
       stream.destroy(e as Error);
     }

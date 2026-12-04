@@ -110,5 +110,5 @@ args.append('{"中文":"');
 args.append('世界"}');
 equal(args.finish().arguments, { 中文: "世界" });
 console.log(
-  "PASS pi-ai@1.5.0: model registry, real OpenAI SDK SSE parser, 7-byte UTF-8 chunks and tool JSON",
+  "PASS pi-ai@1.8.0: model registry, real OpenAI SDK SSE parser, 7-byte UTF-8 chunks and tool JSON",
 );

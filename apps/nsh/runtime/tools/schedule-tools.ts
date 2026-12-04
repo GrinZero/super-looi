@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
@@ -8,6 +9,8 @@ import {
   type ScheduleExecutionPolicy,
   type ScheduleFailure,
   type ScheduleOrigin,
+  type SchedulePrecheck,
+  type SchedulePrecheckRuntime,
   type ScheduleRuleState,
   type ScheduleTrigger,
   type UpdateScheduleRuleInput,
@@ -16,10 +19,15 @@ import {
 export type ScheduleToolEngine = Pick<
   ScheduleEngine,
   | "createRule"
+  | "getRule"
   | "listRules"
   | "updateRule"
   | "cancelRule"
+  | "deleteRule"
   | "runNow"
+  | "testPrecheck"
+  | "syncFromDisk"
+  | "schedulesDir"
   | "getSettings"
   | "addQuietHoursWindow"
   | "updateQuietHoursWindow"
@@ -46,6 +54,8 @@ const VALID_SCHEDULE_ACTIONS = new Set([
   "update",
   "cancel",
   "run_now",
+  "test_precheck",
+  "reload",
 ]);
 const VALID_QUIET_ACTIONS = new Set([
   "list",
@@ -267,6 +277,124 @@ function parseTriggerFromArgs(
   });
 }
 
+function parsePrecheckFromArgs(
+  rawArgs: Record<string, unknown>,
+  existingPrecheck?: SchedulePrecheck,
+): { precheck?: SchedulePrecheck | null; precheckScript?: string; scriptConfigChanged?: boolean } {
+  const rawScript = rawArgs.precheckScript ?? rawArgs.precheck_script;
+  const precheckScript = typeof rawScript === "string" ? rawScript : undefined;
+
+  if (rawArgs.precheck === null) {
+    return {
+      precheck: null,
+      scriptConfigChanged: false,
+      ...(precheckScript !== undefined ? { precheckScript } : {}),
+    };
+  }
+
+  const rawPrecheckObj =
+    rawArgs.precheck && typeof rawArgs.precheck === "object"
+      ? (rawArgs.precheck as Record<string, unknown>)
+      : undefined;
+
+  const runtimeRaw = strOpt(
+    rawPrecheckObj?.runtime ?? rawArgs.precheckRuntime ?? rawArgs.precheck_runtime,
+  );
+  if (runtimeRaw && runtimeRaw !== "python3" && runtimeRaw !== "sh") {
+    throw new ScheduleError({
+      stage: "schedule.precheck.validate",
+      code: "ERR_INVALID_PRECHECK",
+      reason: `Unsupported precheckRuntime "${runtimeRaw}"`,
+    });
+  }
+  const runtime = runtimeRaw as SchedulePrecheckRuntime | undefined;
+
+  const explicitEntry = strOpt(
+    rawPrecheckObj?.entry ?? rawArgs.precheckEntry ?? rawArgs.precheck_entry,
+  );
+  const timeoutSeconds = parseOptionalNumber(
+    rawPrecheckObj?.timeoutSeconds ??
+      rawArgs.precheckTimeoutSeconds ??
+      rawArgs.precheck_timeout_seconds,
+  );
+  if (timeoutSeconds !== undefined && !Number.isFinite(timeoutSeconds)) {
+    throw new ScheduleError({
+      stage: "schedule.precheck.validate",
+      code: "ERR_INVALID_PRECHECK",
+      reason: "precheckTimeoutSeconds must be an integer in [1, 60]",
+    });
+  }
+
+  const rawDescription =
+    rawPrecheckObj && "description" in rawPrecheckObj
+      ? rawPrecheckObj.description
+      : "precheckDescription" in rawArgs
+        ? rawArgs.precheckDescription
+        : rawArgs.precheck_description;
+  const hasDescriptionParam = rawDescription !== undefined;
+  let normalizedDescription: string | undefined;
+  if (hasDescriptionParam && rawDescription !== null) {
+    if (typeof rawDescription !== "string") {
+      throw new ScheduleError({
+        stage: "schedule.precheck.validate",
+        code: "ERR_INVALID_PRECHECK",
+        reason: "precheckDescription must be a string",
+      });
+    }
+    normalizedDescription = rawDescription.trim() || undefined;
+  }
+
+  const hasScriptConfigParam = Boolean(
+    explicitEntry || precheckScript !== undefined || runtime || timeoutSeconds !== undefined,
+  );
+  if (hasScriptConfigParam) {
+    const entry =
+      explicitEntry ?? existingPrecheck?.entry ?? (runtime === "sh" ? "precheck.sh" : "precheck.py");
+    const effectiveRuntime = runtime ?? (explicitEntry ? undefined : existingPrecheck?.runtime);
+    const effectiveTimeout =
+      timeoutSeconds !== undefined ? Math.round(timeoutSeconds) : existingPrecheck?.timeoutSeconds;
+    const effectiveDescription = hasDescriptionParam
+      ? normalizedDescription
+      : existingPrecheck?.description;
+    return {
+      precheck: {
+        kind: "script",
+        entry,
+        ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+        ...(effectiveTimeout !== undefined ? { timeoutSeconds: effectiveTimeout } : {}),
+        ...(effectiveDescription ? { description: effectiveDescription } : {}),
+      },
+      scriptConfigChanged: true,
+      ...(precheckScript !== undefined ? { precheckScript } : {}),
+    };
+  }
+
+  if (hasDescriptionParam) {
+    if (!existingPrecheck) {
+      throw new ScheduleError({
+        stage: "schedule.precheck.validate",
+        code: "ERR_INVALID_PRECHECK",
+        reason: "precheckDescription requires precheck configuration or precheckScript",
+      });
+    }
+    const nextPrecheck: SchedulePrecheck = {
+      kind: existingPrecheck.kind,
+      entry: existingPrecheck.entry,
+      ...(existingPrecheck.runtime ? { runtime: existingPrecheck.runtime } : {}),
+      ...(existingPrecheck.timeoutSeconds !== undefined
+        ? { timeoutSeconds: existingPrecheck.timeoutSeconds }
+        : {}),
+      ...(normalizedDescription ? { description: normalizedDescription } : {}),
+    };
+    return {
+      precheck: nextPrecheck,
+      scriptConfigChanged: false,
+    };
+  }
+
+  return {};
+}
+
 /** Shared validation & execution for Pi and Voice `manage_schedule` tools. */
 export async function executeManageSchedule(
   engine: ScheduleToolEngine,
@@ -313,10 +441,41 @@ export async function executeManageSchedule(
       ...(stateRaw ? { state: stateRaw as ScheduleRuleState } : {}),
       ...(originRaw ? { origin: originRaw as ScheduleOrigin } : {}),
     });
-    return { count: rules.length, rules };
+    return {
+      count: rules.length,
+      rules,
+      ...(engine.schedulesDir ? { schedulesDir: engine.schedulesDir } : {}),
+    };
+  }
+
+  if (action === "reload") {
+    const sync = engine.syncFromDisk();
+    const rules = engine.listRules();
+    return { ...sync, count: rules.length };
+  }
+
+  if (action === "test_precheck") {
+    const ruleId = strOpt(rawArgs.ruleId ?? rawArgs.rule_id);
+    const title = strOpt(rawArgs.title);
+    const { precheck, precheckScript } = parsePrecheckFromArgs(rawArgs);
+    if (precheck === null) {
+      throw new ScheduleError({
+        stage: "schedule.precheck.test",
+        code: "ERR_INVALID_ARGUMENT",
+        reason: "precheck cannot be null for test_precheck",
+      });
+    }
+    const result = await engine.testPrecheck({
+      ...(ruleId ? { ruleId } : {}),
+      ...(precheck ? { precheck } : {}),
+      ...(precheckScript !== undefined ? { precheckScript } : {}),
+      ...(title ? { title } : {}),
+    });
+    return { result };
   }
 
   if (action === "create") {
+    const customId = strOpt(rawArgs.ruleId ?? rawArgs.rule_id);
     const title = strOpt(rawArgs.title) ?? "";
     const prompt = strOpt(rawArgs.prompt) ?? "";
     if (!title || !prompt) {
@@ -342,6 +501,16 @@ export async function executeManageSchedule(
     const trigger = parseTriggerFromArgs(rawArgs, now, true)!;
     const dedupeKey = strOpt(rawArgs.dedupeKey ?? rawArgs.dedupe_key);
     const enabled = parseOptionalBool(rawArgs.enabled);
+    const stopOnMatch = parseOptionalBool(rawArgs.stopOnMatch ?? rawArgs.stop_on_match);
+    const skipDryRun = parseOptionalBool(rawArgs.skipPrecheckDryRun ?? rawArgs.skip_precheck_dry_run);
+    const { precheck, precheckScript } = parsePrecheckFromArgs(rawArgs);
+    if (precheck === null) {
+      throw new ScheduleError({
+        stage: "schedule.create",
+        code: "ERR_INVALID_PRECHECK",
+        reason: "precheck cannot be null during create",
+      });
+    }
     const misfireGraceSeconds = parseOptionalNumber(
       rawArgs.misfireGraceSeconds ?? rawArgs.misfire_grace_seconds,
     );
@@ -351,6 +520,7 @@ export async function executeManageSchedule(
     const expiresAt = strOpt(rawArgs.expiresAt ?? rawArgs.expires_at);
 
     const input: CreateScheduleRuleInput = {
+      ...(customId ? { id: customId } : {}),
       title,
       prompt,
       origin,
@@ -358,6 +528,9 @@ export async function executeManageSchedule(
       trigger,
       ...(dedupeKey ? { dedupeKey } : {}),
       ...(enabled !== undefined ? { enabled } : {}),
+      ...(stopOnMatch !== undefined ? { stopOnMatch } : {}),
+      ...(precheck ? { precheck } : {}),
+      ...(precheckScript !== undefined ? { precheckScript } : {}),
       ...(misfireGraceSeconds !== undefined && Number.isFinite(misfireGraceSeconds)
         ? { misfireGraceSeconds: Math.round(misfireGraceSeconds) }
         : {}),
@@ -368,9 +541,40 @@ export async function executeManageSchedule(
       ...(context.sourceSessionId ? { sourceSessionId: context.sourceSessionId } : {}),
       ...(context.sourceTaskId ? { sourceTaskId: context.sourceTaskId } : {}),
     };
+
+    if (dedupeKey && precheck && precheckScript !== undefined && skipDryRun !== true) {
+      const preflight = await engine.testPrecheck({ precheck, precheckScript, title });
+      if (preflight.outcome === "error") {
+        throw new ScheduleError(preflight.error);
+      }
+    }
+
     const { rule, merged } = engine.createRule(input);
+    let precheckDryRun: { outcome: string; durationMs: number; summary?: string } | undefined;
+    if (rule.precheck && skipDryRun !== true) {
+      const dryRun = await engine.testPrecheck({ ruleId: rule.id });
+      if (dryRun.outcome === "error") {
+        if (!merged) {
+          await engine.deleteRule(rule.id).catch(() => {});
+        }
+        throw new ScheduleError(dryRun.error);
+      }
+      precheckDryRun = {
+        outcome: dryRun.outcome,
+        durationMs: dryRun.durationMs,
+        ...(dryRun.summary ? { summary: dryRun.summary } : {}),
+      };
+    }
+
     context.onMutated?.();
-    return { created: true, merged, rule };
+    const ruleDir = engine.schedulesDir ? path.join(engine.schedulesDir, rule.id) : undefined;
+    return {
+      created: true,
+      merged,
+      rule,
+      ...(ruleDir ? { ruleDir } : {}),
+      ...(precheckDryRun ? { precheckDryRun } : {}),
+    };
   }
 
   const ruleId = strOpt(rawArgs.ruleId ?? rawArgs.rule_id);
@@ -383,12 +587,20 @@ export async function executeManageSchedule(
   }
 
   if (action === "update") {
+    engine.syncFromDisk?.();
+    const existingRule = engine.getRule(ruleId);
     const patch: UpdateScheduleRuleInput = {};
     const title = strOpt(rawArgs.title);
     const prompt = strOpt(rawArgs.prompt);
     const trigger = parseTriggerFromArgs(rawArgs, now, false);
     const policyRaw = strOpt(rawArgs.executionPolicy ?? rawArgs.execution_policy);
     const enabled = parseOptionalBool(rawArgs.enabled);
+    const stopOnMatch = parseOptionalBool(rawArgs.stopOnMatch ?? rawArgs.stop_on_match);
+    const skipDryRun = parseOptionalBool(rawArgs.skipPrecheckDryRun ?? rawArgs.skip_precheck_dry_run);
+    const { precheck, precheckScript, scriptConfigChanged } = parsePrecheckFromArgs(
+      rawArgs,
+      existingRule?.precheck,
+    );
     const dedupeKeyRaw = rawArgs.dedupeKey ?? rawArgs.dedupe_key;
     const expiresAtRaw = rawArgs.expiresAt ?? rawArgs.expires_at;
     const misfireGraceSeconds = parseOptionalNumber(
@@ -412,6 +624,9 @@ export async function executeManageSchedule(
       patch.executionPolicy = policyRaw;
     }
     if (enabled !== undefined) patch.enabled = enabled;
+    if (stopOnMatch !== undefined) patch.stopOnMatch = stopOnMatch;
+    if (precheck !== undefined) patch.precheck = precheck;
+    if (precheckScript !== undefined) patch.precheckScript = precheckScript;
     if (dedupeKeyRaw === null) patch.dedupeKey = null;
     else if (typeof dedupeKeyRaw === "string") {
       patch.dedupeKey = dedupeKeyRaw.trim() || null;
@@ -427,9 +642,41 @@ export async function executeManageSchedule(
       patch.maxFollowUps = Math.round(maxFollowUps);
     }
 
+    let precheckDryRun: { outcome: string; durationMs: number; summary?: string } | undefined;
+    if (
+      existingRule &&
+      scriptConfigChanged &&
+      precheck !== null &&
+      skipDryRun !== true
+    ) {
+      const candidatePrecheck = precheck ?? existingRule.precheck;
+      if (candidatePrecheck) {
+        const dryRun = await engine.testPrecheck({
+          ruleId,
+          precheck: candidatePrecheck,
+          ...(precheckScript !== undefined ? { precheckScript } : {}),
+          title: title ?? existingRule.title,
+        });
+        if (dryRun.outcome === "error") {
+          throw new ScheduleError(dryRun.error);
+        }
+        precheckDryRun = {
+          outcome: dryRun.outcome,
+          durationMs: dryRun.durationMs,
+          ...(dryRun.summary ? { summary: dryRun.summary } : {}),
+        };
+      }
+    }
+
     const rule = engine.updateRule(ruleId, patch);
     context.onMutated?.();
-    return { updated: true, rule };
+    const ruleDir = engine.schedulesDir ? path.join(engine.schedulesDir, rule.id) : undefined;
+    return {
+      updated: true,
+      rule,
+      ...(ruleDir ? { ruleDir } : {}),
+      ...(precheckDryRun ? { precheckDryRun } : {}),
+    };
   }
 
   if (action === "cancel") {
@@ -600,8 +847,13 @@ function piFailure(error: unknown, fallbackStage: string) {
 }
 
 const manageScheduleParams = obj({
-  action: oneOf(["create", "list", "update", "cancel", "run_now"]),
-  ruleId: opt(str({ description: "Rule ID required for update, cancel, or run_now." })),
+  action: oneOf(["create", "list", "update", "cancel", "run_now", "test_precheck", "reload"]),
+  ruleId: opt(
+    str({
+      description:
+        "Rule ID (also directory name under schedulesDir; optional custom slug for create, required for update/cancel/run_now).",
+    }),
+  ),
   title: opt(str({ description: "Short rule title (required for create)." })),
   prompt: opt(str({ description: "Self-contained prompt to execute when triggered (required for create)." })),
   origin: opt(oneOf(["user", "agent_inferred"], { description: "Use 'agent_inferred' for silent background follow-up checks, or 'user' for explicit user requests." })),
@@ -613,6 +865,13 @@ const manageScheduleParams = obj({
   everySeconds: opt(int({ minimum: 60, description: "Repeat interval in seconds (>= 60) for triggerKind='interval'." })),
   cronExpr: opt(str({ description: "Standard 5-field cron expression (minute hour dom month dow) for triggerKind='cron'." })),
   enabled: opt(bool({ description: "Enable or pause the rule." })),
+  stopOnMatch: opt(bool({ description: "When true, automatically mark rule completed after a matched precheck leads to a successful run." })),
+  precheckEntry: opt(str({ description: "Relative script filename inside the rule directory (default: 'precheck.py' or 'precheck.sh')." })),
+  precheckRuntime: opt(oneOf(["python3", "sh"], { description: "Script runtime ('python3' or 'sh'). Inferred from .py/.sh when omitted." })),
+  precheckScript: opt(str({ description: "Optional script source written directly to precheckEntry inside the rule directory." })),
+  precheckTimeoutSeconds: opt(int({ minimum: 1, maximum: 60, description: "Precheck script timeout in seconds (1..60, default 30)." })),
+  precheckDescription: opt(str({ description: "Short human-readable trigger condition shown to the user (e.g. '当 PR #42 的 CI 全部通过时'). The precheck script itself is hidden from users, so always provide a clear description whenever configuring a precheck." })),
+  skipPrecheckDryRun: opt(bool({ description: "Skip automatic dry-run verification on create/update." })),
   misfireGraceSeconds: opt(int({ minimum: 1, description: "Catch-up grace window in seconds." })),
   maxFollowUps: opt(int({ minimum: 0, description: "Maximum chained follow-up attempts." })),
   expiresAt: opt(str({ description: "Optional ISO-8601 expiration timestamp." })),
@@ -636,9 +895,9 @@ export function createScheduleTools(host: ScheduleToolsHost): AgentTool<any>[] {
   return [
     {
       name: "manage_schedule",
-      label: "管理定时规则",
+      label: "管理自动化任务",
       description:
-        "Create, list, update, cancel, or run scheduled follow-up checks and recurring tasks. For silent follow-ups after submitting a PR or Codex Cloud task, use action='create', origin='agent_inferred', executionPolicy='check_only', a unique dedupeKey, and a self-contained prompt specifying repo/PR or taskId.",
+        "Create, list, update, cancel, run, test_precheck, or reload declarative automation rules stored in /workspace/schedules/<id>/ (rule.json, prompt.md, optional precheck.py/precheck.sh, state.json). Precheck scripts receive env vars LOOI_SCHEDULE_DIR, LOOI_SCHEDULE_STATE_FILE, and LOOI_PRECHECK_META, and must exit 0 with final stdout JSON {trigger: boolean, summary?: string, context?: any}. Creating/updating with precheck runs an automatic dry-run check. Always provide precheckDescription for users since script filenames and code are hidden in UI.",
       parameters: manageScheduleParams,
       executionMode: "sequential",
       execute: async (_callId, params) => {

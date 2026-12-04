@@ -92,7 +92,7 @@ const replay = async () => {
 };
 equal(await replay(), await replay(), "native deterministic replay");
 console.log(
-  "PASS pi-codemode@1.5.0: upstream portable sandbox/prelude, native isolated VM, tools/parallel/errors/store/output, time budget and deterministic replay (no Wasm or external service)",
+  "PASS pi-codemode@1.8.0: upstream portable sandbox/prelude, native isolated VM, tools/parallel/errors/store/output, time budget and deterministic replay (no Wasm or external service)",
 );
 
 const ordering = createNshCodemodeSandbox();

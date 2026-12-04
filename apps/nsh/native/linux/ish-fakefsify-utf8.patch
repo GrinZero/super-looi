@@ -1,0 +1,18 @@
+diff --git a/tools/fakefsify.c b/tools/fakefsify.c
+--- a/tools/fakefsify.c
++++ b/tools/fakefsify.c
+@@ -1,3 +1,4 @@
++#include <locale.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <libgen.h>
+@@ -12,6 +13,9 @@ enum cmd {
+ };
+ 
+ int main(int argc, const char *argv[]) {
++    if (!setlocale(LC_CTYPE, "C.UTF-8") && !setlocale(LC_CTYPE, "UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8")) {
++        setlocale(LC_CTYPE, "");
++    }
+     enum cmd cmd = cmd_import;
+     if (strcmp(basename((char *) argv[0]), "unfakefsify") == 0) {
+         cmd = cmd_export;

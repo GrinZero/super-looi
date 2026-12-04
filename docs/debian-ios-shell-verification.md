@@ -75,3 +75,22 @@ iPhone 16e 模拟器保留旧 Alpine 根目录，移开测试用 Debian 目录�
 | `npx --yes --registry=https://registry.npmmirror.com skills --help` | 0 | 12.02s | 命中缓存后打印帮助信息 |
 
 注：当前仅把 `jq` 和 `curl` 合入基础 Debian 镜像；官方 `Node.js v22.23.5` 压缩包为 29 MiB（解压后 207 MiB），本次作为独立验证数据，未默认打入基础镜像。
+
+## 预置 Python 3 / pip / venv 实测
+
+2026-12-03，iPhone 16e 模拟器（iOS 26.3），通过 `xcrun simctl spawn` 使用 `apps/nsh/native/linux/ish_host.m`、静态链接 `libish.a`、`libish_emu.a`、`libfakefs.a` 与全新生成的 `ios/debian-f0539173a1d5f1b9.tar.gz` 独立探针验证：
+
+- **镜像体积**：`sources.lock.json` 在原有 26 个包（5,072,552 字节）基础上合入 Debian 13.8 官方 `python3`（`3.13.5-1`）、`python3-pip`（`25.1.1+dfsg-1`）、`python3-venv`（`3.13.5-1`）及强依赖（含 `ca-certificates 20250419+deb13u1` 与 `openssl 3.5.9-1~deb13u1`）新增 22 个 `.deb`（12,052,520 字节），总计 48 个 `.deb`（17,125,072 字节 / 16.33 MiB）。由 `debian-rootfs.py` 离线合并后（同时写入 `/usr/lib/ssl -> /etc/ssl`、`/usr/local/lib/python3.13/dist-packages`、`/etc/python3/debian_config` 与开启 `break-system-packages = true` 的 `/etc/pip.conf`），`debian-f0539173a1d5f1b9.tar.gz` 为 56,094,629 字节（53.50 MiB，原 38 MiB），`ios/debian-f0539173a1d5f1b9.tar.gz` 为 54,537,684 字节（52.01 MiB，原 37 MiB）。
+- **构建工具补丁**：`ish-fakefsify-utf8.patch` 在 `tools/fakefsify.c` 启动时调用 `setlocale(LC_CTYPE, ...)` 启用 UTF-8 locale，解决了 `ca-certificates` 内含非 ASCII 路径（`NetLock_Arany_=Class_Gold=_Főtanúsítvány.crt`）导致 `fakefsify` 在默认 `"C"` locale 下报错退出的问题。
+
+| 验证命令（全新镜像，未运行 apt 安装） | 退出码 | 耗时 | 实测结果 |
+| --- | --- | --- | --- |
+| `dpkg --audit && apt-get check` | 0 | 0.17s | 零损坏或未配置软件包 |
+| `jq --version && curl --version \| head -n 1` | 0 | 0.52s | `jq-1.7` 与 `curl 8.14.1` |
+| `python3 --version && pip --version && pip3 --version` | 0 | 24.52s | `Python 3.13.5` 与 `pip 25.1.1 from /usr/lib/python3/dist-packages/pip (python 3.13)` |
+| `python3 -c 'import subprocess, json; out=subprocess.check_output(["curl", "-fsSL", "https://registry.npmmirror.com/skills/latest"], text=True); print(json.loads(out)["version"])'` | 0 | 4.24s | 输出 `1.10.0` |
+| `python3 -c '... socket.create_connection + ssl.wrap_socket("registry.npmmirror.com", 443) ...'` | 0 | 2.89s | `tcp connect 0.11s`、`create_default_context 0.18s`、`TLSv1.3` 握手 `0.83s`（`TLS_AES_128_GCM_SHA256`） |
+| `python3 -c 'import json, ssl, urllib.request, sqlite3, datetime; r=urllib.request.urlopen("https://registry.npmmirror.com/skills/latest", timeout=20); print(r.status, json.loads(r.read().decode())["version"])'` | 0（首次 1） | 6.04s（首次 24.40s） | 首次出现单次 20s TLS 握手超时（`TimeoutError: _ssl.c:1012`）；重试返回 `200 1.10.0` |
+| `python3 -m venv /tmp/testvenv && /tmp/testvenv/bin/python --version && /tmp/testvenv/bin/pip --version` | 0 | 65.68s | 创建隔离环境，输出 `Python 3.13.5` 与 `/tmp/testvenv/lib/python3.13/site-packages/pip` |
+| `pip install --no-cache-dir requests && python3 -c 'import requests; r=requests.get("https://registry.npmmirror.com/skills/latest", timeout=20); print(requests.__version__, r.status_code)'` | 0 | 50.45s | 免 PEP 668 拦截安装 `requests 2.34.2`（含 `charset_normalizer` `manylinux2014_aarch64` wheel）并返回 `2.34.2 200` |
+| `pip install --no-cache-dir pydantic && python3 -c 'import pydantic; print(pydantic.__version__, pydantic.BaseModel)'` | 0 | 66.36s | 无需 `gcc` 直接安装含 Rust 扩展的 `pydantic-core 2.50.5`（`manylinux2014_aarch64` wheel），输出 `2.14.4 <class 'pydantic.main.BaseModel'>` |

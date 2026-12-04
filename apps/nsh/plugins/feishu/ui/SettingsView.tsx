@@ -25,6 +25,7 @@ import {
   TextField,
 } from "../../../ui/Controls";
 import { QrCodeCanvas } from "../../../ui/QrCodeCanvas";
+import { formatCliDownloadProgress } from "../../../ui/plugins/cli-progress";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
@@ -164,13 +165,43 @@ export function FeishuSettingsView(props: {
     return "";
   };
 
+  const cliStatus = () => state()?.cliStatus ?? "pending";
+  const cliDotClass = () => {
+    if (!enabled()) return "w-2 h-2 rounded-full bg-subtle-text";
+    switch (cliStatus()) {
+      case "ready":
+        return "w-2 h-2 rounded-full bg-verified";
+      case "installing":
+        return "w-2 h-2 rounded-full bg-warning";
+      case "error":
+        return "w-2 h-2 rounded-full bg-destructive";
+      case "pending":
+      default:
+        return "w-2 h-2 rounded-full bg-subtle-text";
+    }
+  };
+  const cliLabel = () => {
+    switch (cliStatus()) {
+      case "ready":
+        return t("feishuCliReady");
+      case "installing":
+        return t("feishuCliInstalling");
+      case "error":
+        return t("feishuCliError");
+      case "pending":
+      default:
+        return t("feishuCliPending");
+    }
+  };
+
   const showTopDiagnosticError = () => {
     const uiErr = props.ctx.uiError();
     if (uiErr) {
+      if (uiErr.includes("feishu.cli.")) return false;
       return !(isRegTerminalError() && uiErr.includes("feishu.registration"));
     }
     const failure = props.ctx.lastError();
-    if (!failure) return false;
+    if (!failure || failure.stage.startsWith("feishu.cli.")) return false;
     return !(isRegTerminalError() && failure.stage.startsWith("feishu.registration"));
   };
 
@@ -358,11 +389,11 @@ export function FeishuSettingsView(props: {
             </If>
 
             <If when={showTopDiagnosticError()}>
-              <View class="rounded-xl bg-muted border border-destructive px-3 py-2">
-                <Text testID="feishu-error" class="text-destructive text-xs font-mono">
+              <Scroll class="max-h-24 rounded-xl bg-muted border border-destructive px-3 py-2">
+                <Text testID="feishu-error" class="text-destructive text-xs font-mono" selectable>
                   {diagnosticError()}
                 </Text>
-              </View>
+              </Scroll>
             </If>
 
             <If when={Boolean(state()?.lastTestResult)}>
@@ -379,6 +410,63 @@ export function FeishuSettingsView(props: {
                 </Text>
               </View>
             </If>
+
+            {/* lark-cli & Guest Environment Card */}
+            <View class="rounded-xl bg-muted border border-border p-3 gap-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <View class="flex-row items-center gap-1.5">
+                    <View class={cliDotClass()} />
+                    <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+                      {t("feishuCliSection")}
+                    </Text>
+                  </View>
+                  <Text
+                    testID="feishu-cli-status"
+                    class={
+                      cliStatus() === "ready"
+                        ? "text-verified text-xs font-medium"
+                        : cliStatus() === "error"
+                          ? "text-destructive text-xs font-medium"
+                          : "text-muted-foreground text-xs"
+                    }
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {cliLabel()}
+                    {state()?.cliVersion ? ` · v${state()!.cliVersion}` : ""}
+                  </Text>
+                </View>
+                <ActionButton
+                  testID="feishu-reinstall-cli"
+                  compact
+                  kind={cliStatus() === "error" ? "primary" : undefined}
+                  label={t(cliStatus() === "error" ? "feishuReinstallCli" : "feishuSyncCli")}
+                  disabled={busy() || !enabled() || cliStatus() === "installing"}
+                  onPress={() => {
+                    void props.ctx.sendCommand({ type: "reinstall_cli" });
+                  }}
+                />
+              </View>
+
+              <If when={cliStatus() === "installing"}>
+                <LoadingIndicator
+                  inline
+                  label={formatCliDownloadProgress(
+                    state()?.cliProgress,
+                    props.ctx.locale(),
+                    t("feishuCliInstalling"),
+                  )}
+                />
+              </If>
+
+              <If when={Boolean(state()?.cliError)}>
+                <Scroll class="max-h-28 rounded-lg border border-destructive bg-card p-2">
+                  <Text testID="feishu-cli-error" class="text-destructive text-xs font-mono">
+                    {`[stage=${state()?.cliError?.stage}${state()?.cliError?.code === undefined ? "" : ` code=${state()?.cliError?.code}`}] ${state()?.cliError?.reason}`}
+                  </Text>
+                </Scroll>
+              </If>
+            </View>
           </View>
 
           <View class="h-px bg-border" />

@@ -1,7 +1,7 @@
 import type { Plugin } from "esbuild";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-/** Opt-in, pinned 1.5.0 headless source entries. This is intentionally separate
+/** Opt-in, pinned 1.8.0 headless source entries. This is intentionally separate
  * from transparent Node aliases: it does not make createAgentSession portable.
  * Only TUI renderers, image processing and binary downloads are excluded. */
 export function nshPiCodingToolsPlugin(): Plugin {
@@ -26,7 +26,7 @@ export function nshPiCodingToolsPlugin(): Plugin {
     "tools/bash",
   ]);
   return {
-    name: "nsh-pi-coding-tools-1.5.0",
+    name: "nsh-pi-coding-tools-1.8.0",
     setup(build) {
       // The desktop SDK prepends its host tool-cache bin directory and, with
       // an empty process.env, replaces guest PATH with that directory alone.

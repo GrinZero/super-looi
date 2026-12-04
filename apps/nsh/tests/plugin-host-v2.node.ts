@@ -1025,3 +1025,61 @@ test("gateway presets and a manual endpoint select independent credentials and w
     check: { type: "choice", instructions: "Next?", criteria: { go: "Ready", wait: "Pending" } },
   } }), { stage: "decision.response", code: "ERR_DECISION_INCOMPLETE_ANSWER" });
 });
+
+test("Host API v5 enforces calendar.system permission gating and SystemCalendarBroker native error preservation", async () => {
+  const { HOST_PLUGIN_API_VERSION } = await import("../runtime/plugins/shared-types.js");
+  const { SystemCalendarBroker, createNativeSystemCalendarPort, createSystemCalendarCapability } = await import("../runtime/system-calendar.js");
+  assert.equal(HOST_PLUGIN_API_VERSION, 5);
+
+  const broker = new SystemCalendarBroker();
+  const scope = createEffectScope("plugin:cal-test", "cal-test");
+  const withoutPerm = createSystemCalendarCapability(makeManifest("no-cal"), scope, broker);
+  assert.equal(withoutPerm, undefined);
+
+  const withPerm = createSystemCalendarCapability(
+    makeManifest("with-cal", { permissions: ["calendar.system"] }),
+    scope,
+    broker,
+  );
+  assert.ok(withPerm);
+  assert.equal(withPerm.permissionStatus(), "unavailable");
+  await assert.rejects(
+    withPerm.listCalendars(),
+    (err: unknown) => err instanceof PluginKernelError && err.code === "ERR_SYSTEM_CALENDAR_UNAVAILABLE",
+  );
+
+  broker.attachNativePort(
+    createNativeSystemCalendarPort({
+      permissionStatus: () => "granted",
+      requestPermission: async () => "granted",
+      listCalendars: async () => JSON.stringify([{ id: "sys-1", title: "Work", readOnly: false }]),
+      listEvents: async () => "[]",
+      createEvent: async () => {
+        throw new Error("[stage=calendar.native.createEvent code=ERR_SYSTEM_CALENDAR_PERMISSION_DENIED] Calendar write denied");
+      },
+      updateEvent: async () => "{}",
+      deleteEvent: async () => {},
+    }),
+  );
+
+  assert.equal(withPerm.permissionStatus(), "granted");
+  const cals = await withPerm.listCalendars();
+  assert.equal(cals.length, 1);
+  assert.equal(cals[0]?.title, "Work");
+
+  await assert.rejects(
+    withPerm.createEvent({ title: "Meet", startMs: 1000, endMs: 2000 }),
+    (err: unknown) =>
+      err instanceof PluginKernelError &&
+      err.stage === "calendar.native.createEvent" &&
+      err.code === "ERR_SYSTEM_CALENDAR_PERMISSION_DENIED",
+  );
+
+  await scope.dispose();
+  assert.equal(withPerm.permissionStatus(), "unavailable");
+  await assert.rejects(
+    withPerm.listCalendars(),
+    (err: unknown) => err instanceof PluginKernelError && err.code === "ERR_PLUGIN_SCOPE_DISPOSED",
+  );
+  broker.close();
+});

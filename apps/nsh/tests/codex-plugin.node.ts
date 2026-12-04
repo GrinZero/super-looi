@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -103,7 +104,10 @@ function fixture(installedVersion = "0.172.0") {
     },
   };
 
-  const host = new PluginHost(database, [codexDefinition({ directory, runner, archiveDirectory: directory })]);
+  const host = new PluginHost(
+    database,
+    [codexDefinition({ directory, runner, archiveDirectory: directory, cliRetryDelayMs: 0, cliMaxAttempts: 2 })],
+  );
   host.subscribe((event) => events.push(event));
   const plugin = host.get("codex") as CodexPlugin;
 
@@ -478,11 +482,14 @@ test("a login cleanup failure ends the authorization challenge and retains its a
 test("CLI settings install the checked stable Linux package and update the active version", async (t) => {
   const version = "0.173.0";
   const tarball = `https://registry.npmjs.org/@openai/codex/-/codex-${version}-linux-arm64.tgz`;
+  const archiveBytes = new Uint8Array([1, 2, 3]);
+  const archiveSha512Base64 = crypto.createHash("sha512").update(archiveBytes).digest("base64");
+  const archiveSha512Hex = crypto.createHash("sha512").update(archiveBytes).digest("hex");
   const calls = t.mock.method(globalThis, "fetch", async (url: string) => {
-    if (url === tarball) return new Response(new Uint8Array([1, 2, 3]));
+    if (url === tarball) return new Response(archiveBytes);
     return Response.json(url.endsWith("/latest")
       ? { version }
-      : { dist: { tarball, integrity: `sha512-${Buffer.alloc(64, 1).toString("base64")}` } });
+      : { dist: { tarball, integrity: `sha512-${archiveSha512Base64}` } });
   });
   const f = fixture();
   try {
@@ -497,7 +504,7 @@ test("CLI settings install the checked stable Linux package and update the activ
     const [destination, digest, installedVersion] = f.requests.at(-1)!.args;
     assert.equal(path.dirname(destination!), f.directory);
     assert.equal(fs.existsSync(destination!), false);
-    assert.equal(digest, "01".repeat(64));
+    assert.equal(digest, archiveSha512Hex);
     assert.equal(installedVersion, version);
     assert.equal(f.snapshot().state.cliVersion, version);
     assert.equal(f.snapshot().state.cliUpdateAvailable, false);
@@ -506,23 +513,37 @@ test("CLI settings install the checked stable Linux package and update the activ
   }
 });
 
-test("Fresh Codex installs automatically, retries a refused download, and reuses its CLI", async (t) => {
+test("Fresh Codex installs in background without blocking start, retries transient errors, and reuses its CLI", async (t) => {
   const f = fixture("");
   const version = "0.173.0";
   const tarball = `https://registry.npmjs.org/@openai/codex/-/codex-${version}-linux-arm64.tgz`;
+  const archiveBytes = new Uint8Array([1, 2, 3]);
+  const archiveSha512Base64 = crypto.createHash("sha512").update(archiveBytes).digest("base64");
   let rejectDownload = true;
   const fetches = t.mock.method(globalThis, "fetch", async (url: string) => {
     if (url === tarball) return rejectDownload
       ? new Response("registry unavailable", { status: 503 })
-      : new Response(new Uint8Array([1, 2, 3]));
+      : new Response(archiveBytes);
     if (url.endsWith("/latest")) return Response.json({ version });
-    return Response.json({ dist: { tarball, integrity: `sha512-${Buffer.alloc(64, 1).toString("base64")}` } });
+    return Response.json({ dist: { tarball, integrity: `sha512-${archiveSha512Base64}` } });
   });
   try {
-    await assert.rejects(() => f.plugin.auth.refresh(), /registry unavailable/);
+    // Enabling / starting Codex when CLI is missing must not block startup waiting for the tarball download.
+    await f.plugin.auth.refresh();
+    assert.equal(f.snapshot().lifecycle, "active");
     assert.equal(f.snapshot().state.cliInstallRequired, true);
-    assert.equal(fetches.mock.callCount(), 3);
+    for (let i = 0; i < 100 && f.snapshot().state.cliStatus !== "error"; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.equal(f.snapshot().state.cliStatus, "error");
+    assert.equal(f.snapshot().state.cliError?.stage, "codex.update.download");
+    assert.equal(f.snapshot().state.cliError?.code, 503);
+    assert.equal(f.snapshot().lastError?.stage, "codex.update.download");
+    assert.equal(f.snapshot().lastError?.code, 503);
+    // 1 latest + 1 package manifest + 2 tarball attempts (initial + 1 retry)
+    assert.equal(fetches.mock.callCount(), 4);
     assert.equal(f.requests.some(request => request.stage === "codex.account"), false);
+
     const install = () => f.host.sendCommand("codex", { type: "install_cli" });
     await assert.rejects(install, /registry unavailable/);
     assert.equal(f.snapshot().lastError?.stage, "codex.update.download");
@@ -530,11 +551,13 @@ test("Fresh Codex installs automatically, retries a refused download, and reuses
     rejectDownload = false;
     await Promise.all([install(), install()]);
     assert.equal(f.requests.filter(request => request.operation === "install_cli").length, 1);
+    assert.equal(f.snapshot().state.cliStatus, "ready");
     assert.equal(f.snapshot().state.cliVersion, version);
     const count = fetches.mock.callCount();
     await f.host.setEnabled("codex", false);
     await f.host.setEnabled("codex", true);
     assert.equal(f.snapshot().state.cliVersion, version);
+    assert.equal(f.snapshot().state.cliStatus, "ready");
     assert.equal(fetches.mock.callCount(), count);
   } finally {
     await f.close();

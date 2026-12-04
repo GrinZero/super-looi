@@ -174,7 +174,11 @@ fn show(shared: Shared, auth: String, english: bool) -> Result<(), String> {
         let _: () = msg_send![&web, setNavigationDelegate: &*delegate];
         let _: () = msg_send![&view, addSubview: &*web];
         let nav: Retained<AnyObject> = msg_send![&root, navigationItem];
-        let title = NSString::from_str(if english { "Xiaomi Home sign-in" } else { "米家登录" });
+        let title = NSString::from_str(if english {
+            "Xiaomi Home sign-in"
+        } else {
+            "米家登录"
+        });
         let _: () = msg_send![&nav, setTitle: &*title];
         let button: Allocated<AnyObject> = msg_send![class(c"UIBarButtonItem")?, alloc];
         let button: Retained<AnyObject> = msg_send![button, initWithTitle: &*NSString::from_str(if english { "Cancel" } else { "取消" }), style: 0isize, target: &*delegate, action: sel!(cancelLogin)];

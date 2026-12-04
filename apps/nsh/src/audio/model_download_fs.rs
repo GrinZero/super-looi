@@ -19,7 +19,12 @@ pub fn statvfs_available_bytes(path: &Path) -> Result<u64, DownloadErrorInfo> {
             .find(|p| !p.as_os_str().is_empty() && p.exists())
             .unwrap_or_else(|| Path::new("/"));
         let c_path = CString::new(probe.to_string_lossy().as_bytes()).map_err(|e| {
-            DownloadErrorInfo::new("model.disk_space", "ERR_DISK_SPACE_CHECK", None, e.to_string())
+            DownloadErrorInfo::new(
+                "model.disk_space",
+                "ERR_DISK_SPACE_CHECK",
+                None,
+                e.to_string(),
+            )
         })?;
         let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
         let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut vfs) };
@@ -119,7 +124,12 @@ pub fn remove_dir_if_exists(path: &Path, stage: &str) -> Result<(), DownloadErro
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(DownloadErrorInfo::new(stage, "ERR_FILESYSTEM", None, e.to_string())),
+        Err(e) => Err(DownloadErrorInfo::new(
+            stage,
+            "ERR_FILESYSTEM",
+            None,
+            e.to_string(),
+        )),
     }
 }
 
@@ -186,7 +196,8 @@ pub fn inspect_model_dir_snapshot(
     if let Err(e) = validate_single_segment(&req.model_id, "modelId", "model.inspect") {
         return err_snap(req.model_id, e);
     }
-    let base_dir = match resolve_sandbox_path(&req.base_dir, node_compat_files_dir, "model.inspect") {
+    let base_dir = match resolve_sandbox_path(&req.base_dir, node_compat_files_dir, "model.inspect")
+    {
         Ok(dir) => dir,
         Err(e) => return err_snap(req.model_id, e),
     };
@@ -209,7 +220,8 @@ pub fn inspect_model_dir_snapshot(
                 .unwrap_or(0);
             raw_part.min(file.size)
         };
-        installed_bytes = installed_bytes.saturating_add(if ready { file.size } else { part_bytes });
+        installed_bytes =
+            installed_bytes.saturating_add(if ready { file.size } else { part_bytes });
         files.push(InspectedFileStatus {
             name: file.name.clone(),
             size: file.size,
@@ -258,7 +270,14 @@ pub fn redact_secrets(input: &str) -> String {
         }
     }
     for key in [
-        "token=", "key=", "api_key=", "apikey=", "secret=", "auth=", "sig=", "signature=",
+        "token=",
+        "key=",
+        "api_key=",
+        "apikey=",
+        "secret=",
+        "auth=",
+        "sig=",
+        "signature=",
         "password=",
     ] {
         let mut idx = 0usize;

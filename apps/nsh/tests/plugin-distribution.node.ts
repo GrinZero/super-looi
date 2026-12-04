@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { PluginDistribution } from "../runtime/plugins/distribution.js";
+import { validateNshPkgManifest } from "../runtime/plugins/package-loader.js";
 import {
   HOST_PLUGIN_API_VERSION,
   type PluginManifest,
@@ -122,6 +123,104 @@ test("discovers a new release, keeps the compatible version offline and retains 
   );
   distribution.remove(manifest.id);
   assert.deepEqual(distribution.catalog([]), []);
+});
+
+test("package download retries transient 5xx failures and surfaces exact error after exhaustion", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "looi-pkg-retry-"));
+  const database = new DatabaseSync(":memory:");
+  t.after(() => {
+    database.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const distribution = new PluginDistribution(database, {}, undefined, root);
+  const manifest: PluginManifest = {
+    id: "retry-plugin",
+    version: "1.0.0",
+    minHostApiVersion: HOST_PLUGIN_API_VERSION,
+    category: "utilities",
+    icon: "package",
+    author: { name: "Fixture" },
+    permissions: [],
+    name: { "zh-CN": "重试测试插件", "en-US": "Retry plugin" },
+    summary: { "zh-CN": "测试", "en-US": "Fixture" },
+  };
+  const archiveUrl = "https://example.com/retry-plugin.nshpkg";
+  let pkgAttempt = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.includes("api.github.com")) {
+      return Response.json([
+        {
+          tag_name: "plugin-retry-plugin-v1.0.0",
+          assets: [
+            { id: 1, name: "manifest.json", browser_download_url: "https://example.com/manifest.json" },
+            { id: 2, name: "retry-plugin.nshpkg", browser_download_url: archiveUrl },
+          ],
+        },
+      ]);
+    }
+    if (url.endsWith("/manifest.json")) return Response.json(manifest);
+    pkgAttempt += 1;
+    if (pkgAttempt < 3) return new Response("Bad Gateway", { status: 502 });
+    return new Response("recovered archive");
+  });
+
+  await distribution.refresh(() => false);
+  const downloaded = await distribution.download(manifest.id, { retryDelayMs: 0, maxAttempts: 3 });
+  assert.equal(pkgAttempt, 3);
+  assert.equal(downloaded.version, "1.0.0");
+
+  pkgAttempt = 0;
+  await assert.rejects(
+    distribution.download(manifest.id, { retryDelayMs: 0, maxAttempts: 2 }),
+    { stage: "plugin.download", code: 502 },
+  );
+  assert.equal(pkgAttempt, 2);
+});
+
+test("manifest validation accepts valid iconDataUrl and rejects invalid or oversized data URLs", () => {
+  const base: PluginManifest = {
+    id: "icon-plugin",
+    version: "1.0.0",
+    minHostApiVersion: HOST_PLUGIN_API_VERSION,
+    category: "utilities",
+    icon: "package",
+    author: { name: "Fixture" },
+    permissions: [],
+    name: { "zh-CN": "图标插件", "en-US": "Icon plugin" },
+    summary: { "zh-CN": "测试", "en-US": "Fixture" },
+  };
+  const validUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const validated = validateNshPkgManifest({ ...base, iconDataUrl: validUrl }, HOST_PLUGIN_API_VERSION);
+  assert.equal(validated.iconDataUrl, validUrl);
+
+  assert.throws(
+    () => validateNshPkgManifest({ ...base, iconDataUrl: "https://example.com/icon.png" }, HOST_PLUGIN_API_VERSION),
+    { stage: "nshpkg.manifest.validate", code: "ERR_NSHPKG_MANIFEST_INVALID" },
+  );
+  assert.throws(
+    () => validateNshPkgManifest({ ...base, iconDataUrl: "data:text/html;base64,PGI+" }, HOST_PLUGIN_API_VERSION),
+    { stage: "nshpkg.manifest.validate", code: "ERR_NSHPKG_MANIFEST_INVALID" },
+  );
+  assert.throws(
+    () => validateNshPkgManifest({ ...base, iconDataUrl: "data:image/png;base64," }, HOST_PLUGIN_API_VERSION),
+    { stage: "nshpkg.manifest.validate", code: "ERR_NSHPKG_MANIFEST_INVALID" },
+  );
+  assert.throws(
+    () => validateNshPkgManifest({ ...base, iconDataUrl: "data:image/png;base64,====" }, HOST_PLUGIN_API_VERSION),
+    { stage: "nshpkg.manifest.validate", code: "ERR_NSHPKG_MANIFEST_INVALID" },
+  );
+  assert.throws(
+    () => validateNshPkgManifest({ ...base, iconDataUrl: "data:image/png;base64,A" }, HOST_PLUGIN_API_VERSION),
+    { stage: "nshpkg.manifest.validate", code: "ERR_NSHPKG_MANIFEST_INVALID" },
+  );
+  assert.throws(
+    () =>
+      validateNshPkgManifest(
+        { ...base, iconDataUrl: `data:image/png;base64,${Buffer.alloc(131_073).toString("base64")}` },
+        HOST_PLUGIN_API_VERSION,
+      ),
+    { stage: "nshpkg.manifest.validate", code: "ERR_NSHPKG_MANIFEST_INVALID" },
+  );
 });
 
 test("development refresh detects same-version edits only for installed plugins", async t => {

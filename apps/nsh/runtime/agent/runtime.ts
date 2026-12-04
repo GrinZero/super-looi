@@ -45,6 +45,9 @@ export class AgentRuntime {
   private memoryTaskId?: string;
   private foregroundBusy = false;
   private readonly activePluginTaskIds = new Set<string>();
+  private pluginBackgroundQueue: Promise<void> = Promise.resolve();
+  private mutationWaiters: Array<() => void> = [];
+  private readonly closeAbortController = new AbortController();
   private lastDefaultLanguage: "zh-CN" | "en-US" = "zh-CN";
   private globalApprovalMode: "ask" | "local_auto" | "yolo" = "ask";
   private closed = false;
@@ -67,6 +70,10 @@ export class AgentRuntime {
       onBeforeExecutorRebuild: () => this.closeExecutorForRebuild(),
       onSelectionCommitted: (selection) => {
         this.setExecutorFromSelection(selection);
+      },
+      onMutationSettled: () => {
+        const waiters = this.mutationWaiters.splice(0);
+        for (const wake of waiters) wake();
       },
     });
 
@@ -421,24 +428,25 @@ export class AgentRuntime {
         code: "ERR_PLUGIN_EMPTY_PROMPT",
       });
     }
-    if (this.isClosed() || this.models.isOAuthActive) {
-      throw Object.assign(
-        new Error("@looi:runtimeATaskOrSigninIsActiveStopIt"),
-        {
+    const assertOpenAndReady = () => {
+      if (this.isClosed()) {
+        throw Object.assign(new Error("@looi:runtimeRuntimeClosed"), {
           stage,
-          code: "ERR_PLUGIN_RUNTIME_BUSY",
-        },
-      );
-    }
-    if (this.activePluginTaskIds.size >= 1) {
-      throw Object.assign(
-        new Error("Another plugin background task is already running"),
-        {
-          stage,
-          code: "ERR_PLUGIN_BACKGROUND_TASK_BUSY",
-        },
-      );
-    }
+          code: "ERR_PLUGIN_RUNTIME_CLOSED",
+        });
+      }
+      if (this.models.isOAuthActive) {
+        throw Object.assign(
+          new Error("@looi:runtimeATaskOrSigninIsActiveStopIt"),
+          {
+            stage,
+            code: "ERR_PLUGIN_RUNTIME_BUSY",
+          },
+        );
+      }
+    };
+    assertOpenAndReady();
+
     let sessionId: string | undefined;
     if (options.sessionId !== undefined) {
       const trimmedSession = options.sessionId.trim();
@@ -450,80 +458,185 @@ export class AgentRuntime {
       }
       sessionId = trimmedSession;
     }
-    const resolvedSessionId = sessionId ?? `plugin_${pluginId}_${randomUUID()}`;
-    const handled = await this.evaluatePluginUserTurn(text);
-    if (handled) {
-      return { taskId: handled.taskId, sessionId: resolvedSessionId, answer: handled.answer };
-    }
-    if (!this.executor) {
-      throw Object.assign(
-        new Error("@looi:runtimeConfigureAChatModelInConnectionsFirst"),
-        {
+
+    const abortError = (): Error => {
+      if (this.isClosed() || this.closeAbortController.signal.aborted) {
+        return Object.assign(new Error("@looi:runtimeRuntimeClosed"), {
           stage,
-          code: "ERR_PLUGIN_MODEL_UNCONFIGURED",
-        },
-      );
-    }
-    const bgTaskId = `task_plugin_${randomUUID()}`;
-    const blockedApprovals: Array<{ toolName?: string; operation?: string }> = [];
-    this.activePluginTaskIds.add(bgTaskId);
-    try {
-      const result = await this.executor.run(text, {
-        taskId: bgTaskId,
-        lane: "plugin",
-        sessionId: resolvedSessionId,
-        mode: "text",
-        approvalMode: options.approvalMode ?? this.globalApprovalMode,
-        defaultLanguage: options.defaultLanguage ?? this.lastDefaultLanguage,
-        ...(options.images?.length
-          ? {
-              images: options.images.map((img) => ({
-                type: "image" as const,
-                data: img.data,
-                mimeType: img.mimeType,
-              })),
-            }
-          : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
-        onStep: (event) => {
-          if (event.interaction) {
-            if (event.interaction.kind === "approval") {
-              const detailToolName =
-                typeof event.interaction.details?.toolName === "string"
-                  ? event.interaction.details.toolName
-                  : undefined;
-              const toolName = event.toolName ?? detailToolName;
-              const operation =
-                typeof event.interaction.details?.operation === "string"
-                  ? event.interaction.details.operation
-                  : undefined;
-              blockedApprovals.push({
-                ...(toolName ? { toolName } : {}),
-                ...(operation ? { operation } : {}),
-              });
-            }
-            try {
-              this.executor?.respond(
-                bgTaskId,
-                event.interaction.id,
-                event.interaction.kind === "approval"
-                  ? { outcome: "rejected" }
-                  : { cancelled: true },
-              );
-            } catch {
-              // Interaction already settled or task cancelled.
-            }
-          }
-        },
+          code: "ERR_PLUGIN_RUNTIME_CLOSED",
+        });
+      }
+      const reason = options.signal?.reason;
+      const message =
+        reason instanceof Error
+          ? reason.message
+          : typeof reason === "string" && reason.trim()
+            ? reason.trim()
+            : "Plugin background task aborted";
+      return Object.assign(new Error(message), {
+        stage,
+        code: "ERR_PLUGIN_TASK_ABORTED",
+        ...(reason !== undefined ? { cause: reason } : {}),
       });
-      return {
-        taskId: result.taskId,
-        sessionId: result.sessionId,
-        answer: result.answer,
-        ...(blockedApprovals.length > 0 ? { blockedApprovals } : {}),
+    };
+    if (options.signal?.aborted) {
+      throw abortError();
+    }
+
+    const waitTurn = this.pluginBackgroundQueue;
+    let skipExecution = false;
+
+    const execute = async (): Promise<PluginBackgroundTaskResult> => {
+      if (skipExecution || options.signal?.aborted) {
+        throw abortError();
+      }
+      assertOpenAndReady();
+      while (this.models.isBusy && !this.models.isOAuthActive) {
+        await new Promise<void>((resolve, reject) => {
+          const cleanup = () => {
+            const idx = this.mutationWaiters.indexOf(wake);
+            if (idx >= 0) this.mutationWaiters.splice(idx, 1);
+            options.signal?.removeEventListener("abort", onWaitAbort);
+            this.closeAbortController.signal.removeEventListener("abort", onWaitAbort);
+          };
+          const wake = () => {
+            cleanup();
+            resolve();
+          };
+          const onWaitAbort = () => {
+            cleanup();
+            reject(abortError());
+          };
+          this.mutationWaiters.push(wake);
+          options.signal?.addEventListener("abort", onWaitAbort, { once: true });
+          this.closeAbortController.signal.addEventListener("abort", onWaitAbort, { once: true });
+        });
+        if (skipExecution || options.signal?.aborted) {
+          throw abortError();
+        }
+        assertOpenAndReady();
+      }
+      const resolvedSessionId = sessionId ?? `plugin_${pluginId}_${randomUUID()}`;
+      const handled = await this.evaluatePluginUserTurn(text);
+      if (skipExecution || options.signal?.aborted || this.isClosed()) {
+        throw abortError();
+      }
+      if (handled) {
+        return { taskId: handled.taskId, sessionId: resolvedSessionId, answer: handled.answer };
+      }
+      if (!this.executor) {
+        throw Object.assign(
+          new Error("@looi:runtimeConfigureAChatModelInConnectionsFirst"),
+          {
+            stage,
+            code: "ERR_PLUGIN_MODEL_UNCONFIGURED",
+          },
+        );
+      }
+      const bgTaskId = `task_plugin_${randomUUID()}`;
+      const blockedApprovals: Array<{ toolName?: string; operation?: string }> = [];
+      this.activePluginTaskIds.add(bgTaskId);
+      try {
+        const taskAbort = new AbortController();
+        const forwardCallerAbort = () => taskAbort.abort(options.signal?.reason);
+        const forwardCloseAbort = () => taskAbort.abort(new Error("@looi:runtimeRuntimeClosed"));
+        options.signal?.addEventListener("abort", forwardCallerAbort, { once: true });
+        this.closeAbortController.signal.addEventListener("abort", forwardCloseAbort, { once: true });
+        try {
+          const result = await this.executor.run(text, {
+            taskId: bgTaskId,
+            lane: "plugin",
+            sessionId: resolvedSessionId,
+            mode: "text",
+            approvalMode: options.approvalMode ?? this.globalApprovalMode,
+            defaultLanguage: options.defaultLanguage ?? this.lastDefaultLanguage,
+            ...(options.images?.length
+              ? {
+                  images: options.images.map((img) => ({
+                    type: "image" as const,
+                    data: img.data,
+                    mimeType: img.mimeType,
+                  })),
+                }
+              : {}),
+            signal: taskAbort.signal,
+            onStep: (event) => {
+              if (event.interaction) {
+                if (event.interaction.kind === "approval") {
+                  const detailToolName =
+                    typeof event.interaction.details?.toolName === "string"
+                      ? event.interaction.details.toolName
+                      : undefined;
+                  const toolName = event.toolName ?? detailToolName;
+                  const operation =
+                    typeof event.interaction.details?.operation === "string"
+                      ? event.interaction.details.operation
+                      : undefined;
+                  blockedApprovals.push({
+                    ...(toolName ? { toolName } : {}),
+                    ...(operation ? { operation } : {}),
+                  });
+                }
+                try {
+                  this.executor?.respond(
+                    bgTaskId,
+                    event.interaction.id,
+                    event.interaction.kind === "approval"
+                      ? { outcome: "rejected" }
+                      : { cancelled: true },
+                  );
+                } catch {
+                  // Interaction already settled or task cancelled.
+                }
+              }
+            },
+          });
+          return {
+            taskId: result.taskId,
+            sessionId: result.sessionId,
+            answer: result.answer,
+            ...(blockedApprovals.length > 0 ? { blockedApprovals } : {}),
+          };
+        } finally {
+          options.signal?.removeEventListener("abort", forwardCallerAbort);
+          this.closeAbortController.signal.removeEventListener("abort", forwardCloseAbort);
+        }
+      } finally {
+        this.activePluginTaskIds.delete(bgTaskId);
+      }
+    };
+
+    const queuedRun = waitTurn.then(() => {
+      if (skipExecution) {
+        return undefined as unknown as PluginBackgroundTaskResult;
+      }
+      return execute();
+    });
+
+    // Swallow errors on the internal chain tail so one failing plugin task never stalls subsequent queued tasks.
+    this.pluginBackgroundQueue = queuedRun.then(
+      () => undefined,
+      () => undefined,
+    );
+
+    let releaseAbortWait: (() => void) | undefined;
+    const waitAbort = new Promise<never>((_, reject) => {
+      const onAbort = () => {
+        skipExecution = true;
+        reject(abortError());
       };
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      this.closeAbortController.signal.addEventListener("abort", onAbort, { once: true });
+      releaseAbortWait = () => {
+        options.signal?.removeEventListener("abort", onAbort);
+        this.closeAbortController.signal.removeEventListener("abort", onAbort);
+      };
+    });
+
+    try {
+      return await Promise.race([queuedRun, waitAbort]);
     } finally {
-      this.activePluginTaskIds.delete(bgTaskId);
+      releaseAbortWait?.();
     }
   }
 
@@ -665,6 +778,9 @@ export class AgentRuntime {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.closeAbortController.abort(new Error("@looi:runtimeRuntimeClosed"));
+    const waiters = this.mutationWaiters.splice(0);
+    for (const wake of waiters) wake();
     this.models.cancelOAuth();
     for (const bgTaskId of this.activePluginTaskIds) {
       void this.executor?.cancel(bgTaskId).catch(() => {});

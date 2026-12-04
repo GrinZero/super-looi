@@ -13,7 +13,7 @@ export function workspaceBashDefinition(workspaceRoot: string): ReturnType<typeo
     ...standard,
     defaultActive: false as const,
     description:
-      "Execute a foreground command in the workspace. NSH ARM64 mobile uses Debian 13 /bin/sh with GNU core utilities. Additional tools can be installed with apt-get and persist across restarts; Git, Python, Node, pnpm, ripgrep and fd are not preinstalled. System package changes require approval. Use dedicated tools for device capabilities.",
+      "Execute a foreground command in the workspace. NSH ARM64 mobile uses Debian 13 /bin/sh with GNU core utilities, jq, curl, python3, pip, and venv preinstalled. Additional tools can be installed with apt-get and persist across restarts; Git, Node, pnpm, ripgrep and fd are not preinstalled. System package changes require approval. Use dedicated tools for device capabilities.",
   };
 }
 

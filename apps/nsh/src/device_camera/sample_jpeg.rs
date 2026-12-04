@@ -2,14 +2,9 @@
 //! Produces 100% spec-compliant ITU-T T.81 / JFIF 1.01 grayscale JPEG streams with exact 8x8 DCT/Huffman blocks.
 
 const ZIGZAG: [usize; 64] = [
-    0, 1, 5, 6, 14, 15, 27, 28,
-    2, 4, 7, 13, 16, 26, 29, 42,
-    3, 8, 12, 17, 25, 30, 41, 43,
-    9, 11, 18, 24, 31, 40, 44, 53,
-    10, 19, 23, 32, 39, 45, 52, 54,
-    20, 22, 33, 38, 46, 51, 55, 60,
-    21, 34, 37, 47, 50, 56, 59, 61,
-    35, 36, 48, 49, 57, 58, 62, 63,
+    0, 1, 5, 6, 14, 15, 27, 28, 2, 4, 7, 13, 16, 26, 29, 42, 3, 8, 12, 17, 25, 30, 41, 43, 9, 11,
+    18, 24, 31, 40, 44, 53, 10, 19, 23, 32, 39, 45, 52, 54, 20, 22, 33, 38, 46, 51, 55, 60, 21, 34,
+    37, 47, 50, 56, 59, 61, 35, 36, 48, 49, 57, 58, 62, 63,
 ];
 
 // ITU-T T.81 Annex K.3 Luminance DC Huffman table (bits[1..=16] and values)
@@ -132,8 +127,8 @@ pub fn encode_sample_jpeg(facing: &str, max_dimension: i32, seq: u64) -> (Vec<u8
 
                 let shoulder_dx = (nx - fx) / (fw * 1.65);
                 let shoulder_dy = (ny - (fy + fh * 1.15)) / (fh * 0.72);
-                let in_shoulders =
-                    ny >= fy + fh * 0.52 && (shoulder_dx * shoulder_dx + shoulder_dy * shoulder_dy) <= 1.0;
+                let in_shoulders = ny >= fy + fh * 0.52
+                    && (shoulder_dx * shoulder_dx + shoulder_dy * shoulder_dy) <= 1.0;
 
                 let left_eye = ((nx - (fx - fw * 0.28)) / (fw * 0.14)).powi(2)
                     + ((ny - (fy - fh * 0.16)) / (fh * 0.14)).powi(2)
@@ -155,11 +150,13 @@ pub fn encode_sample_jpeg(facing: &str, max_dimension: i32, seq: u64) -> (Vec<u8
                 } else if on_grid {
                     76
                 } else {
-                    let vignette = ((1.0 - (nx * nx + ny * ny) * 0.3).clamp(0.0, 1.0) * 18.0) as i16;
+                    let vignette =
+                        ((1.0 - (nx * nx + ny * ny) * 0.3).clamp(0.0, 1.0) * 18.0) as i16;
                     38 + vignette
                 }
             } else {
-                let phase = (u64::from(col) * 7 + u64::from(row) * 11 + seq * 13 + facing_seed) % 160;
+                let phase =
+                    (u64::from(col) * 7 + u64::from(row) * 11 + seq * 13 + facing_seed) % 160;
                 (40 + phase) as i16
             };
             let dc = luma.clamp(32, 220) - 128; // [-96..92], fits easily in DC category <= 7
@@ -177,11 +174,8 @@ pub fn encode_sample_jpeg(facing: &str, max_dimension: i32, seq: u64) -> (Vec<u8
     out.extend_from_slice(&[0xFF, 0xD8]);
     // APP0 (JFIF 1.01)
     out.extend_from_slice(&[
-        0xFF, 0xE0, 0x00, 0x10,
-        b'J', b'F', b'I', b'F', 0x00,
-        0x01, 0x01, 0x00,
-        0x00, 0x01, 0x00, 0x01,
-        0x00, 0x00,
+        0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00,
+        0x01, 0x00, 0x00,
     ]);
     // DQT (Table 0, 8-bit precision, uniform quantizer = 8 in zigzag order)
     out.extend_from_slice(&[0xFF, 0xDB, 0x00, 67, 0x00]);
@@ -229,9 +223,7 @@ pub fn encode_sample_jpeg(facing: &str, max_dimension: i32, seq: u64) -> (Vec<u8
     out.extend_from_slice(&MIN_AC_VALUES);
     // SOS
     out.extend_from_slice(&[
-        0xFF, 0xDA,
-        0x00, 8,
-        0x01, // 1 component
+        0xFF, 0xDA, 0x00, 8, 0x01, // 1 component
         0x01, // component ID 1
         0x00, // DC table 0, AC table 0
         0x00, // Ss = 0
@@ -280,7 +272,11 @@ mod tests {
         let scan_slice = &jpeg_640[sos_pos + 10..jpeg_640.len() - 2];
         for (i, &b) in scan_slice.iter().enumerate() {
             if b == 0xFF {
-                assert_eq!(scan_slice.get(i + 1), Some(&0x00), "Unstuffed 0xFF in entropy scan");
+                assert_eq!(
+                    scan_slice.get(i + 1),
+                    Some(&0x00),
+                    "Unstuffed 0xFF in entropy scan"
+                );
             }
         }
     }

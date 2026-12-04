@@ -155,6 +155,35 @@ async function request(url: string) {
   return response;
 }
 
+const RETRYABLE_PACKAGE_HTTP = new Set([408, 429, 500, 502, 503, 504]);
+
+function isRetryablePackageFailure(error: unknown): boolean {
+  if (!(error instanceof PluginKernelError)) return true;
+  if (typeof error.code === "number") return RETRYABLE_PACKAGE_HTTP.has(error.code);
+  return error.code === "ERR_PLUGIN_FETCH";
+}
+
+async function fetchPackageBytesWithRetry(
+  url: string,
+  options?: { readonly maxAttempts?: number; readonly retryDelayMs?: number },
+): Promise<Uint8Array> {
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
+  const retryDelayMs = Math.max(0, options?.retryDelayMs ?? 600);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await request(url);
+      return new Uint8Array(await response.arrayBuffer());
+    } catch (error) {
+      if (attempt >= maxAttempts || !isRetryablePackageFailure(error)) {
+        throw error;
+      }
+      if (retryDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs * attempt));
+      }
+    }
+  }
+}
+
 interface DevelopmentEntry {
   manifest: PluginManifest;
   digest: string;
@@ -279,7 +308,10 @@ export class PluginDistribution {
     this.errors.set(id, extractPluginFailure(error, "plugin.restore"));
   }
 
-  async download(id: string) {
+  async download(
+    id: string,
+    options?: { readonly maxAttempts?: number; readonly retryDelayMs?: number },
+  ) {
     if (this.development) {
       const entry = this.developmentEntries.find(entry => entry.manifest.id === id);
       if (!entry) throw new PluginKernelError({stage:"plugin.dev.catalog", code:"ERR_PLUGIN_NO_RELEASE",reason:id});
@@ -298,7 +330,7 @@ export class PluginDistribution {
       url,
       manifest: { version },
     } = entry;
-    const bytes = new Uint8Array(await (await request(url)).arrayBuffer());
+    const bytes = await fetchPackageBytesWithRetry(url, options);
     const digest = crypto.createHash("sha256").update(bytes).digest("hex");
     const file = path.join(this.directory, digest + ".nshpkg");
     const temporary = file + ".part";

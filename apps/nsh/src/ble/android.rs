@@ -55,9 +55,7 @@ pub(super) fn request_permission() -> String {
 }
 
 pub(super) fn start_scan(_shared: &SharedBle) -> Result<(), String> {
-    let ok = with_java(|env, class| {
-        env.call_static_method(class, "startScan", "()Z", &[])?.z()
-    })?;
+    let ok = with_java(|env, class| env.call_static_method(class, "startScan", "()Z", &[])?.z())?;
     if ok {
         Ok(())
     } else {
@@ -155,7 +153,11 @@ pub(super) fn read(generation: u64, characteristic_uuid: &str) -> Result<(), Str
         )?
         .z()
     })?;
-    if ok { Ok(()) } else { Err("蓝牙特征值读取失败".into()) }
+    if ok {
+        Ok(())
+    } else {
+        Err("蓝牙特征值读取失败".into())
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -164,7 +166,9 @@ pub extern "system" fn Java_com_superlooi_nsh_LooiBleBridge_onScanError(
     _: JClass<'_>,
     error_code: jint,
 ) {
-    let Some(shared) = active_shared() else { return };
+    let Some(shared) = active_shared() else {
+        return;
+    };
     if let Ok(mut state) = shared.lock() {
         if state.state == "scanning" {
             state.state = "error";
@@ -182,7 +186,9 @@ pub extern "system" fn Java_com_superlooi_nsh_LooiBleBridge_onDeviceFound(
     name: JString<'_>,
     rssi: jint,
 ) {
-    let Some(shared) = active_shared() else { return };
+    let Some(shared) = active_shared() else {
+        return;
+    };
     let Ok(id) = env.get_string(&id).map(String::from) else {
         let _ = env.exception_clear();
         return;
@@ -201,7 +207,9 @@ pub extern "system" fn Java_com_superlooi_nsh_LooiBleBridge_onConnected(
     id: JString<'_>,
     name: JString<'_>,
 ) {
-    let Some(shared) = active_shared() else { return };
+    let Some(shared) = active_shared() else {
+        return;
+    };
     let id = env.get_string(&id).map(String::from).unwrap_or_default();
     let name = env.get_string(&name).map(String::from).unwrap_or_default();
     if let Ok(mut state) = shared.lock() {
@@ -216,8 +224,13 @@ pub extern "system" fn Java_com_superlooi_nsh_LooiBleBridge_onDisconnected(
     generation: jlong,
     reason: JString<'_>,
 ) {
-    let Some(shared) = active_shared() else { return };
-    let reason = env.get_string(&reason).map(String::from).unwrap_or_default();
+    let Some(shared) = active_shared() else {
+        return;
+    };
+    let reason = env
+        .get_string(&reason)
+        .map(String::from)
+        .unwrap_or_default();
     if let Ok(mut state) = shared.lock() {
         state.on_disconnected(generation as u64, &reason);
     }
@@ -231,7 +244,9 @@ pub extern "system" fn Java_com_superlooi_nsh_LooiBleBridge_onNotification(
     uuid: JString<'_>,
     bytes: JByteArray<'_>,
 ) {
-    let Some(shared) = active_shared() else { return };
+    let Some(shared) = active_shared() else {
+        return;
+    };
     let Ok(uuid) = env.get_string(&uuid).map(String::from) else {
         let _ = env.exception_clear();
         return;
@@ -253,7 +268,9 @@ pub extern "system" fn Java_com_superlooi_nsh_LooiBleBridge_onWriteAck(
     generation: jlong,
     uuid: JString<'_>,
 ) {
-    let Some(shared) = active_shared() else { return };
+    let Some(shared) = active_shared() else {
+        return;
+    };
     let Ok(uuid) = env.get_string(&uuid).map(String::from) else {
         let _ = env.exception_clear();
         return;
@@ -270,7 +287,9 @@ pub extern "system" fn Java_com_superlooi_nsh_LooiBleBridge_onNotifyAck(
     generation: jlong,
     uuid: JString<'_>,
 ) {
-    let Some(shared) = active_shared() else { return };
+    let Some(shared) = active_shared() else {
+        return;
+    };
     let Ok(uuid) = env.get_string(&uuid).map(String::from) else {
         let _ = env.exception_clear();
         return;
@@ -288,9 +307,15 @@ pub extern "system" fn Java_com_superlooi_nsh_LooiBleBridge_onReadResult(
     uuid: JString<'_>,
     bytes: JByteArray<'_>,
 ) {
-    let Some(shared) = active_shared() else { return };
-    let Ok(uuid) = env.get_string(&uuid).map(String::from) else { return };
-    let Ok(raw) = env.convert_byte_array(&bytes) else { return };
+    let Some(shared) = active_shared() else {
+        return;
+    };
+    let Ok(uuid) = env.get_string(&uuid).map(String::from) else {
+        return;
+    };
+    let Ok(raw) = env.convert_byte_array(&bytes) else {
+        return;
+    };
     if let Ok(mut state) = shared.lock() {
         state.on_read_result(generation as u64, &uuid, &encode_hex(&raw));
     }

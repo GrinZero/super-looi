@@ -21,6 +21,13 @@ import {
   createLanRoomCapability,
   type NativeLanRoomPort,
 } from "../lan-room.js";
+import {
+  SystemCalendarBroker,
+  createNativeSystemCalendarPort,
+  createSystemCalendarCapability,
+  type NativeSystemCalendarHost,
+} from "../system-calendar.js";
+import type { NativeSystemCalendarPort } from "./shared-types.js";
 import type { DualLoopAiBusBridge } from "./ai-bus.js";
 import type {
   PluginBackgroundTaskOptions,
@@ -55,6 +62,7 @@ export class PluginController {
   private readonly faceHub = new FaceDriverHub();
   private readonly visionBroker = new VisionBroker();
   private readonly motionBroker = new MotionBroker();
+  private readonly calendarBroker = new SystemCalendarBroker();
   private readonly lanRoomBroker = new LanRoomBroker();
 
   constructor(
@@ -97,6 +105,8 @@ export class PluginController {
           createVisionCapability(manifest, scope, this.visionBroker),
         createMotionCapability: (manifest, scope) =>
           createMotionCapability(manifest, scope, this.motionBroker),
+        createSystemCalendarCapability: (manifest, scope) =>
+          createSystemCalendarCapability(manifest, scope, this.calendarBroker),
         createLanCapability: (manifest, scope) =>
           createLanRoomCapability(manifest, scope, this.lanRoomBroker),
         vault: options.vault,
@@ -302,6 +312,14 @@ export class PluginController {
     this.lanRoomBroker.attachNativePort(port);
   }
 
+  attachNativeSystemCalendar(port: NativeSystemCalendarPort | null) {
+    this.calendarBroker.attachNativePort(port);
+  }
+
+  attachNativeSystemCalendarHost(host: NativeSystemCalendarHost | null) {
+    this.calendarBroker.attachNativePort(host ? createNativeSystemCalendarPort(host) : null);
+  }
+
   setLanRoomForegroundActive(active: boolean) {
     this.lanRoomBroker.setForegroundActive(active);
   }
@@ -404,6 +422,7 @@ export class PluginController {
       await this.host.close();
     } finally {
       this.lanRoomBroker.close();
+      this.calendarBroker.close();
       this.visionBroker.close();
       this.motionBroker.close();
     }

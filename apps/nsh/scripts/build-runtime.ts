@@ -260,18 +260,25 @@ export interface ScheduleToolFailure {callId:string;toolName:string;stage:string
 export type ScheduleTrigger = {kind:"once";runAt:string}|{kind:"interval";everySeconds:number}|{kind:"cron";expr:string};
 export type ScheduleOrigin = "user"|"agent_inferred";
 export type ScheduleExecutionPolicy = "check_only"|"authorized_action";
+export type SchedulePrecheckRuntime = "python3"|"sh";
+export type SchedulePrecheckOutcome = "matched"|"unmatched"|"error";
+export interface SchedulePrecheck {kind:"script";entry:string;runtime?:SchedulePrecheckRuntime;timeoutSeconds?:number;description?:string}
+export interface SchedulePrecheckRuntimeState {lastCheckedAt?:string;lastTriggeredAt?:string;lastOutcome?:SchedulePrecheckOutcome;lastSummary?:string;consecutiveUnmatched:number;consecutiveErrors:number;lastError?:ScheduleFailure}
+export interface SchedulePrecheckRunMeta {outcome:SchedulePrecheckOutcome;entry:string;runtime:SchedulePrecheckRuntime;durationMs:number;summary?:string;context?:unknown}
+export type SchedulePrecheckResult = {outcome:"matched";entry:string;runtime:SchedulePrecheckRuntime;durationMs:number;summary?:string;context?:unknown}|{outcome:"unmatched";entry:string;runtime:SchedulePrecheckRuntime;durationMs:number;summary?:string}|{outcome:"error";entry:string;runtime:SchedulePrecheckRuntime;durationMs:number;error:ScheduleFailure};
+export interface ScheduleManifestError {ruleId:string;dirPath:string;error:ScheduleFailure}
 export type ScheduleRuleState = "active"|"running"|"paused"|"completed"|"expired"|"cancelled"|"unconfirmed";
 export type ScheduleRunTriggerReason = "scheduled"|"misfire_catchup"|"manual_now";
-export type ScheduleRunStatus = "running"|"succeeded"|"failed"|"awaiting_user"|"result_unconfirmed"|"missed"|"skipped";
+export type ScheduleRunStatus = "running"|"succeeded"|"failed"|"awaiting_user"|"result_unconfirmed"|"missed"|"skipped"|"precheck_unmatched";
 export type ScheduleReportSource = "schedule_report"|"fallback_answer";
 export type ScheduleImportance = "silent"|"notify";
 export interface ScheduleChain {rootRuleId:string;followUpCount:number;maxFollowUps:number}
-export interface ScheduleRule {id:string;title:string;prompt:string;origin:ScheduleOrigin;dedupeKey?:string;trigger:ScheduleTrigger;executionPolicy:ScheduleExecutionPolicy;enabled:boolean;state:ScheduleRuleState;activeRunId?:string;nextRunAt:string|null;lastRunAt?:string;lastRunId?:string;sourceSessionId?:string;sourceTaskId?:string;chain:ScheduleChain;misfireGraceSeconds:number;expiresAt?:string;createdAt:string;updatedAt:string}
-export interface ScheduleRunRecord {id:string;ruleId:string;ruleTitle:string;taskId?:string;sessionId?:string;triggerReason:ScheduleRunTriggerReason;scheduledFor:string;startedAt:string;finishedAt?:string;status:ScheduleRunStatus;sideEffectDispatched:boolean;reportSource?:ScheduleReportSource;importance?:ScheduleImportance;summary?:string;error?:ScheduleFailure;toolFailures?:ScheduleToolFailure[];followUpRuleId?:string}
+export interface ScheduleRule {id:string;title:string;prompt:string;origin:ScheduleOrigin;dedupeKey?:string;trigger:ScheduleTrigger;executionPolicy:ScheduleExecutionPolicy;enabled:boolean;state:ScheduleRuleState;activeRunId?:string;nextRunAt:string|null;lastRunAt?:string;lastRunId?:string;sourceSessionId?:string;sourceTaskId?:string;chain:ScheduleChain;misfireGraceSeconds:number;expiresAt?:string;precheck?:SchedulePrecheck;stopOnMatch?:boolean;precheckState?:SchedulePrecheckRuntimeState;definitionHash?:string;createdAt:string;updatedAt:string}
+export interface ScheduleRunRecord {id:string;ruleId:string;ruleTitle:string;taskId?:string;sessionId?:string;triggerReason:ScheduleRunTriggerReason;scheduledFor:string;startedAt:string;finishedAt?:string;status:ScheduleRunStatus;sideEffectDispatched:boolean;reportSource?:ScheduleReportSource;importance?:ScheduleImportance;summary?:string;error?:ScheduleFailure;toolFailures?:ScheduleToolFailure[];followUpRuleId?:string;precheck?:SchedulePrecheckRunMeta}
 export interface QuietHoursWindow {id:string;label?:string;startMinute:number;endMinute:number;daysOfWeek?:number[];enabled:boolean}
 export interface ScheduleSettings {autoFollowUpEnabled:boolean;maxActiveInferredRules:number;quietHoursEnabled:boolean;quietHours:QuietHoursWindow[]}
-export interface CreateScheduleRuleInput {title:string;prompt:string;origin?:ScheduleOrigin;dedupeKey?:string;trigger:ScheduleTrigger;executionPolicy?:ScheduleExecutionPolicy;enabled?:boolean;sourceSessionId?:string;sourceTaskId?:string;misfireGraceSeconds?:number;maxFollowUps?:number;followUpCount?:number;rootRuleId?:string;expiresAt?:string}
-export interface UpdateScheduleRuleInput {title?:string;prompt?:string;trigger?:ScheduleTrigger;executionPolicy?:ScheduleExecutionPolicy;enabled?:boolean;dedupeKey?:string|null;misfireGraceSeconds?:number;maxFollowUps?:number;expiresAt?:string|null}
+export interface CreateScheduleRuleInput {id?:string;title:string;prompt:string;origin?:ScheduleOrigin;dedupeKey?:string;trigger:ScheduleTrigger;executionPolicy?:ScheduleExecutionPolicy;enabled?:boolean;sourceSessionId?:string;sourceTaskId?:string;misfireGraceSeconds?:number;maxFollowUps?:number;followUpCount?:number;rootRuleId?:string;expiresAt?:string;precheck?:SchedulePrecheck;precheckScript?:string;stopOnMatch?:boolean}
+export interface UpdateScheduleRuleInput {title?:string;prompt?:string;trigger?:ScheduleTrigger;executionPolicy?:ScheduleExecutionPolicy;enabled?:boolean;dedupeKey?:string|null;misfireGraceSeconds?:number;maxFollowUps?:number;expiresAt?:string|null;precheck?:SchedulePrecheck|null;precheckScript?:string;stopOnMatch?:boolean}
 export type NativeNotificationPermissionStatus = "granted"|"denied"|"undetermined"|"unavailable";
 export interface NativePermissionStatusResult {notification:NativeNotificationPermissionStatus;exactAlarmAllowed?:boolean;exactAlarmDegraded?:boolean}
 export interface NativeUpcomingAlarm {ruleId:string;title:string;body:string;triggerAtMs:number;silent:boolean}
@@ -285,7 +292,7 @@ export interface NativeScheduleAlarmSyncResult {syncedCount:number;cancelledCoun
 export interface NativeScheduleKeepAliveState {active:boolean;hasRunningCheck:boolean;quotaExhausted:boolean;dailyUsedMs:number;dailyCapMs:number;sessionUsedMs:number;sessionCapMs:number;reason:string}
 export interface RawScheduleNativeEvent {kind:string;ruleId:string;notificationId:string;handle:string;payloadJson:string;occurredAtMs:number}
 export interface NativeScheduleHost {permissionStatus():string;requestPermission():Promise<string>;exactAlarmStatus():NativeScheduleExactAlarmStatus;openExactAlarmSettings():boolean;syncUpcomingAlarms(alarmsJson:string):NativeScheduleAlarmSyncResult;cancelAlarm(ruleId:string):boolean;syncQuietHours(quietSnapshotJson:string):void;postNotification(payloadJson:string):string;setAndroidKeepAlive(active:boolean,hasRunningCheck:boolean,nextTriggerAtMs?:number|null):NativeScheduleKeepAliveState;beginIosBackgroundGrace(label:string):string;endIosBackgroundGrace(handle:string):void;drainEvents():RawScheduleNativeEvent[];setForeground(active:boolean):void;dispose?():void}
-export interface ScheduleSnapshot {rules:ScheduleRule[];recentRuns:ScheduleRunRecord[];settings:ScheduleSettings;isQuietNow:boolean;permissionStatus?:NativePermissionStatusResult}
+export interface ScheduleSnapshot {rules:ScheduleRule[];recentRuns:ScheduleRunRecord[];settings:ScheduleSettings;isQuietNow:boolean;permissionStatus?:NativePermissionStatusResult;loadErrors?:ScheduleManifestError[];schedulesDir?:string}
 export interface ScheduleActivityEvent {kind:"rule_created"|"rule_updated"|"rule_deleted"|"run_started"|"run_settled"|"settings_updated";ruleId?:string;runId?:string}
 export type ScheduleActivityNotification = ScheduleActivityEvent & {rule?:ScheduleRule;run?:ScheduleRunRecord;merged?:boolean;isQuietHours?:boolean;foregroundActive?:boolean;notificationPosted?:boolean;notificationError?:ScheduleFailure};
 export type ScheduleInteractionEvent = {type:"requested";taskId:string;ruleId?:string;ruleTitle?:string;runId?:string;interaction:{id:string;kind:"approval"|"question";details:Record<string,unknown>;expiresAt:string}}|{type:"cleared";taskId:string;interactionId:string;taskState:string};
@@ -334,6 +341,9 @@ export interface NativeAgentRuntime {
  cancelForeground():Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;
 }
 export interface NativeScheduleRuntime {
+ readonly schedulesDir:string|undefined;
+ syncFromDisk():{synced:number;removed:number;errors:ScheduleManifestError[]};
+ testPrecheck(input:{ruleId?:string;precheck?:SchedulePrecheck;precheckScript?:string;title?:string;signal?:AbortSignal}):Promise<SchedulePrecheckResult>;
  attachNative(hostOrPort:NativeScheduleHost|NativeSchedulePort|null,options?:{foregroundActive?:boolean}):Promise<void>;
  setForegroundActive(active:boolean):Promise<void>;
  handleNativeEvents(events?:readonly NativeScheduleEvent[]):Promise<{tappedRule?:ScheduleRule;tappedRun?:ScheduleRunRecord}>;
@@ -422,6 +432,8 @@ export interface NativePluginController {
  setDeviceMotionForegroundActive(active:boolean):void;
  attachNativeLanRoom(port:NativeLanRoomPort|null):void;
  setLanRoomForegroundActive(active:boolean):void;
+ attachNativeSystemCalendar(port:import("../runtime/plugins/shared-types.js").NativeSystemCalendarPort|null):void;
+ attachNativeSystemCalendarHost(host:import("../runtime/system-calendar.js").NativeSystemCalendarHost|null):void;
  setAiBridge(bridge:{speak?:(options:{pluginId:string;spokenText:string;contextNote?:string;delivery:"when_idle"|"interrupt";capturePolicy?:"inherit"|"duplex"|"muted_broadcast";verbatim?:boolean;respectQuietHours?:boolean;holdAliveMs?:number;closeToStandbyOnComplete?:boolean;signal?:AbortSignal})=>Promise<{readonly completed:boolean;readonly interruptedReason?:string}>;prepareBroadcast?:(pluginId:string)=>Promise<void>;releaseBroadcast?:(pluginId:string)=>void;listenUntil?:(deadlineMs:number,signal:AbortSignal,onTranscript?:(text:string)=>boolean,pluginId?:string)=>Promise<void>;isQuietHoursNow?:()=>boolean;runBackgroundTask?:(options:{pluginId:string;prompt:string})=>Promise<{readonly taskId?:string;readonly sessionId?:string;readonly answer:string}>;onVoiceContextUpdated?:(summaryPrompt:string)=>void;onVoiceToolsUpdated?:()=>void}):void;
  ambientVoiceContext():string;
  voiceTools():readonly PluginVoiceTool[];

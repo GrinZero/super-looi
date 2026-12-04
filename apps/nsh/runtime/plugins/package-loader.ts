@@ -12,6 +12,8 @@ import { parseSemVer, satisfiesSemVerRange } from "./semver.js";
 
 export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
 const SERVICE_ID_RE = /^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9.-]*$/;
+const MAX_ICON_DATA_BYTES = 131_072;
+const ICON_DATA_URL_PREFIX_RE = /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,([A-Za-z0-9+/=]+)$/;
 
 const VALID_PERMISSIONS: ReadonlySet<PluginPermission> = new Set<PluginPermission>(
   PLUGIN_PERMISSIONS,
@@ -440,6 +442,22 @@ export function validateNshPkgManifest(
       pluginId,
       reason: `Plugin "${pluginId}" must declare a non-empty icon identifier`,
     });
+  }
+
+  if (m.iconDataUrl !== undefined) {
+    const iconMatch =
+      typeof m.iconDataUrl === "string" && m.iconDataUrl.length <= MAX_ICON_DATA_BYTES * 2
+        ? ICON_DATA_URL_PREFIX_RE.exec(m.iconDataUrl)
+        : null;
+    const iconBytes = iconMatch ? decodeBase64Bytes(iconMatch[1]!) : null;
+    if (!iconBytes || iconBytes.byteLength === 0 || iconBytes.byteLength > MAX_ICON_DATA_BYTES) {
+      throw new PluginKernelError({
+        stage: "nshpkg.manifest.validate",
+        code: "ERR_NSHPKG_MANIFEST_INVALID",
+        pluginId,
+        reason: `Plugin "${pluginId}" iconDataUrl must be a valid non-empty base64 image data URL under ${MAX_ICON_DATA_BYTES} bytes`,
+      });
+    }
   }
 
   if (!isLocalizedText(m.name) || !isLocalizedText(m.summary)) {

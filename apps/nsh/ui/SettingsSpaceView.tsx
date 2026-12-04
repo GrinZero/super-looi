@@ -1,8 +1,14 @@
 import { t, type LanguagePreference } from "../i18n";
 import { Scroll, Text, View, windowSize } from "nsh";
 import { Button } from "nsh/base";
-import type { AppearancePreference, TaskApprovalMode, createAppStore } from "../store";
-import { SelectField } from "./Controls";
+import type {
+  AppearancePreference,
+  HostSystemPermissionKind,
+  HostSystemPermissionState,
+  TaskApprovalMode,
+  createAppStore,
+} from "../store";
+import { ActionButton, SelectField } from "./Controls";
 
 export function SettingsSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
@@ -164,6 +170,95 @@ export function SettingsSpaceView(props: {
     </View>
   );
 
+  const permissionRows: Array<{
+    kind: HostSystemPermissionKind;
+    title: "systemPermissionCalendar" | "systemPermissionNotification" | "systemPermissionCamera";
+    description: "systemPermissionCalendarDesc" | "systemPermissionNotificationDesc" | "systemPermissionCameraDesc";
+  }> = [
+    { kind: "calendar", title: "systemPermissionCalendar", description: "systemPermissionCalendarDesc" },
+    { kind: "notification", title: "systemPermissionNotification", description: "systemPermissionNotificationDesc" },
+    { kind: "camera", title: "systemPermissionCamera", description: "systemPermissionCameraDesc" },
+  ];
+
+  const permissionDotClass = (state: HostSystemPermissionState) => {
+    if (state === "granted") return "w-2 h-2 rounded-full bg-verified shrink-0";
+    if (state === "write_only" || state === "read_only" || state === "undetermined") {
+      return "w-2 h-2 rounded-full bg-warning shrink-0";
+    }
+    if (state === "denied") return "w-2 h-2 rounded-full bg-destructive shrink-0";
+    return "w-2 h-2 rounded-full bg-subtle-text shrink-0";
+  };
+
+  const permissionStatusLabel = (state: HostSystemPermissionState) => {
+    switch (state) {
+      case "granted":
+        return t("systemPermissionGranted");
+      case "write_only":
+      case "read_only":
+        return t("systemPermissionLimited");
+      case "denied":
+        return t("systemPermissionDenied");
+      case "undetermined":
+        return t("systemPermissionUndetermined");
+      case "unavailable":
+      default:
+        return t("systemPermissionUnavailable");
+    }
+  };
+
+  const renderSystemPermissionsCard = () => (
+    <View testID="settings-system-permissions" class="rounded-2xl border border-border bg-card p-4 gap-3.5">
+      <View class="border-b border-border pb-2.5 gap-1">
+        <Text class="text-foreground text-sm font-semibold" role="header">
+          {t("systemPermissions")}
+        </Text>
+        <Text class="text-muted-foreground text-xs">
+          {t("systemPermissionsDescription")}
+        </Text>
+      </View>
+      <View class="gap-2.5">
+        <Each of={permissionRows} key={(row) => row.kind}>
+          {(row) => {
+            const state = () => props.store.systemPermissions()[row().kind];
+            const canTrigger = () => state() !== "granted" && state() !== "unavailable";
+            return (
+              <View
+                testID={`system-permission-${row().kind}`}
+                class="rounded-xl border border-border bg-background p-3 flex-row items-center justify-between gap-3"
+              >
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <View class="flex-row items-center gap-2">
+                    <View class={permissionDotClass(state())} />
+                    <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+                      {t(row().title)}
+                    </Text>
+                    <Text class="text-muted-foreground text-xs shrink-0">
+                      · {permissionStatusLabel(state())}
+                    </Text>
+                  </View>
+                  <Text class="text-muted-foreground text-xs">
+                    {t(row().description)}
+                  </Text>
+                </View>
+                <If when={canTrigger()}>
+                  <ActionButton
+                    testID={`system-permission-action-${row().kind}`}
+                    compact
+                    kind={state() === "denied" ? undefined : "primary"}
+                    label={t(state() === "denied" ? "systemPermissionSettingsBtn" : "systemPermissionGrantBtn")}
+                    onPress={() => {
+                      void props.store.requestSystemPermission(row().kind);
+                    }}
+                  />
+                </If>
+              </View>
+            );
+          }}
+        </Each>
+      </View>
+    </View>
+  );
+
   const wide = () => windowSize().width >= 600;
 
   return (
@@ -172,6 +267,7 @@ export function SettingsSpaceView(props: {
       else={
         <Scroll class="flex-1" contentClass="gap-3.5 pb-6">
           {renderAppearanceCard()}
+          {renderSystemPermissionsCard()}
           {renderLanguageCard()}
           {renderTaskApprovalCard()}
         </Scroll>
@@ -181,6 +277,7 @@ export function SettingsSpaceView(props: {
         <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
           <Scroll class="flex-1" contentClass="gap-3 pb-2">
             {renderAppearanceCard()}
+            {renderSystemPermissionsCard()}
           </Scroll>
         </View>
         <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>

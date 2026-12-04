@@ -35,6 +35,12 @@ export const chmod = async (...args: Parameters<typeof fs.chmodSync>) =>
 export const watch = fs.watch;
 export async function open(path: string, flags: string | number = "r") {
   const fd = fs.openSync(path, flags);
+  let closed = false;
+  const closeFd = () => {
+    if (closed) return;
+    closed = true;
+    fs.closeSync(fd);
+  };
   return {
     fd,
     async read(
@@ -60,11 +66,14 @@ export async function open(path: string, flags: string | number = "r") {
     async readFile(options?: Parameters<typeof fs.readFileSync>[1]) {
       return fs.readFileSync(path, options);
     },
+    createReadStream(options?: fs.ReadStreamOptions) {
+      return fs.createReadStreamFromFd(fd, options, closeFd);
+    },
     async stat() {
       return fs.fstatSync(fd);
     },
     async close() {
-      fs.closeSync(fd);
+      closeFd();
     },
   };
 }

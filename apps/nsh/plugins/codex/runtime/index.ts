@@ -15,7 +15,16 @@ import type {
 import type { CodexPluginCommand, CodexPluginState } from "../contracts.js";
 import { codexManifest } from "../manifest.js";
 import { extractPluginFailure, PluginKernelError } from "../../../runtime/plugins/errors.js";
-import { cliArchive, downloadCliArchive, latestCliVersion, missingCli, versionIsNewer } from "./cli-update.js";
+import {
+  cliArchive,
+  downloadCliArchive,
+  ensureStagedCloudHelper,
+  latestCliVersion,
+  missingCli,
+  missingCloudHelper,
+  versionIsNewer,
+} from "./cli-update.js";
+import type { CliDownloadProgress } from "../../../runtime/plugins/shared-types.js";
 import { readCloudDirectory } from "./cloud-directory.js";
 import { createCodexRunner, type CliHandle, type CliRunner } from "./process.js";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
@@ -62,6 +71,8 @@ export interface CodexPluginOptions {
   traceContext?: () => TraceContext | undefined;
   runner?: CliRunner;
   archiveDirectory?: string;
+  cliRetryDelayMs?: number;
+  cliMaxAttempts?: number;
 }
 
 function readInitialCodexState(storage: PluginStorage): CodexPluginState {
@@ -99,6 +110,9 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
   private closed = false;
   private changingAccount = false;
   private cliUpdate?: AbortController;
+  private cliInstallInFlight?: Promise<CodexPluginState>;
+  private cliNeedsHelperInstall = false;
+  private cliLifecycleEpoch = 0;
   private runningTools = 0;
   private stopFailure?: PluginFailure;
 
@@ -218,13 +232,163 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
       await this.configure({ environment: command.environment });
       return this.ctx.getState();
     }
+    if (command.type === "install_cli" || command.type === "install_cli_update") {
+      return this.runCliInstallOrUpdate(command.type);
+    }
 
     return this.account(() => this.executeSettingsCommand(command));
   }
 
+  private startBackgroundCliInstall(): Promise<CodexPluginState> {
+    return this.runCliInstallOrUpdate("install_cli").catch(() => this.ctx.getState());
+  }
+
+  private runCliInstallOrUpdate(commandType: "install_cli" | "install_cli_update"): Promise<CodexPluginState> {
+    const firstInstall = commandType === "install_cli";
+    const { cliVersion, latestCliVersion: checkedVersion, cliInstallRequired } = this.ctx.getState();
+    if (firstInstall && !cliInstallRequired && !this.cliNeedsHelperInstall) {
+      return Promise.resolve(this.ctx.getState());
+    }
+    if (!firstInstall && (!cliVersion || !checkedVersion || !versionIsNewer(checkedVersion, cliVersion))) {
+      return Promise.resolve(this.ctx.getState());
+    }
+    if (this.cliInstallInFlight) {
+      return this.cliInstallInFlight;
+    }
+
+    const epoch = this.cliLifecycleEpoch;
+    const isStale = () => this.closed || !this.ctx.enabled() || epoch !== this.cliLifecycleEpoch;
+    const setCliProgress = (cliProgress?: CliDownloadProgress) => {
+      if (isStale()) return;
+      this.ctx.setState((prev) => ({
+        ...prev,
+        cliStatus: "installing",
+        cliProgress,
+        cliError: undefined,
+      }));
+    };
+
+    let tracked!: Promise<CodexPluginState>;
+    tracked = (async (): Promise<CodexPluginState> => {
+      let stage = "codex.update.registry";
+      let execution: CliReceipt | undefined;
+      const controller = new AbortController();
+      this.cliUpdate = controller;
+      const archiveDir = this.options.archiveDirectory ?? "/workspace";
+      const destination = path.join(archiveDir, `.looi-codex-${randomUUID()}.tgz`);
+
+      try {
+        this.assertCleanup();
+        if (isStale()) {
+          throw new PluginKernelError({ stage: "codex.update.prepare", code: "ERR_PLUGIN_DISABLED", reason: "Codex plugin is disabled" });
+        }
+        if (this.runningTools || this.login) {
+          throw new PluginKernelError({ stage: "codex.update.prepare", code: "ERR_CODEX_BUSY", reason: "Finish the running Codex task or login before updating" });
+        }
+
+        this.ctx.setLastError(undefined);
+        setCliProgress({ phase: "downloading", downloadedBytes: 0, attempt: 1, maxAttempts: this.options.cliMaxAttempts ?? 3 });
+
+        if (this.cliNeedsHelperInstall) {
+          stage = "codex.helper.download";
+          await ensureStagedCloudHelper(archiveDir, controller.signal, {
+            maxAttempts: this.options.cliMaxAttempts,
+            retryDelayMs: this.options.cliRetryDelayMs,
+            onProgress: (p) => setCliProgress(p),
+          });
+          if (isStale()) {
+            throw new PluginKernelError({ stage: "codex.update.prepare", code: "ERR_PLUGIN_DISABLED", reason: "Codex plugin is disabled" });
+          }
+          const reprobe = await this.runner.run({
+            stage: "codex.version",
+            operation: "probe_cli",
+            args: ["--version"],
+            timeoutMs: 60_000,
+            signal: controller.signal,
+          }).promise;
+          this.checkCleanup(reprobe);
+          if (!succeeded(reprobe)) this.throwReceipt(reprobe);
+          this.cliNeedsHelperInstall = false;
+          const reprobeOut = plain(reprobe.stdout).trim();
+          if (reprobeOut !== missingCli && reprobeOut !== missingCloudHelper) {
+            const existingVersion = reprobeOut.replace(/^codex-cli\s+/, "");
+            this.setCliVersion(existingVersion);
+            this.ctx.setLastError(undefined);
+            this.recordOperation("codex.version");
+            await this.account(() => this.readAccount());
+            return this.ctx.getState();
+          }
+        }
+
+        const version = firstInstall ? await latestCliVersion(controller.signal) : checkedVersion!;
+        const archive = await cliArchive(version, controller.signal);
+        if (isStale()) {
+          throw new PluginKernelError({ stage: "codex.update.prepare", code: "ERR_PLUGIN_DISABLED", reason: "Codex plugin is disabled" });
+        }
+        stage = "codex.update.download";
+        await downloadCliArchive(archive.url, destination, controller.signal, {
+          expectedSha512: archive.sha512,
+          maxAttempts: this.options.cliMaxAttempts,
+          retryDelayMs: this.options.cliRetryDelayMs,
+          onProgress: (p) => setCliProgress(p),
+        });
+        if (isStale()) {
+          throw new PluginKernelError({ stage: "codex.update.prepare", code: "ERR_PLUGIN_DISABLED", reason: "Codex plugin is disabled" });
+        }
+        stage = "codex.update.install";
+        setCliProgress({ phase: "extracting", downloadedBytes: 0, attempt: 1, maxAttempts: 1 });
+        execution = await this.runner.run({
+          stage,
+          operation: "install_cli",
+          args: [destination, archive.sha512, version],
+          timeoutMs: 10 * 60_000,
+          signal: controller.signal,
+        }).promise;
+        this.checkCleanup(execution);
+        if (!succeeded(execution)) this.throwReceipt(execution);
+        this.cliNeedsHelperInstall = false;
+        this.setCliVersion(version);
+        this.ctx.setLastError(undefined);
+        if (firstInstall) {
+          await this.account(() => this.readAccount());
+        }
+        return this.ctx.getState();
+      } catch (error) {
+        const failure = extractPluginFailure(error, stage);
+        if (this.cliInstallInFlight === tracked) {
+          this.cliInstallInFlight = undefined;
+        }
+        if (!isStale()) {
+          this.ctx.setState((prev) => ({
+            ...prev,
+            cliStatus: "error",
+            cliProgress: undefined,
+            cliError: failure,
+          }));
+          this.ctx.setLastError(failure);
+          if (!execution) this.recordOperation(stage, failure);
+        }
+        throw new PluginKernelError({ ...failure, code: failure.code ?? "ERR_CODEX_SETTINGS" });
+      } finally {
+        if (this.cliInstallInFlight === tracked) {
+          this.cliInstallInFlight = undefined;
+        }
+        if (this.cliUpdate === controller) this.cliUpdate = undefined;
+        try {
+          fs.rmSync(destination, { force: true });
+        } catch (error) {
+          const failure = extractPluginFailure(error, "codex.update.cleanup");
+          this.recordOperation(failure.stage, failure);
+        }
+      }
+    })();
+
+    this.cliInstallInFlight = tracked;
+    return tracked;
+  }
+
   private async executeSettingsCommand(command: CodexPluginCommand): Promise<CodexPluginState> {
-    let stage = command.type === "load_cloud_environments" ? "cloud.directory" : "codex.update.registry";
-    let execution: CliReceipt | undefined;
+    const stage = command.type === "load_cloud_environments" ? "cloud.directory" : "codex.update.registry";
     try {
       this.assertCleanup();
       if (!this.ctx.enabled() || this.closed) {
@@ -262,62 +426,17 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
           latestCliVersion: version,
           cliUpdateAvailable: versionIsNewer(version, prev.cliVersion ?? ""),
         }));
-      } else if (command.type === "install_cli_update" || command.type === "install_cli") {
-        const { cliVersion, latestCliVersion: checkedVersion, cliInstallRequired } = this.ctx.getState();
-        const firstInstall = command.type === "install_cli";
-        if (firstInstall && !cliInstallRequired) return this.ctx.getState();
-        if (!firstInstall && (!cliVersion || !checkedVersion || !versionIsNewer(checkedVersion, cliVersion))) return this.ctx.getState();
-        if (this.runningTools || this.login) {
-          throw new PluginKernelError({ stage: "codex.update.prepare", code: "ERR_CODEX_BUSY", reason: "Finish the running Codex task or login before updating" });
-        }
-        const controller = new AbortController();
-        this.cliUpdate = controller;
-        const destination = path.join(this.options.archiveDirectory ?? "/workspace", `.looi-codex-${randomUUID()}.tgz`);
-        try {
-          const version = firstInstall ? await latestCliVersion(controller.signal) : checkedVersion!;
-          const archive = await cliArchive(version, controller.signal);
-          if (!this.ctx.enabled() || this.closed) {
-            throw new PluginKernelError({ stage: "codex.update.prepare", code: "ERR_PLUGIN_DISABLED", reason: "Codex plugin is disabled" });
-          }
-          stage = "codex.update.download";
-          await downloadCliArchive(archive.url, destination, AbortSignal.any([
-            controller.signal, AbortSignal.timeout(10 * 60_000),
-          ]));
-          stage = "codex.update.install";
-          execution = await this.runner.run({
-            stage,
-            operation: "install_cli",
-            args: [destination, archive.sha512, version],
-            timeoutMs: 10 * 60_000,
-            signal: controller.signal,
-          }).promise;
-          this.checkCleanup(execution);
-          if (!succeeded(execution)) this.throwReceipt(execution);
-          this.setCliVersion(version);
-          if (firstInstall) {
-            await this.readAccount();
-            return this.ctx.getState();
-          }
-        } finally {
-          this.cliUpdate = undefined;
-          try {
-            fs.rmSync(destination, { force: true });
-          } catch (error) {
-            const failure = extractPluginFailure(error, "codex.update.cleanup");
-            this.recordOperation(failure.stage, failure);
-          }
-        }
       } else {
         throw new Error(`Unsupported Codex command: ${String((command as { type?: unknown }).type)}`);
       }
 
       this.ctx.setLastError(undefined);
-      if (!execution) this.recordOperation(stage);
+      this.recordOperation(stage);
       return this.ctx.getState();
     } catch (error) {
       const failure = extractPluginFailure(error, stage);
       this.ctx.setLastError(failure);
-      if (!execution) this.recordOperation(stage, failure);
+      this.recordOperation(stage, failure);
       throw new PluginKernelError({ ...failure, code: failure.code ?? "ERR_CODEX_SETTINGS" });
     }
   }
@@ -332,6 +451,9 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
       ...prev,
       cliVersion,
       cliInstallRequired: false,
+      cliStatus: "ready",
+      cliProgress: undefined,
+      cliError: undefined,
       cliUpdateAvailable: Boolean(prev.latestCliVersion && versionIsNewer(prev.latestCliVersion, cliVersion)),
     }));
   }
@@ -356,6 +478,7 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
     if (this.closed) throw new Error("Codex plugin is closed");
     if (!this.ctx.enabled()) return;
 
+    this.cliLifecycleEpoch += 1;
     this.ctx.setLastError(undefined);
     const receipt = await this.runner.run({ stage: "codex.version", operation: "probe_cli", args: ["--version"], timeoutMs: 60_000 }).promise;
     this.checkCleanup(receipt);
@@ -365,13 +488,24 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
       return;
     }
 
-    if (plain(receipt.stdout).trim() === missingCli) {
-      this.ctx.setState(prev => ({ ...prev, cliInstallRequired: true, cliVersion: undefined, cliUpdateAvailable: false }));
+    const probeOut = plain(receipt.stdout).trim();
+    if (probeOut === missingCloudHelper || probeOut === missingCli) {
+      this.cliNeedsHelperInstall = probeOut === missingCloudHelper;
+      this.ctx.setState((prev) => ({
+        ...prev,
+        cliInstallRequired: true,
+        cliStatus: "installing",
+        cliProgress: undefined,
+        cliError: undefined,
+        cliVersion: undefined,
+        cliUpdateAvailable: false,
+      }));
       this.ctx.setAuth({ state: "signed_out" });
-      await this.executeSettingsCommand({ type: "install_cli" });
+      void this.startBackgroundCliInstall();
       return;
     }
-    const cliVersion = plain(receipt.stdout).trim().replace(/^codex-cli\s+/, "");
+    this.cliNeedsHelperInstall = false;
+    const cliVersion = probeOut.replace(/^codex-cli\s+/, "");
     this.setCliVersion(cliVersion);
     if (this.closed || !this.ctx.enabled()) return;
     await this.readAccount();
@@ -476,7 +610,9 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
 
   async stop(reason: "disabled" | "dependency_lost" | "app_shutdown"): Promise<void> {
     if (reason === "app_shutdown") this.closed = true;
+    this.cliLifecycleEpoch += 1;
     this.cliUpdate?.abort();
+    await this.cliInstallInFlight?.catch(() => {});
     try {
       await this.account(async () => {
         try {

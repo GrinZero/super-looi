@@ -639,3 +639,82 @@ test("memory edits require a unique match and preserve filesystem failures", asy
   assert.equal(missing.details.failure.stage, "agent.memory.view");
   assert.equal(missing.details.failure.code, "ENOENT");
 });
+
+test("AgentRuntime serializes concurrent plugin background tasks in FIFO order with abort and error isolation", async (t) => {
+  const { agent } = setupStandaloneAgent(t);
+  await agent.models.configureLegacy({
+    baseUrl: "https://mock-agent.local/v1",
+    model: "mock-gpt",
+    apiKey: "sk-mock",
+  });
+
+  const originalFetch = globalThis.fetch;
+  const startedOrder: string[] = [];
+  let releaseFirst!: () => void;
+  let firstInFlight = false;
+
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const serialized = JSON.stringify(body.messages ?? []);
+    if (serialized.includes("TASK_1")) {
+      startedOrder.push("TASK_1");
+      firstInFlight = true;
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      firstInFlight = false;
+      return sseResponse(openAiTextChunk("DONE_1"));
+    }
+    if (serialized.includes("TASK_FAIL")) {
+      startedOrder.push("TASK_FAIL");
+      return new Response("upstream bad request", { status: 400 });
+    }
+    if (serialized.includes("TASK_2_ABORTED")) {
+      startedOrder.push("TASK_2_ABORTED");
+      return sseResponse(openAiTextChunk("SHOULD_NOT_RUN"));
+    }
+    startedOrder.push("TASK_4");
+    return sseResponse(openAiTextChunk("DONE:TASK_4"));
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const p1 = agent.runPluginBackgroundTask("feishu", "TASK_1", { sessionId: "sess_feishu_1" });
+  await new Promise<void>((resolve) => {
+    const check = () => (firstInFlight ? resolve() : setTimeout(check, 5));
+    check();
+  });
+
+  const abortCtrl = new AbortController();
+  const p2 = agent.runPluginBackgroundTask("gitlab", "TASK_2_ABORTED", {
+    sessionId: "sess_gitlab_2",
+    signal: abortCtrl.signal,
+  });
+  const p3 = agent.runPluginBackgroundTask("gitlab", "TASK_FAIL", { sessionId: "sess_gitlab_3" });
+  const p4 = agent.runPluginBackgroundTask("gitlab", "TASK_4", { sessionId: "sess_gitlab_4" });
+
+  // Second task waits in queue and hasn't started fetching yet; abort it while queued.
+  assert.deepEqual(startedOrder, ["TASK_1"]);
+  abortCtrl.abort(new Error("user stopped listener"));
+  await assert.rejects(
+    () => p2,
+    (err: any) => err?.code === "ERR_PLUGIN_TASK_ABORTED" && /user stopped listener/.test(err?.message ?? ""),
+  );
+
+  releaseFirst();
+  const res1 = await p1;
+  assert.equal(res1.answer, "DONE_1");
+
+  await assert.rejects(() => p3);
+  const res4 = await p4;
+  assert.equal(res4.answer, "DONE:TASK_4");
+  assert.deepEqual(startedOrder, ["TASK_1", "TASK_FAIL", "TASK_4"]);
+
+  // After AgentRuntime.close(), queued or new plugin tasks fail cleanly with ERR_PLUGIN_RUNTIME_CLOSED
+  await agent.close();
+  await assert.rejects(
+    () => agent.runPluginBackgroundTask("gitlab", "AFTER_CLOSE"),
+    (err: any) => err?.code === "ERR_PLUGIN_RUNTIME_CLOSED",
+  );
+});

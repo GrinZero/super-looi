@@ -18,7 +18,7 @@ import {
   type JSX,
   type TouchPoint,
 } from "nsh";
-import { Button, Input, Dialog, Link, Select, Switch, Slider, Tooltip, type SelectItem } from "nsh/base";
+import { Button, Checkbox, Input, Dialog, Link, Select, Switch, Slider, Tooltip, type SelectItem } from "nsh/base";
 import { ActionIcon, type ActionIconName } from "./HomeIcons";
 
 const iconButtonStyles = {
@@ -765,6 +765,33 @@ export function SwitchRow(props: {
         onChange={props.onChange}
       />
     </View>
+  );
+}
+
+export function CheckboxChip(props: {
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  testID?: string;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <Checkbox
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      checked={props.checked}
+      disabled={props.disabled}
+      onChange={(ev) => props.onChange(ev.checked)}
+      class="min-h-11 px-3 rounded-xl border border-border bg-card flex-row items-center gap-2 checked:border-ring checked:bg-background disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card transition-colors duration-150"
+      indicatorClass="w-4 h-4 items-center justify-center rounded border border-border checked:border-primary checked:bg-primary"
+      indicator={
+        <Text class="text-primary-foreground text-xs font-bold">
+          {props.checked ? "✓" : ""}
+        </Text>
+      }
+    >
+      <Text class="text-foreground text-xs font-medium">{props.label}</Text>
+    </Checkbox>
   );
 }
 

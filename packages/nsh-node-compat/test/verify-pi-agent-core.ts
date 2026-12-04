@@ -70,5 +70,5 @@ await aborted.prompt("cancel");
 await aborted.waitForIdle();
 assert(!aborted.state.isStreaming);
 console.log(
-  "PASS pi-agent-core@1.5.0: real Agent loop, tool I/O, steer, followUp, events, abort",
+  "PASS pi-agent-core@1.8.0: real Agent loop, tool I/O, steer, followUp, events, abort",
 );

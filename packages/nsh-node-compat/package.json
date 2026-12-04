@@ -29,9 +29,9 @@
     "test:budgets": "node --import tsx scripts/verify.ts budgets"
   },
   "devDependencies": {
-    "@earendil-works/pi-agent-core": "1.5.0",
-    "@earendil-works/pi-ai": "1.5.0",
-    "@earendil-works/pi-coding-agent": "1.5.0",
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "@super-looi/runtime": "workspace:*",
     "@types/node": "^22.13.0",
     "esbuild": "0.28.2",
@@ -39,14 +39,14 @@
     "typescript": "^5.8.2"
   },
   "dependencies": {
-    "@earendil-works/pi-schema": "1.5.0",
-    "@earendil-works/chord": "1.5.0",
-    "@earendil-works/pi-durable": "1.5.0",
-    "@earendil-works/pi-codemode": "1.5.0"
+    "@earendil-works/pi-schema": "1.8.0",
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-codemode": "1.8.0"
   },
   "peerDependencies": {
     "esbuild": "0.28.2",
-    "@earendil-works/pi-coding-agent": "1.5.0"
+    "@earendil-works/pi-coding-agent": "1.8.0"
   },
   "peerDependenciesMeta": {
     "esbuild": {

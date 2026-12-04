@@ -16,7 +16,7 @@ const upstream = JSON.parse(
     "utf8",
   ),
 );
-if (upstream.version !== "1.5.0")
+if (upstream.version !== "1.8.0")
   throw new Error("Reaudit required for a different Pi version");
 let errors: string[] = [];
 const sdkProfile = process.argv.includes("--sdk");
@@ -53,7 +53,7 @@ const report = {
   nshVersion: "0.7.0",
   nshCommit: "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359",
   quickjsVersion: "0.14.2",
-  piVersion: "1.5.0",
+  piVersion: "1.8.0",
   target: sdkProfile
     ? "pi-coding-agent actual programmatic SDK with explicit mobile platform adapters"
     : "pi-coding-agent createAgentSession root entry (transparent aliases only)",

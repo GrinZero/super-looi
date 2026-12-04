@@ -75,17 +75,23 @@ unsafe extern "C" fn handle_error(
     let stage_s = if stage.is_null() {
         "native.ios.motion.stream"
     } else {
-        unsafe { CStr::from_ptr(stage) }.to_str().unwrap_or("native.ios.motion.stream")
+        unsafe { CStr::from_ptr(stage) }
+            .to_str()
+            .unwrap_or("native.ios.motion.stream")
     };
     let code_s = if code.is_null() {
         "ERR_DEVICE_MOTION_HARDWARE_FAULT"
     } else {
-        unsafe { CStr::from_ptr(code) }.to_str().unwrap_or("ERR_DEVICE_MOTION_HARDWARE_FAULT")
+        unsafe { CStr::from_ptr(code) }
+            .to_str()
+            .unwrap_or("ERR_DEVICE_MOTION_HARDWARE_FAULT")
     };
     let reason_s = if reason.is_null() {
         "CoreMotion hardware fault"
     } else {
-        unsafe { CStr::from_ptr(reason) }.to_str().unwrap_or("CoreMotion hardware fault")
+        unsafe { CStr::from_ptr(reason) }
+            .to_str()
+            .unwrap_or("CoreMotion hardware fault")
     };
     callback_ctx.sink.fail(stage_s, code_s, reason_s);
 }
@@ -124,7 +130,9 @@ impl PlatformSession {
             let msg = if error_ptr.is_null() {
                 "ERR_DEVICE_MOTION_UNAVAILABLE: Failed to start CoreMotion session".to_string()
             } else {
-                let s = unsafe { CStr::from_ptr(error_ptr) }.to_string_lossy().into_owned();
+                let s = unsafe { CStr::from_ptr(error_ptr) }
+                    .to_string_lossy()
+                    .into_owned();
                 unsafe { looi_device_motion_string_free(error_ptr) };
                 s
             };

@@ -45,6 +45,7 @@ export interface LlmModelManagerHooks {
   setConversationState: (state: ConversationState) => void;
   onBeforeExecutorRebuild: () => Promise<void>;
   onSelectionCommitted: (selection: ActiveLlmSelection) => void;
+  onMutationSettled?: () => void;
 }
 
 /**
@@ -274,6 +275,7 @@ export class LlmModelManager {
       return nextEnvelope;
     } finally {
       this.mutating = false;
+      this.hooks.onMutationSettled?.();
     }
   }
 

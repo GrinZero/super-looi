@@ -500,7 +500,10 @@ mod tests {
 
         assert_eq!(characteristic_key_from_uuid("FED9"), Some("dockNotify"));
         assert_eq!(characteristic_key_from_uuid("FED8"), Some("power"));
-        assert_eq!(characteristic_uuid("power"), Some("0000fed8-0000-1000-8000-00805f9b34fb"));
+        assert_eq!(
+            characteristic_uuid("power"),
+            Some("0000fed8-0000-1000-8000-00805f9b34fb")
+        );
         assert_eq!(
             characteristic_key_from_uuid("0000fed0-0000-1000-8000-00805f9b34fb"),
             Some("drive")
@@ -531,7 +534,9 @@ mod tests {
         state.on_read_result(0, "FED8", "4c01");
         assert!(!state.events.iter().any(|event| event.kind == "read_result"));
         state.on_read_result(1, "FED8", "4c01");
-        assert!(state.events.iter().any(|event| event.kind == "read_result" && event.characteristic == "power" && event.payload == "4c01"));
+        assert!(state.events.iter().any(|event| event.kind == "read_result"
+            && event.characteristic == "power"
+            && event.payload == "4c01"));
 
         // Docked notification ('05') does not trigger emergency stop
         assert!(!state.on_notification(1, "FED9", "05"));

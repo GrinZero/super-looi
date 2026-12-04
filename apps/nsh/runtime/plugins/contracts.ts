@@ -16,6 +16,23 @@ import type {
   BodySensorPacket,
   NativeDeviceMotionSample,
 } from "./shared-types.js";
+export {
+  MAIL_READER_SERVICE_ID,
+  type MailAccountSummary,
+  type MailAddress,
+  type MailAttachmentMeta,
+  type MailAuthState,
+  type MailLocator,
+  type MailMessageDetail,
+  type MailMessageSummary,
+  type MailPage,
+  type MailProviderKind,
+  type MailQuery,
+  type MailReaderService,
+  type MailSyncCursor,
+  type MailThreadDetail,
+  type MailThreadSummary,
+} from "./mail-contracts.js";
 export type {
   BodyCliffState,
   BodySensorPacket,
@@ -40,6 +57,7 @@ import {
   type NativeLanHttpRequest,
   type NativeLanRoomInfo,
   type NativeLanRoomPort,
+  type NativeSystemCalendarPort,
   type PluginAuthSnapshot,
   type PluginCategory,
   type PluginDependencyStatus,
@@ -57,6 +75,13 @@ import {
   type PluginWebSocketConnection,
   type ResumableStageView,
   type StageDrawerDetent,
+  type SystemCalendarAttendee,
+  type SystemCalendarEvent,
+  type SystemCalendarEventInput,
+  type SystemCalendarEventPatch,
+  type SystemCalendarEventsQuery,
+  type SystemCalendarInfo,
+  type SystemCalendarPermissionStatus,
   type ToolCallBailResult,
   type UserTurnBailResult,
 } from "./shared-types.js";
@@ -76,6 +101,7 @@ export {
   type NativeLanHttpRequest,
   type NativeLanRoomInfo,
   type NativeLanRoomPort,
+  type NativeSystemCalendarPort,
   type PluginAuthSnapshot,
   type PluginCategory,
   type PluginDependencyStatus,
@@ -93,6 +119,13 @@ export {
   type PluginWebSocketConnection,
   type ResumableStageView,
   type StageDrawerDetent,
+  type SystemCalendarAttendee,
+  type SystemCalendarEvent,
+  type SystemCalendarEventInput,
+  type SystemCalendarEventPatch,
+  type SystemCalendarEventsQuery,
+  type SystemCalendarInfo,
+  type SystemCalendarPermissionStatus,
   type ToolCallBailResult,
   type UserTurnBailResult,
 };
@@ -302,6 +335,17 @@ export interface PluginMotionCapability {
   ): Promise<{ readonly sessionId: string; close(): void }>;
 }
 
+export interface PluginSystemCalendarCapability {
+  permissionStatus(): SystemCalendarPermissionStatus;
+  requestPermission(): Promise<SystemCalendarPermissionStatus>;
+  openSettings?(): Promise<boolean>;
+  listCalendars(): Promise<readonly SystemCalendarInfo[]>;
+  listEvents(query: SystemCalendarEventsQuery): Promise<readonly SystemCalendarEvent[]>;
+  createEvent(input: SystemCalendarEventInput): Promise<SystemCalendarEvent>;
+  updateEvent(eventId: string, patch: SystemCalendarEventPatch): Promise<SystemCalendarEvent>;
+  deleteEvent(eventId: string, calendarId?: string): Promise<void>;
+}
+
 export interface PluginSpeakOptions {
   readonly spokenText: string;
   readonly contextNote?: string;
@@ -401,6 +445,7 @@ export interface PluginContext<TState = Record<string, unknown>> {
   readonly body?: PluginBodyCapability;
   readonly vision?: PluginVisionCapability;
   readonly motion?: PluginMotionCapability;
+  readonly calendar?: PluginSystemCalendarCapability;
   readonly lan?: PluginLanRoomCapability;
   readonly secrets?: PluginSecretCapability;
   readonly network?: PluginNetworkCapability;

@@ -128,14 +128,14 @@ pub fn exact_alarm_status() -> ScheduleExactAlarmStatus {
         }
         Ok(String::from(env.get_string(&JString::from(obj))?))
     }) {
-        Ok(json) if !json.is_empty() => serde_json::from_str(&json).unwrap_or_else(|err| {
-            ScheduleExactAlarmStatus {
+        Ok(json) if !json.is_empty() => {
+            serde_json::from_str(&json).unwrap_or_else(|err| ScheduleExactAlarmStatus {
                 mode: "unavailable".into(),
                 degraded: true,
                 can_open_settings: false,
                 reason: format!("Invalid exact-alarm status JSON: {err}"),
-            }
-        }),
+            })
+        }
         Ok(_) => ScheduleExactAlarmStatus {
             mode: "unavailable".into(),
             degraded: true,
@@ -161,27 +161,32 @@ pub fn open_exact_alarm_settings() -> Result<bool, String> {
     )
 }
 
-pub fn sync_upcoming_alarms(alarms: &[ScheduleAlarmInput]) -> Result<ScheduleAlarmSyncResult, String> {
+pub fn sync_upcoming_alarms(
+    alarms: &[ScheduleAlarmInput],
+) -> Result<ScheduleAlarmSyncResult, String> {
     let payload = serde_json::to_string(alarms).map_err(|err| {
         format!(
             "[stage=schedule_native.android.syncUpcomingAlarms code=ERR_SERIALIZE_ALARMS] {err}"
         )
     })?;
-    let result_json = java("schedule_native.android.syncUpcomingAlarms", |env, class| {
-        let j_payload = env.new_string(&payload)?;
-        let obj = env
-            .call_static_method(
-                class,
-                "syncUpcomingAlarms",
-                "(Ljava/lang/String;)Ljava/lang/String;",
-                &[JValue::Object(&j_payload)],
-            )?
-            .l()?;
-        if obj.is_null() {
-            return Ok(String::new());
-        }
-        Ok(String::from(env.get_string(&JString::from(obj))?))
-    })?;
+    let result_json = java(
+        "schedule_native.android.syncUpcomingAlarms",
+        |env, class| {
+            let j_payload = env.new_string(&payload)?;
+            let obj = env
+                .call_static_method(
+                    class,
+                    "syncUpcomingAlarms",
+                    "(Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(&j_payload)],
+                )?
+                .l()?;
+            if obj.is_null() {
+                return Ok(String::new());
+            }
+            Ok(String::from(env.get_string(&JString::from(obj))?))
+        },
+    )?;
     serde_json::from_str(&result_json).map_err(|err| {
         format!(
             "[stage=schedule_native.android.syncUpcomingAlarms code=ERR_INVALID_SYNC_RESULT] {err}"

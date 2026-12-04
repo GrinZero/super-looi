@@ -105,12 +105,46 @@ test("Schedules rules master-detail: filter, toggle, unconfirmed banner, CRUD, A
   // Daytime nowIso (14:00:00) outside 23:00-08:00 must keep header dot hidden regardless of wall clock
   expect(app.shows("quiet-active-header-dot")).toBe(false);
 
+  // Verify renamed "自动" nav label, human-readable condition card, and hidden script filename/runtime
+  expect(app.texts()).toContain("自动");
+  await app.waitFor("schedule-precheck-card");
+  expect(
+    app.shows(
+      "id:schedule-precheck-card >> text:当 PR #42 的所有检查通过且无阻塞评论时触发",
+    ),
+  ).toBe(true);
+  expect(
+    app
+      .texts()
+      .some((text) => text.includes("precheck.py") || text.includes("python3")),
+  ).toBe(false);
+
+  // Edit precheck description via dialog and confirm script path stays hidden
+  await app.press("schedule-edit-rule-btn");
+  await app.waitFor("rule-dialog-precheck-desc-input");
+  await app.clear("rule-dialog-precheck-desc-input");
+  await app.type(
+    "rule-dialog-precheck-desc-input",
+    "当 PR #42 全部检查通过且批准后触发",
+  );
+  await app.press("rule-dialog-save-btn");
+  await app.waitUntil(() =>
+    app.shows(
+      "id:schedule-precheck-card >> text:当 PR #42 全部检查通过且批准后触发",
+    ),
+  );
+  expect(
+    app
+      .texts()
+      .some((text) => text.includes("precheck.py") || text.includes("python3")),
+  ).toBe(false);
+
   // Switch briefly to Quiet subview to verify daytime status text without wall-clock interference, then back to Rules
   await app.press("schedules-subview-quiet");
   await app.waitFor("quiet-live-status");
   expect(
     app.shows(
-      "id:quiet-live-status >> text:当前为常规时段（重要定时结果将按配置提醒）",
+      "id:quiet-live-status >> text:当前为常规时段（重要自动化结果将按配置提醒）",
     ),
   ).toBe(true);
   await app.press("schedules-subview-rules");
@@ -236,7 +270,7 @@ test("Quiet hours multi-window cross-midnight and exact alarm settings", async (
   await app.waitFor("quiet-active-header-dot");
   expect(
     app.shows(
-      "id:quiet-live-status >> text:当前处于勿扰时段（定时检查照常运行，语音与通知保持静音）",
+      "id:quiet-live-status >> text:当前处于勿扰时段（自动检查照常运行，语音与通知保持静音）",
     ),
   ).toBe(true);
   expect(app.shows("id:quiet-window-card-w1 >> text:23:00 – 次日 08:00 · 每天")).toBe(true);
@@ -245,13 +279,13 @@ test("Quiet hours multi-window cross-midnight and exact alarm settings", async (
   await app.press("quiet-master-toggle");
   await app.waitUntil(() =>
     app.shows(
-      "id:quiet-live-status >> text:当前为常规时段（重要定时结果将按配置提醒）",
+      "id:quiet-live-status >> text:当前为常规时段（重要自动化结果将按配置提醒）",
     ),
   );
   await app.press("quiet-master-toggle");
   await app.waitUntil(() =>
     app.shows(
-      "id:quiet-live-status >> text:当前处于勿扰时段（定时检查照常运行，语音与通知保持静音）",
+      "id:quiet-live-status >> text:当前处于勿扰时段（自动检查照常运行，语音与通知保持静音）",
     ),
   );
 
@@ -303,7 +337,7 @@ test("Multi-task pendingInteractions UI queue isolation, dark mode, reducedMotio
   // Answering foreground approval advances cleanly to schedule interaction (never drops it!)
   await app.press("probe-interaction-allow");
   await app.waitUntil(() =>
-    app.shows("id:interaction-attribution >> text:定时任务 · 自动部署确认"),
+    app.shows("id:interaction-attribution >> text:自动化任务 · 自动部署确认"),
   );
   expect(app.shows("interaction-queue-badge")).toBe(false);
 
@@ -328,8 +362,8 @@ test("Multi-task pendingInteractions UI queue isolation, dark mode, reducedMotio
     },
   });
   await enApp.waitFor("nav-schedules");
-  expect(enApp.texts()).toContain("Schedules");
-  expect(enApp.texts()).toContain("Rules · 3");
+  expect(enApp.texts()).toContain("Auto");
+  expect(enApp.texts()).toContain("Automations · 3");
   expect(enApp.texts()).toContain("Quiet hours");
   expect(enApp.texts()).toContain("Quiet windows");
   enApp.dispose();

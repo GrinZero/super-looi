@@ -65,7 +65,12 @@ impl MiotLoginBrowser {
         Self { session: None }
     }
     /// Validate an OAuth session and present its private login surface.
-    pub fn open(&mut self, authorization_url: String, redirect_uri: String, language: Option<String>) -> Result<(), String> {
+    pub fn open(
+        &mut self,
+        authorization_url: String,
+        redirect_uri: String,
+        language: Option<String>,
+    ) -> Result<(), String> {
         let policy = Policy::new(&authorization_url, &redirect_uri)?;
         self.cancel();
         let session = Arc::new(Mutex::new(Session {
@@ -91,7 +96,11 @@ impl MiotLoginBrowser {
             *active = Arc::downgrade(&session);
         }
         self.session = Some(session.clone());
-        if let Err(error) = platform_open(&session, &authorization_url, language.as_deref() == Some("en-US")) {
+        if let Err(error) = platform_open(
+            &session,
+            &authorization_url,
+            language.as_deref() == Some("en-US"),
+        ) {
             self.cancel();
             return Err(error);
         }

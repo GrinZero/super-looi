@@ -118,5 +118,5 @@ try {
   session.dispose();
 }
 console.log(
-  "PASS pi-coding-agent@1.5.0 SDK: actual createAgentSession + ModelRuntime + DefaultResourceLoader, seven default tools and JSONL recovery",
+  "PASS pi-coding-agent@1.8.0 SDK: actual createAgentSession + ModelRuntime + DefaultResourceLoader, seven default tools and JSONL recovery",
 );
