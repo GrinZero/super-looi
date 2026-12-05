@@ -75,7 +75,8 @@ export type MobileManagementMethod =
   | "mobile.memory.read"
   | "mobile.memory.search"
   | "mobile.workspace.list"
-  | "mobile.workspace.read";
+  | "mobile.workspace.read"
+  | "mobile.workspace.readChunk";
 
 export const MOBILE_MANAGEMENT_METHODS: ReadonlySet<string> = new Set<MobileManagementMethod>([
   "mobile.overview.get",
@@ -87,6 +88,7 @@ export const MOBILE_MANAGEMENT_METHODS: ReadonlySet<string> = new Set<MobileMana
   "mobile.memory.search",
   "mobile.workspace.list",
   "mobile.workspace.read",
+  "mobile.workspace.readChunk",
 ]);
 
 export type BridgeMethod = MacControlMethod | MobileManagementMethod;
@@ -233,6 +235,7 @@ export interface MobileTaskSummary {
   readonly state: string;
   readonly prompt: string;
   readonly updatedAt: number;
+  readonly voiceToolName?: string;
   readonly lane?: string;
   readonly errorReason?: string;
 }
@@ -321,6 +324,17 @@ export interface MobileWorkspaceReadResult {
   readonly content: string;
   readonly sizeBytes: number;
   readonly truncated: boolean;
+  readonly protectedSystemDir: boolean;
+  readonly protectionLabel?: string;
+}
+
+export interface MobileWorkspaceChunkResult {
+  readonly path: string;
+  readonly offset: number;
+  readonly length: number;
+  readonly totalBytes: number;
+  readonly eof: boolean;
+  readonly base64: string;
   readonly protectedSystemDir: boolean;
   readonly protectionLabel?: string;
 }

@@ -118,7 +118,18 @@ test("Mac and Mobile validators enforce P0 whitelist, clamping, and L3/L4 deny",
   }
 
   const tasks = validateMobileManagementCall("mobile.tasks.list", { offset: -5, limit: 100 });
-  assert.deepEqual(tasks.params, { offset: 0, limit: 30 });
+  assert.deepEqual(tasks.params, { offset: 0, limit: 50 });
+
+  const chunk = validateMobileManagementCall("mobile.workspace.readChunk", {
+    path: "bundle.tgz",
+    offset: 1024,
+    length: 99_999_999,
+  });
+  assert.deepEqual(chunk.params, {
+    path: "bundle.tgz",
+    offset: 1024,
+    length: 4 * 1024 * 1024,
+  });
 
   assert.throws(
     () => validateWireFrame({ v: 2 }),
