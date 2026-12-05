@@ -5,23 +5,23 @@
 ### 问题修复与功能待办
 
 - [ ] 修复 MOSS Live 狼人杀六人局主动播报截断：`session.commentary.append` 发出约 2 秒 PCM 后服务端返回 `response.audio.stop / playback_timeout`（`turn_id` 和 `chunk_id` 为空），`playback=server` 同现；复查主页长回复中途断连（8731 ms 时 WebSocket 读报 `EPROTO`、6000 ms 时报 `playback_timeout`），见 [对照记录](docs/artifacts/werewolf-e2e/2026-12-03/moss-announcements.json) 与 [模拟器实测](docs/artifacts/werewolf-e2e/2026-12-03/README.md)。
-- [ ] 定位 MOSS-Live 间歇性 TLS 握手断开（`curl 35`），复现时关联代理路由与连接日志；见 [TLS 诊断](docs/moss-live-tls-diagnosis.md)。
+- [ ] 定位 MOSS-Live 间歇性 TLS 握手断开（`curl 35`），复现时关联代理路由与连接日志。
 - [ ] 定位豆包冷启动耗时：真机拆分计量网关连接、会话就绪与首包返回（现有进房到首段 PCM 中位数：关闭预热 2810 ms，开启预热 2833 ms）。
 - [ ] 调整语音页待机字幕展示与试听结束字幕清理，避免待机时残留旧对话字幕。
 - [ ] 排查豆包仅调亮度时提交 `color_temp_kelvin: "None"` 导致 `tool.control_home_device` 返回 `INVALID_ARGUMENT` 的参数容错或提示词约束。
-- [ ] 核实豆包英文专用音色（原 `en_female_jenny_uranus_bigtts` 在 `1.2.6.1` 下返回英文文本但零音频帧），如需提供则更换有效 S2S 音色 ID；见 [NSH 中英双语](docs/nsh-bilingual-integration.md)。
+- [ ] 核实豆包英文专用音色（原 `en_female_jenny_uranus_bigtts` 在 `1.2.6.1` 下返回英文文本但零音频帧），如需提供则更换有效 S2S 音色 ID。
 - [ ] 将 72 表情口令／自主表达（含优先级、到期恢复与会话清理）及家居房间批量操作接入实时语音；见 [家居与表情接入计划](docs/plans/voice-home-and-expression-integration-plan.md)。
 - [ ] Voice Agent 接入直接只读 shell（文件／日志／环境及设备／任务／App 数据查询），并按真实请求记录调整历史对话追问中的额外 `web_search` 调用；见 [只读 Shell 与委派调研](docs/voice-agent-readonly-shell-and-handoff-research.md)。
 - [ ] 推进语音主 Agent 与长期导演多任务主链，并在第 6 轮用真机对话记录调整观察频率与摘要预算；见 [Agent 架构微步骤计划](docs/plans/agent-coordinator-microsteps-plan.md) 与 [社区架构调研](docs/voice-agent-community-architecture-research.md)。
 - [ ] 试听 `assets/voice/looi-warm-mechanical-reference.wav` 确定 LOOI 专属机械音色声线，解决当前 `DOUBAO_API_KEY` 请求 Seed Audio 1.0 返回 `403 resource not granted` 后生成专属 Speaker ID。
-- [ ] 可选调研与备选：核验 `/Users/bugyaluwang/Downloads/aec.model`（100076 字节、SAMI 标识）与独立 SAMICore 运行库兼容性；评估 LiveKit（OpenAI + 社区 Seeduplex）及 WebRTC/SDP 能力边界（见 [GPT-Live 与 SDK](docs/gpt-live-and-realtime-sdk-boundaries-2026-11-14.md)）；视实机体验按需启用唤醒零等待连说备选 B1（3 秒有界 FIFO + 11 ms 追赶）或 B2（Warm Session 静音热备）。
+- [ ] 可选调研与备选：核验第三方 `aec.model`（SAMI 标识）与独立 SAMICore 运行库兼容性；评估 LiveKit（OpenAI + 社区 Seeduplex）及 WebRTC/SDP 能力边界；视实机体验按需启用唤醒零等待连说备选 B1（3 秒有界 FIFO + 11 ms 追赶）或 B2（Warm Session 静音热备）。
 
 ### 横屏真机验收
 
-- [ ] AEC3 与判停：在 iOS 与 Android 横屏真机外放测试上行残余、误转写、双讲插话首词完整度、实际路由与 AEC 状态，以及句中停顿到服务端判停间隔（`end_smooth_window_ms=2500`、`enable_custom_vad=true`），同时核查外放回录导致的 12 秒自动休眠延迟（见 [自动关闭核查](docs/voice-auto-sleep-diagnosis-2026-11-14.md)）。
+- [ ] AEC3 与判停：在 iOS 与 Android 横屏真机外放测试上行残余、误转写、双讲插话首词完整度、实际路由与 AEC 状态，以及句中停顿到服务端判停间隔（`end_smooth_window_ms=2500`、`enable_custom_vad=true`），同时核查外放回录导致的 12 秒自动休眠延迟。
 - [ ] 级联语音（Cascaded Voice）：iOS 真机补测 SenseVoiceSmall（~241 MB）冷加载／峰值内存／停聊 90 s 自动释放与二次唤醒、物理外放两段式打断（`<350 ms` / 附和词 `-12 dB` / 停机词 / `>=1.6 s` 或 `>=4` 字快断 + `chunkId` 截断回写）及流式字幕高负载丢帧；Android 真机补测 `AAudio` 动态 Ducking、`VOICE_COMMUNICATION` + `AcousticEchoCanceler`、`TextToSpeech` `onRangeStart` 兜底及骁龙设备 `libonnxruntime.so` 1.28.2 稳定性；补配小米 MiMo（`mimo-v2.5-tts`）与 OpenAI（`gpt-4o-mini-tts`）真实 Key 实测首包延迟与采样率。
 - [ ] 自动唤醒：真机麦克风实测 `Hey LOOI`／`嘿露伊`／`你好露伊` 准确率与误唤醒；排查魅族 20 Pro 狼人杀「开局准备」偶发丢失唤醒监听，以及验证音频焦点恢复后口述唤醒进入豆包会话。
-- [ ] 实时语音与配置页：在 iOS／Android 横屏真机实测豆包／MOSS-Live／OpenAI 三服务（含 SDK 会话、真实云端 E2E、多轮／打断／工具续说／家居与任务回播／自然委派，见 [接入记录](docs/openai-agents-sdk-integration-2026-11-14.md)）、MiniMax 与豆包预置音色选配／试听听感与快速重播防叠音、横屏长句转写、Android LIVE 外放响度与实体音量键通道恢复、以及「官方文档 ↗」浅／深色对齐与跳转。
+- [ ] 实时语音与配置页：在 iOS／Android 横屏真机实测豆包／MOSS-Live／OpenAI 三服务（含 SDK 会话、真实云端 E2E、多轮／打断／工具续说／家居与任务回播／自然委派）、MiniMax 与豆包预置音色选配／试听听感与快速重播防叠音、横屏长句转写、Android LIVE 外放响度与实体音量键通道恢复、以及「官方文档 ↗」浅／深色对齐与跳转。
 
 ## 狼人杀插件
 
@@ -62,7 +62,7 @@
 
 ### 问题修复与功能待办
 
-- [ ] 新增 Pi 家居图片工具，返回真实 JPEG 图像块并接通当前视觉模型（见 [原生接入方案](docs/plans/xiaomi-camera-native-integration-plan.md) 与 [社区方案复用](docs/xiaomi-camera-community-solutions.md)）。
+- [ ] 新增 Pi 家居图片工具，返回真实 JPEG 图像块并接通当前视觉模型（见 [原生接入方案](docs/plans/xiaomi-camera-native-integration-plan.md)）。
 - [ ] 补齐 MIoT 完整 OAuth fixture、回调 `GET / POST 307` 与子资源请求测试及真实设备回读。
 
 ### 横屏真机验收
@@ -85,7 +85,7 @@
 
 依据见 [社区机制调研](docs/agent-memory-context-research.md)。
 
-- [ ] 基于现有 SQLite 持久化确定个人事实存储与统一写入入口，接通记住、纠正、遗忘与主动检索注入（跟踪于 Issue `#34`）。
+- [ ] 在现有文件型记忆存储（`memory.ts` / `memory-tool.ts` / `memory-dream.ts`）基础上评估是否迁入 SQLite 结构化个人事实表，统一记住、纠正、遗忘与主动检索注入（跟踪于 Issue `#34`）。
 - [ ] 核对豆包／OpenAI 语音转写持久化与摘要注入能力，确定语音重连接续逻辑会话的方式，并按实际模型窗口管理上下文预算。
 - [ ] 区分执行循环结束与用户目标完成（避免 `toolCallsCount=0` 仍标记 `succeeded`），在结果表达中显式区分能力不足与需要补充信息。
 - [ ] 接通 MCP 首次浏览器登录：在 App 注册 `installNativeOAuthCallbackAdapter` 的 deep link 回调并提供授权入口。
@@ -93,8 +93,6 @@
 - [ ] 真机横屏验收 Pi 标准资源与会话恢复、执行中补充要求、取消、codemode 嵌套工具、预编译扩展与图片处理（见 [Pi 运行时接入](docs/pi-runtime.md)）。
 
 ## 模型服务与决策模型
-
-调研依据见 [认证与架构建议](docs/llm-provider-auth-research.md) 与 [MiniMax / MiMo 证据](docs/llm-china-provider-research.md)。
 
 - [ ] 补齐剩余厂商预设：DeepSeek、Qwen／百炼、火山、硅基流动，以及腾讯／百度／OpenRouter 扩展目录，并确保火山／Kimi 平台端超额计费提示可见。
 - [ ] 确认 MiniMax M Plan 自有 App 设备码 OAuth 接入规则与国内／国际域名、Qwen 新订阅第三方资格；统一多连接／凭据生命周期并在套餐额度耗尽时禁止静默转为按量扣费。
@@ -112,7 +110,7 @@
 - [ ] 修复 Android 开发宿主重新构建的 Rust `E0308`：生成的 `android/lib.rs` 在 `nsh::ui_sets!` 中混用了两个 `nsh_core` 来源的 `Registry`。
 - [ ] 为 Android 开发宿主将 NSH 脚本重载与 `android:debuggable` 分开配置（单变量对照显示关闭调试标志后切页 P95 从 48–57 ms 降至 8 ms），并在已加载模型目录的同一配置下分别测量管理页整页透明度动画与模型列表虚拟化对慢帧的影响；见 [导航性能](docs/navigation-performance.md)。
 - [ ] 修复 `packages/nsh-node-compat/scripts/check-exports.ts` 在 Node 中直接加载 `dist/shims/crypto.js` 因 `__nsh_native/crypto` 无法解析而失败的问题。
-- [ ] NSH Linux Shell 真机验证：连接已签名 iPhone 运行 `test:ios --device <UDID>` 与 `test:linux:ios --device <UDID>`（见 [Linux Shell 说明](docs/nsh-linux-shell.md) 与 [验证记录](docs/nsh-linux-shell-verification.md)）。
+- [ ] NSH Linux Shell 真机验证：连接已签名 iPhone 运行 `test:ios --device <UDID>` 与 `test:linux:ios --device <UDID>`（见 [Linux Shell 说明](docs/nsh-linux-shell.md)）。
 - [ ] NSH 0.7.0 iPhone 真机验收横屏首页、首次授予麦克风权限后的语音唤醒，以及前台屏幕常亮／失活释放／再次激活恢复。
 - [ ] Linux 桌面凭据存储：在运行 Secret Service 且配置默认集合的 Linux 桌面执行 `desktop_system_store_round_trip --ignored`，核对重开、覆盖、幂等删除与锁定集合解锁交互。
 - [ ] 发行与数据迁移：完成商店签名、Android API 36 / AAB、32 位 ABI 运行与真机发布验证；如需导入旧用户数据，再实现旧端数据导出与 NSH 导入（旧源码见 `archive/legacy-hub-and-expo`）。

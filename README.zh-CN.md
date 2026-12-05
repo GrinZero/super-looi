@@ -139,7 +139,7 @@ apt-get update && apt-get install -y git python3 nodejs npm ripgrep
 npm install -g pnpm
 ```
 
-软件包和工作区文件保留在应用私有目录，重启后继续使用。`bash` 工具实际执行 `/bin/sh -c`；需要 Bash 专用语法时先安装 Bash。操作方法与平台实现见 [Linux Shell 说明](docs/nsh-linux-shell.md)。Android ARM64 已完成真机运行验证；iOS 已完成设备目标构建，iPhone 上的运行与包安装待验证，详见 [验证记录](docs/nsh-linux-shell-verification.md)。
+软件包和工作区文件保留在应用私有目录，重启后继续使用。`bash` 工具实际执行 `/bin/sh -c`；需要 Bash 专用语法时先安装 Bash。操作方法与平台实现见 [Linux Shell 说明](docs/nsh-linux-shell.md)。
 
 ## 界面画廊
 
@@ -224,10 +224,9 @@ pnpm build
 | 文档导航 | [文档索引](docs/README.md) |
 | 模块关系与源码调用路径 | [架构图](docs/arch/index.html) |
 | 界面布局、主题与交互规则 | [NSH 设计规范](apps/nsh/DESIGN.md) |
-| Linux 环境、包管理与源码构建 | [Linux Shell](docs/nsh-linux-shell.md) · [Android 真机与 iOS 构建记录](docs/nsh-linux-shell-verification.md) |
+| Linux 环境、包管理与源码构建 | [Linux Shell](docs/nsh-linux-shell.md) |
 | 米家与 Home Assistant 接入 | [手机内家居连接](apps/nsh/README.md#家居连接) |
 | 蓝牙握手与底座实测 | [LOOI BLE 验证记录](docs/looi-ble-live-verification.md) |
-| 中英界面与语音语言 | [双语接入说明](docs/nsh-bilingual-integration.md) |
 | 表情系统与视觉规范 | [72 种表情设计](docs/super-looi-72-expressions-design.md) |
 | 尚待完成的功能与真机验证 | [todo.md](todo.md) |
 

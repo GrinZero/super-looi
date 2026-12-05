@@ -64,7 +64,7 @@ pnpm --filter @super-looi/nsh test:ios --device <IPHONE_UDID>
 pnpm --filter @super-looi/nsh test:linux:ios --device <IPHONE_UDID>
 ```
 
-Linux 专项探针实际运行包安装命令，并使用测试模型触发 `local_auto` 审批分支。它使用 NSH 测试宿主的独立数据目录。验证记录见 [真机与构建结果](nsh-linux-shell-verification.md)。
+Linux 专项探针实际运行包安装命令，并使用测试模型触发 `local_auto` 审批分支，运行于 NSH 测试宿主的独立数据目录。
 
 ## 第三方许可证与 iOS 对应源码
 

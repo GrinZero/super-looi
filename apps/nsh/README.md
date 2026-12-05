@@ -81,7 +81,7 @@ pnpm --filter @super-looi/nsh ios --device "<IPHONE_UDID>"
 
 十组测试及凭据 CRUD 已在 iOS 26.3 / iPhone 16e 与 Android 14 / API 34 ARM64 模拟器通过。NSH hardened engine 配私有临时目录、256 MiB 配额。`App.tsx` 整页测试在 `tests/app_ui.rs` 中通过 Rust `Headless` 配置私有临时目录；普通 TSX headless `open()` 不提供数据目录，`App.test.tsx` 仅测试不依赖原生存储的国际化格式化。Android 固定 test driver 忽略 Dialog 的焦点，UI 验证采用独立系统 UiAutomation instrumentation，实际点击、中文输入和回读已通过。
 
-当前应用不依赖 Hub 或 Expo。旧端归档于 `archive/legacy-hub-and-expo`。LOOI 底座已通过 iOS / Android 原生 BLE 桥接接入；双端媒体/AEC、相机与商店签名等后续工作见根目录 [todo.md](../../todo.md)。模块与数据归属见 [NSH 运行时](../../docs/nsh-runtime.md)；验证入口见其中的 [验证记录](../../docs/nsh-runtime.md#验证入口与实测记录)。
+当前应用不依赖 Hub 或 Expo。LOOI 底座已通过 iOS / Android 原生 BLE 桥接接入；双端媒体/AEC、相机与商店签名等后续工作见根目录 [todo.md](../../todo.md)。模块关系与源码调用路径见 [架构图](../../docs/arch/index.html)。
 
 ## 家居连接
 

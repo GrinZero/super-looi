@@ -29,7 +29,7 @@ MCP、`tool_search` 和 `codemode` 使用官方扩展工厂。MCP 的 `exposure:
 | 当前模型上下文 | Pi 按活动分支和压缩检查点投影，保留摘要与最近消息 |
 | 任务状态、审批、Shell 回执和执行观测 | App SQLite |
 | 模型凭据与云服务连接 | App 凭据库及原生能力，手机直接连接服务 |
-| 跨会话的个人事实 | 需要产品层的记住、纠正、遗忘和检索接口；会话压缩不承担这些职责 |
+| 跨会话的个人事实 | 文件存储与记忆工具（`memory.ts` / `memory-tool.ts` / `memory-dream.ts`）；SQLite 结构化事实存储仍待完善 |
 
 同一 `sessionId` 的后续任务恢复 Pi 活动分支。语音 `manage_agent_task` 的 `steer` 将补充要求加入当前执行，`follow_up` 将消息加入后续队列；两者直接调用 Pi 接口，任务在会话稳定结束及扩展清理完成后结束。
 

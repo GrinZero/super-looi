@@ -141,7 +141,7 @@ apt-get update && apt-get install -y git python3 nodejs npm ripgrep
 npm install -g pnpm
 ```
 
-Packages and workspace files stay in the app's private directory and persist across restarts. The `bash` tool executes `/bin/sh -c`; install Bash first if you need Bash-specific syntax. See the [Linux Shell guide](docs/nsh-linux-shell.md) for usage and platform details. Android ARM64 has been tested on a physical phone. iOS device builds are complete; execution and package installation on an iPhone await device testing. See the [verification record](docs/nsh-linux-shell-verification.md).
+Packages and workspace files stay in the app's private directory and persist across restarts. The `bash` tool executes `/bin/sh -c`; install Bash first if you need Bash-specific syntax. See the [Linux Shell guide](docs/nsh-linux-shell.md) for usage and platform details.
 
 ## Gallery
 
@@ -226,10 +226,9 @@ See the [NSH app guide](apps/nsh/README.md) for platform probes, packaging, and 
 | Native builds, physical devices, and verification commands | [NSH app guide](apps/nsh/README.md) |
 | Module relationships and source call paths | [Architecture diagram](docs/arch/index.html) |
 | Layout, themes, and interaction rules | [NSH design guide](apps/nsh/DESIGN.md) |
-| Linux, package management, and source builds | [Linux Shell](docs/nsh-linux-shell.md) · [Android device and iOS build results](docs/nsh-linux-shell-verification.md) |
+| Linux, package management, and source builds | [Linux Shell](docs/nsh-linux-shell.md) |
 | Xiaomi Home and Home Assistant setup | [In-app home connections](apps/nsh/README.md#家居连接) |
 | Bluetooth handshake and dock testing | [LOOI BLE verification](docs/looi-ble-live-verification.md) |
-| UI and voice languages | [Bilingual integration](docs/nsh-bilingual-integration.md) |
 | Expressions and visual design | [72-expression design](docs/super-looi-72-expressions-design.md) |
 | Remaining features and device testing | [todo.md](todo.md) |
 
