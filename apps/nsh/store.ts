@@ -1020,6 +1020,7 @@ export function createAppStore() {
   const selectedScheduleRuleId = signal<string | null>(null);
   const scheduleRunningRuleId = signal<string | null>(null);
   const scheduleClockTick = signal(Date.now());
+  const memoryDreamEnabled = signal(true);
   const composeRequestNonce = signal(0);
   const driver = new RobotFaceController({
     onStateChange: () => face.set(driver.getState()),
@@ -1907,6 +1908,7 @@ export function createAppStore() {
       configuration.set(opened.agent.models.configuration());
       decisionSettings.set(opened.decision.snapshot());
       llmSnapshot.set(opened.agent.models.snapshot());
+      memoryDreamEnabled.set(opened.agent.memoryDreamSettings().enabled);
       homeLogin = new MiotLoginFlow({
         runtime: opened.home,
         browser: () => {
@@ -2261,6 +2263,19 @@ export function createAppStore() {
       void Storage.setItem(TASK_APPROVAL_MODE_KEY, mode).catch((error) => {
         if (alive) fail(error);
       });
+    },
+    memoryDreamEnabled: () => memoryDreamEnabled(),
+    setMemoryDreamEnabled(enabled: boolean) {
+      if (!runtime) {
+        fail(new Error("@looi:runtimeLocalStorageIsNotReady"));
+        return;
+      }
+      try {
+        const updated = runtime.agent.setMemoryDreamEnabled(enabled, action());
+        memoryDreamEnabled.set(updated.enabled);
+      } catch (error) {
+        fail(error);
+      }
     },
     setAppearance(mode: AppearancePreference) {
       appearancePreferenceTouched = true;

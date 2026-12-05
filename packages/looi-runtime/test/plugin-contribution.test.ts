@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createModels, fauxAssistantMessage, fauxProvider, getCurrentTools, resolveTranscript } from "@earendil-works/pi-ai";
+import { streamSimple } from "@earendil-works/pi-ai/api/openai-responses";
+import { createModels, fauxAssistantMessage, fauxProvider, getCurrentTools, resolveTranscript, type Model } from "@earendil-works/pi-ai";
 import { obj } from "@earendil-works/pi-schema";
 import { PiAgentExecutor } from "../src/agent/core/pi-executor.js";
 
@@ -73,6 +74,145 @@ test("assembleTurnContext injects multimodal ephemeral images and contextText on
     });
     assert.equal(res.answer, "I see Alice waving at LOOI.");
     assert.equal(assembleCalls, 1, "assembleTurnContext must execute only once on initial turn");
+  } finally {
+    await executor.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("options.customTools isolates a single task to only its explicit tools and systemPrompt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "looi-isolated-tools-"));
+  const workspace = join(root, "workspace");
+  const skill = join(workspace, ".pi", "skills", "local-skill");
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), "---\nname: local-skill\ndescription: Workspace skill marker.\n---\nBody.\n");
+  writeFileSync(join(workspace, "AGENTS.md"), "WORKSPACE_AGENTS_MARKER: do not leak into isolated tasks.\n");
+  const modelSpec: Model<"openai-responses"> = {
+    id: "gpt-5.4",
+    name: "GPT-5.4",
+    provider: "openai",
+    api: "openai-responses",
+    baseUrl: "https://api.openai.com/v1",
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128_000,
+    maxTokens: 4096,
+  };
+  let taskToolsCalls = 0;
+  const requests: Array<{ tools?: Array<{ type?: string; name?: string }>; instructions?: string; input?: unknown }> = [];
+  const sseText = (reply: string) =>
+    [
+      { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_1", type: "message", role: "assistant", phase: "final_answer", status: "completed", content: [] },
+      },
+      { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: reply },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          phase: "final_answer",
+          status: "completed",
+          content: [{ type: "output_text", text: reply, annotations: [] }],
+        },
+      },
+      {
+        type: "response.completed",
+        response: {
+          id: "resp_1",
+          status: "completed",
+          output: [
+            {
+              id: "msg_1",
+              type: "message",
+              role: "assistant",
+              phase: "final_answer",
+              status: "completed",
+              content: [{ type: "output_text", text: reply, annotations: [] }],
+            },
+          ],
+        },
+      },
+    ]
+      .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+      .join("") + "data: [DONE]\n\n";
+
+  const executor = new PiAgentExecutor({
+    stateDirectory: join(root, "agent"),
+    workspaceRoot: workspace,
+    systemPrompt: "BASE_SYSTEM_MARKER",
+    apiKey: "sk-test",
+    modelSpec,
+    streamFn: (selected, context, options) =>
+      streamSimple(selected as typeof modelSpec, context, {
+        ...options,
+        apiKey: "sk-test",
+        maxRetries: 0,
+        fetch: async (_url, init) => {
+          const parsed = JSON.parse(String(init?.body ?? "{}"));
+          requests.push(parsed);
+          return new Response(
+            sseText(requests.length === 1 ? "Isolated done" : "Normal done"),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        },
+      }),
+    taskTools() {
+      taskToolsCalls++;
+      return {
+        tools: [{ name: "plugin_extra", label: "Plugin Extra", description: "Extra", parameters: obj({}), execute: async () => ({ content: [{ type: "text", text: "ok" }] }) }],
+        skillPaths: [skill],
+      };
+    },
+  });
+  try {
+    const isolatedTool = {
+      name: "memory",
+      label: "Memory",
+      description: "Only memory tool",
+      parameters: obj({}),
+      execute: async () => ({ content: [{ type: "text", text: "ok" }] }),
+    };
+    assert.equal(
+      (await executor.run("Tidy memory", {
+        sessionId: "isolated_1",
+        approvalMode: "yolo",
+        customTools: [isolatedTool],
+        systemPrompt: "ISOLATED_SYSTEM_MARKER",
+      })).answer,
+      "Isolated done",
+    );
+    assert.equal(taskToolsCalls, 0);
+    assert.deepEqual(requests[0]?.tools?.map((tool) => tool.name ?? tool.type), ["memory"]);
+    const isolatedPayload = JSON.stringify(requests[0]);
+    assert.match(isolatedPayload, /ISOLATED_SYSTEM_MARKER/);
+    assert.doesNotMatch(isolatedPayload, /BASE_SYSTEM_MARKER/);
+    assert.doesNotMatch(isolatedPayload, /Workspace skill marker/);
+    assert.doesNotMatch(isolatedPayload, /WORKSPACE_AGENTS_MARKER/);
+    assert.doesNotMatch(isolatedPayload, /OpenAI's built-in web_search/);
+
+    assert.equal(
+      (await executor.run("Run normal task", {
+        sessionId: "normal_1",
+        approvalMode: "yolo",
+      })).answer,
+      "Normal done",
+    );
+    assert.equal(taskToolsCalls, 1);
+    const normalToolNames = requests[1]?.tools?.map((tool) => tool.name ?? tool.type) ?? [];
+    assert.ok(normalToolNames.includes("bash"));
+    assert.ok(normalToolNames.includes("plugin_extra"));
+    assert.ok(normalToolNames.includes("web_search"));
+    const normalPayload = JSON.stringify(requests[1]);
+    assert.match(normalPayload, /BASE_SYSTEM_MARKER/);
+    assert.match(normalPayload, /WORKSPACE_AGENTS_MARKER/);
+    assert.match(normalPayload, /OpenAI's built-in web_search/);
   } finally {
     await executor.close();
     rmSync(root, { recursive: true, force: true });

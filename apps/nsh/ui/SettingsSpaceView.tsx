@@ -8,7 +8,7 @@ import type {
   TaskApprovalMode,
   createAppStore,
 } from "../store";
-import { ActionButton, SelectField } from "./Controls";
+import { ActionButton, SelectField, SwitchRow } from "./Controls";
 
 export function SettingsSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
@@ -170,6 +170,31 @@ export function SettingsSpaceView(props: {
     </View>
   );
 
+  const renderMemoryCard = () => (
+    <View testID="settings-memory-card" class="rounded-2xl border border-border bg-card p-4 gap-3.5">
+      <View class="border-b border-border pb-2.5 gap-1">
+        <Text class="text-foreground text-sm font-semibold" role="header">
+          {t("memorySettings")}
+        </Text>
+        <Text class="text-muted-foreground text-xs">
+          {t("memorySettingsDescription")}
+        </Text>
+      </View>
+
+      <SwitchRow
+        testID="memory-dream-toggle"
+        label={t("memoryDreamToggleLabel")}
+        checked={props.store.memoryDreamEnabled()}
+        disabled={!props.store.ready()}
+        onChange={(checked) => props.store.setMemoryDreamEnabled(checked)}
+      />
+
+      <Text class="text-muted-foreground text-xs">
+        {t("memoryDreamToggleHint")}
+      </Text>
+    </View>
+  );
+
   const permissionRows: Array<{
     kind: HostSystemPermissionKind;
     title: "systemPermissionCalendar" | "systemPermissionNotification" | "systemPermissionCamera";
@@ -270,20 +295,22 @@ export function SettingsSpaceView(props: {
           {renderSystemPermissionsCard()}
           {renderLanguageCard()}
           {renderTaskApprovalCard()}
+          {renderMemoryCard()}
         </Scroll>
       }
     >
       <View class="flex-1 flex-row gap-3 min-h-0">
         <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-          <Scroll class="flex-1" contentClass="gap-3 pb-2">
+          <Scroll class="flex-1" contentClass="gap-3 pb-6">
             {renderAppearanceCard()}
             {renderSystemPermissionsCard()}
           </Scroll>
         </View>
         <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-          <Scroll class="flex-1" contentClass="gap-3 pb-2">
+          <Scroll class="flex-1" contentClass="gap-3 pb-6">
             {renderLanguageCard()}
             {renderTaskApprovalCard()}
+            {renderMemoryCard()}
           </Scroll>
         </View>
       </View>

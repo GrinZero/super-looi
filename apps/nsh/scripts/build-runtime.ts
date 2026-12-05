@@ -327,12 +327,15 @@ export interface NativeAgentHistory {
  details(id:string):NativeTask;
  subscribe(listener:(historyChanged:boolean)=>void):()=>void;
 }
+export interface MemoryDreamSettingsSnapshot {enabled:boolean;hour:number;minute:number;lastDreamDate?:string;lastRunAt?:string;lastTaskId?:string;lastStatus?:"succeeded"|"failed"|"cancelled"|"skipped_unchanged"|"skipped_empty";lastError?:string}
 export interface NativeAgentRuntime {
  taskToolInventory(isForegroundTask:boolean):ToolInventory;
  readonly models:NativeAgentModels;
  readonly history:NativeAgentHistory;
  defaultApprovalMode():"ask"|"local_auto"|"yolo";
  setDefaultApprovalMode(mode:"ask"|"local_auto"|"yolo"):void;
+ memoryDreamSettings():MemoryDreamSettingsSnapshot;
+ setMemoryDreamEnabled(enabled:boolean,action:UiAction):MemoryDreamSettingsSnapshot;
  newConversation(action:UiAction):void;
  activeConversationId():string;
  adoptConversationSession(sessionId:string,action:UiAction):{conversationId:string};
