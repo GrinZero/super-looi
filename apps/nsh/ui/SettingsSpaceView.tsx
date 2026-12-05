@@ -9,6 +9,7 @@ import type {
   createAppStore,
 } from "../store";
 import { ActionButton, SelectField, SwitchRow } from "./Controls";
+import { AppUpdateCard } from "./AppUpdateCard";
 
 export function SettingsSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
@@ -291,6 +292,7 @@ export function SettingsSpaceView(props: {
       when={wide()}
       else={
         <Scroll class="flex-1" contentClass="gap-3.5 pb-6">
+          <AppUpdateCard store={props.store} />
           {renderAppearanceCard()}
           {renderSystemPermissionsCard()}
           {renderLanguageCard()}
@@ -308,6 +310,7 @@ export function SettingsSpaceView(props: {
         </View>
         <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
           <Scroll class="flex-1" contentClass="gap-3 pb-6">
+            <AppUpdateCard store={props.store} />
             {renderLanguageCard()}
             {renderTaskApprovalCard()}
             {renderMemoryCard()}

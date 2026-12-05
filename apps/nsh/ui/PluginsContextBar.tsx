@@ -185,26 +185,57 @@ export function PluginsContextBar(props: {
   const locale = () => props.store.effectiveLocale();
 
   return (
-    <If
-      when={Boolean(inspectedId())}
-      else={
-        <View class="flex-1 min-w-0 h-11 flex-row items-center gap-2.5">
-          <Text
-            role="header"
-            class="text-foreground text-base font-bold shrink-0"
-            style={{ numberOfLines: 1 }}
-          >
-            {t("plugins")}
-          </Text>
-          <Text
-            class="text-muted-foreground text-xs flex-1 min-w-0"
-            style={{ numberOfLines: 1 }}
-          >
-            {t("pluginsDescription")}
-          </Text>
-        </View>
-      }
-    >
+      <If
+        when={Boolean(inspectedId())}
+        else={
+          <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-2.5">
+            <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+              <Text
+                role="header"
+                class="text-foreground text-base font-bold shrink-0"
+                style={{ numberOfLines: 1 }}
+              >
+                {t("plugins")}
+              </Text>
+              <Text
+                class="text-muted-foreground text-xs flex-1 min-w-0"
+                style={{ numberOfLines: 1 }}
+              >
+                {t("pluginsDescription")}
+              </Text>
+            </View>
+            <View class="flex-row items-center gap-1.5 shrink-0">
+              <If when={props.store.availablePluginUpdateCount() > 0}>
+                <ActionButton
+                  testID="plugins-update-all-btn"
+                  compact
+                  kind="primary"
+                  disabled={props.store.pluginsUpdatingAll()}
+                  label={
+                    props.store.pluginsUpdatingAll()
+                      ? t("pluginUpdatingAll")
+                      : t("pluginUpdateAll", {
+                          count: props.store.availablePluginUpdateCount(),
+                        })
+                  }
+                  onPress={() => void props.store.updateAllPlugins()}
+                />
+              </If>
+              <ActionButton
+                testID="plugins-check-updates-btn"
+                compact
+                disabled={props.store.pluginsCheckingUpdates() || props.store.pluginsUpdatingAll()}
+                label={
+                  props.store.pluginsCheckingUpdates()
+                    ? t("pluginCheckingUpdates")
+                    : t("pluginCheckUpdates")
+                }
+                onPress={() => void props.store.checkPluginUpdates()}
+              />
+            </View>
+          </View>
+        }
+      >
       <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-1.5">
         <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
           <Button
@@ -240,6 +271,32 @@ export function PluginsContextBar(props: {
               locale={locale()}
               onInspectPlugin={(targetId) => props.store.setInspectedPluginId(targetId)}
               compact
+            />
+          </If>
+
+          <If
+            when={
+              !plugin()?.manifest?.builtinCore &&
+              plugin()?.installed !== false &&
+              plugin()?.update?.status === "update_available"
+            }
+          >
+            <ActionButton
+              testID="plugin-header-update-btn"
+              compact={true}
+              kind="primary"
+              disabled={busy() || props.store.pluginsUpdatingAll()}
+              label={
+                busy()
+                  ? t("pluginUpdatingAction")
+                  : t("pluginUpdateToVersion", {
+                      version: plugin()?.update?.latestVersion ?? "",
+                    })
+              }
+              onPress={() => {
+                const id = inspectedId();
+                if (id) void props.store.updatePlugin(id);
+              }}
             />
           </If>
 
@@ -320,7 +377,7 @@ export function PluginsContextBar(props: {
                       disabled={busy()}
                       class="min-h-11 rounded-lg px-3 justify-center hover:bg-muted focus-visible:bg-muted"
                       onSelect={() =>
-                        void props.store.changePluginPackage(inspectedId()!, "install")
+                        void props.store.updatePlugin(inspectedId()!)
                       }
                     >
                       <Text class="text-foreground text-sm font-medium">

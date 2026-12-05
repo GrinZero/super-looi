@@ -48,7 +48,10 @@ fn builtin_websocket_carries_authorization_pcm_ping_and_http_rejections() -> Res
             assert_eq!(socket.read().unwrap(), pcm);
             socket.send(pcm).unwrap();
             assert!(matches!(socket.read().unwrap(), Message::Close(_)));
-            assert!(matches!(socket.flush(), Ok(()) | Err(tungstenite::Error::ConnectionClosed)));
+            assert!(matches!(
+                socket.flush(),
+                Ok(()) | Err(tungstenite::Error::ConnectionClosed)
+            ));
         });
         let data = tempfile::tempdir().map_err(|error| error.to_string())?;
         let entry = data.path().join("Probe.tsx");

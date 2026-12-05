@@ -126,7 +126,10 @@ fn landscape_detail_pages_render_camera_ptz_cycle_and_pet_consoles() -> Result<(
 
     // 2. Rice Cooker detail -> 2-column cycle console
     for _ in 0..6 {
-        if app.screen().matches("id:home-card-simulation:sim_rice_cooker")? {
+        if app
+            .screen()
+            .matches("id:home-card-simulation:sim_rice_cooker")?
+        {
             break;
         }
         app.scroll("home-device-grid-scroll", Points(180.0))?;
@@ -139,7 +142,10 @@ fn landscape_detail_pages_render_camera_ptz_cycle_and_pet_consoles() -> Result<(
 
     // 3. Pet Feeder detail -> 2-column feeding console (replaces generic full-width rows)
     for _ in 0..8 {
-        if app.screen().matches("id:home-card-simulation:sim_pet_feeder")? {
+        if app
+            .screen()
+            .matches("id:home-card-simulation:sim_pet_feeder")?
+        {
             break;
         }
         app.scroll("home-device-grid-scroll", Points(180.0))?;
