@@ -409,7 +409,7 @@ fn plugin_updates_linkage_and_platform_update_states_in_landscape() -> Result<()
         app.press("plugin-codex")?;
         app.wait_for("plugin-detail-update-banner")?;
         app.wait_for("plugin-detail-update-btn")?;
-        app.wait_for("plugin-header-update-btn")?;
+        assert!(!app.shows("plugin-header-update-btn"));
         app.press("plugin-detail-update-btn")?;
         app.wait_for_gone("plugin-detail-update-banner", Duration::from_secs(3))?;
 

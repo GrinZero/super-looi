@@ -275,32 +275,6 @@ export function PluginsContextBar(props: {
           </If>
 
           <If
-            when={
-              !plugin()?.manifest?.builtinCore &&
-              plugin()?.installed !== false &&
-              plugin()?.update?.status === "update_available"
-            }
-          >
-            <ActionButton
-              testID="plugin-header-update-btn"
-              compact={true}
-              kind="primary"
-              disabled={busy() || props.store.pluginsUpdatingAll()}
-              label={
-                busy()
-                  ? t("pluginUpdatingAction")
-                  : t("pluginUpdateToVersion", {
-                      version: plugin()?.update?.latestVersion ?? "",
-                    })
-              }
-              onPress={() => {
-                const id = inspectedId();
-                if (id) void props.store.updatePlugin(id);
-              }}
-            />
-          </If>
-
-          <If
             when={Boolean(plugin()?.manifest?.builtinCore)}
             else={
               <View class="flex-row items-center gap-1.5 shrink-0">
