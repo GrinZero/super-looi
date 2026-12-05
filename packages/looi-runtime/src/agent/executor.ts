@@ -118,8 +118,12 @@ export interface AgentRunOptions {
   approvalMode?: "ask" | "local_auto" | "yolo";
   defaultLanguage?: "zh-CN" | "en-US";
   lane?: AgentExecutionLane;
+  /** Restrict this task to only these tools, skipping builtin workspace tools, plugin tools, and extensions. */
+  customTools?: AgentTool<any>[];
   extraTools?: AgentTool<any>[];
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
+  /** Optional override for the `app_instructions` system prompt section on this task. */
+  systemPrompt?: string;
   systemPromptOverrideSuffix?: string;
   scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
   onSideEffectBeforeExecute?: () => void;

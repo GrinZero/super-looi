@@ -113,6 +113,7 @@ export async function createPiSession(input: {
   sessionManager: import("@earendil-works/pi-coding-agent").SessionManager;
   extension: ExtensionFactory;
   tools: AgentTool<any>[];
+  isolatedToolSet?: boolean;
   scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
   tracer?: LangfuseTracer;
   getTraceContext: () => TraceContext | undefined;
@@ -121,6 +122,7 @@ export async function createPiSession(input: {
 }) {
   const { config } = input;
   const isCheckOnly = input.scheduleExecutionPolicy === "check_only";
+  const isolated = Boolean(input.isolatedToolSet || config.customTools);
   const agentDir = path.resolve(config.agentDirectory ?? input.stateDirectory);
   const settingsManager = config.settings
     ? SettingsManager.inMemory(config.settings, { projectTrusted: true })
@@ -147,7 +149,7 @@ export async function createPiSession(input: {
     onGeneration: input.onGeneration,
   });
 
-  const extensionFactories = isCheckOnly
+  const extensionFactories = isCheckOnly || isolated
     ? [...(config.resources?.extensionFactories ?? []), input.extension]
     : [
         createCodemodeExtension(),
@@ -163,6 +165,17 @@ export async function createPiSession(input: {
     agentDir,
     settingsManager,
     noThemes: true,
+    ...(isolated
+      ? {
+          noSkills: true,
+          noPromptTemplates: true,
+          noContextFiles: true,
+          noExtensions: true,
+          additionalSkillPaths: undefined,
+          additionalExtensionPaths: undefined,
+          additionalPromptTemplatePaths: undefined,
+        }
+      : {}),
     extensionFactories,
   });
   await resources.reload();
@@ -172,6 +185,8 @@ export async function createPiSession(input: {
   }
   if (isCheckOnly) {
     settingsManager.applyOverrides({ defaultTools: ["read", "ls", "find", "grep"] });
+  } else if (isolated) {
+    settingsManager.applyOverrides({ defaultTools: [] });
   } else if (settingsManager.getDefaultTools() === undefined) {
     settingsManager.applyOverrides({ defaultTools: [...DEFAULT_ACTIVE_TOOLS] });
   }
@@ -182,7 +197,7 @@ export async function createPiSession(input: {
 
   let sessionToolOptions: Partial<Parameters<typeof createAgentSession>[0]> = {};
   if (isCheckOnly) {
-    if (config.customTools) {
+    if (config.customTools || isolated) {
       const customNames = new Set(input.tools.map((tool) => tool.name));
       const builtinToExclude = BUILTIN_PI_TOOL_NAMES.filter((name) => !customNames.has(name));
       sessionToolOptions = {
@@ -195,7 +210,7 @@ export async function createPiSession(input: {
         tools: [...CHECK_ONLY_ALLOWED_TOOLS],
       };
     }
-  } else if (config.customTools) {
+  } else if (isolated) {
     sessionToolOptions = { noTools: "builtin" as const };
   }
 
