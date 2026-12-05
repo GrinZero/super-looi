@@ -1,36 +1,28 @@
 # 当前进度
 
-## 邮件连接器插件（mail：Google Gmail OAuth + 自定义 IMAP/SMTP + himalaya CLI）
+## Codex Cloud 续聊升级与带状态机的任务清单（2026-12-05）
 
-- [x] Step 1 — 落盘方案文档 [docs/plans/mail-connector-plugin-plan.md](docs/plans/mail-connector-plugin-plan.md)，明确 Issue #20 / #19 范围、双引擎适配器与 #21 增量游标预留。
-- [x] Step 2 — 新增宿主共享 `mail.reader` 契约（[apps/nsh/runtime/plugins/mail-contracts.ts](apps/nsh/runtime/plugins/mail-contracts.ts)）、`PluginVectorIcon` 邮件图标与 `package-plugin.ts` 默认 Google OAuth Client 环境变量注入挂钩。
-- [x] Step 3 — 创建 `apps/nsh/plugins/mail/manifest.ts`、`contracts.ts` 与 `runtime/presets.ts`（支持 Gmail 应用专用密码、QQ、163 与自定义服务器预设，Gmail 与 pimdir SEARCH 查询编译）。
-- [x] Step 4 — 实现 Gmail OAuth 2.0 + PKCE 引擎与直连 Gmail REST API 客户端（`runtime/gmail-oauth.ts`、`gmail-mime.ts`、`gmail-client.ts`、`oauth-flow.ts`），覆盖默认/自定义 OAuth Client、Workspace `hd`、单飞刷新、401 自动重连、`invalid_grant` 切 `reauth_required`、MIME 解码与 `mail.google.com` 原邮件定位。
-- [x] Step 5 — 实现 Linux Guest `himalaya v3.0.0` 安装器（ARM64 SHA-256 校验、`/root/.looi-mail/gmail-token.sh` 自动刷新脚本、`SKILL.md`）与 `ImapClient`（含 RFC 5322 `References`/`In-Reply-To` 并查集线程聚合）。
-- [x] Step 6 — 实现多账号存储隔离（`runtime/account-store.ts`）、5 个只读双环工具（`runtime/tools.ts`）与 `MailPlugin` 运行时编排（`runtime/index.ts`、`account-actions.ts`、`validators.ts`、`explorer.ts`）。
-- [x] Step 7 — 生成 `ui/logo.png`、补齐 `apps/nsh/i18n/plugins-catalog.ts` 双语词条，并实现横屏双栏 UI（`AccountPanel.tsx`、`GmailOAuthCard.tsx`、`ImapAccountForm.tsx`、`MailExplorerPanel.tsx`、`MessageCard.tsx`、`SettingsView.tsx`）。
-- [x] Step 8 — 编写 `apps/nsh/tests/mail-plugin.node.ts` 并通过 `test:mail`、`test:plugin-host`、`test:feishu`、`tsc -p tsconfig.runtime.json` 及 `mail.nshpkg` 独立编译打包与签名校验。
-
-## Calendar 插件（calendar）与宿主 API v5
-
-- [x] Step 1 — 落盘方案文档 [docs/plans/calendar-plugin-plan.md](docs/plans/calendar-plugin-plan.md) 并在本文件建立任务清单。
-- [x] Step 2 — 升级宿主插件内核至 v5（放行 `nsh.json` HTTP 方法、`calendar.system` 权限与 `ctx.calendar` 能力、`CalendarHost` Rust / iOS EventKit / Android CalendarContract 原生桥接）。
-- [x] Step 3 — 在 `connector.feishu` 扩展不暴露 `appSecret` 的 User OAuth 换取与刷新委托接口，并更新飞书单测。
-- [x] Step 4 — 实现 `apps/nsh/plugins/calendar/runtime/`（RFC 5545、WebDAV XML、OAuth 双通路回调、5 类日历适配器、`CalendarHub`、会前提醒与双环工具）。
-- [x] Step 5 — 实现 `apps/nsh/plugins/calendar/ui/`（横屏双栏设置页与 OLED 深色 Stage 全屏日历舞台）。
-- [x] Step 6 — 编写 `apps/nsh/tests/calendar-plugin.node.ts`，运行 Rust / Android / JS 单测、构建、`.nshpkg` 打包验签、文件行数审计与架构文档更新。
-- [x] Step 7 — 派发独立只读子代理完成代码与设计审查并修复发现问题。
-
-## GitLab 连接器插件（Webhook 触发与 glab CLI / SKILL 默认安装）
-
-- [x] Step 1 — 落盘方案文档 [docs/plans/gitlab-connector-plugin-plan.md](docs/plans/gitlab-connector-plugin-plan.md) 并在本文件建立任务清单。
-- [x] Step 2 — 放宽 `LanRoomHost` 请求体上限至 20 MiB，并将 `AgentRuntime.runPluginBackgroundTask` 改为跨插件串行 FIFO 排队；验证 Rust 与 Agent 运行时测试（5/5 Rust 测试与 7/7 Agent 测试通过）。
-- [x] Step 3 — 创建 `apps/nsh/plugins/gitlab/manifest.ts` 与 `contracts.ts`（连接器服务契约、状态、指令、事件模型）。
-- [x] Step 4 — 实现 `runtime/guest-cli.ts`（`glab v1.135.0` ARM64 安装、SHA-256 校验、隔离 `config.yml` `chmod 600`、Linux Guest 全局 SKILL 与宿主 SKILL 自动导出）。
-- [x] Step 5 — 实现 `runtime/client.ts`、`runtime/webhook.ts` 与 `runtime/trigger-store.ts`（5 类事件标准化、常量时间验签、规则匹配、持久去重、防自触发循环与触发日志）。
-- [x] Step 6 — 实现 `runtime/index.ts`（本地 Webhook 监听、CLI/SKILL 安装同步、后台任务调度、可选语音通知与 `gitlab_recent_triggers` 语音工具）。
-- [x] Step 7 — 制作 `ui/logo.png`、补齐 `apps/nsh/i18n/plugins-catalog.ts` 双语词条并实现横屏双栏 `SettingsView` UI。
-- [x] Step 8 — 编写并拆分 `tests/gitlab-webhook.node.ts`、`tests/gitlab-plugin.node.ts`，完成独立代码审查与全部关键缺陷修复；验证 `lan_room` (5/5)、`test:gitlab` (4/4)、`test:agent-runtime` (7/7)、`test:plugin-host` (18/18)、`test:feishu` (17/17)、`tsconfig.runtime.json`、独立沙箱 `nsh check` 与 `.nshpkg` 打包验签全数通过。
+- [x] Phase 1 — 落盘设计计划与进度清单
+  - [x] Step 1：编写技术方案 [docs/plans/codex-cloud-resume-and-task-checklist-plan.md](docs/plans/codex-cloud-resume-and-task-checklist-plan.md) 与 `progress.md` 进度清单。
+- [x] Phase 2 — 升级 Codex Cloud 支持 `0.176+` 原生新建与续聊
+  - [x] Step 1：实测验证 npm `@openai/codex@0.176.0-alpha.14-linux-arm64` 压缩包与二进制路径结构。
+  - [x] Step 2：升级 `apps/nsh/plugins/codex/runtime/cli-update.ts`（支持 Semver + alpha 排序、`supportsNativeCloudExec`、`latestCliVersion` 与 `cliArchive`）。
+  - [x] Step 3：拆分新建 `apps/nsh/plugins/codex/runtime/cloud-exec.ts` 并更新 `process.ts`、`index.ts`、`contracts.ts`、`SettingsView.tsx`，打通原生 `codex_cloud` 新建与 `threadId` 续聊。
+  - [x] Step 4：扩充 `apps/nsh/tests/codex-plugin.node.ts` 并运行 `test:codex` 与 `typecheck` 验证通过后提交。
+- [ ] Phase 3 — Work Item 状态机、SQLite 持久化、主会话工具与上下文注入
+  - [ ] Step 1：新建 `packages/looi-runtime/src/work-items/`（`types.ts`、`state-machine.ts`、`store.ts`、`index.ts`）并导出 `./work-items`。
+  - [ ] Step 2：新建 `packages/looi-runtime/src/storage/work-items-sqlite.ts` 并接入 `sqlite.ts`。
+  - [ ] Step 3：新建 `apps/nsh/runtime/tools/work-item-tools.ts` 并接入 `application.ts` 与 `scripts/build-runtime.ts`。
+  - [ ] Step 4：编写 `packages/looi-runtime/test/work-items.test.ts` 与 `apps/nsh/tests/work-item-tools.node.ts`，跑通单测与 `typecheck` 后提交。
+- [ ] Phase 4 — 新版「清单 / 会话」任务工作台 UI（横屏优先）
+  - [ ] Step 1：更新 `apps/nsh/store.ts` 接入清单状态、跳转关联会话与推进动作。
+  - [ ] Step 2：新建 `apps/nsh/ui/WorkItemDialogs.tsx` 与 `apps/nsh/ui/WorkItemsSpaceView.tsx`。
+  - [ ] Step 3：更新 `apps/nsh/ui/ManagementShell.tsx` 顶栏分段切换、导航点与子页挂载。
+  - [ ] Step 4：更新 `apps/nsh/i18n/extra-catalog.ts`、`apps/nsh/DESIGN.md` 与 `docs/arch/index.html`。
+- [ ] Phase 5 — 全量测试、横屏视觉验收与独立 Review
+  - [ ] Step 1：按方案 A 更新 `apps/nsh/tests/app_ui.rs` 与 `apps/nsh/tests/task_recovery.rs`，新建 `apps/nsh/tests/work_items_ui.rs` 并跑通全部 TS 与 Rust 测试。
+  - [ ] Step 2：在横屏浅/深色运行态截取新任务工作台截图交付验收。
+  - [ ] Step 3：派独立只读子 agent 审查并修复所有问题，完成终态验证并提交。
 
 ## 飞书代理人模式
 

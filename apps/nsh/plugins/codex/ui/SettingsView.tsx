@@ -289,6 +289,11 @@ export function CodexSettingsView(props: {
                     <Text testID="plugin-cli-version" class="text-foreground text-xs font-mono">
                       Codex CLI {state()?.cliVersion ?? ""}
                     </Text>
+                    <If when={Boolean(state()?.cliVersion)}>
+                      <Text testID="plugin-cli-cloud-capability" class="text-muted-foreground text-xs">
+                        {t(state()?.cloudResumeSupported ? "pluginCloudResumeReady" : "pluginCloudResumeUpgrade")}
+                      </Text>
+                    </If>
                     <If when={Boolean(state()?.latestCliVersion && !state()?.cliUpdateAvailable)}>
                       <Text class="text-muted-foreground text-xs">{t("pluginCliUpToDate")}</Text>
                     </If>
