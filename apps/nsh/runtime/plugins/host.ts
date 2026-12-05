@@ -1445,10 +1445,13 @@ export class PluginHost {
           reason: `Built-in core plugin "${definition.manifest.id}" cannot be replaced by a marketplace package`,
         });
       }
-      await this.enqueue(existingEntry, () =>
-        this.replaceExistingDefinition(existingEntry, definition, nextTopology, options),
-      );
-      await this.reconcileWaitingPlugins();
+      try {
+        await this.enqueue(existingEntry, () =>
+          this.replaceExistingDefinition(existingEntry, definition, nextTopology, options),
+        );
+      } finally {
+        await this.reconcileWaitingPlugins().catch(() => {});
+      }
       return this.buildSnapshot(existingEntry);
     }
 

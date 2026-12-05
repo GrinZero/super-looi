@@ -193,6 +193,10 @@ export class PluginController {
     return this.distribution.lastCheckedAt();
   }
 
+  isCatalogFresh(throttleMs?: number): boolean {
+    return this.distribution.isCatalogFresh(throttleMs);
+  }
+
   private refreshing?: Promise<void>;
   refreshCatalog(options?: {
     readonly manual?: boolean;

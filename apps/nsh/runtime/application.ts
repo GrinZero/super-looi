@@ -332,7 +332,7 @@ export class MobileRuntime {
     const needAppCheck = manual || !this.updates.isCheckFresh();
     const needPluginCatalogCheck =
       !this.plugins.watchesDevelopmentPackages &&
-      (manual || !this.plugins.lastCatalogCheckedAt() || needAppCheck);
+      (manual || !this.plugins.isCatalogFresh() || needAppCheck);
 
     let preloadedReleases;
     if (needAppCheck || needPluginCatalogCheck) {

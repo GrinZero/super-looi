@@ -1,5 +1,6 @@
 import { platform, Text, View } from "nsh";
 import { formatDate, t } from "../i18n";
+import { compareSemVer, parseSemVer } from "../runtime/plugins/semver";
 import type { AppUpdateSnapshot } from "../runtime/updates/types";
 import type { createAppStore } from "../store";
 import { ActionButton, ExternalLink } from "./Controls";
@@ -28,6 +29,18 @@ export function AppUpdateCard(props: {
   const isAndroid = () => platform.os === "android";
   const isIos = () => platform.os === "ios";
 
+  const latestIsNewer = () => {
+    const rel = latest();
+    if (!rel || snap().skippedVersion === rel.version) return false;
+    try {
+      parseSemVer(rel.version);
+      parseSemVer(snap().current.version);
+      return compareSemVer(rel.version, snap().current.version) > 0;
+    } catch {
+      return false;
+    }
+  };
+
   const hasNewerRelease = () => {
     const s = status();
     return (
@@ -36,7 +49,7 @@ export function AppUpdateCard(props: {
       s === "downloaded" ||
       s === "permission_required" ||
       s === "installing" ||
-      (s === "error" && Boolean(latest()))
+      (s === "error" && latestIsNewer())
     );
   };
 

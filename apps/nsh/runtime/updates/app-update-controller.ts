@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PluginKernelError, extractPluginFailure } from "../plugins/errors.js";
-import { compareSemVer } from "../plugins/semver.js";
+import { compareSemVer, parseSemVer } from "../plugins/semver.js";
 import { downloadAppApk } from "./apk-download.js";
 import {
   apkFileName,
@@ -156,9 +156,26 @@ export class AppUpdateController {
     };
   }
 
+  private setFailure(error: unknown, stage: string, code: string): AppUpdateSnapshot {
+    this.error = extractPluginFailure(error, stage, code);
+    this.status = "error";
+    this.emit();
+    return this.snapshot();
+  }
+
   updateBuildInfo(info: Partial<AppBuildInfo>): AppUpdateSnapshot {
+    const candidate = info.version?.trim();
+    let validVersion = this.current.version;
+    if (candidate) {
+      try {
+        parseSemVer(candidate);
+        validVersion = candidate;
+      } catch (error) {
+        this.error = extractPluginFailure(error, "app.update.init", "ERR_INVALID_BUNDLE_VERSION");
+      }
+    }
     this.current = {
-      version: info.version?.trim() || this.current.version,
+      version: validVersion,
       build:
         typeof info.build === "number" && Number.isInteger(info.build) && info.build >= 1
           ? info.build
@@ -238,9 +255,7 @@ export class AppUpdateController {
         if (this.closed) return this.snapshot();
 
         const selected = selectLatestAppRelease(releases);
-        if (selected) {
-          this.latest = selected;
-        }
+        this.latest = selected;
         this.lastCheckedAt = new Date(this.now()).toISOString();
         if (manual && this.latest && this.skippedVersion === this.latest.version) {
           this.skippedVersion = undefined;
@@ -296,24 +311,18 @@ export class AppUpdateController {
 
     const release = this.latest;
     if (!release || compareSemVer(release.version, this.current.version) <= 0) {
-      this.error = {
-        stage: "app.update.download",
-        code: "ERR_NO_UPDATE_AVAILABLE",
-        reason: "No newer App release is available to download",
-      };
-      this.status = "error";
-      this.emit();
-      return this.snapshot();
+      return this.setFailure(
+        new PluginKernelError({ stage: "app.update.download", code: "ERR_NO_UPDATE_AVAILABLE", reason: "No newer App release is available to download" }),
+        "app.update.download",
+        "ERR_NO_UPDATE_AVAILABLE",
+      );
     }
     if (!release.androidApkUrl) {
-      this.error = {
-        stage: "app.update.download",
-        code: "ERR_APK_ASSET_MISSING",
-        reason: `Release ${release.tagName} does not include Super-LOOI-android-arm64.apk`,
-      };
-      this.status = "error";
-      this.emit();
-      return this.snapshot();
+      return this.setFailure(
+        new PluginKernelError({ stage: "app.update.download", code: "ERR_APK_ASSET_MISSING", reason: `Release ${release.tagName} does not include Super-LOOI-android-arm64.apk` }),
+        "app.update.download",
+        "ERR_APK_ASSET_MISSING",
+      );
     }
 
     const destination = path.join(this.apkDir, apkFileName(release.version));
@@ -396,7 +405,14 @@ export class AppUpdateController {
 
   async openInstallPermissionSettings(): Promise<boolean> {
     if (!this.installer) return false;
-    return this.installer.openInstallPermissionSettings();
+    try {
+      return await this.installer.openInstallPermissionSettings();
+    } catch (error) {
+      if (!this.closed) {
+        this.setFailure(error, "app.update.permission", "ERR_INSTALL_PERMISSION_SETTINGS");
+      }
+      return false;
+    }
   }
 
   async installDownloadedApk(): Promise<AppUpdateSnapshot> {
@@ -407,25 +423,18 @@ export class AppUpdateController {
 
     if (!apkPath || !fs.existsSync(apkPath) || fs.statSync(apkPath).size <= 0) {
       this.downloadedApkPath = undefined;
-      this.error = {
-        stage: "app.update.install",
-        code: "ERR_APK_MISSING",
-        reason: "Downloaded APK package is missing; download again",
-      };
-      this.status = "error";
-      this.emit();
-      return this.snapshot();
+      return this.setFailure(
+        new PluginKernelError({ stage: "app.update.install", code: "ERR_APK_MISSING", reason: "Downloaded APK package is missing; download again" }),
+        "app.update.install",
+        "ERR_APK_MISSING",
+      );
     }
-
     if (!this.installer) {
-      this.error = {
-        stage: "app.update.install",
-        code: "ERR_INSTALLER_UNAVAILABLE",
-        reason: "Native Android package installer bridge is unavailable",
-      };
-      this.status = "error";
-      this.emit();
-      return this.snapshot();
+      return this.setFailure(
+        new PluginKernelError({ stage: "app.update.install", code: "ERR_INSTALLER_UNAVAILABLE", reason: "Native Android package installer bridge is unavailable" }),
+        "app.update.install",
+        "ERR_INSTALLER_UNAVAILABLE",
+      );
     }
 
     const permission = this.installer.canRequestPackageInstalls();
@@ -436,13 +445,7 @@ export class AppUpdateController {
       try {
         await this.installer.openInstallPermissionSettings();
       } catch (error) {
-        this.error = extractPluginFailure(
-          error,
-          "app.update.permission",
-          "ERR_INSTALL_PERMISSION_SETTINGS",
-        );
-        this.status = "error";
-        this.emit();
+        this.setFailure(error, "app.update.permission", "ERR_INSTALL_PERMISSION_SETTINGS");
       }
       return this.snapshot();
     }
@@ -462,11 +465,7 @@ export class AppUpdateController {
       }
     } catch (error) {
       if (this.closed) return this.snapshot();
-      this.error = extractPluginFailure(
-        error,
-        "app.update.install",
-        "ERR_ANDROID_INSTALL",
-      );
+      this.error = extractPluginFailure(error, "app.update.install", "ERR_ANDROID_INSTALL");
       this.status = "error";
     }
     this.emit();

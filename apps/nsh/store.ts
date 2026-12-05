@@ -610,7 +610,7 @@ export function createAppStore() {
     if (!opened) return;
     if (manual) pluginsCheckingUpdates.set(true);
     try {
-      await opened.plugins.refreshCatalog(manual ? { manual: true } : undefined);
+      await opened.plugins.refreshCatalog({ manual });
       previousCatalogError = "";
     } catch (error) {
       if (alive && runtime === opened && (activeSpace() === "plugins" || opened.plugins.watchesDevelopmentPackages) && previousCatalogError !== String(error)) {
