@@ -1,5 +1,7 @@
 # 家居控制与表情控制接入 LOOI 语音
 
+> 状态说明：家居语音工具（`list_home_devices` / `control_home_device`）及 `packages/home-devices` 控制转换已在 `apps/nsh/runtime/voice/tools/home.ts` 落地；`set_looi_expression` 表情语音工具与自主表达优先级仲裁仍待实施。
+
 ## 1. 目标与当前缺口
 
 在现有 LIVE 对话中，通过自然语言查询和控制家居设备、要求 LOOI 做表情，并组合两种能力。例如：“卧室风扇调到二档”“客厅灯全关，再做个晚安表情”。简单控制直接调用实时语音工具，复杂任务继续使用现有 Pi Agent。

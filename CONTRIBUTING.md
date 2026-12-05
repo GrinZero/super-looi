@@ -69,14 +69,14 @@ Use the most specific owning module. The initial vocabulary is:
 
 | Area | Scopes |
 | --- | --- |
-| Agent | `agent`, `memory`, `tools` |
+| Agent | `agent`, `memory`, `tools`, `work-items` |
 | Interaction | `realtime`, `voice`, `audio`, `vision` |
-| Plugins | `plugin`, `im`, `mail` |
-| Integrations | `feishu`, `slack`, `gmail`, `codex` |
-| Hardware | `hardware`, `ble`, `homekit` |
+| Plugins | `plugin`, `im`, `mail`, `providers`, `updates` |
+| Integrations | `feishu`, `github`, `gitlab`, `calendar`, `codex`, `agy`, `orca` |
+| Hardware | `hardware`, `ble`, `home` |
 | Client | `app`, `ios`, `android`, `ui` |
 | Games | `werewolf` |
-| Infrastructure | `runtime`, `scheduler`, `build`, `ci` |
+| Infrastructure | `runtime`, `scheduler`, `search`, `build`, `ci` |
 | Governance | `repo` |
 
 This list is a vocabulary, not a closed allowlist: new scopes may be used when an actual module warrants one. Prefer existing scopes over synonyms. Use lowercase ASCII letters, digits and hyphens, beginning with a letter.
@@ -94,6 +94,10 @@ The title checker comments on invalid formats without closing issues. Maintainer
 ## Issue body / Issue 正文
 
 Use the matching issue form when possible. Bug reports should include actual and expected behavior, reproduction steps and environment. Feature requests should state the use case, desired outcome and acceptance criteria. Research issues should identify the question, expected evidence and deliverable. For other issue types, state the objective and how completion can be verified.
+
+## Local checks & commit format / 本地检查与提交规范
+
+Run `pnpm lint`, `pnpm check:guards`, `pnpm check:arch`, `pnpm typecheck`, and `pnpm test` locally before opening a PR. Commit titles are checked by `.husky/commit-msg` using `type(scope): English summary` (<=100 ASCII chars, blank line before body).
 
 ## Existing issues / 历史 Issue
 

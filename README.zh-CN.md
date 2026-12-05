@@ -22,10 +22,10 @@ Super-LOOI 是运行在手机上的个人 AI Agent（智能体）。平时，它
 | 能力 | 你可以怎样使用 |
 | --- | --- |
 | 👀 **有表情的桌面伙伴** | 72 种声明式表情，覆盖待机、聆听、思考、说话、情绪与底座交互；眨眼、眼神和微动作随状态变化。 |
-| 🎙️ **唤醒与实时对话** | 前台待机时本地识别「Hey LOOI」，接入豆包 Duplex V3 或 OpenAI Realtime；语音可以发起 Agent 任务并查询进度。 |
-| 🧠 **选择自己的模型** | 接入 OpenAI / ChatGPT、Kimi、MiniMax、小米 MiMo、智谱 / Z.AI，或自定义兼容 API；按服务商选择 API Key 或订阅授权。 |
-| 🛠️ **在手机上完成任务** | Agent 读写工作区文件、运行 Shell、提问并等待你的回答；任务页查看过程、产物、终端输出与历史会话。官方 OpenAI 通道支持联网搜索和可点击来源。 |
-| 🐧 **手机内的 Linux 环境** | 内嵌 Debian Linux，Android 通过 PRoot、iOS 通过 iSH 执行命令；按需安装 Git、Python、Node.js、pnpm 等工具。 |
+| 🎙️ **唤醒与实时对话** | 前台待机时本地识别「Hey LOOI」，应用内直接切换 **豆包 Duplex V3**、**MOSS-Live**、**OpenAI Realtime** 与 **端侧级联语音**（SenseVoiceSmall + LLM + TTS）；语音可以发起 Agent 任务并查询进度。 |
+| 🧠 **选择自己的模型** | 初始仅内置自定义兼容 API；可按需安装 `apps/nsh/plugins/provider-*` 可选插件接入 OpenAI / ChatGPT、Kimi、MiniMax、小米 MiMo、智谱 / Z.AI，并按 **主（main）/ 子（subagent）/ 小（small）** 三层角色独立绑模与配置显式回退。 |
+| 🛠️ **在手机上完成任务** | Agent 读写工作区文件、运行 Shell、提问并等待你的回答；任务页查看清单、会话、产物、终端输出与分层模型用量。官方 OpenAI 通道支持联网搜索和可点击来源。 |
+| 🐧 **手机内的 Linux 环境** | 内嵌 Debian 13.8 Linux，Android 通过 PRoot、iOS 通过 iSH 执行命令（预装 `python3`、`pip`、`venv`、`jq`、`curl`）；按需安装 Git、Node.js、pnpm 等工具。 |
 | 🏠 **一个家居控制空间** | 接入米家直连与 Home Assistant，按房间聚合设备，以多尺寸卡片控制灯光、开关等能力；没有设备也能体验离线演示。 |
 | 🤖 **连接 LOOI 身体** | 蓝牙连接底座，用方向轮盘、头部滑条与补光滑杆手动控制，也能通过文字或语音调用底座工具。 |
 | 🌗 **适应日常使用** | 管理空间支持浅色 / 深色主题、横屏管理布局和简体中文 / English；模型与语音凭证保存在系统安全存储。 |
@@ -102,7 +102,7 @@ pnpm ios --device "<IPHONE_UDID>"
 4. **连接家居**：在「家居」绑定米家或 Home Assistant；首次体验可选择「离线演示」。连接方式见 [家居连接说明](apps/nsh/README.md#家居连接)。
 5. **连接底座**：有 LOOI 时，在「底座」扫描并连接蓝牙设备，使用方向轮盘、俯仰和补光控制。
 
-实时语音默认使用豆包；使用 OpenAI Realtime 时，在根目录 `.env` 设置 `VOICE_PROVIDER=openai` 后重新构建。文字任务模型与实时语音服务分别配置。
+在「模型 → 语音模型」中可直接切换 **豆包 Duplex V3**、**MOSS-Live**、**OpenAI Realtime** 与 **端侧级联语音**，无需修改 `.env` 重建。文字任务模型（按主/子/小三层）与实时语音服务分别配置。
 
 ## 使用场景
 
@@ -112,30 +112,30 @@ pnpm ios --device "<IPHONE_UDID>"
 | --- | --- |
 | 联网查资料 | 「查一下这个开源项目的用途和最近进展，附上来源链接。」使用官方 OpenAI 通道的搜索能力。 |
 | 整理文件 | 「读取工作区里的笔记，整理成一份 Markdown 摘要，保存为 summary.md。」 |
-| 运行代码 | 「用 Python 统计这份 CSV 每列的缺失值，把结果写成报告；缺少 Python 就先安装。」 |
+| 运行代码 | 「用 Python 统计这份 CSV 每列的缺失值，把结果写成报告。」 |
 | 控制灯光 | 「找到书房台灯，打开并把亮度调到一半。」 |
 | 控制底座 | 「把头抬高一点，再把补光灯调到一半。」 |
 | 语音委派任务 | 「帮我整理工作区里的文件。」之后继续问「刚才的任务做完了吗？」 |
 
 ### 模型接入
 
-| 服务商 | 应用内提供的接入方式 |
+| 服务商（`apps/nsh/plugins/provider-*`） | 应用内提供的接入方式 |
 | --- | --- |
-| OpenAI / ChatGPT | 官方 API Key、ChatGPT 订阅 OAuth |
-| Kimi | Kimi Code 会员 Key / OAuth、Moonshot 国内 / 国际 API |
-| MiniMax | 国内站 / 国际站 API Key |
-| 小米 MiMo | 按量 API、国内 / 新加坡 / 欧洲 Token Plan Key |
-| 智谱 / Z.AI | 国内 / 国际标准 API、Coding Plan Key |
-| 自定义兼容 API | 配置兼容端点、API Key 与模型 ID |
+| 自定义兼容 API（内置） | 配置兼容端点、API Key 与模型 ID |
+| `provider-openai` | 官方 API Key、ChatGPT 订阅 OAuth |
+| `provider-kimi` | Kimi Code 会员 Key / OAuth、Moonshot 国内 / 国际 API |
+| `provider-minimax` | 国内站 / 国际站 API Key |
+| `provider-xiaomi` | 按量 API、国内 / 新加坡 / 欧洲 Token Plan Key |
+| `provider-zai` | 国内 / 国际标准 API、Coding Plan Key |
 
-已连接服务商的模型列表可从账号接口刷新；各接入渠道和认证实现见 [`llm-providers.ts`](packages/looi-runtime/src/agent/llm-providers.ts)。
+已连接服务商的模型列表可从账号接口刷新，并按 `main` / `subagent` / `small` 独立配置模型与显式回退策略；三层路由、计费隔离与凭据库实现见 [`tiered-models.ts`](packages/looi-runtime/src/agent/tiered-models.ts) 与 [`llm-providers.ts`](packages/looi-runtime/src/agent/llm-providers.ts)。
 
 ### 文件与终端
 
-任务文件与 Shell 共享 `/workspace`。内嵌镜像提供 Debian / GNU 基础命令，需要其他工具时，可以让 Agent 安装，也可以让它执行：
+任务文件与 Shell 共享 `/workspace`。内嵌 Debian 13.8 镜像已预装 `python3`、`python3-pip`、`python3-venv`、`jq` 与 `curl`，需要其他工具时，可以让 Agent 安装，也可以让它执行：
 
 ```sh
-apt-get update && apt-get install -y git python3 nodejs npm ripgrep
+apt-get update && apt-get install -y git nodejs npm ripgrep
 npm install -g pnpm
 ```
 
@@ -187,13 +187,17 @@ flowchart TD
 
 | 模块 | 职责 |
 | --- | --- |
-| [`apps/nsh`](apps/nsh/README.md) | TSX 界面、应用状态、任务 / 语音 / 家居 / 底座运行时，以及双端原生桥接与打包。 |
-| [`packages/looi-runtime`](packages/looi-runtime/src/index.ts) | Agent 执行器、模型服务接入、会话与任务存储、语音协议及观测。 |
+| [`apps/nsh`](apps/nsh/README.md) | TSX 界面、应用状态、任务 / 语音 / 家居 / 底座 / 更新运行时，以及双端原生桥接与打包。 |
+| [`apps/nsh/plugins/*`](docs/plugin-releases.md) | 内置核心 `vision-person-tracker` 与 14 个可选插件（5 个 `provider-*`、`feishu`、`github`、`gitlab`、`mail`、`calendar`、`codex`、`agy`、`orca-bridge`、`werewolf-judge`）。 |
+| [`packages/looi-runtime`](packages/looi-runtime/src/index.ts) | 分层模型执行器、任务清单（Work Items）、凭据库、会话存储、语音协议及观测。 |
 | [`packages/nsh-node-compat`](packages/nsh-node-compat/README.md) | 把 Pi 所需的 Node API 接到 QuickJS / Rust 宿主。 |
 | [`packages/home-devices`](packages/home-devices/src/index.ts) | 设备实体聚合、能力映射和卡片布局偏好。 |
 | [`packages/home-assistant`](packages/home-assistant/src/core/gateway.ts) | Home Assistant、米家 MIoT 与演示数据的传输、设备发现及控制。 |
 | [`packages/looi-driver`](packages/looi-driver/src/body-supervisor.ts) | LOOI BLE 协议、身体状态与动作调度。 |
+| [`packages/search`](packages/search/src/index.ts) | 共享 BM25 与中文/Unicode 分词搜索引擎。 |
+| [`packages/orca-bridge-protocol`](packages/orca-bridge-protocol/src/index.ts) | 移动端与 Orca 桌面端加密帧协议、校验器与配对码。 |
 | [`packages/contracts`](packages/contracts/src/index.ts) | 跨模块共享的数据契约与协议类型。 |
+| [`integrations/orca-plugin/orca-plugin.json`](integrations/orca-plugin/orca-plugin.json) | 独立的 Orca 桌面端伴侣插件，支持扫码配对与远程会话。 |
 
 任务、会话和家居配置保存在手机本机；凭证由 iOS Keychain / Android Keystore 支持的安全存储管理。需要追踪语音、模型与工具调用时，可接入 Langfuse；配置见 [NSH 应用说明](apps/nsh/README.md#开发观测)。可浏览 [架构图源码](docs/arch/index.html) 中的模块与调用关系。
 
@@ -203,12 +207,14 @@ flowchart TD
 
 ```sh
 pnpm lint
+pnpm check:guards
+pnpm check:arch
 pnpm typecheck
 pnpm test
 pnpm build
 ```
 
-`pnpm install` 会安装 Git 提交钩子。每次提交时，Oxlint 会检查 `apps/` 和 `packages/` 中已暂存的 JavaScript 和 TypeScript 文件。根据诊断修复问题并重新暂存后即可再次提交。
+`pnpm install` 会安装 Git 提交钩子。每次提交时，Oxlint 会检查 `apps/`、`packages/`、`scripts/` 与 `integrations/orca-plugin/src/` 中已暂存的 JavaScript 和 TypeScript 文件。根据诊断修复问题并重新暂存后即可再次提交。
 
 暂存 `apps/nsh/` 或 `packages/nsh-node-compat/rust/` 下的 Rust 源码、包根目录的 `Cargo.toml` 或 `Cargo.lock` 时，提交钩子会用 rustfmt 检查暂存的 Rust 文件，再用 Clippy 检查对应包在开发机平台上的库、二进制和测试目标。格式差异和 Clippy 错误会阻止提交，警告按工具默认级别报告。使用 rustup 的开发者可运行 `rustup component add rustfmt clippy` 安装这两个组件。
 
@@ -230,10 +236,13 @@ pnpm build
 | 表情系统与视觉规范 | [72 种表情设计](docs/super-looi-72-expressions-design.md) |
 | 尚待完成的功能与真机验证 | [todo.md](todo.md) |
 
-旧 Expo / React Native 应用与 Hub 源码归档在 `archive/legacy-hub-and-expo` 分支。
+早期原型历史源码保存于仓库 Git 提交历史中。
 
 ## 许可证
 
 Super-LOOI 使用 **GNU General Public License v3.0，仅第 3 版**（`GPL-3.0-only`），完整条款见 [LICENSE](LICENSE)。
 
-第三方组件保留各自许可证；内嵌 Linux 组件的声明与对应源码说明见 [Linux Shell 许可证章节](docs/nsh-linux-shell.md#第三方许可证与-ios-对应源码)。Expo 模板的原始 MIT 许可声明保存在 [LICENSES/Expo-MIT.txt](LICENSES/Expo-MIT.txt)。
+第三方组件保留各自许可证：
+- 内嵌 Linux 组件声明与 iOS 对应源码：[Linux Shell 许可证章节](docs/nsh-linux-shell.md#第三方许可证与-ios-对应源码) 与 [`apps/nsh/native/linux/licenses/NOTICE.md`](apps/nsh/native/linux/licenses/NOTICE.md)
+- 米家摄像头协议适配：[`apps/nsh/native/licenses/xiaomi-camera/NOTICE`](apps/nsh/native/licenses/xiaomi-camera/NOTICE)
+- Expo 模板原始 MIT 声明：[LICENSES/Expo-MIT.txt](LICENSES/Expo-MIT.txt)

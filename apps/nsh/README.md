@@ -1,6 +1,6 @@
 # Super LOOI NSH app
 
-固定 NSH 0.7.0 / `3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359`，Rust typed class + TSX。桌宠主页提供圆眼表情、文字对话、LIVE 语音、任务停止与连接入口；管理空间分为模型、语音、家居、底座、任务与设置。Pi Agent Loop 提供文件读写、Shell、用户问答与家居工具；模型由手机直连，模型与语音凭证存系统安全存储。任务与会话保存在本机，支持重开恢复。
+固定 NSH 0.7.0 / `3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359`，Rust typed class + TSX。桌宠主页提供圆眼表情、文字对话、LIVE 语音、任务停止与连接入口；管理空间分为模型、家居、底座、任务、定时、插件与设置。Pi Agent Loop 提供文件读写、Shell、用户问答与家居工具；模型由手机直连，模型与语音凭证存系统安全存储。任务与会话保存在本机，支持重开恢复。
 
 应用图标使用 [`assets/brand/super-looi-app-icon.png`](../../assets/brand/super-looi-app-icon.png)；`nsh.json` 的 `icon` 字段供 NSH 打包时生成 iOS `AppIcon` asset catalog 和 Android launcher 图标。[iOS 模拟器桌面截图](../../docs/artifacts/app-icon/ios-home.png)展示安装后的图标。
 
@@ -36,7 +36,7 @@ Linux Shell 的构建依赖和平台实现见 [Linux Shell 说明](../../docs/ns
 
 ## GitHub Actions 移动端构建
 
-修改 App、工作区依赖、图标或构建配置的 PR，以及合入 `main` 的对应提交，会触发 **Mobile builds**。也可以从 Actions 页面选择分支并点击 **Run workflow**。两端独立构建，成功的产物可在该次运行的 **Artifacts** 中下载，保留 7 天。
+修改 App、工作区依赖或构建配置的 PR 及推送 `main` 会触发 **Mobile checks**（运行 lint、守卫与核心运行时单测）；推送到 `main`、数字版本 tag（如 `v0.2.1`）或手动触发时会运行 **Mobile builds** 生成并上传 Android APK 与未签名 iOS IPA（保留 7 天）。
 
 在要发布的提交上创建数字版本 tag（如 `v0.2.0`），然后用 `git push origin v0.2.0` 推送该 tag。Android 和 iOS 都打包成功后，流水线会发布对应的 **GitHub Release**，并在 **Assets** 中提供 `Super-LOOI-android-arm64.apk` 和 `Super-LOOI-ios-unsigned.ipa`。
 
@@ -65,13 +65,13 @@ pnpm --filter @super-looi/nsh test:ui:android
 pnpm --filter @super-looi/nsh ios --device "<IPHONE_UDID>"
 ```
 
-在「语音」空间保存当前 Realtime 服务的 API Key 后，Hey LOOI 自动唤醒默认开启（仍可在「会话控制」手动关闭）。默认服务为豆包 Duplex V3；在根目录 `.env` 设置 `VOICE_PROVIDER=openai` 后构建，可使用 OpenAI Realtime 协议适配器。前台待机时，Rust 音频线程把 16 kHz PCM 交给本机 sherpa-onnx KWS 工作线程；命中后沿用同一硬件音频流建立 Realtime 会话，播放就绪双音，再开始上行。会话在回复真正播完后继续聆听，12 秒无人说话便关闭 WebSocket 并回到本地待机。进入后台或米家登录时停止麦克风，返回前台后恢复已启用的自动唤醒。
+在「模型 → 语音模型」空间中可直接切换 `doubao`（豆包 Duplex V3）、`moss`（MOSS-Live）、`openai`（OpenAI Realtime）或 `cascaded`（端侧 SenseVoiceSmall + LLM + TTS）并保存对应凭证，无需修改 `.env` 重建。Hey LOOI 自动唤醒默认开启（仍可在管理页手动关闭）。前台待机时，Rust 音频线程把 16 kHz PCM 交给本机 sherpa-onnx KWS 工作线程；命中后沿用同一硬件音频流建立会话，播放就绪双音，再开始上行。会话在回复真正播完后继续聆听，12 秒无人说话便关闭连接并回到本地待机。进入后台或米家登录时停止麦克风，返回前台后恢复已启用的自动唤醒。
 
 移动端构建自动运行 `scripts/prepare-sherpa-kws.mjs`，固定使用 sherpa-onnx v2.0.3 与中英双语 KWS 模型，缓存于 `~/.cache/super-looi/sherpa-onnx/v2.0.3/`。iOS 真机与模拟器静态链接模型推理库；Android APK 注入对应 ABI 的两个动态库并保持 16 KB 对齐。`test:wake:ios` 在模拟器上加载真实模型，检查待机、切流与提示音。
 
 普通 build/run/check/test/package 自动生成业务 bundle，干净 checkout 直接 ios 不依赖预生成缓存。业务与十组兼容验收 bundle 分开，验收 fixtures 和独立 Android UI 测试 APK 不进入产品入口。生成物在 `generated/` / `.nsh/`，不提交；平台专用生成测试放隐藏 `.nsh/`，避免被普通 headless 测试发现。
 
-脚本从 `.env` 读取 `NSH_CLI_PATH` 并核验版本/revision；没有匹配 CLI 则构建固定源码。仅白名单 Android SDK/NDK/JAVA_HOME 传到构建工具，不把模型/语音 Key 导出或打进 bundle。需要 Rust 1.97+、macOS/Xcode（iOS）或 Android SDK/NDK/JDK；本机 Rust 1.99.1。Rolldown 内部 crate 固定 1.2.13，避免和 1.3 混装。
+脚本从 `.env` 读取 `NSH_CLI_PATH` 并核验版本/revision；没有匹配 CLI 则构建固定源码。仅白名单 Android SDK/NDK/JAVA_HOME 传到构建工具，不把模型/语音 Key 导出或打进 bundle。需要 Rust 1.97+、macOS/Xcode（iOS）或 Android SDK/NDK/JDK。Rolldown 内部 crate 固定 1.2.13，避免和 1.3 混装。
 
 `NodeCompat` 构造从宿主 System 取得私有目录并校验 grant；JS 不传宿主路径。request/begin 同步入场，wait 单次消费；Shell/codemode 原生线程不依赖 NSH executor 提供 Tokio。`CredentialVault` 保持统一的 `get/set/remove` 槽位接口：iOS 使用 Keychain WhenUnlockedThisDeviceOnly；macOS 使用登录钥匙串；Android 使用不可导出的 Keystore AES-GCM 密钥、槽位 AAD、700/600 私有文件和进程锁；Linux 通过会话 D-Bus 连接系统 Secret Service（如 GNOME Keyring、支持该协议的 KWallet），使用 DH 加密会话和默认持久集合，以 `service/account` 属性识别槽位并替换已有值。Linux 需运行 Secret Service 提供程序并配置默认集合；锁定时由系统提供解锁交互。连接、解锁、读写失败保留具体阶段和底层错误。凭据目录不属于 Agent 文件命名空间。
 
@@ -79,7 +79,7 @@ pnpm --filter @super-looi/nsh ios --device "<IPHONE_UDID>"
 
 `native/plugins.json` 注册 app 自有构建插件：模拟器用 Xcode 的 `__TEXT,__entitlements` 方式提供测试 Keychain 身份；Android Application 在标准 JNI 入口登记 JVM。app 局部 SDK overlay 在签名前增量修改 binary manifest 的 application name/allowBackup 并加入有归属标记的空闲 DEX；保留原权限、资源、组件和签名参数。原生变更由 app 自有插件处理。真机签名仍使用真实 provisioning profile，模拟器身份不能用于发行。
 
-十组测试及凭据 CRUD 已在 iOS 26.3 / iPhone 16e 与 Android 14 / API 34 ARM64 模拟器通过。NSH hardened engine 配私有临时目录、256 MiB 配额。`App.tsx` 整页测试在 `tests/app_ui.rs` 中通过 Rust `Headless` 配置私有临时目录；普通 TSX headless `open()` 不提供数据目录，`App.test.tsx` 仅测试不依赖原生存储的国际化格式化。Android 固定 test driver 忽略 Dialog 的焦点，UI 验证采用独立系统 UiAutomation instrumentation，实际点击、中文输入和回读已通过。
+`App.tsx` 整页测试在 `tests/app_ui.rs` 中通过 Rust `Headless` 配置私有临时目录；普通 TSX headless `open()` 不提供数据目录，`App.test.tsx` 仅测试不依赖原生存储的国际化格式化。Android UI 验证采用独立系统 UiAutomation instrumentation（`scripts/verify-android-ui.mjs`）。
 
 当前应用不依赖 Hub 或 Expo。LOOI 底座已通过 iOS / Android 原生 BLE 桥接接入；双端媒体/AEC、相机与商店签名等后续工作见根目录 [todo.md](../../todo.md)。模块关系与源码调用路径见 [架构图](../../docs/arch/index.html)。
 

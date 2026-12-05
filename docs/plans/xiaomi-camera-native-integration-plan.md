@@ -1,5 +1,7 @@
 # 米家摄像头原生接入：实时预览与 Agent 取帧
 
+> 状态说明：云账号、CS2/MISS 原生拉流、`apps/nsh/src/camera/`、`CameraVideo.tsx` 与 `video-account.ts` 均已落地；当前仅剩新增 Pi 工具 `get_home_camera_frame` 将单张 JPEG 接通视觉模型（见 `todo.md`）。
+
 设计日期：2026-11-10。用户确认首版同时支持实时预览与 Agent 按需取帧。本文给出拟实施的接口与决策（三台设备的 Mac 协议实测结果已并入 `apps/nsh/src/camera/` 原生 Rust 协议实现）。
 
 ## 推荐方案
@@ -35,7 +37,7 @@ flowchart LR
 | `apps/nsh/runtime/tools/home-tools.ts` | 家居工具结果统一转成文本 JSON | 增加一个返回实际图片内容的 `get_home_camera_frame` 工具 |
 | `apps/nsh/src/lib.rs` | 注册 App 自有原生 class | 注册一个 `XiaomiCameraHost`，通过 App 插件注册原生显示组件 |
 | `apps/nsh/src/credentials.rs` | Keychain / AndroidKeyStore，允许固定槽名 | 沿用同一后端，增加一个 `camera` 槽，由 Rust 拥有视频账号数据 |
-| `apps/nsh/native/android` 与 `scripts/native-plugins.mjs` | App 自有 Java/JNI 与构建插件 | 加入媒体会话、显示组件与注册适配；插件生成阶段接线 |
+| `apps/nsh/native/android` 与 `apps/nsh/scripts/native-plugins.mjs` | App 自有 Java/JNI 与构建插件 | 加入媒体会话、显示组件与注册适配；插件生成阶段接线 |
 
 `playbackKind` 的新原生值表达路由到哪个显示后端；实际厂商协议由 native 会话协商，取帧可用状态来自视频账号的设备发现与实际连接。云端发现中的 DID 与现有卡片关联，不把“存在 HLS action”继续当作原生取流前提。
 
