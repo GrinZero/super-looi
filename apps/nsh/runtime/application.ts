@@ -7,13 +7,15 @@ import {
   type AgentStopResult,
 } from "@super-looi/runtime/agent";
 import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
-import { createLangfuseTracer } from "@super-looi/runtime/telemetry";
+import { coerceTraceContext, createLangfuseTracer } from "@super-looi/runtime/telemetry";
+import { WorkItemStore } from "@super-looi/runtime/work-items";
 import { AgentRuntime } from "./agent.js";
 import { BodyRuntime } from "./body.js";
 import { deviceControlInstructions } from "./device-control-instructions.js";
 import { HomeController } from "./home-controller.js";
 import { PluginController } from "./plugins/controller.js";
 import { uint8ArrayToBase64 } from "./plugins/embodied-drivers.js";
+import { toPluginTraceContext } from "./plugins/telemetry.js";
 import type { PluginWebSocketConnector } from "./plugins/host.js";
 import { ScheduleRuntime } from "./schedule.js";
 import {
@@ -21,9 +23,11 @@ import {
   createGitHubCredentials,
   createGitHubPrStatusTool,
   createHomeTools,
+  createWorkItemTools,
   readGitHubToken,
   type GitHubCredentials,
 } from "./tools/index.js";
+import { createWorkItemsFacade, type WorkItemsFacade } from "./work-items-facade.js";
 import { DecisionModels } from "./decision.js";
 import { extractPluginFailure } from "./plugins/errors.js";
 import type { Vault } from "./vault.js";
@@ -33,6 +37,7 @@ const AGENT_SYSTEM_PROMPT =
   deviceControlInstructions +
   "\n家居查询使用 list_home_devices；仅在用户要求控制时，再用返回的 entity_id 和 connectionId 调用 control_home_device。不要先检查底座状态。工具未提供时，说明当前未启用对应能力。" +
   "\nPR 与云端任务只读查询：使用 github_pr_status 查询 GitHub PR 状态、checks 与 reviews；Codex 插件提供 codex_cloud_status 时，可查询 Codex 云端任务状态。需要自动跟踪或延后无打扰复查同一 PR/任务时，调用 manage_schedule（origin 设为 \"agent_inferred\"，executionPolicy 设为 \"check_only\"，使用唯一 dedupeKey，prompt 必须自包含完整 owner/repo/pullNumber 或 taskId 等标识）。" +
+  "\n跨轮次与云端编码任务清单：使用 list_work_items 与 manage_work_item 维护持久化的工作清单（标题与状态、关联会话/Codex Cloud threadId、完成标准与活动记录）。凡需要多轮推进或派往 Codex Cloud 的目标，先建项或更新现有项并关联 codex_cloud 的 threadId；每轮返回后对照完成标准检查：未完成且可继续时直接带同一 threadId 续聊推进并追加活动摘要，需要人做决定时设为 needs_user 并写明 blocker，全部达标再设为 done。" +
   "\n自动化任务（原定时规则）以声明式文件夹保存在 /workspace/schedules/<id>/（含 rule.json、prompt.md、可选 precheck.py/precheck.sh 与 state.json）。当创建需要轮询监控网页、接口、文件或外部状态变化的自动化任务时，创建时应先写好确定性的 precheck 脚本（推荐 Python 3）并通过干跑验证，避免无效触发唤醒大模型；配置 precheck 时务必同时填写简明、面向用户的 precheckDescription（说明“满足什么条件时触发”），因为底层脚本路径与代码仅用于 AI 自动执行，不会展示给用户。";
 
 /** Composition root for the mobile runtime; owns shared resources and domain sub-facades. */
@@ -44,6 +49,7 @@ export class MobileRuntime {
     baseUrl: process.env.LANGFUSE_BASE_URL,
     publicKey: process.env.LANGFUSE_PUBLIC_KEY,
     secretKey: process.env.LANGFUSE_SECRET_KEY,
+    registerGlobal: true,
     onObservation: (observation) => {
       this.storage.saveObservation(observation);
       this.agent?.history.emit(Boolean(directVoiceToolName(observation)));
@@ -56,6 +62,8 @@ export class MobileRuntime {
   readonly plugins: PluginController;
   readonly decision: DecisionModels;
   readonly github: GitHubCredentials;
+  private readonly workItemStore: WorkItemStore;
+  readonly workItems: WorkItemsFacade;
   private closed = false;
   private closing?: Promise<void>;
 
@@ -94,7 +102,13 @@ export class MobileRuntime {
       this.decision = new DecisionModels(vault);
       this.plugins = new PluginController({
         decide: async (pluginId, request) => {
-          const span = this.tracer.start(`plugin.${pluginId}.ai_decide`, "generation");
+          const traceName = `plugin.${pluginId}.ai_decide`;
+          const parentCtx =
+            coerceTraceContext(request.traceContext, traceName) ??
+            this.agent?.activeForegroundTraceContext(traceName);
+          const span = this.tracer.start(traceName, "generation", parentCtx, {
+            "langfuse.observation.metadata.pluginId": pluginId,
+          });
           try {
             const result = await this.decision.decide(request);
             span.end({ "langfuse.observation.metadata.model": result.model });
@@ -115,7 +129,7 @@ export class MobileRuntime {
         vault,
         body: this.body,
         tracer: this.tracer,
-        traceContext: () => this.agent?.activeForegroundTraceContext("codex"),
+        traceContext: () => this.agent?.activeForegroundTraceContext("plugin"),
         connectWebSocket: options?.connect,
         preparePluginUi: options?.preparePluginUi,
         developmentPackages: options?.developmentPackages,
@@ -136,6 +150,13 @@ export class MobileRuntime {
         onSecretChanged: (token) => this.registerGitHubSecret(token),
       });
       this.registerGitHubSecret();
+
+      this.workItemStore = new WorkItemStore(this.storage.workItems);
+      this.workItems = createWorkItemsFacade({
+        store: this.workItemStore,
+        plugins: this.plugins,
+        assertUiAction: (action) => this.assertUiAction(action),
+      });
 
       this.schedule = new ScheduleRuntime({
         store: this.storage,
@@ -162,7 +183,19 @@ export class MobileRuntime {
         additionalTools: [createGitHubPrStatusTool({ vault: this.vault })],
         approvalRequiredTools: ["control_home_device"],
         resolveTaskTools: (context) => {
-          const pluginContribution = this.plugins.contribution(context);
+          const pluginContribution = this.plugins.contribution({
+            taskId: context.taskId,
+            workspaceRoot: context.workspaceRoot,
+            approvalMode: context.approvalMode,
+            commandTimeoutMs: context.commandTimeoutMs,
+            ...(context.scheduleExecutionPolicy
+              ? { scheduleExecutionPolicy: context.scheduleExecutionPolicy }
+              : {}),
+            ...(context.traceContext ? { traceContext: toPluginTraceContext(context.traceContext) } : {}),
+            ...(context.getToolTraceContext
+              ? { getToolTraceContext: (callId) => toPluginTraceContext(context.getToolTraceContext?.(callId)) }
+              : {}),
+          });
           const homeEnabled = this.home.configuration().mode !== "disabled";
           const bodyEnabled = this.body.configuration().mode !== "disabled";
           const scheduleTools = this.schedule.createTaskTools({
@@ -171,9 +204,16 @@ export class MobileRuntime {
             checkOnly: context.scheduleExecutionPolicy === "check_only",
             isForegroundTask: context.isForegroundTask,
           });
+          const workItemTools = createWorkItemTools({
+            workItems: this.workItemStore,
+            taskId: context.taskId,
+            sessionId: context.sessionId,
+            checkOnly: context.scheduleExecutionPolicy === "check_only",
+          });
           return {
             tools: [
               ...pluginContribution.tools,
+              ...workItemTools,
               ...(homeEnabled
                 ? createHomeTools({
                     home: this.home.raw,
@@ -212,10 +252,13 @@ export class MobileRuntime {
             channel: "task",
             userText: turn.prompt,
           });
-          const contextText = draft.contextBlocks
-            .map((block) => block.text.trim())
+          const workItemBlock = this.workItemStore.contextSummary();
+          const contextText = [
+            workItemBlock,
+            ...draft.contextBlocks.map((block) => block.text.trim()),
+          ]
             .filter(Boolean)
-            .join("\n");
+            .join("\n\n");
           const images = draft.ephemeralImages.map((img) => ({
             type: "image" as const,
             data: uint8ArrayToBase64(img.bytes),
@@ -272,6 +315,9 @@ export class MobileRuntime {
         scrubbed = scrubbed.replaceAll(secret, "[redacted]");
       }
       for (const secret of this.plugins?.secretValues() ?? []) {
+        scrubbed = scrubbed.replaceAll(secret, "[redacted]");
+      }
+      for (const secret of this.decision?.secretValues() ?? []) {
         scrubbed = scrubbed.replaceAll(secret, "[redacted]");
       }
       for (const slot of ["home", "voice"]) {

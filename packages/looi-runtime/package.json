@@ -61,6 +61,11 @@
       "types": "./dist/voice/realtime-protocol.d.ts",
       "import": "./dist/voice/realtime-protocol.js",
       "default": "./dist/voice/realtime-protocol.js"
+    },
+    "./work-items": {
+      "types": "./dist/work-items/index.d.ts",
+      "import": "./dist/work-items/index.js",
+      "default": "./dist/work-items/index.js"
     }
   },
   "scripts": {
@@ -70,11 +75,18 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@super-looi/contracts": "workspace:*",
     "@earendil-works/pi-agent-core": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
-    "@earendil-works/pi-schema": "1.8.0"
+    "@earendil-works/pi-schema": "1.8.0",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/core": "3.1.2",
+    "@opentelemetry/exporter-trace-otlp-http": "0.302.0",
+    "@opentelemetry/otlp-exporter-base": "0.302.0",
+    "@opentelemetry/otlp-transformer": "0.302.0",
+    "@opentelemetry/resources": "3.1.2",
+    "@opentelemetry/sdk-trace": "3.1.2",
+    "@super-looi/contracts": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",

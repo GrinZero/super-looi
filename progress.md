@@ -9,11 +9,11 @@
   - [x] Step 2：升级 `apps/nsh/plugins/codex/runtime/cli-update.ts`（支持 Semver + alpha 排序、`supportsNativeCloudExec`、`latestCliVersion` 与 `cliArchive`）。
   - [x] Step 3：拆分新建 `apps/nsh/plugins/codex/runtime/cloud-exec.ts` 并更新 `process.ts`、`index.ts`、`contracts.ts`、`SettingsView.tsx`，打通原生 `codex_cloud` 新建与 `threadId` 续聊。
   - [x] Step 4：扩充 `apps/nsh/tests/codex-plugin.node.ts` 并运行 `test:codex` 与 `typecheck` 验证通过后提交。
-- [ ] Phase 3 — Work Item 状态机、SQLite 持久化、主会话工具与上下文注入
-  - [ ] Step 1：新建 `packages/looi-runtime/src/work-items/`（`types.ts`、`state-machine.ts`、`store.ts`、`index.ts`）并导出 `./work-items`。
-  - [ ] Step 2：新建 `packages/looi-runtime/src/storage/work-items-sqlite.ts` 并接入 `sqlite.ts`。
-  - [ ] Step 3：新建 `apps/nsh/runtime/tools/work-item-tools.ts` 并接入 `application.ts` 与 `scripts/build-runtime.ts`。
-  - [ ] Step 4：编写 `packages/looi-runtime/test/work-items.test.ts` 与 `apps/nsh/tests/work-item-tools.node.ts`，跑通单测与 `typecheck` 后提交。
+- [x] Phase 3 — Work Item 状态机、SQLite 持久化、主会话工具与上下文注入
+  - [x] Step 1：新建 `packages/looi-runtime/src/work-items/`（`types.ts`、`state-machine.ts`、`store.ts`、`index.ts`）并导出 `./work-items`。
+  - [x] Step 2：新建 `packages/looi-runtime/src/storage/work-items-sqlite.ts` 并接入 `sqlite.ts`。
+  - [x] Step 3：新建 `apps/nsh/runtime/tools/work-item-tools.ts` 并接入 `application.ts` 与 `scripts/build-runtime.ts`。
+  - [x] Step 4：编写 `packages/looi-runtime/test/work-items.test.ts` 与 `apps/nsh/tests/work-item-tools.node.ts`，跑通单测与 `typecheck` 后提交。
 - [ ] Phase 4 — 新版「清单 / 会话」任务工作台 UI（横屏优先）
   - [ ] Step 1：更新 `apps/nsh/store.ts` 接入清单状态、跳转关联会话与推进动作。
   - [ ] Step 2：新建 `apps/nsh/ui/WorkItemDialogs.tsx` 与 `apps/nsh/ui/WorkItemsSpaceView.tsx`。

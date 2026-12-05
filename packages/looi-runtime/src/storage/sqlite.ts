@@ -18,6 +18,8 @@ import {
   type ScheduleTrigger,
 } from "../schedule/types.js";
 import type { TraceObservation } from "../telemetry/langfuse.js";
+import type { WorkItemPersistence } from "../work-items/types.js";
+import { createSqliteWorkItemPersistence, initWorkItemsSchema } from "./work-items-sqlite.js";
 
 type Value = string | number | null;
 export interface RuntimeDatabase {
@@ -150,6 +152,7 @@ export class SqliteRuntimeStore {
   private savepointSeq = 0;
   private readonly now: () => Date;
   readonly tasks: TaskPersistence;
+  readonly workItems: WorkItemPersistence;
 
   constructor(
     private readonly db: RuntimeDatabase,
@@ -225,6 +228,7 @@ export class SqliteRuntimeStore {
         updated_at TEXT NOT NULL
       );`);
     this.migrateScheduleSchema();
+    initWorkItemsSchema(db);
     // Open observations belong to the previous runtime, which is no longer running.
     const interrupted = '$.attributes."langfuse.observation.metadata.interrupted"';
     db.prepare(`
@@ -249,6 +253,11 @@ export class SqliteRuntimeStore {
         ).run(task.id, encode(task));
       },
     };
+    this.workItems = createSqliteWorkItemPersistence(
+      this.db,
+      () => this.assertOpen(),
+      (fn) => this.inTransaction(fn),
+    );
   }
 
   /**

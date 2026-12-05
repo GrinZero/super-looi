@@ -24,3 +24,4 @@ export {
   type ScheduleToolEngine,
   type ScheduleExecutionContext,
 } from "./schedule-tools.js";
+export { createWorkItemTools, type WorkItemToolsHost } from "./work-item-tools.js";
