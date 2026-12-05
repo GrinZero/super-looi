@@ -4,29 +4,75 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
+
+
+def _origin(url):
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    return (scheme, (parsed.hostname or "").lower(), parsed.port or default_port)
+
+
+class _CrossOriginAuthStripRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and _origin(req.full_url) != _origin(newurl):
+            for header_dict in (redirected.headers, redirected.unredirected_hdrs):
+                for key in list(header_dict):
+                    if key.lower() == "authorization":
+                        del header_dict[key]
+        return redirected
+
+
+def _format_http_error(stage, exc):
+    parsed = urllib.parse.urlsplit(exc.geturl() or "")
+    host = parsed.netloc or "<unknown-host>"
+    body = ""
+    try:
+        raw = exc.read(512)
+    except OSError:
+        raw = b""
+    finally:
+        exc.close()
+    if raw:
+        snippet = " ".join(raw.decode("utf-8", errors="replace").split())[:300]
+        snippet = re.sub(r"(?i)(Bearer\s+)\S+", r"\1<redacted>", snippet)
+        body = f" body={snippet}"
+    return f"{stage} failed: host={host} status={exc.code} reason={exc.reason}{body}"
 
 
 def fetch(path, source, registry=False):
     if not path.exists():
+        opener = urllib.request.build_opener(_CrossOriginAuthStripRedirectHandler())
         headers = {}
         if registry:
             url = "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/debian:pull"
-            with urllib.request.urlopen(url) as response:
-                headers["Authorization"] = "Bearer " + json.load(response)["token"]
+            try:
+                with opener.open(url, timeout=25) as response:
+                    headers["Authorization"] = "Bearer " + json.load(response)["token"]
+            except urllib.error.HTTPError as exc:
+                raise RuntimeError(_format_http_error("debian-rootfs.fetch.token", exc)) from exc
         request = urllib.request.Request(source["url"], headers=headers)
         with tempfile.TemporaryDirectory(dir=path.parent) as work:
             staged = Path(work) / path.name
             for attempt in range(3):
                 try:
-                    with urllib.request.urlopen(request, timeout=25) as response, staged.open("wb") as output:
+                    with opener.open(request, timeout=25) as response, staged.open("wb") as output:
                         shutil.copyfileobj(response, output)
                     break
+                except urllib.error.HTTPError as exc:
+                    detail = _format_http_error("debian-rootfs.fetch.download", exc)
+                    if attempt == 2 or (400 <= exc.code < 500 and exc.code not in (408, 429)):
+                        raise RuntimeError(detail) from exc
                 except OSError:
                     if attempt == 2:
                         raise

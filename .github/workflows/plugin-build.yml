@@ -53,7 +53,7 @@ jobs:
           tar -xzf "$archive" -C kache-bin kache kache-engine
           echo "$RUNNER_TEMP/kache-bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter "@super-looi/runtime..." build
+      - run: pnpm --filter "@super-looi/nsh^..." run build
       - name: Test selected plugin
         run: |
           pnpm --filter @super-looi/nsh test:plugin-host
