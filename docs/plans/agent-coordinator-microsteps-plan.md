@@ -1,6 +1,6 @@
 # Agent 架构微步骤实施计划
 
-依据：[《查找 Agent 架构规划》](codex://threads/01a1c889-e4c7-7fb3-8a9d-688ccadb4dce) 中用户确认的主链，以及[社区架构记录](../voice-agent-community-architecture-research.md)中的职责划分。
+依据：已确认的主链方案与[社区架构记录](../voice-agent-community-architecture-research.md)中的职责划分。
 
 ```text
 用户 ⇄ 语音主 Agent ⇄ 唯一持久协调 Agent ⇄ 独立任务 Agent × N

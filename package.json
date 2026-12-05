@@ -14,7 +14,9 @@
     "mobile": "pnpm --filter @super-looi/nsh ios",
     "ios": "pnpm --filter @super-looi/nsh ios",
     "prepare": "husky",
-    "lint": "oxlint apps packages"
+    "lint": "oxlint apps packages scripts integrations/orca-plugin/src",
+    "check:guards": "node --import tsx scripts/check-repo-guards.mjs",
+    "check:arch": "node docs/arch/build-sources.mjs --check"
   },
   "devDependencies": {
     "husky": "9",

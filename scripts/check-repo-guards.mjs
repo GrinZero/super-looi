@@ -1,0 +1,294 @@
+#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const EXCLUDED_DOC_PREFIXES = [
+  ".agents/skills/nsh/references/",
+  ".agents/skills/nsh-design-guides/references/",
+  "data/ha-xiaomi-home/",
+];
+
+function gitFiles(args = []) {
+  const out = execFileSync("git", ["ls-files", "-z", ...args], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+  return out.split("\0").filter(Boolean);
+}
+
+function listFilesRecursive(dirRel, predicate) {
+  const results = [];
+  const rootAbs = path.join(ROOT, dirRel);
+  if (!fs.existsSync(rootAbs)) return results;
+  const stack = [rootAbs];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name === "target" || entry.name === ".git") {
+        continue;
+      }
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(abs);
+      else if (predicate(abs)) results.push(path.relative(ROOT, abs));
+    }
+  }
+  return results.sort();
+}
+
+function githubSlug(heading) {
+  return heading
+    .trim()
+    .toLowerCase()
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/[^\p{L}\p{N}_-]+/gu, "");
+}
+
+function collectHeadingSlugs(markdown) {
+  const slugs = new Set();
+  const counts = new Map();
+  let inFence = false;
+  for (const line of markdown.split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = line.match(/^#{1,6}\s+(.+?)\s*#*\s*$/);
+    if (!match) continue;
+    const base = githubSlug(match[1]);
+    if (!base) continue;
+    const seen = counts.get(base) ?? 0;
+    counts.set(base, seen + 1);
+    slugs.add(seen === 0 ? base : `${base}-${seen}`);
+  }
+  return slugs;
+}
+
+function stripFencedCode(markdown) {
+  const out = [];
+  let inFence = false;
+  for (const line of markdown.split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      out.push("");
+      continue;
+    }
+    out.push(inFence ? "" : line.replace(/`[^`\n]+`/g, ""));
+  }
+  return out.join("\n");
+}
+
+function checkDocLinks(errors) {
+  const mdFiles = gitFiles(["--", "*.md", "*.mdx"]).filter(
+    (rel) => !EXCLUDED_DOC_PREFIXES.some((prefix) => rel.startsWith(prefix)),
+  );
+  const linkRe = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+  const slugCache = new Map();
+
+  const getSlugs = (abs) => {
+    if (!slugCache.has(abs)) {
+      slugCache.set(abs, collectHeadingSlugs(fs.readFileSync(abs, "utf8")));
+    }
+    return slugCache.get(abs);
+  };
+
+  for (const rel of mdFiles) {
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs)) continue;
+    const body = stripFencedCode(fs.readFileSync(abs, "utf8"));
+    for (const match of body.matchAll(linkRe)) {
+      const rawTarget = match[1].replace(/^<|>$/g, "");
+      if (!rawTarget) continue;
+      if (/^(codex:\/\/|file:\/\/\/Users\/)/i.test(rawTarget)) {
+        errors.push(`[doc-links] ${rel}: non-portable local URI "${rawTarget}"`);
+        continue;
+      }
+      if (/^(https?:|mailto:|tel:|data:|#)/i.test(rawTarget) || rawTarget.startsWith("#")) {
+        if (rawTarget.startsWith("#")) {
+          const anchor = decodeURIComponent(rawTarget.slice(1));
+          if (!getSlugs(abs).has(anchor)) {
+            errors.push(`[doc-links] ${rel}: missing local heading anchor "${rawTarget}"`);
+          }
+        }
+        continue;
+      }
+      const [filePart, anchorPart] = rawTarget.split("#");
+      const targetAbs = path.resolve(path.dirname(abs), filePart);
+      if (!fs.existsSync(targetAbs)) {
+        errors.push(`[doc-links] ${rel}: broken relative link "${rawTarget}"`);
+        continue;
+      }
+      if (anchorPart && fs.statSync(targetAbs).isFile() && /\.(md|mdx)$/i.test(targetAbs)) {
+        const anchor = decodeURIComponent(anchorPart);
+        if (!getSlugs(targetAbs).has(anchor)) {
+          errors.push(`[doc-links] ${rel}: missing target anchor "${rawTarget}"`);
+        }
+      }
+    }
+  }
+}
+
+function checkToolchainHygiene(errors) {
+  const tracked = new Set(gitFiles());
+  for (const forbidden of ["package-lock.json", "yarn.lock", "bun.lock", "bun.lockb", ".env"]) {
+    if (tracked.has(forbidden)) {
+      errors.push(`[toolchain-hygiene] Forbidden tracked file in repo: ${forbidden}`);
+    }
+  }
+  const pkgLockFiles = [...tracked].filter((f) =>
+    /(^|\/)(package-lock\.json|yarn\.lock|bun\.lockb?)$/.test(f),
+  );
+  for (const lock of pkgLockFiles) {
+    errors.push(`[toolchain-hygiene] Non-pnpm lockfile tracked: ${lock}`);
+  }
+}
+
+function checkLandscapeOrientation(errors) {
+  const file = path.join(ROOT, "apps/nsh/native/plugins.json");
+  const config = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (config.orientation !== "landscape") {
+    errors.push(
+      `[landscape-orientation] apps/nsh/native/plugins.json orientation must be "landscape", got ${JSON.stringify(config.orientation)}`,
+    );
+  }
+}
+
+function checkNshSemanticTokens(errors) {
+  const uiFiles = [
+    ...listFilesRecursive("apps/nsh/ui", (f) => f.endsWith(".tsx")),
+    ...listFilesRecursive("apps/nsh/plugins", (f) => /\/ui\/.*\.tsx$/.test(f)),
+  ];
+  const hexLiteral = /(["'`])[^"'`]*#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b[^"'`]*\1/g;
+  const funcLiteral = /(["'`])[^"'`]*\b(?:rgba?|hsla?)\s*\([^"'`]*\1/g;
+
+  for (const rel of uiFiles) {
+    const lines = fs.readFileSync(path.join(ROOT, rel), "utf8").split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      if (line.includes("${")) return;
+      if (hexLiteral.test(line) || funcLiteral.test(line)) {
+        errors.push(
+          `[nsh-semantic-tokens] ${rel}:${idx + 1} contains hardcoded color literal; use theme.json tokens`,
+        );
+      }
+      hexLiteral.lastIndex = 0;
+      funcLiteral.lastIndex = 0;
+    });
+  }
+}
+
+function checkAppSelfContainedBoundary(errors) {
+  const sourceFiles = [
+    ...listFilesRecursive("apps/nsh/runtime", (f) => /\.(ts|tsx|mts)$/.test(f)),
+    ...listFilesRecursive("apps/nsh/plugins", (f) => /\.(ts|tsx|mts)$/.test(f)),
+    ...listFilesRecursive("apps/nsh/ui", (f) => /\.(ts|tsx|mts)$/.test(f)),
+    ...listFilesRecursive("packages", (f) => /\/src\/.*\.(ts|tsx|mts)$/.test(f)),
+  ];
+  const hostPathRe = /(["'`])(?:\/Users\/|\/opt\/homebrew\/|\/Applications\/)[^"'`]*\1/;
+
+  for (const rel of sourceFiles) {
+    const lines = fs.readFileSync(path.join(ROOT, rel), "utf8").split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      if (rel === "packages/looi-runtime/src/agent/governance/tool-approval.ts" && line.includes('"/opt/homebrew/bin/"')) {
+        return;
+      }
+      if (hostPathRe.test(line)) {
+        errors.push(
+          `[app-self-contained] ${rel}:${idx + 1} hardcodes host Mac path outside App sandbox`,
+        );
+      }
+    });
+  }
+}
+
+async function checkPluginManifestBoundary(errors) {
+  const pluginsRoot = path.join(ROOT, "apps/nsh/plugins");
+  const { validateNshPkgManifest } = await import(
+    pathToFileURL(path.join(ROOT, "apps/nsh/runtime/plugins/package-loader.ts")).href
+  );
+  const pluginDirs = fs
+    .readdirSync(pluginsRoot, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+
+  const builtinCorePlugins = [];
+  for (const dir of pluginDirs) {
+    const manifestPath = path.join(pluginsRoot, dir, "manifest.ts");
+    if (!fs.existsSync(manifestPath)) {
+      errors.push(`[plugin-boundary] apps/nsh/plugins/${dir} is missing manifest.ts`);
+      continue;
+    }
+    const mod = await import(pathToFileURL(manifestPath).href);
+    const manifest =
+      mod.default ??
+      Object.values(mod).find(
+        (v) => v && typeof v === "object" && "id" in v && "minHostApiVersion" in v,
+      );
+    if (!manifest) {
+      errors.push(`[plugin-boundary] apps/nsh/plugins/${dir}/manifest.ts exports no PluginManifest`);
+      continue;
+    }
+    try {
+      validateNshPkgManifest(manifest);
+    } catch (err) {
+      errors.push(
+        `[plugin-boundary] apps/nsh/plugins/${dir}/manifest.ts failed validateNshPkgManifest: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (manifest.id !== dir) {
+      errors.push(
+        `[plugin-boundary] apps/nsh/plugins/${dir}/manifest.ts id="${manifest.id}" does not match directory "${dir}"`,
+      );
+    }
+    if (manifest.builtinCore === true) {
+      builtinCorePlugins.push(dir);
+    } else {
+      if (!fs.existsSync(path.join(pluginsRoot, dir, "runtime/index.ts"))) {
+        errors.push(`[plugin-boundary] optional plugin "${dir}" missing runtime/index.ts`);
+      }
+      if (!fs.existsSync(path.join(pluginsRoot, dir, "ui/index.ts"))) {
+        errors.push(`[plugin-boundary] optional plugin "${dir}" missing ui/index.ts`);
+      }
+    }
+  }
+
+  if (
+    builtinCorePlugins.length !== 1 ||
+    builtinCorePlugins[0] !== "vision-person-tracker"
+  ) {
+    errors.push(
+      `[plugin-boundary] Only vision-person-tracker may set builtinCore: true; found: ${builtinCorePlugins.join(", ") || "none"}`,
+    );
+  }
+
+  const controllerPath = path.join(ROOT, "apps/nsh/runtime/plugins/controller.ts");
+  const controllerSrc = fs.readFileSync(controllerPath, "utf8");
+  for (const match of controllerSrc.matchAll(/from\s+["']\.\.\/\.\.\/plugins\/([^/"']+)/g)) {
+    if (match[1] !== "vision-person-tracker") {
+      errors.push(
+        `[plugin-boundary] apps/nsh/runtime/plugins/controller.ts statically imports optional plugin "${match[1]}"`,
+      );
+    }
+  }
+}
+
+const errors = [];
+checkDocLinks(errors);
+checkToolchainHygiene(errors);
+checkLandscapeOrientation(errors);
+checkNshSemanticTokens(errors);
+checkAppSelfContainedBoundary(errors);
+await checkPluginManifestBoundary(errors);
+
+if (errors.length > 0) {
+  console.error(`Repo guard check failed (${errors.length} issue(s)):`);
+  for (const err of errors) console.error(`  - ${err}`);
+  process.exit(1);
+}
+console.log("All repo guards passed (doc-links, toolchain-hygiene, landscape, tokens, app-boundary, plugin-boundary).");

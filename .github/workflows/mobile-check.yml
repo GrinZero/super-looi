@@ -10,9 +10,12 @@ on:
       - 'apps/nsh/**'
       - 'packages/**'
       - 'assets/**'
+      - 'docs/**'
+      - 'scripts/**'
       - 'package.json'
       - 'pnpm-*.yaml'
       - 'tsconfig*.json'
+      - '*.md'
   push:
     branches: [main]
     paths: *check-inputs
@@ -44,8 +47,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build workspace dependencies
         run: pnpm --filter '@super-looi/nsh^...' run build
-      - name: Lint
-        run: pnpm lint
+      - name: Lint and repository guards
+        run: |
+          pnpm lint
+          pnpm check:guards
+          pnpm check:arch
+      - name: Test workspace packages
+        run: |
+          pnpm --filter @super-looi/contracts --filter @super-looi/home-assistant --filter @super-looi/home-devices --filter @super-looi/looi-driver --filter @super-looi/runtime --filter @super-looi/orca-bridge-protocol --filter @super-looi/search run test
       - name: Check runtime TypeScript
         run: |
           pnpm --filter @super-looi/nsh build:probe
