@@ -17,6 +17,10 @@ import {
 import { coerceTraceContext, type TraceContext } from "@super-looi/runtime/telemetry";
 import { VoiceConversationWindow } from "../voice/conversation-window.js";
 import { TaskHistoryStore } from "./history.js";
+import {
+  MemoryDreamScheduler,
+  type MemoryDreamSettingsSnapshot,
+} from "./memory-dream.js";
 import { createMemoryTool } from "./memory-tool.js";
 import { personalMemoryContext } from "./memory.js";
 import { LlmModelManager } from "./models.js";
@@ -37,6 +41,7 @@ import type {
 export class AgentRuntime {
   readonly models: LlmModelManager;
   readonly history: TaskHistoryStore;
+  readonly memoryDream: MemoryDreamScheduler;
   private readonly voiceConversation = new VoiceConversationWindow();
   private executor?: PiAgentExecutor;
   private conversationId = `session_${randomUUID()}`;
@@ -84,6 +89,17 @@ export class AgentRuntime {
       isClosed: () => this.isClosed(),
     });
 
+    this.memoryDream = new MemoryDreamScheduler({
+      database: options.database,
+      stateDirectory: options.stateDirectory ?? "/home/agent",
+      getExecutor: () => this.executor,
+      isForegroundBusy: () => this.foregroundBusy,
+      isClosed: () => this.isClosed(),
+      defaultLanguage: () => this.lastDefaultLanguage,
+      redactSecrets: options.redactSecrets,
+      now: options.now,
+    });
+
     const raw = options.vault.get("model");
     if (raw) {
       const stored = JSON.parse(raw);
@@ -105,6 +121,7 @@ export class AgentRuntime {
         this.executor = this.createExecutor(envelope.active);
         queueMicrotask(() => {
           if (!this.isClosed()) {
+            this.memoryDream.armTimer();
             this.options.onExecutorReady?.();
           }
         });
@@ -127,7 +144,9 @@ export class AgentRuntime {
       isForegroundTask,
     });
     const tools = [...(this.options.additionalTools ?? []), ...(contribution?.tools ?? [])];
-    if (isForegroundTask) tools.push(createMemoryTool(this.options.stateDirectory ?? "/home/agent"));
+    if (isForegroundTask) {
+      tools.push(createMemoryTool(this.options.stateDirectory ?? "/home/agent", { now: this.options.now }));
+    }
     const definitions = [...configuredTaskTools(this.options.workspaceRoot ?? "/workspace"), ...tools.map(describeTool)];
     return { source: "configured" as const, tools: [...new Map(definitions.map(tool => [tool.name, tool])).values()] };
   }
@@ -155,6 +174,19 @@ export class AgentRuntime {
 
   defaultApprovalMode(): "ask" | "local_auto" | "yolo" {
     return this.globalApprovalMode;
+  }
+
+  memoryDreamSettings(): MemoryDreamSettingsSnapshot {
+    return this.memoryDream.settings();
+  }
+
+  setMemoryDreamEnabled(
+    enabled: boolean,
+    action: UserActionRef,
+  ): MemoryDreamSettingsSnapshot {
+    if (this.isClosed()) throw new Error("@looi:runtimeRuntimeClosed");
+    this.options.assertUiAction(action);
+    return this.memoryDream.setEnabled(enabled);
   }
 
   setDefaultApprovalMode(mode: "ask" | "local_auto" | "yolo"): void {
@@ -306,11 +338,16 @@ export class AgentRuntime {
         ? { beforeToolCall: this.options.beforeToolCall }
         : {}),
       assembleTurnContext: async (turn) => {
+        if (turn.taskId === this.memoryDream.activeTaskId()) {
+          return {
+            contextText: personalMemoryContext(stateDirectory, { now: this.options.now }),
+          };
+        }
         const assembled = await this.options.assembleTurnContext?.(turn);
         if (turn.taskId !== this.memoryTaskId) {
           return assembled;
         }
-        const memory = personalMemoryContext(stateDirectory);
+        const memory = personalMemoryContext(stateDirectory, { now: this.options.now });
         return {
           ...assembled,
           contextText: [assembled?.contextText, memory].filter(Boolean).join("\n\n"),
@@ -324,6 +361,7 @@ export class AgentRuntime {
 
   private async closeExecutorForRebuild(): Promise<void> {
     await this.options.beforeExecutorClose?.().catch(() => {});
+    await this.memoryDream.cancelActiveRun().catch(() => {});
     for (const bgTaskId of this.activePluginTaskIds) {
       await this.executor?.cancel(bgTaskId).catch(() => {});
     }
@@ -334,6 +372,7 @@ export class AgentRuntime {
   private setExecutorFromSelection(selection: ActiveLlmSelection): void {
     this.executor = this.createExecutor(selection);
     if (!this.isClosed()) {
+      this.memoryDream.armTimer();
       this.options.onExecutorReady?.();
     }
   }
@@ -365,6 +404,9 @@ export class AgentRuntime {
       if (!this.executor) {
         throw new Error("@looi:runtimeConfigureAChatModelInConnectionsFirst");
       }
+      if (options.mode !== "voice") {
+        await this.memoryDream.cancelActiveRun();
+      }
       if (!this.conversationPersisted && this.options.vault.get("model")) {
         this.models.store.updateEnvelope((draft) => {
           draft.conversationId = this.conversationId;
@@ -380,7 +422,15 @@ export class AgentRuntime {
       const result = await this.executor.run(text, {
         taskId,
         lane: "foreground",
-        ...(this.memoryTaskId ? { extraTools: [createMemoryTool(this.options.stateDirectory ?? "/home/agent")] } : {}),
+        ...(this.memoryTaskId
+          ? {
+              extraTools: [
+                createMemoryTool(this.options.stateDirectory ?? "/home/agent", {
+                  now: this.options.now,
+                }),
+              ],
+            }
+          : {}),
         sessionId,
         mode: options.mode,
         approvalMode: options.approvalMode,
@@ -812,6 +862,7 @@ export class AgentRuntime {
     const waiters = this.mutationWaiters.splice(0);
     for (const wake of waiters) wake();
     this.models.cancelOAuth();
+    await this.memoryDream.close().catch(() => {});
     for (const bgTaskId of this.activePluginTaskIds) {
       void this.executor?.cancel(bgTaskId).catch(() => {});
     }

@@ -585,12 +585,14 @@ test("AgentRuntime supports plugin session reuse, multimodal images, global appr
 });
 
 test("foreground text writes a topic and index, then recalls the index in a new conversation", async (t) => {
-  const { agent, action, stateDirectory } = setupStandaloneAgent(t);
+  const fixedNow = () => new Date(2026, 11, 5, 13, 0, 0);
+  const { agent, action, stateDirectory } = setupStandaloneAgent(t, { now: fixedNow });
   await agent.models.configureLegacy({
     baseUrl: "https://mock-agent.local/v1", model: "mock-gpt", apiKey: "sk-mock",
   });
   const directory = path.join(stateDirectory, "memory");
-  const entry = "- [Morning reminders](preferences/morning.md) — scheduling";
+  const entry = "[Morning reminders](preferences/morning.md) — scheduling";
+  const expectedLine = `2026-12-05 ${entry}`;
   const writes = [
     { command: "create", path: "preferences/morning.md", file_text: "After 9 am." },
     { command: "insert", path: "memory.md", insert_line: 0, insert_text: entry },
@@ -610,31 +612,40 @@ test("foreground text writes a topic and index, then recalls the index in a new 
     }, "[DONE]"]);
   });
   await agent.run("Remember my preference", action(), () => {}, { approvalMode: "yolo" });
-  assert.equal(fs.readFileSync(path.join(directory, "memory.md"), "utf8"), entry);
-  assert.equal(fs.readFileSync(path.join(directory, "preferences/morning.md"), "utf8"), "After 9 am.");
+  const indexText = fs.readFileSync(path.join(directory, "memory.md"), "utf8");
+  assert.match(indexText, /^---\nupdated: 2026-12-05\n---\n/);
+  assert.ok(indexText.includes(directory));
+  assert.ok(indexText.includes(expectedLine));
+  assert.equal(
+    fs.readFileSync(path.join(directory, "preferences/morning.md"), "utf8"),
+    "---\ncreated: 2026-12-05\nupdated: 2026-12-05\n---\nAfter 9 am.\n",
+  );
   agent.newConversation(action());
   await agent.run("Plan my morning", action(), () => {});
-  assert.ok(requests.at(-1)?.includes(entry));
+  assert.ok(requests.at(-1)?.includes(expectedLine));
   assert.ok(!requests.at(-1)?.includes("After 9 am."));
   await agent.runPluginBackgroundTask("feishu", "Hello");
-  assert.ok(!requests.at(-1)?.includes(entry));
+  assert.ok(!requests.at(-1)?.includes(expectedLine));
 });
 
 test("memory edits require a unique match and preserve filesystem failures", async (t) => {
   const { createMemoryTool } = await import("../runtime/agent/memory-tool.js");
   const { stateDirectory } = setupStandaloneAgent(t);
-  const tool = createMemoryTool(stateDirectory);
+  const tool = createMemoryTool(stateDirectory, { now: () => new Date(2026, 11, 5, 13, 0, 0) });
   const run = (input: Parameters<typeof tool.execute>[1]) => tool.execute("memory-test", input);
-  const path = "偏好/提醒.md";
-  await run({ command: "create", path, file_text: "九点，九点" });
-  const duplicate = await run({ command: "str_replace", path, old_str: "九点", new_str: "十点" });
+  const topicPath = "偏好/提醒.md";
+  await run({ command: "create", path: topicPath, file_text: "九点，九点" });
+  const duplicate = await run({ command: "str_replace", path: topicPath, old_str: "九点", new_str: "十点" });
   assert.equal(duplicate.isError, true);
   assert.equal(duplicate.details.failure.code, "EINVAL");
-  await run({ command: "str_replace", path, old_str: "九点，九点", new_str: "十点" });
-  assert.deepEqual((await run({ command: "view", path })).content, [{ type: "text", text: "十点" }]);
+  await run({ command: "str_replace", path: topicPath, old_str: "九点，九点", new_str: "十点" });
+  assert.deepEqual((await run({ command: "view", path: topicPath })).content, [{
+    type: "text",
+    text: "---\ncreated: 2026-12-05\nupdated: 2026-12-05\n---\n十点\n",
+  }]);
   assert.deepEqual((await run({ command: "view", path: "." })).content, [{ type: "text", text: "偏好/" }]);
-  await run({ command: "delete", path });
-  const missing = await run({ command: "view", path });
+  await run({ command: "delete", path: topicPath });
+  const missing = await run({ command: "view", path: topicPath });
   assert.equal(missing.isError, true);
   assert.equal(missing.details.failure.stage, "agent.memory.view");
   assert.equal(missing.details.failure.code, "ENOENT");
