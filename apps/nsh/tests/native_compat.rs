@@ -49,7 +49,7 @@ fn real_app_task_and_home_panels() -> Result<(), String> {
     app.wait_for_within("Send", Duration::from_secs(5))?;
     app.press("compose")?;
     app.press("connection-settings")?;
-    app.wait_for_within("OpenAI / ChatGPT", Duration::from_secs(5))?;
+    app.wait_for_within("Role Slots", Duration::from_secs(5))?;
     app.press("model-tab-voice")?;
     app.wait_for_within("Voice service", Duration::from_secs(5))?;
     app.press("nav-settings")?;

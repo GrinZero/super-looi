@@ -2,7 +2,7 @@ import { MINIMAX_TTS_VOICES } from "../minimax-voices.js";
 import { Buffer } from "node:buffer";
 import type { Vault } from "../../vault.js";
 
-const VOICE_TTS_BASE_URLS: Readonly<Record<string, string>> = {
+export const VOICE_TTS_BASE_URLS: Readonly<Record<string, string>> = {
   openai: "https://api.openai.com/v1",
   "minimax-cn": "https://api.minimaxi.com/anthropic",
   minimax: "https://api.minimax.io/anthropic",

@@ -202,20 +202,22 @@ export function ModelTiersPanel(props: {
               {tierTitle(tier)}
             </Text>
           </View>
+        </View>
+        <View class="flex-row items-center justify-between gap-1.5">
+          <Text
+            class={binding() ? "text-muted-foreground text-xs font-mono flex-1 min-w-0" : "text-muted-foreground text-xs flex-1 min-w-0"}
+            style={{ numberOfLines: 1 }}
+          >
+            {binding()
+              ? formatBindingSummary(binding())
+              : tier !== "main" && policy().escalateToMain
+                ? t("tierInheritedFallback")
+                : t("tierUnbound")}
+          </Text>
           <If when={unavailable()}>
             <ModelStatusBadge tone="warning" label={t("tierProviderUnavailableTag")} />
           </If>
         </View>
-        <Text
-          class={binding() ? "text-muted-foreground text-xs font-mono" : "text-muted-foreground text-xs"}
-          style={{ numberOfLines: 1 }}
-        >
-          {binding()
-            ? formatBindingSummary(binding())
-            : tier !== "main" && policy().escalateToMain
-              ? t("tierInheritedFallback")
-              : t("tierUnbound")}
-        </Text>
       </Button>
     );
   };
@@ -393,7 +395,7 @@ export function ModelTiersPanel(props: {
         }
       >
         <View class="flex-1 flex-row min-h-0 min-w-0 border-t border-border">
-          <View class="w-60 shrink-0 bg-background border-r border-border min-h-0">
+          <View class="w-64 shrink-0 bg-background border-r border-border min-h-0">
             <Scroll
               class="flex-1 min-h-0"
               scrollbar={false}

@@ -228,8 +228,8 @@ export function PluginsSpaceView(props: {
   const selectedCategory = signal<"all" | PluginCategory>("all");
 
   effect(() => {
-    if (props.store.activeSpace() === "plugins") {
-      const requested = props.store.consumeRequestedPluginCategory();
+    if (props.store.activeSpace?.() === "plugins") {
+      const requested = props.store.consumeRequestedPluginCategory?.();
       if (requested) selectedCategory.set(requested);
     }
   });

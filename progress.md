@@ -18,8 +18,8 @@
   - [x] Step 2：实现 `ModelTiersPanel.tsx`、`ModelProviderConnectionPanel.tsx`、`TaskModelUsageCard.tsx`，重构 `ModelsSpaceView.tsx`、守护 `OpenAiSetupGuide.tsx`/`ManagementShell.tsx`、更新 `PluginsSpaceView.tsx`/`PluginsContextBar.tsx`、`MorphableStage.tsx`/`App.tsx` 与 `TaskTrace*`。
   - [x] Step 3：同步更新 `docs/arch/architecture.js` 并重新生成 `docs/arch/sources.js`。
 - [ ] Phase 5 — 打包验签、全量测试、双主题横屏截图与独立审查交付
-  - [ ] Step 1：完成 5 个 Provider 插件 `package:plugin` 打包与 `nsh verify` 验签，补全并跑通 `agent-runtime.node.ts` 与 `provider-plugins.node.ts`。
-  - [ ] Step 2：编写并运行横屏 `ModelsTieredSpace.test.tsx`，采集浅/深色真实界面截图并逐张视觉核验。
+  - [x] Step 1：完成 5 个 Provider 插件 `package:plugin` 打包与 `nsh verify` 验签，补全并跑通 `agent-runtime.node.ts` 与 `provider-plugins.node.ts`。
+  - [x] Step 2：编写并运行横屏 `ModelsTieredSpace.test.tsx`，采集浅/深色真实界面截图并逐张视觉核验。
   - [ ] Step 3：跑通全量 `lint`、`typecheck`、核心与 NSH（含 Rust 无头 UI）测试，派独立只读子代理完成代码审查并修复问题，推送分支创建 PR 并等待 CI 绿色通过。
 
 ## Codex Cloud 续聊升级与带状态机的任务清单（2026-12-05）

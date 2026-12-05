@@ -185,7 +185,7 @@ export function PluginsContextBar(props: {
   };
   const locale = () => props.store.effectiveLocale();
   const confirmIfAffectsTiers = async (id: string, isUninstall: boolean): Promise<boolean> => {
-    const affected = props.store.affectedTiersForPlugin(id);
+    const affected = props.store.affectedTiersForPlugin?.(id) ?? [];
     if (!affected.length) return true;
     const result = await AlertDialog.show({
       title: t("pluginTierImpactTitle"),

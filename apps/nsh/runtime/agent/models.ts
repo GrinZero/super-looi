@@ -104,6 +104,7 @@ export class LlmModelManager {
   }
 
   dispose(): void {
+    this.cancelOAuth();
     this.catalogUnsubscribe();
     this.catalogListeners.clear();
   }

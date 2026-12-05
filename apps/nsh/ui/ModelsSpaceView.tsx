@@ -97,13 +97,15 @@ export function ModelsSpaceView(props: {
               {t("installedProvidersCount", { count: installedVendorCount() })}
             </Text>
           </If>
-          <ActionButton
-            label={t("installProviderPlugin")}
-            testID="install-provider-plugin-header-btn"
-            kind="quiet"
-            compact={true}
-            onPress={() => props.store.openPluginsCategory("model_providers")}
-          />
+          <If when={subTab() === "tiers"}>
+            <ActionButton
+              label={t("installProviderPlugin")}
+              testID="install-provider-plugin-header-btn"
+              kind="quiet"
+              compact={true}
+              onPress={() => props.store.openPluginsCategory("model_providers")}
+            />
+          </If>
         </View>
       </View>
 

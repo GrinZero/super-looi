@@ -26,28 +26,24 @@ function parseCallbackUrl(
   try {
     url = new URL(rawInput.trim());
   } catch {
-    throw new Error("Paste the full callback URL from the browser");
+    throw new Error("@looi:runtimePasteFullChatgptCallbackUrl");
   }
   const expected = new URL(REDIRECT_URI);
   if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
-    throw new Error(`The pasted callback URL must start with ${REDIRECT_URI}`);
+    throw new Error("@looi:runtimePasteFullChatgptCallbackUrl");
   }
   const oauthError = url.searchParams.get("error");
   if (oauthError) {
     throw new Error(`ChatGPT authorization failed: ${oauthError}`);
   }
   const code = url.searchParams.get("code");
-  if (!code) throw new Error("Missing authorization code");
   const state = url.searchParams.get("state");
-  if (!state) throw new Error("Missing OAuth state");
-  if (expectedState && state !== expectedState) {
-    throw new Error("OAuth state mismatch");
-  }
   const clientId = url.searchParams.get("client_id")?.trim();
-  if (!clientId) {
-    throw new Error(
-      "OpenAI OAuth callback did not contain an issued client ID",
-    );
+  if (!code || !state || !clientId) {
+    throw new Error("@looi:runtimePasteFullChatgptCallbackUrl");
+  }
+  if (expectedState && state !== expectedState) {
+    throw new Error("@looi:runtimeChatgptCallbackDoesNotMatchSignin");
   }
   return { code, clientId };
 }
@@ -56,12 +52,8 @@ export function validateOpenAiManualCallback(
   raw: string,
   expectedState?: string,
 ): boolean {
-  try {
-    parseCallbackUrl(raw, expectedState);
-    return true;
-  } catch {
-    return false;
-  }
+  parseCallbackUrl(raw, expectedState);
+  return true;
 }
 
 async function requestToken(

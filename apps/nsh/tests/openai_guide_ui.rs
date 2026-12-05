@@ -7,9 +7,10 @@ fn open_app(
     data_dir: &Path,
     storage: Arc<MemoryStorage>,
     locale: &str,
+    entry: &str,
 ) -> Result<Headless, String> {
     let sets = vec![nsh_base::registry(), nsh_app_nsh::registry()];
-    let bundle = compile_tsx(Path::new(env!("CARGO_MANIFEST_DIR")).join("App.tsx"), &sets)?;
+    let bundle = compile_tsx(Path::new(env!("CARGO_MANIFEST_DIR")).join(entry), &sets)?;
     let mut config =
         EngineConfig::new(bundle.with_app_id(Some("com.superlooi.openai-guide-ui-test")));
     config.ui_sets = sets;
@@ -24,14 +25,36 @@ fn open_app(
 }
 
 #[test]
+fn clean_install_hides_openai_setup_guide_without_plugin() -> Result<(), String> {
+    let data = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut app = open_app(data.path(), MemoryStorage::new([]), "zh-CN", "App.tsx")?;
+    app.set_viewport(size(Points(844.0), Points(390.0)))?;
+    app.press("connection-settings")?;
+    app.wait_for("tier-slot-main")?;
+    assert!(!app.shows("open-openai-guide-btn"));
+    assert!(!app.shows("models-openai-guide-btn"));
+    Ok(())
+}
+
+#[test]
 fn openai_setup_guide_walks_through_oauth_and_api_key_steps_in_landscape() -> Result<(), String> {
     for reduced in [false, true] {
         let data = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let mut app = open_app(data.path(), MemoryStorage::new([]), "zh-CN")?;
+        let sets = vec![nsh_base::registry(), nsh_app_nsh::registry()];
+        let bundle = compile_tsx(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("ModelsTieredProbe.tsx"),
+            &sets,
+        )?;
+        let mut config =
+            EngineConfig::new(bundle.with_app_id(Some("com.superlooi.openai-guide-ui-test")));
+        config.ui_sets = sets;
+        config.data_dir = Some(data.path().to_owned());
+        config.storage = Some(MemoryStorage::new([]));
+        config.environment.locale = Locale::parse("zh-CN").ok_or("Invalid test locale")?;
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
         app.set_viewport(size(Points(844.0), Points(390.0)))?;
         app.set_environment("reduce motion", |env| env.reduce_motion = reduced)?;
 
-        app.press("connection-settings")?;
         app.wait_for("open-openai-guide-btn")?;
         app.wait_for("models-openai-guide-btn")?;
 

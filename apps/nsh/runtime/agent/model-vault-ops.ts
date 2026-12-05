@@ -12,7 +12,11 @@ import {
   type TierModelBinding,
 } from "@super-looi/runtime/agent/tiered-models";
 import { fetchOnlineModels, type OnlineModel } from "../model-list.js";
-import { applyClearTierModel, applySetTierModel } from "./model-tiers.js";
+import {
+  applyClearTierModel,
+  applySetTierFallbackPolicy,
+  applySetTierModel,
+} from "./model-tiers.js";
 import { validateCustomEndpoint } from "./model-validation.js";
 import type { LlmModelStreamConfig } from "./types.js";
 
@@ -129,31 +133,39 @@ export function applyLegacyConfigMutation(
   input: { baseUrl: string; model: string; apiKey: string; conversationId: string },
   catalog: ModelProviderCatalogRegistry,
 ): ModelVaultEnvelope {
-  const legacyBinding: TierModelBinding = {
-    providerId: "custom",
-    modelId: input.model,
-    authType: "api_key",
-  };
-  let nextDraft: ModelVaultEnvelope = {
-    ...draft,
-    conversationId: input.conversationId,
-    custom: {
-      api: draft.custom?.api ?? "openai-completions",
-      baseUrl: input.baseUrl,
-      modelId: input.model,
-    },
-    credentials: {
-      ...draft.credentials,
+  const withMain = applySetTierModel(
+    {
+      ...draft,
+      conversationId: input.conversationId,
       custom: {
-        type: "api_key",
-        key: input.apiKey,
+        api: draft.custom?.api ?? "openai-completions",
+        baseUrl: input.baseUrl,
+        modelId: input.model,
+      },
+      credentials: {
+        ...draft.credentials,
+        custom: {
+          type: "api_key",
+          key: input.apiKey,
+        },
       },
     },
-  };
-  for (const tier of AGENT_MODEL_TIERS) {
-    nextDraft = applySetTierModel(nextDraft, tier, legacyBinding, catalog);
-  }
-  return nextDraft;
+    "main",
+    {
+      providerId: "custom",
+      modelId: input.model,
+      authType: "api_key",
+    },
+    catalog,
+  );
+  const withSubPolicy = applySetTierFallbackPolicy(withMain, "subagent", {
+    candidates: [],
+    escalateToMain: true,
+  });
+  return applySetTierFallbackPolicy(withSubPolicy, "small", {
+    candidates: [],
+    escalateToMain: true,
+  });
 }
 
 /**

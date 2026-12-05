@@ -79,10 +79,10 @@ export function TaskModelUsageCard(props: { usage?: TaskModelUsageSummary }) {
     <If when={Boolean(usage()?.totalCalls && activeTiers().length > 0)}>
       <View
         testID="task-model-usage-card"
-        class="gap-2.5 border-t border-border pt-3 min-w-0"
+        class="gap-1.5 border-t border-border pt-2.5 min-w-0"
       >
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-foreground text-sm font-semibold" role="header">
+          <Text class="text-foreground text-xs font-semibold" role="header">
             {t("taskUsageCardTitle")}
           </Text>
           <Text
@@ -93,15 +93,15 @@ export function TaskModelUsageCard(props: { usage?: TaskModelUsageSummary }) {
           </Text>
         </View>
 
-        <View class="gap-2">
+        <View class="gap-1.5">
           <Each of={activeTiers()} key={(row) => row.tier}>
             {(row) => (
               <View
                 testID={`task-usage-tier-${row().tier}`}
-                class="rounded-xl border border-border bg-muted px-3 py-2 gap-1"
+                class="rounded-xl border border-border bg-muted px-2.5 py-1.5 gap-0.5"
               >
                 <View class="flex-row items-center justify-between gap-2">
-                  <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                  <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
                     <View class="px-1.5 py-0.5 rounded-md bg-card border border-border shrink-0">
                       <Text class="text-foreground text-xs font-semibold">
                         {tierBadgeLabel(row().tier)}
@@ -127,7 +127,7 @@ export function TaskModelUsageCard(props: { usage?: TaskModelUsageSummary }) {
 
                 <Text
                   class={row().reportedCalls === 0 ? "text-muted-foreground text-xs" : "text-foreground text-xs"}
-                  style={{ fontVariant: ["tabular-nums"] }}
+                  style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
                 >
                   {formatTierTokenText(row())}
                 </Text>

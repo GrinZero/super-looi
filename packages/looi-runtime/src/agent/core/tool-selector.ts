@@ -111,6 +111,10 @@ export async function selectToolsWithSmallModel(
   if (!plan || plan.candidates.length === 0) {
     return { selectedToolNames: null, skippedReason: "small_tier_not_configured" };
   }
+  // Skip pre-turn tool selection if no dedicated small model or explicit fallback exists.
+  if (plan.candidates.every((c) => c.routingSource === "explicit-escalation")) {
+    return { selectedToolNames: null, skippedReason: "small_tier_not_dedicated" };
+  }
 
   const validNames = new Set(input.tools.map((t) => t.name));
   const catalogLines = input.tools
