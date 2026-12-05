@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   buildHomeDashboardModel,
@@ -22,6 +22,10 @@ import {
 } from "../src/index.js";
 
 const storageDir = resolve(import.meta.dirname, "../../../data/home-assistant/.storage");
+const hasRealHomeSnapshot =
+  existsSync(resolve(storageDir, "core.area_registry")) &&
+  existsSync(resolve(storageDir, "core.device_registry")) &&
+  existsSync(resolve(storageDir, "core.entity_registry"));
 
 function loadRealHomeSnapshotRecords(): RawHomeEntityRecord[] {
   const areasRaw = JSON.parse(readFileSync(resolve(storageDir, "core.area_registry"), "utf8"));
@@ -122,7 +126,10 @@ function loadRealHomeSnapshotRecords(): RawHomeEntityRecord[] {
 }
 
 describe("@super-looi/home-devices: Real Home Snapshot ('源心锁的家') & Bento Layout", () => {
-  it("aggregates 600+ raw entities from '源心锁的家' into 45 clean physical appliances across 4 normalized rooms", () => {
+  it(
+    "aggregates 600+ raw entities from '源心锁的家' into 45 clean physical appliances across 4 normalized rooms",
+    { skip: !hasRealHomeSnapshot ? "local data/home-assistant/.storage snapshot not present" : false },
+    () => {
     const rawRecords = loadRealHomeSnapshotRecords();
     assert.ok(rawRecords.length > 350, `Expected >350 active entities, got ${rawRecords.length}`);
 
@@ -791,9 +798,9 @@ describe("@super-looi/home-devices: Real Home Snapshot ('源心锁的家') & Ben
     assert.equal(acView1x1.header.subtitle, "制冷 · 22.5°C");
     assert.equal(acView1x1.climateBody, undefined);
 
-    // 5. Global Invariant Check across all 45 real-home appliances + simulation appliances across all 4 spans
+    // 5. Global Invariant Check across all 45 real-home appliances (when present) + simulation appliances across all 4 spans
     const allDashboards = [
-      buildHomeDashboardModel(loadRealHomeSnapshotRecords()),
+      ...(hasRealHomeSnapshot ? [buildHomeDashboardModel(loadRealHomeSnapshotRecords())] : []),
       buildHomeDashboardModel(createSimulationRawRecords()),
     ];
     const spans: TileSpan[] = ["1x1", "2x1", "1x2", "2x2"];
