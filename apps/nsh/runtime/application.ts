@@ -13,6 +13,7 @@ import { AgentRuntime } from "./agent.js";
 import { BodyRuntime } from "./body.js";
 import { deviceControlInstructions } from "./device-control-instructions.js";
 import { HomeController } from "./home-controller.js";
+import { MobileManagementFacade, createManagementCapability } from "./management.js";
 import { PluginController } from "./plugins/controller.js";
 import { uint8ArrayToBase64 } from "./plugins/embodied-drivers.js";
 import { toPluginTraceContext } from "./plugins/telemetry.js";
@@ -60,6 +61,7 @@ export class MobileRuntime {
   readonly home: HomeController;
   readonly body: BodyRuntime;
   readonly plugins: PluginController;
+  readonly management: MobileManagementFacade;
   readonly decision: DecisionModels;
   readonly github: GitHubCredentials;
   private readonly workItemStore: WorkItemStore;
@@ -131,6 +133,8 @@ export class MobileRuntime {
         tracer: this.tracer,
         traceContext: () => this.agent?.activeForegroundTraceContext("plugin"),
         connectWebSocket: options?.connect,
+        createManagementCapability: (manifest, scope) =>
+          createManagementCapability(manifest, scope, () => this.management),
         preparePluginUi: options?.preparePluginUi,
         developmentPackages: options?.developmentPackages,
         isQuietHoursNow: () => this.schedule?.isQuietHoursNow() ?? false,
@@ -282,6 +286,13 @@ export class MobileRuntime {
           this.schedule.observeForegroundTurn(input),
         onForegroundTurnFinished: (taskId) =>
           this.schedule.clearMutatedTask(taskId),
+      });
+
+      this.management = new MobileManagementFacade({
+        agent: this.agent,
+        schedule: this.schedule,
+        isClosed: () => this.closed,
+        redactSecrets: (text) => this.redactSecrets(text),
       });
     } catch (error) {
       this.storage.close();

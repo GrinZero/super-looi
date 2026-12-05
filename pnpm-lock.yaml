@@ -59,6 +59,9 @@ importers:
       '@super-looi/looi-driver':
         specifier: workspace:*
         version: link:../../packages/looi-driver
+      '@super-looi/orca-bridge-protocol':
+        specifier: workspace:*
+        version: link:../../packages/orca-bridge-protocol
       '@super-looi/runtime':
         specifier: workspace:*
         version: link:../../packages/looi-runtime
@@ -218,6 +221,18 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      tsx:
+        specifier: ^4.19.3
+        version: 4.23.15
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+
+  packages/orca-bridge-protocol:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.13.0
+        version: 22.20.5
       tsx:
         specifier: ^4.19.3
         version: 4.23.15

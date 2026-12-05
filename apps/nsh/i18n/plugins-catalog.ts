@@ -1,3 +1,5 @@
+import { orcaBridgeEn, orcaBridgeZh } from "./orca-bridge-catalog";
+
 export const pluginsZh = {
   pluginNotInstalled: "未安装",
   pluginInstallPackage: "安装",
@@ -389,7 +391,8 @@ export const pluginsZh = {
   "mailAttachmentsLabel": "附件",
   "mailFromPrefix": "发件人：",
   "mailToPrefix": "收件人：",
-  "mailDatePrefix": "时间："
+  "mailDatePrefix": "时间：",
+  ...orcaBridgeZh,
 } as const;
 export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   pluginNotInstalled: "Not installed",
@@ -782,5 +785,6 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   "mailAttachmentsLabel": "Attachments",
   "mailFromPrefix": "From: ",
   "mailToPrefix": "To: ",
-  "mailDatePrefix": "Date: "
+  "mailDatePrefix": "Date: ",
+  ...orcaBridgeEn,
 };

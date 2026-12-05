@@ -16,6 +16,7 @@ import type {
   BodySensorPacket,
   NativeDeviceMotionSample,
 } from "./shared-types.js";
+export { type PluginManagementCapability } from "./management-contracts.js";
 import type {
   PluginTelemetryCapability,
   PluginTraceContext,
@@ -85,6 +86,7 @@ import {
   type PluginStagePresentation,
   type PluginVoiceTool,
   type PluginWebSocketConnection,
+  type RemoteManagementOrigin,
   type ResumableStageView,
   type StageDrawerDetent,
   type SystemCalendarAttendee,
@@ -129,6 +131,7 @@ export {
   type PluginStagePresentation,
   type PluginVoiceTool,
   type PluginWebSocketConnection,
+  type RemoteManagementOrigin,
   type ResumableStageView,
   type StageDrawerDetent,
   type SystemCalendarAttendee,
@@ -465,6 +468,7 @@ export interface PluginContext<TState = Record<string, unknown>> {
   readonly network?: PluginNetworkCapability;
   readonly ai?: PluginAiCapability;
   readonly stage?: PluginStageCapability;
+  readonly management?: import("./management-contracts.js").PluginManagementCapability;
   readonly telemetry: PluginTelemetryCapability;
 }
 

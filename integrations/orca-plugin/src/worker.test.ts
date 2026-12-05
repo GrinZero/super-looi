@@ -1,0 +1,256 @@
+import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from "orca/testing";
+import {
+  decodePairingCode,
+  openFrame,
+  sealFrame,
+  type AuthErrorFrame,
+  type BridgeResponseEnvelope,
+  type EncryptedWireFrame,
+  type PairAckPayload,
+} from "./generated/protocol.js";
+import { renderQrPngDataUrl } from "./qr.js";
+import * as main from "./worker.js";
+import { __getActiveWorkbenchServerInfo, __setWorkerTestHooks } from "./worker.js";
+
+let worker: TestWorker | undefined;
+const openSockets: WebSocket[] = [];
+
+afterEach(async () => {
+  for (const ws of openSockets.splice(0)) {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+  }
+  __setWorkerTestHooks({});
+  if (worker) {
+    await worker.deactivate();
+    worker = undefined;
+  }
+});
+
+async function connectWs(url: string): Promise<{ ws: WebSocket; nextJson: () => Promise<unknown> }> {
+  const queue: unknown[] = [];
+  let waiter: ((v: unknown) => void) | undefined;
+  const ws = new WebSocket(url);
+  openSockets.push(ws);
+  ws.addEventListener("message", (evt) => {
+    const data = JSON.parse(String(evt.data));
+    if (waiter) {
+      const resolve = waiter;
+      waiter = undefined;
+      resolve(data);
+    } else {
+      queue.push(data);
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener("open", () => resolve(), { once: true });
+    ws.addEventListener("error", (e) => reject(new Error(`WS error: ${String(e)}`)), { once: true });
+  });
+  return {
+    ws,
+    nextJson: () =>
+      queue.length > 0
+        ? Promise.resolve(queue.shift())
+        : new Promise((resolve) => {
+            waiter = resolve;
+          }),
+  };
+}
+
+test("renderQrPngDataUrl produces a valid PNG data URI", () => {
+  const url = renderQrPngDataUrl("looi-orca://pair/v1/sample-payload-12345");
+  assert.ok(url.startsWith("data:image/png;base64,"));
+  const bytes = Buffer.from(url.slice("data:image/png;base64,".length), "base64");
+  assert.deepEqual([...bytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+});
+
+test("worker handles WebSocket pairing, AES-GCM L1/L2 execution, policy denies, and offline_backgrounded", async () => {
+  const cliCalls: string[][] = [];
+  __setWorkerTestHooks({
+    cliRunner: async (args) => {
+      cliCalls.push([...args]);
+      return { stdout: JSON.stringify({ ok: true, result: { app: { running: true } } }), stderr: "" };
+    },
+  });
+
+  const host = mockHost({
+    settings: { port: 0, bindHost: "127.0.0.1", allowRemoteControl: true, pairingTtlSeconds: 300 },
+    results: {
+      "workspace.list": {
+        workspaces: [{ id: "ws-1", kind: "worktree", name: "feat-49", path: "/repo", branch: "feat/49", hostId: "local" }],
+        truncated: false,
+      },
+      "workspace.open": { opened: true },
+      "workspace.readContext": { workspaceId: "ws-1", branch: "feat/49", displayName: "feat-49", terminals: [] },
+      "agents.list": { agents: [] },
+      "notifications.show": { delivered: true },
+    },
+  });
+
+  worker = await mountWorker(main, { host });
+  const pairingSnap = await worker.request("bridge.startPairing", {});
+  assert.equal(pairingSnap.status, "waiting");
+  assert.ok(pairingSnap.pairing?.code);
+  const payload = decodePairingCode(pairingSnap.pairing!.code);
+
+  const client = await connectWs(`ws://127.0.0.1:${pairingSnap.listeningPort}`);
+  const pairHello = await sealFrame(
+    payload.initialKeyB64,
+    { phase: "pair", dir: "m2d", seq: 0, contextId: payload.pairToken },
+    JSON.stringify({
+      kind: "pair_hello",
+      protocolVersion: 1,
+      pairToken: payload.pairToken,
+      mobileDeviceId: "mob-test-1",
+      mobileDeviceName: "Pixel Test",
+      platform: "android",
+      sentAt: Date.now(),
+    }),
+  );
+  client.ws.send(JSON.stringify(pairHello));
+
+  const ackWire = (await client.nextJson()) as EncryptedWireFrame;
+  const ack = JSON.parse(await openFrame(payload.initialKeyB64, ackWire, "d2m", "pair", payload.pairToken)) as PairAckPayload;
+  assert.equal(ack.kind, "pair_ack");
+  assert.ok(ack.deviceKeyB64);
+
+  let seq = 0;
+  const sendReq = async (method: string, params: Record<string, unknown> = {}): Promise<BridgeResponseEnvelope> => {
+    const id = `req-${++seq}`;
+    const frame = await sealFrame(
+      ack.deviceKeyB64,
+      { phase: "session", dir: "m2d", seq, contextId: "mob-test-1" },
+      JSON.stringify({ kind: "request", id, method, params, sentAt: Date.now() }),
+    );
+    client.ws.send(JSON.stringify(frame));
+    const respWire = (await client.nextJson()) as EncryptedWireFrame;
+    const plain = await openFrame(ack.deviceKeyB64, respWire, "d2m", "session", "mob-test-1");
+    return JSON.parse(plain) as BridgeResponseEnvelope;
+  };
+
+  // L1 Host API + L1 CLI
+  const wsRes = await sendReq("mac.workspace.list", { includeStatus: true });
+  assert.equal(wsRes.ok, true);
+  assert.equal((wsRes.result as { workspaces: unknown[] }).workspaces.length, 1);
+
+  const cliRes = await sendReq("mac.cli.status");
+  assert.equal(cliRes.ok, true);
+  assert.deepEqual(cliCalls[0], ["status", "--json"]);
+
+  // L2 allowed initially
+  const openRes = await sendReq("mac.workspace.open", { workspaceId: "ws-1" });
+  assert.equal(openRes.ok, true);
+
+  // L4 forbidden method rejected with structured code
+  const deniedRes = await sendReq("mac.exec", { command: "rm -rf /" });
+  assert.equal(deniedRes.ok, false);
+  assert.equal(deniedRes.error?.code, "ERR_RISK_TIER_DENIED");
+
+  // Disable allowRemoteControl -> L2 rejected
+  await host.respond("settings.get", { settings: { port: 0, bindHost: "127.0.0.1", allowRemoteControl: false } });
+  const l2Blocked = await sendReq("mac.workspace.open", { workspaceId: "ws-1" });
+  assert.equal(l2Blocked.ok, false);
+  assert.equal(l2Blocked.error?.code, "ERR_REMOTE_CONTROL_DISABLED");
+
+  // Push host event encrypted to mobile
+  await worker.emit("agent.status.changed", {
+    workspaceId: "ws-1",
+    paneKey: "p1",
+    terminalId: "t1",
+    state: "working",
+    receivedAt: Date.now(),
+  });
+  const pushedWire = (await client.nextJson()) as EncryptedWireFrame;
+  const pushedEnv = JSON.parse(await openFrame(ack.deviceKeyB64, pushedWire, "d2m", "session", "mob-test-1"));
+  assert.equal(pushedEnv.kind, "event");
+  assert.equal(pushedEnv.event, "mac.agent.status.changed");
+
+  // Explicit offline_backgrounded disconnect
+  const bgFrame = await sealFrame(
+    ack.deviceKeyB64,
+    { phase: "session", dir: "m2d", seq: ++seq, contextId: "mob-test-1" },
+    JSON.stringify({ kind: "disconnect", reason: "offline_backgrounded", sentAt: Date.now() }),
+  );
+  client.ws.send(JSON.stringify(bgFrame));
+  await new Promise((r) => setTimeout(r, 40));
+
+  const stateAfterBg = await worker.request("bridge.state");
+  assert.equal(stateAfterBg.status, "backgrounded");
+  assert.equal(stateAfterBg.disconnectReason, "offline_backgrounded");
+  const statusUpdates = worker.host.callsOf("statusBar.update");
+  assert.ok(statusUpdates.some((c) => (c as { text?: string } | undefined)?.text === "LOOI: 后台休眠"));
+  assert.deepEqual(worker.refusals, []);
+  void (undefined as unknown as AuthErrorFrame);
+});
+
+test("worker workbench.open creates a browser tab once and reuses it on subsequent opens", async () => {
+  const cliCalls: string[][] = [];
+  let createdUrl = "";
+
+  __setWorkerTestHooks({
+    cliRunner: async (args) => {
+      cliCalls.push([...args]);
+      if (args[0] === "tab" && args[1] === "list") {
+        const tabs = createdUrl
+          ? [{ index: 0, browserPageId: "page-42", title: "Super LOOI 工作台", url: createdUrl, active: false }]
+          : [];
+        return { stdout: JSON.stringify({ ok: true, result: { tabs } }), stderr: "" };
+      }
+      if (args[0] === "tab" && args[1] === "create") {
+        const urlIdx = args.indexOf("--url");
+        const authUrl = urlIdx >= 0 ? args[urlIdx + 1]! : "";
+        createdUrl = new URL(authUrl).origin + "/?tab=tasks";
+        return { stdout: JSON.stringify({ ok: true, result: { browserPageId: "page-42" } }), stderr: "" };
+      }
+      if (args[0] === "tab" && args[1] === "switch") {
+        return { stdout: JSON.stringify({ ok: true, result: { switched: true } }), stderr: "" };
+      }
+      return { stdout: JSON.stringify({ ok: true, result: {} }), stderr: "" };
+    },
+  });
+
+  const host = mockHost({
+    settings: { port: 0, bindHost: "127.0.0.1", allowRemoteControl: true, pairingTtlSeconds: 300 },
+    results: {
+      "workspace.readContext": { workspaceId: "repo-1::/repo", branch: "feat/49", displayName: "feat-49", terminals: [] },
+      "workspace.list": {
+        workspaces: [{ id: "repo-1::/repo", kind: "worktree", name: "feat-49", path: "/repo", branch: "feat/49", hostId: "local" }],
+        truncated: false,
+      },
+    },
+  });
+  worker = await mountWorker(main, { host });
+
+  const info = await worker.request("workbench.info");
+  const activeInfo = __getActiveWorkbenchServerInfo();
+  assert.ok(activeInfo);
+  assert.equal(info.url, activeInfo.url);
+
+  const firstOpen = await worker.request("workbench.open", { tab: "tasks" });
+  assert.equal(firstOpen.opened, true);
+  assert.equal(firstOpen.reused, false);
+  assert.ok(firstOpen.authUrl.includes("/auth?token="));
+  assert.ok(firstOpen.authUrl.includes("tab=tasks"));
+  assert.deepEqual(cliCalls[0], ["tab", "list", "--worktree", "id:repo-1::/repo", "--json"]);
+  assert.equal(cliCalls[1]?.[0], "tab");
+  assert.equal(cliCalls[1]?.[1], "create");
+  assert.ok(cliCalls[1]?.includes("id:repo-1::/repo"));
+
+  const secondOpen = await worker.request("workbench.open", { tab: "workspace" });
+  assert.equal(secondOpen.opened, true);
+  assert.equal(secondOpen.reused, true);
+  assert.deepEqual(cliCalls[2], ["tab", "list", "--worktree", "id:repo-1::/repo", "--json"]);
+  assert.deepEqual(cliCalls[3], [
+    "tab",
+    "switch",
+    "--page",
+    "page-42",
+    "--worktree",
+    "id:repo-1::/repo",
+    "--focus",
+    "--json",
+  ]);
+});

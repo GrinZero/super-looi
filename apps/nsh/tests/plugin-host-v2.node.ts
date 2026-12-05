@@ -1026,10 +1026,38 @@ test("gateway presets and a manual endpoint select independent credentials and w
   } }), { stage: "decision.response", code: "ERR_DECISION_INCOMPLETE_ANSWER" });
 });
 
-test("Host API v5 enforces calendar.system permission gating and SystemCalendarBroker native error preservation", async () => {
+test("Host API v6 enforces calendar.system and host.management permission gating", async () => {
   const { HOST_PLUGIN_API_VERSION } = await import("../runtime/plugins/shared-types.js");
   const { SystemCalendarBroker, createNativeSystemCalendarPort, createSystemCalendarCapability } = await import("../runtime/system-calendar.js");
-  assert.equal(HOST_PLUGIN_API_VERSION, 5);
+  const { createManagementCapability } = await import("../runtime/management.js");
+  assert.equal(HOST_PLUGIN_API_VERSION, 6);
+
+  const mgmtScope = createEffectScope("plugin:mgmt-test", "mgmt-test");
+  const fakeFacade = { getOverview: async () => ({} as any) } as any;
+  assert.equal(
+    createManagementCapability(makeManifest("other-plugin", { permissions: ["host.management"] }), mgmtScope, () => fakeFacade),
+    undefined,
+  );
+  assert.equal(
+    createManagementCapability(makeManifest("orca-bridge", { permissions: [] }), mgmtScope, () => fakeFacade),
+    undefined,
+  );
+  assert.equal(
+    createManagementCapability(
+      { ...makeManifest("orca-bridge", { permissions: ["host.management"] }), author: { name: "ThirdParty", verified: false } },
+      mgmtScope,
+      () => fakeFacade,
+    ),
+    undefined,
+  );
+  assert.ok(
+    createManagementCapability(
+      { ...makeManifest("orca-bridge", { permissions: ["host.management"] }), author: { name: "Super LOOI", verified: true } },
+      mgmtScope,
+      () => fakeFacade,
+    ),
+  );
+  await mgmtScope.dispose();
 
   const broker = new SystemCalendarBroker();
   const scope = createEffectScope("plugin:cal-test", "cal-test");

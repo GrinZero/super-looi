@@ -37,6 +37,7 @@ export const PLUGIN_PERMISSIONS = [
   "network.https",
   "network.websocket",
   "network.lan_room",
+  "host.management",
 ] as const;
 
 export type PluginPermission = (typeof PLUGIN_PERMISSIONS)[number];
@@ -60,7 +61,16 @@ export interface PluginServiceDependency {
   readonly optional?: boolean;
 }
 
-export const HOST_PLUGIN_API_VERSION = 5;
+export const HOST_PLUGIN_API_VERSION = 6;
+
+export interface RemoteManagementOrigin {
+  readonly kind: "remote_management";
+  readonly pluginId: string;
+  readonly actorId: string;
+  readonly sessionId: string;
+  readonly requestedAt: number;
+  readonly reason?: string;
+}
 
 export interface PluginManifest {
   readonly id: string;
