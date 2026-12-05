@@ -34,32 +34,15 @@
         "id": "control",
         "title": "Super LOOI",
         "icon": "bot",
-        "entry": "src/panel.tsx",
-        "ui": "components"
-      }
-    ],
-    "customEditors": [
-      {
-        "id": "workbench",
-        "title": "Super LOOI 工作台",
-        "icon": "assets/icon.png",
-        "extensions": [".superlooi"],
-        "entry": "src/workbench/index.html",
-        "priority": "default",
-        "contentKind": "text",
-        "frame": "isolated"
-      }
-    ],
-    "newFiles": [
-      {
-        "id": "workbench",
-        "title": "Super LOOI 工作台",
-        "extension": ".superlooi",
-        "template": "assets/workbench-template.superlooi",
-        "icon": "assets/icon.png"
+        "entry": "src/panel/index.html"
       }
     ],
     "commands": [
+      {
+        "id": "super-looi.openWorkbench",
+        "title": "Super LOOI: Open Workbench",
+        "when": "global"
+      },
       {
         "id": "super-looi.showPairing",
         "title": "Super LOOI: Generate Pairing Code",
@@ -78,7 +61,7 @@
         "icon": "bot",
         "tone": "neutral",
         "tooltip": "Super LOOI 手机端桥接状态",
-        "command": "super-looi.showPairing"
+        "command": "super-looi.openWorkbench"
       }
     ],
     "events": [

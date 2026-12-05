@@ -1,104 +1,29 @@
-import { createWorkbenchController, type WorkbenchController, type WorkbenchState, type WorkbenchTabId } from "./sync.ts";
-import { el, statusMeta } from "./dom.ts";
+import type { OrcaFrameApi } from "orca/frame";
+import { createBrowserHostApi, getInitialBrowserColorScheme } from "./browser-host.ts";
+import { createWorkbenchController, type SurfaceMode, type WorkbenchController, type WorkbenchState, type WorkbenchTabId } from "./sync.ts";
+import { createWorkbenchShell, type MountedShell } from "./shell.ts";
+import { createSidebarShell } from "./sidebar-shell.ts";
+import { formatCountdown } from "./view-model.ts";
 import { renderMemoryView } from "./views-memory.ts";
 import { renderOverviewView } from "./views-overview.ts";
 import { renderTasksView } from "./views-tasks.ts";
 import { renderWorkspaceView } from "./views-workspace.ts";
-
-const NAV_ITEMS: ReadonlyArray<{ id: WorkbenchTabId; label: string; subtitle: string }> = [
-  { id: "overview", label: "总览与配对", subtitle: "连接、二维码、运行态与审计日志" },
-  { id: "tasks", label: "任务", subtitle: "手机端执行历史与在线任务取消" },
-  { id: "memory", label: "记忆", subtitle: "非语音前台个人记忆与搜索" },
-  { id: "workspace", label: "工作区", subtitle: "/workspace 沙盒文件只读预览" },
-];
 
 function applyThemeClass(colorScheme: "light" | "dark"): void {
   document.documentElement.classList.remove("light", "dark");
   document.documentElement.classList.add(colorScheme);
 }
 
-function buildRail(state: WorkbenchState, ctrl: WorkbenchController): HTMLElement {
-  const snap = state.snapshot;
-  const meta = statusMeta(snap?.status);
-  const hostPort = snap ? `${snap.advertisedHost}:${snap.listeningPort || "—"}` : "初始化中...";
-
-  const nav = el("nav", { class: "wb-nav", "aria-label": "工作台主导航" });
-  for (const item of NAV_ITEMS) {
-    const badgeText =
-      item.id === "tasks" && state.tasksPage ? String(state.tasksPage.total) : null;
-    const btn = el(
-      "button",
-      {
-        type: "button",
-        class: `wb-nav-item${state.activeTab === item.id ? " is-active" : ""}`,
-        "aria-current": state.activeTab === item.id ? "page" : undefined,
-      },
-      el("span", { class: "wb-nav-left" }, item.label),
-      badgeText ? el("span", { class: "wb-badge" }, badgeText) : null,
-    );
-    btn.addEventListener("click", () => ctrl.setTab(item.id));
-    nav.appendChild(btn);
-  }
-
-  const pairBtn = el(
-    "button",
-    { type: "button", class: "wb-btn wb-btn-primary wb-btn-block", disabled: state.busy },
-    snap?.pairing ? "刷新配对码" : "生成配对码",
-  );
-  pairBtn.addEventListener("click", () => void ctrl.startPairing());
-
-  const refreshBtn = el(
-    "button",
-    { type: "button", class: "wb-btn wb-btn-block", disabled: state.busy },
-    "刷新",
-  );
-  refreshBtn.addEventListener("click", () => void ctrl.refreshCurrent());
-
-  const disconnectBtn = el(
-    "button",
-    {
-      type: "button",
-      class: "wb-btn wb-btn-block",
-      disabled: state.busy || snap?.status !== "connected",
-    },
-    "断开连接",
-  );
-  disconnectBtn.addEventListener("click", () => void ctrl.disconnect());
-
-  return el(
-    "aside",
-    { class: "wb-rail" },
-    el(
-      "div",
-      { class: "wb-rail-top" },
-      el(
-        "div",
-        { class: "wb-brand" },
-        el(
-          "div",
-          { class: "wb-brand-row" },
-          el("h1", { class: "wb-brand-title" }, "Super LOOI"),
-          el("span", { class: `wb-badge ${meta.toneClass}` }, meta.text),
-        ),
-        el(
-          "div",
-          { class: "wb-row", style: "gap:6px;" },
-          snap?.rttMs !== null && snap?.rttMs !== undefined
-            ? el("span", { class: "wb-badge" }, `RTT ${snap.rttMs} ms`)
-            : null,
-          snap?.pairedDevice
-            ? el("span", { class: "wb-muted", style: "font-size:11px;" }, snap.pairedDevice.mobileDeviceName)
-            : null,
-        ),
-        el("div", { class: "wb-brand-meta" }, hostPort),
-      ),
-      nav,
-    ),
-    el("div", { class: "wb-rail-actions" }, pairBtn, refreshBtn, disconnectBtn),
-  );
+function applyEditorTypography(state: WorkbenchState): void {
+  const typo = state.editorTypography;
+  if (!typo) return;
+  const rootStyle = document.documentElement.style;
+  if (typo.cssFontFamily) rootStyle.setProperty("--wb-editor-font", typo.cssFontFamily);
+  if (typo.fontSize > 0) rootStyle.setProperty("--wb-editor-size", `${Math.max(11, Math.min(18, typo.fontSize))}px`);
+  if (typo.lineHeight > 0) rootStyle.setProperty("--wb-editor-line-height", String(typo.lineHeight));
 }
 
-function renderActiveView(state: WorkbenchState, ctrl: WorkbenchController): HTMLElement {
+function renderActiveStage(state: WorkbenchState, ctrl: WorkbenchController): HTMLElement {
   switch (state.activeTab) {
     case "tasks":
       return renderTasksView(state, ctrl);
@@ -111,90 +36,223 @@ function renderActiveView(state: WorkbenchState, ctrl: WorkbenchController): HTM
   }
 }
 
-function renderApp(root: HTMLElement, state: WorkbenchState, ctrl: WorkbenchController): void {
+function computeStageKey(state: WorkbenchState): unknown[] {
+  const snap = state.snapshot;
+  const base = [
+    state.activeTab,
+    state.surface,
+    state.sidebarDetailOpen,
+    snap?.status ?? null,
+    snap?.allowRemoteControl ?? null,
+    snap?.pairing?.code ?? null,
+    snap?.pairedDevice?.mobileDeviceId ?? null,
+    snap?.lastError?.code ?? null,
+    state.copiedKey,
+  ];
+  switch (state.activeTab) {
+    case "overview":
+      return [...base, snap?.auditLogs, state.overview, state.tasksPage, state.tasksLoading, state.auditFilter, state.busy];
+    case "tasks":
+      return [
+        ...base,
+        state.tasksPage,
+        state.tasksOffset,
+        state.taskFilter,
+        state.taskSearchQuery,
+        state.selectedTaskId,
+        state.selectedTaskDetail,
+        state.tasksLoading,
+      ];
+    case "memory":
+      return [
+        ...base,
+        state.memoryEntries,
+        state.memoryExpanded,
+        state.selectedMemoryPath,
+        state.selectedMemoryDoc,
+        state.memorySearchHits,
+        state.memoryLoading,
+      ];
+    case "workspace":
+      return [
+        ...base,
+        state.workspaceEntries,
+        state.workspaceExpanded,
+        state.workspaceFilter,
+        state.selectedWorkspacePath,
+        state.selectedWorkspaceDoc,
+        state.workspaceBinaryInfo,
+        state.workspaceWordWrap,
+        state.workspaceMarkdownMode,
+        state.downloadState,
+        state.workspaceLoading,
+      ];
+  }
+}
+
+function keysEqual(a: unknown[], b: unknown[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function renderStageWithScroll(stage: HTMLElement, state: WorkbenchState, ctrl: WorkbenchController): void {
   const activeEl = document.activeElement as HTMLInputElement | null;
   const focusKey = activeEl?.getAttribute("data-preserve-focus");
   const selStart = activeEl?.selectionStart ?? null;
   const selEnd = activeEl?.selectionEnd ?? null;
 
   const scrollPositions = new Map<string, number>();
-  for (const elWithScroll of Array.from(root.querySelectorAll<HTMLElement>("[data-scroll-key]"))) {
+  for (const elWithScroll of Array.from(stage.querySelectorAll<HTMLElement>("[data-scroll-key]"))) {
     const key = elWithScroll.getAttribute("data-scroll-key");
     if (key) scrollPositions.set(key, elWithScroll.scrollTop);
   }
 
-  const navInfo = NAV_ITEMS.find((n) => n.id === state.activeTab) ?? NAV_ITEMS[0]!;
-  const main = el(
-    "main",
-    { class: "wb-main", "data-scroll-key": "wb-main" },
-    el(
-      "header",
-      { class: "wb-header" },
-      el(
-        "div",
-        null,
-        el("h2", { class: "wb-header-title" }, navInfo.label),
-        el("p", { class: "wb-header-sub" }, navInfo.subtitle),
-      ),
-      el(
-        "div",
-        { class: "wb-row" },
-        el("span", { class: "wb-badge" }, `${state.docMeta.kind} · v${state.docMeta.version}`),
-        el("span", { class: "wb-badge" }, "主区大屏工作台"),
-      ),
-    ),
-    state.error
-      ? el(
-          "div",
-          { class: "wb-callout wb-callout-danger" },
-          el("div", { class: "wb-callout-title" }, "操作异常"),
-          el("div", { class: "wb-callout-body" }, state.error),
-        )
-      : null,
-    renderActiveView(state, ctrl),
-  );
-
-  root.replaceChildren(el("div", { class: "wb-shell" }, buildRail(state, ctrl), main));
+  stage.replaceChildren(renderActiveStage(state, ctrl));
 
   for (const [key, top] of scrollPositions) {
-    const target = root.querySelector<HTMLElement>(`[data-scroll-key="${key}"]`);
+    const target = stage.querySelector<HTMLElement>(`[data-scroll-key="${key}"]`);
     if (target) target.scrollTop = top;
   }
 
   if (focusKey) {
-    const nextInput = root.querySelector<HTMLInputElement>(`[data-preserve-focus="${focusKey}"]`);
+    const nextInput = stage.querySelector<HTMLInputElement>(`[data-preserve-focus="${focusKey}"]`);
     if (nextInput) {
       nextInput.focus();
       if (selStart !== null && selEnd !== null) {
         try {
           nextInput.setSelectionRange(selStart, selEnd);
         } catch {
-          // Non-selectable input type.
+          // Ignore non-selectable inputs.
         }
       }
     }
   }
 }
 
+function bindKeyboardShortcuts(ctrl: WorkbenchController): () => void {
+  const tabs: readonly WorkbenchTabId[] = ["overview", "tasks", "memory", "workspace"];
+  const handler = (ev: KeyboardEvent) => {
+    const target = ev.target as HTMLElement | null;
+    const inInput = Boolean(target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable));
+    const state = ctrl.getState();
+
+    if ((ev.metaKey || ev.ctrlKey) && ev.key >= "1" && ev.key <= "4") {
+      ev.preventDefault();
+      const idx = Number(ev.key) - 1;
+      if (tabs[idx]) ctrl.setTab(tabs[idx]!);
+      return;
+    }
+
+    if (ev.key === "Escape") {
+      if (state.pairingModalOpen) {
+        ev.preventDefault();
+        ctrl.closePairingModal();
+      } else if (state.surface === "sidebar" && state.sidebarDetailOpen) {
+        ev.preventDefault();
+        ctrl.closeSidebarDetail();
+      }
+      return;
+    }
+
+    if (inInput) return;
+
+    if (ev.key === "/") {
+      const searchTarget = document.querySelector<HTMLInputElement>(
+        '[data-preserve-focus="memory-search"], [data-preserve-focus="tasks-search"], [data-preserve-focus="ws-filter"]',
+      );
+      if (searchTarget) {
+        ev.preventDefault();
+        searchTarget.focus();
+      }
+      return;
+    }
+
+    if (!state.pairingModalOpen && state.activeTab === "tasks") {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        ctrl.selectAdjacentTask(1);
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        ctrl.selectAdjacentTask(-1);
+      }
+    }
+  };
+
+  window.addEventListener("keydown", handler);
+  return () => window.removeEventListener("keydown", handler);
+}
+
+function readInitialTabFromUrl(): WorkbenchTabId | undefined {
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get("tab") ?? window.location.hash.replace(/^#/, "");
+  if (raw === "overview" || raw === "tasks" || raw === "memory" || raw === "workspace") return raw;
+  return undefined;
+}
+
 function boot(): void {
   const root = document.getElementById("app");
-  if (!root || typeof window === "undefined" || !("orca" in window)) return;
+  if (!root || typeof window === "undefined") return;
 
-  const ctrl = createWorkbenchController(window.orca);
-  const initialScheme = document.documentElement.classList.contains("light") ? "light" : "dark";
+  const hasOrcaFrame = "orca" in window && Boolean((window as { orca?: OrcaFrameApi }).orca);
+  if (!hasOrcaFrame) {
+    document.documentElement.dataset.host = "browser";
+  }
+  const api = hasOrcaFrame ? (window as unknown as { orca: OrcaFrameApi }).orca : createBrowserHostApi();
+
+  const surface: SurfaceMode = document.documentElement.dataset.surface === "sidebar" ? "sidebar" : "workbench";
+  const initialTab = readInitialTabFromUrl();
+  const ctrl = createWorkbenchController(api, { surface, initialTab });
+  const initialScheme = hasOrcaFrame
+    ? (document.documentElement.classList.contains("light") ? "light" : "dark")
+    : getInitialBrowserColorScheme();
   applyThemeClass(initialScheme);
+
+  const shell: MountedShell =
+    surface === "sidebar" ? createSidebarShell(root, ctrl) : createWorkbenchShell(root, ctrl);
+
+  let prevStageKey: unknown[] = [];
 
   const unsubscribe = ctrl.subscribe((state) => {
     applyThemeClass(state.colorScheme);
-    renderApp(root, state, ctrl);
+    applyEditorTypography(state);
+    shell.updateChrome(state);
+    shell.updateModal(state);
+
+    const nextKey = computeStageKey(state);
+    if (!keysEqual(prevStageKey, nextKey)) {
+      prevStageKey = nextKey;
+      renderStageWithScroll(shell.stage, state, ctrl);
+    }
   });
 
+  const countdownTimer = window.setInterval(() => {
+    const badges = document.querySelectorAll<HTMLElement>("[data-pairing-countdown]");
+    for (const badge of Array.from(badges)) {
+      const expiresAt = Number(badge.dataset.pairingCountdown);
+      if (!Number.isFinite(expiresAt)) continue;
+      const cd = formatCountdown(expiresAt);
+      badge.textContent = cd.expired ? "已过期" : `剩余 ${cd.text}`;
+      if (cd.expired) {
+        badge.classList.remove("wb-pill-accent");
+        badge.classList.add("wb-pill-danger");
+      }
+    }
+  }, 1000);
+
+  const unbindKeys = bindKeyboardShortcuts(ctrl);
+
   window.addEventListener("pagehide", () => {
+    window.clearInterval(countdownTimer);
+    unbindKeys();
     unsubscribe();
+    shell.dispose();
     ctrl.dispose();
   });
 
-  void ctrl.init({ initialColorScheme: initialScheme });
+  void ctrl.init({ initialColorScheme: initialScheme, initialTab });
 }
 
 boot();

@@ -1,3 +1,5 @@
+import { formatSafeRelativeTime } from "./view-model.ts";
+
 export type ChildInput = Node | string | number | boolean | null | undefined | readonly ChildInput[];
 
 export function el<K extends keyof HTMLElementTagNameMap>(
@@ -33,36 +35,29 @@ export function appendChildren(parent: Node, children: readonly ChildInput[]): v
   }
 }
 
-export function statusMeta(status?: string): { text: string; toneClass: string } {
+export function statusMeta(status?: string): { text: string; toneClass: string; dotClass: string; rawCode?: string } {
   switch (status) {
     case "connected":
-      return { text: "已连接", toneClass: "wb-badge-success" };
+      return { text: "已连接", toneClass: "wb-pill-success", dotClass: "is-success is-live" };
     case "waiting":
-      return { text: "等待连接", toneClass: "wb-badge-accent" };
+      return { text: "等待连接", toneClass: "wb-pill-accent", dotClass: "is-accent" };
     case "backgrounded":
-      return { text: "后台休眠 (offline_backgrounded)", toneClass: "wb-badge-warning" };
+      return { text: "后台休眠", toneClass: "wb-pill-warning", dotClass: "is-warning", rawCode: "offline_backgrounded" };
     case "reconnecting":
-      return { text: "断线重连中", toneClass: "wb-badge-warning" };
+      return { text: "重连中", toneClass: "wb-pill-warning", dotClass: "is-warning is-live" };
     case "error":
-      return { text: "连接异常", toneClass: "wb-badge-danger" };
+      return { text: "连接异常", toneClass: "wb-pill-danger", dotClass: "is-danger" };
     default:
-      return { text: "未配对", toneClass: "" };
+      return { text: "未配对", toneClass: "", dotClass: "" };
   }
 }
 
-export function formatRelativeTime(timestampMs: number): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
-  if (diffSec < 10) return "刚刚";
-  if (diffSec < 60) return `${diffSec} 秒前`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} 小时前`;
-  return new Date(timestampMs).toLocaleString();
+export function formatRelativeTime(timestampMs?: number | null): string {
+  return formatSafeRelativeTime(timestampMs);
 }
 
 export function formatBytes(bytes?: number): string {
-  if (bytes === undefined) return "—";
+  if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return "—";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
@@ -95,8 +90,22 @@ export type MarkdownToken =
   | { kind: "quote"; text: string }
   | { kind: "ul"; items: string[] }
   | { kind: "ol"; items: string[] }
+  | { kind: "table"; headers: string[]; rows: string[][] }
   | { kind: "hr" }
   | { kind: "paragraph"; text: string };
+
+function splitTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(line.trim());
+}
 
 export function parseMarkdownBlocks(markdown: string): MarkdownToken[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
@@ -130,6 +139,17 @@ export function parseMarkdownBlocks(markdown: string): MarkdownToken[] {
     if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
       blocks.push({ kind: "hr" });
       i++;
+      continue;
+    }
+    if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1] ?? "")) {
+      const headers = splitTableRow(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && (lines[i] ?? "").includes("|") && (lines[i] ?? "").trim() !== "") {
+        rows.push(splitTableRow(lines[i] ?? ""));
+        i++;
+      }
+      blocks.push({ kind: "table", headers, rows });
       continue;
     }
     if (line.startsWith(">")) {
@@ -166,7 +186,8 @@ export function parseMarkdownBlocks(markdown: string): MarkdownToken[] {
       !(lines[i] ?? "").startsWith("```") &&
       !/^(#{1,6})\s+/.test(lines[i] ?? "") &&
       !/^\s*([-*+]|\d+\.)\s+/.test(lines[i] ?? "") &&
-      !(lines[i] ?? "").startsWith(">")
+      !(lines[i] ?? "").startsWith(">") &&
+      !(lines[i]!.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1] ?? ""))
     ) {
       para.push(lines[i] ?? "");
       i++;
@@ -245,11 +266,31 @@ export function renderSafeMarkdown(markdown: string): DocumentFragment {
       const bq = el("blockquote");
       appendInline(bq, block.text);
       frag.appendChild(bq);
+    } else if (block.kind === "table") {
+      const thead = el("thead", null, el("tr", null, ...block.headers.map((h) => {
+        const th = el("th");
+        appendInline(th, h);
+        return th;
+      })));
+      const tbody = el("tbody", null, ...block.rows.map((row) =>
+        el("tr", null, ...block.headers.map((_h, idx) => {
+          const td = el("td");
+          appendInline(td, row[idx] ?? "");
+          return td;
+        })),
+      ));
+      frag.appendChild(el("table", null, thead, tbody));
     } else if (block.kind === "ul" || block.kind === "ol") {
       const list = el(block.kind);
       for (const item of block.items) {
         const li = el("li");
-        appendInline(li, item);
+        const taskMatch = /^\[( |x|X)\]\s+(.*)$/.exec(item);
+        if (taskMatch && block.kind === "ul") {
+          li.appendChild(el("span", { class: "wb-mono", style: "margin-right:6px;" }, taskMatch[1]!.toLowerCase() === "x" ? "☑" : "☐"));
+          appendInline(li, taskMatch[2]!);
+        } else {
+          appendInline(li, item);
+        }
         list.appendChild(li);
       }
       frag.appendChild(list);

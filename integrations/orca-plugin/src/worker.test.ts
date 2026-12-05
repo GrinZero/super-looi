@@ -10,7 +10,7 @@ import {
 } from "./generated/protocol.js";
 import { renderQrPngDataUrl } from "./qr.js";
 import * as main from "./worker.js";
-import { __setWorkerTestHooks } from "./worker.js";
+import { __getActiveWorkbenchServerInfo, __setWorkerTestHooks } from "./worker.js";
 
 let worker: TestWorker | undefined;
 const openSockets: WebSocket[] = [];
@@ -184,4 +184,73 @@ test("worker handles WebSocket pairing, AES-GCM L1/L2 execution, policy denies, 
   assert.ok(statusUpdates.some((c) => (c as { text?: string } | undefined)?.text === "LOOI: 后台休眠"));
   assert.deepEqual(worker.refusals, []);
   void (undefined as unknown as AuthErrorFrame);
+});
+
+test("worker workbench.open creates a browser tab once and reuses it on subsequent opens", async () => {
+  const cliCalls: string[][] = [];
+  let createdUrl = "";
+
+  __setWorkerTestHooks({
+    cliRunner: async (args) => {
+      cliCalls.push([...args]);
+      if (args[0] === "tab" && args[1] === "list") {
+        const tabs = createdUrl
+          ? [{ index: 0, browserPageId: "page-42", title: "Super LOOI 工作台", url: createdUrl, active: false }]
+          : [];
+        return { stdout: JSON.stringify({ ok: true, result: { tabs } }), stderr: "" };
+      }
+      if (args[0] === "tab" && args[1] === "create") {
+        const urlIdx = args.indexOf("--url");
+        const authUrl = urlIdx >= 0 ? args[urlIdx + 1]! : "";
+        createdUrl = new URL(authUrl).origin + "/?tab=tasks";
+        return { stdout: JSON.stringify({ ok: true, result: { browserPageId: "page-42" } }), stderr: "" };
+      }
+      if (args[0] === "tab" && args[1] === "switch") {
+        return { stdout: JSON.stringify({ ok: true, result: { switched: true } }), stderr: "" };
+      }
+      return { stdout: JSON.stringify({ ok: true, result: {} }), stderr: "" };
+    },
+  });
+
+  const host = mockHost({
+    settings: { port: 0, bindHost: "127.0.0.1", allowRemoteControl: true, pairingTtlSeconds: 300 },
+    results: {
+      "workspace.readContext": { workspaceId: "repo-1::/repo", branch: "feat/49", displayName: "feat-49", terminals: [] },
+      "workspace.list": {
+        workspaces: [{ id: "repo-1::/repo", kind: "worktree", name: "feat-49", path: "/repo", branch: "feat/49", hostId: "local" }],
+        truncated: false,
+      },
+    },
+  });
+  worker = await mountWorker(main, { host });
+
+  const info = await worker.request("workbench.info");
+  const activeInfo = __getActiveWorkbenchServerInfo();
+  assert.ok(activeInfo);
+  assert.equal(info.url, activeInfo.url);
+
+  const firstOpen = await worker.request("workbench.open", { tab: "tasks" });
+  assert.equal(firstOpen.opened, true);
+  assert.equal(firstOpen.reused, false);
+  assert.ok(firstOpen.authUrl.includes("/auth?token="));
+  assert.ok(firstOpen.authUrl.includes("tab=tasks"));
+  assert.deepEqual(cliCalls[0], ["tab", "list", "--worktree", "id:repo-1::/repo", "--json"]);
+  assert.equal(cliCalls[1]?.[0], "tab");
+  assert.equal(cliCalls[1]?.[1], "create");
+  assert.ok(cliCalls[1]?.includes("id:repo-1::/repo"));
+
+  const secondOpen = await worker.request("workbench.open", { tab: "workspace" });
+  assert.equal(secondOpen.opened, true);
+  assert.equal(secondOpen.reused, true);
+  assert.deepEqual(cliCalls[2], ["tab", "list", "--worktree", "id:repo-1::/repo", "--json"]);
+  assert.deepEqual(cliCalls[3], [
+    "tab",
+    "switch",
+    "--page",
+    "page-42",
+    "--worktree",
+    "id:repo-1::/repo",
+    "--focus",
+    "--json",
+  ]);
 });

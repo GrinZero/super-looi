@@ -18,7 +18,7 @@ export type OrcaCliRunner = (
 const MAX_AUDIT_LOGS = 30;
 const AUDIT_STORAGE_KEY = "audit_logs";
 
-function defaultCliRunner(
+export function defaultCliRunner(
   args: readonly string[],
   options: { timeoutMs: number },
 ): Promise<{ stdout: string; stderr: string }> {
@@ -26,6 +26,18 @@ function defaultCliRunner(
   return new Promise((resolve, reject) => {
     execFile(bin, [...args], { timeout: options.timeoutMs, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) {
+        const trimmedStdout = stdout.trim();
+        if (trimmedStdout.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(trimmedStdout) as { ok?: unknown };
+            if (parsed && typeof parsed === "object" && parsed.ok === false) {
+              resolve({ stdout, stderr });
+              return;
+            }
+          } catch {
+            // Not valid JSON; fall through to structured CLI error.
+          }
+        }
         const code = typeof (err as NodeJS.ErrnoException).code === "string"
           ? (err as NodeJS.ErrnoException).code
           : "ERR_ORCA_CLI_FAILED";
@@ -33,7 +45,7 @@ function defaultCliRunner(
           new BridgeProtocolError({
             stage: `mac.cli.${args[0] ?? "exec"}`,
             code: String(code),
-            reason: stderr.trim() || err.message,
+            reason: stderr.trim() || trimmedStdout || err.message,
           }),
         );
         return;

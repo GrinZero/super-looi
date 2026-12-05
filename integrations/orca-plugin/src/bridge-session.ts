@@ -132,6 +132,9 @@ export class BridgeSessionManager {
   }
 
   snapshot(): BridgePanelSnapshot {
+    if (this.pendingPairing && this.pendingPairing.info.expiresAt <= Date.now()) {
+      this.pendingPairing = undefined;
+    }
     return {
       status: this.status,
       listeningPort: this.listeningPort,

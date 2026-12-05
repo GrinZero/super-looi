@@ -1,0 +1,107 @@
+.wb-tree-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 29px;
+  padding-right: 10px;
+  border: none;
+  border-left: 2px solid transparent;
+  background: transparent;
+  color: var(--orca-foreground);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.wb-tree-row:hover { background: var(--wb-surface-hover); }
+.wb-tree-row.is-selected {
+  background: var(--wb-surface-selected);
+  border-left-color: var(--orca-primary);
+  font-weight: 600;
+}
+.wb-tree-chevron { display: inline-flex; transition: transform 120ms var(--wb-ease); color: var(--orca-muted-foreground); }
+.wb-tree-chevron.is-open { transform: rotate(90deg); }
+
+.wb-breadcrumbs { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; overflow: hidden; }
+.wb-crumb-sep { color: var(--orca-muted-foreground); opacity: 0.6; }
+
+.wb-prose-wrap { padding: 22px 28px 36px; }
+.wb-prose { max-width: 740px; font-size: 13.5px; line-height: 1.72; word-break: break-word; }
+.wb-prose h1, .wb-prose h2, .wb-prose h3, .wb-prose h4 { margin: 18px 0 8px; font-weight: 700; line-height: 1.32; }
+.wb-prose h1:first-child, .wb-prose h2:first-child { margin-top: 0; }
+.wb-prose h1 { font-size: 20px; border-bottom: 1px solid var(--wb-border); padding-bottom: 6px; }
+.wb-prose h2 { font-size: 16px; }
+.wb-prose h3 { font-size: 14px; }
+.wb-prose p { margin: 8px 0; }
+.wb-prose ul, .wb-prose ol { margin: 8px 0; padding-left: 22px; }
+.wb-prose blockquote { margin: 10px 0; padding: 4px 14px; border-left: 3px solid var(--orca-primary); color: var(--orca-muted-foreground); }
+.wb-prose pre { margin: 10px 0; padding: 12px 14px; border-radius: var(--wb-radius-sm); border: 1px solid var(--wb-border); background: var(--wb-surface); font-family: var(--wb-editor-font); font-size: 12px; overflow-x: auto; }
+.wb-prose code { padding: 1px 5px; border-radius: 4px; background: var(--wb-surface-hover); font-family: var(--wb-editor-font); font-size: 12px; }
+.wb-prose pre code { padding: 0; background: transparent; }
+.wb-prose table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 12.5px; }
+.wb-prose th, .wb-prose td { border: 1px solid var(--wb-border); padding: 6px 10px; text-align: left; }
+.wb-prose th { background: var(--wb-surface); font-weight: 600; }
+
+.wb-code {
+  font-family: var(--wb-editor-font);
+  font-size: var(--wb-editor-size);
+  line-height: var(--wb-editor-line-height);
+  padding: 8px 0;
+}
+.wb-code-line { display: grid; grid-template-columns: 50px minmax(0, 1fr); }
+.wb-code-line:hover { background: var(--wb-surface-subtle); }
+.wb-code-num {
+  padding: 0 12px 0 8px;
+  text-align: right;
+  color: var(--orca-muted-foreground);
+  opacity: 0.65;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.wb-code-text { padding: 0 16px 0 6px; white-space: pre; }
+.wb-code.is-wrapped .wb-code-text { white-space: pre-wrap; word-break: break-word; }
+.tok-key { color: var(--wb-syn-key); }
+.tok-string { color: var(--wb-syn-string); }
+.tok-number { color: var(--wb-syn-number); }
+.tok-keyword { color: var(--wb-syn-keyword); font-weight: 500; }
+.tok-comment { color: var(--wb-syn-comment); font-style: italic; }
+.tok-punct { color: var(--wb-syn-punct); }
+
+.wb-empty-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 36px 24px;
+  color: var(--orca-muted-foreground);
+}
+.wb-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--orca-foreground);
+}
+.wb-empty-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--orca-foreground); }
+.wb-empty-desc { margin: 0; max-width: 380px; font-size: 12.5px; }
+
+.wb-binary-card {
+  margin: auto;
+  width: min(460px, calc(100% - 32px));
+  padding: 24px;
+  border: 1px solid var(--wb-border-strong);
+  border-radius: calc(var(--wb-radius) + 2px);
+  background: var(--wb-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}

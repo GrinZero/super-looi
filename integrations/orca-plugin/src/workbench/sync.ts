@@ -1,111 +1,44 @@
-import type { EditorSession, FrameTheme, OrcaFrameApi } from "orca/frame";
+import type { FrameTheme, OrcaFrameApi } from "orca/frame";
+import type { MobileWorkspaceEntry } from "../generated/protocol.js";
+import type {} from "../panel-contract.js";
+import { downloadWorkspaceFile } from "./file-transfer.ts";
+import {
+  SIDEBAR_TAB_STORAGE_KEY,
+  TASKS_PAGE_LIMIT,
+  createInitialWorkbenchState,
+  formatErr,
+  parseTabId,
+  type BinaryInspectorInfo,
+  type DownloadStatusState,
+  type EditorTypographyState,
+  type SurfaceMode,
+  type WorkbenchState,
+  type WorkbenchTabId,
+} from "./sync-types.ts";
+import { filterTasks, type AuditFilterId, type TaskFilterId } from "./view-model.ts";
+
+export type {
+  BinaryInspectorInfo,
+  DownloadStatusState,
+  EditorTypographyState,
+  SurfaceMode,
+  WorkbenchState,
+  WorkbenchTabId,
+};
 
 type Disposable = { dispose(): void };
-import type {
-  MobileMemoryEntry,
-  MobileMemoryReadResult,
-  MobileMemorySearchHit,
-  MobileOverviewSnapshot,
-  MobileTaskDetail,
-  MobileTasksPage,
-  MobileWorkspaceEntry,
-  MobileWorkspaceReadResult,
-} from "../generated/protocol.js";
-import type { BridgePanelSnapshot } from "../panel-contract.js";
-import "../panel-contract.js";
-
-export type WorkbenchTabId = "overview" | "tasks" | "memory" | "workspace";
-
-export interface WorkbenchDocumentMeta {
-  readonly kind: string;
-  readonly version: number;
-  readonly rawText: string;
-}
-
-export interface WorkbenchState {
-  readonly docMeta: WorkbenchDocumentMeta;
-  readonly docVersion: number;
-  readonly docReadOnly: boolean;
-  readonly colorScheme: "light" | "dark";
-  readonly activeTab: WorkbenchTabId;
-  readonly snapshot: BridgePanelSnapshot | null;
-  readonly overview: MobileOverviewSnapshot | null;
-  readonly tasksPage: MobileTasksPage | null;
-  readonly tasksOffset: number;
-  readonly selectedTaskId: string | null;
-  readonly selectedTaskDetail: MobileTaskDetail | null;
-  readonly memoryEntries: Record<string, readonly MobileMemoryEntry[]>;
-  readonly memoryExpanded: readonly string[];
-  readonly selectedMemoryPath: string | null;
-  readonly selectedMemoryDoc: MobileMemoryReadResult | null;
-  readonly memorySearchQuery: string;
-  readonly memorySearchHits: readonly MobileMemorySearchHit[] | null;
-  readonly workspaceEntries: Record<string, readonly MobileWorkspaceEntry[]>;
-  readonly workspaceExpanded: readonly string[];
-  readonly selectedWorkspacePath: string | null;
-  readonly selectedWorkspaceDoc: MobileWorkspaceReadResult | null;
-  readonly busy: boolean;
-  readonly tasksLoading: boolean;
-  readonly memoryLoading: boolean;
-  readonly workspaceLoading: boolean;
-  readonly error: string | null;
-  readonly copiedAt: number | null;
-}
-
-function decodeDocumentText(rawText: string): WorkbenchDocumentMeta {
-  try {
-    const parsed = JSON.parse(rawText) as { kind?: unknown; version?: unknown };
-    return {
-      kind: typeof parsed.kind === "string" ? parsed.kind : "super-looi-workbench",
-      version: typeof parsed.version === "number" ? parsed.version : 1,
-      rawText,
-    };
-  } catch {
-    return { kind: "super-looi-workbench", version: 1, rawText };
-  }
-}
-
-function formatErr(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export class WorkbenchController {
-  private state: WorkbenchState = {
-    docMeta: { kind: "super-looi-workbench", version: 1, rawText: "" },
-    docVersion: 0,
-    docReadOnly: false,
-    colorScheme: "dark",
-    activeTab: "overview",
-    snapshot: null,
-    overview: null,
-    tasksPage: null,
-    tasksOffset: 0,
-    selectedTaskId: null,
-    selectedTaskDetail: null,
-    memoryEntries: {},
-    memoryExpanded: [],
-    selectedMemoryPath: null,
-    selectedMemoryDoc: null,
-    memorySearchQuery: "",
-    memorySearchHits: null,
-    workspaceEntries: {},
-    workspaceExpanded: [],
-    selectedWorkspacePath: null,
-    selectedWorkspaceDoc: null,
-    busy: false,
-    tasksLoading: false,
-    memoryLoading: false,
-    workspaceLoading: false,
-    error: null,
-    copiedAt: null,
-  };
-
+  private state: WorkbenchState;
   private readonly listeners = new Set<(state: WorkbenchState) => void>();
   private readonly disposables: Disposable[] = [];
-  private docSession: EditorSession<WorkbenchDocumentMeta> | null = null;
+  private downloadAbort: AbortController | null = null;
+  private copiedTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
 
-  constructor(private readonly api: OrcaFrameApi) {}
+  constructor(private readonly api: OrcaFrameApi, options?: { surface?: SurfaceMode; initialTab?: WorkbenchTabId }) {
+    this.state = createInitialWorkbenchState(options);
+  }
 
   getState(): WorkbenchState {
     return this.state;
@@ -125,94 +58,120 @@ export class WorkbenchController {
     for (const listener of this.listeners) listener(this.state);
   }
 
-  async init(options?: { initialColorScheme?: "light" | "dark" }): Promise<void> {
-    if (options?.initialColorScheme) {
-      this.patch({ colorScheme: options.initialColorScheme });
+  private async runWithError<T>(loadingKey: "busy" | "tasksLoading" | "memoryLoading" | "workspaceLoading", fn: () => Promise<T>): Promise<T | undefined> {
+    this.patch({ [loadingKey]: true } as Partial<WorkbenchState>);
+    try {
+      return await fn();
+    } catch (error) {
+      this.patch({ error: formatErr(error) });
+      return undefined;
+    } finally {
+      this.patch({ [loadingKey]: false } as Partial<WorkbenchState>);
+    }
+  }
+
+  async init(options?: { initialColorScheme?: "light" | "dark"; initialTab?: WorkbenchTabId }): Promise<void> {
+    if (options?.initialColorScheme) this.patch({ colorScheme: options.initialColorScheme });
+    if (options?.initialTab) {
+      this.patch({ activeTab: options.initialTab });
+    } else if (this.state.surface === "sidebar" && this.api.storage) {
+      const savedTab = parseTabId(await this.api.storage.get(SIDEBAR_TAB_STORAGE_KEY).catch(() => null));
+      if (savedTab) this.patch({ activeTab: savedTab });
     }
 
-    this.disposables.push(
-      this.api.on("theme", (payload: FrameTheme) => {
-        this.patch({ colorScheme: payload.colorScheme });
-      }),
-    );
+    this.disposables.push(this.api.on("theme", (payload: FrameTheme) => this.patch({ colorScheme: payload.colorScheme })));
 
-    if (this.api.document) {
-      try {
-        // Hydrate document metadata cleanly without mutating or marking the tab dirty.
-        const session = await this.api.document.session<WorkbenchDocumentMeta>({
-          decode: (content) => decodeDocumentText(content.kind === "text" ? content.text : ""),
-          encode: (meta) => ({
-            kind: "text",
-            text: meta.rawText || JSON.stringify({ kind: meta.kind, version: meta.version }, null, 2),
-          }),
-        });
-        this.docSession = session;
-        this.patch({
-          docMeta: session.value,
-          docReadOnly: session.readOnly,
-        });
-        this.disposables.push(
-          session.onReplace((nextMeta) => {
-            this.patch({ docMeta: nextMeta, docVersion: this.state.docVersion + 1 });
-          }),
-        );
-      } catch (error) {
-        this.patch({ error: formatErr(error) });
-      }
+    if (this.api.host?.has?.("editor.readTypography")) {
+      void this.api.host.call("editor.readTypography").then((t) => {
+        this.patch({ editorTypography: { cssFontFamily: t.cssFontFamily, fontSize: t.fontSize, lineHeight: t.lineHeight } });
+      }).catch(() => {});
+      this.disposables.push(
+        this.api.on("editor.typography.changed", (t) => {
+          this.patch({ editorTypography: { cssFontFamily: t.cssFontFamily, fontSize: t.fontSize, lineHeight: t.lineHeight } });
+        }),
+      );
     }
 
     this.disposables.push(
       this.api.plugin.on("bridge.state.changed", (snapshot) => {
         const prev = this.state.snapshot?.status;
-        this.patch({ snapshot });
-        if (snapshot.status === "connected" && prev !== "connected") {
-          void this.loadActiveTabData();
-        }
+        const justConnected = snapshot.status === "connected" && prev !== "connected";
+        this.patch({
+          snapshot,
+          ...(justConnected ? { pairingModalOpen: false, unpairConfirming: false, error: null } : {}),
+        });
+        if (justConnected) void this.loadActiveTabData();
       }),
     );
 
     this.disposables.push(
       this.api.plugin.on("mobile.tasks.changed", () => {
         if (this.state.snapshot?.status !== "connected") return;
-        if (this.state.activeTab === "tasks" || this.state.tasksPage) {
-          void this.loadTasksPage(this.state.tasksOffset);
-        }
-        if (this.state.activeTab === "overview") {
-          void this.loadOverview();
+        if (this.state.activeTab === "tasks" || this.state.tasksPage) void this.loadTasksPage(this.state.tasksOffset);
+        if (this.state.activeTab === "overview") void this.loadOverview();
+      }),
+    );
+
+    this.disposables.push(
+      this.api.plugin.on("workbench.navigate", (payload) => {
+        if (this.state.surface === "workbench" && payload?.tab) {
+          this.setTab(payload.tab);
         }
       }),
     );
 
     await this.refreshBridgeState();
-    await this.loadActiveTabData();
+    let preloadTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.loadActiveTabData(),
+      new Promise<void>((resolve) => {
+        preloadTimer = setTimeout(resolve, 1500);
+      }),
+    ]).finally(() => {
+      if (preloadTimer !== undefined) clearTimeout(preloadTimer);
+    });
   }
 
   setTab(tab: WorkbenchTabId): void {
     if (this.state.activeTab === tab) return;
-    this.patch({ activeTab: tab });
+    this.patch({ activeTab: tab, sidebarDetailOpen: false });
+    if (this.state.surface === "sidebar" && this.api.storage) {
+      void this.api.storage.set(SIDEBAR_TAB_STORAGE_KEY, tab).catch(() => {});
+    }
     void this.loadActiveTabData();
   }
 
-  markCopied(): void {
-    this.patch({ copiedAt: Date.now() });
+  openPairingModal(): void { this.patch({ pairingModalOpen: true, unpairConfirming: false }); }
+  closePairingModal(): void { this.patch({ pairingModalOpen: false, unpairConfirming: false }); }
+  setUnpairConfirming(unpairConfirming: boolean): void { this.patch({ unpairConfirming }); }
+  setTaskFilter(taskFilter: TaskFilterId): void { this.patch({ taskFilter }); }
+  setTaskSearchQuery(taskSearchQuery: string): void { this.patch({ taskSearchQuery }); }
+  setAuditFilter(auditFilter: AuditFilterId): void { this.patch({ auditFilter }); }
+  setWorkspaceFilter(workspaceFilter: string): void { this.patch({ workspaceFilter }); }
+  toggleWorkspaceWordWrap(): void { this.patch({ workspaceWordWrap: !this.state.workspaceWordWrap }); }
+  setWorkspaceMarkdownMode(workspaceMarkdownMode: "preview" | "source"): void { this.patch({ workspaceMarkdownMode }); }
+  closeSidebarDetail(): void { this.patch({ sidebarDetailOpen: false }); }
+  dismissError(): void { this.patch({ error: null }); }
+  markCopied(): void { this.markCopiedKey("pair-code"); }
+
+  markCopiedKey(key: string): void {
+    if (this.copiedTimer !== undefined) clearTimeout(this.copiedTimer);
+    this.patch({ copiedAt: Date.now(), copiedKey: key });
+    this.copiedTimer = setTimeout(() => {
+      if (!this.disposed && this.state.copiedKey === key) this.patch({ copiedKey: null });
+    }, 2200);
   }
 
   async loadActiveTabData(): Promise<void> {
     if (this.state.snapshot?.status !== "connected") return;
-    switch (this.state.activeTab) {
-      case "overview":
-        if (!this.state.overview) await this.loadOverview();
-        break;
-      case "tasks":
-        if (!this.state.tasksPage) await this.loadTasksPage(this.state.tasksOffset);
-        break;
-      case "memory":
-        if (!this.state.memoryEntries["."]) await this.loadMemoryDir(".");
-        break;
-      case "workspace":
-        if (!this.state.workspaceEntries["."]) await this.loadWorkspaceDir(".");
-        break;
-    }
+    if (this.state.activeTab === "overview") {
+      await Promise.all([
+        !this.state.overview ? this.loadOverview() : Promise.resolve(),
+        !this.state.tasksPage ? this.loadTasksPage(0) : Promise.resolve(),
+      ]);
+    } else if (this.state.activeTab === "tasks" && !this.state.tasksPage) await this.loadTasksPage(this.state.tasksOffset);
+    else if (this.state.activeTab === "memory" && !this.state.memoryEntries["."]) await this.loadMemoryDir(".");
+    else if (this.state.activeTab === "workspace" && !this.state.workspaceEntries["."]) await this.loadWorkspaceDir(".");
   }
 
   async refreshBridgeState(): Promise<void> {
@@ -227,75 +186,45 @@ export class WorkbenchController {
   async refreshCurrent(): Promise<void> {
     await this.refreshBridgeState();
     if (this.state.snapshot?.status !== "connected") return;
-    switch (this.state.activeTab) {
-      case "overview":
-        await this.loadOverview();
-        break;
-      case "tasks":
-        await this.loadTasksPage(this.state.tasksOffset);
-        if (this.state.selectedTaskId) await this.selectTask(this.state.selectedTaskId);
-        break;
-      case "memory":
-        await this.loadMemoryDir(".");
-        if (this.state.selectedMemoryPath) await this.openMemoryFile(this.state.selectedMemoryPath);
-        break;
-      case "workspace":
-        await this.loadWorkspaceDir(".");
-        if (this.state.selectedWorkspacePath) await this.openWorkspaceFile(this.state.selectedWorkspacePath);
-        break;
+    if (this.state.activeTab === "overview") {
+      await Promise.all([this.loadOverview(), this.loadTasksPage(0)]);
+    } else if (this.state.activeTab === "tasks") {
+      await this.loadTasksPage(this.state.tasksOffset);
+      if (this.state.selectedTaskId) await this.selectTask(this.state.selectedTaskId, false);
+    } else if (this.state.activeTab === "memory") {
+      await this.loadMemoryDir(".");
+      if (this.state.selectedMemoryPath) await this.openMemoryFile(this.state.selectedMemoryPath, false);
+    } else if (this.state.activeTab === "workspace") {
+      await this.loadWorkspaceDir(".");
+      if (this.state.selectedWorkspacePath) await this.openWorkspaceFile(this.state.selectedWorkspacePath, false);
     }
   }
 
   async startPairing(): Promise<void> {
-    this.patch({ busy: true, error: null });
-    try {
+    this.patch({ error: null });
+    await this.runWithError("busy", async () => {
       const snapshot = await this.api.plugin.request("bridge.startPairing", {});
       this.patch({ snapshot });
-    } catch (error) {
-      this.patch({ error: formatErr(error) });
-    } finally {
-      this.patch({ busy: false });
-    }
+    });
   }
 
   async disconnect(): Promise<void> {
-    this.patch({ busy: true });
-    try {
+    await this.runWithError("busy", async () => {
       const snapshot = await this.api.plugin.request("bridge.disconnect");
       this.patch({ snapshot, error: null });
-    } catch (error) {
-      this.patch({ error: formatErr(error) });
-    } finally {
-      this.patch({ busy: false });
-    }
+    });
   }
 
   async unpair(): Promise<void> {
-    this.patch({ busy: true });
-    try {
+    await this.runWithError("busy", async () => {
       const snapshot = await this.api.plugin.request("bridge.unpair");
       this.patch({
+        ...createInitialWorkbenchState({ surface: this.state.surface, initialTab: this.state.activeTab }),
+        colorScheme: this.state.colorScheme,
+        editorTypography: this.state.editorTypography,
         snapshot,
-        overview: null,
-        tasksPage: null,
-        selectedTaskId: null,
-        selectedTaskDetail: null,
-        memoryEntries: {},
-        memoryExpanded: [],
-        selectedMemoryPath: null,
-        selectedMemoryDoc: null,
-        memorySearchHits: null,
-        workspaceEntries: {},
-        workspaceExpanded: [],
-        selectedWorkspacePath: null,
-        selectedWorkspaceDoc: null,
-        error: null,
       });
-    } catch (error) {
-      this.patch({ error: formatErr(error) });
-    } finally {
-      this.patch({ busy: false });
-    }
+    });
   }
 
   async loadOverview(): Promise<void> {
@@ -308,49 +237,52 @@ export class WorkbenchController {
   }
 
   async loadTasksPage(offset = this.state.tasksOffset): Promise<void> {
-    this.patch({ tasksLoading: true });
-    try {
-      const page = await this.api.plugin.request("mobile.tasks.list", { offset, limit: 10 });
+    await this.runWithError("tasksLoading", async () => {
+      const page = await this.api.plugin.request("mobile.tasks.list", { offset, limit: TASKS_PAGE_LIMIT });
       this.patch({ tasksPage: page, tasksOffset: page.offset, error: null });
-      if (!this.state.selectedTaskId && page.items[0]) {
-        await this.selectTask(page.items[0].id);
+      if (this.state.surface === "workbench" && !this.state.selectedTaskId && page.items[0]) {
+        await this.selectTask(page.items[0].id, false);
       }
-    } catch (error) {
-      this.patch({ error: formatErr(error) });
-    } finally {
-      this.patch({ tasksLoading: false });
-    }
+    });
   }
 
-  async selectTask(taskId: string): Promise<void> {
-    this.patch({ selectedTaskId: taskId, tasksLoading: true });
-    try {
+  openTaskFromOverview(taskId: string): void {
+    this.patch({ activeTab: "tasks", sidebarDetailOpen: this.state.surface === "sidebar" });
+    if (this.state.surface === "sidebar" && this.api.storage) {
+      void this.api.storage.set(SIDEBAR_TAB_STORAGE_KEY, "tasks").catch(() => {});
+    }
+    void this.selectTask(taskId, true);
+  }
+
+  async selectTask(taskId: string, openSidebarDetail = true): Promise<void> {
+    this.patch({
+      selectedTaskId: taskId,
+      ...(this.state.surface === "sidebar" && openSidebarDetail ? { sidebarDetailOpen: true } : {}),
+    });
+    await this.runWithError("tasksLoading", async () => {
       const detail = await this.api.plugin.request("mobile.tasks.get", { taskId });
       this.patch({ selectedTaskDetail: detail, error: null });
-    } catch (error) {
-      this.patch({ error: formatErr(error) });
-    } finally {
-      this.patch({ tasksLoading: false });
-    }
+    });
+  }
+
+  selectAdjacentTask(delta: -1 | 1): void {
+    const items = filterTasks(this.state.tasksPage?.items ?? [], this.state.taskFilter, this.state.taskSearchQuery);
+    if (items.length === 0) return;
+    const idx = items.findIndex((t) => t.id === this.state.selectedTaskId);
+    const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(items.length - 1, idx + delta));
+    const target = items[nextIdx];
+    if (target && target.id !== this.state.selectedTaskId) void this.selectTask(target.id);
   }
 
   async cancelTask(taskId: string): Promise<void> {
-    this.patch({ tasksLoading: true });
-    try {
+    await this.runWithError("tasksLoading", async () => {
       await this.api.plugin.request("mobile.tasks.cancel", { taskId });
-      await Promise.all([this.loadTasksPage(this.state.tasksOffset), this.selectTask(taskId)]);
-    } catch (error) {
-      this.patch({ error: formatErr(error) });
-    } finally {
-      this.patch({ tasksLoading: false });
-    }
+      await Promise.all([this.loadTasksPage(this.state.tasksOffset), this.selectTask(taskId, false)]);
+    });
   }
 
-  setMemorySearchQuery(query: string): void {
-    this.patch({ memorySearchQuery: query });
-    if (!query.trim()) {
-      this.patch({ memorySearchHits: null });
-    }
+  setMemorySearchQuery(memorySearchQuery: string): void {
+    this.patch({ memorySearchQuery, ...(memorySearchQuery.trim() ? {} : { memorySearchHits: null }) });
   }
 
   async searchMemory(query = this.state.memorySearchQuery): Promise<void> {
@@ -360,34 +292,21 @@ export class WorkbenchController {
       this.patch({ memorySearchHits: null });
       return;
     }
-    this.patch({ memoryLoading: true });
-    try {
-      const res = await this.api.plugin.request("mobile.memory.search", { query: trimmed, limit: 25 });
+    await this.runWithError("memoryLoading", async () => {
+      const res = await this.api.plugin.request("mobile.memory.search", { query: trimmed, limit: 30 });
       this.patch({ memorySearchHits: res.hits, error: null });
-    } catch (error) {
-      this.patch({ error: formatErr(error) });
-    } finally {
-      this.patch({ memoryLoading: false });
-    }
+    });
   }
 
   async loadMemoryDir(dir = "."): Promise<void> {
-    this.patch({ memoryLoading: true });
-    try {
+    await this.runWithError("memoryLoading", async () => {
       const res = await this.api.plugin.request("mobile.memory.list", { dir });
-      this.patch({
-        memoryEntries: { ...this.state.memoryEntries, [res.dir]: res.entries },
-        error: null,
-      });
-      if (dir === "." && !this.state.selectedMemoryPath) {
+      this.patch({ memoryEntries: { ...this.state.memoryEntries, [res.dir]: res.entries }, error: null });
+      if (this.state.surface === "workbench" && dir === "." && !this.state.selectedMemoryPath) {
         const indexFile = res.entries.find((e) => e.path === "memory.md");
-        if (indexFile) await this.openMemoryFile(indexFile.path);
+        if (indexFile) await this.openMemoryFile(indexFile.path, false);
       }
-    } catch (error) {
-      this.patch({ error: formatErr(error) });
-    } finally {
-      this.patch({ memoryLoading: false });
-    }
+    });
   }
 
   async toggleMemoryDir(dirPath: string): Promise<void> {
@@ -400,31 +319,22 @@ export class WorkbenchController {
     if (!this.state.memoryEntries[dirPath]) await this.loadMemoryDir(dirPath);
   }
 
-  async openMemoryFile(filePath: string): Promise<void> {
-    this.patch({ selectedMemoryPath: filePath, memoryLoading: true });
-    try {
+  async openMemoryFile(filePath: string, openSidebarDetail = true): Promise<void> {
+    this.patch({
+      selectedMemoryPath: filePath,
+      ...(this.state.surface === "sidebar" && openSidebarDetail ? { sidebarDetailOpen: true } : {}),
+    });
+    await this.runWithError("memoryLoading", async () => {
       const doc = await this.api.plugin.request("mobile.memory.read", { path: filePath });
       this.patch({ selectedMemoryDoc: doc, error: null });
-    } catch (error) {
-      this.patch({ error: formatErr(error) });
-    } finally {
-      this.patch({ memoryLoading: false });
-    }
+    });
   }
 
   async loadWorkspaceDir(dir = "."): Promise<void> {
-    this.patch({ workspaceLoading: true });
-    try {
-      const res = await this.api.plugin.request("mobile.workspace.list", { dir, maxEntries: 150 });
-      this.patch({
-        workspaceEntries: { ...this.state.workspaceEntries, [res.dir]: res.entries },
-        error: null,
-      });
-    } catch (error) {
-      this.patch({ error: formatErr(error) });
-    } finally {
-      this.patch({ workspaceLoading: false });
-    }
+    await this.runWithError("workspaceLoading", async () => {
+      const res = await this.api.plugin.request("mobile.workspace.list", { dir, maxEntries: 500 });
+      this.patch({ workspaceEntries: { ...this.state.workspaceEntries, [res.dir]: res.entries }, error: null });
+    });
   }
 
   async toggleWorkspaceDir(dirPath: string): Promise<void> {
@@ -437,29 +347,99 @@ export class WorkbenchController {
     if (!this.state.workspaceEntries[dirPath]) await this.loadWorkspaceDir(dirPath);
   }
 
-  async openWorkspaceFile(filePath: string): Promise<void> {
-    this.patch({ selectedWorkspacePath: filePath, workspaceLoading: true });
+  private findWorkspaceMeta(filePath: string): MobileWorkspaceEntry | null {
+    const parent = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/")) : ".";
+    return (this.state.workspaceEntries[parent] ?? []).find((e) => e.path === filePath) ?? null;
+  }
+
+  async openWorkspaceFile(filePath: string, openSidebarDetail = true): Promise<void> {
+    const meta = this.findWorkspaceMeta(filePath);
+    this.patch({
+      selectedWorkspacePath: filePath,
+      selectedWorkspaceMeta: meta,
+      workspaceBinaryInfo: null,
+      workspaceLoading: true,
+      ...(this.state.surface === "sidebar" && openSidebarDetail ? { sidebarDetailOpen: true } : {}),
+    });
     try {
       const doc = await this.api.plugin.request("mobile.workspace.read", { path: filePath });
-      this.patch({ selectedWorkspaceDoc: doc, error: null });
+      this.patch({ selectedWorkspaceDoc: doc, workspaceBinaryInfo: null, error: null });
     } catch (error) {
-      this.patch({ error: formatErr(error) });
+      const msg = formatErr(error);
+      if (msg.includes("ERR_WORKSPACE_BINARY_FILE") || msg.includes("ERR_WORKSPACE_FILE_TOO_LARGE")) {
+        const codeMatch = /code=([A-Z0-9_]+)/.exec(msg);
+        this.patch({
+          selectedWorkspaceDoc: null,
+          workspaceBinaryInfo: { path: filePath, sizeBytes: meta?.sizeBytes, code: codeMatch?.[1] ?? "ERR_WORKSPACE_BINARY_FILE", reason: msg },
+          error: null,
+        });
+      } else {
+        this.patch({ error: msg });
+      }
     } finally {
       this.patch({ workspaceLoading: false });
+    }
+  }
+
+  async downloadSelectedWorkspaceFile(): Promise<void> {
+    const targetPath = this.state.selectedWorkspacePath;
+    if (!targetPath) return;
+    const sizeBytes = this.state.selectedWorkspaceDoc?.sizeBytes ?? this.state.selectedWorkspaceMeta?.sizeBytes ?? 0;
+    this.downloadAbort?.abort();
+    const ac = new AbortController();
+    this.downloadAbort = ac;
+    this.patch({ downloadState: { path: targetPath, loadedBytes: 0, totalBytes: sizeBytes, status: "downloading" } });
+    try {
+      const res = await downloadWorkspaceFile(this.api, {
+        path: targetPath,
+        sizeBytes,
+        cachedText: this.state.selectedWorkspaceDoc?.content,
+        cachedComplete: Boolean(this.state.selectedWorkspaceDoc && !this.state.selectedWorkspaceDoc.truncated),
+        signal: ac.signal,
+        onProgress: (p) => this.patch({ downloadState: { path: targetPath, loadedBytes: p.loadedBytes, totalBytes: p.totalBytes, status: "downloading" } }),
+      });
+      this.patch({ downloadState: { path: targetPath, loadedBytes: sizeBytes, totalBytes: sizeBytes, status: res.status === "saved" ? "saved" : "cancelled" } });
+    } catch (error) {
+      this.patch({ downloadState: { path: targetPath, loadedBytes: 0, totalBytes: sizeBytes, status: "error", error: formatErr(error) } });
+    } finally {
+      if (this.downloadAbort === ac) this.downloadAbort = null;
+    }
+  }
+
+  async downloadSelectedMemoryFile(): Promise<void> {
+    const doc = this.state.selectedMemoryDoc;
+    if (!doc || !this.api.files?.saveAs) return;
+    await this.api.files.saveAs({ suggestedName: doc.path.split("/").pop() || "memory.md", mimeType: "text/markdown", data: doc.content });
+  }
+
+  cancelDownload(): void {
+    this.downloadAbort?.abort();
+    this.downloadAbort = null;
+  }
+
+  async openCenterWorkbench(): Promise<void> {
+    this.patch({ error: null });
+    try {
+      await this.api.plugin.request("workbench.open", { tab: this.state.activeTab });
+    } catch (error) {
+      this.patch({ error: formatErr(error) });
     }
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.docSession?.dispose();
-    this.docSession = null;
+    if (this.copiedTimer !== undefined) clearTimeout(this.copiedTimer);
+    this.downloadAbort?.abort();
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;
     this.listeners.clear();
   }
 }
 
-export function createWorkbenchController(api: OrcaFrameApi): WorkbenchController {
-  return new WorkbenchController(api);
+export function createWorkbenchController(
+  api: OrcaFrameApi,
+  options?: { surface?: SurfaceMode; initialTab?: WorkbenchTabId },
+): WorkbenchController {
+  return new WorkbenchController(api, options);
 }

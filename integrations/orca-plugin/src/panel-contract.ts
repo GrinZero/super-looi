@@ -9,6 +9,7 @@ import type {
   MobileOverviewSnapshot,
   MobileTaskDetail,
   MobileTasksPage,
+  MobileWorkspaceChunkResult,
   MobileWorkspaceListResult,
   MobileWorkspaceReadResult,
 } from "./generated/protocol.js";
@@ -53,8 +54,29 @@ export interface BridgePanelSnapshot {
   readonly auditLogs: readonly MacAuditEntry[];
 }
 
+export type WorkbenchPanelTab = "overview" | "tasks" | "memory" | "workspace";
+
+export interface WorkbenchOpenResult {
+  readonly opened: true;
+  readonly reused: boolean;
+  readonly url: string;
+  readonly authUrl: string;
+}
+
+export interface WorkbenchServerInfo {
+  readonly url: string;
+  readonly authUrl: string;
+}
+
 declare module "orca" {
   interface PluginRequests {
+    "workbench.open": {
+      input: { tab?: WorkbenchPanelTab } | undefined;
+      output: WorkbenchOpenResult;
+    };
+    "workbench.info": {
+      output: WorkbenchServerInfo;
+    };
     "bridge.state": {
       output: BridgePanelSnapshot;
     };
@@ -103,10 +125,15 @@ declare module "orca" {
       input: { path: string };
       output: MobileWorkspaceReadResult;
     };
+    "mobile.workspace.readChunk": {
+      input: { path: string; offset?: number; length?: number };
+      output: MobileWorkspaceChunkResult;
+    };
   }
 
   interface PluginPanelEvents {
     "bridge.state.changed": BridgePanelSnapshot;
     "mobile.tasks.changed": { updatedAt: number; historyChanged?: boolean };
+    "workbench.navigate": { tab: WorkbenchPanelTab };
   }
 }

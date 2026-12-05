@@ -1,21 +1,18 @@
 import type { PluginPanelEvents, PluginRequests } from "orca";
-import type { OrcaFrameApi } from "orca/frame";
-import { afterEach, assert, mockEditorHost, mockHost, mountWorker, test, type MockEditorHost, type TestWorker } from "orca/testing";
+import type { FrameTheme, OrcaFrameApi } from "orca/frame";
+import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from "orca/testing";
 import { parseInlineSegments, parseMarkdownBlocks, renderSafeMarkdown } from "./dom.ts";
 import { createWorkbenchController, type WorkbenchController } from "./sync.ts";
 import * as workerModule from "../worker.js";
 import { resolveReadTextLimit } from "../worker.js";
 import type { BridgePanelSnapshot } from "../panel-contract.js";
 
-let editorHost: MockEditorHost | undefined;
 let ctrl: WorkbenchController | undefined;
 let worker: TestWorker | undefined;
 
 afterEach(async () => {
   ctrl?.dispose();
   ctrl = undefined;
-  editorHost?.dispose();
-  editorHost = undefined;
   await worker?.deactivate();
   worker = undefined;
 });
@@ -84,13 +81,62 @@ function makeConnectedSnapshot(port = 39417): BridgePanelSnapshot {
   };
 }
 
-test("workbench hydrates from mockEditorHost without marking document dirty, and tracks theme & worker events", async () => {
-  editorHost = mockEditorHost(
-    { text: '{"kind":"super-looi-workbench","version":1}' },
-    { colorScheme: "dark" },
-  );
+function createFrameHostMock(pluginApi: OrcaFrameApi["plugin"]): {
+  api: OrcaFrameApi;
+  emitTheme: (colorScheme: "light" | "dark") => void;
+} {
+  const themeListeners = new Set<(payload: FrameTheme) => void>();
+  const store = new Map<string, unknown>();
+  return {
+    api: {
+      api: { major: 1, minor: 10 },
+      locale: "zh-CN",
+      host: {
+        call: () => Promise.reject(new Error("unavailable")),
+        has: () => false,
+      } as OrcaFrameApi["host"],
+      on(event, handler) {
+        if (event !== "theme") return { dispose() {} };
+        const fn = handler as (payload: FrameTheme) => void;
+        themeListeners.add(fn);
+        return {
+          dispose() {
+            themeListeners.delete(fn);
+          },
+        };
+      },
+      storage: {
+        get: async (k) => (store.has(k) ? (store.get(k) as never) : null),
+        set: async (k, v) => {
+          store.set(k, v);
+        },
+        delete: async (k) => {
+          store.delete(k);
+        },
+        keys: async () => [...store.keys()],
+        onDidChange: () => ({ dispose() {} }),
+      },
+      settings: {
+        get: async () => ({}) as never,
+        set: async () => {},
+        onDidChange: () => ({ dispose() {} }),
+      },
+      secrets: {
+        get: async () => null,
+        set: async () => {},
+        delete: async () => {},
+      },
+      plugin: pluginApi,
+    },
+    emitTheme(colorScheme) {
+      for (const fn of themeListeners) fn({ colorScheme });
+    },
+  };
+}
 
+test("workbench controller tracks theme, worker events, workbench.open, and workbench.navigate", async () => {
   const cancelled: string[] = [];
+  const openRequests: Array<unknown> = [];
   let tasksRefreshCount = 0;
   const currentSnap: BridgePanelSnapshot = {
     status: "unpaired",
@@ -103,6 +149,15 @@ test("workbench hydrates from mockEditorHost without marking document dirty, and
   };
 
   const bridge = createPluginBridgeProxy({
+    "workbench.open": (input) => {
+      openRequests.push(input);
+      return {
+        opened: true,
+        reused: false,
+        url: "http://127.0.0.1:41000",
+        authUrl: "http://127.0.0.1:41000/auth?token=abc",
+      };
+    },
     "bridge.state": () => currentSnap,
     "bridge.startPairing": () => ({
       ...currentSnap,
@@ -174,32 +229,15 @@ test("workbench hydrates from mockEditorHost without marking document dirty, and
     },
   });
 
-  const wrappedApi: OrcaFrameApi = {
-    api: editorHost.orca.api,
-    host: editorHost.orca.host,
-    on: editorHost.orca.on,
-    locale: editorHost.orca.locale,
-    storage: editorHost.orca.storage,
-    settings: editorHost.orca.settings,
-    secrets: editorHost.orca.secrets,
-    document: editorHost.orca.document,
-    plugin: bridge.api,
-  };
+  const frame = createFrameHostMock(bridge.api);
 
-  ctrl = createWorkbenchController(wrappedApi);
+  ctrl = createWorkbenchController(frame.api);
   await ctrl.init({ initialColorScheme: "dark" });
 
-  assert.equal(ctrl.getState().docMeta.kind, "super-looi-workbench");
-  assert.equal(ctrl.getState().docMeta.version, 1);
   assert.equal(ctrl.getState().snapshot?.status, "unpaired");
 
-  // External document update reaches controller cleanly
-  editorHost.replace('{"kind":"super-looi-workbench","version":2}');
-  await Promise.resolve();
-  assert.equal(ctrl.getState().docMeta.version, 2);
-
   // Theme switches update controller state live
-  editorHost.setTheme("light");
+  frame.emitTheme("light");
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(ctrl.getState().colorScheme, "light");
 
@@ -228,15 +266,37 @@ test("workbench hydrates from mockEditorHost without marking document dirty, and
   await ctrl.openWorkspaceFile("schedules/daily.json");
   assert.equal(ctrl.getState().selectedWorkspaceDoc?.protectedSystemDir, true);
 
-  // Workbench actions must NEVER mark the .superlooi document dirty
-  await editorHost.flush();
-  assert.equal(editorHost.edits.length, 0);
+  // Overview click-through to task inspector (workbench & sidebar drill-down)
+  ctrl.setTab("overview");
+  ctrl.openTaskFromOverview("task-1");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ctrl.getState().activeTab, "tasks");
+  assert.equal(ctrl.getState().selectedTaskDetail?.id, "task-1");
+
+  // Navigate event from worker switches tab on workbench surface
+  bridge.emitPanelEvent("workbench.navigate", { tab: "memory" });
+  assert.equal(ctrl.getState().activeTab, "memory");
+
+  // Sidebar drill-down state, openCenterWorkbench(), and pairing modal lifecycle
+  const sidebarCtrl = createWorkbenchController(frame.api, { surface: "sidebar", initialTab: "tasks" });
+  await sidebarCtrl.init({ initialColorScheme: "dark" });
+  await sidebarCtrl.openCenterWorkbench();
+  assert.deepEqual(openRequests, [{ tab: "tasks" }]);
+  await sidebarCtrl.selectTask("task-1");
+  assert.equal(sidebarCtrl.getState().sidebarDetailOpen, true);
+  sidebarCtrl.closeSidebarDetail();
+  assert.equal(sidebarCtrl.getState().sidebarDetailOpen, false);
+  sidebarCtrl.openPairingModal();
+  assert.equal(sidebarCtrl.getState().pairingModalOpen, true);
+  bridge.emitPanelEvent("bridge.state.changed", makeConnectedSnapshot());
+  assert.equal(sidebarCtrl.getState().pairingModalOpen, false);
+  sidebarCtrl.dispose();
 });
 
-test("worker allows full 240k char read for editor surface vs 14k clamp for sidebar panel", async () => {
-  assert.equal(resolveReadTextLimit("editor"), 240_000);
-  assert.equal(resolveReadTextLimit("panel"), 14_000);
-  assert.equal(resolveReadTextLimit(undefined), 14_000);
+test("worker allows full 4 MiB char read for editor surface and 1 MiB for sidebar panel", async () => {
+  assert.equal(resolveReadTextLimit("editor"), 4_194_304);
+  assert.equal(resolveReadTextLimit("panel"), 1_048_576);
+  assert.equal(resolveReadTextLimit(undefined), 1_048_576);
 
   const host = mockHost({
     settings: { port: 0, bindHost: "127.0.0.1", allowRemoteControl: true, pairingTtlSeconds: 300 },
@@ -250,13 +310,14 @@ test("worker allows full 240k char read for editor surface vs 14k clamp for side
   );
 });
 
-test("safe markdown parser and DOM renderer treat embedded HTML and javascript: URIs as inert text", () => {
-  const md = '# 标题\n\n<script>alert(1)</script> [bad](javascript:alert(1)) [ok](https://example.com) **bold**\n\n- item `code`\n\n```ts\nconst x = 1;\n```';
+test("safe markdown parser and DOM renderer support tables, task lists, and strip embedded HTML/javascript URIs", () => {
+  const md = '# 标题\n\n<script>alert(1)</script> [bad](javascript:alert(1)) [ok](https://example.com) **bold**\n\n- [x] done `code`\n\n| 列A | 列B |\n| --- | --- |\n| v1 | v2 |\n\n```ts\nconst x = 1;\n```';
   const blocks = parseMarkdownBlocks(md);
   assert.equal(blocks[0]?.kind, "heading");
   assert.equal(blocks[1]?.kind, "paragraph");
   assert.equal(blocks[2]?.kind, "ul");
-  assert.equal(blocks[3]?.kind, "code");
+  assert.equal(blocks[3]?.kind, "table");
+  assert.equal(blocks[4]?.kind, "code");
 
   const inline = parseInlineSegments("[bad](javascript:alert(1)) [ok](https://example.com)");
   assert.equal(inline.some((s) => s.kind === "link" && s.href.startsWith("javascript:")), false);
@@ -304,6 +365,7 @@ test("safe markdown parser and DOM renderer treat embedded HTML and javascript: 
     const tags = flattenTags(frag);
     assert.equal(tags.includes("script"), false);
     assert.equal(tags.includes("img"), false);
+    assert.equal(tags.includes("table"), true);
   } finally {
     (globalThis as { document?: unknown }).document = prevDoc;
   }

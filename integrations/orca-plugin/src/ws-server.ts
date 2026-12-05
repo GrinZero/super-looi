@@ -4,7 +4,7 @@ import type { Duplex } from "node:stream";
 import os from "node:os";
 
 const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const MAX_FRAME_BYTES = 2 * 1024 * 1024;
+const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 
 export interface WebSocketClientHandle {
   readonly id: string;
