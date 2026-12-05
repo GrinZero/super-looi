@@ -85,6 +85,28 @@ test("manage_work_item and list_work_items handle creation, linking, criteria, a
     });
     assert.equal(allowedStatus.isError, false);
     assert.equal(parsePayload(allowedStatus).item.state, "needs_user");
+
+    // Invalid activityKind must fail explicitly instead of silently coercing
+    const badKind = await manageTool.execute("wi-7", {
+      action: "add_activity",
+      id: created.id,
+      activityKind: "bogus_kind",
+      activitySummary: "Should fail",
+    });
+    assert.equal(badKind.isError, true);
+    assert.equal(parsePayload(badKind).error.code, "ERR_INVALID_ARGUMENT");
+
+    // Invalid extra session during update must fail before mutating the work item
+    const beforeInvalidUpdate = store.get(created.id)!;
+    const badUpdate = await manageTool.execute("wi-8", {
+      action: "update",
+      id: created.id,
+      title: "Should not apply partially",
+      session: { kind: "codex_cloud", id: "" },
+    });
+    assert.equal(badUpdate.isError, true);
+    assert.equal(parsePayload(badUpdate).error.code, "ERR_INVALID_ARGUMENT");
+    assert.equal(store.get(created.id)!.title, beforeInvalidUpdate.title);
   } finally {
     db.close();
   }

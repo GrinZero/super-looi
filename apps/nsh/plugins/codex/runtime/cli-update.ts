@@ -97,7 +97,10 @@ export async function latestCliVersion(signal?: AbortSignal): Promise<string> {
       return alphaVersion;
     }
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (error instanceof PluginKernelError && error.code === 404) {
+      return version;
+    }
+    throw error;
   }
   return version;
 }

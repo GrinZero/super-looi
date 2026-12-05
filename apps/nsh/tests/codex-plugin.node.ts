@@ -633,6 +633,33 @@ test("Codex version ordering supports alpha pre-releases and upgrades from 0.174
   }
 });
 
+test("latestCliVersion falls back to latest on alpha 404 but surfaces alpha 500 errors", async (t) => {
+  let alphaStatus = 404;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("/latest")) return Response.json({ version: "0.174.0" });
+    if (url.endsWith("/alpha")) {
+      return new Response("upstream error", { status: alphaStatus });
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const f = fixture("0.174.0");
+  try {
+    await f.host.startPlugin("codex");
+    await f.host.sendCommand("codex", { type: "check_cli_update" });
+    assert.equal(f.snapshot().state.latestCliVersion, "0.174.0");
+    assert.equal(f.snapshot().state.lastError, undefined);
+
+    alphaStatus = 502;
+    await assert.rejects(
+      () => f.host.sendCommand("codex", { type: "check_cli_update" }),
+      (err: any) => err?.code === 502 && err?.stage === "codex.update.registry",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 test("Native Cloud (>=0.176) starts and resumes threads via exec --cloud without local sandbox flags", async () => {
   const f = fixture("0.176.0-alpha.14");
   const originalRun = f.runner.run.bind(f.runner);

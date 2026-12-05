@@ -86,6 +86,7 @@ fn past_task_errors_do_not_require_review_or_show_startup_reminders() -> Result<
         assert!(!app.shows("subtitle-capsule"));
         app.press("connection-settings")?;
         app.press("nav-tasks")?;
+        app.press("tasks-tab-sessions")?;
         app.wait_for("Inspect interrupted execution")?;
         assert!(!app.shows("review-task-btn"));
         app.press("task-interrupted")?;

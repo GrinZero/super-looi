@@ -33,9 +33,11 @@ test("evaluateScheduledToolPolicy enforces fail-closed check_only allowlist, wor
       const args: Record<string, unknown> =
         toolName === "manage_schedule"
           ? { action: "list" }
-          : ["read", "read_file", "ls", "find", "grep"].includes(toolName)
-            ? { path: "notes.txt" }
-            : {};
+          : toolName === "manage_work_item"
+            ? { action: "add_activity", id: "wi-1", activitySummary: "check" }
+            : ["read", "read_file", "ls", "find", "grep"].includes(toolName)
+              ? { path: "notes.txt" }
+              : {};
       const decision = evaluateScheduledToolPolicy({
         policy: "check_only",
         toolName,
@@ -95,7 +97,38 @@ test("evaluateScheduledToolPolicy enforces fail-closed check_only allowlist, wor
       }
     }
 
-    // Non-list manage_schedule and all write/exec tools are denied.
+    for (const allowedArgs of [
+      { action: "add_activity", id: "wi-1", activitySummary: "checked" },
+      { action: "update", id: "wi-1", state: "waiting_cloud", activitySummary: "still running" },
+      { action: "update", id: "wi-1", state: "done", activitySummary: "completed" },
+    ]) {
+      assert.deepEqual(
+        evaluateScheduledToolPolicy({
+          policy: "check_only",
+          toolName: "manage_work_item",
+          arguments: allowedArgs,
+          workspaceRoot,
+        }),
+        { decision: "allow", sideEffect: false },
+      );
+    }
+    for (const deniedArgs of [
+      { action: "create", title: "new" },
+      { action: "link_session", id: "wi-1", session: { kind: "codex_cloud", id: "t1" } },
+      { action: "toggle_criterion", id: "wi-1", criterionId: "c1", done: true },
+      { action: "update", id: "wi-1", state: "cancelled" },
+      { action: "update", id: "wi-1", acceptanceCriteria: ["rewrite"] },
+    ]) {
+      assert.equal(
+        evaluateScheduledToolPolicy({
+          policy: "check_only",
+          toolName: "manage_work_item",
+          arguments: deniedArgs,
+          workspaceRoot,
+        }).decision,
+        "deny",
+      );
+    }
     for (const action of ["create", "update", "cancel", "run_now", undefined]) {
       const decision = evaluateScheduledToolPolicy({
         policy: "check_only",

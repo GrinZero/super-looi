@@ -203,6 +203,8 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     app.press("新加坡")?;
     app.wait_for("新加坡")?;
     app.press("nav-tasks")?;
+    app.wait_for("tasks-tab-checklist")?;
+    app.press("tasks-tab-sessions")?;
     app.wait_for("任务记录")?;
     app.press("nav-plugins")?;
     for label in [
@@ -307,7 +309,9 @@ fn language_and_appearance_preferences_survive_reopening() -> Result<(), String>
     restored.press("home-tab-services")?;
     restored.wait_for("Sign in to Xiaomi Home")?;
     restored.press("nav-tasks")?;
-    restored.wait_for("Tasks")?;
+    restored.wait_for("Checklist")?;
+    restored.press("tasks-tab-sessions")?;
+    restored.wait_for("Sessions")?;
     Ok(())
 }
 

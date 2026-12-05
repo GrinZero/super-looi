@@ -23,6 +23,10 @@ export const ALLOWED_WORK_ITEM_TRANSITIONS: Record<WorkItemState, readonly WorkI
   cancelled: ["in_progress", "todo"],
 };
 
+export function allowedWorkItemStates(current: WorkItemState): WorkItemState[] {
+  return [current, ...ALLOWED_WORK_ITEM_TRANSITIONS[current]];
+}
+
 const ACTIVE_PRIORITY: Record<WorkItemState, number> = {
   needs_user: 0,
   in_progress: 1,

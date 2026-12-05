@@ -14,15 +14,15 @@
   - [x] Step 2：新建 `packages/looi-runtime/src/storage/work-items-sqlite.ts` 并接入 `sqlite.ts`。
   - [x] Step 3：新建 `apps/nsh/runtime/tools/work-item-tools.ts` 并接入 `application.ts` 与 `scripts/build-runtime.ts`。
   - [x] Step 4：编写 `packages/looi-runtime/test/work-items.test.ts` 与 `apps/nsh/tests/work-item-tools.node.ts`，跑通单测与 `typecheck` 后提交。
-- [ ] Phase 4 — 新版「清单 / 会话」任务工作台 UI（横屏优先）
-  - [ ] Step 1：更新 `apps/nsh/store.ts` 接入清单状态、跳转关联会话与推进动作。
-  - [ ] Step 2：新建 `apps/nsh/ui/WorkItemDialogs.tsx` 与 `apps/nsh/ui/WorkItemsSpaceView.tsx`。
-  - [ ] Step 3：更新 `apps/nsh/ui/ManagementShell.tsx` 顶栏分段切换、导航点与子页挂载。
-  - [ ] Step 4：更新 `apps/nsh/i18n/extra-catalog.ts`、`apps/nsh/DESIGN.md` 与 `docs/arch/index.html`。
-- [ ] Phase 5 — 全量测试、横屏视觉验收与独立 Review
-  - [ ] Step 1：按方案 A 更新 `apps/nsh/tests/app_ui.rs` 与 `apps/nsh/tests/task_recovery.rs`，新建 `apps/nsh/tests/work_items_ui.rs` 并跑通全部 TS 与 Rust 测试。
-  - [ ] Step 2：在横屏浅/深色运行态截取新任务工作台截图交付验收。
-  - [ ] Step 3：派独立只读子 agent 审查并修复所有问题，完成终态验证并提交。
+- [x] Phase 4 — 新版「清单 / 会话」任务工作台 UI（横屏优先）
+  - [x] Step 1：更新 `apps/nsh/store.ts` 接入清单状态、跳转关联会话与推进动作。
+  - [x] Step 2：新建 `apps/nsh/ui/WorkItemDialogs.tsx`、`apps/nsh/ui/WorkItemDetailPane.tsx`、`apps/nsh/ui/work-item-view-model.ts` 与 `apps/nsh/ui/WorkItemsSpaceView.tsx`。
+  - [x] Step 3：更新 `apps/nsh/ui/ManagementShell.tsx` 顶栏分段切换、导航点与子页挂载。
+  - [x] Step 4：更新 `apps/nsh/i18n/extra-catalog.ts`、`apps/nsh/DESIGN.md` 与 `docs/arch/index.html`。
+- [x] Phase 5 — 全量测试、横屏视觉验收与独立 Review
+  - [x] Step 1：按方案 A 更新 `apps/nsh/tests/app_ui.rs` 与 `apps/nsh/tests/task_recovery.rs`，新建 `apps/nsh/tests/work_items_ui.rs` 并跑通全部 TS 与 Rust 测试。
+  - [x] Step 2：在横屏浅/深色运行态截取新任务工作台截图交付验收并修正列表重算与裁剪细节。
+  - [x] Step 3：派独立只读子 agent 审查并修复所有问题，完成终态验证并提交。
 
 ## 飞书代理人模式
 

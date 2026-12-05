@@ -277,7 +277,7 @@ function buildScheduledSystemSuffix(rule: ScheduleRule): string {
   }
   if (rule.executionPolicy === "check_only") {
     lines.push(
-      "Execution policy is check_only: strictly read-only inspection is allowed. Never attempt shell, file writes, or mutating actions; if changes are needed, report outcome='ok' and importance='notify' so the user can decide.",
+      "Execution policy is check_only: only read-only inspection is allowed (plus recording inspection progress or waiting_cloud/needs_user/done state on an associated Work Item via list_work_items / manage_work_item). Never attempt shell, file writes, or mutating actions; if changes are needed, report outcome='ok' and importance='notify' so the user can decide.",
     );
   }
   lines.push(

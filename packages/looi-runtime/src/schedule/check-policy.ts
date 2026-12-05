@@ -40,11 +40,14 @@ export const CHECK_ONLY_ALLOWED_TOOLS = [
   "list_home_devices",
   "github_pr_status",
   "codex_cloud_status",
+  "list_work_items",
+  "manage_work_item",
   "schedule_report",
   "manage_schedule",
 ] as const;
 
 const CHECK_ONLY_TOOL_SET = new Set<string>(CHECK_ONLY_ALLOWED_TOOLS);
+const CHECK_ONLY_MUTATING_EXCLUDE = new Set<string>(["manage_schedule", "manage_work_item"]);
 
 const WORKSPACE_PATH_SCOPED_TOOLS = new Set<string>([
   "read",
@@ -55,7 +58,7 @@ const WORKSPACE_PATH_SCOPED_TOOLS = new Set<string>([
 ]);
 
 const NON_SIDE_EFFECT_TOOLS = new Set<string>([
-  ...CHECK_ONLY_ALLOWED_TOOLS,
+  ...CHECK_ONLY_ALLOWED_TOOLS.filter((name) => !CHECK_ONLY_MUTATING_EXCLUDE.has(name)),
   "ask_user_question",
   "tool_search",
   "manage_quiet_hours",
@@ -85,6 +88,9 @@ export function isSideEffectToolCall(
 ): boolean {
   if (toolName === "manage_schedule" || toolName === "manage_quiet_hours") {
     return args.action !== "list";
+  }
+  if (toolName === "manage_work_item") {
+    return args.action !== "add_activity";
   }
   return !NON_SIDE_EFFECT_TOOLS.has(toolName);
 }
@@ -130,6 +136,34 @@ export function evaluateScheduledToolPolicy(context: {
       );
     }
     return { decision: "allow", sideEffect: false };
+  }
+
+  if (context.toolName === "manage_work_item") {
+    const action = context.arguments?.action;
+    if (action === "add_activity") {
+      return { decision: "allow", sideEffect: false };
+    }
+    if (action === "update") {
+      const state = context.arguments?.state;
+      const allowedState =
+        state === undefined ||
+        state === "waiting_cloud" ||
+        state === "needs_user" ||
+        state === "done";
+      if (
+        allowedState &&
+        context.arguments?.acceptanceCriteria === undefined &&
+        context.arguments?.session === undefined
+      ) {
+        return { decision: "allow", sideEffect: false };
+      }
+      return denyCheckOnly(
+        `manage_work_item update (state=${String(state ?? "unchanged")}) exceeds check_only schedule policy`,
+      );
+    }
+    return denyCheckOnly(
+      `manage_work_item action "${String(action ?? "")}" is denied under check_only schedule policy`,
+    );
   }
 
   if (WORKSPACE_PATH_SCOPED_TOOLS.has(context.toolName)) {

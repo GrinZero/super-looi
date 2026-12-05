@@ -59,6 +59,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     export {RobotFaceController, FACE_EXPRESSION_IDS, FACE_PRIORITY, isFaceExpression, getFaceExpressionBehavior} from "@super-looi/runtime/face";
     export {verifyEd25519Signature, verifyNshPackage} from "./runtime/plugins/package-loader.ts";
     export {parseCron, previewCronOccurrences, isWithinQuietHours} from "@super-looi/runtime/schedule";
+    export {allowedWorkItemStates} from "@super-looi/runtime/work-items";
     export async function openRuntime(host,vault,options) {
       const release=installNshNativeCompat(host);
       try {
@@ -466,12 +467,15 @@ export interface WorkItemActivity { id:string; workItemId:string; kind:WorkItemA
 export interface WorkItem { id:string; title:string; state:WorkItemState; acceptanceCriteria:WorkItemCriterion[]; sessions:WorkItemSessionRef[]; activities:WorkItemActivity[]; summary?:string; nextAction?:string; blocker?:string; createdAt:string; updatedAt:string; completedAt?:string }
 export interface WorkItemSummary { id:string; title:string; state:WorkItemState; criteriaDone:number; criteriaTotal:number; acceptanceCriteria:WorkItemCriterion[]; sessions:WorkItemSessionRef[]; latestActivitySummary?:string; summary?:string; nextAction?:string; blocker?:string; createdAt:string; updatedAt:string; completedAt?:string }
 export interface WorkItemChangeEvent { kind:"created"|"updated"|"deleted"|"activity_added"; workItemId:string }
+export function allowedWorkItemStates(current:WorkItemState):WorkItemState[];
+export type CreateWorkItemInput = { id?:string; title:string; state?:WorkItemState; acceptanceCriteria?:Array<string|{id?:string;text:string;done?:boolean;evidence?:string}>; sessions?:Array<Omit<WorkItemSessionRef,"linkedAt">&{linkedAt?:string}>; summary?:string; nextAction?:string; blocker?:string; initialActivitySummary?:string };
+export type UpdateWorkItemInput = { title?:string; state?:WorkItemState; acceptanceCriteria?:Array<string|{id?:string;text:string;done?:boolean;evidence?:string}>; summary?:string|null; nextAction?:string|null; blocker?:string|null; activitySummary?:string; activityDetail?:string; activityKind?:WorkItemActivityKind; stateReason?:string };
 export interface NativeWorkItems {
  list(filter?:WorkItemFilter):WorkItemSummary[];
  get(id:string):WorkItem|undefined;
  subscribe(listener:(event:WorkItemChangeEvent)=>void):()=>void;
- create(input:{id?:string;title:string;state?:WorkItemState;acceptanceCriteria?:Array<string|{id?:string;text:string;done?:boolean;evidence?:string}>;sessions?:Array<Omit<WorkItemSessionRef,"linkedAt">&{linkedAt?:string}>;summary?:string;nextAction?:string;blocker?:string;initialActivitySummary?:string},action:UiAction):WorkItem;
- update(id:string,patch:{title?:string;state?:WorkItemState;acceptanceCriteria?:Array<string|{id?:string;text:string;done?:boolean;evidence?:string}>;summary?:string|null;nextAction?:string|null;blocker?:string|null;activitySummary?:string;activityDetail?:string;activityKind?:WorkItemActivityKind;stateReason?:string},action:UiAction):WorkItem;
+ create(input:CreateWorkItemInput,action:UiAction):WorkItem;
+ update(id:string,patch:UpdateWorkItemInput,action:UiAction):WorkItem;
  toggleCriterion(id:string,criterionId:string,done:boolean,action:UiAction,evidence?:string):WorkItem;
  addCriterion(id:string,text:string,action:UiAction):WorkItem;
  addNote(id:string,text:string,action:UiAction):WorkItem;

@@ -2,6 +2,7 @@ export { WorkItemStore } from "./store.js";
 export {
   WORK_ITEM_STATES,
   ALLOWED_WORK_ITEM_TRANSITIONS,
+  allowedWorkItemStates,
   isValidWorkItemState,
   isWorkItemActive,
   assertValidTransition,

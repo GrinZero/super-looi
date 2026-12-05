@@ -1,0 +1,327 @@
+import { computed, effect, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
+import { AlertDialog, Button } from "nsh/base";
+import type { WorkItem, WorkItemFilter, WorkItemSummary } from "../generated/looi-runtime.js";
+import { formatDate, t } from "../i18n";
+import type { createAppStore, TasksSubView } from "../store";
+import { ActionButton, IconButton } from "./Controls";
+import { ModelSegmentedTabs } from "./ModelPrimitives";
+import {
+  computeWorkItemCounts,
+  filterWorkItems,
+  shortSessionId,
+  workItemStateMeta,
+} from "./work-item-view-model";
+import { WorkItemDetailPane } from "./WorkItemDetailPane";
+import { WorkItemEditorDialog } from "./WorkItemDialogs";
+
+/** Top segmented bar shared by the Tasks workspace (Checklist vs Sessions). */
+export function TasksContextBar(props: { store: ReturnType<typeof createAppStore> }) {
+  const counts = computed(() => computeWorkItemCounts(props.store.workItems()));
+  const tabs = () => [
+    {
+      value: "checklist" as const,
+      label:
+        counts().active > 0
+          ? `${t("workItemsTab")} (${counts().active})`
+          : t("workItemsTab"),
+      testID: "tasks-tab-checklist",
+    },
+    {
+      value: "sessions" as const,
+      label: t("taskSessionsTab"),
+      testID: "tasks-tab-sessions",
+    },
+  ];
+
+  return (
+    <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-2">
+      <ModelSegmentedTabs
+        accessibilityLabel={t("tasks")}
+        value={props.store.tasksSubView()}
+        items={tabs()}
+        onChange={(value) => props.store.setTasksSubView(value as TasksSubView)}
+      />
+      <If
+        when={props.store.tasksSubView() === "checklist"}
+        else={
+          <IconButton
+            icon="refresh"
+            label={t("refresh")}
+            testID="refresh-tasks-btn"
+            disabled={!props.store.ready()}
+            onPress={() => props.store.refreshTasks(props.store.tasks().offset)}
+          />
+        }
+      >
+        <ActionButton
+          compact
+          kind="quiet"
+          testID="work-item-new-btn"
+          label={t("workItemNew")}
+          onPress={() => props.store.triggerCreateWorkItem()}
+        />
+      </If>
+    </View>
+  );
+}
+
+/** Landscape-first Work Item Checklist workspace (left filterable queue + right controllable inspector). */
+export function WorkItemsSpaceView(props: {
+  store: ReturnType<typeof createAppStore>;
+  rightInset?: () => number;
+}) {
+  const insets = safeAreaInsets();
+  const wide = () => windowSize().width >= 600;
+  const rightPadding = () => props.rightInset?.() ?? 0;
+
+  const dialogOpen = signal(false);
+  const dialogMode = signal<"create" | "edit">("create");
+
+  let lastHandledCreateNonce = 0;
+  effect(() => {
+    const nonce = props.store.workItemCreateNonce();
+    if (nonce > lastHandledCreateNonce) {
+      lastHandledCreateNonce = nonce;
+      dialogMode.set("create");
+      dialogOpen.set(true);
+    }
+  });
+
+  const allItems = () => props.store.workItems();
+  const counts = computed(() => computeWorkItemCounts(allItems()));
+  const visibleItems = computed(() => filterWorkItems(allItems(), props.store.workItemFilter()));
+  const selected = () => props.store.selectedWorkItem();
+
+  const confirmDelete = async (item: WorkItem) => {
+    const result = await AlertDialog.show({
+      title: t("workItemDeleteConfirmTitle", { title: item.title }),
+      description: t("workItemDeleteConfirmDesc"),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        { id: "confirm", label: t("workItemDeleteAction"), role: "destructive" },
+      ],
+    });
+    if (result.action === "confirm") {
+      props.store.deleteWorkItem(item.id);
+    }
+  };
+
+  const renderFilterChip = (filter: WorkItemFilter, label: string, count: () => number, warn = false) => {
+    const active = () => props.store.workItemFilter() === filter;
+    return (
+      <Button
+        testID={`work-item-filter-${filter}`}
+        selected={active()}
+        onPress={() => props.store.setWorkItemFilter(filter)}
+        class={
+          active()
+            ? "min-h-11 px-2.5 rounded-full bg-primary border border-transparent flex-row items-center gap-1 shrink-0 transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:ring-2 focus-visible:ring-ring"
+            : "min-h-11 px-2.5 rounded-full bg-card border border-border flex-row items-center gap-1 shrink-0 hover:bg-muted transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:ring-2 focus-visible:ring-ring"
+        }
+      >
+        <If when={warn && count() > 0}>
+          <View class="w-1.5 h-1.5 rounded-full bg-warning shrink-0" />
+        </If>
+        <Text
+          class={
+            active()
+              ? "text-primary-foreground text-xs font-semibold"
+              : "text-foreground text-xs font-medium"
+          }
+          style={{ numberOfLines: 1 }}
+        >
+          {label}
+        </Text>
+        <Text
+          class={
+            active()
+              ? "text-primary-foreground text-xs font-medium"
+              : "text-muted-foreground text-xs"
+          }
+          style={{ fontVariant: ["tabular-nums"] }}
+        >
+          {count()}
+        </Text>
+      </Button>
+    );
+  };
+
+  const renderRow = (item: () => WorkItemSummary) => {
+    const isSelected = () => selected()?.id === item().id;
+    const meta = () => workItemStateMeta(item().state);
+    const cloudRef = () =>
+      item().sessions.find((s) => s.kind === "codex_cloud" || s.kind === "agy_cloud");
+    return (
+      <Button
+        testID={`work-item-row-${item().id}`}
+        accessibilityLabel={`${item().title} · ${t(meta().labelKey)}`}
+        selected={isSelected()}
+        onPress={() => props.store.selectWorkItem(item().id)}
+        class={
+          isSelected()
+            ? "w-full min-h-14 rounded-xl border border-border bg-card px-3 py-2.5 gap-1.5 transition-colors duration-120 motion-reduce:duration-0 focus-visible:ring-2 focus-visible:ring-ring"
+            : "w-full min-h-14 rounded-xl border border-transparent px-3 py-2.5 gap-1.5 hover:bg-muted active:bg-accent transition-colors duration-120 motion-reduce:duration-0 focus-visible:ring-2 focus-visible:ring-ring"
+        }
+      >
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+            <View class={`w-2 h-2 rounded-full shrink-0 ${meta().dotClass}`} />
+            <Text class={`text-xs font-medium ${meta().textClass}`} style={{ numberOfLines: 1 }}>
+              {t(meta().labelKey)}
+            </Text>
+          </View>
+          <Text
+            class="text-muted-foreground text-xs shrink-0"
+            style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
+          >
+            {formatDate(item().updatedAt, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}
+          </Text>
+        </View>
+
+        <Text class="text-foreground text-sm font-semibold" style={{ numberOfLines: 2 }}>
+          {item().title}
+        </Text>
+
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center gap-2 min-w-0 flex-1">
+            <If when={item().criteriaTotal > 0}>
+              <Text
+                class="text-muted-foreground text-xs"
+                style={{ fontVariant: ["tabular-nums"] }}
+              >
+                {item().criteriaDone}/{item().criteriaTotal}
+              </Text>
+            </If>
+            <If when={Boolean(cloudRef())}>
+              <Text
+                class="text-muted-foreground text-xs font-mono"
+                style={{ numberOfLines: 1 }}
+              >
+                {cloudRef()?.environmentName ?? shortSessionId(cloudRef()?.id ?? "")}
+              </Text>
+            </If>
+          </View>
+          <If when={Boolean(item().blocker)}>
+            <Text class="text-warning text-xs flex-1 text-right" style={{ numberOfLines: 1 }}>
+              {item().blocker}
+            </Text>
+          </If>
+        </View>
+      </Button>
+    );
+  };
+
+  return (
+    <View class="flex-1 flex-row min-h-0 min-w-0">
+      <View
+        class="flex-[3.8] min-w-0 min-h-0 flex-col bg-background border-r border-border overflow-hidden"
+        style={{ display: wide() || !selected() ? "flex" : "none" }}
+      >
+        <View class="h-14 border-b border-border shrink-0 flex-row items-center overflow-hidden">
+          <Scroll
+            horizontal={true}
+            scrollbar={false}
+            class="flex-1 min-w-0 h-14"
+            contentClass="px-2.5 flex-row items-center gap-1.5 h-14"
+          >
+            {renderFilterChip("all", t("workItemFilterAll"), () => counts().total)}
+            {renderFilterChip("active", t("workItemFilterActive"), () => counts().active)}
+            {renderFilterChip("needs_user", t("workItemFilterNeedsUser"), () => counts().needsUser, true)}
+            {renderFilterChip("done", t("workItemFilterDone"), () => counts().done)}
+          </Scroll>
+        </View>
+
+        <If
+          when={visibleItems().length > 0}
+          else={
+            <View testID="work-items-empty" class="flex-1 items-center justify-center px-5 gap-3">
+              <Text class="text-foreground text-sm font-semibold text-center">
+                {t("workItemEmptyTitle")}
+              </Text>
+              <Text class="text-muted-foreground text-xs text-center">
+                {t("workItemEmptyDesc")}
+              </Text>
+              <ActionButton
+                compact
+                kind="primary"
+                testID="work-items-empty-create"
+                label={t("workItemNew")}
+                onPress={() => {
+                  dialogMode.set("create");
+                  dialogOpen.set(true);
+                }}
+              />
+            </View>
+          }
+        >
+          <Scroll
+            class="flex-1 min-h-0"
+            contentClass="p-2.5 gap-1"
+            contentStyle={{ paddingBottom: Math.max(10, insets().bottom) }}
+          >
+            <Each of={visibleItems()} key={(item) => item.id}>
+              {(item) => renderRow(item)}
+            </Each>
+          </Scroll>
+        </If>
+      </View>
+
+      <If when={wide() || Boolean(selected())}>
+        <View class="flex-[6.2] min-w-0 min-h-0 bg-card">
+          <If
+            when={Boolean(selected())}
+            else={
+              <View class="flex-1 items-center justify-center px-6" style={{ paddingRight: rightPadding() + 24 }}>
+                <Text class="text-muted-foreground text-sm text-center">
+                  {t("workItemSelectPrompt")}
+                </Text>
+              </View>
+            }
+          >
+            <WorkItemDetailPane
+              store={props.store}
+              item={() => selected()!}
+              wide={wide}
+              rightPadding={rightPadding}
+              onEdit={() => {
+                dialogMode.set("edit");
+                dialogOpen.set(true);
+              }}
+              onDelete={(item) => void confirmDelete(item)}
+            />
+          </If>
+        </View>
+      </If>
+
+      <WorkItemEditorDialog
+        open={() => dialogOpen()}
+        mode={() => dialogMode()}
+        initialItem={() => selected()}
+        onClose={() => dialogOpen.set(false)}
+        onSubmit={(payload) => {
+          if (dialogMode() === "edit" && selected()) {
+            const saved = props.store.updateWorkItem(selected()!.id, {
+              title: payload.title,
+              state: payload.state,
+              nextAction: payload.nextAction || null,
+              acceptanceCriteria: payload.acceptanceCriteria,
+            });
+            if (!saved) {
+              throw new Error(props.store.toast() || t("workItemTitleRequired"));
+            }
+          } else {
+            const created = props.store.createWorkItem({
+              title: payload.title,
+              state: payload.state,
+              ...(payload.nextAction ? { nextAction: payload.nextAction } : {}),
+              acceptanceCriteria: payload.acceptanceCriteria,
+            });
+            if (!created) {
+              throw new Error(props.store.toast() || t("workItemTitleRequired"));
+            }
+          }
+        }}
+      />
+    </View>
+  );
+}

@@ -87,6 +87,19 @@ function formatErrorResult(error: unknown, defaultStage: string) {
   return jsonResult({ error: { stage: defaultStage, code: "ERR_WORK_ITEM", reason: message } }, true);
 }
 
+function parseActivityKind(raw: unknown): WorkItemActivityKind | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed || !VALID_ACTIVITY_KINDS.has(trimmed as WorkItemActivityKind)) {
+    throw new WorkItemError({
+      stage: "work_item.validate",
+      code: "ERR_INVALID_ARGUMENT",
+      reason: `Invalid activityKind: ${String(raw)}`,
+    });
+  }
+  return trimmed as WorkItemActivityKind;
+}
+
 function parseSessionInput(raw: unknown) {
   if (!raw || typeof raw !== "object") return undefined;
   const candidate = raw as Record<string, unknown>;
@@ -242,10 +255,7 @@ export function createWorkItemTools(host: WorkItemToolsHost): AgentTool<any>[] {
         }
 
         if (action === "add_activity") {
-          const kindRaw = typeof params.activityKind === "string" ? params.activityKind.trim() : "agent_action";
-          const kind = VALID_ACTIVITY_KINDS.has(kindRaw as WorkItemActivityKind)
-            ? (kindRaw as WorkItemActivityKind)
-            : "agent_action";
+          const kind = parseActivityKind(params.activityKind) ?? "agent_action";
           const session = parseSessionInput(params.session);
           const item = host.workItems.addActivity(id, {
             kind,
@@ -283,11 +293,8 @@ export function createWorkItemTools(host: WorkItemToolsHost): AgentTool<any>[] {
         }
 
         // action === "update"
-        const activityKindRaw = typeof params.activityKind === "string" ? params.activityKind.trim() : undefined;
-        const activityKind =
-          activityKindRaw && VALID_ACTIVITY_KINDS.has(activityKindRaw as WorkItemActivityKind)
-            ? (activityKindRaw as WorkItemActivityKind)
-            : undefined;
+        const activityKind = parseActivityKind(params.activityKind);
+        const extraSession = parseSessionInput(params.session);
         let item = host.workItems.update(id, {
           ...(params.title !== undefined ? { title: params.title } : {}),
           ...(params.state !== undefined ? { state: params.state as WorkItemState } : {}),
@@ -300,7 +307,6 @@ export function createWorkItemTools(host: WorkItemToolsHost): AgentTool<any>[] {
           ...(activityKind ? { activityKind } : {}),
           ...(params.stateReason !== undefined ? { stateReason: params.stateReason } : {}),
         });
-        const extraSession = parseSessionInput(params.session);
         if (extraSession) {
           item = host.workItems.linkSession(id, extraSession);
         }
