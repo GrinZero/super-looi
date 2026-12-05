@@ -16,6 +16,7 @@ export function nshPiSdkPlugin(): Plugin {
     ["SessionManager", "core/session-manager.js"],
     ["SettingsManager", "core/settings-manager.js"],
     ["ModelRuntime", "core/model-runtime.js"],
+    ["compact", "core/compaction/index.js"],
     ["DefaultResourceLoader", "core/resource-loader.js"],
     ["defineTool,isToolCallEventType,isBashToolResult,isEditToolResult,isFindToolResult,isGrepToolResult,isLsToolResult,isPowerShellToolResult,isReadToolResult,isWriteToolResult", "core/extensions/types.js"],
     ["createCodemodeExtension", "extensions/codemode/index.js"],

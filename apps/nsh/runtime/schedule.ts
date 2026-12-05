@@ -6,6 +6,10 @@ import type {
   AgentTask,
   PiAgentExecutor,
 } from "@super-looi/runtime/agent";
+import type {
+  ResolvedModelCandidate,
+  TierExecutionPlan,
+} from "@super-looi/runtime/agent/tiered-models";
 import {
   PostTurnScheduleObserver,
   ScheduleEngine,
@@ -72,6 +76,8 @@ export interface ScheduleRuntimeOptions {
   store: SqliteRuntimeStore;
   getExecutor: () => PiAgentExecutor | undefined;
   getModelStreamConfig: () => LlmModelStreamConfig | undefined;
+  resolveSmallModelPlan?: () => TierExecutionPlan | undefined;
+  buildModelStreamConfig?: (candidate: ResolvedModelCandidate) => LlmModelStreamConfig;
   schedulesDir?: string;
   precheckRunner?: SchedulePrecheckRunner;
   tracer: LangfuseTracer;
@@ -133,6 +139,8 @@ export class ScheduleRuntime {
       tracer: options.tracer,
       redactSecrets: options.redactSecrets,
       getModelConfig: options.getModelStreamConfig,
+      resolveSmallModelPlan: options.resolveSmallModelPlan,
+      buildModelStreamConfig: options.buildModelStreamConfig,
     });
   }
 

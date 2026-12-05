@@ -1,7 +1,16 @@
 import { MINIMAX_TTS_VOICES } from "../minimax-voices.js";
 import { Buffer } from "node:buffer";
-import { resolveProviderBaseUrl } from "@super-looi/runtime/agent/llm-providers";
 import type { Vault } from "../../vault.js";
+
+const VOICE_TTS_BASE_URLS: Readonly<Record<string, string>> = {
+  openai: "https://api.openai.com/v1",
+  "minimax-cn": "https://api.minimaxi.com/anthropic",
+  minimax: "https://api.minimax.io/anthropic",
+  xiaomi: "https://api.xiaomimimo.com/v1",
+  "xiaomi-token-plan-cn": "https://token-plan-cn.xiaomimimo.com/v1",
+  "xiaomi-token-plan-sgp": "https://token-plan-sgp.xiaomimimo.com/v1",
+  "xiaomi-token-plan-ams": "https://token-plan-ams.xiaomimimo.com/v1",
+};
 import type { CascadedVoiceConfig, VoiceCredentialStore } from "../credentials.js";
 import type { VoiceAudioPort } from "../types.js";
 import { CascadedStageError, isAbortError } from "./asr.js";
@@ -83,9 +92,10 @@ function resolveModelCredential(vault: Vault, providerIds: readonly string[]): {
         : providerIds;
     for (const providerId of orderedIds) {
       const cred = creds[providerId];
-      if (cred?.type === "api_key" && typeof cred.key === "string" && cred.key.trim()) {
+      const baseUrl = VOICE_TTS_BASE_URLS[providerId];
+      if (baseUrl && cred?.type === "api_key" && typeof cred.key === "string" && cred.key.trim()) {
         return {
-          baseUrl: resolveProviderBaseUrl(providerId)!,
+          baseUrl,
           apiKey: cred.key.trim(),
         };
       }

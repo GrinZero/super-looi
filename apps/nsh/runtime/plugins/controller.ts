@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { UserActionRef } from "@super-looi/contracts";
+import type { ModelProviderCatalogRegistry } from "@super-looi/runtime/agent/llm-providers";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
 import type { RobotFaceController } from "@super-looi/runtime/face";
 import { visionPersonTrackerDefinition } from "../../plugins/vision-person-tracker/runtime/index.js";
@@ -93,6 +94,7 @@ export class PluginController {
       }) => Promise<PluginBackgroundTaskResult>;
       assertUiAction: UiActionGuard;
       isClosed: () => boolean;
+      modelProviderCatalog?: ModelProviderCatalogRegistry;
     },
   ) {
     this.distribution = new PluginDistribution(options.database,
@@ -129,8 +131,13 @@ export class PluginController {
         },
         tracer: options.tracer,
         activeTraceContext: options.traceContext,
+        modelProviderCatalog: options.modelProviderCatalog,
       },
     );
+  }
+
+  get modelProviderCatalog() {
+    return this.host.modelProviderCatalog;
   }
 
   secretValues(): string[] {

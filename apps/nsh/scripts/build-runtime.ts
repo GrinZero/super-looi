@@ -195,7 +195,7 @@ export interface NativeShellOutput {taskId:string;callId:string;command:string;s
 export interface NativeStep {step:number;phase:string;summary:string;taskId?:string;interaction?:{id:string;kind:"approval"|"question";details:Record<string,unknown>;expiresAt:string}}
 export interface NativeTaskSummary {id:string;prompt:string;state:string;updatedAt:string;lane?:"foreground"|"plugin"|"schedule";voiceToolName?:string}
 export interface NativeObservation {traceId:string;spanId:string;parentSpanId?:string;name:string;type:"span"|"agent"|"generation"|"tool";startedAt:number;endedAt?:number;attributes:Record<string,unknown>}
-export interface NativeTask extends NativeTaskSummary {trace?:{traceId:string;spanId:string};observations?:NativeObservation[];voiceToolCall?:{input:unknown;output:unknown};homeActions:Array<{requestId:string;connectionId:string;command:Record<string,unknown>;simulation:boolean;recordedAt:string;status:string;receipt:unknown}>;bodyActions?:Array<{requestId:string;command:{action:string;durationMs?:number;headDegrees?:number;brightness?:number;speed?:number;turn?:number};simulation:boolean;recordedAt:string;status:string;receipt:unknown}>;sessionId:string;createdAt:string;error?:string;runtimeExited?:boolean;steps:NativeStep[];result?:{answer:string;executions?:Array<{callId:string;stdout?:string;stderr?:string;command:string;exitCode:number|null;signal:string|null;timedOut:boolean;aborted:boolean}>;artifacts?:Array<{path:string;sha256:string;size:number}>}}
+export interface NativeTask extends NativeTaskSummary {trace?:{traceId:string;spanId:string};observations?:NativeObservation[];voiceToolCall?:{input:unknown;output:unknown};homeActions:Array<{requestId:string;connectionId:string;command:Record<string,unknown>;simulation:boolean;recordedAt:string;status:string;receipt:unknown}>;bodyActions?:Array<{requestId:string;command:{action:string;durationMs?:number;headDegrees?:number;brightness?:number;speed?:number;turn?:number};simulation:boolean;recordedAt:string;status:string;receipt:unknown}>;sessionId:string;createdAt:string;error?:string;runtimeExited?:boolean;steps:NativeStep[];modelUsage?:TaskModelUsageSummary;result?:{answer:string;modelUsage?:TaskModelUsageSummary;executions?:Array<{callId:string;stdout?:string;stderr?:string;command:string;exitCode:number|null;signal:string|null;timedOut:boolean;aborted:boolean}>;artifacts?:Array<{path:string;sha256:string;size:number}>}}
 export interface NativeTaskPage {total:number;offset:number;items:NativeTaskSummary[]}
 export type HomeSourceId = "direct_miot" | "external_ha" | "simulation";
 export type TileSpan = "1x1" | "2x1" | "1x2" | "2x2";
@@ -247,13 +247,24 @@ export class MiotLoginFlow {
  start(region:HomeConfiguration["region"],action:UiAction):Promise<HomeConnection>;
  cancel():void;
 }
-export type LlmBrandId = "openai" | "kimi" | "minimax" | "xiaomi" | "zai" | "custom";
+export type LlmBrandId = string;
 export type CompatibleApiProtocol = "openai-completions" | "openai-responses" | "anthropic-messages";
+export type AgentModelTier = "main" | "subagent" | "small";
+export type ModelRoutingSource = "auto-tier" | "manual-override" | "explicit-fallback" | "explicit-escalation";
+export type AuthMethodKind = "api_key" | "oauth" | "custom";
+export interface TierModelBinding {providerId:string;modelId:string;authType?:AuthMethodKind}
+export interface TierFallbackPolicy {candidates:TierModelBinding[];escalateToMain?:boolean}
+export interface TieredModelBindings {main?:TierModelBinding;subagent?:TierModelBinding;small?:TierModelBinding;fallbackPolicies?:Partial<Record<AgentModelTier,TierFallbackPolicy>>}
+export interface UnavailableProviderInfo {providerId:string;brandId:string;brandLabel:string;channelLabel?:string;pluginId?:string;affectedTiers:AgentModelTier[];hasCredential:boolean;authType?:AuthMethodKind}
+export interface TaskModelCallUsage {inputTokens?:number;outputTokens?:number;cacheReadTokens?:number;cacheWriteTokens?:number;totalTokens?:number}
+export interface TaskModelCallRecord {id:string;tier:AgentModelTier;providerId:string;modelId:string;routingSource:ModelRoutingSource;usageReported:boolean;usage?:TaskModelCallUsage;timestamp:string;label?:string}
+export interface TierUsageSubtotal {tier:AgentModelTier;calls:number;reportedCalls:number;primaryProviderId?:string;primaryModelId?:string;inputTokens:number;outputTokens:number;cacheReadTokens:number;cacheWriteTokens:number;totalTokens:number}
+export interface TaskModelUsageSummary {calls:TaskModelCallRecord[];byTier:Record<AgentModelTier,TierUsageSubtotal>;totalCalls:number;reportedCalls:number;inputTokens:number;outputTokens:number;cacheReadTokens:number;cacheWriteTokens:number;totalTokens:number}
 export interface CustomEndpointConfig {api:CompatibleApiProtocol;baseUrl:string;modelId:string}
 export interface LlmModelItem {id:string;name:string;reasoning:boolean;contextWindow:number;isCustom:boolean}
-export interface LlmChannelStatus {providerId:string;label:string;baseUrl:string;protocolLabel:string;authTypes:Array<"api_key"|"oauth">;defaultModelId:string;hasApiKey:boolean;hasOAuth:boolean;oauthExpiresAt:number|null;models:LlmModelItem[];modelsFetched?:boolean;modelsError?:string}
-export interface LlmBrandStatus {brandId:LlmBrandId;label:string;shortLabel:string;configured:boolean;channels:LlmChannelStatus[]}
-export interface LlmCatalogSnapshot {brands:LlmBrandStatus[];active:{brandId:LlmBrandId;providerId:string;modelId:string;authType:"api_key"|"oauth"}|null;custom:CustomEndpointConfig}
+export interface LlmChannelStatus {providerId:string;label:string;baseUrl:string;protocolLabel:string;authTypes:Array<"api_key"|"oauth">;defaultModelId:string;hasApiKey:boolean;hasOAuth:boolean;oauthExpiresAt:number|null;models:LlmModelItem[];modelsFetched?:boolean;modelsError?:string;pluginId?:string}
+export interface LlmBrandStatus {brandId:LlmBrandId;label:string;shortLabel:string;configured:boolean;channels:LlmChannelStatus[];pluginId?:string;isBuiltInFallback?:boolean}
+export interface LlmCatalogSnapshot {brands:LlmBrandStatus[];active:{brandId:LlmBrandId;providerId:string;modelId:string;authType:"api_key"|"oauth"}|null;tiers:TieredModelBindings;unavailableProviders:UnavailableProviderInfo[];custom:CustomEndpointConfig}
 export type LlmOAuthUiEvent =
  | {kind:"device_code";userCode:string;verificationUri:string;expiresInSeconds?:number}
  | {kind:"auth_url";url:string;instructions?:string}
@@ -314,9 +325,14 @@ export interface NativeAgentModels {
  configuration():{baseUrl:string;model:string;hasKey:boolean};
  configureLegacy(input:{baseUrl:string;model:string;apiKey:string}):Promise<void>;
  snapshot():LlmCatalogSnapshot;
+ subscribeCatalog(listener:(snapshot:LlmCatalogSnapshot)=>void):()=>void;
  refreshModels(providerId:string,signal?:AbortSignal):Promise<LlmCatalogSnapshot>;
  saveApiKey(input:{providerId:string;apiKey?:string;modelId?:string;custom?:CustomEndpointConfig;setActive?:boolean},action:UiAction):Promise<LlmCatalogSnapshot>;
  selectActive(input:{providerId:string;modelId:string;addCustomModel?:boolean},action:UiAction):Promise<LlmCatalogSnapshot>;
+ setTierModel(input:{tier:AgentModelTier;binding:TierModelBinding},action:UiAction):Promise<LlmCatalogSnapshot>;
+ clearTierModel(tier:AgentModelTier,action:UiAction):Promise<LlmCatalogSnapshot>;
+ setTierFallbackPolicy(input:{tier:AgentModelTier;policy?:TierFallbackPolicy},action:UiAction):Promise<LlmCatalogSnapshot>;
+ getAffectedTiersForPlugin(pluginId:string):{pluginId:string;providerIds:string[];affectedTiers:AgentModelTier[]};
  removeCredential(providerId:string,action:UiAction):Promise<LlmCatalogSnapshot>;
  startOAuth(providerId:string,action:UiAction,onEvent:(event:LlmOAuthUiEvent)=>void):Promise<LlmCatalogSnapshot>;
  submitOAuthCallback(callbackUrl:string):void;
@@ -341,7 +357,7 @@ export interface NativeAgentRuntime {
  adoptConversationSession(sessionId:string,action:UiAction):{conversationId:string};
  voiceConversationId():string;
  touchVoiceConversation():void;
- run(prompt:string,action:UiAction,onStep:(event:NativeStep)=>void,options?:{onShellOutput?:(event:NativeShellOutput)=>void;agentOnly?:boolean;mode?:"text"|"voice";approvalMode?:"ask"|"local_auto"|"yolo";defaultLanguage?:"zh-CN"|"en-US";traceContext?:TraceContext}):Promise<{answer:string;taskId:string;runtimeExited:boolean}>;
+ run(prompt:string,action:UiAction,onStep:(event:NativeStep)=>void,options?:{onShellOutput?:(event:NativeShellOutput)=>void;agentOnly?:boolean;mode?:"text"|"voice";approvalMode?:"ask"|"local_auto"|"yolo";defaultLanguage?:"zh-CN"|"en-US";modelTier?:AgentModelTier;modelOverride?:TierModelBinding;traceContext?:TraceContext}):Promise<{answer:string;taskId:string;runtimeExited:boolean}>;
  respond(taskId:string,requestId:string,answer:{outcome:"allowed-once"|"rejected"|"cancelled";userAction?:UiAction}|{answers:Array<{id:string;selected:string[];custom?:string}>}|{cancelled:true}):void;
  sendMessage(taskId:string,message:string,behavior:"steer"|"followUp",action:UiAction):Promise<"queued"|"handled">;
  cancelTask(taskId:string):Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;

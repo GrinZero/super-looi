@@ -205,11 +205,11 @@ test("2. executeWithExplicitFallback enforces explicit-only fallback, optional e
       err.stage === "provider_auth" &&
       err.code === "HTTP_403" &&
       !err.reason.includes("super_secret_token_999") &&
-      err.reason.includes("[REDACTED]"),
+      err.reason.includes("[redacted]"),
   );
   assert.equal(
     redactSensitiveErrorReason("Failed with sk-mysecretkey12345"),
-    "Failed with [REDACTED_KEY]",
+    "Failed with [redacted]",
   );
 });
 

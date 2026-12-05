@@ -4,15 +4,15 @@
 
 - [x] Phase 1 — 设计方案与进度清单落盘
   - [x] Step 1：切出功能分支 `feat/53-tiered-models-and-provider-plugins`，编写 [docs/plans/tiered-models-and-provider-plugins-plan.md](docs/plans/tiered-models-and-provider-plugins-plan.md) 并初始化 `progress.md`。
-- [ ] Phase 2 — 核心三层模型路由、Vault `v3` 与无静态厂商核心 (`packages/looi-runtime`)
-  - [ ] Step 1：新建 `packages/looi-runtime/src/agent/tiered-models.ts`（三层类型、严格计费隔离解析、显式回退执行与 `modelUsage` 汇总）。
-  - [ ] Step 2：重构 `packages/looi-runtime/src/agent/llm-providers.ts` 移除静态厂商适配，落地 `ModelProviderCatalogRegistry`、`CUSTOM_PROVIDER_BRAND`、`Vault v3` 无损迁移。
-  - [ ] Step 3：更新 `llm-observer.ts`，新建 `tool-selector.ts` 与 `delegate-subtask.ts`，串联 `pi-session.ts`、`pi-task-runner.ts`（含 `session_before_compact` 小模型摘要）、`pi-executor.ts` 与 `post-turn-observer.ts`。
-  - [ ] Step 4：更新并补全 `packages/looi-runtime/test/llm-providers.test.ts` 与 `tiered-models.test.ts`，完成构建与测试验证。
-- [ ] Phase 3 — 插件内核能力扩展与 5 家 Provider `.nshpkg` 插件拆出 (`apps/nsh`)
-  - [ ] Step 1：扩展插件权限/分类与 `HOST_PLUGIN_API_VERSION = 7`，新建 `model-provider-{contracts,registry,helpers}.ts` 并接入 `PluginHost` / `PluginController`。
-  - [ ] Step 2：抽离 `apps/nsh/plugins/provider-{openai,kimi,minimax,xiaomi,zai}`（保留精确模型清单与纯标准模块/fetch 的 PKCE/DeviceCode OAuth）及共用 UI `ModelProviderPluginSettingsView.tsx`。
-  - [ ] Step 3：升级 `LlmModelManager`（拆分 `model-tiers.ts`）、`oauth.ts`、`AgentRuntime`、`MobileRuntime`、`voice/cascaded/tts.ts`、`llm-turn.ts` 与 `scripts/build-runtime.ts`。
+- [x] Phase 2 — 核心三层模型路由、Vault `v3` 与无静态厂商核心 (`packages/looi-runtime`)
+  - [x] Step 1：新建 `packages/looi-runtime/src/agent/tiered-models.ts`（三层类型、严格计费隔离解析、显式回退执行与 `modelUsage` 汇总）。
+  - [x] Step 2：重构 `packages/looi-runtime/src/agent/llm-providers.ts` 移除静态厂商适配，落地 `ModelProviderCatalogRegistry`、`CUSTOM_PROVIDER_BRAND`、`Vault v3` 无损迁移。
+  - [x] Step 3：更新 `llm-observer.ts`，新建 `tool-selector.ts` 与 `delegate-subtask.ts`，串联 `pi-session.ts`、`pi-task-runner.ts`（含 `session_before_compact` 小模型摘要）、`pi-executor.ts` 与 `post-turn-observer.ts`。
+  - [x] Step 4：更新并补全 `packages/looi-runtime/test/llm-providers.test.ts` 与 `tiered-models.test.ts`，完成构建与测试验证。
+- [x] Phase 3 — 插件内核能力扩展与 5 家 Provider `.nshpkg` 插件拆出 (`apps/nsh`)
+  - [x] Step 1：扩展插件权限/分类与 `HOST_PLUGIN_API_VERSION = 7`，新建 `model-provider-{contracts,registry,helpers}.ts` 并接入 `PluginHost` / `PluginController`。
+  - [x] Step 2：抽离 `apps/nsh/plugins/provider-{openai,kimi,minimax,xiaomi,zai}`（保留精确模型清单与纯标准模块/fetch 的 PKCE/DeviceCode OAuth）及共用 UI `ModelProviderPluginSettingsView.tsx`。
+  - [x] Step 3：升级 `LlmModelManager`（拆分 `model-tiers.ts` 与 `model-vault-ops.ts`）、`oauth.ts`、`AgentRuntime`、`MobileRuntime`、`voice/cascaded/tts.ts`、`llm-turn.ts`、`pi-sdk-bundler.ts` 与 `scripts/build-runtime.ts`。
 - [ ] Phase 4 — NSH 横屏三层配置与运行观测 UI、架构图同步
   - [ ] Step 1：在 `apps/nsh/DESIGN.md` 补全 Motion Inventory，新增 `store-models.ts` 与 i18n 文案。
   - [ ] Step 2：实现 `ModelTiersPanel.tsx`、`ModelProviderConnectionPanel.tsx`、`TaskModelUsageCard.tsx`，重构 `ModelsSpaceView.tsx`、守护 `OpenAiSetupGuide.tsx`/`ManagementShell.tsx`、更新 `PluginsSpaceView.tsx`/`PluginsContextBar.tsx`、`MorphableStage.tsx`/`App.tsx` 与 `TaskTrace*`。

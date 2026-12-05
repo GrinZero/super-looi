@@ -1,6 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
 import { DualLoopAiBus, type DualLoopAiBusBridge } from "./ai-bus.js";
+import type { ModelProviderCatalogRegistry } from "@super-looi/runtime/agent/llm-providers";
+import { HostModelProviderBroker } from "./model-provider-registry.js";
 import type {
   CliReceipt,
   EffectScope,
@@ -66,6 +68,7 @@ export interface PluginHostHardwareDrivers {
   onSecretValuesChanged?: (pluginId: string, values: readonly string[]) => void;
   aiBridge?: DualLoopAiBusBridge;
   tracer?: LangfuseTracer;
+  modelProviderCatalog?: ModelProviderCatalogRegistry;
   activeTraceContext?: () => TraceContext | undefined;
 }
 
@@ -121,6 +124,8 @@ export class PluginHost {
   readonly services: PluginServiceBroker;
   readonly stage: PluginStageManager;
   readonly ai: DualLoopAiBus;
+  readonly modelProviders: HostModelProviderBroker;
+  readonly modelProviderCatalog: ModelProviderCatalogRegistry;
   private closing = false;
 
   constructor(
@@ -155,6 +160,8 @@ export class PluginHost {
     );
 
     this.ai = new DualLoopAiBus(() => this.stage.activePluginId(), drivers.aiBridge);
+    this.modelProviders = new HostModelProviderBroker(drivers.modelProviderCatalog);
+    this.modelProviderCatalog = this.modelProviders.catalog;
 
     this.services = new PluginServiceBroker(
       this.topology,
@@ -663,6 +670,7 @@ export class PluginHost {
       secrets,
       network,
       ai: this.ai.createScopedCapability(manifest, scope),
+      modelProviders: this.modelProviders.createScopedCapability(manifest, scope),
       stage: this.stage.createScopedCapability(manifest, scope),
       management: this.drivers.createManagementCapability?.(manifest, scope),
       telemetry: createPluginTelemetryCapability({

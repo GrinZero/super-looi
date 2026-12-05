@@ -39,6 +39,7 @@ export interface MemoryDreamSchedulerOptions {
   database: DatabaseSync;
   stateDirectory: string;
   getExecutor: () => PiAgentExecutor | undefined;
+  hasSmallModel?: () => boolean;
   isForegroundBusy: () => boolean;
   isClosed: () => boolean;
   defaultLanguage: () => "zh-CN" | "en-US";
@@ -366,7 +367,7 @@ export class MemoryDreamScheduler {
       return { status: "skipped_disabled" };
     }
     const executor = this.options.getExecutor();
-    if (!executor) {
+    if (!executor || (this.options.hasSmallModel && !this.options.hasSmallModel())) {
       return { status: "skipped_no_model" };
     }
     if (this.options.isForegroundBusy()) {
@@ -408,6 +409,7 @@ export class MemoryDreamScheduler {
           taskId,
           sessionId,
           lane: "schedule",
+          modelTier: "small",
           mode: "text",
           approvalMode: "yolo",
           defaultLanguage: this.options.defaultLanguage(),
