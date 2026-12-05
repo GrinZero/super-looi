@@ -83,6 +83,7 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
     "native/android/com/superlooi/nsh/SuperLooiApplication.java",
     "native/android/com/superlooi/nsh/SystemTtsBridge.java", "native/android/com/superlooi/nsh/MiotLoginDialog.java", "native/android/com/superlooi/nsh/LooiBleBridge.java", "native/android/com/superlooi/nsh/CameraMedia.java", "native/android/com/superlooi/nsh/DeviceCameraBridge.java",
     "native/android/com/superlooi/nsh/ScheduleBridge.java", "native/android/com/superlooi/nsh/ScheduleKeepAliveService.java", "native/android/com/superlooi/nsh/ScheduleAlarmReceiver.java", "native/android/com/superlooi/nsh/CalendarBridge.java",
+    "native/android/com/superlooi/nsh/UpdateApkProvider.java", "native/android/com/superlooi/nsh/AppUpdateBridge.java",
     "native/linux/sources.lock.json", "scripts/debian-rootfs.py",
     ...readdirSync(join(app,"native/linux/licenses")).map(name=>`native/linux/licenses/${name}`),
   ]) pluginHash.update(readFileSync(join(app,source)));
@@ -255,6 +256,8 @@ function applyAndroidPlugin(apk, sdk, tools) {
       join(app, "native/android/com/superlooi/nsh/ScheduleKeepAliveService.java"),
       join(app, "native/android/com/superlooi/nsh/ScheduleAlarmReceiver.java"),
       join(app, "native/android/com/superlooi/nsh/CalendarBridge.java"),
+      join(app, "native/android/com/superlooi/nsh/UpdateApkProvider.java"),
+      join(app, "native/android/com/superlooi/nsh/AppUpdateBridge.java"),
     ]);
     run(join(tools, "d8"), [
       "--lib",

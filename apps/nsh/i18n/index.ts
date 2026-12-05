@@ -7,10 +7,17 @@ import { pluginsEn, pluginsZh } from "./plugins-catalog";
 import { extraEn, extraZh } from "./extra-catalog";
 import { en, zh } from "./catalog";
 import { runtimeEn, runtimeZh } from "./runtime-catalog";
+import { updatesEn, updatesZh } from "./updates-catalog";
 
 export type AppLocale = "zh-CN" | "en-US";
 export type LanguagePreference = "system" | AppLocale;
-export type MessageKey = keyof typeof zh | keyof typeof runtimeZh | keyof typeof extraZh | keyof typeof pluginsZh | "taskCount";
+export type MessageKey =
+  | keyof typeof zh
+  | keyof typeof runtimeZh
+  | keyof typeof extraZh
+  | keyof typeof pluginsZh
+  | keyof typeof updatesZh
+  | "taskCount";
 
 export function resolveLocale(preference: LanguagePreference, systemLocale: string): AppLocale {
   if (preference !== "system") return preference;
@@ -22,7 +29,10 @@ void engine.init({
   initAsync: false,
   lng: "zh-CN",
   fallbackLng: "zh-CN",
-  resources: { "zh-CN": { translation: { ...zh, ...runtimeZh, ...extraZh, ...pluginsZh } }, "en-US": { translation: { ...en, ...runtimeEn, ...extraEn, ...pluginsEn } } },
+  resources: {
+    "zh-CN": { translation: { ...zh, ...runtimeZh, ...extraZh, ...pluginsZh, ...updatesZh } },
+    "en-US": { translation: { ...en, ...runtimeEn, ...extraEn, ...pluginsEn, ...updatesEn } },
+  },
   interpolation: { escapeValue: false },
 });
 

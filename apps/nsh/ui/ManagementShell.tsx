@@ -115,9 +115,26 @@ export function ManagementShell(props: {
       props.store
         .workItems()
         .some((item) => item.state === "in_progress" || item.state === "waiting_cloud");
+    const pluginUpdateCount = () =>
+      space === "plugins" ? props.store.availablePluginUpdateCount() : 0;
+    const pluginHostUpgradeOnly = () =>
+      space === "plugins" &&
+      pluginUpdateCount() === 0 &&
+      props.store.hostUpgradeRequiredPluginCount() > 0;
+    const settingsHasUpdate = () =>
+      space === "settings" && props.store.hasAppUpdateNotice();
     const navAccessibilityLabel = () => {
       if (tasksNeedsUser()) return `${label()} · ${t("workItemStateNeedsUser")}`;
       if (tasksIsActive()) return `${label()} · ${t("workItemFilterActive")}`;
+      if (pluginUpdateCount() > 0) {
+        return `${label()} · ${t("pluginUpdateAvailableBadge")} ${pluginUpdateCount()}`;
+      }
+      if (pluginHostUpgradeOnly()) {
+        return `${label()} · ${t("pluginHostUpgradeBadge")}`;
+      }
+      if (settingsHasUpdate()) {
+        return `${label()} · ${t("appUpdateAvailableBadge", { version: props.store.appUpdate().latest?.version ?? "" })}`;
+      }
       return label();
     };
     return (
@@ -170,6 +187,28 @@ export function ManagementShell(props: {
           </If>
           <If when={tasksIsActive()}>
             <View testID="nav-tasks-active-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
+          </If>
+          <If when={pluginUpdateCount() > 0}>
+            <View
+              testID="nav-plugins-update-badge"
+              class="absolute -top-1.5 right-0 min-w-4 h-4 px-1 rounded-full bg-warning items-center justify-center"
+            >
+              <Text class="text-primary-foreground text-xs font-bold tabular-nums">
+                {String(pluginUpdateCount())}
+              </Text>
+            </View>
+          </If>
+          <If when={pluginHostUpgradeOnly()}>
+            <View
+              testID="nav-plugins-host-upgrade-dot"
+              class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning"
+            />
+          </If>
+          <If when={settingsHasUpdate()}>
+            <View
+              testID="nav-settings-update-dot"
+              class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning"
+            />
           </If>
         </View>
       </Button>

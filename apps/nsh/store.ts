@@ -27,6 +27,7 @@ import {
   windowSize,
 } from "nsh";
 import {
+  AppUpdateHost,
   CalendarHost,
   CredentialVault,
   DeviceCameraHost,
@@ -68,6 +69,8 @@ import {
   type HomeRoomSection,
   type HomeSourceId,
   type TileSpan,
+  HOST_PLUGIN_API_VERSION,
+  type AppUpdateSnapshot,
   type NativeRuntime,
   type PluginSnapshot,
   type PluginStagePresentation,
@@ -533,6 +536,47 @@ export function createAppStore() {
   const configuration = signal({ baseUrl: "", model: "", hasKey: false });
   const activeSpace = signal<AppSpace>("face");
   const plugins = signal<PluginSnapshot[]>([]);
+  const pluginsCheckingUpdates = signal(false);
+  const pluginsUpdatingAll = signal(false);
+  const appUpdate = signal<AppUpdateSnapshot>({
+    current: {
+      version: "0.2.0",
+      build: 1,
+      hostPluginApiVersion: HOST_PLUGIN_API_VERSION,
+    },
+    status: "idle",
+  });
+  let unsubscribeAppUpdate: (() => void) | undefined;
+  let startupUpdateTimer: ReturnType<typeof setTimeout> | undefined;
+  const availablePluginUpdateCount = computed(
+    () =>
+      plugins().filter(
+        (item) =>
+          item.installed !== false &&
+          !item.manifest?.builtinCore &&
+          item.update?.status === "update_available",
+      ).length,
+  );
+  const hostUpgradeRequiredPluginCount = computed(
+    () =>
+      plugins().filter(
+        (item) =>
+          item.installed !== false &&
+          !item.manifest?.builtinCore &&
+          (item.update?.status === "host_upgrade_required" ||
+            Boolean(item.update?.hostUpgradeTargetVersion)),
+      ).length,
+  );
+  const hasAppUpdateNotice = computed(() => {
+    const s = appUpdate().status;
+    return (
+      s === "available" ||
+      s === "downloading" ||
+      s === "downloaded" ||
+      s === "permission_required" ||
+      s === "installing"
+    );
+  });
   const permissionPrompts = signal<PendingPluginPermission[]>([]);
   const activeStage = signal<{
     pluginId: string;
@@ -561,11 +605,12 @@ export function createAppStore() {
   let unsubscribePlugins: (() => void) | undefined;
   let stopDevelopmentPoll = () => {};
   let previousCatalogError = "";
-  const refreshPluginCatalog = async () => {
+  const refreshPluginCatalog = async (manual = false) => {
     const opened = runtime;
     if (!opened) return;
+    if (manual) pluginsCheckingUpdates.set(true);
     try {
-      await opened.plugins.refreshCatalog();
+      await opened.plugins.refreshCatalog({ manual });
       previousCatalogError = "";
     } catch (error) {
       if (alive && runtime === opened && (activeSpace() === "plugins" || opened.plugins.watchesDevelopmentPackages) && previousCatalogError !== String(error)) {
@@ -575,6 +620,7 @@ export function createAppStore() {
       }
     } finally {
       if (alive && runtime === opened) plugins.set(opened.plugins.snapshots());
+      if (alive && manual) pluginsCheckingUpdates.set(false);
     }
   };
   const pluginAction = async <TResult = unknown>(
@@ -1322,6 +1368,7 @@ export function createAppStore() {
       if (enteredForeground && ready() && runtime) {
         refreshSystemPermissions(true);
         void syncNativeScheduleOnForeground(runtime);
+        void runtime.updates.onForegroundResumed().catch(() => {});
       }
     }
   });
@@ -1473,6 +1520,40 @@ export function createAppStore() {
         hostCalendarBridge = calHost;
         opened.plugins.attachNativeSystemCalendarHost(calHost);
       } catch {}
+      try {
+        const updateHost = new AppUpdateHost();
+        opened.updates.attachNativeInstaller({
+          appInfo: () => {
+            const raw = updateHost.appInfo();
+            if (!raw) return null;
+            try {
+              const parsed = JSON.parse(raw) as { version?: string; build?: number };
+              if (typeof parsed.version === "string" && parsed.version.trim()) {
+                return {
+                  version: parsed.version.trim(),
+                  build: typeof parsed.build === "number" && parsed.build >= 1 ? parsed.build : 1,
+                };
+              }
+            } catch {
+              return null;
+            }
+            return null;
+          },
+          canRequestPackageInstalls: () => {
+            const state = updateHost.canRequestPackageInstalls();
+            return state === "granted" || state === "denied" ? state : "unavailable";
+          },
+          openInstallPermissionSettings: () => updateHost.openInstallPermissionSettings(),
+          installApk: async (virtualPath) => {
+            const raw = await updateHost.installApk(virtualPath);
+            return JSON.parse(raw) as { status: "launched" | "permission_required" };
+          },
+        });
+      } catch {}
+      appUpdate.set(opened.updates.snapshot());
+      unsubscribeAppUpdate = opened.updates.subscribe((snap) => {
+        if (alive) appUpdate.set(snap);
+      });
       opened.plugins.setForegroundActive(lifecycle() === "active");
       plugins.set(opened.plugins.snapshots());
       if (opened.plugins.watchesDevelopmentPackages) {
@@ -1943,6 +2024,17 @@ export function createAppStore() {
       refreshWorkItemsState();
       if (activeSpace() === "tasks") refreshTaskActivity(true);
       status.set("@looi:runtimeStandingBy");
+      startupUpdateTimer = setTimeout(() => {
+        if (!alive || runtime !== opened) return;
+        void opened
+          .checkAllUpdates({ manual: false })
+          .then(({ app }) => {
+            if (!alive || runtime !== opened) return;
+            appUpdate.set(app);
+            plugins.set(opened.plugins.snapshots());
+          })
+          .catch(() => {});
+      }, 1500);
     } catch (error) {
       if (alive) {
         homeLoading.set(false);
@@ -1959,6 +2051,8 @@ export function createAppStore() {
     unsubscribeScheduleInteractions?.();
     stopDevelopmentPoll();
     unsubscribePlugins?.();
+    unsubscribeAppUpdate?.();
+    if (startupUpdateTimer) clearTimeout(startupUpdateTimer);
     unsubscribeCascadedModels?.();
     unsubscribeCascadedStage?.();
     if (toastTimer) clearTimeout(toastTimer);
@@ -2062,7 +2156,103 @@ export function createAppStore() {
     },
     refreshPlugin: (id: string) => pluginAction(id, host => host.plugins.refresh(id)),
     configurePlugin: (id: string, values: Record<string, string>) => pluginAction(id, host => host.plugins.configure(id, plugins().find(item => item.id === id)?.enabled ?? true, values, action())),
-    changePluginPackage: (id: string, operation: "install" | "uninstall") => pluginAction(id, host => host.plugins.changePackage(id, operation, action())),
+    changePluginPackage: (id: string, operation: "install" | "update" | "uninstall") => pluginAction(id, host => host.plugins.changePackage(id, operation, action())),
+    appUpdate: () => appUpdate(),
+    pluginsCheckingUpdates: () => pluginsCheckingUpdates(),
+    pluginsUpdatingAll: () => pluginsUpdatingAll(),
+    availablePluginUpdateCount: () => availablePluginUpdateCount(),
+    hostUpgradeRequiredPluginCount: () => hostUpgradeRequiredPluginCount(),
+    hasAppUpdateNotice: () => hasAppUpdateNotice(),
+    reportExternalError: (msg: string) => notify(msg),
+    async checkAppUpdate() {
+      if (!runtime) return;
+      const snap = await runtime.updates.checkForUpdate({ manual: true });
+      if (alive) appUpdate.set(snap);
+    },
+    skipAppUpdate(version: string) {
+      if (!runtime) return;
+      appUpdate.set(runtime.updates.skipVersion(version));
+    },
+    unskipAppUpdate() {
+      if (!runtime) return;
+      appUpdate.set(runtime.updates.unskipVersion());
+    },
+    async downloadAndInstallAppUpdate() {
+      if (!runtime) return;
+      const downloaded = await runtime.updates.downloadApk();
+      if (alive) appUpdate.set(downloaded);
+      if (alive && downloaded.status === "downloaded") {
+        const installed = await runtime.updates.installDownloadedApk();
+        if (alive) appUpdate.set(installed);
+      }
+    },
+    cancelAppUpdateDownload() {
+      runtime?.updates.cancelDownload();
+    },
+    async installDownloadedAppUpdate() {
+      if (!runtime) return;
+      const snap = await runtime.updates.installDownloadedApk();
+      if (alive) appUpdate.set(snap);
+    },
+    async openAppInstallPermissionSettings() {
+      if (!runtime) return;
+      await runtime.updates.openInstallPermissionSettings();
+    },
+    async openAppReleasePage() {
+      const targetUrl = appUpdate().latest?.htmlUrl;
+      if (!targetUrl) return;
+      try {
+        const { opened } = await openUrl(targetUrl);
+        if (!opened && alive) notify(`openUrl ${targetUrl}: ${t("linkNoHandler")}`);
+      } catch (error) {
+        if (alive) notify(error instanceof Error ? error.message : String(error));
+      }
+    },
+    async checkPluginUpdates() {
+      await refreshPluginCatalog(true);
+    },
+    async updatePlugin(id: string) {
+      const targetName = plugins().find((item) => item.id === id)?.manifest?.name?.[effectiveLocale()] ?? id;
+      const result = await pluginAction(id, async (host) => {
+        await host.plugins.changePackage(id, "update", action());
+        return true;
+      });
+      if (result && alive) {
+        notify(t("pluginUpdatedToast", { name: targetName }));
+      }
+    },
+    async updateAllPlugins() {
+      if (!runtime || pluginsUpdatingAll()) return;
+      pluginsUpdatingAll.set(true);
+      try {
+        const result = await runtime.plugins.updateAllPackages(action());
+        if (!alive) return;
+        plugins.set(runtime.plugins.snapshots());
+        if (result.failed.length > 0) {
+          const first = result.failed[0]!;
+          setPluginUiError(
+            first.pluginId,
+            `[stage=${first.failure.stage}${first.failure.code !== undefined ? ` code=${first.failure.code}` : ""}] ${first.failure.reason}`,
+          );
+          notify(
+            t("pluginBatchUpdatePartialToast", {
+              updated: result.updated.length,
+              failed: result.failed.length,
+            }),
+          );
+        } else if (result.updated.length > 0) {
+          notify(t("pluginBatchUpdatedToast", { count: result.updated.length }));
+        }
+      } catch (error) {
+        if (alive) fail(error);
+      } finally {
+        if (alive) pluginsUpdatingAll.set(false);
+      }
+    },
+    openAppUpdateFromPlugins() {
+      inspectedPluginId.set(null);
+      api.openSpace("settings");
+    },
     setPluginEnabled: (id: string, enabled: boolean) => pluginAction(id, host => host.plugins.setEnabled(id, enabled, action())),
     sendPluginCommand: <TCommand = unknown, TResult = unknown>(id: string, command: TCommand) =>
       pluginAction<TResult>(id, host => host.plugins.sendCommand<TCommand, TResult>(id, command, action())),

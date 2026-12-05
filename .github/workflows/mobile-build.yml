@@ -103,6 +103,9 @@ jobs:
       - name: Install Rust target
         run: rustup target add ${{ matrix.target }}
 
+      - name: Sync app version metadata
+        run: node --import tsx apps/nsh/scripts/sync-app-version.ts --write
+
       - name: Package unsigned iOS IPA
         if: matrix.platform == 'ios'
         run: |

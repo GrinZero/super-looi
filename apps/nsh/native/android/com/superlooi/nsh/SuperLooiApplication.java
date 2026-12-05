@@ -64,6 +64,7 @@ public final class SuperLooiApplication extends Application {
         DeviceCameraBridge.registerVm();
         ScheduleBridge.registerVm();
         CalendarBridge.registerVm();
+        AppUpdateBridge.registerVm();
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             public void onActivityResumed(Activity value) {
                 CameraMedia.foreground(true);

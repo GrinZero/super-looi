@@ -9,6 +9,8 @@ NO_INDEX = 0xFFFFFFFF
 ANDROID = "http://schemas.android.com/apk/res/android"
 NAME_ID = 0x01010003
 EXPORTED_ID = 0x01010010
+AUTHORITIES_ID = 0x01010018
+GRANT_URI_PERMISSIONS_ID = 0x0101001B
 SCREEN_ORIENTATION_ID = 0x0101001E
 BACKUP_ID = 0x01010280
 EXTRACT_NATIVE_LIBS_ID = 0x010104EA
@@ -18,6 +20,7 @@ DATA_SYNC_SERVICE_TYPE = 0x00000001
 
 KEEPALIVE_SERVICE = "com.superlooi.nsh.ScheduleKeepAliveService"
 ALARM_RECEIVER = "com.superlooi.nsh.ScheduleAlarmReceiver"
+UPDATE_APK_PROVIDER = "com.superlooi.nsh.UpdateApkProvider"
 
 SUPPORTED_PERMISSIONS = (
     "android.permission.CAMERA",
@@ -35,6 +38,7 @@ SUPPORTED_PERMISSIONS = (
     "android.permission.SCHEDULE_EXACT_ALARM",
     "android.permission.READ_CALENDAR",
     "android.permission.WRITE_CALENDAR",
+    "android.permission.REQUEST_INSTALL_PACKAGES",
 )
 
 
@@ -181,6 +185,20 @@ def patch(data, application, allow_backup=False, orientation="landscape", permis
         offset += size
     pool_index = next(i for i, chunk in enumerate(chunks) if u16(chunk, 0) == 1)
     strings = parse_strings(chunks[pool_index])
+    package_name = None
+    for chunk in chunks:
+        if u16(chunk, 0) != 0x102 or strings[u32(chunk, 20)] != "manifest":
+            continue
+        _, _, attrs = element_attrs(chunk)
+        for attr in attrs:
+            if u32(attr, 0) == NO_INDEX and strings[u32(attr, 4)] == "package" and attr[15] == 3:
+                package_name = strings[u32(attr, 16)]
+                break
+        if package_name:
+            break
+    if not package_name:
+        raise ValueError("Manifest missing package attribute")
+    provider_authority = f"{package_name}.update-apk"
     permissions = tuple(dict.fromkeys(permissions))
     if any(value not in SUPPORTED_PERMISSIONS for value in permissions):
         raise ValueError("Unsupported app plugin permission")
@@ -190,6 +208,8 @@ def patch(data, application, allow_backup=False, orientation="landscape", permis
         ANDROID,
         "name",
         "exported",
+        "authorities",
+        "grantUriPermissions",
         "allowBackup",
         "usesCleartextTraffic",
         "extractNativeLibs",
@@ -198,8 +218,11 @@ def patch(data, application, allow_backup=False, orientation="landscape", permis
         application,
         "service",
         "receiver",
+        "provider",
         KEEPALIVE_SERVICE,
         ALARM_RECEIVER,
+        UPDATE_APK_PROVIDER,
+        provider_authority,
     ]
     if permissions:
         required_strings.extend(["uses-permission", *permissions])
@@ -210,6 +233,8 @@ def patch(data, application, allow_backup=False, orientation="landscape", permis
     attr_resource_map = [
         ("name", NAME_ID),
         ("exported", EXPORTED_ID),
+        ("authorities", AUTHORITIES_ID),
+        ("grantUriPermissions", GRANT_URI_PERMISSIONS_ID),
         ("allowBackup", BACKUP_ID),
         ("usesCleartextTraffic", USES_CLEARTEXT_TRAFFIC_ID),
         ("extractNativeLibs", EXTRACT_NATIVE_LIBS_ID),
@@ -305,6 +330,14 @@ def patch(data, application, allow_backup=False, orientation="landscape", permis
         pack_attr(indices[ANDROID], indices["exported"], NO_INDEX, 0x12, 0),
     ]
     upsert_component(chunks, strings, resources, indices, "receiver", ALARM_RECEIVER, receiver_attrs)
+
+    provider_attrs = [
+        pack_attr(indices[ANDROID], indices["name"], indices[UPDATE_APK_PROVIDER], 3, indices[UPDATE_APK_PROVIDER]),
+        pack_attr(indices[ANDROID], indices["exported"], NO_INDEX, 0x12, 0),
+        pack_attr(indices[ANDROID], indices["authorities"], indices[provider_authority], 3, indices[provider_authority]),
+        pack_attr(indices[ANDROID], indices["grantUriPermissions"], NO_INDEX, 0x12, 1),
+    ]
+    upsert_component(chunks, strings, resources, indices, "provider", UPDATE_APK_PROVIDER, provider_attrs)
 
     result = bytearray(data[:8] + b"".join(chunks))
     struct.pack_into("<I", result, 4, len(result))

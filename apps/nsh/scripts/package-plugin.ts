@@ -17,6 +17,7 @@ import { zh, en } from "../i18n/catalog.js";
 import { pluginsZh, pluginsEn } from "../i18n/plugins-catalog.js";
 import { extraZh, extraEn } from "../i18n/extra-catalog.js";
 import { runtimeZh, runtimeEn } from "../i18n/runtime-catalog.js";
+import { updatesZh, updatesEn } from "../i18n/updates-catalog.js";
 import { pathToFileURL } from "node:url";
 import {
   PLUGIN_ID_RE,
@@ -196,8 +197,8 @@ try {
       ),
     );
   const locales = {
-    "zh-CN": messages({ ...zh, ...pluginsZh, ...extraZh, ...runtimeZh }),
-    "en-US": messages({ ...en, ...pluginsEn, ...extraEn, ...runtimeEn }),
+    "zh-CN": messages({ ...zh, ...pluginsZh, ...extraZh, ...runtimeZh, ...updatesZh }),
+    "en-US": messages({ ...en, ...pluginsEn, ...extraEn, ...runtimeEn, ...updatesEn }),
   };
   mkdirSync(pkg);
   const module = `

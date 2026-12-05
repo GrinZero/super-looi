@@ -66,9 +66,10 @@ class AndroidPluginTest(unittest.TestCase):
                 i = 0
                 while i < len(lines):
                     line = lines[i]
-                    if line.lstrip().startswith(("E: service ", "E: receiver ")) and i + 1 < len(lines) and (
+                    if line.lstrip().startswith(("E: service ", "E: receiver ", "E: provider ")) and i + 1 < len(lines) and (
                         "com.superlooi.nsh.ScheduleKeepAliveService" in lines[i + 1]
                         or "com.superlooi.nsh.ScheduleAlarmReceiver" in lines[i + 1]
+                        or "com.superlooi.nsh.UpdateApkProvider" in lines[i + 1]
                     ):
                         indent = len(line) - len(line.lstrip())
                         i += 1
@@ -92,6 +93,12 @@ class AndroidPluginTest(unittest.TestCase):
             self.assertEqual(len([line for line in second_tree.splitlines() if '"demo.Service"' in line]), 1)
             self.assertEqual(len([line for line in second_tree.splitlines() if '"com.superlooi.nsh.ScheduleKeepAliveService"' in line]), 1)
             self.assertEqual(len([line for line in second_tree.splitlines() if '"com.superlooi.nsh.ScheduleAlarmReceiver"' in line]), 1)
+            self.assertEqual(len([line for line in second_tree.splitlines() if '"com.superlooi.nsh.UpdateApkProvider"' in line]), 1)
+            prov_idx = next(i for i, line in enumerate(second_tree.splitlines()) if '"com.superlooi.nsh.UpdateApkProvider"' in line)
+            prov_block = "\n".join(second_tree.splitlines()[prov_idx - 1:prov_idx + 5])
+            self.assertRegex(prov_block, r"exported\(0x01010010\)=(?:false|0x0)")
+            self.assertRegex(prov_block, r"grantUriPermissions\(0x0101001b\)=(?:true|0xffffffff)")
+            self.assertIn('"com.superlooi.app.update-apk"', prov_block)
             svc_idx = next(i for i, line in enumerate(second_tree.splitlines()) if '"com.superlooi.nsh.ScheduleKeepAliveService"' in line)
             svc_block = "\n".join(second_tree.splitlines()[svc_idx:svc_idx + 3])
             self.assertRegex(svc_block, r"exported\(0x01010010\)=(?:false|0x0)")
@@ -136,12 +143,14 @@ class AndroidPluginTest(unittest.TestCase):
                 "android.permission.SCHEDULE_EXACT_ALARM",
                 "android.permission.READ_CALENDAR",
                 "android.permission.WRITE_CALENDAR",
+                "android.permission.REQUEST_INSTALL_PACKAGES",
             ):
                 self.assertIn(required, permissions)
             for permission in permissions:
                 self.assertEqual(len([line for line in permission_tree.splitlines() if f'"{permission}"' in line]), 1, permission)
             self.assertEqual(len([line for line in permission_tree.splitlines() if '"com.superlooi.nsh.ScheduleKeepAliveService"' in line]), 1)
             self.assertEqual(len([line for line in permission_tree.splitlines() if '"com.superlooi.nsh.ScheduleAlarmReceiver"' in line]), 1)
+            self.assertEqual(len([line for line in permission_tree.splitlines() if '"com.superlooi.nsh.UpdateApkProvider"' in line]), 1)
             self.assertEqual(tree(added), permission_tree)
 
     def test_patches_manifest_without_prior_exported_and_updates_stale_service(self):
