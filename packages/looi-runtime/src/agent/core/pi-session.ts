@@ -19,8 +19,21 @@ import type { AgentScheduleExecutionPolicy } from "../executor.js";
 import { resolvePiModelAndStream, type ModelStreamConfig } from "./model-resolver.js";
 import { NOOP_TRACER, type LangfuseTracer, type TraceContext } from "../../telemetry/langfuse.js";
 import { wrapStreamFnWithLangfuse } from "../../telemetry/llm-observer.js";
+import type {
+  AgentModelTier,
+  ModelRoutingSource,
+  ResolvedModelCandidate,
+  TaskModelCallRecord,
+  TierExecutionPlan,
+  TierModelBinding,
+} from "../tiered-models.js";
 
 export interface PiSessionConfig extends ModelStreamConfig {
+  resolveTierPlan?: (
+    tier: AgentModelTier,
+    override?: TierModelBinding,
+  ) => TierExecutionPlan;
+  buildModelStreamConfig?: (candidate: ResolvedModelCandidate) => ModelStreamConfig;
   taskTools?: (context: {
     taskId: string;
     sessionId?: string;
@@ -139,7 +152,12 @@ export async function createPiSession(input: {
     refreshOnCreate: false,
   });
   for (const provider of models?.getProviders() ?? []) modelRuntime.registerNativeProvider(provider);
-  if (config.apiKey) await modelRuntime.setRuntimeApiKey(model.provider, config.apiKey);
+  if (config.apiKey || config.streamFn) {
+    await modelRuntime.setRuntimeApiKey(
+      model.provider,
+      config.apiKey ?? "injected-stream-key",
+    );
+  }
   const stream = config.streamFn ? streamFn : modelRuntime.streamSimple.bind(modelRuntime);
   // Keep the SDK's stream function intact: it owns routing, provider hooks and summary auth.
   modelRuntime.streamSimple = wrapStreamFnWithLangfuse(stream, {
@@ -147,6 +165,11 @@ export async function createPiSession(input: {
     getTraceContext: input.getTraceContext,
     getStep: input.getStep,
     onGeneration: input.onGeneration,
+    modelTier: config.modelTier,
+    providerId: config.providerId ?? model.provider,
+    routingSource: config.routingSource,
+    callLabel: config.callLabel,
+    onCallRecorded: config.onCallRecorded,
   });
 
   const extensionFactories = isCheckOnly || isolated

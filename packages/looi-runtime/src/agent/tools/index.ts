@@ -2,12 +2,18 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { isCheckOnlyAllowedToolName } from "../../schedule/check-policy.js";
 import { createAskUserQuestionTool } from "./ask-user-question.js";
 import { createBashTool } from "./bash.js";
+import { createDelegateSubtaskTool } from "./delegate-subtask.js";
 import { createSessionsTool } from "./sessions.js";
 import type { WorkspaceToolsHost } from "./types.js";
 
 export { WorkspaceArtifactTracker } from "./artifact-tracker.js";
 export { createAskUserQuestionTool } from "./ask-user-question.js";
 export { createBashTool } from "./bash.js";
+export {
+  createDelegateSubtaskTool,
+  DELEGATE_SUBTASK_TOOL,
+  type DelegateSubtaskResult,
+} from "./delegate-subtask.js";
 export { createSessionsTool } from "./sessions.js";
 export type { WorkspaceArtifact, WorkspaceToolsHost } from "./types.js";
 
@@ -35,6 +41,7 @@ export function createWorkspaceCodingTools(
     bashTool,
     askUserQuestionTool,
     createSessionsTool(host),
+    ...(host.runSubtask ? [createDelegateSubtaskTool(host)] : []),
     ...(host.additionalTools ?? []),
   ];
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import {
   contentText,
@@ -9,9 +10,15 @@ import {
   type Context,
   type Model,
   type Models,
+  type Usage,
 } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { AgentExecutionError } from "../executor.js";
+import type {
+  AgentModelTier,
+  ModelRoutingSource,
+  TaskModelCallRecord,
+} from "../tiered-models.js";
 
 export interface ModelStreamConfig {
   baseUrl?: string;
@@ -21,6 +28,10 @@ export interface ModelStreamConfig {
   modelSpec?: Model<Api>;
   modelsRegistry?: Models;
   providerId?: string;
+  modelTier?: AgentModelTier;
+  routingSource?: ModelRoutingSource;
+  callLabel?: string;
+  onCallRecorded?: (record: TaskModelCallRecord) => void;
 }
 
 /**
@@ -135,6 +146,31 @@ export interface SingleTurnLlmResult {
   readonly message: AssistantMessage;
 }
 
+function toCallUsage(usage?: Usage): {
+  usageReported: boolean;
+  mapped?: TaskModelCallRecord["usage"];
+} {
+  if (!usage) return { usageReported: false };
+  const input = usage.input ?? 0;
+  const output = usage.output ?? 0;
+  const cacheRead = usage.cacheRead ?? 0;
+  const cacheWrite = usage.cacheWrite ?? 0;
+  const total = usage.totalTokens ?? 0;
+  if (!(input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0 || total > 0)) {
+    return { usageReported: false };
+  }
+  return {
+    usageReported: true,
+    mapped: {
+      inputTokens: input,
+      outputTokens: output,
+      cacheReadTokens: cacheRead,
+      cacheWriteTokens: cacheWrite,
+      totalTokens: total || input + output,
+    },
+  };
+}
+
 /** Dispatches one normalized `Context` turn against a resolved `Model` / `StreamFn`. */
 export async function dispatchModelContext(
   resolved: ReturnType<typeof resolvePiModelAndStream>,
@@ -146,15 +182,30 @@ export async function dispatchModelContext(
     ...(options?.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
     ...(options?.signal ? { signal: options.signal } : {}),
   };
+  let message: AssistantMessage;
   if (resolved.models && !modelConfig.streamFn) {
-    return resolved.models.completeSimple(resolved.model, context, reqOptions);
+    message = await resolved.models.completeSimple(resolved.model, context, reqOptions);
+  } else {
+    const stream = await resolved.streamFn(
+      resolved.model,
+      normalizeContext(context),
+      reqOptions,
+    );
+    message = await stream.result();
   }
-  const stream = await resolved.streamFn(
-    resolved.model,
-    normalizeContext(context),
-    reqOptions,
-  );
-  return stream.result();
+  const reported = toCallUsage(message.usage);
+  modelConfig.onCallRecorded?.({
+    id: randomUUID(),
+    tier: modelConfig.modelTier ?? "main",
+    providerId: modelConfig.providerId ?? resolved.model.provider,
+    modelId: resolved.model.id,
+    routingSource: modelConfig.routingSource ?? "auto-tier",
+    usageReported: reported.usageReported,
+    ...(reported.mapped ? { usage: reported.mapped } : {}),
+    timestamp: new Date().toISOString(),
+    ...(modelConfig.callLabel ? { label: modelConfig.callLabel } : {}),
+  });
+  return message;
 }
 
 function extractThrownStageCode(

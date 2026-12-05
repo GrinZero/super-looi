@@ -8,6 +8,13 @@ import {
   resolvePiModelAndStream,
   type ModelStreamConfig,
 } from "../agent/core/model-resolver.js";
+import {
+  executeWithExplicitFallback,
+  TierResolutionError,
+  type ResolvedModelCandidate,
+  type TaskModelCallRecord,
+  type TierExecutionPlan,
+} from "../agent/tiered-models.js";
 import type { AgentRunResult, AgentTask } from "../agent/executor.js";
 import type { SqliteRuntimeStore } from "../storage/sqlite.js";
 import type { LangfuseTracer } from "../telemetry/langfuse.js";
@@ -36,7 +43,8 @@ export interface PostTurnObserveResult {
     | "task_not_foreground_succeeded"
     | "schedule_already_managed"
     | "no_async_signal"
-    | "model_unconfigured";
+    | "model_unconfigured"
+    | "small_tier_not_configured";
   created: boolean;
   merged?: boolean;
   rule?: ScheduleRule;
@@ -47,6 +55,9 @@ export interface PostTurnObserverOptions {
   engine: ScheduleEngine;
   store: SqliteRuntimeStore;
   getModelConfig: () => ModelStreamConfig | undefined;
+  resolveSmallModelPlan?: () => TierExecutionPlan | undefined;
+  buildModelStreamConfig?: (candidate: ResolvedModelCandidate) => ModelStreamConfig;
+  onCallRecorded?: (record: TaskModelCallRecord) => void;
   tracer?: LangfuseTracer;
   redactSecrets?: (text: string) => string;
   now?: () => Date;
@@ -294,8 +305,33 @@ export class PostTurnScheduleObserver {
       return { observed: false, skippedReason: "no_async_signal", created: false };
     }
 
-    const modelConfig = this.options.getModelConfig();
-    if (!modelConfig) {
+    const sanitize = (text: string) => this.sanitize(text);
+    const compactPrompt = buildCompactTurnContext(input);
+
+    let smallPlan: TierExecutionPlan | undefined;
+    if (this.options.resolveSmallModelPlan && this.options.buildModelStreamConfig) {
+      try {
+        smallPlan = this.options.resolveSmallModelPlan();
+      } catch (error) {
+        if (error instanceof TierResolutionError && error.code === "TIER_NOT_CONFIGURED") {
+          return { observed: false, skippedReason: "small_tier_not_configured", created: false };
+        }
+        const failure = extractFailureFromThrown(
+          error,
+          "schedule.post_turn.resolve_model",
+          "ERR_POST_TURN_MODEL_UNAVAILABLE",
+          sanitize,
+        );
+        this.options.onError?.(failure);
+        return { observed: true, created: false, error: failure };
+      }
+      if (!smallPlan) {
+        return { observed: false, skippedReason: "small_tier_not_configured", created: false };
+      }
+    }
+
+    const fallbackModelConfig = !smallPlan ? this.options.getModelConfig() : undefined;
+    if (!smallPlan && !fallbackModelConfig) {
       return { observed: false, skippedReason: "model_unconfigured", created: false };
     }
 
@@ -315,25 +351,11 @@ export class PostTurnScheduleObserver {
       },
     );
 
-    const compactPrompt = buildCompactTurnContext(input);
-    const sanitize = (text: string) => this.sanitize(text);
-
-    let resolved: ReturnType<typeof resolvePiModelAndStream>;
-    try {
-      resolved = resolvePiModelAndStream(modelConfig);
-    } catch (error) {
-      const failure = extractFailureFromThrown(
-        error,
-        "schedule.post_turn.resolve_model",
-        "ERR_POST_TURN_MODEL_UNAVAILABLE",
-        sanitize,
-      );
-      this.recordError(span, failure);
-      return { observed: true, created: false, error: failure };
-    }
-
-    let assistant: AssistantMessage;
-    try {
+    const runWithConfig = async (
+      cfg: ModelStreamConfig,
+      throwOnStopError: boolean,
+    ): Promise<AssistantMessage> => {
+      const resolved = resolvePiModelAndStream(cfg);
       const context: Context = {
         systemPrompt: EXTRACTOR_SYSTEM_PROMPT,
         messages: [
@@ -344,9 +366,53 @@ export class PostTurnScheduleObserver {
           },
         ],
       };
-      assistant = await dispatchModelContext(resolved, modelConfig, context, {
+      const resultMsg = await dispatchModelContext(resolved, cfg, context, {
         maxTokens: 400,
       });
+      if (
+        throwOnStopError &&
+        (resultMsg.stopReason === "error" || resultMsg.stopReason === "aborted")
+      ) {
+        const failure = extractFailureFromAssistant(resultMsg, sanitize);
+        throw new TierResolutionError({
+          stage: "model_execution",
+          code: String(failure.code ?? "ERR_POST_TURN_MODEL_FAILED"),
+          reason: failure.reason,
+          providerId: cfg.providerId ?? resolved.model.provider,
+          modelId: cfg.model ?? resolved.model.id,
+        });
+      }
+      return resultMsg;
+    };
+
+    let assistant: AssistantMessage;
+    try {
+      if (smallPlan && this.options.buildModelStreamConfig) {
+        const outcome = await executeWithExplicitFallback(
+          smallPlan,
+          async (candidate) => {
+            const cfg: ModelStreamConfig = {
+              ...this.options.buildModelStreamConfig!(candidate),
+              modelTier: "small",
+              routingSource: candidate.routingSource,
+              callLabel: "schedule_observe",
+              onCallRecorded: this.options.onCallRecorded,
+            };
+            return await runWithConfig(cfg, true);
+          },
+        );
+        assistant = outcome.result;
+      } else {
+        assistant = await runWithConfig(
+          {
+            ...fallbackModelConfig!,
+            modelTier: fallbackModelConfig!.modelTier ?? "small",
+            callLabel: "schedule_observe",
+            onCallRecorded: this.options.onCallRecorded,
+          },
+          false,
+        );
+      }
     } catch (error) {
       const failure = extractFailureFromThrown(
         error,

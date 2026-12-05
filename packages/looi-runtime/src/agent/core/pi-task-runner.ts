@@ -30,9 +30,23 @@ import {
   WorkspaceArtifactTracker,
   createWorkspaceCodingTools,
 } from "../tools/index.js";
+import { DELEGATE_SUBTASK_TOOL } from "../tools/delegate-subtask.js";
+import {
+  aggregateTaskModelUsage,
+  executeWithExplicitFallback,
+  TierResolutionError,
+  type TaskModelCallRecord,
+} from "../tiered-models.js";
 import { createPiSession, type PiSessionConfig } from "./pi-session.js";
 import { createPiExtensionUi } from "./pi-extension-ui.js";
 import { createOpenAIWebSearch, hasOpenAIWebSearch } from "./openai-web-search.js";
+import {
+  applySmallModelToolSelection,
+  createIsolatedSubtaskRunner,
+  resolveCandidateStreamConfig,
+  runSmallModelCompactionHook,
+  type TieredRunnerDeps,
+} from "./tiered-runner-support.js";
 import type { LangfuseTracer, Observation, TraceContext } from "../../telemetry/langfuse.js";
 
 export async function awaitWithin(
@@ -329,12 +343,16 @@ export class PiTaskRunner {
     let traceError = false;
     let toolCallsCount = 0;
     let step = 0;
-    let lastAssistant: AssistantMessage | undefined;
     let promptHandled = false;
     const commandOutput: string[] = [];
     const extensionErrors: string[] = [];
     const executions: AgentCommandEvidence[] = [];
     const artifacts = new WorkspaceArtifactTracker(task.workspaceRoot, start);
+    const callRecords: TaskModelCallRecord[] = [];
+    const recordCall = (record: TaskModelCallRecord) => {
+      callRecords.push(record);
+    };
+    const targetTier = options.modelTier ?? "main";
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const triggerFailureAbort = (failure: AgentFailureInfo) => {
@@ -551,6 +569,52 @@ export class PiTaskRunner {
         : config.customTools
           ? [...config.customTools, ...(options.extraTools ?? [])]
           : undefined;
+      const tieredDeps: TieredRunnerDeps = {
+        resolveTierPlan: config.resolveTierPlan,
+        buildModelStreamConfig: config.buildModelStreamConfig,
+        tracer: config.tracer,
+        getTraceContext: () => trace?.context,
+        onCallRecorded: recordCall,
+      };
+      const baseToolsForSubtask = createWorkspaceCodingTools({
+        taskId: task.id,
+        sessionId: task.sessionId,
+        workspaceRoot: task.workspaceRoot,
+        sessionsDirectory: host.sessionsDirectory,
+        commandTimeoutMs: config.commandTimeoutMs ?? 300_000,
+        artifacts,
+        executions,
+        pendingShell: this.pendingShell,
+        killShells: this.killShells,
+        isStopped: () => this.stopped,
+        onShellOutput: options.onShellOutput,
+        onShellExit: config.onShellExit,
+        askUserQuestion: (requestId, questions, signal) =>
+          this.waitForInteraction(
+            "question",
+            { requestId, sessionId: task.sessionId, questions },
+            signal,
+          ),
+        additionalTools: combinedAdditionalTools,
+        scheduleExecutionPolicy: options.scheduleExecutionPolicy,
+        tracer: config.tracer,
+        getToolTraceContext: (toolCallId) =>
+          toolTraces.get(toolCallId)?.context ?? trace?.context,
+      });
+      const canDelegateSubtask =
+        targetTier === "main" &&
+        !isIsolated &&
+        options.scheduleExecutionPolicy !== "check_only" &&
+        Boolean(config.resolveTierPlan && config.buildModelStreamConfig);
+      const runSubtask = canDelegateSubtask
+        ? createIsolatedSubtaskRunner({
+            baseConfig: config,
+            workspaceRoot: task.workspaceRoot,
+            stateDirectory: path.dirname(host.sessionsDirectory),
+            subtaskTools: baseToolsForSubtask,
+            deps: tieredDeps,
+          })
+        : undefined;
       const tools = isolatedTools
         ? isolatedTools.filter((tool) =>
             options.scheduleExecutionPolicy === "check_only"
@@ -585,6 +649,7 @@ export class PiTaskRunner {
             tracer: config.tracer,
             getToolTraceContext: (toolCallId) =>
               toolTraces.get(toolCallId)?.context ?? trace?.context,
+            runSubtask,
           });
 
       let initialAssembledConsumed = false;
@@ -747,6 +812,9 @@ export class PiTaskRunner {
             artifacts.record(path.resolve(task.workspaceRoot, event.input.path));
           }
         });
+        pi.on("session_before_compact", async (event) => {
+          return await runSmallModelCompactionHook(event, tieredDeps);
+        });
         pi.on("context_with_system", (event) => {
           config.tracer?.start("agent.context", "span", trace?.context, {
             "langfuse.observation.input": {
@@ -757,198 +825,287 @@ export class PiTaskRunner {
           }).end({ "langfuse.observation.output": { historyMessages: event.messages.filter(message => message.role !== "system").length } });
         });
       };
-      const session = await createPiSession({
-        config: hasPerRunCustomTools
-          ? config
-          : {
-              ...config,
-              resources: {
-                ...config.resources,
-                additionalSkillPaths: [
-                  ...(config.resources?.additionalSkillPaths ?? []),
-                  ...(contribution?.skillPaths ?? []),
-                ],
+      const runSingleModelAttempt = async (effectiveConfig: PiSessionConfig) => {
+        step = 0;
+        let attemptLastAssistant: AssistantMessage | undefined;
+        promptHandled = false;
+        commandOutput.length = 0;
+        extensionErrors.length = 0;
+        this.extensionsStarted = false;
+        initialAssembledConsumed = false;
+        initialAssembledReady = false;
+        initialAssembled = undefined;
+
+        const session = await createPiSession({
+          config: hasPerRunCustomTools
+            ? effectiveConfig
+            : {
+                ...effectiveConfig,
+                resources: {
+                  ...effectiveConfig.resources,
+                  additionalSkillPaths: [
+                    ...(effectiveConfig.resources?.additionalSkillPaths ?? []),
+                    ...(contribution?.skillPaths ?? []),
+                  ],
+                },
               },
+          workspaceRoot: task.workspaceRoot,
+          stateDirectory: path.dirname(host.sessionsDirectory),
+          sessionManager: manager,
+          extension,
+          tools,
+          isolatedToolSet: hasPerRunCustomTools,
+          scheduleExecutionPolicy: options.scheduleExecutionPolicy,
+          tracer: config.tracer,
+          getTraceContext: () => trace?.context,
+          getStep: () => step,
+          onGeneration: (context) => { this.generationContext = context; },
+        });
+        this.session = session;
+        if (this.stopped) {
+          this.resolveStartup(session);
+          const failure = this.taskFailure ?? {
+            stage: "agent.startup",
+            code: "ERR_AGENT_CANCELLED",
+            reason: "Task stopped during Pi session startup",
+          };
+          throw new AgentExecutionError(failure.reason, task.id, { failure });
+        }
+        this.extensionsStarted = true;
+        await session.bindExtensions({
+          mode: "rpc",
+          uiContext: createPiExtensionUi(session, {
+            interact: (kind, details, signal) => this.waitForInteraction(kind, details, signal),
+            notify: (message, level) => {
+              commandOutput.push(message);
+              if (level === "error") extensionErrors.push(message);
+              this.emit({ step, phase: "thinking", summary: message });
+              config.tracer?.start("agent.extension.notice", "span", trace?.context, {
+                "langfuse.observation.output": message,
+                "langfuse.observation.level": level === "error" ? "ERROR" : level === "warning" ? "WARNING" : "DEFAULT",
+              }).end();
             },
-        workspaceRoot: task.workspaceRoot,
-        stateDirectory: path.dirname(host.sessionsDirectory),
-        sessionManager: manager,
-        extension,
-        tools,
-        isolatedToolSet: hasPerRunCustomTools,
-        scheduleExecutionPolicy: options.scheduleExecutionPolicy,
-        tracer: config.tracer,
-        getTraceContext: () => trace?.context,
-        getStep: () => step,
-        onGeneration: (context) => { this.generationContext = context; },
-      });
-      this.session = session;
-      if (this.stopped) {
-        this.resolveStartup(session);
-        const failure = this.taskFailure ?? {
-          stage: "agent.startup",
-          code: "ERR_AGENT_CANCELLED",
-          reason: "Task stopped during Pi session startup",
-        };
-        throw new AgentExecutionError(failure.reason, task.id, { failure });
-      }
-      this.extensionsStarted = true;
-      await session.bindExtensions({
-        mode: "rpc",
-        uiContext: createPiExtensionUi(session, {
-          interact: (kind, details, signal) => this.waitForInteraction(kind, details, signal),
-          notify: (message, level) => {
-            commandOutput.push(message);
-            if (level === "error") extensionErrors.push(message);
-            this.emit({ step, phase: "thinking", summary: message });
-            config.tracer?.start("agent.extension.notice", "span", trace?.context, {
-              "langfuse.observation.output": message,
-              "langfuse.observation.level": level === "error" ? "ERROR" : level === "warning" ? "WARNING" : "DEFAULT",
+          }),
+          onError: (error) => {
+            const reason = `Pi extension ${error.extensionPath} (${error.event}): ${error.error}`;
+            extensionErrors.push(reason);
+            if (error.event === "session_shutdown") this.shutdownFailure = reason;
+            this.emit({ step, phase: "error", summary: reason });
+            config.tracer?.start("agent.extension.error", "span", trace?.context, {
+              "langfuse.observation.level": "ERROR",
+              "langfuse.observation.status_message": reason,
             }).end();
           },
-        }),
-        onError: (error) => {
-          const reason = `Pi extension ${error.extensionPath} (${error.event}): ${error.error}`;
-          extensionErrors.push(reason);
-          if (error.event === "session_shutdown") this.shutdownFailure = reason;
-          this.emit({ step, phase: "error", summary: reason });
-          config.tracer?.start("agent.extension.error", "span", trace?.context, {
-            "langfuse.observation.level": "ERROR",
-            "langfuse.observation.status_message": reason,
-          }).end();
-        },
-      });
-      this.resolveStartup(session);
+        });
+        this.resolveStartup(session);
 
-      session.subscribe((event) => {
-        if (event.type === "message_end" && event.message.role === "assistant") lastAssistant = event.message;
-        if (this.stopped) return;
-        if (event.type === "compaction_start" || event.type === "compaction_end" ||
-            event.type === "auto_retry_start" || event.type === "auto_retry_end" || event.type === "queue_update") {
-          config.tracer?.start(`agent.pi.${event.type}`, "span", trace?.context, {
-            "langfuse.observation.output": event,
-            ...("errorMessage" in event && event.errorMessage ? {
-              "langfuse.observation.status_message": event.errorMessage,
-              "langfuse.observation.level": "ERROR",
-            } : {}),
-          }).end();
-          const summary = event.type === "compaction_start" ? "正在整理会话上下文"
-            : event.type === "compaction_end" ? event.errorMessage ?? "会话上下文已整理"
-            : event.type === "auto_retry_start" ? `模型请求重试 ${event.attempt}/${event.maxAttempts}：${event.errorMessage}`
-            : event.type === "auto_retry_end" ? event.finalError ?? "模型请求已恢复"
-            : `待处理消息：${event.steering.length + event.followUp.length}`;
-          this.emit({ step, phase: "thinking", summary });
-        }
-        if (event.type === "turn_start") {
-          step++;
-          if (step > (config.maxSteps ?? 12)) {
-            triggerFailureAbort({
-              stage: "agent.budget",
-              code: "ERR_AGENT_STEP_BUDGET_EXCEEDED",
-              reason: "Agent step budget exceeded",
-            });
-            return;
+        session.subscribe((event) => {
+          if (event.type === "message_end" && event.message.role === "assistant") {
+            attemptLastAssistant = event.message;
           }
-          this.emit({
-            step,
-            phase: "thinking",
-            summary: "@looi:runtimeAgentIsThinking",
-          });
-        } else if (event.type === "tool_execution_start") {
-          startTool(event.toolCallId, event.toolName, event.args);
-        } else if (event.type === "tool_execution_end") {
-          endTool(event.toolCallId, event.toolName, event.result, event.isError, event.durationMs);
+          if (this.stopped) return;
+          if (event.type === "compaction_start" || event.type === "compaction_end" ||
+              event.type === "auto_retry_start" || event.type === "auto_retry_end" || event.type === "queue_update") {
+            config.tracer?.start(`agent.pi.${event.type}`, "span", trace?.context, {
+              "langfuse.observation.output": event,
+              ...("errorMessage" in event && event.errorMessage ? {
+                "langfuse.observation.status_message": event.errorMessage,
+                "langfuse.observation.level": "ERROR",
+              } : {}),
+            }).end();
+            const summary = event.type === "compaction_start" ? "正在整理会话上下文"
+              : event.type === "compaction_end" ? event.errorMessage ?? "会话上下文已整理"
+              : event.type === "auto_retry_start" ? `模型请求重试 ${event.attempt}/${event.maxAttempts}：${event.errorMessage}`
+              : event.type === "auto_retry_end" ? event.finalError ?? "模型请求已恢复"
+              : `待处理消息：${event.steering.length + event.followUp.length}`;
+            this.emit({ step, phase: "thinking", summary });
+          }
+          if (event.type === "turn_start") {
+            step++;
+            if (step > (config.maxSteps ?? 12)) {
+              triggerFailureAbort({
+                stage: "agent.budget",
+                code: "ERR_AGENT_STEP_BUDGET_EXCEEDED",
+                reason: "Agent step budget exceeded",
+              });
+              return;
+            }
+            this.emit({
+              step,
+              phase: "thinking",
+              summary: "@looi:runtimeAgentIsThinking",
+            });
+          } else if (event.type === "tool_execution_start") {
+            startTool(event.toolCallId, event.toolName, event.args);
+          } else if (event.type === "tool_execution_end") {
+            endTool(event.toolCallId, event.toolName, event.result, event.isError, event.durationMs);
+          }
+        });
+
+        if (this.stopped) {
+          const failure = this.taskFailure ?? {
+            stage: "agent.startup",
+            code: "ERR_AGENT_CANCELLED",
+            reason: "Task stopped before prompt execution",
+          };
+          throw new AgentExecutionError(failure.reason, task.id, { failure });
         }
-      });
+        task.state = "running";
+        host.updateTask(task);
 
-      if (this.stopped) {
-        const failure = this.taskFailure ?? {
-          stage: "agent.startup",
-          code: "ERR_AGENT_CANCELLED",
-          reason: "Task stopped before prompt execution",
-        };
-        throw new AgentExecutionError(failure.reason, task.id, { failure });
-      }
-      task.state = "running";
-      host.updateTask(task);
+        if (targetTier === "main" && !isIsolated && options.scheduleExecutionPolicy !== "check_only") {
+          await applySmallModelToolSelection({
+            userPrompt: prompt,
+            availableTools: session.getAllTools().map((t) => ({ name: t.name, description: t.description })),
+            setActiveToolsByName: (names) => session.setActiveToolsByName(names),
+            deps: tieredDeps,
+            alwaysIncludeTools: [DELEGATE_SUBTASK_TOOL, "ask_user_question"],
+            signal: options.signal,
+          });
+        }
 
-      if (config.assembleTurnContext) {
-        initialAssembled = await config.assembleTurnContext({
-          taskId: task.id,
-          sessionId: task.sessionId,
-          prompt,
+        if (config.assembleTurnContext) {
+          initialAssembled = await config.assembleTurnContext({
+            taskId: task.id,
+            sessionId: task.sessionId,
+            prompt,
+          });
+          initialAssembledReady = true;
+        }
+
+        const combinedImages = [
+          ...(options.images ?? []),
+          ...(initialAssembled?.images ?? []),
+        ];
+        await session.prompt(prompt, {
+          ...(combinedImages.length ? { images: combinedImages } : {}),
+          preflightResult: disposition => { promptHandled = disposition === "handled"; },
         });
-        initialAssembledReady = true;
-      }
+        await session.waitForIdle();
 
-      const combinedImages = [
-        ...(options.images ?? []),
-        ...(initialAssembled?.images ?? []),
-      ];
-      await session.prompt(prompt, {
-        ...(combinedImages.length ? { images: combinedImages } : {}),
-        preflightResult: disposition => { promptHandled = disposition === "handled"; },
-      });
-      await session.waitForIdle();
+        if (this.stopped) {
+          const failure = this.taskFailure ?? {
+            stage: "agent.cancel",
+            code: "ERR_AGENT_CANCELLED",
+            reason: task.error ?? "Task cancelled",
+          };
+          throw new AgentExecutionError(failure.reason, task.id, { failure });
+        }
+        if (this.pendingShell.size > 0) {
+          throw new AgentExecutionError("Local execution exit is unconfirmed", task.id, {
+            stage: "agent.shutdown",
+            code: "ERR_AGENT_STOP_UNCONFIRMED",
+          });
+        }
 
-      if (this.stopped) {
-        const failure = this.taskFailure ?? {
-          stage: "agent.cancel",
-          code: "ERR_AGENT_CANCELLED",
-          reason: task.error ?? "Task cancelled",
-        };
-        throw new AgentExecutionError(failure.reason, task.id, { failure });
-      }
-      if (this.pendingShell.size > 0) {
-        throw new AgentExecutionError("Local execution exit is unconfirmed", task.id, {
-          stage: "agent.shutdown",
-          code: "ERR_AGENT_STOP_UNCONFIRMED",
-        });
-      }
+        if (promptHandled && extensionErrors.length) {
+          const extReason = extensionErrors.join("\n");
+          throw new AgentExecutionError(extReason, task.id, {
+            stage: "agent.extension",
+            code: extractErrorCodeFromMessage(extReason) ?? "ERR_EXTENSION_FAILED",
+          });
+        }
+        const stopReason = attemptLastAssistant?.stopReason ?? (promptHandled ? "stop" : "error");
+        const finalResponse = attemptLastAssistant
+          ? contentText(attemptLastAssistant.content).trim()
+          : promptHandled ? commandOutput.join("\n") || `Pi command completed: ${prompt.split(/\s/, 1)[0]}` : "";
 
-      if (promptHandled && extensionErrors.length) {
-        const extReason = extensionErrors.join("\n");
-        throw new AgentExecutionError(extReason, task.id, {
-          stage: "agent.extension",
-          code: extractErrorCodeFromMessage(extReason) ?? "ERR_EXTENSION_FAILED",
-        });
-      }
-      const stopReason = lastAssistant?.stopReason ?? (promptHandled ? "stop" : "error");
-      const finalResponse = lastAssistant
-        ? contentText(lastAssistant.content).trim()
-        : promptHandled ? commandOutput.join("\n") || `Pi command completed: ${prompt.split(/\s/, 1)[0]}` : "";
-      tracedAnswer = finalResponse;
-
-      if (
-        stopReason === "error" ||
-        stopReason === "aborted" ||
-        !finalResponse
-      ) {
-        const reason =
-          lastAssistant?.errorMessage || stopReason || "no terminal response";
-        const diagCode = lastAssistant?.diagnostics?.find((d) => d.error?.code !== undefined)?.error?.code;
-        const code =
-          diagCode ??
-          extractErrorCodeFromMessage(lastAssistant?.errorMessage) ??
-          (stopReason === "aborted"
-            ? "ERR_AGENT_CANCELLED"
-            : !finalResponse && stopReason === "stop"
-              ? "ERR_AGENT_EMPTY_RESPONSE"
-              : "ERR_AGENT_MODEL_FAILED");
-        throw new AgentExecutionError(
-          `Pi agent did not complete successfully (${reason})`,
-          task.id,
-          {
-            stage: "agent.model",
-            code,
-            failure: {
+        if (
+          stopReason === "error" ||
+          stopReason === "aborted" ||
+          !finalResponse
+        ) {
+          const reason =
+            attemptLastAssistant?.errorMessage || stopReason || "no terminal response";
+          const diagCode = attemptLastAssistant?.diagnostics?.find((d) => d.error?.code !== undefined)?.error?.code;
+          const code =
+            diagCode ??
+            extractErrorCodeFromMessage(attemptLastAssistant?.errorMessage) ??
+            (stopReason === "aborted"
+              ? "ERR_AGENT_CANCELLED"
+              : !finalResponse && stopReason === "stop"
+                ? "ERR_AGENT_EMPTY_RESPONSE"
+                : "ERR_AGENT_MODEL_FAILED");
+          throw new AgentExecutionError(
+            `Pi agent did not complete successfully (${reason})`,
+            task.id,
+            {
               stage: "agent.model",
               code,
-              reason: this.sanitize(reason),
+              failure: {
+                stage: "agent.model",
+                code,
+                reason: this.sanitize(reason),
+              },
+            },
+          );
+        }
+        return { finalResponse, promptHandled };
+      };
+
+      let runResult: { finalResponse: string; promptHandled: boolean };
+      if (config.resolveTierPlan) {
+        const plan = config.resolveTierPlan(targetTier, options.modelOverride);
+        const execOutcome = await executeWithExplicitFallback(
+          plan,
+          async (candidate) => {
+            const candidateConfig = resolveCandidateStreamConfig(
+              config,
+              candidate,
+              undefined,
+              recordCall,
+            );
+            try {
+              return await runSingleModelAttempt(candidateConfig);
+            } catch (attemptErr) {
+              if (this.session) {
+                await awaitWithin(this.stopRuntime(), config.stopGraceMs ?? 1500).catch(() => false);
+                this.session.dispose();
+                this.session = undefined;
+                this.extensionsStarted = false;
+              }
+              throw attemptErr;
+            }
+          },
+          {
+            signal: options.signal,
+            extractErrorDetail: (err) => {
+              if (err instanceof AgentExecutionError && err.failure) {
+                return {
+                  stage: err.failure.stage as TierResolutionError["stage"],
+                  code: err.failure.code !== undefined ? String(err.failure.code) : undefined,
+                  reason: err.failure.reason,
+                  retryable: !this.stopped && toolCallsCount === 0,
+                };
+              }
+              if (err instanceof TierResolutionError) {
+                return {
+                  stage: err.stage,
+                  code: err.code,
+                  reason: err.reason,
+                  retryable: !this.stopped && toolCallsCount === 0,
+                };
+              }
+              return {
+                stage: "model_execution",
+                reason: err instanceof Error ? err.message : String(err),
+                retryable: !this.stopped && toolCallsCount === 0,
+              };
             },
           },
         );
+        runResult = execOutcome.result;
+      } else {
+        runResult = await runSingleModelAttempt({
+          ...config,
+          modelTier: targetTier,
+          onCallRecorded: recordCall,
+        });
       }
+
+      const finalResponse = runResult.finalResponse;
+      promptHandled = runResult.promptHandled;
+      tracedAnswer = finalResponse;
 
       const shutdownGraceMs = config.stopGraceMs ?? 3000;
       if (!await awaitWithin(this.stopRuntime(), shutdownGraceMs)) {
@@ -972,6 +1129,8 @@ export class PiTaskRunner {
       }
 
       const recordedArtifacts = artifacts.list();
+      const modelUsage =
+        callRecords.length > 0 ? aggregateTaskModelUsage(callRecords) : undefined;
       const output: AgentRunResult = {
         taskId: task.id,
         sessionId: task.sessionId,
@@ -984,10 +1143,14 @@ export class PiTaskRunner {
         ...(executions.length > 0 ? { executions } : {}),
         ...(recordedArtifacts.length > 0 ? { artifacts: recordedArtifacts } : {}),
         ...(toolFailures.length > 0 ? { toolFailures: [...toolFailures] } : {}),
+        ...(modelUsage ? { modelUsage } : {}),
       };
 
       task.state = "succeeded";
       task.result = output;
+      if (modelUsage) {
+        task.modelUsage = modelUsage;
+      }
       if (toolFailures.length > 0) {
         task.toolFailures = [...toolFailures];
       }
@@ -1028,6 +1191,13 @@ export class PiTaskRunner {
             reason: this.sanitize(this.taskFailure.reason),
           };
         }
+        if (error instanceof TierResolutionError) {
+          return {
+            stage: error.stage,
+            code: error.code,
+            reason: this.sanitize(error.reason),
+          };
+        }
         if (error instanceof AgentExecutionError && error.failure) {
           return {
             stage: error.failure.stage,
@@ -1055,6 +1225,11 @@ export class PiTaskRunner {
       if (toolFailures.length > 0) {
         task.toolFailures = [...toolFailures];
       }
+      const modelUsage =
+        callRecords.length > 0 ? aggregateTaskModelUsage(callRecords) : undefined;
+      if (modelUsage) {
+        task.modelUsage = modelUsage;
+      }
       task.result = {
         taskId: task.id,
         sessionId: task.sessionId,
@@ -1068,6 +1243,7 @@ export class PiTaskRunner {
         artifacts: artifacts.list(),
         failure: resolvedFailure,
         ...(toolFailures.length > 0 ? { toolFailures: [...toolFailures] } : {}),
+        ...(modelUsage ? { modelUsage } : {}),
       };
       this.emit({ step, phase: "error", summary: task.error });
       throw new AgentExecutionError(task.error, task.id, {
@@ -1087,6 +1263,14 @@ export class PiTaskRunner {
         "langfuse.observation.output": tracedAnswer ?? "",
         "langfuse.observation.metadata.toolCallsCount": toolCallsCount,
         "langfuse.observation.metadata.state": task.state,
+        ...(task.modelUsage ? {
+          "langfuse.observation.metadata.modelTotalTokens": task.modelUsage.totalTokens,
+          "langfuse.observation.metadata.modelTierCalls": {
+            main: task.modelUsage.byTier.main.calls,
+            subagent: task.modelUsage.byTier.subagent.calls,
+            small: task.modelUsage.byTier.small.calls,
+          },
+        } : {}),
         ...(task.error ? { "langfuse.observation.status_message": task.error } : {}),
         ...(task.failure ? {
           "langfuse.observation.metadata.failureStage": task.failure.stage,

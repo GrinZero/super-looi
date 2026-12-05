@@ -1,5 +1,10 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { UserActionRef } from "@super-looi/contracts";
+import type {
+  AgentModelTier,
+  TaskModelUsageSummary,
+  TierModelBinding,
+} from "./tiered-models.js";
 
 export type AgentExecutionLane = "foreground" | "plugin" | "schedule";
 export type AgentScheduleExecutionPolicy = "check_only" | "authorized_action";
@@ -60,6 +65,7 @@ export interface AgentRunResult {
   artifacts?: Array<{ path: string; sha256: string; size: number }>;
   failure?: AgentFailureInfo;
   toolFailures?: AgentToolFailureEvidence[];
+  modelUsage?: TaskModelUsageSummary;
 }
 
 export interface AgentCommandEvidence {
@@ -96,6 +102,7 @@ export interface AgentTask {
   error?: string;
   failure?: AgentFailureInfo;
   toolFailures?: AgentToolFailureEvidence[];
+  modelUsage?: TaskModelUsageSummary;
   runtimeExited?: boolean;
 }
 
@@ -118,6 +125,8 @@ export interface AgentRunOptions {
   approvalMode?: "ask" | "local_auto" | "yolo";
   defaultLanguage?: "zh-CN" | "en-US";
   lane?: AgentExecutionLane;
+  modelTier?: AgentModelTier;
+  modelOverride?: TierModelBinding;
   /** Restrict this task to only these tools, skipping builtin workspace tools, plugin tools, and extensions. */
   customTools?: AgentTool<any>[];
   extraTools?: AgentTool<any>[];

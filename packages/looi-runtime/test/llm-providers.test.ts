@@ -8,137 +8,102 @@ import {
   fauxAssistantMessage,
 } from "@earendil-works/pi-ai";
 import {
+  CUSTOM_PROVIDER_BRAND,
+  KNOWN_PROVIDER_PLUGIN_HINTS,
   LLM_PROVIDER_CATALOG,
+  ModelProviderCatalogRegistry,
   parseModelVaultEnvelope,
   serializeModelVaultEnvelope,
   resolveProviderBaseUrl,
+  resolveProviderPluginHint,
   VaultCredentialStore,
   createLooiModelsRegistry,
   syncLooiModelsRegistry,
-  registerLooiBundledOAuthFlows,
   type BackingVault,
-  type ModelVaultEnvelope,
+  type RegisteredProviderSpec,
 } from "../src/agent/llm-providers.js";
 import { PiAgentExecutor } from "../src/agent/core/pi-executor.js";
 
-test("1. LLM Provider Catalog integrity and Zhipu/Z.AI endpoint distinction", () => {
-  const brandIds = LLM_PROVIDER_CATALOG.map((b) => b.brandId);
-  assert.deepEqual(brandIds, [
-    "openai",
-    "kimi",
-    "minimax",
-    "xiaomi",
-    "zai",
-    "custom",
-  ]);
+function createOpenAiTestSpec(
+  override?: Partial<RegisteredProviderSpec>,
+): RegisteredProviderSpec {
+  return {
+    pluginId: "provider-openai",
+    brandId: "openai",
+    brandLabel: "OpenAI / ChatGPT",
+    brandShortLabel: "OpenAI",
+    order: 10,
+    baseUrl: "https://api.openai.com/v1",
+    channel: {
+      providerId: "openai",
+      label: "Official API",
+      baseUrl: "https://api.openai.com/v1",
+      protocolLabel: "OpenAI Responses",
+      authTypes: ["api_key", "oauth"],
+      defaultModelId: "gpt-5.4",
+      pluginId: "provider-openai",
+    },
+    auth: {
+      apiKey: {
+        name: "OpenAI API key",
+        resolve: async ({ credential }) =>
+          credential?.key
+            ? { auth: { apiKey: credential.key }, source: "stored credential" }
+            : undefined,
+      },
+    },
+    models: [
+      {
+        id: "gpt-5.4",
+        name: "GPT-5.4",
+        api: "openai-responses",
+        contextWindow: 128000,
+        maxTokens: 16384,
+      },
+    ],
+    ...override,
+  };
+}
 
-  const zaiBrand = LLM_PROVIDER_CATALOG.find((b) => b.brandId === "zai");
-  assert.ok(zaiBrand);
-  assert.equal(zaiBrand.label, "智谱 / Z.AI");
-  assert.equal(zaiBrand.shortLabel, "智谱");
+test("1. Core provider catalog contains only built-in custom fallback and migration hints", () => {
+  assert.deepEqual(
+    LLM_PROVIDER_CATALOG.map((b) => b.brandId),
+    ["custom"],
+  );
+  assert.equal(LLM_PROVIDER_CATALOG[0]?.isBuiltInFallback, true);
+  assert.equal(CUSTOM_PROVIDER_BRAND.channels[0]?.providerId, "custom");
+  assert.equal(resolveProviderBaseUrl("openai"), undefined);
 
-  const zaiChannelIds = zaiBrand.channels.map((c) => c.providerId);
-  assert.deepEqual(zaiChannelIds, [
-    "zai-cn",
-    "zai-intl",
-    "zai-coding-cn",
-    "zai",
-  ]);
+  assert.equal(resolveProviderPluginHint("openai")?.pluginId, "provider-openai");
+  assert.equal(resolveProviderPluginHint("kimi-coding")?.pluginId, "provider-kimi");
+  assert.equal(resolveProviderPluginHint("minimax-cn")?.pluginId, "provider-minimax");
+  assert.equal(resolveProviderPluginHint("xiaomi")?.pluginId, "provider-xiaomi");
+  assert.equal(resolveProviderPluginHint("zai-coding-cn")?.pluginId, "provider-zai");
+  assert.ok(KNOWN_PROVIDER_PLUGIN_HINTS["openai"]);
 
-  // zai-cn is first (default) and points to standard BigModel PAAS v4
-  const zaiCn = zaiBrand.channels[0];
-  assert.equal(zaiCn.providerId, "zai-cn");
-  assert.equal(zaiCn.baseUrl, "https://open.bigmodel.cn/api/paas/v4");
-  assert.equal(zaiCn.protocolLabel, "OpenAI Chat Completions");
-  assert.deepEqual(zaiCn.authTypes, ["api_key"]);
+  const catalog = new ModelProviderCatalogRegistry();
+  assert.deepEqual(catalog.getBrandSpecs().map((b) => b.brandId), ["custom"]);
 
-  // zai-intl points to standard international Z.AI PAAS v4
-  const zaiIntl = zaiBrand.channels[1];
-  assert.equal(zaiIntl.providerId, "zai-intl");
-  assert.equal(zaiIntl.baseUrl, "https://api.z.ai/api/paas/v4");
-
-  // Coding plan endpoints
-  const zaiCodingCn = zaiBrand.channels[2];
-  assert.equal(zaiCodingCn.providerId, "zai-coding-cn");
-  assert.equal(zaiCodingCn.baseUrl, "https://open.bigmodel.cn/api/coding/paas/v4");
-
-  const zaiCodingIntl = zaiBrand.channels[3];
-  assert.equal(zaiCodingIntl.providerId, "zai");
-  assert.equal(zaiCodingIntl.baseUrl, "https://api.z.ai/api/coding/paas/v4");
-
-  // Verify resolveProviderBaseUrl mappings
-  assert.equal(
-    resolveProviderBaseUrl("zai-cn"),
-    "https://open.bigmodel.cn/api/paas/v4",
+  const dispose = catalog.registerProvider(createOpenAiTestSpec());
+  assert.deepEqual(
+    catalog.getBrandSpecs().map((b) => b.brandId),
+    ["openai", "custom"],
   );
   assert.equal(
-    resolveProviderBaseUrl("zai-coding-cn"),
-    "https://open.bigmodel.cn/api/coding/paas/v4",
-  );
-  assert.equal(
-    resolveProviderBaseUrl("zai-intl"),
-    "https://api.z.ai/api/paas/v4",
-  );
-  assert.equal(
-    resolveProviderBaseUrl("zai"),
-    "https://api.z.ai/api/coding/paas/v4",
-  );
-  assert.equal(
-    resolveProviderBaseUrl("openai"),
+    resolveProviderBaseUrl("openai", catalog),
     "https://api.openai.com/v1",
   );
-  assert.equal(
-    resolveProviderBaseUrl("kimi-coding"),
-    "https://api.kimi.com/coding/v1",
-  );
-  assert.equal(
-    resolveProviderBaseUrl("minimax-cn"),
-    "https://api.minimaxi.com/anthropic",
-  );
-  assert.equal(
-    resolveProviderBaseUrl("xiaomi"),
-    "https://api.xiaomimimo.com/v1",
-  );
-  assert.equal(resolveProviderBaseUrl("custom"), undefined);
-
-  assert.deepEqual(
-    LLM_PROVIDER_CATALOG.find((brand) => brand.brandId === "minimax")?.channels.map(
-      (channel) => channel.modelListBaseUrl,
-    ),
-    ["https://api.minimaxi.com/v1", "https://api.minimax.io/v1"],
-  );
-
-  // Verify registry contains correctly configured models
-  const dummyVault: BackingVault = {
-    get: () => "",
-    set: () => {},
-  };
-  const store = new VaultCredentialStore(dummyVault);
-  const models = createLooiModelsRegistry(store);
-
-  const zaiCnModel = models.getModel("zai-cn", "glm-5.3");
-  assert.ok(zaiCnModel);
-  assert.equal(zaiCnModel.baseUrl, "https://open.bigmodel.cn/api/paas/v4");
-  assert.equal(zaiCnModel.provider, "zai-cn");
-
-  const zaiCodingCnModel = models.getModel("zai-coding-cn", "glm-5.3");
-  assert.ok(zaiCodingCnModel);
-  assert.equal(
-    zaiCodingCnModel.baseUrl,
-    "https://open.bigmodel.cn/api/coding/paas/v4",
-  );
-  assert.equal(zaiCodingCnModel.provider, "zai-coding-cn");
+  dispose();
+  assert.deepEqual(catalog.getBrandSpecs().map((b) => b.brandId), ["custom"]);
 });
 
-test("2. Legacy envelope migration, mirror fields preservation, and vault failure rollback", async () => {
-  // Test empty/invalid input
+test("2. Legacy envelope migration to v3, mirror fields preservation, and vault failure rollback", async () => {
   const empty = parseModelVaultEnvelope("");
-  assert.equal(empty.version, 2);
+  assert.equal(empty.version, 3);
   assert.ok(empty.deviceId);
   assert.ok(empty.conversationId.startsWith("session_"));
   assert.deepEqual(empty.credentials, {});
 
-  // Test legacy format: { baseUrl, model, apiKey, conversationId }
   const legacyRaw = JSON.stringify({
     baseUrl: "https://compat.proxy.org/v1",
     model: "legacy-gpt",
@@ -146,7 +111,7 @@ test("2. Legacy envelope migration, mirror fields preservation, and vault failur
     conversationId: "session_retained_123",
   });
   const migrated = parseModelVaultEnvelope(legacyRaw);
-  assert.equal(migrated.version, 2);
+  assert.equal(migrated.version, 3);
   assert.equal(migrated.conversationId, "session_retained_123");
   assert.deepEqual(migrated.custom, {
     api: "openai-completions",
@@ -162,21 +127,51 @@ test("2. Legacy envelope migration, mirror fields preservation, and vault failur
     modelId: "legacy-gpt",
     authType: "api_key",
   });
+  assert.deepEqual(migrated.tiers?.main, {
+    providerId: "custom",
+    modelId: "legacy-gpt",
+    authType: "api_key",
+  });
 
   // Verify serializeModelVaultEnvelope mirrors top-level model and baseUrl
   const serializedStr = serializeModelVaultEnvelope(migrated);
   const mirrorParsed = JSON.parse(serializedStr);
+  assert.equal(mirrorParsed.version, 3);
   assert.equal(mirrorParsed.model, "legacy-gpt");
   assert.equal(mirrorParsed.baseUrl, "https://compat.proxy.org/v1");
   assert.equal(mirrorParsed.conversationId, "session_retained_123");
 
-  // When active is switched to preset provider (e.g. openai)
+  // Also verify v2 -> v3 migration preserves active -> tiers.main and plugin hint
+  const v2Migrated = parseModelVaultEnvelope(
+    JSON.stringify({
+      version: 2,
+      deviceId: "dev_v2",
+      conversationId: "conv_v2",
+      active: { providerId: "openai", modelId: "gpt-5.4", authType: "api_key" },
+      credentials: { openai: { type: "api_key", key: "sk-v2-key" } },
+    }),
+  );
+  assert.equal(v2Migrated.version, 3);
+  assert.deepEqual(v2Migrated.tiers?.main, {
+    providerId: "openai",
+    modelId: "gpt-5.4",
+    authType: "api_key",
+  });
+  assert.equal(v2Migrated.providerMetadata?.openai?.pluginId, "provider-openai");
+
+  const catalog = new ModelProviderCatalogRegistry();
+  catalog.registerProvider(createOpenAiTestSpec());
+
+  // When active is switched to dynamically registered provider (e.g. openai)
   migrated.active = {
     providerId: "openai",
     modelId: "gpt-5.4",
     authType: "api_key",
   };
-  const serializedOpenAI = JSON.parse(serializeModelVaultEnvelope(migrated));
+  migrated.tiers = {
+    main: { providerId: "openai", modelId: "gpt-5.4", authType: "api_key" },
+  };
+  const serializedOpenAI = JSON.parse(serializeModelVaultEnvelope(migrated, catalog));
   assert.equal(serializedOpenAI.model, "gpt-5.4");
   assert.equal(serializedOpenAI.baseUrl, "https://api.openai.com/v1");
 
@@ -221,7 +216,7 @@ test("2. Legacy envelope migration, mirror fields preservation, and vault failur
   assert.equal(JSON.parse(slot).credentials.openai.key, "sk-success-key");
 });
 
-test("3. VaultCredentialStore, models registry, custom model injection, and 3-protocol switching", async () => {
+test("3. VaultCredentialStore, dynamic plugin registry, custom model injection, and plugin removal", async () => {
   let vaultData = "";
   const vault: BackingVault = {
     get: (key) => (key === "model" ? vaultData : ""),
@@ -230,7 +225,9 @@ test("3. VaultCredentialStore, models registry, custom model injection, and 3-pr
     },
   };
   const store = new VaultCredentialStore(vault);
-  const models = createLooiModelsRegistry(store);
+  const catalog = new ModelProviderCatalogRegistry();
+  catalog.registerProvider(createOpenAiTestSpec());
+  const models = createLooiModelsRegistry(store, { catalog });
 
   // 1. API key storage and resolution
   await store.modify("openai", async () => ({
@@ -241,14 +238,14 @@ test("3. VaultCredentialStore, models registry, custom model injection, and 3-pr
   assert.equal(openaiAuth?.auth?.apiKey, "sk-openai-live");
   assert.equal(openaiAuth?.source, "stored credential");
 
-  // 2. Custom model injection for preset provider
+  // 2. Custom model injection for plugin provider
   let envelope = store.updateEnvelope((draft) => ({
     ...draft,
     customModelsByProvider: {
       openai: ["custom-gpt-finetuned", "custom-gpt-experiment"],
     },
   }));
-  syncLooiModelsRegistry(models, envelope);
+  syncLooiModelsRegistry(models, envelope, catalog);
 
   const customModel = models.getModel("openai", "custom-gpt-finetuned");
   assert.ok(customModel);
@@ -258,9 +255,11 @@ test("3. VaultCredentialStore, models registry, custom model injection, and 3-pr
 
   envelope = store.updateEnvelope((draft) => ({
     ...draft,
-    active: { providerId: "openai", modelId: "account-only-model", authType: "api_key" },
+    tiers: {
+      main: { providerId: "openai", modelId: "account-only-model", authType: "api_key" },
+    },
   }));
-  syncLooiModelsRegistry(models, envelope);
+  syncLooiModelsRegistry(models, envelope, catalog);
   assert.ok(models.getModel("openai", "account-only-model"));
   assert.deepEqual(envelope.customModelsByProvider?.openai, [
     "custom-gpt-finetuned", "custom-gpt-experiment",
@@ -276,7 +275,7 @@ test("3. VaultCredentialStore, models registry, custom model injection, and 3-pr
       modelId: "custom-completions-v1",
     },
   }));
-  syncLooiModelsRegistry(models, envelope);
+  syncLooiModelsRegistry(models, envelope, catalog);
 
   const compModel = models.getModel("custom", "custom-completions-v1");
   assert.ok(compModel);
@@ -293,7 +292,7 @@ test("3. VaultCredentialStore, models registry, custom model injection, and 3-pr
       modelId: "custom-responses-v1",
     },
   }));
-  syncLooiModelsRegistry(models, envelope);
+  syncLooiModelsRegistry(models, envelope, catalog);
 
   const respModel = models.getModel("custom", "custom-responses-v1");
   assert.ok(respModel);
@@ -308,24 +307,29 @@ test("3. VaultCredentialStore, models registry, custom model injection, and 3-pr
       modelId: "custom-claude-v1",
     },
   }));
-  syncLooiModelsRegistry(models, envelope);
+  syncLooiModelsRegistry(models, envelope, catalog);
 
   const anthModel = models.getModel("custom", "custom-claude-v1");
   assert.ok(anthModel);
   assert.equal(anthModel.api, "anthropic-messages");
+
+  // Unregistering plugin removes provider while keeping custom fallback and stored credentials
+  catalog.unregisterPlugin("provider-openai");
+  syncLooiModelsRegistry(models, envelope, catalog);
+  assert.equal(models.getProvider("openai"), undefined);
+  assert.ok(models.getModel("custom", "custom-claude-v1"));
+  assert.ok(await store.read("openai"));
 
   // Clear custom endpoint removes provider
   envelope = store.updateEnvelope((draft) => {
     delete draft.custom;
     return draft;
   });
-  syncLooiModelsRegistry(models, envelope);
+  syncLooiModelsRegistry(models, envelope, catalog);
   assert.equal(models.getModel("custom", "custom-claude-v1"), undefined);
 });
 
-test("4. Statically registered OAuth flow with Kimi Code and vault persistence", async () => {
-  registerLooiBundledOAuthFlows();
-
+test("4. Plugin-registered OAuth flow with Kimi Code and vault persistence", async () => {
   let vaultData = "";
   const vault: BackingVault = {
     get: (key) => (key === "model" ? vaultData : ""),
@@ -334,77 +338,84 @@ test("4. Statically registered OAuth flow with Kimi Code and vault persistence",
     },
   };
   const store = new VaultCredentialStore(vault);
-  const models = createLooiModelsRegistry(store);
-
-  const originalFetch = globalThis.fetch;
-  let deviceAuthCalled = false;
-  let tokenCalled = false;
-
-  globalThis.fetch = (async (url: any, init: any) => {
-    const urlStr = String(url);
-    if (urlStr.includes("device_authorization")) {
-      deviceAuthCalled = true;
-      return new Response(
-        JSON.stringify({
-          device_code: "dev_mock_12345",
-          user_code: "USER-CODE-XYZ",
-          verification_uri: "https://auth.kimi.com/device",
-          verification_uri_complete:
-            "https://auth.kimi.com/device?code=USER-CODE-XYZ",
-          interval: 0.01,
-          expires_in: 300,
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-    if (urlStr.includes("/api/oauth/token")) {
-      tokenCalled = true;
-      return new Response(
-        JSON.stringify({
-          access_token: "kimi_access_token_mock_test",
-          refresh_token: "kimi_refresh_token_mock_test",
-          expires_in: 3600,
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-    return originalFetch(url, init);
-  }) as typeof fetch;
-
-  try {
-    let notifiedDeviceCode = "";
-    const interaction = {
-      signal: new AbortController().signal,
-      prompt: async () => "",
-      notify: (event: any) => {
-        if (event.type === "device_code") {
-          notifiedDeviceCode = event.userCode;
-        }
+  const catalog = new ModelProviderCatalogRegistry();
+  let loginTriggered = false;
+  catalog.registerProvider({
+    pluginId: "provider-kimi",
+    brandId: "kimi",
+    brandLabel: "Kimi",
+    baseUrl: "https://api.kimi.com/coding/v1",
+    channel: {
+      providerId: "kimi-coding",
+      label: "Kimi Code",
+      baseUrl: "https://api.kimi.com/coding/v1",
+      protocolLabel: "OpenAI Chat Completions",
+      authTypes: ["oauth"],
+      defaultModelId: "k3.1-pro",
+      pluginId: "provider-kimi",
+    },
+    auth: {
+      oauth: {
+        name: "Kimi Code (subscription)",
+        isSubscription: true,
+        login: async (interaction) => {
+          loginTriggered = true;
+          interaction.notify({
+            type: "device_code",
+            userCode: "USER-CODE-XYZ",
+            verificationUri: "https://auth.kimi.com/device",
+          });
+          return {
+            type: "oauth",
+            access: "kimi_access_token_mock_test",
+            refresh: "kimi_refresh_token_mock_test",
+            expires: Date.now() + 3600_000,
+          };
+        },
+        refresh: async (cred) => cred,
+        toAuth: async (cred) => ({ apiKey: cred.access }),
       },
-    };
+    },
+    models: [
+      {
+        id: "k3.1-pro",
+        name: "k3.1-pro",
+        api: "openai-completions",
+        contextWindow: 128000,
+        maxTokens: 8192,
+      },
+    ],
+  });
+  const models = createLooiModelsRegistry(store, { catalog });
 
-    const credential = await models.login("kimi-coding", "oauth", interaction);
-    assert.ok(deviceAuthCalled);
-    assert.ok(tokenCalled);
-    assert.equal(notifiedDeviceCode, "USER-CODE-XYZ");
-    assert.equal(credential.type, "oauth");
-    assert.equal(credential.access, "kimi_access_token_mock_test");
-    assert.equal(credential.refresh, "kimi_refresh_token_mock_test");
+  let notifiedDeviceCode = "";
+  const interaction = {
+    signal: new AbortController().signal,
+    prompt: async () => "",
+    notify: (event: any) => {
+      if (event.type === "device_code") {
+        notifiedDeviceCode = event.userCode;
+      }
+    },
+  };
 
-    // Credential must be persisted in VaultCredentialStore and vault JSON
-    const storedCred = await store.read("kimi-coding");
-    assert.ok(storedCred);
-    assert.equal(storedCred.type, "oauth");
-    assert.equal((storedCred as any).access, "kimi_access_token_mock_test");
+  const credential = await models.login("kimi-coding", "oauth", interaction);
+  assert.ok(loginTriggered);
+  assert.equal(notifiedDeviceCode, "USER-CODE-XYZ");
+  assert.equal(credential.type, "oauth");
+  assert.equal((credential as any).access, "kimi_access_token_mock_test");
+  assert.equal((credential as any).refresh, "kimi_refresh_token_mock_test");
 
-    const env = store.readEnvelope();
-    assert.equal(
-      (env.credentials["kimi-coding"] as any)?.access,
-      "kimi_access_token_mock_test",
-    );
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const storedCred = await store.read("kimi-coding");
+  assert.ok(storedCred);
+  assert.equal(storedCred.type, "oauth");
+  assert.equal((storedCred as any).access, "kimi_access_token_mock_test");
+
+  const env = store.readEnvelope();
+  assert.equal(
+    (env.credentials["kimi-coding"] as any)?.access,
+    "kimi_access_token_mock_test",
+  );
 });
 
 test("5. PiAgentExecutor execution with modelsRegistry and providerId", async () => {
