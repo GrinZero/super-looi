@@ -13,6 +13,7 @@ export class LlmOAuthFlow {
     reject: (error: Error) => void;
     providerId: string;
     authorizationUrl: string;
+    validateManualCallback?: (raw: string, expectedState?: string) => boolean | undefined;
   };
 
   get isActive(): boolean {
@@ -23,6 +24,11 @@ export class LlmOAuthFlow {
     providerId: string;
     modelsRegistry: MutableModels;
     getDeviceId: () => string;
+    validateManualCallback?: (
+      providerId: string,
+      raw: string,
+      expectedState?: string,
+    ) => boolean | undefined;
     onEvent: (event: LlmOAuthUiEvent) => void;
     afterLogin: (signal: AbortSignal) => Promise<void>;
   }): Promise<void> {
@@ -87,6 +93,14 @@ export class LlmOAuthFlow {
                   reject,
                   providerId: input.providerId,
                   authorizationUrl,
+                  validateManualCallback: input.validateManualCallback
+                    ? (raw, expectedState) =>
+                        input.validateManualCallback!(
+                          input.providerId,
+                          raw,
+                          expectedState,
+                        )
+                    : undefined,
                 };
                 const onAbort = () => {
                   if (this.manualPrompt) {
@@ -119,25 +133,16 @@ export class LlmOAuthFlow {
   submitCallback(callbackUrl: string): void {
     const prompt = this.manualPrompt;
     if (!prompt) throw new Error("@looi:runtimeNoSigninIsAwaitingACallback");
-    if (prompt.providerId === "openai") {
-      let callback: URL;
+    if (prompt.validateManualCallback) {
+      let expectedState: string | undefined;
       try {
-        callback = new URL(callbackUrl.trim());
+        expectedState = new URL(prompt.authorizationUrl).searchParams.get("state") ?? undefined;
       } catch {
-        throw new Error("@looi:runtimePasteFullChatgptCallbackUrl");
+        expectedState = undefined;
       }
-      const authorization = new URL(prompt.authorizationUrl);
-      if (
-        callback.origin !== "http://127.0.0.1:1455" ||
-        callback.pathname !== "/auth/callback" ||
-        callback.searchParams.has("error") ||
-        !callback.searchParams.get("code") ||
-        !callback.searchParams.get("client_id")
-      ) {
+      const valid = prompt.validateManualCallback(callbackUrl, expectedState);
+      if (valid === false) {
         throw new Error("@looi:runtimePasteFullChatgptCallbackUrl");
-      }
-      if (callback.searchParams.get("state") !== authorization.searchParams.get("state")) {
-        throw new Error("@looi:runtimeChatgptCallbackDoesNotMatchSignin");
       }
     }
     this.manualPrompt = undefined;

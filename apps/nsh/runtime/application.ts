@@ -174,6 +174,9 @@ export class MobileRuntime {
         schedulesDir: "/workspace/schedules",
         getExecutor: () => this.agent?.currentExecutor(),
         getModelStreamConfig: () => this.agent?.models.resolveStreamConfig(),
+        resolveSmallModelPlan: () => this.agent?.models.resolveTierPlan("small"),
+        buildModelStreamConfig: (candidate) =>
+          this.agent.models.buildModelStreamConfig(candidate),
         tracer: this.tracer,
         defaultLanguage: () => this.agent?.defaultLanguage() ?? "zh-CN",
         assertUiAction: (action) => this.assertUiAction(action),
@@ -183,6 +186,7 @@ export class MobileRuntime {
 
       this.agent = new AgentRuntime({
         vault,
+        catalog: this.plugins.modelProviderCatalog,
         database: this.database,
         storage: this.storage,
         tracer: this.tracer,

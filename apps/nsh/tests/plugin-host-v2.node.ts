@@ -1026,11 +1026,11 @@ test("gateway presets and a manual endpoint select independent credentials and w
   } }), { stage: "decision.response", code: "ERR_DECISION_INCOMPLETE_ANSWER" });
 });
 
-test("Host API v6 enforces calendar.system and host.management permission gating", async () => {
+test("Host API v7 enforces calendar.system, host.management, and ai.model_provider permission gating", async () => {
   const { HOST_PLUGIN_API_VERSION } = await import("../runtime/plugins/shared-types.js");
   const { SystemCalendarBroker, createNativeSystemCalendarPort, createSystemCalendarCapability } = await import("../runtime/system-calendar.js");
   const { createManagementCapability } = await import("../runtime/management.js");
-  assert.equal(HOST_PLUGIN_API_VERSION, 6);
+  assert.equal(HOST_PLUGIN_API_VERSION, 7);
 
   const mgmtScope = createEffectScope("plugin:mgmt-test", "mgmt-test");
   const fakeFacade = { getOverview: async () => ({} as any) } as any;

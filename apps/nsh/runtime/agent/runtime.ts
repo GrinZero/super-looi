@@ -4,8 +4,10 @@ import {
   AgentExecutionError,
   configuredTaskTools,
   describeTool,
+  executeWithExplicitFallback,
   PiAgentExecutor,
   completeSingleTurnLlm,
+  TierResolutionError,
   type AgentInteractionAnswer,
   type AgentStepEvent,
   type AgentStopResult,
@@ -60,6 +62,7 @@ export class AgentRuntime {
   constructor(private readonly options: AgentRuntimeOptions) {
     this.models = new LlmModelManager({
       vault: options.vault,
+      catalog: options.catalog,
       assertUiAction: options.assertUiAction,
       isClosed: () => this.isClosed(),
       isForegroundBusy: () => this.foregroundBusy,
@@ -75,6 +78,24 @@ export class AgentRuntime {
       onBeforeExecutorRebuild: () => this.closeExecutorForRebuild(),
       onSelectionCommitted: (selection) => {
         this.setExecutorFromSelection(selection);
+      },
+      onCatalogChanged: (snapshot) => {
+        if (!this.isClosed() && !this.executor && snapshot.active) {
+          const env = this.models.store.readEnvelope();
+          const mainCred = env.credentials[snapshot.active.providerId];
+          if (
+            mainCred &&
+            (snapshot.active.providerId !== "custom" ||
+              this.models.isValidCustomEndpoint(env.custom))
+          ) {
+            this.setExecutorFromSelection({
+              providerId: snapshot.active.providerId,
+              modelId: snapshot.active.modelId,
+              authType: snapshot.active.authType,
+            });
+          }
+        }
+        options.onCatalogChanged?.(snapshot);
       },
       onMutationSettled: () => {
         const waiters = this.mutationWaiters.splice(0);
@@ -93,6 +114,13 @@ export class AgentRuntime {
       database: options.database,
       stateDirectory: options.stateDirectory ?? "/home/agent",
       getExecutor: () => this.executor,
+      hasSmallModel: () => {
+        try {
+          return this.models.resolveTierPlan("small").candidates.length > 0;
+        } catch {
+          return false;
+        }
+      },
       isForegroundBusy: () => this.foregroundBusy,
       isClosed: () => this.isClosed(),
       defaultLanguage: () => this.lastDefaultLanguage,
@@ -111,14 +139,23 @@ export class AgentRuntime {
         this.conversationId = stored.conversationId;
         this.conversationPersisted = true;
       }
+      const mainSel = envelope.tiers?.main ?? envelope.active;
       if (
-        envelope.active &&
-        envelope.credentials[envelope.active.providerId] &&
-        (envelope.active.providerId !== "custom" ||
+        mainSel &&
+        envelope.credentials[mainSel.providerId] &&
+        (mainSel.providerId !== "custom" ||
           this.models.isValidCustomEndpoint(envelope.custom))
       ) {
-        syncLooiModelsRegistry(this.models.registry, envelope);
-        this.executor = this.createExecutor(envelope.active);
+        syncLooiModelsRegistry(
+          this.models.registry,
+          envelope,
+          this.models.catalog,
+        );
+        this.executor = this.createExecutor({
+          providerId: mainSel.providerId,
+          modelId: mainSel.modelId,
+          authType: mainSel.authType === "oauth" ? "oauth" : "api_key",
+        });
         queueMicrotask(() => {
           if (!this.isClosed()) {
             this.memoryDream.armTimer();
@@ -281,10 +318,8 @@ export class AgentRuntime {
     const stateDirectory = this.options.stateDirectory ?? "/home/agent";
     const workspaceRoot = this.options.workspaceRoot ?? "/workspace";
     process.env.PI_CODING_AGENT_DIR = stateDirectory;
-    const credential =
-      this.models.store.readEnvelope().credentials[selection.providerId];
-    if (credential?.type === "api_key" && credential.key) {
-      this.options.tracer.registerSecret(credential.key);
+    for (const secret of this.models.secretValues()) {
+      this.options.tracer.registerSecret(secret);
     }
     return new PiAgentExecutor({
       tracer: this.options.tracer,
@@ -292,6 +327,10 @@ export class AgentRuntime {
       credentialStore: this.models.store,
       providerId: selection.providerId,
       model: selection.modelId,
+      resolveTierPlan: (tier, override) =>
+        this.models.resolveTierPlan(tier, override),
+      buildModelStreamConfig: (candidate) =>
+        this.models.buildModelStreamConfig(candidate),
       stateDirectory,
       workspaceRoot,
       redactSecrets: this.options.redactSecrets,
@@ -404,14 +443,25 @@ export class AgentRuntime {
         ? this.voiceConversation.begin()
         : this.conversationId;
     let taskId: string | undefined;
+    let ephemeralExecutor: PiAgentExecutor | undefined;
     try {
       const handled = await this.evaluatePluginUserTurn(text);
       if (handled) {
         return { ...handled, runtimeExited: true };
       }
       if (!this.executor) {
-        throw new Error("@looi:runtimeConfigureAChatModelInConnectionsFirst");
+        if (options.modelOverride) {
+          ephemeralExecutor = this.createExecutor({
+            providerId: options.modelOverride.providerId,
+            modelId: options.modelOverride.modelId,
+            authType:
+              options.modelOverride.authType === "oauth" ? "oauth" : "api_key",
+          });
+        } else {
+          throw new Error("@looi:runtimeConfigureAChatModelInConnectionsFirst");
+        }
       }
+      const activeExecutor = this.executor ?? ephemeralExecutor!;
       if (options.mode !== "voice") {
         await this.memoryDream.cancelActiveRun();
       }
@@ -427,7 +477,7 @@ export class AgentRuntime {
       taskId = `task_${randomUUID()}`;
       this.foregroundTaskId = taskId;
       this.memoryTaskId = options.mode === "voice" ? undefined : taskId;
-      const result = await this.executor.run(text, {
+      const result = await activeExecutor.run(text, {
         taskId,
         lane: "foreground",
         ...(this.memoryTaskId
@@ -443,12 +493,14 @@ export class AgentRuntime {
         mode: options.mode,
         approvalMode: options.approvalMode,
         defaultLanguage: options.defaultLanguage,
+        modelTier: options.modelTier,
+        modelOverride: options.modelOverride,
         traceContext: options.traceContext,
         onStep,
         onShellOutput: options.onShellOutput,
       });
       const completedTask =
-        this.executor.getTask(result.taskId) ??
+        activeExecutor.getTask(result.taskId) ??
         this.options.storage.task(result.taskId);
       if (completedTask && completedTask.state === "succeeded") {
         this.options.onForegroundTurnSucceeded?.({
@@ -463,6 +515,9 @@ export class AgentRuntime {
         runtimeExited: result.runtimeExited,
       };
     } finally {
+      if (ephemeralExecutor) {
+        await ephemeralExecutor.close().catch(() => {});
+      }
       if (taskId) {
         this.options.onForegroundTurnFinished?.(taskId);
       }
@@ -721,17 +776,21 @@ export class AgentRuntime {
         code: "ERR_PLUGIN_RUNTIME_CLOSED",
       });
     }
-    const modelConfig = this.models.resolveStreamConfig();
-    if (!modelConfig) {
-      throw Object.assign(
-        new Error("@looi:runtimeConfigureAChatModelInConnectionsFirst"),
-        {
-          stage,
-          code: "ERR_PLUGIN_MODEL_UNCONFIGURED",
-        },
-      );
+    let smallPlan;
+    try {
+      smallPlan = this.models.resolveTierPlan("small");
+    } catch (error) {
+      if (error instanceof TierResolutionError) {
+        throw Object.assign(new Error(this.options.redactSecrets(error.reason)), {
+          stage: error.stage,
+          code: error.code,
+          cause: error,
+        });
+      }
+      throw error;
     }
 
+    const leadCandidate = smallPlan.candidates[0]!;
     const traceName = request.traceName ?? `plugin.${pluginId}.ai_complete`;
     const parentTrace =
       coerceTraceContext(request.traceContext, traceName) ??
@@ -742,7 +801,8 @@ export class AgentRuntime {
       parentTrace,
       {
         "langfuse.observation.metadata.pluginId": pluginId,
-        "langfuse.observation.model.name": modelConfig.model,
+        "langfuse.observation.metadata.modelTier": "small",
+        "langfuse.observation.model.name": leadCandidate.modelId,
         "langfuse.observation.input": this.options.redactSecrets(
           promptText.slice(0, 500),
         ),
@@ -750,26 +810,49 @@ export class AgentRuntime {
     );
 
     try {
-      const response = await completeSingleTurnLlm(modelConfig, {
-        systemPrompt: request.systemPrompt,
-        prompt: promptText,
-        images: request.images,
-        maxTokens: request.maxTokens,
-        signal: request.signal,
-      });
+      const outcome = await executeWithExplicitFallback(
+        smallPlan,
+        async (candidate) => {
+          const cfg = {
+            ...this.models.buildModelStreamConfig(candidate),
+            modelTier: "small" as const,
+            routingSource: candidate.routingSource,
+            callLabel: `plugin:${pluginId}`,
+          };
+          return await completeSingleTurnLlm(cfg, {
+            systemPrompt: request.systemPrompt,
+            prompt: promptText,
+            images: request.images,
+            maxTokens: request.maxTokens,
+            signal: request.signal,
+          });
+        },
+        { signal: request.signal },
+      );
+      const response = outcome.result;
       const usage = response.message.usage;
+      const usageReported =
+        usage.totalTokens > 0 ||
+        usage.input > 0 ||
+        usage.output > 0 ||
+        usage.cacheRead > 0 ||
+        usage.cacheWrite > 0;
       const priced = usage.cost.totalFromProvider === true || usage.cost.total > 0;
       span.end({
         "langfuse.observation.output": this.options.redactSecrets(
           response.text.slice(0, 500),
         ),
-        "langfuse.observation.usage_details": {
-          input: usage.input,
-          output: usage.output,
-          cacheRead: usage.cacheRead,
-          cacheWrite: usage.cacheWrite,
-          total: usage.totalTokens,
-        },
+        ...(usageReported
+          ? {
+              "langfuse.observation.usage_details": {
+                input: usage.input,
+                output: usage.output,
+                cacheRead: usage.cacheRead,
+                cacheWrite: usage.cacheWrite,
+                total: usage.totalTokens,
+              },
+            }
+          : {}),
         ...(priced
           ? {
               "langfuse.observation.cost_details": {
@@ -787,22 +870,30 @@ export class AgentRuntime {
       const failureStage =
         error instanceof AgentExecutionError && error.failure?.stage
           ? error.failure.stage
-          : error &&
-              typeof error === "object" &&
-              typeof (error as { stage?: unknown }).stage === "string"
-            ? (error as { stage: string }).stage
-            : stage;
+          : error instanceof TierResolutionError
+            ? error.stage
+            : error &&
+                typeof error === "object" &&
+                typeof (error as { stage?: unknown }).stage === "string"
+              ? (error as { stage: string }).stage
+              : stage;
       const failureCode =
         error instanceof AgentExecutionError && error.failure?.code !== undefined
           ? error.failure.code
-          : error &&
-              typeof error === "object" &&
-              (typeof (error as { code?: unknown }).code === "string" ||
-                typeof (error as { code?: unknown }).code === "number")
-            ? (error as { code: string | number }).code
-            : "ERR_PLUGIN_LLM_FAILED";
+          : error instanceof TierResolutionError
+            ? error.code
+            : error &&
+                typeof error === "object" &&
+                (typeof (error as { code?: unknown }).code === "string" ||
+                  typeof (error as { code?: unknown }).code === "number")
+              ? (error as { code: string | number }).code
+              : "ERR_PLUGIN_LLM_FAILED";
       const rawReason =
-        error instanceof Error ? error.message : String(error);
+        error instanceof TierResolutionError
+          ? error.reason
+          : error instanceof Error
+            ? error.message
+            : String(error);
       const redactedReason = this.options.redactSecrets(rawReason);
       span.end({
         "langfuse.observation.level": "ERROR",
@@ -870,6 +961,7 @@ export class AgentRuntime {
     const waiters = this.mutationWaiters.splice(0);
     for (const wake of waiters) wake();
     this.models.cancelOAuth();
+    this.models.dispose();
     await this.memoryDream.close().catch(() => {});
     for (const bgTaskId of this.activePluginTaskIds) {
       void this.executor?.cancel(bgTaskId).catch(() => {});

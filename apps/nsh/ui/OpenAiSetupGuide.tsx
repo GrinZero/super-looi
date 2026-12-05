@@ -41,11 +41,24 @@ export function OpenAiSetupGuide(props: {
   const submitting = signal(false);
   const verifyError = signal("");
 
+  const openAiInstalled = () =>
+    props.store.llm().brands.some((item) => item.brandId === "openai");
   const openAiChannel = (): LlmChannelStatus =>
     props.store
       .llm()
-      .brands.find((item) => item.brandId === "openai")!
-      .channels[0];
+      .brands.find((item) => item.brandId === "openai")
+      ?.channels[0] ?? {
+      providerId: "openai",
+      label: "OpenAI",
+      baseUrl: "https://api.openai.com/v1",
+      protocolLabel: "OpenAI Responses",
+      authTypes: ["oauth", "api_key"],
+      defaultModelId: "gpt-5.4",
+      hasApiKey: false,
+      hasOAuth: false,
+      oauthExpiresAt: null,
+      models: [],
+    };
 
   const openAiOAuthReady = () => openAiChannel().hasOAuth;
   const openAiVoiceReady = () =>
@@ -249,7 +262,7 @@ export function OpenAiSetupGuide(props: {
 
   return (
     <Dialog
-      open={props.open()}
+      open={props.open() && openAiInstalled()}
       animation={reduceMotion() ? "none" : "fade"}
       presentation="fullScreen"
       closeOnEscape={!submitting()}

@@ -325,3 +325,13 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 ### 插件权限弹窗
 
 首页与管理空间共用宿主 Panel。左侧二维码保留浅色静区，右侧展示受影响的操作、权限和复制按钮。弹出与关闭沿用全局 Panel 的即时切换，关闭后焦点回到原页面；复制成功在原按钮内反馈。
+
+---
+
+### 10.2 三层文本模型配置与按需模型插件（`ModelTiersPanel` / `ModelProviderConnectionPanel` / `TaskModelUsageCard`）动效清单
+
+- **视图分层与横屏结构**：文本模型子空间采用「角色分配（主 / 子 / 小）」与「提供商连接」二级结构，所有常规卡片严禁投影，仅使用 `theme.json` 语义背景与 1px `border-border` 边界；选中态使用圆角填充块（`bg-card border border-border`），禁止单侧高亮条。
+- **层级切换与跨服务商绑定**：主 / 子 / 小三层槽位卡片与显式回退开关支持 `transition-colors duration-120 motion-reduce:transition-none`；模型选择使用共享 `SelectField` 底部弹出层或就地列表，触控热区不小于 `44 × 44pt`。
+- **迁移引导与停用影响提示**：仅在存在旧配置未匹配到已安装插件（`unavailableProviders.length > 0`）时渲染顶部迁移横幅；禁用/卸载影响已绑定槽位时弹出原生 `<AlertDialog>`，`reduceMotion()` 下 `0ms` 瞬时开合。
+- **单轮手动覆盖入口与任务用量展示**：对话舞台顶栏/输入区提供单轮模型 `<Menu>` 菜单（默认「自动路由」），发送一轮后自动复位；任务详情用量卡与轨迹节点标签使用 `tabular-nums` 等宽数字展示主 / 子 / 小调用次数与 Token 数，Provider 未上报时固定显示 `未上报` 而不伪造 `0`。
+

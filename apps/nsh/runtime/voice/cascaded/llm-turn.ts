@@ -2,6 +2,7 @@ import type { ConversationLanguage } from "@super-looi/runtime/agent/language";
 import {
   VaultCredentialStore,
   createLooiModelsRegistry,
+  type ModelProviderCatalogRegistry,
 } from "@super-looi/runtime/agent/llm-providers";
 import type { LangfuseTracer, TraceContext, VoiceConversationMessage } from "@super-looi/runtime/telemetry";
 import { cascadedLlmGenerationAttributes } from "./trace.js";
@@ -36,6 +37,7 @@ export interface RunCascadedLlmTurnOptions {
   readonly truncatedTurnNote?: string;
   readonly llmOverride: CascadedLlmOverride | null;
   readonly llmModelManager?: LlmModelManager;
+  readonly providerCatalog?: ModelProviderCatalogRegistry;
   readonly vault: Vault;
   readonly modelsRegistry?: ModelsRegistry;
   readonly tools?: readonly VoiceToolDefinition[];
@@ -143,9 +145,13 @@ function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
 } {
   const manager = options.llmModelManager;
   const store = manager?.store ?? new VaultCredentialStore(options.vault);
-  const registry = options.modelsRegistry ?? manager?.registry ?? createLooiModelsRegistry(store);
+  const catalog = options.providerCatalog ?? manager?.catalog;
+  const registry =
+    options.modelsRegistry ??
+    manager?.registry ??
+    createLooiModelsRegistry(store, { catalog });
   const envelope = store.readEnvelope();
-  const selection = options.llmOverride ?? envelope.active;
+  const selection = options.llmOverride ?? envelope.tiers?.main ?? envelope.active;
 
   if (!selection?.providerId || !selection?.modelId) {
     throw new CascadedStageError("llm.stream", "No active LLM model or cascaded LLM override is configured", { code: "ERR_LLM_UNCONFIGURED" });

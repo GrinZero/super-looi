@@ -1,6 +1,7 @@
 export type PluginCategory =
   | "productivity"
   | "connectors"
+  | "model_providers"
   | "vision_motion"
   | "games_social"
   | "persona_expression"
@@ -10,6 +11,7 @@ export type PluginCategory =
 export const PLUGIN_CATEGORIES: readonly PluginCategory[] = [
   "productivity",
   "connectors",
+  "model_providers",
   "vision_motion",
   "games_social",
   "persona_expression",
@@ -30,6 +32,7 @@ export const PLUGIN_PERMISSIONS = [
   "ai.context",
   "ai.intercept",
   "ai.llm",
+  "ai.model_provider",
   "ai.decision",
   "ai.proactive",
   "stage.ui",
@@ -61,7 +64,7 @@ export interface PluginServiceDependency {
   readonly optional?: boolean;
 }
 
-export const HOST_PLUGIN_API_VERSION = 6;
+export const HOST_PLUGIN_API_VERSION = 7;
 
 export interface RemoteManagementOrigin {
   readonly kind: "remote_management";

@@ -467,6 +467,7 @@ export interface PluginContext<TState = Record<string, unknown>> {
   readonly secrets?: PluginSecretCapability;
   readonly network?: PluginNetworkCapability;
   readonly ai?: PluginAiCapability;
+  readonly modelProviders?: import("./model-provider-contracts.js").PluginModelProviderCapability;
   readonly stage?: PluginStageCapability;
   readonly management?: import("./management-contracts.js").PluginManagementCapability;
   readonly telemetry: PluginTelemetryCapability;

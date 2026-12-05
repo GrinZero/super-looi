@@ -7,6 +7,24 @@ import { TextField } from "./Controls";
 import { TaskTraceTimeline, TraceButton, elapsed, traceStyles } from "./TaskTraceTimeline";
 import { filterTrace, traceDomain, traceRole, traceScope, traceState, traceSummary, traceTitle, type TimeWindow } from "./task-trace-model";
 
+function generationTierTag(node: NativeObservation): string | undefined {
+  if (node.type !== "generation") return undefined;
+  const tier = node.attributes["langfuse.observation.metadata.model_tier"];
+  if (tier === "main") return t("tierMainTag");
+  if (tier === "subagent") return t("tierSubagentTag");
+  if (tier === "small") return t("tierSmallTag");
+  return undefined;
+}
+
+function generationRoutingTag(node: NativeObservation): string | undefined {
+  if (node.type !== "generation") return undefined;
+  const source = node.attributes["langfuse.observation.metadata.routing_source"];
+  if (source === "manual-override") return t("routingSourceManualOverride");
+  if (source === "explicit-fallback") return t("routingSourceExplicitFallback");
+  if (source === "explicit-escalation") return t("routingSourceEscalateToMain");
+  return undefined;
+}
+
 export function TaskTraceView(props: { task: NativeTask }) {
   const session = signal(false);
   const searching = signal(false);
@@ -91,6 +109,11 @@ export function TaskTraceView(props: { task: NativeTask }) {
             const summary = computed(() => traceSummary(node()));
             const style = computed(() => traceStyles[traceRole(node())]);
             const state = computed(() => traceState(node()));
+            const genTier = () => generationTierTag(node());
+            const genRoute = () => generationRoutingTag(node());
+            const usageMissing = () =>
+              node().type === "generation" &&
+              node().attributes["langfuse.observation.metadata.usage_reported"] === false;
             const title = () => {
               const step = node().attributes["langfuse.observation.metadata.step"];
               if (typeof step === "number") return t("traceStep", { n: step }) + " · " + traceTitle(node());
@@ -104,7 +127,18 @@ export function TaskTraceView(props: { task: NativeTask }) {
                       <View class={`rounded-md px-1.5 py-0.5 shrink-0 ${style().wash}`}>
                         <Text class={`text-xs font-semibold ${style().ink}`}>{t(style().label)}</Text>
                       </View>
+                      <If when={Boolean(genTier())}>
+                        <View class="rounded-md px-1.5 py-0.5 bg-muted border border-border shrink-0">
+                          <Text class="text-foreground text-xs font-semibold">{genTier()!}</Text>
+                        </View>
+                      </If>
                       <Text class="flex-1 min-w-0 text-foreground text-sm font-semibold" style={{ numberOfLines: 1 }}>{title()}</Text>
+                      <If when={Boolean(genRoute())}>
+                        <Text class="text-muted-foreground text-xs shrink-0">{genRoute()!}</Text>
+                      </If>
+                      <If when={usageMissing()}>
+                        <Text class="text-muted-foreground text-xs shrink-0">{t("taskUsageNotReported")}</Text>
+                      </If>
                       <Text class={state() === "traceFailed" ? "text-destructive text-xs" : state() === "traceVerified" ? "text-trace-context text-xs" : "text-muted-foreground text-xs"}>{t(state())}</Text>
                     </View>
                     <If when={Boolean(summary().request || summary().result)}>

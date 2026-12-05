@@ -16,9 +16,10 @@ import {
   windowSize,
   type JSX,
 } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import { t } from "../../i18n";
-import type { VoiceState } from "../../generated/looi-runtime.js";
+import type { TierModelBinding, VoiceState } from "../../generated/looi-runtime.js";
+import type { SelectableTierModelOption } from "../../store-models";
 import type {
   FaceStagePosture,
   PluginStagePresentation,
@@ -69,6 +70,9 @@ export interface MorphableStageProps {
   readonly responseText: string;
   readonly composeOpen: boolean;
   readonly composeDraft: string;
+  readonly modelOverrideOptions?: readonly SelectableTierModelOption[];
+  readonly turnModelOverride?: TierModelBinding | null;
+  readonly onSelectTurnModelOverride?: (binding: TierModelBinding | null) => void;
   readonly activeStage: ActiveStageLeaseView | null;
   readonly resumableStage?: ResumableStageView | null;
   readonly getPluginViewContext: (pluginId: string) => PluginViewContext<any, any>;
@@ -1136,6 +1140,51 @@ export function MorphableStage(props: MorphableStageProps) {
                 placeholder={t("askLooiEgListFilesOrWrite")}
                 class="flex-1 h-10 rounded-xl border border-transparent bg-transparent px-2 text-stage-fg text-sm placeholder:text-stage-pill-muted focus:border-ring"
               />
+              <If when={Boolean(props.onSelectTurnModelOverride && props.modelOverrideOptions?.length)}>
+                <Menu
+                  offset={6}
+                  backdropClass="bg-backdrop"
+                  popupClass="min-w-52 rounded-xl border border-border bg-popover p-1 shadow-lg"
+                  trigger={
+                    <View
+                      testID="stage-turn-model-menu"
+                      accessibilityLabel={t("turnModelMenuLabel")}
+                      class="rounded-full border border-stage-pill-border bg-stage-pill-bg px-3 items-center justify-center shrink-0 hover:bg-muted active:opacity-75"
+                      style={{ minHeight: 44 }}
+                    >
+                      <Text class="text-stage-fg text-xs font-medium" style={{ numberOfLines: 1 }}>
+                        {props.turnModelOverride ? props.turnModelOverride.modelId : t("routingSourceAuto")}
+                      </Text>
+                    </View>
+                  }
+                >
+                  <MenuItem
+                    class="min-h-11 rounded-lg px-3 justify-center hover:bg-muted focus-visible:bg-muted"
+                    onSelect={() => props.onSelectTurnModelOverride?.(null)}
+                  >
+                    <Text class="text-foreground text-xs font-semibold">{t("turnModelAutoRoute")}</Text>
+                  </MenuItem>
+                  <MenuSeparator class="my-1 h-px bg-border" />
+                  <Each of={[...(props.modelOverrideOptions ?? [])]} key={(opt) => opt.valueKey}>
+                    {(opt) => (
+                      <MenuItem
+                        class="min-h-11 rounded-lg px-3 justify-center hover:bg-muted focus-visible:bg-muted"
+                        onSelect={() =>
+                          props.onSelectTurnModelOverride?.({
+                            providerId: opt().providerId,
+                            modelId: opt().modelId,
+                            authType: opt().authType,
+                          })
+                        }
+                      >
+                        <Text class="text-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
+                          {`${opt().brandLabel} · ${opt().modelName}`}
+                        </Text>
+                      </MenuItem>
+                    )}
+                  </Each>
+                </Menu>
+              </If>
               <Button
                 testID="send-message"
                 disabled={

@@ -22,6 +22,11 @@
       "import": "./dist/agent/llm-providers.js",
       "default": "./dist/agent/llm-providers.js"
     },
+    "./agent/tiered-models": {
+      "types": "./dist/agent/tiered-models.d.ts",
+      "import": "./dist/agent/tiered-models.js",
+      "default": "./dist/agent/tiered-models.js"
+    },
     "./agent/language": {
       "types": "./dist/agent/prompts/conversation-language.d.ts",
       "import": "./dist/agent/prompts/conversation-language.js",

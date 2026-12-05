@@ -7,6 +7,7 @@ import { pluginsEn, pluginsZh } from "./plugins-catalog";
 import { extraEn, extraZh } from "./extra-catalog";
 import { en, zh } from "./catalog";
 import { runtimeEn, runtimeZh } from "./runtime-catalog";
+import { tieredModelsEn, tieredModelsZh } from "./tiered-models-catalog";
 import { updatesEn, updatesZh } from "./updates-catalog";
 
 export type AppLocale = "zh-CN" | "en-US";
@@ -16,6 +17,7 @@ export type MessageKey =
   | keyof typeof runtimeZh
   | keyof typeof extraZh
   | keyof typeof pluginsZh
+  | keyof typeof tieredModelsZh
   | keyof typeof updatesZh
   | "taskCount";
 
@@ -30,8 +32,8 @@ void engine.init({
   lng: "zh-CN",
   fallbackLng: "zh-CN",
   resources: {
-    "zh-CN": { translation: { ...zh, ...runtimeZh, ...extraZh, ...pluginsZh, ...updatesZh } },
-    "en-US": { translation: { ...en, ...runtimeEn, ...extraEn, ...pluginsEn, ...updatesEn } },
+    "zh-CN": { translation: { ...zh, ...runtimeZh, ...extraZh, ...pluginsZh, ...tieredModelsZh, ...updatesZh } },
+    "en-US": { translation: { ...en, ...runtimeEn, ...extraEn, ...pluginsEn, ...tieredModelsEn, ...updatesEn } },
   },
   interpolation: { escapeValue: false },
 });
@@ -61,7 +63,11 @@ export function formatNumber(value: number): string {
 
 /** Runtime messages carry a stable identifier; user/model text remains untouched. */
 export function translateMessage(value: string): string {
-  if (!value.startsWith("@looi:")) return Object.hasOwn(extraZh, value) ? t(value as MessageKey) : value;
+  if (!value.startsWith("@looi:")) {
+    return Object.hasOwn(extraZh, value) || Object.hasOwn(tieredModelsZh, value)
+      ? t(value as MessageKey)
+      : value;
+  }
   const separator = value.indexOf("|");
   return separator < 0 ? t(value.slice(6) as MessageKey) : t(value.slice(6, separator) as MessageKey, JSON.parse(value.slice(separator + 1)));
 }

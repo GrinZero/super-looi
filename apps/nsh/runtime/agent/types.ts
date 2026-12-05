@@ -8,9 +8,16 @@ import type {
   PiExecutorConfig,
 } from "@super-looi/runtime/agent";
 import type {
+  AgentModelTier,
+  AuthMethodKind,
+  TieredModelBindings,
+  TierModelBinding,
+} from "@super-looi/runtime/agent/tiered-models";
+import type {
   CompatibleApiProtocol,
   CustomEndpointConfig,
   LlmBrandId,
+  ModelProviderCatalogRegistry,
 } from "@super-looi/runtime/agent/llm-providers";
 import type { SqliteRuntimeStore } from "@super-looi/runtime/storage";
 import type { LangfuseTracer, TraceContext, TraceContextLike } from "@super-looi/runtime/telemetry";
@@ -43,6 +50,7 @@ export interface LlmChannelStatus {
   models: LlmModelItem[];
   modelsFetched?: boolean;
   modelsError?: string;
+  pluginId?: string;
 }
 
 export interface LlmBrandStatus {
@@ -51,6 +59,19 @@ export interface LlmBrandStatus {
   shortLabel: string;
   configured: boolean;
   channels: LlmChannelStatus[];
+  pluginId?: string;
+  isBuiltInFallback?: boolean;
+}
+
+export interface UnavailableProviderInfo {
+  providerId: string;
+  brandId: string;
+  brandLabel: string;
+  channelLabel?: string;
+  pluginId?: string;
+  affectedTiers: AgentModelTier[];
+  hasCredential: boolean;
+  authType?: AuthMethodKind;
 }
 
 export interface LlmCatalogSnapshot {
@@ -61,6 +82,8 @@ export interface LlmCatalogSnapshot {
     modelId: string;
     authType: "api_key" | "oauth";
   } | null;
+  tiers: TieredModelBindings;
+  unavailableProviders: UnavailableProviderInfo[];
   custom: CustomEndpointConfig;
 }
 
@@ -102,6 +125,8 @@ export interface AgentRunInputOptions {
   mode?: "text" | "voice";
   approvalMode?: "ask" | "local_auto" | "yolo";
   traceContext?: TraceContext;
+  modelTier?: AgentModelTier;
+  modelOverride?: TierModelBinding;
 }
 
 export type AgentUserTurnGuardResult =
@@ -159,6 +184,8 @@ export interface PluginLlmCompleteRequest {
 
 export interface AgentRuntimeOptions {
   vault: Vault;
+  catalog?: ModelProviderCatalogRegistry;
+  onCatalogChanged?: (snapshot: LlmCatalogSnapshot) => void;
   database: DatabaseSync;
   storage: SqliteRuntimeStore;
   tracer: LangfuseTracer;

@@ -195,7 +195,9 @@ export function traceSummary(node: NativeObservation) {
       if (outcome.simulation === true) request = [t("simulationMode"), request].filter(Boolean).join(" · ");
     }
   } else if (node.type === "generation") {
-    request = compact(node.attributes["langfuse.observation.model.name"]);
+    const provider = compact(node.attributes["langfuse.observation.metadata.provider"]);
+    const model = compact(node.attributes["langfuse.observation.model.name"]);
+    request = provider && model ? `${provider} / ${model}` : model || provider;
     result = resultPreview(output);
   } else if (node.name === "agent.context") {
     request = compact(args.userPrompt);

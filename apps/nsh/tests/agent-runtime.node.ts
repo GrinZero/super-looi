@@ -7,9 +7,37 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { UserActionRef } from "@super-looi/contracts";
 import { assertFreshUiAction } from "@super-looi/runtime/agent";
+import { ModelProviderCatalogRegistry } from "@super-looi/runtime/agent/llm-providers";
 import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
 import { createLangfuseTracer } from "@super-looi/runtime/telemetry";
+import { createProviderKimiDefinition } from "../plugins/provider-kimi/runtime/index.js";
+import { createProviderMinimaxDefinition } from "../plugins/provider-minimax/runtime/index.js";
+import { createProviderOpenAiDefinition } from "../plugins/provider-openai/runtime/index.js";
+import { createProviderXiaomiDefinition } from "../plugins/provider-xiaomi/runtime/index.js";
+import { createProviderZaiDefinition } from "../plugins/provider-zai/runtime/index.js";
 import { AgentRuntime, type AgentRuntimeOptions } from "../runtime/agent.js";
+import type { PluginContext, PluginDefinition } from "../runtime/plugins/contracts.js";
+import { createEffectScope } from "../runtime/plugins/effect-scope.js";
+import { HostModelProviderBroker } from "../runtime/plugins/model-provider-registry.js";
+
+async function mountProviderDefinitions(
+  catalog: ModelProviderCatalogRegistry,
+  defs: readonly PluginDefinition[],
+) {
+  const broker = new HostModelProviderBroker(catalog);
+  for (const def of defs) {
+    const scope = createEffectScope(`test:${def.manifest.id}`, def.manifest.id);
+    const runtime = def.create({
+      pluginId: def.manifest.id,
+      manifest: def.manifest,
+      stateDirectory: os.tmpdir(),
+      modelProviders: broker.createScopedCapability(def.manifest, scope),
+      env: async () => undefined,
+      vault: { get: () => "", set: () => {}, remove: () => {} },
+    } as unknown as PluginContext);
+    await runtime.start?.();
+  }
+}
 
 function sseResponse(events: Array<unknown | "[DONE]">): Response {
   const body = events
@@ -140,10 +168,22 @@ test("AgentRuntime standalone: 6-brand catalog, CRUD, custom model injection, an
     },
   });
 
-  // 1. 6-brand catalog & CRUD
+  // 1. Clean core starts with custom only, then dynamic plugins register all 6 brands & CRUD
   const snap0 = agent.models.snapshot();
   assert.deepEqual(
     snap0.brands.map((b) => b.brandId),
+    ["custom"],
+  );
+  await mountProviderDefinitions(agent.models.catalog, [
+    createProviderOpenAiDefinition(),
+    createProviderKimiDefinition(),
+    createProviderMinimaxDefinition(),
+    createProviderXiaomiDefinition(),
+    createProviderZaiDefinition(),
+  ]);
+  const snapAfterPlugins = agent.models.snapshot();
+  assert.deepEqual(
+    snapAfterPlugins.brands.map((b) => b.brandId),
     ["openai", "kimi", "minimax", "xiaomi", "zai", "custom"],
   );
   assert.equal(agent.models.configuration().model, "model-initial");
@@ -223,6 +263,10 @@ test("AgentRuntime standalone: 6-brand catalog, CRUD, custom model injection, an
 
 test("AgentRuntime standalone: refreshModels version race protection and OAuth PKCE/device flows", async (t) => {
   const { agent, action } = setupStandaloneAgent(t);
+  await mountProviderDefinitions(agent.models.catalog, [
+    createProviderOpenAiDefinition(),
+    createProviderKimiDefinition(),
+  ]);
   await agent.models.saveApiKey(
     { providerId: "openai", apiKey: "sk-openai-test", modelId: "gpt-5.4" },
     action(),
@@ -470,8 +514,8 @@ test("AgentRuntime supports plugin session reuse, multimodal images, global appr
   await assert.rejects(
     () => agent.completePluginLlm("feishu", { prompt: "hello" }),
     (err: any) =>
-      err?.stage === "plugin:feishu:ai.complete" &&
-      err?.code === "ERR_PLUGIN_MODEL_UNCONFIGURED",
+      err?.stage === "model_resolution" &&
+      (err?.code === "TIER_NOT_CONFIGURED" || err?.code === "CREDENTIAL_MISSING"),
   );
 
   await agent.models.configureLegacy({

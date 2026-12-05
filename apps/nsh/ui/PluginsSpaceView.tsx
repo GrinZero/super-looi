@@ -1,4 +1,4 @@
-import { computed, ErrorBoundary, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
+import { computed, effect, ErrorBoundary, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PluginSnapshot } from "../generated/looi-runtime";
 import { t } from "../i18n";
@@ -38,6 +38,8 @@ function categoryLabel(cat: PluginCategory): string {
       return t("pluginCategorySmartSpace");
     case "utilities":
       return t("pluginCategoryUtilities");
+    case "model_providers":
+      return t("pluginCategoryModelProviders");
   }
 }
 
@@ -235,6 +237,13 @@ export function PluginsSpaceView(props: {
   const rightPadding = () => props.rightInset?.() ?? 0;
   const searchQuery = signal("");
   const selectedCategory = signal<"all" | PluginCategory>("all");
+
+  effect(() => {
+    if (props.store.activeSpace?.() === "plugins") {
+      const requested = props.store.consumeRequestedPluginCategory?.();
+      if (requested) selectedCategory.set(requested);
+    }
+  });
 
   const wide = () => windowSize().width >= 600;
   const locale = () => props.store.effectiveLocale();

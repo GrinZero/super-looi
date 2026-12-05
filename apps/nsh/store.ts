@@ -7,6 +7,8 @@ export type { XiaomiVideoLoginStep, XiaomiVideoLoginState, XiaomiVideoAuthState 
 import { uiMessage } from "./runtime/messages";
 import { HomePowerState } from "./runtime/home-power-state";
 import { bindLocale, resolveLocale, t, translateMessage, type LanguagePreference } from "./i18n";
+import { INITIAL_LLM_SNAPSHOT, localizeLlmSnapshot } from "./store-models";
+export { INITIAL_LLM_SNAPSHOT };
 import { voiceProviderLabel } from "./ui/doubao-voices";
 import { clearDynamicFaceRecipe, registerDynamicFaceRecipe } from "./ui/face-recipes";
 import { decisionProviders } from "./runtime/decision-catalog";
@@ -81,6 +83,10 @@ import {
   type UiAction,
   type LlmCatalogSnapshot,
   type LlmOAuthUiEvent,
+  type AgentModelTier,
+  type TierFallbackPolicy,
+  type TierModelBinding,
+  type PluginCategory,
   type ScheduleRule,
   type ScheduleRunRecord,
   type ScheduleSettings,
@@ -174,241 +180,6 @@ const DEFAULT_CASCADED_STAGE: CascadedStageState = {
   activity: "idle",
   ducking: false,
   interrupted: false,
-};
-
-export const INITIAL_LLM_SNAPSHOT: LlmCatalogSnapshot = {
-  brands: [
-    {
-      brandId: "openai",
-      label: "OpenAI / ChatGPT",
-      shortLabel: "OpenAI",
-      configured: false,
-      channels: [
-        {
-          providerId: "openai",
-          label: "@looi:runtimeOfficialApiChatgptSubscription",
-          baseUrl: "https://api.openai.com/v1",
-          protocolLabel: "OpenAI Responses",
-          authTypes: ["oauth", "api_key"],
-          defaultModelId: "gpt-5.4",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-      ],
-    },
-    {
-      brandId: "kimi",
-      label: "Kimi",
-      shortLabel: "Kimi",
-      configured: false,
-      channels: [
-        {
-          providerId: "kimi-coding",
-          label: "@looi:runtimeKimiCodeSubscription",
-          baseUrl: "https://api.kimi.com/coding/v1",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["oauth", "api_key"],
-          defaultModelId: "k3.1-pro",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-        {
-          providerId: "moonshotai-cn",
-          label: "@looi:runtimeMoonshotPlatformChina",
-          baseUrl: "https://api.moonshot.cn/v1",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["api_key"],
-          defaultModelId: "kimi-k3.1-pro",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-        {
-          providerId: "moonshotai",
-          label: "@looi:runtimeMoonshotPlatformGlobal",
-          baseUrl: "https://api.moonshot.ai/v1",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["api_key"],
-          defaultModelId: "kimi-k3.1-pro",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-      ],
-    },
-    {
-      brandId: "minimax",
-      label: "MiniMax",
-      shortLabel: "MiniMax",
-      configured: false,
-      channels: [
-        {
-          providerId: "minimax-cn",
-          label: "@looi:runtimeChinaMinimaxicom",
-          baseUrl: "https://api.minimaxi.com/anthropic",
-          protocolLabel: "Anthropic Messages",
-          authTypes: ["api_key"],
-          defaultModelId: "MiniMax-M3.1-Flash",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-        {
-          providerId: "minimax",
-          label: "@looi:runtimeGlobalMinimaxio",
-          baseUrl: "https://api.minimax.io/anthropic",
-          protocolLabel: "Anthropic Messages",
-          authTypes: ["api_key"],
-          defaultModelId: "MiniMax-M3.1-Flash",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-      ],
-    },
-    {
-      brandId: "xiaomi",
-      label: "@looi:runtimeXiaomiMimo",
-      shortLabel: "@looi:runtimeXiaomi",
-      configured: false,
-      channels: [
-        {
-          providerId: "xiaomi",
-          label: "@looi:runtimePayasyougoApi",
-          baseUrl: "https://api.xiaomimimo.com/v1",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["api_key"],
-          defaultModelId: "mimo-v2.6-flash",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-        {
-          providerId: "xiaomi-token-plan-cn",
-          label: "@looi:runtimeTokenPlanChina",
-          baseUrl: "https://token-plan-cn.xiaomimimo.com/v1",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["api_key"],
-          defaultModelId: "mimo-v2.6-flash",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-        {
-          providerId: "xiaomi-token-plan-sgp",
-          label: "@looi:runtimeTokenPlanSingapore",
-          baseUrl: "https://token-plan-sgp.xiaomimimo.com/v1",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["api_key"],
-          defaultModelId: "mimo-v2.6-flash",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-        {
-          providerId: "xiaomi-token-plan-ams",
-          label: "@looi:runtimeTokenPlanEurope",
-          baseUrl: "https://token-plan-ams.xiaomimimo.com/v1",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["api_key"],
-          defaultModelId: "mimo-v2.6-flash",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-      ],
-    },
-    {
-      brandId: "zai",
-      label: "@looi:runtimeZhipuZai",
-      shortLabel: "@looi:runtimeZhipu",
-      configured: false,
-      channels: [
-        {
-          providerId: "zai-cn",
-          label: "@looi:runtimeStandardApiChinaBigmodel",
-          baseUrl: "https://open.bigmodel.cn/api/paas/v4",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["api_key"],
-          defaultModelId: "glm-5.3-flash",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-        {
-          providerId: "zai-intl",
-          label: "@looi:runtimeStandardApiGlobalZai",
-          baseUrl: "https://api.z.ai/api/paas/v4",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["api_key"],
-          defaultModelId: "glm-5.3-flash",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-        {
-          providerId: "zai-coding-cn",
-          label: "@looi:runtimeCodingPlanChina",
-          baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["api_key"],
-          defaultModelId: "glm-5.3-flash",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-        {
-          providerId: "zai",
-          label: "@looi:runtimeCodingPlanGlobal",
-          baseUrl: "https://api.z.ai/api/coding/paas/v4",
-          protocolLabel: "OpenAI Chat Completions",
-          authTypes: ["api_key"],
-          defaultModelId: "glm-5.3-flash",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-      ],
-    },
-    {
-      brandId: "custom",
-      label: "@looi:runtimeCompatibleApi",
-      shortLabel: "@looi:runtimeCompatible",
-      configured: false,
-      channels: [
-        {
-          providerId: "custom",
-          label: "@looi:runtimeCustomCompatibleEndpoint",
-          baseUrl: "",
-          protocolLabel: "@looi:runtimeSelectableProtocol",
-          authTypes: ["api_key"],
-          defaultModelId: "",
-          hasApiKey: false,
-          hasOAuth: false,
-          oauthExpiresAt: null,
-          models: [],
-        },
-      ],
-    },
-  ],
-  active: null,
-  custom: { api: "openai-completions", baseUrl: "", modelId: "" },
 };
 
 /** Orders pending interactions with foreground prompts ahead of scheduled tasks (FIFO within a source). */
@@ -515,6 +286,9 @@ export function createAppStore() {
   let voice: VoiceRuntime | undefined;
   let unsubscribeCascadedModels: (() => void) | undefined;
   let unsubscribeCascadedStage: (() => void) | undefined;
+  let unsubscribeLlmCatalog: (() => void) | undefined;
+  const turnModelOverride = signal<TierModelBinding | null>(null);
+  const requestedPluginCategory = signal<PluginCategory | "all" | null>(null);
   const syncVoiceConfig = (cfg: VoiceConfigurationSnapshot) => {
     voiceProviderId.set(cfg.providerId);
     voiceConfigured.set(cfg.hasKey);
@@ -674,27 +448,7 @@ export function createAppStore() {
   const llmSnapshot = signal<LlmCatalogSnapshot>(INITIAL_LLM_SNAPSHOT);
   const localizedLlm = computed(() => {
     effectiveLocale();
-    const snapshot = llmSnapshot();
-    return {
-      ...snapshot,
-      brands: snapshot.brands.map((brand) => {
-        const labels = INITIAL_LLM_SNAPSHOT.brands.find((item) => item.brandId === brand.brandId);
-        return {
-          ...brand,
-          label: translateMessage(labels?.label ?? brand.label),
-          shortLabel: translateMessage(labels?.shortLabel ?? brand.shortLabel),
-          channels: brand.channels.map((channel) => {
-            const channelLabels = labels?.channels.find((item) => item.providerId === channel.providerId);
-            return {
-              ...channel,
-              protocolLabel: translateMessage(channelLabels?.protocolLabel ?? channel.protocolLabel),
-              label: translateMessage(channelLabels?.label ?? channel.label),
-              modelsError: translateMessage(channel.modelsError ?? ""),
-            };
-          }),
-        };
-      }),
-    };
+    return localizeLlmSnapshot(llmSnapshot());
   });
   const modelRefreshCounts = signal<Record<string, number>>({});
   const oauthFlow = signal<{
@@ -1989,6 +1743,12 @@ export function createAppStore() {
       configuration.set(opened.agent.models.configuration());
       decisionSettings.set(opened.decision.snapshot());
       llmSnapshot.set(opened.agent.models.snapshot());
+      unsubscribeLlmCatalog = opened.agent.models.subscribeCatalog((snap) => {
+        if (alive) {
+          llmSnapshot.set(snap);
+          configuration.set(opened.agent.models.configuration());
+        }
+      });
       memoryDreamEnabled.set(opened.agent.memoryDreamSettings().enabled);
       homeLogin = new MiotLoginFlow({
         runtime: opened.home,
@@ -2055,6 +1815,7 @@ export function createAppStore() {
     if (startupUpdateTimer) clearTimeout(startupUpdateTimer);
     unsubscribeCascadedModels?.();
     unsubscribeCascadedStage?.();
+    unsubscribeLlmCatalog?.();
     if (toastTimer) clearTimeout(toastTimer);
     if (dockExpressionTimer) clearTimeout(dockExpressionTimer);
     if (scheduleExpressionTimer) clearTimeout(scheduleExpressionTimer);
@@ -2362,6 +2123,17 @@ export function createAppStore() {
         refreshSystemPermissions(false);
       }
     },
+    requestedPluginCategory: () => requestedPluginCategory(),
+    consumeRequestedPluginCategory(): PluginCategory | "all" | null {
+      const next = requestedPluginCategory();
+      if (next !== null) requestedPluginCategory.set(null);
+      return next;
+    },
+    openPluginsCategory(category: PluginCategory | "all") {
+      requestedPluginCategory.set(category);
+      inspectedPluginId.set(null);
+      api.openSpace("plugins");
+    },
     backToFace() {
       if (oauthFlow().running) {
         api.cancelProviderOAuth();
@@ -2637,6 +2409,51 @@ export function createAppStore() {
         llmSnapshot.set(snap);
         configuration.set(runtime.agent.models.configuration());
         notify(uiMessage("switchedModel", { model: modelId }));
+      } catch (error) {
+        fail(error);
+      }
+    },
+    turnModelOverride: () => turnModelOverride(),
+    setTurnModelOverride(binding: TierModelBinding | null) {
+      turnModelOverride.set(binding);
+    },
+    affectedTiersForPlugin(pluginId: string): AgentModelTier[] {
+      if (!runtime) return [];
+      return runtime.agent.models.getAffectedTiersForPlugin(pluginId).affectedTiers;
+    },
+    async setTierModel(tier: AgentModelTier, binding: TierModelBinding) {
+      try {
+        if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
+        const snap = await runtime.agent.models.setTierModel(
+          { tier, binding },
+          action(),
+        );
+        llmSnapshot.set(snap);
+        configuration.set(runtime.agent.models.configuration());
+        notify(t("tierBindingSaved", { tier: t(tier === "main" ? "tierMainTitle" : tier === "subagent" ? "tierSubagentTitle" : "tierSmallTitle") }));
+      } catch (error) {
+        fail(error);
+      }
+    },
+    async clearTierModel(tier: AgentModelTier) {
+      try {
+        if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
+        const snap = await runtime.agent.models.clearTierModel(tier, action());
+        llmSnapshot.set(snap);
+        configuration.set(runtime.agent.models.configuration());
+        notify(t("tierBindingCleared", { tier: t(tier === "main" ? "tierMainTitle" : tier === "subagent" ? "tierSubagentTitle" : "tierSmallTitle") }));
+      } catch (error) {
+        fail(error);
+      }
+    },
+    async setTierFallbackPolicy(tier: AgentModelTier, policy?: TierFallbackPolicy) {
+      try {
+        if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
+        const snap = await runtime.agent.models.setTierFallbackPolicy(
+          { tier, policy },
+          action(),
+        );
+        llmSnapshot.set(snap);
       } catch (error) {
         fail(error);
       }
@@ -4079,6 +3896,8 @@ export function createAppStore() {
       message.set("");
       status.set("@looi:runtimeAgentIsThinking");
       let activeSendTaskId: string | undefined;
+      const manualOverride = turnModelOverride();
+      if (manualOverride) turnModelOverride.set(null);
       try {
         const result = await runtime.agent.run(
           prompt,
@@ -4095,7 +3914,15 @@ export function createAppStore() {
               });
             }
           },
-          { onShellOutput: receiveShellOutput, agentOnly, mode: agentOnly ? "voice" : "text", approvalMode: taskApprovalMode(), traceContext, defaultLanguage: effectiveLocale() },
+          {
+            onShellOutput: receiveShellOutput,
+            agentOnly,
+            mode: agentOnly ? "voice" : "text",
+            approvalMode: taskApprovalMode(),
+            traceContext,
+            defaultLanguage: effectiveLocale(),
+            ...(manualOverride ? { modelOverride: manualOverride } : {}),
+          },
         );
         if (alive) {
           message.set(result.answer);

@@ -1,4 +1,13 @@
 import { MobileRuntime } from "../../../apps/nsh/runtime/application.js";
+import { ModelProviderCatalogRegistry } from "@super-looi/runtime/agent/llm-providers";
+import { createProviderKimiDefinition } from "../../../apps/nsh/plugins/provider-kimi/runtime/index.js";
+import { createProviderMinimaxDefinition } from "../../../apps/nsh/plugins/provider-minimax/runtime/index.js";
+import { createProviderOpenAiDefinition } from "../../../apps/nsh/plugins/provider-openai/runtime/index.js";
+import { createProviderXiaomiDefinition } from "../../../apps/nsh/plugins/provider-xiaomi/runtime/index.js";
+import { createProviderZaiDefinition } from "../../../apps/nsh/plugins/provider-zai/runtime/index.js";
+import type { PluginContext, PluginDefinition } from "../../../apps/nsh/runtime/plugins/contracts.js";
+import { createEffectScope } from "../../../apps/nsh/runtime/plugins/effect-scope.js";
+import { HostModelProviderBroker } from "../../../apps/nsh/runtime/plugins/model-provider-registry.js";
 import { DatabaseSync } from "node:sqlite";
 import { installFixtureHttp, sseResponse } from "./http-fixture.js";
 import { assert, equal } from "./assert.js";
@@ -487,8 +496,41 @@ const llmAction = () => ({
   expires_at: new Date(Date.now() + 10000).toISOString(),
 });
 
+async function mountProviderDefinitions(
+  catalog: ModelProviderCatalogRegistry,
+  defs: readonly PluginDefinition[],
+) {
+  const broker = new HostModelProviderBroker(catalog);
+  for (const def of defs) {
+    const scope = createEffectScope(`test:${def.manifest.id}`, def.manifest.id);
+    const runtime = def.create({
+      pluginId: def.manifest.id,
+      manifest: def.manifest,
+      stateDirectory: "/tmp",
+      modelProviders: broker.createScopedCapability(def.manifest, scope),
+      env: async () => undefined,
+      vault: { get: () => "", set: () => {}, remove: () => {} },
+    } as unknown as PluginContext);
+    await runtime.start?.();
+  }
+}
+
 try {
-  // 1. llm.snapshot() has 6 brands (including zai-cn standard endpoint vs zai-coding-cn)
+  // 0. Clean install exposes only the built-in compatible custom endpoint
+  const cleanSnapshot = llmMobile.agent.models.snapshot();
+  equal(cleanSnapshot.brands.length, 1);
+  equal(cleanSnapshot.brands.map((b) => b.brandId), ["custom"]);
+  equal(cleanSnapshot.active, null);
+
+  await mountProviderDefinitions(llmMobile.plugins.modelProviderCatalog, [
+    createProviderOpenAiDefinition(),
+    createProviderKimiDefinition(),
+    createProviderMinimaxDefinition(),
+    createProviderXiaomiDefinition(),
+    createProviderZaiDefinition(),
+  ]);
+
+  // 1. llm.snapshot() has 6 brands after mounting the 5 provider plugins
   const snapshot = llmMobile.agent.models.snapshot();
   equal(snapshot.brands.length, 6);
   const brandIds = snapshot.brands.map((b) => b.brandId);
