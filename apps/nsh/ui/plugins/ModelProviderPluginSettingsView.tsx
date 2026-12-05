@@ -34,6 +34,9 @@ function formatContextTokens(tokens: number): string {
   return String(tokens);
 }
 
+/**
+ * Shared read-only summary pane shown inside each Model Provider plugin's detail page.
+ */
 export function ModelProviderPluginSettingsView(
   props: ModelProviderPluginSettingsProps,
 ) {
@@ -48,7 +51,7 @@ export function ModelProviderPluginSettingsView(
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-sm font-semibold text-foreground">{props.brandLabel}</Text>
               <View class="px-2 py-0.5 rounded-full border border-border bg-secondary">
-                <Text class="text-[11px] text-secondary-foreground">
+                <Text class="text-xs text-secondary-foreground">
                   {enabled() ? t("pluginEnabledLabel") : t("pluginDisabledLabel")}
                 </Text>
               </View>
@@ -60,37 +63,35 @@ export function ModelProviderPluginSettingsView(
             <Text class="text-xs font-medium text-muted-foreground">
               {t("providerChannelsHeading")}
             </Text>
-            {props.channels.map((ch) => (
-              <View
-                key={ch.providerId}
-                class="p-2.5 rounded-xl border border-border bg-background gap-1"
-              >
-                <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-xs font-medium text-foreground">{ch.label}</Text>
-                  <Text class="text-[11px] text-muted-foreground">{ch.protocolLabel}</Text>
+            <Each of={props.channels} key={(ch) => ch.providerId}>
+              {(ch) => (
+                <View class="p-2.5 rounded-xl border border-border bg-background gap-1">
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="text-xs font-medium text-foreground">{ch().label}</Text>
+                    <Text class="text-xs text-muted-foreground">{ch().protocolLabel}</Text>
+                  </View>
+                  <Text class="text-xs text-muted-foreground font-mono">{ch().baseUrl}</Text>
+                  <View class="flex-row flex-wrap gap-1.5 pt-0.5">
+                    <Each of={ch().authTypes} key={(auth) => auth}>
+                      {(auth) => (
+                        <View class="px-2 py-0.5 rounded-md border border-border bg-secondary">
+                          <Text class="text-xs text-secondary-foreground">
+                            {auth() === "oauth" ? "OAuth" : "API Key"}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
+                    <If when={Boolean(ch().defaultModelId)}>
+                      <View class="px-2 py-0.5 rounded-md border border-border bg-secondary">
+                        <Text class="text-xs text-secondary-foreground font-mono">
+                          {ch().defaultModelId}
+                        </Text>
+                      </View>
+                    </If>
+                  </View>
                 </View>
-                <Text class="text-[11px] text-muted-foreground">{ch.baseUrl}</Text>
-                <View class="flex-row flex-wrap gap-1.5 pt-0.5">
-                  {ch.authTypes.map((auth) => (
-                    <View
-                      key={auth}
-                      class="px-2 py-0.5 rounded-md border border-border bg-secondary"
-                    >
-                      <Text class="text-[10px] text-secondary-foreground">
-                        {auth === "oauth" ? "OAuth" : "API Key"}
-                      </Text>
-                    </View>
-                  ))}
-                  {ch.defaultModelId ? (
-                    <View class="px-2 py-0.5 rounded-md border border-border bg-secondary">
-                      <Text class="text-[10px] text-secondary-foreground">
-                        {ch.defaultModelId}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-              </View>
-            ))}
+              )}
+            </Each>
           </View>
         </Scroll>
       </View>
@@ -107,34 +108,33 @@ export function ModelProviderPluginSettingsView(
           </View>
 
           <View class="gap-1.5">
-            {props.models.slice(0, 12).map((model) => (
-              <View
-                key={model.id}
-                class="p-2 rounded-lg border border-border bg-background flex-row items-center justify-between gap-2"
-              >
-                <View class="flex-1 min-w-0">
-                  <Text class="text-xs font-medium text-foreground" numberOfLines={1}>
-                    {model.name || model.id}
-                  </Text>
-                  <Text class="text-[11px] text-muted-foreground" numberOfLines={1}>
-                    {model.id}
+            <Each of={props.models.slice(0, 12)} key={(model) => model.id}>
+              {(model) => (
+                <View class="p-2 rounded-lg border border-border bg-background flex-row items-center justify-between gap-2">
+                  <View class="flex-1 min-w-0">
+                    <Text class="text-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                      {model().name || model().id}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground font-mono" style={{ numberOfLines: 1 }}>
+                      {model().id}
+                    </Text>
+                  </View>
+                  <Text
+                    class="text-xs text-muted-foreground"
+                    style={{ fontVariant: ["tabular-nums"] }}
+                  >
+                    {formatContextTokens(model().contextWindow)}
                   </Text>
                 </View>
-                <Text
-                  class="text-[11px] text-muted-foreground"
-                  style={{ fontVariant: ["tabular-nums"] }}
-                >
-                  {formatContextTokens(model.contextWindow)}
-                </Text>
-              </View>
-            ))}
+              )}
+            </Each>
           </View>
 
-          <View class="p-2.5 rounded-xl border border-border bg-secondary/40 gap-0.5">
+          <View class="p-2.5 rounded-xl border border-border bg-muted gap-0.5">
             <Text class="text-xs font-medium text-foreground">
               {t("providerConfigureInModelsPage")}
             </Text>
-            <Text class="text-[11px] text-muted-foreground">
+            <Text class="text-xs text-muted-foreground">
               {t("providerConfigureInModelsHint")}
             </Text>
           </View>

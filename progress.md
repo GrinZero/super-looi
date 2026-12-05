@@ -13,10 +13,10 @@
   - [x] Step 1：扩展插件权限/分类与 `HOST_PLUGIN_API_VERSION = 7`，新建 `model-provider-{contracts,registry,helpers}.ts` 并接入 `PluginHost` / `PluginController`。
   - [x] Step 2：抽离 `apps/nsh/plugins/provider-{openai,kimi,minimax,xiaomi,zai}`（保留精确模型清单与纯标准模块/fetch 的 PKCE/DeviceCode OAuth）及共用 UI `ModelProviderPluginSettingsView.tsx`。
   - [x] Step 3：升级 `LlmModelManager`（拆分 `model-tiers.ts` 与 `model-vault-ops.ts`）、`oauth.ts`、`AgentRuntime`、`MobileRuntime`、`voice/cascaded/tts.ts`、`llm-turn.ts`、`pi-sdk-bundler.ts` 与 `scripts/build-runtime.ts`。
-- [ ] Phase 4 — NSH 横屏三层配置与运行观测 UI、架构图同步
-  - [ ] Step 1：在 `apps/nsh/DESIGN.md` 补全 Motion Inventory，新增 `store-models.ts` 与 i18n 文案。
-  - [ ] Step 2：实现 `ModelTiersPanel.tsx`、`ModelProviderConnectionPanel.tsx`、`TaskModelUsageCard.tsx`，重构 `ModelsSpaceView.tsx`、守护 `OpenAiSetupGuide.tsx`/`ManagementShell.tsx`、更新 `PluginsSpaceView.tsx`/`PluginsContextBar.tsx`、`MorphableStage.tsx`/`App.tsx` 与 `TaskTrace*`。
-  - [ ] Step 3：同步更新 `docs/arch/architecture.js` / `index.html` 并重新生成 `docs/arch/sources.js`。
+- [x] Phase 4 — NSH 横屏三层配置与运行观测 UI、架构图同步
+  - [x] Step 1：在 `apps/nsh/DESIGN.md` 补全 Motion Inventory，新增 `store-models.ts` 与 `tiered-models-catalog.ts` i18n 文案。
+  - [x] Step 2：实现 `ModelTiersPanel.tsx`、`ModelProviderConnectionPanel.tsx`、`TaskModelUsageCard.tsx`，重构 `ModelsSpaceView.tsx`、守护 `OpenAiSetupGuide.tsx`/`ManagementShell.tsx`、更新 `PluginsSpaceView.tsx`/`PluginsContextBar.tsx`、`MorphableStage.tsx`/`App.tsx` 与 `TaskTrace*`。
+  - [x] Step 3：同步更新 `docs/arch/architecture.js` 并重新生成 `docs/arch/sources.js`。
 - [ ] Phase 5 — 打包验签、全量测试、双主题横屏截图与独立审查交付
   - [ ] Step 1：完成 5 个 Provider 插件 `package:plugin` 打包与 `nsh verify` 验签，补全并跑通 `agent-runtime.node.ts` 与 `provider-plugins.node.ts`。
   - [ ] Step 2：编写并运行横屏 `ModelsTieredSpace.test.tsx`，采集浅/深色真实界面截图并逐张视觉核验。

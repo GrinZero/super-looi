@@ -2,6 +2,7 @@ import { t } from "./i18n";
 import { appInfo, effect, host, mount, signal, Text, View } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import { createAppStore } from "./store";
+import { listSelectableTierModels } from "./store-models";
 import { ActionButton, Panel, TextField } from "./ui/Controls";
 import { developmentHost } from "./generated/looi-runtime.js";
 import { DeveloperToolsView } from "./ui/DeveloperToolsView";
@@ -141,6 +142,9 @@ function App() {
           responseText={responseText()}
           composeOpen={compose()}
           composeDraft={draft()}
+          modelOverrideOptions={listSelectableTierModels(store.llm())}
+          turnModelOverride={store.turnModelOverride()}
+          onSelectTurnModelOverride={(binding) => store.setTurnModelOverride(binding)}
           activeStage={store.activeStage()}
           resumableStage={store.resumableStage()}
           getPluginViewContext={(id) => store.pluginViewContext(id)}

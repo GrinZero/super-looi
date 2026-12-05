@@ -7,10 +7,17 @@ import { pluginsEn, pluginsZh } from "./plugins-catalog";
 import { extraEn, extraZh } from "./extra-catalog";
 import { en, zh } from "./catalog";
 import { runtimeEn, runtimeZh } from "./runtime-catalog";
+import { tieredModelsEn, tieredModelsZh } from "./tiered-models-catalog";
 
 export type AppLocale = "zh-CN" | "en-US";
 export type LanguagePreference = "system" | AppLocale;
-export type MessageKey = keyof typeof zh | keyof typeof runtimeZh | keyof typeof extraZh | keyof typeof pluginsZh | "taskCount";
+export type MessageKey =
+  | keyof typeof zh
+  | keyof typeof runtimeZh
+  | keyof typeof extraZh
+  | keyof typeof pluginsZh
+  | keyof typeof tieredModelsZh
+  | "taskCount";
 
 export function resolveLocale(preference: LanguagePreference, systemLocale: string): AppLocale {
   if (preference !== "system") return preference;
@@ -22,7 +29,10 @@ void engine.init({
   initAsync: false,
   lng: "zh-CN",
   fallbackLng: "zh-CN",
-  resources: { "zh-CN": { translation: { ...zh, ...runtimeZh, ...extraZh, ...pluginsZh } }, "en-US": { translation: { ...en, ...runtimeEn, ...extraEn, ...pluginsEn } } },
+  resources: {
+    "zh-CN": { translation: { ...zh, ...runtimeZh, ...extraZh, ...pluginsZh, ...tieredModelsZh } },
+    "en-US": { translation: { ...en, ...runtimeEn, ...extraEn, ...pluginsEn, ...tieredModelsEn } },
+  },
   interpolation: { escapeValue: false },
 });
 
@@ -51,7 +61,11 @@ export function formatNumber(value: number): string {
 
 /** Runtime messages carry a stable identifier; user/model text remains untouched. */
 export function translateMessage(value: string): string {
-  if (!value.startsWith("@looi:")) return Object.hasOwn(extraZh, value) ? t(value as MessageKey) : value;
+  if (!value.startsWith("@looi:")) {
+    return Object.hasOwn(extraZh, value) || Object.hasOwn(tieredModelsZh, value)
+      ? t(value as MessageKey)
+      : value;
+  }
   const separator = value.indexOf("|");
   return separator < 0 ? t(value.slice(6) as MessageKey) : t(value.slice(6, separator) as MessageKey, JSON.parse(value.slice(separator + 1)));
 }

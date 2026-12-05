@@ -7,6 +7,7 @@ import { IconButton } from "./Controls";
 import { RetainedPage } from "./RetainedPage";
 import { TaskReceipts } from "./TaskReceipts";
 import { TaskShellOutput } from "./TaskShellOutput";
+import { TaskModelUsageCard } from "./TaskModelUsageCard";
 import { TaskTraceView } from "./TaskTraceView";
 import { traceText } from "./task-trace-model";
 
@@ -280,6 +281,7 @@ function TaskInspector(props: TaskScrollProps & {
               <TextView class="text-foreground text-base" markdown={props.task.result?.answer} links="open" selectable={true} />
             </View>
           </If>
+          <TaskModelUsageCard usage={props.task.modelUsage} />
           <View class="gap-2 border-t border-border pt-3 min-w-0">
             <Text class="text-foreground text-sm font-semibold" role="header">{t(props.task.voiceToolCall ? "traceInput" : "taskRequest")}</Text>
             <View selectable={true}>

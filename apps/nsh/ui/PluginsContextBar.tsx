@@ -1,9 +1,10 @@
 import { Canvas, Image, safeAreaInsets, Text, token, View, windowSize } from "nsh";
-import { Button, Menu, MenuItem, MenuSeparator } from "nsh/base";
+import { AlertDialog, Button, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { PluginSnapshot } from "../generated/looi-runtime";
 import { t } from "../i18n";
 import type { PluginDependencyStatus } from "../runtime/plugins/shared-types";
 import type { createAppStore } from "../store";
+import { formatAffectedTiersText } from "../store-models";
 import { ActionButton, ToggleSwitch } from "./Controls";
 import { normalizePluginIconName, PluginVectorIcon } from "./plugins/PluginVectorIcon";
 import { getPluginUiModule } from "./plugins/registry";
@@ -183,6 +184,26 @@ export function PluginsContextBar(props: {
     );
   };
   const locale = () => props.store.effectiveLocale();
+  const confirmIfAffectsTiers = async (id: string, isUninstall: boolean): Promise<boolean> => {
+    const affected = props.store.affectedTiersForPlugin(id);
+    if (!affected.length) return true;
+    const result = await AlertDialog.show({
+      title: t("pluginTierImpactTitle"),
+      description: t("pluginTierImpactBody", {
+        plugin: localizedPluginName(plugin(), locale()) || id,
+        tiers: formatAffectedTiersText(affected),
+      }),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        {
+          id: "confirm",
+          label: isUninstall ? t("pluginTierImpactUninstallConfirm") : t("pluginTierImpactConfirm"),
+          role: "destructive",
+        },
+      ],
+    });
+    return result.action === "confirm";
+  };
 
   return (
     <If
@@ -290,7 +311,16 @@ export function PluginsContextBar(props: {
                     hitSlop={10}
                     onChange={(checked) => {
                       const id = inspectedId();
-                      if (id) void props.store.setPluginEnabled(id, checked);
+                      if (!id) return;
+                      if (checked) {
+                        void props.store.setPluginEnabled(id, true);
+                        return;
+                      }
+                      void (async () => {
+                        if (await confirmIfAffectsTiers(id, false)) {
+                          void props.store.setPluginEnabled(id, false);
+                        }
+                      })();
                     }}
                   />
                   <Menu
@@ -331,9 +361,15 @@ export function PluginsContextBar(props: {
                     <MenuItem
                       disabled={busy()}
                       class="min-h-11 rounded-lg px-3 justify-center hover:bg-muted focus-visible:bg-muted"
-                      onSelect={() =>
-                        void props.store.changePluginPackage(inspectedId()!, "uninstall")
-                      }
+                      onSelect={() => {
+                        const id = inspectedId();
+                        if (!id) return;
+                        void (async () => {
+                          if (await confirmIfAffectsTiers(id, true)) {
+                            void props.store.changePluginPackage(id, "uninstall");
+                          }
+                        })();
+                      }}
                     >
                       <Text class="text-destructive text-sm font-semibold">
                         {t("pluginRemovePackage")}

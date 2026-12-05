@@ -64,9 +64,24 @@ export function TaskTraceDetails(props: { node: NativeObservation; parent?: Nati
       </Each>
     </Tabs>
     <If when={tab() === "input"}>
+      <If when={props.node.type === "generation"}>
+        <TraceData
+          label={t("traceOptions")}
+          value={{
+            tier: props.node.attributes["langfuse.observation.metadata.model_tier"],
+            provider: props.node.attributes["langfuse.observation.metadata.provider"],
+            model: props.node.attributes["langfuse.observation.model.name"],
+            routingSource: props.node.attributes["langfuse.observation.metadata.routing_source"],
+            parameters: props.node.attributes["langfuse.observation.model.parameters"],
+          }}
+          json={true}
+        />
+      </If>
       <TraceData label={t("traceSystemPrompt")} value={inputObject()?.systemPrompt} />
       <TraceData label={t("traceCurrentPrompt")} value={inputObject()?.userPrompt} />
-      <TraceData label={t("traceOptions")} value={props.node.attributes["langfuse.observation.model.parameters"]} />
+      <If when={props.node.type !== "generation"}>
+        <TraceData label={t("traceOptions")} value={props.node.attributes["langfuse.observation.model.parameters"]} />
+      </If>
       <If when={messages().length > 0} else={<TraceData label={t("traceInput")} value={input()} />}>
         <Text class="text-muted-foreground text-xs">{t(props.node.attributes["langfuse.observation.metadata.inputKind"] === "observed_transcripts" ? "traceObservedMessages" : "traceInputMessages", { count: messages().length })}</Text>
         <If when={messages().length > count()}>
@@ -81,7 +96,15 @@ export function TaskTraceDetails(props: { node: NativeObservation; parent?: Nati
       <TraceData label={t("traceError")} value={error()} />
       <If when={hosted()}><Text class="text-muted-foreground text-xs">{t("traceHostedSearchDetail")}</Text></If>
       <TraceData label={t(hosted() ? "traceSearchAction" : props.node.type === "generation" ? "traceModelOutput" : "traceOutput")} value={output()} />
-      <TraceData label={t("traceUsage")} value={props.node.attributes["langfuse.observation.usage_details"]} />
+      <TraceData
+        label={t("traceUsage")}
+        value={
+          props.node.type === "generation" &&
+          props.node.attributes["langfuse.observation.metadata.usage_reported"] === false
+            ? t("taskUsageNotReported")
+            : props.node.attributes["langfuse.observation.usage_details"]
+        }
+      />
     </If>
     <If when={tab() === "schema"}><TraceData label={t("traceSchema")} value={schema()} json={true} /></If>
     <If when={tab() === "time"}>

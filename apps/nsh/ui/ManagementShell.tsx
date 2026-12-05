@@ -69,6 +69,8 @@ export function ManagementShell(props: {
     (props.store.activeSpace() === "tasks" && props.store.tasksSubView() === "checklist");
   const activeDecisionReady = () =>
     isDecisionConfigured(props.store.decisionSettings());
+  const openAiInstalled = () =>
+    props.store.llm().brands.some((item) => item.brandId === "openai");
   const allModelsConfigured = () =>
     Boolean(props.store.llm().active) &&
     props.store.voiceConfigured() &&
@@ -213,7 +215,7 @@ export function ManagementShell(props: {
               onChange={(space) => props.store.openSpace(space)}
             />
           </Scroll>
-          <If when={!allModelsConfigured()}>
+          <If when={openAiInstalled() && !allModelsConfigured()}>
             <Button
               testID="open-openai-guide-btn"
               onPress={() => openAiGuideOpen.set(true)}
@@ -420,7 +422,7 @@ export function ManagementShell(props: {
         <ModelsSpaceView
           store={props.store}
           rightInset={rightInset}
-          showOpenAiGuide={() => !allModelsConfigured()}
+          showOpenAiGuide={() => openAiInstalled() && !allModelsConfigured()}
           onOpenOpenAiGuide={() => openAiGuideOpen.set(true)}
         />
       </RetainedPage>
@@ -656,11 +658,13 @@ export function ManagementShell(props: {
         </View>
       </View>
     </If>
-    <OpenAiSetupGuide
-      open={() => openAiGuideOpen()}
-      onClose={() => openAiGuideOpen.set(false)}
-      store={props.store}
-    />
+    <If when={openAiInstalled()}>
+      <OpenAiSetupGuide
+        open={() => openAiGuideOpen()}
+        onClose={() => openAiGuideOpen.set(false)}
+        store={props.store}
+      />
+    </If>
     </>
   );
 }

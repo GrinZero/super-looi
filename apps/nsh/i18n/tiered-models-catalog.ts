@@ -1,0 +1,156 @@
+export const tieredModelsZh = {
+  // Plugin category & install entry
+  pluginCategoryModelProviders: "模型提供商",
+  installProviderPlugin: "安装提供商插件",
+  installedProvidersCount: "已安装 {{count}} 家提供商",
+  noVendorProviderInstalled: "当前仅含内置自定义端点；如需 OpenAI、Kimi、MiniMax、小米 MiMo 或智谱 GLM 等厂商预设，请按需安装对应提供商插件。",
+  pluginEnabledLabel: "已启用",
+  pluginDisabledLabel: "已停用",
+  providerChannelsHeading: "支持接入通道",
+  providerPresetModelsHeading: "预设模型目录",
+  providerConfigureInModelsPage: "前往「模型 → 提供商连接」配置凭据",
+  providerConfigureInModelsHint: "安装并启用插件后，在模型页面录入 API Key 或完成 OAuth 授权，即可绑定到主 / 子 / 小三层槽位。",
+  providerOpenAiSummary: "提供 OpenAI 官方 API 与 ChatGPT 订阅（OAuth PKCE / API Key）及 OpenAI Responses 模型目录。",
+  providerKimiSummary: "提供 Kimi Code 订阅（Device Code OAuth）以及月之暗面中国/国际开放平台通道。",
+  providerMinimaxSummary: "提供 MiniMax 国内/国际官方 Anthropic Messages 兼容接入通道与预设模型。",
+  providerXiaomiSummary: "提供小米 MiMo 按量 API 与中国/新加坡/欧洲 Token Plan 接入通道。",
+  providerZaiSummary: "提供智谱 GLM 国内/国际标准 API 与 Coding Plan 接入通道及模型目录。",
+
+  // Models sub-tabs
+  modelSubTabTiers: "角色分配",
+  modelSubTabProviders: "提供商连接",
+
+  // Tier names & descriptions
+  tierMainTitle: "主模型（Main）",
+  tierMainDesc: "负责前台会话协调、复杂推理、多步规划与结果汇总。",
+  tierSubagentTitle: "子模型（Subagent）",
+  tierSubagentDesc: "执行隔离上下文的独立子任务，控制主会话上下文与主模型消耗。",
+  tierSmallTitle: "小模型（Small）",
+  tierSmallDesc: "承担工具筛选、上下文摘要压缩、日程预检与后台记忆整理。",
+  tierMainTag: "主",
+  tierSubagentTag: "子",
+  tierSmallTag: "小",
+
+  // Tier assignment state & picker
+  tierBoundPrefix: "当前绑定",
+  tierUnbound: "未绑定（按显式策略运行）",
+  tierInheritedFallback: "允许在不可用时升级到主模型",
+  tierSelectModel: "选择模型",
+  tierChoosePlaceholder: "从已配置且已安装的模型中选择",
+  tierNoCompatibleModels: "暂无已配置的兼容模型，请先在「提供商连接」配置凭据或安装插件。",
+  tierClearBinding: "清除绑定",
+  tierBindingSaved: "已更新{{tier}}模型绑定",
+  tierBindingCleared: "已清除{{tier}}模型绑定",
+  tierMissingCredential: "所选模型缺少对应认证方式的可用凭据",
+  tierProviderUnavailableTag: "插件未安装",
+
+  // Explicit fallback policy
+  tierFallbackSection: "显式回退策略",
+  tierFallbackEscalateToMain: "不可用时允许升级到主模型",
+  tierFallbackAddCandidate: "添加备选模型",
+  tierFallbackRemove: "移除",
+  tierFallbackEmpty: "未配置显式备选。发生错误时立即保留真实阶段与错误码，不会静默切换按量计费通道。",
+  tierFallbackBillingNote: "回退仅遵循已勾选顺序与相同认证/计费类型，绝不跨计费类型静默代付。",
+
+  // Migration guide
+  migrationBannerTitle: "检测到保留的旧版模型配置",
+  migrationBannerBody: "已无损保留 {{providers}} 的连接凭据与绑定；请安装对应提供商插件以恢复调用。",
+  migrationBannerAction: "前往安装插件",
+
+  // Disable / Uninstall impact dialog
+  pluginTierImpactTitle: "停用或卸载将影响模型层级",
+  pluginTierImpactBody: "停用「{{plugin}}」将使以下角色槽位无法继续使用其模型：{{tiers}}。已有凭据与绑定配置仍会被保留。",
+  pluginTierImpactConfirm: "确认停用",
+  pluginTierImpactUninstallConfirm: "确认卸载",
+
+  // Routing sources & single-turn override
+  turnModelMenuLabel: "本轮模型",
+  turnModelAutoRoute: "自动路由（按角色分配）",
+  turnModelManualPrefix: "单轮指定：{{model}}",
+  routingSourceAuto: "自动路由",
+  routingSourceManualOverride: "手动覆盖",
+  routingSourceExplicitFallback: "显式回退",
+  routingSourceEscalateToMain: "升级到主模型",
+
+  // Task usage & Trace
+  taskUsageCardTitle: "三层模型调用与 Token 用量",
+  taskUsageTotalCalls: "调用 {{count}} 次",
+  taskUsageTokensTotal: "{{total}} tokens（输入 {{input}} / 输出 {{output}}）",
+  taskUsageCachedTokens: "缓存 {{cached}}",
+  taskUsageNotReported: "未上报",
+  taskUsagePartialReported: "{{reported}}/{{total}} 次上报",
+} as const;
+
+export const tieredModelsEn: Record<keyof typeof tieredModelsZh, string> = {
+  pluginCategoryModelProviders: "Model Providers",
+  installProviderPlugin: "Install Provider Plugin",
+  installedProvidersCount: "{{count}} providers installed",
+  noVendorProviderInstalled: "Only the built-in custom endpoint is active. Install provider plugins on demand for OpenAI, Kimi, MiniMax, Xiaomi MiMo, or Zhipu GLM.",
+  pluginEnabledLabel: "Enabled",
+  pluginDisabledLabel: "Disabled",
+  providerChannelsHeading: "Supported Channels",
+  providerPresetModelsHeading: "Preset Models",
+  providerConfigureInModelsPage: "Configure credentials in Models -> Connections",
+  providerConfigureInModelsHint: "Once enabled, sign in with OAuth or save an API key in the Models workspace to bind its models across Main / Subagent / Small tiers.",
+  providerOpenAiSummary: "Provides OpenAI Platform API and ChatGPT subscription (OAuth PKCE / API Key) and Responses models.",
+  providerKimiSummary: "Provides Kimi Code subscription (Device Code OAuth) and Moonshot China/Global endpoints.",
+  providerMinimaxSummary: "Provides MiniMax China/Global Anthropic Messages compatible channels and models.",
+  providerXiaomiSummary: "Provides Xiaomi MiMo Pay-as-you-go API and CN/SGP/EU Token Plan channels.",
+  providerZaiSummary: "Provides Zhipu GLM China/Global standard API and Coding Plan endpoints.",
+
+  modelSubTabTiers: "Role Slots",
+  modelSubTabProviders: "Connections",
+
+  tierMainTitle: "Main Model",
+  tierMainDesc: "Foreground orchestration, complex reasoning, planning, and final synthesis.",
+  tierSubagentTitle: "Subagent Model",
+  tierSubagentDesc: "Executes isolated subtasks to protect main context window and quota.",
+  tierSmallTitle: "Small Model",
+  tierSmallDesc: "High-frequency tool selection, compaction summaries, schedule precheck, and memory dream.",
+  tierMainTag: "Main",
+  tierSubagentTag: "Sub",
+  tierSmallTag: "Small",
+
+  tierBoundPrefix: "Bound to",
+  tierUnbound: "Unbound",
+  tierInheritedFallback: "Escalate to Main when unavailable",
+  tierSelectModel: "Select model",
+  tierChoosePlaceholder: "Choose from configured installed providers",
+  tierNoCompatibleModels: "No configured compatible models yet. Configure a provider credential or install a provider plugin.",
+  tierClearBinding: "Clear binding",
+  tierBindingSaved: "Updated {{tier}} model binding",
+  tierBindingCleared: "Cleared {{tier}} model binding",
+  tierMissingCredential: "No credential matching the required auth method for this model",
+  tierProviderUnavailableTag: "Plugin Not Installed",
+
+  tierFallbackSection: "Explicit Fallback Policy",
+  tierFallbackEscalateToMain: "Allow escalating to Main when unavailable",
+  tierFallbackAddCandidate: "Add fallback candidate",
+  tierFallbackRemove: "Remove",
+  tierFallbackEmpty: "No explicit fallback configured. Errors surface with real stage/code and never switch billing channels silently.",
+  tierFallbackBillingNote: "Fallbacks follow configured order and billing mode strictly without silent paid-channel fallback.",
+
+  migrationBannerTitle: "Preserved Legacy Model Configuration",
+  migrationBannerBody: "Credentials and bindings for {{providers}} were preserved losslessly. Install the corresponding provider plugins to resume using them.",
+  migrationBannerAction: "Install Plugins",
+
+  pluginTierImpactTitle: "Action Affects Active Model Tiers",
+  pluginTierImpactBody: "Proceeding on \"{{plugin}}\" will make its models unavailable for: {{tiers}}. Saved credentials and bindings remain intact.",
+  pluginTierImpactConfirm: "Disable Plugin",
+  pluginTierImpactUninstallConfirm: "Uninstall Plugin",
+
+  turnModelMenuLabel: "Turn Model",
+  turnModelAutoRoute: "Auto Route (Role Slots)",
+  turnModelManualPrefix: "Turn override: {{model}}",
+  routingSourceAuto: "Auto",
+  routingSourceManualOverride: "Override",
+  routingSourceExplicitFallback: "Fallback",
+  routingSourceEscalateToMain: "Escalated to Main",
+
+  taskUsageCardTitle: "Tiered Model Usage & Tokens",
+  taskUsageTotalCalls: "{{count}} calls",
+  taskUsageTokensTotal: "{{total}} tokens ({{input}} in / {{output}} out)",
+  taskUsageCachedTokens: "{{cached}} cached",
+  taskUsageNotReported: "Not reported",
+  taskUsagePartialReported: "{{reported}}/{{total}} reported",
+};
