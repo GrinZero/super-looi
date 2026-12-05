@@ -120,6 +120,11 @@ try {
       process.env.LOOI_GMAIL_OAUTH_CLIENT_SECRET ?? "",
     );
   }
+  if (id === "github") {
+    define["process.env.LOOI_GITHUB_OAUTH_CLIENT_ID"] = JSON.stringify(
+      process.env.LOOI_GITHUB_OAUTH_CLIENT_ID ?? "",
+    );
+  }
   const runtime = await build({
     stdin: {
       contents: `export { default as create } from "./plugins/${id}/runtime/index.ts"`,
