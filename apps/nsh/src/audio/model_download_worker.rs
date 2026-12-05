@@ -15,7 +15,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 
@@ -46,9 +46,11 @@ pub(super) async fn execute_download_job(task: DownloadTask) {
     if let Some(entry) = jobs.get_mut(&model_id) {
         entry.running = false;
         match result {
-            Ok(()) => {
+            Ok((download_ms, verify_ms)) => {
                 entry.snapshot.state = DownloadState::Ready;
                 entry.snapshot.downloaded_bytes = entry.snapshot.total_bytes;
+                entry.snapshot.download_ms = Some(download_ms);
+                entry.snapshot.verify_ms = Some(verify_ms);
                 entry.snapshot.current_file.clear();
                 entry.snapshot.error = None;
             }
@@ -73,7 +75,7 @@ fn check_cancelled(flag: &AtomicBool) -> Result<(), JobOutcome> {
     }
 }
 
-async fn run_job_inner(task: &DownloadTask) -> Result<(), JobOutcome> {
+async fn run_job_inner(task: &DownloadTask) -> Result<(u64, u64), JobOutcome> {
     check_cancelled(&task.cancel_flag)?;
     let final_dir = task.base_dir.join(&task.model_id);
     let stage_dir = task.base_dir.join(".staging").join(&task.model_id);
@@ -128,6 +130,7 @@ async fn run_job_inner(task: &DownloadTask) -> Result<(), JobOutcome> {
             DownloadErrorInfo::new("model.download", "ERR_HTTP_CLIENT", None, e.to_string())
         })?;
 
+    let (mut total_download_ms, mut total_verify_ms): (u64, u64) = (0, 0);
     for item in &prepared {
         check_cancelled(&task.cancel_flag)?;
         let staged_path = stage_dir.join(&item.spec.name);
@@ -149,14 +152,18 @@ async fn run_job_inner(task: &DownloadTask) -> Result<(), JobOutcome> {
         }
 
         if item.part_bytes < item.spec.size {
+            let d_start = Instant::now();
             download_with_fallback(&client, &item.spec, &part_path, item.part_bytes, task).await?;
+            total_download_ms += d_start.elapsed().as_millis() as u64;
         }
         check_cancelled(&task.cancel_flag)?;
 
         update_snapshot(&task.shared, &task.model_id, |s| {
             s.state = DownloadState::Verifying;
         });
+        let v_start = Instant::now();
         verify_part_file(&item.spec, &part_path, &task.cancel_flag).await?;
+        total_verify_ms += v_start.elapsed().as_millis() as u64;
         check_cancelled(&task.cancel_flag)?;
 
         fs::rename(&part_path, &staged_path)
@@ -165,7 +172,7 @@ async fn run_job_inner(task: &DownloadTask) -> Result<(), JobOutcome> {
 
     check_cancelled(&task.cancel_flag)?;
     commit_staging_swap(&task.model_id, &task.base_dir, &stage_dir, &final_dir)?;
-    Ok(())
+    Ok((total_download_ms, total_verify_ms))
 }
 
 fn verify_err(code: &str, msg: impl Into<String>) -> DownloadErrorInfo {

@@ -1,4 +1,4 @@
-import type { PluginAiCapability } from "../../../runtime/plugins/contracts.js";
+import type { PluginAiCapability, PluginTraceContext } from "../../../runtime/plugins/contracts.js";
 import { extractPluginFailure } from "../../../runtime/plugins/errors.js";
 import type { FeishuVoiceAlertConfig, FeishuVoiceAlertDecision } from "../contracts.js";
 import type { ParsedInboundFeishuMessage } from "./message-codec.js";
@@ -53,6 +53,7 @@ export async function evaluateFeishuVoiceAlert(options: {
   config: FeishuVoiceAlertConfig;
   message: ParsedInboundFeishuMessage;
   now?: () => number;
+  traceContext?: PluginTraceContext;
 }): Promise<FeishuVoiceAlertDecision> {
   const nowMs = (options.now ?? (() => Date.now()))();
   const decidedAt = new Date(nowMs).toISOString();
@@ -97,6 +98,8 @@ export async function evaluateFeishuVoiceAlert(options: {
       systemPrompt: buildJudgeSystemPrompt(options.config.prompt),
       prompt,
       maxTokens: 256,
+      traceName: "plugin.feishu.voice_alert.llm",
+      traceContext: options.traceContext,
     });
     rawText = completion.text;
   } catch (error) {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { LanHttpRequest, LanHttpResponse, PluginContext } from "../../../runtime/plugins/contracts.js";
+import type { LanHttpRequest, LanHttpResponse, PluginContext, PluginTraceContext } from "../../../runtime/plugins/contracts.js";
 import { extractPluginFailure, PluginKernelError } from "../../../runtime/plugins/errors.js";
 import type {
   GitLabPluginState,
@@ -173,7 +173,19 @@ export function handleGitLabWebhookRequest(
   });
 
   deps.onPendingDelta(1);
-  const taskPromise = dispatchTriggeredTask(deps, triggerId, event, matchedRule);
+  const eventSpan = deps.ctx.telemetry.startSpan("plugin.gitlab.event", {
+    type: "event",
+    input: {
+      deliveryId: event.deliveryId,
+      eventKind: event.eventKind,
+      projectPath: event.projectPath,
+      ruleId: matchedRule.id,
+      ruleName: matchedRule.name,
+    },
+    metadata: { triggerId, sessionId: event.sessionId },
+  });
+  eventSpan.end({ output: { status: "queued", triggerId } });
+  const taskPromise = dispatchTriggeredTask(deps, triggerId, event, matchedRule, eventSpan.context);
   deps.pendingDispatches.add(taskPromise);
   void taskPromise.finally(() => {
     deps.pendingDispatches.delete(taskPromise);
@@ -193,6 +205,7 @@ async function dispatchTriggeredTask(
   triggerId: string,
   event: NormalizedGitLabEvent,
   rule: GitLabTriggerRule,
+  parentTraceContext?: PluginTraceContext,
 ): Promise<void> {
   const controller = new AbortController();
   deps.activeAbortControllers.add(controller);
@@ -202,46 +215,59 @@ async function dispatchTriggeredTask(
       return;
     }
 
-    deps.updateLog(triggerId, { outcome: "running" });
-    const prompt = buildTriggerPrompt(event, rule, deps.ctx.getState().instanceUrl);
-    const result = await deps.ctx.ai.runBackgroundTask(prompt, {
-      sessionId: event.sessionId,
-      signal: controller.signal,
-    });
-
-    if (controller.signal.aborted || deps.isStopped() || !deps.ctx.scope.active) {
-      return;
-    }
-
-    const finishedAt = new Date(deps.now()).toISOString();
-    const answerPreview = result.answer.trim().slice(0, 280);
-    deps.updateLog(triggerId, {
-      outcome: "succeeded",
-      taskId: result.taskId,
-      ...(answerPreview ? { answerPreview } : {}),
-      ...(result.blockedApprovals?.length ? { blockedApprovals: [...result.blockedApprovals] } : {}),
-      finishedAt,
-    });
-
-    if (rule.voiceNotify && !deps.isStopped() && deps.ctx.scope.active && !deps.ctx.ai.isQuietHoursNow()) {
-      const spokenText = `GitLab ${event.projectPath} ${event.objectLabel}: ${rule.name}`;
-      void deps.ctx.ai
-        .speak({
-          spokenText,
-          contextNote: `GitLab trigger ${triggerId}`,
-          delivery: "when_idle",
-          respectQuietHours: true,
-        })
-        .catch((speakErr) => {
-          if (deps.isStopped() || !deps.ctx.scope.active) return;
-          const failure = extractPluginFailure(
-            speakErr,
-            "gitlab.trigger.voice_notify",
-            "ERR_GITLAB_VOICE_NOTIFY",
-          );
-          deps.ctx.setLastError(failure);
+    await deps.ctx.telemetry.withSpan(
+      "plugin.gitlab.dispatch",
+      {
+        type: "span",
+        parent: parentTraceContext,
+        metadata: { triggerId, ruleId: rule.id, projectPath: event.projectPath },
+      },
+      async (span) => {
+        deps.updateLog(triggerId, { outcome: "running" });
+        const prompt = buildTriggerPrompt(event, rule, deps.ctx.getState().instanceUrl);
+        const result = await deps.ctx.ai!.runBackgroundTask(prompt, {
+          sessionId: event.sessionId,
+          signal: controller.signal,
+          traceContext: span.context,
         });
-    }
+
+        if (controller.signal.aborted || deps.isStopped() || !deps.ctx.scope.active) {
+          span.end({ metadata: { cancelled: true } });
+          return;
+        }
+
+        const finishedAt = new Date(deps.now()).toISOString();
+        const answerPreview = result.answer.trim().slice(0, 280);
+        deps.updateLog(triggerId, {
+          outcome: "succeeded",
+          taskId: result.taskId,
+          ...(answerPreview ? { answerPreview } : {}),
+          ...(result.blockedApprovals?.length ? { blockedApprovals: [...result.blockedApprovals] } : {}),
+          finishedAt,
+        });
+        span.end({ output: { taskId: result.taskId, sessionId: result.sessionId } });
+
+        if (rule.voiceNotify && !deps.isStopped() && deps.ctx.scope.active && !deps.ctx.ai!.isQuietHoursNow()) {
+          const spokenText = `GitLab ${event.projectPath} ${event.objectLabel}: ${rule.name}`;
+          void deps.ctx.ai!
+            .speak({
+              spokenText,
+              contextNote: `GitLab trigger ${triggerId}`,
+              delivery: "when_idle",
+              respectQuietHours: true,
+            })
+            .catch((speakErr) => {
+              if (deps.isStopped() || !deps.ctx.scope.active) return;
+              const failure = extractPluginFailure(
+                speakErr,
+                "gitlab.trigger.voice_notify",
+                "ERR_GITLAB_VOICE_NOTIFY",
+              );
+              deps.ctx.setLastError(failure);
+            });
+        }
+      },
+    );
   } catch (error) {
     // Do not overwrite stop/disabled cleanup with failure logs when aborted by plugin shutdown.
     if (controller.signal.aborted || deps.isStopped() || !deps.ctx.scope.active) {

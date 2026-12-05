@@ -67,7 +67,7 @@ pnpm --filter @super-looi/nsh ios --device "<IPHONE_UDID>"
 
 在「语音」空间保存当前 Realtime 服务的 API Key 后，Hey LOOI 自动唤醒默认开启（仍可在「会话控制」手动关闭）。默认服务为豆包 Duplex V3；在根目录 `.env` 设置 `VOICE_PROVIDER=openai` 后构建，可使用 OpenAI Realtime 协议适配器。前台待机时，Rust 音频线程把 16 kHz PCM 交给本机 sherpa-onnx KWS 工作线程；命中后沿用同一硬件音频流建立 Realtime 会话，播放就绪双音，再开始上行。会话在回复真正播完后继续聆听，12 秒无人说话便关闭 WebSocket 并回到本地待机。进入后台或米家登录时停止麦克风，返回前台后恢复已启用的自动唤醒。
 
-移动端构建自动运行 `scripts/prepare-sherpa-kws.mjs`，固定使用 sherpa-onnx v1.12.26 与中英双语 KWS 模型，缓存于 `~/.cache/super-looi/sherpa-onnx/v1.12.26/`。iOS 真机与模拟器静态链接模型推理库；Android APK 注入对应 ABI 的两个动态库并保持 16 KB 对齐。`test:wake:ios` 在模拟器上加载真实模型，检查待机、切流与提示音。
+移动端构建自动运行 `scripts/prepare-sherpa-kws.mjs`，固定使用 sherpa-onnx v2.0.3 与中英双语 KWS 模型，缓存于 `~/.cache/super-looi/sherpa-onnx/v2.0.3/`。iOS 真机与模拟器静态链接模型推理库；Android APK 注入对应 ABI 的两个动态库并保持 16 KB 对齐。`test:wake:ios` 在模拟器上加载真实模型，检查待机、切流与提示音。
 
 普通 build/run/check/test/package 自动生成业务 bundle，干净 checkout 直接 ios 不依赖预生成缓存。业务与十组兼容验收 bundle 分开，验收 fixtures 和独立 Android UI 测试 APK 不进入产品入口。生成物在 `generated/` / `.nsh/`，不提交；平台专用生成测试放隐藏 `.nsh/`，避免被普通 headless 测试发现。
 
@@ -81,7 +81,7 @@ pnpm --filter @super-looi/nsh ios --device "<IPHONE_UDID>"
 
 十组测试及凭据 CRUD 已在 iOS 26.3 / iPhone 16e 与 Android 14 / API 34 ARM64 模拟器通过。NSH hardened engine 配私有临时目录、256 MiB 配额。`App.tsx` 整页测试在 `tests/app_ui.rs` 中通过 Rust `Headless` 配置私有临时目录；普通 TSX headless `open()` 不提供数据目录，`App.test.tsx` 仅测试不依赖原生存储的国际化格式化。Android 固定 test driver 忽略 Dialog 的焦点，UI 验证采用独立系统 UiAutomation instrumentation，实际点击、中文输入和回读已通过。
 
-当前应用不依赖 Hub 或 Expo。旧端归档于 `archive/legacy-hub-and-expo`。LOOI 底座已通过 iOS / Android 原生 BLE 桥接接入；双端媒体/AEC、相机与商店签名等后续工作见根目录 [todo.md](../../todo.md)。模块与数据归属见 [NSH 运行时](../../docs/nsh-runtime.md)；模拟器阶段 Release 冷启动和持久化证据见其中的 [验证记录](../../docs/nsh-runtime.md#验证入口与历史证据)。
+当前应用不依赖 Hub 或 Expo。旧端归档于 `archive/legacy-hub-and-expo`。LOOI 底座已通过 iOS / Android 原生 BLE 桥接接入；双端媒体/AEC、相机与商店签名等后续工作见根目录 [todo.md](../../todo.md)。模块与数据归属见 [NSH 运行时](../../docs/nsh-runtime.md)；验证入口见其中的 [验证记录](../../docs/nsh-runtime.md#验证入口与实测记录)。
 
 ## 家居连接
 

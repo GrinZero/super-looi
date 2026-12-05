@@ -15,15 +15,89 @@ import (
 	"strings"
 	"super-looi/codex-cloud/wire"
 	"syscall"
+	"time"
 )
 
 const service = "/oaiproto.codex_app_server_backend.ThreadService/"
 
+type rpcSpan struct {
+	Name        string `json:"name"`
+	StartTimeMs int64  `json:"startTimeMs"`
+	EndTimeMs   int64  `json:"endTimeMs"`
+	Error       string `json:"error,omitempty"`
+}
+
+type traceRecorder struct {
+	spans []rpcSpan
+}
+
+type spanRecorderKey struct{}
+
+func withSpanRecorder(ctx context.Context, rec *traceRecorder) context.Context {
+	if rec == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, spanRecorderKey{}, rec)
+}
+
+func recordSpan(ctx context.Context, name string, startMs, endMs int64, err error) {
+	rec, ok := ctx.Value(spanRecorderKey{}).(*traceRecorder)
+	if !ok || rec == nil {
+		return
+	}
+	span := rpcSpan{Name: name, StartTimeMs: startMs, EndTimeMs: endMs}
+	if err != nil {
+		span.Error = err.Error()
+	}
+	rec.spans = append(rec.spans, span)
+}
+
+func withTraceMetadata(ctx context.Context) context.Context {
+	tp := strings.TrimSpace(os.Getenv("TRACEPARENT"))
+	ts := strings.TrimSpace(os.Getenv("TRACESTATE"))
+	var pairs []string
+	if tp != "" {
+		pairs = append(pairs, "traceparent", tp)
+	}
+	if ts != "" {
+		pairs = append(pairs, "tracestate", ts)
+	}
+	if len(pairs) == 0 {
+		return ctx
+	}
+	return metadata.AppendToOutgoingContext(ctx, pairs...)
+}
+
 type failure struct {
-	Stage  string `json:"stage"`
-	Code   any    `json:"code"`
-	Reason string `json:"reason"`
-	Thread string `json:"threadId,omitempty"`
+	Stage      string    `json:"stage"`
+	Code       any       `json:"code"`
+	Reason     string    `json:"reason"`
+	Thread     string    `json:"threadId,omitempty"`
+	TraceSpans []rpcSpan `json:"traceSpans,omitempty"`
+}
+
+func attachTraceSpans(value any, f *failure, spans []rpcSpan) (any, *failure) {
+	if len(spans) == 0 {
+		return value, f
+	}
+	if f != nil {
+		f.TraceSpans = spans
+		return value, f
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		v["traceSpans"] = spans
+		return v, nil
+	case map[string]string:
+		out := make(map[string]any, len(v)+1)
+		for k, val := range v {
+			out[k] = val
+		}
+		out["traceSpans"] = spans
+		return out, nil
+	default:
+		return value, nil
+	}
 }
 
 func failed(stage string, err error) *failure {
@@ -53,7 +127,10 @@ func submit(ctx context.Context, c grpc.ClientConnInterface, env, messageID, pro
 		Deferred:     managed.ConfigId != "",
 		Environments: &wire.EnvironmentList{Values: []*wire.Selection{{Managed: managed}}},
 	}
-	if err := c.Invoke(ctx, service+"Prewarm", req, prepared); err != nil {
+	prewarmStart := time.Now().UnixMilli()
+	err := c.Invoke(ctx, service+"Prewarm", req, prepared)
+	recordSpan(ctx, "cloud.prewarm", prewarmStart, time.Now().UnixMilli(), err)
+	if err != nil {
 		return nil, failed("cloud.prewarm", err)
 	}
 	thread := prepared.GetThread().GetId()
@@ -65,7 +142,8 @@ func submit(ctx context.Context, c grpc.ClientConnInterface, env, messageID, pro
 	}
 	msg := &wire.Add{ThreadId: thread, MessageId: messageID, Mode: 3, Input: &wire.Input{Values: []*wire.UserInput{{Text: &wire.Text{Text: prompt}}}}}
 	admitted := new(wire.Admission)
-	err := c.Invoke(ctx, service+"AddUserMessage", msg, admitted)
+	admitStart := time.Now().UnixMilli()
+	err = c.Invoke(ctx, service+"AddUserMessage", msg, admitted)
 	if err == nil {
 		valid := false
 		switch admitted.Outcome {
@@ -80,6 +158,7 @@ func submit(ctx context.Context, c grpc.ClientConnInterface, env, messageID, pro
 			err = errors.New("AddUserMessage returned an invalid admission receipt")
 		}
 	}
+	recordSpan(ctx, "cloud.admission", admitStart, time.Now().UnixMilli(), err)
 	if err != nil {
 		f := failed("cloud.admission", err)
 		f.Thread = thread
@@ -90,8 +169,11 @@ func submit(ctx context.Context, c grpc.ClientConnInterface, env, messageID, pro
 
 func history(ctx context.Context, c grpc.ClientConnInterface, thread string) (any, *failure) {
 	page := new(wire.TurnsPage)
-	if err := c.Invoke(ctx, service+"ListTurns", &wire.ListTurns{ThreadId: thread, Limit: 1, Order: 2}, page); err != nil {
-		return nil, failed("cloud.history.turns", err)
+	turnsStart := time.Now().UnixMilli()
+	turnsErr := c.Invoke(ctx, service+"ListTurns", &wire.ListTurns{ThreadId: thread, Limit: 1, Order: 2}, page)
+	recordSpan(ctx, "cloud.history.turns", turnsStart, time.Now().UnixMilli(), turnsErr)
+	if turnsErr != nil {
+		return nil, failed("cloud.history.turns", turnsErr)
 	}
 	if page.Data == nil {
 		return nil, failed("cloud.history.turns", errors.New("ListTurns returned no data field"))
@@ -112,8 +194,11 @@ func history(ctx context.Context, c grpc.ClientConnInterface, thread string) (an
 	req := &wire.ListItems{ThreadId: thread, TurnId: turn.Id, Order: 1}
 	for {
 		items := new(wire.ItemsPage)
-		if err := c.Invoke(ctx, service+"ListItems", req, items); err != nil {
-			return nil, failed("cloud.history.items", err)
+		itemsStart := time.Now().UnixMilli()
+		itemsErr := c.Invoke(ctx, service+"ListItems", req, items)
+		recordSpan(ctx, "cloud.history.items", itemsStart, time.Now().UnixMilli(), itemsErr)
+		if itemsErr != nil {
+			return nil, failed("cloud.history.items", itemsErr)
 		}
 		if items.Data == nil {
 			return nil, failed("cloud.history.items", errors.New("ListItems returned no data field"))
@@ -142,12 +227,17 @@ func run() (any, *failure) {
 	if len(os.Args) == 2 && os.Args[1] == "credentials" {
 		return auth, nil
 	}
+	rec := &traceRecorder{}
+	ctx := withSpanRecorder(withTraceMetadata(context.Background()), rec)
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+auth.Tokens.Token, "chatgpt-account-id", auth.Tokens.Account)
+
+	connStart := time.Now().UnixMilli()
 	conn, err := grpc.NewClient("dns:///codex-cloud-backend.chatgpt.com:443", grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{})), grpc.WithDisableRetry(), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64<<20)))
+	recordSpan(ctx, "cloud.connect", connStart, time.Now().UnixMilli(), err)
 	if err != nil {
-		return nil, failed("cloud.connect", err)
+		return attachTraceSpans(nil, failed("cloud.connect", err), rec.spans)
 	}
 	defer conn.Close()
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+auth.Tokens.Token, "chatgpt-account-id", auth.Tokens.Account)
 	var value any
 	var f *failure
 	switch {
@@ -156,12 +246,12 @@ func run() (any, *failure) {
 	case len(os.Args) == 3 && os.Args[1] == "status":
 		value, f = history(ctx, conn, os.Args[2])
 	default:
-		return nil, failed("cloud.configuration", errors.New("expected submit ENV MESSAGE_ID PROMPT or status THREAD"))
+		return attachTraceSpans(nil, failed("cloud.configuration", errors.New("expected submit ENV MESSAGE_ID PROMPT or status THREAD")), rec.spans)
 	}
 	if f != nil {
 		f.Reason = strings.ReplaceAll(f.Reason, auth.Tokens.Token, "[redacted]")
 	}
-	return value, f
+	return attachTraceSpans(value, f, rec.spans)
 }
 func main() {
 	value, f := run()

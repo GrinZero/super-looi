@@ -11,7 +11,10 @@ mod credentials;
 mod device_camera;
 mod device_motion;
 mod lan_room;
-#[cfg(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64"))]
+#[cfg(any(
+    test,
+    all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64")
+))]
 mod linux_shell;
 mod login_browser;
 mod schedule_native;

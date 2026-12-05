@@ -81,28 +81,65 @@ export function traceState(node: NativeObservation): MessageKey {
   return node.endedAt === undefined ? "traceActive" : "traceEnded";
 }
 
+const directTitles: Record<string, string> = {
+  "linux_shell.install": "Linux 容器安装",
+  "linux_shell.boot": "Linux 容器启动",
+  "linux_shell.exec": "Linux 命令执行",
+  "linux_shell.cleanup": "Linux 容器清理",
+  "cascaded.asr": "语音识别 (ASR)",
+  "asr.local.model_load": "本地 SenseVoice 加载",
+  "asr.local.decode": "本地 SenseVoice 解码",
+  "cascaded.tts": "语音合成 (TTS)",
+  "voice.model_download": "语音模型下载",
+  "voice.model_download.fetch": "模型文件拉取",
+  "voice.model_download.verify": "模型 SHA-256 校验",
+  "cloud.connect": "Codex Cloud 连接",
+  "cloud.prewarm": "Codex Cloud 预热",
+  "cloud.admission": "Codex Cloud 入队",
+  "cloud.history.turns": "Codex Cloud 回合历史",
+  "cloud.history.items": "Codex Cloud 消息条目",
+  "schedule.precheck": "定时规则预检",
+  "plugin.mail.cli": "邮件 CLI 查询",
+  "plugin.gitlab.event": "GitLab 入站事件",
+  "plugin.gitlab.dispatch": "GitLab 后台派发",
+  "plugin.feishu.event": "飞书入站事件",
+  "plugin.feishu.bot_turn": "飞书机器人对话",
+  "plugin.feishu.voice_alert": "飞书语音提醒",
+  "plugin.feishu.voice_alert.llm": "飞书语音提醒判定",
+};
+
 const titles: Record<string, MessageKey> = {
   "voice.session": "traceVoiceSession", "realtime.handshake": "traceConnection",
-  "realtime.user_turn": "traceUserSpeech", "realtime.response": "traceVoiceResponse",
-  "realtime.context": "traceVoiceContext", "realtime.tool_call": "traceDelegation",
-  "realtime.cancel": "stopping", "realtime.error": "traceError",
-  "agent.run": "traceTask", "agent.context": "traceHistory", "llm.chat": "traceGeneration",
+  "realtime.user_turn": "traceUserSpeech", "cascaded.user_turn": "traceUserSpeech",
+  "realtime.response": "traceVoiceResponse", "realtime.context": "traceVoiceContext",
+  "realtime.tool_call": "traceDelegation", "realtime.cancel": "stopping", "realtime.error": "traceError",
+  "agent.run": "traceTask", "agent.context": "traceHistory",
+  "llm.chat": "traceGeneration", "cascaded.llm": "traceGeneration",
   "agent.approval": "traceApproval", "agent.question": "traceQuestion",
   "voice.notice": "traceNotice", "voice.delivery": "traceDelivery",
 };
 
 export function traceTitle(node: NativeObservation) {
   const turn = node.attributes["langfuse.observation.metadata.turn"];
-  if (node.name === "realtime.user_turn" && typeof turn === "number") return t("traceVoiceTurn", { n: turn });
+  if ((node.name === "realtime.user_turn" || node.name === "cascaded.user_turn") && typeof turn === "number") {
+    return t("traceVoiceTurn", { n: turn });
+  }
   if (node.name === "realtime.tool_call" && record(traceInput(node)).name) return String(record(traceInput(node)).name);
-  return titles[node.name] ? t(titles[node.name]) : node.name.replace(/^agent\.tool\./, "");
+  if (titles[node.name]) return t(titles[node.name]);
+  if (directTitles[node.name]) return directTitles[node.name];
+  if (node.name.startsWith("plugin.") && node.name.endsWith(".ai_decide")) return "插件 AI 决策";
+  if (node.name.startsWith("plugin.") && node.name.endsWith(".ai_complete")) return "插件 AI 补全";
+  if (node.name.startsWith("plugin.") && node.name.endsWith(".background_task")) return "插件后台任务";
+  return node.name.replace(/^agent\.tool\./, "");
 }
 
 export function traceRole(node: NativeObservation) {
   if (node.type === "generation") return "model";
   if (node.type === "tool") return "tool";
   if (node.name.endsWith(".context")) return "context";
-  if (node.name === "realtime.user_turn" || node.name === "agent.question" || node.name === "agent.approval") return "user";
+  if (node.name === "realtime.user_turn" || node.name === "cascaded.user_turn" || node.name === "agent.question" || node.name === "agent.approval") {
+    return "user";
+  }
   return "system";
 }
 
@@ -204,7 +241,12 @@ export function traceScope(observations: NativeObservation[], rootId: string | u
     let requestNumber = 0;
     for (const node of nodes) {
       const nested = children.get(node.spanId) ?? [];
-      rows.push({ node, depth, children: nested.length, requestNumber: node.name === "llm.chat" ? ++requestNumber : undefined });
+      rows.push({
+        node,
+        depth,
+        children: nested.length,
+        requestNumber: node.name === "llm.chat" || node.name === "cascaded.llm" ? ++requestNumber : undefined,
+      });
       visit(nested, depth + 1);
     }
   }

@@ -1,18 +1,31 @@
 import { randomUUID } from "node:crypto";
 import { replyTextLanguage, type ConversationLanguage } from "@super-looi/runtime/agent/language";
-import type { VoiceConversationMessage } from "@super-looi/runtime/telemetry";
+import type {
+  LangfuseTracer,
+  Observation,
+  TraceContext,
+  VoiceConversationMessage,
+} from "@super-looi/runtime/telemetry";
 import type { LlmModelManager } from "../../agent/models.js";
 import type { AiTurnDraft, PluginVoiceTool, ToolCallBailResult, UserTurnBailResult } from "../../plugins/contracts.js";
 import type { Vault } from "../../vault.js";
 import type { VoiceAudioPipeline } from "../audio-pipeline.js";
 import type { CascadedVoiceConfig, VoiceCredentialStore } from "../credentials.js";
-import type { describeVoiceFailure as _describeVoiceFailure } from "../failure.js";
+import type { describeVoiceFailure } from "../failure.js";
 import type { VoiceSessionStatePatch } from "../session.js";
 import { createVoiceToolDefinitions, type VoiceToolDefinition } from "../tools/definitions.js";
 import type { VoiceToolHost } from "../tools/types.js";
 import type { VoiceAudioPort, VoiceProactiveNotice, VoiceTaskBridge } from "../types.js";
-import { NOOP_TRACER, type LangfuseTracer, type TraceContext } from "@super-looi/runtime/telemetry";
-import { describeVoiceFailure } from "../failure.js";
+import { CascadedStageError, isAbortError } from "./asr.js";
+import { generateThinkingTonePcm24k, sanitizeSpeakableText, SpeechChunker } from "./chunker.js";
+import { runCascadedLlmTurn } from "./llm-turn.js";
+import { TurnPlaybackLedger } from "./playback-ledger.js";
+import {
+  settleTurnTraces,
+  startCascadedTtsTrace,
+  type CascadedTtsTraceTracker,
+} from "./trace.js";
+import { TtsBackend, TtsSynthesisQueue, type ResolvedTtsTarget } from "./tts.js";
 
 export interface CascadedVoiceSessionOptions {
   readonly purpose?: "conversation" | "preview";
@@ -50,7 +63,7 @@ export interface CascadedVoiceSessionOptions {
   readonly onStatePatch: (patch: VoiceSessionStatePatch) => void;
   readonly onAudioLevel?: (level: number) => void;
   readonly onSessionComplete: () => void;
-  readonly onSessionError: (errorMessage: string, failure?: ReturnType<typeof _describeVoiceFailure>) => void;
+  readonly onSessionError: (errorMessage: string, failure?: ReturnType<typeof describeVoiceFailure>) => void;
 }
 
 export function buildCascadedToolDefinitions(
@@ -58,6 +71,7 @@ export function buildCascadedToolDefinitions(
   sessionId: string,
   config: CascadedVoiceConfig,
   pluginTools?: readonly PluginVoiceTool[],
+  toolTraceContext?: (callId: string) => TraceContext | undefined,
 ): VoiceToolDefinition[] {
   if (options.purpose === "preview") return [];
   return createVoiceToolDefinitions(
@@ -71,53 +85,11 @@ export function buildCascadedToolDefinitions(
       pluginTools,
       evaluateToolCall: options.evaluateVoiceToolCall,
       redactSecrets: options.redactSecrets,
+      toolTraceContext,
     },
     [config.cloudAsrApiKey, config.ttsCustomApiKey],
   );
 }
-
-export function emitCascadedSessionFailure(
-  options: CascadedVoiceSessionOptions,
-  sessionId: string,
-  config: CascadedVoiceConfig,
-  stage: string,
-  error: unknown,
-): void {
-  const rawFailure = describeVoiceFailure(stage, error, config.cloudAsrApiKey);
-  const redact = (value: string): string => {
-    let out = options.redactSecrets ? options.redactSecrets(value) : value;
-    if (config.ttsCustomApiKey) out = out.replaceAll(config.ttsCustomApiKey, "[redacted]");
-    return out;
-  };
-  const failure = {
-    ...rawFailure,
-    ...(rawFailure.code ? { code: redact(rawFailure.code) } : {}),
-    message: redact(rawFailure.message),
-  };
-  (options.tracer ?? NOOP_TRACER)
-    .start("voice.session", "span", { traceId: "", traceName: "voice.session", sessionId })
-    .end({
-      "langfuse.observation.level": "ERROR",
-      "langfuse.observation.status_message": failure.message,
-      "langfuse.observation.metadata.failureStage": failure.stage,
-      "langfuse.observation.metadata.errorCode": failure.code,
-      "langfuse.observation.metadata.providerId": "cascaded",
-    });
-  options.onSessionError(
-    `@looi:runtimeVoiceStageFailed|${JSON.stringify({
-      provider: "cascaded",
-      stage: failure.stage,
-      ...(failure.code ? { code: failure.code } : {}),
-      detail: failure.message,
-    })}`,
-    failure,
-  );
-}
-import { CascadedStageError, isAbortError } from "./asr.js";
-import { generateThinkingTonePcm24k, sanitizeSpeakableText, SpeechChunker } from "./chunker.js";
-import { runCascadedLlmTurn } from "./llm-turn.js";
-import { TurnPlaybackLedger } from "./playback-ledger.js";
-import { TtsBackend, TtsSynthesisQueue, type ResolvedTtsTarget } from "./tts.js";
 
 const THINKING_CUE_DELAY_MS = 1_200;
 
@@ -130,11 +102,14 @@ export interface ActiveTurnState {
   ttsQueue?: TtsSynthesisQueue;
   thinkingCueTimer?: ReturnType<typeof setTimeout>;
   thinkingCueFired: boolean;
+  userTurnTrace?: Observation;
   firstTextReceived: boolean;
   outputStreamDone: boolean;
   spokenText: string;
   userText?: string;
   notice?: VoiceProactiveNotice;
+  ttsTrace?: CascadedTtsTraceTracker;
+  deliveryTrace?: Observation;
 }
 
 export interface TurnExecutionHost {
@@ -144,6 +119,9 @@ export interface TurnExecutionHost {
   readonly tts: TtsBackend;
   readonly vault: Vault;
   readonly llmModelManager?: LlmModelManager;
+  readonly tracer?: LangfuseTracer;
+  readonly getSessionTraceContext: () => TraceContext | undefined;
+  readonly setToolTraceContext: (callId: string, context: TraceContext | undefined) => void;
   readonly getConfig: () => CascadedVoiceConfig;
   readonly getLanguage: () => ConversationLanguage;
   readonly getContinuingLanguage: () => boolean;
@@ -195,6 +173,7 @@ function createTurnTtsQueue(
     onChunkPcm: (chunkId, subIndex, pcm24k) => {
       if (host.isDisposed() || host.getActiveTurn() !== turn || turn.controller.signal.aborted) return;
       host.setPhaseSpeaking();
+      turn.ttsTrace?.recordPcmChunk(pcm24k.byteLength);
       const subId = turn.ledger.recordPcmSegment(chunkId, subIndex, pcm24k.byteLength);
       const res = host.audioPipeline.appendOutputPcm(pcm24k, undefined, undefined, {
         responseId: turn.responseId,
@@ -211,6 +190,7 @@ function createTurnTtsQueue(
     onSystemUtterance: (utteranceId, spoken) => {
       if (host.isDisposed() || host.getActiveTurn() !== turn || turn.controller.signal.aborted) return;
       host.setPhaseSpeaking();
+      turn.ttsTrace?.onFirstAudio();
       turn.ledger.registerSystemUtterance(utteranceId, spoken);
     },
   });
@@ -253,6 +233,18 @@ export async function executeVerbatimTurn(
 
   const { turnId, responseId } = host.nextTurnIds("verbatim");
   const controller = new AbortController();
+  const deliveryTrace = notice?.traceContext
+    ? host.tracer?.start("voice.delivery", "span", notice.traceContext, {
+        "langfuse.observation.input": { noticeId: notice.id, spokenText: notice.spokenText, contextNote: notice.contextNote },
+      })
+    : undefined;
+  const turnParent = deliveryTrace?.context ?? host.getSessionTraceContext();
+  const ttsTrace = startCascadedTtsTrace(host.tracer, turnParent, {
+    channel: target.channel,
+    stage: target.stage,
+    model: target.model,
+    voiceId: target.voiceId,
+  });
   const turn: ActiveTurnState = {
     turnId,
     responseId,
@@ -264,6 +256,8 @@ export async function executeVerbatimTurn(
     outputStreamDone: false,
     spokenText: "",
     notice,
+    ttsTrace,
+    deliveryTrace,
   };
   host.setActiveTurn(turn);
 
@@ -296,10 +290,15 @@ export async function executeVerbatimTurn(
     turn.outputStreamDone = true;
     if (!turn.spokenText) host.onTurnDrainedReady();
   } catch (error) {
-    if (host.isDisposed() || host.getActiveTurn() !== turn || isAbortError(error, controller.signal)) return;
+    if (host.isDisposed() || host.getActiveTurn() !== turn || isAbortError(error, controller.signal)) {
+      settleTurnTraces(turn, { kind: "interrupted", reason: "aborted" });
+      return;
+    }
+    const stage = error instanceof CascadedStageError ? error.stage : target.stage;
+    settleTurnTraces(turn, { kind: "error", stage, message: error instanceof Error ? error.message : String(error) });
     host.setActiveTurn(undefined);
     host.resolveNotice(notice, { completed: false, interruptedReason: "tts_failed" });
-    host.failWithCause(error instanceof CascadedStageError ? error.stage : target.stage, error);
+    host.failWithCause(stage, error);
   }
 }
 
@@ -307,14 +306,16 @@ export async function executeVerbatimTurn(
 export async function executeLlmBackedTurn(
   host: TurnExecutionHost,
   input:
-    | { readonly kind: "user"; readonly text: string; readonly labelSeed: string }
+    | { readonly kind: "user"; readonly text: string; readonly labelSeed: string; readonly userTurnTrace?: Observation }
     | { readonly kind: "notice"; readonly notice: VoiceProactiveNotice },
 ): Promise<void> {
   const notice = input.kind === "notice" ? input.notice : undefined;
+  let userTurnTrace = input.kind === "user" ? input.userTurnTrace : undefined;
   let target: ResolvedTtsTarget;
   try {
     target = host.tts.resolveTarget();
   } catch (error) {
+    userTurnTrace?.end({ "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": error instanceof Error ? error.message : String(error) });
     host.resolveNotice(notice, { completed: false, interruptedReason: "tts_unconfigured" });
     host.failWithCause(error instanceof CascadedStageError ? error.stage : "tts.mimo", error);
     return;
@@ -324,6 +325,14 @@ export async function executeLlmBackedTurn(
     input.kind === "user" ? input.labelSeed : `notice_${randomUUID().slice(0, 8)}`,
   );
   const controller = new AbortController();
+  const deliveryTrace = notice?.traceContext
+    ? host.tracer?.start("voice.delivery", "span", notice.traceContext, {
+        "langfuse.observation.input": { noticeId: notice.id, spokenText: notice.spokenText, contextNote: notice.contextNote },
+      })
+    : undefined;
+  const turnParent = input.kind === "user"
+    ? (userTurnTrace?.context ?? host.getSessionTraceContext())
+    : (deliveryTrace?.context ?? host.getSessionTraceContext());
   const turn: ActiveTurnState = {
     turnId,
     responseId,
@@ -336,6 +345,8 @@ export async function executeLlmBackedTurn(
     spokenText: "",
     userText: input.kind === "user" ? input.text : undefined,
     notice,
+    deliveryTrace,
+    userTurnTrace,
   };
   host.setActiveTurn(turn);
   if (input.kind === "user") scheduleTurnThinkingCue(host, turn);
@@ -346,9 +357,18 @@ export async function executeLlmBackedTurn(
     if (input.kind === "user") {
       if (host.evaluateVoiceUserTurn) {
         const guard = await host.evaluateVoiceUserTurn(input.text);
-        if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) return;
+        if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) {
+          turn.userTurnTrace?.end({ "langfuse.observation.metadata.cancelled": true });
+          turn.userTurnTrace = undefined;
+          return;
+        }
         if (guard) {
           clearTurnThinkingCue(turn);
+          turn.userTurnTrace?.end({
+            "langfuse.observation.output": guard.spokenReply?.trim() ?? "",
+            "langfuse.observation.metadata.guardSkipped": true,
+          });
+          turn.userTurnTrace = undefined;
           host.setActiveTurn(undefined);
           host.onGuardSkipped(guard.spokenReply?.trim());
           return;
@@ -356,7 +376,11 @@ export async function executeLlmBackedTurn(
       }
       if (host.assembleVoiceTurn) {
         const draft = await host.assembleVoiceTurn(input.text);
-        if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) return;
+        if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) {
+          turn.userTurnTrace?.end({ "langfuse.observation.metadata.cancelled": true });
+          turn.userTurnTrace = undefined;
+          return;
+        }
         turnWaterfallNote = draft.contextBlocks.map((b) => b.text.trim()).filter(Boolean).join("\n");
       }
       truncatedTurnNote = host.takeTruncatedTurnNote();
@@ -367,6 +391,12 @@ export async function executeLlmBackedTurn(
     let chunkSeq = 0;
     const emitChunk = (speakable: string) => {
       if (!speakable || controller.signal.aborted || host.getActiveTurn() !== turn) return;
+      turn.ttsTrace ??= startCascadedTtsTrace(host.tracer, turnParent, {
+        channel: target.channel,
+        stage: target.stage,
+        model: target.model,
+        voiceId: target.voiceId,
+      });
       const chunkId = `chunk_${chunkSeq++}`;
       turn.ledger.addChunk(chunkId, speakable);
       turn.spokenText += speakable;
@@ -394,6 +424,9 @@ export async function executeLlmBackedTurn(
       vault: host.vault,
       tools: host.getTools(),
       signal: controller.signal,
+      tracer: host.tracer,
+      traceContext: turnParent,
+      onToolTraceContext: host.setToolTraceContext,
       redactSecrets: host.redactSecrets,
       onTextDelta: (delta) => {
         if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) return;
@@ -424,9 +457,15 @@ export async function executeLlmBackedTurn(
     if (!turn.spokenText) host.onTurnDrainedReady();
   } catch (error) {
     clearTurnThinkingCue(turn);
-    if (host.isDisposed() || host.getActiveTurn() !== turn || isAbortError(error, controller.signal)) return;
+    if (host.isDisposed() || host.getActiveTurn() !== turn || isAbortError(error, controller.signal)) {
+      settleTurnTraces(turn, { kind: "interrupted", reason: "aborted" });
+      return;
+    }
+    const stage = error instanceof CascadedStageError ? error.stage : "llm.stream";
+    const msg = error instanceof Error ? error.message : String(error);
+    settleTurnTraces(turn, { kind: "error", stage, message: msg });
     host.setActiveTurn(undefined);
     host.resolveNotice(notice, { completed: false, interruptedReason: "turn_failed" });
-    host.failWithCause(error instanceof CascadedStageError ? error.stage : "llm.stream", error);
+    host.failWithCause(stage, error);
   }
 }

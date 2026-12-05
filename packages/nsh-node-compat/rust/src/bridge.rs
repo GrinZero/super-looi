@@ -168,7 +168,18 @@ impl Bridge {
                 }
                 Ok(Value::Null)
             }
-            "shell" => shell_bridge::execute(&self.fs, &v),
+            "shell" => {
+                let start = std::time::Instant::now();
+                shell_bridge::execute(&self.fs, &v).map(|mut result| {
+                    result["timings"] = crate::shell_runner::ShellTimings {
+                        engine: "sandbox",
+                        exec_ms: start.elapsed().as_millis() as u64,
+                        ..Default::default()
+                    }
+                    .value();
+                    result
+                })
+            }
             "crc32" => {
                 let data: Vec<u8> =
                     serde_json::from_value(v["data"].clone()).map_err(|e| e.to_string())?;
@@ -260,6 +271,7 @@ impl Bridge {
                                 .and_then(|request| runner.run(request, output.clone()))
                                 .map(|outcome| outcome.value())
                         } else {
+                            let start = std::time::Instant::now();
                             shell_bridge::execute_cancelable(&fs, &v, token).map(|mut result| {
                                 use crate::shell_runner::ShellStream;
                                 for (key, stream) in [
@@ -271,6 +283,12 @@ impl Bridge {
                                     }
                                     result[key] = json!("");
                                 }
+                                result["timings"] = crate::shell_runner::ShellTimings {
+                                    engine: "sandbox",
+                                    exec_ms: start.elapsed().as_millis() as u64,
+                                    ..Default::default()
+                                }
+                                .value();
                                 result
                             })
                         };
@@ -378,6 +396,7 @@ mod tests {
                     status: 124,
                     timed_out: true,
                     cancelled: false,
+                    timings: None,
                 })
             }
         }

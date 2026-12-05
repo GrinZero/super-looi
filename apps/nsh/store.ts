@@ -9,6 +9,8 @@ import { HomePowerState } from "./runtime/home-power-state";
 import { bindLocale, resolveLocale, t, translateMessage, type LanguagePreference } from "./i18n";
 import { voiceProviderLabel } from "./ui/doubao-voices";
 import { clearDynamicFaceRecipe, registerDynamicFaceRecipe } from "./ui/face-recipes";
+import { decisionProviders } from "./runtime/decision-catalog";
+import { redactSecret } from "./runtime/openai-setup";
 import type { PluginViewContext } from "./ui/plugins/ui-contracts";
 import {
   cleanup,
@@ -44,6 +46,8 @@ import {
   VoiceRuntime,
   VoiceTaskCoordinator,
   MiotLoginFlow,
+  verifyOpenAiApiKey,
+  type OpenAiKeyVerificationFailure,
   type VoiceState,
   type VoiceConfigurationSnapshot,
   type CascadedModelId,
@@ -2272,6 +2276,113 @@ export function createAppStore() {
       decisionSettings.set(runtime.decision.save(input));
       notify("@looi:runtimeModelSettingsSavedAndApplied");
     },
+    async configureOpenAiProApiServices(input: {
+      apiKey: string;
+      enableVoice: boolean;
+      enableDecision: boolean;
+    }): Promise<
+      | { ok: true; enabledVoice: boolean; enabledDecision: boolean }
+      | { ok: false; failure: OpenAiKeyVerificationFailure }
+    > {
+      if (!runtime) {
+        return {
+          ok: false,
+          failure: {
+            stage: "openai.key.validate",
+            code: "ERR_RUNTIME_NOT_READY",
+            reason: "@looi:runtimeLocalStorageIsNotReady",
+          },
+        };
+      }
+      if (!input.enableVoice && !input.enableDecision) {
+        return {
+          ok: false,
+          failure: {
+            stage: "openai.key.validate",
+            code: "ERR_NO_TARGET_SELECTED",
+            reason: "@looi:openAiGuideSelectAtLeastOne",
+          },
+        };
+      }
+      if (input.enableVoice && !voice) {
+        return {
+          ok: false,
+          failure: {
+            stage: "openai.key.validate",
+            code: "ERR_VOICE_NOT_READY",
+            reason: "@looi:runtimeVoiceIsNotReady",
+          },
+        };
+      }
+      const trimmedKey = input.apiKey.trim();
+      const verified = await verifyOpenAiApiKey(trimmedKey);
+      if (!verified.ok) return verified;
+
+      // Never overwrite vault("model").credentials.openai so Step 1's ChatGPT OAuth stays intact.
+      const persistenceFailure = (
+        stage: "openai.key.save_voice" | "openai.key.save_decision",
+        fallbackCode: string,
+        error: unknown,
+      ): { ok: false; failure: OpenAiKeyVerificationFailure } => {
+        const record = error && typeof error === "object" ? (error as { code?: unknown; cause?: unknown }) : undefined;
+        const causeCode =
+          record?.cause && typeof record.cause === "object"
+            ? (record.cause as { code?: unknown }).code
+            : undefined;
+        const rawCode = causeCode ?? record?.code;
+        const code =
+          typeof rawCode === "string" || typeof rawCode === "number"
+            ? rawCode
+            : fallbackCode;
+        const rawReason = error instanceof Error ? error.message : String(error);
+        return {
+          ok: false,
+          failure: {
+            stage,
+            code,
+            reason: redactSecret(rawReason, trimmedKey),
+          },
+        };
+      };
+
+      if (input.enableVoice && voice) {
+        try {
+          voice.selectProvider("openai");
+          voice.configure(trimmedKey);
+          syncVoiceConfig(voice.configuration());
+          voiceState.set(voice.snapshot());
+        } catch (error) {
+          return persistenceFailure("openai.key.save_voice", "ERR_VOICE_SAVE", error);
+        }
+      }
+      if (input.enableDecision) {
+        try {
+          decisionSettings.set(
+            runtime.decision.save({
+              provider: "openai",
+              protocol: "openai",
+              endpoint: decisionProviders.openai.endpoint,
+              model: decisionProviders.openai.model,
+              apiKey: trimmedKey,
+            }),
+          );
+        } catch (error) {
+          return persistenceFailure("openai.key.save_decision", "ERR_DECISION_SAVE", error);
+        }
+      }
+      notify(
+        input.enableVoice && input.enableDecision
+          ? "@looi:openAiGuideServicesEnabledToast"
+          : input.enableVoice
+            ? "@looi:openAiGuideVoiceEnabledToast"
+            : "@looi:openAiGuideDecisionEnabledToast",
+      );
+      return {
+        ok: true,
+        enabledVoice: input.enableVoice,
+        enabledDecision: input.enableDecision,
+      };
+    },
     llm: () => localizedLlm(),
     oauth: () => ({ ...oauthFlow(), instructions: translateMessage(oauthFlow().instructions), error: translateMessage(oauthFlow().error) }),
     isProviderModelsRefreshing: (providerId: string) => (modelRefreshCounts()[providerId] ?? 0) > 0,
@@ -2292,6 +2403,7 @@ export function createAppStore() {
       if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
       const snap = await runtime.agent.models.saveApiKey(input, action());
       llmSnapshot.set(snap);
+      decisionSettings.set(runtime.decision.snapshot());
       const refreshedVoice = voice?.refreshCredentials(canAutoStandby(), input.providerId);
       if (refreshedVoice) syncVoiceConfig(refreshedVoice);
       else {
@@ -2332,6 +2444,7 @@ export function createAppStore() {
           action(),
         );
         llmSnapshot.set(snap);
+        decisionSettings.set(runtime.decision.snapshot());
         const refreshedVoice = voice?.refreshCredentials(canAutoStandby(), providerId);
         if (refreshedVoice) syncVoiceConfig(refreshedVoice);
         else {

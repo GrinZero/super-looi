@@ -30,6 +30,7 @@ export function ManagementShell(props: {
   );
   const scheduleCreateRuleNonce = signal(0);
   const scheduleAddQuietNonce = signal(0);
+  const openAiGuideOpen = signal(false);
 
   // Sync homeModeTab only when configured home mode transitions
   let lastSyncedHomeMode = "";
@@ -212,6 +213,17 @@ export function ManagementShell(props: {
               onChange={(space) => props.store.openSpace(space)}
             />
           </Scroll>
+          <If when={!allModelsConfigured()}>
+            <Button
+              testID="open-openai-guide-btn"
+              onPress={() => openAiGuideOpen.set(true)}
+              class="min-h-11 px-3 rounded-full border border-border bg-muted flex-row items-center justify-center shrink-0 hover:bg-accent transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+            >
+              <Text class="text-foreground text-xs font-medium" style={{ numberOfLines: 1 }}>
+                {t("openAiGuideTrigger")}
+              </Text>
+            </Button>
+          </If>
           <If when={wide() && Boolean(activeModelSummary())}>
             <View class="min-w-0 shrink">
               <ModelStatusBadge tone="verified" label={activeModelSummary()} />
@@ -405,7 +417,12 @@ export function ManagementShell(props: {
   const renderActiveWorkspace = () => (
     <View class="flex-1 min-h-0">
       <RetainedPage active={props.store.activeSpace() === "models"}>
-        <ModelsSpaceView store={props.store} rightInset={rightInset} />
+        <ModelsSpaceView
+          store={props.store}
+          rightInset={rightInset}
+          showOpenAiGuide={() => !allModelsConfigured()}
+          onOpenOpenAiGuide={() => openAiGuideOpen.set(true)}
+        />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "decisions"}>
         <DecisionModelSettings store={props.store} rightInset={rightInset} />
@@ -449,6 +466,7 @@ export function ManagementShell(props: {
   );
 
   return (
+    <>
     <If
       when={wide()}
       else={
@@ -638,5 +656,11 @@ export function ManagementShell(props: {
         </View>
       </View>
     </If>
+    <OpenAiSetupGuide
+      open={() => openAiGuideOpen()}
+      onClose={() => openAiGuideOpen.set(false)}
+      store={props.store}
+    />
+    </>
   );
 }

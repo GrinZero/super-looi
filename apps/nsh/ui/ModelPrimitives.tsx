@@ -1,6 +1,22 @@
-import { safeAreaInsets, Scroll, Text, View, windowSize, type JSX } from "nsh";
+import { Clipboard, safeAreaInsets, Scroll, Text, View, windowSize, type JSX } from "nsh";
 import { Button, Tab, Tabs } from "nsh/base";
 import { t } from "../i18n";
+import { nativeErrorReason, uiMessage } from "../runtime/messages";
+
+/** Reads a trimmed non-empty secret from the clipboard and notifies on empty or native error. */
+export async function readClipboardSecret(
+  notify: (message: string) => void,
+): Promise<string | undefined> {
+  try {
+    const text = (await Clipboard.readText()).trim();
+    if (text) return text;
+    notify(uiMessage("voiceClipboardEmpty"));
+    return undefined;
+  } catch (error) {
+    notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
+    return undefined;
+  }
+}
 
 export interface ModelSegmentItem<T extends string = string> {
   value: T;

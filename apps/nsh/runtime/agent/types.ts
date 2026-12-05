@@ -13,7 +13,7 @@ import type {
   LlmBrandId,
 } from "@super-looi/runtime/agent/llm-providers";
 import type { SqliteRuntimeStore } from "@super-looi/runtime/storage";
-import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
+import type { LangfuseTracer, TraceContext, TraceContextLike } from "@super-looi/runtime/telemetry";
 import type { UiActionGuard, Vault } from "../vault.js";
 
 export interface ModelConfiguration {
@@ -91,6 +91,8 @@ export interface AgentTaskToolContext {
   commandTimeoutMs: number;
   scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
   isForegroundTask: boolean;
+  traceContext?: TraceContext;
+  getToolTraceContext?: (toolCallId: string) => TraceContext | undefined;
 }
 
 export interface AgentRunInputOptions {
@@ -129,6 +131,7 @@ export interface PluginBackgroundTaskOptions {
     readonly mimeType: string;
   }>;
   readonly signal?: AbortSignal;
+  readonly traceContext?: TraceContextLike;
 }
 
 export interface PluginBackgroundTaskResult {
@@ -151,6 +154,7 @@ export interface PluginLlmCompleteRequest {
   readonly maxTokens?: number;
   readonly signal?: AbortSignal;
   readonly traceName?: string;
+  readonly traceContext?: TraceContextLike;
 }
 
 export interface AgentRuntimeOptions {

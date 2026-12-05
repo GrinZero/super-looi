@@ -12,12 +12,20 @@ interface Options {
   stdio?: unknown;
   detached?: boolean;
 }
+export interface ShellTimings {
+  engine: "proot" | "ish" | "sandbox";
+  installMs?: number;
+  bootMs?: number;
+  execMs: number;
+  cleanupMs?: number;
+}
 export interface ShellResult {
   status: number;
   stdout: string;
   stderr: string;
   timedOut?: boolean;
   cancelled?: boolean;
+  timings?: ShellTimings;
 }
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 let nextPid = 100;
@@ -97,6 +105,7 @@ export function spawn(
     killed: false,
     timedOut: false,
     cleanupUnconfirmed: false,
+    shellTimings: undefined as ShellTimings | undefined,
     kill(_signal?: string | number) {
       if (settled) return false;
       child.killed = true;
@@ -149,6 +158,7 @@ export function spawn(
       child.stderr.push(null);
       const cancelled = child.killed || result?.cancelled || response.error?.startsWith("ABORT_ERR");
       child.timedOut = result?.timedOut ?? false;
+      child.shellTimings = result?.timings;
       child.exitCode = cancelled ? null : result!.status;
       settled = true;
       child.emit("exit", child.exitCode, cancelled ? "SIGTERM" : null);

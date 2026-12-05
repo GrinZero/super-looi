@@ -149,6 +149,28 @@ assert(Boolean(tracedTask.trace));
 const localTrace = storage.traceObservations(tracedTask.trace!.traceId);
 assert(localTrace.some(node => node.name === "agent.context"));
 assert(localTrace.some(node => node.name === "llm.chat" && node.endedAt !== undefined));
+assert(
+  localTrace.some(node => node.name === "linux_shell.exec" && node.attributes["linux_shell.engine"] === "sandbox" && node.endedAt !== undefined),
+  "QuickJS bash tool records linux_shell.exec from native sandbox shellTimings",
+);
+
+// Verify OTel v3 SDK tracer & historical startTimeMs inside QuickJS with performance.timeOrigin polyfill.
+const otelObs: any[] = [];
+const qjsTracer = createLangfuseTracer({
+  registerGlobal: true,
+  onObservation: (obs) => otelObs.push(obs),
+});
+const qjsRoot = qjsTracer.start("qjs.root", "span");
+const qjsChild = qjsTracer.getTracer("qjs-ext").startSpan("qjs.ext.span");
+qjsChild.end();
+const histEnd = Date.now() - 1000;
+qjsTracer.recordSpan({ name: "qjs.hist", parent: qjsRoot.context, startTimeMs: histEnd - 250, endTimeMs: histEnd });
+qjsRoot.end();
+await qjsTracer.shutdown();
+const extRow = otelObs.find(o => o.name === "qjs.ext.span" && o.endedAt !== undefined);
+const histRow = otelObs.find(o => o.name === "qjs.hist" && o.endedAt !== undefined);
+assert(Boolean(extRow) && Number.isFinite(extRow.startedAt) && Number.isFinite(extRow.endedAt));
+assert(Boolean(histRow) && Math.abs((histRow.endedAt - histRow.startedAt) - 250) < 5);
 await localTracer.shutdown();
 equal(
   storage.tasks.load().find((task) => task.id === taskId)?.state,

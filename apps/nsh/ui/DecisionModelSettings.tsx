@@ -1,4 +1,4 @@
-import { Clipboard, effect, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
+import { effect, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
 import { t } from "../i18n";
 import {
   decisionProtocols,
@@ -7,7 +7,6 @@ import {
   type DecisionProtocol,
   type DecisionProviderId,
 } from "../runtime/decision-catalog";
-import { nativeErrorReason, uiMessage } from "../runtime/messages";
 import type { createAppStore } from "../store";
 import { ActionButton, ExternalLink, SelectField, TextField } from "./Controls";
 import {
@@ -15,6 +14,7 @@ import {
   ModelSourceItem,
   ModelSourceRail,
   ModelStatusBadge,
+  readClipboardSecret,
 } from "./ModelPrimitives";
 
 const CUSTOM_GATEWAY_IDS = ["openrouter", "vercel", "custom"] as const;
@@ -58,13 +58,8 @@ export function DecisionModelSettings(props: {
   };
 
   const pasteApiKey = async () => {
-    try {
-      const text = (await Clipboard.readText()).trim();
-      if (text) apiKey.set(text);
-      else props.store.notify(uiMessage("voiceClipboardEmpty"));
-    } catch (error) {
-      props.store.notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
-    }
+    const text = await readClipboardSecret(props.store.notify);
+    if (text) apiKey.set(text);
   };
 
   const save = () => {

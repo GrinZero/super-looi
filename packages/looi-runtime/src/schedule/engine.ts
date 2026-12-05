@@ -815,6 +815,7 @@ export class ScheduleEngine {
         runner: this.options.precheckRunner,
         redactSecrets: this.options.redactSecrets,
         signal: input.signal,
+        tracer: this.options.tracer,
       });
     }
 
@@ -870,6 +871,7 @@ export class ScheduleEngine {
         runner: this.options.precheckRunner,
         redactSecrets: this.options.redactSecrets,
         signal: input.signal,
+        tracer: this.options.tracer,
       });
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
@@ -1454,6 +1456,7 @@ export class ScheduleEngine {
       runner: this.options.precheckRunner,
       redactSecrets: this.options.redactSecrets,
       signal: abortController.signal,
+      tracer: this.options.tracer,
     });
     this.activePrecheck = { ruleId: rule.id, abortController, promise };
 

@@ -118,6 +118,7 @@ export class VoiceRuntime {
         baseDir: options.cascadedModelsDir.trim(),
         audio: options.audio,
         redactSecrets: options.redactSecrets,
+        tracer: options.tracer,
       });
     }
     const initialProvider =

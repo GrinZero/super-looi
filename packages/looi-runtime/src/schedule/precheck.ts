@@ -11,6 +11,8 @@ import {
   resolvePrecheckEntryPath,
   resolvePrecheckRuntime,
 } from "./manifest-store.js";
+import type { LangfuseTracer, TraceContext } from "../telemetry/langfuse.js";
+import { injectShellTraceEnv, recordShellTimings, type ShellPhaseTimings } from "../telemetry/shell-trace.js";
 import type {
   ScheduleFailure,
   SchedulePrecheck,
@@ -31,6 +33,7 @@ export interface SchedulePrecheckCommandResult {
   stderr: string;
   timedOut: boolean;
   spawnError?: { code?: string | number; message: string };
+  shellTimings?: ShellPhaseTimings;
 }
 
 export type SchedulePrecheckRunner = (input: {
@@ -193,13 +196,14 @@ export const defaultPrecheckRunner: SchedulePrecheckRunner = async (input) => {
     });
 
     child.once("close", (code, signal) => {
-      const childTimedOut = Boolean((child as unknown as { timedOut?: boolean }).timedOut);
+      const childState = child as unknown as { timedOut?: boolean; shellTimings?: ShellPhaseTimings };
       finish({
         exitCode: code,
         signal: signal ? String(signal) : null,
         stdout: utf8Tail(stdout + decoders.stdout.end(), PRECHECK_STDOUT_TAIL_BYTES),
         stderr: utf8Tail(stderr + decoders.stderr.end(), PRECHECK_STDERR_TAIL_BYTES),
-        timedOut: timedOut || childTimedOut,
+        timedOut: timedOut || Boolean(childState.timedOut),
+        ...(childState.shellTimings ? { shellTimings: childState.shellTimings } : {}),
       });
     });
   });
@@ -271,9 +275,34 @@ export async function runSchedulePrecheck(input: {
   runner?: SchedulePrecheckRunner;
   redactSecrets?: (text: string) => string;
   signal?: AbortSignal;
+  tracer?: LangfuseTracer;
+  traceContext?: TraceContext;
 }): Promise<SchedulePrecheckResult> {
   const startMs = Date.now();
   const redact = input.redactSecrets ?? ((text: string) => text);
+  const span = input.tracer?.start(
+    "schedule.precheck",
+    "span",
+    input.traceContext ?? { traceId: "", traceName: "schedule.precheck" },
+    {
+      "langfuse.observation.input": { ruleId: input.ruleId, title: input.title, entry: input.precheck.entry, triggerReason: input.triggerReason, dryRun: input.dryRun },
+      "langfuse.observation.metadata.ruleId": input.ruleId,
+      "langfuse.observation.metadata.triggerReason": input.triggerReason,
+      "langfuse.observation.metadata.dryRun": input.dryRun,
+    },
+    startMs,
+  );
+  const finishError = (entry: string, runtime: SchedulePrecheckRuntime, failure: ScheduleFailure): SchedulePrecheckResult => {
+    const endMs = Date.now();
+    span?.end({
+      "langfuse.observation.level": "ERROR",
+      "langfuse.observation.status_message": failure.reason,
+      "langfuse.observation.metadata.failureStage": failure.stage,
+      "langfuse.observation.metadata.errorCode": failure.code,
+      "langfuse.observation.output": { outcome: "error", failure },
+    }, endMs);
+    return { outcome: "error", entry, runtime, durationMs: Math.max(0, endMs - startMs), error: failure };
+  };
 
   let normalized: SchedulePrecheck;
   let runtime: SchedulePrecheckRuntime;
@@ -285,145 +314,90 @@ export async function runSchedulePrecheck(input: {
   } catch (error) {
     const fallbackRuntime = input.precheck.runtime ?? "python3";
     const errObj = error as { stage?: string; code?: string | number; reason?: string; message?: string };
-    return {
-      outcome: "error",
-      entry: input.precheck.entry,
-      runtime: fallbackRuntime,
-      durationMs: Date.now() - startMs,
-      error: {
-        stage: errObj.stage ?? "schedule.precheck.validate",
-        code: errObj.code ?? "ERR_INVALID_PRECHECK",
-        reason: redact(errObj.reason ?? errObj.message ?? String(error)),
-      },
-    };
+    return finishError(input.precheck.entry, fallbackRuntime, {
+      stage: errObj.stage ?? "schedule.precheck.validate",
+      code: errObj.code ?? "ERR_INVALID_PRECHECK",
+      reason: redact(errObj.reason ?? errObj.message ?? String(error)),
+    });
   }
 
   try {
     const stat = statSync(entryPath);
-    if (!stat.isFile()) {
-      throw new Error("Entry is not a regular file");
-    }
+    if (!stat.isFile()) throw new Error("Entry is not a regular file");
   } catch (error) {
-    return {
-      outcome: "error",
-      entry: normalized.entry,
-      runtime,
-      durationMs: Date.now() - startMs,
-      error: {
-        stage: "schedule.precheck.missing",
-        code: "ERR_PRECHECK_SCRIPT_MISSING",
-        reason: redact(
-          `Precheck script "${normalized.entry}" not found at ${entryPath}: ${error instanceof Error ? error.message : String(error)}`,
-        ),
-      },
-    };
+    return finishError(normalized.entry, runtime, {
+      stage: "schedule.precheck.missing",
+      code: "ERR_PRECHECK_SCRIPT_MISSING",
+      reason: redact(`Precheck script "${normalized.entry}" not found at ${entryPath}: ${error instanceof Error ? error.message : String(error)}`),
+    });
   }
 
   const resolvedRuleDir = realpathSync(input.ruleDir);
   const resolvedEntryPath = path.resolve(resolvedRuleDir, normalized.entry);
   const timeoutMs = (normalized.timeoutSeconds ?? DEFAULT_PRECHECK_TIMEOUT_SECONDS) * 1000;
-  const env: Record<string, string> = {
+  const baseEnv: Record<string, string> = {
     LOOI_SCHEDULE_DIR: resolvedRuleDir,
     LOOI_SCHEDULE_STATE_FILE: path.join(resolvedRuleDir, RULE_STATE_FILENAME),
     LOOI_PRECHECK_META: JSON.stringify({
-      ruleId: input.ruleId,
-      title: input.title,
-      now: input.now.toISOString(),
-      triggerReason: input.triggerReason,
-      dryRun: input.dryRun,
-      lastCheckedAt: input.lastCheckedAt ?? null,
-      lastTriggeredAt: input.lastTriggeredAt ?? null,
+      ruleId: input.ruleId, title: input.title, now: input.now.toISOString(),
+      triggerReason: input.triggerReason, dryRun: input.dryRun,
+      lastCheckedAt: input.lastCheckedAt ?? null, lastTriggeredAt: input.lastTriggeredAt ?? null,
     }),
   };
+  const env = (injectShellTraceEnv(baseEnv, input.tracer, span?.context) ?? baseEnv) as Record<string, string>;
 
   const runner = input.runner ?? defaultPrecheckRunner;
-  const cmdResult = await runner({
-    runtime,
-    entryPath: resolvedEntryPath,
-    cwd: resolvedRuleDir,
-    env,
-    timeoutMs,
-    signal: input.signal,
-  });
-  const durationMs = Math.max(0, Date.now() - startMs);
+  const cmdResult = await runner({ runtime, entryPath: resolvedEntryPath, cwd: resolvedRuleDir, env, timeoutMs, signal: input.signal });
+  const finishedAt = Date.now();
+  const durationMs = Math.max(0, finishedAt - startMs);
+  recordShellTimings(input.tracer, span?.context, cmdResult.shellTimings, finishedAt);
 
   if (cmdResult.spawnError) {
-    return {
-      outcome: "error",
-      entry: normalized.entry,
-      runtime,
-      durationMs,
-      error: {
-        stage: "schedule.precheck.spawn",
-        code: cmdResult.spawnError.code ?? "ERR_PRECHECK_SPAWN_FAILED",
-        reason: redact(cmdResult.spawnError.message),
-      },
-    };
+    return finishError(normalized.entry, runtime, {
+      stage: "schedule.precheck.spawn",
+      code: cmdResult.spawnError.code ?? "ERR_PRECHECK_SPAWN_FAILED",
+      reason: redact(cmdResult.spawnError.message),
+    });
   }
-
   if (cmdResult.timedOut) {
     const detail = (cmdResult.stderr || cmdResult.stdout).trim();
-    return {
-      outcome: "error",
-      entry: normalized.entry,
-      runtime,
-      durationMs,
-      error: {
-        stage: "schedule.precheck.timeout",
-        code: "ERR_PRECHECK_TIMEOUT",
-        reason: redact(
-          `Precheck "${normalized.entry}" timed out after ${Math.round(timeoutMs / 1000)}s${detail ? `: ${utf8Tail(detail, 500)}` : ""}`,
-        ),
-      },
-    };
+    return finishError(normalized.entry, runtime, {
+      stage: "schedule.precheck.timeout",
+      code: "ERR_PRECHECK_TIMEOUT",
+      reason: redact(`Precheck "${normalized.entry}" timed out after ${Math.round(timeoutMs / 1000)}s${detail ? `: ${utf8Tail(detail, 500)}` : ""}`),
+    });
   }
-
   if (cmdResult.signal !== null || cmdResult.exitCode !== 0) {
-    const detail = (cmdResult.stderr.trim() || cmdResult.stdout.trim() || "non-zero exit");
-    return {
-      outcome: "error",
-      entry: normalized.entry,
-      runtime,
-      durationMs,
-      error: {
-        stage: "schedule.precheck.exec",
-        code: cmdResult.signal ?? cmdResult.exitCode ?? "ERR_PRECHECK_FAILED",
-        reason: redact(utf8Tail(detail, 1200)),
-      },
-    };
+    const detail = cmdResult.stderr.trim() || cmdResult.stdout.trim() || "non-zero exit";
+    return finishError(normalized.entry, runtime, {
+      stage: "schedule.precheck.exec",
+      code: cmdResult.signal ?? cmdResult.exitCode ?? "ERR_PRECHECK_FAILED",
+      reason: redact(utf8Tail(detail, 1200)),
+    });
   }
 
   try {
     const parsed = parsePrecheckStdout(cmdResult.stdout);
+    const outcome = parsed.trigger ? "matched" : "unmatched";
+    span?.end({
+      "langfuse.observation.metadata.outcome": outcome,
+      "langfuse.observation.metadata.durationMs": durationMs,
+      "langfuse.observation.output": { outcome, ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}) },
+    }, finishedAt);
     if (parsed.trigger) {
       return {
-        outcome: "matched",
-        entry: normalized.entry,
-        runtime,
-        durationMs,
+        outcome: "matched", entry: normalized.entry, runtime, durationMs,
         ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
         ...(parsed.context !== undefined ? { context: parsed.context } : {}),
       };
     }
-    return {
-      outcome: "unmatched",
-      entry: normalized.entry,
-      runtime,
-      durationMs,
-      ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
-    };
+    return { outcome: "unmatched", entry: normalized.entry, runtime, durationMs, ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}) };
   } catch (error) {
-    return {
-      outcome: "error",
-      entry: normalized.entry,
-      runtime,
-      durationMs,
-      error: {
-        stage: "schedule.precheck.parse",
-        code: "ERR_PRECHECK_INVALID_OUTPUT",
-        reason: redact(error instanceof Error ? error.message : String(error)),
-      },
-    };
+    return finishError(normalized.entry, runtime, {
+      stage: "schedule.precheck.parse",
+      code: "ERR_PRECHECK_INVALID_OUTPUT",
+      reason: redact(error instanceof Error ? error.message : String(error)),
+    });
   }
 }
 

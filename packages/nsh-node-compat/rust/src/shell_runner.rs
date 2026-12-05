@@ -62,14 +62,41 @@ impl ShellStream {
 /// A sink accepts complete UTF-8 strings. Native pipe readers use Utf8Output.
 pub type ShellOutput = Arc<dyn Fn(ShellStream, String) + Send + Sync>;
 
+#[derive(Debug, Clone, Default)]
+pub struct ShellTimings {
+    pub engine: &'static str,
+    pub install_ms: u64,
+    pub boot_ms: u64,
+    pub exec_ms: u64,
+    pub cleanup_ms: u64,
+}
+
+impl ShellTimings {
+    pub(crate) fn value(&self) -> Value {
+        json!({
+            "engine": self.engine,
+            "installMs": self.install_ms,
+            "bootMs": self.boot_ms,
+            "execMs": self.exec_ms,
+            "cleanupMs": self.cleanup_ms,
+        })
+    }
+}
+
 pub struct ShellOutcome {
     pub status: i32,
     pub timed_out: bool,
     pub cancelled: bool,
+    pub timings: Option<ShellTimings>,
 }
 impl ShellOutcome {
     pub(crate) fn value(self) -> Value {
-        json!({"status":self.status,"timedOut":self.timed_out,"cancelled":self.cancelled})
+        let mut obj =
+            json!({"status":self.status,"timedOut":self.timed_out,"cancelled":self.cancelled});
+        if let Some(timings) = self.timings {
+            obj["timings"] = timings.value();
+        }
+        obj
     }
 }
 

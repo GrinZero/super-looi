@@ -1,6 +1,6 @@
 # 米家摄像头原生接入：实时预览与 Agent 取帧
 
-设计日期：2026-11-10。用户确认首版同时支持实时预览与 Agent 按需取帧。本文给出拟实施的接口与决策；当前完成的是 [三台设备的 Mac 协议实测](../xiaomi-camera-community-verification.md)，手机代码尚未改动。
+设计日期：2026-11-10。用户确认首版同时支持实时预览与 Agent 按需取帧。本文给出拟实施的接口与决策（三台设备的 Mac 协议实测结果已并入 `apps/nsh/src/camera/` 原生 Rust 协议实现）。
 
 ## 推荐方案
 
@@ -41,7 +41,7 @@ flowchart LR
 
 源码依据：[HomeRuntime](../../apps/nsh/runtime/home.ts)、[store](../../apps/nsh/store.ts)、[详情监控卡](../../apps/nsh/ui/HomeSpaceView.tsx)、[家居工具](../../apps/nsh/runtime/tools/home-tools.ts)、[原生注册](../../apps/nsh/src/lib.rs)、[凭据库](../../apps/nsh/src/credentials.rs)。
 
-现有 `Video` 的 iOS 后端为 URL 驱动的 AVPlayer，Android 为 MediaPlayer；两端都没有编码帧入口。原生组件、显示层与 Android 注册顺序的固定源码证据见 [原生媒体研究](../xiaomi-camera-mobile-native-research.md)。
+现有 `Video` 的 iOS 后端为 URL 驱动的 AVPlayer，Android 为 MediaPlayer；两端都没有编码帧入口。原生媒体组件与会话实现位于 `apps/nsh/src/camera/`。
 
 ## 模块职责与协议移植选择
 
@@ -163,7 +163,7 @@ interface NativeCameraHost {
 
 这条路径的成本是一个 EGL/OES shader 和离屏／窗口目标的适配；收益是预览期间不逐帧搬运 YUV 到 CPU，同时 Agent 在未打开详情时也能取图。Rust→Java 首版可复制编码包，按需 readback；不先加入共享内存和逐帧 JS 通道。需要在同一媒体线程处理纹理矩阵、时间戳和读回方向，确保预览与 JPEG 的颜色和方向一致。
 
-无 Surface 的 MediaCodec/getOutputImage、ImageReader Surface 与这条路线的具体成本和 AOSP CTS 依据，见 [原生媒体研究](../xiaomi-camera-mobile-native-research.md)。
+无 Surface 的 MediaCodec/getOutputImage、ImageReader Surface 的具体取舍已体现在 `apps/nsh/src/camera/media_android.rs` 原生解码实现中。
 
 ### 编码包与时间轴
 
@@ -181,7 +181,7 @@ interface NativeCameraHost {
 - iOS 本地网络访问需要 NSLocalNetworkUsageDescription，通过 `native/plugins.json` 和现有签名前插件写入。CS2 使用云发现 IP 的 UDP 单播／TCP，无需为此新增 Bonjour 浏览。
 - 固定 NSH Android target SDK 为 35，已声明 INTERNET；按当前目标不新增 ACCESS_LOCAL_NETWORK。系统文档明确该权限只应在目标 SDK 37+ 请求。
 
-源码与平台依据：[原生注册研究](../xiaomi-camera-mobile-native-research.md)、[现有插件](../../apps/nsh/scripts/native-plugins.mjs)、[Apple 局域网访问范围](https://developer.apple.com/forums/thread/663874)、[Android 本地网络权限](https://developer.android.com/privacy-and-security/local-network-permission)。源代码放在 App 自有 Rust／Java 和插件目录，生成的 `.nsh` 宿主作为构建产物。
+源码与平台依据：[现有插件](../../apps/nsh/scripts/native-plugins.mjs)、[Apple 局域网访问范围](https://developer.apple.com/forums/thread/663874)、[Android 本地网络权限](https://developer.android.com/privacy-and-security/local-network-permission)。源代码放在 App 自有 Rust／Java 和插件目录，生成的 `.nsh` 宿主作为构建产物。
 
 ## Agent 工具接线
 
@@ -205,7 +205,7 @@ return {
 
 仓库 `vision/provider.ts` 不是当前 NSH Pi 家居工具链，且含未配置时返回模拟识别结果的路径；本接入直接使用 Pi 图片内容，不增加第二套 VLM 配置。现有 SessionTranscriptStore 会保存工具图像内容，沿用其会话语义即可；Langfuse 的工具输出和 LLM 输入当前会记录整段内容，需要在两处观测转换中把图片数据替换成尺寸／类型／字节数元数据，避免重复导出大段 base64，不改变发送给模型的内容。
 
-本地依据：[家居工具](../../apps/nsh/runtime/tools/home-tools.ts)、[模型执行入口](../../packages/looi-runtime/src/agent/core/pi-task-runner.ts)、[模型 metadata](../../packages/looi-runtime/src/agent/llm-providers.ts)、[既有视觉实现](../../packages/looi-runtime/src/vision/provider.ts)、[工具观测](../../packages/looi-runtime/src/agent/core/pi-task-runner.ts)、[LLM 观测](../../packages/looi-runtime/src/telemetry/llm-observer.ts)。Pi 类型与图片转换依据为已安装 1.5.0 的 `pi-agent-core/dist/types.d.ts`、`pi-ai/dist/types.d.ts` 和 `pi-ai/dist/api/openai-responses-shared.js`。
+本地依据：[家居工具](../../apps/nsh/runtime/tools/home-tools.ts)、[模型执行入口](../../packages/looi-runtime/src/agent/core/pi-task-runner.ts)、[模型 metadata](../../packages/looi-runtime/src/agent/llm-providers.ts)、[工具观测](../../packages/looi-runtime/src/agent/core/pi-task-runner.ts)、[LLM 观测](../../packages/looi-runtime/src/telemetry/llm-observer.ts)。Pi 类型与图片转换依据为已安装 1.5.0 的 `pi-agent-core/dist/types.d.ts`、`pi-ai/dist/types.d.ts` 和 `pi-ai/dist/api/openai-responses-shared.js`。
 
 ## 依赖与新增成本
 

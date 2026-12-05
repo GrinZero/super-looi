@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { PluginDistribution } from "../runtime/plugins/distribution.js";
+import { createLangfuseTracer, type TraceObservation } from "@super-looi/runtime/telemetry";
+import { createPluginTelemetryCapability } from "../runtime/plugins/telemetry.js";
+import { PluginHost } from "../runtime/plugins/host.js";
+import * as otelApi from "@opentelemetry/api";
+import { PluginDistribution, runtimeModules } from "../runtime/plugins/distribution.js";
 import { validateNshPkgManifest } from "../runtime/plugins/package-loader.js";
 import {
   HOST_PLUGIN_API_VERSION,
@@ -246,4 +250,88 @@ test("development refresh detects same-version edits only for installed plugins"
   assert.deepEqual(development.developmentUpdates(), []);
   development.remove(manifest.id);
   assert.deepEqual(development.developmentUpdates(), []);
+});
+
+test("PluginTelemetryCapability records spans, errors, headers, sub-spans and mounts onto PluginHost", async () => {
+  const observations: TraceObservation[] = [];
+  const tracer = createLangfuseTracer({
+    baseUrl: "https://langfuse.example.com",
+    publicKey: "pk",
+    secretKey: "sk-plugin-secret",
+    fetch: async () => new Response("", { status: 200 }),
+    onObservation: (obs) => observations.push(obs),
+  });
+
+  const db = new DatabaseSync(":memory:");
+  let receivedCtxTelemetry: ReturnType<typeof createPluginTelemetryCapability> | undefined;
+  const host = new PluginHost(
+    db,
+    [
+      {
+        manifest: {
+          id: "telemetry-probe",
+          version: "1.0.0",
+          minHostApiVersion: HOST_PLUGIN_API_VERSION,
+          category: "utilities",
+          icon: "package",
+          author: { name: "Test" },
+          permissions: [],
+          name: { "zh-CN": "遥测", "en-US": "Telemetry" },
+          summary: { "zh-CN": "测试", "en-US": "Test" },
+        },
+        initialState: () => ({}),
+        create(ctx) {
+          receivedCtxTelemetry = ctx.telemetry;
+          return { async start() {} };
+        },
+      },
+    ],
+    {
+      tracer,
+      activeTraceContext: () => ({ traceId: "1".repeat(32), parentSpanId: "2".repeat(16), traceName: "fg.task" }),
+    },
+  );
+  try {
+    assert.ok(receivedCtxTelemetry?.enabled);
+    assert.equal(receivedCtxTelemetry!.currentTraceContext()?.traceId, "1".repeat(32));
+    assert.equal(receivedCtxTelemetry!.currentTraceContext()?.spanId, "2".repeat(16));
+
+    await receivedCtxTelemetry!.withSpan("plugin.probe.ok", { input: { k: "v" } }, async (span) => {
+      span.setAttribute("probe.custom", 7);
+      const headers = receivedCtxTelemetry!.injectHeaders({}, span.context);
+      assert.match(headers.traceparent ?? "", /^00-1{32}-[0-9a-f]{16}-01$/);
+      receivedCtxTelemetry!.recordSubSpan({
+        name: "plugin.probe.sub",
+        parent: span.context,
+        startTimeMs: Date.now() - 30,
+        endTimeMs: Date.now() - 10,
+        attributes: { step: "child" },
+      });
+    });
+
+    await assert.rejects(
+      () =>
+        receivedCtxTelemetry!.withSpan("plugin.probe.fail", undefined, async () => {
+          throw Object.assign(new Error("boom sk-plugin-secret"), { stage: "probe.run", code: "ERR_BOOM" });
+        }),
+      /boom/,
+    );
+    await tracer.shutdown();
+
+    const okObs = observations.find((o) => o.name === "plugin.probe.ok" && o.endedAt !== undefined);
+    const subObs = observations.find((o) => o.name === "plugin.probe.sub" && o.endedAt !== undefined);
+    const failObs = observations.find((o) => o.name === "plugin.probe.fail" && o.endedAt !== undefined);
+    assert.ok(okObs && subObs && failObs);
+    assert.equal(okObs.attributes["looi.plugin.id"], "telemetry-probe");
+    assert.equal(okObs.attributes["probe.custom"], 7);
+    assert.equal(subObs.parentSpanId, okObs.spanId);
+    assert.equal(failObs.attributes["langfuse.observation.level"], "ERROR");
+    assert.equal(failObs.attributes["langfuse.observation.metadata.failureStage"], "probe.run");
+    assert.equal(failObs.attributes["langfuse.observation.metadata.errorCode"], "ERR_BOOM");
+    assert.doesNotMatch(String(failObs.attributes["langfuse.observation.status_message"]), /sk-plugin-secret/);
+    assert.equal(runtimeModules["@opentelemetry/api"], otelApi);
+  } finally {
+    await host.close();
+    db.close();
+  }
 });

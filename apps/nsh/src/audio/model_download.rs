@@ -156,6 +156,8 @@ impl ModelDownloadManager {
                         downloaded_bytes: 0,
                         total_bytes,
                         current_file,
+                        download_ms: None,
+                        verify_ms: None,
                         error: None,
                     },
                     final_dir: Some(final_dir),

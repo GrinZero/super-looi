@@ -1,5 +1,6 @@
 import type { Vault } from "../vault.js";
 import { MOSS_DEFAULT_VOICE_ID } from "../../voice-defaults.js";
+import { readModelVaultApiKey } from "../openai-setup.js";
 
 export type CascadedAsrMode = "local" | "cloud";
 export type CascadedTtsSource = "auto" | "mimo" | "minimax" | "openai" | "custom" | "system";
@@ -389,13 +390,7 @@ export class VoiceCredentialStore {
   }
 
   private resolveModelVaultKey(providerId: string): string {
-    try {
-      const model = JSON.parse(this.vault.get("model") || "{}");
-      const credential = model.credentials?.[providerId];
-      return credential?.type === "api_key" && typeof credential.key === "string" ? credential.key : "";
-    } catch {
-      return "";
-    }
+    return readModelVaultApiKey(this.vault, providerId);
   }
 
   private isCascadedReady(isLocalAsrReady = false): boolean {

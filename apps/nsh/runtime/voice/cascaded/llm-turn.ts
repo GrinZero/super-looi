@@ -3,7 +3,8 @@ import {
   VaultCredentialStore,
   createLooiModelsRegistry,
 } from "@super-looi/runtime/agent/llm-providers";
-import type { VoiceConversationMessage } from "@super-looi/runtime/telemetry";
+import type { LangfuseTracer, TraceContext, VoiceConversationMessage } from "@super-looi/runtime/telemetry";
+import { cascadedLlmGenerationAttributes } from "./trace.js";
 import type { LlmModelManager } from "../../agent/models.js";
 import type { Vault } from "../../vault.js";
 import type { CascadedLlmOverride } from "../credentials.js";
@@ -41,6 +42,9 @@ export interface RunCascadedLlmTurnOptions {
   readonly signal: AbortSignal;
   readonly deferToolCallsUntil?: Promise<"proceed" | "abort">;
   readonly maxTokens?: number;
+  readonly tracer?: LangfuseTracer;
+  readonly traceContext?: TraceContext;
+  readonly onToolTraceContext?: (callId: string, context: TraceContext | undefined) => void;
   readonly redactSecrets?: (text: string) => string;
   readonly onTextDelta: (delta: string) => void;
   readonly onToolStart?: (toolName: string) => void;
@@ -139,50 +143,28 @@ function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
 } {
   const manager = options.llmModelManager;
   const store = manager?.store ?? new VaultCredentialStore(options.vault);
-  const registry =
-    options.modelsRegistry ??
-    manager?.registry ??
-    createLooiModelsRegistry(store);
+  const registry = options.modelsRegistry ?? manager?.registry ?? createLooiModelsRegistry(store);
   const envelope = store.readEnvelope();
   const selection = options.llmOverride ?? envelope.active;
 
   if (!selection?.providerId || !selection?.modelId) {
-    throw new CascadedStageError(
-      "llm.stream",
-      "No active LLM model or cascaded LLM override is configured",
-      { code: "ERR_LLM_UNCONFIGURED" },
-    );
+    throw new CascadedStageError("llm.stream", "No active LLM model or cascaded LLM override is configured", { code: "ERR_LLM_UNCONFIGURED" });
   }
 
   let model = registry.getModel(selection.providerId, selection.modelId);
   if (!model) {
     const provider = registry.getProvider(selection.providerId);
     if (!provider) {
-      throw new CascadedStageError(
-        "llm.stream",
-        `LLM provider "${selection.providerId}" is not registered`,
-        { code: "ERR_LLM_PROVIDER_NOT_FOUND" },
-      );
+      throw new CascadedStageError("llm.stream", `LLM provider "${selection.providerId}" is not registered`, { code: "ERR_LLM_PROVIDER_NOT_FOUND" });
     }
     const template = provider.getModels()[0];
     model = template
-      ? {
-          ...template,
-          id: selection.modelId,
-          name: selection.modelId,
-          reasoning: false,
-        }
+      ? { ...template, id: selection.modelId, name: selection.modelId, reasoning: false }
       : {
-          id: selection.modelId,
-          name: selection.modelId,
-          api: "openai-completions",
-          provider: provider.id,
-          baseUrl: provider.baseUrl ?? "",
-          reasoning: false,
-          input: ["text"],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 32_768,
-          maxTokens: 4_096,
+          id: selection.modelId, name: selection.modelId, api: "openai-completions",
+          provider: provider.id, baseUrl: provider.baseUrl ?? "", reasoning: false,
+          input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 32_768, maxTokens: 4_096,
         };
   }
 
@@ -302,17 +284,25 @@ async function awaitToolCallGate(
 async function executeToolCallsParallel(
   toolCalls: readonly ToolCallBlock[],
   toolByName: ReadonlyMap<string, VoiceToolDefinition>,
-  options: Pick<RunCascadedLlmTurnOptions, "signal" | "onToolStart" | "onToolEnd">,
+  options: Pick<RunCascadedLlmTurnOptions, "signal" | "onToolStart" | "onToolEnd" | "tracer" | "onToolTraceContext">,
+  parentContext: TraceContext | undefined,
   redact: (s: string) => string,
 ): Promise<Array<{ readonly executed: boolean; readonly message: PiMessage }>> {
   return Promise.all(
     toolCalls.map(async (call) => {
       const def = toolByName.get(call.name);
       const startedAt = Date.now();
+      const toolSpan = options.tracer?.start("realtime.tool_call", "tool", parentContext, {
+        "langfuse.observation.input": { name: call.name, arguments: call.arguments },
+        "langfuse.observation.metadata.providerId": "cascaded",
+        "langfuse.observation.metadata.callId": call.id,
+      }, startedAt);
+      options.onToolTraceContext?.(call.id, toolSpan?.context);
       options.onToolStart?.(call.name);
       let resultText = "";
       let isError = false;
       let executed = false;
+      let rawOutput: unknown;
       try {
         if (!def) {
           isError = true;
@@ -321,13 +311,19 @@ async function executeToolCallsParallel(
           isError = true;
           resultText = def.formatError(Object.assign(new Error(call.argumentsError), { code: "ERR_INVALID_TOOL_ARGUMENTS" }));
         } else {
-          resultText = serializeToolResult(await def.execute(call.arguments as Record<string, unknown>, call.id, options.signal));
+          rawOutput = await def.execute(call.arguments as Record<string, unknown>, call.id, options.signal);
+          resultText = serializeToolResult(rawOutput);
           executed = true;
         }
       } catch (error) {
         isError = true;
         resultText = def ? def.formatError(error) : redact(error instanceof Error ? error.message : String(error));
       } finally {
+        options.onToolTraceContext?.(call.id, undefined);
+        toolSpan?.end({
+          "langfuse.observation.output": rawOutput ?? resultText,
+          ...(isError ? { "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": resultText } : {}),
+        });
         options.onToolEnd?.(call.name);
       }
       return {
@@ -403,6 +399,12 @@ export async function runCascadedLlmTurn(
     let finalMessage: PiAssistantMessage | undefined;
     let streamErrorMessage: PiAssistantMessage | undefined;
     let lastHttpStatus: number | undefined;
+    let firstDeltaMs: number | undefined;
+    const llmSpan = options.tracer?.start("cascaded.llm", "generation", options.traceContext, {
+      "langfuse.observation.metadata.step": round + 1,
+      "langfuse.observation.model.name": model.id,
+      "langfuse.observation.input": { systemPrompt, messages, tools: piTools },
+    });
 
     try {
       const eventStream = registry.streamSimple(model, context, {
@@ -413,6 +415,9 @@ export async function runCascadedLlmTurn(
       });
       for await (const event of eventStream) {
         if (options.signal.aborted) throw abortedLlmError();
+        if (!firstDeltaMs && (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta")) {
+          firstDeltaMs = Date.now();
+        }
         if (event.type === "text_delta" && event.delta) {
           fullText += event.delta;
           options.onTextDelta(event.delta);
@@ -426,17 +431,25 @@ export async function runCascadedLlmTurn(
         finalMessage = await eventStream.result();
       }
     } catch (error) {
-      if (isAbortError(error, options.signal)) throw abortedLlmError(error);
-      throw wrapStreamFailure(error, streamErrorMessage, lastHttpStatus, redact);
+      const failure = isAbortError(error, options.signal) ? abortedLlmError(error) : wrapStreamFailure(error, streamErrorMessage, lastHttpStatus, redact);
+      llmSpan?.end({ "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": failure.message });
+      throw failure;
     }
 
     if (streamErrorMessage || finalMessage?.stopReason === "error") {
-      throw wrapStreamFailure(undefined, streamErrorMessage ?? finalMessage, lastHttpStatus, redact);
+      const failure = wrapStreamFailure(undefined, streamErrorMessage ?? finalMessage, lastHttpStatus, redact);
+      llmSpan?.end({ "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": failure.message });
+      throw failure;
     }
-    if (finalMessage?.stopReason === "aborted" || options.signal.aborted) throw abortedLlmError();
+    if (finalMessage?.stopReason === "aborted" || options.signal.aborted) {
+      llmSpan?.end({ "langfuse.observation.metadata.cancelled": true });
+      throw abortedLlmError();
+    }
     if (!finalMessage) {
+      llmSpan?.end({ "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": "LLM stream ended without a final message" });
       throw new CascadedStageError("llm.stream", "LLM stream ended without a final message", { code: "ERR_LLM_EMPTY_STREAM" });
     }
+    llmSpan?.end(cascadedLlmGenerationAttributes(model, finalMessage, firstDeltaMs));
 
     messages.push(finalMessage);
     const toolCalls = finalMessage.content.filter((block): block is ToolCallBlock => block.type === "toolCall");
@@ -448,7 +461,7 @@ export async function runCascadedLlmTurn(
         const gate = await awaitToolCallGate(options.deferToolCallsUntil, options.signal);
         if (gate === "abort" || options.signal.aborted) throw abortedLlmError();
       }
-      const results = await executeToolCallsParallel(toolCalls, toolByName, options, redact);
+      const results = await executeToolCallsParallel(toolCalls, toolByName, options, llmSpan?.context ?? options.traceContext, redact);
       if (options.signal.aborted) throw abortedLlmError();
       for (const entry of results) {
         if (entry.executed) toolCallsExecuted++;

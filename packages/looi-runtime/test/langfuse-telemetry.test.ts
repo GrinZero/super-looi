@@ -85,7 +85,7 @@ test("voice observer folds audio and finalizes root synchronously", async () => 
   const handshake = spans().find((span: any) => span.name === "realtime.handshake");
   assert.ok(Number(attrs(handshake)["langfuse.observation.metadata.handshakeMs"].intValue) >= 120);
   const turn = spans().find((span: any) => span.name === "realtime.user_turn");
-  assert.equal(attrs(turn)["langfuse.observation.metadata.inputFrames"].intValue, "100");
+  assert.equal(attrs(turn)["langfuse.observation.metadata.inputFrames"].intValue, 100);
   assert.equal(attrs(turn)["langfuse.observation.output"].stringValue, "开灯");
   const root = spans().find((span: any) => span.name === "voice.session");
   assert.deepEqual(JSON.parse(attrs(root)["langfuse.observation.input"].stringValue), [{ role: "user", content: "开灯" }]);
@@ -94,10 +94,10 @@ test("voice observer folds audio and finalizes root synchronously", async () => 
   const generation = spans().find((span: any) => span.name === "realtime.response");
   assert.deepEqual(JSON.parse(attrs(generation)["langfuse.observation.input"].stringValue), [{ role: "user", content: "开灯" }]);
   assert.deepEqual(JSON.parse(attrs(generation)["langfuse.observation.output"].stringValue), [{ role: "assistant", content: "好的" }]);
-  assert.equal(attrs(turn)["langfuse.observation.metadata.turn"].intValue, "1");
+  assert.equal(attrs(turn)["langfuse.observation.metadata.turn"].intValue, 1);
   assert.equal(generation.parentSpanId, turn.spanId);
-  assert.equal(attrs(generation)["langfuse.observation.metadata.outputFrames"].intValue, "50");
-  assert.equal(attrs(generation)["langfuse.observation.metadata.outputBytes"].intValue, "150");
+  assert.equal(attrs(generation)["langfuse.observation.metadata.outputFrames"].intValue, 50);
+  assert.equal(attrs(generation)["langfuse.observation.metadata.outputBytes"].intValue, 150);
   assert.equal(typeof attrs(generation)["langfuse.observation.completion_start_time"].stringValue, "string");
 });
 
@@ -121,9 +121,9 @@ test("MOSS attributes overlapping replies and interruptions by provider turn and
   await tracer.shutdown();
   const replies = spans().filter(span => span.name === "realtime.response");
   const byRun = (id: string) => replies.find(span => attrs(span)["langfuse.observation.metadata.responseId"].stringValue === id);
-  const turn = (n: string) => spans().find(span => span.name === "realtime.user_turn" && attrs(span)["langfuse.observation.metadata.turn"].intValue === n);
-  assert.equal(byRun("A").parentSpanId, turn("1").spanId);
-  assert.equal(byRun("B").parentSpanId, turn("2").spanId);
+  const turn = (n: number) => spans().find(span => span.name === "realtime.user_turn" && attrs(span)["langfuse.observation.metadata.turn"].intValue === n);
+  assert.equal(byRun("A").parentSpanId, turn(1).spanId);
+  assert.equal(byRun("B").parentSpanId, turn(2).spanId);
   assert.equal(attrs(byRun("A"))["langfuse.observation.metadata.cancelled"].boolValue, false);
   assert.equal(attrs(byRun("B"))["langfuse.observation.metadata.cancelled"].boolValue, true);
   assert.equal(spans().find(span => span.name === "realtime.interruption").parentSpanId, byRun("B").spanId);
@@ -154,7 +154,7 @@ test("OpenAI transcript arriving after response remains on its user turn", async
   assert.deepEqual(JSON.parse(attrs(root)["langfuse.observation.input"].stringValue), [{ role: "user", content: "打开灯" }]);
   assert.deepEqual(JSON.parse(attrs(generation)["langfuse.observation.input"].stringValue), [{ role: "user", content: "打开灯" }]);
   assert.equal(attrs(turn)["langfuse.observation.output"].stringValue, "打开灯");
-  assert.equal(attrs(turn)["langfuse.observation.metadata.inputFrames"].intValue, "1");
+  assert.equal(attrs(turn)["langfuse.observation.metadata.inputFrames"].intValue, 1);
 });
 
 test("session replay keeps user and assistant messages in turn order", async () => {

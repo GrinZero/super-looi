@@ -390,7 +390,7 @@ export function FeishuSettingsView(props: {
 
             <If when={showTopDiagnosticError()}>
               <Scroll class="max-h-24 rounded-xl bg-muted border border-destructive px-3 py-2">
-                <Text testID="feishu-error" class="text-destructive text-xs font-mono" selectable>
+                <Text testID="feishu-error" class="text-destructive text-xs font-mono">
                   {diagnosticError()}
                 </Text>
               </Scroll>

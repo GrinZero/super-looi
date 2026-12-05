@@ -16,6 +16,18 @@ import type {
   BodySensorPacket,
   NativeDeviceMotionSample,
 } from "./shared-types.js";
+import type {
+  PluginTelemetryCapability,
+  PluginTraceContext,
+} from "./telemetry-contracts.js";
+export type {
+  PluginSpanEndResult,
+  PluginSpanHandle,
+  PluginSpanOptions,
+  PluginSubSpanInput,
+  PluginTelemetryCapability,
+  PluginTraceContext,
+} from "./telemetry-contracts.js";
 export {
   MAIL_READER_SERVICE_ID,
   type MailAccountSummary,
@@ -187,6 +199,8 @@ export interface PluginTaskContext {
   approvalMode: "ask" | "local_auto" | "yolo";
   commandTimeoutMs: number;
   scheduleExecutionPolicy?: "check_only" | "authorized_action";
+  readonly traceContext?: PluginTraceContext;
+  readonly getToolTraceContext?: (toolCallId: string) => PluginTraceContext | undefined;
 }
 
 export interface ResumableStageSessionInput {
@@ -451,6 +465,7 @@ export interface PluginContext<TState = Record<string, unknown>> {
   readonly network?: PluginNetworkCapability;
   readonly ai?: PluginAiCapability;
   readonly stage?: PluginStageCapability;
+  readonly telemetry: PluginTelemetryCapability;
 }
 
 export interface PluginRuntime<TCommand = unknown, TResult = unknown> {

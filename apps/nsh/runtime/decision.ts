@@ -1,7 +1,9 @@
 import { decisionPayload, decisionResponse } from "./decision-providers.js";
 import { decisionProviders, type DecisionProtocol, type DecisionProviderId } from "./decision-catalog.js";
+import type { TraceContextLike } from "@super-looi/runtime/telemetry";
 import type { Vault } from "./vault.js";
 import { extractPluginFailure, PluginKernelError } from "./plugins/errors.js";
+import { readModelVaultApiKey } from "./openai-setup.js";
 
 export type DecisionQuestion =
   | { type: "noul"; instructions: string; criteria?: { true?: string; false?: string } }
@@ -11,6 +13,7 @@ export type DecisionQuestion =
 export interface DecisionRequest {
   state: string | Record<string, unknown> | readonly unknown[];
   questions: Record<string, DecisionQuestion>;
+  traceContext?: TraceContextLike;
 }
 
 export type DecisionAnswer =
@@ -40,12 +43,42 @@ export class DecisionModels {
     return { active: "jev", profiles: { jev: stored } };
   }
 
+  private resolveModelVaultOpenAiKey(): string {
+    return readModelVaultApiKey(this.vault, "openai");
+  }
+
+  secretValues(): string[] {
+    try {
+      const { profiles } = this.read();
+      return Object.values(profiles)
+        .map((profile) => profile?.apiKey?.trim() ?? "")
+        .filter((key) => key.length >= 4);
+    } catch {
+      return [];
+    }
+  }
+
+  private resolveProfileApiKey(
+    id: DecisionProviderId,
+    saved?: SavedSettings,
+  ): string {
+    const own = saved?.apiKey?.trim();
+    if (own) return own;
+    if (
+      id === "openai" &&
+      (!saved?.endpoint || saved.endpoint === decisionProviders.openai.endpoint)
+    ) {
+      return this.resolveModelVaultOpenAiKey();
+    }
+    return "";
+  }
+
   private describe(config: DecisionConfiguration) {
     const profiles = (Object.keys(decisionProviders) as DecisionProviderId[]).map(id => {
       const defaults = decisionProviders[id];
       const saved = config.profiles[id];
       return { id, protocol: saved?.protocol ?? defaults.protocol, label: defaults.label, model: saved?.model ?? defaults.model,
-        endpoint: saved?.endpoint ?? defaults.endpoint, hasKey: Boolean(saved?.apiKey) };
+        endpoint: saved?.endpoint ?? defaults.endpoint, hasKey: Boolean(this.resolveProfileApiKey(id, saved)) };
     });
     return { active: config.active, profiles };
   }
@@ -63,8 +96,16 @@ export class DecisionModels {
     const config = this.read();
     const previous = config.profiles[provider];
     const model = input.model.trim();
-    const apiKey = input.apiKey.trim() || (endpoint.href === previous?.endpoint ? previous.apiKey : "");
-    if (!model || !apiKey) throw new Error("@looi:decisionCredentialsRequired");
+    const explicitKey = input.apiKey.trim();
+    const reuseOwnKey = endpoint.href === previous?.endpoint ? (previous?.apiKey ?? "") : "";
+    const hasSharedModelKey =
+      provider === "openai" &&
+      endpoint.href === decisionProviders.openai.endpoint &&
+      Boolean(this.resolveModelVaultOpenAiKey());
+    const apiKey = explicitKey || reuseOwnKey;
+    if (!model || (!apiKey && !hasSharedModelKey)) {
+      throw new Error("@looi:decisionCredentialsRequired");
+    }
     const protocol = provider === "custom" ? input.protocol ?? previous?.protocol ?? "openai" : decisionProviders[provider].protocol;
     config.profiles[provider] = { protocol, endpoint: endpoint.href, model, apiKey };
     config.active = provider;
@@ -77,10 +118,15 @@ export class DecisionModels {
     let secret = "";
     try {
       const { active, profiles } = this.read();
+      const defaults = decisionProviders[active];
       const profile = profiles[active];
-      if (!profile?.apiKey) throw new PluginKernelError({ stage, code: "ERR_DECISION_UNCONFIGURED", reason: "Decision model credentials are missing" });
-      const { endpoint, model, apiKey } = profile;
-      const protocol = profile.protocol ?? decisionProviders[active].protocol;
+      const endpoint = profile?.endpoint || defaults.endpoint;
+      const model = profile?.model || defaults.model;
+      const apiKey = this.resolveProfileApiKey(active, profile);
+      if (!endpoint || !model || !apiKey) {
+        throw new PluginKernelError({ stage, code: "ERR_DECISION_UNCONFIGURED", reason: "Decision model credentials are missing" });
+      }
+      const protocol = profile?.protocol ?? defaults.protocol;
       secret = apiKey;
       stage = "decision.request";
       const response = await fetch(endpoint, {

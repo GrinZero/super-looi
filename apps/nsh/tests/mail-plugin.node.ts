@@ -163,9 +163,12 @@ test("OAuth URL builder, callback parser, himalaya TOML & Python helper syntax, 
   assert.match(toml, /imap\.id\.auto = true/);
   assert.match(toml, /smtp\.starttls = true/);
 
-  const pyScript = buildGmailTokenHelperScript();
+  const tokenHelperScript = buildGmailTokenHelperScript();
+  execFileSync("/bin/sh", ["-n"], { input: tokenHelperScript });
+  const embeddedPy = tokenHelperScript.match(/<<'PY'\n([\s\S]*?)\nPY/)?.[1];
+  assert.ok(embeddedPy, "expected embedded python fallback block");
   execFileSync("python3", ["-c", "import sys; compile(sys.stdin.read(), 'gmail-token.sh', 'exec')"], {
-    input: pyScript,
+    input: embeddedPy,
   });
 
   const threads = groupEnvelopesIntoThreads([

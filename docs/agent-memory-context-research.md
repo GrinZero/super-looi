@@ -80,7 +80,7 @@ Prompt caching（提示词缓存）复用未变化前缀的计算状态，解决
 
 ### 4.1 Pi：与现有技术栈最接近
 
-`pi-agent-core` 的裸 `Agent` 提供上下文处理挂钩，自动 session 压缩属于 `pi-coding-agent` 的 `AgentSession`。Super-LOOI 的执行入口采用后者，由官方会话管理压缩与恢复，接入方式见 [Pi 运行时](pi-runtime.md)。[agent-core 文档](https://github.com/earendil-works/pi/blob/main/packages/agent/README.md)、[本仓库执行器](../packages/looi-runtime/src/agent/pi-executor.ts)
+`pi-agent-core` 的裸 `Agent` 提供上下文处理挂钩，自动 session 压缩属于 `pi-coding-agent` 的 `AgentSession`。Super-LOOI 的执行入口采用后者，由官方会话管理压缩与恢复，接入方式见 [Pi 运行时](pi-runtime.md)。[agent-core 文档](https://github.com/earendil-works/pi/blob/main/packages/agent/README.md)、[本仓库执行器](../packages/looi-runtime/src/agent/core/pi-executor.ts)
 
 核对本机 1.5.0：默认 `reserveTokens=16384`、`keepRecentTokens=20000`；阈值为 `contextTokens > contextWindow - reserveTokens`。它选择保留边界，结合旧摘要更新较早历史，追加 `CompactionEntry` 与 `firstKeptEntryId`，下一次模型请求使用摘要加近期消息，原始日志仍保留。切分不会从 toolResult 开始，避免拆散调用与结果。[压缩文档](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/compaction.md)
 

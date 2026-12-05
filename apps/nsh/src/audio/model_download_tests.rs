@@ -169,6 +169,7 @@ fn range_resume_206_and_200_fallback_both_succeed() {
     stop.store(true, Ordering::Release);
     let _ = srv.join();
     assert_eq!(snap["state"], "ready");
+    assert!(snap["downloadMs"].is_u64() && snap["verifyMs"].is_u64());
     assert!(seen_range.load(Ordering::Acquire));
     assert_eq!(
         fs::read(tmp.path().join("home/models/m1/a.bin")).unwrap(),

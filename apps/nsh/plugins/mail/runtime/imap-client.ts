@@ -1,3 +1,7 @@
+import type {
+  PluginTelemetryCapability,
+  PluginTraceContext,
+} from "../../../runtime/plugins/contracts.js";
 import { PluginKernelError } from "../../../runtime/plugins/errors.js";
 import type {
   MailAddress,
@@ -21,6 +25,8 @@ export type HimalayaExecutor = <T>(
     readonly accountSlug?: string;
     readonly timeoutMs?: number;
     readonly stage?: string;
+    readonly telemetry?: PluginTelemetryCapability;
+    readonly traceContext?: PluginTraceContext;
   },
 ) => Promise<T>;
 
@@ -30,6 +36,8 @@ export interface ImapClientOptions {
   readonly email: string;
   readonly webmailUrlTemplate?: string;
   readonly executor?: HimalayaExecutor;
+  readonly telemetry?: PluginTelemetryCapability;
+  readonly traceContext?: PluginTraceContext;
 }
 
 interface RawHimalayaFlag {
@@ -315,7 +323,7 @@ export class ImapClient {
     const stage = "mail.imap.check";
     const report = await this.execute<RawHimalayaAccountCheck>(
       ["account", "check"],
-      { accountSlug: this.options.accountSlug, stage, timeoutMs: 30_000 },
+      { accountSlug: this.options.accountSlug, stage, timeoutMs: 30_000, telemetry: this.options.telemetry, traceContext: this.options.traceContext },
     );
     const failed = (report.backends ?? []).filter((entry) => entry.ok === false);
     if (failed.length > 0) {
@@ -356,6 +364,8 @@ export class ImapClient {
     const page = await this.execute<RawHimalayaEnvelopePage>(args, {
       accountSlug: this.options.accountSlug,
       stage: "mail.imap.messages.search",
+      telemetry: this.options.telemetry,
+      traceContext: this.options.traceContext,
     });
 
     const items = (page.envelopes ?? []).map((env) =>
@@ -376,6 +386,8 @@ export class ImapClient {
       {
         accountSlug: this.options.accountSlug,
         stage: "mail.imap.messages.get",
+        telemetry: this.options.telemetry,
+        traceContext: this.options.traceContext,
       },
     );
     const summary = mapEnvelopeToSummary(raw, this.options, mailbox);

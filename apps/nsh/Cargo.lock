@@ -3035,6 +3035,7 @@ dependencies = [
  "rolldown_fs",
  "rolldown_std_utils",
  "rolldown_tracing",
+ "rusqlite",
  "salsa20",
  "secret-service",
  "security-framework",

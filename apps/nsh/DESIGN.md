@@ -314,6 +314,14 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 | **8. 加载与进度（Loading & Progress）**：在线可用模型刷新、保存凭证锁定、OAuth 轮询状态、端侧语音模型下载 | 模型刷新/保存按钮在请求期间置为禁用降明度态；OAuth 与级联语音模型下载复用共享 `<LoadingIndicator inline />` 旋转圆弧 | `<LoadingIndicator>` 自动停转静止展示，禁用按钮保留静态状态 |
 | **9. 实时连续状态（Live & Continuous）**：语音模型左侧 15 柱实时通话声波条 | `VoiceStagePane` 随音频电平平滑缩放声波柱高（音频电平采样更新） | `reduceMotion()` 下波形维持静态基线高度，仅以语义色与文字标签传达对话阶段 |
 
+### 10.1 ChatGPT Pro 两步一键配置弹窗（`ui/OpenAiSetupGuide.tsx`）动效清单
+
+- **触发与入口显隐**：顶栏入口胶囊与 OpenAI 页内提示卡仅在文本 / 语音 / 决策尚未全部配置时渲染；全部就绪后随布局就地收起，不遮挡主舞台。
+- **弹窗开合**：`<Dialog animation={reduceMotion() ? "none" : "fade"} presentation="fullScreen" />`，验证提交期间锁定逃逸/遮罩误关，`reduceMotion()` 下 `0ms` 瞬时开合。
+- **步骤与控件反馈**：左侧两步选择器沿用整块圆角填充（`bg-card border border-border`）+ `transition-colors duration-120 motion-reduce:transition-none`，绝不使用单侧边条；步骤圆标、状态点和徽章在固定尺寸容器内就地更新（`bg-verified` / `bg-border`）。
+- **加载与校验**：Step 1 复用 `ModelsOAuthSection` 的 `<LoadingIndicator inline />`，Step 2 验证按钮在请求期间置为禁用降明度态并切换为「验证中…」，`reduceMotion()` 下跳过动画静止展示。
+- **拖拽与连续状态**：本弹窗无自定义拖拽与连续动画，表单区仅使用原生 `<Scroll>`。
+
 ### 插件权限弹窗
 
 首页与管理空间共用宿主 Panel。左侧二维码保留浅色静区，右侧展示受影响的操作、权限和复制按钮。弹出与关闭沿用全局 Panel 的即时切换，关闭后焦点回到原页面；复制成功在原按钮内反馈。

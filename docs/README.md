@@ -8,6 +8,8 @@
 | 模块关系与源码调用路径 | [架构图](arch/index.html) |
 | 手机运行时、数据归属与验证记录 | [NSH 运行时](nsh-runtime.md) |
 | 界面、主题与交互规范 | [NSH 设计说明](../apps/nsh/DESIGN.md) |
+| 可选插件发布与热更新 | [可选插件发布](plugin-releases.md) |
+| Rust 跨工作树构建缓存 | [Kache 使用指南](kache.md) |
 | Pi 会话、工具、Skills、MCP 与压缩 | [Pi 运行时](pi-runtime.md) |
 | QuickJS 的 Node API 与 SDK 适配 | [Node 兼容包](../packages/nsh-node-compat/README.md) |
 | Linux 执行环境 | [Linux Shell](nsh-linux-shell.md) · [验证记录](nsh-linux-shell-verification.md) |
@@ -23,17 +25,15 @@
 | --- | --- |
 | 功能缺口与设备验收 | [当前待办](../todo.md) |
 | 实施方案 | [计划目录](plans/) |
-| Agent 记忆与上下文 | [机制调研](agent-memory-context-research.md) |
+| Agent 记忆与上下文 | [机制调研](agent-memory-context-research.md) · [Rust Harness 调研](rust-agent-harness-research-2026-11-16.md) |
 | 语音委派与多任务 | [社区架构](voice-agent-community-architecture-research.md) · [只读 Shell 与委派](voice-agent-readonly-shell-and-handoff-research.md) |
-| 级联语音方案 | [端侧门控与级联调研](cascaded-voice-pipeline-research.md) · [实施方案](plans/cascaded-voice-pipeline-plan.md) |
+| 模型厂商与认证 | [认证与架构建议](llm-provider-auth-research.md) · [MiniMax / MiMo 调研](llm-china-provider-research.md) |
 | Agents SDK 会话层 | [接入记录](openai-agents-sdk-integration-2026-11-14.md) · [SDK／GPT-Live 边界](gpt-live-and-realtime-sdk-boundaries-2026-11-14.md) |
 | 回声与自动休眠 | [AEC 与轮次](voice-duplex-aec-and-turn-taking.md) · [可移植音频处理](realtime-portability-and-aec-research.md) · [自动休眠诊断](voice-auto-sleep-diagnosis-2026-11-14.md) |
-| MOSS 播放与建连 | [试听修复](moss-preview-playback-diagnosis.md) · [主页 E2E](moss-home-realtime-e2e-2026-11-14.md) · [TLS 诊断](moss-live-tls-diagnosis.md) |
-| 相机预览与取帧 | [原生接入方案](plans/xiaomi-camera-native-integration-plan.md) · [协议验证](xiaomi-camera-community-verification.md) |
-| Codex Cloud | [CLI 兼容性](codex-cloud-cli-compatibility-research.md) · [登录诊断](codex-linux-login-diagnosis.md) |
-| 开发宿主 | [开发传输限制](nsh-dev-transport-research.md) |
-| 狼人杀体验与舞台 | [玩法方案](plans/werewolf-game-plugin-plan.md) · [恢复方案](plans/werewolf-resilience-and-recovery-plan.md) |
+| MOSS 建连 | [TLS 诊断](moss-live-tls-diagnosis.md) |
+| 相机预览与取帧 | [原生接入方案](plans/xiaomi-camera-native-integration-plan.md) · [社区方案复用](xiaomi-camera-community-solutions.md) |
+| 狼人杀具身视觉与底座 | [具身视觉与底座方案](plans/werewolf-embodied-vision-and-base-plan.md) |
 
 ## 历史资料
 
-[历史索引](archive/README.md) 收录旧 Hub／Expo 设计、阶段报告、NSH 迁移过程与对应附件；[历史计划](plans/archive/) 保留已完成或被后续方案承接的实施步骤。`artifacts/` 中仍被现行文档展示或验证脚本写入的证据保留在原位置。
+旧 Hub／Expo 源码保存于 `archive/legacy-hub-and-expo` 分支，早期的设计报告与已归档历史文档保存在 Git 提交历史中。

@@ -39,7 +39,7 @@ LOOI 的实现应分别检查：音频采集是否继续、模型是否被工具
 
 ## 4. 本项目已有的移动执行基础
 
-仓库的 `createBashTool` 已描述移动端 Alpine Linux `/bin/sh` 和 BusyBox 环境，并通过异步 `spawn` 执行命令。[bash.ts](../packages/looi-runtime/src/agent/tools/bash.ts)
+仓库的 `createBashTool` 已描述移动端 Debian 13.8 Linux `/bin/sh` 环境，并通过异步 `spawn` 执行命令。[bash.ts](../packages/looi-runtime/src/agent/tools/bash.ts)
 
 NSH 的 Node 兼容层把 `spawn` 映射为 `shell.create`、`shell.drain`、`__nsh_shell_wait` 等主机调用；原生 `LinuxShell` 管理应用私有 guest（客户运行环境），Android 实现通过 PRoot 运行并映射 `/workspace`。因此，LOOI 的问题是如何给已有运行时提供只读执行契约，而不是从零为手机安装桌面 shell。[child_process.ts](../packages/nsh-node-compat/src/shims/child_process.ts)、[linux_shell.rs](../apps/nsh/src/linux_shell.rs)、[android.rs](../apps/nsh/src/linux_shell/android.rs)
 
@@ -47,7 +47,7 @@ NSH 的 Node 兼容层把 `spawn` 映射为 `shell.create`、`shell.drain`、`__
 
 ## 5. 改动前流程的具体耦合
 
-本节和第 6 节的项目定位基于实施前版本 `643303b`；自然委派改动见[实施计划](plans/voice-natural-handoff-plan.md)。
+本节和第 6 节的项目定位基于实施前版本 `643303b`。
 
 - `VoiceTaskCoordinator` 的默认快速窗口是 2,500 ms；`delegate_task` 等待 `submit()` 回执，窗口之后才报告转后台。语音工具调用本身没有立即完成。[task-coordinator.ts](../apps/nsh/runtime/voice/task-coordinator.ts)、[delegate-task.ts](../apps/nsh/runtime/voice/tools/delegate-task.ts)
 - store 的 coordinator 回调仍调用 `runtime.run()`，并设置全局 `busy`、`status`、`message`。`App.tsx` 由 `store.busy()` 显示右下角 `stop-task`，因此后台语音工作也触发前台任务 UI。[store.ts](../apps/nsh/store.ts#L925)、[App.tsx](../apps/nsh/App.tsx#L265)
@@ -76,6 +76,6 @@ LOOI 的生命周期按实际用途区分：语音连接承载音频与事件，
 
 这些官方会话文档未把 15 分钟规定为上限或默认值。15 分钟可以作为 LOOI 的 sliding inactivity window（滑动空闲窗口）：连续交流续期，真正空闲超过窗口才为下一次请求建立新执行 session。这是应用层策略，和语音连接的静默关闭时间独立。
 
-本项目已经具备最小实现基础：`PiTaskRunner` 按 `task.sessionId` 加载 `SessionTranscriptStore`，将历史传入新 `Agent` 的 `initialState.messages`，成功完成后保存消息。因此无需引入另一个会话存储或长期持有 Agent 实例；只需为语音后台工作持有独立 sessionId，并管理其复用期限。[session-store.ts](../packages/looi-runtime/src/agent/memory/session-store.ts)、[pi-task-runner.ts](../packages/looi-runtime/src/agent/core/pi-task-runner.ts)
+本项目已经具备最小实现基础：`PiTaskRunner` 按 `task.sessionId` 加载 `SessionTranscriptStore`，将历史传入新 `Agent` 的 `initialState.messages`，成功完成后保存消息。因此无需引入另一个会话存储或长期持有 Agent 实例；只需为语音后台工作持有独立 sessionId，并管理其复用期限。[pi-task-runner.ts](../packages/looi-runtime/src/agent/core/pi-task-runner.ts)
 
 可采用的最小规则：运行中及等待用户补充期间保留原 session；工作结束后开始或刷新 15 分钟空闲窗口；下次提交时检查窗口，未过期则复用、已过期则新建。空闲过期只改变下一次请求的归属，不能取消、切断或清空仍在运行的长任务。这样增加的状态仅是语音 sessionId 和空闲截止时间，用途是保留相邻请求的上下文，避免每次委派从零开始。

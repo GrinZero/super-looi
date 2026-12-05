@@ -80,6 +80,6 @@ App 根组件将系统返回注册到 `store.goBack()`，右上角返回使用�
 
 ## TSX 与 Rust 的边界
 
-迁移 Expo 时，应用选用 NSH TSX 重建双端界面，并保留已有的 TypeScript 业务与 Pi SDK。音频、蓝牙、相机、凭据和 SQLite 由原生模块承载。页面草稿与导航状态目前由 TSX 和应用 Store 管理。 [迁移调研](nsh-mobile-migration-research.md#1-结论与迁移条件) · [代码复用记录](plans/nsh-node-compat-and-pi-plan.md#61-现有模块处置矩阵保留-vs-迁移-vs-删除) · [运行时架构](nsh-runtime.md)
+迁移 Expo 时，应用选用 NSH TSX 重建双端界面，并保留已有的 TypeScript 业务与 Pi SDK。音频、蓝牙、相机、凭据和 SQLite 由原生模块承载。页面草稿与导航状态目前由 TSX 和应用 Store 管理。[运行时架构](nsh-runtime.md)
 
 NSH 用同一个 Rust 引擎和 Android 原生视图承载 TSX 与 Rust 组件。把组件换成 Rust 可以省掉它的 JavaScript 执行，保持同一视图树和动画时，Android 主线程仍要记录相同的绘制指令。若 NSH trace 定位到某段 JavaScript 计算或渲染命令生成占用过高，可以通过带类型的接口单独迁入 Rust。重写整个 UI 还需迁移页面状态、交互测试与插件视图接线。 [NSH 架构](https://nsh.dev/docs/architecture/) · [Rust 组件接口](https://nsh.dev/docs/rust/#extending-a-rust-app-with-tsx)

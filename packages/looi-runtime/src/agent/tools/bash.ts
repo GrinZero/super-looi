@@ -3,6 +3,11 @@ import { StringDecoder } from "node:string_decoder";
 import { constants } from "node:os";
 import { createBashTool as createPiBashTool } from "@earendil-works/pi-coding-agent";
 import { utf8Tail } from "../shell-output.js";
+import {
+  injectShellTraceEnv,
+  recordShellTimings,
+  type ShellPhaseTimings,
+} from "../../telemetry/shell-trace.js";
 import type { WorkspaceToolsHost } from "./types.js";
 
 const STREAM_TAIL_BYTES = 4096;
@@ -34,6 +39,8 @@ export function createBashTool(
     | "isStopped"
     | "onShellExit"
     | "onShellOutput"
+    | "tracer"
+    | "getToolTraceContext"
   >,
 ): ReturnType<typeof createPiBashTool> & { defaultActive: false } {
   return {
@@ -46,11 +53,13 @@ export function createBashTool(
           exec: (command, cwd, options) => {
             const signal = options.signal;
             const timeoutMs = options.timeout === undefined ? host.commandTimeoutMs : Math.min(host.commandTimeoutMs, options.timeout * 1000);
+            const parentTrace = host.getToolTraceContext?.(toolCallId);
+            const childEnv = injectShellTraceEnv(options.env, host.tracer, parentTrace);
             host.pendingShell.add(toolCallId);
             return new Promise((resolve, reject) => {
               const child = spawn("/bin/sh", ["-c", command], {
                 cwd,
-                env: options.env,
+                env: childEnv,
                 detached: process.platform !== "win32",
                 stdio: ["ignore", "pipe", "pipe"],
                 timeout: timeoutMs,
@@ -131,6 +140,10 @@ export function createBashTool(
                 const cleanupUnconfirmed = (
                   child as typeof child & { cleanupUnconfirmed?: boolean }
                 ).cleanupUnconfirmed;
+                const shellTimings = (
+                  child as typeof child & { shellTimings?: ShellPhaseTimings }
+                ).shellTimings;
+                recordShellTimings(host.tracer, parentTrace, shellTimings, Date.now());
                 output(
                   "status",
                   cleanupUnconfirmed

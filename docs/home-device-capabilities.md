@@ -33,4 +33,4 @@ UI 通过 `entityId/domain/service/parameterKey` 组织命令；MIoT 的 did／s
 
 2026-11-10 魅族 20 Pro 横屏调研记录了风扇、空调和台灯等真实设备能力。规格与读取结果见 [能力清单](artifacts/home-repair-audit/capability-inventory.json)，页面见 [布局编辑](artifacts/home-repair-audit/03-layout-edit.png) 和 [风扇详情](artifacts/home-repair-audit/04-fan-detail.png)。型号对应的范围、枚举和动作参数应从当前规格读取。
 
-问题根因、修复步骤及当次验收保存在 [家居修复历史计划](plans/archive/smart-home-device-and-design-repair-plan.md)。后续设备排序、即时开关反馈、离线卡片及设备实测见 [todo.md](../todo.md)。
+后续设备排序、即时开关反馈、离线卡片及设备实测见 [todo.md](../todo.md)。

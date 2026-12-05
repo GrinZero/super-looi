@@ -5,6 +5,7 @@ import type {
   AgentRunOptions,
   AgentScheduleExecutionPolicy,
 } from "../executor.js";
+import type { LangfuseTracer, TraceContext } from "../../telemetry/langfuse.js";
 import type { WorkspaceArtifactTracker } from "./artifact-tracker.js";
 
 export interface WorkspaceArtifact {
@@ -37,4 +38,6 @@ export interface WorkspaceToolsHost {
   ) => Promise<AgentInteractionAnswer>;
   additionalTools?: AgentTool<any>[];
   scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
+  tracer?: LangfuseTracer;
+  getToolTraceContext?: (toolCallId: string) => TraceContext | undefined;
 }

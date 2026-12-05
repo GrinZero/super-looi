@@ -9,7 +9,7 @@ use std::{
         mpsc,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[path = "asr_mobile.rs"]
@@ -127,8 +127,16 @@ struct SenseVoiceQueue {
     loaded: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalAsrMetrics {
+    pub model_load_ms: u64,
+    pub decode_ms: u64,
+    pub audio_ms: u64,
+}
+
 pub struct SenseVoiceRunner {
     queue: Arc<(Mutex<SenseVoiceQueue>, Condvar)>,
+    last_metrics: Arc<Mutex<Option<LocalAsrMetrics>>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -145,14 +153,30 @@ impl SenseVoiceRunner {
             }),
             Condvar::new(),
         ));
+        let last_metrics = Arc::new(Mutex::new(None));
         let wp = pair.clone();
+        let lm = last_metrics.clone();
         let worker = thread::Builder::new()
             .name("looi-sensevoice".into())
-            .spawn(move || Self::worker_loop(wp, idle_timeout, loader))
+            .spawn(move || Self::worker_loop(wp, lm, idle_timeout, loader))
             .ok();
         Self {
             queue: pair,
+            last_metrics,
             worker,
+        }
+    }
+
+    pub fn take_last_metrics_json(&self) -> String {
+        let taken = self.last_metrics.lock().ok().and_then(|mut g| g.take());
+        match taken {
+            Some(m) => serde_json::json!({
+                "modelLoadMs": m.model_load_ms,
+                "decodeMs": m.decode_ms,
+                "audioMs": m.audio_ms,
+            })
+            .to_string(),
+            None => String::new(),
         }
     }
 
@@ -196,6 +220,7 @@ impl SenseVoiceRunner {
 
     fn worker_loop(
         pair: Arc<(Mutex<SenseVoiceQueue>, Condvar)>,
+        last_metrics: Arc<Mutex<Option<LocalAsrMetrics>>>,
         idle: Duration,
         loader: SenseVoiceLoader,
     ) {
@@ -246,20 +271,41 @@ impl SenseVoiceRunner {
                 } => {
                     let res = (|| -> Result<String, String> {
                         let (rate, samples) = parse_wav_or_pcm16(&wav_or_pcm, sample_rate)?;
-                        if loaded.is_none() {
+                        let audio_ms = if rate > 0 {
+                            (samples.len() as u64).saturating_mul(1000) / (rate as u64)
+                        } else {
+                            0
+                        };
+                        let model_load_ms = if loaded.is_none() {
                             let d = dir.as_deref().ok_or_else(|| {
                                 asr_error(
                                     "ERR_MODEL_DIR_UNSET",
                                     "SenseVoice model directory is not configured",
                                 )
                             })?;
+                            let load_start = Instant::now();
                             loaded = Some(loader(d)?);
-                        }
-                        loaded
+                            load_start.elapsed().as_millis() as u64
+                        } else {
+                            0
+                        };
+                        let decode_start = Instant::now();
+                        let decoded = loaded
                             .as_mut()
                             .unwrap()
                             .decode(rate, &samples)
-                            .map(|t| strip_sensevoice_tags(&t))
+                            .map(|t| strip_sensevoice_tags(&t));
+                        let decode_ms = decode_start.elapsed().as_millis() as u64;
+                        if decoded.is_ok()
+                            && let Ok(mut m) = last_metrics.lock()
+                        {
+                            *m = Some(LocalAsrMetrics {
+                                model_load_ms,
+                                decode_ms,
+                                audio_ms,
+                            });
+                        }
+                        decoded
                     })();
                     if let Ok(mut g) = lock.lock() {
                         g.loaded = loaded.is_some();
@@ -626,6 +672,11 @@ mod tests {
             runner.transcribe(vec![0; 640], 16000).unwrap(),
             "你好世界。"
         );
+        let metrics: serde_json::Value =
+            serde_json::from_str(&runner.take_last_metrics_json()).unwrap();
+        assert_eq!(metrics["audioMs"], 20);
+        assert!(metrics["modelLoadMs"].is_u64() && metrics["decodeMs"].is_u64());
+        assert_eq!(runner.take_last_metrics_json(), "");
         assert!(runner.is_loaded() && loads.load(Ordering::SeqCst) == 1);
         thread::sleep(Duration::from_millis(140));
         assert!(

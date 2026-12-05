@@ -1,3 +1,4 @@
+import type { LangfuseTracer } from "@super-looi/runtime/telemetry";
 import type { VoiceAudioPort } from "../types.js";
 
 export type CascadedModelId = "sensevoice" | "zipformer";
@@ -56,6 +57,7 @@ export interface ModelManagerOptions {
   readonly fetch?: typeof globalThis.fetch;
   readonly statfs?: (path: string) => Promise<StatFsResult>;
   readonly redactSecrets?: (value: string) => string;
+  readonly tracer?: LangfuseTracer;
 }
 
 export interface DownloadModelOptions {

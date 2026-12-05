@@ -1,12 +1,13 @@
-import { Clipboard, effect, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
+import { effect, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import type { CompatibleApiProtocol, LlmBrandId, LlmChannelStatus, LlmModelItem } from "../generated/looi-runtime.js";
 import { t } from "../i18n";
-import { nativeErrorReason, uiMessage } from "../runtime/messages";
+import { uiMessage } from "../runtime/messages";
 import type { createAppStore } from "../store";
 import { ActionButton, IconButton, TextField } from "./Controls";
-import { ModelOptionGroup, ModelSegmentedTabs, ModelSourceItem, ModelSourceRail, ModelStatusBadge } from "./ModelPrimitives";
+import { ModelOptionGroup, ModelSegmentedTabs, ModelSourceItem, ModelSourceRail, ModelStatusBadge, readClipboardSecret } from "./ModelPrimitives";
 import { ModelsOAuthSection } from "./ModelsOAuthSection";
+import { OpenAiSetupBanner } from "./OpenAiSetupStep2";
 
 const CUSTOM_PROTOCOLS: ReadonlyArray<{ value: CompatibleApiProtocol; label: string }> = [
   { value: "openai-completions", label: "OpenAI Completions" },
@@ -18,6 +19,8 @@ const CUSTOM_PROTOCOLS: ReadonlyArray<{ value: CompatibleApiProtocol; label: str
 export function ModelsSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
   rightInset?: () => number;
+  showOpenAiGuide?: () => boolean;
+  onOpenOpenAiGuide?: () => void;
 }) {
   const insets = safeAreaInsets();
   const wide = () => windowSize().width >= 600;
@@ -104,14 +107,8 @@ export function ModelsSpaceView(props: {
 
   const pasteApiKey = async () => {
     const providerId = channel().providerId;
-    try {
-      const text = (await Clipboard.readText()).trim();
-      if (channel().providerId !== providerId) return;
-      if (text) apiKey.set(text);
-      else props.store.notify(uiMessage("voiceClipboardEmpty"));
-    } catch (error) {
-      props.store.notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
-    }
+    const text = await readClipboardSecret(props.store.notify);
+    if (text && channel().providerId === providerId) apiKey.set(text);
   };
 
   const saveConfiguration = async () => {
@@ -179,6 +176,10 @@ export function ModelsSpaceView(props: {
           {channel().baseUrl || (brandId() === "custom" ? t("customEndpoint") : t("officialEndpoint"))}
         </Text>
       </View>
+
+      <If when={brandId() === "openai" && Boolean(props.showOpenAiGuide?.()) && Boolean(props.onOpenOpenAiGuide)}>
+        <OpenAiSetupBanner onStart={() => props.onOpenOpenAiGuide?.()} />
+      </If>
 
       <If when={(brand()?.channels.length ?? 0) > 1}>
         <View class="gap-1.5 border-t border-border pt-2.5">

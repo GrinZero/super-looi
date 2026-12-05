@@ -88,6 +88,10 @@ pub struct DownloadProgressSnapshot {
     pub total_bytes: u64,
     pub current_file: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verify_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<DownloadErrorInfo>,
 }
 
@@ -98,6 +102,8 @@ impl Default for DownloadProgressSnapshot {
             downloaded_bytes: 0,
             total_bytes: 0,
             current_file: String::new(),
+            download_ms: None,
+            verify_ms: None,
             error: None,
         }
     }

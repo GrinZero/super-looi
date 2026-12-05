@@ -127,7 +127,7 @@ export function SourceEditorDialog(props: {
 
   const handleSave = async (startOAuth = false) => {
     openUrlError.set(undefined);
-    const nextState = await props.ctx.sendCommand({ type: "upsert_source", source: buildInput() });
+    const nextState = await props.ctx.sendCommand<CalendarPluginState>({ type: "upsert_source", source: buildInput() });
     if (!nextState) return;
     if (startOAuth) {
       const target = props.editing()?.id

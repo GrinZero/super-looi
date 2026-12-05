@@ -1,6 +1,6 @@
 # OpenAI Agents SDK 语音会话接入记录
 
-实现提交：`68d1890`。采用 `@openai/agents-realtime@0.22.0` 与 `@openai/agents-core@0.22.0`，版本和间接依赖由根 `pnpm-lock.yaml` 锁定。设计依据见 [SDK 调研](openai-agents-sdk-realtime-research-2026-11-14.md)，实施边界见 [接入计划](plans/openai-agents-sdk-integration.md)。
+实现提交：`68d1890`。采用 `@openai/agents-realtime@0.22.0` 与 `@openai/agents-core@0.22.0`，版本和间接依赖由根 `pnpm-lock.yaml` 锁定。
 
 ## 实际调用链
 

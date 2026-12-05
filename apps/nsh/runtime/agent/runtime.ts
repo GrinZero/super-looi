@@ -14,7 +14,7 @@ import {
   syncLooiModelsRegistry,
   type ActiveLlmSelection,
 } from "@super-looi/runtime/agent/llm-providers";
-import type { TraceContext } from "@super-looi/runtime/telemetry";
+import { coerceTraceContext, type TraceContext } from "@super-looi/runtime/telemetry";
 import { VoiceConversationWindow } from "../voice/conversation-window.js";
 import { TaskHistoryStore } from "./history.js";
 import { createMemoryTool } from "./memory-tool.js";
@@ -543,6 +543,10 @@ export class AgentRuntime {
         options.signal?.addEventListener("abort", forwardCallerAbort, { once: true });
         this.closeAbortController.signal.addEventListener("abort", forwardCloseAbort, { once: true });
         try {
+          const traceName = `plugin.${pluginId}.background_task`;
+          const parentTrace =
+            coerceTraceContext(options.traceContext, traceName) ??
+            this.activeForegroundTraceContext(traceName);
           const result = await this.executor.run(text, {
             taskId: bgTaskId,
             lane: "plugin",
@@ -550,6 +554,7 @@ export class AgentRuntime {
             mode: "text",
             approvalMode: options.approvalMode ?? this.globalApprovalMode,
             defaultLanguage: options.defaultLanguage ?? this.lastDefaultLanguage,
+            ...(parentTrace ? { traceContext: parentTrace } : {}),
             ...(options.images?.length
               ? {
                   images: options.images.map((img) => ({
@@ -669,12 +674,17 @@ export class AgentRuntime {
       );
     }
 
+    const traceName = request.traceName ?? `plugin.${pluginId}.ai_complete`;
+    const parentTrace =
+      coerceTraceContext(request.traceContext, traceName) ??
+      this.activeForegroundTraceContext(traceName);
     const span = this.options.tracer.start(
-      request.traceName ?? `plugin.${pluginId}.ai_complete`,
-      "span",
-      undefined,
+      traceName,
+      "generation",
+      parentTrace,
       {
         "langfuse.observation.metadata.pluginId": pluginId,
+        "langfuse.observation.model.name": modelConfig.model,
         "langfuse.observation.input": this.options.redactSecrets(
           promptText.slice(0, 500),
         ),
@@ -689,10 +699,30 @@ export class AgentRuntime {
         maxTokens: request.maxTokens,
         signal: request.signal,
       });
+      const usage = response.message.usage;
+      const priced = usage.cost.totalFromProvider === true || usage.cost.total > 0;
       span.end({
         "langfuse.observation.output": this.options.redactSecrets(
           response.text.slice(0, 500),
         ),
+        "langfuse.observation.usage_details": {
+          input: usage.input,
+          output: usage.output,
+          cacheRead: usage.cacheRead,
+          cacheWrite: usage.cacheWrite,
+          total: usage.totalTokens,
+        },
+        ...(priced
+          ? {
+              "langfuse.observation.cost_details": {
+                input: usage.cost.input,
+                output: usage.cost.output,
+                cacheRead: usage.cost.cacheRead,
+                cacheWrite: usage.cost.cacheWrite,
+                total: usage.cost.total,
+              },
+            }
+          : {}),
       });
       return { text: response.text };
     } catch (error) {

@@ -289,6 +289,11 @@ impl VoiceAudio {
         self.sense_voice.prewarm();
     }
 
+    /// Take and clear timing metrics (`modelLoadMs`, `decodeMs`, `audioMs`) from the last local ASR call.
+    pub fn take_local_asr_metrics(&self) -> String {
+        self.sense_voice.take_last_metrics_json()
+    }
+
     /// Speak text using the platform system TTS engine, emitting progress and completion events.
     pub fn speak_system_tts(
         &mut self,

@@ -1,6 +1,6 @@
 # 可选插件发布
 
-飞书（`feishu`）、Codex（`codex`）和狼人杀（`werewolf-judge`）各自使用插件清单里的版本号。视觉座位追踪随 App 提供。
+飞书（`feishu`）、Codex（`codex`）、狼人杀（`werewolf-judge`）、日历（`calendar`）、GitLab（`gitlab`）和邮件（`mail`）各自使用插件清单里的版本号。视觉座位追踪（`vision-person-tracker`）随 App 内置提供。
 
 ## 热更新调试插件
 
