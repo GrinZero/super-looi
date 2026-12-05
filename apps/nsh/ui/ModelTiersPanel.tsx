@@ -77,7 +77,7 @@ export function ModelTiersPanel(props: {
   const tierPolicy = (tier: AgentModelTier): TierFallbackPolicy =>
     llm().tiers.fallbackPolicies?.[tier] ?? {
       candidates: [],
-      escalateToMain: tier !== "main",
+      escalateToMain: false,
     };
 
   const activePolicy = () => tierPolicy(currentTier());
@@ -138,7 +138,7 @@ export function ModelTiersPanel(props: {
   const renderMigrationBanner = () => {
     const missing = llm().unavailableProviders ?? [];
     if (!missing.length) return null;
-    const names = missing.map((item) => item.brandLabel).join("、");
+    const names = missing.map((item) => item.brandLabel).join(t("listSeparator"));
     return (
       <View
         testID="migration-providers-banner"
@@ -319,7 +319,7 @@ export function ModelTiersPanel(props: {
               <ToggleSwitch
                 testID={`toggle-escalate-${tier}`}
                 accessibilityLabel={t("tierFallbackEscalateToMain")}
-                checked={policy.escalateToMain !== false}
+                checked={policy.escalateToMain === true}
                 onChange={handleToggleEscalate}
               />
             </View>

@@ -1,49 +1,52 @@
 import { t } from "../../../i18n";
 import { ModelProviderPluginSettingsView } from "../../../ui/plugins/ModelProviderPluginSettingsView";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
-import { ZAI_CODING_CN_MODELS } from "../runtime/models";
+import { ZAI_CODING_CN_MODELS, ZAI_MODELS } from "../runtime/models";
 
 export function ZaiProviderSettingsView(props: { ctx: PluginViewContext }) {
   return (
     <ModelProviderPluginSettingsView
       ctx={props.ctx}
-      brandLabel="智谱 / Z.AI"
+      brandLabel={t("runtimeZhipuZai")}
       description={t("providerZaiSummary")}
       channels={[
         {
           providerId: "zai-cn",
-          label: "标准 API (国内 BigModel)",
+          label: t("runtimeStandardApiChinaBigmodel"),
           baseUrl: "https://open.bigmodel.cn/api/paas/v4",
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "glm-5.3-flash",
+          models: ZAI_CODING_CN_MODELS,
         },
         {
           providerId: "zai-intl",
-          label: "标准 API (国际 Z.AI)",
+          label: t("runtimeStandardApiGlobalZai"),
           baseUrl: "https://api.z.ai/api/paas/v4",
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "glm-5.3-flash",
+          models: ZAI_MODELS,
         },
         {
           providerId: "zai-coding-cn",
-          label: "Coding Plan 专属 (国内)",
+          label: t("runtimeCodingPlanChina"),
           baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "glm-5.3-flash",
+          models: ZAI_CODING_CN_MODELS,
         },
         {
           providerId: "zai",
-          label: "Coding Plan 专属 (国际)",
+          label: t("runtimeCodingPlanGlobal"),
           baseUrl: "https://api.z.ai/api/coding/paas/v4",
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "glm-5.3-flash",
+          models: ZAI_MODELS,
         },
       ]}
-      models={ZAI_CODING_CN_MODELS}
     />
   );
 }

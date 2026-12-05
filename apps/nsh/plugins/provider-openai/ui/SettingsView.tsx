@@ -14,14 +14,14 @@ export function OpenAiProviderSettingsView(props: {
       channels={[
         {
           providerId: "openai",
-          label: "官方 API / ChatGPT 订阅",
+          label: t("runtimeOfficialApiChatgptSubscription"),
           baseUrl: "https://api.openai.com/v1",
           protocolLabel: "OpenAI Responses",
           authTypes: ["oauth", "api_key"],
           defaultModelId: "gpt-5.4",
+          models: OPENAI_MODELS,
         },
       ]}
-      models={OPENAI_MODELS}
     />
   );
 }

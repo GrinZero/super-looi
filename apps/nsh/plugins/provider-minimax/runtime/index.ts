@@ -29,7 +29,7 @@ export function createProviderMinimaxDefinition(): PluginDefinition {
               baseUrl: "https://api.minimaxi.com/anthropic",
               channel: {
                 providerId: "minimax-cn",
-                label: "国内站 (minimaxi.com)",
+                label: "@looi:runtimeChinaMinimaxicom",
                 baseUrl: "https://api.minimaxi.com/anthropic",
                 modelListBaseUrl: "https://api.minimaxi.com/v1",
                 protocolLabel: "Anthropic Messages",
@@ -53,7 +53,7 @@ export function createProviderMinimaxDefinition(): PluginDefinition {
               baseUrl: "https://api.minimax.io/anthropic",
               channel: {
                 providerId: "minimax",
-                label: "国际站 (minimax.io)",
+                label: "@looi:runtimeGlobalMinimaxio",
                 baseUrl: "https://api.minimax.io/anthropic",
                 modelListBaseUrl: "https://api.minimax.io/v1",
                 protocolLabel: "Anthropic Messages",

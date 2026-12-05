@@ -28,25 +28,29 @@ export function createProviderXiaomiDefinition(): PluginDefinition {
           const channels = [
             {
               providerId: "xiaomi",
-              label: "普通按量 API",
+              label: "@looi:runtimePayasyougoApi",
+              authName: "Pay-as-you-go API",
               baseUrl: "https://api.xiaomimimo.com/v1",
               models: XIAOMI_MODELS,
             },
             {
               providerId: "xiaomi-token-plan-cn",
-              label: "Token Plan (国内)",
+              label: "@looi:runtimeTokenPlanChina",
+              authName: "Token Plan CN",
               baseUrl: "https://token-plan-cn.xiaomimimo.com/v1",
               models: XIAOMI_TOKEN_PLAN_CN_MODELS,
             },
             {
               providerId: "xiaomi-token-plan-sgp",
-              label: "Token Plan (新加坡)",
+              label: "@looi:runtimeTokenPlanSingapore",
+              authName: "Token Plan SGP",
               baseUrl: "https://token-plan-sgp.xiaomimimo.com/v1",
               models: XIAOMI_TOKEN_PLAN_SGP_MODELS,
             },
             {
               providerId: "xiaomi-token-plan-ams",
-              label: "Token Plan (欧洲)",
+              label: "@looi:runtimeTokenPlanEurope",
+              authName: "Token Plan EU",
               baseUrl: "https://token-plan-ams.xiaomimimo.com/v1",
               models: XIAOMI_TOKEN_PLAN_AMS_MODELS,
             },
@@ -56,8 +60,8 @@ export function createProviderXiaomiDefinition(): PluginDefinition {
             disposers.push(
               providerApi.registerProvider({
                 brandId: "xiaomi",
-                brandLabel: "小米 MiMo",
-                brandShortLabel: "小米",
+                brandLabel: "@looi:runtimeXiaomiMimo",
+                brandShortLabel: "@looi:runtimeXiaomi",
                 order: 40,
                 baseUrl: ch.baseUrl,
                 channel: {
@@ -71,7 +75,7 @@ export function createProviderXiaomiDefinition(): PluginDefinition {
                 },
                 auth: {
                   apiKey: createPluginApiKeyAuth({
-                    name: `Xiaomi MiMo (${ch.label}) API key`,
+                    name: `Xiaomi MiMo (${ch.authName}) API key`,
                     envNames: ["XIAOMI_API_KEY", "MIMO_API_KEY"],
                   }),
                 },

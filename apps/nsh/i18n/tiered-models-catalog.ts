@@ -79,6 +79,7 @@ export const tieredModelsZh = {
   taskUsageCachedTokens: "缓存 {{cached}}",
   taskUsageNotReported: "未上报",
   taskUsagePartialReported: "{{reported}}/{{total}} 次上报",
+  listSeparator: "、",
 } as const;
 
 export const tieredModelsEn: Record<keyof typeof tieredModelsZh, string> = {
@@ -153,4 +154,5 @@ export const tieredModelsEn: Record<keyof typeof tieredModelsZh, string> = {
   taskUsageCachedTokens: "{{cached}} cached",
   taskUsageNotReported: "Not reported",
   taskUsagePartialReported: "{{reported}}/{{total}} reported",
+  listSeparator: ", ",
 };

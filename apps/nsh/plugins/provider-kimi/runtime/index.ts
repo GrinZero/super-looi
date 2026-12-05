@@ -31,7 +31,7 @@ export function createProviderKimiDefinition(): PluginDefinition {
               baseUrl: "https://api.kimi.com/coding/v1",
               channel: {
                 providerId: "kimi-coding",
-                label: "Kimi Code (会员订阅)",
+                label: "@looi:runtimeKimiCodeSubscription",
                 baseUrl: "https://api.kimi.com/coding/v1",
                 protocolLabel: "OpenAI Chat Completions",
                 authTypes: ["oauth", "api_key"],
@@ -55,7 +55,7 @@ export function createProviderKimiDefinition(): PluginDefinition {
               baseUrl: "https://api.moonshot.cn/v1",
               channel: {
                 providerId: "moonshotai-cn",
-                label: "Moonshot 开放平台 (国内)",
+                label: "@looi:runtimeMoonshotPlatformChina",
                 baseUrl: "https://api.moonshot.cn/v1",
                 protocolLabel: "OpenAI Chat Completions",
                 authTypes: ["api_key"],
@@ -78,7 +78,7 @@ export function createProviderKimiDefinition(): PluginDefinition {
               baseUrl: "https://api.moonshot.ai/v1",
               channel: {
                 providerId: "moonshotai",
-                label: "Moonshot 开放平台 (国际)",
+                label: "@looi:runtimeMoonshotPlatformGlobal",
                 baseUrl: "https://api.moonshot.ai/v1",
                 protocolLabel: "OpenAI Chat Completions",
                 authTypes: ["api_key"],

@@ -514,8 +514,8 @@ test("AgentRuntime supports plugin session reuse, multimodal images, global appr
   await assert.rejects(
     () => agent.completePluginLlm("feishu", { prompt: "hello" }),
     (err: any) =>
-      err?.stage === "plugin:feishu:ai.complete" &&
-      err?.code === "ERR_PLUGIN_MODEL_UNCONFIGURED",
+      err?.stage === "model_resolution" &&
+      (err?.code === "TIER_NOT_CONFIGURED" || err?.code === "CREDENTIAL_MISSING"),
   );
 
   await agent.models.configureLegacy({

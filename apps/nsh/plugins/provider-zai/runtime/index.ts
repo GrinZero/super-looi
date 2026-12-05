@@ -20,28 +20,32 @@ export function createProviderZaiDefinition(): PluginDefinition {
           const channels = [
             {
               providerId: "zai-cn",
-              label: "标准 API (国内 BigModel)",
+              label: "@looi:runtimeStandardApiChinaBigmodel",
+              authName: "BigModel CN API",
               baseUrl: "https://open.bigmodel.cn/api/paas/v4",
               models: ZAI_CODING_CN_MODELS,
               envNames: ["ZHIPU_API_KEY", "ZAI_CN_API_KEY"],
             },
             {
               providerId: "zai-intl",
-              label: "标准 API (国际 Z.AI)",
+              label: "@looi:runtimeStandardApiGlobalZai",
+              authName: "Z.AI Global API",
               baseUrl: "https://api.z.ai/api/paas/v4",
               models: ZAI_MODELS,
               envNames: ["ZAI_API_KEY"],
             },
             {
               providerId: "zai-coding-cn",
-              label: "Coding Plan 专属 (国内)",
+              label: "@looi:runtimeCodingPlanChina",
+              authName: "Coding Plan CN",
               baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
               models: ZAI_CODING_CN_MODELS,
               envNames: ["ZHIPU_API_KEY", "ZAI_CN_API_KEY"],
             },
             {
               providerId: "zai",
-              label: "Coding Plan 专属 (国际)",
+              label: "@looi:runtimeCodingPlanGlobal",
+              authName: "Coding Plan Global",
               baseUrl: "https://api.z.ai/api/coding/paas/v4",
               models: ZAI_MODELS,
               envNames: ["ZAI_API_KEY"],
@@ -52,8 +56,8 @@ export function createProviderZaiDefinition(): PluginDefinition {
             disposers.push(
               providerApi.registerProvider({
                 brandId: "zai",
-                brandLabel: "智谱 / Z.AI",
-                brandShortLabel: "智谱",
+                brandLabel: "@looi:runtimeZhipuZai",
+                brandShortLabel: "@looi:runtimeZhipu",
                 order: 50,
                 baseUrl: ch.baseUrl,
                 channel: {
@@ -67,7 +71,7 @@ export function createProviderZaiDefinition(): PluginDefinition {
                 },
                 auth: {
                   apiKey: createPluginApiKeyAuth({
-                    name: `Z.AI (${ch.label}) API key`,
+                    name: `Z.AI (${ch.authName}) API key`,
                     envNames: ch.envNames,
                   }),
                 },

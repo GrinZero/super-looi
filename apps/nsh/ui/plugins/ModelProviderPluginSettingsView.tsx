@@ -9,6 +9,7 @@ export interface ProviderPluginChannelSummary {
   protocolLabel: string;
   authTypes: ReadonlyArray<"api_key" | "oauth">;
   defaultModelId: string;
+  models?: ReadonlyArray<ProviderPluginModelSummary>;
 }
 
 export interface ProviderPluginModelSummary {
@@ -25,7 +26,26 @@ export interface ModelProviderPluginSettingsProps {
   brandLabel: string;
   description: string;
   channels: ReadonlyArray<ProviderPluginChannelSummary>;
-  models: ReadonlyArray<ProviderPluginModelSummary>;
+  models?: ReadonlyArray<ProviderPluginModelSummary>;
+}
+
+function collectUniqueChannelModels(
+  channels: ReadonlyArray<ProviderPluginChannelSummary>,
+  fallbackModels?: ReadonlyArray<ProviderPluginModelSummary>,
+): ProviderPluginModelSummary[] {
+  const seen = new Set<string>();
+  const collected: ProviderPluginModelSummary[] = [];
+  const pushAll = (items?: ReadonlyArray<ProviderPluginModelSummary>) => {
+    if (!items) return;
+    for (const model of items) {
+      if (seen.has(model.id)) continue;
+      seen.add(model.id);
+      collected.push(model);
+    }
+  };
+  for (const ch of channels) pushAll(ch.models);
+  pushAll(fallbackModels);
+  return collected;
 }
 
 function formatContextTokens(tokens: number): string {
@@ -42,6 +62,7 @@ export function ModelProviderPluginSettingsView(
 ) {
   const wide = () => windowSize().width >= 600;
   const enabled = () => props.ctx.enabled();
+  const allModels = () => collectUniqueChannelModels(props.channels, props.models);
 
   return (
     <View class={wide() ? "flex-1 min-h-0 flex-row gap-3.5" : "flex-1 min-h-0 gap-3"}>
@@ -103,12 +124,12 @@ export function ModelProviderPluginSettingsView(
               {t("providerPresetModelsHeading")}
             </Text>
             <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
-              {String(props.models.length)}
+              {String(allModels().length)}
             </Text>
           </View>
 
           <View class="gap-1.5">
-            <Each of={props.models.slice(0, 12)} key={(model) => model.id}>
+            <Each of={allModels()} key={(model) => model.id}>
               {(model) => (
                 <View class="p-2 rounded-lg border border-border bg-background flex-row items-center justify-between gap-2">
                   <View class="flex-1 min-w-0">

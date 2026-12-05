@@ -318,10 +318,8 @@ export class AgentRuntime {
     const stateDirectory = this.options.stateDirectory ?? "/home/agent";
     const workspaceRoot = this.options.workspaceRoot ?? "/workspace";
     process.env.PI_CODING_AGENT_DIR = stateDirectory;
-    const credential =
-      this.models.store.readEnvelope().credentials[selection.providerId];
-    if (credential?.type === "api_key" && credential.key) {
-      this.options.tracer.registerSecret(credential.key);
+    for (const secret of this.models.secretValues()) {
+      this.options.tracer.registerSecret(secret);
     }
     return new PiAgentExecutor({
       tracer: this.options.tracer,
@@ -445,6 +443,7 @@ export class AgentRuntime {
         ? this.voiceConversation.begin()
         : this.conversationId;
     let taskId: string | undefined;
+    let ephemeralExecutor: PiAgentExecutor | undefined;
     try {
       const handled = await this.evaluatePluginUserTurn(text);
       if (handled) {
@@ -452,7 +451,7 @@ export class AgentRuntime {
       }
       if (!this.executor) {
         if (options.modelOverride) {
-          this.executor = this.createExecutor({
+          ephemeralExecutor = this.createExecutor({
             providerId: options.modelOverride.providerId,
             modelId: options.modelOverride.modelId,
             authType:
@@ -462,6 +461,7 @@ export class AgentRuntime {
           throw new Error("@looi:runtimeConfigureAChatModelInConnectionsFirst");
         }
       }
+      const activeExecutor = this.executor ?? ephemeralExecutor!;
       if (options.mode !== "voice") {
         await this.memoryDream.cancelActiveRun();
       }
@@ -477,7 +477,7 @@ export class AgentRuntime {
       taskId = `task_${randomUUID()}`;
       this.foregroundTaskId = taskId;
       this.memoryTaskId = options.mode === "voice" ? undefined : taskId;
-      const result = await this.executor.run(text, {
+      const result = await activeExecutor.run(text, {
         taskId,
         lane: "foreground",
         ...(this.memoryTaskId
@@ -500,7 +500,7 @@ export class AgentRuntime {
         onShellOutput: options.onShellOutput,
       });
       const completedTask =
-        this.executor.getTask(result.taskId) ??
+        activeExecutor.getTask(result.taskId) ??
         this.options.storage.task(result.taskId);
       if (completedTask && completedTask.state === "succeeded") {
         this.options.onForegroundTurnSucceeded?.({
@@ -515,6 +515,9 @@ export class AgentRuntime {
         runtimeExited: result.runtimeExited,
       };
     } finally {
+      if (ephemeralExecutor) {
+        await ephemeralExecutor.close().catch(() => {});
+      }
       if (taskId) {
         this.options.onForegroundTurnFinished?.(taskId);
       }
@@ -778,21 +781,10 @@ export class AgentRuntime {
       smallPlan = this.models.resolveTierPlan("small");
     } catch (error) {
       if (error instanceof TierResolutionError) {
-        if (
-          error.code === "TIER_NOT_CONFIGURED" ||
-          error.code === "CREDENTIAL_MISSING"
-        ) {
-          throw Object.assign(
-            new Error("@looi:runtimeConfigureAChatModelInConnectionsFirst"),
-            {
-              stage,
-              code: "ERR_PLUGIN_MODEL_UNCONFIGURED",
-            },
-          );
-        }
         throw Object.assign(new Error(this.options.redactSecrets(error.reason)), {
           stage: error.stage,
           code: error.code,
+          cause: error,
         });
       }
       throw error;
@@ -839,18 +831,28 @@ export class AgentRuntime {
       );
       const response = outcome.result;
       const usage = response.message.usage;
+      const usageReported =
+        usage.totalTokens > 0 ||
+        usage.input > 0 ||
+        usage.output > 0 ||
+        usage.cacheRead > 0 ||
+        usage.cacheWrite > 0;
       const priced = usage.cost.totalFromProvider === true || usage.cost.total > 0;
       span.end({
         "langfuse.observation.output": this.options.redactSecrets(
           response.text.slice(0, 500),
         ),
-        "langfuse.observation.usage_details": {
-          input: usage.input,
-          output: usage.output,
-          cacheRead: usage.cacheRead,
-          cacheWrite: usage.cacheWrite,
-          total: usage.totalTokens,
-        },
+        ...(usageReported
+          ? {
+              "langfuse.observation.usage_details": {
+                input: usage.input,
+                output: usage.output,
+                cacheRead: usage.cacheRead,
+                cacheWrite: usage.cacheWrite,
+                total: usage.totalTokens,
+              },
+            }
+          : {}),
         ...(priced
           ? {
               "langfuse.observation.cost_details": {

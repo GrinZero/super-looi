@@ -140,5 +140,5 @@ export function tierDisplayLabel(tier: AgentModelTier): string {
  * Formats a comma/dunhao-separated display string of affected tiers for confirmation dialogs.
  */
 export function formatAffectedTiersText(tiers: readonly AgentModelTier[]): string {
-  return tiers.map((tier) => tierDisplayLabel(tier)).join("、");
+  return tiers.map((tier) => tierDisplayLabel(tier)).join(t("listSeparator"));
 }

@@ -29,7 +29,7 @@ export function createProviderOpenAiDefinition(): PluginDefinition {
               baseUrl: "https://api.openai.com/v1",
               channel: {
                 providerId: "openai",
-                label: "官方 API / ChatGPT 订阅",
+                label: "@looi:runtimeOfficialApiChatgptSubscription",
                 baseUrl: "https://api.openai.com/v1",
                 protocolLabel: "OpenAI Responses",
                 authTypes: ["oauth", "api_key"],

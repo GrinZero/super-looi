@@ -83,12 +83,15 @@ function resolveModelCredential(vault: Vault, providerIds: readonly string[]): {
   try {
     const modelVault = JSON.parse(vault.get("model") || "{}") as {
       active?: { providerId?: string };
+      tiers?: { main?: { providerId?: string } };
       credentials?: Record<string, { type?: string; key?: string }>;
     };
     const creds = modelVault.credentials ?? {};
+    const preferredProviderId =
+      modelVault.tiers?.main?.providerId ?? modelVault.active?.providerId;
     const orderedIds =
-      modelVault.active?.providerId && providerIds.includes(modelVault.active.providerId)
-        ? [modelVault.active.providerId, ...providerIds.filter((id) => id !== modelVault.active?.providerId)]
+      preferredProviderId && providerIds.includes(preferredProviderId)
+        ? [preferredProviderId, ...providerIds.filter((id) => id !== preferredProviderId)]
         : providerIds;
     for (const providerId of orderedIds) {
       const cred = creds[providerId];

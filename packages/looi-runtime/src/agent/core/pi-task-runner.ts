@@ -147,9 +147,9 @@ export class PiTaskRunner {
   readonly promise: Promise<AgentRunResult>;
   private session?: AgentSession;
   private resolveSession!: (session: AgentSession | undefined) => void;
-  private readonly sessionReady = new Promise<AgentSession | undefined>((resolve) => { this.resolveSession = resolve; });
+  private sessionReady!: Promise<AgentSession | undefined>;
   private resolveStartup!: (session: AgentSession | undefined) => void;
-  private readonly startupDone = new Promise<AgentSession | undefined>((resolve) => { this.resolveStartup = resolve; });
+  private startupDone!: Promise<AgentSession | undefined>;
   private extensionsStarted = false;
   private shutdownPromise?: Promise<void>;
   private shutdownFailure?: string;
@@ -176,7 +176,21 @@ export class PiTaskRunner {
       onUpdate: () => this.host.updateTask(this.task),
       emit: (event) => this.emit(event),
     });
+    this.resetAttemptLifecycle();
     this.promise = Promise.resolve().then(() => this.execute());
+  }
+
+  private resetAttemptLifecycle(): void {
+    this.session = undefined;
+    this.extensionsStarted = false;
+    this.shutdownPromise = undefined;
+    this.shutdownFailure = undefined;
+    this.sessionReady = new Promise<AgentSession | undefined>((resolve) => {
+      this.resolveSession = resolve;
+    });
+    this.startupDone = new Promise<AgentSession | undefined>((resolve) => {
+      this.resolveStartup = resolve;
+    });
   }
 
   registeredTools() {
@@ -1059,10 +1073,13 @@ export class PiTaskRunner {
               return await runSingleModelAttempt(candidateConfig);
             } catch (attemptErr) {
               if (this.session) {
+                this.resolveSession(this.session);
+                this.resolveStartup(this.session);
                 await awaitWithin(this.stopRuntime(), config.stopGraceMs ?? 1500).catch(() => false);
                 this.session.dispose();
-                this.session = undefined;
-                this.extensionsStarted = false;
+              }
+              if (!this.stopped) {
+                this.resetAttemptLifecycle();
               }
               throw attemptErr;
             }
