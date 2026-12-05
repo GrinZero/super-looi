@@ -526,24 +526,33 @@ export class PiTaskRunner {
           endTool(event.callId, "web_search", event.result, event.result?.status === "failed");
         }
       });
-      const contribution = config.taskTools?.({
-        taskId: task.id,
-        sessionId: task.sessionId,
-        workspaceRoot: task.workspaceRoot,
-        approvalMode: options.approvalMode ?? "ask",
-        commandTimeoutMs: config.commandTimeoutMs ?? 300_000,
-        scheduleExecutionPolicy: options.scheduleExecutionPolicy,
-        traceContext: trace?.context,
-        getToolTraceContext: (toolCallId) =>
-          toolTraces.get(toolCallId)?.context ?? trace?.context,
-      });
+      const hasPerRunCustomTools = options.customTools !== undefined;
+      const isIsolated = hasPerRunCustomTools || Boolean(config.customTools);
+      const contribution = hasPerRunCustomTools
+        ? undefined
+        : config.taskTools?.({
+            taskId: task.id,
+            sessionId: task.sessionId,
+            workspaceRoot: task.workspaceRoot,
+            approvalMode: options.approvalMode ?? "ask",
+            commandTimeoutMs: config.commandTimeoutMs ?? 300_000,
+            scheduleExecutionPolicy: options.scheduleExecutionPolicy,
+            traceContext: trace?.context,
+            getToolTraceContext: (toolCallId) =>
+              toolTraces.get(toolCallId)?.context ?? trace?.context,
+          });
       const combinedAdditionalTools = [
         ...(config.additionalTools ?? []),
         ...(contribution?.tools ?? []),
         ...(options.extraTools ?? []),
       ];
-      const tools = config.customTools
-        ? [...config.customTools, ...(options.extraTools ?? [])].filter((tool) =>
+      const isolatedTools = hasPerRunCustomTools
+        ? [...options.customTools!, ...(options.extraTools ?? [])]
+        : config.customTools
+          ? [...config.customTools, ...(options.extraTools ?? [])]
+          : undefined;
+      const tools = isolatedTools
+        ? isolatedTools.filter((tool) =>
             options.scheduleExecutionPolicy === "check_only"
               ? isCheckOnlyAllowedToolName(tool.name)
               : true,
@@ -615,22 +624,22 @@ export class PiTaskRunner {
             mode: options.mode,
             defaultLanguage: options.defaultLanguage,
             restoredMessages: manager.buildSessionContext().messages,
-            webSearchEnabled: ctx.model ? hasOpenAIWebSearch(ctx.model) : false,
+            webSearchEnabled: !isIsolated && ctx.model ? hasOpenAIWebSearch(ctx.model) : false,
           });
-          setSection("app_instructions", config.systemPrompt);
+          setSection("app_instructions", options.systemPrompt !== undefined ? options.systemPrompt : config.systemPrompt);
           setSection("turn_context", assembled?.contextText);
           setSection("turn_instructions", addendum);
           setSection("schedule_policy", options.systemPromptOverrideSuffix);
           return undefined;
         });
         pi.on("before_provider_request", (event, ctx) =>
-          ctx.model ? webSearch.onPayload(event.payload, ctx.model) : undefined,
+          !isIsolated && ctx.model ? webSearch.onPayload(event.payload, ctx.model) : undefined,
         );
         pi.on("provider_stream_event", (event, ctx) => {
-          if (ctx.model) return webSearch.onProviderStreamEvent(event.data, ctx.model);
+          if (!isIsolated && ctx.model) return webSearch.onProviderStreamEvent(event.data, ctx.model);
         });
         pi.on("message_end", (event) => {
-          if (event.message.role === "assistant") webSearch.decorateMessage(event.message);
+          if (!isIsolated && event.message.role === "assistant") webSearch.decorateMessage(event.message);
         });
         pi.on("tool_call", async (event) => {
           if (host.isExecutorClosed() || this.stopped) {
@@ -728,12 +737,12 @@ export class PiTaskRunner {
             options.onSideEffectBeforeExecute();
           }
 
-          if (config.customTools && /bash|pwsh|run_code|terminal/.test(event.toolName)) {
+          if ((config.customTools || hasPerRunCustomTools) && /bash|pwsh|run_code|terminal/.test(event.toolName)) {
             this.pendingShell.add(event.toolCallId);
           }
         });
         pi.on("tool_result", (event) => {
-          if (config.customTools) this.pendingShell.delete(event.toolCallId);
+          if (config.customTools || hasPerRunCustomTools) this.pendingShell.delete(event.toolCallId);
           if (["read", "write", "edit"].includes(event.toolName) && !event.isError && typeof event.input.path === "string") {
             artifacts.record(path.resolve(task.workspaceRoot, event.input.path));
           }
@@ -749,12 +758,24 @@ export class PiTaskRunner {
         });
       };
       const session = await createPiSession({
-        config: { ...config, resources: { ...config.resources, additionalSkillPaths: [...(config.resources?.additionalSkillPaths ?? []), ...(contribution?.skillPaths ?? [])] } },
+        config: hasPerRunCustomTools
+          ? config
+          : {
+              ...config,
+              resources: {
+                ...config.resources,
+                additionalSkillPaths: [
+                  ...(config.resources?.additionalSkillPaths ?? []),
+                  ...(contribution?.skillPaths ?? []),
+                ],
+              },
+            },
         workspaceRoot: task.workspaceRoot,
         stateDirectory: path.dirname(host.sessionsDirectory),
         sessionManager: manager,
         extension,
         tools,
+        isolatedToolSet: hasPerRunCustomTools,
         scheduleExecutionPolicy: options.scheduleExecutionPolicy,
         tracer: config.tracer,
         getTraceContext: () => trace?.context,

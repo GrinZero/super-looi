@@ -13,6 +13,7 @@ import type {
   PluginFailure,
   PluginLanRoomCapability,
   PluginLifecycleState,
+  PluginManagementCapability,
   PluginManifest,
   PluginNetworkCapability,
   PluginPaths,
@@ -58,6 +59,7 @@ export interface PluginHostHardwareDrivers {
   createLanCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginLanRoomCapability | undefined;
   createSecretCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginSecretCapability | undefined;
   createNetworkCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginNetworkCapability | undefined;
+  createManagementCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginManagementCapability | undefined;
   resolvePluginPaths?: (pluginId: string) => PluginPaths;
   vault?: Vault;
   connectWebSocket?: PluginWebSocketConnector;
@@ -662,6 +664,7 @@ export class PluginHost {
       network,
       ai: this.ai.createScopedCapability(manifest, scope),
       stage: this.stage.createScopedCapability(manifest, scope),
+      management: this.drivers.createManagementCapability?.(manifest, scope),
       telemetry: createPluginTelemetryCapability({
         pluginId: manifest.id,
         tracer: this.drivers.tracer,

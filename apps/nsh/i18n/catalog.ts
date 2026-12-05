@@ -399,7 +399,11 @@ export const zh = {
   "waterOutputMode": "拖地水量档位",
   "cameraStorageAndSettings": "画面与存储设置",
   "cookingPrograms": "程序与菜谱选择",
-  "stagePipeline": "工序阶段进度"
+  "stagePipeline": "工序阶段进度",
+  "memorySettings": "长期记忆",
+  "memorySettingsDescription": "管理个人长期记忆的自动整理方式。",
+  "memoryDreamToggleLabel": "每晚 03:00 自动整理记忆",
+  "memoryDreamToggleHint": "开启后，LOOI 会在每天凌晨 03:00 空闲时静默整理 memory.md 与主题笔记（错过不补跑），记录可在「任务」中查看。"
 } as const;
 export const en: Record<keyof typeof zh, string> = {
   "traceSourceCalls": "Tool calls that triggered this response",
@@ -802,5 +806,9 @@ export const en: Record<keyof typeof zh, string> = {
   "waterOutputMode": "Mop Water Level",
   "cameraStorageAndSettings": "Camera & Storage Settings",
   "cookingPrograms": "Programs & Recipes",
-  "stagePipeline": "Stage Pipeline"
+  "stagePipeline": "Stage Pipeline",
+  "memorySettings": "Long-term memory",
+  "memorySettingsDescription": "Manage automatic organization of your personal long-term memory.",
+  "memoryDreamToggleLabel": "Organize memory nightly at 03:00",
+  "memoryDreamToggleHint": "When enabled, LOOI quietly deduplicates and tidies memory.md and topic notes at 03:00 when idle (missed runs are skipped). Activity appears in Tasks."
 };

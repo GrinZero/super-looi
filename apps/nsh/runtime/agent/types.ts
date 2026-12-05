@@ -166,6 +166,7 @@ export interface AgentRuntimeOptions {
   assertUiAction: UiActionGuard;
   redactSecrets: (text: string) => string;
   isClosed?: () => boolean;
+  now?: () => Date;
   stateDirectory?: string;
   workspaceRoot?: string;
   systemPrompt?: string;

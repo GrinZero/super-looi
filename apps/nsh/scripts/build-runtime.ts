@@ -38,6 +38,27 @@ export function createLooiRuntimeSourcePlugin(runtimePackageRoot: string): Plugi
   };
 }
 
+/** Resolves portable workspace packages directly to TypeScript sources for clean-checkout bundles. */
+export function createPortableSourcePlugin(root: string): Plugin {
+  const packages: Record<string, string> = {
+    "@super-looi/looi-driver": "../../packages/looi-driver/src/index.ts",
+    "@super-looi/contracts": "../../packages/contracts/src/index.ts",
+    "@super-looi/home-assistant": "../../packages/home-assistant/src/index.ts",
+    "@super-looi/search": "../../packages/search/src/index.ts",
+    "@super-looi/home-devices": "../../packages/home-devices/src/index.ts",
+    "@super-looi/orca-bridge-protocol": "../../packages/orca-bridge-protocol/src/index.ts",
+  };
+  return {
+    name: "looi-portable-source",
+    setup(builder) {
+      builder.onResolve({ filter: /^@super-looi\/[^/]+$/ }, (args) => {
+        const rel = packages[args.path];
+        return rel ? { path: resolve(root, rel) } : undefined;
+      });
+    },
+  };
+}
+
 /** Separate from the test probe: no faux provider or acceptance fixtures ship. */
 export async function buildRuntime(options: { release?: boolean; developmentHost?: boolean; debugTelemetry?: boolean; development?: boolean; simulator?: boolean } = {}) {
   const root = resolve(import.meta.dirname, "..");
@@ -90,26 +111,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     },
     plugins: [
       createLooiRuntimeSourcePlugin(runtimePackageRoot),
-      {
-        name: "looi-portable-source",
-        setup(builder) {
-          builder.onResolve({ filter: /^@super-looi\/looi-driver$/ }, () => ({
-            path: resolve(root, "../../packages/looi-driver/src/index.ts"),
-          }));
-          builder.onResolve({ filter: /^@super-looi\/contracts$/ }, () => ({
-            path: resolve(root, "../../packages/contracts/src/index.ts"),
-          }));
-          builder.onResolve({ filter: /^@super-looi\/home-assistant$/ }, () => ({
-            path: resolve(root, "../../packages/home-assistant/src/index.ts"),
-          }));
-          builder.onResolve({ filter: /^@super-looi\/search$/ }, () => ({
-            path: resolve(root, "../../packages/search/src/index.ts"),
-          }));
-          builder.onResolve({ filter: /^@super-looi\/home-devices$/ }, () => ({
-            path: resolve(root, "../../packages/home-devices/src/index.ts"),
-          }));
-        },
-      },
+      createPortableSourcePlugin(root),
       nshPiSdkPlugin(),
       nshCodemodePlugin(),
       nshPiCodingToolsPlugin(),
@@ -325,12 +327,15 @@ export interface NativeAgentHistory {
  details(id:string):NativeTask;
  subscribe(listener:(historyChanged:boolean)=>void):()=>void;
 }
+export interface MemoryDreamSettingsSnapshot {enabled:boolean;hour:number;minute:number;lastDreamDate?:string;lastRunAt?:string;lastTaskId?:string;lastStatus?:"succeeded"|"failed"|"cancelled"|"skipped_unchanged"|"skipped_empty";lastError?:string}
 export interface NativeAgentRuntime {
  taskToolInventory(isForegroundTask:boolean):ToolInventory;
  readonly models:NativeAgentModels;
  readonly history:NativeAgentHistory;
  defaultApprovalMode():"ask"|"local_auto"|"yolo";
  setDefaultApprovalMode(mode:"ask"|"local_auto"|"yolo"):void;
+ memoryDreamSettings():MemoryDreamSettingsSnapshot;
+ setMemoryDreamEnabled(enabled:boolean,action:UiAction):MemoryDreamSettingsSnapshot;
  newConversation(action:UiAction):void;
  activeConversationId():string;
  adoptConversationSession(sessionId:string,action:UiAction):{conversationId:string};

@@ -9,8 +9,9 @@
     "build:probe": "node --import tsx scripts/build-compat-probe.ts",
     "build": "pnpm build:probe && node --import tsx scripts/nsh.ts build",
     "typecheck": "pnpm build:probe && tsc -p tsconfig.runtime.json && node --import tsx scripts/nsh.ts check && tsc -p tsconfig.json",
-    "test": "pnpm test:plugin-host && pnpm test:embodied && pnpm test:ecosystem && pnpm test:werewolf && pnpm test:codex && pnpm test:work-items && pnpm test:feishu && pnpm test:gitlab && pnpm test:github && pnpm test:calendar && pnpm test:mail && pnpm test:voice-runtime && pnpm test:voice-cascaded && pnpm test:agent-runtime && pnpm test:schedule-runtime && pnpm test:schedule-voice && pnpm test:model-list && pnpm test:openai-setup && pnpm test:home-power && pnpm test:home-control && pnpm test:home-cache && pnpm test:home-camera && pnpm test:video-account && pnpm test:build-env && pnpm build:probe && node --import tsx scripts/nsh.ts test",
-    "test:agent-runtime": "node --import tsx --test tests/agent-runtime.node.ts",
+    "test": "pnpm test:plugin-host && pnpm test:embodied && pnpm test:ecosystem && pnpm test:werewolf && pnpm test:codex && pnpm test:agy && pnpm test:work-items && pnpm test:feishu && pnpm test:gitlab && pnpm test:github && pnpm test:calendar && pnpm test:mail && pnpm test:orca-bridge && pnpm test:voice-runtime && pnpm test:voice-cascaded && pnpm test:agent-runtime && pnpm test:schedule-runtime && pnpm test:schedule-voice && pnpm test:model-list && pnpm test:openai-setup && pnpm test:home-power && pnpm test:home-control && pnpm test:home-cache && pnpm test:home-camera && pnpm test:video-account && pnpm test:build-env && pnpm build:probe && node --import tsx scripts/nsh.ts test",
+    "test:orca-bridge": "node --import tsx --test tests/orca-bridge-management.node.ts tests/orca-bridge-loopback.node.ts",
+    "test:agent-runtime": "node --import tsx --test tests/agent-runtime.node.ts tests/memory-dream.node.ts",
     "test:work-items": "node --import tsx --test tests/work-item-tools.node.ts",
     "test:plugin-host": "node --import tsx --test tests/plugin-host-v2.node.ts tests/plugin-distribution.node.ts",
     "test:embodied": "node --import tsx --test tests/plugin-embodied-v2.node.ts",
@@ -19,6 +20,7 @@
     "test:werewolf": "node --import tsx --test tests/werewolf-plugin.node.ts tests/werewolf-resilience.node.ts",
     "test:home-power": "node --import tsx --test tests/home-power-state.node.ts",
     "test:codex": "node --import tsx --test tests/codex-plugin.node.ts && go -C native/codex-cloud test ./...",
+    "test:agy": "node --import tsx --test tests/agy-stream.node.ts tests/agy-plugin.node.ts",
     "test:feishu": "node --import tsx --test tests/feishu-plugin.node.ts",
     "test:mail": "node --import tsx --test tests/mail-plugin.node.ts tests/mail-guest-cli.node.ts",
     "test:gitlab": "node --import tsx --test tests/gitlab-webhook.node.ts tests/gitlab-plugin.node.ts",
@@ -71,6 +73,7 @@
     "@super-looi/home-assistant": "workspace:*",
     "@super-looi/home-devices": "workspace:*",
     "@super-looi/looi-driver": "workspace:*",
+    "@super-looi/orca-bridge-protocol": "workspace:*",
     "@super-looi/runtime": "workspace:*",
     "i18next": "27.0.1"
   }

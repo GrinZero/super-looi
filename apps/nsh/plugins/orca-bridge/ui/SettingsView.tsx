@@ -1,0 +1,228 @@
+import { Scroll, signal, Text, View, windowSize } from "nsh";
+import { t } from "../../../i18n";
+import { ActionButton, SwitchRow, TextField } from "../../../ui/Controls";
+import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
+import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
+import type { OrcaBridgePluginCommand, OrcaBridgePluginState } from "../contracts";
+
+export function OrcaBridgeSettingsView(props: {
+  ctx: PluginViewContext<OrcaBridgePluginState, OrcaBridgePluginCommand>;
+}) {
+  const pairCode = signal("");
+  const localError = signal("");
+
+  const wide = () => windowSize().width >= 600;
+  const busy = () => props.ctx.busy();
+  const enabled = () => props.ctx.enabled();
+  const state = () => props.ctx.state();
+  const connState = () => state()?.connectionState ?? "unpaired";
+
+  const statusDotClass = () => {
+    if (!enabled()) return "w-2 h-2 rounded-full bg-subtle-text";
+    switch (connState()) {
+      case "connected":
+        return "w-2 h-2 rounded-full bg-verified";
+      case "connecting":
+      case "reconnecting":
+        return "w-2 h-2 rounded-full bg-warning";
+      case "error":
+        return "w-2 h-2 rounded-full bg-destructive";
+      default:
+        return "w-2 h-2 rounded-full bg-subtle-text";
+    }
+  };
+
+  const statusText = () => {
+    if (!enabled()) return t("pluginDisabled");
+    switch (connState()) {
+      case "connected":
+        return state()?.rttMs !== null && state()?.rttMs !== undefined
+          ? `${t("orcaBridgeStateConnected")} · ${state()!.rttMs}ms`
+          : t("orcaBridgeStateConnected");
+      case "connecting":
+        return t("orcaBridgeStateConnecting");
+      case "backgrounded":
+        return t("orcaBridgeStateBackgrounded");
+      case "reconnecting":
+        return t("orcaBridgeStateReconnecting");
+      case "disconnected":
+        return t("orcaBridgeStateDisconnected");
+      case "error":
+        return t("orcaBridgeStateError");
+      case "unpaired":
+      default:
+        return t("orcaBridgeStateUnpaired");
+    }
+  };
+
+  const diagnosticText = () => {
+    if (localError()) return localError();
+    const uiErr = props.ctx.uiError();
+    if (uiErr) return uiErr;
+    const failure = props.ctx.lastError();
+    if (!failure) return "";
+    return `[stage=${failure.stage}${failure.code === undefined ? "" : ` code=${failure.code}`}] ${failure.reason}`;
+  };
+
+  const handlePair = () => {
+    const code = pairCode().trim();
+    if (!code.startsWith("looi-orca://pair/v1/")) {
+      localError.set(t("orcaBridgePairCodeRequired"));
+      return;
+    }
+    localError.set("");
+    void props.ctx.sendCommand({ type: "pair_with_code", code }).then((res) => {
+      if (res && !props.ctx.uiError()) {
+        pairCode.set("");
+        props.ctx.notify(t("orcaBridgePairSuccess"));
+      }
+    });
+  };
+
+  const snap = () => state()?.lastHostSnapshot;
+
+  return (
+    <View class={wide() ? "flex-1 min-h-0 flex-row gap-3.5" : "flex-1 min-h-0 gap-3"}>
+      <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
+        <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
+          <If when={Boolean(diagnosticText())}>
+            <Scroll testID="orca-bridge-diagnostic-error" class="max-h-24 rounded-xl bg-muted border border-destructive px-3 py-2">
+              <View selectable={true}>
+                <Text class="text-destructive text-xs font-mono">{diagnosticText()}</Text>
+              </View>
+            </Scroll>
+          </If>
+
+          <Text class="text-foreground text-sm font-bold" role="header">
+            {t("orcaBridgeConnectionSection")}
+          </Text>
+
+          <View class="flex-row items-center gap-2.5">
+            <View class="w-10 h-10 rounded-xl bg-muted items-center justify-center shrink-0">
+              <PluginVectorIcon name="link" tone="foreground" size={18} />
+            </View>
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-foreground text-sm font-semibold" style={{ numberOfLines: 1 }}>
+                {state()?.macName
+                  ? `${state()!.macName} (${state()?.macHost}:${state()?.macPort})`
+                  : props.ctx.manifest().name[props.ctx.locale()]}
+              </Text>
+              <View class="flex-row items-center gap-1.5">
+                <View class={statusDotClass()} />
+                <Text testID="orca-bridge-connection-state" class="text-muted-foreground text-xs font-medium">
+                  {statusText()}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          <TextField
+            testID="orca-bridge-pair-code"
+            compact
+            mono
+            label={t("orcaBridgePairCodeLabel")}
+            value={pairCode()}
+            onChange={(val) => {
+              pairCode.set(val);
+              if (localError()) localError.set("");
+            }}
+            placeholder={t("orcaBridgePairCodePlaceholder")}
+          />
+
+          <View class="flex-row flex-wrap items-center gap-2">
+            <ActionButton
+              testID="orca-bridge-pair-btn"
+              compact
+              kind="primary"
+              label={t("orcaBridgePairButton")}
+              disabled={busy() || !enabled()}
+              onPress={handlePair}
+            />
+            <If when={Boolean(state()?.paired)}>
+              <ActionButton
+                testID="orca-bridge-reconnect-btn"
+                compact
+                label={t("orcaBridgeReconnectButton")}
+                disabled={busy() || !enabled() || connState() === "connected"}
+                onPress={() => {
+                  void props.ctx.sendCommand({ type: "reconnect" });
+                }}
+              />
+              <ActionButton
+                testID="orca-bridge-disconnect-btn"
+                compact
+                label={t("orcaBridgeDisconnectButton")}
+                disabled={busy() || !enabled() || connState() !== "connected"}
+                onPress={() => {
+                  void props.ctx.sendCommand({ type: "disconnect" });
+                }}
+              />
+              <ActionButton
+                testID="orca-bridge-unpair-btn"
+                compact
+                kind="danger"
+                label={t("orcaBridgeUnpairButton")}
+                disabled={busy() || !enabled()}
+                onPress={() => {
+                  void props.ctx.sendCommand({ type: "unpair" });
+                }}
+              />
+            </If>
+          </View>
+        </Scroll>
+      </View>
+
+      <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
+        <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
+          <Text class="text-foreground text-sm font-bold" role="header">
+            {t("orcaBridgeSecuritySection")}
+          </Text>
+
+          <SwitchRow
+            testID="orca-bridge-trust-l2-switch"
+            label={t("orcaBridgeTrustL2Switch")}
+            checked={Boolean(state()?.trustPairedMacL2)}
+            disabled={busy() || !enabled()}
+            onChange={(checked) => {
+              void props.ctx.sendCommand({ type: "set_trust_l2", trust: checked });
+            }}
+          />
+          <Text class="text-muted-foreground text-xs">{t("orcaBridgeTrustL2Desc")}</Text>
+
+          <View class="rounded-xl bg-muted p-3 gap-1">
+            <Text class="text-foreground text-xs font-semibold">{t("orcaBridgeContextTitle")}</Text>
+            <If
+              when={Boolean(snap()?.focusedWorkspace)}
+              else={<Text class="text-muted-foreground text-xs">{t("orcaBridgeContextEmpty")}</Text>}
+            >
+              <Text class="text-foreground text-xs font-mono">
+                {`${snap()!.focusedWorkspace!.displayName} (${snap()!.focusedWorkspace!.branch}) · terminals=${snap()!.focusedWorkspace!.terminals.length} · agents=${snap()!.agents.length}`}
+              </Text>
+            </If>
+          </View>
+
+          <Text class="text-foreground text-xs font-semibold">{t("orcaBridgeAuditTitle")}</Text>
+          <If
+            when={(state()?.auditLogs ?? []).length > 0}
+            else={<Text class="text-muted-foreground text-xs">{t("orcaBridgeAuditEmpty")}</Text>}
+          >
+            <View class="gap-1.5">
+              <Each of={(state()?.auditLogs ?? []).slice(0, 10)} key={(item) => item.id}>
+                {(entry) => (
+                  <View class="rounded-lg border border-border px-2.5 py-1.5 gap-0.5">
+                    <Text class="text-foreground text-xs font-mono">
+                      {`${entry().direction === "mobile_to_mac" ? "M→D" : "D→M"} · ${entry().method} · ${entry().ok ? "OK" : entry().code ?? "ERR"}`}
+                    </Text>
+                    <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
+                      {entry().summary}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+        </Scroll>
+      </View>
+    </View>
+  );
+}

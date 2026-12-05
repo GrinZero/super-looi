@@ -1,0 +1,109 @@
+{
+  "manifestVersion": 2,
+  "id": "super-looi",
+  "name": "Super LOOI",
+  "version": "0.1.0",
+  "description": "Pair your Super LOOI mobile device with Orca to inspect tasks, memory, workspace files, and run controlled remote Mac actions.",
+  "author": {
+    "name": "GrinZero",
+    "url": "https://github.com/GrinZero/super-looi"
+  },
+  "repository": "https://github.com/GrinZero/super-looi",
+  "license": "GPL-3.0-only",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "agent:launch" },
+    { "kind": "terminal:read" },
+    { "kind": "notifications:show" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "control",
+        "title": "Super LOOI",
+        "icon": "bot",
+        "entry": "src/panel/index.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "super-looi.openWorkbench",
+        "title": "Super LOOI: Open Workbench",
+        "when": "global"
+      },
+      {
+        "id": "super-looi.showPairing",
+        "title": "Super LOOI: Generate Pairing Code",
+        "when": "global"
+      },
+      {
+        "id": "super-looi.disconnect",
+        "title": "Super LOOI: Disconnect Mobile Device",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "bridge-status",
+        "text": "LOOI: 未配对",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "Super LOOI 手机端桥接状态",
+        "command": "super-looi.openWorkbench"
+      }
+    ],
+    "events": [
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" },
+      { "on": "agent.status.changed" }
+    ],
+    "settings": [
+      {
+        "key": "port",
+        "title": "Bridge WebSocket Port",
+        "description": "Local TCP port for encrypted WebSocket pairing and control (0 = ephemeral port).",
+        "type": "integer",
+        "default": 39417,
+        "minimum": 0,
+        "maximum": 65535
+      },
+      {
+        "key": "bindHost",
+        "title": "Bind Address",
+        "description": "Network interface address to listen on (default 0.0.0.0 for LAN / hotspot / Tailscale).",
+        "type": "string",
+        "default": "0.0.0.0",
+        "maxLength": 128
+      },
+      {
+        "key": "allowRemoteControl",
+        "title": "Allow Remote L2 Mac Actions",
+        "description": "Allow paired mobile Super LOOI to run L2 actions (open workspace, launch/resume/send agent).",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "pairingTtlSeconds",
+        "title": "Pairing Code TTL (seconds)",
+        "description": "Validity window for newly generated one-time pairing codes.",
+        "type": "integer",
+        "default": 300,
+        "minimum": 30,
+        "maximum": 1800
+      }
+    ]
+  }
+}

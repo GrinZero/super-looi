@@ -44,6 +44,15 @@
           "methods": [
             "POST"
           ]
+        },
+        {
+          "host": "*",
+          "schemes": [
+            "ws"
+          ],
+          "methods": [
+            "GET"
+          ]
         }
       ]
     },
