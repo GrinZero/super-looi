@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import os from "node:os";
 import {
   extractBridgeError,
   type MacControlMethod,
@@ -93,8 +92,12 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
     this.conn = new OrcaBridgeConnection({
       scope: ctx.scope,
       mobileDeviceId: initial.mobileDeviceId,
-      mobileDeviceName: os.hostname() || "Super LOOI",
-      platform: os.platform(),
+      mobileDeviceName:
+        (typeof process !== "undefined" && process.env?.LOOI_DEVICE_NAME?.trim()) || "Super LOOI",
+      platform:
+        typeof process !== "undefined" && typeof process.platform === "string"
+          ? process.platform
+          : "mobile",
       network: ctx.network,
       secrets: ctx.secrets,
       loadTarget: () => ctx.storage.get<PairedMacTarget>(STORAGE_TARGET),

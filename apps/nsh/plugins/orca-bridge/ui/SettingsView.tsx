@@ -87,7 +87,9 @@ export function OrcaBridgeSettingsView(props: {
         <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
           <If when={Boolean(diagnosticText())}>
             <Scroll testID="orca-bridge-diagnostic-error" class="max-h-24 rounded-xl bg-muted border border-destructive px-3 py-2">
-              <Text class="text-destructive text-xs font-mono" selectable>{diagnosticText()}</Text>
+              <View selectable={true}>
+                <Text class="text-destructive text-xs font-mono">{diagnosticText()}</Text>
+              </View>
             </Scroll>
           </If>
 

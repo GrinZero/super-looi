@@ -20,7 +20,7 @@ function setupTmpEnv(t: test.TestContext) {
   fs.writeFileSync(path.join(memoryDir, "prefs/dev.md"), "仅在横屏真机调试，密钥 sk-topsecret-12345 需脱敏\n");
   fs.writeFileSync(path.join(workspace, "schedules/rule-1/rule.json"), JSON.stringify({ id: "rule-1", enabled: true }));
   fs.writeFileSync(path.join(workspace, "notes.txt"), "hello workspace\n");
-  fs.writeFileSync(path.join(workspace, "huge.txt"), "a".repeat(263_000));
+  fs.writeFileSync(path.join(workspace, "huge.txt"), "a".repeat(4_200_000));
   fs.writeFileSync(path.join(workspace, "bin.dat"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
   fs.writeFileSync(path.join(root, "outside.txt"), "forbidden outside file");
   fs.symlinkSync(path.join(root, "outside.txt"), path.join(workspace, "escape-link.txt"));
@@ -62,8 +62,15 @@ test("MobileManagementFacade enforces sandboxing, size limits, schedules labelin
               id: "task_running_1",
               state: "running",
               prompt: "Check PR with sk-topsecret-12345",
-              updatedAt: 1000,
+              updatedAt: "2026-12-04T10:00:00.000Z",
               lane: "foreground",
+            },
+            {
+              id: "voice_tool_1",
+              voiceToolName: "light_control",
+              state: "succeeded",
+              prompt: "",
+              updatedAt: 2000,
             },
           ],
         }),
@@ -99,6 +106,9 @@ test("MobileManagementFacade enforces sandboxing, size limits, schedules labelin
   const page = await facade.listTasks({ offset: 0, limit: 10 });
   assert.equal(page.items[0]?.prompt.includes("[redacted]"), true);
   assert.equal(page.items[0]?.prompt.includes("sk-topsecret-12345"), false);
+  assert.equal(page.items[0]?.updatedAt, Date.parse("2026-12-04T10:00:00.000Z"));
+  assert.equal(page.items[1]?.kind, "voice_tool");
+  assert.equal(page.items[1]?.voiceToolName, "light_control");
 
   const detail = await facade.getTask("task_running_1");
   assert.equal(detail.errorCode, "ERR_FAIL");
@@ -141,13 +151,29 @@ test("MobileManagementFacade enforces sandboxing, size limits, schedules labelin
   assert.equal(schedFile.protectedSystemDir, true);
   assert.equal(schedFile.protectionLabel, PROTECTED_SCHEDULES_LABEL);
 
-  await assert.rejects(
-    facade.readWorkspaceFile("huge.txt"),
-    (err: unknown) => err instanceof PluginKernelError && err.code === "ERR_WORKSPACE_FILE_TOO_LARGE",
-  );
+  const hugePreview = await facade.readWorkspaceFile("huge.txt");
+  assert.equal(hugePreview.truncated, true);
+  assert.equal(hugePreview.sizeBytes, 4_200_000);
+  assert.equal(hugePreview.content.length, 4 * 1024 * 1024);
+
+  const chunk1 = await facade.readWorkspaceChunk("huge.txt", 0, 2_500_000);
+  assert.equal(chunk1.eof, false);
+  assert.equal(chunk1.totalBytes, 4_200_000);
+  const chunk2 = await facade.readWorkspaceChunk("huge.txt", 2_500_000, 2_500_000);
+  assert.equal(chunk2.eof, true);
+  assert.equal(chunk1.length + chunk2.length, 4_200_000);
+
+  const binChunk = await facade.readWorkspaceChunk("bin.dat", 0, 1024);
+  assert.equal(binChunk.eof, true);
+  assert.deepEqual(Buffer.from(binChunk.base64, "base64"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+
   await assert.rejects(
     facade.readWorkspaceFile("bin.dat"),
     (err: unknown) => err instanceof PluginKernelError && err.code === "ERR_WORKSPACE_BINARY_FILE",
+  );
+  await assert.rejects(
+    facade.readWorkspaceChunk("escape-link.txt", 0, 1024),
+    (err: unknown) => err instanceof PluginKernelError && err.code === "ERR_SYMLINK_DENIED",
   );
   await assert.rejects(
     facade.readWorkspaceFile("escape-link.txt"),

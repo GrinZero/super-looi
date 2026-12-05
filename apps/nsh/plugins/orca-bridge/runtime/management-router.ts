@@ -50,8 +50,14 @@ export async function routeManagementRequest(options: {
     case "mobile.memory.search":
       return management.searchMemory(String(params.query), Number(params.limit ?? 20));
     case "mobile.workspace.list":
-      return management.listWorkspace(String(params.dir ?? "."), Number(params.maxEntries ?? 120));
+      return management.listWorkspace(String(params.dir ?? "."), Number(params.maxEntries ?? 500));
     case "mobile.workspace.read":
       return management.readWorkspaceFile(String(params.path));
+    case "mobile.workspace.readChunk":
+      return management.readWorkspaceChunk(
+        String(params.path),
+        Number(params.offset ?? 0),
+        Number(params.length ?? 1_048_576),
+      );
   }
 }

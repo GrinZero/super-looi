@@ -9,6 +9,7 @@ import type {
   MobileTaskDetail,
   MobileTaskSummary,
   MobileTasksPage,
+  MobileWorkspaceChunkResult,
   MobileWorkspaceListResult,
   MobileWorkspaceReadResult,
 } from "@super-looi/orca-bridge-protocol";
@@ -19,6 +20,7 @@ import {
   listMemoryDir,
   listWorkspaceDir,
   readMemoryDoc,
+  readWorkspaceChunkDoc,
   readWorkspaceDoc,
   searchMemoryDocs,
 } from "./management-fs.js";
@@ -33,6 +35,17 @@ import { PluginKernelError } from "./plugins/errors.js";
 export { MEMORY_SCOPE_NOTE, PROTECTED_SCHEDULES_LABEL };
 
 const OFFICIAL_MANAGEMENT_PLUGIN_ID = "orca-bridge";
+
+function parseTimestampMs(raw: unknown): number {
+  if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  return 0;
+}
 
 export interface ManagementAgentSource {
   defaultApprovalMode(): "ask" | "local_auto" | "yolo";
@@ -119,19 +132,21 @@ export class MobileManagementFacade {
   async listTasks(options: { readonly offset?: number; readonly limit?: number } = {}): Promise<MobileTasksPage> {
     this.assertOpen("management.tasks.list");
     const offset = Math.max(0, Math.floor(options.offset ?? 0));
-    const limit = Math.max(1, Math.min(30, Math.floor(options.limit ?? 10)));
+    const limit = Math.max(1, Math.min(50, Math.floor(options.limit ?? 20)));
     const rawPage = this.options.agent.history.page(offset, limit);
     const items: MobileTaskSummary[] = rawPage.items.map((item) => {
       const failure = item.failure as { reason?: string } | undefined;
       const errMsg = typeof item.error === "string" ? item.error : failure?.reason;
+      const voiceToolName = typeof item.voiceToolName === "string" ? item.voiceToolName : undefined;
       return {
         id: String(item.id ?? ""),
-        kind: typeof item.voiceToolName === "string" ? "voice_tool" : "agent",
+        kind: voiceToolName ? "voice_tool" : "agent",
         state: String(item.state ?? "unknown"),
-        prompt: this.options.redactSecrets(String(item.prompt ?? "")).slice(0, 500),
-        updatedAt: Number(item.updatedAt ?? 0),
+        prompt: this.options.redactSecrets(String(item.prompt ?? "")).slice(0, 1000),
+        updatedAt: parseTimestampMs(item.updatedAt),
+        ...(voiceToolName ? { voiceToolName } : {}),
         ...(typeof item.lane === "string" ? { lane: item.lane } : {}),
-        ...(errMsg ? { errorReason: this.options.redactSecrets(errMsg).slice(0, 500) } : {}),
+        ...(errMsg ? { errorReason: this.options.redactSecrets(errMsg).slice(0, 1000) } : {}),
       };
     });
     return { total: rawPage.total, offset: rawPage.offset, limit: rawPage.limit, items };
@@ -153,27 +168,29 @@ export class MobileManagementFacade {
     const observations = Array.isArray(raw.observations) ? raw.observations : [];
     const failure = raw.failure as { stage?: string; code?: string | number; reason?: string } | undefined;
     const errorReason = failure?.reason ?? (typeof raw.error === "string" ? raw.error : undefined);
+    const voiceToolName = typeof raw.voiceToolName === "string" ? raw.voiceToolName : undefined;
     return {
       id: String(raw.id ?? taskId),
-      kind: typeof raw.voiceToolName === "string" ? "voice_tool" : "agent",
+      kind: voiceToolName ? "voice_tool" : "agent",
       state: String(raw.state ?? "unknown"),
-      prompt: this.options.redactSecrets(String(raw.prompt ?? "")).slice(0, 2000),
-      updatedAt: Number(raw.updatedAt ?? 0),
+      prompt: this.options.redactSecrets(String(raw.prompt ?? "")).slice(0, 16_000),
+      updatedAt: parseTimestampMs(raw.updatedAt),
+      ...(voiceToolName ? { voiceToolName } : {}),
       ...(typeof raw.lane === "string" ? { lane: raw.lane } : {}),
       ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
       stepsCount: steps.length,
       observationsCount: observations.length,
-      recentSteps: steps.slice(-8).map((s) => {
+      recentSteps: steps.slice(-50).map((s) => {
         const rec = (s && typeof s === "object" ? s : {}) as Record<string, unknown>;
         return {
-          summary: this.options.redactSecrets(String(rec.summary ?? rec.type ?? "step")).slice(0, 240),
+          summary: this.options.redactSecrets(String(rec.summary ?? rec.type ?? "step")).slice(0, 1000),
           ...(typeof rec.toolName === "string" ? { toolName: rec.toolName } : {}),
           ...(typeof rec.status === "string" ? { status: rec.status } : {}),
         };
       }),
       ...(failure?.stage ? { errorStage: failure.stage } : {}),
       ...(failure?.code !== undefined ? { errorCode: String(failure.code) } : {}),
-      ...(errorReason ? { errorReason: this.options.redactSecrets(errorReason).slice(0, 500) } : {}),
+      ...(errorReason ? { errorReason: this.options.redactSecrets(errorReason).slice(0, 1000) } : {}),
     };
   }
 
@@ -212,7 +229,7 @@ export class MobileManagementFacade {
     return searchMemoryDocs(this.memoryRoot, query, limit, this.options.redactSecrets);
   }
 
-  async listWorkspace(dir = ".", maxEntries = 120): Promise<MobileWorkspaceListResult> {
+  async listWorkspace(dir = ".", maxEntries = 500): Promise<MobileWorkspaceListResult> {
     this.assertOpen("management.workspace.list");
     return listWorkspaceDir(this.workspaceRoot, dir, maxEntries);
   }
@@ -220,6 +237,15 @@ export class MobileManagementFacade {
   async readWorkspaceFile(relativePath: string): Promise<MobileWorkspaceReadResult> {
     this.assertOpen("management.workspace.read");
     return readWorkspaceDoc(this.workspaceRoot, relativePath, this.options.redactSecrets);
+  }
+
+  async readWorkspaceChunk(
+    relativePath: string,
+    offset = 0,
+    length = 1_048_576,
+  ): Promise<MobileWorkspaceChunkResult> {
+    this.assertOpen("management.workspace.readChunk");
+    return readWorkspaceChunkDoc(this.workspaceRoot, relativePath, offset, length);
   }
 
   subscribeTasks(
@@ -280,6 +306,8 @@ export function createManagementCapability(
     searchMemory: async (query, limit) => requireFacade("management.memory.search").searchMemory(query, limit),
     listWorkspace: async (dir, max) => requireFacade("management.workspace.list").listWorkspace(dir, max),
     readWorkspaceFile: async (rel) => requireFacade("management.workspace.read").readWorkspaceFile(rel),
+    readWorkspaceChunk: async (rel, offset, length) =>
+      requireFacade("management.workspace.readChunk").readWorkspaceChunk(rel, offset, length),
     subscribeTasks: (listener, targetScope = scope) =>
       requireFacade("management.subscribeTasks").subscribeTasks(listener, targetScope),
   };

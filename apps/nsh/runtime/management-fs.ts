@@ -6,17 +6,22 @@ import type {
   MobileMemoryReadResult,
   MobileMemorySearchHit,
   MobileMemorySearchResult,
+  MobileWorkspaceChunkResult,
   MobileWorkspaceEntry,
   MobileWorkspaceListResult,
   MobileWorkspaceReadResult,
 } from "@super-looi/orca-bridge-protocol";
-import { MAX_WORKSPACE_PREVIEW_BYTES } from "@super-looi/orca-bridge-protocol";
+import {
+  MAX_WORKSPACE_CHUNK_BYTES,
+  MAX_WORKSPACE_DOWNLOAD_BYTES,
+  MAX_WORKSPACE_PREVIEW_BYTES,
+} from "@super-looi/orca-bridge-protocol";
 import { memoryPath } from "./agent/memory.js";
 import { PluginKernelError } from "./plugins/errors.js";
 
 export const MEMORY_SCOPE_NOTE = "当前仅作用于非语音前台任务";
 export const PROTECTED_SCHEDULES_LABEL = "系统托管自动化声明目录";
-const MAX_MEMORY_READ_BYTES = 150 * 1024;
+const MAX_MEMORY_READ_BYTES = 4 * 1024 * 1024;
 
 export function normalizeRelative(raw: string, stage: string, allowDot = true): string {
   const trimmed = raw.trim().replace(/\/+$/g, "") || ".";
@@ -189,7 +194,7 @@ export function listWorkspaceDir(workspaceRoot: string, dir: string, maxEntries:
   if (!fs.existsSync(abs)) {
     return { dir: rel, entries: [], truncated: false, protectionNotice };
   }
-  const cap = Math.max(1, Math.min(200, Math.floor(maxEntries) || 120));
+  const cap = Math.max(1, Math.min(1000, Math.floor(maxEntries) || 500));
   const entries: MobileWorkspaceEntry[] = [];
   for (const dirent of fs.readdirSync(abs, { withFileTypes: true })) {
     if (dirent.isSymbolicLink()) continue;
@@ -227,15 +232,21 @@ export function readWorkspaceDoc(
   if (!st.isFile()) {
     throw new PluginKernelError({ stage: "management.workspace.read", code: "EISDIR", reason: `Path is not a file: ${rel}` });
   }
-  if (st.size > MAX_WORKSPACE_PREVIEW_BYTES) {
-    throw new PluginKernelError({
-      stage: "management.workspace.read",
-      code: "ERR_WORKSPACE_FILE_TOO_LARGE",
-      reason: `File ${rel} (${st.size} bytes) exceeds 256 KiB preview limit`,
-    });
+  const readBytes = Math.min(st.size, MAX_WORKSPACE_PREVIEW_BYTES);
+  const buf = Buffer.allocUnsafe(readBytes);
+  const fd = fs.openSync(abs, "r");
+  let actualBytes = 0;
+  try {
+    while (actualBytes < readBytes) {
+      const n = fs.readSync(fd, buf, actualBytes, readBytes - actualBytes, actualBytes);
+      if (n <= 0) break;
+      actualBytes += n;
+    }
+  } finally {
+    fs.closeSync(fd);
   }
-  const buf = fs.readFileSync(abs);
-  if (buf.subarray(0, Math.min(buf.length, 8192)).includes(0)) {
+  const slice = actualBytes === readBytes ? buf : buf.subarray(0, actualBytes);
+  if (slice.subarray(0, Math.min(slice.length, 8192)).includes(0)) {
     throw new PluginKernelError({
       stage: "management.workspace.read",
       code: "ERR_WORKSPACE_BINARY_FILE",
@@ -245,9 +256,60 @@ export function readWorkspaceDoc(
   const protectedSystemDir = isProtectedWorkspaceRel(rel);
   return {
     path: rel,
-    content: redactSecrets(buf.toString("utf8")),
+    content: redactSecrets(slice.toString("utf8")),
     sizeBytes: st.size,
-    truncated: false,
+    truncated: st.size > MAX_WORKSPACE_PREVIEW_BYTES,
+    protectedSystemDir,
+    ...(protectedSystemDir ? { protectionLabel: PROTECTED_SCHEDULES_LABEL } : {}),
+  };
+}
+
+export function readWorkspaceChunkDoc(
+  workspaceRoot: string,
+  relativePath: string,
+  offset = 0,
+  length = 1_048_576,
+): MobileWorkspaceChunkResult {
+  const rel = normalizeRelative(relativePath, "management.workspace.readChunk", false);
+  const { abs } = resolveSandboxPath(workspaceRoot, rel, "management.workspace.readChunk");
+  if (!fs.existsSync(abs)) {
+    throw new PluginKernelError({ stage: "management.workspace.readChunk", code: "ENOENT", reason: `File not found: ${rel}` });
+  }
+  const st = fs.statSync(abs);
+  if (!st.isFile()) {
+    throw new PluginKernelError({ stage: "management.workspace.readChunk", code: "EISDIR", reason: `Path is not a file: ${rel}` });
+  }
+  if (st.size > MAX_WORKSPACE_DOWNLOAD_BYTES) {
+    throw new PluginKernelError({
+      stage: "management.workspace.readChunk",
+      code: "ERR_WORKSPACE_FILE_TOO_LARGE",
+      reason: `File ${rel} (${st.size} bytes) exceeds 64 MiB download limit`,
+    });
+  }
+  const safeOffset = Math.max(0, Math.min(st.size, Math.floor(offset)));
+  const maxChunk = Math.max(1, Math.min(MAX_WORKSPACE_CHUNK_BYTES, Math.floor(length) || 1_048_576));
+  const targetBytes = Math.max(0, Math.min(maxChunk, st.size - safeOffset));
+  const buf = Buffer.allocUnsafe(targetBytes);
+  const fd = fs.openSync(abs, "r");
+  let actualBytes = 0;
+  try {
+    while (actualBytes < targetBytes) {
+      const n = fs.readSync(fd, buf, actualBytes, targetBytes - actualBytes, safeOffset + actualBytes);
+      if (n <= 0) break;
+      actualBytes += n;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  const slice = actualBytes === targetBytes ? buf : buf.subarray(0, actualBytes);
+  const protectedSystemDir = isProtectedWorkspaceRel(rel);
+  return {
+    path: rel,
+    offset: safeOffset,
+    length: slice.length,
+    totalBytes: st.size,
+    eof: safeOffset + slice.length >= st.size,
+    base64: slice.toString("base64"),
     protectedSystemDir,
     ...(protectedSystemDir ? { protectionLabel: PROTECTED_SCHEDULES_LABEL } : {}),
   };

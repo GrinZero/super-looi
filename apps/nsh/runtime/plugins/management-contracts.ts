@@ -6,6 +6,7 @@ import type {
   MobileOverviewSnapshot,
   MobileTaskDetail,
   MobileTasksPage,
+  MobileWorkspaceChunkResult,
   MobileWorkspaceListResult,
   MobileWorkspaceReadResult,
 } from "@super-looi/orca-bridge-protocol";
@@ -22,6 +23,7 @@ export interface PluginManagementCapability {
   searchMemory(query: string, limit?: number): Promise<MobileMemorySearchResult>;
   listWorkspace(dir?: string, maxEntries?: number): Promise<MobileWorkspaceListResult>;
   readWorkspaceFile(relativePath: string): Promise<MobileWorkspaceReadResult>;
+  readWorkspaceChunk(relativePath: string, offset?: number, length?: number): Promise<MobileWorkspaceChunkResult>;
   subscribeTasks(
     listener: (event: { readonly historyChanged: boolean; readonly updatedAt: number }) => void,
     scope?: EffectScope,
