@@ -1372,11 +1372,24 @@ test("MobileRuntime bundle: GitHub PAT guards, adoptConversationSession persiste
     assert.equal(runtime1.github.clear(tap()).configured, false);
 
     // Configure model + simulated home
-    await runtime1.agent.models.configureLegacy({
-      baseUrl: "https://mock-llm.local/v1",
-      model: "mock-gpt",
-      apiKey: "sk-mock-llm-1234",
-    });
+    await runtime1.agent.models.saveApiKey(
+      {
+        providerId: "custom",
+        apiKey: "sk-mock-llm-1234",
+        modelId: "mock-gpt",
+        custom: {
+          api: "openai-completions",
+          baseUrl: "https://mock-llm.local/v1",
+          modelId: "mock-gpt",
+        },
+        setActive: true,
+      },
+      tap(),
+    );
+    await runtime1.agent.models.setTierFallbackPolicy(
+      { tier: "small", policy: { candidates: [], escalateToMain: true } },
+      tap(),
+    );
     await runtime1.home.configure({ mode: "simulation" }, tap());
 
     // Attach ScheduleHost
@@ -1587,11 +1600,20 @@ test("MobileRuntime bundle: GitHub PAT guards, adoptConversationSession persiste
       `Expected body tools to mount dynamically without executor rebuild, got: ${JSON.stringify(lastFgToolNames)}`,
     );
 
-    await runtime2.agent.models.configureLegacy({
-      baseUrl: "https://mock-llm.local/v1",
-      model: "mock-gpt-v2",
-      apiKey: "sk-mock-llm-1234",
-    });
+    await runtime2.agent.models.saveApiKey(
+      {
+        providerId: "custom",
+        apiKey: "sk-mock-llm-1234",
+        modelId: "mock-gpt-v2",
+        custom: {
+          api: "openai-completions",
+          baseUrl: "https://mock-llm.local/v1",
+          modelId: "mock-gpt-v2",
+        },
+        setActive: true,
+      },
+      tap(),
+    );
     const heldSettled = await heldPromise;
     assert.notEqual(heldSettled.status, "running");
     const postRebuildFg = await runtime2.agent.run("FG_FAST_QUESTION", tap(), () => {});

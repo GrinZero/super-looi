@@ -82,13 +82,13 @@ function extractHttpErrorMeta(bodyText: string, status: number): { code: string;
 function resolveModelCredential(vault: Vault, providerIds: readonly string[]): { baseUrl: string; apiKey: string } | undefined {
   try {
     const modelVault = JSON.parse(vault.get("model") || "{}") as {
-      active?: { providerId?: string };
+      version?: number;
       tiers?: { main?: { providerId?: string } };
       credentials?: Record<string, { type?: string; key?: string }>;
     };
+    if (modelVault.version !== 3) return undefined;
     const creds = modelVault.credentials ?? {};
-    const preferredProviderId =
-      modelVault.tiers?.main?.providerId ?? modelVault.active?.providerId;
+    const preferredProviderId = modelVault.tiers?.main?.providerId;
     const orderedIds =
       preferredProviderId && providerIds.includes(preferredProviderId)
         ? [preferredProviderId, ...providerIds.filter((id) => id !== preferredProviderId)]

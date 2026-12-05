@@ -18,10 +18,10 @@ function makeVault(llmBaseUrl = "http://127.0.0.1:1/v1"): Vault {
     [
       "model",
       JSON.stringify({
-        version: 2,
+        version: 3,
         deviceId: "dev1",
         conversationId: "conv1",
-        active: { providerId: "custom", modelId: "fast-model", authType: "api_key" },
+        tiers: { main: { providerId: "custom", modelId: "fast-model", authType: "api_key" } },
         custom: { api: "openai-completions", baseUrl: llmBaseUrl, modelId: "fast-model" },
         credentials: { custom: { type: "api_key", key: "sk-test-key" } },
       }),

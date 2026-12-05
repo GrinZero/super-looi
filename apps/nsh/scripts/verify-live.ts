@@ -73,6 +73,28 @@ const pipelinePcm = pipeline
       await readFile(resolve(root, "tests/fixtures/voice-recall-16k.pcm"))
     ).toString("base64")
   : "";
+const liveModelVault = voice
+  ? ""
+  : JSON.stringify({
+      version: 3,
+      deviceId: "live-probe",
+      conversationId: "session_live_probe",
+      custom: {
+        api: "openai-completions",
+        baseUrl: config.baseUrl,
+        modelId: config.model,
+      },
+      credentials: {
+        custom: { type: "api_key", key: config.apiKey },
+      },
+      tiers: {
+        main: { providerId: "custom", modelId: config.model, authType: "api_key" },
+        fallbackPolicies: {
+          subagent: { candidates: [], escalateToMain: true },
+          small: { candidates: [], escalateToMain: true },
+        },
+      },
+    });
 const entry = resolve(root, "LiveProbe.tsx");
 // No model credential is written to the production vault. Test host data is ephemeral.
 const source = pipeline
@@ -82,8 +104,8 @@ import {connect} from "websocket";
 import {Buffer} from "buffer";
 import {openRuntime} from "./generated/looi-runtime.js";
 import {verifyVoicePipeline} from "./generated/voice-live.js";
-function Probe(){const status=signal("Testing synthetic voice pipeline");void(async()=>{let runtime;const config=${JSON.stringify(config)};try{
- runtime=await openRuntime(new NodeCompat(),{get:key=>key==="model"?JSON.stringify(config):"",set:()=>{},remove:()=>{}});
+function Probe(){const status=signal("Testing synthetic voice pipeline");void(async()=>{let runtime;const config=${JSON.stringify(config)};const modelVault=${JSON.stringify(liveModelVault)};try{
+ runtime=await openRuntime(new NodeCompat(),{get:key=>key==="model"?modelVault:"",set:()=>{},remove:()=>{}});
  const result=await verifyVoicePipeline({runtime,audio:new VoiceAudio(),connect,pcm:Buffer.from(${JSON.stringify(pipelinePcm)},"base64"),voiceKey:${JSON.stringify(env.DOUBAO_API_KEY)}});
  console.log("VOICE_PIPELINE "+JSON.stringify(result));status.set("Native live verified");
 }catch(error){console.log("Native pipeline failure: "+String(error).split(config.apiKey).join("[redacted]"));status.set("Native live failed");}finally{await runtime?.close();}})();return <View><Text>{status()}</Text></View>;}mount(Probe);`
@@ -114,8 +136,8 @@ import {NodeCompat} from "super-looi/native";
 import {openRuntime} from "./generated/looi-runtime.js";
 ${sdk ? 'import {verifySdk} from "./generated/sdk-live.js";' : ""}
 function Probe(){const status=signal("Testing native model");
-void(async()=>{let runtime;const config=${JSON.stringify(config)};try{
-runtime=await openRuntime(new NodeCompat(),{get:(key)=>key==="model"?JSON.stringify(config):"",set:()=>{},remove:()=>{}});
+void(async()=>{let runtime;const config=${JSON.stringify(config)};const modelVault=${JSON.stringify(liveModelVault)};try{
+runtime=await openRuntime(new NodeCompat(),{get:(key)=>key==="model"?modelVault:"",set:()=>{},remove:()=>{}});
 const now=Date.now();
 const result=await runtime.agent.run("Reply with exactly OK. Do not call any tools.",{event_id:"native-live",ui_session_id:runtime.uiSessionId,kind:"tap",captured_at:new Date(now).toISOString(),expires_at:new Date(now+10000).toISOString()},()=>{});
 if(!result.runtimeExited || !result.taskId || !result.answer.trim())throw new Error("Incomplete native result");

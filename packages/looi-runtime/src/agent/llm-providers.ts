@@ -18,17 +18,13 @@ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.l
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import {
   CUSTOM_PROVIDER_BRAND,
-  KNOWN_PROVIDER_PLUGIN_HINTS,
-  LLM_PROVIDER_CATALOG,
   ModelProviderCatalogRegistry,
-  resolveProviderPluginHint,
   resolveWireApiStreams,
   toPiAiModel,
   type CompatibleApiProtocol,
   type DynamicOAuthAuthSpec,
   type DynamicProviderAuthSpec,
   type DynamicProviderModelSpec,
-  type KnownProviderPluginHint,
   type LlmBrandId,
   type LlmBrandSpec,
   type LlmChannelSpec,
@@ -45,10 +41,7 @@ import {
 
 export {
   CUSTOM_PROVIDER_BRAND,
-  KNOWN_PROVIDER_PLUGIN_HINTS,
-  LLM_PROVIDER_CATALOG,
   ModelProviderCatalogRegistry,
-  resolveProviderPluginHint,
   resolveWireApiStreams,
   toPiAiModel,
   parseModelVaultEnvelope,
@@ -59,7 +52,6 @@ export {
   type DynamicOAuthAuthSpec,
   type DynamicProviderAuthSpec,
   type DynamicProviderModelSpec,
-  type KnownProviderPluginHint,
   type LlmBrandId,
   type LlmBrandSpec,
   type LlmChannelSpec,
@@ -67,13 +59,6 @@ export {
   type RegisteredProviderSpec,
   type StoredProviderMetadata,
 };
-
-export function resolveProviderBaseUrl(
-  providerId?: string,
-  catalog?: ModelProviderCatalogRegistry,
-): string | undefined {
-  return catalog?.resolveBaseUrl(providerId);
-}
 
 export interface BackingVault {
   get(key: string): string;
@@ -202,9 +187,6 @@ function collectBoundModelIds(
   envelope: ModelVaultEnvelope,
 ): string[] {
   const ids = new Set<string>(envelope.customModelsByProvider?.[providerId] ?? []);
-  if (envelope.active?.providerId === providerId && envelope.active.modelId) {
-    ids.add(envelope.active.modelId);
-  }
   const tierBindings = [
     envelope.tiers?.main,
     envelope.tiers?.subagent,

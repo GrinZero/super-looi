@@ -151,7 +151,7 @@ function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
     manager?.registry ??
     createLooiModelsRegistry(store, { catalog });
   const envelope = store.readEnvelope();
-  const selection = options.llmOverride ?? envelope.tiers?.main ?? envelope.active;
+  const selection = options.llmOverride ?? envelope.tiers?.main;
 
   if (!selection?.providerId || !selection?.modelId) {
     throw new CascadedStageError("llm.stream", "No active LLM model or cascaded LLM override is configured", { code: "ERR_LLM_UNCONFIGURED" });

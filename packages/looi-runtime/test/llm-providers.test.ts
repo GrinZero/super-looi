@@ -9,13 +9,9 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   CUSTOM_PROVIDER_BRAND,
-  KNOWN_PROVIDER_PLUGIN_HINTS,
-  LLM_PROVIDER_CATALOG,
   ModelProviderCatalogRegistry,
   parseModelVaultEnvelope,
   serializeModelVaultEnvelope,
-  resolveProviderBaseUrl,
-  resolveProviderPluginHint,
   VaultCredentialStore,
   createLooiModelsRegistry,
   syncLooiModelsRegistry,
@@ -65,24 +61,13 @@ function createOpenAiTestSpec(
   };
 }
 
-test("1. Core provider catalog contains only built-in custom fallback and migration hints", () => {
-  assert.deepEqual(
-    LLM_PROVIDER_CATALOG.map((b) => b.brandId),
-    ["custom"],
-  );
-  assert.equal(LLM_PROVIDER_CATALOG[0]?.isBuiltInFallback, true);
+test("1. Core provider catalog contains only built-in custom fallback and registers dynamic providers", () => {
+  assert.equal(CUSTOM_PROVIDER_BRAND.brandId, "custom");
   assert.equal(CUSTOM_PROVIDER_BRAND.channels[0]?.providerId, "custom");
-  assert.equal(resolveProviderBaseUrl("openai"), undefined);
-
-  assert.equal(resolveProviderPluginHint("openai")?.pluginId, "provider-openai");
-  assert.equal(resolveProviderPluginHint("kimi-coding")?.pluginId, "provider-kimi");
-  assert.equal(resolveProviderPluginHint("minimax-cn")?.pluginId, "provider-minimax");
-  assert.equal(resolveProviderPluginHint("xiaomi")?.pluginId, "provider-xiaomi");
-  assert.equal(resolveProviderPluginHint("zai-coding-cn")?.pluginId, "provider-zai");
-  assert.ok(KNOWN_PROVIDER_PLUGIN_HINTS["openai"]);
 
   const catalog = new ModelProviderCatalogRegistry();
   assert.deepEqual(catalog.getBrandSpecs().map((b) => b.brandId), ["custom"]);
+  assert.equal(catalog.resolveBaseUrl("openai"), undefined);
 
   const dispose = catalog.registerProvider(createOpenAiTestSpec());
   assert.deepEqual(
@@ -90,59 +75,36 @@ test("1. Core provider catalog contains only built-in custom fallback and migrat
     ["openai", "custom"],
   );
   assert.equal(
-    resolveProviderBaseUrl("openai", catalog),
+    catalog.resolveBaseUrl("openai"),
     "https://api.openai.com/v1",
   );
   dispose();
   assert.deepEqual(catalog.getBrandSpecs().map((b) => b.brandId), ["custom"]);
+  assert.equal(catalog.resolveBaseUrl("openai"), undefined);
 });
 
-test("2. Legacy envelope migration to v3, mirror fields preservation, and vault failure rollback", async () => {
+test("2. Vault v3 envelope rejects legacy v1/v2 payloads, round-trips v3 without mirror fields, and rolls back vault failure", async () => {
   const empty = parseModelVaultEnvelope("");
   assert.equal(empty.version, 3);
   assert.ok(empty.deviceId);
   assert.ok(empty.conversationId.startsWith("session_"));
   assert.deepEqual(empty.credentials, {});
 
-  const legacyRaw = JSON.stringify({
-    baseUrl: "https://compat.proxy.org/v1",
-    model: "legacy-gpt",
-    apiKey: "sk-legacy-secret",
-    conversationId: "session_retained_123",
-  });
-  const migrated = parseModelVaultEnvelope(legacyRaw);
-  assert.equal(migrated.version, 3);
-  assert.equal(migrated.conversationId, "session_retained_123");
-  assert.deepEqual(migrated.custom, {
-    api: "openai-completions",
-    baseUrl: "https://compat.proxy.org/v1",
-    modelId: "legacy-gpt",
-  });
-  assert.deepEqual(migrated.credentials.custom, {
-    type: "api_key",
-    key: "sk-legacy-secret",
-  });
-  assert.deepEqual(migrated.active, {
-    providerId: "custom",
-    modelId: "legacy-gpt",
-    authType: "api_key",
-  });
-  assert.deepEqual(migrated.tiers?.main, {
-    providerId: "custom",
-    modelId: "legacy-gpt",
-    authType: "api_key",
-  });
+  // Legacy v1 and v2 payloads are ignored cleanly and produce an empty v3 envelope
+  const legacyV1 = parseModelVaultEnvelope(
+    JSON.stringify({
+      baseUrl: "https://compat.proxy.org/v1",
+      model: "legacy-gpt",
+      apiKey: "sk-legacy-secret",
+      conversationId: "session_retained_123",
+    }),
+  );
+  assert.equal(legacyV1.version, 3);
+  assert.deepEqual(legacyV1.credentials, {});
+  assert.equal(legacyV1.custom, undefined);
+  assert.equal(legacyV1.tiers, undefined);
 
-  // Verify serializeModelVaultEnvelope mirrors top-level model and baseUrl
-  const serializedStr = serializeModelVaultEnvelope(migrated);
-  const mirrorParsed = JSON.parse(serializedStr);
-  assert.equal(mirrorParsed.version, 3);
-  assert.equal(mirrorParsed.model, "legacy-gpt");
-  assert.equal(mirrorParsed.baseUrl, "https://compat.proxy.org/v1");
-  assert.equal(mirrorParsed.conversationId, "session_retained_123");
-
-  // Also verify v2 -> v3 migration preserves active -> tiers.main and plugin hint
-  const v2Migrated = parseModelVaultEnvelope(
+  const legacyV2 = parseModelVaultEnvelope(
     JSON.stringify({
       version: 2,
       deviceId: "dev_v2",
@@ -151,29 +113,49 @@ test("2. Legacy envelope migration to v3, mirror fields preservation, and vault 
       credentials: { openai: { type: "api_key", key: "sk-v2-key" } },
     }),
   );
-  assert.equal(v2Migrated.version, 3);
-  assert.deepEqual(v2Migrated.tiers?.main, {
-    providerId: "openai",
-    modelId: "gpt-5.4",
+  assert.equal(legacyV2.version, 3);
+  assert.deepEqual(legacyV2.credentials, {});
+  assert.equal(legacyV2.tiers, undefined);
+
+  // Valid v3 envelope round-trips cleanly without legacy mirror fields
+  const v3Raw = JSON.stringify({
+    version: 3,
+    deviceId: "dev_v3",
+    conversationId: "session_v3_123",
+    custom: {
+      api: "openai-completions",
+      baseUrl: "https://compat.proxy.org/v1",
+      modelId: "custom-gpt",
+    },
+    tiers: {
+      main: { providerId: "custom", modelId: "custom-gpt", authType: "api_key" },
+    },
+    providerMetadata: {
+      openai: { providerId: "openai", brandId: "openai", pluginId: "provider-openai" },
+    },
+    customModelsByProvider: { custom: ["custom-gpt"] },
+    credentials: {
+      custom: { type: "api_key", key: "sk-v3-secret" },
+    },
+  });
+  const parsedV3 = parseModelVaultEnvelope(v3Raw);
+  assert.equal(parsedV3.version, 3);
+  assert.equal(parsedV3.deviceId, "dev_v3");
+  assert.equal(parsedV3.conversationId, "session_v3_123");
+  assert.deepEqual(parsedV3.tiers?.main, {
+    providerId: "custom",
+    modelId: "custom-gpt",
     authType: "api_key",
   });
-  assert.equal(v2Migrated.providerMetadata?.openai?.pluginId, "provider-openai");
+  assert.equal(parsedV3.providerMetadata?.openai?.pluginId, "provider-openai");
 
-  const catalog = new ModelProviderCatalogRegistry();
-  catalog.registerProvider(createOpenAiTestSpec());
-
-  // When active is switched to dynamically registered provider (e.g. openai)
-  migrated.active = {
-    providerId: "openai",
-    modelId: "gpt-5.4",
-    authType: "api_key",
-  };
-  migrated.tiers = {
-    main: { providerId: "openai", modelId: "gpt-5.4", authType: "api_key" },
-  };
-  const serializedOpenAI = JSON.parse(serializeModelVaultEnvelope(migrated, catalog));
-  assert.equal(serializedOpenAI.model, "gpt-5.4");
-  assert.equal(serializedOpenAI.baseUrl, "https://api.openai.com/v1");
+  const serializedStr = serializeModelVaultEnvelope(parsedV3);
+  const serializedObj = JSON.parse(serializedStr);
+  assert.equal(serializedObj.version, 3);
+  assert.equal("model" in serializedObj, false);
+  assert.equal("baseUrl" in serializedObj, false);
+  assert.equal("active" in serializedObj, false);
+  assert.equal(serializedObj.conversationId, "session_v3_123");
 
   // Test Vault failure rollback: if vault.set throws, state is not committed
   let slot = serializedStr;

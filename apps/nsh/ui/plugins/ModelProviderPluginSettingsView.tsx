@@ -1,4 +1,4 @@
-import { Scroll, Text, View, windowSize } from "nsh";
+import { computed, Scroll, Text, View, windowSize } from "nsh";
 import { t } from "../../i18n";
 import type { PluginViewContext } from "./ui-contracts";
 
@@ -8,7 +8,7 @@ export interface ProviderPluginChannelSummary {
   baseUrl: string;
   protocolLabel: string;
   authTypes: ReadonlyArray<"api_key" | "oauth">;
-  defaultModelId: string;
+  defaultModelId?: string;
   models?: ReadonlyArray<ProviderPluginModelSummary>;
 }
 
@@ -62,10 +62,21 @@ export function ModelProviderPluginSettingsView(
 ) {
   const wide = () => windowSize().width >= 600;
   const enabled = () => props.ctx.enabled();
-  const allModels = () => collectUniqueChannelModels(props.channels, props.models);
+  const allModels = computed(() => collectUniqueChannelModels(props.channels, props.models));
+  const hasPresetModels = () => allModels().length > 0;
+  const renderSetupHint = () => (
+    <View class="p-2.5 rounded-xl border border-border bg-muted gap-0.5">
+      <Text class="text-xs font-medium text-foreground">
+        {t("providerConfigureInModelsPage")}
+      </Text>
+      <Text class="text-xs text-muted-foreground">
+        {t("providerConfigureInModelsHint")}
+      </Text>
+    </View>
+  );
 
   return (
-    <View class={wide() ? "flex-1 min-h-0 flex-row gap-3.5" : "flex-1 min-h-0 gap-3"}>
+    <View class={hasPresetModels() && wide() ? "flex-1 min-h-0 flex-row gap-3.5" : "flex-1 min-h-0 gap-3"}>
       <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
         <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
           <View class="gap-1">
@@ -114,53 +125,48 @@ export function ModelProviderPluginSettingsView(
               )}
             </Each>
           </View>
+          <If when={!hasPresetModels()}>{renderSetupHint()}</If>
         </Scroll>
       </View>
 
-      <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
-        <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-xs font-medium text-muted-foreground">
-              {t("providerPresetModelsHeading")}
-            </Text>
-            <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
-              {String(allModels().length)}
-            </Text>
-          </View>
+      <If when={hasPresetModels()}>
+        <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
+          <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-xs font-medium text-muted-foreground">
+                {t("providerPresetModelsHeading")}
+              </Text>
+              <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
+                {String(allModels().length)}
+              </Text>
+            </View>
 
-          <View class="gap-1.5">
-            <Each of={allModels()} key={(model) => model.id}>
-              {(model) => (
-                <View class="p-2 rounded-lg border border-border bg-background flex-row items-center justify-between gap-2">
-                  <View class="flex-1 min-w-0">
-                    <Text class="text-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>
-                      {model().name || model().id}
-                    </Text>
-                    <Text class="text-xs text-muted-foreground font-mono" style={{ numberOfLines: 1 }}>
-                      {model().id}
+            <View class="gap-1.5">
+              <Each of={allModels()} key={(model) => model.id}>
+                {(model) => (
+                  <View class="p-2 rounded-lg border border-border bg-background flex-row items-center justify-between gap-2">
+                    <View class="flex-1 min-w-0">
+                      <Text class="text-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                        {model().name || model().id}
+                      </Text>
+                      <Text class="text-xs text-muted-foreground font-mono" style={{ numberOfLines: 1 }}>
+                        {model().id}
+                      </Text>
+                    </View>
+                    <Text
+                      class="text-xs text-muted-foreground"
+                      style={{ fontVariant: ["tabular-nums"] }}
+                    >
+                      {formatContextTokens(model().contextWindow)}
                     </Text>
                   </View>
-                  <Text
-                    class="text-xs text-muted-foreground"
-                    style={{ fontVariant: ["tabular-nums"] }}
-                  >
-                    {formatContextTokens(model().contextWindow)}
-                  </Text>
-                </View>
-              )}
-            </Each>
-          </View>
-
-          <View class="p-2.5 rounded-xl border border-border bg-muted gap-0.5">
-            <Text class="text-xs font-medium text-foreground">
-              {t("providerConfigureInModelsPage")}
-            </Text>
-            <Text class="text-xs text-muted-foreground">
-              {t("providerConfigureInModelsHint")}
-            </Text>
-          </View>
-        </Scroll>
-      </View>
+                )}
+              </Each>
+            </View>
+            {renderSetupHint()}
+          </Scroll>
+        </View>
+      </If>
     </View>
   );
 }

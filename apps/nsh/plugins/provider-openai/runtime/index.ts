@@ -32,6 +32,7 @@ export function createProviderOpenAiDefinition(): PluginDefinition {
                 label: "@looi:runtimeOfficialApiChatgptSubscription",
                 baseUrl: "https://api.openai.com/v1",
                 protocolLabel: "OpenAI Responses",
+                onlineModelListOnly: true,
                 authTypes: ["oauth", "api_key"],
                 defaultModelId: "gpt-5.4",
                 pluginId: PROVIDER_OPENAI_PLUGIN_ID,

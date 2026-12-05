@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AuthType, Credential } from "@earendil-works/pi-ai";
-import {
-  resolveProviderPluginHint,
-  type CompatibleApiProtocol,
-  type ModelProviderCatalogRegistry,
-} from "./provider-catalog.js";
+import type { CompatibleApiProtocol } from "./provider-catalog.js";
 import type {
   AuthMethodKind,
   TierFallbackPolicyMap,
@@ -33,18 +29,14 @@ export interface StoredProviderMetadata {
 }
 
 export interface ModelVaultEnvelope {
-  version: 2 | 3;
+  version: 3;
   deviceId: string;
   conversationId: string;
-  active?: ActiveLlmSelection;
   tiers?: TieredModelBindings;
   providerMetadata?: Record<string, StoredProviderMetadata>;
   custom?: CustomEndpointConfig;
   customModelsByProvider?: Record<string, string[]>;
   credentials: Record<string, Credential>;
-  /** Mirror fields for legacy compatibility checks (e.g. JSON.parse(saved).model). */
-  baseUrl?: string;
-  model?: string;
 }
 
 function normalizeBinding(raw: unknown): TierModelBinding | undefined {
@@ -105,55 +97,6 @@ function normalizeTiers(raw: unknown): TieredModelBindings | undefined {
   return result;
 }
 
-function inferCredentialAuthType(
-  credential: Credential | undefined,
-): AuthMethodKind | undefined {
-  if (!credential) return undefined;
-  return credential.type === "oauth" ? "oauth" : "api_key";
-}
-
-export function enrichProviderMetadata(
-  existing: Record<string, StoredProviderMetadata> | undefined,
-  credentials: Record<string, Credential>,
-  active: ActiveLlmSelection | undefined,
-  tiers: TieredModelBindings | undefined,
-  customModelsByProvider: Record<string, string[]> | undefined,
-): Record<string, StoredProviderMetadata> | undefined {
-  const out: Record<string, StoredProviderMetadata> = existing
-    ? { ...existing }
-    : {};
-  const providerIds = new Set<string>(Object.keys(credentials));
-  if (active?.providerId) providerIds.add(active.providerId);
-  if (tiers?.main?.providerId) providerIds.add(tiers.main.providerId);
-  if (tiers?.subagent?.providerId) providerIds.add(tiers.subagent.providerId);
-  if (tiers?.small?.providerId) providerIds.add(tiers.small.providerId);
-  for (const tier of ["main", "subagent", "small"] as const) {
-    for (const cand of tiers?.fallbackPolicies?.[tier]?.candidates ?? []) {
-      if (cand.providerId) providerIds.add(cand.providerId);
-    }
-  }
-  for (const pid of Object.keys(customModelsByProvider ?? {})) {
-    providerIds.add(pid);
-  }
-
-  for (const providerId of providerIds) {
-    if (!providerId || providerId === "custom") continue;
-    if (out[providerId]) continue;
-    const hint = resolveProviderPluginHint(providerId);
-    if (hint) {
-      out[providerId] = {
-        providerId,
-        brandId: hint.brandId,
-        brandLabel: hint.brandLabel,
-        channelLabel: hint.channelLabel,
-        pluginId: hint.pluginId,
-      };
-    }
-  }
-
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
 export function parseModelVaultEnvelope(
   raw: string,
   createIds?: { deviceId?: () => string; conversationId?: () => string },
@@ -169,7 +112,12 @@ export function parseModelVaultEnvelope(
     parsed = null;
   }
 
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    parsed.version !== 3
+  ) {
     return {
       version: 3,
       deviceId: genDeviceId(),
@@ -178,167 +126,53 @@ export function parseModelVaultEnvelope(
     };
   }
 
-  if (parsed.version === 2 || parsed.version === 3) {
-    const credentials: Record<string, Credential> =
-      parsed.credentials &&
-      typeof parsed.credentials === "object" &&
-      !Array.isArray(parsed.credentials)
-        ? { ...parsed.credentials }
-        : {};
-    const active: ActiveLlmSelection | undefined =
-      parsed.active && typeof parsed.active === "object"
-        ? { ...parsed.active }
-        : undefined;
-    const custom: CustomEndpointConfig | undefined =
-      parsed.custom && typeof parsed.custom === "object"
-        ? { ...parsed.custom }
-        : undefined;
-    const customModelsByProvider: Record<string, string[]> | undefined =
-      parsed.customModelsByProvider &&
-      typeof parsed.customModelsByProvider === "object"
-        ? { ...parsed.customModelsByProvider }
-        : undefined;
-
-    const existingTiers = normalizeTiers(parsed.tiers);
-    let tiers: TieredModelBindings | undefined = existingTiers;
-    if (
-      parsed.version === 2 &&
-      !existingTiers?.main &&
-      active?.providerId &&
-      active?.modelId
-    ) {
-      tiers = {
-        ...(existingTiers ?? {}),
-        main: {
-          providerId: active.providerId,
-          modelId: active.modelId,
-          authType:
-            active.authType ?? inferCredentialAuthType(credentials[active.providerId]),
-        },
-      };
-    }
-
-    const rawMeta =
-      parsed.providerMetadata &&
-      typeof parsed.providerMetadata === "object" &&
-      !Array.isArray(parsed.providerMetadata)
-        ? (parsed.providerMetadata as Record<string, StoredProviderMetadata>)
-        : undefined;
-    const providerMetadata = enrichProviderMetadata(
-      rawMeta,
-      credentials,
-      active,
-      tiers,
-      customModelsByProvider,
-    );
-
-    return {
-      version: 3,
-      deviceId:
-        typeof parsed.deviceId === "string" && parsed.deviceId
-          ? parsed.deviceId
-          : genDeviceId(),
-      conversationId:
-        typeof parsed.conversationId === "string" && parsed.conversationId
-          ? parsed.conversationId
-          : genConversationId(),
-      credentials,
-      active,
-      tiers,
-      providerMetadata,
-      custom,
-      customModelsByProvider,
-      baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : undefined,
-      model: typeof parsed.model === "string" ? parsed.model : undefined,
-    };
-  }
-
-  // Legacy v1 configuration migration
-  const conversationId =
-    typeof parsed.conversationId === "string" && parsed.conversationId.trim()
-      ? parsed.conversationId.trim()
-      : genConversationId();
-
-  const baseUrl = typeof parsed.baseUrl === "string" ? parsed.baseUrl.trim() : "";
-  const model = typeof parsed.model === "string" ? parsed.model.trim() : "";
-  const apiKey = typeof parsed.apiKey === "string" ? parsed.apiKey.trim() : "";
-
-  const credentials: Record<string, Credential> = {};
-  let custom: CustomEndpointConfig | undefined = undefined;
-  let active: ActiveLlmSelection | undefined = undefined;
-  let tiers: TieredModelBindings | undefined = undefined;
-
-  if (baseUrl || model) {
-    custom = {
-      api: "openai-completions",
-      baseUrl,
-      modelId: model,
-    };
-  }
-
-  if (apiKey) {
-    credentials.custom = {
-      type: "api_key",
-      key: apiKey,
-    };
-  }
-
-  if (baseUrl && model && apiKey) {
-    active = {
-      providerId: "custom",
-      modelId: model,
-      authType: "api_key",
-    };
-    tiers = {
-      main: {
-        providerId: "custom",
-        modelId: model,
-        authType: "api_key",
-      },
-    };
-  }
+  const credentials: Record<string, Credential> =
+    parsed.credentials &&
+    typeof parsed.credentials === "object" &&
+    !Array.isArray(parsed.credentials)
+      ? { ...parsed.credentials }
+      : {};
+  const custom: CustomEndpointConfig | undefined =
+    parsed.custom && typeof parsed.custom === "object" && !Array.isArray(parsed.custom)
+      ? { ...parsed.custom }
+      : undefined;
+  const customModelsByProvider: Record<string, string[]> | undefined =
+    parsed.customModelsByProvider &&
+    typeof parsed.customModelsByProvider === "object" &&
+    !Array.isArray(parsed.customModelsByProvider)
+      ? { ...parsed.customModelsByProvider }
+      : undefined;
+  const tiers = normalizeTiers(parsed.tiers);
+  const providerMetadata =
+    parsed.providerMetadata &&
+    typeof parsed.providerMetadata === "object" &&
+    !Array.isArray(parsed.providerMetadata)
+      ? { ...(parsed.providerMetadata as Record<string, StoredProviderMetadata>) }
+      : undefined;
 
   return {
     version: 3,
-    deviceId: genDeviceId(),
-    conversationId,
+    deviceId:
+      typeof parsed.deviceId === "string" && parsed.deviceId
+        ? parsed.deviceId
+        : genDeviceId(),
+    conversationId:
+      typeof parsed.conversationId === "string" && parsed.conversationId
+        ? parsed.conversationId
+        : genConversationId(),
     credentials,
-    custom,
-    active,
-    tiers,
-    baseUrl: baseUrl || undefined,
-    model: model || undefined,
+    ...(tiers ? { tiers } : {}),
+    ...(providerMetadata ? { providerMetadata } : {}),
+    ...(custom ? { custom } : {}),
+    ...(customModelsByProvider ? { customModelsByProvider } : {}),
   };
 }
 
 export function serializeModelVaultEnvelope(
   envelope: ModelVaultEnvelope,
-  catalog?: ModelProviderCatalogRegistry,
 ): string {
-  const mainBinding = envelope.tiers?.main ?? envelope.active;
-  const activeModel = mainBinding?.modelId ?? envelope.custom?.modelId ?? "";
-  const activeBaseUrl =
-    (mainBinding?.providerId === "custom"
-      ? envelope.custom?.baseUrl
-      : catalog?.resolveBaseUrl(mainBinding?.providerId) ??
-        envelope.baseUrl) ??
-    envelope.custom?.baseUrl ??
-    "";
-
-  const providerMetadata = enrichProviderMetadata(
-    envelope.providerMetadata,
-    envelope.credentials,
-    envelope.active,
-    envelope.tiers,
-    envelope.customModelsByProvider,
-  );
-
-  const serialized: ModelVaultEnvelope = {
+  return JSON.stringify({
     ...envelope,
     version: 3,
-    providerMetadata,
-    model: activeModel,
-    baseUrl: activeBaseUrl,
-  };
-  return JSON.stringify(serialized);
+  });
 }

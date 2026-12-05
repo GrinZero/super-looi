@@ -34,6 +34,8 @@ export interface LlmChannelSpec {
   baseUrl: string;
   protocolLabel: string;
   modelListBaseUrl?: string;
+  /** Discover available models from the connected account. Runtime metadata stays in the provider registry. */
+  onlineModelListOnly?: boolean;
   authTypes: readonly AuthType[];
   defaultModelId: string;
   hint?: string;
@@ -46,131 +48,12 @@ export interface LlmBrandSpec {
   shortLabel: string;
   channels: LlmChannelSpec[];
   pluginId?: string;
-  isBuiltInFallback?: boolean;
-}
-
-export interface KnownProviderPluginHint {
-  providerId: string;
-  brandId: string;
-  brandLabel: string;
-  channelLabel?: string;
-  pluginId: string;
-}
-
-export const KNOWN_PROVIDER_PLUGIN_HINTS: Readonly<
-  Record<string, KnownProviderPluginHint>
-> = {
-  openai: {
-    providerId: "openai",
-    brandId: "openai",
-    brandLabel: "OpenAI / ChatGPT",
-    channelLabel: "@looi:runtimeOfficialApiChatgptSubscription",
-    pluginId: "provider-openai",
-  },
-  "kimi-coding": {
-    providerId: "kimi-coding",
-    brandId: "kimi",
-    brandLabel: "Kimi",
-    channelLabel: "@looi:runtimeKimiCodeSubscription",
-    pluginId: "provider-kimi",
-  },
-  "moonshotai-cn": {
-    providerId: "moonshotai-cn",
-    brandId: "kimi",
-    brandLabel: "Kimi",
-    channelLabel: "@looi:runtimeMoonshotPlatformChina",
-    pluginId: "provider-kimi",
-  },
-  moonshotai: {
-    providerId: "moonshotai",
-    brandId: "kimi",
-    brandLabel: "Kimi",
-    channelLabel: "@looi:runtimeMoonshotPlatformGlobal",
-    pluginId: "provider-kimi",
-  },
-  "minimax-cn": {
-    providerId: "minimax-cn",
-    brandId: "minimax",
-    brandLabel: "MiniMax",
-    channelLabel: "@looi:runtimeChinaMinimaxicom",
-    pluginId: "provider-minimax",
-  },
-  minimax: {
-    providerId: "minimax",
-    brandId: "minimax",
-    brandLabel: "MiniMax",
-    channelLabel: "@looi:runtimeGlobalMinimaxio",
-    pluginId: "provider-minimax",
-  },
-  xiaomi: {
-    providerId: "xiaomi",
-    brandId: "xiaomi",
-    brandLabel: "@looi:runtimeXiaomiMimo",
-    channelLabel: "@looi:runtimePayasyougoApi",
-    pluginId: "provider-xiaomi",
-  },
-  "xiaomi-token-plan-cn": {
-    providerId: "xiaomi-token-plan-cn",
-    brandId: "xiaomi",
-    brandLabel: "@looi:runtimeXiaomiMimo",
-    channelLabel: "@looi:runtimeTokenPlanChina",
-    pluginId: "provider-xiaomi",
-  },
-  "xiaomi-token-plan-sgp": {
-    providerId: "xiaomi-token-plan-sgp",
-    brandId: "xiaomi",
-    brandLabel: "@looi:runtimeXiaomiMimo",
-    channelLabel: "@looi:runtimeTokenPlanSingapore",
-    pluginId: "provider-xiaomi",
-  },
-  "xiaomi-token-plan-ams": {
-    providerId: "xiaomi-token-plan-ams",
-    brandId: "xiaomi",
-    brandLabel: "@looi:runtimeXiaomiMimo",
-    channelLabel: "@looi:runtimeTokenPlanEurope",
-    pluginId: "provider-xiaomi",
-  },
-  "zai-cn": {
-    providerId: "zai-cn",
-    brandId: "zai",
-    brandLabel: "@looi:runtimeZhipuZai",
-    channelLabel: "@looi:runtimeStandardApiChinaBigmodel",
-    pluginId: "provider-zai",
-  },
-  "zai-intl": {
-    providerId: "zai-intl",
-    brandId: "zai",
-    brandLabel: "@looi:runtimeZhipuZai",
-    channelLabel: "@looi:runtimeStandardApiGlobalZai",
-    pluginId: "provider-zai",
-  },
-  "zai-coding-cn": {
-    providerId: "zai-coding-cn",
-    brandId: "zai",
-    brandLabel: "@looi:runtimeZhipuZai",
-    channelLabel: "@looi:runtimeCodingPlanChina",
-    pluginId: "provider-zai",
-  },
-  zai: {
-    providerId: "zai",
-    brandId: "zai",
-    brandLabel: "@looi:runtimeZhipuZai",
-    channelLabel: "@looi:runtimeCodingPlanGlobal",
-    pluginId: "provider-zai",
-  },
-};
-
-export function resolveProviderPluginHint(
-  providerId: string,
-): KnownProviderPluginHint | undefined {
-  return KNOWN_PROVIDER_PLUGIN_HINTS[providerId.trim()];
 }
 
 export const CUSTOM_PROVIDER_BRAND: LlmBrandSpec = {
   brandId: "custom",
   label: "@looi:runtimeCompatibleApi",
   shortLabel: "@looi:runtimeCompatible",
-  isBuiltInFallback: true,
   channels: [
     {
       providerId: "custom",
@@ -182,10 +65,6 @@ export const CUSTOM_PROVIDER_BRAND: LlmBrandSpec = {
     },
   ],
 };
-
-export const LLM_PROVIDER_CATALOG: readonly LlmBrandSpec[] = [
-  CUSTOM_PROVIDER_BRAND,
-];
 
 export interface DynamicProviderModelSpec {
   id: string;

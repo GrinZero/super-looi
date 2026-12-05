@@ -133,13 +133,14 @@ export class AgentRuntime {
       const stored = JSON.parse(raw);
       const envelope = this.models.store.readEnvelope();
       if (
+        stored?.version === 3 &&
         typeof stored?.conversationId === "string" &&
         /^[a-zA-Z0-9_-]{1,100}$/.test(stored.conversationId)
       ) {
         this.conversationId = stored.conversationId;
         this.conversationPersisted = true;
       }
-      const mainSel = envelope.tiers?.main ?? envelope.active;
+      const mainSel = envelope.tiers?.main;
       if (
         mainSel &&
         envelope.credentials[mainSel.providerId] &&

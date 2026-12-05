@@ -2,47 +2,6 @@ import type {
   CompatibleApiProtocol,
   CustomEndpointConfig,
 } from "@super-looi/runtime/agent/llm-providers";
-import type { ModelConfiguration } from "./types.js";
-
-export function validateLegacyConfig(
-  config: ModelConfiguration,
-): ModelConfiguration {
-  if (
-    typeof config?.baseUrl !== "string" ||
-    typeof config.model !== "string" ||
-    typeof config.apiKey !== "string"
-  ) {
-    throw new Error("@looi:runtimeModelSettingsAreIncomplete");
-  }
-  let url: URL;
-  try {
-    url = new URL(config.baseUrl);
-  } catch {
-    throw new Error("@looi:runtimeUseAnHttpsModelUrlWithoutCredentialsOr");
-  }
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  ) {
-    throw new Error("@looi:runtimeUseAnHttpsModelUrlWithoutCredentialsOr");
-  }
-  if (
-    !config.model.trim() ||
-    config.model.length > 256 ||
-    !config.apiKey.trim() ||
-    config.apiKey.length > 8192
-  ) {
-    throw new Error("@looi:runtimeEnterAModelNameAndApiKey");
-  }
-  return {
-    baseUrl: url.href.replace(/\/$/, ""),
-    model: config.model.trim(),
-    apiKey: config.apiKey.trim(),
-  };
-}
 
 export function isValidCustomEndpoint(custom?: CustomEndpointConfig): boolean {
   if (

@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 
-test("Landscape Dual-Theme Models Tiers, Connections, Migration Banner, and Task Usage UI", async () => {
+test("Landscape Dual-Theme Models Tiers, Connections, Unavailable Plugin Tag, and Task Usage UI", async () => {
   const themes: Array<{
     colorScheme: "light" | "dark";
     reducedMotion: boolean;
@@ -48,22 +48,22 @@ test("Landscape Dual-Theme Models Tiers, Connections, Migration Banner, and Task
       tiersApp.dispose();
     }
 
-    // 2. Preserved Legacy Migration Banner + Plugin Unavailable Tag
-    const migrationApp = await open("./ModelsTieredProbe.tsx", {
+    // 2. Uninstalled Provider Plugin Tag on Tier Slot (without legacy migration banner)
+    const unavailableApp = await open("./ModelsTieredProbe.tsx", {
       width: 844,
       height: 390,
       locale: "zh-CN",
       colorScheme: cfg.colorScheme,
       reducedMotion: cfg.reducedMotion,
-      host: { params: { scenario: "migration" } },
+      host: { params: { scenario: "unavailable-plugin" } },
     });
     try {
-      await migrationApp.waitFor("migration-providers-banner");
-      await migrationApp.waitFor("migration-install-plugins-btn");
-      expect(migrationApp.texts().some((line) => line.includes("智谱 / Z.AI"))).toBe(true);
-      expect(migrationApp.texts().some((line) => line.includes("插件未安装"))).toBe(true);
+      await unavailableApp.waitFor("tier-slot-small");
+      expect(unavailableApp.texts().some((line) => line.includes("zai-coding-cn"))).toBe(true);
+      expect(unavailableApp.texts().some((line) => line.includes("插件未安装"))).toBe(true);
+      expect(unavailableApp.texts().some((line) => line.includes("检测到保留的旧版模型配置"))).toBe(false);
     } finally {
-      migrationApp.dispose();
+      unavailableApp.dispose();
     }
 
     // 3. Task Model Usage Card (Main / Subagent / Small + Unreported) + Trace

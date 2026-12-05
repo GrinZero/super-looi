@@ -16,7 +16,6 @@ export type {
   LlmModelItem,
   LlmModelStreamConfig,
   LlmOAuthUiEvent,
-  ModelConfiguration,
   PluginBackgroundTaskOptions,
   PluginBackgroundTaskResult,
   PluginLlmCompleteRequest,

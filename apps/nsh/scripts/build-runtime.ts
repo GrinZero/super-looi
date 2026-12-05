@@ -261,16 +261,15 @@ export type AuthMethodKind = "api_key" | "oauth" | "custom";
 export interface TierModelBinding {providerId:string;modelId:string;authType?:AuthMethodKind}
 export interface TierFallbackPolicy {candidates:TierModelBinding[];escalateToMain?:boolean}
 export interface TieredModelBindings {main?:TierModelBinding;subagent?:TierModelBinding;small?:TierModelBinding;fallbackPolicies?:Partial<Record<AgentModelTier,TierFallbackPolicy>>}
-export interface UnavailableProviderInfo {providerId:string;brandId:string;brandLabel:string;channelLabel?:string;pluginId?:string;affectedTiers:AgentModelTier[];hasCredential:boolean;authType?:AuthMethodKind}
 export interface TaskModelCallUsage {inputTokens?:number;outputTokens?:number;cacheReadTokens?:number;cacheWriteTokens?:number;totalTokens?:number}
 export interface TaskModelCallRecord {id:string;tier:AgentModelTier;providerId:string;modelId:string;routingSource:ModelRoutingSource;usageReported:boolean;usage?:TaskModelCallUsage;timestamp:string;label?:string}
 export interface TierUsageSubtotal {tier:AgentModelTier;calls:number;reportedCalls:number;primaryProviderId?:string;primaryModelId?:string;inputTokens:number;outputTokens:number;cacheReadTokens:number;cacheWriteTokens:number;totalTokens:number}
 export interface TaskModelUsageSummary {calls:TaskModelCallRecord[];byTier:Record<AgentModelTier,TierUsageSubtotal>;totalCalls:number;reportedCalls:number;inputTokens:number;outputTokens:number;cacheReadTokens:number;cacheWriteTokens:number;totalTokens:number}
 export interface CustomEndpointConfig {api:CompatibleApiProtocol;baseUrl:string;modelId:string}
 export interface LlmModelItem {id:string;name:string;reasoning:boolean;contextWindow:number;isCustom:boolean}
-export interface LlmChannelStatus {providerId:string;label:string;baseUrl:string;protocolLabel:string;authTypes:Array<"api_key"|"oauth">;defaultModelId:string;hasApiKey:boolean;hasOAuth:boolean;oauthExpiresAt:number|null;models:LlmModelItem[];modelsFetched?:boolean;modelsError?:string;pluginId?:string}
-export interface LlmBrandStatus {brandId:LlmBrandId;label:string;shortLabel:string;configured:boolean;channels:LlmChannelStatus[];pluginId?:string;isBuiltInFallback?:boolean}
-export interface LlmCatalogSnapshot {brands:LlmBrandStatus[];active:{brandId:LlmBrandId;providerId:string;modelId:string;authType:"api_key"|"oauth"}|null;tiers:TieredModelBindings;unavailableProviders:UnavailableProviderInfo[];custom:CustomEndpointConfig}
+export interface LlmChannelStatus {providerId:string;label:string;baseUrl:string;protocolLabel:string;authTypes:Array<"api_key"|"oauth">;defaultModelId:string;onlineModelListOnly?:boolean;hasApiKey:boolean;hasOAuth:boolean;oauthExpiresAt:number|null;models:LlmModelItem[];modelsFetched?:boolean;modelsError?:string;pluginId?:string}
+export interface LlmBrandStatus {brandId:LlmBrandId;label:string;shortLabel:string;configured:boolean;channels:LlmChannelStatus[];pluginId?:string}
+export interface LlmCatalogSnapshot {brands:LlmBrandStatus[];active:{brandId:LlmBrandId;providerId:string;modelId:string;authType:"api_key"|"oauth"}|null;tiers:TieredModelBindings;custom:CustomEndpointConfig}
 export type LlmOAuthUiEvent =
  | {kind:"device_code";userCode:string;verificationUri:string;expiresInSeconds?:number}
  | {kind:"auth_url";url:string;instructions?:string}
@@ -329,8 +328,6 @@ import type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManif
 export type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort,PluginUpdateStatus,PluginUpdateInfo,PluginBatchUpdateResult,PluginBatchUpdateFailure} from "../runtime/plugins/shared-types.js";
 export declare const HOST_PLUGIN_API_VERSION: number;
 export interface NativeAgentModels {
- configuration():{baseUrl:string;model:string;hasKey:boolean};
- configureLegacy(input:{baseUrl:string;model:string;apiKey:string}):Promise<void>;
  snapshot():LlmCatalogSnapshot;
  subscribeCatalog(listener:(snapshot:LlmCatalogSnapshot)=>void):()=>void;
  refreshModels(providerId:string,signal?:AbortSignal):Promise<LlmCatalogSnapshot>;

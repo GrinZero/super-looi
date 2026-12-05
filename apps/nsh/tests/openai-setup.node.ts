@@ -191,7 +191,7 @@ test("resolveOpenAiSetupTargets preselects unconfigured or OpenAI-bound targets 
 test("DecisionModels reuses OpenAI API keys from model vault, ignores OAuth tokens, and revokes cleanly", async (t) => {
   const vault = createMemoryVault({
     model: JSON.stringify({
-      version: 2,
+      version: 3,
       credentials: {
         openai: {
           type: "oauth",
@@ -222,7 +222,7 @@ test("DecisionModels reuses OpenAI API keys from model vault, ignores OAuth toke
   vault.set(
     "model",
     JSON.stringify({
-      version: 2,
+      version: 3,
       credentials: {
         openai: { type: "api_key", key: "sk-shared-from-model-vault" },
       },
@@ -258,7 +258,7 @@ test("DecisionModels reuses OpenAI API keys from model vault, ignores OAuth toke
   assert.equal(decisionResult.answers.ready.type, "noul");
 
   // Removing the key from model vault revokes shared DecisionModels readiness.
-  vault.set("model", JSON.stringify({ version: 2, credentials: {} }));
+  vault.set("model", JSON.stringify({ version: 3, credentials: {} }));
   assert.equal(models.snapshot().profiles.find((p) => p.id === "openai")?.hasKey, false);
   await assert.rejects(
     models.decide({
@@ -279,10 +279,10 @@ test("ChatGPT OAuth text credential coexists with OpenAI API key for Voice and D
   };
   const vault = createMemoryVault({
     model: JSON.stringify({
-      version: 2,
+      version: 3,
       deviceId: "11111111-1111-4111-8111-111111111111",
       conversationId: "session_1",
-      active: { providerId: "openai", modelId: "gpt-5.4", authType: "oauth" },
+      tiers: { main: { providerId: "openai", modelId: "gpt-5.4", authType: "oauth" } },
       credentials: { openai: oauthCred },
     }),
   });
@@ -316,7 +316,7 @@ test("ChatGPT OAuth text credential coexists with OpenAI API key for Voice and D
 
   const modelEnvelope = JSON.parse(vault.get("model"));
   assert.deepEqual(modelEnvelope.credentials.openai, oauthCred);
-  assert.equal(modelEnvelope.active.authType, "oauth");
+  assert.equal(modelEnvelope.tiers.main.authType, "oauth");
   assert.equal(voice.configuration().providerId, "openai");
   assert.equal(voice.configuration().hasKey, true);
   assert.equal(decision.snapshot().active, "openai");

@@ -402,7 +402,7 @@ test("TtsBackend preserves stage and redacted cause on body read failures", asyn
   const h = makePipelineAudioHarness();
   const vault = makeVault({
     model: JSON.stringify({
-      version: 2,
+      version: 3,
       deviceId: "d",
       conversationId: "c",
       credentials: { xiaomi: { type: "api_key", key: "sk-mimo-secret-123" } },

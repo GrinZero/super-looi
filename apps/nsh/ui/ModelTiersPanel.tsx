@@ -48,7 +48,7 @@ function bindingKey(b: Pick<TierModelBinding, "providerId" | "modelId" | "authTy
 
 /**
  * Three-tier agent text model assignment view (Main / Subagent / Small),
- * including upgrade migration prompts and explicit-only fallback policy configuration.
+ * including uninstalled-plugin slot indicators and explicit-only fallback policy configuration.
  */
 export function ModelTiersPanel(props: {
   store: ReturnType<typeof createAppStore>;
@@ -62,17 +62,17 @@ export function ModelTiersPanel(props: {
 
   const llm = () => props.store.llm();
   const selectableModels = () => listSelectableTierModels(llm());
-  const unavailableMap = () => {
-    const map = new Map<string, string>();
-    for (const item of llm().unavailableProviders ?? []) {
-      map.set(item.providerId, item.brandLabel);
+  const installedProviderIds = () => {
+    const ids = new Set<string>();
+    for (const brand of llm().brands) {
+      for (const channel of brand.channels) ids.add(channel.providerId);
     }
-    return map;
+    return ids;
   };
 
   const currentTier = () => selectedTier();
   const tierBinding = (tier: AgentModelTier): TierModelBinding | undefined =>
-    tier === "main" ? (llm().tiers.main ?? llm().active ?? undefined) : llm().tiers[tier];
+    llm().tiers[tier];
 
   const tierPolicy = (tier: AgentModelTier): TierFallbackPolicy =>
     llm().tiers.fallbackPolicies?.[tier] ?? {
@@ -83,7 +83,7 @@ export function ModelTiersPanel(props: {
   const activePolicy = () => tierPolicy(currentTier());
   const activeBinding = () => tierBinding(currentTier());
   const isBindingUnavailable = (binding?: TierModelBinding) =>
-    Boolean(binding && unavailableMap().has(binding.providerId));
+    Boolean(binding && !installedProviderIds().has(binding.providerId));
 
   const formatBindingSummary = (binding?: TierModelBinding): string => {
     if (!binding) return t("tierUnbound");
@@ -133,37 +133,6 @@ export function ModelTiersPanel(props: {
       ...policy,
       candidates: policy.candidates.filter((_, idx) => idx !== index),
     });
-  };
-
-  const renderMigrationBanner = () => {
-    const missing = llm().unavailableProviders ?? [];
-    if (!missing.length) return null;
-    const names = missing.map((item) => item.brandLabel).join(t("listSeparator"));
-    return (
-      <View
-        testID="migration-providers-banner"
-        class="rounded-2xl border border-border bg-muted p-3 flex-row items-center justify-between gap-3 shrink-0"
-      >
-        <View class="flex-1 min-w-0 gap-1">
-          <View class="flex-row items-center gap-1.5">
-            <View class="w-2 h-2 rounded-full bg-warning shrink-0" />
-            <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
-              {t("migrationBannerTitle")}
-            </Text>
-          </View>
-          <Text class="text-muted-foreground text-xs">
-            {t("migrationBannerBody", { providers: names })}
-          </Text>
-        </View>
-        <ActionButton
-          label={t("migrationBannerAction")}
-          testID="migration-install-plugins-btn"
-          kind="primary"
-          compact={true}
-          onPress={() => props.store.openPluginsCategory("model_providers")}
-        />
-      </View>
-    );
   };
 
   const renderTierSelectorRow = (tier: AgentModelTier) => {
@@ -376,11 +345,6 @@ export function ModelTiersPanel(props: {
 
   return (
     <View class="flex-1 min-h-0 min-w-0 bg-card gap-2.5">
-      <If when={Boolean(llm().unavailableProviders?.length)}>
-        <View class="px-3.5 pt-2.5" style={{ paddingRight: rightPadding() + 14 }}>
-          {renderMigrationBanner()}
-        </View>
-      </If>
       <If
         when={wide()}
         else={

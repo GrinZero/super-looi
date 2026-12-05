@@ -1,7 +1,6 @@
 import {
   AGENT_MODEL_TIERS,
   createLooiModelsRegistry,
-  resolveProviderPluginHint,
   resolveTierExecutionPlan,
   type AgentModelTier,
   type AuthMethodKind,
@@ -21,7 +20,6 @@ import type {
   LlmCatalogSnapshot,
   LlmChannelStatus,
   LlmModelItem,
-  UnavailableProviderInfo,
 } from "./types.js";
 
 function inferStoredAuthType(
@@ -43,37 +41,19 @@ export function resolveTierPlanFromEnvelope(input: {
   catalog: ModelProviderCatalogRegistry;
   modelsRegistry: LooiModelsRegistry;
 }): TierExecutionPlan {
-  const effectiveBindings: TieredModelBindings = input.envelope.tiers
-    ? { ...input.envelope.tiers }
-    : {};
-  if (!effectiveBindings.main && input.envelope.active) {
-    effectiveBindings.main = {
-      providerId: input.envelope.active.providerId,
-      modelId: input.envelope.active.modelId,
-      authType: input.envelope.active.authType,
-    };
-  }
-
   return resolveTierExecutionPlan({
     tier: input.tier,
-    bindings: effectiveBindings,
+    bindings: input.envelope.tiers,
     override: input.override,
     registry: input.modelsRegistry,
     getStoredAuthType: (providerId) =>
       inferStoredAuthType(input.envelope, providerId),
     getProviderPluginHint: (providerId) => {
       const meta = input.envelope.providerMetadata?.[providerId];
-      if (meta?.pluginId) {
-        return {
-          pluginId: meta.pluginId,
-          displayName: meta.brandLabel ?? meta.channelLabel,
-        };
-      }
-      const fallback = resolveProviderPluginHint(providerId);
-      return fallback
+      return meta?.pluginId
         ? {
-            pluginId: fallback.pluginId,
-            displayName: fallback.brandLabel,
+            pluginId: meta.pluginId,
+            displayName: meta.brandLabel ?? meta.channelLabel,
           }
         : undefined;
     },
@@ -101,45 +81,7 @@ function collectProviderTierUsages(
       mark(candidate.providerId, tier);
     }
   }
-  if (!envelope.tiers?.main && envelope.active?.providerId) {
-    mark(envelope.active.providerId, "main");
-  }
   return map;
-}
-
-export function computeUnavailableProviders(
-  envelope: ModelVaultEnvelope,
-  catalog: ModelProviderCatalogRegistry,
-): UnavailableProviderInfo[] {
-  const installed = new Set(catalog.listRegisteredProviderIds());
-  const tierUsages = collectProviderTierUsages(envelope);
-  const allProviderIds = new Set<string>([
-    ...Object.keys(envelope.credentials),
-    ...tierUsages.keys(),
-  ]);
-
-  const unavailable: UnavailableProviderInfo[] = [];
-  for (const providerId of allProviderIds) {
-    if (!providerId || providerId === "custom") continue;
-    if (installed.has(providerId)) continue;
-
-    const meta = envelope.providerMetadata?.[providerId];
-    const hint = resolveProviderPluginHint(providerId);
-    const cred = envelope.credentials[providerId];
-
-    unavailable.push({
-      providerId,
-      brandId: meta?.brandId ?? hint?.brandId ?? providerId,
-      brandLabel: meta?.brandLabel ?? hint?.brandLabel ?? providerId,
-      channelLabel: meta?.channelLabel ?? hint?.channelLabel,
-      pluginId: meta?.pluginId ?? hint?.pluginId,
-      affectedTiers: [...(tierUsages.get(providerId) ?? [])],
-      hasCredential: Boolean(cred),
-      authType: cred ? (cred.type === "oauth" ? "oauth" : "api_key") : undefined,
-    });
-  }
-
-  return unavailable;
 }
 
 export function getAffectedTiersForPlugin(
@@ -195,29 +137,17 @@ export function applySetTierModel(
     [tier]: normalized,
   };
 
-  const nextActive =
-    tier === "main"
-      ? {
-          providerId: normalized.providerId,
-          modelId: normalized.modelId,
-          authType: (normalized.authType === "oauth" ? "oauth" : "api_key") as
-            | "api_key"
-            | "oauth",
-        }
-      : envelope.active;
-
   const spec = catalog.getProviderSpec(normalized.providerId);
-  const hint = resolveProviderPluginHint(normalized.providerId);
   const nextMeta =
-    normalized.providerId !== "custom" && (spec || hint)
+    normalized.providerId !== "custom" && spec
       ? {
           ...(envelope.providerMetadata ?? {}),
           [normalized.providerId]: {
             providerId: normalized.providerId,
-            brandId: spec?.brandId ?? hint?.brandId,
-            brandLabel: spec?.brandLabel ?? hint?.brandLabel,
-            channelLabel: spec?.channel.label ?? hint?.channelLabel,
-            pluginId: spec?.pluginId ?? hint?.pluginId,
+            brandId: spec.brandId,
+            brandLabel: spec.brandLabel,
+            channelLabel: spec.channel.label,
+            pluginId: spec.pluginId,
           },
         }
       : envelope.providerMetadata;
@@ -225,7 +155,6 @@ export function applySetTierModel(
   return {
     ...envelope,
     tiers: nextTiers,
-    active: nextActive,
     ...(nextMeta ? { providerMetadata: nextMeta } : {}),
   };
 }
@@ -239,7 +168,6 @@ export function applyClearTierModel(
   return {
     ...envelope,
     tiers: nextTiers,
-    ...(tier === "main" ? { active: undefined } : {}),
   };
 }
 
@@ -283,13 +211,6 @@ export function buildLlmCatalogSnapshot(input: {
   const tiers: TieredModelBindings = envelope.tiers
     ? { ...envelope.tiers }
     : {};
-  if (!tiers.main && envelope.active) {
-    tiers.main = {
-      providerId: envelope.active.providerId,
-      modelId: envelope.active.modelId,
-      authType: envelope.active.authType,
-    };
-  }
 
   const brands: LlmBrandStatus[] = brandSpecs.map((brandSpec) => {
     const channels: LlmChannelStatus[] = brandSpec.channels.map((ch) => {
@@ -302,24 +223,26 @@ export function buildLlmCatalogSnapshot(input: {
           : null;
 
       const customIds = new Set(customModelsMap[ch.providerId] ?? []);
-      const mainOrActive = tiers.main ?? envelope.active;
+      const mainBinding = tiers.main;
       const activeIdOnChannel =
-        mainOrActive?.providerId === ch.providerId ? mainOrActive.modelId : "";
+        mainBinding?.providerId === ch.providerId ? mainBinding.modelId : "";
 
       const visibleModels = new Map<string, { id: string; name: string }>();
       if (hasApiKey || hasOAuth) {
         for (const model of fetchedModels.get(ch.providerId) ?? []) {
           visibleModels.set(model.id, model);
         }
-        for (const model of registry.getModels(ch.providerId)) {
-          if (!visibleModels.has(model.id)) {
-            visibleModels.set(model.id, { id: model.id, name: model.name || model.id });
+        if (!ch.onlineModelListOnly) {
+          for (const model of registry.getModels(ch.providerId)) {
+            if (!visibleModels.has(model.id)) {
+              visibleModels.set(model.id, { id: model.id, name: model.name || model.id });
+            }
           }
         }
         for (const id of customIds) {
           if (!visibleModels.has(id)) visibleModels.set(id, { id, name: id });
         }
-        if (activeIdOnChannel && !visibleModels.has(activeIdOnChannel)) {
+        if (!ch.onlineModelListOnly && activeIdOnChannel && !visibleModels.has(activeIdOnChannel)) {
           visibleModels.set(activeIdOnChannel, {
             id: activeIdOnChannel,
             name: activeIdOnChannel,
@@ -364,6 +287,7 @@ export function buildLlmCatalogSnapshot(input: {
         models,
         modelsFetched: fetchedModels.has(ch.providerId),
         modelsError: modelFetchErrors.get(ch.providerId),
+        ...(ch.onlineModelListOnly ? { onlineModelListOnly: true } : {}),
         ...(ch.pluginId ? { pluginId: ch.pluginId } : {}),
       };
     });
@@ -377,11 +301,10 @@ export function buildLlmCatalogSnapshot(input: {
       configured,
       channels,
       ...(brandSpec.pluginId ? { pluginId: brandSpec.pluginId } : {}),
-      ...(brandSpec.isBuiltInFallback ? { isBuiltInFallback: true } : {}),
     };
   });
 
-  const activeSource = tiers.main ?? envelope.active;
+  const activeSource = tiers.main;
   let active: LlmCatalogSnapshot["active"] = null;
   if (activeSource) {
     let activeBrandId: LlmBrandId = "custom";
@@ -409,7 +332,6 @@ export function buildLlmCatalogSnapshot(input: {
     brands,
     active,
     tiers,
-    unavailableProviders: computeUnavailableProviders(envelope, catalog),
     custom: envelope.custom ?? {
       api: "openai-completions",
       baseUrl: "",

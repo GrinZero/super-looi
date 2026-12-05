@@ -244,6 +244,27 @@ test("topic files auto-maintain created/updated dates across days and personalMe
   assert.ok(!ctx.includes("2026-12-09"), "context must not dynamically inject topic updated dates");
 });
 
+async function configureDreamModel(agent: AgentRuntime, action: () => UserActionRef) {
+  await agent.models.saveApiKey(
+    {
+      providerId: "custom",
+      apiKey: "sk-mock",
+      modelId: "mock-gpt",
+      custom: {
+        api: "openai-completions",
+        baseUrl: "https://mock-agent.local/v1",
+        modelId: "mock-gpt",
+      },
+      setActive: true,
+    },
+    action(),
+  );
+  await agent.models.setTierModel(
+    { tier: "small", binding: { providerId: "custom", modelId: "mock-gpt", authType: "api_key" } },
+    action(),
+  );
+}
+
 test("MemoryDreamScheduler schedules 03:00 local time, skips empty/unchanged with 0 tokens, isolates to memory tool only, and persists toggle", async (t) => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "looi-dream-persist-"));
   const dbPath = path.join(tempRoot, "looi.sqlite");
@@ -256,11 +277,7 @@ test("MemoryDreamScheduler schedules 03:00 local time, skips empty/unchanged wit
     database: db,
     now: () => new Date(2026, 11, 5, 3, 1, 0),
   });
-  await agent.models.configureLegacy({
-    baseUrl: "https://mock-agent.local/v1",
-    model: "mock-gpt",
-    apiKey: "sk-mock",
-  });
+  await configureDreamModel(agent, action);
 
   // Default enabled at 03:00
   const initial = agent.memoryDreamSettings();
@@ -307,11 +324,7 @@ test("MemoryDreamScheduler schedules 03:00 local time, skips empty/unchanged wit
     stateDirectory,
     now: () => current,
   });
-  await crossDayRt.agent.models.configureLegacy({
-    baseUrl: "https://mock-agent.local/v1",
-    model: "mock-gpt",
-    apiKey: "sk-mock",
-  });
+  await configureDreamModel(crossDayRt.agent, crossDayRt.action);
   current = new Date(2026, 11, 6, 3, 0, 0);
   const unchangedNextDay = await crossDayRt.agent.memoryDream.runDreamPass();
   assert.equal(unchangedNextDay.status, "skipped_unchanged");
@@ -399,11 +412,7 @@ test("MemoryDreamScheduler never catches up missed 03:00 windows and preserves r
 
   // Verify failed dream pass records redacted failure details and respects foreground cancellation
   const rt = setupRuntime(t, { now: () => new Date(2026, 11, 5, 3, 0, 0) });
-  await rt.agent.models.configureLegacy({
-    baseUrl: "https://mock-agent.local/v1",
-    model: "mock-gpt",
-    apiKey: "sk-mock",
-  });
+  await configureDreamModel(rt.agent, rt.action);
   const memTool = createMemoryTool(rt.stateDirectory, { now: () => new Date(2026, 11, 5, 2, 0, 0) });
   await memTool.execute("seed", {
     command: "insert",
@@ -427,11 +436,7 @@ test("Foreground user turn gracefully cancels an in-flight memory dream pass wit
   const { agent, action, stateDirectory } = setupRuntime(t, {
     now: () => new Date(2026, 11, 5, 3, 0, 0),
   });
-  await agent.models.configureLegacy({
-    baseUrl: "https://mock-agent.local/v1",
-    model: "mock-gpt",
-    apiKey: "sk-mock",
-  });
+  await configureDreamModel(agent, action);
   const memTool = createMemoryTool(stateDirectory, { now: () => new Date(2026, 11, 5, 2, 0, 0) });
   await memTool.execute("seed", {
     command: "insert",

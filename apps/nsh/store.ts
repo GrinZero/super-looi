@@ -307,7 +307,6 @@ export function createAppStore() {
       })
       .catch(() => {});
   };
-  const configuration = signal({ baseUrl: "", model: "", hasKey: false });
   const activeSpace = signal<AppSpace>("face");
   const plugins = signal<PluginSnapshot[]>([]);
   const pluginsCheckingUpdates = signal(false);
@@ -1740,15 +1739,26 @@ export function createAppStore() {
       unsubscribeCascadedStage = voice.subscribeCascadedStageState((next) => {
         if (alive) cascadedStage.set(next);
       });
-      configuration.set(opened.agent.models.configuration());
       decisionSettings.set(opened.decision.snapshot());
-      llmSnapshot.set(opened.agent.models.snapshot());
-      unsubscribeLlmCatalog = opened.agent.models.subscribeCatalog((snap) => {
-        if (alive) {
-          llmSnapshot.set(snap);
-          configuration.set(opened.agent.models.configuration());
+      const syncLlmCatalog = (snap: LlmCatalogSnapshot) => {
+        if (!alive) return;
+        llmSnapshot.set(snap);
+        for (const brand of snap.brands) {
+          for (const channel of brand.channels) {
+            if (
+              channel.onlineModelListOnly &&
+              (channel.hasApiKey || channel.hasOAuth) &&
+              !channel.modelsFetched &&
+              !channel.modelsError &&
+              !api.isProviderModelsRefreshing(channel.providerId)
+            ) {
+              void api.refreshProviderModels(channel.providerId);
+            }
+          }
         }
-      });
+      };
+      syncLlmCatalog(opened.agent.models.snapshot());
+      unsubscribeLlmCatalog = opened.agent.models.subscribeCatalog(syncLlmCatalog);
       memoryDreamEnabled.set(opened.agent.memoryDreamSettings().enabled);
       homeLogin = new MiotLoginFlow({
         runtime: opened.home,
@@ -2391,7 +2401,6 @@ export function createAppStore() {
       if (input.providerId !== "custom") {
         await api.refreshProviderModels(input.providerId);
       }
-      configuration.set(runtime.agent.models.configuration());
       status.set("@looi:runtimeStandingBy");
       notify("@looi:runtimeModelSettingsSavedAndApplied");
     },
@@ -2407,7 +2416,6 @@ export function createAppStore() {
           action(),
         );
         llmSnapshot.set(snap);
-        configuration.set(runtime.agent.models.configuration());
         notify(uiMessage("switchedModel", { model: modelId }));
       } catch (error) {
         fail(error);
@@ -2429,7 +2437,6 @@ export function createAppStore() {
           action(),
         );
         llmSnapshot.set(snap);
-        configuration.set(runtime.agent.models.configuration());
         notify(t("tierBindingSaved", { tier: t(tier === "main" ? "tierMainTitle" : tier === "subagent" ? "tierSubagentTitle" : "tierSmallTitle") }));
       } catch (error) {
         fail(error);
@@ -2440,7 +2447,6 @@ export function createAppStore() {
         if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
         const snap = await runtime.agent.models.clearTierModel(tier, action());
         llmSnapshot.set(snap);
-        configuration.set(runtime.agent.models.configuration());
         notify(t("tierBindingCleared", { tier: t(tier === "main" ? "tierMainTitle" : tier === "subagent" ? "tierSubagentTitle" : "tierSmallTitle") }));
       } catch (error) {
         fail(error);
@@ -2474,7 +2480,6 @@ export function createAppStore() {
           voiceConfiguredProviders.set({});
           voiceKeyHint.set("");
         }
-        configuration.set(runtime.agent.models.configuration());
         notify("@looi:runtimeProviderCredentialsRemoved");
       } catch (error) {
         fail(error);
@@ -2547,7 +2552,6 @@ export function createAppStore() {
         );
         if (!alive || attempt !== oauthAttempt) return;
         llmSnapshot.set(snap);
-        configuration.set(runtime.agent.models.configuration());
         oauthFlow.set({
           running: false,
           providerId: "",
@@ -2779,7 +2783,6 @@ export function createAppStore() {
               : status()),
     message: () => translateMessage(message()),
     face: () => face(),
-    configuration: () => configuration(),
     homeConfiguration: () => homeConfiguration(),
     homeConnection: () => homeConnection(),
     homeDevices: () => homeDevices(),
@@ -3879,14 +3882,6 @@ export function createAppStore() {
         fail(error);
         return false;
       }
-    },
-    async configure(value: { baseUrl: string; model: string; apiKey: string }) {
-      if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
-      await runtime.agent.models.configureLegacy(value);
-      configuration.set(runtime.agent.models.configuration());
-      llmSnapshot.set(runtime.agent.models.snapshot());
-      status.set("@looi:runtimeStandingBy");
-      notify("@looi:runtimeModelConfigured");
     },
     async send(prompt: string, agentOnly = false, traceContext?: TraceContext) {
       if (busy() || !runtime || !prompt.trim()) return false;

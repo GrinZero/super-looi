@@ -102,8 +102,8 @@ async function withMockServer(handler: Parameters<typeof createServer>[0], fn: (
 function setupCascadedVault(ttsBaseUrl: string, llmBaseUrl: string, modelId = "gpt-4o-mini"): Vault {
   return makeVault({
     model: JSON.stringify({
-      version: 2, deviceId: "dev1", conversationId: "conv1",
-      active: { providerId: "custom", modelId, authType: "api_key" },
+      version: 3, deviceId: "dev1", conversationId: "conv1",
+      tiers: { main: { providerId: "custom", modelId, authType: "api_key" } },
       custom: { api: "openai-completions", baseUrl: llmBaseUrl, modelId },
       credentials: { custom: { type: "api_key", key: "sk-llm-secret" } },
     }),
@@ -150,7 +150,8 @@ test("AsrBackend local error parsing and cloud multipart upload with error stage
 
 test("MiniMax TTS uses the selected region's model key and saved voice, including provider errors on HTTP 200", async () => {
   const vault = makeVault({ model: JSON.stringify({
-    active: { providerId: "minimax" },
+    version: 3,
+    tiers: { main: { providerId: "minimax" } },
     credentials: {
       "minimax-cn": { type: "api_key", key: "domestic" },
       minimax: { type: "api_key", key: "international" },
@@ -190,7 +191,7 @@ test("TtsBackend MiMo WAV header stripping + resampling, OpenAI PCM streaming, a
     res.end(JSON.stringify({ error: { code: "service_busy", message: "mimo down" } }));
   }, async (baseUrl) => {
     const vault = makeVault({
-      model: JSON.stringify({ version: 2, deviceId: "d", conversationId: "c", credentials: { xiaomi: { type: "api_key", key: "sk-mimo-key" } } }),
+      model: JSON.stringify({ version: 3, deviceId: "d", conversationId: "c", credentials: { xiaomi: { type: "api_key", key: "sk-mimo-key" } } }),
       voice: JSON.stringify({ cascaded: { ttsSource: "mimo", ttsVoiceId: "mimo_warm" } }),
     });
     const store = new VoiceCredentialStore(vault);

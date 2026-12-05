@@ -35,7 +35,6 @@ export const INITIAL_LLM_SNAPSHOT: LlmCatalogSnapshot = {
   active: null,
   tiers: {},
   custom: { api: "openai-completions", baseUrl: "", modelId: "" },
-  unavailableProviders: [],
 };
 
 /**
@@ -54,11 +53,6 @@ export function localizeLlmSnapshot(snapshot: LlmCatalogSnapshot): LlmCatalogSna
         label: translateMessage(channel.label),
         modelsError: translateMessage(channel.modelsError ?? ""),
       })),
-    })),
-    unavailableProviders: (snapshot.unavailableProviders ?? []).map((item) => ({
-      ...item,
-      brandLabel: translateMessage(item.brandLabel),
-      channelLabel: item.channelLabel ? translateMessage(item.channelLabel) : undefined,
     })),
   };
 }
@@ -114,7 +108,7 @@ export function listSelectableTierModels(
       }
       if (channel.providerId === "custom" && snapshot.custom.modelId.trim()) {
         pushModel(snapshot.custom.modelId, snapshot.custom.modelId);
-      } else if (channel.defaultModelId.trim()) {
+      } else if (!channel.onlineModelListOnly && channel.defaultModelId.trim()) {
         pushModel(channel.defaultModelId, channel.defaultModelId);
       }
     }

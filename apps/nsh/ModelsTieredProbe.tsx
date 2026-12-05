@@ -18,15 +18,15 @@ import { TasksSpaceView } from "./ui/TasksSpaceView";
 
 export type ModelsTieredScenario =
   | "tiers"
-  | "migration"
+  | "unavailable-plugin"
   | "tasks"
   | "openai-guide";
 
-function createProbeSnapshot(withMigration: boolean): LlmCatalogSnapshot {
+function createProbeSnapshot(withUnavailablePlugin: boolean): LlmCatalogSnapshot {
   const tiers: LlmCatalogSnapshot["tiers"] = {
     main: { providerId: "openai", modelId: "gpt-5.4", authType: "oauth" },
     subagent: { providerId: "kimi-coding", modelId: "k3.1-pro", authType: "api_key" },
-    small: withMigration
+    small: withUnavailablePlugin
       ? { providerId: "zai-coding-cn", modelId: "glm-5.3-flash", authType: "api_key" }
       : { providerId: "minimax-cn", modelId: "MiniMax-M3.1-Flash", authType: "api_key" },
     fallbackPolicies: {
@@ -127,20 +127,6 @@ function createProbeSnapshot(withMigration: boolean): LlmCatalogSnapshot {
     active: { brandId: "openai", providerId: "openai", modelId: "gpt-5.4", authType: "oauth" },
     tiers,
     custom: { api: "openai-completions", baseUrl: "", modelId: "" },
-    unavailableProviders: withMigration
-      ? [
-          {
-            providerId: "zai-coding-cn",
-            brandId: "zai",
-            brandLabel: "智谱 / Z.AI",
-            channelLabel: "Coding Plan 专属 (国内)",
-            pluginId: "provider-zai",
-            affectedTiers: ["small"],
-            hasCredential: true,
-            authType: "api_key",
-          },
-        ]
-      : [],
   };
 }
 
@@ -247,7 +233,7 @@ function ModelsTieredProbe() {
   bindLocale(effectiveLocale);
 
   const rawLlm = signal<LlmCatalogSnapshot>(
-    createProbeSnapshot(scenario === "migration"),
+    createProbeSnapshot(scenario === "unavailable-plugin"),
   );
   if (scenario === "openai-guide") {
     rawLlm.update((prev) => ({

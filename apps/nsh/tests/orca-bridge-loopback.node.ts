@@ -352,11 +352,26 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
 
   // 5. Background plugin lane automatically rejects L2 approval requests and records blockedApprovals
   await host.sendCommand("orca-bridge", { type: "set_trust_l2", trust: false });
-  await agent.models.configureLegacy({
-    baseUrl: "https://mock-orca-loopback.local/v1",
-    model: "mock-gpt",
-    apiKey: "sk-loopback-test-1234",
-  });
+  await agent.models.saveApiKey(
+    {
+      providerId: "custom",
+      apiKey: "sk-loopback-test-1234",
+      modelId: "mock-gpt",
+      custom: {
+        api: "openai-completions",
+        baseUrl: "https://mock-orca-loopback.local/v1",
+        modelId: "mock-gpt",
+      },
+      setActive: true,
+    },
+    {
+      event_id: "evt_loopback",
+      ui_session_id: "ui_loopback",
+      kind: "tap",
+      captured_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    },
+  );
   let llmCall = 0;
   const origFetch = globalThis.fetch;
   globalThis.fetch = (async () => {

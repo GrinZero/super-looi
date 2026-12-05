@@ -154,15 +154,55 @@ function setupStandaloneAgent(
   };
 }
 
+async function configureCustomEndpoint(
+  agent: AgentRuntime,
+  action: () => UserActionRef,
+  input: { baseUrl: string; model: string; apiKey: string },
+): Promise<void> {
+  await agent.models.saveApiKey(
+    {
+      providerId: "custom",
+      apiKey: input.apiKey,
+      modelId: input.model,
+      custom: {
+        api: "openai-completions",
+        baseUrl: input.baseUrl,
+        modelId: input.model,
+      },
+      setActive: true,
+    },
+    action(),
+  );
+  await agent.models.setTierFallbackPolicy(
+    { tier: "subagent", policy: { candidates: [], escalateToMain: true } },
+    action(),
+  );
+  await agent.models.setTierFallbackPolicy(
+    { tier: "small", policy: { candidates: [], escalateToMain: true } },
+    action(),
+  );
+}
+
 test("AgentRuntime standalone: 6-brand catalog, CRUD, custom model injection, and vault failure rollback across all mutations", async (t) => {
   let failWrites = false;
-  const initialConfig = {
-    baseUrl: "https://mock-agent.local/v1",
-    model: "model-initial",
-    apiKey: "sk-initial-key",
-  };
+  const initialVault = JSON.stringify({
+    version: 3,
+    deviceId: "11111111-1111-4111-8111-111111111111",
+    conversationId: "sess_init",
+    custom: {
+      api: "openai-completions",
+      baseUrl: "https://mock-agent.local/v1",
+      modelId: "model-initial",
+    },
+    tiers: {
+      main: { providerId: "custom", modelId: "model-initial", authType: "api_key" },
+    },
+    credentials: {
+      custom: { type: "api_key", key: "sk-initial-key" },
+    },
+  });
   const { agent, slots, action } = setupStandaloneAgent(t, {
-    initialVault: { model: JSON.stringify({ ...initialConfig, conversationId: "sess_init" }) },
+    initialVault: { model: initialVault },
     onWrite: () => {
       if (failWrites) throw new Error("vault write failed");
     },
@@ -186,7 +226,7 @@ test("AgentRuntime standalone: 6-brand catalog, CRUD, custom model injection, an
     snapAfterPlugins.brands.map((b) => b.brandId),
     ["openai", "kimi", "minimax", "xiaomi", "zai", "custom"],
   );
-  assert.equal(agent.models.configuration().model, "model-initial");
+  assert.equal(agent.models.snapshot().active?.modelId, "model-initial");
 
   const snap1 = await agent.models.saveApiKey(
     { providerId: "zai-cn", apiKey: "sk-zai-1", modelId: "glm-custom-alpha" },
@@ -205,7 +245,7 @@ test("AgentRuntime standalone: 6-brand catalog, CRUD, custom model injection, an
   );
   assert.equal(snap2.active?.modelId, "glm-custom-beta");
 
-  // 2. Rollback protects configureLegacy, saveApiKey, selectActive, and removeCredential
+  // 2. Rollback protects saveApiKey, selectActive, and removeCredential
   const originalFetch = globalThis.fetch;
   const seenModels: string[] = [];
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -220,11 +260,19 @@ test("AgentRuntime standalone: 6-brand catalog, CRUD, custom model injection, an
   failWrites = true;
   await assert.rejects(
     () =>
-      agent.models.configureLegacy({
-        baseUrl: "https://mock-agent.local/v1",
-        model: "model-never-saved",
-        apiKey: "sk-never",
-      }),
+      agent.models.saveApiKey(
+        {
+          providerId: "custom",
+          apiKey: "sk-never",
+          modelId: "model-never-saved",
+          custom: {
+            api: "openai-completions",
+            baseUrl: "https://mock-agent.local/v1",
+            modelId: "model-never-saved",
+          },
+        },
+        action(),
+      ),
     /vault write failed/,
   );
   await assert.rejects(
@@ -249,7 +297,7 @@ test("AgentRuntime standalone: 6-brand catalog, CRUD, custom model injection, an
   );
 
   // Recovered executor must still work cleanly on glm-custom-beta
-  assert.equal(agent.models.configuration().model, "glm-custom-beta");
+  assert.equal(agent.models.snapshot().active?.modelId, "glm-custom-beta");
   const resAfterRollback = await agent.run("Verify rollback", action(), () => {});
   assert.equal(resAfterRollback.answer, "ROLLBACK_OK");
   assert.equal(seenModels.at(-1), "glm-custom-beta");
@@ -258,7 +306,7 @@ test("AgentRuntime standalone: 6-brand catalog, CRUD, custom model injection, an
   failWrites = false;
   const snapRemoved = await agent.models.removeCredential("zai-cn", action());
   assert.equal(snapRemoved.active, null);
-  assert.equal(JSON.parse(slots.get("model")!).active, undefined);
+  assert.equal(JSON.parse(slots.get("model")!).tiers?.main, undefined);
 });
 
 test("AgentRuntime standalone: refreshModels version race protection and OAuth PKCE/device flows", async (t) => {
@@ -271,6 +319,7 @@ test("AgentRuntime standalone: refreshModels version race protection and OAuth P
     { providerId: "openai", apiKey: "sk-openai-test", modelId: "gpt-5.4" },
     action(),
   );
+  assert.deepEqual(agent.models.snapshot().brands[0]?.channels[0]?.models, []);
 
   const originalFetch = globalThis.fetch;
   let releaseFirstFetch!: () => void;
@@ -278,18 +327,21 @@ test("AgentRuntime standalone: refreshModels version race protection and OAuth P
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.endsWith("/models")) {
+      if (new Headers(init?.headers).get("Authorization") === "Bearer openai-oauth-token") {
+        return Response.json({ models: [] });
+      }
       const idx = ++fetchCount;
       if (idx === 1) {
         await new Promise<void>((resolve) => {
           releaseFirstFetch = resolve;
         });
         return new Response(
-          JSON.stringify({ data: [{ id: "gpt-5.4", name: "Stale Model" }] }),
+          JSON.stringify({ data: [{ id: "gpt-5.4-mini", name: "Stale Model" }] }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
       return new Response(
-        JSON.stringify({ data: [{ id: "gpt-5.4", name: "Fresh Model" }] }),
+        JSON.stringify({ data: [{ id: "gpt-5.4-mini", name: "Fresh Model" }] }),
         { status: 200, headers: { "content-type": "application/json" } },
       );
     }
@@ -305,6 +357,15 @@ test("AgentRuntime standalone: refreshModels version race protection and OAuth P
         }),
         { status: 200, headers: { "content-type": "application/json" } },
       );
+    }
+    if (url === "https://auth.openai.com/api/accounts/oauth/token") {
+      return Response.json({
+        access_token: "openai-oauth-token",
+        refresh_token: "openai-refresh-token",
+        id_token: "openai-id-token",
+        scope: "chatgpt.tokens.use.direct",
+        expires_in: 3600,
+      });
     }
     if (url.includes("/api/oauth/token")) {
       return new Response(
@@ -325,14 +386,14 @@ test("AgentRuntime standalone: refreshModels version race protection and OAuth P
   // Start slower request #1, then start & finish faster request #2, then release #1
   const req1 = agent.models.refreshModels("openai");
   const req2 = await agent.models.refreshModels("openai");
-  assert.equal(
-    req2.brands[0]!.channels[0]!.models.find((m) => m.id === "gpt-5.4")?.name,
-    "Fresh Model",
+  assert.deepEqual(
+    req2.brands[0]?.channels[0]?.models.map(({ id, name }) => ({ id, name })),
+    [{ id: "gpt-5.4-mini", name: "Fresh Model" }],
   );
   releaseFirstFetch();
   const afterStale = await req1;
   assert.equal(
-    afterStale.brands[0]!.channels[0]!.models.find((m) => m.id === "gpt-5.4")?.name,
+    afterStale.brands[0]!.channels[0]!.models.find((m) => m.id === "gpt-5.4-mini")?.name,
     "Fresh Model",
   );
 
@@ -372,6 +433,22 @@ test("AgentRuntime standalone: refreshModels version race protection and OAuth P
   agent.models.cancelOAuth();
   await assert.rejects(() => pendingOpenAi);
   assert.equal(agent.models.isOAuthActive, false);
+
+  let openAiState: string | null = null;
+  const emptyOpenAi = agent.models.startOAuth("openai", action(), (ev) => {
+    if (ev.kind === "auth_url") openAiState = new URL(ev.url).searchParams.get("state");
+    if (ev.kind !== "awaiting_callback") return;
+    queueMicrotask(() => {
+      agent.models.submitOAuthCallback(
+        `http://127.0.0.1:1455/auth/callback?code=c&client_id=cid&state=${openAiState}`,
+      );
+    });
+  });
+  await assert.rejects(emptyOpenAi, /@looi:runtimeNoOnlineModels/);
+  const openAiChannel = agent.models.snapshot().brands[0]?.channels[0];
+  assert.equal(openAiChannel?.hasApiKey, true);
+  assert.equal(openAiChannel?.hasOAuth, false);
+  assert.deepEqual(openAiChannel?.models.map((model) => model.id), ["gpt-5.4-mini"]);
 });
 
 test("AgentRuntime standalone: foreground + plugin lane concurrency, user-turn guards, session persistence, and TaskHistoryStore", async (t) => {
@@ -400,7 +477,7 @@ test("AgentRuntime standalone: foreground + plugin lane concurrency, user-turn g
     },
   });
 
-  await agent.models.configureLegacy({
+  await configureCustomEndpoint(agent, action, {
     baseUrl: "https://mock-agent.local/v1",
     model: "mock-gpt",
     apiKey: "sk-mock",
@@ -501,7 +578,7 @@ test("AgentRuntime standalone: foreground + plugin lane concurrency, user-turn g
 });
 
 test("AgentRuntime supports plugin session reuse, multimodal images, global approval inheritance, and completePluginLlm", async (t) => {
-  const { agent } = setupStandaloneAgent(t, {
+  const { agent, action } = setupStandaloneAgent(t, {
     redactSecrets: (text) => text.replaceAll("sk-secret-key-9876", "[redacted]"),
     beforeToolCall: async ({ toolName, approvalMode }) => {
       if (toolName === "bash" && approvalMode === "ask") {
@@ -518,7 +595,7 @@ test("AgentRuntime supports plugin session reuse, multimodal images, global appr
       (err?.code === "TIER_NOT_CONFIGURED" || err?.code === "CREDENTIAL_MISSING"),
   );
 
-  await agent.models.configureLegacy({
+  await configureCustomEndpoint(agent, action, {
     baseUrl: "https://mock-agent.local/v1",
     model: "mock-gpt",
     apiKey: "sk-secret-key-9876",
@@ -631,7 +708,7 @@ test("AgentRuntime supports plugin session reuse, multimodal images, global appr
 test("foreground text writes a topic and index, then recalls the index in a new conversation", async (t) => {
   const fixedNow = () => new Date(2026, 11, 5, 13, 0, 0);
   const { agent, action, stateDirectory } = setupStandaloneAgent(t, { now: fixedNow });
-  await agent.models.configureLegacy({
+  await configureCustomEndpoint(agent, action, {
     baseUrl: "https://mock-agent.local/v1", model: "mock-gpt", apiKey: "sk-mock",
   });
   const directory = path.join(stateDirectory, "memory");
@@ -696,8 +773,8 @@ test("memory edits require a unique match and preserve filesystem failures", asy
 });
 
 test("AgentRuntime serializes concurrent plugin background tasks in FIFO order with abort and error isolation", async (t) => {
-  const { agent } = setupStandaloneAgent(t);
-  await agent.models.configureLegacy({
+  const { agent, action } = setupStandaloneAgent(t);
+  await configureCustomEndpoint(agent, action, {
     baseUrl: "https://mock-agent.local/v1",
     model: "mock-gpt",
     apiKey: "sk-mock",

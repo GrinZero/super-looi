@@ -10,7 +10,7 @@ export const tieredModelsZh = {
   providerPresetModelsHeading: "预设模型目录",
   providerConfigureInModelsPage: "前往「模型 → 提供商连接」配置凭据",
   providerConfigureInModelsHint: "安装并启用插件后，在模型页面录入 API Key 或完成 OAuth 授权，即可绑定到主 / 子 / 小三层槽位。",
-  providerOpenAiSummary: "提供 OpenAI 官方 API 与 ChatGPT 订阅（OAuth PKCE / API Key）及 OpenAI Responses 模型目录。",
+  providerOpenAiSummary: "连接 OpenAI 官方 API 或 ChatGPT 订阅后，可在模型页查看账号可用的模型。",
   providerKimiSummary: "提供 Kimi Code 订阅（Device Code OAuth）以及月之暗面中国/国际开放平台通道。",
   providerMinimaxSummary: "提供 MiniMax 国内/国际官方 Anthropic Messages 兼容接入通道与预设模型。",
   providerXiaomiSummary: "提供小米 MiMo 按量 API 与中国/新加坡/欧洲 Token Plan 接入通道。",
@@ -52,11 +52,6 @@ export const tieredModelsZh = {
   tierFallbackEmpty: "未配置显式备选。发生错误时立即保留真实阶段与错误码，不会静默切换按量计费通道。",
   tierFallbackBillingNote: "回退仅遵循已勾选顺序与相同认证/计费类型，绝不跨计费类型静默代付。",
 
-  // Migration guide
-  migrationBannerTitle: "检测到保留的旧版模型配置",
-  migrationBannerBody: "已无损保留 {{providers}} 的连接凭据与绑定；请安装对应提供商插件以恢复调用。",
-  migrationBannerAction: "前往安装插件",
-
   // Disable / Uninstall impact dialog
   pluginTierImpactTitle: "停用或卸载将影响模型层级",
   pluginTierImpactBody: "停用「{{plugin}}」将使以下角色槽位无法继续使用其模型：{{tiers}}。已有凭据与绑定配置仍会被保留。",
@@ -93,7 +88,7 @@ export const tieredModelsEn: Record<keyof typeof tieredModelsZh, string> = {
   providerPresetModelsHeading: "Preset Models",
   providerConfigureInModelsPage: "Configure credentials in Models -> Connections",
   providerConfigureInModelsHint: "Once enabled, sign in with OAuth or save an API key in the Models workspace to bind its models across Main / Subagent / Small tiers.",
-  providerOpenAiSummary: "Provides OpenAI Platform API and ChatGPT subscription (OAuth PKCE / API Key) and Responses models.",
+  providerOpenAiSummary: "Connect an OpenAI API key or a ChatGPT subscription to see available models on the Models page.",
   providerKimiSummary: "Provides Kimi Code subscription (Device Code OAuth) and Moonshot China/Global endpoints.",
   providerMinimaxSummary: "Provides MiniMax China/Global Anthropic Messages compatible channels and models.",
   providerXiaomiSummary: "Provides Xiaomi MiMo Pay-as-you-go API and CN/SGP/EU Token Plan channels.",
@@ -130,10 +125,6 @@ export const tieredModelsEn: Record<keyof typeof tieredModelsZh, string> = {
   tierFallbackRemove: "Remove",
   tierFallbackEmpty: "No explicit fallback configured. Errors surface with real stage/code and never switch billing channels silently.",
   tierFallbackBillingNote: "Fallbacks follow configured order and billing mode strictly without silent paid-channel fallback.",
-
-  migrationBannerTitle: "Preserved Legacy Model Configuration",
-  migrationBannerBody: "Credentials and bindings for {{providers}} were preserved losslessly. Install the corresponding provider plugins to resume using them.",
-  migrationBannerAction: "Install Plugins",
 
   pluginTierImpactTitle: "Action Affects Active Model Tiers",
   pluginTierImpactBody: "Proceeding on \"{{plugin}}\" will make its models unavailable for: {{tiers}}. Saved credentials and bindings remain intact.",

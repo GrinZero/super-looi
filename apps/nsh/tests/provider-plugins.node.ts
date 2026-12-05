@@ -148,7 +148,6 @@ test("provider plugins: clean install starts with custom only, mounts 5 optional
 
   const initial = agent.models.snapshot();
   assert.deepEqual(initial.brands.map((b) => b.brandId), ["custom"]);
-  assert.deepEqual(initial.unavailableProviders, []);
 
   const snapshots: LlmCatalogSnapshot[] = [];
   const unsubscribe = agent.models.subscribeCatalog((snap) => snapshots.push(snap));
@@ -210,18 +209,32 @@ test("tiered bindings: cross-provider main/subagent/small, affectedTiersForPlugi
   await unmountPlugin("provider-kimi");
   const afterDisable = agent.models.snapshot();
   assert.equal(afterDisable.brands.some((b) => b.brandId === "kimi"), false);
-  assert.equal(afterDisable.unavailableProviders.some((u) => u.providerId === "kimi-coding" && u.affectedTiers.includes("subagent")), true);
+  assert.equal(afterDisable.tiers.subagent?.providerId, "kimi-coding");
+  const subPlanWithFallback = agent.models.resolveTierPlan("subagent");
+  assert.equal(subPlanWithFallback.candidates[0]?.providerId, "zai-cn");
+  assert.equal(subPlanWithFallback.skippedDetails[0]?.code, "PROVIDER_PLUGIN_NOT_INSTALLED");
+  assert.ok(subPlanWithFallback.skippedDetails[0]?.reason.includes("provider-kimi"));
+
+  await unmountPlugin("provider-openai");
+  assert.throws(
+    () => agent.models.resolveTierPlan("main"),
+    (err: any) =>
+      err?.code === "PROVIDER_PLUGIN_NOT_INSTALLED" &&
+      String(err?.message).includes("provider-openai"),
+  );
 
   // Re-mounting restores availability automatically
+  await mountPlugin(createProviderOpenAiDefinition());
   await mountPlugin(createProviderKimiDefinition());
-  assert.equal(agent.models.snapshot().unavailableProviders.length, 0);
+  assert.equal(agent.models.resolveTierPlan("main").candidates[0]?.providerId, "openai");
+  assert.equal(agent.models.resolveTierPlan("subagent").candidates[0]?.providerId, "kimi-coding");
 
   snap = await agent.models.clearTierModel("small", action());
   assert.equal(snap.tiers.small, undefined);
 });
 
-test("upgrade migration v2 -> v3 preserves credentials losslessly, surfaces unavailableProviders, and recovers when plugin mounts", async (t) => {
-  const v2Vault = JSON.stringify({
+test("legacy v1/v2 vault payloads are ignored cleanly without legacy migration", async (t) => {
+  const legacyV2Vault = JSON.stringify({
     version: 2,
     deviceId: "11111111-1111-4111-8111-111111111111",
     conversationId: "sess_v2",
@@ -231,28 +244,11 @@ test("upgrade migration v2 -> v3 preserves credentials losslessly, surfaces unav
     },
   });
 
-  const { agent, mountPlugin, slots } = createHarness(t, v2Vault);
-
-  const beforeInstall = agent.models.snapshot();
-  assert.deepEqual(beforeInstall.brands.map((b) => b.brandId), ["custom"]);
-  assert.equal(beforeInstall.tiers.main?.providerId, "zai-coding-cn");
-  assert.equal(beforeInstall.unavailableProviders.length, 1);
-  assert.equal(beforeInstall.unavailableProviders[0]?.providerId, "zai-coding-cn");
-  assert.equal(beforeInstall.unavailableProviders[0]?.pluginId, "provider-zai");
-  assert.deepEqual(beforeInstall.unavailableProviders[0]?.affectedTiers, ["main"]);
-  assert.equal(beforeInstall.unavailableProviders[0]?.hasCredential, true);
-
-  // Secret still intact inside vault without destructive deletion
-  assert.ok(slots.get("model")?.includes("sk-v2-preserved"));
-
-  // Installing provider-zai restores channel seamlessly
-  await mountPlugin(createProviderZaiDefinition());
-  const afterInstall = agent.models.snapshot();
-  assert.equal(afterInstall.unavailableProviders.length, 0);
-  const zaiCh = afterInstall.brands.find((b) => b.brandId === "zai")?.channels.find((c) => c.providerId === "zai-coding-cn");
-  assert.equal(zaiCh?.hasApiKey, true);
-  assert.equal(afterInstall.active?.providerId, "zai-coding-cn");
-  assert.equal(afterInstall.active?.modelId, "glm-5.3-flash");
+  const { agent } = createHarness(t, legacyV2Vault);
+  const snap = agent.models.snapshot();
+  assert.deepEqual(snap.brands.map((b) => b.brandId), ["custom"]);
+  assert.deepEqual(snap.tiers, {});
+  assert.equal(snap.active, null);
 });
 
 test("#41 boundary: voice cascaded TTS endpoints work without any Chat provider plugin installed", () => {
@@ -263,11 +259,20 @@ test("#41 boundary: voice cascaded TTS endpoints work without any Chat provider 
 
 test("tiered runtime run persists per-tier modelUsage (including unreported telemetry) into SQLite TaskHistoryStore", async (t) => {
   const { agent, action, storage } = createHarness(t);
-  await agent.models.configureLegacy({
-    baseUrl: "https://mock-tier.local/v1",
-    model: "mock-main-model",
-    apiKey: "sk-mock-tier",
-  });
+  await agent.models.saveApiKey(
+    {
+      providerId: "custom",
+      apiKey: "sk-mock-tier",
+      modelId: "mock-main-model",
+      custom: {
+        api: "openai-completions",
+        baseUrl: "https://mock-tier.local/v1",
+        modelId: "mock-main-model",
+      },
+      setActive: true,
+    },
+    action(),
+  );
   await agent.models.setTierModel(
     { tier: "subagent", binding: { providerId: "custom", modelId: "mock-sub-model", authType: "api_key" } },
     action(),

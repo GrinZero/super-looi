@@ -28,22 +28,19 @@ import {
   getAffectedTiersForPlugin,
   resolveTierPlanFromEnvelope,
 } from "./model-tiers.js";
-import { isValidCustomEndpoint, validateLegacyConfig } from "./model-validation.js";
+import { isValidCustomEndpoint } from "./model-validation.js";
 import {
-  applyLegacyConfigMutation,
   applyRemoveCredentialMutation,
   applyTierBindingMutation,
   buildCandidateStreamConfig,
   collectVaultSecrets,
-  computeConfigurationSummary,
   doesRemovingCredentialAffectMain,
   fetchOnlineModelsForProvider,
   prepareSaveApiKeyInput,
   recordCustomProviderModelIfUnknown,
-  resolveLegacyInputWithExistingKey,
 } from "./model-vault-ops.js";
 import { LlmOAuthFlow } from "./oauth.js";
-import type { LlmCatalogSnapshot, LlmModelStreamConfig, LlmOAuthUiEvent, ModelConfiguration } from "./types.js";
+import type { LlmCatalogSnapshot, LlmModelStreamConfig, LlmOAuthUiEvent } from "./types.js";
 
 type MutableModels = ReturnType<typeof createLooiModelsRegistry>;
 
@@ -139,6 +136,17 @@ export class LlmModelManager {
     return selection.providerId === "custom" ? this.isValidCustomEndpoint(envelope.custom) : true;
   }
 
+  private mainSelection(envelope: ModelVaultEnvelope): ActiveLlmSelection | undefined {
+    const main = envelope.tiers?.main;
+    if (!main) return undefined;
+    const cred = envelope.credentials[main.providerId];
+    const authType =
+      main.authType === "oauth" || (main.authType !== "api_key" && cred?.type === "oauth")
+        ? "oauth"
+        : "api_key";
+    return { providerId: main.providerId, modelId: main.modelId, authType };
+  }
+
   isValidCustomEndpoint(custom?: CustomEndpointConfig): boolean {
     return isValidCustomEndpoint(custom);
   }
@@ -174,8 +182,9 @@ export class LlmModelManager {
       } catch (error) {
         this.hooks.setConversationState(prevConversation);
         syncLooiModelsRegistry(this.registry, prevEnvelope, this.catalog);
-        if (options.willRebuildExecutor && !this.hooks.isClosed() && this.isSelectableSelection(prevEnvelope, prevEnvelope.active)) {
-          this.hooks.onSelectionCommitted(prevEnvelope.active);
+        const prevSelection = this.mainSelection(prevEnvelope);
+        if (options.willRebuildExecutor && !this.hooks.isClosed() && this.isSelectableSelection(prevEnvelope, prevSelection)) {
+          this.hooks.onSelectionCommitted(prevSelection);
         }
         throw error;
       }
@@ -184,18 +193,15 @@ export class LlmModelManager {
         this.hooks.setConversationState({ id: options.nextConversationId, persisted: true });
       }
       syncLooiModelsRegistry(this.registry, nextEnvelope, this.catalog);
-      if (options.willRebuildExecutor && !this.hooks.isClosed() && this.isSelectableSelection(nextEnvelope, nextEnvelope.active)) {
-        this.hooks.onSelectionCommitted(nextEnvelope.active);
+      const nextSelection = this.mainSelection(nextEnvelope);
+      if (options.willRebuildExecutor && !this.hooks.isClosed() && this.isSelectableSelection(nextEnvelope, nextSelection)) {
+        this.hooks.onSelectionCommitted(nextSelection);
       }
       return nextEnvelope;
     } finally {
       this.mutating = false;
       this.hooks.onMutationSettled?.();
     }
-  }
-
-  configuration(): { baseUrl: string; model: string; hasKey: boolean } {
-    return computeConfigurationSummary(this.store.readEnvelope(), this.catalog);
   }
 
   buildModelStreamConfig(candidate: Pick<ResolvedModelCandidate, "providerId" | "modelId">): LlmModelStreamConfig {
@@ -223,7 +229,7 @@ export class LlmModelManager {
 
   resolveStreamConfig(): LlmModelStreamConfig | undefined {
     const envelope = this.store.readEnvelope();
-    const active = envelope.tiers?.main ?? envelope.active;
+    const active = envelope.tiers?.main;
     if (!active || !envelope.credentials[active.providerId]) return undefined;
     if (active.providerId === "custom" && !this.isValidCustomEndpoint(envelope.custom)) return undefined;
     return this.buildModelStreamConfig({ providerId: active.providerId, modelId: active.modelId });
@@ -272,20 +278,6 @@ export class LlmModelManager {
     return this.snapshot();
   }
 
-  async configureLegacy(input: ModelConfiguration): Promise<void> {
-    this.assertCanMutate();
-    const next = validateLegacyConfig(
-      resolveLegacyInputWithExistingKey(this.store.readEnvelope(), input),
-    );
-    const conversationId = `session_${randomUUID()}`;
-    await this.commitVaultTransaction({
-      willRebuildExecutor: true,
-      nextConversationId: conversationId,
-      mutate: (draft) => applyLegacyConfigMutation(draft, { ...next, conversationId }, this.catalog),
-    });
-    this.invalidateFetchedModels("custom");
-  }
-
   async saveApiKey(
     input: { providerId: string; apiKey?: string; modelId?: string; custom?: CustomEndpointConfig; setActive?: boolean },
     action: UserActionRef,
@@ -306,7 +298,7 @@ export class LlmModelManager {
 
     const isKnownModel = Boolean(this.registry.getModel(input.providerId, targetModelId));
     const shouldSetActive = input.setActive !== false;
-    const willRebuildExecutor = shouldSetActive || envelope.active?.providerId === input.providerId;
+    const willRebuildExecutor = shouldSetActive || envelope.tiers?.main?.providerId === input.providerId;
     const nextConversationId = shouldSetActive ? `session_${randomUUID()}` : undefined;
 
     await this.commitVaultTransaction({
@@ -349,7 +341,7 @@ export class LlmModelManager {
 
     const isKnownModel = Boolean(this.registry.getModel(providerId, modelId));
     const isMain = input.tier === "main";
-    const current = isMain ? (envelope.tiers?.main ?? envelope.active) : envelope.tiers?.[input.tier];
+    const current = envelope.tiers?.[input.tier];
     const changed = current?.providerId !== providerId || current?.modelId !== modelId;
     const nextConversationId = isMain && changed ? `session_${randomUUID()}` : undefined;
 
@@ -452,6 +444,8 @@ export class LlmModelManager {
     this.assertCanMutate();
     this.hooks.assertUiAction(action);
     const targetChannel = this.findChannel(providerId);
+    const previousCredential = this.store.readEnvelope().credentials[providerId];
+    const previousModels = this.fetchedModels.get(providerId);
 
     await this.oauth.run({
       providerId,
@@ -462,10 +456,23 @@ export class LlmModelManager {
       afterLogin: async (signal) => {
         signal.throwIfAborted();
         await this.refreshModels(providerId, signal);
+        const models = this.fetchedModels.get(providerId);
+        if (targetChannel.onlineModelListOnly && !models?.length) {
+          if (previousCredential?.type === "api_key") {
+            const reason = this.modelFetchErrors.get(providerId) ??
+              "@looi:runtimeNoOnlineModels";
+            await this.store.modify(providerId, async () => previousCredential);
+            this.invalidateFetchedModels(providerId);
+            if (previousModels) this.fetchedModels.set(providerId, previousModels);
+            throw new Error(reason);
+          }
+          return;
+        }
+
         const envelope = this.store.readEnvelope();
         const targetModelId = chooseConnectedModelId(
-          this.fetchedModels.get(providerId),
-          envelope.active?.providerId === providerId ? envelope.active.modelId : "",
+          models,
+          envelope.tiers?.main?.providerId === providerId ? envelope.tiers.main.modelId : "",
           targetChannel.defaultModelId,
           this.registry.getModels(providerId)[0]?.id ?? "",
         );

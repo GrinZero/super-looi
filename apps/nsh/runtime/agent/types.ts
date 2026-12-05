@@ -9,7 +9,6 @@ import type {
 } from "@super-looi/runtime/agent";
 import type {
   AgentModelTier,
-  AuthMethodKind,
   TieredModelBindings,
   TierModelBinding,
 } from "@super-looi/runtime/agent/tiered-models";
@@ -22,12 +21,6 @@ import type {
 import type { SqliteRuntimeStore } from "@super-looi/runtime/storage";
 import type { LangfuseTracer, TraceContext, TraceContextLike } from "@super-looi/runtime/telemetry";
 import type { UiActionGuard, Vault } from "../vault.js";
-
-export interface ModelConfiguration {
-  baseUrl: string;
-  model: string;
-  apiKey: string;
-}
 
 export interface LlmModelItem {
   id: string;
@@ -44,6 +37,7 @@ export interface LlmChannelStatus {
   protocolLabel: string;
   authTypes: Array<"api_key" | "oauth">;
   defaultModelId: string;
+  onlineModelListOnly?: boolean;
   hasApiKey: boolean;
   hasOAuth: boolean;
   oauthExpiresAt: number | null;
@@ -60,18 +54,6 @@ export interface LlmBrandStatus {
   configured: boolean;
   channels: LlmChannelStatus[];
   pluginId?: string;
-  isBuiltInFallback?: boolean;
-}
-
-export interface UnavailableProviderInfo {
-  providerId: string;
-  brandId: string;
-  brandLabel: string;
-  channelLabel?: string;
-  pluginId?: string;
-  affectedTiers: AgentModelTier[];
-  hasCredential: boolean;
-  authType?: AuthMethodKind;
 }
 
 export interface LlmCatalogSnapshot {
@@ -83,7 +65,6 @@ export interface LlmCatalogSnapshot {
     authType: "api_key" | "oauth";
   } | null;
   tiers: TieredModelBindings;
-  unavailableProviders: UnavailableProviderInfo[];
   custom: CustomEndpointConfig;
 }
 

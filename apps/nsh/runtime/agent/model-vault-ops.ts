@@ -1,5 +1,4 @@
 import {
-  resolveProviderBaseUrl,
   type CustomEndpointConfig,
   type LlmChannelSpec,
   type ModelProviderCatalogRegistry,
@@ -14,42 +13,12 @@ import {
 import { fetchOnlineModels, type OnlineModel } from "../model-list.js";
 import {
   applyClearTierModel,
-  applySetTierFallbackPolicy,
   applySetTierModel,
 } from "./model-tiers.js";
 import { validateCustomEndpoint } from "./model-validation.js";
 import type { LlmModelStreamConfig } from "./types.js";
 
 export type Credential = ModelVaultEnvelope["credentials"][string];
-
-/**
- * Computes the summarized connection fields for legacy status displays.
- */
-export function computeConfigurationSummary(
-  envelope: ModelVaultEnvelope,
-  catalog: ModelProviderCatalogRegistry,
-): { baseUrl: string; model: string; hasKey: boolean } {
-  const active = envelope.tiers?.main ?? envelope.active;
-  if (active) {
-    const providerId = active.providerId;
-    const baseUrl =
-      providerId === "custom"
-        ? (envelope.custom?.baseUrl ?? "")
-        : (resolveProviderBaseUrl(providerId, catalog) ??
-          envelope.custom?.baseUrl ??
-          "");
-    return {
-      baseUrl,
-      model: active.modelId ?? "",
-      hasKey: Boolean(envelope.credentials[providerId]),
-    };
-  }
-  return {
-    baseUrl: envelope.custom?.baseUrl ?? "",
-    model: envelope.custom?.modelId ?? "",
-    hasKey: Boolean(envelope.credentials["custom"]),
-  };
-}
 
 /**
  * Resolves the concrete credential and endpoint stream configuration for a model candidate.
@@ -125,60 +94,13 @@ export function recordCustomProviderModelIfUnknown(
 }
 
 /**
- * Applies legacy single-endpoint configuration to all three runtime tiers so
- * existing callers configuring only `{ baseUrl, model, apiKey }` keep working.
- */
-export function applyLegacyConfigMutation(
-  draft: ModelVaultEnvelope,
-  input: { baseUrl: string; model: string; apiKey: string; conversationId: string },
-  catalog: ModelProviderCatalogRegistry,
-): ModelVaultEnvelope {
-  const withMain = applySetTierModel(
-    {
-      ...draft,
-      conversationId: input.conversationId,
-      custom: {
-        api: draft.custom?.api ?? "openai-completions",
-        baseUrl: input.baseUrl,
-        modelId: input.model,
-      },
-      credentials: {
-        ...draft.credentials,
-        custom: {
-          type: "api_key",
-          key: input.apiKey,
-        },
-      },
-    },
-    "main",
-    {
-      providerId: "custom",
-      modelId: input.model,
-      authType: "api_key",
-    },
-    catalog,
-  );
-  const withSubPolicy = applySetTierFallbackPolicy(withMain, "subagent", {
-    candidates: [],
-    escalateToMain: true,
-  });
-  return applySetTierFallbackPolicy(withSubPolicy, "small", {
-    candidates: [],
-    escalateToMain: true,
-  });
-}
-
-/**
  * Checks whether removing credentials for `providerId` impacts the active main tier.
  */
 export function doesRemovingCredentialAffectMain(
   envelope: ModelVaultEnvelope,
   providerId: string,
 ): boolean {
-  return (
-    envelope.active?.providerId === providerId ||
-    envelope.tiers?.main?.providerId === providerId
-  );
+  return envelope.tiers?.main?.providerId === providerId;
 }
 
 /**
@@ -195,16 +117,6 @@ export function applyRemoveCredentialMutation(
     if (nextDraft.tiers?.[tier]?.providerId === providerId) {
       nextDraft = applyClearTierModel(nextDraft, tier);
     }
-  }
-  if (nextDraft.active?.providerId === providerId) {
-    const main = nextDraft.tiers?.main;
-    nextDraft.active = main
-      ? {
-          providerId: main.providerId,
-          modelId: main.modelId,
-          authType: main.authType === "oauth" ? "oauth" : "api_key",
-        }
-      : undefined;
   }
   if (nextConversationId) {
     nextDraft.conversationId = nextConversationId;
@@ -300,29 +212,6 @@ export function prepareSaveApiKeyInput(input: {
     input.channel.defaultModelId;
   if (!targetModelId) throw new Error("@looi:runtimeSelectOrEnterAModelId");
   return { nextCred, validatedCustom, targetModelId };
-}
-
-/**
- * Reuses stored custom API key if legacy endpoint shares origin and new key is empty.
- */
-export function resolveLegacyInputWithExistingKey(
-  prevEnvelope: ModelVaultEnvelope,
-  input: { baseUrl: string; model: string; apiKey: string },
-): { baseUrl: string; model: string; apiKey: string } {
-  if (input.apiKey) return input;
-  const existingCustomKey =
-    prevEnvelope.credentials.custom?.type === "api_key"
-      ? (prevEnvelope.credentials.custom.key ?? "")
-      : "";
-  let sameOrigin = false;
-  if (prevEnvelope.custom?.baseUrl && existingCustomKey) {
-    try {
-      sameOrigin = new URL(input.baseUrl).origin === new URL(prevEnvelope.custom.baseUrl).origin;
-    } catch {
-      sameOrigin = false;
-    }
-  }
-  return { ...input, apiKey: sameOrigin ? existingCustomKey : "" };
 }
 
 

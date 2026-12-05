@@ -90,7 +90,11 @@ export function ModelProviderConnectionPanel(props: {
     apiKey.set("");
     extraModelId.set("");
     localModelChoice.set("");
-    if (props.store.ready() && (ch.hasApiKey || ch.hasOAuth)) {
+    if (
+      props.store.ready() &&
+      (ch.hasApiKey || ch.hasOAuth) &&
+      !props.store.isProviderModelsRefreshing(ch.providerId)
+    ) {
       void props.store.refreshProviderModels(ch.providerId);
     }
   });
