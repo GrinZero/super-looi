@@ -404,13 +404,26 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
 
   // 6. Background transition sends offline_backgrounded, foreground reconnects with persisted key
   host.setForegroundActive(false);
-  await new Promise((r) => setTimeout(r, 80));
+  for (let i = 0; i < 50; i++) {
+    if (
+      host.snapshot("orca-bridge").state.connectionState === "backgrounded" &&
+      (await macHost.requestPanel("bridge.state")).status === "backgrounded"
+    ) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 30));
+  }
   assert.equal(host.snapshot("orca-bridge").state.connectionState, "backgrounded");
   assert.equal((await macHost.requestPanel("bridge.state")).status, "backgrounded");
 
   host.setForegroundActive(true);
-  for (let i = 0; i < 30; i++) {
-    if (host.snapshot("orca-bridge").state.connectionState === "connected") break;
+  for (let i = 0; i < 50; i++) {
+    if (
+      host.snapshot("orca-bridge").state.connectionState === "connected" &&
+      (await macHost.requestPanel("bridge.state")).status === "connected"
+    ) {
+      break;
+    }
     await new Promise((r) => setTimeout(r, 30));
   }
   assert.equal(host.snapshot("orca-bridge").state.connectionState, "connected");
