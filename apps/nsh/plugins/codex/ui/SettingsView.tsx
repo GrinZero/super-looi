@@ -241,7 +241,7 @@ export function CodexSettingsView(props: {
                 onPress={() => {
                   void props.ctx.refresh();
                 }}
-                class="min-h-11 px-3.5 rounded-full border border-border bg-background flex-row items-center gap-1.5 active:bg-muted focus:border-ring disabled:opacity-35"
+                class="min-h-11 px-3.5 rounded-full border border-border bg-background flex-row items-center gap-1.5 active:bg-muted focus:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35"
               >
                 <PluginVectorIcon name="refresh" tone="foreground" size={14} />
                 <Text class="text-foreground text-xs font-medium">
@@ -289,6 +289,11 @@ export function CodexSettingsView(props: {
                     <Text testID="plugin-cli-version" class="text-foreground text-xs font-mono">
                       Codex CLI {state()?.cliVersion ?? ""}
                     </Text>
+                    <If when={Boolean(state()?.cliVersion)}>
+                      <Text testID="plugin-cli-cloud-capability" class="text-muted-foreground text-xs">
+                        {t(state()?.cloudResumeSupported ? "pluginCloudResumeReady" : "pluginCloudResumeUpgrade")}
+                      </Text>
+                    </If>
                     <If when={Boolean(state()?.latestCliVersion && !state()?.cliUpdateAvailable)}>
                       <Text class="text-muted-foreground text-xs">{t("pluginCliUpToDate")}</Text>
                     </If>
@@ -296,7 +301,7 @@ export function CodexSettingsView(props: {
                   <ActionButton
                     testID="plugin-cli-update"
                     compact
-                    kind={isCliError() ? "primary" : undefined}
+                    kind={isCliError() && signedIn() && !catalog()?.length ? "primary" : undefined}
                     label={updateLabel()}
                     disabled={busy() || authorizing() || !enabled() || isCliInstalling()}
                     onPress={() => { void updateCli(); }}
@@ -456,7 +461,7 @@ export function CodexSettingsView(props: {
             <Button
               testID="plugin-execution-details"
               onPress={() => details.set(!details())}
-              class="min-h-11 rounded-xl px-2 -mx-2 py-1 flex-row items-center justify-between gap-2 active:bg-muted focus:border-ring"
+              class="min-h-11 rounded-xl px-2 -mx-2 py-1 flex-row items-center justify-between gap-2 active:bg-muted focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
             >
               <View class="flex-1 min-w-0 gap-0.5">
                 <Text class="text-foreground text-sm font-bold">

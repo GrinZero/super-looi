@@ -4,8 +4,20 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { cloudHelper, installedBin, installCliScript, probeCliScript, removeStagedHelper } from "./cli-update.js";
-import type { CliReceipt } from "../../../runtime/plugins/contracts.js";
-import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
+import type {
+  CliReceipt,
+  PluginTelemetryCapability,
+  PluginTraceContext,
+} from "../../../runtime/plugins/contracts.js";
+import { recordPluginShellTimings } from "../../../runtime/plugins/telemetry.js";
+import {
+  coerceTraceContext,
+  injectShellTraceEnv,
+  recordShellTimings,
+  type LangfuseTracer,
+  type ShellPhaseTimings,
+  type TraceContext,
+} from "@super-looi/runtime/telemetry";
 
 export interface CliRequest {
   stage: string;
@@ -14,6 +26,7 @@ export interface CliRequest {
   cwd?: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  traceContext?: PluginTraceContext;
   onOutput?: (stream: "stdout" | "stderr", text: string) => void;
 }
 export interface CliHandle {
@@ -26,9 +39,75 @@ export interface CliRunner {
   stop(): Promise<void>;
 }
 
+interface CloudTraceSpanPayload {
+  name?: unknown;
+  startTimeMs?: unknown;
+  endTimeMs?: unknown;
+  error?: unknown;
+}
+
+function recordShellPhaseSubSpans(
+  telemetry: PluginTelemetryCapability | undefined,
+  tracer: LangfuseTracer | undefined,
+  parent: PluginTraceContext | TraceContext | undefined,
+  timings: ShellPhaseTimings | undefined,
+  finishedAtMs: number,
+): void {
+  if (!timings || !parent) return;
+  if (telemetry) {
+    recordPluginShellTimings(telemetry, parent as PluginTraceContext, timings, finishedAtMs);
+    return;
+  }
+  recordShellTimings(tracer, coerceTraceContext(parent), timings, finishedAtMs);
+}
+
+export function recordCloudHelperSubSpans(
+  telemetry: PluginTelemetryCapability | undefined,
+  tracer: LangfuseTracer | undefined,
+  parent: PluginTraceContext | TraceContext | undefined,
+  rawJsonText: string,
+): void {
+  if (!parent || !rawJsonText.trim()) return;
+  const lastLine = rawJsonText.trim().split("\n").at(-1)?.trim();
+  if (!lastLine) return;
+  let parsed: { traceSpans?: unknown } | undefined;
+  try {
+    parsed = JSON.parse(lastLine) as { traceSpans?: unknown };
+  } catch {
+    return;
+  }
+  if (!Array.isArray(parsed?.traceSpans)) return;
+  for (const item of parsed.traceSpans as CloudTraceSpanPayload[]) {
+    if (typeof item?.name !== "string" || typeof item.startTimeMs !== "number" || typeof item.endTimeMs !== "number") continue;
+    const errorMsg = typeof item.error === "string" && item.error ? item.error : undefined;
+    if (telemetry) {
+      telemetry.recordSubSpan({
+        name: item.name,
+        type: "span",
+        parent: parent as PluginTraceContext,
+        startTimeMs: item.startTimeMs,
+        endTimeMs: item.endTimeMs,
+        attributes: { "langfuse.observation.metadata.durationMs": Math.max(0, item.endTimeMs - item.startTimeMs) },
+        ...(errorMsg ? { statusMessage: errorMsg, error: new Error(errorMsg) } : {}),
+      });
+    } else if (tracer?.enabled) {
+      tracer.recordSpan({
+        name: item.name,
+        type: "span",
+        parent: coerceTraceContext(parent),
+        startTimeMs: item.startTimeMs,
+        endTimeMs: item.endTimeMs,
+        attributes: { "langfuse.observation.metadata.durationMs": Math.max(0, item.endTimeMs - item.startTimeMs) },
+        ...(errorMsg ? { error: { message: errorMsg } } : {}),
+      });
+    }
+  }
+}
+
 /** The executable is always reached through the App's Linux host, never a Mac CLI. */
 export function createCodexRunner(options: {
   directory: string;
+  telemetry?: PluginTelemetryCapability;
   tracer?: LangfuseTracer;
   traceContext?: () => TraceContext | undefined;
   onOutput?: (id: string, stream: "stdout" | "stderr", text: string) => void;
@@ -43,10 +122,10 @@ export function createCodexRunner(options: {
       handle.promise = new Promise((resolve) => {
         const receipt: CliReceipt = { id, stage: request.stage, args: request.args, state: "not_started", exitCode: null, stdout: "", stderr: "" };
         const privateOutput = request.operation === "read_credentials";
-        const cloud = request.stage === "cloud.submit" || request.stage === "cloud.status";
+        const legacyCloudHelper = request.stage === "cloud.submit" || request.stage === "cloud.status";
         let executable = `${installedBin}/codex`;
         let args = ["-c", 'cli_auth_credentials_store="file"', ...request.args];
-        if (cloud || privateOutput) {
+        if (legacyCloudHelper || privateOutput) {
           executable = cloudHelper;
           args = privateOutput ? ["credentials"] : request.args;
         } else if (request.operation === "remove_cli") {
@@ -63,16 +142,33 @@ export function createCodexRunner(options: {
             ? ["-c", probeCliScript]
             : ["-c", installCliScript, "install-codex", ...request.args];
         }
-        const observation = options.tracer?.start(request.stage, "tool", options.traceContext?.(), {
-          "langfuse.observation.input": { executable, args: request.args, cwd: request.cwd },
+        const telemetrySpan = options.telemetry?.startSpan(request.stage, {
+          type: "tool",
+          parent: request.traceContext,
+          input: { executable, args: request.args, cwd: request.cwd },
         });
+        const legacyObs = !telemetrySpan
+          ? options.tracer?.start(request.stage, "tool", coerceTraceContext(request.traceContext) ?? options.traceContext?.(), {
+              "langfuse.observation.input": { executable, args: request.args, cwd: request.cwd },
+            })
+          : undefined;
+        const activeParent: PluginTraceContext | TraceContext | undefined =
+          telemetrySpan?.context ?? legacyObs?.context ?? request.traceContext ?? options.traceContext?.();
         const finish = () => {
           if (receipt.state !== "stop_unconfirmed") pending.delete(handle);
           request.signal?.removeEventListener("abort", abort);
-          observation?.end({
-            "langfuse.observation.output": receipt,
-            ...(receipt.failure || receipt.exitCode !== 0 ? { "langfuse.observation.level": "ERROR" } : {}),
-          });
+          const hasErr = Boolean(receipt.failure || receipt.exitCode !== 0);
+          if (telemetrySpan) {
+            telemetrySpan.end({
+              output: receipt,
+              ...(hasErr ? { level: "ERROR", statusMessage: receipt.failure?.reason ?? `Exit ${receipt.exitCode}` } : {}),
+            });
+          } else {
+            legacyObs?.end({
+              "langfuse.observation.output": receipt,
+              ...(hasErr ? { "langfuse.observation.level": "ERROR" } : {}),
+            });
+          }
           options.onFinished?.(receipt);
           resolve(receipt);
         };
@@ -95,20 +191,33 @@ export function createCodexRunner(options: {
             finish();
             return;
           }
+          const traceCarrier = options.telemetry
+            ? options.telemetry.injectHeaders({}, telemetrySpan?.context ?? request.traceContext)
+            : undefined;
+          const baseEnv: Record<string, string | undefined> = {
+            HOME: "/root",
+            PATH: `${installedBin}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+            SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
+            ...(process.env.LOOI_CODEX_PROXY
+              ? { HTTP_PROXY: process.env.LOOI_CODEX_PROXY, HTTPS_PROXY: process.env.LOOI_CODEX_PROXY, NO_PROXY: "localhost,127.0.0.1,::1" }
+              : {}),
+            ...(traceCarrier?.traceparent ? { TRACEPARENT: traceCarrier.traceparent } : {}),
+            ...(traceCarrier?.tracestate ? { TRACESTATE: traceCarrier.tracestate } : {}),
+          };
+          const env = options.telemetry
+            ? baseEnv
+            : injectShellTraceEnv(baseEnv, options.tracer, coerceTraceContext(activeParent as TraceContext | undefined));
           const child = spawn(executable, args, {
             cwd: request.cwd ?? "/workspace",
             stdio: ["ignore", "pipe", "pipe"],
             timeout: request.timeoutMs,
-            env: {
-              HOME: "/root",
-              PATH: `${installedBin}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
-              SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
-              ...(process.env.LOOI_CODEX_PROXY
-                ? { HTTP_PROXY: process.env.LOOI_CODEX_PROXY, HTTPS_PROXY: process.env.LOOI_CODEX_PROXY, NO_PROXY: "localhost,127.0.0.1,::1" }
-                : {}),
-            },
+            env,
           });
-          const nativeChild = child as typeof child & { timedOut?: boolean; cleanupUnconfirmed?: boolean };
+          const nativeChild = child as typeof child & {
+            timedOut?: boolean;
+            cleanupUnconfirmed?: boolean;
+            shellTimings?: ShellPhaseTimings;
+          };
           cancel = () => {
             aborted = true;
             child.kill("SIGTERM");
@@ -138,6 +247,7 @@ export function createCodexRunner(options: {
           child.once("close", (code, signal) => {
             append("stdout", decoders.stdout.end());
             append("stderr", decoders.stderr.end());
+            const closedAt = Date.now();
             receipt.exitCode = code;
             if (signal) receipt.signal = signal;
             receipt.state = nativeChild.cleanupUnconfirmed
@@ -156,11 +266,18 @@ export function createCodexRunner(options: {
                 : request.stage;
               receipt.failure = { stage, code: code ?? undefined, reason: receipt.stderr.trim() || receipt.stdout.trim() || `Codex exited with code ${code}` };
             }
-            if ((cloud || privateOutput) && receipt.state === "exited" && code !== 0) {
+            if ((legacyCloudHelper || privateOutput) && receipt.state === "exited" && code !== 0) {
               try {
                 const failure = JSON.parse(receipt.stderr);
                 if (typeof failure.stage === "string" && typeof failure.reason === "string") receipt.failure = failure;
               } catch { /* Keep the process failure if the guest did not emit a Cloud diagnostic. */ }
+            }
+            recordShellPhaseSubSpans(options.telemetry, options.tracer, activeParent, nativeChild.shellTimings, closedAt);
+            if (legacyCloudHelper || privateOutput) {
+              const jsonSource = code === 0 && receipt.outputFiles
+                ? (() => { try { return fs.readFileSync(receipt.outputFiles!.stdout, "utf8"); } catch { return receipt.stdout; } })()
+                : code === 0 ? receipt.stdout : receipt.stderr;
+              recordCloudHelperSubSpans(options.telemetry, options.tracer, activeParent, jsonSource);
             }
             finish();
           });

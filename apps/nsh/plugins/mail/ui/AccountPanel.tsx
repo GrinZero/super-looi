@@ -1,4 +1,5 @@
 import { Scroll, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { t } from "../../../i18n";
 import { ActionButton, LoadingIndicator } from "../../../ui/Controls";
 import { formatCliDownloadProgress } from "../../../ui/plugins/cli-progress";
@@ -183,7 +184,6 @@ export function AccountPanel(props: {
         <If when={Boolean(state()?.lastTestResult)}>
           <Text
             class={state()?.lastTestResult?.ok ? "text-verified text-xs" : "text-destructive text-xs"}
-            selectable
           >
             {state()?.lastTestResult?.message}
           </Text>
@@ -225,12 +225,12 @@ export function AccountPanel(props: {
       </View>
 
       {/* Guest CLI & Skills Card */}
-      <View class="rounded-2xl border border-border bg-card p-3.5 gap-2.5">
-        <View class="flex-row items-center justify-between gap-2">
+      <View class="rounded-2xl border border-border bg-card p-3 gap-2.5">
+        <View class="flex-row items-center justify-between gap-1.5">
           <View class="flex-1 min-w-0 gap-0.5">
-            <View class="flex-row items-center gap-2">
-              <View class={cliDotClass()} />
-              <Text class="text-foreground text-sm font-semibold" style={{ numberOfLines: 1 }}>
+            <View class="flex-row items-center gap-1.5 min-w-0">
+              <View class={`${cliDotClass()} shrink-0`} />
+              <Text class="text-foreground text-xs font-semibold flex-1 min-w-0">
                 {t("mailCliSection")}
               </Text>
             </View>
@@ -247,14 +247,26 @@ export function AccountPanel(props: {
               {cliLabel()}
             </Text>
           </View>
-          <ActionButton
-            compact
-            kind={cliStatus() === "error" ? "primary" : undefined}
-            label={t(cliStatus() === "error" ? "pluginRetryInstall" : "mailReinstallCli")}
+          <Button
+            testID="mail-reinstall-cli"
             disabled={busy() || !enabled() || cliStatus() === "installing"}
             onPress={() => void props.ctx.sendCommand({ type: "reinstall_cli" })}
-            testID="mail-reinstall-cli"
-          />
+            class={
+              cliStatus() === "error"
+                ? "min-h-11 shrink-0 rounded-xl bg-primary px-2.5 items-center justify-center active:opacity-70 transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-35"
+                : "min-h-11 shrink-0 rounded-xl border border-border bg-card px-2.5 items-center justify-center hover:bg-muted active:bg-muted transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-35"
+            }
+          >
+            <Text
+              class={
+                cliStatus() === "error"
+                  ? "text-primary-foreground text-xs font-semibold"
+                  : "text-foreground text-xs font-medium"
+              }
+            >
+              {t(cliStatus() === "error" ? "pluginRetryInstall" : "mailReinstallCli")}
+            </Text>
+          </Button>
         </View>
 
         <If when={cliStatus() === "installing"}>

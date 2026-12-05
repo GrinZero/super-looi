@@ -55,6 +55,7 @@ export interface VoiceAudioPort {
   drainCascadedEvents?(): CascadedAudioEvent[];
   prewarmLocalAsr?(): void;
   transcribeLocal?(wavOrPcm: Uint8Array, sampleRate: number): Promise<string>;
+  takeLocalAsrMetrics?(): string;
   speakSystemTts?(utteranceId: string, text: string, lang: string): void;
   stopSystemTts?(): void;
   startModelDownload?(requestJson: string): void;

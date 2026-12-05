@@ -29,7 +29,16 @@ interface NativePollSnapshot {
   downloadedBytes?: unknown;
   totalBytes?: unknown;
   currentFile?: unknown;
+  downloadMs?: unknown;
+  verifyMs?: unknown;
+  download_ms?: unknown;
+  verify_ms?: unknown;
   error?: NativeErrorPayload;
+}
+
+export interface NativeModelDownloadMetrics {
+  readonly downloadMs?: number;
+  readonly verifyMs?: number;
 }
 
 interface NativeInspectSnapshot {
@@ -199,7 +208,7 @@ export async function runNativeModelDownload(
   signal: AbortSignal,
   onProgress: ((progress: ModelDownloadProgress) => void) | undefined,
   redact: (text: string) => string,
-): Promise<void> {
+): Promise<NativeModelDownloadMetrics> {
   if (signal.aborted) {
     throw new CascadedModelError("model.download", "ERR_DOWNLOAD_CANCELLED", "Model download cancelled");
   }
@@ -250,7 +259,12 @@ export async function runNativeModelDownload(
           totalBytes,
           percent: 100,
         });
-        return;
+        const downloadMs = Number(snap.downloadMs ?? snap.download_ms);
+        const verifyMs = Number(snap.verifyMs ?? snap.verify_ms);
+        return {
+          ...(Number.isFinite(downloadMs) && downloadMs >= 0 ? { downloadMs } : {}),
+          ...(Number.isFinite(verifyMs) && verifyMs >= 0 ? { verifyMs } : {}),
+        };
       }
       if (snap.state === "error") {
         const err = toCardError(snap.error, redact);

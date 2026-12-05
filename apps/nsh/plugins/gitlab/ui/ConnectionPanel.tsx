@@ -174,7 +174,7 @@ export function ConnectionPanel(props: {
           testID="gitlab-diagnostic-error"
           class="max-h-24 rounded-xl bg-muted border border-destructive px-3 py-2"
         >
-          <Text class="text-destructive text-xs font-mono" selectable>{diagnosticText()}</Text>
+          <Text class="text-destructive text-xs font-mono">{diagnosticText()}</Text>
         </Scroll>
       </If>
 

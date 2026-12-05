@@ -46,14 +46,14 @@ export function MessageCard(props: {
           {`${t("mailDatePrefix")}${formatDate(msg().date)}`}
         </Text>
         <If when={Boolean(msg().rfcMessageId)}>
-          <Text class="text-muted-foreground text-xs font-mono" selectable>
+          <Text class="text-muted-foreground text-xs font-mono">
             {msg().rfcMessageId}
           </Text>
         </If>
       </View>
 
       <View class="rounded-lg border border-border bg-card p-2.5">
-        <Text class="text-foreground text-xs" selectable>
+        <Text class="text-foreground text-xs">
           {msg().textBody || msg().snippet || ""}
         </Text>
       </View>

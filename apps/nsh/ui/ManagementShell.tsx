@@ -1,15 +1,18 @@
 import { t } from "../i18n";
 import { effect, safeAreaInsets, signal, Text, View, Scroll, windowSize } from "nsh";
 import { Button } from "nsh/base";
+import { isDecisionConfigured } from "../runtime/openai-setup";
 import type { createAppStore, AppSpace } from "../store";
 import { IconButton, LightToast } from "./Controls";
 import { DecisionModelSettings } from "./DecisionModelSettings";
 import { ModelSegmentedTabs, ModelStatusBadge } from "./ModelPrimitives";
 import { ModelsSpaceView } from "./ModelsSpaceView";
+import { OpenAiSetupGuide } from "./OpenAiSetupGuide";
 import { VoiceSpaceView } from "./VoiceSpaceView";
 import { HomeSpaceView } from "./HomeSpaceView";
 import { BodySpaceView } from "./BodySpaceView";
 import { TasksSpaceView } from "./TasksSpaceView";
+import { TasksContextBar, WorkItemsSpaceView } from "./WorkItemsSpaceView";
 import { SchedulesContextBar, SchedulesSpaceView } from "./SchedulesSpaceView";
 import { PluginsContextBar, PluginsSpaceView } from "./PluginsSpaceView";
 import { SettingsSpaceView } from "./SettingsSpaceView";
@@ -27,6 +30,7 @@ export function ManagementShell(props: {
   );
   const scheduleCreateRuleNonce = signal(0);
   const scheduleAddQuietNonce = signal(0);
+  const openAiGuideOpen = signal(false);
 
   // Sync homeModeTab only when configured home mode transitions
   let lastSyncedHomeMode = "";
@@ -59,11 +63,16 @@ export function ManagementShell(props: {
     { space: "decisions", id: "model-tab-decision", label: "decisionModels" },
   ] as const;
   const inModels = () => modelSections.some((section) => section.space === props.store.activeSpace());
-  const edgeToEdge = () => inModels() || props.store.activeSpace() === "plugins";
-  const activeDecisionReady = () => {
-    const settings = props.store.decisionSettings();
-    return Boolean(settings?.profiles.find((item) => item.id === settings.active)?.hasKey);
-  };
+  const edgeToEdge = () =>
+    inModels() ||
+    props.store.activeSpace() === "plugins" ||
+    (props.store.activeSpace() === "tasks" && props.store.tasksSubView() === "checklist");
+  const activeDecisionReady = () =>
+    isDecisionConfigured(props.store.decisionSettings());
+  const allModelsConfigured = () =>
+    Boolean(props.store.llm().active) &&
+    props.store.voiceConfigured() &&
+    activeDecisionReady();
   const activeModelSummary = () => {
     const space = props.store.activeSpace();
     if (space === "models") return props.store.llm().active?.modelId ?? "";
@@ -97,11 +106,25 @@ export function ManagementShell(props: {
       props.store
         .scheduleRules()
         .some((item) => item.state === "running" || (item.state === "active" && item.enabled));
+    const tasksNeedsUser = () =>
+      space === "tasks" &&
+      props.store.workItems().some((item) => item.state === "needs_user");
+    const tasksIsActive = () =>
+      space === "tasks" &&
+      !tasksNeedsUser() &&
+      props.store
+        .workItems()
+        .some((item) => item.state === "in_progress" || item.state === "waiting_cloud");
+    const navAccessibilityLabel = () => {
+      if (tasksNeedsUser()) return `${label()} · ${t("workItemStateNeedsUser")}`;
+      if (tasksIsActive()) return `${label()} · ${t("workItemFilterActive")}`;
+      return label();
+    };
     return (
       <Button
         testID={testId}
         selected={isSelected()}
-        accessibilityLabel={label()}
+        accessibilityLabel={navAccessibilityLabel()}
         onPress={() => { if (space !== "models" || !inModels()) props.store.openSpace(space); }}
         class={
           isSelected()
@@ -141,6 +164,12 @@ export function ManagementShell(props: {
           </If>
           <If when={scheduleIsActive()}>
             <View testID="nav-schedules-active-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
+          </If>
+          <If when={tasksNeedsUser()}>
+            <View testID="nav-tasks-warning-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning" />
+          </If>
+          <If when={tasksIsActive()}>
+            <View testID="nav-tasks-active-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
           </If>
         </View>
       </Button>
@@ -184,6 +213,17 @@ export function ManagementShell(props: {
               onChange={(space) => props.store.openSpace(space)}
             />
           </Scroll>
+          <If when={!allModelsConfigured()}>
+            <Button
+              testID="open-openai-guide-btn"
+              onPress={() => openAiGuideOpen.set(true)}
+              class="min-h-11 px-3 rounded-full border border-border bg-muted flex-row items-center justify-center shrink-0 hover:bg-accent transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+            >
+              <Text class="text-foreground text-xs font-medium" style={{ numberOfLines: 1 }}>
+                {t("openAiGuideTrigger")}
+              </Text>
+            </Button>
+          </If>
           <If when={wide() && Boolean(activeModelSummary())}>
             <View class="min-w-0 shrink">
               <ModelStatusBadge tone="verified" label={activeModelSummary()} />
@@ -353,18 +393,7 @@ export function ManagementShell(props: {
       </If>
 
       <If when={props.store.activeSpace() === "tasks"}>
-        <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-2">
-          <Text class="text-foreground text-base font-semibold flex-1 min-w-0" role="header" style={{ numberOfLines: 1 }}>
-            {t("tasks")}
-          </Text>
-          <IconButton
-            icon="refresh"
-            label={t("refresh")}
-            testID="refresh-tasks-btn"
-            disabled={!props.store.ready()}
-            onPress={() => props.store.refreshTasks(props.store.tasks().offset)}
-          />
-        </View>
+        <TasksContextBar store={props.store} />
       </If>
 
       <If when={props.store.activeSpace() === "schedules"}>
@@ -388,7 +417,12 @@ export function ManagementShell(props: {
   const renderActiveWorkspace = () => (
     <View class="flex-1 min-h-0">
       <RetainedPage active={props.store.activeSpace() === "models"}>
-        <ModelsSpaceView store={props.store} rightInset={rightInset} />
+        <ModelsSpaceView
+          store={props.store}
+          rightInset={rightInset}
+          showOpenAiGuide={() => !allModelsConfigured()}
+          onOpenOpenAiGuide={() => openAiGuideOpen.set(true)}
+        />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "decisions"}>
         <DecisionModelSettings store={props.store} rightInset={rightInset} />
@@ -406,7 +440,14 @@ export function ManagementShell(props: {
         <BodySpaceView store={props.store} />
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "tasks"}>
-        <TasksSpaceView store={props.store} onRevealBar={() => taskBarOffset.set(0)} onScrollDelta={scrollTaskBar} />
+        <View class="flex-1 min-h-0 relative">
+          <RetainedPage active={props.store.tasksSubView() === "checklist"}>
+            <WorkItemsSpaceView store={props.store} rightInset={rightInset} />
+          </RetainedPage>
+          <RetainedPage active={props.store.tasksSubView() === "sessions"}>
+            <TasksSpaceView store={props.store} onRevealBar={() => taskBarOffset.set(0)} onScrollDelta={scrollTaskBar} />
+          </RetainedPage>
+        </View>
       </RetainedPage>
       <RetainedPage active={props.store.activeSpace() === "schedules"}>
         <SchedulesSpaceView
@@ -425,6 +466,7 @@ export function ManagementShell(props: {
   );
 
   return (
+    <>
     <If
       when={wide()}
       else={
@@ -568,7 +610,7 @@ export function ManagementShell(props: {
           <View
             class="min-h-12 border-b border-border px-4 py-1.5 flex-row items-center justify-between gap-3 bg-card"
             onLayout={(event) => contextBarHeight.set(event.bounds.size.height)}
-            style={{ marginTop: props.store.activeSpace() === "tasks" ? -taskBarOffset() : 0, paddingTop: insets().top + 6, paddingRight: rightInset() + 16 }}
+            style={{ marginTop: props.store.activeSpace() === "tasks" && props.store.tasksSubView() === "sessions" ? -taskBarOffset() : 0, paddingTop: insets().top + 6, paddingRight: rightInset() + 16 }}
           >
             {renderContextPillBar()}
             <If
@@ -614,5 +656,11 @@ export function ManagementShell(props: {
         </View>
       </View>
     </If>
+    <OpenAiSetupGuide
+      open={() => openAiGuideOpen()}
+      onClose={() => openAiGuideOpen.set(false)}
+      store={props.store}
+    />
+    </>
   );
 }

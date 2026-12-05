@@ -43,7 +43,7 @@ Super-LOOI 是运行在手机上的个人 AI Agent（智能体）。平时，它
 | Rust 编译缓存 | Kache **2.4.0**。每台开发机安装一次：在仓库外运行 `cargo install kache --version 2.4.0 --locked`。[跨工作树构建与缓存诊断](docs/kache.md) |
 | iOS | macOS、Xcode、已连接的 iPhone，以及开发签名和 provisioning profile（描述文件） |
 | Android | Android SDK / NDK、JDK，以及开启 USB 调试的 Android 手机 |
-| Linux 环境构建 | macOS 上安装 `meson`、`ninja`、`llvm`、`lld`、`libarchive`；详见 [Linux Shell 构建说明](docs/nsh-linux-shell.md#构建) |
+| Linux 环境构建 | macOS 上安装 Go 1.24+、`meson`、`ninja`、`llvm`、`lld`、`libarchive`；详见 [Linux Shell 构建说明](docs/nsh-linux-shell.md#构建) |
 
 构建脚本固定使用 **NSH 0.7.0**，找不到匹配的 CLI 时会构建锁定的源码版本；首次构建还会下载语音唤醒模型与 Linux 依赖。
 
@@ -221,7 +221,7 @@ pnpm build
 | 想了解什么 | 从这里开始 |
 | --- | --- |
 | 原生构建、真机运行与验证命令 | [NSH 应用说明](apps/nsh/README.md) |
-| 文档导航与历史资料 | [文档索引](docs/README.md) |
+| 文档导航 | [文档索引](docs/README.md) |
 | 模块关系与源码调用路径 | [架构图](docs/arch/index.html) |
 | 界面布局、主题与交互规则 | [NSH 设计规范](apps/nsh/DESIGN.md) |
 | Linux 环境、包管理与源码构建 | [Linux Shell](docs/nsh-linux-shell.md) · [Android 真机与 iOS 构建记录](docs/nsh-linux-shell-verification.md) |
@@ -231,7 +231,7 @@ pnpm build
 | 表情系统与视觉规范 | [72 种表情设计](docs/super-looi-72-expressions-design.md) |
 | 尚待完成的功能与真机验证 | [todo.md](todo.md) |
 
-旧 Expo / React Native 应用与 Hub 源码归档在 `archive/legacy-hub-and-expo` 分支；相应设计、阶段报告与迁移过程收录于 [历史资料](docs/archive/README.md)。
+旧 Expo / React Native 应用与 Hub 源码归档在 `archive/legacy-hub-and-expo` 分支。
 
 ## 许可证
 

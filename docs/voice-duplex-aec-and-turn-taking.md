@@ -47,41 +47,31 @@ OpenAI 官方推荐客户端语音使用 WebRTC；浏览器媒体采集有 `echo
 
 ## 集成取舍
 
-系统 AEC 能复用本项目已有的原生音频层和厂商无关 WebSocket 协议。iOS 已启用系统语音处理；剩余接线与核查集中在 Android 音效会话绑定，以及两端现有音频状态中的启用／旁路结果。该路径沿用系统 API，无额外模型资源和第三方 SDK。
+系统与软件 AEC 能复用本项目已有的原生音频层和厂商无关 WebSocket 协议，由 `VoiceAudio` 统一承担回声消除，并把实际后端、启用／旁路状态与延迟通过 `VoiceAudioStatus` 回传。该路径沿用系统 API 或内置 Sonora AEC3，不引入额外第三方 SDK。
 
 官方 SDK 的具体收益是提供同一厂商的软件 AEC 与采播链路。代价是增加两端 SDK、网络依赖、模型资源打包与路径管理、原生桥接和引擎生命周期；现有 `VoiceAudio` 与 SDK 需要明确唯一的音频所有者，KWS（唤醒词）与会话之间也需切换所有权。为保持回声参考对齐，由 SDK 同时拥有采集和播放比混用两套播放进度更直接。这些是基于 SDK 接口与现有调用链的集成推断。
 
 面向 OpenAI 与豆包共用音频处理，AEC 放在原生音频层。系统 AEC 与独立处理器的选择、用户提供的 SAMI 模型和通用 Realtime 框架比较，见 [通用 Realtime 与独立 AEC 调研](realtime-portability-and-aec-research.md)。判停参数在收音与上传节拍修正后单独测量。
 
-## 设备原生支持与现有缺口
+## 设备原生支持与适配策略
 
 ### iOS
 
 iOS 13 起，`AVAudioEngine` 的 I/O 节点提供 `setVoiceProcessingEnabled(true)`。引擎停止时在输入节点启用，系统会同时将输入、输出节点切到语音处理模式，采集端据此消除设备播放声音。`voiceChat` 负责语音会话模式，单独设置它不会启用这套回声消除处理。[Apple API](https://developer.apple.com/documentation/avfaudio/avaudioionode/setvoiceprocessingenabled(_:))、[Apple 语音会话说明](https://developer.apple.com/documentation/avfaudio/avaudiosession/mode-swift.struct/voicechat)、[WWDC 的输入输出处理说明](https://developer.apple.com/videos/play/wwdc2019/510/)。
 
-当前 [`audio/ios.rs`](../apps/nsh/src/audio/ios.rs) 已在 `Audio::start(capture=true)` 配置 `playAndRecord + voiceChat`，在引擎停止且尚未连接节点时调用 `setVoiceProcessingEnabled(true)`，并读回 `isVoiceProcessingEnabled`；请求失败或读回 false 会明确报错。mixer 输出与输入 tap 使用匹配的语音处理格式。该实现于 `0d7ada4` 落地，当前运行的开发宿主二进制也包含启用调用和读回检查。
-
-尚未查询 `isVoiceProcessingBypassed`，`VoiceAudioStatus` 也没有输出语音处理／AEC 字段。下一项核查是在现有状态回执中暴露启用和旁路结果，关联实际输入输出路由与外放回录；当前模拟器使用 Mac 音频设备，启用标志本身不能证明实际回声抑制效果。[Apple bypass API](https://developer.apple.com/documentation/avfaudio/avaudioinputnode/isvoiceprocessingbypassed)、[Apple 语音处理及回声消除](https://developer.apple.com/videos/play/wwdc2023/10235/)。
-
-这条实现不增加第三方依赖，现有 `VoiceAudio` 生命周期继续统一管理待机、LIVE 和设备切换。
+当前 [`audio/ios.rs`](../apps/nsh/src/audio/ios.rs) 在 `Audio::start(capture=true)` 配置 `playAndRecord + voiceChat` 并启用 `VoiceProcessingIO`，同时读取 `isVoiceProcessingEnabled` 与 `isVoiceProcessingBypassed`，在 `VoiceAudioStatus` 中上报实际后端与旁路状态。当 `VoiceProcessingIO` 启用失败时恢复默认音频会话模式并切换至 Sonora AEC3；系统已启用但报告旁路时同样切换至 Sonora AEC3。[Apple bypass API](https://developer.apple.com/documentation/avfaudio/avaudioinputnode/isvoiceprocessingbypassed)、[Apple 语音处理及回声消除](https://developer.apple.com/videos/play/wwdc2023/10235/)。
 
 ### Android
 
-Android 提供 `AcousticEchoCanceler`：`isAvailable()` 查询设备是否实现，实例绑定录音的音频会话，`setEnabled(true)` 启用并通过 `getEnabled()` 读取状态。通信音源可能由设备自动插入 AEC，因此设置 `VOICE_COMMUNICATION` 与显式绑定音效的含义不同。[Android AEC](https://developer.android.com/reference/android/media/audiofx/AcousticEchoCanceler)、[通信音源](https://developer.android.com/reference/android/media/MediaRecorder.AudioSource#VOICE_COMMUNICATION)。
+Android 提供 `AcousticEchoCanceler`：`isAvailable()` 查询设备是否实现，实例绑定录音的音频会话，`setEnabled(true)` 启用并通过 `getEnabled()` 读取状态。[Android AEC](https://developer.android.com/reference/android/media/audiofx/AcousticEchoCanceler)、[通信音源](https://developer.android.com/reference/android/media/MediaRecorder.AudioSource#VOICE_COMMUNICATION)。
 
-现有 [`audio/android.rs`](../apps/nsh/src/audio/android.rs) 设置通信输入预设，[Java 音频宿主](../apps/nsh/native/android/com/superlooi/nsh/SuperLooiApplication.java) 设置 `MODE_IN_COMMUNICATION`。AAudio 层尚未请求分配 session ID，也没有音效实例的创建、启用和释放。AAudio 默认的 `AAUDIO_SESSION_ID_NONE` 无法用于显式挂载 Java 音效；Android 9 / API 28 起，可请求 `AAUDIO_SESSION_ID_ALLOCATE`，再将 `AAudioStream_getSessionId()` 返回值交给 Java `AcousticEchoCanceler.create(sessionId)`。[NDK 会话与音效互操作](https://developer.android.com/ndk/reference/group/audio)。
+现有 [`audio/android.rs`](../apps/nsh/src/audio/android.rs) 与 [Java 音频宿主](../apps/nsh/native/android/com/superlooi/nsh/SuperLooiApplication.java) 默认采用内置 Sonora AEC3，直接取增益调整后实际写入扬声器的 PCM 作为播放参考；显式切换至 `system` 模式时通过会话 ID 绑定 Android HAL `AcousticEchoCanceler` 并上报创建、启用及读回结果。由于不同机型对系统 HAL AEC 的实装质量差异较大，具体设备的外放抑噪与双讲效果需在真机确认。
 
-最小实现保持现有 AAudio 采播，只在 Rust 与现有 Java 插件间增加会话 ID 传递及 AEC 实例生命周期。当前 `Api::stream` 打开流后立即启动，集成时将 AEC 绑定放在录音启动前，停止时释放。系统 API 的存在不代表每台目标手机都提供了可用 AEC；具体手机的 `available/enabled` 状态与外放效果需在该设备确认。分配音效会话可能增加音频延迟，官方 NDK 文档明确列出这一取舍。
+## 现行实现与剩余真机验证
 
-## 本项目建议的修正顺序
+AEC3（Sonora）回声消除集成与 [`LiveVoiceSession`](../apps/nsh/runtime/voice/live-session.ts) 的 20 ms 单调时钟上行节拍已实现（具体见下一节）。模块归属保持清晰：`VoiceAudio` 负责音频设备和回声处理；`VoiceAudioPipeline` 负责 PCM 缓冲及实际播放位置；`RealtimeProtocolAdapter` 负责服务商事件和参数；`LiveVoiceSession` 负责对话轮次和工具调用。
 
-1. 在现有原生音频层接入供两个服务商共用的 AEC，并把启用结果接回现有音频状态。系统 AEC 与独立处理器都在这一层选择，具体依赖与帧处理差异见通用性调研。
-2. 修正 [`LiveVoiceSession.tick`](../apps/nsh/runtime/voice/live-session.ts) 的发送节拍：当前每轮最多发送一帧 20ms 音频，处理完成后再等待 20ms；使用实际时间补偿，避免长期落后采集时钟。缓冲超过 500ms 丢帧与本次抢话的关系仍需设备数据确认。
-3. 保持当前已发送的 2500ms 配置，用真实音频测量句中停顿、最后一段人声与服务端判停的关系，再确定窗口调整值。不要把最终转写到响应的 19ms 解释成用户只停顿了 19ms。
-
-模块归属保持清晰：`VoiceAudio` 负责音频设备和回声处理；`VoiceAudioPipeline` 负责 PCM 缓冲及实际播放位置；`RealtimeProtocolAdapter` 负责服务商事件和参数；`LiveVoiceSession` 负责对话轮次和工具调用。补齐原生处理即可复用这些边界，收益是改善现有缺陷，成本是两端原生调用和音效生命周期，无需另设语义判停服务。
-
-真机横屏复现使用三个场景：助手外放时用户保持安静，确认不会生成包含助手回复的用户轮次；助手说话时用户插话，确认仍能停止播报并识别实际用户内容；用户说「我想知道的是……」停顿后续说，比较不同停顿长度的提交时刻。这三个场景分别验证回声、插话与判停。
+剩余工作集中在真实横屏外放与判停测量：保持当前 2500 ms 停顿配置，用真实音频测量句中停顿、最后一段人声与服务端判停时刻的关系；在真机横屏复现三个场景：助手外放时用户保持安静，确认不会生成包含助手回复的用户轮次；助手说话时用户插话，确认仍能停止播报并识别实际用户内容；用户说「我想知道的是……」停顿后续说，比较不同停顿长度的提交时刻。这三个场景分别验证回声、插话与判停。
 
 ## 已落地的 AEC3 与上行节拍实现
 

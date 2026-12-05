@@ -130,6 +130,7 @@ try {
     platform: "node",
     format: "cjs",
     target: "es2022",
+    external: ["@opentelemetry/api"],
     write: false,
     minify: true,
     plugins: [createPortableSourcePlugin(app)],

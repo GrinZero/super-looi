@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CodexPlugin, codexDefinition } from "../plugins/codex/runtime/index.js";
+import { supportsNativeCloudExec, versionIsNewer } from "../plugins/codex/runtime/cli-update.js";
 import {
   createCodexRunner,
   type CliHandle,
@@ -480,7 +481,7 @@ test("a login cleanup failure ends the authorization challenge and retains its a
 });
 
 test("CLI settings install the checked stable Linux package and update the active version", async (t) => {
-  const version = "0.173.0";
+  const version = "0.176.0";
   const tarball = `https://registry.npmjs.org/@openai/codex/-/codex-${version}-linux-arm64.tgz`;
   const archiveBytes = new Uint8Array([1, 2, 3]);
   const archiveSha512Base64 = crypto.createHash("sha512").update(archiveBytes).digest("base64");
@@ -515,7 +516,7 @@ test("CLI settings install the checked stable Linux package and update the activ
 
 test("Fresh Codex installs in background without blocking start, retries transient errors, and reuses its CLI", async (t) => {
   const f = fixture("");
-  const version = "0.173.0";
+  const version = "0.176.0";
   const tarball = `https://registry.npmjs.org/@openai/codex/-/codex-${version}-linux-arm64.tgz`;
   const archiveBytes = new Uint8Array([1, 2, 3]);
   const archiveSha512Base64 = crypto.createHash("sha512").update(archiveBytes).digest("base64");
@@ -593,6 +594,216 @@ test("Current Cloud resolves a named environment and admits a message in the sel
     const outcome = payload(await tool.execute("current-env", { prompt: "Fix imports", environment: "video2rig" }));
     assert.equal(outcome.outcome, "accepted");
     assert.equal(f.requests.at(-1)?.args[1], "team~asenvcfg_1");
+  } finally {
+    await f.close();
+  }
+});
+
+test("Codex version ordering supports alpha pre-releases and upgrades from 0.174.0 stable to 0.176.0-alpha.14", async (t) => {
+  assert.equal(supportsNativeCloudExec("0.174.0"), false);
+  assert.equal(supportsNativeCloudExec("0.176.0-alpha.14"), true);
+  assert.equal(supportsNativeCloudExec("0.176.0"), true);
+  assert.equal(versionIsNewer("0.176.0-alpha.14", "0.174.0"), true);
+  assert.equal(versionIsNewer("0.176.0", "0.176.0-alpha.14"), true);
+  assert.equal(versionIsNewer("0.176.0-alpha.14", "0.176.0"), false);
+
+  const alphaVersion = "0.176.0-alpha.14";
+  const tarball = `https://registry.npmjs.org/@openai/codex/-/codex-${alphaVersion}-linux-arm64.tgz`;
+  const archiveBytes = new Uint8Array([4, 5, 6]);
+  const archiveSha512Base64 = crypto.createHash("sha512").update(archiveBytes).digest("base64");
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === tarball) return new Response(archiveBytes);
+    if (url.endsWith("/latest")) return Response.json({ version: "0.174.0" });
+    if (url.endsWith("/alpha")) return Response.json({ version: alphaVersion });
+    return Response.json({ dist: { tarball, integrity: `sha512-${archiveSha512Base64}` } });
+  });
+
+  const f = fixture("0.174.0");
+  try {
+    await f.host.startPlugin("codex");
+    assert.equal(f.snapshot().state.cloudResumeSupported, false);
+    await f.host.sendCommand("codex", { type: "check_cli_update" });
+    assert.equal(f.snapshot().state.latestCliVersion, alphaVersion);
+    assert.equal(f.snapshot().state.cliUpdateAvailable, true);
+    await f.host.sendCommand("codex", { type: "install_cli_update" });
+    assert.equal(f.snapshot().state.cliVersion, alphaVersion);
+    assert.equal(f.snapshot().state.cloudResumeSupported, true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("latestCliVersion falls back to latest on alpha 404 but surfaces alpha 500 errors", async (t) => {
+  let alphaStatus = 404;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("/latest")) return Response.json({ version: "0.174.0" });
+    if (url.endsWith("/alpha")) {
+      return new Response("upstream error", { status: alphaStatus });
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const f = fixture("0.174.0");
+  try {
+    await f.host.startPlugin("codex");
+    await f.host.sendCommand("codex", { type: "check_cli_update" });
+    assert.equal(f.snapshot().state.latestCliVersion, "0.174.0");
+    assert.equal(f.snapshot().state.lastError, undefined);
+
+    alphaStatus = 502;
+    await assert.rejects(
+      () => f.host.sendCommand("codex", { type: "check_cli_update" }),
+      (err: any) => err?.code === 502 && err?.stage === "codex.update.registry",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test("Native Cloud (>=0.176) starts and resumes threads via exec --cloud without local sandbox flags", async () => {
+  const f = fixture("0.176.0-alpha.14");
+  const originalRun = f.runner.run.bind(f.runner);
+  const updates: unknown[] = [];
+  let mode: "start" | "resume" | "approval" = "start";
+  f.runner.run = (request) => {
+    if (request.stage !== "cloud.exec" && request.stage !== "cloud.resume") {
+      return originalRun(request);
+    }
+    f.requests.push(request);
+    let finish!: (patch?: Partial<CliReceipt>) => void;
+    const handle: CliHandle = {
+      id: `call-${f.requests.length}`,
+      cancel() {},
+      promise: new Promise((resolve) => {
+        finish = (patch) =>
+          resolve({
+            id: `call-${f.requests.length}`,
+            stage: request.stage,
+            args: request.args,
+            state: "exited",
+            exitCode: 0,
+            stdout: "",
+            stderr: "",
+            ...patch,
+          });
+      }),
+    };
+    queueMicrotask(() => {
+      if (mode === "start") {
+        const out =
+          JSON.stringify({ type: "thread.started", thread_id: "019a0000-0000-7000-8000-000000000001" }) +
+          "\n" +
+          JSON.stringify({
+            type: "item.completed",
+            item: { type: "command_execution", command: "pnpm test", exit_code: 0 },
+          }) +
+          "\n" +
+          JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: "Started Cloud build." },
+          }) +
+          "\n" +
+          JSON.stringify({ type: "turn.completed" }) +
+          "\n";
+        request.onOutput?.("stdout", out);
+        finish({ stdout: out });
+      } else if (mode === "resume") {
+        const out =
+          JSON.stringify({ type: "thread.started", thread_id: "019a0000-0000-7000-8000-000000000001" }) +
+          "\n" +
+          JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: "Continued and fixed tests." },
+          }) +
+          "\n" +
+          JSON.stringify({ type: "turn.completed" }) +
+          "\n";
+        request.onOutput?.("stdout", out);
+        finish({ stdout: out });
+      } else {
+        const out = JSON.stringify({ type: "thread.started", thread_id: "019a0000-0000-7000-8000-000000000002" }) + "\n";
+        request.onOutput?.("stdout", out);
+        finish({
+          exitCode: 1,
+          stdout: out,
+          stderr: "Error: Cloud thread 019a0000-0000-7000-8000-000000000002 is waiting for approval or user input. Open it in an interactive client to continue.",
+        });
+      }
+    });
+    return handle;
+  };
+
+  try {
+    await f.host.startPlugin("codex");
+    assert.equal(f.snapshot().state.cloudResumeSupported, true);
+    const tool = f.plugin.tools(context).find((t) => t.name === "codex_cloud")!;
+
+    const started = payload(
+      await tool.execute(
+        "native-cloud-1",
+        { prompt: "Implement work items", environment: "asenvcfg_video2rig" },
+        undefined,
+        (partial: any) => updates.push(payload(partial)),
+      ),
+    );
+    assert.equal(started.outcome, "completed");
+    assert.equal(started.resumed, false);
+    assert.equal(started.threadId, "019a0000-0000-7000-8000-000000000001");
+    assert.equal(started.task.id, "019a0000-0000-7000-8000-000000000001");
+    assert.equal(started.answer, "Started Cloud build.");
+    assert.deepEqual(started.activities, ["Command: pnpm test (exit 0)"]);
+    assert.equal(updates.length, 1);
+
+    const startReq = f.requests.at(-1)!;
+    assert.equal(startReq.stage, "cloud.exec");
+    assert.deepEqual(startReq.args, ["exec", "--cloud", "--env", "asenvcfg_video2rig", "--json", "--", "Implement work items"]);
+    assert.ok(!startReq.args.includes("--sandbox"));
+    assert.ok(!startReq.args.includes("--skip-git-repo-check"));
+
+    mode = "resume";
+    const resumed = payload(
+      await tool.execute("native-cloud-2", {
+        prompt: "Now open the PR",
+        threadId: started.threadId,
+        environment: "ignored-on-resume",
+      }),
+    );
+    assert.equal(resumed.outcome, "completed");
+    assert.equal(resumed.resumed, true);
+    assert.equal(resumed.threadId, started.threadId);
+    assert.equal(resumed.answer, "Continued and fixed tests.");
+    const resumeReq = f.requests.at(-1)!;
+    assert.equal(resumeReq.stage, "cloud.resume");
+    assert.deepEqual(resumeReq.args, ["exec", "--cloud", "resume", started.threadId, "--json", "--", "Now open the PR"]);
+    assert.ok(!resumeReq.args.includes("--env"));
+
+    mode = "approval";
+    const approval = await tool.execute("native-cloud-3", { prompt: "Deploy production", environment: "asenvcfg_video2rig" });
+    assert.equal(approval.isError, false);
+    const approvalBody = payload(approval);
+    assert.equal(approvalBody.outcome, "needs_approval");
+    assert.equal(approvalBody.threadId, "019a0000-0000-7000-8000-000000000002");
+    assert.equal(approvalBody.failure.code, "ERR_CLOUD_APPROVAL_REQUIRED");
+  } finally {
+    await f.close();
+  }
+});
+
+test("Legacy Codex (<0.176) explicitly rejects Cloud resume with ERR_CODEX_UPGRADE_REQUIRED", async () => {
+  const f = fixture("0.172.0");
+  try {
+    const tool = f.plugin.tools(context).find((t) => t.name === "codex_cloud")!;
+    const beforeCalls = f.requests.length;
+    const response = await tool.execute("legacy-resume", {
+      prompt: "Continue thread",
+      threadId: "thread_existing_123",
+    });
+    assert.equal(response.isError, true);
+    const body = payload(response);
+    assert.equal(body.outcome, "failed");
+    assert.equal(body.failure.stage, "cloud.resume");
+    assert.equal(body.failure.code, "ERR_CODEX_UPGRADE_REQUIRED");
+    assert.equal(f.requests.length, beforeCalls);
   } finally {
     await f.close();
   }

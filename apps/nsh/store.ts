@@ -9,6 +9,8 @@ import { HomePowerState } from "./runtime/home-power-state";
 import { bindLocale, resolveLocale, t, translateMessage, type LanguagePreference } from "./i18n";
 import { voiceProviderLabel } from "./ui/doubao-voices";
 import { clearDynamicFaceRecipe, registerDynamicFaceRecipe } from "./ui/face-recipes";
+import { decisionProviders } from "./runtime/decision-catalog";
+import { redactSecret } from "./runtime/openai-setup";
 import type { PluginViewContext } from "./ui/plugins/ui-contracts";
 import {
   cleanup,
@@ -44,6 +46,8 @@ import {
   VoiceRuntime,
   VoiceTaskCoordinator,
   MiotLoginFlow,
+  verifyOpenAiApiKey,
+  type OpenAiKeyVerificationFailure,
   type VoiceState,
   type VoiceConfigurationSnapshot,
   type CascadedModelId,
@@ -84,8 +88,17 @@ import {
   type NativePermissionStatusResult,
   type NativeScheduleExactAlarmStatus,
   type NativeScheduleHost,
+  type CreateWorkItemInput,
+  type UpdateWorkItemInput,
+  type WorkItem,
+  type WorkItemFilter,
+  type WorkItemSessionRef,
+  type WorkItemSummary,
 } from "./generated/looi-runtime.js";
+import { buildWorkItemAdvancePrompt } from "./ui/work-item-view-model";
 type TraceContext = { traceId: string; parentSpanId?: string; traceName: string; sessionId?: string };
+
+export type TasksSubView = "checklist" | "sessions";
 
 export type AppSpace =
   | "face"
@@ -915,6 +928,33 @@ export function createAppStore() {
   const bodyActiveCommand = signal<BodyControlAction | null>(null);
   let bodyDriveOperation = 0;
   let bodyConnectionOperation = 0;
+  const tasksSubView = signal<TasksSubView>("checklist");
+  const workItems = signal<WorkItemSummary[]>([]);
+  const selectedWorkItemId = signal<string | undefined>(undefined);
+  const selectedWorkItem = signal<WorkItem | undefined>(undefined);
+  const workItemFilter = signal<WorkItemFilter>("all");
+  const workItemBusy = signal(false);
+  const workItemCreateNonce = signal(0);
+  const refreshWorkItemsState = (preferredId?: string) => {
+    if (!alive || !runtime) return;
+    try {
+      const items = runtime.workItems.list();
+      workItems.set(items);
+      const currentSelected = selectedWorkItemId();
+      const targetId =
+        preferredId && items.some((item) => item.id === preferredId)
+          ? preferredId
+          : currentSelected && items.some((item) => item.id === currentSelected)
+            ? currentSelected
+            : windowSize().width >= 600
+              ? items[0]?.id
+              : undefined;
+      selectedWorkItemId.set(targetId);
+      selectedWorkItem.set(targetId ? runtime.workItems.get(targetId) : undefined);
+    } catch (error) {
+      fail(error);
+    }
+  };
   const tasks = signal<NativeTaskPage>({ total: 0, offset: 0, items: [] });
   const task = signal<NativeTask | undefined>(undefined);
   const shellOutput = signal<{taskId:string;callId:string;command:string;text:string;status:string} | undefined>(undefined);
@@ -993,6 +1033,7 @@ export function createAppStore() {
   });
   const face = signal(driver.getState());
   let unsubscribeTaskActivity: (() => void) | undefined;
+  let unsubscribeWorkItems: (() => void) | undefined;
   let unsubscribeScheduleActivity: (() => void) | undefined;
   let unsubscribeScheduleInteractions: (() => void) | undefined;
   let scheduleMinuteTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1484,6 +1525,16 @@ export function createAppStore() {
         }
       });
       unsubscribeTaskActivity = opened.agent.history.subscribe(refreshTaskActivity);
+      unsubscribeWorkItems = opened.workItems.subscribe((event) => {
+        if (!alive) return;
+        const preferred =
+          event.kind === "created"
+            ? event.workItemId
+            : event.kind === "deleted" && selectedWorkItemId() === event.workItemId
+              ? undefined
+              : selectedWorkItemId();
+        refreshWorkItemsState(preferred);
+      });
       for (const pending of opened.schedule.pendingInteractions()) {
         enqueueInteraction({
           ...pending.interaction,
@@ -1887,6 +1938,7 @@ export function createAppStore() {
         });
       }
       ready.set(true);
+      refreshWorkItemsState();
       if (activeSpace() === "tasks") refreshTaskActivity(true);
       status.set("@looi:runtimeStandingBy");
     } catch (error) {
@@ -1900,6 +1952,7 @@ export function createAppStore() {
   cleanup(() => {
     alive = false;
     unsubscribeTaskActivity?.();
+    unsubscribeWorkItems?.();
     unsubscribeScheduleActivity?.();
     unsubscribeScheduleInteractions?.();
     stopDevelopmentPoll();
@@ -2107,6 +2160,7 @@ export function createAppStore() {
       activeSpace.set(space);
       if (space === "plugins") void refreshPluginCatalog();
       if (space === "tasks" && ready()) {
+        refreshWorkItemsState();
         api.refreshTasks(tasks().offset);
       }
       if (space === "schedules" && ready()) {
@@ -2222,6 +2276,113 @@ export function createAppStore() {
       decisionSettings.set(runtime.decision.save(input));
       notify("@looi:runtimeModelSettingsSavedAndApplied");
     },
+    async configureOpenAiProApiServices(input: {
+      apiKey: string;
+      enableVoice: boolean;
+      enableDecision: boolean;
+    }): Promise<
+      | { ok: true; enabledVoice: boolean; enabledDecision: boolean }
+      | { ok: false; failure: OpenAiKeyVerificationFailure }
+    > {
+      if (!runtime) {
+        return {
+          ok: false,
+          failure: {
+            stage: "openai.key.validate",
+            code: "ERR_RUNTIME_NOT_READY",
+            reason: "@looi:runtimeLocalStorageIsNotReady",
+          },
+        };
+      }
+      if (!input.enableVoice && !input.enableDecision) {
+        return {
+          ok: false,
+          failure: {
+            stage: "openai.key.validate",
+            code: "ERR_NO_TARGET_SELECTED",
+            reason: "@looi:openAiGuideSelectAtLeastOne",
+          },
+        };
+      }
+      if (input.enableVoice && !voice) {
+        return {
+          ok: false,
+          failure: {
+            stage: "openai.key.validate",
+            code: "ERR_VOICE_NOT_READY",
+            reason: "@looi:runtimeVoiceIsNotReady",
+          },
+        };
+      }
+      const trimmedKey = input.apiKey.trim();
+      const verified = await verifyOpenAiApiKey(trimmedKey);
+      if (!verified.ok) return verified;
+
+      // Never overwrite vault("model").credentials.openai so Step 1's ChatGPT OAuth stays intact.
+      const persistenceFailure = (
+        stage: "openai.key.save_voice" | "openai.key.save_decision",
+        fallbackCode: string,
+        error: unknown,
+      ): { ok: false; failure: OpenAiKeyVerificationFailure } => {
+        const record = error && typeof error === "object" ? (error as { code?: unknown; cause?: unknown }) : undefined;
+        const causeCode =
+          record?.cause && typeof record.cause === "object"
+            ? (record.cause as { code?: unknown }).code
+            : undefined;
+        const rawCode = causeCode ?? record?.code;
+        const code =
+          typeof rawCode === "string" || typeof rawCode === "number"
+            ? rawCode
+            : fallbackCode;
+        const rawReason = error instanceof Error ? error.message : String(error);
+        return {
+          ok: false,
+          failure: {
+            stage,
+            code,
+            reason: redactSecret(rawReason, trimmedKey),
+          },
+        };
+      };
+
+      if (input.enableVoice && voice) {
+        try {
+          voice.selectProvider("openai");
+          voice.configure(trimmedKey);
+          syncVoiceConfig(voice.configuration());
+          voiceState.set(voice.snapshot());
+        } catch (error) {
+          return persistenceFailure("openai.key.save_voice", "ERR_VOICE_SAVE", error);
+        }
+      }
+      if (input.enableDecision) {
+        try {
+          decisionSettings.set(
+            runtime.decision.save({
+              provider: "openai",
+              protocol: "openai",
+              endpoint: decisionProviders.openai.endpoint,
+              model: decisionProviders.openai.model,
+              apiKey: trimmedKey,
+            }),
+          );
+        } catch (error) {
+          return persistenceFailure("openai.key.save_decision", "ERR_DECISION_SAVE", error);
+        }
+      }
+      notify(
+        input.enableVoice && input.enableDecision
+          ? "@looi:openAiGuideServicesEnabledToast"
+          : input.enableVoice
+            ? "@looi:openAiGuideVoiceEnabledToast"
+            : "@looi:openAiGuideDecisionEnabledToast",
+      );
+      return {
+        ok: true,
+        enabledVoice: input.enableVoice,
+        enabledDecision: input.enableDecision,
+      };
+    },
     llm: () => localizedLlm(),
     oauth: () => ({ ...oauthFlow(), instructions: translateMessage(oauthFlow().instructions), error: translateMessage(oauthFlow().error) }),
     isProviderModelsRefreshing: (providerId: string) => (modelRefreshCounts()[providerId] ?? 0) > 0,
@@ -2242,6 +2403,7 @@ export function createAppStore() {
       if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
       const snap = await runtime.agent.models.saveApiKey(input, action());
       llmSnapshot.set(snap);
+      decisionSettings.set(runtime.decision.snapshot());
       const refreshedVoice = voice?.refreshCredentials(canAutoStandby(), input.providerId);
       if (refreshedVoice) syncVoiceConfig(refreshedVoice);
       else {
@@ -2282,6 +2444,7 @@ export function createAppStore() {
           action(),
         );
         llmSnapshot.set(snap);
+        decisionSettings.set(runtime.decision.snapshot());
         const refreshedVoice = voice?.refreshCredentials(canAutoStandby(), providerId);
         if (refreshedVoice) syncVoiceConfig(refreshedVoice);
         else {
@@ -3336,6 +3499,174 @@ export function createAppStore() {
     closeTask() {
       task.set(undefined);
     },
+    tasksSubView: () => tasksSubView(),
+    setTasksSubView(view: TasksSubView) {
+      tasksSubView.set(view);
+      if (view === "sessions" && ready()) {
+        api.refreshTasks(tasks().offset);
+      }
+    },
+    workItems: () => workItems(),
+    selectedWorkItem: () => selectedWorkItem(),
+    workItemFilter: () => workItemFilter(),
+    setWorkItemFilter(filter: WorkItemFilter) {
+      workItemFilter.set(filter);
+    },
+    workItemBusy: () => workItemBusy(),
+    workItemCreateNonce: () => workItemCreateNonce(),
+    triggerCreateWorkItem() {
+      workItemCreateNonce.update((n) => n + 1);
+    },
+    refreshWorkItems() {
+      refreshWorkItemsState();
+    },
+    selectWorkItem(id: string | undefined) {
+      if (!runtime || !id) {
+        selectedWorkItemId.set(undefined);
+        selectedWorkItem.set(undefined);
+        return;
+      }
+      try {
+        selectedWorkItemId.set(id);
+        selectedWorkItem.set(runtime.workItems.get(id));
+      } catch (error) {
+        fail(error);
+      }
+    },
+    createWorkItem(input: CreateWorkItemInput) {
+      if (!runtime) return undefined;
+      try {
+        const created = runtime.workItems.create(input, action());
+        const currentFilter = workItemFilter();
+        if (
+          (currentFilter === "done" && created.state !== "done" && created.state !== "cancelled") ||
+          (currentFilter === "needs_user" && created.state !== "needs_user") ||
+          (currentFilter === "active" && (created.state === "done" || created.state === "cancelled"))
+        ) {
+          workItemFilter.set("all");
+        }
+        refreshWorkItemsState(created.id);
+        return created;
+      } catch (error) {
+        fail(error);
+        return undefined;
+      }
+    },
+    updateWorkItem(id: string, patch: UpdateWorkItemInput) {
+      if (!runtime) return undefined;
+      try {
+        const updated = runtime.workItems.update(id, patch, action());
+        refreshWorkItemsState(id);
+        return updated;
+      } catch (error) {
+        fail(error);
+        return undefined;
+      }
+    },
+    toggleWorkItemCriterion(id: string, criterionId: string, done: boolean) {
+      if (!runtime) return undefined;
+      try {
+        const updated = runtime.workItems.toggleCriterion(id, criterionId, done, action());
+        refreshWorkItemsState(id);
+        return updated;
+      } catch (error) {
+        fail(error);
+        return undefined;
+      }
+    },
+    addWorkItemCriterion(id: string, text: string) {
+      if (!runtime) return undefined;
+      try {
+        const updated = runtime.workItems.addCriterion(id, text, action());
+        refreshWorkItemsState(id);
+        return updated;
+      } catch (error) {
+        fail(error);
+        return undefined;
+      }
+    },
+    addWorkItemNote(id: string, text: string) {
+      if (!runtime) return undefined;
+      try {
+        const updated = runtime.workItems.addNote(id, text, action());
+        refreshWorkItemsState(id);
+        return updated;
+      } catch (error) {
+        fail(error);
+        return undefined;
+      }
+    },
+    deleteWorkItem(id: string) {
+      if (!runtime) return false;
+      try {
+        const deleted = runtime.workItems.delete(id, action());
+        refreshWorkItemsState();
+        return deleted;
+      } catch (error) {
+        fail(error);
+        return false;
+      }
+    },
+    async refreshWorkItemCloudStatus(id: string) {
+      if (!runtime || workItemBusy()) return undefined;
+      workItemBusy.set(true);
+      try {
+        const updated = await runtime.workItems.refreshCloudStatus(id, action());
+        if (alive) refreshWorkItemsState(id);
+        return updated;
+      } catch (error) {
+        if (alive) fail(error);
+        return undefined;
+      } finally {
+        if (alive) workItemBusy.set(false);
+      }
+    },
+    openLinkedSession(ref: WorkItemSessionRef) {
+      if (!runtime) return;
+      if (ref.kind === "agent_run") {
+        tasksSubView.set("sessions");
+        api.openSpace("tasks");
+        api.inspectTask(ref.id);
+        return;
+      }
+      if (ref.kind === "schedule_rule") {
+        selectedScheduleRuleId.set(ref.id);
+        scheduleSubView.set("rules");
+        api.openSpace("schedules");
+        return;
+      }
+      if (ref.kind === "main_chat") {
+        if (/^[a-zA-Z0-9_-]{1,100}$/.test(ref.id)) {
+          api.continueScheduledSession(ref.id);
+        } else {
+          api.backToFace();
+        }
+        return;
+      }
+      if (ref.url) {
+        void openUrl(ref.url).catch(fail);
+      }
+    },
+    async advanceWorkItem(id: string, instruction?: string) {
+      if (!runtime || busy() || workItemBusy()) return false;
+      const item = runtime.workItems.get(id);
+      if (!item) return false;
+      const prompt = buildWorkItemAdvancePrompt(item, instruction, effectiveLocale());
+      workItemBusy.set(true);
+      try {
+        if (instruction?.trim()) {
+          runtime.workItems.addNote(id, instruction.trim(), action());
+          refreshWorkItemsState(id);
+        }
+        api.backToFace();
+        return await api.send(prompt);
+      } catch (error) {
+        if (alive) fail(error);
+        return false;
+      } finally {
+        if (alive) workItemBusy.set(false);
+      }
+    },
     pendingInteractions: () => pendingInteractions(),
     interaction: () => interaction(),
     interactionQueueCount: () => pendingInteractions().length,
@@ -3509,6 +3840,7 @@ export function createAppStore() {
     },
     inspectScheduleTask(taskId: string) {
       if (!runtime || !taskId) return;
+      tasksSubView.set("sessions");
       api.openSpace("tasks");
       api.inspectTask(taskId);
     },

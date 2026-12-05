@@ -7,22 +7,56 @@ import {
 } from "../../../runtime/plugins/cli-archive.js";
 
 const registry = "https://registry.npmjs.org/@openai%2fcodex";
-const stableVersion = /^(\d+)\.(\d+)\.(\d+)$/;
+const codexVersionPattern = /^(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+))?$/;
+export const NATIVE_CLOUD_MIN_VERSION = "0.176.0-alpha.1";
 
 export const installedBin = "/root/.looi-codex/v172/current";
 export const cloudHelper = "/root/.looi-codex/cloud/" + process.env.LOOI_CODEX_HELPER_SHA256;
 export const missingCli = "codex-cli not installed";
 export const missingCloudHelper = "looi-cloud not installed";
 
-export function versionIsNewer(candidate: string, installed: string): boolean {
-  const left = stableVersion.exec(candidate);
-  const right = stableVersion.exec(installed);
-  if (!left || !right) return false;
-  for (let part = 1; part <= 3; part++) {
-    const difference = Number(left[part]) - Number(right[part]);
-    if (difference) return difference > 0;
+export interface ParsedCodexVersion {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly alpha?: number;
+}
+
+export function parseCodexVersion(version: string): ParsedCodexVersion | undefined {
+  const match = codexVersionPattern.exec(version.trim());
+  if (!match) return undefined;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    ...(match[4] !== undefined ? { alpha: Number(match[4]) } : {}),
+  };
+}
+
+/** Compares two Codex CLI versions (stable > alpha for identical X.Y.Z). */
+export function compareCodexVersions(a: string, b: string): number | undefined {
+  const left = parseCodexVersion(a);
+  const right = parseCodexVersion(b);
+  if (!left || !right) return undefined;
+  for (const part of ["major", "minor", "patch"] as const) {
+    const difference = left[part] - right[part];
+    if (difference !== 0) return difference;
   }
-  return false;
+  if (left.alpha === undefined && right.alpha === undefined) return 0;
+  if (left.alpha === undefined) return 1;
+  if (right.alpha === undefined) return -1;
+  return left.alpha - right.alpha;
+}
+
+export function versionIsNewer(candidate: string, installed: string): boolean {
+  const difference = compareCodexVersions(candidate, installed);
+  return difference !== undefined && difference > 0;
+}
+
+export function supportsNativeCloudExec(version?: string): boolean {
+  if (!version) return false;
+  const difference = compareCodexVersions(version, NATIVE_CLOUD_MIN_VERSION);
+  return difference !== undefined && difference >= 0;
 }
 
 async function npmManifest(tag: string, signal?: AbortSignal) {
@@ -46,13 +80,35 @@ async function npmManifest(tag: string, signal?: AbortSignal) {
 
 export async function latestCliVersion(signal?: AbortSignal): Promise<string> {
   const { version } = await npmManifest("latest", signal);
-  if (typeof version !== "string" || !stableVersion.test(version)) {
-    throw new PluginKernelError({ stage: "codex.update.registry", code: "ERR_CODEX_VERSION", reason: "npm latest did not return a stable Codex version" });
+  if (typeof version !== "string" || !parseCodexVersion(version)) {
+    throw new PluginKernelError({ stage: "codex.update.registry", code: "ERR_CODEX_VERSION", reason: "npm latest did not return a valid Codex version" });
+  }
+  if (supportsNativeCloudExec(version)) {
+    return version;
+  }
+  try {
+    const alphaManifest = await npmManifest("alpha", signal);
+    const alphaVersion = alphaManifest?.version;
+    if (
+      typeof alphaVersion === "string" &&
+      supportsNativeCloudExec(alphaVersion) &&
+      versionIsNewer(alphaVersion, version)
+    ) {
+      return alphaVersion;
+    }
+  } catch (error) {
+    if (error instanceof PluginKernelError && error.code === 404) {
+      return version;
+    }
+    throw error;
   }
   return version;
 }
 
 export async function cliArchive(version: string, signal?: AbortSignal): Promise<{ url: string; sha512: string }> {
+  if (!parseCodexVersion(version)) {
+    throw new PluginKernelError({ stage: "codex.update.registry", code: "ERR_CODEX_VERSION", reason: `Invalid Codex version: ${version}` });
+  }
   const { dist } = await npmManifest(`${version}-linux-arm64`, signal);
   const url = `https://registry.npmjs.org/@openai/codex/-/codex-${version}-linux-arm64.tgz`;
   const integrity = typeof dist?.integrity === "string" && /^sha512-([A-Za-z0-9+/]{86}==)$/.exec(dist.integrity);

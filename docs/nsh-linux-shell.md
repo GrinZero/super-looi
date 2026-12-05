@@ -48,7 +48,7 @@ pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package --ta
 pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package --target ios-simulator --out .nsh/linux-ios-simulator
 ```
 
-iPhone 安装运行需在 `.env` 配置 `IOS_SIGN_IDENTITY` 与 `IOS_PROVISIONING_PROFILE`。`run --target ios --device <UDID>` 和 `test:ios --device <UDID>` 通过 iOS 设备打包、签名和 `devicectl` 执行；NSH 0.4 自带的 iOS 开发宿主只支持模拟器，因此此处由 App 脚本处理真机路径。
+iPhone 安装运行需在 `.env` 配置 `IOS_SIGN_IDENTITY` 与 `IOS_PROVISIONING_PROFILE`。`run --target ios --device <UDID>` 和 `test:ios --device <UDID>` 通过 iOS 设备打包、签名和 `devicectl` 执行；NSH 自带的 iOS 开发宿主只支持模拟器，因此此处由 App 脚本处理真机路径。
 
 ## 验证入口
 
@@ -70,7 +70,7 @@ Linux 专项探针实际运行包安装命令，并使用测试模型触发 `loc
 
 主仓库使用 GPL-3.0-only。iSH 的 GPLv3 与 `LICENSE.IOS` 文本、PRoot 的版权声明和 GPLv2 文本、talloc 的 LGPLv3 文本保存在 `apps/nsh/native/linux/licenses/`，并随 APK 的 `assets/licenses/linux-shell/`、iOS `.app/ThirdPartyLicenses/LinuxShell/` 分发。
 
-iOS 链接后应用的对应源码包括：本仓库完整源码与 `pnpm-lock.yaml`、`apps/nsh/Cargo.lock`，锁定 NSH 与 Rust 依赖，固定 iSH 源码，以及 sherpa-onnx v1.12.26 和 ONNX Runtime v1.17.1 的源码与构建脚本。iSH 内核桥在 `apps/nsh/native/linux/ish_host.m`；进程生命周期、ARM64 半字访存与 `SMOV` 扩展指令（`ish-arm64-halfword-lanes.patch`、`ish-arm64-smov.patch`）、父进程退出信号、Debian 网络适配补丁（`ish-debian-network.patch`，含 `RTM_GETLINK` / `RTM_GETADDR` 应答与 `IP_RECVERR` 兼容）以及 `fakefsify` UTF-8 路径导入修复（`ish-fakefsify-utf8.patch`）位于同目录，由 prepare-linux-shell.mjs 按顺序应用。App 的准备、编译、资源打包和签名入口均在 `apps/nsh/scripts/` 与 `apps/nsh/build.rs`。
+iOS 链接后应用的对应源码包括：本仓库完整源码与 `pnpm-lock.yaml`、`apps/nsh/Cargo.lock`，锁定 NSH 与 Rust 依赖，固定 iSH 源码，以及 sherpa-onnx v2.0.3 和 ONNX Runtime 1.28.2 的源码与构建脚本。iSH 内核桥在 `apps/nsh/native/linux/ish_host.m`；进程生命周期、ARM64 半字访存与 `SMOV` 扩展指令（`ish-arm64-halfword-lanes.patch`、`ish-arm64-smov.patch`）、父进程退出信号、Debian 网络适配补丁（`ish-debian-network.patch`，含 `RTM_GETLINK` / `RTM_GETADDR` 应答与 `IP_RECVERR` 兼容）以及 `fakefsify` UTF-8 路径导入修复（`ish-fakefsify-utf8.patch`）位于同目录，由 prepare-linux-shell.mjs 按顺序应用。App 的准备、编译、资源打包和签名入口均在 `apps/nsh/scripts/` 与 `apps/nsh/build.rs`。
 
 发布 iOS 二进制时，将对应版本源码与二进制放在同一下载位置。源码材料可按以下步骤整理，保留上游许可证与构建脚本：
 
@@ -84,4 +84,4 @@ git -C ~/Library/Caches/super-looi-debian/openminis archive --format=tar HEAD -o
 git -C ~/Library/Caches/super-looi-debian/openminis/deps/ish archive --format=tar HEAD -o /tmp/ish-source.tar
 ```
 
-同时提供 [sherpa-onnx v1.12.26](https://github.com/k2-fsa/sherpa-onnx/tree/v1.12.26)、[ONNX Runtime v1.17.1](https://github.com/microsoft/onnxruntime/tree/v1.17.1) 的源码快照。它们的 iOS 构建脚本与本仓库 `prepare-sherpa-kws.mjs` 的固定下载版本共同说明语音静态库来源。Debian 镜像内容及安装包的源码由其 [Debian trixie 软件包仓库](https://sources.debian.org/) 的对应版本提供。
+同时提供 [sherpa-onnx v2.0.3](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.3)、[ONNX Runtime 1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2) 的源码快照。它们的 iOS 构建脚本与本仓库 `prepare-sherpa-kws.mjs` 的固定下载版本共同说明语音静态库来源。Debian 镜像内容及安装包的源码由其 [Debian trixie 软件包仓库](https://sources.debian.org/) 的对应版本提供。

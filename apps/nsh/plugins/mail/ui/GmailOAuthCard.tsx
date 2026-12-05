@@ -2,6 +2,7 @@ import { Clipboard, effect, openUrl, signal, Text, View } from "nsh";
 import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger } from "nsh/base";
 import { t } from "../../../i18n";
 import { ActionButton, LoadingIndicator, SelectField, TextField } from "../../../ui/Controls";
+import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import { QrCodeCanvas } from "../../../ui/QrCodeCanvas";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import type {
@@ -28,6 +29,8 @@ export function GmailOAuthCard(props: {
   const customApiBaseUrl = signal("");
   const callbackInput = signal("");
   const copied = signal(false);
+  const advancedOpen = signal<string[]>([]);
+  const guideOpen = signal<string[]>([]);
 
   const busy = () => props.ctx.busy();
   const enabled = () => props.ctx.enabled();
@@ -172,47 +175,57 @@ export function GmailOAuthCard(props: {
         testID="mail-gmail-login-hint"
       />
 
-      <Accordion type="single" collapsible>
+      <Accordion value={advancedOpen()} onChange={(ev) => advancedOpen.set(ev.value)}>
         <AccordionItem value="advanced" class="rounded-xl border border-border bg-muted px-3">
           <AccordionHeader>
-            <AccordionTrigger class="min-h-11 flex-row items-center justify-between">
+            <AccordionTrigger
+              testID="mail-gmail-advanced-toggle"
+              class="min-h-11 flex-row items-center justify-between gap-2"
+            >
               <Text class="text-foreground text-xs font-medium">{t("mailGmailAdvancedTitle")}</Text>
+              <PluginVectorIcon
+                name={advancedOpen().includes("advanced") ? "chevron_down" : "chevron_right"}
+                tone="muted"
+                size={14}
+              />
             </AccordionTrigger>
           </AccordionHeader>
-          <AccordionPanel class="pb-3 gap-2">
-            <TextField
-              compact
-              mono
-              label={t("mailGmailCustomRedirectLabel")}
-              value={customRedirectUri()}
-              onChange={(v) => customRedirectUri.set(v)}
-              placeholder={t("mailGmailCustomRedirectPlaceholder")}
-              testID="mail-gmail-redirect"
-            />
-            <TextField
-              compact
-              mono
-              label={t("mailGmailCustomAuthUrlLabel")}
-              value={customAuthEndpoint()}
-              onChange={(v) => customAuthEndpoint.set(v)}
-              placeholder="https://accounts.google.com/o/oauth2/v2/auth"
-            />
-            <TextField
-              compact
-              mono
-              label={t("mailGmailCustomTokenUrlLabel")}
-              value={customTokenEndpoint()}
-              onChange={(v) => customTokenEndpoint.set(v)}
-              placeholder="https://oauth2.googleapis.com/token"
-            />
-            <TextField
-              compact
-              mono
-              label={t("mailGmailCustomApiUrlLabel")}
-              value={customApiBaseUrl()}
-              onChange={(v) => customApiBaseUrl.set(v)}
-              placeholder="https://gmail.googleapis.com/gmail/v1"
-            />
+          <AccordionPanel reveal={true} accessibilityLabel={t("mailGmailAdvancedTitle")}>
+            <View class="pb-3 gap-2">
+              <TextField
+                compact
+                mono
+                label={t("mailGmailCustomRedirectLabel")}
+                value={customRedirectUri()}
+                onChange={(v) => customRedirectUri.set(v)}
+                placeholder={t("mailGmailCustomRedirectPlaceholder")}
+                testID="mail-gmail-redirect"
+              />
+              <TextField
+                compact
+                mono
+                label={t("mailGmailCustomAuthUrlLabel")}
+                value={customAuthEndpoint()}
+                onChange={(v) => customAuthEndpoint.set(v)}
+                placeholder="https://accounts.google.com/o/oauth2/v2/auth"
+              />
+              <TextField
+                compact
+                mono
+                label={t("mailGmailCustomTokenUrlLabel")}
+                value={customTokenEndpoint()}
+                onChange={(v) => customTokenEndpoint.set(v)}
+                placeholder="https://oauth2.googleapis.com/token"
+              />
+              <TextField
+                compact
+                mono
+                label={t("mailGmailCustomApiUrlLabel")}
+                value={customApiBaseUrl()}
+                onChange={(v) => customApiBaseUrl.set(v)}
+                placeholder="https://gmail.googleapis.com/gmail/v1"
+              />
+            </View>
           </AccordionPanel>
         </AccordionItem>
       </Accordion>
@@ -257,7 +270,7 @@ export function GmailOAuthCard(props: {
                   testID="mail-gmail-copy-link"
                 />
               </View>
-              <Text class="text-muted-foreground text-xs font-mono" selectable>
+              <Text class="text-muted-foreground text-xs font-mono">
                 {oauth()?.redirectUri}
               </Text>
             </View>
@@ -304,23 +317,33 @@ export function GmailOAuthCard(props: {
 
       <If when={oauth()?.status === "error" && Boolean(oauth()?.error)}>
         <View class="rounded-xl border border-destructive bg-card p-2.5">
-          <Text class="text-destructive text-xs font-mono" selectable>
+          <Text class="text-destructive text-xs font-mono">
             {`[${oauth()?.error?.stage}${oauth()?.error?.code ? ` code=${oauth()?.error?.code}` : ""}] ${oauth()?.error?.reason}`}
           </Text>
         </View>
       </If>
 
-      <Accordion type="single" collapsible>
+      <Accordion value={guideOpen()} onChange={(ev) => guideOpen.set(ev.value)}>
         <AccordionItem value="guide" class="rounded-xl border border-border bg-muted px-3">
           <AccordionHeader>
-            <AccordionTrigger class="min-h-11 flex-row items-center justify-between">
+            <AccordionTrigger
+              testID="mail-gmail-guide-toggle"
+              class="min-h-11 flex-row items-center justify-between gap-2"
+            >
               <Text class="text-foreground text-xs font-medium">{t("mailGmailGuideTitle")}</Text>
+              <PluginVectorIcon
+                name={guideOpen().includes("guide") ? "chevron_down" : "chevron_right"}
+                tone="muted"
+                size={14}
+              />
             </AccordionTrigger>
           </AccordionHeader>
-          <AccordionPanel class="pb-3 gap-1.5">
-            <Text class="text-muted-foreground text-xs">{t("mailGmailGuideStep1")}</Text>
-            <Text class="text-muted-foreground text-xs">{t("mailGmailGuideStep2")}</Text>
-            <Text class="text-muted-foreground text-xs">{t("mailGmailGuideStep3")}</Text>
+          <AccordionPanel reveal={true} accessibilityLabel={t("mailGmailGuideTitle")}>
+            <View class="pb-3 gap-1.5">
+              <Text class="text-muted-foreground text-xs">{t("mailGmailGuideStep1")}</Text>
+              <Text class="text-muted-foreground text-xs">{t("mailGmailGuideStep2")}</Text>
+              <Text class="text-muted-foreground text-xs">{t("mailGmailGuideStep3")}</Text>
+            </View>
           </AccordionPanel>
         </AccordionItem>
       </Accordion>

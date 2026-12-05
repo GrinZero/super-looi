@@ -198,12 +198,15 @@ pub fn run(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    let exec_ms = clock.elapsed().as_millis() as u64;
+    let cleanup_start = Instant::now();
     let reads = [stdout.join(), stderr.join()];
     for read in reads {
         read.map_err(|_| "Debian output reader failed")??;
     }
     let _ = std::fs::remove_file(started);
     let _ = std::fs::remove_file(receipt);
+    let cleanup_ms = cleanup_start.elapsed().as_millis() as u64;
     if let Some(error) = failure {
         return Err(error);
     }
@@ -217,6 +220,13 @@ pub fn run(
         },
         timed_out,
         cancelled,
+        timings: Some(ShellTimings {
+            engine: "proot",
+            install_ms: 0,
+            boot_ms: 0,
+            exec_ms,
+            cleanup_ms,
+        }),
     })
 }
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

@@ -533,6 +533,9 @@ export class PiTaskRunner {
         approvalMode: options.approvalMode ?? "ask",
         commandTimeoutMs: config.commandTimeoutMs ?? 300_000,
         scheduleExecutionPolicy: options.scheduleExecutionPolicy,
+        traceContext: trace?.context,
+        getToolTraceContext: (toolCallId) =>
+          toolTraces.get(toolCallId)?.context ?? trace?.context,
       });
       const combinedAdditionalTools = [
         ...(config.additionalTools ?? []),
@@ -570,6 +573,9 @@ export class PiTaskRunner {
               ),
             additionalTools: combinedAdditionalTools,
             scheduleExecutionPolicy: options.scheduleExecutionPolicy,
+            tracer: config.tracer,
+            getToolTraceContext: (toolCallId) =>
+              toolTraces.get(toolCallId)?.context ?? trace?.context,
           });
 
       let initialAssembledConsumed = false;

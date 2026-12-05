@@ -94,11 +94,13 @@ export function PluginDependencyChips(props: {
     <Each of={props.dependencies} key={(dep) => dep.service}>
       {(dep) => {
         const providerTitle = () => dep().providerName?.[props.locale] ?? dep().service;
+        const prefixText = () =>
+          dep().optional ? t("pluginDependencyOptionalPrefix") : t("pluginDependencyRequiredPrefix");
         const statusText = () => compactDependencyStatus(dep(), props.locale);
         return (
           <Button
             disabled={!dep().providerPluginId}
-            accessibilityLabel={`${providerTitle()} · ${dependencyHintText(dep(), props.locale)}`}
+            accessibilityLabel={`${prefixText()}${providerTitle()} · ${dependencyHintText(dep(), props.locale)}`}
             hitSlop={4}
             onPress={() => {
               const targetId = dep().providerPluginId;
@@ -106,7 +108,7 @@ export function PluginDependencyChips(props: {
             }}
             class={
               props.compact
-                ? "max-w-52 min-h-11 px-3 rounded-full bg-muted border border-border flex-row items-center gap-1.5 shrink hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-100"
+                ? "max-w-72 min-h-11 px-2 rounded-full bg-muted border border-border flex-row items-center gap-1 shrink hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-100"
                 : "min-h-11 px-3 rounded-full bg-muted border border-border flex-row items-center gap-1.5 hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-100"
             }
           >
@@ -119,12 +121,17 @@ export function PluginDependencyChips(props: {
                     : "w-2 h-2 rounded-full bg-warning shrink-0"
               }
             />
-            <Text
-              class="text-foreground text-xs font-medium shrink min-w-0"
-              style={{ numberOfLines: 1 }}
-            >
-              {providerTitle()}
-            </Text>
+            <View class="flex-row items-center shrink min-w-0">
+              <Text class="text-muted-foreground text-xs shrink-0">
+                {prefixText()}
+              </Text>
+              <Text
+                class="text-foreground text-xs font-medium shrink min-w-0"
+                style={{ numberOfLines: 1 }}
+              >
+                {providerTitle()}
+              </Text>
+            </View>
             <Text class="text-muted-foreground text-xs shrink-0">
               · {statusText()}
             </Text>
@@ -198,13 +205,13 @@ export function PluginsContextBar(props: {
         </View>
       }
     >
-      <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-2.5">
-        <View class="flex-row items-center gap-2 min-w-0 flex-1">
+      <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-1.5">
+        <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
           <Button
             testID="plugin-back-to-list"
             accessibilityLabel={t("pluginBackToList")}
             onPress={() => props.store.setInspectedPluginId(null)}
-            class="min-h-11 px-2.5 -ml-1.5 rounded-xl flex-row items-center gap-1 shrink-0 hover:bg-muted active:bg-muted transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+            class="min-h-11 px-1.5 -ml-1.5 rounded-xl flex-row items-center gap-1 shrink-0 hover:bg-muted active:bg-muted transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
           >
             <PluginVectorIcon name="chevron_left" tone="muted" size={16} />
             <Text class="text-muted-foreground text-sm font-medium">
@@ -226,7 +233,7 @@ export function PluginsContextBar(props: {
           </If>
         </View>
 
-        <View class="flex-row items-center gap-2 shrink-0">
+        <View class="flex-row items-center gap-1.5 shrink-0">
           <If when={wide() && (plugin()?.dependencies?.length ?? 0) > 0}>
             <PluginDependencyChips
               dependencies={plugin()?.dependencies ?? []}
@@ -239,7 +246,7 @@ export function PluginsContextBar(props: {
           <If
             when={Boolean(plugin()?.manifest?.builtinCore)}
             else={
-              <View class="flex-row items-center gap-2 shrink-0">
+              <View class="flex-row items-center gap-1.5 shrink-0">
                   <If
                     when={plugin()?.installed !== false}
                     else={

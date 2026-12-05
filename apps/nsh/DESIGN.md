@@ -215,14 +215,30 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 | 卡片菜单、删除确认 | 锚定菜单，复用 Dialog 淡入淡出，删除后同一列表重新布局 | 菜单及确认即时开合 |
 | 加载详情、生成点评、出现错误 | 复用 LoadingIndicator，结果及错误在同一区域更新 | 进度图标静止 |
 
-## 7. 任务界面动效清单
+## 7. 任务界面（清单与会话）设计规范与动效清单
+
+任务空间（`nav-tasks`）采用横屏双栏主从视图（宽屏 `>=600pt`），通过顶部胶囊栏共享 [`ModelSegmentedTabs`](ui/ModelPrimitives.tsx) 切换 **「清单（Checklist）」**（默认落点）与 **「会话（Sessions）」** 两个保活子页：
+
+1. **「清单（Work Items Checklist）」**（[`WorkItemsSpaceView`](ui/WorkItemsSpaceView.tsx)、[`WorkItemDetailPane`](ui/WorkItemDetailPane.tsx)、[`WorkItemDialogs`](ui/WorkItemDialogs.tsx)）：
+   - 左侧 `flex-[3.8]` 使用 `bg-background` 作为浏览列表区：顶部 4 枚单行横向过滤胶囊（`全部` / `进行中` / `待确认` / `已完成`，数字使用 `tabular-nums`，`待确认 > 0` 附带 `bg-warning` 小圆点），列表行采用完整圆角背景块选中（`rounded-xl border border-border bg-card`），**禁用左侧竖条**；行内紧凑展示状态点+标签、创建时间（右侧 `tabular-nums`）、标题、`completed/total` 标准进度、云端环境名或阻塞提示。
+   - 右侧 `flex-[6.2]` 使用 `bg-card` 承载固定顶栏 + 独立滚动详情体 + 固定底部推进栏：
+     - 顶栏含标题（`role="header"`）、状态机下拉选择器（`SelectField`，支持 `todo | in_progress | waiting_cloud | needs_user | done | cancelled`）与 `[⋯]` 原生 `<Menu>`（编辑 / 删除，删除经 `AlertDialog.show` 二次确认）。
+     - 若处于 `needs_user` 或存在 `blocker`，顶栏下方显式呈现 `border-warning` 阻塞横幅；其余状态展示下一步动作提示。
+     - 详情体按用户核心认知顺序纵向排布：**完成标准清单**（单行整卡点击勾选 + 内联快速新增）、**关联会话入口**（`agent_run` 直跳「会话」子页定位链路、`main_chat` 切回主会话、`schedule_rule` 跳转定时规则、`codex_cloud`/`agy_cloud` 复制线程 ID 或打开链接）、**活动记录时间线**（支持可选技术细节按行展开与等宽字体查看）。
+     - 底部固定推进栏支持输入补充指令或一键**「由 LOOI 继续推进」**（命中唯一 `primary` 主按钮），若含云端会话则旁置只读云端状态刷新图标按钮；同步处理 `insets().bottom` 与 `keyboardFrame().height` 避让。
+   - 左侧栏 `nav-tasks` 徽标遵循最高优先级信号：`needs_user` 亮 `bg-warning`，否则有 `in_progress` / `waiting_cloud` 亮 `bg-verified`。
+2. **「会话（Sessions）」**（[`TasksSpaceView`](ui/TasksSpaceView.tsx)）：完整保留既有执行记录分页与全链路观测详情（总览 / 执行 / 回执）。
+
+### 任务与工作项动效清单
 
 | 触发 | 样式与反馈 | 减少动态效果 |
 | --- | --- | --- |
-| 选中任务、按压列表行 | 复用管理空间颜色，行内标记选中位置，背景色在 120ms 内过渡，行高保持稳定 | 直接切换色阶 |
-| 切换详情标签 | NSH Tabs 原生指示线移动，RetainedPage 保留各标签的滚动位置 | 指示线和内容直接切换 |
-| 翻页或切换任务 | 新一页列表和新任务详情从顶部显示，状态和时间使用等宽数字 | 内容立即更新 |
-| 执行状态、输出或回执到达 | 在当前标签内就地更新状态、记录和数量 | 内容立即更新 |
+| 切换「清单 / 会话」顶部标签 | `ModelSegmentedTabs` 原生弹簧白卡指示器滑动，双层 `RetainedPage` 保活滚动与草稿 | 指示器与页面直接切换 |
+| 点击过滤胶囊（`全部` / `进行中` / `待确认` / `已完成`） | `150ms` 轻微缩放（`active:scale-[0.97]`）+ 选中实心主色填充切换 | `motion-reduce:active:scale-100`，即时变色 |
+| 选中工作项或会话列表行 | 整块圆角底色（`bg-card` / `bg-muted`）在 `120ms` 内过渡，行高与左列宽保持稳定 | 直接切换底色 |
+| 勾选完成标准复选框 | 选框底色（`bg-card` ↔ `bg-primary`）与文本色 `150ms` 过渡，`completed/total` 原地等宽数字更新 | 即时完成勾选与数值更新 |
+| 展开活动明细 / 弹出新建编辑弹窗 / 卡片菜单 / 删除确认 | 活动明细就地展开；`<Dialog>` 使用 `180ms` 淡入与键盘高度让位；`<Menu>` 与 `AlertDialog` 从锚点开合 | `<Dialog animation="none" />`，菜单与明细瞬时显隐 |
+| 云端刷新 / 执行回执与状态到达 | `LoadingIndicator` 提示刷新进度，状态、活动项与关联会话在当前面板就地增量更新 | 进度指示静止展示，内容即时更新 |
 
 ---
 
@@ -297,6 +313,14 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 | **7. 拖拽与手势（Drag & Release）**：服务商左轨、文本配置面板、可用模型列表、语音/决策检视器滚动 | 仅使用原生 `<Scroll>` 物理回弹滚动 | 原生滚动 |
 | **8. 加载与进度（Loading & Progress）**：在线可用模型刷新、保存凭证锁定、OAuth 轮询状态、端侧语音模型下载 | 模型刷新/保存按钮在请求期间置为禁用降明度态；OAuth 与级联语音模型下载复用共享 `<LoadingIndicator inline />` 旋转圆弧 | `<LoadingIndicator>` 自动停转静止展示，禁用按钮保留静态状态 |
 | **9. 实时连续状态（Live & Continuous）**：语音模型左侧 15 柱实时通话声波条 | `VoiceStagePane` 随音频电平平滑缩放声波柱高（音频电平采样更新） | `reduceMotion()` 下波形维持静态基线高度，仅以语义色与文字标签传达对话阶段 |
+
+### 10.1 ChatGPT Pro 两步一键配置弹窗（`ui/OpenAiSetupGuide.tsx`）动效清单
+
+- **触发与入口显隐**：顶栏入口胶囊与 OpenAI 页内提示卡仅在文本 / 语音 / 决策尚未全部配置时渲染；全部就绪后随布局就地收起，不遮挡主舞台。
+- **弹窗开合**：`<Dialog animation={reduceMotion() ? "none" : "fade"} presentation="fullScreen" />`，验证提交期间锁定逃逸/遮罩误关，`reduceMotion()` 下 `0ms` 瞬时开合。
+- **步骤与控件反馈**：左侧两步选择器沿用整块圆角填充（`bg-card border border-border`）+ `transition-colors duration-120 motion-reduce:transition-none`，绝不使用单侧边条；步骤圆标、状态点和徽章在固定尺寸容器内就地更新（`bg-verified` / `bg-border`）。
+- **加载与校验**：Step 1 复用 `ModelsOAuthSection` 的 `<LoadingIndicator inline />`，Step 2 验证按钮在请求期间置为禁用降明度态并切换为「验证中…」，`reduceMotion()` 下跳过动画静止展示。
+- **拖拽与连续状态**：本弹窗无自定义拖拽与连续动画，表单区仅使用原生 `<Scroll>`。
 
 ### 插件权限弹窗
 

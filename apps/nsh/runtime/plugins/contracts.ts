@@ -17,6 +17,18 @@ import type {
   NativeDeviceMotionSample,
 } from "./shared-types.js";
 export { type PluginManagementCapability } from "./management-contracts.js";
+import type {
+  PluginTelemetryCapability,
+  PluginTraceContext,
+} from "./telemetry-contracts.js";
+export type {
+  PluginSpanEndResult,
+  PluginSpanHandle,
+  PluginSpanOptions,
+  PluginSubSpanInput,
+  PluginTelemetryCapability,
+  PluginTraceContext,
+} from "./telemetry-contracts.js";
 export {
   MAIL_READER_SERVICE_ID,
   type MailAccountSummary,
@@ -190,6 +202,8 @@ export interface PluginTaskContext {
   approvalMode: "ask" | "local_auto" | "yolo";
   commandTimeoutMs: number;
   scheduleExecutionPolicy?: "check_only" | "authorized_action";
+  readonly traceContext?: PluginTraceContext;
+  readonly getToolTraceContext?: (toolCallId: string) => PluginTraceContext | undefined;
 }
 
 export interface ResumableStageSessionInput {
@@ -455,6 +469,7 @@ export interface PluginContext<TState = Record<string, unknown>> {
   readonly ai?: PluginAiCapability;
   readonly stage?: PluginStageCapability;
   readonly management?: import("./management-contracts.js").PluginManagementCapability;
+  readonly telemetry: PluginTelemetryCapability;
 }
 
 export interface PluginRuntime<TCommand = unknown, TResult = unknown> {

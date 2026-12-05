@@ -305,6 +305,7 @@ export class MailPlugin implements PluginRuntime<MailPluginCommand, MailPluginSt
       email: acc.email,
       webmailUrlTemplate: acc.imap?.webmailUrlTemplate,
       executor: this.options.himalayaExecutor,
+      telemetry: this.ctx.telemetry,
     });
   }
 

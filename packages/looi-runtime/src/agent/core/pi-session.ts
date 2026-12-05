@@ -28,6 +28,8 @@ export interface PiSessionConfig extends ModelStreamConfig {
     approvalMode: "ask" | "local_auto" | "yolo";
     commandTimeoutMs: number;
     scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
+    traceContext?: TraceContext;
+    getToolTraceContext?: (toolCallId: string) => TraceContext | undefined;
   }) => { tools: AgentTool<any>[]; skillPaths?: readonly string[] };
   onShellExit?: (command: string, exitCode: number | null, stderr: string) => void;
   beforeToolCall?: (context: {

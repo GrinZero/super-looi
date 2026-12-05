@@ -5,6 +5,7 @@ import * as crypto from "node:crypto";
 import * as buffer from "node:buffer";
 import * as childProcess from "node:child_process";
 import * as stringDecoder from "node:string_decoder";
+import * as otelApi from "@opentelemetry/api";
 import { visionPersonTrackerManifest } from "../../plugins/vision-person-tracker/manifest.js";
 import { PLUGIN_ID_RE, validateNshPkgManifest } from "./package-loader.js";
 import type {
@@ -16,13 +17,14 @@ import { PluginKernelError, extractPluginFailure } from "./errors.js";
 import { compareSemVer } from "./semver.js";
 import { HOST_PLUGIN_API_VERSION } from "./shared-types.js";
 
-const runtimeModules: Record<string, unknown> = {
+export const runtimeModules: Record<string, unknown> = {
   "node:fs": fs,
   "node:path": path,
   "node:crypto": crypto,
   "node:buffer": buffer,
   "node:child_process": childProcess,
   "node:string_decoder": stringDecoder,
+  "@opentelemetry/api": otelApi,
 };
 export type PluginUiFactory = (translations: object) => {
   readonly pluginId: string;

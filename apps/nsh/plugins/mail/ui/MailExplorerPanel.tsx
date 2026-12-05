@@ -240,7 +240,7 @@ export function MailExplorerPanel(props: {
 
       <If when={Boolean(explorer()?.error)}>
         <View class="rounded-xl border border-destructive bg-muted p-2.5">
-          <Text class="text-destructive text-xs font-mono" selectable>
+          <Text class="text-destructive text-xs font-mono">
             {`[${explorer()?.error?.stage}${explorer()?.error?.code ? ` code=${explorer()?.error?.code}` : ""}] ${explorer()?.error?.reason}`}
           </Text>
         </View>

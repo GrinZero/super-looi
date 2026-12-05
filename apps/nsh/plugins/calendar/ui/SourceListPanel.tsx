@@ -118,7 +118,7 @@ export function SourceListPanel(props: {
                       </Text>
                     </View>
                     <Text class="text-muted-foreground text-xs shrink-0" style={{ numberOfLines: 1 }}>
-                      {src().provider === "system" && state().systemPermission === "denied"
+                      {src().provider === "system" && props.state().systemPermission === "denied"
                         ? textByLocale(locale(), "需系统设置开启", "Enable in Settings")
                         : statusLabel(src().status, locale())}
                       {src().accountLabel ? ` · ${src().accountLabel}` : ""}
@@ -127,7 +127,7 @@ export function SourceListPanel(props: {
 
                   <If when={src().provider === "system" && src().status === "permission_required"}>
                     <Text class="text-muted-foreground text-xs leading-4">
-                      {state().systemPermission === "denied"
+                      {props.state().systemPermission === "denied"
                         ? textByLocale(
                             locale(),
                             "系统日历权限已拒绝，请点击「前往系统设置」或前往「设置 → 系统权限」开启。",
@@ -157,7 +157,7 @@ export function SourceListPanel(props: {
                         kind="primary"
                         disabled={!enabled() || busy()}
                         label={
-                          state().systemPermission === "denied"
+                          props.state().systemPermission === "denied"
                             ? textByLocale(locale(), "前往系统设置", "Open Settings")
                             : textByLocale(locale(), "授权", "Grant")
                         }

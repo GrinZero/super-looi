@@ -10,7 +10,9 @@ export function ModelsOAuthSection(props: {
   store: ReturnType<typeof createAppStore>;
   brandId: () => LlmBrandId;
   channel: () => LlmChannelStatus;
+  testIdPrefix?: string;
 }) {
+  const tid = (id: string) => `${props.testIdPrefix ?? ""}${id}`;
   const oauthCallbackUrl = signal("");
 
   effect(() => {
@@ -75,7 +77,7 @@ export function ModelsOAuthSection(props: {
                         ? t("signInWithKimiCode")
                         : t("signInWithChatgpt")
                     }
-                    testID="oauth-start-btn"
+                    testID={tid("oauth-start-btn")}
                     kind="primary"
                     compact={true}
                     disabled={!props.store.ready()}
@@ -162,7 +164,7 @@ export function ModelsOAuthSection(props: {
                       icon="copy"
                       kind="outline"
                       label={t("copyLink")}
-                      testID="oauth-copy-login-url"
+                      testID={tid("oauth-copy-login-url")}
                       onPress={copyOAuthLoginUrl}
                     />
                   </View>
@@ -170,7 +172,7 @@ export function ModelsOAuthSection(props: {
                 <TextField
                   compact={true}
                   label={t("ifTheBrowserDidNotRedirectPaste")}
-                  testID="oauth-callback-input"
+                  testID={tid("oauth-callback-input")}
                   value={oauthCallbackUrl()}
                   onChange={(v) => oauthCallbackUrl.set(v)}
                   placeholder="http://127.0.0.1:1455/auth/callback?code=..."

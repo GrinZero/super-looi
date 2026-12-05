@@ -16,6 +16,7 @@ export interface CodexPluginState {
   cliVersion?: string;
   latestCliVersion?: string;
   cliUpdateAvailable?: boolean;
+  cloudResumeSupported?: boolean;
   cloudEnvironments?: CodexCloudEnvironment[];
   environment: string;
 }

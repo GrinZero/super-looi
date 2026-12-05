@@ -16,6 +16,7 @@ import type {
   PluginDefinition,
   PluginRuntime,
   PluginStorage,
+  PluginTraceContext,
 } from "../../../runtime/plugins/contracts.js";
 import { extractPluginFailure, PluginKernelError } from "../../../runtime/plugins/errors.js";
 import type { PluginVoiceTool } from "../../../runtime/plugins/shared-types.js";
@@ -1087,6 +1088,22 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
 
     const shouldDriveBot =
       parsed.chatType === "p2p" || (parsed.chatType === "group" && parsed.mentionedBot);
+    const voiceAlertEnabled = this.ctx.getState().voiceAlert.enabled;
+    const eventSpan =
+      shouldDriveBot || voiceAlertEnabled
+        ? this.ctx.telemetry.startSpan("plugin.feishu.event", {
+            type: "event",
+            input: {
+              messageId: parsed.messageId,
+              chatId: parsed.chatId,
+              chatType: parsed.chatType,
+              messageType: parsed.messageType,
+              mentionedBot: parsed.mentionedBot,
+            },
+            metadata: { shouldDriveBot, voiceAlertEnabled },
+          })
+        : undefined;
+    eventSpan?.end();
 
     const cachedChatName =
       parsed.chatType === "group" ? this.chatNameCache.get(parsed.chatId) : undefined;
@@ -1114,15 +1131,19 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     }
 
     if (shouldDriveBot) {
-      this.enqueueBotTurn(parsed, client);
+      this.enqueueBotTurn(parsed, client, eventSpan?.context);
     }
 
-    if (this.ctx.getState().voiceAlert.enabled) {
-      this.enqueueVoiceAlert(parsed);
+    if (voiceAlertEnabled) {
+      this.enqueueVoiceAlert(parsed, eventSpan?.context);
     }
   }
 
-  private enqueueBotTurn(message: ParsedInboundFeishuMessage, client: FeishuClient): void {
+  private enqueueBotTurn(
+    message: ParsedInboundFeishuMessage,
+    client: FeishuClient,
+    traceContext?: PluginTraceContext,
+  ): void {
     const trimmed = message.text.trim();
     const reset = trimmed === "/new" || trimmed === "/reset";
     if (!reset && this.botQueueDepth >= MAX_BOT_QUEUE) {
@@ -1172,7 +1193,13 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     this.updateState((prev) => ({ ...prev, pendingBotTasks: this.botQueueDepth }));
 
     this.botQueueChain = this.botQueueChain
-      .then(() => this.processBotTurn(message))
+      .then(() =>
+        this.ctx.telemetry.withSpan(
+          "plugin.feishu.bot_turn",
+          { type: "span", parent: traceContext, metadata: { chatId: message.chatId, messageId: message.messageId } },
+          (span) => this.processBotTurn(message, span.context),
+        ),
+      )
       .then(afterReply)
       .catch((error) => {
         const failure = extractPluginFailure(error, "feishu.bot.queue", "ERR_FEISHU_BOT_QUEUE");
@@ -1184,7 +1211,10 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       });
   }
 
-  private async processBotTurn(message: ParsedInboundFeishuMessage): Promise<boolean> {
+  private async processBotTurn(
+    message: ParsedInboundFeishuMessage,
+    traceContext?: PluginTraceContext,
+  ): Promise<boolean> {
     if (this.stopped || !this.ctx.scope.active) return false;
     if (!this.ctx.ai) {
       return await this.replySafely(
@@ -1240,6 +1270,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         sessionId,
         ...(images.length > 0 ? { images } : {}),
         signal: controller.signal,
+        traceContext,
       });
 
       const sections: string[] = [];
@@ -1325,27 +1356,37 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     }
   }
 
-  private enqueueVoiceAlert(message: ParsedInboundFeishuMessage): void {
+  private enqueueVoiceAlert(
+    message: ParsedInboundFeishuMessage,
+    traceContext?: PluginTraceContext,
+  ): void {
     if (!this.ctx.ai) return;
     if (this.voiceAlertQueueDepth >= MAX_VOICE_ALERT_QUEUE) return;
 
     this.voiceAlertQueueDepth += 1;
     const ai = this.ctx.ai;
     this.voiceAlertChain = this.voiceAlertChain
-      .then(async () => {
-        if (this.stopped || !this.ctx.scope.active) return;
-        const config = this.ctx.getState().voiceAlert;
-        const decision = await evaluateFeishuVoiceAlert({
-          ai,
-          config,
-          message,
-          now: this.now,
-        });
-        this.updateState((prev) => ({
-          ...prev,
-          lastVoiceAlertDecision: decision,
-        }));
-      })
+      .then(() =>
+        this.ctx.telemetry.withSpan(
+          "plugin.feishu.voice_alert",
+          { type: "span", parent: traceContext, metadata: { chatId: message.chatId, messageId: message.messageId } },
+          async (span) => {
+            if (this.stopped || !this.ctx.scope.active) return;
+            const config = this.ctx.getState().voiceAlert;
+            const decision = await evaluateFeishuVoiceAlert({
+              ai,
+              config,
+              message,
+              now: this.now,
+              traceContext: span.context,
+            });
+            this.updateState((prev) => ({
+              ...prev,
+              lastVoiceAlertDecision: decision,
+            }));
+          },
+        ),
+      )
       .catch((error) => {
         const failure = extractPluginFailure(error, "feishu.voice_alert", "ERR_FEISHU_VOICE_ALERT");
         this.ctx.setLastError(failure);

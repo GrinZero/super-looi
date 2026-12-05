@@ -127,6 +127,8 @@ export class PluginController {
           ...(options.completePluginLlm ? { complete: options.completePluginLlm } : {}),
           ...(options.isQuietHoursNow ? { isQuietHoursNow: options.isQuietHoursNow } : {}),
         },
+        tracer: options.tracer,
+        activeTraceContext: options.traceContext,
       },
     );
   }

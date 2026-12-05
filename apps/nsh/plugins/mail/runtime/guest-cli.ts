@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { Buffer } from "node:buffer";
 import {
   provisionHostStagedGuestCli,
   type CliDownloadProgress,
@@ -6,6 +6,7 @@ import {
 import { PluginKernelError } from "../../../runtime/plugins/errors.js";
 import type { ImapPresetKind, ImapSecurityMode } from "../contracts.js";
 import { MAIL_PLUGIN_ID } from "../manifest.js";
+export { execHimalayaJson } from "./himalaya-exec.js";
 
 export const HIMALAYA_VERSION = "3.0.0";
 export const HIMALAYA_DOWNLOAD_URL =
@@ -144,99 +145,149 @@ export function buildHimalayaConfigToml(accounts: readonly HimalayaAccountInput[
 }
 
 export function buildGmailTokenHelperScript(): string {
-  return `#!/usr/bin/env python3
-import json
-import os
-import re
-import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
-
-def main() -> int:
-    if len(sys.argv) < 2:
-        sys.stderr.write("Usage: gmail-token.sh <account-slug>\\n")
-        return 2
-    slug = sys.argv[1].strip()
-    if not re.fullmatch(r"[a-z0-9_-]+", slug):
-        sys.stderr.write(f"Invalid account slug: {slug}\\n")
-        return 2
-
-    token_path = f"/root/.looi-mail/oauth-{slug}.json"
-    try:
-        with open(token_path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except Exception as exc:
-        sys.stderr.write(f"Failed to read {token_path}: {exc}\\n")
-        return 1
-
-    now_ms = int(time.time() * 1000)
-    access_token = (data.get("access_token") or "").strip()
-    expires_at_ms = int(data.get("expires_at_ms") or 0)
-    if access_token and now_ms + 60_000 < expires_at_ms:
-        sys.stdout.write(access_token)
-        return 0
-
-    refresh_token = (data.get("refresh_token") or "").strip()
-    client_id = (data.get("client_id") or "").strip()
-    token_endpoint = (data.get("token_endpoint") or "https://oauth2.googleapis.com/token").strip()
-    if not refresh_token or not client_id:
-        sys.stderr.write("Missing refresh_token or client_id for Gmail token refresh\\n")
-        return 1
-
-    form = {
-        "grant_type": "refresh_token",
-        "refresh_token": refresh_token,
-        "client_id": client_id,
-    }
-    client_secret = (data.get("client_secret") or "").strip()
-    if client_secret:
-        form["client_secret"] = client_secret
-
-    req = urllib.request.Request(
-        token_endpoint,
-        data=urllib.parse.urlencode(form).encode("utf-8"),
-        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as err:
-        body = err.read().decode("utf-8", errors="replace")
-        sys.stderr.write(f"Gmail refresh HTTP {err.code}: {body}\\n")
-        return 1
-    except Exception as exc:
-        sys.stderr.write(f"Gmail refresh failed: {exc}\\n")
-        return 1
-
-    new_token = (payload.get("access_token") or "").strip()
-    if not new_token:
-        sys.stderr.write(f"Gmail refresh response missing access_token: {payload}\\n")
-        return 1
-
-    expires_in = int(payload.get("expires_in") or 3600)
-    data["access_token"] = new_token
-    data["expires_at_ms"] = int(time.time() * 1000) + expires_in * 1000
-    tmp_path = f"{token_path}.next"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh)
-    os.chmod(tmp_path, 0o600)
-    os.replace(tmp_path, token_path)
-    sys.stdout.write(new_token)
-    return 0
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+  return `#!/bin/sh
+set -eu
+if [ "$#" -lt 1 ]; then
+  printf 'Usage: gmail-token.sh <account-slug>\\n' >&2
+  exit 2
+fi
+slug=$(printf '%s' "$1" | tr -d ' \\t\\r\\n')
+case "$slug" in
+  ''|*[!a-z0-9_-]*) printf 'Invalid account slug: %s\\n' "$slug" >&2; exit 2 ;;
+esac
+profile_dir="\${LOOI_MAIL_PROFILE_DIR:-/root/.looi-mail}"
+token_path="$profile_dir/oauth-$slug.json"
+if [ ! -f "$token_path" ]; then
+  printf 'Failed to read %s: file not found\\n' "$token_path" >&2
+  exit 1
+fi
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 - "$token_path" <<'PY'
+import json, os, sys, time, urllib.error, urllib.parse, urllib.request
+token_path = sys.argv[1]
+try:
+    with open(token_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception as exc:
+    sys.stderr.write(f"Failed to read {token_path}: {exc}\\n")
+    raise SystemExit(1)
+now_ms = int(time.time() * 1000)
+access_token = (data.get("access_token") or "").strip()
+expires_at_ms = int(data.get("expires_at_ms") or 0)
+if access_token and now_ms + 60_000 < expires_at_ms:
+    sys.stdout.write(access_token)
+    raise SystemExit(0)
+refresh_token = (data.get("refresh_token") or "").strip()
+client_id = (data.get("client_id") or "").strip()
+token_endpoint = (data.get("token_endpoint") or "https://oauth2.googleapis.com/token").strip()
+if not refresh_token or not client_id:
+    sys.stderr.write("Missing refresh_token or client_id for Gmail token refresh\\n")
+    raise SystemExit(1)
+form = {"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": client_id}
+client_secret = (data.get("client_secret") or "").strip()
+if client_secret:
+    form["client_secret"] = client_secret
+req = urllib.request.Request(
+    token_endpoint,
+    data=urllib.parse.urlencode(form).encode("utf-8"),
+    headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+    method="POST",
+)
+try:
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+except urllib.error.HTTPError as err:
+    sys.stderr.write(f"Gmail refresh HTTP {err.code}: {err.read().decode('utf-8', errors='replace')}\\n")
+    raise SystemExit(1)
+except Exception as exc:
+    sys.stderr.write(f"Gmail refresh failed: {exc}\\n")
+    raise SystemExit(1)
+new_token = (payload.get("access_token") or "").strip()
+if not new_token:
+    sys.stderr.write(f"Gmail refresh response missing access_token: {payload}\\n")
+    raise SystemExit(1)
+data["access_token"] = new_token
+data["expires_at_ms"] = int(time.time() * 1000) + int(payload.get("expires_in") or 3600) * 1000
+tmp_path = f"{token_path}.next"
+with open(tmp_path, "w", encoding="utf-8") as fh:
+    json.dump(data, fh)
+os.chmod(tmp_path, 0o600)
+os.replace(tmp_path, token_path)
+sys.stdout.write(new_token)
+PY
+fi
+now_ms=$(( $(date +%s) * 1000 ))
+if command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+  access_token=$(jq -r '.access_token // ""' "$token_path")
+  expires_at_ms=$(jq -r '.expires_at_ms // 0' "$token_path")
+  case "$expires_at_ms" in ''|*[!0-9]*) expires_at_ms=0 ;; esac
+  if [ -n "$access_token" ] && [ $((now_ms + 60000)) -lt "$expires_at_ms" ]; then
+    printf '%s' "$access_token"
+    exit 0
+  fi
+  refresh_token=$(jq -r '.refresh_token // ""' "$token_path")
+  client_id=$(jq -r '.client_id // ""' "$token_path")
+  client_secret=$(jq -r '.client_secret // ""' "$token_path")
+  token_endpoint=$(jq -r '.token_endpoint // "https://oauth2.googleapis.com/token"' "$token_path")
+  if [ -z "$refresh_token" ] || [ -z "$client_id" ]; then
+    printf 'Missing refresh_token or client_id for Gmail token refresh\\n' >&2
+    exit 1
+  fi
+  set -- -sS --max-time 20 -H "Accept: application/json" \
+    --data-urlencode "grant_type=refresh_token" \
+    --data-urlencode "refresh_token=$refresh_token" \
+    --data-urlencode "client_id=$client_id"
+  if [ -n "$client_secret" ]; then
+    set -- "$@" --data-urlencode "client_secret=$client_secret"
+  fi
+  resp=$(curl "$@" -w '\\n%{http_code}' "$token_endpoint") || { printf 'Gmail refresh failed\\n' >&2; exit 1; }
+  code=$(printf '%s\\n' "$resp" | sed -n '$p')
+  body=$(printf '%s\\n' "$resp" | sed '$d')
+  case "$code" in
+    2??) ;;
+    *) printf 'Gmail refresh HTTP %s: %s\\n' "$code" "$body" >&2; exit 1 ;;
+  esac
+  new_token=$(printf '%s' "$body" | jq -r '.access_token // ""')
+  if [ -z "$new_token" ]; then
+    printf 'Gmail refresh response missing access_token: %s\\n' "$body" >&2
+    exit 1
+  fi
+  expires_in=$(printf '%s' "$body" | jq -r '.expires_in // 3600')
+  case "$expires_in" in ''|*[!0-9]*) expires_in=3600 ;; esac
+  new_exp_ms=$(( $(date +%s) * 1000 + expires_in * 1000 ))
+  jq --arg tok "$new_token" --argjson exp "$new_exp_ms" \
+    '.access_token = $tok | .expires_at_ms = $exp' "$token_path" > "$token_path.next"
+  chmod 600 "$token_path.next"
+  mv -f "$token_path.next" "$token_path"
+  printf '%s' "$new_token"
+  exit 0
+fi
+flat=$(tr -d '\\r\\n' < "$token_path")
+access_token=$(printf '%s' "$flat" | sed -n 's/.*"access_token"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p')
+expires_at_ms=$(printf '%s' "$flat" | sed -n 's/.*"expires_at_ms"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p')
+case "$expires_at_ms" in ''|*[!0-9]*) expires_at_ms=0 ;; esac
+if [ -n "$access_token" ] && [ $((now_ms + 60000)) -lt "$expires_at_ms" ]; then
+  printf '%s' "$access_token"
+  exit 0
+fi
+printf 'Gmail token refresh requires python3 or curl+jq in Linux guest\\n' >&2
+exit 1
 `;
 }
 
-function encodeOAuthBundles(accounts: readonly HimalayaAccountInput[]): Record<string, string> {
-  const bundles: Record<string, string> = {};
+export function encodeOAuthBundlesForShell(accounts: readonly HimalayaAccountInput[]): string {
+  const lines: string[] = [];
   for (const acc of accounts) {
     if (acc.kind !== "gmail_oauth") continue;
-    bundles[acc.slug] = JSON.stringify({
+    if (!/^[a-z0-9_-]+$/.test(acc.slug)) {
+      throw new PluginKernelError({
+        stage: "mail.cli.enable",
+        code: "ERR_MAIL_INVALID_SLUG",
+        pluginId: MAIL_PLUGIN_ID,
+        reason: `Invalid mail account slug: "${acc.slug}"`,
+      });
+    }
+    const json = JSON.stringify({
       client_id: acc.clientId,
       ...(acc.clientSecret ? { client_secret: acc.clientSecret } : {}),
       token_endpoint: acc.tokenEndpoint,
@@ -244,9 +295,23 @@ function encodeOAuthBundles(accounts: readonly HimalayaAccountInput[]): Record<s
       ...(acc.refreshToken ? { refresh_token: acc.refreshToken } : {}),
       expires_at_ms: acc.expiresAtMs,
     });
+    lines.push(`${acc.slug} ${Buffer.from(json, "utf8").toString("base64")}`);
   }
-  return bundles;
+  return lines.join("\n");
 }
+
+export const MAIL_OAUTH_BUNDLE_WRITER_SHELL = `rm -f "$profile"/oauth-*.json
+if [ -n "\${LOOI_MAIL_OAUTH_BUNDLES:-}" ]; then
+  printf '%s\\n' "$LOOI_MAIL_OAUTH_BUNDLES" | while IFS=' ' read -r slug b64; do
+    [ -n "$slug" ] || continue
+    case "$slug" in
+      *[!a-z0-9_-]*) printf 'Invalid account slug: %s\\n' "$slug" >&2; exit 2 ;;
+    esac
+    printf '%s' "$b64" | base64 -d > "$profile/oauth-$slug.json.next"
+    chmod 600 "$profile/oauth-$slug.json.next"
+    mv -f "$profile/oauth-$slug.json.next" "$profile/oauth-$slug.json"
+  done
+fi`;
 
 const provision = `set -eu
 umask 077
@@ -288,17 +353,7 @@ mv -f "$profile/gmail-token.sh.next" "$profile/gmail-token.sh"
 printf '%s' "$LOOI_MAIL_SKILL" > "$guest_skill/SKILL.md.next"
 chmod 644 "$guest_skill/SKILL.md.next"
 mv -f "$guest_skill/SKILL.md.next" "$guest_skill/SKILL.md"
-rm -f "$profile"/oauth-*.json
-python3 - <<'PY'
-import json, os
-bundles = json.loads(os.environ.get("LOOI_MAIL_OAUTH_BUNDLES", "{}"))
-for slug, raw in bundles.items():
-    path = f"/root/.looi-mail/oauth-{slug}.json"
-    with open(path + ".next", "w", encoding="utf-8") as fh:
-        fh.write(raw)
-    os.chmod(path + ".next", 0o600)
-    os.replace(path + ".next", path)
-PY
+${MAIL_OAUTH_BUNDLE_WRITER_SHELL}
 `;
 
 export interface MailCliSyncOptions {
@@ -317,7 +372,7 @@ export async function syncMailCli(
   const accounts = payload?.accounts ?? [];
   const configToml = buildHimalayaConfigToml(accounts);
   const tokenScript = buildGmailTokenHelperScript();
-  const oauthBundles = JSON.stringify(encodeOAuthBundles(accounts));
+  const oauthBundles = encodeOAuthBundlesForShell(accounts);
 
   await provisionHostStagedGuestCli({
     operation,
@@ -348,93 +403,4 @@ export async function syncMailCli(
     onProgress: options?.onProgress,
   });
   return { version: HIMALAYA_VERSION };
-}
-
-export async function execHimalayaJson<T>(
-  args: readonly string[],
-  options?: {
-    readonly accountSlug?: string;
-    readonly timeoutMs?: number;
-    readonly stage?: string;
-  },
-): Promise<T> {
-  const stage = options?.stage ?? "mail.himalaya.exec";
-  if (String(process.platform) !== "nsh") {
-    throw new PluginKernelError({
-      stage,
-      code: "ERR_MAIL_GUEST_REQUIRED",
-      pluginId: MAIL_PLUGIN_ID,
-      reason: "App Linux guest required to execute himalaya",
-    });
-  }
-
-  const fullArgs = [
-    "--json",
-    ...(options?.accountSlug ? ["-a", options.accountSlug] : []),
-    ...args,
-  ];
-
-  return await new Promise<T>((resolve, reject) => {
-    const child = spawn("/usr/local/bin/himalaya", fullArgs, {
-      cwd: "/workspace",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: options?.timeoutMs ?? 60_000,
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
-    child.once("error", (error: NodeJS.ErrnoException) => {
-      reject(
-        new PluginKernelError({
-          stage,
-          code: error.code ?? "ERR_MAIL_CLI_SPAWN",
-          pluginId: MAIL_PLUGIN_ID,
-          reason: error.message,
-        }),
-      );
-    });
-    child.once("close", (code, signal) => {
-      const trimmedOut = stdout.trim();
-      if (trimmedOut) {
-        try {
-          const parsed = JSON.parse(trimmedOut) as Record<string, unknown>;
-          if (code === 0) {
-            resolve(parsed as T);
-            return;
-          }
-          if (typeof parsed.error === "string" || typeof parsed.code === "string") {
-            reject(
-              new PluginKernelError({
-                stage,
-                code: typeof parsed.code === "string" ? parsed.code : `EXIT_${code ?? signal}`,
-                pluginId: MAIL_PLUGIN_ID,
-                reason: typeof parsed.error === "string" ? parsed.error : trimmedOut,
-              }),
-            );
-            return;
-          }
-          // `account check` exits 3 with a full JSON backend report on stdout
-          if (Array.isArray(parsed.backends)) {
-            resolve(parsed as T);
-            return;
-          }
-        } catch {
-          // Fall through to stderr/exit-code error handling
-        }
-      }
-      reject(
-        new PluginKernelError({
-          stage,
-          code: code ?? signal ?? "ERR_MAIL_CLI_EXIT",
-          pluginId: MAIL_PLUGIN_ID,
-          reason: stderr.trim() || trimmedOut || `himalaya exited with ${signal ?? code}`,
-        }),
-      );
-    });
-  });
 }

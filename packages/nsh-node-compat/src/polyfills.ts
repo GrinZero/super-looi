@@ -85,7 +85,15 @@ export function installNodeCompatGlobals() {
     if (options?.transfer?.length) unsupported("structuredClone transfer");
     return cloneValue(value);
   };
-  g.performance ??= { now: () => Date.now() };
+  if (!g.performance) {
+    const perfOrigin = Date.now();
+    g.performance = {
+      timeOrigin: perfOrigin,
+      now: () => Date.now() - perfOrigin,
+    };
+  } else if (typeof g.performance.timeOrigin !== "number") {
+    g.performance.timeOrigin = Date.now() - g.performance.now();
+  }
   g.setImmediate ??= (fn: () => void) => g.setTimeout(fn, 0);
   g.clearImmediate ??= (id: unknown) => g.clearTimeout(id);
   g.atob ??= (value: string) => Buffer.from(value, "base64").toString("binary");

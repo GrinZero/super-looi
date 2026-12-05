@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
 import { DualLoopAiBus, type DualLoopAiBusBridge } from "./ai-bus.js";
 import type {
   CliReceipt,
@@ -42,6 +43,7 @@ import {
   type ValidatedTopology,
 } from "./service-registry.js";
 import { PluginStageManager } from "./stage-manager.js";
+import { createPluginTelemetryCapability } from "./telemetry.js";
 
 export type PluginWebSocketConnector = (
   url: string,
@@ -63,6 +65,8 @@ export interface PluginHostHardwareDrivers {
   connectWebSocket?: PluginWebSocketConnector;
   onSecretValuesChanged?: (pluginId: string, values: readonly string[]) => void;
   aiBridge?: DualLoopAiBusBridge;
+  tracer?: LangfuseTracer;
+  activeTraceContext?: () => TraceContext | undefined;
 }
 
 interface ManagedPluginEntry {
@@ -661,6 +665,11 @@ export class PluginHost {
       ai: this.ai.createScopedCapability(manifest, scope),
       stage: this.stage.createScopedCapability(manifest, scope),
       management: this.drivers.createManagementCapability?.(manifest, scope),
+      telemetry: createPluginTelemetryCapability({
+        pluginId: manifest.id,
+        tracer: this.drivers.tracer,
+        activeTraceContext: this.drivers.activeTraceContext,
+      }),
     };
 
     scope.onDispose(() => {

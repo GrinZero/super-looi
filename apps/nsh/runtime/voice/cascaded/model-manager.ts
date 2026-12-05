@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { LangfuseTracer } from "@super-looi/runtime/telemetry";
 import type { Writable } from "node:stream";
 import type { VoiceAudioPort } from "../types.js";
 import {
@@ -26,6 +27,7 @@ import {
   hasNativeDownloader,
   inspectNativeModelStatus,
   runNativeModelDownload,
+  type NativeModelDownloadMetrics,
 } from "./native-model-downloader.js";
 
 export {
@@ -119,6 +121,7 @@ export class CascadedModelManager {
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly statfsImpl: (path: string) => Promise<StatFsResult>;
   private readonly customRedact?: (value: string) => string;
+  private readonly tracer?: LangfuseTracer;
   private readonly activeDownloads = new Map<CascadedModelId, ActiveDownload>();
   private readonly deleteQueues = new Map<CascadedModelId, Promise<void>>();
   private readonly lastErrors = new Map<CascadedModelId, ModelCardStatus["lastError"]>();
@@ -139,6 +142,7 @@ export class CascadedModelManager {
         : Promise.reject(Object.assign(new Error("statfs unavailable"), { code: "ERR_NOT_SUPPORTED" }))
     );
     this.customRedact = options.redactSecrets;
+    this.tracer = options.tracer;
   }
 
   modelDir = (modelId: CascadedModelId) => join(this.baseDir, modelId);
@@ -210,13 +214,43 @@ export class CascadedModelManager {
     if (externalSignal) {
       if (externalSignal.aborted) onExternalAbort(); else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
+    const span = this.tracer?.start("voice.model_download", "span", undefined, {
+      "langfuse.observation.input": { modelId, totalBytes: this.manifests[modelId].totalBytes, native: hasNativeDownloader(this.audio) },
+      "langfuse.observation.metadata.modelId": modelId,
+    });
     const active: ActiveDownload = { controller, promise: Promise.resolve(), deleteRequested: false };
     active.promise = (hasNativeDownloader(this.audio)
       ? this.executeNativeDownload(modelId, this.audio, active, options.onProgress)
-      : this.executeDownload(modelId, active, options.onProgress))
+      : this.executeDownload(modelId, active, options.onProgress).then((): NativeModelDownloadMetrics => ({})))
+      .then((metrics) => {
+        const finishedAt = Date.now();
+        if (metrics && (metrics.downloadMs !== undefined || metrics.verifyMs !== undefined) && span) {
+          const dMs = metrics.downloadMs ?? 0;
+          const vMs = metrics.verifyMs ?? 0;
+          let cursor = finishedAt - (dMs + vMs);
+          if (metrics.downloadMs !== undefined) {
+            this.tracer?.recordSpan({ name: "voice.model_download.fetch", type: "span", parent: span.context, startTimeMs: cursor, endTimeMs: cursor + dMs, attributes: { "langfuse.observation.metadata.modelId": modelId, "langfuse.observation.metadata.durationMs": dMs } });
+            cursor += dMs;
+          }
+          if (metrics.verifyMs !== undefined) {
+            this.tracer?.recordSpan({ name: "voice.model_download.verify", type: "span", parent: span.context, startTimeMs: cursor, endTimeMs: cursor + vMs, attributes: { "langfuse.observation.metadata.modelId": modelId, "langfuse.observation.metadata.durationMs": vMs } });
+          }
+        }
+        span?.end({
+          "langfuse.observation.output": { status: "ready", modelId, ...metrics },
+          ...(metrics?.downloadMs !== undefined ? { "langfuse.observation.metadata.downloadMs": metrics.downloadMs } : {}),
+          ...(metrics?.verifyMs !== undefined ? { "langfuse.observation.metadata.verifyMs": metrics.verifyMs } : {}),
+        }, finishedAt);
+      })
       .catch((error) => {
         const wrapped = this.wrapError("model.download", error, "ERR_MODEL_DOWNLOAD");
         this.lastErrors.set(modelId, { stage: wrapped.stage, code: wrapped.code, ...(wrapped.statusCode !== undefined ? { statusCode: wrapped.statusCode } : {}), message: wrapped.message });
+        span?.end({
+          "langfuse.observation.level": "ERROR",
+          "langfuse.observation.status_message": wrapped.message,
+          "langfuse.observation.metadata.failureStage": wrapped.stage,
+          "langfuse.observation.metadata.errorCode": wrapped.code,
+        });
         throw wrapped;
       })
       .finally(() => { externalSignal?.removeEventListener("abort", onExternalAbort); if (this.activeDownloads.get(modelId) === active) this.activeDownloads.delete(modelId); });
@@ -267,9 +301,9 @@ export class CascadedModelManager {
     },
     active: ActiveDownload,
     onProgress?: (p: ModelDownloadProgress) => void,
-  ): Promise<void> {
+  ) {
     this.lastErrors.delete(modelId);
-    await runNativeModelDownload(audio, modelId, this.manifests[modelId], this.baseDir, active.controller.signal, onProgress, this.redactText);
+    return await runNativeModelDownload(audio, modelId, this.manifests[modelId], this.baseDir, active.controller.signal, onProgress, this.redactText);
   }
 
   private async executeDownload(modelId: CascadedModelId, active: ActiveDownload, onProgress?: (p: ModelDownloadProgress) => void): Promise<void> {

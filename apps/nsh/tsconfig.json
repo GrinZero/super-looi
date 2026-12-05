@@ -1,5 +1,11 @@
 {
   "extends": "./.nsh/tsconfig.json",
-  "include": ["App.tsx", "App.test.tsx", "CompatProbe.tsx"],
-  "exclude": ["scripts", "generated", "node_modules", "target"]
+  "include": [
+    "App.tsx",
+    "App.test.tsx",
+    "CompatProbe.tsx",
+    "plugins/*/ui/**/*.ts",
+    "plugins/*/ui/**/*.tsx"
+  ],
+  "exclude": ["scripts", "generated", "node_modules", "target", "plugins/**/.nsh"]
 }

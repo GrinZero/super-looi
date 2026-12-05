@@ -61,8 +61,10 @@ pub fn run(
     request: ShellRequest,
     output: ShellOutput,
 ) -> Result<ShellOutcome, String> {
+    let mut boot_ms: u64 = 0;
     let booted = KERNEL
         .get_or_init(|| {
+            let boot_start = Instant::now();
             let dns = root.parent().unwrap().join("linux-resolv.conf");
             std::fs::write(&dns, "nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
                 .map_err(|e| e.to_string())?;
@@ -84,6 +86,7 @@ pub fn run(
                     "Debian iSH initialization failed (stage={stage}, code={result})"
                 ));
             }
+            boot_ms = boot_start.elapsed().as_millis() as u64;
             Ok(root.to_path_buf())
         })
         .as_ref()
@@ -132,10 +135,11 @@ pub fn run(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    let exec_ms = start.elapsed().as_millis() as u64;
+    let stop = Instant::now();
     unsafe {
         looi_ish_signal(job, 15);
     }
-    let stop = Instant::now();
     loop {
         let live = unsafe {
             looi_ish_signal(
@@ -166,6 +170,7 @@ pub fn run(
     unsafe {
         looi_ish_release(job);
     }
+    let cleanup_ms = stop.elapsed().as_millis() as u64;
     if let Some(error) = failure {
         return Err(error);
     }
@@ -179,5 +184,12 @@ pub fn run(
         },
         timed_out,
         cancelled,
+        timings: Some(ShellTimings {
+            engine: "ish",
+            install_ms: 0,
+            boot_ms,
+            exec_ms,
+            cleanup_ms,
+        }),
     })
 }
