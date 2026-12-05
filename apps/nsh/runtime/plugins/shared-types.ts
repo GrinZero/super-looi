@@ -213,6 +213,36 @@ export interface PluginSnapshot<TState = Record<string, unknown>> {
   lastExecution?: CliReceipt;
   lastError?: PluginFailure;
   stagePresentation?: PluginStagePresentation;
+  update?: PluginUpdateInfo;
+  releaseNotes?: string;
+}
+
+export type PluginUpdateStatus =
+  | "up_to_date"
+  | "update_available"
+  | "host_upgrade_required"
+  | "unknown";
+
+export interface PluginUpdateInfo {
+  readonly status: PluginUpdateStatus;
+  readonly currentVersion: string;
+  readonly latestVersion?: string;
+  readonly releaseNotes?: string;
+  readonly publishedAt?: string;
+  readonly htmlUrl?: string;
+  readonly requiredHostApiVersion?: number;
+  readonly hostUpgradeTargetVersion?: string;
+  readonly hostUpgradeReleaseNotes?: string;
+}
+
+export interface PluginBatchUpdateFailure {
+  readonly pluginId: string;
+  readonly failure: PluginFailure;
+}
+
+export interface PluginBatchUpdateResult {
+  readonly updated: readonly string[];
+  readonly failed: readonly PluginBatchUpdateFailure[];
 }
 
 /** Cross-device recovery provided by the plugin that owns the identity and URL. */

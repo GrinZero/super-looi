@@ -13,7 +13,7 @@ globalThis.LOOI_ARCH = {
   nodes: [
     {
       id: "app", x: 28, y: 86, title: "应用界面", symbol: "window", category: "TSX · 交互入口", detail: "可变形首屏舞台 / 六个管理空间", path: "apps/nsh/App.tsx",
-      description: "App 创建响应式 store，在横屏可变形首屏舞台（MorphableStage：单实例 RobotFace 五姿态弹簧变形、StageCanvas、StageCapsule、四档位 StageDrawer、不可遮挡顶栏宿主控制柄与双按返回 resumableSessions 重入胶囊）与模型、语音（VoiceSpaceView 拆分为 VoiceStagePane、RealtimeVoiceSettings 与 CascadedVoiceSettings / CascadedTtsSlot / CascadedModelCard）、底座、家居、插件、任务六个管理空间之间切换；插件 UI 模块（如 werewolf-judge 桌游舞台／播报静音重播胶囊／退局二次确认与纯算法 QrCodeCanvas、vision-person-tracker 相机校准页）通过 ui/plugins/registry 按边界隔离挂载。mount(App) 是界面启动入口。",
+      description: "App 创建响应式 store，在横屏可变形首屏舞台（MorphableStage：单实例 RobotFace 五姿态弹簧变形、StageCanvas、StageCapsule、四档位 StageDrawer、不可遮挡顶栏宿主控制柄与双按返回 resumableSessions 重入胶囊）与模型、语音、底座、家居、插件（PluginsContextBar / PluginsSpaceView / PluginUpdateBanner：批量升级与宿主升级联动提示）、设置（SettingsSpaceView / AppUpdateCard：版本检查、跳过版本与双端更新交付）及任务管理空间之间切换；插件 UI 模块通过 ui/plugins/registry 按边界隔离挂载。mount(App) 是界面启动入口。",
       files: [
         { path: "apps/nsh/App.tsx", entry: "function App()", anchors: [{ label: "组件入口", match: "function App()" }, { label: "挂载应用", match: "mount(App)" }] },
         { path: "apps/nsh/ui/stage/MorphableStage.tsx", entry: "export function MorphableStage" },
@@ -26,7 +26,11 @@ globalThis.LOOI_ARCH = {
         { path: "apps/nsh/ui/QrCodeCanvas.tsx", entry: "export function QrCodeCanvas" },
         { path: "apps/nsh/plugins/vision-person-tracker/ui/SettingsView.tsx", entry: "export function VisionPersonTrackerSettingsView" },
         { path: "apps/nsh/ui/DeviceCameraPreview.tsx", entry: "export const DeviceCameraPreview" },
+        { path: "apps/nsh/ui/PluginsContextBar.tsx", entry: "export function PluginsContextBar" },
         { path: "apps/nsh/ui/PluginsSpaceView.tsx", entry: "export function PluginsSpaceView" },
+        { path: "apps/nsh/ui/PluginUpdateBanner.tsx", entry: "export function PluginDetailUpdateBanner" },
+        { path: "apps/nsh/ui/SettingsSpaceView.tsx", entry: "export function SettingsSpaceView" },
+        { path: "apps/nsh/ui/AppUpdateCard.tsx", entry: "export function AppUpdateCard" },
         { path: "apps/nsh/ui/ManagementShell.tsx", entry: "export function ManagementShell" },
         { path: "apps/nsh/ui/TasksSpaceView.tsx", entry: "export function TasksSpaceView" },
         { path: "apps/nsh/ui/TaskModelUsageCard.tsx", entry: "export function TaskModelUsageCard" },
@@ -37,10 +41,13 @@ globalThis.LOOI_ARCH = {
       ],
     },
     {
-      id: "runtime", x: 280, y: 86, title: "MobileRuntime", symbol: "layers", category: "TypeScript · 本机业务", detail: "agent / schedule / home / body / plugins", path: "apps/nsh/runtime/application.ts",
-      description: "MobileRuntime 作为薄组装根协调共享 SQLite/Vault/LangfuseTracer 与六个领域子门面：AgentRuntime（Pi 执行器热重建、foreground/plugin 通道、LlmModelManager/LlmOAuthFlow、TaskHistoryStore）、ScheduleRuntime（ScheduleEngine 调度桥接、PostTurnScheduleObserver 自动跟进与后台通知投递）、HomeController（HomeRuntime 与 MIoT 登录状态机）、BodyRuntime、PluginController（PluginHost v2 与 FaceDriverHub/VisionBroker/MotionBroker/LanRoomBroker）及 GitHub 只读凭据。",
+      id: "runtime", x: 280, y: 86, title: "MobileRuntime", symbol: "layers", category: "TypeScript · 本机业务", detail: "agent / updates / home / body / plugins", path: "apps/nsh/runtime/application.ts",
+      description: "MobileRuntime 作为薄组装根协调共享 SQLite/Vault/LangfuseTracer 与领域子门面：AgentRuntime、ScheduleRuntime、HomeController、BodyRuntime、AppUpdateController（共享 GitHub Releases 拉取、App 自更新、跳过版本与 Android APK 流式下载校验）与 PluginController（PluginHost v2 原子升级与 KV/状态回滚、catalog-releases 兼容版本与需升级 App 分级解析）及 GitHub 只读凭据。",
       files: [
         { path: "apps/nsh/runtime/application.ts", entry: "export class MobileRuntime", anchors: [{ label: "组装根入口", match: "export class MobileRuntime" }, { label: "前台急停", match: "async cancelForeground()" }] },
+        { path: "apps/nsh/runtime/updates/app-update-controller.ts", entry: "export class AppUpdateController" },
+        { path: "apps/nsh/runtime/updates/github-releases.ts", entry: "export function selectLatestAppRelease" },
+        { path: "apps/nsh/runtime/updates/apk-download.ts", entry: "export async function downloadAppApk" },
         { path: "apps/nsh/runtime/agent/runtime.ts", entry: "export class AgentRuntime", anchors: [{ label: "后台 Agent 宿主", match: "export class AgentRuntime" }, { label: "创建执行器", match: "private createExecutor(" }] },
         { path: "apps/nsh/runtime/agent/models.ts", entry: "export class LlmModelManager" },
         { path: "apps/nsh/runtime/agent/model-tiers.ts", entry: "export function resolveTierPlanFromEnvelope" },
@@ -52,6 +59,7 @@ globalThis.LOOI_ARCH = {
         { path: "apps/nsh/runtime/plugins/controller.ts", entry: "export class PluginController" },
         { path: "apps/nsh/runtime/plugins/host.ts", entry: "export class PluginHost" },
         { path: "apps/nsh/runtime/plugins/distribution.ts", entry: "export class PluginDistribution" },
+        { path: "apps/nsh/runtime/plugins/catalog-releases.ts", entry: "export function computePluginUpdateInfo" },
         { path: "apps/nsh/plugins/vision-person-tracker/runtime/index.ts", entry: "export function visionPersonTrackerDefinition" },
         { path: "apps/nsh/plugins/werewolf-judge/runtime/index.ts", entry: "export class WerewolfJudgePluginRuntime" },
         { path: "apps/nsh/plugins/werewolf-judge/runtime/engine.ts", entry: "export class WerewolfEngine" },
@@ -247,9 +255,10 @@ globalThis.LOOI_ARCH = {
     },
     {
       id: "native", x: 28, y: 676, compact: true, title: "NSH 原生宿主", symbol: "chip", category: "Rust · 原生模块注册", detail: "src/lib.rs", path: "apps/nsh/src/lib.rs",
-      description: "原生模块注册入口 super-looi/native。向 TSX 暴露 NodeCompat、CredentialVault、VoiceAudio、MiotLoginBrowser、LooiBle、本机前／后置摄像头 DeviceCameraHost（含硬件 ISP 横屏归一化人脸框与 looi.DeviceCameraPreview）以及进程内局域网／热点 HTTP 房间服务 LanRoomHost（含 /api/wait 零轮询即时唤醒），供 store 完成接线。",
+      description: "原生模块注册入口 super-looi/native。向 TSX 暴露 NodeCompat、CredentialVault、VoiceAudio、MiotLoginBrowser、LooiBle、本机前／后置摄像头 DeviceCameraHost、局域网／热点 HTTP 房间服务 LanRoomHost 以及 AppUpdateHost（应用真实版本读取、Android UpdateApkProvider / REQUEST_INSTALL_PACKAGES 安装器桥接与 iOS 系统边界），供 store 完成接线。",
       files: [
         { path: "apps/nsh/src/lib.rs", entry: 'fn native(' },
+        { path: "apps/nsh/src/app_update/mod.rs", entry: "pub struct AppUpdateHost" },
         { path: "apps/nsh/src/device_camera/mod.rs", entry: "pub struct DeviceCameraHost" },
         { path: "apps/nsh/src/lan_room.rs", entry: "pub struct LanRoomHost" },
         { path: "apps/nsh/src/ble.rs", entry: "pub struct LooiBle" },

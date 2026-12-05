@@ -54,4 +54,5 @@ jobs:
         run: |
           pnpm --filter @super-looi/nsh test:agent-runtime
           pnpm --filter @super-looi/nsh test:plugin-host
+          pnpm --filter @super-looi/nsh test:updates
           pnpm --filter @super-looi/nsh test:provider-plugins

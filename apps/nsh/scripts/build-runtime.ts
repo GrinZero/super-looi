@@ -7,6 +7,7 @@ import { nshCodemodePlugin } from "../../../packages/nsh-node-compat/src/codemod
 import { nshPiCodingToolsPlugin } from "../../../packages/nsh-node-compat/src/pi-coding-bundler.js";
 import { nshPiSdkPlugin } from "../../../packages/nsh-node-compat/src/pi-sdk-bundler.js";
 import { loadRuntimeVariables } from "./build-env.mjs";
+import { resolveAppBuildMetadata } from "./sync-app-version.js";
 import { writeGenerated } from "./write-generated.mjs";
 
 /** Resolves `@super-looi/runtime` and its explicit subpaths directly to TypeScript sources. */
@@ -64,6 +65,8 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
   const root = resolve(import.meta.dirname, "..");
   const runtimePackageRoot = resolve(root, "../../packages/looi-runtime");
   const variables = loadRuntimeVariables(options);
+  const manifestConfig = JSON.parse(readFileSync(resolve(root, "nsh.json"), "utf8"));
+  const appBuildMeta = resolveAppBuildMetadata(process.env, manifestConfig);
   await mkdir(resolve(root, "generated"), { recursive: true });
   const settings: BuildOptions = {
     write: false,
@@ -78,6 +81,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     export {verifyOpenAiApiKey} from "./runtime/openai-setup.ts";
     export {resolveApplianceCardView, packBentoTiles} from "@super-looi/home-devices";
     export {RobotFaceController, FACE_EXPRESSION_IDS, FACE_PRIORITY, isFaceExpression, getFaceExpressionBehavior} from "@super-looi/runtime/face";
+    export {HOST_PLUGIN_API_VERSION} from "./runtime/plugins/shared-types.ts";
     export {verifyEd25519Signature, verifyNshPackage} from "./runtime/plugins/package-loader.ts";
     export {parseCron, previewCronOccurrences, isWithinQuietHours} from "@super-looi/runtime/schedule";
     export {allowedWorkItemStates} from "@super-looi/runtime/work-items";
@@ -107,6 +111,8 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     define: {
       "import.meta.url": JSON.stringify("file:///app/looi-runtime.mjs"),
       "process.env.LOOI_IOS_SIMULATOR": JSON.stringify(options.simulator ? "1" : "0"),
+      "process.env.LOOI_APP_VERSION": JSON.stringify(appBuildMeta.version),
+      "process.env.LOOI_APP_BUILD": JSON.stringify(String(appBuildMeta.build)),
       ...Object.fromEntries(Object.entries(variables).map(([key, value]) => [`process.env.${key}`, JSON.stringify(value)])),
     },
     plugins: [
@@ -319,8 +325,9 @@ export interface ParsedCron {readonly expr:string;readonly minute:ParsedCronFiel
 export function parseCron(expr:string):ParsedCron;
 export function previewCronOccurrences(expr:string,count?:number,after?:Date,options?:{maxYears?:number}):Date[];
 export function isWithinQuietHours(now:Date,settings:Pick<ScheduleSettings,"quietHoursEnabled"|"quietHours">):boolean;
-import type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort} from "../runtime/plugins/shared-types.js";
-export type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort} from "../runtime/plugins/shared-types.js";
+import type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort,PluginUpdateStatus,PluginUpdateInfo,PluginBatchUpdateResult,PluginBatchUpdateFailure} from "../runtime/plugins/shared-types.js";
+export type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort,PluginUpdateStatus,PluginUpdateInfo,PluginBatchUpdateResult,PluginBatchUpdateFailure} from "../runtime/plugins/shared-types.js";
+export declare const HOST_PLUGIN_API_VERSION: number;
 export interface NativeAgentModels {
  configuration():{baseUrl:string;model:string;hasKey:boolean};
  configureLegacy(input:{baseUrl:string;model:string;apiKey:string}):Promise<void>;
@@ -437,8 +444,10 @@ export interface NativeBodyRuntime {
 }
 export interface NativePluginController {
  readonly watchesDevelopmentPackages:boolean;
- refreshCatalog():Promise<void>;
- changePackage(id:string,operation:"install"|"uninstall",action:UiAction):Promise<void>;
+ lastCatalogCheckedAt():string|undefined;
+ refreshCatalog(options?:{readonly manual?:boolean}):Promise<void>;
+ changePackage(id:string,operation:"install"|"update"|"uninstall",action:UiAction):Promise<void>;
+ updateAllPackages(action:UiAction):Promise<import("../runtime/plugins/shared-types.js").PluginBatchUpdateResult>;
  snapshots():PluginSnapshot[];
  startStartupPlugins():Promise<void>;
  activeStagePresentation():{pluginId:string;revision:number;presentation:PluginStagePresentation}|null;
@@ -507,6 +516,27 @@ export type OpenAiKeyVerificationStage = "openai.key.validate" | "openai.key.req
 export interface OpenAiKeyVerificationFailure { readonly stage: OpenAiKeyVerificationStage; readonly code: string | number; readonly reason: string }
 export type OpenAiKeyVerificationResult = { readonly ok: true } | { readonly ok: false; readonly failure: OpenAiKeyVerificationFailure };
 export function verifyOpenAiApiKey(rawKey: string, options?: { fetcher?: typeof fetch; signal?: AbortSignal; timeoutMs?: number; baseUrl?: string }): Promise<OpenAiKeyVerificationResult>;
+export type AppBuildInfo = import("../runtime/updates/types.js").AppBuildInfo;
+export type AppReleaseInfo = import("../runtime/updates/types.js").AppReleaseInfo;
+export type AppUpdateStatus = import("../runtime/updates/types.js").AppUpdateStatus;
+export type AppDownloadProgress = import("../runtime/updates/types.js").AppDownloadProgress;
+export type AppUpdateFailure = import("../runtime/updates/types.js").AppUpdateFailure;
+export type AppUpdateSnapshot = import("../runtime/updates/types.js").AppUpdateSnapshot;
+export type NativeAppInstallerPort = import("../runtime/updates/types.js").NativeAppInstallerPort;
+export interface NativeAppUpdates {
+ snapshot():AppUpdateSnapshot;
+ subscribe(listener:(snapshot:AppUpdateSnapshot)=>void):()=>void;
+ updateBuildInfo(info:Partial<AppBuildInfo>):AppUpdateSnapshot;
+ attachNativeInstaller(installer:NativeAppInstallerPort|null):void;
+ checkForUpdate(options?:{readonly manual?:boolean}):Promise<AppUpdateSnapshot>;
+ skipVersion(version:string):AppUpdateSnapshot;
+ unskipVersion():AppUpdateSnapshot;
+ downloadApk():Promise<AppUpdateSnapshot>;
+ cancelDownload():void;
+ installDownloadedApk():Promise<AppUpdateSnapshot>;
+ openInstallPermissionSettings():Promise<boolean>;
+ onForegroundResumed():Promise<void>;
+}
 export interface NativeRuntime {
  readonly decision: Pick<import("../runtime/decision.js").DecisionModels,"snapshot"|"save">;
  readonly uiSessionId:string;
@@ -518,6 +548,8 @@ export interface NativeRuntime {
  readonly plugins:NativePluginController;
  readonly github:NativeGitHubCredentials;
  readonly workItems:NativeWorkItems;
+ readonly updates:NativeAppUpdates;
+ checkAllUpdates(options?:{readonly manual?:boolean}):Promise<{readonly app:AppUpdateSnapshot;readonly pluginError?:PluginFailure}>;
  redactSecrets(text:string):string;
  cancelForeground():Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;
  close():Promise<void>;

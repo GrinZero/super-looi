@@ -31,6 +31,12 @@ import {
 import { createWorkItemsFacade, type WorkItemsFacade } from "./work-items-facade.js";
 import { DecisionModels } from "./decision.js";
 import { extractPluginFailure } from "./plugins/errors.js";
+import { HOST_PLUGIN_API_VERSION, type PluginFailure } from "./plugins/shared-types.js";
+import {
+  AppUpdateController,
+  fetchGitHubReleases,
+  type AppUpdateSnapshot,
+} from "./updates/index.js";
 import type { Vault } from "./vault.js";
 import { directVoiceToolName } from "./voice-tool-history.js";
 
@@ -64,6 +70,7 @@ export class MobileRuntime {
   readonly management: MobileManagementFacade;
   readonly decision: DecisionModels;
   readonly github: GitHubCredentials;
+  readonly updates: AppUpdateController;
   private readonly workItemStore: WorkItemStore;
   readonly workItems: WorkItemsFacade;
   private closed = false;
@@ -298,10 +305,75 @@ export class MobileRuntime {
         isClosed: () => this.closed,
         redactSecrets: (text) => this.redactSecrets(text),
       });
+
+      const envVersion = (process.env.LOOI_APP_VERSION ?? "").trim() || "0.2.0";
+      const parsedBuild = Number(process.env.LOOI_APP_BUILD ?? "1");
+      this.updates = new AppUpdateController({
+        database: this.database,
+        buildInfo: {
+          version: envVersion,
+          build: Number.isInteger(parsedBuild) && parsedBuild >= 1 ? parsedBuild : 1,
+          hostPluginApiVersion: HOST_PLUGIN_API_VERSION,
+        },
+      });
     } catch (error) {
       this.storage.close();
       throw error;
     }
+  }
+
+  /**
+   * Performs a single shared GitHub Releases query for both App self-updates and
+   * production plugin catalog updates, avoiding duplicate API hits on startup.
+   */
+  async checkAllUpdates(options?: {
+    readonly manual?: boolean;
+  }): Promise<{ readonly app: AppUpdateSnapshot; readonly pluginError?: PluginFailure }> {
+    const manual = options?.manual === true;
+    if (this.closed) {
+      return { app: this.updates.snapshot() };
+    }
+    const needAppCheck = manual || !this.updates.isCheckFresh();
+    const needPluginCatalogCheck =
+      !this.plugins.watchesDevelopmentPackages &&
+      (manual || !this.plugins.isCatalogFresh() || needAppCheck);
+
+    let preloadedReleases;
+    if (needAppCheck || needPluginCatalogCheck) {
+      try {
+        preloadedReleases = await fetchGitHubReleases();
+      } catch (error) {
+        const failure = extractPluginFailure(
+          error,
+          "update.releases.fetch",
+          "ERR_RELEASES_FETCH",
+        );
+        const app = this.updates.recordCheckFailure(failure, manual);
+        return { app, pluginError: failure };
+      }
+    }
+
+    const app = await this.updates.checkForUpdate({
+      manual,
+      ...(preloadedReleases ? { preloadedReleases } : {}),
+    });
+
+    let pluginError: PluginFailure | undefined;
+    if (!this.plugins.watchesDevelopmentPackages && needPluginCatalogCheck) {
+      try {
+        await this.plugins.refreshCatalog({
+          manual,
+          ...(preloadedReleases ? { preloadedReleases } : {}),
+        });
+      } catch (error) {
+        pluginError = extractPluginFailure(
+          error,
+          "plugin.catalog",
+          "ERR_PLUGIN_CATALOG",
+        );
+      }
+    }
+    return { app, ...(pluginError ? { pluginError } : {}) };
   }
 
   private assertOpen(): void {
@@ -369,6 +441,7 @@ export class MobileRuntime {
   async close(): Promise<void> {
     if (this.closing) return this.closing;
     this.closed = true;
+    this.updates.close();
     this.agent.models.cancelOAuth();
     this.plugins.deactivateBrokers();
     this.home.close();

@@ -28,7 +28,12 @@ import {
   createSystemCalendarCapability,
   type NativeSystemCalendarHost,
 } from "../system-calendar.js";
-import type { NativeSystemCalendarPort } from "./shared-types.js";
+import type {
+  PluginBatchUpdateFailure,
+  PluginBatchUpdateResult,
+  NativeSystemCalendarPort,
+} from "./shared-types.js";
+import type { GitHubReleaseRecord } from "../updates/types.js";
 import type { DualLoopAiBusBridge } from "./ai-bus.js";
 import type {
   EffectScope,
@@ -72,6 +77,7 @@ export class PluginController {
   constructor(
     private readonly options: {
       database: DatabaseSync;
+      packagesDirectory?: string;
       preparePluginUi?: PluginUiLoader;
       developmentPackages?: DevelopmentPackages;
       vault?: Vault;
@@ -98,7 +104,7 @@ export class PluginController {
     },
   ) {
     this.distribution = new PluginDistribution(options.database,
-      { tracer: options.tracer, traceContext: options.traceContext }, options.preparePluginUi, undefined, options.developmentPackages);
+      { tracer: options.tracer, traceContext: options.traceContext }, options.preparePluginUi, options.packagesDirectory, options.developmentPackages);
     this.host = new PluginHost(
       options.database,
       [visionPersonTrackerDefinition()],
@@ -190,10 +196,23 @@ export class PluginController {
 
   get watchesDevelopmentPackages() { return Boolean(this.options.developmentPackages); }
 
+  lastCatalogCheckedAt(): string | undefined {
+    return this.distribution.lastCheckedAt();
+  }
+
+  isCatalogFresh(throttleMs?: number): boolean {
+    return this.distribution.isCatalogFresh(throttleMs);
+  }
+
   private refreshing?: Promise<void>;
-  refreshCatalog() {
-    if (!this.watchesDevelopmentPackages) return this.distribution.refresh(this.options.isClosed);
-    this.refreshing ??= this.distribution.refresh(this.options.isClosed).then(() => {
+  refreshCatalog(options?: {
+    readonly manual?: boolean;
+    readonly preloadedReleases?: readonly GitHubReleaseRecord[];
+  }) {
+    if (!this.watchesDevelopmentPackages) {
+      return this.distribution.refresh(this.options.isClosed, options);
+    }
+    this.refreshing ??= this.distribution.refresh(this.options.isClosed, options).then(() => {
       const update = async () => {
         if (this.options.isClosed()) return;
         const failures = [...this.distribution.developmentBuildErrors];
@@ -245,7 +264,7 @@ export class PluginController {
     } });
   }
 
-  changePackage(id: string, operation: "install" | "uninstall", action: UserActionRef) {
+  changePackage(id: string, operation: "install" | "update" | "uninstall", action: UserActionRef) {
     this.options.assertUiAction(action);
     const run = async () => {
       if (this.options.isClosed()) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
@@ -264,6 +283,47 @@ export class PluginController {
         if (!this.options.isClosed()) this.distribution.prune();
       }
     };
+    const result = this.packageQueue.then(run, run);
+    this.packageQueue = result.catch(() => {});
+    return result;
+  }
+
+  async updateAllPackages(action: UserActionRef): Promise<PluginBatchUpdateResult> {
+    this.options.assertUiAction(action);
+    const candidates = this.snapshots()
+      .filter((plugin) => plugin.installed !== false && !plugin.manifest?.builtinCore && plugin.update?.status === "update_available")
+      .map((plugin) => plugin.id);
+    const updated: string[] = [];
+    const failed: PluginBatchUpdateFailure[] = [];
+
+    const run = async () => {
+      for (const id of candidates) {
+        if (this.options.isClosed()) {
+          failed.push({
+            pluginId: id,
+            failure: {
+              stage: "plugin.update",
+              code: "ERR_RUNTIME_CLOSED",
+              reason: "Runtime closed during batch plugin update",
+            },
+          });
+          continue;
+        }
+        try {
+          await this.loadPackage(id);
+          updated.push(id);
+        } catch (error) {
+          failed.push({
+            pluginId: id,
+            failure: extractPluginFailure(error, "plugin.update", "ERR_PLUGIN_UPDATE"),
+          });
+        } finally {
+          if (!this.options.isClosed()) this.distribution.prune();
+        }
+      }
+      return { updated, failed };
+    };
+
     const result = this.packageQueue.then(run, run);
     this.packageQueue = result.catch(() => {});
     return result;

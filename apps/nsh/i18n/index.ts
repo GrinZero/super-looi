@@ -8,6 +8,7 @@ import { extraEn, extraZh } from "./extra-catalog";
 import { en, zh } from "./catalog";
 import { runtimeEn, runtimeZh } from "./runtime-catalog";
 import { tieredModelsEn, tieredModelsZh } from "./tiered-models-catalog";
+import { updatesEn, updatesZh } from "./updates-catalog";
 
 export type AppLocale = "zh-CN" | "en-US";
 export type LanguagePreference = "system" | AppLocale;
@@ -17,6 +18,7 @@ export type MessageKey =
   | keyof typeof extraZh
   | keyof typeof pluginsZh
   | keyof typeof tieredModelsZh
+  | keyof typeof updatesZh
   | "taskCount";
 
 export function resolveLocale(preference: LanguagePreference, systemLocale: string): AppLocale {
@@ -30,8 +32,8 @@ void engine.init({
   lng: "zh-CN",
   fallbackLng: "zh-CN",
   resources: {
-    "zh-CN": { translation: { ...zh, ...runtimeZh, ...extraZh, ...pluginsZh, ...tieredModelsZh } },
-    "en-US": { translation: { ...en, ...runtimeEn, ...extraEn, ...pluginsEn, ...tieredModelsEn } },
+    "zh-CN": { translation: { ...zh, ...runtimeZh, ...extraZh, ...pluginsZh, ...tieredModelsZh, ...updatesZh } },
+    "en-US": { translation: { ...en, ...runtimeEn, ...extraEn, ...pluginsEn, ...tieredModelsEn, ...updatesEn } },
   },
   interpolation: { escapeValue: false },
 });

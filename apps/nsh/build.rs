@@ -51,6 +51,7 @@ fn main() {
         println!("cargo:rerun-if-changed=native/ios/ScheduleNative.m");
         println!("cargo:rerun-if-changed=native/ios/CalendarNative.m");
         println!("cargo:rerun-if-changed=native/ios/SystemTts.m");
+        println!("cargo:rerun-if-changed=native/ios/AppUpdateNative.m");
         cc::Build::new()
             .file("native/ios/CameraMedia.m")
             .file("native/ios/DeviceCamera.m")
@@ -73,6 +74,11 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("looi_system_tts");
+        cc::Build::new()
+            .file("native/ios/AppUpdateNative.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("looi_app_update_native");
         for framework in [
             "UIKit",
             "AVFoundation",

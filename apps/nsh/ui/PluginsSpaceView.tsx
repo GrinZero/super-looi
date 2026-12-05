@@ -6,6 +6,11 @@ import { PLUGIN_CATEGORIES, type PluginCategory } from "../runtime/plugins/share
 import type { createAppStore } from "../store";
 import { ActionButton } from "./Controls";
 import {
+  PluginCardUpdateMeta,
+  PluginDetailUpdateBanner,
+  PluginsHostUpgradeNotice,
+} from "./PluginUpdateBanner";
+import {
   localizedPluginName,
   localizedPluginSummary,
   PluginDependencyChips,
@@ -136,6 +141,12 @@ function PluginDetailPane(props: {
             <Text class="flex-1 text-destructive text-xs font-mono">{formattedDiagnosticError()}</Text>
           </View>
         </If>
+
+        <PluginDetailUpdateBanner
+          plugin={plugin}
+          store={props.store}
+          busy={() => props.store.pluginBusy() === props.pluginId}
+        />
 
         <ErrorBoundary
           fallback={(error, reset) => (
@@ -382,6 +393,12 @@ export function PluginsSpaceView(props: {
                 : { paddingBottom: 8 }
             }
           >
+            <If when={props.store.hostUpgradeRequiredPluginCount() > 0}>
+              <PluginsHostUpgradeNotice
+                count={() => props.store.hostUpgradeRequiredPluginCount()}
+                onGoToAppUpdate={() => props.store.openAppUpdateFromPlugins()}
+              />
+            </If>
             <If
               when={filteredPlugins().length > 0}
               else={
@@ -416,9 +433,7 @@ export function PluginsSpaceView(props: {
                               <Text class="text-foreground text-sm font-bold" style={{ numberOfLines: 1 }}>
                                 {localizedPluginName(item(), locale())}
                               </Text>
-                              <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
-                                v{item().version}
-                              </Text>
+                              <PluginCardUpdateMeta plugin={item()} />
                             </View>
                           </View>
                           <View class="shrink-0">

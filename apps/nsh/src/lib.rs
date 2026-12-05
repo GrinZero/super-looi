@@ -1,5 +1,6 @@
 //! App-owned native capabilities, registered in the fixed NSH host.
 use nsh_core::prelude::*;
+mod app_update;
 #[cfg(target_os = "ios")]
 mod application_lifecycle;
 mod audio;
@@ -18,6 +19,7 @@ mod lan_room;
 mod linux_shell;
 mod login_browser;
 mod schedule_native;
+use app_update::AppUpdateHost;
 use audio::VoiceAudio;
 use ble::LooiBle;
 use calendar_native::CalendarHost;
@@ -61,7 +63,8 @@ fn native(registry: &mut Registry) {
         .class::<device_motion::DeviceMotionHost>()
         .class::<lan_room::LanRoomHost>()
         .class::<ScheduleHost>()
-        .class::<CalendarHost>();
+        .class::<CalendarHost>()
+        .class::<AppUpdateHost>();
 }
 
 #[cfg(target_os = "ios")]

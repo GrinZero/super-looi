@@ -1328,6 +1328,106 @@ export class PluginHost {
     this.services.updateTopology(topology);
   }
 
+  private restorePluginKv(pluginId: string, entries: Record<string, unknown>): void {
+    this.database.prepare("DELETE FROM plugin_kv_storage WHERE plugin_id = ?").run(pluginId);
+    const insertStmt = this.database.prepare(
+      "INSERT INTO plugin_kv_storage (plugin_id, key, value) VALUES (?, ?, ?)",
+    );
+    for (const [key, value] of Object.entries(entries)) {
+      insertStmt.run(pluginId, key, JSON.stringify(value));
+    }
+  }
+
+  private async replaceExistingDefinition(
+    existingEntry: ManagedPluginEntry,
+    definition: PluginDefinition<any, any>,
+    nextTopology: ValidatedTopology,
+    options: { restoring?: boolean; mounted?: () => void },
+  ): Promise<void> {
+    const pluginId = definition.manifest.id;
+    const wasEnabled = existingEntry.enabled;
+    const prevTopology = this.topology;
+    const prevDefinition = existingEntry.definition;
+    const prevSource = existingEntry.source;
+    const prevInstalledVersion = existingEntry.installedVersion;
+    const prevMigrated = existingEntry.migrated;
+    const prevState = structuredClone(existingEntry.state);
+    const prevAuth = existingEntry.auth ? structuredClone(existingEntry.auth) : undefined;
+    const prevLastExecution = existingEntry.lastExecution
+      ? structuredClone(existingEntry.lastExecution)
+      : undefined;
+    const prevLastError = existingEntry.lastError
+      ? structuredClone(existingEntry.lastError)
+      : undefined;
+    const prevKv = existingEntry.storage.entries();
+
+    await this.deactivateInternal(existingEntry, "disabled");
+    try {
+      this.topology = nextTopology;
+      this.services.updateTopology(nextTopology);
+      existingEntry.definition = definition;
+      existingEntry.source = "marketplace";
+      if (!definition.migrate) {
+        existingEntry.installedVersion = definition.manifest.version;
+        existingEntry.migrated = true;
+      } else {
+        existingEntry.migrated =
+          existingEntry.installedVersion === definition.manifest.version;
+      }
+      this.saveInstallationRow(
+        pluginId,
+        wasEnabled,
+        existingEntry.installedVersion,
+        existingEntry.source,
+      );
+      existingEntry.state = structuredClone(
+        (definition.initialState(existingEntry.storage) ?? {}) as Record<string, unknown>,
+      );
+      if (wasEnabled) {
+        existingEntry.enabled = true;
+        await this.activateInternal(existingEntry);
+        if ((existingEntry.lifecycle as PluginLifecycleState) === "failed") {
+          const failure = existingEntry.lastError;
+          throw new PluginKernelError({
+            stage: failure?.stage ?? `plugin.${pluginId}.upgrade`,
+            code: failure?.code ?? "ERR_PLUGIN_UPGRADE_FAILED",
+            pluginId,
+            reason: failure?.reason ?? `Plugin "${pluginId}" failed to start after upgrade`,
+          });
+        }
+      }
+      options.mounted?.();
+      this.publishSnapshot(existingEntry);
+    } catch (error) {
+      await this.deactivateInternal(existingEntry, "disabled").catch(() => {});
+      this.database.exec("SAVEPOINT rollback_plugin_upgrade");
+      try {
+        this.restorePluginKv(pluginId, prevKv);
+        this.saveInstallationRow(pluginId, wasEnabled, prevInstalledVersion, prevSource);
+        this.database.exec("RELEASE rollback_plugin_upgrade");
+      } catch (rollbackErr) {
+        this.database.exec("ROLLBACK TO rollback_plugin_upgrade; RELEASE rollback_plugin_upgrade");
+        void rollbackErr;
+      }
+      this.topology = prevTopology;
+      this.services.updateTopology(prevTopology);
+      existingEntry.definition = prevDefinition;
+      existingEntry.source = prevSource;
+      existingEntry.installedVersion = prevInstalledVersion;
+      existingEntry.migrated = prevMigrated;
+      existingEntry.state = prevState;
+      existingEntry.auth = prevAuth;
+      existingEntry.lastExecution = prevLastExecution;
+      existingEntry.lastError = prevLastError;
+      existingEntry.enabled = wasEnabled;
+      if (wasEnabled) {
+        await this.activateInternal(existingEntry).catch(() => {});
+      }
+      this.publishSnapshot(existingEntry);
+      throw error;
+    }
+  }
+
   async installDefinition(definition: PluginDefinition<any, any>, options: { restoring?: boolean; mounted?: () => void } = {}): Promise<PluginSnapshot<any>> {
     const existingEntry = this.entries.get(definition.manifest.id);
     const nextManifests: PluginManifest[] = [];
@@ -1353,43 +1453,13 @@ export class PluginHost {
           reason: `Built-in core plugin "${definition.manifest.id}" cannot be replaced by a marketplace package`,
         });
       }
-      await this.enqueue(existingEntry, async () => {
-        const wasEnabled = existingEntry.enabled;
-        await this.deactivateInternal(existingEntry, "disabled");
-        this.topology = nextTopology;
-        this.services.updateTopology(nextTopology);
-        existingEntry.definition = definition;
-        existingEntry.source = "marketplace";
-        if (!definition.migrate) {
-          existingEntry.installedVersion = definition.manifest.version;
-          existingEntry.migrated = true;
-          this.saveInstallationRow(
-            definition.manifest.id,
-            wasEnabled,
-            existingEntry.installedVersion,
-            existingEntry.source,
-          );
-        } else {
-          existingEntry.migrated = existingEntry.installedVersion === definition.manifest.version;
-          this.saveInstallationRow(
-            definition.manifest.id,
-            wasEnabled,
-            existingEntry.installedVersion,
-            existingEntry.source,
-          );
-        }
-        existingEntry.state = structuredClone(
-          (definition.initialState(existingEntry.storage) ?? {}) as Record<string, unknown>,
+      try {
+        await this.enqueue(existingEntry, () =>
+          this.replaceExistingDefinition(existingEntry, definition, nextTopology, options),
         );
-        options.mounted?.();
-        if (wasEnabled) {
-          existingEntry.enabled = true;
-          await this.activateInternal(existingEntry);
-        } else {
-          this.publishSnapshot(existingEntry);
-        }
-      });
-      await this.reconcileWaitingPlugins();
+      } finally {
+        await this.reconcileWaitingPlugins().catch(() => {});
+      }
       return this.buildSnapshot(existingEntry);
     }
 
