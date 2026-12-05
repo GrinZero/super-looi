@@ -24,6 +24,7 @@ import {
   PLUGIN_ID_RE,
   validateNshPkgManifest,
 } from "../runtime/plugins/package-loader.js";
+import { PLUGIN_CATALOG_TAG } from "../runtime/plugins/catalog-releases.js";
 import { createPortableSourcePlugin } from "./build-runtime.js";
 import { resolveNsh } from "./resolve-nsh.js";
 
@@ -74,12 +75,6 @@ if (
 ) {
   throw new Error(`Expected a stable optional plugin manifest for ${id}`);
 }
-const tag = `plugin-${id}-v${manifest.version}`;
-if (
-  process.env.GITHUB_REF_TYPE === "tag" &&
-  process.env.GITHUB_REF_NAME !== tag
-)
-  throw new Error(`Expected tag ${tag}`);
 process.env.CARGO_BUILD_RUSTC_WRAPPER ??= "kache";
 const out = resolve(outputDirectory);
 mkdirSync(out, { recursive: true });
@@ -90,7 +85,11 @@ const pkg = join(work, "package");
 const define: Record<string, string> = {};
 try {
   if (id === "codex") {
-    const helper = join(out, "looi-cloud");
+    const isDevelopment = process.argv.includes("--development");
+    const helperName = isDevelopment
+      ? "looi-cloud"
+      : `codex-${manifest.version}-looi-cloud`;
+    const helper = join(out, helperName);
     execFileSync(
       "go",
       ["build", "-trimpath", "-ldflags=-s -w -R 65536", "-o", helper, "."],
@@ -109,9 +108,9 @@ try {
       .update(readFileSync(helper))
       .digest("hex");
     define["process.env.LOOI_CODEX_HELPER_URL"] = JSON.stringify(
-      process.argv.includes("--development")
+      isDevelopment
         ? `file:/workspace/.looi-plugin-tools/${digest}`
-        : `https://github.com/GrinZero/super-looi/releases/download/${tag}/looi-cloud`,
+        : `https://github.com/GrinZero/super-looi/releases/download/${PLUGIN_CATALOG_TAG}/${helperName}`,
     );
     define["process.env.LOOI_CODEX_HELPER_SHA256"] = JSON.stringify(digest);
   }

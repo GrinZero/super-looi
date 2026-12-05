@@ -42,7 +42,7 @@ globalThis.LOOI_ARCH = {
     },
     {
       id: "runtime", x: 280, y: 86, title: "MobileRuntime", symbol: "layers", category: "TypeScript · 本机业务", detail: "agent / updates / home / body / plugins", path: "apps/nsh/runtime/application.ts",
-      description: "MobileRuntime 作为薄组装根协调共享 SQLite/Vault/LangfuseTracer 与领域子门面：AgentRuntime、ScheduleRuntime、HomeController、BodyRuntime、AppUpdateController（共享 GitHub Releases 拉取、App 自更新、跳过版本与 Android APK 流式下载校验）与 PluginController（PluginHost v2 原子升级与 KV/状态回滚、catalog-releases 兼容版本与需升级 App 分级解析）及 GitHub 只读凭据。",
+      description: "MobileRuntime 作为薄组装根协调共享 SQLite/Vault/LangfuseTracer 与领域子门面：AgentRuntime、ScheduleRuntime、HomeController、BodyRuntime、AppUpdateController（独立 GitHub Releases 拉取 App 自更新、跳过版本与 Android APK 流式下载校验）与 PluginController（PluginHost v2 原子升级与 KV/状态回滚、catalog-releases 静态 catalog.json 兼容版本与需升级 App 分级解析）及 GitHub 只读凭据。",
       files: [
         { path: "apps/nsh/runtime/application.ts", entry: "export class MobileRuntime", anchors: [{ label: "组装根入口", match: "export class MobileRuntime" }, { label: "前台急停", match: "async cancelForeground()" }] },
         { path: "apps/nsh/runtime/updates/app-update-controller.ts", entry: "export class AppUpdateController" },

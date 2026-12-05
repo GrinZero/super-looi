@@ -33,7 +33,6 @@ import type {
   PluginBatchUpdateResult,
   NativeSystemCalendarPort,
 } from "./shared-types.js";
-import type { GitHubReleaseRecord } from "../updates/types.js";
 import type { DualLoopAiBusBridge } from "./ai-bus.js";
 import type {
   EffectScope,
@@ -207,7 +206,6 @@ export class PluginController {
   private refreshing?: Promise<void>;
   refreshCatalog(options?: {
     readonly manual?: boolean;
-    readonly preloadedReleases?: readonly GitHubReleaseRecord[];
   }) {
     if (!this.watchesDevelopmentPackages) {
       return this.distribution.refresh(this.options.isClosed, options);

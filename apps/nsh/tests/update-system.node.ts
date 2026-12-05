@@ -14,6 +14,10 @@ import {
   type NativeAppInstallerPort,
 } from "../runtime/updates/index.js";
 import { PluginController } from "../runtime/plugins/controller.js";
+import {
+  PLUGIN_CATALOG_URL,
+  type PluginCatalogDocument,
+} from "../runtime/plugins/catalog-releases.js";
 import { PluginDistribution } from "../runtime/plugins/distribution.js";
 import { PluginHost } from "../runtime/plugins/host.js";
 import { assembleSignedNshPackage } from "../runtime/plugins/package-loader.js";
@@ -98,6 +102,13 @@ test("GitHub Releases filtering separates App vX.Y.Z from plugin-* tags, drafts,
       assets: [],
     },
     {
+      tag_name: "plugins-catalog",
+      draft: false,
+      prerelease: false,
+      body: "Rolling signed plugin catalog",
+      assets: [],
+    },
+    {
       tag_name: "v0.2.0",
       draft: false,
       prerelease: false,
@@ -146,65 +157,68 @@ test("PluginDistribution detects update_available, host_upgrade_required, releas
   const incompatibleFuture = makeManifest({ id: "alpha", version: "2.0.0", minHostApiVersion: HOST_PLUGIN_API_VERSION + 2 });
   const betaIncompatibleOnly = makeManifest({ id: "beta", version: "3.0.0", minHostApiVersion: HOST_PLUGIN_API_VERSION + 1 });
 
-  const manifestsByUrl = new Map<string, PluginManifest>([
-    ["https://example.com/alpha-1.2.0/manifest.json", compatibleNew],
-    ["https://example.com/alpha-2.0.0/manifest.json", incompatibleFuture],
-    ["https://example.com/beta-3.0.0/manifest.json", betaIncompatibleOnly],
-  ]);
-
-  let apiFetchCount = 0;
-  const mockReleases: GitHubReleaseRecord[] = [
-    {
-      tag_name: "plugin-alpha-v1.2.0",
-      body: "- Better sync stability",
-      html_url: "https://github.com/GrinZero/super-looi/releases/tag/plugin-alpha-v1.2.0",
-      published_at: "2026-12-04T00:00:00Z",
-      assets: [
-        { id: 10, name: "manifest.json", browser_download_url: "https://example.com/alpha-1.2.0/manifest.json" },
-        { id: 11, name: "alpha.nshpkg", browser_download_url: "https://example.com/alpha-1.2.0/alpha.nshpkg" },
+  let catalogFetchCount = 0;
+  const mockCatalog: PluginCatalogDocument = {
+    schemaVersion: 1,
+    updatedAt: "2026-12-05T00:00:00Z",
+    plugins: {
+      alpha: [
+        {
+          version: "1.2.0",
+          manifest: compatibleNew,
+          packageAsset: "alpha-1.2.0.nshpkg",
+          packageUrl: "https://example.com/alpha-1.2.0/alpha.nshpkg",
+          sha256: "a".repeat(64),
+          size: 128,
+          publishedAt: "2026-12-04T00:00:00Z",
+          releaseNotes: "• Better sync stability",
+          htmlUrl: "https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog",
+        },
+        {
+          version: "2.0.0",
+          manifest: incompatibleFuture,
+          packageAsset: "alpha-2.0.0.nshpkg",
+          packageUrl: "https://example.com/alpha-2.0.0/alpha.nshpkg",
+          sha256: "b".repeat(64),
+          size: 128,
+          publishedAt: "2026-12-05T00:00:00Z",
+          releaseNotes: "• Major rewrite needing Host v8",
+          htmlUrl: "https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog",
+        },
+      ],
+      beta: [
+        {
+          version: "3.0.0",
+          manifest: betaIncompatibleOnly,
+          packageAsset: "beta-3.0.0.nshpkg",
+          packageUrl: "https://example.com/beta-3.0.0/beta.nshpkg",
+          sha256: "c".repeat(64),
+          size: 128,
+          publishedAt: "2026-12-05T00:00:00Z",
+          releaseNotes: "• Needs newer Host",
+          htmlUrl: "https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog",
+        },
       ],
     },
-    {
-      tag_name: "plugin-alpha-v2.0.0",
-      body: "- Major rewrite needing Host v8",
-      html_url: "https://github.com/GrinZero/super-looi/releases/tag/plugin-alpha-v2.0.0",
-      assets: [
-        { id: 12, name: "manifest.json", browser_download_url: "https://example.com/alpha-2.0.0/manifest.json" },
-        { id: 13, name: "alpha.nshpkg", browser_download_url: "https://example.com/alpha-2.0.0/alpha.nshpkg" },
-      ],
-    },
-    {
-      tag_name: "plugin-beta-v3.0.0",
-      body: "- Needs newer Host",
-      html_url: "https://github.com/GrinZero/super-looi/releases/tag/plugin-beta-v3.0.0",
-      assets: [
-        { id: 14, name: "manifest.json", browser_download_url: "https://example.com/beta-3.0.0/manifest.json" },
-        { id: 15, name: "beta.nshpkg", browser_download_url: "https://example.com/beta-3.0.0/beta.nshpkg" },
-      ],
-    },
-  ];
+  };
 
   t.mock.method(globalThis, "fetch", async (url: string) => {
-    if (url.includes("api.github.com")) {
-      apiFetchCount += 1;
-      return Response.json(mockReleases);
-    }
-    const manifest = manifestsByUrl.get(url);
-    assert.ok(manifest, `unexpected manifest url: ${url}`);
-    return Response.json(manifest);
+    assert.equal(url, PLUGIN_CATALOG_URL);
+    catalogFetchCount += 1;
+    return Response.json(mockCatalog);
   });
 
   const dist = new PluginDistribution(db, {}, undefined, dir);
   await dist.refresh(() => false, { manual: false });
-  assert.equal(apiFetchCount, 1);
+  assert.equal(catalogFetchCount, 1);
 
   // Silent refresh within throttle window skips redundant network fetch
   await dist.refresh(() => false, { manual: false });
-  assert.equal(apiFetchCount, 1);
+  assert.equal(catalogFetchCount, 1);
 
   // Manual refresh hits network
   await dist.refresh(() => false, { manual: true });
-  assert.equal(apiFetchCount, 2);
+  assert.equal(catalogFetchCount, 2);
 
   const alphaUpdate = dist.updateInfoFor("alpha", "1.0.0");
   assert.equal(alphaUpdate.status, "update_available");
@@ -432,33 +446,45 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
     Reflect.deleteProperty(globalThis, "__nsh_import");
   });
 
+  const shaHex = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
   let releaseSet: "v1" | "v2" = "v1";
   t.mock.method(globalThis, "fetch", async (url: string) => {
-    if (url.includes("api.github.com")) {
-      const ver = releaseSet === "v1" ? "1.0.0" : undefined;
-      return Response.json([
-        {
-          tag_name: `plugin-good-v${ver ?? "1.1.0"}`,
-          body: "Good update",
-          assets: [
-            { id: releaseSet === "v1" ? 1 : 3, name: "manifest.json", browser_download_url: `https://example.com/good/${releaseSet}/manifest.json` },
-            { id: releaseSet === "v1" ? 2 : 4, name: "good.nshpkg", browser_download_url: `https://example.com/good/${releaseSet}/good.nshpkg` },
+    if (url === PLUGIN_CATALOG_URL) {
+      const goodVer = releaseSet === "v1" ? "1.0.0" : "1.1.0";
+      const goodBytes = releaseSet === "v1" ? goodV1Bytes : goodV2Bytes;
+      const brokenVer = releaseSet === "v1" ? "1.0.0" : "1.2.0";
+      const brokenBytes = releaseSet === "v1" ? brokenV1Bytes : brokenV2Bytes;
+      return Response.json({
+        schemaVersion: 1,
+        updatedAt: "2026-12-05T00:00:00Z",
+        plugins: {
+          good: [
+            {
+              version: goodVer,
+              manifest: releaseSet === "v1" ? manifests.good.v1 : manifests.good.v2,
+              packageAsset: `good-${goodVer}.nshpkg`,
+              packageUrl: `https://example.com/good/${releaseSet}/good.nshpkg`,
+              sha256: shaHex(goodBytes),
+              size: goodBytes.byteLength,
+              publishedAt: "2026-12-05T00:00:00Z",
+              releaseNotes: "Good update",
+            },
+          ],
+          broken: [
+            {
+              version: brokenVer,
+              manifest: releaseSet === "v1" ? manifests.broken.v1 : manifests.broken.v2,
+              packageAsset: `broken-${brokenVer}.nshpkg`,
+              packageUrl: `https://example.com/broken/${releaseSet}/broken.nshpkg`,
+              sha256: shaHex(brokenBytes),
+              size: brokenBytes.byteLength,
+              publishedAt: "2026-12-05T00:00:00Z",
+              releaseNotes: "Broken update",
+            },
           ],
         },
-        {
-          tag_name: `plugin-broken-v${ver ?? "1.2.0"}`,
-          body: "Broken update",
-          assets: [
-            { id: releaseSet === "v1" ? 5 : 7, name: "manifest.json", browser_download_url: `https://example.com/broken/${releaseSet}/manifest.json` },
-            { id: releaseSet === "v1" ? 6 : 8, name: "broken.nshpkg", browser_download_url: `https://example.com/broken/${releaseSet}/broken.nshpkg` },
-          ],
-        },
-      ]);
+      } satisfies PluginCatalogDocument);
     }
-    if (url.endsWith("/good/v1/manifest.json")) return Response.json(manifests.good.v1);
-    if (url.endsWith("/good/v2/manifest.json")) return Response.json(manifests.good.v2);
-    if (url.endsWith("/broken/v1/manifest.json")) return Response.json(manifests.broken.v1);
-    if (url.endsWith("/broken/v2/manifest.json")) return Response.json(manifests.broken.v2);
     if (url.endsWith("/good/v1/good.nshpkg")) return new Response(goodV1Bytes);
     if (url.endsWith("/good/v2/good.nshpkg")) return new Response(goodV2Bytes);
     if (url.endsWith("/broken/v1/broken.nshpkg")) return new Response(brokenV1Bytes);
@@ -727,25 +753,19 @@ test("AppUpdateController handles check, skip/supersede, Android APK download/pr
   assert.equal(iosCtrl.snapshot().latest?.htmlUrl, "https://github.com/GrinZero/super-looi/releases/tag/v0.4.0");
 });
 
-test("MobileRuntime.checkAllUpdates fetches GitHub Releases once and propagates failure without duplicate fetches", async (t) => {
+test("MobileRuntime.checkAllUpdates decouples App GitHub API check from static plugin catalog refresh", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "looi-mobile-upd-"));
-  const originalCwd = process.cwd();
-  const homeDir = join(dir, "home");
-  const prevOpen = DatabaseSync;
-  void prevOpen;
   t.after(() => {
-    process.chdir(originalCwd);
     rmSync(dir, { recursive: true, force: true });
   });
 
-  // Test shared release check via AppUpdateController + PluginDistribution directly through MobileRuntime's pattern
-  let fetchCalls = 0;
-  t.mock.method(globalThis, "fetch", async () => {
-    fetchCalls += 1;
-    return new Response("Rate Limited", { status: 429 });
-  });
+  let apiStatus = 429;
+  let catalogStatus = 200;
+  let apiCalls = 0;
+  let catalogCalls = 0;
 
   const db = new DatabaseSync(":memory:");
+  const distribution = new PluginDistribution(db, {}, undefined, join(dir, "pkgs"));
   const updates = new AppUpdateController({
     database: db,
     buildInfo: { version: "0.2.0", build: 1, hostPluginApiVersion: HOST_PLUGIN_API_VERSION },
@@ -756,24 +776,52 @@ test("MobileRuntime.checkAllUpdates fetches GitHub Releases once and propagates 
     db.close();
   });
 
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (String(url).includes("api.github.com")) {
+      apiCalls += 1;
+      if (apiStatus !== 200) return new Response("Rate Limited", { status: apiStatus });
+      return Response.json([]);
+    }
+    if (String(url) === PLUGIN_CATALOG_URL) {
+      catalogCalls += 1;
+      if (catalogStatus !== 200) return new Response("Catalog Unavailable", { status: catalogStatus });
+      return Response.json({
+        schemaVersion: 1,
+        updatedAt: "2026-12-05T00:00:00Z",
+        plugins: {},
+      } satisfies PluginCatalogDocument);
+    }
+    throw new Error(`unexpected fetch url: ${url}`);
+  });
+
   const runtimeLike = Object.create(MobileRuntime.prototype) as MobileRuntime & {
     closed: boolean;
     updates: AppUpdateController;
-    plugins: { watchesDevelopmentPackages: boolean; lastCatalogCheckedAt(): string | undefined; refreshCatalog(o?: any): Promise<void> };
+    plugins: { watchesDevelopmentPackages: boolean; refreshCatalog(o?: any): Promise<void> };
   };
   (runtimeLike as any).closed = false;
   (runtimeLike as any).updates = updates;
   (runtimeLike as any).plugins = {
     watchesDevelopmentPackages: false,
-    lastCatalogCheckedAt: () => undefined,
-    refreshCatalog: async () => {},
+    refreshCatalog: (opts?: { manual?: boolean }) =>
+      distribution.refresh(() => false, opts),
   };
 
-  const result = await MobileRuntime.prototype.checkAllUpdates.call(runtimeLike, { manual: true });
-  assert.equal(fetchCalls, 1);
-  assert.equal(result.app.status, "error");
-  assert.equal(result.app.error?.code, 429);
-  assert.equal(result.pluginError?.code, 429);
-  void homeDir;
-  writeFileSync(join(dir, "marker"), "ok");
+  // App GitHub API 429 does NOT fail static plugin catalog refresh
+  const result1 = await MobileRuntime.prototype.checkAllUpdates.call(runtimeLike, { manual: true });
+  assert.equal(apiCalls, 1);
+  assert.equal(catalogCalls, 1);
+  assert.equal(result1.app.status, "error");
+  assert.equal(result1.app.error?.code, 429);
+  assert.equal(result1.pluginError, undefined);
+
+  // Static plugin catalog 503 does NOT fail App self-update check
+  apiStatus = 200;
+  catalogStatus = 503;
+  const result2 = await MobileRuntime.prototype.checkAllUpdates.call(runtimeLike, { manual: true });
+  assert.equal(apiCalls, 2);
+  assert.equal(catalogCalls, 2);
+  assert.equal(result2.app.status, "up_to_date");
+  assert.equal(result2.pluginError?.stage, "plugin.catalog.fetch");
+  assert.equal(result2.pluginError?.code, 503);
 });

@@ -9,8 +9,6 @@ export const RELEASES_WEB_URL =
 
 export const APP_RELEASE_TAG_RE =
   /^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/;
-export const PLUGIN_RELEASE_TAG_RE =
-  /^plugin-([a-z0-9][a-z0-9-]{1,47})-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/;
 
 export const ANDROID_APK_ASSET_NAME = "Super-LOOI-android-arm64.apk";
 export const IOS_IPA_ASSET_NAME = "Super-LOOI-ios-unsigned.ipa";

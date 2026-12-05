@@ -1,5 +1,5 @@
 import { visionPersonTrackerManifest } from "../../plugins/vision-person-tracker/manifest.js";
-import { validateNshPkgManifest } from "./package-loader.js";
+import { PLUGIN_ID_RE, validateNshPkgManifest } from "./package-loader.js";
 import type { PluginManifest } from "./contracts.js";
 import { PluginKernelError, extractPluginFailure } from "./errors.js";
 import { compareSemVer } from "./semver.js";
@@ -7,17 +7,45 @@ import {
   HOST_PLUGIN_API_VERSION,
   type PluginUpdateInfo,
 } from "./shared-types.js";
-import {
-  PLUGIN_RELEASE_TAG_RE,
-  fetchGitHubReleases,
-  summarizeReleaseNotes,
-} from "../updates/github-releases.js";
-import type { GitHubReleaseRecord } from "../updates/types.js";
+
+export const PLUGIN_CATALOG_TAG = "plugins-catalog";
+export const PLUGIN_CATALOG_ASSET_NAME = "catalog.json";
+export const PLUGIN_CATALOG_URL =
+  `https://github.com/GrinZero/super-looi/releases/download/${PLUGIN_CATALOG_TAG}/${PLUGIN_CATALOG_ASSET_NAME}`;
+export const PLUGIN_CATALOG_RELEASE_HTML_URL =
+  `https://github.com/GrinZero/super-looi/releases/tag/${PLUGIN_CATALOG_TAG}`;
+export const PLUGIN_CATALOG_SCHEMA_VERSION = 1 as const;
+
+export interface PluginCatalogAuxiliaryAsset {
+  readonly name: string;
+  readonly url: string;
+  readonly sha256: string;
+  readonly size: number;
+}
+
+export interface PluginCatalogReleaseRecord {
+  readonly version: string;
+  readonly manifest: PluginManifest;
+  readonly packageAsset: string;
+  readonly packageUrl: string;
+  readonly sha256: string;
+  readonly size: number;
+  readonly publishedAt: string;
+  readonly releaseNotes?: string;
+  readonly htmlUrl?: string;
+  readonly auxiliaryAssets?: readonly PluginCatalogAuxiliaryAsset[];
+}
+
+export interface PluginCatalogDocument {
+  readonly schemaVersion: 1;
+  readonly updatedAt: string;
+  readonly plugins: Readonly<Record<string, readonly PluginCatalogReleaseRecord[]>>;
+}
 
 export interface CatalogEntry {
   manifest: PluginManifest;
   url: string;
-  manifestAsset: number;
+  sha256?: string;
   releaseNotes?: string;
   publishedAt?: string;
   htmlUrl?: string;
@@ -39,6 +67,58 @@ export interface PersistedCatalogPayload {
 }
 
 const RETRYABLE_PACKAGE_HTTP = new Set([408, 429, 500, 502, 503, 504]);
+const STABLE_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function createEmptyPluginCatalog(updatedAt = ""): PluginCatalogDocument {
+  return {
+    schemaVersion: PLUGIN_CATALOG_SCHEMA_VERSION,
+    updatedAt,
+    plugins: {},
+  };
+}
+
+export function parsePluginCatalogDocument(raw: unknown): PluginCatalogDocument {
+  if (!isPlainObject(raw)) {
+    throw new PluginKernelError({
+      stage: "plugin.catalog.parse",
+      code: "ERR_PLUGIN_CATALOG_SCHEMA",
+      reason: "Plugin catalog root must be a JSON object",
+    });
+  }
+  if (raw.schemaVersion !== PLUGIN_CATALOG_SCHEMA_VERSION) {
+    throw new PluginKernelError({
+      stage: "plugin.catalog.parse",
+      code: "ERR_PLUGIN_CATALOG_SCHEMA",
+      reason: `Unsupported plugin catalog schemaVersion: ${String(raw.schemaVersion)}`,
+    });
+  }
+  if (!isPlainObject(raw.plugins)) {
+    throw new PluginKernelError({
+      stage: "plugin.catalog.parse",
+      code: "ERR_PLUGIN_CATALOG_SCHEMA",
+      reason: "Plugin catalog plugins field must be an object",
+    });
+  }
+  for (const [id, records] of Object.entries(raw.plugins)) {
+    if (!Array.isArray(records)) {
+      throw new PluginKernelError({
+        stage: "plugin.catalog.parse",
+        code: "ERR_PLUGIN_CATALOG_SCHEMA",
+        reason: `Plugin catalog entry for "${id}" must be an array`,
+      });
+    }
+  }
+  return {
+    schemaVersion: PLUGIN_CATALOG_SCHEMA_VERSION,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
+    plugins: raw.plugins as Readonly<Record<string, readonly PluginCatalogReleaseRecord[]>>,
+  };
+}
 
 export function parsePersistedCatalog(rawJson: string): PersistedCatalogPayload {
   try {
@@ -56,31 +136,52 @@ export function parsePersistedCatalog(rawJson: string): PersistedCatalogPayload 
   }
 }
 
-async function request(url: string) {
+function toNetworkError(
+  error: unknown,
+  url: string,
+  stage: string,
+  fallbackCode: string,
+): PluginKernelError {
+  if (error instanceof PluginKernelError) return error;
+  const isTimeout =
+    typeof error === "object" &&
+    error !== null &&
+    (error as { name?: unknown }).name === "TimeoutError";
+  const failure = extractPluginFailure(error, stage, fallbackCode);
+  const code = isTimeout
+    ? "ERR_TIMEOUT"
+    : typeof failure.code === "number" && failure.code < 100
+      ? fallbackCode
+      : (failure.code ?? fallbackCode);
+  return new PluginKernelError({
+    stage: failure.stage,
+    code,
+    reason: `${url}: ${failure.reason}`,
+    cause: error,
+  });
+}
+
+async function fetchChecked(
+  url: string,
+  stage: string,
+  fallbackCode: string,
+  timeoutMs: number,
+  accept?: string,
+): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(url, {
-      headers: { "User-Agent": "Super-LOOI" },
-      signal: AbortSignal.timeout(120_000),
+      headers: { "User-Agent": "Super-LOOI", ...(accept ? { Accept: accept } : {}) },
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
-    const failure = extractPluginFailure(
-      error,
-      "plugin.download",
-      "ERR_PLUGIN_FETCH",
-    );
-    throw new PluginKernelError({
-      stage: failure.stage,
-      code: failure.code ?? "ERR_PLUGIN_FETCH",
-      reason: `${url}: ${failure.reason}`,
-      cause: error,
-    });
+    throw toNetworkError(error, url, stage, fallbackCode);
   }
   if (!response.ok) {
     throw new PluginKernelError({
-      stage: "plugin.download",
+      stage,
       code: response.status,
-      reason: url + " " + response.statusText,
+      reason: `${url} ${response.statusText || `HTTP ${response.status}`}`,
     });
   }
   return response;
@@ -89,7 +190,7 @@ async function request(url: string) {
 function isRetryablePackageFailure(error: unknown): boolean {
   if (!(error instanceof PluginKernelError)) return true;
   if (typeof error.code === "number") return RETRYABLE_PACKAGE_HTTP.has(error.code);
-  return error.code === "ERR_PLUGIN_FETCH";
+  return error.code === "ERR_PLUGIN_FETCH" || error.code === "ERR_TIMEOUT";
 }
 
 export async function fetchPackageBytesWithRetry(
@@ -100,121 +201,87 @@ export async function fetchPackageBytesWithRetry(
   const retryDelayMs = Math.max(0, options?.retryDelayMs ?? 600);
   for (let attempt = 1; ; attempt++) {
     try {
-      const response = await request(url);
+      const response = await fetchChecked(url, "plugin.download", "ERR_PLUGIN_FETCH", 120_000);
       return new Uint8Array(await response.arrayBuffer());
-    } catch (error) {
-      if (attempt >= maxAttempts || !isRetryablePackageFailure(error)) {
-        throw error;
-      }
-      if (retryDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs * attempt));
-      }
+    } catch (rawError) {
+      const error = toNetworkError(rawError, url, "plugin.download", "ERR_PLUGIN_FETCH");
+      if (attempt >= maxAttempts || !isRetryablePackageFailure(error)) throw error;
+      if (retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs * attempt));
     }
   }
 }
 
-/** Fetches and validates the latest compatible & host-blocked releases per plugin ID. */
-export async function publishedCatalog(
-  cached: CatalogEntry[],
-  preloadedReleases?: readonly GitHubReleaseRecord[],
-) {
-  const rows = preloadedReleases ?? (await fetchGitHubReleases());
-  const releasesByVersion: {
-    id: string;
-    version: string;
-    manifestAsset: GitHubReleaseRecord["assets"][number];
-    url: string;
-    releaseNotes: string;
-    publishedAt?: string;
-    htmlUrl?: string;
-  }[] = [];
+function releaseMetadata(record: PluginCatalogReleaseRecord) {
+  return {
+    ...(record.releaseNotes ? { releaseNotes: record.releaseNotes } : {}),
+    ...(record.publishedAt ? { publishedAt: record.publishedAt } : {}),
+    ...(record.htmlUrl ? { htmlUrl: record.htmlUrl } : {}),
+  };
+}
 
-  for (const release of rows) {
-    if (release.draft || release.prerelease) continue;
-    const tag = PLUGIN_RELEASE_TAG_RE.exec(release.tag_name);
-    if (!tag || tag[1] === visionPersonTrackerManifest.id) continue;
-    const id = tag[1]!;
-    const manifestAsset = release.assets.find(
-      (asset) => asset.name === "manifest.json",
-    );
-    const archive = release.assets.find(
-      (asset) => asset.name === `${id}.nshpkg`,
-    );
-    if (manifestAsset && archive) {
-      releasesByVersion.push({
-        id,
-        version: tag[2]!,
-        manifestAsset,
-        url: archive.browser_download_url,
-        releaseNotes: summarizeReleaseNotes(release.body),
-        ...(release.published_at ? { publishedAt: release.published_at } : {}),
-        ...(release.html_url ? { htmlUrl: release.html_url } : {}),
-      });
-    }
-  }
-
+/** Selects the highest compatible & host-blocked release per plugin ID from a static catalog document. */
+export function selectCatalogEntries(
+  doc: PluginCatalogDocument,
+  hostApiVersion = HOST_PLUGIN_API_VERSION,
+): {
+  entries: CatalogEntry[];
+  blocked: BlockedReleaseEntry[];
+  errors: string[];
+} {
   const latest = new Map<string, CatalogEntry>();
   const blocked = new Map<string, BlockedReleaseEntry>();
   const errors: string[] = [];
-  releasesByVersion.sort((a, b) => compareSemVer(b.version, a.version));
 
-  for (const {
-    id,
-    version,
-    manifestAsset,
-    url,
-    releaseNotes,
-    publishedAt,
-    htmlUrl,
-  } of releasesByVersion) {
-    if (latest.has(id)) continue;
-    try {
-      const previous = cached.find(
-        (entry) =>
-          entry.manifest.id === id &&
-          entry.manifest.version === version &&
-          entry.manifestAsset === manifestAsset.id,
-      );
-      const raw =
-        previous?.manifest ??
-        (await (await request(manifestAsset.browser_download_url)).json());
-      if (
-        typeof raw?.minHostApiVersion === "number" &&
-        raw.minHostApiVersion > HOST_PLUGIN_API_VERSION
-      ) {
-        if (!blocked.has(id)) {
-          blocked.set(id, {
-            id,
-            version,
-            minHostApiVersion: raw.minHostApiVersion,
-            ...(releaseNotes ? { releaseNotes } : {}),
-            ...(publishedAt ? { publishedAt } : {}),
-            ...(htmlUrl ? { htmlUrl } : {}),
-          });
-        }
+  for (const [id, rawRecords] of Object.entries(doc.plugins)) {
+    if (id === visionPersonTrackerManifest.id) continue;
+    if (!PLUGIN_ID_RE.test(id)) {
+      errors.push(`${id}@invalid [plugin.catalog.parse ERR_PLUGIN_CATALOG_SCHEMA] Invalid plugin id "${id}"`);
+      continue;
+    }
+
+    const validRecords: PluginCatalogReleaseRecord[] = [];
+    for (const record of rawRecords) {
+      if (!isPlainObject(record) || typeof record.version !== "string" || !STABLE_SEMVER_RE.test(record.version)) {
+        const versionLabel = isPlainObject(record) && typeof record.version === "string" ? record.version : "unknown";
+        errors.push(`${id}@${versionLabel} [plugin.catalog.parse ERR_PLUGIN_CATALOG_SCHEMA] Invalid release version "${versionLabel}"`);
         continue;
       }
-      const manifest = validateNshPkgManifest(raw, HOST_PLUGIN_API_VERSION);
-      if (
-        manifest.id !== id ||
-        manifest.version !== version ||
-        manifest.builtinCore
-      ) {
-        throw new Error("Manifest identity differs from release");
+      validRecords.push(record as unknown as PluginCatalogReleaseRecord);
+    }
+
+    validRecords.sort((a, b) => compareSemVer(b.version, a.version));
+
+    for (const record of validRecords) {
+      if (latest.has(id)) break;
+      try {
+        const rawManifest = record.manifest as unknown as Record<string, unknown> | undefined;
+        if (
+          rawManifest &&
+          typeof rawManifest.minHostApiVersion === "number" &&
+          rawManifest.minHostApiVersion > hostApiVersion
+        ) {
+          if (!blocked.has(id)) {
+            blocked.set(id, { id, version: record.version, minHostApiVersion: rawManifest.minHostApiVersion, ...releaseMetadata(record) });
+          }
+          continue;
+        }
+        if (typeof record.sha256 !== "string" || !SHA256_HEX_RE.test(record.sha256)) {
+          throw new PluginKernelError({ stage: "plugin.catalog.parse", code: "ERR_PLUGIN_CATALOG_SCHEMA", pluginId: id, reason: `Invalid sha256 digest for ${id}@${record.version}` });
+        }
+        if (typeof record.packageUrl !== "string" || !/^https?:\/\//.test(record.packageUrl)) {
+          throw new PluginKernelError({ stage: "plugin.catalog.parse", code: "ERR_PLUGIN_CATALOG_SCHEMA", pluginId: id, reason: `Invalid packageUrl for ${id}@${record.version}` });
+        }
+        const manifest = validateNshPkgManifest(record.manifest, hostApiVersion);
+        if (manifest.id !== id || manifest.version !== record.version || manifest.builtinCore) {
+          throw new PluginKernelError({ stage: "plugin.catalog.parse", code: "ERR_PLUGIN_CATALOG_IDENTITY", pluginId: id, reason: "Manifest identity differs from catalog record" });
+        }
+        latest.set(id, { manifest, url: record.packageUrl, sha256: record.sha256, ...releaseMetadata(record) });
+      } catch (error) {
+        const failure = extractPluginFailure(error, "plugin.catalog");
+        errors.push(
+          `${id}@${record.version} [${failure.stage} ${failure.code ?? ""}] ${failure.reason}`,
+        );
       }
-      latest.set(id, {
-        manifest,
-        url,
-        manifestAsset: manifestAsset.id,
-        ...(releaseNotes ? { releaseNotes } : {}),
-        ...(publishedAt ? { publishedAt } : {}),
-        ...(htmlUrl ? { htmlUrl } : {}),
-      });
-    } catch (error) {
-      const failure = extractPluginFailure(error, "plugin.catalog");
-      errors.push(
-        `${id}@${version} [${failure.stage} ${failure.code ?? ""}] ${failure.reason}`,
-      );
     }
   }
 
@@ -223,6 +290,114 @@ export async function publishedCatalog(
     blocked: [...blocked.values()],
     errors,
   };
+}
+
+/** Upserts new releases into the catalog while keeping bounded per-Host-API compatibility history. */
+export function mergePluginCatalog(
+  existing: PluginCatalogDocument,
+  incoming: readonly PluginCatalogReleaseRecord[],
+  options?: { readonly nowIso?: string; readonly keepLatestPerPlugin?: number },
+): { readonly document: PluginCatalogDocument; readonly prunedAssets: string[] } {
+  const keepLatestPerPlugin = Math.max(1, options?.keepLatestPerPlugin ?? 2);
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const byPlugin = new Map<string, PluginCatalogReleaseRecord[]>();
+
+  for (const [id, records] of Object.entries(existing.plugins)) {
+    byPlugin.set(id, records.map((record) => structuredClone(record)));
+  }
+
+  for (const record of incoming) {
+    const id = record.manifest.id;
+    const list = byPlugin.get(id) ?? [];
+    const idx = list.findIndex((item) => item.version === record.version);
+    const cloned = structuredClone(record);
+    if (idx >= 0) {
+      list[idx] = cloned;
+    } else {
+      list.push(cloned);
+    }
+    byPlugin.set(id, list);
+  }
+
+  const nextPlugins: Record<string, PluginCatalogReleaseRecord[]> = {};
+  const retainedAssets = new Set<string>();
+  const droppedAssets = new Set<string>();
+
+  for (const id of [...byPlugin.keys()].sort()) {
+    const sorted = byPlugin
+      .get(id)!
+      .slice()
+      .sort((a, b) => compareSemVer(b.version, a.version));
+    const seenBuckets = new Set<number>();
+    const kept: PluginCatalogReleaseRecord[] = [];
+
+    for (let index = 0; index < sorted.length; index++) {
+      const record = sorted[index]!;
+      const bucket = record.manifest.minHostApiVersion;
+      const isBucketHead = !seenBuckets.has(bucket);
+      seenBuckets.add(bucket);
+      if (index < keepLatestPerPlugin || isBucketHead) {
+        kept.push(record);
+        retainedAssets.add(record.packageAsset);
+        for (const aux of record.auxiliaryAssets ?? []) {
+          retainedAssets.add(aux.name);
+        }
+      } else {
+        droppedAssets.add(record.packageAsset);
+        for (const aux of record.auxiliaryAssets ?? []) {
+          droppedAssets.add(aux.name);
+        }
+      }
+    }
+
+    if (kept.length > 0) {
+      nextPlugins[id] = kept;
+    }
+  }
+
+  const prunedAssets = [...droppedAssets]
+    .filter((asset) => !retainedAssets.has(asset))
+    .sort();
+
+  return {
+    document: {
+      schemaVersion: PLUGIN_CATALOG_SCHEMA_VERSION,
+      updatedAt: nowIso,
+      plugins: nextPlugins,
+    },
+    prunedAssets,
+  };
+}
+
+/** Fetches and validates the published static plugin catalog directly without GitHub API rate limits. */
+export async function fetchPublishedCatalog(options?: {
+  readonly catalogUrl?: string;
+  readonly hostApiVersion?: number;
+  readonly timeoutMs?: number;
+}): Promise<{ entries: CatalogEntry[]; blocked: BlockedReleaseEntry[]; errors: string[] }> {
+  const url = options?.catalogUrl ?? PLUGIN_CATALOG_URL;
+  const response = await fetchChecked(
+    url,
+    "plugin.catalog.fetch",
+    "ERR_PLUGIN_CATALOG_FETCH",
+    options?.timeoutMs ?? 30_000,
+    "application/json",
+  );
+  let raw: unknown;
+  try {
+    raw = await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new PluginKernelError({
+        stage: "plugin.catalog.parse",
+        code: "ERR_PLUGIN_CATALOG_JSON",
+        reason: error.message,
+        cause: error,
+      });
+    }
+    throw toNetworkError(error, url, "plugin.catalog.fetch", "ERR_PLUGIN_CATALOG_FETCH");
+  }
+  return selectCatalogEntries(parsePluginCatalogDocument(raw), options?.hostApiVersion);
 }
 
 export function computePluginUpdateInfo(options: {

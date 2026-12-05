@@ -96,9 +96,9 @@ test("MobileRuntime.checkAllUpdates refreshes stale plugin catalog even while Ap
   await updates.checkForUpdate({ preloadedReleases: [] });
   assert.equal(updates.isCheckFresh(), true);
 
-  let fetchCount = 0;
+  let apiFetchCount = 0;
   t.mock.method(globalThis, "fetch", async () => {
-    fetchCount += 1;
+    apiFetchCount += 1;
     return Response.json([]);
   });
 
@@ -116,7 +116,7 @@ test("MobileRuntime.checkAllUpdates refreshes stale plugin catalog even while Ap
   };
 
   await runtimeLike.checkAllUpdates({ manual: false });
-  assert.equal(fetchCount, 1);
+  assert.equal(apiFetchCount, 0);
   assert.equal(refreshCalled, 1);
 });
 

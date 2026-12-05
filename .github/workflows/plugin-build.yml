@@ -1,64 +1,158 @@
 name: Plugin packages
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/plugin-build.yml'
+      - 'apps/nsh/plugins/**'
+      - 'apps/nsh/native/codex-cloud/**'
+      - 'apps/nsh/scripts/package-plugin.ts'
+      - 'apps/nsh/scripts/release-plugins.ts'
+      - 'apps/nsh/runtime/plugins/catalog-releases.ts'
   workflow_dispatch:
     inputs:
-      plugin:
-        description: Plugin directory ID
+      plugins:
+        description: Plugin selection ('changed', 'all', or comma-separated IDs)
         type: string
+        default: changed
         required: true
-  push:
-    tags: ['plugin-*-v*']
+      dry_run:
+        description: Build, sign, and verify without updating GitHub Release
+        type: boolean
+        default: false
+      force:
+        description: Rebuild even if current manifest version is already published
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  package:
-    runs-on: macos-26
+  publish:
+    name: Plan, build, and publish plugins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    concurrency:
+      group: ${{ inputs.dry_run && format('plugin-dry-run-{0}', github.run_id) || 'plugin-catalog-publish' }}
+      cancel-in-progress: false
     env:
       HUSKY: '0'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           cache: pnpm
-      - name: Select plugin
+      - run: pnpm install --frozen-lockfile
+
+      - name: Fetch current plugin catalog
+        id: catalog
         env:
-          SELECTED: ${{ inputs.plugin }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          id="$SELECTED"
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            id="${GITHUB_REF_NAME#plugin-}"
-            id="${id%-v*}"
+          set -euo pipefail
+          status=0
+          err=$(gh api "repos/$GH_REPO/releases/tags/plugins-catalog" --silent 2>&1) || status=$?
+          if [[ $status -eq 0 ]]; then
+            gh release download plugins-catalog --pattern catalog.json --output "$RUNNER_TEMP/current-catalog.json"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "path=$RUNNER_TEMP/current-catalog.json" >> "$GITHUB_OUTPUT"
+          elif grep -q "HTTP 404" <<< "$err"; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$err" >&2
+            exit "$status"
           fi
-          [[ "$id" =~ ^[a-z0-9][a-z0-9-]{1,47}$ && -f "apps/nsh/plugins/$id/manifest.ts" ]]
-          echo "PLUGIN_ID=$id" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        if: env.PLUGIN_ID == 'codex'
+
+      - name: Plan plugin releases
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PLUGINS: ${{ inputs.plugins }}
+          INPUT_FORCE: ${{ inputs.force }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          CATALOG_EXISTS: ${{ steps.catalog.outputs.exists }}
+          CATALOG_PATH: ${{ steps.catalog.outputs.path }}
+        run: |
+          set -euo pipefail
+          args=(--github-output "$GITHUB_OUTPUT")
+          if [[ "$CATALOG_EXISTS" == "true" ]]; then
+            args+=(--catalog "$CATALOG_PATH")
+          fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            args+=(--plugins "$INPUT_PLUGINS")
+            if [[ "$INPUT_FORCE" == "true" ]]; then
+              args+=(--force)
+            fi
+            if [[ "$INPUT_DRY_RUN" == "true" ]]; then
+              args+=(--dry-run)
+            fi
+          else
+            args+=(--plugins changed)
+          fi
+          pnpm --filter @super-looi/nsh release:plugins plan "${args[@]}"
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: steps.plan.outputs.has_plugins == 'true' && steps.plan.outputs.needs_go == 'true'
         with:
           go-version-file: apps/nsh/native/codex-cloud/go.mod
           cache-dependency-path: apps/nsh/native/codex-cloud/go.sum
-      - name: Install Kache
-        working-directory: ${{ runner.temp }}
+
+      - name: Build workspace dependencies
+        if: steps.plan.outputs.has_plugins == 'true'
+        run: pnpm --filter "@super-looi/nsh^..." run build
+
+      - name: Run targeted plugin tests
+        if: steps.plan.outputs.has_plugins == 'true'
         run: |
-          archive=kache-aarch64-apple-darwin.tar.gz
+          set -euo pipefail
+          for script in ${{ steps.plan.outputs.test_scripts }}; do
+            pnpm --filter @super-looi/nsh run "$script"
+          done
+
+      - name: Cache prebuilt NSH CLI
+        if: steps.plan.outputs.has_plugins == 'true'
+        id: nsh-cli-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/super-looi/nsh-bin
+          key: nsh-cli-linux-x64-${{ hashFiles('apps/nsh/scripts/resolve-nsh.ts') }}
+
+      - name: Build NSH CLI on cache miss
+        if: steps.plan.outputs.has_plugins == 'true' && steps.nsh-cli-cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_BUILD_RUSTC_WRAPPER: kache
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev
+          pushd "$RUNNER_TEMP" >/dev/null
+          archive=kache-x86_64-unknown-linux-musl.tar.gz
           curl -fsSL --retry 3 -O "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/$archive"
-          echo "547c95dc178d02d8db72a0b6217086dfc71d339640b072ccf9eece52a5f621f7  $archive" | shasum -a 256 --check
-          mkdir kache-bin
+          echo "6dc5feb2fdcc982538869bc0d0f63ad0da2c8f1a2c22649e7707ff4eb4dbaab7  $archive" | shasum -a 256 --check
+          mkdir -p kache-bin
           tar -xzf "$archive" -C kache-bin kache kache-engine
-          echo "$RUNNER_TEMP/kache-bin" >> "$GITHUB_PATH"
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter "@super-looi/nsh^..." run build
-      - name: Test selected plugin
-        run: |
-          pnpm --filter @super-looi/nsh test:plugin-host
-          pnpm --filter @super-looi/nsh run --if-present "test:$PLUGIN_ID"
+          export PATH="$RUNNER_TEMP/kache-bin:$PATH"
+          popd >/dev/null
+          node --import tsx -e 'import { copyFileSync, chmodSync, mkdirSync } from "node:fs"; import { resolve } from "node:path"; import { homedir } from "node:os"; import { resolveNsh } from "./apps/nsh/scripts/resolve-nsh.ts"; const built = resolveNsh(); const dir = resolve(homedir(), ".cache/super-looi/nsh-bin"); mkdirSync(dir, { recursive: true }); const dst = resolve(dir, "nsh"); copyFileSync(built, dst); chmodSync(dst, 0o755);'
+          test -x "$HOME/.cache/super-looi/nsh-bin/nsh"
+
+      - name: Export NSH CLI path
+        if: steps.plan.outputs.has_plugins == 'true'
+        run: echo "NSH_CLI_PATH=$HOME/.cache/super-looi/nsh-bin/nsh" >> "$GITHUB_ENV"
+
       - name: Prepare release certificate
+        if: steps.plan.outputs.has_plugins == 'true'
         env:
           RELEASE_SECRET: ${{ secrets.LOOI_PLUGIN_RELEASE_KEY }}
           CERTIFICATE: ${{ vars.LOOI_PLUGIN_RELEASE_CERT }}
@@ -69,27 +163,74 @@ jobs:
           printf '%s' "$RELEASE_SECRET" > "$RUNNER_TEMP/release.secret"
           printf '%s' "$CERTIFICATE" > "$RUNNER_TEMP/release.cert"
           printf '%s' "$TRUST_ROOT" > "$RUNNER_TEMP/root.pub"
-      - name: Build and verify plugin
+
+      - name: Build, sign, and verify selected plugins
+        if: steps.plan.outputs.has_plugins == 'true'
+        env:
+          PLUGIN_IDS: ${{ steps.plan.outputs.plugin_ids }}
+          CATALOG_EXISTS: ${{ steps.catalog.outputs.exists }}
+          CATALOG_PATH: ${{ steps.catalog.outputs.path }}
+          LOOI_GMAIL_OAUTH_CLIENT_ID: ${{ vars.LOOI_GMAIL_OAUTH_CLIENT_ID }}
+          LOOI_GMAIL_OAUTH_CLIENT_SECRET: ${{ secrets.LOOI_GMAIL_OAUTH_CLIENT_SECRET }}
+          LOOI_GITHUB_OAUTH_CLIENT_ID: ${{ vars.LOOI_GITHUB_OAUTH_CLIENT_ID }}
         run: |
-          pnpm --filter @super-looi/nsh package:plugin "$PLUGIN_ID" "$RUNNER_TEMP/plugin" "$RUNNER_TEMP/release.secret" "$RUNNER_TEMP/release.cert" "$RUNNER_TEMP/root.pub"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+          set -euo pipefail
+          notes=$(git log -1 --pretty=%s)
+          args=(
+            --plugins "$PLUGIN_IDS"
+            --out "$RUNNER_TEMP/stage"
+            --key "$RUNNER_TEMP/release.secret"
+            --cert "$RUNNER_TEMP/release.cert"
+            --root "$RUNNER_TEMP/root.pub"
+            --commit-sha "$GITHUB_SHA"
+            --release-notes "$notes"
+          )
+          if [[ "$CATALOG_EXISTS" == "true" ]]; then
+            args+=(--catalog "$CATALOG_PATH")
+          fi
+          pnpm --filter @super-looi/nsh release:plugins build "${args[@]}"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: steps.plan.outputs.has_plugins == 'true'
         with:
-          name: plugin-package
-          path: ${{ runner.temp }}/plugin/
+          name: plugin-catalog-stage
+          path: ${{ runner.temp }}/stage/assets/
           if-no-files-found: error
-  release:
-    if: github.event_name == 'push'
-    needs: package
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: plugin-package
-          path: package
-      - name: Publish plugin version
+          retention-days: 7
+
+      - name: Publish to plugins-catalog release
+        if: steps.plan.outputs.has_plugins == 'true' && inputs.dry_run != true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" package/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --latest=false
+          CATALOG_EXISTS: ${{ steps.catalog.outputs.exists }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          if [[ "$CATALOG_EXISTS" != "true" ]]; then
+            gh release create plugins-catalog "$RUNNER_TEMP"/stage/assets/* \
+              --target "$GITHUB_SHA" \
+              --title "Plugin Catalog" \
+              --notes "Rolling signed plugin catalog and versioned .nshpkg packages." \
+              --latest=false
+          else
+            pkg_assets=()
+            for file in "$RUNNER_TEMP"/stage/assets/*; do
+              if [[ "$(basename "$file")" != "catalog.json" ]]; then
+                pkg_assets+=("$file")
+              fi
+            done
+            if (( ${#pkg_assets[@]} > 0 )); then
+              gh release upload plugins-catalog "${pkg_assets[@]}" --clobber
+            fi
+            gh release upload plugins-catalog "$RUNNER_TEMP/stage/assets/catalog.json" --clobber
+            while IFS= read -r asset; do
+              [[ -z "$asset" ]] && continue
+              status=0
+              err=$(gh release delete-asset plugins-catalog "$asset" --yes 2>&1) || status=$?
+              if [[ $status -ne 0 ]] && ! grep -q "HTTP 404" <<< "$err"; then
+                echo "$err" >&2
+                exit "$status"
+              fi
+            done < <(jq -r '.[]' "$RUNNER_TEMP/stage/pruned-assets.json")
+          fi

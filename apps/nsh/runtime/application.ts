@@ -34,7 +34,6 @@ import { extractPluginFailure } from "./plugins/errors.js";
 import { HOST_PLUGIN_API_VERSION, type PluginFailure } from "./plugins/shared-types.js";
 import {
   AppUpdateController,
-  fetchGitHubReleases,
   type AppUpdateSnapshot,
 } from "./updates/index.js";
 import type { Vault } from "./vault.js";
@@ -323,8 +322,9 @@ export class MobileRuntime {
   }
 
   /**
-   * Performs a single shared GitHub Releases query for both App self-updates and
-   * production plugin catalog updates, avoiding duplicate API hits on startup.
+   * Refreshes App self-updates (GitHub Releases API) and production plugin catalog
+   * (static catalog.json) concurrently and independently so API rate limits on one do
+   * not block the other.
    */
   async checkAllUpdates(options?: {
     readonly manual?: boolean;
@@ -333,46 +333,17 @@ export class MobileRuntime {
     if (this.closed) {
       return { app: this.updates.snapshot() };
     }
-    const needAppCheck = manual || !this.updates.isCheckFresh();
-    const needPluginCatalogCheck =
-      !this.plugins.watchesDevelopmentPackages &&
-      (manual || !this.plugins.isCatalogFresh() || needAppCheck);
 
-    let preloadedReleases;
-    if (needAppCheck || needPluginCatalogCheck) {
-      try {
-        preloadedReleases = await fetchGitHubReleases();
-      } catch (error) {
-        const failure = extractPluginFailure(
-          error,
-          "update.releases.fetch",
-          "ERR_RELEASES_FETCH",
-        );
-        const app = this.updates.recordCheckFailure(failure, manual);
-        return { app, pluginError: failure };
-      }
-    }
+    const appPromise = this.updates.checkForUpdate({ manual });
+    const pluginPromise = !this.plugins.watchesDevelopmentPackages
+      ? this.plugins.refreshCatalog({ manual }).then(
+          () => undefined,
+          (error) =>
+            extractPluginFailure(error, "plugin.catalog", "ERR_PLUGIN_CATALOG"),
+        )
+      : Promise.resolve(undefined);
 
-    const app = await this.updates.checkForUpdate({
-      manual,
-      ...(preloadedReleases ? { preloadedReleases } : {}),
-    });
-
-    let pluginError: PluginFailure | undefined;
-    if (!this.plugins.watchesDevelopmentPackages && needPluginCatalogCheck) {
-      try {
-        await this.plugins.refreshCatalog({
-          manual,
-          ...(preloadedReleases ? { preloadedReleases } : {}),
-        });
-      } catch (error) {
-        pluginError = extractPluginFailure(
-          error,
-          "plugin.catalog",
-          "ERR_PLUGIN_CATALOG",
-        );
-      }
-    }
+    const [app, pluginError] = await Promise.all([appPromise, pluginPromise]);
     return { app, ...(pluginError ? { pluginError } : {}) };
   }
 

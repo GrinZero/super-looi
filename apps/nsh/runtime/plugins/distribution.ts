@@ -21,13 +21,12 @@ import {
 import {
   computePluginUpdateInfo,
   fetchPackageBytesWithRetry,
+  fetchPublishedCatalog,
   parsePersistedCatalog,
-  publishedCatalog,
   type BlockedReleaseEntry,
   type CatalogEntry,
   type PersistedCatalogPayload,
 } from "./catalog-releases.js";
-import type { GitHubReleaseRecord } from "../updates/types.js";
 
 export const runtimeModules: Record<string, unknown> = {
   "node:fs": fs,
@@ -128,6 +127,7 @@ export class PluginDistribution {
 
   isCatalogFresh(throttleMs = DEFAULT_CATALOG_THROTTLE_MS): boolean {
     if (!this.checkedAt || throttleMs <= 0) return false;
+    if (this.entries.some((entry) => !entry.sha256)) return false;
     const ms = Date.parse(this.checkedAt);
     return Number.isFinite(ms) && Date.now() - ms < throttleMs;
   }
@@ -136,7 +136,6 @@ export class PluginDistribution {
     isClosed: () => boolean,
     options?: {
       readonly manual?: boolean;
-      readonly preloadedReleases?: readonly GitHubReleaseRecord[];
       readonly throttleMs?: number;
     },
   ) {
@@ -149,12 +148,11 @@ export class PluginDistribution {
     }
     if (
       options?.manual === false &&
-      !options?.preloadedReleases &&
       this.isCatalogFresh(options?.throttleMs ?? DEFAULT_CATALOG_THROTTLE_MS)
     ) {
       return Promise.resolve();
     }
-    this.refreshing ??= publishedCatalog(this.entries, options?.preloadedReleases)
+    this.refreshing ??= fetchPublishedCatalog()
       .then(({ entries, blocked, errors }) => {
         if (isClosed()) return;
         const checkedAt = new Date().toISOString();
@@ -251,10 +249,18 @@ export class PluginDistribution {
     }
     const {
       url,
+      sha256: expectedSha256,
       manifest: { version },
     } = entry;
     const bytes = await fetchPackageBytesWithRetry(url, options);
     const digest = crypto.createHash("sha256").update(bytes).digest("hex");
+    if (expectedSha256 && digest !== expectedSha256) {
+      throw new PluginKernelError({
+        stage: "plugin.download.integrity",
+        code: "ERR_PLUGIN_DIGEST_MISMATCH",
+        reason: `Package digest mismatch for ${id}@${version}: expected ${expectedSha256}, got ${digest}`,
+      });
+    }
     const file = path.join(this.directory, digest + ".nshpkg");
     const temporary = file + ".part";
     try {
