@@ -299,6 +299,7 @@ export function ModelTiersPanel(props: {
             <SelectField
               testID={`select-tier-model-${tier}`}
               accessibilityLabel={t("tierSelectModel")}
+              presentation="sheet"
               compact={true}
               items={selectItems}
               value={selectedValue}
@@ -360,6 +361,7 @@ export function ModelTiersPanel(props: {
             <SelectField
               testID={`add-fallback-${tier}`}
               accessibilityLabel={t("tierFallbackAddCandidate")}
+              presentation="sheet"
               label={t("tierFallbackAddCandidate")}
               compact={true}
               items={candidateItems}
