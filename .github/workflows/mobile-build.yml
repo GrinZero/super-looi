@@ -2,17 +2,7 @@ name: Mobile builds
 
 on:
   push:
-    branches: [main]
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
-    paths:
-      - '.github/workflows/mobile-build.yml'
-      - '.cargo/**'
-      - 'apps/nsh/**'
-      - 'packages/**'
-      - 'assets/**'
-      - 'package.json'
-      - 'pnpm-*.yaml'
-      - 'tsconfig*.json'
   workflow_dispatch:
 
 permissions:
