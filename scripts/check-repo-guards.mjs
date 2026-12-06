@@ -253,6 +253,16 @@ async function checkPluginManifestBoundary(errors) {
         `[plugin-boundary] apps/nsh/plugins/${dir}/manifest.ts id="${manifest.id}" does not match directory "${dir}"`,
       );
     }
+    for (const field of ["name", "summary"]) {
+      for (const locale of ["zh-CN", "en-US"]) {
+        const value = manifest[field]?.[locale];
+        if (typeof value !== "string" || value.trim().length === 0) {
+          errors.push(
+            `[plugin-boundary] apps/nsh/plugins/${dir}/manifest.ts missing non-empty ${field}["${locale}"]`,
+          );
+        }
+      }
+    }
     if (manifest.builtinCore === true) {
       builtinCorePlugins.push(dir);
     } else {

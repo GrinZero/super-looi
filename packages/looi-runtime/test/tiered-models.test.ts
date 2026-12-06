@@ -211,6 +211,36 @@ test("2. executeWithExplicitFallback enforces explicit-only fallback, optional e
     redactSensitiveErrorReason("Failed with sk-mysecretkey12345"),
     "Failed with [redacted]",
   );
+
+  // Empty code strings, malformed stages, and wrapped cause.code preserve accurate diagnostics
+  await assert.rejects(
+    () =>
+      executeWithExplicitFallback(noFallbackPlan, async () => {
+        throw Object.assign(new Error("Gateway overloaded Bearer sk-hidden-key-777"), {
+          stage: "not_a_real_stage",
+          code: "   ",
+          statusCode: 503,
+        });
+      }),
+    (err: unknown) =>
+      err instanceof TierResolutionError &&
+      err.stage === "model_execution" &&
+      err.code === "HTTP_503" &&
+      !err.reason.includes("sk-hidden-key-777"),
+  );
+
+  await assert.rejects(
+    () =>
+      executeWithExplicitFallback(noFallbackPlan, async () => {
+        throw new TypeError("fetch failed", {
+          cause: { code: "ECONNRESET" },
+        });
+      }),
+    (err: unknown) =>
+      err instanceof TierResolutionError &&
+      err.stage === "model_execution" &&
+      err.code === "ECONNRESET",
+  );
 });
 
 test("3. End-to-end PiAgentExecutor runs main, isolated delegate_subtask (subagent tier), and small tool-selector with per-tier usage", async () => {

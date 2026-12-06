@@ -342,6 +342,22 @@ function isAbortLikeError(error: unknown, signal?: AbortSignal): boolean {
   return name === "AbortError";
 }
 
+const VALID_STAGES = new Set<TierFailureStage>([
+  "model_resolution",
+  "provider_unavailable",
+  "provider_auth",
+  "billing_isolation",
+  "model_execution",
+]);
+const nonEmptyCode = (v: unknown): string | undefined =>
+  typeof v === "string" && v.trim() ? v.trim() : undefined;
+const validStage = (v: unknown): TierFailureStage | undefined =>
+  typeof v === "string" && VALID_STAGES.has(v as TierFailureStage)
+    ? (v as TierFailureStage)
+    : undefined;
+const positiveStatus = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+
 function normalizeExecutionErrorDetail(
   error: unknown,
   candidate: ResolvedModelCandidate,
@@ -362,33 +378,18 @@ function normalizeExecutionErrorDetail(
   }
 
   const extracted = extractErrorDetail?.(error, candidate);
-  const rawObject =
-    error && typeof error === "object"
-      ? (error as {
-          stage?: unknown;
-          code?: unknown;
-          statusCode?: unknown;
-          status?: unknown;
-          message?: unknown;
-        })
+  const rawObject = error && typeof error === "object" ? (error as Record<string, unknown>) : undefined;
+  const causeCode =
+    rawObject?.cause && typeof rawObject.cause === "object"
+      ? nonEmptyCode((rawObject.cause as { code?: unknown }).code)
       : undefined;
-
-  const stage: TierFailureStage =
-    (extracted?.stage as TierFailureStage | undefined) ??
-    (typeof rawObject?.stage === "string"
-      ? (rawObject.stage as TierFailureStage)
-      : "model_execution");
-
+  const stage = validStage(extracted?.stage) ?? validStage(rawObject?.stage) ?? "model_execution";
+  const httpStatus = positiveStatus(rawObject?.statusCode) ?? positiveStatus(rawObject?.status);
   const inferredCode =
-    extracted?.code ??
-    (typeof rawObject?.code === "string"
-      ? rawObject.code
-      : typeof rawObject?.statusCode === "number"
-        ? `HTTP_${rawObject.statusCode}`
-        : typeof rawObject?.status === "number"
-          ? `HTTP_${rawObject.status}`
-          : "PROVIDER_ERROR");
-
+    nonEmptyCode(extracted?.code) ??
+    nonEmptyCode(rawObject?.code) ??
+    causeCode ??
+    (httpStatus !== undefined ? `HTTP_${httpStatus}` : "PROVIDER_ERROR");
   const rawMessage =
     extracted?.reason ??
     (error instanceof Error
@@ -400,7 +401,7 @@ function normalizeExecutionErrorDetail(
   return {
     detail: {
       stage,
-      code: String(inferredCode),
+      code: inferredCode,
       reason: redactSensitiveErrorReason(rawMessage),
       providerId: extracted?.providerId ?? candidate.providerId,
       modelId: extracted?.modelId ?? candidate.modelId,
