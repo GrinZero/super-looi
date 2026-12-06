@@ -3,13 +3,13 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 
-export const revision = "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359";
+export const revision = "98b97b1cca7ee1a316e22747458d11c112b44c47";
 export function resolveNsh(config: Record<string, string> = {}): string {
   const valid = (binary: string) => {
     const result = spawnSync(binary, ["--version"], { encoding: "utf8" });
     return (
       result.status === 0 &&
-      result.stdout.includes("nsh 0.7.0") &&
+      result.stdout.includes("nsh 0.8.1") &&
       result.stdout.includes(revision.slice(0, 7))
     );
   };

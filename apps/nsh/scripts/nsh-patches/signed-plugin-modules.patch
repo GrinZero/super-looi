@@ -1,6 +1,25 @@
+diff --git a/crates/nsh-cli/src/rust_app.rs b/crates/nsh-cli/src/rust_app.rs
+index aa6adf3..0136913 100644
+--- a/crates/nsh-cli/src/rust_app.rs
++++ b/crates/nsh-cli/src/rust_app.rs
+@@ -742,7 +742,11 @@ impl Nsh {
+     /// resolution alone, for tests that use fixture checkouts). Mixed
+     /// sources stop the command before a build fails on two `nsh-core`s.
+     fn of(crates: &[AppCrate]) -> anyhow::Result<Nsh> {
+-        Self::of_with(crates, env!("NSH_GIT_SHA_FULL"))
++        let mut nsh = Self::of_with(crates, env!("NSH_GIT_SHA_FULL"))?;
++        if let Nsh::Git { checkout, .. } = &mut nsh {
++            *checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?;
++        }
++        Ok(nsh)
+     }
+ 
+     /// [`Nsh::of`] with the revision this `nsh` was built from, for tests.
+diff --git a/crates/nsh-engine/src/lib.rs b/crates/nsh-engine/src/lib.rs
+index 33f804e..3b19072 100644
 --- a/crates/nsh-engine/src/lib.rs
 +++ b/crates/nsh-engine/src/lib.rs
-@@ -2494,7 +2494,8 @@
+@@ -2613,7 +2613,8 @@ impl<M: TextEngine + 'static> Driver<M> {
              transport: None,
          });
          core.set_storage(app_storage(&config));
@@ -10,7 +29,7 @@
          // What a Rust app's `prompt_for_update` checks with; a JS app's VM
          // gets its own below.
          core.set_updater(match &config.app {
-@@ -2615,6 +2616,8 @@
+@@ -2734,6 +2735,8 @@ impl<M: TextEngine + 'static> Driver<M> {
          }
          let js_tokens = core.tokens().clone();
          let state = State {
@@ -19,7 +38,7 @@
              core,
              published_content_height: None,
              js_tokens,
-@@ -3199,6 +3202,8 @@
+@@ -3372,6 +3375,8 @@ struct ScrollEvent {
  }
  
  struct State<M: TextEngine> {
@@ -28,7 +47,7 @@
      core: Core<M>,
      published_content_height: Option<Points>,
      /// The design tokens JS has (`token()`): the core's when they were
-@@ -3290,6 +3295,37 @@
+@@ -3466,6 +3471,37 @@ enum Requester {
      Task(u32),
  }
  
@@ -66,7 +85,7 @@
  /// Requests between the app (JS and Rust components' tasks) and the
  /// platform's network stack.
  struct Net {
-@@ -3772,6 +3808,17 @@
+@@ -4020,6 +4056,17 @@ impl<M: TextEngine> State<M> {
          let mut ids = Vec::new();
          script.take_chunk_requests(&mut ids);
          for id in ids {
@@ -84,18 +103,3 @@
              if !sink.load_chunk(&id) {
                  let message = "this host does not load chunks (the app was built split)".to_owned();
                  let _ = self.net.tx.send(Message::Chunk(Err((id, message))));
---- a/crates/nsh-cli/src/rust_app.rs
-+++ b/crates/nsh-cli/src/rust_app.rs
-@@ -582,7 +582,11 @@
-     /// resolution alone, for tests that use fixture checkouts). Mixed
-     /// sources stop the command before a build fails on two `nsh-core`s.
-     fn of(crates: &[AppCrate]) -> anyhow::Result<Nsh> {
--        Self::of_with(crates, env!("NSH_GIT_SHA_FULL"))
-+        let mut nsh = Self::of_with(crates, env!("NSH_GIT_SHA_FULL"))?;
-+        if let Nsh::Git { checkout, .. } = &mut nsh {
-+            *checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?;
-+        }
-+        Ok(nsh)
-     }
- 
-     /// [`Nsh::of`] with the revision this `nsh` was built from, for tests.

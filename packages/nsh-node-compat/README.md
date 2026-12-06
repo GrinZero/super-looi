@@ -1,6 +1,6 @@
 # @super-looi/nsh-node-compat
 
-NSH v0.7.0 同版本 QuickJS 的独立兼容包与验证宿主。实际 Pi 1.8.0 programmatic SDK 七工具、Durable 与本机隔离 codemode 已通过。当前提供经过测试的 Node API 子集，并已接入 `apps/nsh` 的手机业务运行时。
+NSH v0.8.1 同版本 QuickJS 的独立兼容包与验证宿主。实际 Pi 1.8.0 programmatic SDK 七工具、Durable 与本机隔离 codemode 已通过。当前提供经过测试的 Node API 子集，并已接入 `apps/nsh` 的手机业务运行时。
 
 ```sh
 pnpm install --frozen-lockfile

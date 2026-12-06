@@ -1,6 +1,6 @@
 {
-  "nshVersion": "0.7.0",
-  "nshCommit": "3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359",
+  "nshVersion": "0.8.1",
+  "nshCommit": "98b97b1cca7ee1a316e22747458d11c112b44c47",
   "quickjsVersion": "0.14.2",
   "piVersion": "1.8.0",
   "target": "pi-coding-agent actual programmatic SDK with explicit mobile platform adapters",

@@ -1,8 +1,8 @@
 diff --git a/crates/gpui/nsh-platform-gpui/src/dev.rs b/crates/gpui/nsh-platform-gpui/src/dev.rs
-index 179409b..4c438c5 100644
+index 41ee8ba..489e7d9 100644
 --- a/crates/gpui/nsh-platform-gpui/src/dev.rs
 +++ b/crates/gpui/nsh-platform-gpui/src/dev.rs
-@@ -301,7 +301,7 @@ pub(crate) fn start(this: &AppView, url: String, held: bool, cx: &mut Context<Ap
+@@ -343,7 +343,7 @@ pub(crate) fn start(this: &AppView, url: String, held: bool, cx: &mut Context<Ap
          };
          match event {
              DevEvent::Connected => CONNECTED.store(true, Ordering::Relaxed),
@@ -11,7 +11,7 @@ index 179409b..4c438c5 100644
              _ => {}
          }
          let _ = events.unbounded_send(Msg::Event(Box::new(event)));
-@@ -472,7 +472,7 @@ fn error_title(error: &AppError) -> &'static str {
+@@ -514,7 +514,7 @@ fn error_title(error: &AppError) -> &'static str {
  fn on_event(view: &AppView, dev: &mut DevSession, event: DevEvent) -> Option<App> {
      match event {
          DevEvent::Connected => dev.hide_status(),
@@ -19,12 +19,12 @@ index 179409b..4c438c5 100644
 +        DevEvent::Disconnected { .. } => dev.show_status(Status::Reconnecting),
          // The client's thread hands them to the test agent.
          DevEvent::Testing
-         | DevEvent::Step { .. }
+         | DevEvent::Attachable
 diff --git a/crates/nsh-cli/src/run.rs b/crates/nsh-cli/src/run.rs
-index a33a952..0b79f0f 100644
+index add4c6f..6e2a003 100644
 --- a/crates/nsh-cli/src/run.rs
 +++ b/crates/nsh-cli/src/run.rs
-@@ -355,19 +355,68 @@ pub(crate) fn run(
+@@ -387,19 +387,68 @@ pub(crate) fn run(
              let step = ui::Step::start("installing the development host in the simulator");
              simctl(&["install", &udid, &app.to_string_lossy()])?;
              step.finish();
@@ -104,11 +104,11 @@ index a33a952..0b79f0f 100644
          }
          Target::Android | Target::Web | Target::Tui => unreachable!("handled above"),
 diff --git a/crates/nsh-cli/src/rust_app.rs b/crates/nsh-cli/src/rust_app.rs
-index 83d1830..1202a81 100644
+index 6f1f42d..aa6adf3 100644
 --- a/crates/nsh-cli/src/rust_app.rs
 +++ b/crates/nsh-cli/src/rust_app.rs
-@@ -587,9 +587,12 @@ impl Nsh {
-
+@@ -747,9 +747,12 @@ impl Nsh {
+ 
      /// [`Nsh::of`] with the revision this `nsh` was built from, for tests.
      fn of_with(crates: &[AppCrate], built: &str) -> anyhow::Result<Nsh> {
 -        let nsh = Self::resolve(crates)?;
@@ -123,7 +123,7 @@ index 83d1830..1202a81 100644
          Ok(nsh)
      }
 diff --git a/crates/nsh-dev/src/client.rs b/crates/nsh-dev/src/client.rs
-index 9dd54bc..bbf4696 100644
+index 73b2af3..78c14f9 100644
 --- a/crates/nsh-dev/src/client.rs
 +++ b/crates/nsh-dev/src/client.rs
 @@ -1,6 +1,6 @@
@@ -134,7 +134,7 @@ index 9dd54bc..bbf4696 100644
      sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
      thread,
      time::{Duration, Instant},
-@@ -18,8 +18,13 @@ use crate::protocol::{
+@@ -20,8 +20,13 @@ use crate::protocol::{
  pub enum DevEvent {
      /// Connected (or reconnected) to the server.
      Connected,
@@ -150,16 +150,16 @@ index 9dd54bc..bbf4696 100644
      /// The server runs a test session: keep the model of the app test
      /// steps need, from the first bundle on. Comes before the bundle.
      Testing,
-@@ -138,6 +143,8 @@ pub struct DevClient {
+@@ -168,6 +173,8 @@ pub struct DevClient {
  const POLL: Duration = Duration::from_millis(15);
  /// Log lines queued while the socket is busy or down; older ones are dropped.
  const LOG_QUEUE: usize = 1024;
 +/// Initial connection plus two automatic reconnects for each iOS host launch.
 +const IOS_MAX_ATTEMPTS: usize = 3;
-
+ 
  impl DevClient {
      /// Starts the client thread. `on_event` runs on that thread.
-@@ -148,6 +155,10 @@ impl DevClient {
+@@ -178,6 +185,10 @@ impl DevClient {
      ) -> std::io::Result<DevClient> {
          let (logs, log_rx) = mpsc::sync_channel(LOG_QUEUE);
          let (replies, reply_rx) = mpsc::channel();
@@ -170,7 +170,7 @@ index 9dd54bc..bbf4696 100644
          let mut hello = ClientMessage::Hello {
              protocol: PROTOCOL_VERSION,
              bytecode_version: host.bytecode_version,
-@@ -168,6 +179,8 @@ impl DevClient {
+@@ -200,6 +211,8 @@ impl DevClient {
                  // The last connection error reported, so a persistent one
                  // (a frame over the size limit) is not repeated each retry.
                  let mut reported: Option<String> = None;
@@ -179,7 +179,7 @@ index 9dd54bc..bbf4696 100644
                  loop {
                      // Dropped while disconnected: stop retrying.
                      if let Err(TryRecvError::Disconnected) = log_rx.try_recv() {
-@@ -179,47 +192,77 @@ impl DevClient {
+@@ -211,48 +224,78 @@ impl DevClient {
                      let config = WebSocketConfig::default()
                          .max_message_size(Some(MAX_MESSAGE_SIZE))
                          .max_frame_size(Some(MAX_MESSAGE_SIZE));
@@ -204,6 +204,7 @@ index 9dd54bc..bbf4696 100644
 +                                    &log_rx,
 +                                    &reply_rx,
 +                                    &mut running,
++                                    attach,
 +                                    &mut on_event,
 +                                );
 +                                let (reason, over_capacity) = match end {
@@ -238,6 +239,7 @@ index 9dd54bc..bbf4696 100644
 -                                &log_rx,
 -                                &reply_rx,
 -                                &mut running,
+-                                attach,
 -                                &mut on_event,
 -                            );
 -                            let error = match end {
@@ -294,10 +296,10 @@ index 9dd54bc..bbf4696 100644
                      }
                      thread::sleep(backoff);
                  }
-@@ -270,9 +313,35 @@ fn next_backoff(backoff: Duration) -> Duration {
+@@ -303,9 +346,35 @@ fn next_backoff(backoff: Duration) -> Duration {
      (backoff * 2).min(MAX_BACKOFF)
  }
-
+ 
 +// Keep the OS error code for the iOS CLI's loopback connection.
 +fn connect(
 +    url: &str,
@@ -332,7 +334,7 @@ index 9dd54bc..bbf4696 100644
      /// The `DevClient` was dropped.
      Shutdown,
  }
-@@ -325,7 +394,12 @@ fn session(
+@@ -360,7 +429,12 @@ fn session(
              {
                  continue;
              }
@@ -346,7 +348,7 @@ index 9dd54bc..bbf4696 100644
          };
          match msg {
              Message::Text(text) => match serde_json::from_str::<ServerMessage>(&text) {
-@@ -457,7 +531,7 @@ fn session(
+@@ -503,7 +577,7 @@ fn session(
                      }
                  }
              }
@@ -355,7 +357,7 @@ index 9dd54bc..bbf4696 100644
              _ => {}
          }
      }
-@@ -470,5 +544,8 @@ fn send(
+@@ -516,5 +590,8 @@ fn send(
      let text = serde_json::to_string(msg).expect("serializable");
      socket
          .send(Message::Text(text.into()))
@@ -366,10 +368,20 @@ index 9dd54bc..bbf4696 100644
 +        })
  }
 diff --git a/crates/nsh-dev/tests/roundtrip.rs b/crates/nsh-dev/tests/roundtrip.rs
-index b05b597..bc3832d 100644
+index a1b92f4..f562503 100644
 --- a/crates/nsh-dev/tests/roundtrip.rs
 +++ b/crates/nsh-dev/tests/roundtrip.rs
-@@ -24,7 +24,7 @@ fn next_non_status(rx: &mpsc::Receiver<DevEvent>) -> DevEvent {
+@@ -27,11 +27,17 @@ fn stepping_host(device: &str, bytecode: &str, attach: bool) -> HostInfo {
+     host
+ }
+ 
++fn ios_host(device: &str, bytecode: &str) -> HostInfo {
++    let mut host = host(device, bytecode);
++    host.platform = HostPlatform::IosSimulator;
++    host
++}
++
+ fn next_non_status(rx: &mpsc::Receiver<DevEvent>) -> DevEvent {
      loop {
          match rx.recv_timeout(TIMEOUT).expect("event") {
              DevEvent::Connected
@@ -377,8 +389,8 @@ index b05b597..bc3832d 100644
 +            | DevEvent::Disconnected { .. }
              | DevEvent::Building
              | DevEvent::Testing
-             | DevEvent::Step { .. } => continue,
-@@ -827,7 +827,7 @@ fn publish(server: &DevServer, build: u8, patch: Option<&str>) {
+             | DevEvent::Attachable
+@@ -1014,7 +1020,7 @@ fn publish(server: &DevServer, build: u8, patch: Option<&str>) {
  /// count it gone.
  fn wait_disconnected(rx: &mpsc::Receiver<DevEvent>, server: &DevServer) {
      loop {
@@ -387,9 +399,9 @@ index b05b597..bc3832d 100644
              break;
          }
      }
-@@ -1088,3 +1088,115 @@ fn a_server_that_drops_each_session_at_once_is_retried_with_backoff() {
-     // 100 ms apart that would be ~30; backing off it is a handful.
-     assert!((1..=8).contains(&sessions), "{sessions} sessions in 3 s");
+@@ -1319,3 +1325,106 @@ fn scheme_claims_survive_source_bytecode_and_rebuilds_including_removal() {
+         );
+     }
  }
 +
 +#[test]
@@ -415,10 +427,7 @@ index b05b597..bc3832d 100644
 +    let (tx, rx) = mpsc::channel();
 +    let _client = DevClient::start(
 +        url,
-+        HostInfo {
-+            platform: HostPlatform::IosSimulator,
-+            ..host("test-ios", "bc-1")
-+        },
++        ios_host("test-ios", "bc-1"),
 +        move |event| {
 +            let _ = tx.send(event);
 +        },
@@ -453,10 +462,7 @@ index b05b597..bc3832d 100644
 +    let (tx, rx) = mpsc::channel();
 +    let _client = DevClient::start(
 +        format!("ws://{addr}{WS_PATH}"),
-+        HostInfo {
-+            platform: HostPlatform::IosSimulator,
-+            ..host("test-ios", "bc-1")
-+        },
++        ios_host("test-ios", "bc-1"),
 +        move |event| {
 +            let _ = tx.send(event);
 +        },
@@ -486,10 +492,7 @@ index b05b597..bc3832d 100644
 +    let (tx, rx) = mpsc::channel();
 +    let _client = DevClient::start(
 +        format!("ws://{addr}{WS_PATH}"),
-+        HostInfo {
-+            platform: HostPlatform::IosSimulator,
-+            ..host("test-ios", "bc-1")
-+        },
++        ios_host("test-ios", "bc-1"),
 +        move |event| {
 +            let _ = tx.send(event);
 +        },
@@ -504,7 +507,7 @@ index b05b597..bc3832d 100644
 +    ));
 +}
 diff --git a/crates/nsh-platform-android/src/dev.rs b/crates/nsh-platform-android/src/dev.rs
-index 4d158b2..db8e1bb 100644
+index f64ae4c..eea419b 100644
 --- a/crates/nsh-platform-android/src/dev.rs
 +++ b/crates/nsh-platform-android/src/dev.rs
 @@ -83,7 +83,7 @@ impl DevSession {
@@ -526,9 +529,9 @@ index 4d158b2..db8e1bb 100644
 +        }
          // The client's thread hands them to the test agent.
          DevEvent::Testing
-         | DevEvent::Step { .. }
+         | DevEvent::Attachable
 diff --git a/crates/nsh-platform-ios/src/dev.rs b/crates/nsh-platform-ios/src/dev.rs
-index 61112ca..6bacc2d 100644
+index 7172373..3d5a996 100644
 --- a/crates/nsh-platform-ios/src/dev.rs
 +++ b/crates/nsh-platform-ios/src/dev.rs
 @@ -139,7 +139,7 @@ impl DevSession {
@@ -563,10 +566,10 @@ index 61112ca..6bacc2d 100644
          // The client's thread hands them to the test agent.
          DevEvent::Testing
 diff --git a/crates/nsh-platform-linux/src/dev.rs b/crates/nsh-platform-linux/src/dev.rs
-index 700a3ef..d49d09a 100644
+index 38446f3..c5487f7 100644
 --- a/crates/nsh-platform-linux/src/dev.rs
 +++ b/crates/nsh-platform-linux/src/dev.rs
-@@ -180,7 +180,7 @@ pub(crate) fn start(view: &Rc<AppView>, url: String) {
+@@ -186,7 +186,7 @@ pub(crate) fn start(view: &Rc<AppView>, url: String) {
          };
          match event {
              DevEvent::Connected => CONNECTED.store(true, Ordering::Relaxed),
@@ -575,7 +578,7 @@ index 700a3ef..d49d09a 100644
              _ => {}
          }
          // Idle sources of one priority run in the order they were added,
-@@ -237,7 +237,7 @@ fn device_name() -> String {
+@@ -243,7 +243,7 @@ fn device_name() -> String {
  fn handle(ui: &Rc<RefCell<DevUi>>, event: DevEvent) {
      match event {
          DevEvent::Connected => hide_status(ui),
@@ -583,12 +586,12 @@ index 700a3ef..d49d09a 100644
 +        DevEvent::Disconnected { .. } => show_status(ui, "Dev server disconnected — reconnecting…"),
          // The client's thread hands them to the test agent.
          DevEvent::Testing
-         | DevEvent::Step { .. }
+         | DevEvent::Attachable
 diff --git a/crates/nsh-platform-macos/src/dev.rs b/crates/nsh-platform-macos/src/dev.rs
-index 1c193c0..01aa043 100644
+index be4c4fa..96cb4f3 100644
 --- a/crates/nsh-platform-macos/src/dev.rs
 +++ b/crates/nsh-platform-macos/src/dev.rs
-@@ -209,7 +209,7 @@ pub(crate) fn start(view: &Rc<AppView>, url: String) {
+@@ -217,7 +217,7 @@ pub(crate) fn start(view: &Rc<AppView>, url: String) {
          };
          match event {
              DevEvent::Connected => CONNECTED.store(true, Ordering::Relaxed),
@@ -597,7 +600,7 @@ index 1c193c0..01aa043 100644
              _ => {}
          }
          // The main queue is serial: events keep their order.
-@@ -313,7 +313,7 @@ fn in_window(ui: &RefCell<DevUi>, event: &NSEvent) -> bool {
+@@ -321,7 +321,7 @@ fn in_window(ui: &RefCell<DevUi>, event: &NSEvent) -> bool {
  fn handle(ui: &Rc<RefCell<DevUi>>, event: DevEvent) {
      match event {
          DevEvent::Connected => hide_status(ui),
@@ -605,12 +608,12 @@ index 1c193c0..01aa043 100644
 +        DevEvent::Disconnected { .. } => show_status(ui, "Dev server disconnected — reconnecting…"),
          // The client's thread hands them to the test agent.
          DevEvent::Testing
-         | DevEvent::Step { .. }
+         | DevEvent::Attachable
 diff --git a/crates/nsh-platform-tui/src/dev.rs b/crates/nsh-platform-tui/src/dev.rs
-index 945b5bc..78d919a 100644
+index ce012e6..66f1b4c 100644
 --- a/crates/nsh-platform-tui/src/dev.rs
 +++ b/crates/nsh-platform-tui/src/dev.rs
-@@ -205,7 +205,7 @@ impl DevSession {
+@@ -207,7 +207,7 @@ impl DevSession {
                  }
              }
              DevEvent::Connected => log::info!("Dev server connected"),
@@ -620,10 +623,10 @@ index 945b5bc..78d919a 100644
              DevEvent::BuildFailed(message) | DevEvent::CannotRun { message, .. } => {
                  if let Some(test) = &view.test {
 diff --git a/crates/nsh-platform-windows/src/dev.rs b/crates/nsh-platform-windows/src/dev.rs
-index 2938a0a..e7119cc 100644
+index 49c101e..41e1513 100644
 --- a/crates/nsh-platform-windows/src/dev.rs
 +++ b/crates/nsh-platform-windows/src/dev.rs
-@@ -245,7 +245,7 @@ pub(crate) fn start(view: &Rc<AppView>, url: String) {
+@@ -251,7 +251,7 @@ pub(crate) fn start(view: &Rc<AppView>, url: String) {
          };
          match event {
              DevEvent::Connected => CONNECTED.store(true, Ordering::Relaxed),
@@ -632,7 +635,7 @@ index 2938a0a..e7119cc 100644
              _ => {}
          }
          // Posted messages arrive in the order they were posted, so events
-@@ -340,7 +340,7 @@ fn device_name(computer: Option<&str>) -> String {
+@@ -346,7 +346,7 @@ fn device_name(computer: Option<&str>) -> String {
  fn handle(ui: &Rc<RefCell<DevUi>>, event: DevEvent) {
      match event {
          DevEvent::Connected => hide_status(ui),
@@ -640,4 +643,4 @@ index 2938a0a..e7119cc 100644
 +        DevEvent::Disconnected { .. } => show_status(ui, Status::Reconnecting),
          // The client's thread hands them to the test agent.
          DevEvent::Testing
-         | DevEvent::Step { .. }
+         | DevEvent::Attachable
