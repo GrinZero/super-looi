@@ -1,5 +1,7 @@
 //! App-owned native capabilities, registered in the fixed NSH host.
 use nsh_core::prelude::*;
+#[cfg(target_os = "android")]
+mod android_jni;
 mod app_update;
 #[cfg(target_os = "ios")]
 mod application_lifecycle;

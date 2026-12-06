@@ -25,7 +25,6 @@ import java.util.concurrent.*;
 
 /** One decoder-owned OES texture serves both optional preview and on-demand JPEG. */
 public final class CameraMedia {
-    static native void registerVm();
     private static native void foregroundChanged(boolean active);
     private static final Map<String,WeakReference<CameraMedia>> sessions = new ConcurrentHashMap<>();
     static void foreground(boolean active) { foregroundChanged(active); }

@@ -1,21 +1,15 @@
 use super::media::{Jpeg, Status};
 use super::video::{VideoFormat, VideoPacket};
+use crate::android_jni::{self, CachedClass};
 use jni::{
-    JNIEnv, JavaVM,
-    objects::{GlobalRef, JByteArray, JClass, JLongArray, JObject, JString, JValue},
+    JNIEnv,
+    objects::{GlobalRef, JByteArray, JClass, JLongArray, JString, JValue},
     sys::jboolean,
 };
-use std::sync::{Mutex, OnceLock};
-static JAVA: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_superlooi_nsh_CameraMedia_registerVm(
-    env: JNIEnv<'_>,
-    class: JClass<'_>,
-) {
-    if let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(class)) {
-        let _ = JAVA.set((vm, class));
-    }
-}
+use std::sync::Mutex;
+
+static MEDIA_CLASS: CachedClass = CachedClass::new("com.superlooi.nsh.CameraMedia");
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_superlooi_nsh_CameraMedia_foregroundChanged(
     _: JNIEnv<'_>,
@@ -39,11 +33,14 @@ pub extern "system" fn Java_com_superlooi_nsh_CameraMedia_foregroundChanged(
 fn java<T>(
     operation: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
-    let (vm, class) = JAVA.get().ok_or("camera_decoder_unavailable")?;
+    let vm = android_jni::java_vm().map_err(|_| "camera_decoder_unavailable".to_string())?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|_| "camera_jni_attach_failed")?;
-    let result = env.with_local_frame(32, |env| operation(env, class.as_obj().into()));
+    let result = env.with_local_frame(32, |env| {
+        let class = MEDIA_CLASS.get(env)?;
+        operation(env, class.as_obj().into())
+    });
     if result.is_err() {
         let _ = env.exception_clear();
     }

@@ -1,31 +1,24 @@
 use super::{SharedBle, active_shared, encode_hex};
+use crate::android_jni::{self, CachedClass};
 use jni::{
-    JNIEnv, JavaVM,
-    objects::{GlobalRef, JByteArray, JClass, JString, JValue},
+    JNIEnv,
+    objects::{JByteArray, JClass, JString, JValue},
     sys::{jboolean, jint, jlong},
 };
-use std::sync::OnceLock;
 
-static JAVA_BLE: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_superlooi_nsh_LooiBleBridge_registerVm(
-    env: JNIEnv<'_>,
-    class: JClass<'_>,
-) {
-    if let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(class)) {
-        let _ = JAVA_BLE.set((vm, class));
-    }
-}
+static BLE_CLASS: CachedClass = CachedClass::new("com.superlooi.nsh.LooiBleBridge");
 
 fn with_java<T>(
     operation: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
-    let (vm, class) = JAVA_BLE.get().ok_or("Android BLE bridge unavailable")?;
+    let vm = android_jni::java_vm().map_err(|_| "Android BLE bridge unavailable".to_string())?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|_| "Android BLE bridge thread attach failed")?;
-    let result = env.with_local_frame(16, |env| operation(env, class.as_obj().into()));
+    let result = env.with_local_frame(16, |env| {
+        let class = BLE_CLASS.get(env)?;
+        operation(env, class.as_obj().into())
+    });
     if result.is_err() {
         let _ = env.exception_clear();
     }

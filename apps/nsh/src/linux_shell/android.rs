@@ -1,8 +1,6 @@
 use super::*;
-use jni::{
-    JNIEnv, JavaVM,
-    objects::{GlobalRef, JClass, JString, JValue},
-};
+use crate::android_jni::{self, CachedClass};
+use jni::objects::{JClass, JString, JValue};
 use std::{
     os::unix::process::CommandExt,
     process::{Command, Stdio},
@@ -10,50 +8,67 @@ use std::{
     time::Instant,
 };
 
-struct AndroidHost {
-    vm: JavaVM,
-    class: GlobalRef,
-    libraries: PathBuf,
-}
-static HOST: OnceLock<AndroidHost> = OnceLock::new();
+static HOST_CLASS: CachedClass = CachedClass::new("com.superlooi.nsh.SuperLooiHost");
+static NATIVE_LIBRARIES_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_superlooi_nsh_SuperLooiApplication_registerShellVm(
-    mut env: JNIEnv<'_>,
-    class: JClass<'_>,
-    libraries: JString<'_>,
-) {
-    if let (Ok(vm), Ok(class), Ok(path)) = (
-        env.get_java_vm(),
-        env.new_global_ref(class),
-        env.get_string(&libraries),
-    ) {
-        let _ = HOST.set(AndroidHost {
-            vm,
-            class,
-            libraries: PathBuf::from(String::from(path)),
-        });
+fn native_libraries_dir() -> Result<&'static Path, String> {
+    if let Some(dir) = NATIVE_LIBRARIES_DIR.get() {
+        return Ok(dir.as_path());
     }
+    let vm = android_jni::java_vm()?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let dir: String = env
+        .with_local_frame(16, |env| {
+            let class = HOST_CLASS.get(env)?;
+            let class_ref: &JClass<'_> = class.as_obj().into();
+            let obj = env
+                .call_static_method(
+                    class_ref,
+                    "linuxNativeLibraryDir",
+                    "()Ljava/lang/String;",
+                    &[],
+                )?
+                .l()?;
+            if obj.is_null() {
+                return Ok(String::new());
+            }
+            Ok(String::from(env.get_string(&JString::from(obj))?))
+        })
+        .map_err(|e: jni::errors::Error| {
+            let detail = android_jni::extract_java_exception(&mut env, "ERR_LINUX_NATIVE_LIB_DIR")
+                .unwrap_or_else(|| e.to_string());
+            let _ = env.exception_clear();
+            format!("Cannot resolve Android nativeLibraryDir: {detail}")
+        })?;
+    if dir.is_empty() {
+        return Err("Android Linux Shell requires 64-bit arm64-v8a native libraries".into());
+    }
+    Ok(NATIVE_LIBRARIES_DIR
+        .get_or_init(|| PathBuf::from(dir))
+        .as_path())
 }
 
 pub fn archive(stage: &Path) -> Result<PathBuf, String> {
-    let host = HOST
-        .get()
-        .ok_or("Android Linux Shell plugin is not initialized")?;
+    let vm = android_jni::java_vm()?;
     let path = stage.join(".rootfs.tar.gz");
-    let mut env = host.vm.attach_current_thread().map_err(|e| e.to_string())?;
-    let destination = env
-        .new_string(path.to_string_lossy())
-        .map_err(|e| e.to_string())?;
-    env.call_static_method(
-        &host.class,
-        "copyLinuxArchive",
-        "(Ljava/lang/String;)V",
-        &[JValue::Object(&destination)],
-    )
-    .map_err(|e| {
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    env.with_local_frame(16, |env| {
+        let class = HOST_CLASS.get(env)?;
+        let class_ref: &JClass<'_> = class.as_obj().into();
+        let destination = env.new_string(path.to_string_lossy())?;
+        env.call_static_method(
+            class_ref,
+            "copyLinuxArchive",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&destination)],
+        )?;
+        Ok(())
+    })
+    .map_err(|e: jni::errors::Error| {
+        let detail = android_jni::extract_java_exception(&mut env, "ERR_LINUX_ARCHIVE_COPY")
+            .unwrap_or_else(|| e.to_string());
         let _ = env.exception_clear();
-        format!("Cannot read bundled Debian archive: {e}")
+        format!("Cannot read bundled Debian archive: {detail}")
     })?;
     Ok(path)
 }
@@ -64,9 +79,7 @@ pub fn run(
     request: ShellRequest,
     output: ShellOutput,
 ) -> Result<ShellOutcome, String> {
-    let host = HOST
-        .get()
-        .ok_or("Android Linux Shell plugin is not initialized")?;
+    let libraries = native_libraries_dir()?;
     let temporary = root.parent().unwrap().join("linux-tmp");
     std::fs::create_dir_all(&temporary).map_err(|e| e.to_string())?;
     let dns = temporary.join("resolv.conf");
@@ -82,7 +95,7 @@ pub fn run(
         "printf ready > /tmp/{id}.started; /bin/sh -c {}; r=$?; printf '%s\\n' \"$r\" > /tmp/{id}.exit; exit \"$r\"",
         super::quote(&request.command)
     );
-    let mut process = Command::new(host.libraries.join("libproot.so"));
+    let mut process = Command::new(libraries.join("libproot.so"));
     process
         .args(["-0", "--link2symlink", "-v", "-1", "-r"])
         .arg(root)
@@ -96,7 +109,7 @@ pub fn run(
         .env_clear()
         .envs(&request.env)
         .env("PROOT_TMP_DIR", &temporary)
-        .env("PROOT_LOADER", host.libraries.join("libproot-loader.so"))
+        .env("PROOT_LOADER", libraries.join("libproot-loader.so"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

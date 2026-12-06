@@ -6,7 +6,7 @@ fn active_tts_shared() -> Option<Arc<Mutex<SharedAudio>>> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_superlooi_nsh_SuperLooiApplication_onSystemTtsProgress(
+pub extern "system" fn Java_com_superlooi_nsh_SuperLooiHost_onSystemTtsProgress(
     mut env: JNIEnv<'_>,
     _: JClass<'_>,
     utterance_id: JString<'_>,
@@ -32,7 +32,7 @@ pub extern "system" fn Java_com_superlooi_nsh_SuperLooiApplication_onSystemTtsPr
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_superlooi_nsh_SuperLooiApplication_onSystemTtsDone(
+pub extern "system" fn Java_com_superlooi_nsh_SuperLooiHost_onSystemTtsDone(
     mut env: JNIEnv<'_>,
     _: JClass<'_>,
     utterance_id: JString<'_>,

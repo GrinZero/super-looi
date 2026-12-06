@@ -1,8 +1,5 @@
 {
   "orientation": "landscape",
-  "android": {
-    "application": "com.superlooi.nsh.SuperLooiApplication"
-  },
   "iosSimulator": {
     "applicationIdentifier": "SUPERLOOI.com.longbridge.nsh.host",
     "releaseApplicationIdentifier": "SUPERLOOI.com.superlooi.app"

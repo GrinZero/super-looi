@@ -51,6 +51,7 @@ dispatch2 = "=0.3.1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.21.1"
+ndk-context = "=0.1.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "=5.2.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
@@ -111,7 +112,9 @@ permissions = [
   "android.permission.REQUEST_INSTALL_PACKAGES",
 ]
 application = [
+  '<provider android:name="com.superlooi.nsh.SuperLooiInitProvider" android:authorities="${applicationId}.superlooi-init" android:exported="false"/>',
   '<service android:name="com.superlooi.nsh.ScheduleKeepAliveService" android:exported="false" android:foregroundServiceType="dataSync"/>',
   '<receiver android:name="com.superlooi.nsh.ScheduleAlarmReceiver" android:exported="false"/>',
   '<provider android:name="com.superlooi.nsh.UpdateApkProvider" android:authorities="${applicationId}.update-apk" android:exported="false" android:grantUriPermissions="true"/>',
 ]
+libraries = [".nsh/android/super-looi-native.aar"]

@@ -23,7 +23,6 @@ import java.io.ByteArrayInputStream;
 
 /** Dedicated OAuth surface. Never logs URLs or installs a JavaScript bridge. */
 public final class MiotLoginDialog {
-    static native void registerVm();
     private static native int decide(long id, String url, boolean mainFrame);
     private static native void backgroundAll();
     private static native void shown(long id);
@@ -43,7 +42,7 @@ public final class MiotLoginDialog {
     private MiotLoginDialog(long id, Activity owner) { this.id = id; this.owner = owner; }
 
     public static synchronized boolean open(long id, String url, boolean english) {
-        Activity owner = SuperLooiApplication.foregroundActivity();
+        Activity owner = SuperLooiHost.foregroundActivity();
         if (owner == null || NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted("homeassistant.local")) return false;
         final long generation = lifecycleGeneration;
         pendingId = id; pendingOwner = owner;
@@ -52,7 +51,7 @@ public final class MiotLoginDialog {
             if (generation != lifecycleGeneration || pendingId != id) { end(id, 0); return; }
             pendingId = 0; pendingOwner = null;
             // An open/cancel race is checked by native generation before any load.
-            if (owner != SuperLooiApplication.foregroundActivity() || owner.isFinishing()
+            if (owner != SuperLooiHost.foregroundActivity() || owner.isFinishing()
                 || decide(id, url, true) != 1) { end(id, 0); return; }
             if (current != null) current.finish(false);
             MiotLoginDialog login = new MiotLoginDialog(id, owner);
