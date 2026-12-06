@@ -11,7 +11,7 @@ const nodes: NativeObservation[] = [
     "langfuse.observation.input": { history: [{ role: "user", content: "获取当前准确的具体时间，精确到时分秒" }], systemPrompt: "真实系统指令", userPrompt: "我上一轮问了什么？" },
     "langfuse.observation.output": { historyMessages: 1 },
   } },
-  { traceId: "trace", spanId: "model", parentSpanId: "task", name: "llm.chat", type: "generation", startedAt: startedAt + 2, attributes: { "langfuse.observation.model.name": "test-model", "langfuse.observation.input": { tools: [{ name: "web_search", parameters: { type: "object" } }] } } },
+  { traceId: "trace", spanId: "model", parentSpanId: "task", name: "llm.chat", type: "generation", startedAt: startedAt + 2, attributes: { "langfuse.observation.model.name": "test-model", "langfuse.observation.metadata.stopReason": "stop", "langfuse.observation.input": { tools: [{ name: "web_search", parameters: { type: "object" } }] } } },
   { traceId: "trace", spanId: "search", parentSpanId: "model", name: "agent.tool.web_search", type: "tool", startedAt: startedAt + 3, attributes: { "langfuse.observation.input": { type: "provider_hosted" } } },
 ];
 const initial: NativeTask = { id: "fixture-task", sessionId: "fixture-session", prompt: "我上一轮问了什么？", state: "running", createdAt: new Date(startedAt).toISOString(), updatedAt: new Date(startedAt).toISOString(), homeActions: [], steps: [], trace: { traceId: "trace", spanId: "task" }, observations: nodes };
@@ -52,6 +52,23 @@ function Fixture() {
     closeTask: () => { selected.set(undefined); },
     refreshTasks: (next: number) => { offset.set(next); selected.set(items()[0]?.id); },
     shellOutput: () => ({ taskId: initial.id, callId: "command", command: "pwd", text: "实时命令输出", status: "" }),
+    copyTaskTrace: async (taskId: string) =>
+      taskId === "legacy"
+        ? {
+            kind: "warning" as const,
+            title: "Trace 体积超出剪贴板上限",
+            detail: "诊断包大小 800.0 KB（剪贴板上限 512.0 KB），未截断数据；请点击「导出到工作区」保存完整 JSON。",
+          }
+        : {
+            kind: "success" as const,
+            title: "已复制完整 Trace",
+            detail: "2.4 KB · 4 条观测记录",
+          },
+    exportTaskTraceFile: async (taskId: string) => ({
+      kind: "success" as const,
+      title: "已导出到工作区",
+      detail: `/workspace/.looi-traces/${taskId}-2026-12-06.json（2.4 KB · 4 条观测记录）`,
+    }),
   };
   return (
     <View class="flex-1 p-4 gap-4">
@@ -60,7 +77,7 @@ function Fixture() {
           ...task(),
           state: "succeeded",
           result: { answer: "这是最终回答。", executions: [{ callId: "command", command: "pwd", stdout: "/fixture/project", exitCode: 0, signal: null, timedOut: false, aborted: false }] },
-          observations: nodes.map(node => node.spanId === "search" ? { ...node, endedAt: startedAt + 200, attributes: { ...node.attributes, "langfuse.observation.output": { status: "completed", action: { type: "search", queries: ["真实搜索词"] } } } } : node.spanId === "model" ? { ...node, endedAt: startedAt + 20, attributes: { ...node.attributes, "langfuse.observation.completion_start_time": startedAt + 9 } } : node),
+          observations: nodes.map(node => node.spanId === "search" ? { ...node, endedAt: startedAt + 200, attributes: { ...node.attributes, "langfuse.observation.output": { status: "completed", action: { type: "search", queries: ["真实搜索词"] } } } } : node.spanId === "model" ? { ...node, endedAt: startedAt + 20, attributes: { ...node.attributes, "langfuse.observation.completion_start_time": startedAt + 9, "langfuse.observation.output": [{ type: "text", text: "调用搜索完成。" }] } } : node),
         })} />
       </View></If>
       <TasksSpaceView store={store} />

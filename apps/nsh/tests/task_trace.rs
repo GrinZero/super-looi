@@ -63,19 +63,31 @@ fn trace_inspector_expands_context_and_updates_the_same_tool_row() -> Result<(),
     app.press("detail-search-raw")?;
     app.wait_for("完整记录与请求数据")?;
     app.press("trace-model")?;
+    app.press("detail-model-output")?;
+    app.wait_for("结束原因")?;
     app.press("detail-model-time")?;
     app.wait_for("等待首个 Token")?;
     app.wait_for("7 ms")?;
+
+    app.press("trace-copy-json")?;
+    app.wait_for("已复制完整 Trace")?;
+    app.wait_for("2.4 KB · 4 条观测记录")?;
+    app.press("trace-export-workspace")?;
+    app.wait_for("已导出到工作区")?;
+    app.wait_for("/workspace/.looi-traces/fixture-task-2026-12-06.json（2.4 KB · 4 条观测记录）")?;
 
     app.press("tasks-next")?;
     app.wait_for("第 2 / 2 页")?;
     assert!(app.screen().selected("task-legacy")?);
     assert!(app.screen().selected("task-tab-overview")?);
+    assert!(!app.shows("trace-export-status"));
     app.wait_for("[stage=write code=EIO] 写入失败")?;
     app.press("task-tab-activity")?;
     app.wait_for("旧版步骤甲")?;
     app.wait_for("旧版步骤乙")?;
     app.wait_for("此任务未保存完整链路。以下仅为旧版状态摘要，未记录模型输入和工具回执。")?;
+    app.press("trace-copy-json")?;
+    app.wait_for("Trace 体积超出剪贴板上限")?;
     app.press("tasks-prev")?;
     app.wait_for("第 1 / 2 页")?;
     assert!(app.screen().selected("task-fixture-task")?);

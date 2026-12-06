@@ -4,7 +4,7 @@ import mossPreviewInputUrl from "./assets/moss-preview-greeting.pcm?url";
 import { VideoAccount, type XiaomiVideoLoginState, type XiaomiVideoAuthState } from "./runtime/video-account";
 import type { CameraVideoState } from "./ui/CameraVideo";
 export type { XiaomiVideoLoginStep, XiaomiVideoLoginState, XiaomiVideoAuthState } from "./runtime/video-account";
-import { uiMessage } from "./runtime/messages";
+import { nativeErrorReason, uiMessage } from "./runtime/messages";
 import { HomePowerState } from "./runtime/home-power-state";
 import { bindLocale, resolveLocale, t, translateMessage, type LanguagePreference } from "./i18n";
 import { INITIAL_LLM_SNAPSHOT, localizeLlmSnapshot } from "./store-models";
@@ -15,6 +15,7 @@ import { decisionProviders } from "./runtime/decision-catalog";
 import { redactSecret } from "./runtime/openai-setup";
 import type { PluginViewContext } from "./ui/plugins/ui-contracts";
 import {
+  Clipboard,
   cleanup,
   colorScheme,
   computed,
@@ -22,6 +23,7 @@ import {
   lifecycle,
   locale,
   openUrl,
+  platform,
   reduceMotion,
   setColorScheme,
   signal,
@@ -108,6 +110,19 @@ import { buildWorkItemAdvancePrompt } from "./ui/work-item-view-model";
 type TraceContext = { traceId: string; parentSpanId?: string; traceName: string; sessionId?: string };
 
 export type TasksSubView = "checklist" | "sessions";
+
+export type TraceExportUiFeedback = {
+  readonly kind: "success" | "warning" | "error";
+  readonly title: string;
+  readonly detail?: string;
+};
+
+function formatTraceBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export type AppSpace =
   | "face"
@@ -1246,7 +1261,11 @@ export function createAppStore() {
       } catch (error) {
         xiaomiVideoLogin.update(state => ({ ...state, error: String(error) }));
       }
-      const opened = await openRuntime(new NodeCompat(), vault, { connect, preparePluginUi });
+      const opened = await openRuntime(new NodeCompat(), vault, {
+        connect,
+        preparePluginUi,
+        platform: platform.os,
+      });
       if (!alive) {
         await opened.close();
         return;
@@ -3523,6 +3542,97 @@ export function createAppStore() {
     },
     closeTask() {
       task.set(undefined);
+    },
+    async copyTaskTrace(taskId: string): Promise<TraceExportUiFeedback> {
+      if (!runtime) {
+        return {
+          kind: "error",
+          title: t("traceExportFailedTitle"),
+          detail: "[stage=trace.export.clipboard code=ERR_RUNTIME_UNAVAILABLE] Runtime is not ready",
+        };
+      }
+      const prepared = runtime.traceExport.prepareClipboardExport(taskId);
+      if (!prepared.ok) {
+        if (prepared.code === "ERR_TRACE_CLIPBOARD_TOO_LARGE") {
+          const feedback: TraceExportUiFeedback = {
+            kind: "warning",
+            title: t("traceCopyTooLargeTitle"),
+            detail: t("traceCopyTooLargeDetail", {
+              size: formatTraceBytes(prepared.byteLength ?? 0),
+              limit: formatTraceBytes(prepared.maxBytes ?? 0),
+            }),
+          };
+          notify(feedback.title);
+          return feedback;
+        }
+        const feedback: TraceExportUiFeedback = {
+          kind: "error",
+          title: t("traceExportFailedTitle"),
+          detail: `[stage=${prepared.stage} code=${prepared.code}] ${prepared.reason}`,
+        };
+        notify(feedback.title);
+        return feedback;
+      }
+      try {
+        const writeStatus = await Clipboard.writeText(prepared.json);
+        if (writeStatus === "failed") {
+          const feedback: TraceExportUiFeedback = {
+            kind: "error",
+            title: t("traceExportFailedTitle"),
+            detail: `[stage=trace.export.clipboard code=ERR_CLIPBOARD_WRITE] ${t("clipboardWriteRejected")}`,
+          };
+          notify(feedback.title);
+          return feedback;
+        }
+        const feedback: TraceExportUiFeedback = {
+          kind: "success",
+          title: t(writeStatus === "written" ? "traceCopiedTitle" : "clipboardWriteRequested"),
+          detail: t("traceExportSummaryDetail", {
+            size: formatTraceBytes(prepared.byteLength),
+            spans: prepared.bundle.observations.length,
+          }),
+        };
+        notify(feedback.title);
+        return feedback;
+      } catch (error) {
+        const feedback: TraceExportUiFeedback = {
+          kind: "error",
+          title: t("traceExportFailedTitle"),
+          detail: `[stage=trace.export.clipboard code=ERR_CLIPBOARD_WRITE] ${nativeErrorReason(error)}`,
+        };
+        notify(feedback.title);
+        return feedback;
+      }
+    },
+    async exportTaskTraceFile(taskId: string): Promise<TraceExportUiFeedback> {
+      if (!runtime) {
+        return {
+          kind: "error",
+          title: t("traceExportFailedTitle"),
+          detail: "[stage=trace.export.write code=ERR_RUNTIME_UNAVAILABLE] Runtime is not ready",
+        };
+      }
+      const written = runtime.traceExport.writeWorkspaceExport(taskId);
+      if (!written.ok) {
+        const feedback: TraceExportUiFeedback = {
+          kind: "error",
+          title: t("traceExportFailedTitle"),
+          detail: `[stage=${written.stage} code=${written.code}] ${written.reason}`,
+        };
+        notify(feedback.title);
+        return feedback;
+      }
+      const feedback: TraceExportUiFeedback = {
+        kind: "success",
+        title: t("traceExportedFileTitle"),
+        detail: t("traceExportFileDetail", {
+          path: written.absolutePath,
+          size: formatTraceBytes(written.byteLength),
+          spans: written.observationsCount,
+        }),
+      };
+      notify(feedback.title);
+      return feedback;
     },
     tasksSubView: () => tasksSubView(),
     setTasksSubView(view: TasksSubView) {

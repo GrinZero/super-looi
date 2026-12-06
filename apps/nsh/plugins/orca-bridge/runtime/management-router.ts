@@ -32,6 +32,8 @@ export async function routeManagementRequest(options: {
       });
     case "mobile.tasks.get":
       return management.getTask(String(params.taskId));
+    case "mobile.tasks.exportTrace":
+      return management.exportTaskTrace(String(params.taskId));
     case "mobile.tasks.cancel": {
       const origin: RemoteManagementOrigin = {
         kind: "remote_management",

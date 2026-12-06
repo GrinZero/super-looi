@@ -89,6 +89,7 @@ export function wrapStreamFnWithLangfuse(baseStreamFn: StreamFn, options: {
     };
     void (async () => {
       let firstDelta: number | undefined;
+      let observationEnded = false;
       try {
         const source = await baseStreamFn(model, context, observedOptions);
         for await (const event of source) {
@@ -96,16 +97,29 @@ export function wrapStreamFnWithLangfuse(baseStreamFn: StreamFn, options: {
           if (event.type === "done" || event.type === "error") {
             const message = event.type === "done" ? event.message : event.error;
             emitCallRecord(message.usage);
+            observationEnded = true;
             observation.end({ ...requestAttributes(), ...observationResult(model, message, firstDelta) });
           }
           target.push(event);
         }
         const finalMessage = await source.result();
         emitCallRecord(finalMessage.usage);
+        if (!observationEnded) {
+          observationEnded = true;
+          observation.end({ ...requestAttributes(), ...observationResult(model, finalMessage, firstDelta) });
+        }
         target.end(finalMessage);
       } catch (error) {
         emitCallRecord(undefined);
-        observation.end({ ...requestAttributes(), "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": String(error) });
+        if (!observationEnded) {
+          observationEnded = true;
+          observation.end({
+            ...requestAttributes(),
+            "langfuse.observation.metadata.stopReason": "error",
+            "langfuse.observation.level": "ERROR",
+            "langfuse.observation.status_message": String(error),
+          });
+        }
         const failed = {
           role: "assistant", content: [], api: model.api, provider: model.provider,
           model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
@@ -122,9 +136,14 @@ export function wrapStreamFnWithLangfuse(baseStreamFn: StreamFn, options: {
 function observationResult(model: Model<Api>, message: AssistantMessage, firstDelta?: number) {
   const usage = message.usage;
   const reported = extractReportedUsage(usage).usageReported;
+  const toolCallsCount = Array.isArray(message.content)
+    ? message.content.filter((block) => block?.type === "toolCall").length
+    : 0;
   const priced = usage.cost.totalFromProvider === true || [model.cost.input, model.cost.output, model.cost.cacheRead, model.cost.cacheWrite].some((value) => value > 0);
   return {
     "langfuse.observation.output": message.content,
+    ...(message.stopReason ? { "langfuse.observation.metadata.stopReason": message.stopReason } : {}),
+    "langfuse.observation.metadata.toolCallsCount": toolCallsCount,
     "langfuse.observation.metadata.usage_reported": reported,
     ...(message.stopReason === "aborted" ? { "langfuse.observation.metadata.cancelled": true } : {}),
     ...(firstDelta ? { "langfuse.observation.completion_start_time": firstDelta } : {}),

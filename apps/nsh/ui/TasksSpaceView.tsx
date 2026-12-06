@@ -14,7 +14,8 @@ import { traceText } from "./task-trace-model";
 type TaskStore = Pick<
   ReturnType<typeof createAppStore>,
   "task" | "tasks" | "inspectTask" | "closeTask" | "refreshTasks" | "shellOutput"
->;
+> &
+  Partial<Pick<ReturnType<typeof createAppStore>, "copyTaskTrace" | "exportTaskTraceFile">>;
 
 const pageSize = 10;
 const panel = "min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden";
@@ -204,6 +205,8 @@ type TaskSection = "overview" | "activity" | "receipts";
 function TaskInspector(props: TaskScrollProps & {
   task: NativeTask;
   output: ReturnType<TaskStore["shellOutput"]>;
+  onCopyTrace?: TaskStore["copyTaskTrace"];
+  onExportTraceFile?: TaskStore["exportTaskTraceFile"];
   onBack?: () => void;
 }) {
   const section = signal<TaskSection>("overview");
@@ -301,7 +304,11 @@ function TaskInspector(props: TaskScrollProps & {
       <RetainedPage active={section() === "activity"}>
         <TaskScroll onRevealBar={props.onRevealBar} onScrollDelta={props.onScrollDelta} contentClass="px-4 py-3 gap-4">
           <TaskShellOutput output={commandOutput()} taskId={props.task.id} live={active()} />
-          <TaskTraceView task={props.task} />
+          <TaskTraceView
+            task={props.task}
+            onCopyTrace={props.onCopyTrace}
+            onExportTraceFile={props.onExportTraceFile}
+          />
         </TaskScroll>
       </RetainedPage>
       <RetainedPage active={section() === "receipts"}>
@@ -344,6 +351,8 @@ export function TasksSpaceView(props: TaskScrollProps & { store: TaskStore }) {
                   onRevealBar={props.onRevealBar} onScrollDelta={props.onScrollDelta}
                   task={task()}
                   output={props.store.shellOutput()}
+                  onCopyTrace={props.store.copyTaskTrace}
+                  onExportTraceFile={props.store.exportTaskTraceFile}
                   onBack={wide() ? undefined : () => props.store.closeTask()}
                 />
               )}
