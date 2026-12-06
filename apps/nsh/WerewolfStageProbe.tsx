@@ -4,7 +4,7 @@ import { BackHandler } from "nsh/mobile";
 import { DeviceCameraHost, LanRoomHost } from "super-looi/native";
 import { RobotFaceController } from "@super-looi/runtime/face";
 import type { VoiceState } from "./generated/looi-runtime.js";
-import { bindLocale, resolveLocale } from "./i18n";
+import { bindLocale, resolveLocale, t } from "./i18n";
 import { visionPersonTrackerDefinition } from "./plugins/vision-person-tracker/runtime/index";
 import { WEREWOLF_PLUGIN_ID, type WerewolfCommand, type WerewolfPublicState } from "./plugins/werewolf-judge/contracts";
 import { werewolfJudgeDefinition } from "./plugins/werewolf-judge/runtime/index";
@@ -32,6 +32,7 @@ import {
 import type {
   PluginSnapshot,
   PluginStagePresentation,
+  ResumableStageView,
 } from "./runtime/plugins/shared-types";
 import { PluginStageManager } from "./runtime/plugins/stage-manager";
 import type { createAppStore } from "./store";
@@ -367,6 +368,7 @@ function WerewolfStageProbeApp() {
     revision?: number;
     presentation: PluginStagePresentation;
   } | null>(null);
+  const resumableStage = signal<ResumableStageView | null>(null);
   const plugins = signal<PluginSnapshot[]>([]);
 
   let stageManager!: PluginStageManager;
@@ -406,21 +408,28 @@ function WerewolfStageProbeApp() {
       });
     }
     plugins.set(list);
+    resumableStage.set(stageManager?.activeResumable() ?? null);
   };
 
-  stageManager = new PluginStageManager((pluginId, presentation, revision) => {
-    activeStage.set(
-      pluginId && presentation
-        ? {
-            pluginId,
-            ...(revision !== undefined ? { revision } : {}),
-            presentation,
-          }
-        : null,
-    );
-    aiBus.notifyStageChanged();
-    rebuildSnapshots();
-  });
+  stageManager = new PluginStageManager(
+    (pluginId, presentation, revision) => {
+      activeStage.set(
+        pluginId && presentation
+          ? {
+              pluginId,
+              ...(revision !== undefined ? { revision } : {}),
+              presentation,
+            }
+          : null,
+      );
+      resumableStage.set(stageManager.activeResumable());
+      aiBus.notifyStageChanged();
+      rebuildSnapshots();
+    },
+    (view) => {
+      resumableStage.set(view);
+    },
+  );
 
   const mountAndStartEntry = async (entry: ProbeManagedEntry) => {
     if (!entry.enabled) return;
@@ -657,10 +666,22 @@ function WerewolfStageProbeApp() {
     error: "",
   });
 
+  let lastStageBackExitArmMs = 0;
   BackHandler.on("press", () => {
     const currentStage = activeStage();
     if (activeSpace() === "face" && currentStage) {
+      if (currentStage.presentation.confirmSystemBackExit) {
+        const now = Date.now();
+        if (now - lastStageBackExitArmMs > 3000) {
+          lastStageBackExitArmMs = now;
+          toast.set(t("pluginStageBackConfirm"));
+          return true;
+        }
+      }
+      lastStageBackExitArmMs = 0;
       stageManager.exitPluginStage(currentStage.pluginId);
+      resumableStage.set(stageManager.activeResumable());
+      rebuildSnapshots();
       return true;
     }
     if (activeSpace() === "plugins" && inspectedPluginId()) {
@@ -696,6 +717,7 @@ function WerewolfStageProbeApp() {
           composeOpen={composeOpen()}
           composeDraft={composeDraft()}
           activeStage={activeStage()}
+          resumableStage={resumableStage()}
           getPluginViewContext={getPluginViewContext}
           onToggleVoice={() => {}}
           onToggleCompose={() => composeOpen.set(!composeOpen())}
@@ -703,12 +725,24 @@ function WerewolfStageProbeApp() {
           onSubmitDraft={() => composeOpen.set(false)}
           onOpenSettings={() => activeSpace.set("plugins")}
           onOpenResponse={() => {}}
+          onResumeStage={(id) => {
+            lastStageBackExitArmMs = 0;
+            void stageManager.resumeSession(id).then(() => {
+              resumableStage.set(stageManager.activeResumable());
+              activeSpace.set("face");
+              rebuildSnapshots();
+            });
+          }}
           onExitStage={(id) => {
+            lastStageBackExitArmMs = 0;
             stageManager.exitPluginStage(id);
+            resumableStage.set(stageManager.activeResumable());
             rebuildSnapshots();
           }}
           onReportStageCrash={(id, slot, error) => {
+            lastStageBackExitArmMs = 0;
             stageManager.exitPluginStage(id);
+            resumableStage.set(stageManager.activeResumable());
             toast.set(`舞台熔断:${id}:${slot}:${String(error)}`);
           }}
         />
