@@ -342,19 +342,10 @@ function isAbortLikeError(error: unknown, signal?: AbortSignal): boolean {
   return name === "AbortError";
 }
 
-const VALID_STAGES = new Set<TierFailureStage>([
-  "model_resolution",
-  "provider_unavailable",
-  "provider_auth",
-  "billing_isolation",
-  "model_execution",
-]);
-const nonEmptyCode = (v: unknown): string | undefined =>
+const nonEmptyStr = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() ? v.trim() : undefined;
 const validStage = (v: unknown): TierFailureStage | undefined =>
-  typeof v === "string" && VALID_STAGES.has(v as TierFailureStage)
-    ? (v as TierFailureStage)
-    : undefined;
+  nonEmptyStr(v) as TierFailureStage | undefined;
 const positiveStatus = (v: unknown): number | undefined =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
 
@@ -381,13 +372,13 @@ function normalizeExecutionErrorDetail(
   const rawObject = error && typeof error === "object" ? (error as Record<string, unknown>) : undefined;
   const causeCode =
     rawObject?.cause && typeof rawObject.cause === "object"
-      ? nonEmptyCode((rawObject.cause as { code?: unknown }).code)
+      ? nonEmptyStr((rawObject.cause as { code?: unknown }).code)
       : undefined;
   const stage = validStage(extracted?.stage) ?? validStage(rawObject?.stage) ?? "model_execution";
   const httpStatus = positiveStatus(rawObject?.statusCode) ?? positiveStatus(rawObject?.status);
   const inferredCode =
-    nonEmptyCode(extracted?.code) ??
-    nonEmptyCode(rawObject?.code) ??
+    nonEmptyStr(extracted?.code) ??
+    nonEmptyStr(rawObject?.code) ??
     causeCode ??
     (httpStatus !== undefined ? `HTTP_${httpStatus}` : "PROVIDER_ERROR");
   const rawMessage =

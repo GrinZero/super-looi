@@ -212,12 +212,12 @@ test("2. executeWithExplicitFallback enforces explicit-only fallback, optional e
     "Failed with [redacted]",
   );
 
-  // Empty code strings, malformed stages, and wrapped cause.code preserve accurate diagnostics
+  // Non-string/empty stages, empty code strings, dotted sub-stages, and cause.code preserve diagnostics
   await assert.rejects(
     () =>
       executeWithExplicitFallback(noFallbackPlan, async () => {
         throw Object.assign(new Error("Gateway overloaded Bearer sk-hidden-key-777"), {
-          stage: "not_a_real_stage",
+          stage: 123,
           code: "   ",
           statusCode: 503,
         });
@@ -227,6 +227,20 @@ test("2. executeWithExplicitFallback enforces explicit-only fallback, optional e
       err.stage === "model_execution" &&
       err.code === "HTTP_503" &&
       !err.reason.includes("sk-hidden-key-777"),
+  );
+
+  await assert.rejects(
+    () =>
+      executeWithExplicitFallback(noFallbackPlan, async () => {
+        throw Object.assign(new Error("Model call failed"), {
+          stage: "ai.complete.model",
+          code: "HTTP_401",
+        });
+      }),
+    (err: unknown) =>
+      err instanceof TierResolutionError &&
+      err.stage === "ai.complete.model" &&
+      err.code === "HTTP_401",
   );
 
   await assert.rejects(
