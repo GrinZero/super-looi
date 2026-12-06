@@ -1,3 +1,4 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { compile, int, obj, opt } from "@earendil-works/pi-schema";
 import type { LanHttpResponse, PluginContext, PluginStorage } from "../../../runtime/plugins/contracts.js";
 import { PluginKernelError } from "../../../runtime/plugins/errors.js";
@@ -45,6 +46,86 @@ export function buildGitHubVoiceTools(
           cliStatus: st.cliStatus,
           installedSkills: st.installedSkills,
           items: triggerStore.listLogs(parsed.value.limit ?? 15),
+        };
+      },
+    },
+  ];
+}
+
+export function formatGitHubContextSlice(
+  state: GitHubPluginState,
+  skillPath: string,
+): string {
+  const authText = state.hasToken
+    ? state.user?.login
+      ? `signed in as @${state.user.login} (${state.authMethod ?? "token"}) on ${state.instanceUrl}`
+      : `token configured on ${state.instanceUrl} (connectionState=${state.connectionState})`
+    : `NOT signed in on ${state.instanceUrl} (if private repo access or gh auth is needed, tell the user to open Plugins -> GitHub Connector to sign in via OAuth or PAT)`;
+
+  const cliText =
+    state.cliStatus === "ready"
+      ? `/usr/local/bin/gh (v${state.cliVersion ?? "installed"}) is ready; run read-only gh commands via bash with --repo <owner/repo>`
+      : state.cliStatus === "installing"
+        ? `/usr/local/bin/gh is currently installing`
+        : state.cliStatus === "error"
+          ? `/usr/local/bin/gh install failed (${state.cliError?.reason ?? "unknown error"})`
+          : `/usr/local/bin/gh is pending installation`;
+
+  return [
+    `[GitHub Connector Plugin] enabled (${authText}).`,
+    `CLI: ${cliText}.`,
+    `Tools & skill: github_pr_status, github_connector_status, and ${skillPath}.`,
+  ].join("\n");
+}
+
+export function buildGitHubTaskTools(
+  ctx: PluginContext<GitHubPluginState>,
+  triggerStore: GitHubTriggerStore,
+): readonly AgentTool<any>[] {
+  return [
+    {
+      name: "github_connector_status",
+      label: "GitHub Connector Status",
+      description:
+        "Inspect the installed GitHub Connector plugin's real-time login state, /usr/local/bin/gh CLI readiness, webhook URL, and recent webhook triggers.",
+      parameters: recentTriggersSchema,
+      executionMode: "sequential",
+      execute: async (_callId, params) => {
+        const parsed = recentTriggersValidator.parse(params ?? {});
+        if (!parsed.ok) {
+          const detail = parsed.errors.map((e) => `${e.path || "<root>"}: ${e.message}`).join("; ");
+          const failure = {
+            stage: "github.task_tool.connector_status",
+            code: "ERR_GITHUB_INVALID_ARGUMENT",
+            reason: `Invalid arguments: ${detail}`,
+          };
+          return {
+            content: [{ type: "text" as const, text: JSON.stringify({ failure }) }],
+            details: { failure },
+            isError: true,
+          };
+        }
+        const st = ctx.getState();
+        const lastError = ctx.getLastError();
+        const details = {
+          enabled: true,
+          instanceUrl: st.instanceUrl,
+          signedIn: st.hasToken,
+          ...(st.authMethod ? { authMethod: st.authMethod } : {}),
+          ...(st.user ? { user: st.user } : {}),
+          connectionState: st.connectionState,
+          cliPath: "/usr/local/bin/gh",
+          cliStatus: st.cliStatus,
+          ...(st.cliVersion ? { cliVersion: st.cliVersion } : {}),
+          ...(st.cliError ? { cliError: st.cliError } : {}),
+          webhookUrl: st.activeWebhookUrl,
+          installedSkills: st.installedSkills,
+          recentTriggers: triggerStore.listLogs(parsed.value.limit ?? 5),
+          ...(lastError ? { lastError } : {}),
+        };
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(details) }],
+          details,
         };
       },
     },

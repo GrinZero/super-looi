@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import type { UserActionRef } from "@super-looi/contracts";
 import {
   AgentExecutionError,
@@ -346,6 +347,7 @@ export class AgentRuntime {
       },
       approvalUiSessionId: this.options.uiSessionId,
       requireApprovalForAllWrites: true,
+      readonlySkillRoots: [path.join(stateDirectory, "plugins")],
       toolApprovalRules: {
         memory: ({ arguments: args, approvalMode }) => {
           const details = { path: args.path, arguments: args, title: `memory · ${args.command}` };
@@ -364,6 +366,9 @@ export class AgentRuntime {
         schedule: 1,
       },
       deadlineMs: 600_000,
+      ...(this.options.customPrompt !== undefined
+        ? { customPrompt: this.options.customPrompt }
+        : {}),
       ...(this.options.systemPrompt !== undefined
         ? { systemPrompt: this.options.systemPrompt }
         : {}),

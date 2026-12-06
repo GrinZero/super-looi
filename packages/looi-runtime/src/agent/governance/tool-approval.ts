@@ -3,6 +3,10 @@ import type {
   AgentRunOptions,
   AgentScheduleExecutionPolicy,
 } from "../executor.js";
+import {
+  isAllowedReadOnlySkillPath,
+  isSafeReadOnlyBashCommand,
+} from "./read-only-policy.js";
 import { resolveWorkspacePath } from "./workspace-path.js";
 
 export interface ToolApprovalContext {
@@ -23,6 +27,8 @@ export type ToolApprovalRule = (
 export interface ToolApprovalConfig {
   approvalRequiredTools?: readonly string[];
   requireApprovalForAllWrites?: boolean;
+  /** Directories containing installed plugin `SKILL.md` files eligible for read-only access in `ask` mode. */
+  readonlySkillRoots?: readonly string[];
   /** Rules for new tools, or replacements for individual built-in rules. Bypassed in yolo mode. */
   toolApprovalRules?: Readonly<Record<string, ToolApprovalRule>>;
 }
@@ -61,6 +67,7 @@ function commandTouchesOutsideWorkspace(
     if (token === "/dev/null") continue;
     const start = match.index! + match[0].indexOf("/");
     const before = command.slice(0,start).replace(/["']$/, "");
+    if (token.startsWith("//") && /(?:^|[\s"'=])https?:$/i.test(before)) continue;
     const executable = /(?:^|[;|&(\n])\s*$/.test(before);
     if (executable && SAFE_SYSTEM_PREFIXES.some(prefix => token.startsWith(prefix))) continue;
     if (!resolveWorkspacePath(workspaceRoot, token).inside) return true;
@@ -86,10 +93,14 @@ export function createToolApprovalPolicy(
     arguments: args, approvalMode, workspaceRoot,
   }) => {
     const command = String(args.command ?? "");
-    // Strict mode approves every shell invocation, including writes through flags or redirects.
+    if (requiresCommandApproval(command, workspaceRoot)) {
+      return { operation: "bash", command };
+    }
+    // Strict mode approves every shell invocation except verified pure read-only queries.
     if (
-      (approvalMode === "ask" && config.requireApprovalForAllWrites) ||
-      requiresCommandApproval(command, workspaceRoot)
+      approvalMode === "ask" &&
+      config.requireApprovalForAllWrites &&
+      !isSafeReadOnlyBashCommand(command)
     ) {
       return { operation: "bash", command };
     }
@@ -112,7 +123,20 @@ export function createToolApprovalPolicy(
     }
     return undefined;
   };
-  const read: ToolApprovalRule = ({
+  const readFile: ToolApprovalRule = ({
+    arguments: args, approvalMode, workspaceRoot,
+  }) => {
+    if (approvalMode !== "ask") return undefined;
+    const targetPath = String(args.path ?? "");
+    if (
+      !resolveWorkspacePath(workspaceRoot, targetPath).inside &&
+      !isAllowedReadOnlySkillPath(targetPath, config.readonlySkillRoots)
+    ) {
+      return { operation: "read", path: targetPath };
+    }
+    return undefined;
+  };
+  const readDir: ToolApprovalRule = ({
     arguments: args, approvalMode, workspaceRoot,
   }) => {
     if (approvalMode !== "ask") return undefined;
@@ -128,11 +152,11 @@ export function createToolApprovalPolicy(
       write_file: write,
       write,
       edit: write,
-      read_file: read,
-      read,
-      ls: read,
-      find: read,
-      grep: read,
+      read_file: readFile,
+      read: readFile,
+      ls: readDir,
+      find: readDir,
+      grep: readDir,
       ...config.toolApprovalRules,
     }),
   );

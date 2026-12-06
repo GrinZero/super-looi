@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { PiAgentExecutor } from "@super-looi/runtime/agent";
 import {
   AGY_MANIFEST_URL,
   compareAgyVersions,
@@ -17,6 +19,7 @@ import {
   redactSecretValues,
 } from "../plugins/agy/runtime/process.js";
 import {
+  AGY_SKILL,
   buildAgyLocalArgs,
   buildAgyRemoteArgs,
   createAgyStreamTracker,
@@ -171,4 +174,48 @@ test("buildAgyLocalArgs, buildAgyRemoteArgs isolation, and createAgyStreamTracke
   assert.equal(buffered.resultStatus, "failed");
   assert.equal(buffered.failure?.stage, "agy.remote.result");
   assert.equal(buffered.failure?.code, "ERROR");
+});
+
+test("AGY_SKILL includes valid YAML frontmatter and loads into Pi <available_skills>", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "looi-agy-skill-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const skillDir = path.join(root, "agent", "plugins", "agy", "skill");
+  fs.mkdirSync(skillDir, { recursive: true });
+  const skillPath = path.join(skillDir, "SKILL.md");
+  fs.writeFileSync(skillPath, AGY_SKILL, "utf8");
+
+  let capturedRequest = "";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    capturedRequest = String(init?.body ?? "");
+    const chunks = [
+      { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "agy skill loaded" }, finish_reason: null }] },
+      { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    ];
+    const body = chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n";
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const executor = new PiAgentExecutor({
+    stateDirectory: path.join(root, "agent"),
+    workspaceRoot: path.join(root, "workspace"),
+    baseUrl: "https://mock-agy.local/v1",
+    apiKey: "sk-test",
+    model: "mock-gpt",
+    taskTools: () => ({ tools: [], skillPaths: [skillPath] }),
+  });
+
+  try {
+    const res = await executor.run("Check agy skill", { approvalMode: "ask" });
+    assert.equal(res.answer, "agy skill loaded");
+    assert.match(capturedRequest, /<available_skills>/);
+    assert.match(capturedRequest, /<name>agy<\/name>/);
+    assert.match(capturedRequest, /Google Antigravity CLI/);
+  } finally {
+    await executor.close();
+  }
 });

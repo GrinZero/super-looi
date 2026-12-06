@@ -177,11 +177,13 @@ export interface AgentRuntimeOptions {
   now?: () => Date;
   stateDirectory?: string;
   workspaceRoot?: string;
+  customPrompt?: string;
   systemPrompt?: string;
   additionalTools?: AgentTool<any>[];
   resolveTaskTools?: (context: AgentTaskToolContext) => {
     tools: AgentTool<any>[];
     skillPaths?: readonly string[];
+    guestClis?: readonly string[];
   };
   approvalRequiredTools?: readonly string[];
   evaluateUserTurn?: (text: string) => Promise<AgentUserTurnGuardResult | undefined>;

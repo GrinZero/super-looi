@@ -25,6 +25,9 @@ export function resolveWorkspacePath(
   const root = path.resolve(workspaceRoot);
   const resolved = path.isAbsolute(targetPath) ? targetPath : `${root}/${targetPath}`;
   const lexicalRel = path.relative(root, resolved);
+  if (targetPath.includes("\0") || root.includes("\0")) {
+    return { resolved, relative: lexicalRel, inside: false };
+  }
   try {
     const realRoot = resolveRealAncestor(root);
     const realTarget = resolveRealAncestor(resolved);
@@ -32,7 +35,9 @@ export function resolveWorkspacePath(
     const inside = realRel === "" || (!realRel.startsWith("..") && !path.isAbsolute(realRel));
     return { resolved, relative: lexicalRel.startsWith("..") ? realRel : lexicalRel || ".", inside };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EACCES") return {resolved, relative:lexicalRel, inside:false};
+    if (["EACCES", "ENOENT", "ENOTDIR", "ELOOP", "ERR_INVALID_ARG_VALUE"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      return { resolved, relative: lexicalRel, inside: false };
+    }
     throw error;
   }
 }

@@ -19,6 +19,13 @@ import type { GitHubPluginCommand, GitHubPluginState } from "../plugins/github/c
 import { GITHUB_CONNECTOR_SERVICE_ID, GITHUB_PLUGIN_ID } from "../plugins/github/manifest.js";
 import type { GitHubCliAccount, GitHubCliSyncResult } from "../plugins/github/runtime/guest-cli.js";
 import { githubDefinition } from "../plugins/github/runtime/index.js";
+import {
+  clearGitHubToken,
+  createGitHubPrStatusTool,
+  GITHUB_VAULT_SLOT,
+  readGitHubToken,
+  saveGitHubToken,
+} from "../runtime/tools/github-pr-status.js";
 
 function createMemoryVault(): Vault {
   const store = new Map<string, string>();
@@ -486,4 +493,120 @@ test("GitHubPlugin handles PAT, Device Flow OAuth, HMAC webhooks, voice tool, an
   await host2.setEnabled(GITHUB_PLUGIN_ID, false);
   await host2.uninstall(GITHUB_PLUGIN_ID);
   await host2.close();
+});
+
+test("GitHub plugin shares plugin.github vault slot with github_pr_status, exposes ai.context slice, and provides github_connector_status", async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "looi-github-ctx-test-"));
+  const dataDir = path.join(tempRoot, "plugin-data");
+  const cacheDir = path.join(tempRoot, "plugin-cache");
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const vault = createMemoryVault();
+
+  const mockFetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const auth = new Headers(init?.headers).get("Authorization");
+    if (url.endsWith("/user")) {
+      return new Response(JSON.stringify({ id: 7, login: "octocat", name: "Octo Cat" }), { status: 200 });
+    }
+    if (url.includes("/repos/org/priv/")) {
+      if (auth !== "Bearer ghp_shared_slot_999") {
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }
+      if (url.endsWith("/pulls/12")) {
+        return new Response(
+          JSON.stringify({
+            number: 12,
+            title: "Shared Vault Slot",
+            state: "open",
+            head: { sha: "abc123", ref: "fix/slot" },
+            base: { ref: "main" },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/check-runs")) {
+        return new Response(JSON.stringify({ total_count: 0, check_runs: [] }), { status: 200 });
+      }
+      if (url.includes("/status")) {
+        return new Response(JSON.stringify({ state: "pending", total_count: 0, statuses: [] }), { status: 200 });
+      }
+      if (url.includes("/reviews")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+    }
+    return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+  }) as typeof fetch;
+
+  const host = new PluginHost(
+    db,
+    [
+      githubDefinition({
+        syncCli: async () => ({ version: "2.106.1" }),
+        fetcher: mockFetcher,
+      }),
+    ],
+    {
+      vault,
+      resolvePluginPaths: () => ({ dataDir, cacheDir }),
+    },
+  );
+  await host.startAll();
+
+  // Vault currently holds only webhookSecret in plugin.github; readGitHubToken must return "" (not raw JSON!)
+  assert.ok(vault.get(GITHUB_VAULT_SLOT)?.includes("webhookSecret"));
+  assert.equal(readGitHubToken(vault), "");
+
+  // Before login, ai.context slice announces plugin enabled + NOT signed in + /usr/local/bin/gh ready
+  const beforeDraft = await host.ai.assembleTurn({ channel: "task", userText: "use github" });
+  const beforeText = beforeDraft.contextBlocks.map((b) => b.text).join("\n");
+  assert.match(beforeText, /\[GitHub Connector Plugin\] enabled/);
+  assert.match(beforeText, /NOT signed in/);
+  assert.match(beforeText, /\/usr\/local\/bin\/gh/);
+
+  // Save PAT via plugin command -> github_pr_status reads same plugin.github slot!
+  await host.sendCommand(GITHUB_PLUGIN_ID, {
+    type: "save_connection",
+    instanceUrl: "https://github.com",
+    token: "ghp_shared_slot_999",
+  });
+  assert.equal(readGitHubToken(vault), "ghp_shared_slot_999");
+
+  const prTool = createGitHubPrStatusTool({ vault, fetcher: mockFetcher });
+  const prRes = await prTool.execute("c1", { owner: "org", repo: "priv", pullNumber: 12 }, new AbortController().signal);
+  assert.equal((prRes as any).isError, undefined);
+  assert.equal((prRes.details as any).authenticated, true);
+  assert.equal((prRes.details as any).pr.title, "Shared Vault Slot");
+
+  // After login, ai.context slice reflects @octocat + gh ready
+  const afterDraft = await host.ai.assembleTurn({ channel: "task", userText: "use github" });
+  const afterText = afterDraft.contextBlocks.map((b) => b.text).join("\n");
+  assert.match(afterText, /signed in as @octocat/);
+  assert.match(afterText, /\/usr\/local\/bin\/gh \(v2\.106\.1\) is ready/);
+
+  // Task contribution exposes github_connector_status
+  const taskContrib = host.contribution({
+    taskId: "t1",
+    workspaceRoot: tempRoot,
+    approvalMode: "ask",
+    commandTimeoutMs: 5000,
+  });
+  const statusTool = taskContrib.tools.find((tool) => tool.name === "github_connector_status");
+  assert.ok(statusTool, "Expected github_connector_status task tool");
+  const statusRes = await statusTool.execute("c2", {}, new AbortController().signal);
+  assert.equal((statusRes.details as any).signedIn, true);
+  assert.equal((statusRes.details as any).cliStatus, "ready");
+  assert.equal((statusRes.details as any).user?.login, "octocat");
+
+  // saveGitHubToken & clearGitHubToken preserve webhookSecret inside plugin.github
+  saveGitHubToken(vault, "ghp_second_token");
+  assert.equal(readGitHubToken(vault), "ghp_second_token");
+  assert.ok(JSON.parse(vault.get(GITHUB_VAULT_SLOT)!).webhookSecret);
+  clearGitHubToken(vault);
+  assert.equal(readGitHubToken(vault), "");
+  assert.ok(JSON.parse(vault.get(GITHUB_VAULT_SLOT)!).webhookSecret);
+
+  await host.close();
 });

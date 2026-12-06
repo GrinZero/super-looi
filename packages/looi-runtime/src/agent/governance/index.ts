@@ -5,6 +5,10 @@ export {
   type InteractionGateContext,
 } from "./interaction-gate.js";
 export {
+  isAllowedReadOnlySkillPath,
+  isSafeReadOnlyBashCommand,
+} from "./read-only-policy.js";
+export {
   createToolApprovalPolicy,
   type ToolApprovalConfig,
   type ToolApprovalContext,

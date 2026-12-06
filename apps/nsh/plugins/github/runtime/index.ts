@@ -5,6 +5,7 @@ import type {
   Dispose,
   LanRoomSession,
   PluginContext,
+  PluginContextSlice,
   PluginDefinition,
   PluginRuntime,
 } from "../../../runtime/plugins/contracts.js";
@@ -34,8 +35,10 @@ import {
   runGitHubDeviceOAuthPollLoop,
 } from "./oauth-device.js";
 import {
+  buildGitHubTaskTools,
   buildGitHubVoiceTools,
   composeWebhookUrl,
+  formatGitHubContextSlice,
   GITHUB_SECRET_KEYS,
   readInitialGitHubState,
 } from "./state-helpers.js";
@@ -75,7 +78,8 @@ export class GitHubPlugin implements PluginRuntime<GitHubPluginCommand, GitHubPl
   private oauthAbortController?: AbortController;
   private oauthPollPromise?: Promise<void>;
   private oauthSessionId?: string;
-  private disposeSkillContribution?: Dispose;
+  private disposeAiContribution?: Dispose;
+  private contextSlice?: PluginContextSlice;
   private lanRoom?: LanRoomSession;
   private stopped = false;
   private activePendingTasks = 0;
@@ -146,14 +150,24 @@ export class GitHubPlugin implements PluginRuntime<GitHubPluginCommand, GitHubPl
       listRecentTriggers: (limit) => this.triggerStore.listLogs(limit),
     };
     this.ctx.services.provide(GITHUB_CONNECTOR_SERVICE_ID, service, this.ctx.scope);
+    this.ensureAiContributions();
+  }
 
-    if (this.ctx.ai && !this.stopped && this.ctx.scope.active) {
-      this.ctx.ai.useContribution(
-        { voiceTools: buildGitHubVoiceTools(this.ctx, this.triggerStore) },
+  private ensureAiContributions(): void {
+    if (!this.ctx.ai || this.stopped || !this.ctx.scope.active) return;
+    if (!this.disposeAiContribution) {
+      this.disposeAiContribution = this.ctx.ai.useContribution(
+        {
+          voiceTools: buildGitHubVoiceTools(this.ctx, this.triggerStore),
+          taskTools: () => buildGitHubTaskTools(this.ctx, this.triggerStore),
+          skillPaths: [this.connectorSkillPath],
+        },
         this.ctx.scope,
       );
-      this.disposeSkillContribution = this.ctx.ai.useContribution(
-        { skillPaths: [this.connectorSkillPath] },
+    }
+    if (!this.contextSlice) {
+      this.contextSlice = this.ctx.ai.useContextSlice(
+        { summary: formatGitHubContextSlice(this.ctx.getState(), this.connectorSkillPath), priority: 50 },
         this.ctx.scope,
       );
     }
@@ -165,6 +179,7 @@ export class GitHubPlugin implements PluginRuntime<GitHubPluginCommand, GitHubPl
       next = updater(prev);
       return next;
     });
+    this.contextSlice?.updateSummary(formatGitHubContextSlice(next, this.connectorSkillPath));
     return next;
   }
 
@@ -189,12 +204,7 @@ export class GitHubPlugin implements PluginRuntime<GitHubPluginCommand, GitHubPl
       this.lifecycleAbortController?.abort();
       this.lifecycleAbortController = new AbortController();
       this.ensureConnectorSkillFile();
-      if (!this.disposeSkillContribution && this.ctx.ai && this.ctx.scope.active) {
-        this.disposeSkillContribution = this.ctx.ai.useContribution(
-          { skillPaths: [this.connectorSkillPath] },
-          this.ctx.scope,
-        );
-      }
+      this.ensureAiContributions();
       await this.ensureLanListener(false);
       await executeSyncStartupConnection(this.commandContext());
     });
@@ -212,8 +222,10 @@ export class GitHubPlugin implements PluginRuntime<GitHubPluginCommand, GitHubPl
 
     await this.enqueueLifecycle(async () => {
       await this.oauthPollPromise?.catch(() => {});
-      this.disposeSkillContribution?.();
-      this.disposeSkillContribution = undefined;
+      this.disposeAiContribution?.();
+      this.disposeAiContribution = undefined;
+      this.contextSlice?.();
+      this.contextSlice = undefined;
 
       if (this.lanRoom) {
         const room = this.lanRoom;
