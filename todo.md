@@ -11,7 +11,7 @@
 - [ ] 排查豆包仅调亮度时提交 `color_temp_kelvin: "None"` 导致 `tool.control_home_device` 返回 `INVALID_ARGUMENT` 的参数容错或提示词约束。
 - [ ] 核实豆包英文专用音色（原 `en_female_jenny_uranus_bigtts` 在 `1.2.6.1` 下返回英文文本但零音频帧），如需提供则更换有效 S2S 音色 ID。
 - [ ] 将 72 表情口令／自主表达（含优先级、到期恢复与会话清理）及家居房间批量操作接入实时语音；见 [家居与表情接入计划](docs/plans/voice-home-and-expression-integration-plan.md)。
-- [ ] Voice Agent 接入直接只读 shell（文件／日志／环境及设备／任务／App 数据查询），并按真实请求记录调整历史对话追问中的额外 `web_search` 调用；见 [只读 Shell 与委派调研](docs/voice-agent-readonly-shell-and-handoff-research.md)。
+- [ ] Voice Agent 接入直接只读 shell（文件／日志／环境及设备／任务／App 数据查询），并按真实请求记录调整历史对话追问中的额外 `web_search` 调用。
 - [ ] 推进语音主 Agent 与长期导演多任务主链，并在第 6 轮用真机对话记录调整观察频率与摘要预算；见 [Agent 架构微步骤计划](docs/plans/agent-coordinator-microsteps-plan.md) 与 [社区架构调研](docs/voice-agent-community-architecture-research.md)。
 - [ ] 试听 `assets/voice/looi-warm-mechanical-reference.wav` 确定 LOOI 专属机械音色声线，解决当前 `DOUBAO_API_KEY` 请求 Seed Audio 1.0 返回 `403 resource not granted` 后生成专属 Speaker ID。
 - [ ] 可选调研与备选：核验第三方 `aec.model`（SAMI 标识）与独立 SAMICore 运行库兼容性；评估 LiveKit（OpenAI + 社区 Seeduplex）及 WebRTC/SDP 能力边界；视实机体验按需启用唤醒零等待连说备选 B1（3 秒有界 FIFO + 11 ms 追赶）或 B2（Warm Session 静音热备）。
@@ -89,7 +89,7 @@
 - [ ] 核对豆包／OpenAI 语音转写持久化与摘要注入能力，确定语音重连接续逻辑会话的方式，并按实际模型窗口管理上下文预算。
 - [ ] 区分执行循环结束与用户目标完成（避免 `toolCallsCount=0` 仍标记 `succeeded`），在结果表达中显式区分能力不足与需要补充信息。
 - [ ] 接通 MCP 首次浏览器登录：在 App 注册 `installNativeOAuthCallbackAdapter` 的 deep link 回调并提供授权入口。
-- [ ] 核实 `rpi`（Rust Agent Harness）的 iOS／Android 构建依赖，以及与当前 Pi 会话格式、工具事件的映射（见 [Rust Harness 调研](docs/rust-agent-harness-research-2026-11-16.md)）。
+- [ ] 核实 `rpi`（Rust Agent Harness）的 iOS／Android 构建依赖，以及与当前 Pi 会话格式、工具事件的映射。
 - [ ] 真机横屏验收 Pi 标准资源与会话恢复、执行中补充要求、取消、codemode 嵌套工具、预编译扩展与图片处理（见 [Pi 运行时接入](docs/pi-runtime.md)）。
 
 ## 模型服务与决策模型
@@ -108,7 +108,7 @@
 
 - [ ] 定位 GitHub Actions 的 Android 打包间歇失败：`debian-rootfs.py` 从 Docker Hub 下载固定版本的 Debian 根文件系统时，跟随重定向后收到 `HTTP 400 Bad Request`。为失败请求记录目标主机及上游响应中的错误码，定位请求被拒绝的原因。见 [12 月 2 日运行](https://github.com/GrinZero/super-looi/actions/runs/46807345812) 与 [12 月 4 日运行](https://github.com/GrinZero/super-looi/actions/runs/47252704795)。
 - [ ] 修复 Android 开发宿主重新构建的 Rust `E0308`：生成的 `android/lib.rs` 在 `nsh::ui_sets!` 中混用了两个 `nsh_core` 来源的 `Registry`。
-- [ ] 为 Android 开发宿主将 NSH 脚本重载与 `android:debuggable` 分开配置（单变量对照显示关闭调试标志后切页 P95 从 48–57 ms 降至 8 ms），并在已加载模型目录的同一配置下分别测量管理页整页透明度动画与模型列表虚拟化对慢帧的影响；见 [导航性能](docs/navigation-performance.md)。
+- [ ] 为 Android 开发宿主将 NSH 脚本重载与 `android:debuggable` 分开配置（单变量对照显示关闭调试标志后切页 P95 从 48–57 ms 降至 8 ms），并在已加载模型目录的同一配置下分别测量管理页整页透明度动画与模型列表虚拟化对慢帧的影响。
 - [ ] 修复 `packages/nsh-node-compat/scripts/check-exports.ts` 在 Node 中直接加载 `dist/shims/crypto.js` 因 `__nsh_native/crypto` 无法解析而失败的问题。
 - [ ] NSH Linux Shell 真机验证：连接已签名 iPhone 运行 `test:ios --device <UDID>` 与 `test:linux:ios --device <UDID>`（见 [Linux Shell 说明](docs/nsh-linux-shell.md)）。
 - [ ] NSH 0.7.0 iPhone 真机验收横屏首页、首次授予麦克风权限后的语音唤醒，以及前台屏幕常亮／失活释放／再次激活恢复。

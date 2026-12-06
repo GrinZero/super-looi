@@ -14,8 +14,7 @@
 | Linux 执行环境 | [Linux Shell](nsh-linux-shell.md) |
 | 家居能力与卡片布局 | [家居能力说明](home-device-capabilities.md) |
 | 蓝牙底座初始化 | [真机对照记录](looi-ble-live-verification.md) |
-| 表情与外观设计 | [72 种表情](super-looi-72-expressions-design.md) · [工业设计](super-looi-industrial-design.md) |
-| 路由与绘制性能 | [导航性能](navigation-performance.md) |
+| 表情设计 | [72 种表情](super-looi-72-expressions-design.md) |
 | 音频与回声消除架构 | [AEC 与轮次](voice-duplex-aec-and-turn-taking.md) |
 
 ## 调研、活跃计划与未解决问题
@@ -23,8 +22,8 @@
 | 主题 | 入口 |
 | --- | --- |
 | 功能缺口与设备验收 | [当前待办](../todo.md) |
-| Agent 记忆与上下文 | [机制调研](agent-memory-context-research.md) · [Rust Harness 调研](rust-agent-harness-research-2026-11-16.md) |
-| 语音委派与多任务 | [微步骤实施计划](plans/agent-coordinator-microsteps-plan.md) · [社区架构](voice-agent-community-architecture-research.md) · [只读 Shell 与委派](voice-agent-readonly-shell-and-handoff-research.md) |
+| Agent 记忆与上下文 | [机制调研](agent-memory-context-research.md) |
+| 语音委派与多任务 | [微步骤实施计划](plans/agent-coordinator-microsteps-plan.md) · [社区架构](voice-agent-community-architecture-research.md) |
 | 语音家居与表情接入 | [家居与表情接入计划](plans/voice-home-and-expression-integration-plan.md) |
 | 相机预览与取帧 | [原生接入方案](plans/xiaomi-camera-native-integration-plan.md) |
 | 狼人杀具身视觉与底座 | [产品目标](plans/werewolf-camera-and-base-product-goals.md) · [具身视觉与底座方案](plans/werewolf-embodied-vision-and-base-plan.md) |
