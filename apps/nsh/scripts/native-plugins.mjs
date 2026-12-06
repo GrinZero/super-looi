@@ -241,6 +241,8 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
       .join(" ");
   }
   if (!targets.android) return env;
+  // MIoT's WebView intercepts the callback locally and requires Android to block its HTTP endpoint.
+  env.NSH_DEV_ANDROID_LOOPBACK_CLEARTEXT = "1";
   // Build the deterministic AAR before invoking `nsh` so `android.libraries`
   // supplies Java bytecode, JNI libs, and Linux assets natively.
   prepareAndroidNativeLibrary(env);

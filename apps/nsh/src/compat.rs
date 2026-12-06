@@ -2,6 +2,8 @@ use nsh_core::prelude::*;
 
 use std::path::{Path, PathBuf};
 
+include!(concat!(env!("OUT_DIR"), "/development-plugins.rs"));
+
 async fn development_file(name: &str) -> Result<Vec<u8>, String> {
     let origin = option_env!("LOOI_PLUGIN_DEV_URL").ok_or("plugin.dev: no development server")?;
     let url = format!("{origin}/{name}");
@@ -70,6 +72,11 @@ impl NodeCompat {
         option_env!("LOOI_PLUGIN_DEV_URL").is_some()
     }
 
+    /// Read the initial signed plugin catalog carried by the development host.
+    pub fn bundled_development_plugin_catalog(&self) -> Option<String> {
+        bundled_development_catalog().map(str::to_owned)
+    }
+
     pub async fn development_plugin_catalog(this: Instance<Self>) -> Result<String, String> {
         let _ = this;
         background(async {
@@ -90,7 +97,10 @@ impl NodeCompat {
         }
         let files = this.with(|host| host.files.clone());
         background(async move {
-            let bytes = development_file(&digest).await?;
+            let bytes = match bundled_development_file(&digest) {
+                Some(bytes) => std::borrow::Cow::Borrowed(bytes),
+                None => std::borrow::Cow::Owned(development_file(&digest).await?),
+            };
             let (directory, name) = if tool {
                 (files.join("workspace/.looi-plugin-tools"), digest)
             } else {

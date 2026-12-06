@@ -15,6 +15,7 @@ import {
 import { join, resolve } from "node:path";
 import { developmentKeys } from "./development-plugins.js";
 import { resolveNsh } from "./resolve-nsh.js";
+import { writeGenerated } from "./write-generated.mjs";
 
 const app = resolve(import.meta.dirname, "..");
 const root = join(app, ".nsh/development-plugins");
@@ -121,6 +122,13 @@ function changed(ids: string[]) {
   clearTimeout(timer);
   timer = setTimeout(() => void drain(), 120);
 }
+function catalog() {
+  return JSON.stringify({
+    entries: [...entries.values()],
+    errors: [...errors.values()],
+  });
+}
+
 for (const source of [
   "plugins",
   "native/codex-cloud",
@@ -155,15 +163,36 @@ for (const source of [
     },
   );
 }
+
+// Freeze the initial signed packages into the host. Hot updates continue to
+// publish through the server without triggering another native build.
+for (const id of ids()) dirty.add(id);
+await drain();
+const bundledDigests = new Set(
+  [...entries.values()].flatMap(({ digest, tools }) => [digest, ...tools]),
+);
+const bundledCatalog = catalog();
+const snapshot = createHash("sha256").update(bundledCatalog).digest("hex");
+const catalogPath = join(root, `catalog-${snapshot}.json`);
+const bundledSource = join(root, `bundled-${snapshot}.rs`);
+await writeGenerated(catalogPath, bundledCatalog);
+await writeGenerated(bundledSource, `
+fn bundled_development_catalog() -> Option<&'static str> {
+    Some(include_str!(${JSON.stringify(catalogPath)}))
+}
+
+fn bundled_development_file(name: &str) -> Option<&'static [u8]> {
+    match name {
+${[...bundledDigests].map(digest => `        "${digest}" => Some(include_bytes!(${JSON.stringify(join(files, digest))})),`).join("\n")}
+        _ => None,
+    }
+}
+`);
+
 const server = createServer((req, res) => {
   if (req.url === "/catalog") {
     res.setHeader("Content-Type", "application/json");
-    res.end(
-      JSON.stringify({
-        entries: [...entries.values()],
-        errors: [...errors.values()],
-      }),
-    );
+    res.end(catalog());
   } else if (/^\/[a-f0-9]{64}$/.test(req.url ?? "")) {
     const file = join(files, req.url!.slice(1));
     if (!existsSync(file)) {
@@ -178,7 +207,6 @@ const server = createServer((req, res) => {
 const port = Number(process.env.LOOI_PLUGIN_DEV_PORT ?? 38371);
 server.listen(port, "0.0.0.0", () => {
   console.log(`[plugin.dev] listening on ${port}`);
-  process.send?.("ready");
-  changed(ids());
+  process.send?.(bundledSource);
 });
 process.on("disconnect", () => process.exit());

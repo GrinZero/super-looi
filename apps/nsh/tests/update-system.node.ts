@@ -527,8 +527,10 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
   assert.equal(snaps.find((s) => s.id === "good")?.version, "1.1.0");
   assert.equal(snaps.find((s) => s.id === "broken")?.version, "1.0.0");
 
-  // Development packages mode stays untouched
+  // The bundled catalog can install before the development server is reachable.
   let devEntry = { manifest: manifests.good.v1, digest: createHash("sha256").update(goodV1Bytes).digest("hex"), tools: [] as string[] };
+  let offline = true;
+  const staged: string[] = [];
   const devDb = new DatabaseSync(":memory:");
   const devController = new PluginController({
     database: devDb,
@@ -537,11 +539,12 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
     tracer,
     traceContext: () => undefined,
     developmentPackages: {
-      catalog: async () => ({
-        entries: [devEntry],
-        errors: [],
-      }),
-      stage: async () => {},
+      bundledCatalog: { entries: [devEntry], errors: [] },
+      catalog: async () => {
+        if (offline) throw new Error("development server unavailable");
+        return { entries: [devEntry], errors: [] };
+      },
+      stage: async digest => { staged.push(digest); },
     },
     runBackgroundTask: async () => ({ answer: "ok" }),
     assertUiAction: () => {},
@@ -552,15 +555,27 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
     devDb.close();
   });
   assert.equal(devController.watchesDevelopmentPackages, true);
-  await devController.refreshCatalog();
+  await assert.rejects(devController.refreshCatalog(), /development server unavailable/);
+  assert.equal(devController.snapshots().find((s) => s.id === "good")?.installed, false);
   await devController.changePackage("good", "install", createTestAction());
+  assert.deepEqual(staged, [devEntry.digest]);
   assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.0.0");
   assert.equal(devController.snapshots().find((s) => s.id === "good")?.update?.status, "up_to_date");
 
+  offline = false;
   devEntry = { manifest: manifests.good.v2, digest: createHash("sha256").update(goodV2Bytes).digest("hex"), tools: [] };
   await devController.refreshCatalog();
+  assert.equal(staged.at(-1), devEntry.digest);
   assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.1.0");
   assert.equal(devController.snapshots().find((s) => s.id === "good")?.update?.status, "up_to_date");
+
+  offline = true;
+  await assert.rejects(devController.refreshCatalog(), /development server unavailable/);
+  assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.1.0");
+  await devController.changePackage("good", "uninstall", createTestAction());
+  await devController.changePackage("good", "install", createTestAction());
+  assert.equal(staged.at(-1), staged[0]);
+  assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.0.0");
 });
 
 test("AppUpdateController handles check, skip/supersede, Android APK download/progress/cancel/validation, permission flow, and iOS boundary", async (t) => {

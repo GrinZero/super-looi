@@ -39,6 +39,7 @@ const isAndroid = command.endsWith("-android") || target === "android";
 const iosSimulator = isIosSimulatorBuild(command, target, option("--device"));
 process.env.LOOI_PLUGIN_PUBLIC_KEY = (process.env.LOOI_PLUGIN_PUBLIC_KEY || config.LOOI_PLUGIN_PUBLIC_KEY || "").trim();
 delete process.env.LOOI_PLUGIN_DEV_URL;
+delete process.env.LOOI_BUNDLED_PLUGIN_SOURCE;
 if ((command === "dev" || command === "run") && !args.includes("--help")) {
   const keys = developmentKeys(binary);
   process.env.LOOI_PLUGIN_PUBLIC_KEY = readFileSync(resolve(keys, "root.pub"), "utf8").trim();
@@ -56,8 +57,8 @@ if ((command === "dev" || command === "run") && !args.includes("--help")) {
   const watcher = spawn(process.execPath, ["--import","tsx","scripts/watch-plugins.ts"], {
     cwd: app, env: {...process.env, LOOI_PLUGIN_DEV_PORT:port, NSH_CLI_PATH:binary}, stdio:["ignore","inherit","inherit","ipc"],
   });
-  await new Promise<void>((done,reject) => {
-    watcher.once("message", () => done());
+  process.env.LOOI_BUNDLED_PLUGIN_SOURCE = await new Promise<string>((done,reject) => {
+    watcher.once("message", (source: string) => done(source));
     watcher.once("error", reject);
     watcher.once("exit", code => reject(new Error(`plugin.dev server exited: ${code}`)));
   });

@@ -110,3 +110,79 @@ index 69e5b12..6f1f42d 100644
              ("/app/native/.nsh/rust/test/main.rs", false),
              ("/app/native/.git/hooks/build.rs", false),
              ("/app/native/README.md", false),
+diff --git a/crates/nsh-cli/src/run.rs b/crates/nsh-cli/src/run.rs
+--- a/crates/nsh-cli/src/run.rs
++++ b/crates/nsh-cli/src/run.rs
+@@ -979,6 +979,10 @@
+         crate::module_meta::Platform::Android,
+     );
+     let mut version = runtime_version(runtime, abis)?;
++    let loopback_cleartext = std::env::var_os("NSH_DEV_ANDROID_LOOPBACK_CLEARTEXT").is_some();
++    if loopback_cleartext {
++        version.push_str("\nloopback-only cleartext v1");
++    }
+     for line in meta
+         .android_permissions
+         .iter()
+@@ -1030,7 +1034,7 @@
+                 target_sdk,
+                 activity: "com.longbridge.nsh.DevActivity",
+                 dev: true,
+-                cleartext: true,
++                cleartext: !loopback_cleartext,
+                 backup: true,
+                 notifications: true,
+                 // The host runs any app: its pages may capture media.
+diff --git a/crates/nsh-cli/src/android.rs b/crates/nsh-cli/src/android.rs
+--- a/crates/nsh-cli/src/android.rs
++++ b/crates/nsh-cli/src/android.rs
+@@ -629,6 +629,29 @@
+         )?);
+     }
+
++    // A restricted development host still needs to reach its adb reverse port.
++    if dev_host_loopback_only(apk) {
++        let dir = work.join("res").join("xml");
++        fs::create_dir_all(&dir)?;
++        let path = dir.join("nsh_dev_network_security.xml");
++        fs::write(
++            &path,
++            r#"<?xml version="1.0" encoding="utf-8"?>
++<network-security-config>
++    <base-config cleartextTrafficPermitted="false" />
++    <domain-config cleartextTrafficPermitted="true">
++        <domain>127.0.0.1</domain>
++    </domain-config>
++</network-security-config>
++"#,
++        )?;
++        flat.extend(compile_resources(
++            sdk,
++            &[path],
++            &work.join("compiled-dev-network"),
++        )?);
++    }
++
+     // Notification sounds: raw resources, which a channel's sound names.
+     if !apk.sounds.is_empty() {
+         let raw = work.join("res").join("raw");
+@@ -1032,6 +1055,10 @@
+     permissions
+ }
+
++fn dev_host_loopback_only(apk: &Apk<'_>) -> bool {
++    apk.activity == "com.longbridge.nsh.DevActivity" && !apk.cleartext
++}
++
+ /// The manifest of `apk`, with what its crates and libraries add
+ /// (`additions`, [`library_manifest::additions`]).
+ fn manifest_xml(
+@@ -1048,6 +1075,8 @@
+     };
+     let cleartext = if apk.cleartext {
+         r#" android:usesCleartextTraffic="true""#
++    } else if dev_host_loopback_only(apk) {
++        r#" android:networkSecurityConfig="@xml/nsh_dev_network_security""#
+     } else {
+         ""
+     };

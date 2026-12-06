@@ -64,8 +64,14 @@ interface DevelopmentEntry {
   tools: string[];
 }
 
+interface DevelopmentCatalog {
+  entries: DevelopmentEntry[];
+  errors: string[];
+}
+
 export interface DevelopmentPackages {
-  catalog(): Promise<{ entries: DevelopmentEntry[]; errors: string[] }>;
+  readonly bundledCatalog?: DevelopmentCatalog;
+  catalog(): Promise<DevelopmentCatalog>;
   stage(digest: string, tool: boolean): Promise<void>;
 }
 
@@ -95,6 +101,8 @@ export class PluginDistribution {
     private readonly directory = "/home/plugin-packages",
     private readonly development?: DevelopmentPackages,
   ) {
+    this.developmentEntries = development?.bundledCatalog?.entries ?? [];
+    this.developmentBuildErrors = development?.bundledCatalog?.errors ?? [];
     db.exec(
       "CREATE TABLE IF NOT EXISTS plugin_packages (id TEXT PRIMARY KEY, digest TEXT NOT NULL, manifest TEXT)",
     );
@@ -139,11 +147,18 @@ export class PluginDistribution {
       readonly throttleMs?: number;
     },
   ) {
-    if (this.development) {
-      return this.development.catalog().then(({ entries, errors }) => {
+    const development = this.development;
+    if (development) {
+      return development.catalog().then(({ entries, errors }) => {
         if (isClosed()) return;
         this.developmentEntries = entries;
         this.developmentBuildErrors = errors;
+      }, error => {
+        if (!isClosed() && development.bundledCatalog) {
+          this.developmentEntries = development.bundledCatalog.entries;
+          this.developmentBuildErrors = development.bundledCatalog.errors;
+        }
+        throw error;
       });
     }
     if (
