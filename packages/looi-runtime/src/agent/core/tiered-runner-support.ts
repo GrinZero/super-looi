@@ -142,7 +142,26 @@ export async function applySmallModelToolSelection(input: {
     userPrompt: input.userPrompt,
     tools: input.availableTools,
     skills: input.availableSkills,
-    resolveSmallPlan: () => input.deps.resolveTierPlan!("small"),
+    resolveSmallPlan: () => {
+      const smallPlan = input.deps.resolveTierPlan!("small");
+      if (smallPlan.candidates[0]?.routingSource === "provider-recommended") {
+        try {
+          const mainLead = input.deps.resolveTierPlan!("main").candidates[0];
+          const smallLead = smallPlan.candidates[0];
+          if (
+            mainLead &&
+            smallLead &&
+            mainLead.providerId === smallLead.providerId &&
+            mainLead.modelId === smallLead.modelId
+          ) {
+            return undefined;
+          }
+        } catch {
+          // Proceed with smallPlan if main cannot be resolved.
+        }
+      }
+      return smallPlan;
+    },
     buildModelStreamConfig: input.deps.buildModelStreamConfig,
     alwaysIncludeTools: input.alwaysIncludeTools,
     signal: input.signal,

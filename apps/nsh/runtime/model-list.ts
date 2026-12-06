@@ -9,13 +9,23 @@ export function chooseConnectedModelId(
   previousId: string,
   defaultId: string,
   fallbackId: string,
+  recommendedIds?: readonly string[],
 ): string {
   if (models?.length) {
     if (models.some((model) => model.id === previousId)) return previousId;
+    for (const recId of recommendedIds ?? []) {
+      const trimmed = recId.trim();
+      if (trimmed && models.some((model) => model.id === trimmed)) return trimmed;
+    }
     if (models.some((model) => model.id === defaultId)) return defaultId;
     return models[0].id;
   }
-  return previousId || defaultId || fallbackId;
+  return (
+    previousId ||
+    recommendedIds?.find((id) => Boolean(id.trim()))?.trim() ||
+    defaultId ||
+    fallbackId
+  );
 }
 
 /** OpenAI subscription returns `models`; OpenAI-compatible APIs return `data`. */

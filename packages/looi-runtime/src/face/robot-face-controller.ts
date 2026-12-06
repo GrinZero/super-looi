@@ -1,8 +1,11 @@
 import {
+  AUTONOMOUS_VOICE_EXPRESSIONS,
   FACE_EXPRESSION_IDS,
   getFaceExpressionBehavior,
+  isAutonomousVoiceExpression,
   isFaceExpression,
   registerDynamicFaceBehavior,
+  type AutonomousVoiceExpression,
   type CanonicalFaceExpression,
   type FaceExpression,
   type FaceExpressionBehavior,
@@ -11,10 +14,13 @@ import {
 import type { BodySupervisorState } from "@super-looi/contracts";
 
 export {
+  AUTONOMOUS_VOICE_EXPRESSIONS,
   FACE_EXPRESSION_IDS,
   getFaceExpressionBehavior,
+  isAutonomousVoiceExpression,
   isFaceExpression,
   registerDynamicFaceBehavior,
+  type AutonomousVoiceExpression,
   type CanonicalFaceExpression,
   type FaceExpression,
   type FaceExpressionBehavior,

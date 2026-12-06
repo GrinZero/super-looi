@@ -24,7 +24,9 @@ export type WerewolfFaceSlot =
   | "seer_oracle"
   | "guard_shield"
   | "dawn_solemn"
-  | "victory_party";
+  | "day_verdict"
+  | "victory_party"
+  | "wolf_victory";
 
 export const WEREWOLF_DYNAMIC_FACE_RECIPES: Readonly<
   Record<
@@ -51,14 +53,14 @@ export const WEREWOLF_DYNAMIC_FACE_RECIPES: Readonly<
   },
   judge_dealing: {
     recipe: {
-      tint: "ivory",
+      tint: "amber",
       ambientOpacity: 0.92,
       allowsBreath: true,
       eyes: [
-        { shape: "orb", scale: 1.0, brow: { angleDeg: -4, lift: -5 } },
-        { shape: "orb", scale: 1.0, brow: { angleDeg: 4, lift: -5 } },
+        { shape: "orb", scale: 1.0, brow: { angleDeg: -5, lift: -4 } },
+        { shape: "orb", scale: 1.0, brow: { angleDeg: 5, lift: -4 } },
       ],
-      mouth: { kind: "smile" },
+      mouth: { kind: "smile", scale: 0.94 },
     },
   },
   night_slumber: {
@@ -79,70 +81,84 @@ export const WEREWOLF_DYNAMIC_FACE_RECIPES: Readonly<
   },
   wolf_prowl: {
     recipe: {
-      tint: "ivory",
-      ambientOpacity: 0.76,
+      tint: "rose",
+      ambientOpacity: 0.84,
       allowsBreath: true,
       eyes: [
-        { shape: "orb", scale: 0.94, eyelid: { top: 0.44, angleDeg: 8 } },
-        { shape: "orb", scale: 0.94, eyelid: { top: 0.44, angleDeg: -8 } },
+        { shape: "orb", scale: 0.95, eyelid: { top: 0.42, angleDeg: 11 }, brow: { angleDeg: 12, lift: -4 } },
+        { shape: "orb", scale: 0.95, eyelid: { top: 0.42, angleDeg: -11 }, brow: { angleDeg: -12, lift: -4 } },
       ],
-      mouth: { kind: "smile", scale: 0.88 },
+      mouth: { kind: "smirk", scale: 0.92 },
     },
   },
   witch_brew: {
     recipe: {
-      tint: "ivory",
-      ambientOpacity: 0.78,
+      tint: "coral",
+      ambientOpacity: 0.82,
       allowsBreath: true,
       eyes: [
-        { shape: "orb", scale: 0.94, eyelid: { top: 0.48 } },
-        { shape: "orb", scale: 0.94, eyelid: { top: 0.48 } },
+        { shape: "orb", scale: 0.94, eyelid: { top: 0.46, angleDeg: -4 } },
+        { shape: "orb", scale: 0.94, eyelid: { top: 0.46, angleDeg: 4 } },
       ],
-      mouth: { kind: "smile", scale: 0.9 },
+      mouth: { kind: "wavy", scale: 0.9 },
+      glyphs: ["star_sparkle"],
     },
   },
   seer_oracle: {
     recipe: {
-      tint: "ivory",
-      ambientOpacity: 0.82,
+      tint: "amber",
+      ambientOpacity: 0.88,
       allowsBreath: true,
       eyes: [
-        { shape: "orb", scale: 0.96, eyelid: { top: 0.36 } },
-        { shape: "orb", scale: 0.96, eyelid: { top: 0.36 } },
+        { shape: "orb", scale: 0.98, eyelid: { top: 0.30 } },
+        { shape: "orb", scale: 0.98, eyelid: { top: 0.30 } },
       ],
-      mouth: { kind: "smile", scale: 0.9 },
-      glyphs: ["star_sparkle"],
+      mouth: { kind: "flat", scale: 0.84 },
+      glyphs: ["forehead_star", "star_sparkle"],
     },
   },
   guard_shield: {
     recipe: {
       tint: "mist",
-      ambientOpacity: 0.76,
+      ambientOpacity: 0.82,
       allowsBreath: true,
       eyes: [
-        { shape: "orb", scale: 0.95, eyelid: { top: 0.42 } },
-        { shape: "orb", scale: 0.95, eyelid: { top: 0.42 } },
+        { shape: "orb", scale: 0.95, eyelid: { top: 0.38 }, brow: { angleDeg: 0, lift: -3, flat: true } },
+        { shape: "orb", scale: 0.95, eyelid: { top: 0.38 }, brow: { angleDeg: 0, lift: -3, flat: true } },
       ],
-      mouth: { kind: "flat", scale: 0.86 },
+      mouth: { kind: "flat", scale: 0.88 },
     },
   },
   dawn_solemn: {
     recipe: {
-      tint: "ivory",
+      tint: "amber",
+      ambientOpacity: 0.92,
+      allowsBreath: true,
+      eyes: [
+        { shape: "orb", scale: 0.94 },
+        { shape: "orb", scale: 0.94 },
+      ],
+      mouth: { kind: "flat", scale: 0.9 },
+      glyphs: ["glasses"],
+    },
+  },
+  day_verdict: {
+    recipe: {
+      tint: "amber",
       ambientOpacity: 0.9,
       allowsBreath: true,
       eyes: [
-        { shape: "orb", scale: 0.92 },
-        { shape: "orb", scale: 0.92 },
+        { shape: "orb", scale: 0.95, brow: { angleDeg: 5, lift: -4 } },
+        { shape: "orb", scale: 0.95, brow: { angleDeg: -5, lift: -4 } },
       ],
-      mouth: { kind: "smile", scale: 0.92 },
-      glyphs: ["glasses"],
+      mouth: { kind: "flat", scale: 0.86 },
+      glyphs: ["hourglass"],
     },
   },
   victory_party: {
     recipe: {
-      tint: "warm",
-      ambientOpacity: 0.95,
+      tint: "sage",
+      ambientOpacity: 0.96,
       allowsBreath: true,
       eyes: [
         { shape: "chevron", scale: 1.06, dy: -3 },
@@ -150,6 +166,19 @@ export const WEREWOLF_DYNAMIC_FACE_RECIPES: Readonly<
       ],
       mouth: { kind: "open_d", scale: 1.08, dy: -3 },
       glyphs: ["confetti", "spark_exclaim"],
+    },
+  },
+  wolf_victory: {
+    recipe: {
+      tint: "rose",
+      ambientOpacity: 0.94,
+      allowsBreath: true,
+      eyes: [
+        { shape: "chevron", scale: 1.02, dy: -2, brow: { angleDeg: 10, lift: -5 } },
+        { shape: "chevron", scale: 1.02, dy: -2, brow: { angleDeg: -10, lift: -5 } },
+      ],
+      mouth: { kind: "smirk", scale: 1.08, dy: -2 },
+      glyphs: ["spark_exclaim"],
     },
   },
 };
@@ -453,7 +482,10 @@ export class WerewolfChoreographer {
     }
   }
 
-  applyPhaseAtmosphere(phase: WerewolfPhase): void {
+  applyPhaseAtmosphere(
+    phase: WerewolfPhase,
+    context?: { readonly winner?: "good" | "werewolf" | null },
+  ): void {
     switch (phase) {
       case "lobby":
         this.setFaceSlot("judge_lobby", { x: 0, y: 0 });
@@ -494,11 +526,14 @@ export class WerewolfChoreographer {
       case "leave_resolution":
       case "day_voting":
       case "day_pk_voting":
-        this.setFaceSlot("judge_lobby", { x: 0, y: 0 });
+        this.setFaceSlot("day_verdict", { x: 0, y: 0 });
         void this.safeSetHeadAndLight(58, false, 0);
         break;
       case "game_over":
-        this.setFaceSlot("victory_party", { x: 0, y: 0 });
+        this.setFaceSlot(
+          context?.winner === "werewolf" ? "wolf_victory" : "victory_party",
+          { x: 0, y: 0 },
+        );
         void this.safeSetHeadAndLight(64, true, 45);
         break;
       case "idle":
@@ -576,16 +611,20 @@ export class WerewolfChoreographer {
     const turn = surfaceMode === "lan_companion" ? 28 * sign : (30 + this.randomInt(16)) * sign;
     const durationMs = surfaceMode === "lan_companion" ? 360 : 260 + this.randomInt(240);
 
-    await this.safePivotDrive(servo, turn);
-    await this.sleep(durationMs, signal);
-    await this.safePivotDrive(servo, 0);
+    if (signal?.aborted) return;
+    try {
+      await this.safePivotDrive(servo, turn);
+      await this.sleep(durationMs, signal);
+    } finally {
+      await this.safePivotDrive(servo, 0).catch(() => {});
+    }
   }
 
   async performAcousticDecoySweep(
     motionMode: WerewolfMotionMode,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (motionMode === "stationary_gaze") return;
+    if (motionMode === "stationary_gaze" || signal?.aborted) return;
     const servo = this.usableServo();
     const firstSign = this.randomInt(2) === 0 ? 1 : -1;
     const pulseA = {
@@ -601,11 +640,15 @@ export class WerewolfChoreographer {
     this.options.onDecoySweepExecuted?.({ pulses: [pulseA, pulseB] });
 
     if (!servo) return;
-    await this.safePivotDrive(servo, pulseA.turn);
-    await this.sleep(pulseA.durationMs, signal);
-    await this.safePivotDrive(servo, pulseB.turn);
-    await this.sleep(pulseB.durationMs, signal);
-    await this.safePivotDrive(servo, 0);
+    try {
+      await this.safePivotDrive(servo, pulseA.turn);
+      await this.sleep(pulseA.durationMs, signal);
+      if (signal?.aborted) return;
+      await this.safePivotDrive(servo, pulseB.turn);
+      await this.sleep(pulseB.durationMs, signal);
+    } finally {
+      await this.safePivotDrive(servo, 0).catch(() => {});
+    }
   }
 
   /**
@@ -623,10 +666,15 @@ export class WerewolfChoreographer {
     if (servo) {
       const sign = this.randomInt(2) === 0 ? 1 : -1;
       const patrolMs = Math.min(320, Math.floor(plannedDelayMs / 4));
-      await this.safePivotDrive(servo, 26 * sign);
-      await this.sleep(patrolMs, signal);
-      await this.safePivotDrive(servo, 0);
-      await this.sleep(Math.max(0, plannedDelayMs - patrolMs), signal);
+      try {
+        await this.safePivotDrive(servo, 26 * sign);
+        await this.sleep(patrolMs, signal);
+      } finally {
+        await this.safePivotDrive(servo, 0).catch(() => {});
+      }
+      if (!signal?.aborted) {
+        await this.sleep(Math.max(0, plannedDelayMs - patrolMs), signal);
+      }
     } else {
       await this.sleep(plannedDelayMs, signal);
     }

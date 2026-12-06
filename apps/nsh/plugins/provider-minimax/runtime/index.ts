@@ -35,6 +35,11 @@ export function createProviderMinimaxDefinition(): PluginDefinition {
                 protocolLabel: "Anthropic Messages",
                 authTypes: ["api_key"],
                 defaultModelId: "MiniMax-M3.1-Flash",
+                recommendedModels: {
+                  main: ["MiniMax-M3", "MiniMax-M3.1-Flash"],
+                  subagent: ["MiniMax-M3.1-Flash", "MiniMax-M3"],
+                  small: ["MiniMax-M3.1-Flash"],
+                },
                 pluginId: PROVIDER_MINIMAX_PLUGIN_ID,
               },
               auth: {
@@ -59,6 +64,11 @@ export function createProviderMinimaxDefinition(): PluginDefinition {
                 protocolLabel: "Anthropic Messages",
                 authTypes: ["api_key"],
                 defaultModelId: "MiniMax-M3.1-Flash",
+                recommendedModels: {
+                  main: ["MiniMax-M3", "MiniMax-M3.1-Flash"],
+                  subagent: ["MiniMax-M3.1-Flash", "MiniMax-M3"],
+                  small: ["MiniMax-M3.1-Flash"],
+                },
                 pluginId: PROVIDER_MINIMAX_PLUGIN_ID,
               },
               auth: {

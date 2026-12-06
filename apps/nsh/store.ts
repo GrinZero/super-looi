@@ -50,6 +50,10 @@ import {
   type NativeShellOutput,
   VoiceRuntime,
   VoiceTaskCoordinator,
+  VoiceMemoryObserver,
+  type VoiceExpressionRequest,
+  type VoiceExpressionResult,
+  type CanonicalFaceExpression,
   MiotLoginFlow,
   verifyOpenAiApiKey,
   type OpenAiKeyVerificationFailure,
@@ -263,13 +267,14 @@ export function createAppStore() {
   const effectiveLocale = () => resolveLocale(languagePreference(), locale());
   bindLocale(effectiveLocale);
   const ready = signal(false),
-    busy = signal(false),
+    textTaskRunning = signal(false),
+    activeVoiceTaskCount = signal(0),
+    busy = computed(() => textTaskRunning() || activeVoiceTaskCount() > 0),
     status = signal("@looi:runtimeStandingBy"),
     message = signal(""),
     toast = signal(""),
     wakeGuideDismissed = signal(true);
-  const voiceTaskRunning = signal(false);
-  const foregroundBusy = computed(() => busy() && !voiceTaskRunning());
+  const foregroundBusy = computed(() => textTaskRunning());
   const TOAST_DURATION_MS = 3200;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   const notify = (text: string) => {
@@ -313,6 +318,7 @@ export function createAppStore() {
     if (voice) cascadedConfig.set(voice.cascadedConfigSnapshot());
   };
   let voiceTaskCoordinator: VoiceTaskCoordinator | undefined;
+  let voiceMemoryObserver: VoiceMemoryObserver | undefined;
   const stopVoiceSessionMotion = () => {
     if (!alive || !runtime) return;
     void runtime.body
@@ -411,11 +417,16 @@ export function createAppStore() {
       if (alive && manual) pluginsCheckingUpdates.set(false);
     }
   };
+  const pluginBusyCountById = new Map<string, number>();
   const pluginAction = async <TResult = unknown>(
     id: string,
     run: (host: NativeRuntime) => Promise<TResult>,
+    options?: { readonly allowConcurrent?: boolean },
   ): Promise<TResult | undefined> => {
-    if (!runtime || pluginBusyById()[id] === true) return undefined;
+    if (!runtime) return undefined;
+    if (!options?.allowConcurrent && pluginBusyById()[id] === true) return undefined;
+    const nextCount = (pluginBusyCountById.get(id) ?? 0) + 1;
+    pluginBusyCountById.set(id, nextCount);
     setPluginBusy(id, true);
     setPluginUiError(id, "");
     try {
@@ -443,11 +454,14 @@ export function createAppStore() {
       }
       return undefined;
     } finally {
+      const remaining = Math.max(0, (pluginBusyCountById.get(id) ?? 1) - 1);
+      if (remaining === 0) pluginBusyCountById.delete(id);
+      else pluginBusyCountById.set(id, remaining);
       if (alive) {
         if (runtime) {
           plugins.set(runtime.plugins.snapshots());
         }
-        setPluginBusy(id, false);
+        setPluginBusy(id, remaining > 0);
       }
     }
   };
@@ -918,8 +932,84 @@ export function createAppStore() {
   };
   const transientDockExpression = signal<"dock_snap" | "undock_float" | null>(null);
   const transientScheduleExpression = signal<"task_verified" | "task_warning" | null>(null);
+  const voiceExpressionOverride = signal<{
+    readonly expression: CanonicalFaceExpression;
+    readonly intent: "explicit" | "autonomous";
+  } | null>(null);
+  const transientInterruptedExpression = signal<"interrupted" | null>(null);
   let dockExpressionTimer: ReturnType<typeof setTimeout> | undefined;
   let scheduleExpressionTimer: ReturnType<typeof setTimeout> | undefined;
+  let voiceExpressionTimer: ReturnType<typeof setTimeout> | undefined;
+  let interruptedExpressionTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearVoiceExpression = (onlyIntent?: "explicit" | "autonomous") => {
+    const current = voiceExpressionOverride();
+    if (onlyIntent && current?.intent !== onlyIntent) return;
+    if (voiceExpressionTimer) {
+      clearTimeout(voiceExpressionTimer);
+      voiceExpressionTimer = undefined;
+    }
+    if (current !== null) {
+      voiceExpressionOverride.set(null);
+    }
+  };
+  const clearInterruptedExpression = () => {
+    if (interruptedExpressionTimer) {
+      clearTimeout(interruptedExpressionTimer);
+      interruptedExpressionTimer = undefined;
+    }
+    if (transientInterruptedExpression() !== null) {
+      transientInterruptedExpression.set(null);
+    }
+  };
+  const applyVoiceExpression = (request: VoiceExpressionRequest): VoiceExpressionResult => {
+    if (!alive || lifecycle() !== "active") {
+      return {
+        applied: false,
+        expression: request.expression,
+        intent: request.intent,
+        durationMs: request.durationMs,
+        reason: "app_not_active",
+      };
+    }
+    const current = voiceExpressionOverride();
+    if (request.intent === "autonomous" && current?.intent === "explicit") {
+      return {
+        applied: false,
+        expression: request.expression,
+        intent: request.intent,
+        durationMs: request.durationMs,
+        reason: "explicit_expression_active",
+      };
+    }
+    if (voiceExpressionTimer) clearTimeout(voiceExpressionTimer);
+    voiceExpressionOverride.set({
+      expression: request.expression,
+      intent: request.intent,
+    });
+    voiceExpressionTimer = setTimeout(() => {
+      voiceExpressionTimer = undefined;
+      if (alive) voiceExpressionOverride.set(null);
+    }, request.durationMs);
+    return {
+      applied: true,
+      expression: request.expression,
+      intent: request.intent,
+      durationMs: request.durationMs,
+    };
+  };
+  const handleVoiceUserSpeechStarted = (interruptedSpeaking: boolean) => {
+    if (!alive) return;
+    // User speaking immediately clears autonomous emotion overlays while keeping explicit requests.
+    clearVoiceExpression("autonomous");
+    if (interruptedSpeaking && lifecycle() === "active") {
+      if (interruptedExpressionTimer) clearTimeout(interruptedExpressionTimer);
+      transientInterruptedExpression.set("interrupted");
+      interruptedExpressionTimer = setTimeout(() => {
+        interruptedExpressionTimer = undefined;
+        if (alive) transientInterruptedExpression.set(null);
+      }, 450);
+    }
+  };
   const clearDockExpression = () => {
     if (dockExpressionTimer) {
       clearTimeout(dockExpressionTimer);
@@ -1076,13 +1166,15 @@ export function createAppStore() {
     clearInteractionsBySource("foreground");
     void stopBodyNow();
     try {
-      if (voiceTaskCoordinator?.hasActiveTask) {
-        await voiceTaskCoordinator.cancel();
-        return;
+      const hadVoiceTasks = Boolean(voiceTaskCoordinator?.hasActiveTask);
+      if (hadVoiceTasks) {
+        await voiceTaskCoordinator?.cancelAll();
       }
-      const stopped = await runtime?.cancelForeground();
-      if (!alive) return;
-      status.set(stopped?.confirmed ? "@looi:runtimeTaskStopped" : "@looi:runtimeStopResultUnverified");
+      if (textTaskRunning() || !hadVoiceTasks) {
+        const stopped = await runtime?.cancelForeground();
+        if (!alive) return;
+        status.set(stopped?.confirmed ? "@looi:runtimeTaskStopped" : "@looi:runtimeStopResultUnverified");
+      }
     } catch (error) {
       if (alive) fail(error);
     }
@@ -1098,23 +1190,33 @@ export function createAppStore() {
     runtime?.plugins.setLanRoomForegroundActive(active);
     runtime?.plugins.setForegroundActive(active);
     void runtime?.schedule.setForegroundActive(active);
-    const conversational = !active
+    const baseConversational = !active
       ? null
       : voiceState().phase === "speaking"
         ? "speaking"
         : voiceState().phase === "listening"
           ? "listening"
           : voiceState().phase === "connecting"
-            ? "curious"
+            ? "wake_spark"
             : foregroundBusy()
               ? "thinking"
               : null;
+    const voiceOverride = active ? voiceExpressionOverride() : null;
+    const explicitVoiceExpression = voiceOverride?.intent === "explicit" ? voiceOverride.expression : null;
+    const autonomousVoiceExpression = voiceOverride?.intent === "autonomous" ? voiceOverride.expression : null;
+    // Keep P1 dock/schedule transients and P2 foreground plugins above conversational face overrides;
+    // within P3 conversational: brief barge-in flash > explicit voice performance > autonomous emotion > phase state.
+    const conversational = active
+      ? (transientInterruptedExpression() ?? explicitVoiceExpression ?? autonomousVoiceExpression ?? baseConversational)
+      : null;
     const dockTransient = active
       ? (transientDockExpression() ?? transientScheduleExpression())
       : null;
     if (!active) {
       clearDockExpression();
       clearScheduleExpression();
+      clearVoiceExpression();
+      clearInterruptedExpression();
       homeLogin?.cancel();
       void stopBodyNow();
       if (voiceState().phase !== "idle") voice?.stop();
@@ -1170,6 +1272,9 @@ export function createAppStore() {
       voice.endSession();
     } else if (voiceState().wakeEnabled && voiceState().phase === "idle") {
       void voice.enterStandby();
+      voice.prewarm();
+    } else if (voiceState().phase === "idle" || voiceState().phase === "standby") {
+      voice.prewarm();
     }
   });
   effect(() => {
@@ -1440,7 +1545,7 @@ export function createAppStore() {
         const contextNote = `[Scheduled Task: ${ruleTitle}] ${clippedSummary}`;
         const importance = run.importance ?? "silent";
         if (importance === "silent") {
-          voice?.setContextNote(contextNote, false);
+          voice?.setContextNote(contextNote, true);
           return;
         }
         const quietNow = Boolean(event.isQuietHours || opened.schedule.isQuietHoursNow());
@@ -1449,7 +1554,7 @@ export function createAppStore() {
           summary: clippedSummary,
         });
         if (quietNow) {
-          voice?.setContextNote(contextNote, false);
+          voice?.setContextNote(contextNote, true);
           if (lifecycle() === "active") {
             notify(toastText);
           }
@@ -1535,19 +1640,21 @@ export function createAppStore() {
       syncBodyStatus(opened.body.status(), { suppressFeedback: true });
       voiceTaskCoordinator = new VoiceTaskCoordinator({
         defaultLanguage: effectiveLocale,
-        isExternalBusy: () => busy(),
+        maxConcurrentTasks: 3,
+        maxQueuedTasks: 3,
         sendRunningTaskMessage: (taskId, message, behavior) => {
           if (!runtime) throw new Error("@looi:runtimeRuntimeUnavailable");
           return runtime.agent.sendMessage(taskId, message, behavior, action());
         },
         runTask: async (prompt, hooks, traceContext) => {
-          if (!alive || !runtime || busy() || !prompt.trim()) {
+          if (!alive || !runtime || !prompt.trim()) {
             throw new Error("@looi:runtimeATaskIsRunningTryAgainLater");
           }
           api.dismissWakeGuide();
-          voiceTaskRunning.set(true);
-          busy.set(true);
-          shellOutput.set(undefined);
+          activeVoiceTaskCount.update((count) => count + 1);
+          if (activeVoiceTaskCount() === 1 && !textTaskRunning()) {
+            shellOutput.set(undefined);
+          }
           let activeVoiceTaskId: string | undefined;
           try {
             const result = await runtime.agent.run(
@@ -1577,19 +1684,24 @@ export function createAppStore() {
             return { answer: result.answer, taskId: result.taskId };
           } finally {
             if (alive) {
-              busy.set(false);
-              voiceTaskRunning.set(false);
+              activeVoiceTaskCount.update((count) => Math.max(0, count - 1));
               if (activeVoiceTaskId) clearInteractionsForTask(activeVoiceTaskId);
-              else clearInteractionsBySource("foreground");
+              else if (activeVoiceTaskCount() === 0 && !textTaskRunning()) {
+                clearInteractionsBySource("foreground");
+              }
               syncBodyStatus(runtime.body.status());
             }
           }
         },
-        cancelRunningTask: async () => {
-          clearInteractionsBySource("foreground");
-          void stopBodyNow();
+        cancelRunningTask: async (taskId) => {
+          if (taskId) {
+            clearInteractionsForTask(taskId);
+          } else {
+            clearInteractionsBySource("foreground");
+            void stopBodyNow();
+          }
           try {
-            const stopped = await runtime?.cancelForeground();
+            const stopped = await runtime?.cancelForeground(taskId);
             if (alive) {
               status.set(
                 stopped?.confirmed
@@ -1627,6 +1739,19 @@ export function createAppStore() {
         onContextNote: (note) => {
           if (alive) voice?.setContextNote(note);
         },
+        onTasksChanged: () => {
+          if (alive) voice?.refreshAmbientContext(true);
+        },
+      });
+      voiceMemoryObserver = new VoiceMemoryObserver({
+        stateDirectory: opened.memoryStateDirectory,
+        completeSmallLlm: (req) => opened.completeSidecarSmallLlm(req),
+        onMemoryUpdated: () => {
+          if (alive) voice?.refreshAmbientContext(true);
+        },
+        onError: (err) => {
+          console.warn("Voice sidecar memory extraction failed", err);
+        },
       });
       voice = new VoiceRuntime({
         vault,
@@ -1663,8 +1788,26 @@ export function createAppStore() {
         home: () => opened.home.voiceHome(),
         schedule: () => runtime?.schedule.voiceSchedule(),
         isQuietHoursNow: () => Boolean(runtime?.schedule.isQuietHoursNow()),
+        idleSleepMs: 25_000,
+        ambientContext: () =>
+          runtime ? runtime.voiceAmbientContext(voiceTaskCoordinator?.recentTasks()) : "",
+        setExpression: (request) => applyVoiceExpression(request),
+        expressionResolver: {
+          resolveWithDecision: (input) => opened.decideVoiceExpressionWithJev(input),
+          resolveWithSmallLlm: (input) => opened.completeSidecarSmallLlm(input),
+        },
+        onUserSpeechStarted: ({ interruptedSpeaking }) =>
+          handleVoiceUserSpeechStarted(interruptedSpeaking),
+        onConversationUpdated: (conversationId, messages) => {
+          voiceMemoryObserver?.observe(conversationId, messages);
+        },
         onConversationActivity: () => opened.agent.touchVoiceConversation(),
-        onSessionEnd: stopVoiceSessionMotion,
+        onSessionEnd: () => {
+          clearVoiceExpression();
+          clearInterruptedExpression();
+          void voiceMemoryObserver?.flush();
+          stopVoiceSessionMotion();
+        },
         initialPluginContext: () => opened.plugins.ambientVoiceContext(),
         pluginVoiceTools: () => opened.plugins.voiceTools(),
         evaluateVoiceToolCall: (call) => opened.plugins.evaluateVoiceToolCall(call),
@@ -1696,7 +1839,7 @@ export function createAppStore() {
         redactSecrets: (text) => (runtime ? runtime.redactSecrets(text) : text),
       });
       opened.plugins.setAiBridge({
-        prepareBroadcast: async (pluginId) => { if (alive) await voice?.prepareBroadcast(pluginId); },
+        prepareBroadcast: async (pluginId, options) => (alive && voice ? voice.prepareBroadcast(pluginId, options) : false),
         releaseBroadcast: (pluginId) => voice?.releaseBroadcast(pluginId),
         speak: ({
           pluginId,
@@ -1848,8 +1991,11 @@ export function createAppStore() {
     if (toastTimer) clearTimeout(toastTimer);
     if (dockExpressionTimer) clearTimeout(dockExpressionTimer);
     if (scheduleExpressionTimer) clearTimeout(scheduleExpressionTimer);
+    if (voiceExpressionTimer) clearTimeout(voiceExpressionTimer);
+    if (interruptedExpressionTimer) clearTimeout(interruptedExpressionTimer);
     if (scheduleMinuteTimer) clearTimeout(scheduleMinuteTimer);
     voiceTaskCoordinator?.markExternallyCancelled();
+    voiceMemoryObserver?.close();
     homeLogin?.cancel();
     runtime?.agent.models.cancelOAuth();
     runtime?.plugins.attachFaceController(undefined);
@@ -2045,7 +2191,11 @@ export function createAppStore() {
     },
     setPluginEnabled: (id: string, enabled: boolean) => pluginAction(id, host => host.plugins.setEnabled(id, enabled, action())),
     sendPluginCommand: <TCommand = unknown, TResult = unknown>(id: string, command: TCommand) =>
-      pluginAction<TResult>(id, host => host.plugins.sendCommand<TCommand, TResult>(id, command, action())),
+      pluginAction<TResult>(
+        id,
+        host => host.plugins.sendCommand<TCommand, TResult>(id, command, action()),
+        { allowConcurrent: true },
+      ),
     beginPluginLogin: (id: string) => pluginAction(id, host => host.plugins.beginLogin(id, action())),
     cancelPluginLogin: (id: string) => pluginAction(id, host => host.plugins.cancelLogin(id)),
     logoutPlugin: (id: string) => pluginAction(id, host => host.plugins.logout(id, action())),
@@ -3783,7 +3933,7 @@ export function createAppStore() {
       }
     },
     async advanceWorkItem(id: string, instruction?: string) {
-      if (!runtime || busy() || workItemBusy()) return false;
+      if (!runtime || foregroundBusy() || workItemBusy()) return false;
       const item = runtime.workItems.get(id);
       if (!item) return false;
       const prompt = buildWorkItemAdvancePrompt(item, instruction, effectiveLocale());
@@ -3994,9 +4144,9 @@ export function createAppStore() {
       }
     },
     async send(prompt: string, agentOnly = false, traceContext?: TraceContext) {
-      if (busy() || !runtime || !prompt.trim()) return false;
+      if (textTaskRunning() || !runtime || !prompt.trim()) return false;
       api.dismissWakeGuide();
-      busy.set(true);
+      textTaskRunning.set(true);
       shellOutput.set(undefined);
       message.set("");
       status.set("@looi:runtimeAgentIsThinking");
@@ -4039,9 +4189,9 @@ export function createAppStore() {
         return false;
       } finally {
         if (alive) {
-          busy.set(false);
+          textTaskRunning.set(false);
           if (activeSendTaskId) clearInteractionsForTask(activeSendTaskId);
-          else clearInteractionsBySource("foreground");
+          else if (activeVoiceTaskCount() === 0) clearInteractionsBySource("foreground");
           syncBodyStatus(runtime.body.status());
         }
       }
@@ -4073,7 +4223,37 @@ export function createAppStore() {
     async cancelInteractionTask(target = interaction()) {
       if (!target) return;
       if (target.source === "foreground") {
-        await stop();
+        if (!target.taskId) {
+          await stop();
+          return;
+        }
+        clearInteractionsForTask(target.taskId);
+        const managed = voiceTaskCoordinator?.inspect(target.taskId);
+        if (
+          managed &&
+          (managed.state === "running" ||
+            managed.state === "waiting_user" ||
+            managed.state === "queued")
+        ) {
+          try {
+            await voiceTaskCoordinator?.cancel(target.taskId);
+          } catch (error) {
+            if (alive) fail(error);
+          }
+          return;
+        }
+        try {
+          const stopped = await runtime?.cancelForeground(target.taskId);
+          if (alive) {
+            status.set(
+              stopped?.confirmed
+                ? "@looi:runtimeTaskStopped"
+                : "@looi:runtimeStopResultUnverified",
+            );
+          }
+        } catch (error) {
+          if (alive) fail(error);
+        }
         return;
       }
       clearInteractionsForTask(target.taskId);

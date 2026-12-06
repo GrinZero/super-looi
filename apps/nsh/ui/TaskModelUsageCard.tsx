@@ -34,12 +34,16 @@ function tierRowTitle(tier: AgentModelTier): string {
 
 export function routingSourceLabel(source: ModelRoutingSource | string | undefined): string {
   switch (source) {
+    case "provider-recommended":
+      return t("routingSourceRecommended");
     case "manual-override":
       return t("routingSourceManualOverride");
     case "explicit-fallback":
       return t("routingSourceExplicitFallback");
     case "explicit-escalation":
       return t("routingSourceEscalateToMain");
+    case "auto-fallback":
+      return t("routingSourceAutoFallback");
     default:
       return t("routingSourceAuto");
   }

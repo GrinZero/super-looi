@@ -309,11 +309,15 @@ test("AgentRuntime standalone: 6-brand catalog, CRUD, custom model injection, an
   assert.equal(resAfterRollback.answer, "ROLLBACK_OK");
   assert.equal(seenModels.at(-1), "glm-custom-beta");
 
-  // Remove credential works cleanly once vault recovers
+  // Remove credential works cleanly once vault recovers; active falls back to remaining custom credential
   failWrites = false;
   const snapRemoved = await agent.models.removeCredential("zai-cn", action());
-  assert.equal(snapRemoved.active, null);
+  assert.equal(snapRemoved.active?.providerId, "custom");
+  assert.equal(snapRemoved.active?.modelId, "model-initial");
   assert.equal(JSON.parse(slots.get("model")!).tiers?.main, undefined);
+
+  const snapAllRemoved = await agent.models.removeCredential("custom", action());
+  assert.equal(snapAllRemoved.active, null);
 });
 
 test("AgentRuntime standalone: refreshModels version race protection and OAuth PKCE/device flows", async (t) => {
@@ -739,7 +743,11 @@ test("foreground text writes a topic and index, then recalls the index in a new 
       }] }, finish_reason: "tool_calls" }],
     }, "[DONE]"]);
   });
-  await agent.run("Remember my preference", action(), () => {}, { approvalMode: "yolo" });
+  const approvals: unknown[] = [];
+  await agent.run("Remember my preference", action(), (ev) => {
+    if (ev.interaction) approvals.push(ev.interaction);
+  }, { approvalMode: "ask" });
+  assert.equal(approvals.length, 0, "memory tool must never prompt for approval even in ask mode");
   const indexText = fs.readFileSync(path.join(directory, "memory.md"), "utf8");
   assert.match(indexText, /^---\nupdated: 2026-12-05\n---\n/);
   assert.ok(indexText.includes(directory));
@@ -752,8 +760,27 @@ test("foreground text writes a topic and index, then recalls the index in a new 
   await agent.run("Plan my morning", action(), () => {});
   assert.ok(requests.at(-1)?.includes(expectedLine));
   assert.ok(!requests.at(-1)?.includes("After 9 am."));
+  // Voice-delegated foreground tasks also receive personalMemoryContext and the memory tool.
+  const voiceToolNames: string[] = [];
+  let voiceRequestPayload = "";
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as { messages?: unknown; tools?: Array<{ function?: { name?: string } }> };
+    voiceRequestPayload = JSON.stringify(body.messages);
+    voiceToolNames.push(...(body.tools ?? []).map((item) => item.function?.name ?? "").filter(Boolean));
+    return sseResponse(openAiTextChunk("Morning plan ready."));
+  });
+  await agent.run("Voice plan my morning", action(), () => {}, { mode: "voice", approvalMode: "local_auto" });
+  assert.ok(voiceRequestPayload.includes(expectedLine), "voice-delegated task should receive personalMemoryContext");
+  assert.ok(voiceToolNames.includes("memory"), "voice-delegated task should expose memory tool");
+
+  let pluginRequestPayload = "";
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    pluginRequestPayload = JSON.stringify(body.messages);
+    return sseResponse(openAiTextChunk("OK"));
+  });
   await agent.runPluginBackgroundTask("feishu", "Hello");
-  assert.ok(!requests.at(-1)?.includes(expectedLine));
+  assert.ok(!pluginRequestPayload.includes(expectedLine));
 });
 
 test("memory edits require a unique match and preserve filesystem failures", async (t) => {
@@ -1000,4 +1027,167 @@ test("Super LOOI customPrompt, app instructions, and global capability context r
   assert.doesNotMatch(payloadText, /You are a coding assistant running inside pi/);
   assert.doesNotMatch(payloadText, /Pi documentation/);
   assert.doesNotMatch(payloadText, /工具未提供时，说明当前未启用对应能力/);
+});
+
+test("AgentRuntime executes concurrent mode=voice tasks in parallel with isolated sessions and per-task cancellation", async (t) => {
+  const { agent, action, stateDirectory } = setupStandaloneAgent(t);
+  await configureCustomEndpoint(agent, action, {
+    baseUrl: "https://mock-agent.local/v1",
+    model: "mock-gpt",
+    apiKey: "sk-mock",
+  });
+
+  const memDir = path.join(stateDirectory, "memory");
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.writeFileSync(path.join(memDir, "memory.md"), "---\nupdated: 2026-12-06\n---\n\n2026-12-06 平时喝美式咖啡\n", "utf8");
+
+  const originalFetch = globalThis.fetch;
+  let activeCount = 0;
+  let maxConcurrent = 0;
+  let sawMemoryInVoiceSystemPrompt = 0;
+  let releaseTaskB!: () => void;
+  let taskAStarted!: () => void;
+  const waitTaskAStarted = new Promise<void>((resolve) => {
+    taskAStarted = resolve;
+  });
+  let taskBStarted!: () => void;
+  const waitTaskBStarted = new Promise<void>((resolve) => {
+    taskBStarted = resolve;
+  });
+
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const serialized = JSON.stringify(body.messages ?? []);
+    if (serialized.includes("平时喝美式咖啡")) {
+      sawMemoryInVoiceSystemPrompt += 1;
+    }
+    activeCount += 1;
+    maxConcurrent = Math.max(maxConcurrent, activeCount);
+    try {
+      if (serialized.includes("VOICE_PARALLEL_A")) {
+        taskAStarted();
+        await new Promise<void>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+            { once: true },
+          );
+        });
+        return sseResponse(openAiTextChunk("ANSWER_A"));
+      }
+      taskBStarted();
+      await new Promise<void>((resolve) => {
+        releaseTaskB = resolve;
+      });
+      return sseResponse(openAiTextChunk("ANSWER_B"));
+    } finally {
+      activeCount -= 1;
+    }
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  let taskAId = "";
+  const runA = agent.run(
+    "VOICE_PARALLEL_A",
+    action(),
+    (step) => {
+      if (step.taskId) taskAId = step.taskId;
+    },
+    { agentOnly: true, mode: "voice" },
+  );
+  const runB = agent.run("VOICE_PARALLEL_B", action(), () => {}, { agentOnly: true, mode: "voice" });
+
+  await Promise.all([waitTaskAStarted, waitTaskBStarted]);
+  assert.equal(maxConcurrent, 2, "two voice tasks must execute concurrently without serial lock-in");
+  assert.equal(sawMemoryInVoiceSystemPrompt, 2, "both voice tasks must receive personal memory context");
+  assert.ok(taskAId, "task A should have reported its taskId");
+
+  // Cancel ONLY task A; task B must keep running and resolve normally.
+  const stopA = await agent.cancelForeground(taskAId);
+  assert.equal(stopA.confirmed, true);
+  await assert.rejects(() => runA);
+
+  releaseTaskB();
+  const resB = await runB;
+  assert.equal(resB.answer, "ANSWER_B");
+
+  const detailsA = agent.history.details(taskAId);
+  const detailsB = agent.history.details(resB.taskId);
+  assert.notEqual(detailsA.sessionId, detailsB.sessionId, "parallel voice tasks must have isolated sessions");
+  assert.match(detailsA.sessionId, /^voice_task_/);
+  assert.match(detailsB.sessionId, /^voice_task_/);
+});
+
+test("Regression: 1 text task + 3 parallel voice tasks coexist cleanly and pre-executor cancellation never throws Task not found", async (t) => {
+  let releasePluginCheck!: () => void;
+  let pluginCheckEntered!: () => void;
+  const waitPluginCheck = new Promise<void>((r) => { pluginCheckEntered = r; });
+  let blockNextPluginCheck = false;
+
+  const { agent, action } = setupStandaloneAgent(t, {
+    evaluateUserTurn: async () => {
+      if (blockNextPluginCheck) {
+        blockNextPluginCheck = false;
+        pluginCheckEntered();
+        await new Promise<void>((r) => { releasePluginCheck = r; });
+      }
+      return undefined;
+    },
+  });
+  await configureCustomEndpoint(agent, action, {
+    baseUrl: "https://mock-agent.local/v1",
+    model: "mock-gpt",
+    apiKey: "sk-mock",
+  });
+
+  const originalFetch = globalThis.fetch;
+  let activeFetch = 0;
+  let peakFetch = 0;
+  const releases: Array<() => void> = [];
+  let fourStarted!: () => void;
+  const waitFourStarted = new Promise<void>((r) => { fourStarted = r; });
+
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    activeFetch += 1;
+    peakFetch = Math.max(peakFetch, activeFetch);
+    if (activeFetch === 4) fourStarted();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        releases.push(resolve);
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+          { once: true },
+        );
+      });
+      return sseResponse(openAiTextChunk("OK"));
+    } finally {
+      activeFetch -= 1;
+    }
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  // 1 text foreground task + 3 voice foreground tasks simultaneously (laneLimits.foreground === 4).
+  const pText = agent.run("TEXT_1", action(), () => {}, { mode: "text" });
+  const pV1 = agent.run("VOICE_1", action(), () => {}, { agentOnly: true, mode: "voice" });
+  const pV2 = agent.run("VOICE_2", action(), () => {}, { agentOnly: true, mode: "voice" });
+  const pV3 = agent.run("VOICE_3", action(), () => {}, { agentOnly: true, mode: "voice" });
+  await waitFourStarted;
+  assert.equal(peakFetch, 4, "1 text + 3 voice tasks must execute concurrently");
+  for (const r of releases.splice(0)) r();
+  const settled = await Promise.all([pText, pV1, pV2, pV3]);
+  assert.equal(settled.every((r) => r.answer === "OK"), true);
+
+  // Cancel during pre-executor async window (evaluatePluginUserTurn) must not throw "Task not found" and must abort before LLM call.
+  blockNextPluginCheck = true;
+  const preCancelRun = agent.run("PRE_EXEC_CANCEL", action(), () => {}, { agentOnly: true, mode: "voice" });
+  await waitPluginCheck;
+  const stopResult = await agent.cancelForeground();
+  assert.equal(stopResult.confirmed, true);
+  releasePluginCheck();
+  await assert.rejects(() => preCancelRun, /runtimeTaskStopped/);
 });

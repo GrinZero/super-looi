@@ -9,6 +9,7 @@ import type {
 } from "@super-looi/runtime/agent";
 import type {
   AgentModelTier,
+  ResolvedTierSlot,
   TieredModelBindings,
   TierModelBinding,
 } from "@super-looi/runtime/agent/tiered-models";
@@ -37,6 +38,7 @@ export interface LlmChannelStatus {
   protocolLabel: string;
   authTypes: Array<"api_key" | "oauth">;
   defaultModelId: string;
+  recommendedModels?: Partial<Record<AgentModelTier, string[]>>;
   onlineModelListOnly?: boolean;
   hasApiKey: boolean;
   hasOAuth: boolean;
@@ -65,6 +67,7 @@ export interface LlmCatalogSnapshot {
     authType: "api_key" | "oauth";
   } | null;
   tiers: TieredModelBindings;
+  resolvedTiers: Record<AgentModelTier, ResolvedTierSlot>;
   custom: CustomEndpointConfig;
 }
 

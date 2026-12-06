@@ -36,6 +36,11 @@ export function createProviderKimiDefinition(): PluginDefinition {
                 protocolLabel: "OpenAI Chat Completions",
                 authTypes: ["oauth", "api_key"],
                 defaultModelId: "k3.1-pro",
+                recommendedModels: {
+                  main: ["k3.1-pro", "k3"],
+                  subagent: ["kimi-for-coding", "k3.1-pro"],
+                  small: ["kimi-for-coding-highspeed", "kimi-for-coding"],
+                },
                 pluginId: PROVIDER_KIMI_PLUGIN_ID,
               },
               auth: {
@@ -60,6 +65,11 @@ export function createProviderKimiDefinition(): PluginDefinition {
                 protocolLabel: "OpenAI Chat Completions",
                 authTypes: ["api_key"],
                 defaultModelId: "kimi-k3.1-pro",
+                recommendedModels: {
+                  main: ["kimi-k3.1-pro", "kimi-k3"],
+                  subagent: ["kimi-k2.7-code", "kimi-k2.6"],
+                  small: ["kimi-k2.6", "kimi-k2.7-code"],
+                },
                 pluginId: PROVIDER_KIMI_PLUGIN_ID,
               },
               auth: {
@@ -83,6 +93,11 @@ export function createProviderKimiDefinition(): PluginDefinition {
                 protocolLabel: "OpenAI Chat Completions",
                 authTypes: ["api_key"],
                 defaultModelId: "kimi-k3.1-pro",
+                recommendedModels: {
+                  main: ["kimi-k3.1-pro", "kimi-k3"],
+                  subagent: ["kimi-k2.7-code", "kimi-k2.6"],
+                  small: ["kimi-k2.6", "kimi-k2.7-code"],
+                },
                 pluginId: PROVIDER_KIMI_PLUGIN_ID,
               },
               auth: {

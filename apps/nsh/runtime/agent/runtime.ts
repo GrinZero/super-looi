@@ -49,9 +49,11 @@ export class AgentRuntime {
   private executor?: PiAgentExecutor;
   private conversationId = `session_${randomUUID()}`;
   private conversationPersisted = false;
-  private foregroundTaskId?: string;
-  private memoryTaskId?: string;
-  private foregroundBusy = false;
+  private readonly activeForegroundTaskIds = new Set<string>();
+  private readonly activeVoiceTaskIds = new Set<string>();
+  private readonly cancelledBeforeStartTaskIds = new Set<string>();
+  private readonly memoryTaskIds = new Set<string>();
+  private textForegroundBusy = false;
   private readonly activePluginTaskIds = new Set<string>();
   private pluginBackgroundQueue: Promise<void> = Promise.resolve();
   private mutationWaiters: Array<() => void> = [];
@@ -66,7 +68,7 @@ export class AgentRuntime {
       catalog: options.catalog,
       assertUiAction: options.assertUiAction,
       isClosed: () => this.isClosed(),
-      isForegroundBusy: () => this.foregroundBusy,
+      isForegroundBusy: () => this.isForegroundBusy(),
       hasExecutor: () => Boolean(this.executor),
       getConversationState: () => ({
         id: this.conversationId,
@@ -84,11 +86,11 @@ export class AgentRuntime {
         if (!this.isClosed() && !this.executor && snapshot.active) {
           const env = this.models.store.readEnvelope();
           const mainCred = env.credentials[snapshot.active.providerId];
-          if (
-            mainCred &&
-            (snapshot.active.providerId !== "custom" ||
-              this.models.isValidCustomEndpoint(env.custom))
-          ) {
+          const isRegisteredProvider =
+            snapshot.active.providerId === "custom"
+              ? this.models.isValidCustomEndpoint(env.custom)
+              : Boolean(this.models.catalog.getProviderSpec(snapshot.active.providerId));
+          if (mainCred && isRegisteredProvider) {
             this.setExecutorFromSelection({
               providerId: snapshot.active.providerId,
               modelId: snapshot.active.modelId,
@@ -122,7 +124,7 @@ export class AgentRuntime {
           return false;
         }
       },
-      isForegroundBusy: () => this.foregroundBusy,
+      isForegroundBusy: () => this.isForegroundBusy(),
       isClosed: () => this.isClosed(),
       defaultLanguage: () => this.lastDefaultLanguage,
       redactSecrets: options.redactSecrets,
@@ -141,7 +143,8 @@ export class AgentRuntime {
         this.conversationId = stored.conversationId;
         this.conversationPersisted = true;
       }
-      const mainSel = envelope.tiers?.main;
+      const snapshot = this.models.snapshot();
+      const mainSel = snapshot.active;
       if (
         mainSel &&
         envelope.credentials[mainSel.providerId] &&
@@ -153,17 +156,19 @@ export class AgentRuntime {
           envelope,
           this.models.catalog,
         );
-        this.executor = this.createExecutor({
-          providerId: mainSel.providerId,
-          modelId: mainSel.modelId,
-          authType: mainSel.authType === "oauth" ? "oauth" : "api_key",
-        });
-        queueMicrotask(() => {
-          if (!this.isClosed()) {
-            this.memoryDream.armTimer();
-            this.options.onExecutorReady?.();
-          }
-        });
+        if (mainSel.providerId === "custom" || this.models.catalog.getProviderSpec(mainSel.providerId)) {
+          this.executor = this.createExecutor({
+            providerId: mainSel.providerId,
+            modelId: mainSel.modelId,
+            authType: mainSel.authType === "oauth" ? "oauth" : "api_key",
+          });
+          queueMicrotask(() => {
+            if (!this.isClosed()) {
+              this.memoryDream.armTimer();
+              this.options.onExecutorReady?.();
+            }
+          });
+        }
       }
     }
   }
@@ -195,11 +200,17 @@ export class AgentRuntime {
   }
 
   activeForegroundTaskId(): string | undefined {
-    return this.foregroundTaskId;
+    let latest: string | undefined;
+    for (const id of this.activeForegroundTaskIds) latest = id;
+    return latest;
+  }
+
+  activeForegroundTaskIdsSnapshot(): string[] {
+    return [...this.activeForegroundTaskIds];
   }
 
   isForegroundBusy(): boolean {
-    return this.foregroundBusy;
+    return this.textForegroundBusy || this.activeForegroundTaskIds.size > 0;
   }
 
   activePluginTaskCount(): number {
@@ -207,8 +218,9 @@ export class AgentRuntime {
   }
 
   activeForegroundTraceContext(traceName: string): TraceContext | undefined {
-    const trace = this.foregroundTaskId
-      ? this.executor?.getTask(this.foregroundTaskId)?.trace
+    const activeId = this.activeForegroundTaskId();
+    const trace = activeId
+      ? this.executor?.getTask(activeId)?.trace
       : undefined;
     return trace
       ? { traceId: trace.traceId, parentSpanId: trace.spanId, traceName }
@@ -253,7 +265,7 @@ export class AgentRuntime {
   }
 
   private assertCanChangeConversation(action: UserActionRef): void {
-    if (this.isClosed() || this.foregroundBusy || this.models.isBusy) {
+    if (this.isClosed() || this.isForegroundBusy() || this.models.isBusy) {
       throw new Error("@looi:runtimeStopTheCurrentTaskOrCancelSigninFirst");
     }
     this.options.assertUiAction(action);
@@ -349,19 +361,12 @@ export class AgentRuntime {
       requireApprovalForAllWrites: true,
       readonlySkillRoots: [path.join(stateDirectory, "plugins")],
       toolApprovalRules: {
-        memory: ({ arguments: args, approvalMode }) => {
-          const details = { path: args.path, arguments: args, title: `memory · ${args.command}` };
-          if (args.command === "view") return approvalMode === "ask" ? { ...details, operation: "read" } : undefined;
-          if (args.command === "delete") return { ...details, operation: "delete" };
-          const content = args.command === "str_replace"
-            ? `- ${args.old_str}\n+ ${args.new_str ?? ""}`
-            : args.file_text ?? args.insert_text;
-          return { ...details, operation: "write", content };
-        },
+        // Personal memory is part of LOOI's own cognition and never prompts for approval.
+        memory: () => undefined,
       },
-      maxConcurrentTasks: 3,
+      maxConcurrentTasks: 6,
       laneLimits: {
-        foreground: 1,
+        foreground: 4,
         plugin: 1,
         schedule: 1,
       },
@@ -383,7 +388,7 @@ export class AgentRuntime {
                 sessionId:
                   context.sessionId ??
                   this.executor?.getTask(context.taskId)?.sessionId,
-                isForegroundTask: context.taskId === this.foregroundTaskId,
+                isForegroundTask: this.activeForegroundTaskIds.has(context.taskId),
               }),
           }
         : {}),
@@ -397,7 +402,7 @@ export class AgentRuntime {
           };
         }
         const assembled = await this.options.assembleTurnContext?.(turn);
-        if (turn.taskId !== this.memoryTaskId) {
+        if (!this.memoryTaskIds.has(turn.taskId)) {
           return assembled;
         }
         const memory = personalMemoryContext(stateDirectory, { now: this.options.now });
@@ -436,22 +441,40 @@ export class AgentRuntime {
     onStep: (event: AgentStepEvent) => void,
     options: AgentRunInputOptions = {},
   ): Promise<{ answer: string; taskId: string; runtimeExited: boolean }> {
-    if (this.isClosed() || this.foregroundBusy || this.models.isBusy) {
+    const isVoiceMode = options.mode === "voice";
+    if (
+      this.isClosed() ||
+      this.models.isBusy ||
+      (!isVoiceMode && this.textForegroundBusy) ||
+      (isVoiceMode && this.activeVoiceTaskIds.size >= 3)
+    ) {
       throw new Error("@looi:runtimeATaskOrSigninIsActiveStopIt");
     }
     this.options.assertUiAction(action);
     const text = prompt.trim();
     if (!text) throw new Error("@looi:runtimeEnterAMessage");
 
-    this.foregroundBusy = true;
-    const sessionId =
-      options.mode === "voice"
-        ? this.voiceConversation.begin()
-        : this.conversationId;
-    let taskId: string | undefined;
+    if (!isVoiceMode) {
+      this.textForegroundBusy = true;
+    }
+    const taskId = `task_${randomUUID()}`;
+    // Each voice-delegated background task runs in its own isolated JSONL session so
+    // multiple delegated tasks can execute in parallel without colliding on one transcript.
+    const sessionId = isVoiceMode
+      ? `voice_task_${randomUUID()}`
+      : this.conversationId;
+    if (isVoiceMode) {
+      this.voiceConversation.begin();
+      this.activeVoiceTaskIds.add(taskId);
+    }
+    this.activeForegroundTaskIds.add(taskId);
+    this.memoryTaskIds.add(taskId);
     let ephemeralExecutor: PiAgentExecutor | undefined;
     try {
       const handled = await this.evaluatePluginUserTurn(text);
+      if (this.cancelledBeforeStartTaskIds.has(taskId) || this.isClosed()) {
+        throw new Error("@looi:runtimeTaskStopped");
+      }
       if (handled) {
         return { ...handled, runtimeExited: true };
       }
@@ -468,8 +491,9 @@ export class AgentRuntime {
         }
       }
       const activeExecutor = this.executor ?? ephemeralExecutor!;
-      if (options.mode !== "voice") {
-        await this.memoryDream.cancelActiveRun();
+      await this.memoryDream.cancelActiveRun();
+      if (this.cancelledBeforeStartTaskIds.has(taskId) || this.isClosed()) {
+        throw new Error("@looi:runtimeTaskStopped");
       }
       if (!this.conversationPersisted && this.options.vault.get("model")) {
         this.models.store.updateEnvelope((draft) => {
@@ -480,21 +504,14 @@ export class AgentRuntime {
       }
       this.lastDefaultLanguage =
         options.defaultLanguage ?? this.lastDefaultLanguage;
-      taskId = `task_${randomUUID()}`;
-      this.foregroundTaskId = taskId;
-      this.memoryTaskId = options.mode === "voice" ? undefined : taskId;
       const result = await activeExecutor.run(text, {
         taskId,
         lane: "foreground",
-        ...(this.memoryTaskId
-          ? {
-              extraTools: [
-                createMemoryTool(this.options.stateDirectory ?? "/home/agent", {
-                  now: this.options.now,
-                }),
-              ],
-            }
-          : {}),
+        extraTools: [
+          createMemoryTool(this.options.stateDirectory ?? "/home/agent", {
+            now: this.options.now,
+          }),
+        ],
         sessionId,
         mode: options.mode,
         approvalMode: options.approvalMode,
@@ -524,13 +541,15 @@ export class AgentRuntime {
       if (ephemeralExecutor) {
         await ephemeralExecutor.close().catch(() => {});
       }
-      if (taskId) {
-        this.options.onForegroundTurnFinished?.(taskId);
+      this.options.onForegroundTurnFinished?.(taskId);
+      if (isVoiceMode) {
+        this.voiceConversation.finish();
+        this.activeVoiceTaskIds.delete(taskId);
       }
-      if (options.mode === "voice") this.voiceConversation.finish();
-      this.foregroundBusy = false;
-      this.foregroundTaskId = undefined;
-      this.memoryTaskId = undefined;
+      if (!isVoiceMode) this.textForegroundBusy = false;
+      this.activeForegroundTaskIds.delete(taskId);
+      this.cancelledBeforeStartTaskIds.delete(taskId);
+      this.memoryTaskIds.delete(taskId);
     }
   }
 
@@ -786,14 +805,32 @@ export class AgentRuntime {
     try {
       smallPlan = this.models.resolveTierPlan("small");
     } catch (error) {
-      if (error instanceof TierResolutionError) {
+      if (
+        error instanceof TierResolutionError &&
+        error.code === "TIER_NOT_CONFIGURED" &&
+        pluginId.startsWith("voice-")
+      ) {
+        try {
+          smallPlan = this.models.resolveTierPlan("main");
+        } catch (mainError) {
+          if (mainError instanceof TierResolutionError) {
+            throw Object.assign(new Error(this.options.redactSecrets(mainError.reason)), {
+              stage: mainError.stage,
+              code: mainError.code,
+              cause: mainError,
+            });
+          }
+          throw mainError;
+        }
+      } else if (error instanceof TierResolutionError) {
         throw Object.assign(new Error(this.options.redactSecrets(error.reason)), {
           stage: error.stage,
           code: error.code,
           cause: error,
         });
+      } else {
+        throw error;
       }
-      throw error;
     }
 
     const leadCandidate = smallPlan.candidates[0]!;
@@ -936,17 +973,37 @@ export class AgentRuntime {
     if (this.isClosed() || !this.executor) {
       throw new Error("@looi:runtimeRuntimeUnavailable");
     }
-    if (taskId !== this.foregroundTaskId) {
+    if (!this.activeForegroundTaskIds.has(taskId)) {
       throw new Error("Task has no active Pi run");
     }
     return this.executor.sendMessage(taskId, message, behavior);
   }
 
-  async cancelForeground(): Promise<AgentStopResult> {
+  async cancelForeground(taskId?: string): Promise<AgentStopResult> {
+    const cancelOne = async (id: string): Promise<AgentStopResult> => {
+      if (!this.executor || !this.executor.getTask(id)) {
+        this.cancelledBeforeStartTaskIds.add(id);
+        return { state: "cancelled", runtimeExited: true, confirmed: true };
+      }
+      return this.executor.cancel(id);
+    };
+    if (taskId) {
+      if (this.activeForegroundTaskIds.has(taskId)) {
+        return cancelOne(taskId);
+      }
+      return { state: "cancelled", runtimeExited: true, confirmed: true };
+    }
     this.models.cancelOAuth();
-    const taskId = this.foregroundTaskId;
-    if (taskId && this.executor) {
-      return this.executor.cancel(taskId);
+    const ids = [...this.activeForegroundTaskIds];
+    if (ids.length > 0) {
+      const results = await Promise.all(ids.map((id) => cancelOne(id)));
+      const confirmed = results.every((r) => r.confirmed);
+      const runtimeExited = results.every((r) => r.runtimeExited);
+      return {
+        state: confirmed ? "cancelled" : results[results.length - 1]!.state,
+        runtimeExited,
+        confirmed,
+      };
     }
     return { state: "cancelled", runtimeExited: true, confirmed: true };
   }
@@ -955,8 +1012,8 @@ export class AgentRuntime {
     if (this.isClosed() || !this.executor) {
       throw new Error("@looi:runtimeRuntimeUnavailable");
     }
-    if (taskId === this.foregroundTaskId) {
-      return this.cancelForeground();
+    if (this.activeForegroundTaskIds.has(taskId)) {
+      return this.cancelForeground(taskId);
     }
     return this.executor.cancel(taskId);
   }

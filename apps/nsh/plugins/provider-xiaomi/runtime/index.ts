@@ -71,6 +71,11 @@ export function createProviderXiaomiDefinition(): PluginDefinition {
                   protocolLabel: "OpenAI Chat Completions",
                   authTypes: ["api_key"],
                   defaultModelId: "mimo-v2.6-flash",
+                  recommendedModels: {
+                    main: ["mimo-v2.6-pro", "mimo-v2.6-flash"],
+                    subagent: ["mimo-v2.6-flash", "mimo-v2.6-pro"],
+                    small: ["mimo-v2.6-flash"],
+                  },
                   pluginId: PROVIDER_XIAOMI_PLUGIN_ID,
                 },
                 auth: {

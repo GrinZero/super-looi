@@ -9,6 +9,11 @@ export interface ProviderPluginChannelSummary {
   protocolLabel: string;
   authTypes: ReadonlyArray<"api_key" | "oauth">;
   defaultModelId?: string;
+  recommendedModels?: {
+    main?: string;
+    subagent?: string;
+    small?: string;
+  };
   models?: ReadonlyArray<ProviderPluginModelSummary>;
 }
 
@@ -113,10 +118,24 @@ export function ModelProviderPluginSettingsView(
                         </View>
                       )}
                     </Each>
-                    <If when={Boolean(ch().defaultModelId)}>
+                    <If when={Boolean(ch().recommendedModels?.main || ch().defaultModelId)}>
                       <View class="px-2 py-0.5 rounded-md border border-border bg-secondary">
                         <Text class="text-xs text-secondary-foreground font-mono">
-                          {ch().defaultModelId}
+                          {`${t("tierMainTag")}: ${ch().recommendedModels?.main ?? ch().defaultModelId}`}
+                        </Text>
+                      </View>
+                    </If>
+                    <If when={Boolean(ch().recommendedModels?.subagent)}>
+                      <View class="px-2 py-0.5 rounded-md border border-border bg-secondary">
+                        <Text class="text-xs text-secondary-foreground font-mono">
+                          {`${t("tierSubagentTag")}: ${ch().recommendedModels!.subagent}`}
+                        </Text>
+                      </View>
+                    </If>
+                    <If when={Boolean(ch().recommendedModels?.small)}>
+                      <View class="px-2 py-0.5 rounded-md border border-border bg-secondary">
+                        <Text class="text-xs text-secondary-foreground font-mono">
+                          {`${t("tierSmallTag")}: ${ch().recommendedModels!.small}`}
                         </Text>
                       </View>
                     </If>

@@ -70,12 +70,17 @@ function normalizeFallbackPolicies(
           .map(normalizeBinding)
           .filter((item): item is TierModelBinding => item !== undefined)
       : [];
+    const autoFallback =
+      typeof entryObj.autoFallback === "boolean"
+        ? entryObj.autoFallback
+        : undefined;
     const escalateToMain =
       typeof entryObj.escalateToMain === "boolean"
         ? entryObj.escalateToMain
         : undefined;
     out[tier] = {
       candidates,
+      ...(autoFallback !== undefined ? { autoFallback } : {}),
       ...(escalateToMain !== undefined ? { escalateToMain } : {}),
     };
   }

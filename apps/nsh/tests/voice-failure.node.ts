@@ -398,3 +398,112 @@ test("only the elapsed connection deadline reports ETIMEDOUT and closes a late s
   assert.equal(closed, true);
   assert.equal(h.errors.length, 1);
 });
+
+test("awaiting_reply timeout fires at 12s independently of a 90s idleHoldUntilMs window", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  let read!: (raw: string | null) => void;
+  const h = setup(t, async () => socket({
+    read: () => new Promise((resolve) => { read = resolve; }),
+    write: async () => {},
+  }));
+  await h.session.open();
+  read(JSON.stringify({ type: "session.updated", session: { id: "s" } }));
+  await flush();
+
+  // Simulate a 90s broadcast keep-alive window
+  h.session.holdIdleFor(90_000);
+
+  const results: Array<{ completed: boolean; interruptedReason?: string }> = [];
+  h.session.enqueueNotice({
+    id: "stalled-notice",
+    spokenText: "天黑请闭眼",
+    onResult: (res) => { results.push(res); },
+  });
+  await flush();
+
+  // Server never responds; timeout must fire at 12s, not wait 90s
+  t.mock.timers.tick(11_999);
+  assert.equal(h.errors.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(h.errors.length, 1);
+  assert.equal(h.failure().stage, "response.timeout");
+  assert.match(h.failure().detail, /ETIMEDOUT.*12000ms/);
+  assert.equal(h.session.isDisposed, true);
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.completed, false);
+});
+
+test("custom connectDeadlineMs overrides default 15s handshake deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const errors: string[] = [];
+  const audio: VoiceAudioPort = {
+    requestPermission: () => "granted", start: () => {}, beginWake: () => 0,
+    startWake: async () => true, stop: () => {}, enqueue: () => {},
+    clearPlayback: () => {}, setMuted: () => {}, setCaptureMode: () => {},
+    playReadyCue: () => {}, drainCapture: () => [],
+    status: () => ({ state: "running", permission: "granted", error: "",
+      queuedPlaybackMs: 0, captureMode: "conversation", wakeWord: "", kwsReady: true }),
+  };
+  const session = new LiveVoiceSession({
+    apiKey, voiceId: "v", initialLanguage: "zh-CN", fromWakeWord: false,
+    connectDeadlineMs: 8_000,
+    protocol: createOpenAiRealtimeProtocol(),
+    audio,
+    connect: () => new Promise(() => {}),
+    onStatePatch: () => {},
+    onSessionComplete: () => session.dispose("immediate"),
+    onSessionError: (msg) => { errors.push(msg); session.dispose("immediate"); },
+  });
+  t.after(() => session.dispose("immediate"));
+  void session.open();
+  await flush();
+  t.mock.timers.tick(7_999);
+  assert.equal(errors.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(errors.length, 1);
+  const parsed = JSON.parse(errors[0].slice(errors[0].indexOf("|") + 1));
+  assert.equal(parsed.stage, "websocket.connect");
+  assert.match(parsed.detail, /ETIMEDOUT.*8000ms/);
+});
+
+test("startAwaitingTimer preserves an active transcriptReceiver session past 12s", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  let read!: (raw: string | null) => void;
+  let completed = false;
+  const audio: VoiceAudioPort = {
+    requestPermission: () => "granted", start: () => {}, beginWake: () => 0,
+    startWake: async () => true, stop: () => {}, enqueue: () => {},
+    clearPlayback: () => {}, setMuted: () => {}, setCaptureMode: () => {},
+    playReadyCue: () => {}, drainCapture: () => [],
+    status: () => ({ state: "running", permission: "granted", error: "",
+      queuedPlaybackMs: 0, captureMode: "conversation", wakeWord: "", kwsReady: true }),
+  };
+  const session = new LiveVoiceSession({
+    apiKey, voiceId: "v", initialLanguage: "zh-CN", fromWakeWord: false,
+    protocol: createOpenAiRealtimeProtocol(),
+    audio,
+    transcriptReceiver: () => () => true,
+    connect: async () => socket({
+      read: () => new Promise((resolve) => { read = resolve; }),
+      write: async () => {},
+    }),
+    onStatePatch: () => {},
+    onSessionComplete: () => { completed = true; session.dispose("immediate"); },
+    onSessionError: () => { session.dispose("immediate"); },
+  });
+  t.after(() => session.dispose("immediate"));
+  await session.open();
+  read(JSON.stringify({ type: "session.updated", session: { id: "s" } }));
+  await flush();
+  read(JSON.stringify({ type: "input_audio_buffer.speech_started", item_id: "u1" }));
+  read(JSON.stringify({ type: "input_audio_buffer.speech_stopped", item_id: "u1" }));
+  await flush();
+
+  // Even after 15s without a final transcript/reply, active transcriptReceiver must stay alive
+  t.mock.timers.tick(15_000);
+  await flush();
+  assert.equal(completed, false);
+  assert.equal(session.isDisposed, false);
+});

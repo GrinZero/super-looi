@@ -119,6 +119,7 @@ function assertNoSecretLeakBeforeGameOver(engine: WerewolfEngine): void {
   if (pub.nightPrompt && (!pub.nightPrompt.gateUnlocked || engine.isCurrentNightStepDecoy())) {
     assert.equal(pub.nightPrompt.witchContext, null);
     assert.equal(pub.nightPrompt.seerResult, null);
+    assert.deepEqual(pub.nightPrompt.seerHistory, []);
     assert.equal(pub.nightPrompt.lastGuardedSeat, null);
     assert.deepEqual(pub.nightPrompt.wolfTeammateSeats, []);
   }

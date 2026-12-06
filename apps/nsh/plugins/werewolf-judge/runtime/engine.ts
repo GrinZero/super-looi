@@ -100,6 +100,11 @@ export interface CompanionSeatPrivateView {
   readonly speakingSeat: number | null;
   readonly speakingRemainingSec: number;
   readonly sheriffSeat: number | null;
+  readonly lastJudgeSpeech: string;
+  readonly dawnDeathsToday: readonly number[];
+  readonly votedCount: number;
+  readonly eligibleVoterCount: number;
+  readonly lastPublishedTallies: readonly WerewolfVoteTallyItem[];
   readonly seats: ReadonlyArray<{
     readonly seat: number;
     readonly nickname: string;
@@ -128,6 +133,7 @@ export interface CompanionSeatPrivateView {
         readonly selectableSeats: readonly number[];
         readonly canSkip: boolean;
         readonly selectedTargetSeat?: number | null;
+        readonly lastGuardedSeat?: number | null;
         readonly wolfTeammates?: ReadonlyArray<{
           readonly seat: number;
           readonly role: WerewolfRole;
@@ -136,6 +142,7 @@ export interface CompanionSeatPrivateView {
         }>;
         readonly witchInfo?: {
           readonly attackedSeat: number | null;
+          readonly antidoteAvailable: boolean;
           readonly canSave: boolean;
           readonly canPoison: boolean;
         };
@@ -147,6 +154,12 @@ export interface CompanionSeatPrivateView {
         readonly latestSeerResult?: WerewolfSeerCheckResult | null;
         readonly alreadySubmitted?: boolean;
       };
+  /** Private historical seer notes visible ONLY to the Seer's own companion device. */
+  readonly mySeerHistory?: ReadonlyArray<{
+    readonly day: number;
+    readonly targetSeat: number;
+    readonly isWolf: boolean;
+  }>;
   readonly winner: "good" | "werewolf" | null;
   readonly winReason: string | null;
   readonly publicEvents: readonly WerewolfPublicEvent[];
@@ -366,6 +379,10 @@ export class WerewolfEngine {
 
   getDealingCurrentSeat(): number | null {
     return this.dealingCurrentSeat;
+  }
+
+  isDealingRevealing(): boolean {
+    return this.phase === "dealing" && this.dealingRevealingSeat !== null;
   }
 
   canBeginFirstNight(): boolean {
@@ -772,8 +789,17 @@ export class WerewolfEngine {
       speakingSeat: this.speakingSeat,
       speakingRemainingSec: this.speakingRemainingSec,
       sheriffSeat: this.sheriffSeat,
+      lastJudgeSpeech: this.lastJudgeSpeech,
+      dawnDeathsToday: [...this.dawnDeathsToday],
+      votedCount: this.currentBallots.size,
+      eligibleVoterCount: this.eligibleVoterSeats.length,
+      lastPublishedTallies: [...this.lastPublishedTallies],
       seats: seatsSummary,
       actionPrompt: this.buildCompanionActionPrompt(me),
+      mySeerHistory:
+        myRole === "seer" && this.seerHistory.length > 0
+          ? [...this.seerHistory]
+          : undefined,
       winner: this.winner,
       winReason: this.winReason,
       publicEvents: this.publicEvents.slice(-12),
@@ -1549,6 +1575,28 @@ export class WerewolfEngine {
     this.timerPaused = !this.timerPaused;
     this.bumpRevision();
     return this.timerPaused;
+  }
+
+  extendSpeakerTimer(deltaSeconds = 30): number {
+    if (
+      this.speakingSeat === null ||
+      (this.phase !== "day_discussion" &&
+        this.phase !== "day_pk_speech" &&
+        !(
+          this.phase === "sheriff_election" &&
+          (this.sheriffSubphase === "speech" || this.sheriffSubphase === "pk_speech")
+        ))
+    ) {
+      throw new WerewolfRuleError(
+        "extend_speaker_timer",
+        "ERR_WEREWOLF_NO_ACTIVE_SPEAKER",
+        "当前不在玩家发言阶段，无法延长时间",
+      );
+    }
+    const clampedDelta = Math.max(5, Math.min(120, Math.round(deltaSeconds)));
+    this.speakingRemainingSec = Math.min(300, this.speakingRemainingSec + clampedDelta);
+    this.bumpRevision();
+    return this.speakingRemainingSec;
   }
 
   acknowledgeDawn(): EngineTransitionOutcome {
@@ -2577,6 +2625,7 @@ export class WerewolfEngine {
         canEmptyTarget: activeRole !== "seer",
         witchContext: null,
         seerResult: null,
+        seerHistory: [],
         lastGuardedSeat: null,
         wolfTeammateSeats: [],
       };
@@ -2591,6 +2640,7 @@ export class WerewolfEngine {
         canEmptyTarget: true,
         witchContext: null,
         seerResult: null,
+        seerHistory: [],
         lastGuardedSeat: this.lastGuardedSeat,
         wolfTeammateSeats: [],
       };
@@ -2605,6 +2655,7 @@ export class WerewolfEngine {
         canEmptyTarget: true,
         witchContext: null,
         seerResult: null,
+        seerHistory: [],
         lastGuardedSeat: null,
         wolfTeammateSeats: this.getInternalLivingRoleSeats("werewolf"),
       };
@@ -2631,6 +2682,7 @@ export class WerewolfEngine {
           poisonTargetSeat: this.selectedNightDraftTarget,
         },
         seerResult: null,
+        seerHistory: [],
         lastGuardedSeat: null,
         wolfTeammateSeats: [],
       };
@@ -2645,6 +2697,7 @@ export class WerewolfEngine {
       canEmptyTarget: false,
       witchContext: null,
       seerResult: this.currentNightSeerResult,
+      seerHistory: [...this.seerHistory],
       lastGuardedSeat: null,
       wolfTeammateSeats: [],
     };
@@ -2667,6 +2720,7 @@ export class WerewolfEngine {
         kind: "guard_pick",
         selectableSeats: living.filter((s) => s !== this.lastGuardedSeat),
         canSkip: true,
+        lastGuardedSeat: this.lastGuardedSeat,
       };
     }
 
@@ -2703,6 +2757,7 @@ export class WerewolfEngine {
         canSkip: true,
         witchInfo: {
           attackedSeat,
+          antidoteAvailable: this.witchAntidoteAvailable,
           canSave,
           canPoison: this.witchPoisonAvailable,
         },

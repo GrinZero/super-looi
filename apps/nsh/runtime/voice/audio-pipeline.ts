@@ -30,7 +30,7 @@ export interface StoppedAudioProgress {
 
 const CAPTURE_SAMPLE_RATE = 16000;
 const CAPTURE_FRAME_BYTES = 640; // 20 ms mono PCM16 @ 16 kHz
-const MAX_CAPTURE_FRAMES = 25;   // 500 ms capture ring
+const MAX_CAPTURE_FRAMES = 150;  // 3000 ms bounded pre-capture FIFO for zero-wait wake speech
 
 const OUTPUT_SAMPLE_RATE = 24000;
 const OUTPUT_BYTES_PER_MS = 48;  // 24 samples/ms * 2 bytes
@@ -301,6 +301,29 @@ export class VoiceAudioPipeline {
       peakLevel: Math.max(this.activePlaybackLevel, capturePeakLevel),
       drained,
       completedChunks: this.completedChunks.splice(0),
+    };
+  }
+
+  /**
+   * Drains native capture packets into the bounded 3s FIFO while waiting for
+   * realtime handshake readiness, without touching playback or network sockets.
+   */
+  drainPreCapture(audio: VoiceAudioPort, muted: boolean): { peakLevel: number; bufferedFrames: number } {
+    let capturePeakLevel = 0;
+    for (const packet of audio.drainCapture()) {
+      if (packet.sampleRate !== CAPTURE_SAMPLE_RATE || packet.pcm.length !== CAPTURE_FRAME_BYTES) {
+        throw new Error("Invalid capture frame");
+      }
+      if (muted) continue;
+      capturePeakLevel = Math.max(capturePeakLevel, pcm16Rms(packet.pcm));
+      this.captureFrames.push(packet.pcm);
+    }
+    if (this.captureFrames.length > MAX_CAPTURE_FRAMES) {
+      this.captureFrames.splice(0, this.captureFrames.length - MAX_CAPTURE_FRAMES);
+    }
+    return {
+      peakLevel: capturePeakLevel,
+      bufferedFrames: this.captureFrames.length,
     };
   }
 

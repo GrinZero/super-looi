@@ -39,10 +39,15 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
     normalized.kind === "user_speech_started" ||
     normalized.kind === "user_transcription_started"
   ) {
-    if (
+    const audiblePlayback =
+      this.phase === "speaking" ||
+      this.audioPipeline.hasPendingOutputFrames ||
+      this.options.audio.status().queuedPlaybackMs > 0;
+    const isMoss = this.options.protocol.providerId === "moss";
+    const isNewUtterance =
       normalized.kind === "user_speech_started" ||
-      this.turnActivity !== "user_speaking"
-    ) {
+      this.turnActivity !== "user_speaking";
+    if (isNewUtterance) {
       ++this.utteranceSeq;
       this.utteranceReceiver = this.muted ? undefined : this.options.transcriptReceiver?.();
       if (normalized.itemId && !this.transcriptReceivers.has(normalized.itemId)) {
@@ -56,15 +61,17 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
           this.failWithCause("context.update", error);
         });
       }
+      // MOSS is full duplex; speech_started alone does not interrupt active speech.
+      this.options.onUserSpeechStarted?.({
+        interruptedSpeaking: !isMoss && audiblePlayback,
+      });
     }
     this.turnActivity = "user_speaking";
     this.pauseTurnTimers();
     // MOSS is full duplex; only its explicit interruption events stop playback.
     if (
-      this.options.protocol.providerId !== "moss" &&
-      (this.phase === "speaking" ||
-        this.audioPipeline.hasPendingOutputFrames ||
-        this.responseId)
+      !isMoss &&
+      (audiblePlayback || Boolean(this.responseId))
     ) {
       this.interrupt("server_vad");
     }
@@ -194,6 +201,8 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       // Guarantees `tick()` drains back to `listening` even if `audio_done` was omitted.
       this.outputStreamDone = true;
     } else {
+      this.responseId = "";
+      this.turnId = "";
       if (this.activeSpokenNotice && !this.dispatchingNotice) {
         const completedNotice = this.activeSpokenNotice;
         this.activeSpokenNotice = undefined;
@@ -205,6 +214,7 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
         this.turnActivity !== "user_speaking" &&
         !wasToolCallTurn
       ) {
+        this.silenceSince = Date.now();
         this.resumeWaiting();
       }
     }

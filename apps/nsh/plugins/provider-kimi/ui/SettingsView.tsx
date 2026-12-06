@@ -21,6 +21,11 @@ export function KimiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["oauth", "api_key"],
           defaultModelId: "k3.1-pro",
+          recommendedModels: {
+            main: "k3.1-pro",
+            subagent: "kimi-for-coding",
+            small: "kimi-for-coding-highspeed",
+          },
           models: KIMI_CODING_MODELS,
         },
         {
@@ -30,6 +35,11 @@ export function KimiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "kimi-k3.1-pro",
+          recommendedModels: {
+            main: "kimi-k3.1-pro",
+            subagent: "kimi-k2.7-code",
+            small: "kimi-k2.6",
+          },
           models: MOONSHOT_CN_MODELS,
         },
         {
@@ -39,6 +49,11 @@ export function KimiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "kimi-k3.1-pro",
+          recommendedModels: {
+            main: "kimi-k3.1-pro",
+            subagent: "kimi-k2.7-code",
+            small: "kimi-k2.6",
+          },
           models: MOONSHOT_GLOBAL_MODELS,
         },
       ]}

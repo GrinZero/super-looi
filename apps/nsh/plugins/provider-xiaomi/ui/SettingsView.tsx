@@ -22,6 +22,11 @@ export function XiaomiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "mimo-v2.6-flash",
+          recommendedModels: {
+            main: "mimo-v2.6-pro",
+            subagent: "mimo-v2.6-flash",
+            small: "mimo-v2.6-flash",
+          },
           models: XIAOMI_MODELS,
         },
         {
@@ -31,6 +36,11 @@ export function XiaomiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "mimo-v2.6-flash",
+          recommendedModels: {
+            main: "mimo-v2.6-pro",
+            subagent: "mimo-v2.6-flash",
+            small: "mimo-v2.6-flash",
+          },
           models: XIAOMI_TOKEN_PLAN_CN_MODELS,
         },
         {
@@ -40,6 +50,11 @@ export function XiaomiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "mimo-v2.6-flash",
+          recommendedModels: {
+            main: "mimo-v2.6-pro",
+            subagent: "mimo-v2.6-flash",
+            small: "mimo-v2.6-flash",
+          },
           models: XIAOMI_TOKEN_PLAN_SGP_MODELS,
         },
         {
@@ -49,6 +64,11 @@ export function XiaomiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "mimo-v2.6-flash",
+          recommendedModels: {
+            main: "mimo-v2.6-pro",
+            subagent: "mimo-v2.6-flash",
+            small: "mimo-v2.6-flash",
+          },
           models: XIAOMI_TOKEN_PLAN_AMS_MODELS,
         },
       ]}

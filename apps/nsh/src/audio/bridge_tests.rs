@@ -3,12 +3,13 @@ use super::*;
 #[test]
 fn slow_consumers_have_bounded_capture_and_monotonic_timestamps() {
     let mut audio = AudioBuffers::default();
-    for _ in 0..100 {
+    let overflow = 75usize;
+    for _ in 0..(pcm::MAX_CAPTURE_PACKETS + overflow) {
         audio.captured(&[0; 640]);
     }
-    assert_eq!(audio.capture.len(), 25);
-    assert_eq!(audio.dropped_packets, 75);
-    assert_eq!(audio.capture.front().unwrap().1, 75 * 320);
+    assert_eq!(audio.capture.len(), pcm::MAX_CAPTURE_PACKETS);
+    assert_eq!(audio.dropped_packets, overflow as u32);
+    assert_eq!(audio.capture.front().unwrap().1, (overflow as u64) * 320);
 }
 #[test]
 fn mute_discards_packets_and_clear_invalidates_completions() {

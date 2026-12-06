@@ -29,6 +29,7 @@ import {
   type LlmBrandSpec,
   type LlmChannelSpec,
   type RegisteredProviderSpec,
+  type TierRecommendedModels,
 } from "./provider-catalog.js";
 import {
   parseModelVaultEnvelope,
@@ -58,6 +59,7 @@ export {
   type ModelVaultEnvelope,
   type RegisteredProviderSpec,
   type StoredProviderMetadata,
+  type TierRecommendedModels,
 };
 
 export interface BackingVault {
@@ -314,6 +316,7 @@ export function syncLooiModelsRegistry(
   models: MutableModels,
   envelope: ModelVaultEnvelope,
   catalog?: ModelProviderCatalogRegistry,
+  extraModelsByProvider?: ReadonlyMap<string, readonly string[]>,
 ): void {
   const activeIds = new Set<string>(
     catalog ? catalog.listRegisteredProviderIds() : [],
@@ -329,7 +332,10 @@ export function syncLooiModelsRegistry(
     for (const providerId of activeIds) {
       const base = catalog.buildPiProvider(providerId);
       if (!base) continue;
-      const customModels = collectBoundModelIds(providerId, envelope);
+      const customModels = [
+        ...collectBoundModelIds(providerId, envelope),
+        ...(extraModelsByProvider?.get(providerId) ?? []),
+      ];
       const wrapped = wrapProviderWithCustomModels(base, customModels);
       models.setProvider(wrapped);
     }

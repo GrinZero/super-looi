@@ -217,8 +217,14 @@ export async function selectToolsWithSmallModel(
     });
     return { selectedToolNames: null, skippedReason: "small_tier_not_configured" };
   }
-  // Skip pre-turn tool selection if no dedicated small model or explicit fallback exists.
-  if (plan.candidates.every((c) => c.routingSource === "explicit-escalation")) {
+  // Skip pre-turn tool selection if no dedicated small model or explicit fallback exists,
+  // and strip cross-tier fallback/escalation candidates so a failing small model never triggers a redundant main call.
+  const dedicatedCandidates = plan.candidates.filter(
+    (c) =>
+      c.routingSource !== "explicit-escalation" &&
+      c.routingSource !== "auto-fallback",
+  );
+  if (dedicatedCandidates.length === 0) {
     finishSelectionSpan({
       selectedTools: candidateToolNames,
       droppedTools: [],
@@ -226,6 +232,10 @@ export async function selectToolsWithSmallModel(
     });
     return { selectedToolNames: null, skippedReason: "small_tier_not_dedicated" };
   }
+  const dedicatedPlan: TierExecutionPlan = {
+    ...plan,
+    candidates: dedicatedCandidates,
+  };
 
   const catalogLines = input.tools
     .map((tool) => {
@@ -265,7 +275,7 @@ export async function selectToolsWithSmallModel(
 
   try {
     const { result, selectedCandidate } = await executeWithExplicitFallback(
-      plan,
+      dedicatedPlan,
       async (candidate) => {
         const baseConfig = input.buildModelStreamConfig(candidate);
         const res = await completeSingleTurnLlm(

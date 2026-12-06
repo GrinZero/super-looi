@@ -1,3 +1,4 @@
+import type { TierRecommendedModels } from "./provider-catalog.js";
 import {
   AGENT_MODEL_TIERS,
   aggregateTaskModelUsage,
@@ -32,7 +33,73 @@ export interface TierModelBinding {
 
 export interface TierFallbackPolicy {
   candidates: TierModelBinding[];
+  autoFallback?: boolean;
+  /** @deprecated Kept for v3 vault compatibility; superseded by `autoFallback`. */
   escalateToMain?: boolean;
+}
+
+export const AUTO_FALLBACK_TIERS: Record<AgentModelTier, readonly AgentModelTier[]> = {
+  main: ["subagent", "small"],
+  subagent: ["main", "small"],
+  small: ["subagent", "main"],
+};
+
+export function isTierAutoFallbackEnabled(policy?: TierFallbackPolicy): boolean {
+  return policy?.autoFallback !== undefined ? policy.autoFallback : true;
+}
+
+export type EffectiveTierSource = "explicit" | "recommended" | "fallback";
+
+export interface ResolvedTierSlot {
+  tier: AgentModelTier;
+  binding?: TierModelBinding;
+  source?: EffectiveTierSource;
+  explicitUnavailable?: boolean;
+  unavailableDetail?: TierResolutionErrorDetail;
+  recommendedPreview?: {
+    providerId: string;
+    brandLabel: string;
+    modelId: string;
+  };
+}
+
+export interface RecommendedChannelCandidate {
+  providerId: string;
+  brandLabel?: string;
+  defaultModelId: string;
+  recommendedModels?: TierRecommendedModels;
+  onlineModelListOnly?: boolean;
+  availableModelIds: readonly string[];
+  authType?: AuthMethodKind;
+}
+
+export function pickRecommendedModelForChannel(
+  channel: RecommendedChannelCandidate,
+  tier: AgentModelTier,
+): string | undefined {
+  const seen = new Set<string>();
+  const declared: string[] = [];
+  for (const raw of [...(channel.recommendedModels?.[tier] ?? []), channel.defaultModelId]) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    declared.push(trimmed);
+  }
+
+  const availableIds = channel.availableModelIds
+    .map((id) => id.trim())
+    .filter(Boolean);
+
+  if (availableIds.length > 0) {
+    const availableSet = new Set(availableIds);
+    const matched = declared.find((id) => availableSet.has(id));
+    if (matched) return matched;
+    if (channel.onlineModelListOnly) {
+      return availableIds[0];
+    }
+  }
+
+  return declared[0] ?? availableIds[0];
 }
 
 export type TierFallbackPolicyMap = Partial<Record<AgentModelTier, TierFallbackPolicy>>;
@@ -118,14 +185,19 @@ export interface ProviderPluginHint {
 export interface ResolveTierPlanInput {
   tier: AgentModelTier;
   bindings?: TieredModelBindings;
+  recommendedBindings?: Partial<Record<AgentModelTier, TierModelBinding>>;
   override?: TierModelBinding;
   registry?: TierResolutionRegistryLike;
   getStoredAuthType?: (providerId: string) => AuthMethodKind | undefined;
   getProviderPluginHint?: (providerId: string) => ProviderPluginHint | undefined;
 }
 
-function candidateKey(binding: TierModelBinding): string {
-  return `${binding.providerId}\u0000${binding.modelId}\u0000${binding.authType ?? ""}`;
+function candidateKey(
+  binding: TierModelBinding,
+  getStoredAuthType?: (providerId: string) => AuthMethodKind | undefined,
+): string {
+  const effectiveAuth = binding.authType ?? getStoredAuthType?.(binding.providerId) ?? "";
+  return `${binding.providerId.trim()}\u0000${binding.modelId.trim()}\u0000${effectiveAuth}`;
 }
 
 function validateBindingCandidate(
@@ -166,7 +238,7 @@ function validateBindingCandidate(
   }
 
   const storedAuthType = input.getStoredAuthType?.(providerId);
-  if (input.getStoredAuthType && providerId !== "custom") {
+  if (input.getStoredAuthType) {
     if (!storedAuthType) {
       return {
         error: {
@@ -191,17 +263,6 @@ function validateBindingCandidate(
         },
       };
     }
-  } else if (binding.authType && storedAuthType && binding.authType !== storedAuthType) {
-    return {
-      error: {
-        stage: "billing_isolation",
-        code: "CREDENTIAL_TYPE_MISMATCH",
-        reason: `Binding requires '${binding.authType}' auth on '${providerId}', but only '${storedAuthType}' credential is active. Refusing implicit billing channel switch.`,
-        providerId,
-        modelId,
-        authType: binding.authType,
-      },
-    };
   }
 
   return {
@@ -242,7 +303,17 @@ export function resolveTierExecutionPlan(
     };
   }
 
-  const primary = input.bindings?.[input.tier];
+  const primaryEntryForTier = (
+    tier: AgentModelTier,
+  ): { binding: TierModelBinding; routingSource: ModelRoutingSource } | undefined => {
+    const explicit = input.bindings?.[tier];
+    if (explicit) return { binding: explicit, routingSource: "auto-tier" };
+    const recommended = input.recommendedBindings?.[tier];
+    if (recommended) return { binding: recommended, routingSource: "provider-recommended" };
+    return undefined;
+  };
+
+  const primary = primaryEntryForTier(input.tier);
   const rawQueue: Array<{
     binding: TierModelBinding;
     routingSource: ModelRoutingSource;
@@ -254,19 +325,26 @@ export function resolveTierExecutionPlan(
     routingSource: ModelRoutingSource,
   ): void => {
     if (!binding) return;
-    const key = candidateKey(binding);
+    const key = candidateKey(binding, input.getStoredAuthType);
     if (seen.has(key)) return;
     seen.add(key);
     rawQueue.push({ binding, routingSource });
   };
 
-  enqueue(primary, "auto-tier");
+  if (primary) {
+    enqueue(primary.binding, primary.routingSource);
+  }
 
   const policy = input.bindings?.fallbackPolicies?.[input.tier];
   for (const fallbackCandidate of policy?.candidates ?? []) {
     enqueue(fallbackCandidate, "explicit-fallback");
   }
-  if (
+  if (isTierAutoFallbackEnabled(policy)) {
+    for (const fallbackTier of AUTO_FALLBACK_TIERS[input.tier]) {
+      const target = primaryEntryForTier(fallbackTier);
+      enqueue(target?.binding, "auto-fallback");
+    }
+  } else if (
     (input.tier === "subagent" || input.tier === "small") &&
     policy?.escalateToMain &&
     input.bindings?.main
@@ -278,7 +356,7 @@ export function resolveTierExecutionPlan(
     throw new TierResolutionError({
       stage: "model_resolution",
       code: "TIER_NOT_CONFIGURED",
-      reason: `Agent tier '${input.tier}' has no model configured and no explicit escalation policy.`,
+      reason: `Agent tier '${input.tier}' has no model configured and no fallback candidate.`,
     });
   }
 

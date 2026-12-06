@@ -33,7 +33,7 @@ export interface DualLoopAiBusBridge {
     closeToStandbyOnComplete?: boolean;
     signal?: AbortSignal;
   }) => Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>;
-  prepareBroadcast?: (pluginId: string) => Promise<void>;
+  prepareBroadcast?: (pluginId: string, options?: { readonly holdAliveMs?: number }) => Promise<boolean | void>;
   releaseBroadcast?: (pluginId: string) => void;
   listenUntil?: (deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean, pluginId?: string) => Promise<void>;
   isQuietHoursNow?: () => boolean;
@@ -576,9 +576,10 @@ export class DualLoopAiBus {
         });
       },
 
-      prepareBroadcast: async () => {
+      prepareBroadcast: async (options) => {
         assertPermission(manifest, "ai.proactive", "plugin.ai.prepareBroadcast");
-        if (defaultScope.active) await this.bridge.prepareBroadcast?.(manifest.id);
+        if (!defaultScope.active || !this.bridge.prepareBroadcast) return false;
+        return this.bridge.prepareBroadcast(manifest.id, options);
       },
       releaseBroadcast: () => {
         assertPermission(manifest, "ai.proactive", "plugin.ai.releaseBroadcast");

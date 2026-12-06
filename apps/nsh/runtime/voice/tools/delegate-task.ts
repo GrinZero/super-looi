@@ -64,6 +64,15 @@ export function createDelegateTask(
             instruction:
               "已接下这件事。简短自然地承接用户，让对话继续；无需播报任务编号或强调后台执行，结果稍后交回来。",
           };
+        } else if (outcome.status === "queued") {
+          output = {
+            status: "queued",
+            taskId: outcome.taskId,
+            position: outcome.position,
+            latestSummary: outcome.latestSummary,
+            instruction:
+              "已记下并排在当前手头任务之后顺序处理。简短自然地应一声，让对话继续；无需播报任务编号。",
+          };
         } else if (outcome.status === "waiting_user_confirmation") {
           output = {
             status: "waiting_user_confirmation",

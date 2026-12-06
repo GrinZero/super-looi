@@ -98,6 +98,7 @@ export async function handleEvent(
         !this.dispatchingNotice &&
         this.turnActivity !== "user_speaking"
       ) {
+        this.silenceSince = Date.now();
         this.resumeWaiting();
       }
     } else if (this.phase === "speaking") {
@@ -138,12 +139,24 @@ export async function handleEvent(
     if (this.phase !== "connecting") return false;
     if (this.deadlineTimer) clearTimeout(this.deadlineTimer);
     this.deadlineTimer = undefined;
+    this.stopWakePreCapture();
+    this.sessionReadyAt = Date.now();
     const audio = this.options.audio;
     try {
       const status = audio.status();
       if (status.errorCode) throw nativeAudioFailure(status);
       if (this.purpose === "preview") {
         if (status.state !== "running") audio.start(false);
+      } else if (this.preCaptureActive) {
+        if (this.muted) {
+          this.audioPipeline.clearCapture();
+          audio.setMuted(true);
+        } else {
+          // Keep the already-running unmuted conversation stream and drain final pre-captured packets
+          // without calling `setMuted(false)` (which clears native capture buffers in Rust).
+          const { bufferedFrames } = this.audioPipeline.drainPreCapture(audio, false);
+          this.preCapturedFrames = bufferedFrames;
+        }
       } else {
         audio.setCaptureMode("conversation");
         audio.setMuted(this.muted);
@@ -152,6 +165,36 @@ export async function handleEvent(
       const status = audio.status();
       this.failWithCause("audio.start", status.errorCode ? nativeAudioFailure(status) : error);
       return true;
+    }
+    this.preCaptureActive = false;
+    if (this.purpose === "conversation" && this.connectStartedAt > 0) {
+      const totalReadyMs = Math.max(0, this.sessionReadyAt - this.connectStartedAt);
+      const wsConnectMs = this.wsConnectedAt ? Math.max(0, this.wsConnectedAt - this.connectStartedAt) : undefined;
+      const handshakeSendMs =
+        this.wsConnectedAt && this.handshakeSentAt
+          ? Math.max(0, this.handshakeSentAt - this.wsConnectedAt)
+          : undefined;
+      const serverReadyMs = this.handshakeSentAt
+        ? Math.max(0, this.sessionReadyAt - this.handshakeSentAt)
+        : undefined;
+      this.options.tracer
+        ?.start(
+          "voice.startup",
+          "span",
+          { traceId: "", traceName: "voice.startup", sessionId: this.sessionId },
+          {
+            "voice.provider": this.options.protocol.providerId,
+            "voice.from_wake_word": this.options.fromWakeWord,
+            "voice.startup.total_ready_ms": totalReadyMs,
+            ...(wsConnectMs !== undefined ? { "voice.startup.ws_connect_ms": wsConnectMs } : {}),
+            ...(handshakeSendMs !== undefined ? { "voice.startup.handshake_send_ms": handshakeSendMs } : {}),
+            ...(serverReadyMs !== undefined ? { "voice.startup.server_ready_ms": serverReadyMs } : {}),
+            "voice.startup.pre_captured_frames": this.preCapturedFrames,
+            "voice.startup.prewarmed_socket": this.usedPrewarmedSocket,
+          },
+          this.connectStartedAt,
+        )
+        .end();
     }
     if (this.purpose === "preview") {
       const sample = this.previewSample();
@@ -257,6 +300,9 @@ export async function handleEvent(
     }
     this.responseInProgress = true;
     this.serverResponseDone = false;
+    if (!this.firstReplyAudioAt && this.connectStartedAt > 0) {
+      this.firstReplyAudioAt = Date.now();
+    }
     if (
       this.audioStartedResponseId !== responseId ||
       this.phase !== "speaking"

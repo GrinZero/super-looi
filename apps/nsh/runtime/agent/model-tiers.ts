@@ -1,20 +1,27 @@
 import {
   AGENT_MODEL_TIERS,
   createLooiModelsRegistry,
+  isTierAutoFallbackEnabled,
+  pickRecommendedModelForChannel,
   resolveTierExecutionPlan,
+  TierResolutionError,
   type AgentModelTier,
   type AuthMethodKind,
   type LlmBrandId,
+  type LlmChannelSpec,
   type ModelProviderCatalogRegistry,
   type ModelVaultEnvelope,
+  type ResolvedTierSlot,
   type TieredModelBindings,
   type TierExecutionPlan,
   type TierFallbackPolicy,
   type TierModelBinding,
+  type TierResolutionErrorDetail,
 } from "@super-looi/runtime";
 
 type LooiModelsRegistry = ReturnType<typeof createLooiModelsRegistry>;
 import type { OnlineModel } from "../model-list.js";
+import { isValidCustomEndpoint } from "./model-validation.js";
 import type {
   LlmBrandStatus,
   LlmCatalogSnapshot,
@@ -34,26 +41,215 @@ function inferStoredAuthType(
   return cred.type === "oauth" ? "oauth" : "api_key";
 }
 
+interface InstalledChannelEntry {
+  brandId: string;
+  brandLabel: string;
+  brandShortLabel: string;
+  channel: LlmChannelSpec;
+  storedAuthType?: AuthMethodKind;
+  connected: boolean;
+  availableModelIds: string[];
+}
+
+export interface RecommendedTierContext {
+  recommendedBindings: Partial<Record<AgentModelTier, TierModelBinding>>;
+  recommendedPreviews: Partial<
+    Record<AgentModelTier, NonNullable<ResolvedTierSlot["recommendedPreview"]>>
+  >;
+}
+
+function collectInstalledChannelEntries(input: {
+  envelope: ModelVaultEnvelope;
+  catalog: ModelProviderCatalogRegistry;
+  modelsRegistry: LooiModelsRegistry;
+  fetchedModels?: ReadonlyMap<string, OnlineModel[]>;
+}): InstalledChannelEntry[] {
+  const entries: InstalledChannelEntry[] = [];
+  for (const brand of input.catalog.getBrandSpecs()) {
+    for (const channel of brand.channels) {
+      const storedAuthType = inferStoredAuthType(input.envelope, channel.providerId);
+      const connected =
+        channel.providerId === "custom"
+          ? Boolean(storedAuthType && isValidCustomEndpoint(input.envelope.custom))
+          : Boolean(storedAuthType);
+
+      const modelIds: string[] = [];
+      const seen = new Set<string>();
+      const pushId = (id: string | undefined) => {
+        const trimmed = id?.trim();
+        if (!trimmed || seen.has(trimmed)) return;
+        seen.add(trimmed);
+        modelIds.push(trimmed);
+      };
+      for (const m of input.fetchedModels?.get(channel.providerId) ?? []) {
+        pushId(m.id);
+      }
+      if (!channel.onlineModelListOnly) {
+        for (const m of input.modelsRegistry.getModels(channel.providerId)) {
+          pushId(m.id);
+        }
+      }
+      for (const customId of input.envelope.customModelsByProvider?.[channel.providerId] ?? []) {
+        pushId(customId);
+      }
+      if (channel.providerId === "custom") {
+        pushId(input.envelope.custom?.modelId);
+      }
+
+      entries.push({
+        brandId: brand.brandId,
+        brandLabel: brand.label,
+        brandShortLabel: brand.shortLabel || brand.label,
+        channel,
+        storedAuthType,
+        connected,
+        availableModelIds: modelIds,
+      });
+    }
+  }
+  return entries;
+}
+
+function isCompatibleConnectedBinding(
+  entry: InstalledChannelEntry | undefined,
+  binding: TierModelBinding | undefined,
+): entry is InstalledChannelEntry {
+  if (!entry || !entry.connected || !binding) return false;
+  if (!binding.authType) return true;
+  return entry.storedAuthType === binding.authType;
+}
+
+export function resolveRecommendedTierContext(input: {
+  envelope: ModelVaultEnvelope;
+  catalog: ModelProviderCatalogRegistry;
+  modelsRegistry: LooiModelsRegistry;
+  fetchedModels?: ReadonlyMap<string, OnlineModel[]>;
+}): RecommendedTierContext {
+  const entries = collectInstalledChannelEntries(input);
+  const byProvider = new Map(entries.map((entry) => [entry.channel.providerId, entry]));
+  const connected = entries.filter((entry) => entry.connected);
+
+  let anchor: InstalledChannelEntry | undefined;
+  const tiers = input.envelope.tiers;
+  for (const tier of AGENT_MODEL_TIERS) {
+    const bound = tiers?.[tier];
+    if (!bound) continue;
+    const candidate = byProvider.get(bound.providerId);
+    if (isCompatibleConnectedBinding(candidate, bound)) {
+      anchor = candidate;
+      break;
+    }
+  }
+  if (!anchor) {
+    anchor = connected[0];
+  }
+
+  const recommendedBindings: Partial<Record<AgentModelTier, TierModelBinding>> = {};
+  if (anchor) {
+    if (anchor.channel.providerId === "custom") {
+      const customModelId = input.envelope.custom?.modelId?.trim();
+      if (customModelId) {
+        recommendedBindings.main = {
+          providerId: "custom",
+          modelId: customModelId,
+          authType: "api_key",
+        };
+      }
+    } else {
+      for (const tier of AGENT_MODEL_TIERS) {
+        const modelId = pickRecommendedModelForChannel(
+          {
+            providerId: anchor.channel.providerId,
+            brandLabel: anchor.brandShortLabel,
+            defaultModelId: anchor.channel.defaultModelId,
+            recommendedModels: anchor.channel.recommendedModels,
+            onlineModelListOnly: anchor.channel.onlineModelListOnly,
+            availableModelIds: anchor.availableModelIds,
+            authType: anchor.storedAuthType,
+          },
+          tier,
+        );
+        if (modelId) {
+          recommendedBindings[tier] = {
+            providerId: anchor.channel.providerId,
+            modelId,
+            ...(anchor.storedAuthType ? { authType: anchor.storedAuthType } : {}),
+          };
+        }
+      }
+    }
+  }
+
+  const recommendedPreviews: Partial<
+    Record<AgentModelTier, NonNullable<ResolvedTierSlot["recommendedPreview"]>>
+  > = {};
+  if (connected.length === 0) {
+    const previewEntry = entries.find((entry) => entry.channel.providerId !== "custom");
+    if (previewEntry) {
+      for (const tier of AGENT_MODEL_TIERS) {
+        const modelId = pickRecommendedModelForChannel(
+          {
+            providerId: previewEntry.channel.providerId,
+            brandLabel: previewEntry.brandShortLabel,
+            defaultModelId: previewEntry.channel.defaultModelId,
+            recommendedModels: previewEntry.channel.recommendedModels,
+            onlineModelListOnly: false,
+            availableModelIds: previewEntry.availableModelIds,
+          },
+          tier,
+        );
+        if (modelId) {
+          recommendedPreviews[tier] = {
+            providerId: previewEntry.channel.providerId,
+            brandLabel: previewEntry.brandShortLabel,
+            modelId,
+          };
+        }
+      }
+    }
+  }
+
+  return { recommendedBindings, recommendedPreviews };
+}
+
 export function resolveTierPlanFromEnvelope(input: {
   tier: AgentModelTier;
   override?: TierModelBinding;
   envelope: ModelVaultEnvelope;
   catalog: ModelProviderCatalogRegistry;
   modelsRegistry: LooiModelsRegistry;
+  fetchedModels?: ReadonlyMap<string, OnlineModel[]>;
+  recommendedContext?: RecommendedTierContext;
 }): TierExecutionPlan {
+  const recContext =
+    input.recommendedContext ??
+    resolveRecommendedTierContext({
+      envelope: input.envelope,
+      catalog: input.catalog,
+      modelsRegistry: input.modelsRegistry,
+      fetchedModels: input.fetchedModels,
+    });
   return resolveTierExecutionPlan({
     tier: input.tier,
     bindings: input.envelope.tiers,
+    recommendedBindings: recContext.recommendedBindings,
     override: input.override,
     registry: input.modelsRegistry,
     getStoredAuthType: (providerId) =>
       inferStoredAuthType(input.envelope, providerId),
     getProviderPluginHint: (providerId) => {
       const meta = input.envelope.providerMetadata?.[providerId];
-      return meta?.pluginId
+      if (meta?.pluginId) {
+        return {
+          pluginId: meta.pluginId,
+          displayName: meta.brandLabel ?? meta.channelLabel,
+        };
+      }
+      const spec = input.catalog.getProviderSpec(providerId);
+      return spec?.pluginId
         ? {
-            pluginId: meta.pluginId,
-            displayName: meta.brandLabel ?? meta.channelLabel,
+            pluginId: spec.pluginId,
+            displayName: spec.brandLabel,
           }
         : undefined;
     },
@@ -62,6 +258,9 @@ export function resolveTierPlanFromEnvelope(input: {
 
 function collectProviderTierUsages(
   envelope: ModelVaultEnvelope,
+  catalog?: ModelProviderCatalogRegistry,
+  modelsRegistry?: LooiModelsRegistry,
+  fetchedModels?: ReadonlyMap<string, OnlineModel[]>,
 ): Map<string, Set<AgentModelTier>> {
   const map = new Map<string, Set<AgentModelTier>>();
   const mark = (providerId: string | undefined, tier: AgentModelTier) => {
@@ -81,6 +280,20 @@ function collectProviderTierUsages(
       mark(candidate.providerId, tier);
     }
   }
+
+  if (catalog && modelsRegistry) {
+    const rec = resolveRecommendedTierContext({
+      envelope,
+      catalog,
+      modelsRegistry,
+      fetchedModels,
+    });
+    for (const tier of AGENT_MODEL_TIERS) {
+      if (!envelope.tiers?.[tier]) {
+        mark(rec.recommendedBindings[tier]?.providerId, tier);
+      }
+    }
+  }
   return map;
 }
 
@@ -88,6 +301,8 @@ export function getAffectedTiersForPlugin(
   pluginId: string,
   envelope: ModelVaultEnvelope,
   catalog: ModelProviderCatalogRegistry,
+  modelsRegistry?: LooiModelsRegistry,
+  fetchedModels?: ReadonlyMap<string, OnlineModel[]>,
 ): { pluginId: string; providerIds: string[]; affectedTiers: AgentModelTier[] } {
   const providerIds = new Set<string>();
 
@@ -104,7 +319,12 @@ export function getAffectedTiersForPlugin(
     }
   }
 
-  const tierUsages = collectProviderTierUsages(envelope);
+  const tierUsages = collectProviderTierUsages(
+    envelope,
+    catalog,
+    modelsRegistry,
+    fetchedModels,
+  );
   const affected = new Set<AgentModelTier>();
   for (const pid of providerIds) {
     for (const tier of tierUsages.get(pid) ?? []) {
@@ -177,9 +397,13 @@ export function applySetTierFallbackPolicy(
   policy: TierFallbackPolicy | undefined,
 ): ModelVaultEnvelope {
   const nextPolicies = { ...(envelope.tiers?.fallbackPolicies ?? {}) };
-  if (policy && (policy.candidates.length > 0 || policy.escalateToMain)) {
+  const autoEnabled = isTierAutoFallbackEnabled(policy);
+  if (policy && (policy.candidates.length > 0 || !autoEnabled)) {
     nextPolicies[tier] = {
       candidates: policy.candidates.map((c) => ({ ...c })),
+      ...(policy.autoFallback !== undefined
+        ? { autoFallback: policy.autoFallback }
+        : {}),
       ...(policy.escalateToMain !== undefined
         ? { escalateToMain: policy.escalateToMain }
         : {}),
@@ -198,6 +422,86 @@ export function applySetTierFallbackPolicy(
   };
 }
 
+function serializeChannelRecommendedModels(
+  spec: LlmChannelSpec["recommendedModels"],
+): Partial<Record<AgentModelTier, string[]>> | undefined {
+  if (!spec) return undefined;
+  const out: Partial<Record<AgentModelTier, string[]>> = {};
+  for (const tier of AGENT_MODEL_TIERS) {
+    const list = spec[tier];
+    if (list && list.length > 0) {
+      out[tier] = [...list];
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function resolveSnapshotTierSlots(input: {
+  envelope: ModelVaultEnvelope;
+  catalog: ModelProviderCatalogRegistry;
+  registry: LooiModelsRegistry;
+  fetchedModels: ReadonlyMap<string, OnlineModel[]>;
+  recommendedContext: RecommendedTierContext;
+}): Record<AgentModelTier, ResolvedTierSlot> {
+  const slots = {} as Record<AgentModelTier, ResolvedTierSlot>;
+  for (const tier of AGENT_MODEL_TIERS) {
+    const explicitBinding = input.envelope.tiers?.[tier];
+    const preview = input.recommendedContext.recommendedPreviews[tier];
+    try {
+      const plan = resolveTierPlanFromEnvelope({
+        tier,
+        envelope: input.envelope,
+        catalog: input.catalog,
+        modelsRegistry: input.registry,
+        fetchedModels: input.fetchedModels,
+        recommendedContext: input.recommendedContext,
+      });
+      const lead = plan.candidates[0];
+      const leadBinding: TierModelBinding | undefined = lead
+        ? {
+            providerId: lead.providerId,
+            modelId: lead.modelId,
+            ...(lead.authType ? { authType: lead.authType } : {}),
+          }
+        : undefined;
+      const source: ResolvedTierSlot["source"] =
+        lead?.routingSource === "auto-tier"
+          ? "explicit"
+          : lead?.routingSource === "provider-recommended"
+            ? "recommended"
+            : "fallback";
+      const explicitUnavailable = Boolean(explicitBinding && source !== "explicit");
+      slots[tier] = {
+        tier,
+        ...(leadBinding ? { binding: leadBinding, source } : {}),
+        ...(explicitUnavailable ? { explicitUnavailable: true } : {}),
+        ...(explicitUnavailable && plan.skippedDetails[0]
+          ? { unavailableDetail: plan.skippedDetails[0] }
+          : {}),
+      };
+    } catch (error) {
+      let unavailableDetail: TierResolutionErrorDetail | undefined;
+      if (error instanceof TierResolutionError && error.code !== "TIER_NOT_CONFIGURED") {
+        unavailableDetail = {
+          stage: error.stage,
+          code: error.code,
+          reason: error.reason,
+          ...(error.providerId ? { providerId: error.providerId } : {}),
+          ...(error.modelId ? { modelId: error.modelId } : {}),
+          ...(error.authType ? { authType: error.authType } : {}),
+        };
+      }
+      slots[tier] = {
+        tier,
+        ...(explicitBinding ? { explicitUnavailable: true } : {}),
+        ...(unavailableDetail ? { unavailableDetail } : {}),
+        ...(!explicitBinding && preview ? { recommendedPreview: preview } : {}),
+      };
+    }
+  }
+  return slots;
+}
+
 export function buildLlmCatalogSnapshot(input: {
   envelope: ModelVaultEnvelope;
   catalog: ModelProviderCatalogRegistry;
@@ -211,6 +515,21 @@ export function buildLlmCatalogSnapshot(input: {
   const tiers: TieredModelBindings = envelope.tiers
     ? { ...envelope.tiers }
     : {};
+  const recommendedContext = resolveRecommendedTierContext({
+    envelope,
+    catalog,
+    modelsRegistry: registry,
+    fetchedModels,
+  });
+  const resolvedTiers = resolveSnapshotTierSlots({
+    envelope,
+    catalog,
+    registry,
+    fetchedModels,
+    recommendedContext,
+  });
+
+  const effectiveMain = resolvedTiers.main.binding;
 
   const brands: LlmBrandStatus[] = brandSpecs.map((brandSpec) => {
     const channels: LlmChannelStatus[] = brandSpec.channels.map((ch) => {
@@ -223,9 +542,8 @@ export function buildLlmCatalogSnapshot(input: {
           : null;
 
       const customIds = new Set(customModelsMap[ch.providerId] ?? []);
-      const mainBinding = tiers.main;
       const activeIdOnChannel =
-        mainBinding?.providerId === ch.providerId ? mainBinding.modelId : "";
+        effectiveMain?.providerId === ch.providerId ? effectiveMain.modelId : "";
 
       const visibleModels = new Map<string, { id: string; name: string }>();
       if (hasApiKey || hasOAuth) {
@@ -250,6 +568,13 @@ export function buildLlmCatalogSnapshot(input: {
         }
       }
 
+      const recommendedSet = new Set<string>();
+      for (const tier of AGENT_MODEL_TIERS) {
+        for (const recId of ch.recommendedModels?.[tier] ?? []) {
+          recommendedSet.add(recId);
+        }
+      }
+
       const models: LlmModelItem[] = [...visibleModels.values()]
         .map((m) => {
           const known = registry.getModel(ch.providerId, m.id);
@@ -265,14 +590,16 @@ export function buildLlmCatalogSnapshot(input: {
           const rank = (item: LlmModelItem) => {
             if (activeIdOnChannel && item.id === activeIdOnChannel) return 0;
             if (item.id === ch.defaultModelId) return 1;
-            if (item.isCustom) return 2;
-            return 3;
+            if (recommendedSet.has(item.id)) return 2;
+            if (item.isCustom) return 3;
+            return 4;
           };
           return rank(a) - rank(b);
         });
 
       const baseUrl =
         ch.providerId === "custom" ? (envelope.custom?.baseUrl ?? "") : ch.baseUrl;
+      const serializedRecs = serializeChannelRecommendedModels(ch.recommendedModels);
 
       return {
         providerId: ch.providerId,
@@ -281,6 +608,7 @@ export function buildLlmCatalogSnapshot(input: {
         protocolLabel: ch.protocolLabel,
         authTypes: [...ch.authTypes] as Array<"api_key" | "oauth">,
         defaultModelId: ch.defaultModelId,
+        ...(serializedRecs ? { recommendedModels: serializedRecs } : {}),
         hasApiKey,
         hasOAuth,
         oauthExpiresAt,
@@ -304,7 +632,7 @@ export function buildLlmCatalogSnapshot(input: {
     };
   });
 
-  const activeSource = tiers.main;
+  const activeSource = effectiveMain;
   let active: LlmCatalogSnapshot["active"] = null;
   if (activeSource) {
     let activeBrandId: LlmBrandId = "custom";
@@ -332,6 +660,7 @@ export function buildLlmCatalogSnapshot(input: {
     brands,
     active,
     tiers,
+    resolvedTiers,
     custom: envelope.custom ?? {
       api: "openai-completions",
       baseUrl: "",

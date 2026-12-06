@@ -13,7 +13,13 @@ export interface LiveVoiceSessionOptions {
   previewText?: string;
   initialLanguage: ConversationLanguage;
   initialContextNote?: string;
+  getContextNote?: () => string;
   initialPluginContext?: string;
+  ambientContext?: () => string;
+  setExpression?: VoiceToolHost["setExpression"];
+  expressionResolver?: VoiceToolHost["expressionResolver"];
+  onUserSpeechStarted?: (info: { readonly interruptedSpeaking: boolean }) => void;
+  readonly idleSleepMs?: number;
   pluginVoiceTools?: readonly PluginVoiceTool[];
   evaluateVoiceToolCall?: (call: {
     toolName: string;
@@ -29,6 +35,8 @@ export interface LiveVoiceSessionOptions {
   onConversation?: (messages: VoiceConversationMessage[]) => void;
   fromWakeWord: boolean;
   readonly initialMuted?: boolean;
+  /** Optional override for handshake/session-ready deadline in ms (defaults to 15000ms). */
+  readonly connectDeadlineMs?: number;
   protocol: RealtimeProtocolAdapter;
   audio: VoiceAudioPort;
   previewInput?: () => Promise<Uint8Array>;
@@ -36,6 +44,10 @@ export interface LiveVoiceSessionOptions {
     url: string,
     options: { headers: Record<string, string> },
   ) => Promise<VoiceSocket>;
+  takePrewarmedSocket?: (
+    url: string,
+    headers: Record<string, string>,
+  ) => Promise<VoiceSocket | undefined>;
   tracer?: LangfuseTracer;
   requestTask?: (
     prompt: string,

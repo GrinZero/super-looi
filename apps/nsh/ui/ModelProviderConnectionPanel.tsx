@@ -111,7 +111,12 @@ export function ModelProviderConnectionPanel(props: {
     if (saving()) return;
     saving.set(true);
     try {
-      const targetModel = localModelChoice().trim() || customModelId().trim() || channel().defaultModelId || "";
+      const targetModel =
+        localModelChoice().trim() ||
+        customModelId().trim() ||
+        channel().recommendedModels?.main?.[0] ||
+        channel().defaultModelId ||
+        "";
       if (props.brandId() === "custom") {
         await props.store.saveProviderApiKey({
           providerId: "custom",
@@ -343,8 +348,9 @@ export function ModelProviderConnectionPanel(props: {
       </If>
       <Each of={channel().models} key={(m) => m.id}>
         {(m) => {
+          const defaultModelId = channel().recommendedModels?.main?.[0] || channel().defaultModelId;
           const isGlobalActive = () => isGloballyActiveChannel() && props.store.llm().active?.modelId === m().id;
-          const isChosen = () => localModelChoice() === m().id || (!localModelChoice() && channel().defaultModelId === m().id);
+          const isChosen = () => localModelChoice() === m().id || (!localModelChoice() && defaultModelId === m().id);
           const active = () => isGlobalActive() || isChosen();
 
           return (

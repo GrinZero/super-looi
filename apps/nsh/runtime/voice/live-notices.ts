@@ -130,7 +130,9 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
   while (this.canDispatchNotice() && this.noticeQueue.length > 0) {
     const notice = this.noticeQueue.shift()!;
     if (notice.contextNote) {
-      this.contextNote = notice.contextNote.trim();
+      if (!this.options.getContextNote) {
+        this.contextNote = notice.contextNote.trim();
+      }
       this.agent.instructions = this.renderInstructions();
     }
     if (notice.respectQuietHours && this.options.isQuietHoursNow?.()) {

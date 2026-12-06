@@ -5,6 +5,33 @@ export {
   type CascadedStageState,
 } from "./voice/runtime.js";
 export { VoiceTaskCoordinator, toSpokenPlainText } from "./voice/task-coordinator.js";
+export {
+  VoiceSocketPrewarmer,
+  type VoiceSocketPrewarmerOptions,
+  type VoiceSocketTarget,
+} from "./voice/socket-prewarmer.js";
+export {
+  VoiceContextLedger,
+  buildVoiceAmbientContext,
+  readPersonalMemoryExcerpt,
+  type AmbientHomeDeviceItem,
+  type AmbientScheduleItem,
+  type VoiceAmbientContextSnapshot,
+} from "./voice/context-brief.js";
+export {
+  VoiceMemoryObserver,
+  parseMemoryExtractionOutput,
+  type ParsedMemoryExtraction,
+  type SidecarLlmRequest,
+  type VoiceMemoryObserverOptions,
+} from "./voice/memory-observer.js";
+export type {
+  VoiceExpressionHandler,
+  VoiceExpressionIntent,
+  VoiceExpressionRequest,
+  VoiceExpressionResolver,
+  VoiceExpressionResult,
+} from "./voice/tools/expression.js";
 export type {
   CascadedAsrMode,
   CascadedLlmOverride,

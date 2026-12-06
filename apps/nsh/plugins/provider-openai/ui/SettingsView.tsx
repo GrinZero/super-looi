@@ -17,6 +17,12 @@ export function OpenAiProviderSettingsView(props: {
           baseUrl: "https://api.openai.com/v1",
           protocolLabel: "OpenAI Responses",
           authTypes: ["oauth", "api_key"],
+          defaultModelId: "gpt-5.4",
+          recommendedModels: {
+            main: "gpt-5.4",
+            subagent: "gpt-5.4-mini",
+            small: "gpt-5.4-nano",
+          },
         },
       ]}
     />

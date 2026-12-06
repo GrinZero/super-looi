@@ -84,6 +84,61 @@ export type CanonicalFaceExpression = (typeof FACE_EXPRESSION_IDS)[number];
 export type PluginFaceExpressionId = `plugin:${string}:${string}`;
 export type FaceExpression = CanonicalFaceExpression | PluginFaceExpressionId;
 
+/**
+ * Curated subset of canonical expressions that the voice assistant may trigger
+ * autonomously to convey tone and emotion without spoofing system states
+ * (such as sleeping, offline, low battery, or privacy shield).
+ */
+export const AUTONOMOUS_VOICE_EXPRESSIONS = [
+  "curious",
+  "aha_eureka",
+  "confused",
+  "wave_bye",
+  "happy_squint",
+  "laughing",
+  "wink",
+  "love_eyes",
+  "shy_blush",
+  "starry_eyed",
+  "smug_proud",
+  "kitty_playful",
+  "touched_warm",
+  "kissy",
+  "excited_bounce",
+  "zen_content",
+  "pouty",
+  "sad_droop",
+  "teary_cry",
+  "grumpy_puff",
+  "angry_glare",
+  "speechless",
+  "side_eye",
+  "shocked",
+  "dizzy_spiral",
+  "nervous_sweat",
+  "mischievous",
+  "relieved_sigh",
+  "sleepy_drowsy",
+  "yawning",
+  "coffee_sip",
+  "munching",
+  "sipping_straw",
+  "music_vibe",
+  "focus_glasses",
+  "reading_scan",
+  "pomodoro_timer",
+  "celebrate_party",
+  "bored_sigh",
+] as const satisfies readonly CanonicalFaceExpression[];
+
+export type AutonomousVoiceExpression = (typeof AUTONOMOUS_VOICE_EXPRESSIONS)[number];
+
+const AUTONOMOUS_VOICE_EXPRESSION_SET: ReadonlySet<string> = new Set(AUTONOMOUS_VOICE_EXPRESSIONS);
+
+export function isAutonomousVoiceExpression(value: unknown): value is AutonomousVoiceExpression {
+  return typeof value === "string" && AUTONOMOUS_VOICE_EXPRESSION_SET.has(value);
+}
+
 export interface FaceExpressionBehavior {
   /** Closed-eye resting state: locks blinkProgress at 1.0 and silences waveform bars. */
   closedRest: boolean;

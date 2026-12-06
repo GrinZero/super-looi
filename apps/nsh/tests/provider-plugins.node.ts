@@ -10,6 +10,26 @@ import { assertFreshUiAction } from "@super-looi/runtime/agent";
 import { ModelProviderCatalogRegistry } from "@super-looi/runtime/agent/llm-providers";
 import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
 import { createLangfuseTracer } from "@super-looi/runtime/telemetry";
+import {
+  KIMI_CODING_MODELS,
+  MOONSHOT_CN_MODELS,
+  MOONSHOT_GLOBAL_MODELS,
+} from "../plugins/provider-kimi/runtime/models.js";
+import {
+  MINIMAX_CN_MODELS,
+  MINIMAX_GLOBAL_MODELS,
+} from "../plugins/provider-minimax/runtime/models.js";
+import { OPENAI_MODELS } from "../plugins/provider-openai/runtime/models.js";
+import {
+  XIAOMI_MODELS,
+  XIAOMI_TOKEN_PLAN_AMS_MODELS,
+  XIAOMI_TOKEN_PLAN_CN_MODELS,
+  XIAOMI_TOKEN_PLAN_SGP_MODELS,
+} from "../plugins/provider-xiaomi/runtime/models.js";
+import {
+  ZAI_CODING_CN_MODELS,
+  ZAI_MODELS,
+} from "../plugins/provider-zai/runtime/models.js";
 import { createProviderKimiDefinition } from "../plugins/provider-kimi/runtime/index.js";
 import { createProviderMinimaxDefinition } from "../plugins/provider-minimax/runtime/index.js";
 import { createProviderOpenAiDefinition } from "../plugins/provider-openai/runtime/index.js";
@@ -191,13 +211,13 @@ test("tiered bindings: cross-provider main/subagent/small, affectedTiersForPlugi
     {
       tier: "subagent",
       policy: {
-        escalateToMain: false,
+        autoFallback: false,
         candidates: [{ providerId: "zai-cn", modelId: "glm-5.3-flash", authType: "api_key" }],
       },
     },
     action(),
   );
-  assert.equal(snap.tiers.fallbackPolicies?.subagent?.escalateToMain, false);
+  assert.equal(snap.tiers.fallbackPolicies?.subagent?.autoFallback, false);
   assert.equal(snap.tiers.fallbackPolicies?.subagent?.candidates[0]?.providerId, "zai-cn");
 
   // Disabling/uninstalling warns with affected tiers; disabling removes from catalog while keeping vault credentials
@@ -215,13 +235,26 @@ test("tiered bindings: cross-provider main/subagent/small, affectedTiersForPlugi
   assert.equal(subPlanWithFallback.skippedDetails[0]?.code, "PROVIDER_PLUGIN_NOT_INSTALLED");
   assert.ok(subPlanWithFallback.skippedDetails[0]?.reason.includes("provider-kimi"));
 
+  // With default autoFallback enabled on main, unmounting provider-openai auto-falls back to zai-cn while preserving skippedDetails
   await unmountPlugin("provider-openai");
+  const mainAutoFallbackPlan = agent.models.resolveTierPlan("main");
+  assert.equal(mainAutoFallbackPlan.candidates[0]?.providerId, "zai-cn");
+  assert.equal(mainAutoFallbackPlan.candidates[0]?.routingSource, "auto-fallback");
+  assert.equal(mainAutoFallbackPlan.skippedDetails[0]?.code, "PROVIDER_PLUGIN_NOT_INSTALLED");
+  assert.ok(mainAutoFallbackPlan.skippedDetails[0]?.reason.includes("provider-openai"));
+
+  // Opting out of autoFallback surfaces exact PROVIDER_PLUGIN_NOT_INSTALLED error
+  await agent.models.setTierFallbackPolicy(
+    { tier: "main", policy: { candidates: [], autoFallback: false } },
+    action(),
+  );
   assert.throws(
     () => agent.models.resolveTierPlan("main"),
     (err: any) =>
       err?.code === "PROVIDER_PLUGIN_NOT_INSTALLED" &&
       String(err?.message).includes("provider-openai"),
   );
+  await agent.models.setTierFallbackPolicy({ tier: "main", policy: undefined }, action());
 
   // Re-mounting restores availability automatically
   await mountPlugin(createProviderOpenAiDefinition());
@@ -231,6 +264,161 @@ test("tiered bindings: cross-provider main/subagent/small, affectedTiersForPlugi
 
   snap = await agent.models.clearTierModel("small", action());
   assert.equal(snap.tiers.small, undefined);
+});
+
+test("single-provider zero-config: installed preview, dynamic per-tier recommendations, online refresh adaptation, and plugin catalog consistency", async (t) => {
+  const { agent, mountPlugin, action } = createHarness(t);
+
+  // Install all 5 plugins first and verify every declared recommended model ID exists in that channel's static model catalog
+  await mountPlugin(createProviderOpenAiDefinition());
+  await mountPlugin(createProviderKimiDefinition());
+  await mountPlugin(createProviderMinimaxDefinition());
+  await mountPlugin(createProviderXiaomiDefinition());
+  await mountPlugin(createProviderZaiDefinition());
+
+  const staticCatalogs: Record<string, ReadonlyArray<{ id: string }>> = {
+    openai: OPENAI_MODELS,
+    "kimi-coding": KIMI_CODING_MODELS,
+    "moonshotai-cn": MOONSHOT_CN_MODELS,
+    moonshotai: MOONSHOT_GLOBAL_MODELS,
+    "minimax-cn": MINIMAX_CN_MODELS,
+    minimax: MINIMAX_GLOBAL_MODELS,
+    xiaomi: XIAOMI_MODELS,
+    "xiaomi-token-plan-cn": XIAOMI_TOKEN_PLAN_CN_MODELS,
+    "xiaomi-token-plan-sgp": XIAOMI_TOKEN_PLAN_SGP_MODELS,
+    "xiaomi-token-plan-ams": XIAOMI_TOKEN_PLAN_AMS_MODELS,
+    "zai-cn": ZAI_CODING_CN_MODELS,
+    "zai-intl": ZAI_MODELS,
+    "zai-coding-cn": ZAI_CODING_CN_MODELS,
+    zai: ZAI_MODELS,
+  };
+  for (const spec of agent.models.catalog.getAllProviderSpecs()) {
+    const channelModels = staticCatalogs[spec.channel.providerId];
+    assert.ok(channelModels, `missing static catalog mapping for ${spec.channel.providerId}`);
+    const ids = new Set(channelModels.map((m) => m.id));
+    assert.ok(spec.channel.recommendedModels, `${spec.channel.providerId} must declare recommendedModels`);
+    for (const tier of ["main", "subagent", "small"] as const) {
+      const recList = spec.channel.recommendedModels?.[tier];
+      assert.ok(recList && recList.length > 0, `${spec.channel.providerId} missing recommendedModels.${tier}`);
+      for (const recId of recList) {
+        assert.ok(ids.has(recId), `${spec.channel.providerId}.recommendedModels.${tier} includes unknown model '${recId}'`);
+      }
+    }
+  }
+
+  // Now isolate a fresh harness with ONLY OpenAI installed
+  const single = createHarness(t);
+  await single.mountPlugin(createProviderOpenAiDefinition());
+
+  // 1. Before login: resolvedTiers exposes recommendedPreview for all 3 slots instead of blank
+  const previewSnap = single.agent.models.snapshot();
+  assert.equal(previewSnap.active, null);
+  assert.equal(previewSnap.resolvedTiers.main.recommendedPreview?.modelId, "gpt-5.4");
+  assert.equal(previewSnap.resolvedTiers.subagent.recommendedPreview?.modelId, "gpt-5.4-mini");
+  assert.equal(previewSnap.resolvedTiers.small.recommendedPreview?.modelId, "gpt-5.4-nano");
+
+  // 2. Connect OpenAI (without manually setting subagent or small)
+  await single.agent.models.saveApiKey(
+    { providerId: "openai", apiKey: "sk-openai-single", modelId: "gpt-5.4", setActive: true },
+    single.action(),
+  );
+  const connectedSnap = single.agent.models.snapshot();
+  assert.equal(connectedSnap.tiers.subagent, undefined);
+  assert.equal(connectedSnap.tiers.small, undefined);
+  assert.equal(connectedSnap.resolvedTiers.main.binding?.modelId, "gpt-5.4");
+  assert.equal(connectedSnap.resolvedTiers.main.source, "explicit");
+  assert.equal(connectedSnap.resolvedTiers.subagent.binding?.modelId, "gpt-5.4-mini");
+  assert.equal(connectedSnap.resolvedTiers.subagent.source, "recommended");
+  assert.equal(connectedSnap.resolvedTiers.small.binding?.modelId, "gpt-5.4-nano");
+  assert.equal(connectedSnap.resolvedTiers.small.source, "recommended");
+
+  const smallPlan = single.agent.models.resolveTierPlan("small");
+  assert.deepEqual(
+    smallPlan.candidates.map((c) => `${c.modelId}:${c.routingSource}`),
+    [
+      "gpt-5.4-nano:provider-recommended",
+      "gpt-5.4-mini:auto-fallback",
+      "gpt-5.4:auto-fallback",
+    ],
+  );
+  assert.equal(single.agent.models.getAffectedTiersForPlugin("provider-openai").affectedTiers.length, 3);
+
+  // 3. Refresh online models without nano -> small dynamically adapts to gpt-5.4-mini
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    Response.json({
+      data: [{ id: "gpt-5.4" }, { id: "gpt-5.4-mini" }],
+    })) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const refreshedSnap = await single.agent.models.refreshModels("openai");
+  assert.equal(refreshedSnap.resolvedTiers.small.binding?.modelId, "gpt-5.4-mini");
+
+  // 4. Disabling autoFallback on small restricts candidates to small only
+  await single.agent.models.setTierFallbackPolicy(
+    { tier: "small", policy: { candidates: [], autoFallback: false } },
+    single.action(),
+  );
+  const restrictedSmallPlan = single.agent.models.resolveTierPlan("small");
+  assert.deepEqual(
+    restrictedSmallPlan.candidates.map((c) => `${c.modelId}:${c.routingSource}`),
+    ["gpt-5.4-mini:provider-recommended"],
+  );
+
+  // 5. Adding Kimi & switching main to kimi-coding dynamically updates unbound subagent/small to Kimi's recommendations
+  await single.mountPlugin(createProviderKimiDefinition());
+  await single.agent.models.saveApiKey(
+    { providerId: "kimi-coding", apiKey: "sk-kimi-1", setActive: true },
+    single.action(),
+  );
+  const kimiSnap = single.agent.models.snapshot();
+  assert.equal(kimiSnap.active?.providerId, "kimi-coding");
+  assert.equal(kimiSnap.active?.modelId, "k3.1-pro");
+  assert.equal(kimiSnap.resolvedTiers.subagent.binding?.providerId, "kimi-coding");
+  assert.equal(kimiSnap.resolvedTiers.subagent.binding?.modelId, "kimi-for-coding");
+  assert.equal(kimiSnap.resolvedTiers.small.binding?.providerId, "kimi-coding");
+  assert.equal(kimiSnap.resolvedTiers.small.binding?.modelId, "kimi-for-coding-highspeed");
+
+  // 6. Transient refreshModels error preserves previously cached online models
+  globalThis.fetch = (async () => {
+    throw new Error("network hiccup");
+  }) as typeof fetch;
+  const failedRefreshSnap = await single.agent.models.refreshModels("openai");
+  const openAiChannelAfterErr = failedRefreshSnap.brands
+    .find((b) => b.brandId === "openai")!
+    .channels.find((c) => c.providerId === "openai")!;
+  assert.equal(openAiChannelAfterErr.modelsFetched, true);
+  assert.deepEqual(
+    openAiChannelAfterErr.models.map((m) => m.id),
+    ["gpt-5.4", "gpt-5.4-mini"],
+  );
+  assert.match(openAiChannelAfterErr.modelsError ?? "", /network hiccup/);
+
+  // 7. Removing a credential prunes its candidates and preserves the explicit auto-fallback setting.
+  await single.agent.models.setTierFallbackPolicy(
+    {
+      tier: "main",
+      policy: {
+        candidates: [{ providerId: "openai", modelId: "gpt-5.4", authType: "api_key" }],
+        autoFallback: false,
+      },
+    },
+    single.action(),
+  );
+  const afterRemoveOpenAi = await single.agent.models.removeCredential("openai", single.action());
+  assert.deepEqual(afterRemoveOpenAi.tiers.fallbackPolicies?.main, { candidates: [], autoFallback: false });
+
+  // 8. saveApiKey(..., { setActive: false }) on a single connected provider activates recommended main
+  await single.agent.models.removeCredential("kimi-coding", single.action());
+  const passiveSnap = await single.agent.models.saveApiKey(
+    { providerId: "kimi-coding", apiKey: "sk-kimi-passive", setActive: false },
+    single.action(),
+  );
+  assert.equal(passiveSnap.tiers.main, undefined);
+  assert.equal(passiveSnap.active?.providerId, "kimi-coding");
+  assert.equal(passiveSnap.active?.modelId, "k3.1-pro");
+  assert.equal(passiveSnap.resolvedTiers.main.source, "recommended");
 });
 
 test("legacy v1/v2 vault payloads are ignored cleanly without legacy migration", async (t) => {

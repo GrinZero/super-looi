@@ -136,6 +136,7 @@ export interface VoiceProactiveNotice {
 export type VoiceTaskSubmissionResult =
   | { status: "completed"; taskId: string; answer: string }
   | { status: "running_in_background"; taskId: string; latestSummary: string }
+  | { status: "queued"; taskId: string; position: number; latestSummary: string }
   | {
       status: "waiting_user_confirmation";
       taskId: string;
@@ -148,18 +149,21 @@ export type VoiceTaskSubmissionResult =
 export interface VoiceTaskStatusSnapshot {
   taskId: string;
   prompt: string;
-  state: "running" | "waiting_user" | "completed" | "failed" | "cancelled";
+  state: "running" | "queued" | "waiting_user" | "completed" | "failed" | "cancelled";
   latestSummary: string;
+  queuePosition?: number;
   answer?: string;
   error?: string;
 }
 
 export interface VoiceTaskBridge {
+  readonly hasActiveTask?: boolean;
   submit(
     prompt: string,
     traceContext?: TraceContext,
   ): Promise<VoiceTaskSubmissionResult>;
   inspect(taskId?: string): VoiceTaskStatusSnapshot | null;
+  recentTasks?(): VoiceTaskStatusSnapshot[];
   cancel(taskId?: string): Promise<{ cancelled: boolean; taskId?: string }>;
   sendMessage?(message: string, behavior: "steer" | "followUp", taskId?: string): Promise<{ status: "queued" | "handled"; taskId: string }>;
 }
@@ -168,6 +172,21 @@ export interface VoiceRuntimeOptions {
   home?: () => import("./tools/home.js").VoiceHome | undefined;
   schedule?: () => import("./tools/schedule.js").VoiceSchedule | undefined;
   isQuietHoursNow?: () => boolean;
+  /** Live situational brief (time, personal memory, tasks, schedules, home overview). */
+  ambientContext?: () => string;
+  /** Connects voice expression requests to the host face priority arbitrator. */
+  setExpression?: import("./tools/expression.js").VoiceExpressionHandler;
+  /** Resolves natural-language expression moods via JEV decision model or small/main LLM. */
+  expressionResolver?: import("./tools/expression.js").VoiceExpressionResolver;
+  /** Fired whenever user speech onset is detected; `interruptedSpeaking` marks active barge-in. */
+  onUserSpeechStarted?: (info: { readonly interruptedSpeaking: boolean }) => void;
+  /** Fired whenever voice conversation history updates (used by passive sidecar memory extraction). */
+  onConversationUpdated?: (
+    conversationId: string,
+    messages: readonly import("@super-looi/runtime/telemetry").VoiceConversationMessage[],
+  ) => void;
+  /** Optional override for conversation idle sleep timeout in ms (defaults to 12000ms). */
+  idleSleepMs?: number;
   vault: Vault;
   /** Shared logical conversation used by the backend task runtime. */
   conversationId?: () => string;

@@ -11,7 +11,9 @@ import type {
 } from "./types.js";
 
 const MAX_SPOKEN_SUMMARY_CHARS = 180;
+const MAX_SPOKEN_ERROR_CHARS = 100;
 const MAX_CONTEXT_RECEIPT_CHARS = 800;
+const MAX_RETAINED_HISTORY = 12;
 
 export interface VoiceTaskStepInput {
   step?: number;
@@ -33,15 +35,30 @@ export interface VoiceTaskCoordinatorOptions {
   defaultLanguage?: () => ConversationLanguage;
   /** Optional check for foreground non-voice tasks already occupying the runtime. */
   isExternalBusy?: () => boolean;
+  /**
+   * Maximum number of voice-delegated background tasks executing in parallel.
+   * Defaults to 1 to preserve legacy single-task admission unless configured by the host.
+   */
+  maxConcurrentTasks?: number;
+  /**
+   * Maximum number of overflow tasks accepted into a FIFO queue once all parallel
+   * execution slots are full. Defaults to 0 unless opted in by the host.
+   */
+  maxQueuedTasks?: number;
   runTask: (
     prompt: string,
     hooks: VoiceTaskRunHooks,
     traceContext?: TraceContext,
   ) => Promise<{ answer: string; taskId?: string }>;
-  cancelRunningTask: () => Promise<boolean>;
-  sendRunningTaskMessage?: (taskId: string, message: string, behavior: "steer" | "followUp") => Promise<"queued" | "handled">;
+  cancelRunningTask: (taskId?: string) => Promise<boolean>;
+  sendRunningTaskMessage?: (
+    taskId: string,
+    message: string,
+    behavior: "steer" | "followUp",
+  ) => Promise<"queued" | "handled">;
   onNotice?: (notice: VoiceProactiveNotice) => void;
   onContextNote?: (note: string) => void;
+  onTasksChanged?: () => void;
 }
 
 interface ManagedTaskRecord {
@@ -49,22 +66,50 @@ interface ManagedTaskRecord {
   traceContext?: TraceContext;
   runtimeTaskId?: string;
   prompt: string;
-  state: "running" | "waiting_user" | "completed" | "failed" | "cancelled";
+  state: "running" | "queued" | "waiting_user" | "completed" | "failed" | "cancelled";
   latestSummary: string;
   announcedInteractions: Set<string>;
   cancelPromise?: Promise<boolean>;
+  pendingStartTimer?: ReturnType<typeof setTimeout>;
+  runEntered?: boolean;
+  cancelRequested?: boolean;
+  hostCancelDispatched?: boolean;
   answer?: string;
   error?: string;
+}
+
+function formatTaskFailureReason(error: unknown): string {
+  const baseMessage = error instanceof Error ? error.message : String(error);
+  if (!error || typeof error !== "object") return baseMessage || "failed";
+  const info = error as Record<string, unknown>;
+  const stage = typeof info.stage === "string" && info.stage.trim() ? info.stage.trim() : "";
+  const code =
+    (typeof info.code === "string" && info.code.trim()) ||
+    (typeof info.code === "number" ? String(info.code) : "") ||
+    (typeof info.statusCode === "number" ? String(info.statusCode) : "");
+  const parts: string[] = [];
+  if (stage && !baseMessage.includes(stage)) parts.push(`stage=${stage}`);
+  if (code && !baseMessage.includes(code)) parts.push(`code=${code}`);
+  if (parts.length === 0) return baseMessage || "failed";
+  return baseMessage ? `[${parts.join(" ")}] ${baseMessage}` : `[${parts.join(" ")}]`;
 }
 
 export function toSpokenPlainText(raw: string, maxChars = MAX_SPOKEN_SUMMARY_CHARS): string {
   const cleaned = raw
     .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*$/gm, " ")
+    .replace(/\|/g, "，")
     .replace(/^\s*#{1,6}\s+/gm, "")
     .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/^\s*\d+\.\s+/gm, "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/(?<=[A-Za-z0-9])_+(?=[A-Za-z0-9])/g, " ")
     .replace(/[*_~]+/g, "")
+    .replace(/[，,]{2,}/g, "，")
     .replace(/\s+/g, " ")
     .trim();
   if (cleaned.length <= maxChars) return cleaned;
@@ -90,21 +135,45 @@ function formatContextReceipt(record: ManagedTaskRecord, taskId: string): string
 
 /**
  * Coordinates voice-originated Agent tasks independently of individual voice
- * WebSocket lifetimes. Submission acknowledges immediately; results and questions
- * return through spoken notices when the conversation is idle.
+ * WebSocket lifetimes. Supports true parallel background workers (`maxConcurrentTasks`)
+ * with bounded overflow queueing (`maxQueuedTasks`), per-task steering and cancellation,
+ * and `WHEN_IDLE` spoken result delivery.
  */
 export class VoiceTaskCoordinator implements VoiceTaskBridge {
   private sequence = 0;
-  private currentTask?: ManagedTaskRecord;
+  private readonly activeTasks = new Map<string, ManagedTaskRecord>();
   private latestTask?: ManagedTaskRecord;
+  private readonly queuedTasks: ManagedTaskRecord[] = [];
+  private readonly taskHistory: ManagedTaskRecord[] = [];
 
   constructor(private readonly options: VoiceTaskCoordinatorOptions) {}
 
+  private get maxConcurrent(): number {
+    return Math.max(1, this.options.maxConcurrentTasks ?? 1);
+  }
+
+  private get maxQueued(): number {
+    return Math.max(0, this.options.maxQueuedTasks ?? 0);
+  }
+
   get hasActiveTask(): boolean {
-    return Boolean(
-      this.currentTask &&
-        (this.currentTask.state === "running" || this.currentTask.state === "waiting_user"),
-    );
+    if (this.queuedTasks.length > 0) return true;
+    for (const record of this.activeTasks.values()) {
+      if (record.state === "running" || record.state === "waiting_user") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private latestActiveTask(): ManagedTaskRecord | undefined {
+    let latest: ManagedTaskRecord | undefined;
+    for (const record of this.activeTasks.values()) {
+      if (record.state === "running" || record.state === "waiting_user") {
+        latest = record;
+      }
+    }
+    return latest;
   }
 
   async submit(
@@ -115,21 +184,38 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     if (!trimmed) {
       return { status: "failed", error: "任务描述不能为空。" };
     }
-    if (
-      this.currentTask &&
-      (this.currentTask.state === "running" || this.currentTask.state === "waiting_user")
-    ) {
-      return {
-        status: "busy",
-        taskId: this.publicId(this.currentTask),
-        latestSummary: this.currentTask.latestSummary,
-      };
-    }
     if (this.options.isExternalBusy?.()) {
       return {
         status: "busy",
         taskId: "foreground_task",
         latestSummary: "当前已有前台任务正在执行",
+      };
+    }
+
+    if (this.activeTasks.size >= this.maxConcurrent) {
+      if (this.queuedTasks.length < this.maxQueued) {
+        const queuedRecord: ManagedTaskRecord = {
+          localId: `vtask_${++this.sequence}`,
+          traceContext,
+          prompt: trimmed,
+          state: "queued",
+          latestSummary: "queued",
+          announcedInteractions: new Set<string>(),
+        };
+        this.queuedTasks.push(queuedRecord);
+        this.recordHistory(queuedRecord);
+        return {
+          status: "queued",
+          taskId: queuedRecord.localId,
+          position: this.queuedTasks.length,
+          latestSummary: queuedRecord.latestSummary,
+        };
+      }
+      const busyLeader = this.latestActiveTask();
+      return {
+        status: "busy",
+        taskId: busyLeader ? this.publicId(busyLeader) : "background_pool_full",
+        latestSummary: busyLeader?.latestSummary ?? "后台任务槽位已满",
       };
     }
 
@@ -141,11 +227,7 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
       latestSummary: "starting",
       announcedInteractions: new Set<string>(),
     };
-    this.currentTask = record;
-    this.latestTask = record;
-
-    // Let the tool receipt leave before task startup touches the model or storage.
-    setTimeout(() => void this.run(record, traceContext), 0);
+    this.startRecord(record);
     return {
       status: "running_in_background",
       taskId: record.localId,
@@ -153,15 +235,58 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     };
   }
 
+  private startRecord(record: ManagedTaskRecord): void {
+    record.state = "running";
+    record.latestSummary = "starting";
+    record.runEntered = false;
+    this.activeTasks.set(record.localId, record);
+    this.latestTask = record;
+    this.recordHistory(record);
+    // Let the tool receipt leave before task startup touches the model or storage.
+    record.pendingStartTimer = setTimeout(() => {
+      record.pendingStartTimer = undefined;
+      void this.run(record, record.traceContext);
+    }, 0);
+  }
+
+  private promoteNextQueued(): void {
+    while (this.activeTasks.size < this.maxConcurrent && this.queuedTasks.length > 0) {
+      if (this.options.isExternalBusy?.()) return;
+      const next = this.queuedTasks.shift();
+      if (!next || next.state === "cancelled") continue;
+      this.startRecord(next);
+    }
+  }
+
+  private recordHistory(record: ManagedTaskRecord): void {
+    const existing = this.taskHistory.indexOf(record);
+    if (existing >= 0) this.taskHistory.splice(existing, 1);
+    this.taskHistory.unshift(record);
+    while (this.taskHistory.length > MAX_RETAINED_HISTORY) {
+      this.taskHistory.pop();
+    }
+  }
+
+  private isCancelled(record: ManagedTaskRecord): boolean {
+    return record.state === "cancelled";
+  }
+
   private async run(record: ManagedTaskRecord, traceContext?: TraceContext): Promise<void> {
-    if (this.currentTask !== record) return;
+    if (!this.activeTasks.has(record.localId) || this.isCancelled(record)) return;
+    record.runEntered = true;
     try {
       const outcome = await this.options.runTask(
         record.prompt,
         {
           onStep: (event) => {
-            if (record.state === "cancelled") return;
-            if (event.taskId) record.runtimeTaskId = event.taskId;
+            if (event.taskId) {
+              record.runtimeTaskId = event.taskId;
+              if (record.cancelRequested && !record.hostCancelDispatched) {
+                record.hostCancelDispatched = true;
+                void this.options.cancelRunningTask(event.taskId).catch(() => {});
+              }
+            }
+            if (this.isCancelled(record)) return;
             if (event.summary.trim()) record.latestSummary = event.summary.trim();
             if (event.interaction) {
               record.state = "waiting_user";
@@ -178,7 +303,7 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
       );
       if (outcome.taskId) record.runtimeTaskId = outcome.taskId;
       if (record.cancelPromise) await record.cancelPromise;
-      if (record.state === "cancelled") return;
+      if (this.isCancelled(record)) return;
       record.state = "completed";
       record.answer = outcome.answer;
       record.latestSummary = "completed";
@@ -188,88 +313,210 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
       this.emitCompletionNotice(record, taskId, receipt);
     } catch (error) {
       if (record.cancelPromise) await record.cancelPromise;
-      if (record.state === "cancelled") return;
-      const message = error instanceof Error ? error.message : String(error);
+      if (this.isCancelled(record)) return;
+      const message = formatTaskFailureReason(error);
       record.state = "failed";
       record.error = message;
-      record.latestSummary = message || "failed";
+      record.latestSummary = message;
       const taskId = this.publicId(record);
       const receipt = formatContextReceipt(record, taskId);
       this.options.onContextNote?.(receipt);
       this.emitFailureNotice(record, taskId, receipt);
     } finally {
-      if (this.currentTask === record) this.currentTask = undefined;
+      if (this.activeTasks.get(record.localId) === record) {
+        this.activeTasks.delete(record.localId);
+      }
+      // Always re-check queued work once a host run settles (covers confirmed-cancel while isExternalBusy was still unwinding).
+      this.promoteNextQueued();
+      this.options.onTasksChanged?.();
     }
+  }
+
+  private toSnapshot(record: ManagedTaskRecord): VoiceTaskStatusSnapshot {
+    const queueIndex = record.state === "queued" ? this.queuedTasks.indexOf(record) : -1;
+    return {
+      taskId: this.publicId(record),
+      prompt: record.prompt,
+      state: record.state,
+      latestSummary: record.latestSummary,
+      ...(queueIndex >= 0 ? { queuePosition: queueIndex + 1 } : {}),
+      ...(record.answer !== undefined ? { answer: record.answer } : {}),
+      ...(record.error !== undefined ? { error: record.error } : {}),
+    };
   }
 
   inspect(taskId?: string): VoiceTaskStatusSnapshot | null {
     const candidate = this.matchTask(taskId);
     if (!candidate) return null;
-    return {
-      taskId: this.publicId(candidate),
-      prompt: candidate.prompt,
-      state: candidate.state,
-      latestSummary: candidate.latestSummary,
-      ...(candidate.answer !== undefined ? { answer: candidate.answer } : {}),
-      ...(candidate.error !== undefined ? { error: candidate.error } : {}),
-    };
+    return this.toSnapshot(candidate);
   }
 
-  async sendMessage(message: string, behavior: "steer" | "followUp", taskId?: string): Promise<{ status: "queued" | "handled"; taskId: string }> {
+  recentTasks(): VoiceTaskStatusSnapshot[] {
+    const ordered: ManagedTaskRecord[] = [];
+    const seen = new Set<ManagedTaskRecord>();
+    const push = (record: ManagedTaskRecord | undefined) => {
+      if (record && !seen.has(record)) {
+        seen.add(record);
+        ordered.push(record);
+      }
+    };
+    for (const active of this.activeTasks.values()) push(active);
+    for (const queued of this.queuedTasks) push(queued);
+    for (const item of this.taskHistory) push(item);
+    return ordered.map((record) => this.toSnapshot(record));
+  }
+
+  async sendMessage(
+    message: string,
+    behavior: "steer" | "followUp",
+    taskId?: string,
+  ): Promise<{ status: "queued" | "handled"; taskId: string }> {
     const record = this.matchTask(taskId);
-    if (!record || record !== this.currentTask || !record.runtimeTaskId) throw new Error("当前任务没有正在执行的 Pi 会话。");
-    if (!this.options.sendRunningTaskMessage) throw new Error("当前宿主未接入 Pi 消息队列。");
+    if (!record) {
+      throw new Error("当前任务没有正在执行的 Pi 会话。");
+    }
+    if (record.state === "queued") {
+      record.prompt = `${record.prompt}\n补充要求：${message}`;
+      record.latestSummary = `updated: ${message.slice(0, 60)}`;
+      return { status: "handled", taskId: this.publicId(record) };
+    }
+    if (!this.activeTasks.has(record.localId) || !record.runtimeTaskId) {
+      throw new Error("当前任务没有正在执行的 Pi 会话。");
+    }
+    if (!this.options.sendRunningTaskMessage) {
+      throw new Error("当前宿主未接入 Pi 消息队列。");
+    }
     const status = await this.options.sendRunningTaskMessage(record.runtimeTaskId, message, behavior);
     return { status, taskId: this.publicId(record) };
   }
 
-  async cancel(taskId?: string): Promise<{ cancelled: boolean; taskId?: string }> {
-    const active = this.currentTask;
-    if (!active || (active.state !== "running" && active.state !== "waiting_user")) {
-      return { cancelled: false };
+  private async cancelActiveRecord(record: ManagedTaskRecord): Promise<boolean> {
+    if (!record.runEntered) {
+      // Task is still waiting on pendingStartTimer; cancel locally without touching host or sibling tasks.
+      this.applyConfirmedCancel(record);
+      return true;
     }
-    if (
-      taskId &&
-      taskId.trim() &&
-      taskId !== active.localId &&
-      taskId !== active.runtimeTaskId
-    ) {
-      return { cancelled: false, taskId: this.publicId(active) };
+    if (!record.runtimeTaskId && this.maxConcurrent > 1) {
+      // Never escalate an unknown runtimeTaskId to a global foreground kill when parallel tasks are enabled.
+      record.cancelRequested = true;
+      this.applyConfirmedCancel(record);
+      return true;
     }
-    if (!active.cancelPromise) {
-      active.cancelPromise = this.options
-        .cancelRunningTask()
+    if (!record.cancelPromise) {
+      record.hostCancelDispatched = true;
+      record.cancelPromise = this.options
+        .cancelRunningTask(record.runtimeTaskId)
         .catch(() => false)
         .then((confirmed) => {
-          active.cancelPromise = undefined;
+          record.cancelPromise = undefined;
           if (confirmed) {
-            this.applyConfirmedCancel(active);
+            this.applyConfirmedCancel(record);
           }
           return confirmed;
         });
     }
-    const confirmed = await active.cancelPromise;
+    return await record.cancelPromise;
+  }
+
+  async cancel(taskId?: string): Promise<{ cancelled: boolean; taskId?: string }> {
+    const target = taskId?.trim();
+    if (target) {
+      const queuedIdx = this.queuedTasks.findIndex(
+        (entry) => entry.localId === target || entry.runtimeTaskId === target,
+      );
+      if (queuedIdx >= 0) {
+        const [removed] = this.queuedTasks.splice(queuedIdx, 1);
+        if (removed) {
+          removed.state = "cancelled";
+          removed.latestSummary = "cancelled";
+          return { cancelled: true, taskId: this.publicId(removed) };
+        }
+      }
+      for (const active of this.activeTasks.values()) {
+        if (
+          (active.localId === target || active.runtimeTaskId === target) &&
+          (active.state === "running" || active.state === "waiting_user")
+        ) {
+          const confirmed = await this.cancelActiveRecord(active);
+          return { cancelled: confirmed, taskId: this.publicId(active) };
+        }
+      }
+      const fallbackActive = this.latestActiveTask();
+      return {
+        cancelled: false,
+        ...(fallbackActive ? { taskId: this.publicId(fallbackActive) } : {}),
+      };
+    }
+
+    const active = this.latestActiveTask();
+    if (!active) {
+      if (this.queuedTasks.length > 0) {
+        const removed = this.queuedTasks.shift()!;
+        removed.state = "cancelled";
+        removed.latestSummary = "cancelled";
+        return { cancelled: true, taskId: this.publicId(removed) };
+      }
+      return { cancelled: false };
+    }
+    const confirmed = await this.cancelActiveRecord(active);
     return { cancelled: confirmed, taskId: this.publicId(active) };
+  }
+
+  /** Cancels both queued tasks and all actively running parallel tasks (used on global stop / background). */
+  async cancelAll(): Promise<{ cancelled: boolean; taskId?: string }> {
+    let cancelledAny = false;
+    for (const queued of this.queuedTasks.splice(0)) {
+      queued.state = "cancelled";
+      queued.latestSummary = "cancelled";
+      cancelledAny = true;
+    }
+    const running = [...this.activeTasks.values()].filter(
+      (entry) => entry.state === "running" || entry.state === "waiting_user",
+    );
+    const results = await Promise.all(running.map((entry) => this.cancelActiveRecord(entry)));
+    const activeCancelled = results.some(Boolean);
+    const lastId = running.length > 0 ? this.publicId(running[running.length - 1]!) : undefined;
+    return {
+      cancelled: activeCancelled || cancelledAny,
+      ...(lastId ? { taskId: lastId } : {}),
+    };
   }
 
   /** Force-aborts in-memory tracking on store/app teardown (`cleanup()`). */
   markExternallyCancelled(): void {
-    if (!this.currentTask) return;
-    this.applyConfirmedCancel(this.currentTask);
+    for (const queued of this.queuedTasks.splice(0)) {
+      queued.state = "cancelled";
+      queued.latestSummary = "cancelled";
+    }
+    for (const active of this.activeTasks.values()) {
+      if (active.pendingStartTimer) {
+        clearTimeout(active.pendingStartTimer);
+        active.pendingStartTimer = undefined;
+      }
+      active.state = "cancelled";
+      active.latestSummary = "cancelled";
+    }
+    this.activeTasks.clear();
   }
 
   private applyConfirmedCancel(record: ManagedTaskRecord): void {
     record.state = "cancelled";
     record.latestSummary = "cancelled";
-    if (this.currentTask === record) {
-      this.currentTask = undefined;
+    if (record.pendingStartTimer) {
+      clearTimeout(record.pendingStartTimer);
+      record.pendingStartTimer = undefined;
     }
+    if (this.activeTasks.get(record.localId) === record) {
+      this.activeTasks.delete(record.localId);
+    }
+    this.promoteNextQueued();
+    this.options.onTasksChanged?.();
   }
 
   private matchTask(taskId?: string): ManagedTaskRecord | undefined {
     const target = taskId?.trim();
-    if (!target) return this.currentTask ?? this.latestTask;
-    for (const entry of [this.currentTask, this.latestTask]) {
+    if (!target) return this.latestActiveTask() ?? this.queuedTasks[0] ?? this.latestTask;
+    for (const entry of [...this.activeTasks.values(), ...this.queuedTasks, ...this.taskHistory]) {
       if (entry && (entry.localId === target || entry.runtimeTaskId === target)) {
         return entry;
       }
@@ -334,10 +581,15 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     receipt: string,
   ): void {
     const language = this.resolveLanguage(record.prompt);
+    const reason = toSpokenPlainText(record.error ?? "", MAX_SPOKEN_ERROR_CHARS);
     const spokenText =
       language === "en-US"
-        ? "I couldn't finish that. You can ask me what happened."
-        : "刚才的事情没能做完，你可以问我具体情况。";
+        ? reason
+          ? `I couldn't finish that: ${reason}`
+          : "I couldn't finish that. You can ask me what happened."
+        : reason
+          ? `刚才的事情没能做完，原因是 ${reason}`
+          : "刚才的事情没能做完，你可以问我具体情况。";
     this.options.onNotice?.({
       id: `${taskId}:failed`,
       traceContext: record.traceContext,

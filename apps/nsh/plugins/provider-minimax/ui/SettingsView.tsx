@@ -17,6 +17,11 @@ export function MinimaxProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "Anthropic Messages",
           authTypes: ["api_key"],
           defaultModelId: "MiniMax-M3.1-Flash",
+          recommendedModels: {
+            main: "MiniMax-M3",
+            subagent: "MiniMax-M3.1-Flash",
+            small: "MiniMax-M3.1-Flash",
+          },
           models: MINIMAX_CN_MODELS,
         },
         {
@@ -26,6 +31,11 @@ export function MinimaxProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "Anthropic Messages",
           authTypes: ["api_key"],
           defaultModelId: "MiniMax-M3.1-Flash",
+          recommendedModels: {
+            main: "MiniMax-M3",
+            subagent: "MiniMax-M3.1-Flash",
+            small: "MiniMax-M3.1-Flash",
+          },
           models: MINIMAX_GLOBAL_MODELS,
         },
       ]}

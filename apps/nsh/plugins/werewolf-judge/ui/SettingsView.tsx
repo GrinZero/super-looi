@@ -463,12 +463,6 @@ export function WerewolfSettingsView(props: {
                       type: "update_rules",
                       patch: { surfaceMode },
                     });
-                    if (surfaceMode === "on_device") {
-                      void props.ctx.sendCommand({
-                        type: "toggle_lan_room",
-                        enabled: false,
-                      });
-                    }
                   }}
                 />
               </View>

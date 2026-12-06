@@ -7,7 +7,8 @@ pub const PLAYBACK_RATE: u32 = 24_000;
     allow(dead_code)
 )]
 pub const PACKET_SAMPLES: usize = 320;
-pub const MAX_CAPTURE_PACKETS: usize = 25;
+// 150 packets * 20 ms = 3000 ms bounded pre-capture FIFO for zero-wait wake-to-speech.
+pub const MAX_CAPTURE_PACKETS: usize = 150;
 pub const MAX_PLAYBACK_SAMPLES: usize = PLAYBACK_RATE as usize * 5;
 
 #[cfg(any(target_os = "ios", test))]

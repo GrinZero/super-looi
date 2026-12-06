@@ -37,16 +37,34 @@ export function createManageAgentTask(
       if (!VALID_ACTIONS.has(action)) {
         throw new Error(`不支持的任务操作：${action}`);
       }
+      const rawTaskId =
+        typeof args.task_id === "string" ? args.task_id.trim() : "";
       const taskId =
-        typeof args.task_id === "string" && args.task_id.trim()
-          ? args.task_id.trim()
+        rawTaskId && !/^(?:none|null|undefined)$/i.test(rawTaskId)
+          ? rawTaskId
           : undefined;
       if (action === "status") {
         const snapshot = context.taskBridge.inspect(taskId);
-        output = snapshot ?? {
-          state: "none",
-          message: "当前没有运行中或最近记录的后台任务。",
-        };
+        const recent = !taskId ? context.taskBridge.recentTasks?.() : undefined;
+        output = snapshot
+          ? {
+              ...snapshot,
+              ...(recent && recent.length > 1
+                ? {
+                    queuedCount: recent.filter((item) => item.state === "queued").length,
+                    recentTasks: recent.slice(0, 5).map((item) => ({
+                      taskId: item.taskId,
+                      state: item.state,
+                      prompt: item.prompt.slice(0, 80),
+                      latestSummary: item.latestSummary.slice(0, 120),
+                    })),
+                  }
+                : {}),
+            }
+          : {
+              state: "none",
+              message: "当前没有运行中或最近记录的后台任务。",
+            };
       } else if (action === "cancel") {
         output = await context.taskBridge.cancel(taskId);
       } else {

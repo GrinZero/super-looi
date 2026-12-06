@@ -38,7 +38,13 @@ export interface CascadedVoiceSessionOptions {
   readonly cascadedModelsDir?: string;
   readonly initialLanguage: ConversationLanguage;
   readonly initialContextNote?: string;
+  readonly getContextNote?: () => string;
   readonly initialPluginContext?: string;
+  readonly ambientContext?: () => string;
+  readonly setExpression?: VoiceToolHost["setExpression"];
+  readonly expressionResolver?: VoiceToolHost["expressionResolver"];
+  readonly onUserSpeechStarted?: (info: { readonly interruptedSpeaking: boolean }) => void;
+  readonly idleSleepMs?: number;
   readonly pluginVoiceTools?: readonly PluginVoiceTool[];
   readonly evaluateVoiceToolCall?: (call: { toolName: string; arguments: Record<string, unknown> }) => Promise<(Exclude<ToolCallBailResult, undefined> & { readonly pluginId?: string }) | undefined>;
   readonly transcriptReceiver?: () => ((text: string) => boolean) | undefined;
@@ -81,6 +87,8 @@ export function buildCascadedToolDefinitions(
       taskBridge: options.taskBridge,
       home: options.home,
       schedule: options.schedule,
+      setExpression: options.setExpression,
+      expressionResolver: options.expressionResolver,
       controlBody: options.controlBody,
       pluginTools,
       evaluateToolCall: options.evaluateVoiceToolCall,
@@ -128,6 +136,7 @@ export interface TurnExecutionHost {
   readonly setLanguage: (lang: ConversationLanguage, continuing: boolean) => void;
   readonly getHistory: () => readonly VoiceConversationMessage[];
   readonly getTools: () => readonly VoiceToolDefinition[];
+  readonly getAmbientContext?: () => string;
   readonly previousHomeChoices: string;
   readonly getPluginContextNote: () => string;
   readonly getContextNote: () => string;
@@ -414,6 +423,7 @@ export async function executeLlmBackedTurn(
       language: host.getLanguage(),
       continuingLanguage: host.getContinuingLanguage(),
       history: host.getHistory(),
+      ambientContext: host.getAmbientContext?.(),
       previousHomeChoices: host.previousHomeChoices,
       pluginContextNote: host.getPluginContextNote(),
       turnWaterfallNote,

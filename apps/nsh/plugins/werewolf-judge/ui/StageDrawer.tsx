@@ -5,8 +5,10 @@ import type {
   StageDrawerDetent,
 } from "../../../ui/plugins/ui-contracts";
 import type { WerewolfCommand, WerewolfPublicState } from "../contracts";
+import { resolvePhaseAtmosphere } from "./StageAtmosphere";
 import { readWerewolfState } from "./StageCapsule";
 import { WerewolfNightActionBody } from "./StageCanvas";
+import { WerewolfStageIcon } from "./WerewolfIcons";
 
 export function WerewolfStageDrawer(props: {
   ctx: PluginViewContext<WerewolfPublicState, WerewolfCommand>;
@@ -55,27 +57,43 @@ export function WerewolfStageDrawer(props: {
               testID="werewolf-night-lan-peek"
               class="flex-1 flex-row items-center justify-between gap-3"
             >
-              <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-stage-fg text-xs font-semibold">
-                  {loc() === "en-US"
-                    ? "Night Action via Companion Phones"
-                    : "手机副屏夜间行动中 · 请全场保持闭眼"}
-                </Text>
-                <Text
-                  class="text-stage-pill-muted text-xs"
-                  style={{ numberOfLines: 1 }}
+              <View class="flex-1 min-w-0 flex-row items-center gap-2.5">
+                <View
+                  class={`w-8 h-8 rounded-full border items-center justify-center shrink-0 ${resolvePhaseAtmosphere(st().phase).badgeBgClass}`}
                 >
-                  {st().lastJudgeSpeech}
-                </Text>
+                  <WerewolfStageIcon
+                    name={st().voiceStatus.speaking ? "waveform" : "privacy_shield"}
+                    tone={resolvePhaseAtmosphere(st().phase).iconTone}
+                    size={15}
+                  />
+                </View>
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <Text class="text-stage-fg text-xs font-semibold">
+                    {st().closingNightRole
+                      ? loc() === "en-US"
+                        ? "Closing turn · Privacy shield locked"
+                        : "当前角色闭眼中 · 正在衔接下一夜轮"
+                      : loc() === "en-US"
+                        ? "Night Action via Companion Phones"
+                        : "手机副屏夜间行动中 · 请全场保持闭眼"}
+                  </Text>
+                  <Text
+                    class="text-stage-pill-muted text-xs"
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {st().voiceStatus.lastSpokenText || st().lastJudgeSpeech}
+                  </Text>
+                </View>
               </View>
               <Button
                 testID="werewolf-lan-host-override-btn"
                 hitSlop={4}
+                disabled={Boolean(st().closingNightRole)}
                 onPress={() => {
                   lanOverride.set(true);
                   props.requestDetent?.("large");
                 }}
-                class="h-9 px-3.5 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center active:opacity-75 focus-visible:border-stage-pill-fg shrink-0"
+                class="h-9 px-3.5 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:border-stage-pill-fg shrink-0 disabled:opacity-45"
               >
                 <Text class="text-stage-pill-fg text-xs font-medium">
                   {loc() === "en-US" ? "Host Panel" : "主机代操作"}

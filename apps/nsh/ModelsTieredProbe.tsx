@@ -19,10 +19,148 @@ import { TasksSpaceView } from "./ui/TasksSpaceView";
 export type ModelsTieredScenario =
   | "tiers"
   | "unavailable-plugin"
+  | "single-provider-auto"
+  | "installed-unconnected"
   | "tasks"
   | "openai-guide";
 
-function createProbeSnapshot(withUnavailablePlugin: boolean): LlmCatalogSnapshot {
+function createProbeSnapshot(scenario: ModelsTieredScenario): LlmCatalogSnapshot {
+  const withUnavailablePlugin = scenario === "unavailable-plugin";
+  if (scenario === "installed-unconnected") {
+    return {
+      brands: [
+        {
+          brandId: "openai",
+          label: "OpenAI / ChatGPT",
+          shortLabel: "OpenAI",
+          configured: false,
+          channels: [
+            {
+              providerId: "openai",
+              label: "@looi:runtimeOfficialApiChatgptSubscription",
+              baseUrl: "https://api.openai.com/v1",
+              protocolLabel: "OpenAI Responses",
+              authTypes: ["oauth", "api_key"],
+              defaultModelId: "gpt-5.4",
+              recommendedModels: {
+                main: ["gpt-5.4"],
+                subagent: ["gpt-5.4-mini"],
+                small: ["gpt-5.4-nano"],
+              },
+              hasApiKey: false,
+              hasOAuth: false,
+              oauthExpiresAt: null,
+              modelsFetched: false,
+              models: [],
+            },
+          ],
+        },
+        {
+          brandId: "custom",
+          label: "@looi:runtimeCompatibleApi",
+          shortLabel: "@looi:runtimeCompatible",
+          configured: false,
+          channels: [
+            {
+              providerId: "custom",
+              label: "@looi:runtimeCustomCompatibleEndpoint",
+              baseUrl: "",
+              protocolLabel: "@looi:runtimeSelectableProtocol",
+              authTypes: ["api_key"],
+              defaultModelId: "",
+              hasApiKey: false,
+              hasOAuth: false,
+              oauthExpiresAt: null,
+              models: [],
+            },
+          ],
+        },
+      ],
+      active: null,
+      tiers: {},
+      resolvedTiers: {
+        main: {
+          tier: "main",
+          recommendedPreview: { providerId: "openai", brandLabel: "OpenAI", modelId: "gpt-5.4" },
+        },
+        subagent: {
+          tier: "subagent",
+          recommendedPreview: { providerId: "openai", brandLabel: "OpenAI", modelId: "gpt-5.4-mini" },
+        },
+        small: {
+          tier: "small",
+          recommendedPreview: { providerId: "openai", brandLabel: "OpenAI", modelId: "gpt-5.4-nano" },
+        },
+      },
+      custom: { api: "openai-completions", baseUrl: "", modelId: "" },
+    };
+  }
+
+  if (scenario === "single-provider-auto") {
+    return {
+      brands: [
+        {
+          brandId: "openai",
+          label: "OpenAI / ChatGPT",
+          shortLabel: "OpenAI",
+          configured: true,
+          channels: [
+            {
+              providerId: "openai",
+              label: "@looi:runtimeOfficialApiChatgptSubscription",
+              baseUrl: "https://api.openai.com/v1",
+              protocolLabel: "OpenAI Responses",
+              authTypes: ["oauth", "api_key"],
+              defaultModelId: "gpt-5.4",
+              recommendedModels: {
+                main: ["gpt-5.4"],
+                subagent: ["gpt-5.4-mini"],
+                small: ["gpt-5.4-nano"],
+              },
+              hasApiKey: false,
+              hasOAuth: true,
+              oauthExpiresAt: Date.now() + 3_600_000,
+              modelsFetched: true,
+              models: [
+                { id: "gpt-5.4", name: "GPT-5.4", reasoning: true, contextWindow: 272000, isCustom: false },
+                { id: "gpt-5.4-mini", name: "GPT-5.4 Mini", reasoning: true, contextWindow: 400000, isCustom: false },
+                { id: "gpt-5.4-nano", name: "GPT-5.4 Nano", reasoning: true, contextWindow: 400000, isCustom: false },
+              ],
+            },
+          ],
+        },
+        {
+          brandId: "custom",
+          label: "@looi:runtimeCompatibleApi",
+          shortLabel: "@looi:runtimeCompatible",
+          configured: false,
+          channels: [
+            {
+              providerId: "custom",
+              label: "@looi:runtimeCustomCompatibleEndpoint",
+              baseUrl: "",
+              protocolLabel: "@looi:runtimeSelectableProtocol",
+              authTypes: ["api_key"],
+              defaultModelId: "",
+              hasApiKey: false,
+              hasOAuth: false,
+              oauthExpiresAt: null,
+              models: [],
+            },
+          ],
+        },
+      ],
+      active: { brandId: "openai", providerId: "openai", modelId: "gpt-5.4", authType: "oauth" },
+      tiers: {},
+      resolvedTiers: {
+        main: { tier: "main", binding: { providerId: "openai", modelId: "gpt-5.4", authType: "oauth" }, source: "recommended" },
+        subagent: { tier: "subagent", binding: { providerId: "openai", modelId: "gpt-5.4-mini", authType: "oauth" }, source: "recommended" },
+        small: { tier: "small", binding: { providerId: "openai", modelId: "gpt-5.4-nano", authType: "oauth" }, source: "recommended" },
+      },
+      custom: { api: "openai-completions", baseUrl: "", modelId: "" },
+    };
+  }
+
   const tiers: LlmCatalogSnapshot["tiers"] = {
     main: { providerId: "openai", modelId: "gpt-5.4", authType: "oauth" },
     subagent: { providerId: "kimi-coding", modelId: "k3.1-pro", authType: "api_key" },
@@ -30,9 +168,9 @@ function createProbeSnapshot(withUnavailablePlugin: boolean): LlmCatalogSnapshot
       ? { providerId: "zai-coding-cn", modelId: "glm-5.3-flash", authType: "api_key" }
       : { providerId: "minimax-cn", modelId: "MiniMax-M3.1-Flash", authType: "api_key" },
     fallbackPolicies: {
-      main: { candidates: [{ providerId: "kimi-coding", modelId: "k3.1-pro", authType: "api_key" }], escalateToMain: false },
-      subagent: { candidates: [{ providerId: "minimax-cn", modelId: "MiniMax-M3.1-Flash", authType: "api_key" }], escalateToMain: true },
-      small: { candidates: [], escalateToMain: true },
+      main: { candidates: [{ providerId: "kimi-coding", modelId: "k3.1-pro", authType: "api_key" }], autoFallback: false },
+      subagent: { candidates: [{ providerId: "minimax-cn", modelId: "MiniMax-M3.1-Flash", authType: "api_key" }], autoFallback: true },
+      small: { candidates: [], autoFallback: true },
     },
   };
   return {
@@ -55,8 +193,8 @@ function createProbeSnapshot(withUnavailablePlugin: boolean): LlmCatalogSnapshot
             oauthExpiresAt: Date.now() + 3_600_000,
             modelsFetched: true,
             models: [
-              { id: "gpt-5.4", name: "GPT-5.4", reasoning: true, isCustom: false },
-              { id: "gpt-5.4-mini", name: "GPT-5.4 Mini", reasoning: false, isCustom: false },
+              { id: "gpt-5.4", name: "GPT-5.4", reasoning: true, contextWindow: 272000, isCustom: false },
+              { id: "gpt-5.4-mini", name: "GPT-5.4 Mini", reasoning: false, contextWindow: 400000, isCustom: false },
             ],
           },
         ],
@@ -78,7 +216,7 @@ function createProbeSnapshot(withUnavailablePlugin: boolean): LlmCatalogSnapshot
             hasOAuth: false,
             oauthExpiresAt: null,
             modelsFetched: true,
-            models: [{ id: "k3.1-pro", name: "Kimi K3.1 Pro", reasoning: true, isCustom: false }],
+            models: [{ id: "k3.1-pro", name: "Kimi K3.1 Pro", reasoning: true, contextWindow: 1048576, isCustom: false }],
           },
         ],
       },
@@ -99,7 +237,7 @@ function createProbeSnapshot(withUnavailablePlugin: boolean): LlmCatalogSnapshot
             hasOAuth: false,
             oauthExpiresAt: null,
             modelsFetched: true,
-            models: [{ id: "MiniMax-M3.1-Flash", name: "MiniMax M3.1 Flash", reasoning: false, isCustom: false }],
+            models: [{ id: "MiniMax-M3.1-Flash", name: "MiniMax M3.1 Flash", reasoning: false, contextWindow: 1000000, isCustom: false }],
           },
         ],
       },
@@ -126,6 +264,18 @@ function createProbeSnapshot(withUnavailablePlugin: boolean): LlmCatalogSnapshot
     ],
     active: { brandId: "openai", providerId: "openai", modelId: "gpt-5.4", authType: "oauth" },
     tiers,
+    resolvedTiers: {
+      main: { tier: "main", binding: tiers.main, source: "explicit" },
+      subagent: { tier: "subagent", binding: tiers.subagent, source: "explicit" },
+      small: withUnavailablePlugin
+        ? {
+            tier: "small",
+            binding: tiers.subagent,
+            source: "fallback",
+            explicitUnavailable: true,
+          }
+        : { tier: "small", binding: tiers.small, source: "explicit" },
+    },
     custom: { api: "openai-completions", baseUrl: "", modelId: "" },
   };
 }
@@ -226,6 +376,50 @@ function createSampleTask(): NativeTask {
   };
 }
 
+function recomputeProbeResolvedTiers(
+  snap: LlmCatalogSnapshot,
+): LlmCatalogSnapshot {
+  const installedProviders = new Map<string, LlmCatalogSnapshot["brands"][number]["channels"][number]>();
+  for (const brand of snap.brands) {
+    for (const ch of brand.channels) {
+      installedProviders.set(ch.providerId, ch);
+    }
+  }
+  const connected = [...installedProviders.values()].filter((ch) => ch.hasOAuth || ch.hasApiKey);
+  const anchor = connected[0];
+  const resolvedTiers = { ...snap.resolvedTiers };
+  for (const tier of ["main", "subagent", "small"] as const) {
+    const explicit = snap.tiers[tier];
+    if (explicit) {
+      const ch = installedProviders.get(explicit.providerId);
+      if (ch && (ch.hasOAuth || ch.hasApiKey)) {
+        resolvedTiers[tier] = { tier, binding: explicit, source: "explicit" };
+      } else {
+        resolvedTiers[tier] = {
+          tier,
+          binding: snap.tiers.main,
+          source: "fallback",
+          explicitUnavailable: true,
+        };
+      }
+    } else if (anchor) {
+      const recId = anchor.recommendedModels?.[tier]?.[0] || anchor.defaultModelId || anchor.models[0]?.id;
+      if (recId) {
+        resolvedTiers[tier] = {
+          tier,
+          binding: {
+            providerId: anchor.providerId,
+            modelId: recId,
+            authType: anchor.hasOAuth ? "oauth" : "api_key",
+          },
+          source: "recommended",
+        };
+      }
+    }
+  }
+  return { ...snap, resolvedTiers };
+}
+
 function ModelsTieredProbe() {
   const params = (host.params ?? {}) as { scenario?: ModelsTieredScenario };
   const scenario: ModelsTieredScenario = params.scenario ?? "openai-guide";
@@ -233,7 +427,7 @@ function ModelsTieredProbe() {
   bindLocale(effectiveLocale);
 
   const rawLlm = signal<LlmCatalogSnapshot>(
-    createProbeSnapshot(scenario === "unavailable-plugin"),
+    createProbeSnapshot(scenario),
   );
   if (scenario === "openai-guide") {
     rawLlm.update((prev) => ({
@@ -273,23 +467,27 @@ function ModelsTieredProbe() {
     submitProviderOAuthCallback: () => {},
     cancelProviderOAuth: () => {},
     setTierModel: async (tier: AgentModelTier, binding: TierModelBinding) => {
-      rawLlm.update((prev) => ({ ...prev, tiers: { ...prev.tiers, [tier]: binding } }));
+      rawLlm.update((prev) =>
+        recomputeProbeResolvedTiers({ ...prev, tiers: { ...prev.tiers, [tier]: binding } }),
+      );
     },
     clearTierModel: async (tier: AgentModelTier) => {
       rawLlm.update((prev) => {
         const next = { ...prev.tiers };
         delete next[tier];
-        return { ...prev, tiers: next };
+        return recomputeProbeResolvedTiers({ ...prev, tiers: next });
       });
     },
     setTierFallbackPolicy: async (tier: AgentModelTier, policy?: TierFallbackPolicy) => {
-      rawLlm.update((prev) => ({
-        ...prev,
-        tiers: {
-          ...prev.tiers,
-          fallbackPolicies: { ...(prev.tiers.fallbackPolicies ?? {}), [tier]: policy ?? { candidates: [] } },
-        },
-      }));
+      rawLlm.update((prev) =>
+        recomputeProbeResolvedTiers({
+          ...prev,
+          tiers: {
+            ...prev.tiers,
+            fallbackPolicies: { ...(prev.tiers.fallbackPolicies ?? {}), [tier]: policy ?? { candidates: [] } },
+          },
+        }),
+      );
     },
     openPluginsCategory: (category: string) => {
       lastOpenedPluginCategory.set(category);

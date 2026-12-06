@@ -35,6 +35,11 @@ export function createProviderOpenAiDefinition(): PluginDefinition {
                 onlineModelListOnly: true,
                 authTypes: ["oauth", "api_key"],
                 defaultModelId: "gpt-5.4",
+                recommendedModels: {
+                  main: ["gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o"],
+                  subagent: ["gpt-5.4-mini", "gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini", "gpt-5.4"],
+                  small: ["gpt-5.4-nano", "gpt-5-nano", "gpt-5.4-mini", "gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini"],
+                },
                 pluginId: PROVIDER_OPENAI_PLUGIN_ID,
               },
               auth: {

@@ -20,9 +20,11 @@ function generationTierTag(node: NativeObservation): string | undefined {
 function generationRoutingTag(node: NativeObservation): string | undefined {
   if (node.type !== "generation") return undefined;
   const source = node.attributes["langfuse.observation.metadata.routing_source"];
+  if (source === "provider-recommended") return t("routingSourceRecommended");
   if (source === "manual-override") return t("routingSourceManualOverride");
   if (source === "explicit-fallback") return t("routingSourceExplicitFallback");
   if (source === "explicit-escalation") return t("routingSourceEscalateToMain");
+  if (source === "auto-fallback") return t("routingSourceAutoFallback");
   return undefined;
 }
 

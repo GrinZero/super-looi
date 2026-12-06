@@ -26,6 +26,11 @@ import { toPluginTraceContext } from "./plugins/telemetry.js";
 import type { PluginWebSocketConnector } from "./plugins/host.js";
 import { ScheduleRuntime } from "./schedule.js";
 import {
+  buildVoiceAmbientContext,
+  readPersonalMemoryExcerpt,
+  type VoiceTaskStatusSnapshot,
+} from "./voice.js";
+import {
   createBodyTools,
   createGitHubCredentials,
   createGitHubPrStatusTool,
@@ -45,6 +50,16 @@ import {
 import { TaskTraceExporter } from "./trace-export.js";
 import type { Vault } from "./vault.js";
 import { directVoiceToolName } from "./voice-tool-history.js";
+
+function formatScheduleWhen(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  const hour = String(date.getHours()).padStart(2, "0");
+  const minute = String(date.getMinutes()).padStart(2, "0");
+  return `${month}-${day} ${hour}:${minute}`;
+}
 
 /** Composition root for the mobile runtime; owns shared resources and domain sub-facades. */
 export class MobileRuntime {
@@ -71,6 +86,7 @@ export class MobileRuntime {
   readonly github: GitHubCredentials;
   readonly updates: AppUpdateController;
   readonly traceExport: TaskTraceExporter;
+  readonly memoryStateDirectory = "/home/agent";
   private readonly workItemStore: WorkItemStore;
   readonly workItems: WorkItemsFacade;
   private closed = false;
@@ -431,7 +447,124 @@ export class MobileRuntime {
     return scrubbed;
   }
 
-  async cancelForeground(): Promise<AgentStopResult> {
+  /**
+   * Builds a compact synchronous situational snapshot (time, personal memory,
+   * tasks, schedules, cached home overview) for foreground voice sessions.
+   */
+  voiceAmbientContext(tasks?: readonly VoiceTaskStatusSnapshot[]): string {
+    if (this.closed) return "";
+    let memoryBody = "";
+    try {
+      memoryBody = readPersonalMemoryExcerpt(this.memoryStateDirectory);
+    } catch {
+      memoryBody = "";
+    }
+    let isQuietHours = false;
+    let schedules: Array<{ title: string; when?: string }> = [];
+    try {
+      isQuietHours = this.schedule.isQuietHoursNow();
+      schedules = this.schedule
+        .listRules({ state: "active" })
+        .filter((rule) => rule.enabled && rule.nextRunAt)
+        .sort((a, b) => Date.parse(a.nextRunAt ?? "") - Date.parse(b.nextRunAt ?? ""))
+        .slice(0, 5)
+        .map((rule) => ({
+          title: rule.title,
+          when: rule.nextRunAt ? formatScheduleWhen(rule.nextRunAt) : undefined,
+        }));
+    } catch {
+      schedules = [];
+    }
+    let homeDevices: Array<{ name: string; room?: string; simulation?: boolean }> = [];
+    try {
+      const cached = this.home.cachedDashboard(this.agent.defaultLanguage());
+      if (cached?.allAppliances.length) {
+        homeDevices = cached.allAppliances.map((item) => ({
+          name: item.displayName?.trim() || item.name,
+          room: item.room,
+          simulation: item.source === "simulation",
+        }));
+      }
+    } catch {
+      homeDevices = [];
+    }
+    let bodyConnected = false;
+    try {
+      bodyConnected = this.body.status().connected === true;
+    } catch {
+      bodyConnected = false;
+    }
+    return buildVoiceAmbientContext({
+      isQuietHours,
+      bodyConnected,
+      memoryBody,
+      tasks,
+      schedules,
+      homeDevices,
+    });
+  }
+
+  /**
+   * Resolves a natural-language voice expression mood through the configured JEV /
+   * DecisionModels `choice` classifier when credentials are available; returns
+   * `undefined` when no decision model is configured so the caller falls through
+   * to the mandatory small/main LLM layer.
+   */
+  async decideVoiceExpressionWithJev(input: {
+    readonly mood: string;
+    readonly criteria: Record<string, string>;
+  }): Promise<string | undefined> {
+    if (this.closed) return undefined;
+    const snap = this.decision.snapshot();
+    const activeProfile = snap.profiles.find((p) => p.id === snap.active);
+    if (!activeProfile?.hasKey) return undefined;
+    const result = await this.decision.decide({
+      state: { mood: input.mood },
+      questions: {
+        expression: {
+          type: "choice",
+          instructions:
+            "Select the single Super-LOOI face expression ID that best matches the described mood or requested expression.",
+          criteria: input.criteria,
+        },
+      },
+    });
+    const answer = result.answers.expression;
+    return answer && answer.type === "choice" ? answer.choice : undefined;
+  }
+
+  /**
+   * Executes a single-turn small-tier LLM completion for internal background
+   * observers (such as passive sidecar voice memory extraction and expression
+   * resolution). Automatically falls back to the mandatory `main` tier when
+   * `small` is not separately configured.
+   */
+  async completeSidecarSmallLlm(request: {
+    readonly systemPrompt: string;
+    readonly prompt: string;
+    readonly maxTokens?: number;
+    readonly signal?: AbortSignal;
+  }): Promise<string> {
+    if (this.closed) {
+      throw Object.assign(new Error("@looi:runtimeRuntimeClosed"), {
+        stage: "voice.memory.sidecar",
+        code: "ERR_RUNTIME_CLOSED",
+      });
+    }
+    const res = await this.agent.completePluginLlm("voice-memory-sidecar", {
+      systemPrompt: request.systemPrompt,
+      prompt: request.prompt,
+      maxTokens: request.maxTokens,
+      signal: request.signal,
+      traceName: "voice.memory.sidecar",
+    });
+    return res.text;
+  }
+
+  async cancelForeground(taskId?: string): Promise<AgentStopResult> {
+    if (taskId) {
+      return this.agent.cancelForeground(taskId);
+    }
     this.home.cancelMiotLogin();
     this.home.suspend();
     void this.body.control({ action: "stop" });

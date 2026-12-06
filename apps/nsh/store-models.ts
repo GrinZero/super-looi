@@ -34,6 +34,11 @@ export const INITIAL_LLM_SNAPSHOT: LlmCatalogSnapshot = {
   ],
   active: null,
   tiers: {},
+  resolvedTiers: {
+    main: { tier: "main" },
+    subagent: { tier: "subagent" },
+    small: { tier: "small" },
+  },
   custom: { api: "openai-completions", baseUrl: "", modelId: "" },
 };
 
@@ -41,6 +46,17 @@ export const INITIAL_LLM_SNAPSHOT: LlmCatalogSnapshot = {
  * Translates all `@looi:` tokens inside a dynamic catalog snapshot without consulting a static brand list.
  */
 export function localizeLlmSnapshot(snapshot: LlmCatalogSnapshot): LlmCatalogSnapshot {
+  const localizeSlot = (slot: LlmCatalogSnapshot["resolvedTiers"]["main"]) =>
+    slot.recommendedPreview
+      ? {
+          ...slot,
+          recommendedPreview: {
+            ...slot.recommendedPreview,
+            brandLabel: translateMessage(slot.recommendedPreview.brandLabel),
+          },
+        }
+      : slot;
+
   return {
     ...snapshot,
     brands: snapshot.brands.map((brand) => ({
@@ -54,6 +70,11 @@ export function localizeLlmSnapshot(snapshot: LlmCatalogSnapshot): LlmCatalogSna
         modelsError: translateMessage(channel.modelsError ?? ""),
       })),
     })),
+    resolvedTiers: {
+      main: localizeSlot(snapshot.resolvedTiers.main),
+      subagent: localizeSlot(snapshot.resolvedTiers.subagent),
+      small: localizeSlot(snapshot.resolvedTiers.small),
+    },
   };
 }
 
@@ -110,6 +131,16 @@ export function listSelectableTierModels(
         pushModel(snapshot.custom.modelId, snapshot.custom.modelId);
       } else if (!channel.onlineModelListOnly && channel.defaultModelId.trim()) {
         pushModel(channel.defaultModelId, channel.defaultModelId);
+      }
+      for (const tier of ["main", "subagent", "small"] as const) {
+        const explicit = snapshot.tiers[tier];
+        if (explicit?.providerId === channel.providerId) {
+          pushModel(explicit.modelId, explicit.modelId);
+        }
+        const resolved = snapshot.resolvedTiers[tier]?.binding;
+        if (resolved?.providerId === channel.providerId) {
+          pushModel(resolved.modelId, resolved.modelId);
+        }
       }
     }
   }

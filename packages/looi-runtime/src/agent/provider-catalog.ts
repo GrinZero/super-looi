@@ -20,8 +20,11 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { createProvider } from "@earendil-works/pi-ai";
+import type { AgentModelTier } from "./tiered-usage.js";
 
 export type LlmBrandId = string;
+
+export type TierRecommendedModels = Partial<Record<AgentModelTier, readonly string[]>>;
 
 export type CompatibleApiProtocol =
   | "openai-completions"
@@ -38,6 +41,7 @@ export interface LlmChannelSpec {
   onlineModelListOnly?: boolean;
   authTypes: readonly AuthType[];
   defaultModelId: string;
+  recommendedModels?: TierRecommendedModels;
   hint?: string;
   pluginId?: string;
 }

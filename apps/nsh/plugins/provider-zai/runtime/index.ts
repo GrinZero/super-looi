@@ -67,6 +67,11 @@ export function createProviderZaiDefinition(): PluginDefinition {
                   protocolLabel: "OpenAI Chat Completions",
                   authTypes: ["api_key"],
                   defaultModelId: "glm-5.3-flash",
+                  recommendedModels: {
+                    main: ["glm-5.4", "glm-5.3", "glm-5.3-flash"],
+                    subagent: ["glm-5.3-flash", "glm-5.3", "glm-5.4"],
+                    small: ["glm-5.3-flash"],
+                  },
                   pluginId: PROVIDER_ZAI_PLUGIN_ID,
                 },
                 auth: {

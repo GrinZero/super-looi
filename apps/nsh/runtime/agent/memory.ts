@@ -77,6 +77,171 @@ export function stampIndexLine(line: string, today: string): string {
   return cleaned ? `${today} ${cleaned}` : "";
 }
 
+export function stripMemoryDatePrefix(line: string): string {
+  return line.replace(INDEX_DATE_PREFIX_RE, "").trim();
+}
+
+export interface PersonalMemoryReplacement {
+  /** 1-based line index from the numbered memory snapshot shown to the extractor. */
+  readonly index: number;
+  readonly fact: string;
+}
+
+export interface PersonalMemoryMutationInput {
+  readonly add?: readonly string[];
+  readonly replace?: readonly PersonalMemoryReplacement[];
+  /** 1-based line indices to delete precisely without fuzzy substring collisions. */
+  readonly remove?: readonly number[];
+}
+
+export interface PersonalMemoryMutationResult {
+  readonly added: string[];
+  readonly replaced: Array<{ readonly index: number; readonly previous: string; readonly next: string }>;
+  readonly removed: string[];
+  readonly totalEntries: number;
+  readonly changed: boolean;
+}
+
+const MAX_MEMORY_FACT_CHARS = 240;
+
+/**
+ * Reads numbered personal memory lines (1-based index) from `memory/memory.md`
+ * so the sidecar extractor can target exact lines for `replace` / `remove`.
+ */
+export function readNumberedMemoryLines(
+  stateDirectory: string,
+  maxLines = 40,
+): Array<{ readonly index: number; readonly line: string }> {
+  const indexPath = path.join(stateDirectory, "memory", "memory.md");
+  let raw: string;
+  try {
+    raw = fs.readFileSync(indexPath, "utf8");
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    if (err.code !== "ENOENT") {
+      throw Object.assign(err, { stage: "agent.memory.readIndex" });
+    }
+    return [];
+  }
+  const parsed = parseMemoryIndex(raw);
+  if (!parsed.body.trim()) return [];
+  return parsed.body
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, maxLines)
+    .map((line, idx) => ({ index: idx + 1, line }));
+}
+
+/**
+ * Atomically applies exact line-indexed `replace` / `remove` and deduplicated `add`
+ * mutations to `memory/memory.md`. Eliminates fuzzy substring deletion collisions
+ * and merges refined preferences in place instead of accumulating duplicate fragments.
+ */
+export function applyPersonalMemoryMutations(
+  stateDirectory: string,
+  mutations: PersonalMemoryMutationInput,
+  options?: { now?: () => Date },
+): PersonalMemoryMutationResult {
+  const now = options?.now ?? (() => new Date());
+  const today = formatLocalDate(now());
+  const directory = path.join(stateDirectory, "memory");
+  let raw: string;
+  let indexPath: string;
+  try {
+    indexPath = ensureMemoryIndexFile(directory, now);
+    raw = fs.readFileSync(indexPath, "utf8");
+  } catch (error) {
+    throw Object.assign(error as Error, { stage: "agent.memory.readIndex" });
+  }
+  const parsed = parseMemoryIndex(raw);
+  const originalLines = parsed.body
+    ? parsed.body
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+    : [];
+
+  const removeSet = new Set<number>();
+  for (const idx of mutations.remove ?? []) {
+    if (Number.isInteger(idx) && idx >= 1 && idx <= originalLines.length) {
+      removeSet.add(idx);
+    }
+  }
+
+  const replaceMap = new Map<number, string>();
+  for (const entry of mutations.replace ?? []) {
+    if (
+      !Number.isInteger(entry.index) ||
+      entry.index < 1 ||
+      entry.index > originalLines.length ||
+      removeSet.has(entry.index)
+    ) {
+      continue;
+    }
+    const cleaned = entry.fact.replace(/\s+/g, " ").trim();
+    if (!cleaned || cleaned.length > MAX_MEMORY_FACT_CHARS) continue;
+    const stamped = stampIndexLine(cleaned, today);
+    if (!stamped || !stripMemoryDatePrefix(stamped)) continue;
+    replaceMap.set(entry.index, stamped);
+  }
+
+  const removed: string[] = [];
+  const replaced: Array<{ readonly index: number; readonly previous: string; readonly next: string }> = [];
+  const lines: string[] = [];
+  for (let i = 0; i < originalLines.length; i += 1) {
+    const oneBased = i + 1;
+    const prev = originalLines[i]!;
+    if (removeSet.has(oneBased)) {
+      removed.push(prev);
+      continue;
+    }
+    const next = replaceMap.get(oneBased);
+    if (next) {
+      if (stripMemoryDatePrefix(next).toLowerCase() !== stripMemoryDatePrefix(prev).toLowerCase()) {
+        replaced.push({ index: oneBased, previous: prev, next });
+        lines.push(next);
+      } else {
+        lines.push(prev);
+      }
+      continue;
+    }
+    lines.push(prev);
+  }
+
+  const added: string[] = [];
+  const addFacts = (mutations.add ?? [])
+    .map((item) => item.replace(/\s+/g, " ").trim())
+    .filter((item) => item.length > 0 && item.length <= MAX_MEMORY_FACT_CHARS);
+  for (let i = addFacts.length - 1; i >= 0; i -= 1) {
+    const stamped = stampIndexLine(addFacts[i]!, today);
+    const bodyKey = stripMemoryDatePrefix(stamped).toLowerCase();
+    if (!stamped || !bodyKey) continue;
+    const existingIdx = lines.findIndex(
+      (line) => stripMemoryDatePrefix(line).toLowerCase() === bodyKey,
+    );
+    if (existingIdx >= 0) continue;
+    lines.unshift(stamped);
+    added.unshift(stamped);
+  }
+
+  const changed = removed.length > 0 || replaced.length > 0 || added.length > 0;
+  if (changed) {
+    try {
+      fs.writeFileSync(indexPath, formatMemoryIndex(directory, today, lines.join("\n")), "utf8");
+    } catch (error) {
+      throw Object.assign(error as Error, { stage: "agent.memory.writeIndex" });
+    }
+  }
+  return {
+    added,
+    replaced,
+    removed,
+    totalEntries: lines.length,
+    changed,
+  };
+}
+
 export function parseTopicDocument(raw: string): {
   created?: string;
   updated?: string;

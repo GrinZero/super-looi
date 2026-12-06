@@ -30,6 +30,7 @@ export interface RunCascadedLlmTurnOptions {
   readonly language: ConversationLanguage;
   readonly continuingLanguage?: boolean;
   readonly history?: readonly VoiceConversationMessage[];
+  readonly ambientContext?: string;
   readonly previousHomeChoices?: string;
   readonly pluginContextNote?: string;
   readonly turnWaterfallNote?: string;
@@ -120,6 +121,7 @@ function buildSystemPrompt(options: RunCascadedLlmTurnOptions): string {
   return [
     base,
     CASCADED_SPOKEN_ADDENDUM,
+    options.ambientContext?.trim(),
     options.previousHomeChoices?.trim(),
     options.pluginContextNote?.trim(),
     options.turnWaterfallNote?.trim(),

@@ -40,6 +40,7 @@ class SessionRuntime implements VoiceSession {
   conversationLanguage: ConversationLanguage;
   continuingLanguage = false;
   contextNote: string;
+  contextNoteSynced = true;
   pluginContextNote: string;
   turnWaterfallNote = "";
   activeSpokenNotice?: VoiceProactiveNotice;
@@ -65,6 +66,7 @@ class SessionRuntime implements VoiceSession {
   pendingAutoResponseCancel = false;
   pendingInstructionSync = false;
   pendingInstructionSyncStage = "context.update";
+  pendingAmbientSync = false;
 
   get socket(): VoiceSocket | undefined {
     return this.transport.socket;
@@ -74,12 +76,15 @@ class SessionRuntime implements VoiceSession {
   }
   nextTickAt?: number;
   tickTimer?: ReturnType<typeof setTimeout>;
+  preCaptureTimer?: ReturnType<typeof setTimeout>;
   deadlineTimer?: ReturnType<typeof setTimeout>;
   idleTimer?: ReturnType<typeof setTimeout>;
   awaitingTimer?: ReturnType<typeof setTimeout>;
 
   audioWriting = false;
   dispatchingNotice = false;
+  preCaptureActive = false;
+  preCapturedFrames = 0;
 
   discardOutput = false;
   lastSettledCancelEventId = "";
@@ -96,6 +101,11 @@ class SessionRuntime implements VoiceSession {
   readonly sessionId: string;
   readonly previousHomeChoices: string;
   connectStartedAt = 0;
+  wsConnectedAt = 0;
+  handshakeSentAt = 0;
+  sessionReadyAt = 0;
+  firstReplyAudioAt = 0;
+  usedPrewarmedSocket = false;
   connectionStage = "websocket.connect";
 
   constructor(readonly options: LiveVoiceSessionOptions) {
@@ -117,8 +127,19 @@ class SessionRuntime implements VoiceSession {
       fromWakeWord: options.fromWakeWord,
       tracer: options.tracer,
       connect: options.connect,
+      takePrewarmedSocket: options.takePrewarmedSocket,
       stage: (stage) => {
         this.connectionStage = stage;
+      },
+      onMilestone: (milestone, atMs, meta) => {
+        if (milestone === "ws_connected") {
+          this.wsConnectedAt = atMs;
+          if (meta?.prewarmedSocket !== undefined) {
+            this.usedPrewarmedSocket = meta.prewarmedSocket;
+          }
+        } else if (milestone === "handshake_sent") {
+          this.handshakeSentAt = atMs;
+        }
       },
       onEvent: (event, raw) => this.handleEvent(event, raw),
       onInterrupt: () => this.applyInterrupt(),
@@ -183,6 +204,8 @@ class SessionRuntime implements VoiceSession {
         taskBridge: this.options.taskBridge,
         home: this.options.home,
         schedule: this.options.schedule,
+        setExpression: this.options.setExpression,
+        expressionResolver: this.options.expressionResolver,
         controlBody: this.options.controlBody,
         pluginTools,
         evaluateToolCall: this.options.evaluateVoiceToolCall,
@@ -215,11 +238,38 @@ class SessionRuntime implements VoiceSession {
   updateContextNote(note: string, syncImmediately = false): void {
     if (this.disposed) return;
     const next = note.trim();
-    if (next === this.contextNote) return;
+    const changed = next !== this.contextNote;
+    if (!changed && (!syncImmediately || this.contextNoteSynced)) return;
     this.contextNote = next;
     if (syncImmediately) {
+      this.contextNoteSynced = true;
       this.requestInstructionSync("context.update");
+    } else if (changed) {
+      this.contextNoteSynced = false;
     }
+  }
+
+  refreshAmbientContext(syncImmediately = true): void {
+    if (this.disposed || this.purpose === "preview") return;
+    this.agent.instructions = this.renderInstructions();
+    if (!syncImmediately) return;
+    if (!this.socket || this.phase === "connecting") {
+      this.pendingInstructionSync = true;
+      this.pendingInstructionSyncStage = "context.update";
+      return;
+    }
+    if (this.phase === "speaking" || this.responseInProgress) {
+      // Defer background memory sync until playback completes so sidecar writes never compete with active speech.
+      this.pendingAmbientSync = true;
+      return;
+    }
+    this.pendingAmbientSync = false;
+    void this.syncInstructions().catch((error) => {
+      console.warn("Deferred ambient voice context sync failed", {
+        stage: "voice.memory.sidecar.sync",
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    });
   }
 
   updatePluginContext(note: string, syncImmediately = false): void {
@@ -240,9 +290,67 @@ class SessionRuntime implements VoiceSession {
     }
   }
 
+  stopWakePreCapture(): void {
+    if (this.preCaptureTimer) {
+      clearTimeout(this.preCaptureTimer);
+      this.preCaptureTimer = undefined;
+    }
+  }
+
+  private startWakePreCapture(): void {
+    if (
+      this.disposed ||
+      !this.options.fromWakeWord ||
+      this.purpose !== "conversation" ||
+      this.muted
+    ) {
+      return;
+    }
+    try {
+      const status = this.options.audio.status();
+      if (status.state !== "running" || status.errorCode) return;
+      this.options.audio.setCaptureMode("conversation");
+      this.options.audio.setMuted(false);
+      this.preCaptureActive = true;
+      const pump = () => {
+        if (this.disposed || this.phase !== "connecting") {
+          this.stopWakePreCapture();
+          return;
+        }
+        try {
+          const { peakLevel, bufferedFrames } = this.audioPipeline.drainPreCapture(
+            this.options.audio,
+            this.muted,
+          );
+          this.preCapturedFrames = bufferedFrames;
+          this.options.onAudioLevel?.(peakLevel);
+        } catch (error) {
+          this.preCaptureActive = false;
+          this.stopWakePreCapture();
+          console.warn("Wake pre-capture pump stopped", {
+            stage: "audio.pre_capture",
+            reason: error instanceof Error ? error.message : String(error),
+          });
+          return;
+        }
+        this.preCaptureTimer = setTimeout(pump, 20);
+      };
+      this.preCaptureTimer = setTimeout(pump, 20);
+    } catch {
+      // Fall back to standard capture switch in `session_ready` if early switch is unavailable.
+      this.preCaptureActive = false;
+    }
+  }
+
   async open(): Promise<void> {
     if (this.disposed) return;
     this.connectStartedAt = Date.now();
+    this.wsConnectedAt = 0;
+    this.handshakeSentAt = 0;
+    this.sessionReadyAt = 0;
+    this.firstReplyAudioAt = 0;
+    this.preCaptureActive = false;
+    this.preCapturedFrames = 0;
     this.options.tracer?.registerSecret(this.options.apiKey);
     this.publish({
       phase: "connecting",
@@ -252,15 +360,22 @@ class SessionRuntime implements VoiceSession {
       purpose: this.purpose,
       activeVoiceId: this.options.voiceId,
     });
+    // Zero-wait wake-to-speech: begin buffering microphone audio into the 3s FIFO
+    // while WebSocket TLS + session handshake run in parallel.
+    this.startWakePreCapture();
+    const connectDeadlineMs = Math.max(
+      1_000,
+      this.options.connectDeadlineMs ?? CONNECT_DEADLINE_MS,
+    );
     this.deadlineTimer = setTimeout(() => {
       this.failWithCause(
         this.connectionStage,
         Object.assign(
-          new Error("Voice connection was not ready within 15000ms"),
+          new Error(`Voice connection was not ready within ${connectDeadlineMs}ms`),
           { code: "ETIMEDOUT" },
         ),
       );
-    }, CONNECT_DEADLINE_MS);
+    }, connectDeadlineMs);
 
     try {
       if (
@@ -356,16 +471,19 @@ ${JSON.stringify(this.previewSample())}`;
       this.conversationLanguage,
       this.continuingLanguage,
     );
+    const ambient = this.options.ambientContext?.().trim() ?? "";
+    const resolvedContextNote = (this.options.getContextNote?.() ?? this.contextNote).trim();
     const history = this.options.history?.length
       ? `[Previous Voice Conversation]\n以下是重连前可见的语音对话，按发生顺序排列。回答历史追问时同时参考这些对话与任务回执，保留日期、时间和数字原文。\n${JSON.stringify(this.options.history)}`
       : "";
     return [
       base,
+      ambient,
       history,
       this.previousHomeChoices,
       this.pluginContextNote,
       this.turnWaterfallNote,
-      this.contextNote,
+      resolvedContextNote,
     ]
       .filter(Boolean)
       .join("\n\n");

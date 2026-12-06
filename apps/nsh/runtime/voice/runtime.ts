@@ -17,6 +17,8 @@ import {
 } from "./cascaded/model-manager.js";
 import type { VoiceSession } from "./session.js";
 import { VoiceConversationWindow } from "./conversation-window.js";
+import { VoiceContextLedger } from "./context-brief.js";
+import { VoiceSocketPrewarmer } from "./socket-prewarmer.js";
 import { createVoiceToolDefinitions } from "./tools/definitions.js";
 import { VoiceHomeReferences } from "./tools/home.js";
 import { describeVoiceFailure, nativeAudioFailure } from "./failure.js";
@@ -45,10 +47,12 @@ export interface CascadedStageState {
   readonly gateDegradedReason?: string;
 }
 
-const STANDBY_POLL_MS = 60;
+const STANDBY_POLL_MS = 25;
 const PERMISSION_POLL_MS = 250;
 const MODEL_PROGRESS_THROTTLE_MS = 100;
 const INTERRUPTED_BADGE_HOLD_MS = 3_000;
+const DEFAULT_BROADCAST_HOLD_MS = 20_000;
+const BROADCAST_CONNECT_DEADLINE_MS = 8_000;
 const DEFAULT_CASCADED_STAGE: CascadedStageState = {
   activity: "idle",
   ducking: false,
@@ -66,7 +70,8 @@ export class VoiceRuntime {
   private protocol?: RealtimeProtocolAdapter;
   private state: VoiceState;
   private session?: VoiceSession;
-  private latestContextNote = "";
+  private readonly contextLedger = new VoiceContextLedger();
+  private readonly socketPrewarmer: VoiceSocketPrewarmer;
   private pluginContextNote = "";
   private readonly conversationWindow = new VoiceConversationWindow();
   private conversation?: { id: string; messages: VoiceConversationMessage[]; homeReferences: VoiceHomeReferences };
@@ -102,6 +107,8 @@ export class VoiceRuntime {
     const tools = createVoiceToolDefinitions({
       requestTask: this.options.requestTask,
       taskBridge: this.options.taskBridge,
+      setExpression: this.options.setExpression,
+      expressionResolver: this.options.expressionResolver,
       controlBody: this.options.controlBody,
       home: home && { runtime: home, references: new VoiceHomeReferences() },
       schedule: this.options.schedule?.(),
@@ -111,6 +118,7 @@ export class VoiceRuntime {
   }
 
   constructor(private readonly options: VoiceRuntimeOptions) {
+    this.socketPrewarmer = new VoiceSocketPrewarmer({ connect: options.connect });
     this.pluginContextNote = (options.initialPluginContext?.() ?? "").trim();
     this.credentials = new VoiceCredentialStore(options.vault);
     if (options.cascadedModelsDir?.trim()) {
@@ -178,6 +186,7 @@ export class VoiceRuntime {
     if (this.session instanceof CascadedVoiceSession && !this.session.isDisposed) {
       this.session.updateCascadedConfig(next);
     }
+    this.prewarmLocalAsrIfNeeded();
     return this.refreshCredentials(this.state.wakeEnabled);
   }
 
@@ -278,6 +287,7 @@ export class VoiceRuntime {
     this.credentials.setProviderId(this.providerId);
     this.publish({ wakeNeedsConfiguration: false });
     this.stop();
+    this.prewarmLocalAsrIfNeeded();
     if (
       this.state.wakeEnabled &&
       this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })
@@ -288,6 +298,9 @@ export class VoiceRuntime {
   }
 
   refreshCredentials(autoStandby = true, modelProviderId?: string): VoiceConfigurationSnapshot {
+    if (!modelProviderId || modelProviderId === this.providerId) {
+      this.socketPrewarmer.invalidate();
+    }
     if (this.state.wakeNeedsConfiguration && modelProviderId === this.providerId &&
         this.credentials.usesModelApiKey(modelProviderId)) {
       this.publish({ wakeNeedsConfiguration: false });
@@ -372,7 +385,7 @@ export class VoiceRuntime {
       return;
     }
     if (notice.contextNote) {
-      this.latestContextNote = notice.contextNote.trim();
+      this.contextLedger.record(notice.contextNote);
     }
     if (this.session?.sessionPurpose === "conversation") {
       this.session.enqueueNotice(notice);
@@ -384,8 +397,71 @@ export class VoiceRuntime {
   /** Updates background context note for future turns or active session instructions. */
   setContextNote(note: string, syncActiveSession = false): void {
     if (this.closed) return;
-    this.latestContextNote = note.trim();
-    this.session?.updateContextNote(this.latestContextNote, syncActiveSession);
+    const trimmed = note.trim();
+    if (!trimmed) {
+      this.contextLedger.clear();
+    } else {
+      this.contextLedger.record(trimmed);
+    }
+    this.session?.updateContextNote(this.contextLedger.render(), syncActiveSession);
+  }
+
+  /**
+   * Zero-billing cold-start prewarm: for realtime providers, opens a naked
+   * WebSocket (DNS + TCP + TLS + WS Upgrade only, zero session/audio frames,
+   * 15s idle TTL); for cascaded local ASR, prewarms the native SenseVoice runtime.
+   */
+  prewarm(): void {
+    if (this.closed) return;
+    if (this.providerId === "cascaded") {
+      this.prewarmLocalAsrIfNeeded();
+      return;
+    }
+    if (this.session && !this.session.isDisposed) return;
+    if (!this.protocol) return;
+    const apiKey = this.credentials.resolveApiKey(this.protocol.providerId);
+    if (!apiKey) return;
+    try {
+      const target = this.protocol.connectTarget(apiKey);
+      this.socketPrewarmer.prewarm(target);
+    } catch {
+      // Prewarm is best-effort; actual start() surfaces configuration errors cleanly.
+    }
+  }
+
+  /** Re-syncs the ambient context snapshot on the active conversation session (e.g. after sidecar memory writes). */
+  refreshAmbientContext(syncActiveSession = true): void {
+    if (this.closed) return;
+    if (this.session?.sessionPurpose === "conversation" && !this.session.isDisposed) {
+      this.session.refreshAmbientContext?.(syncActiveSession);
+    }
+  }
+
+  private prewarmLocalAsrIfNeeded(): void {
+    if (
+      this.closed ||
+      this.providerId !== "cascaded" ||
+      this.credentials.cascadedConfig.asrMode !== "local"
+    ) {
+      return;
+    }
+    try {
+      const cfg = this.credentials.cascadedConfig;
+      const modelsDir = this.options.cascadedModelsDir;
+      if (modelsDir) {
+        this.options.audio.setCascadedConfig?.(
+          JSON.stringify({
+            pausePreset: cfg.pausePreset,
+            streamingEnabled: cfg.streamingSubtitleEnabled,
+            senseVoiceDir: `${modelsDir}/sensevoice`,
+            zipformerDir: `${modelsDir}/zipformer`,
+          }),
+        );
+      }
+      this.options.audio.prewarmLocalAsr?.();
+    } catch {
+      // Prewarm is best-effort; actual ASR turn surfaces real native failures.
+    }
   }
 
   /** Updates ambient plugin persona and context slices independently from task receipts. */
@@ -405,33 +481,55 @@ export class VoiceRuntime {
     }
   }
 
-  /** Starts a silent Doubao session while the plugin prepares its stage. */
-  async prepareBroadcast(pluginId: string): Promise<void> {
-    if (this.closed || this.providerId !== "doubao") return;
+  /**
+   * Pre-warms or extends a silent broadcast voice session across any configured provider.
+   * Returns `true` only when a conversation session is genuinely ready (`listening`/`speaking`),
+   * or `false` when skipped (closed, unconfigured, missing permission, or preview active).
+   */
+  async prepareBroadcast(
+    pluginId: string,
+    options?: { readonly holdAliveMs?: number },
+  ): Promise<boolean> {
+    if (this.closed) return false;
+    const holdMs = Math.max(1_000, options?.holdAliveMs ?? DEFAULT_BROADCAST_HOLD_MS);
     if (this.session && !this.session.isDisposed) {
-      if (this.sessionOpenedForBroadcast && this.broadcastPluginId === pluginId && this.broadcastHoldTimer) {
-        this.scheduleBroadcastStandby(this.session, 20_000);
+      if (this.session.sessionPurpose !== "conversation") return false;
+      if (
+        this.sessionOpenedForBroadcast &&
+        this.broadcastPluginId === pluginId &&
+        this.broadcastRequests === 0 &&
+        this.pluginListening?.session !== this.session
+      ) {
+        this.scheduleBroadcastStandby(this.session, holdMs);
       }
-      return this.broadcastHandshake?.ready;
+      if (this.state.phase === "connecting") {
+        await this.ensureBroadcastHandshake().ready;
+      }
+      return this.isBroadcastReady();
     }
-    if (this.options.audio.status().permission !== "granted" || !this.credentials.isProviderReady(this.providerId)) return;
+    if (
+      this.options.audio.status().permission !== "granted" ||
+      !this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })
+    ) {
+      return false;
+    }
 
-    const opening = this.start({ initialMuted: true });
+    const opening = this.start({
+      initialMuted: true,
+      connectDeadlineMs: BROADCAST_CONNECT_DEADLINE_MS,
+    });
     const active = this.session;
     if (active && this.sessionOpenedForBroadcast) {
       this.broadcastPluginId = pluginId;
-      this.scheduleBroadcastStandby(active, 20_000);
+      this.scheduleBroadcastStandby(active, holdMs);
       if (this.state.phase === "connecting") {
-        let finish!: (error?: Error) => void;
-        const ready = new Promise<void>((resolve, reject) => {
-          finish = (error) => error ? reject(error) : resolve();
-        });
-        this.broadcastHandshake = { ready, finish };
-        await Promise.all([opening, ready]);
-        return;
+        const handshake = this.ensureBroadcastHandshake();
+        await Promise.all([opening, handshake.ready]);
+        return this.isBroadcastReady(active);
       }
     }
     await opening;
+    return this.isBroadcastReady(active);
   }
 
   releaseBroadcast(pluginId: string): void {
@@ -536,9 +634,56 @@ export class VoiceRuntime {
       }
       if (["idle", "standby", "error", "permission"].includes(this.state.phase)) {
         try {
-          const opening = this.start({ initialMuted: mutedBroadcast });
+          const opening = this.start({
+            initialMuted: mutedBroadcast,
+            connectDeadlineMs: mutedBroadcast ? BROADCAST_CONNECT_DEADLINE_MS : undefined,
+          });
+          const startedSession = this.session;
           if (this.sessionOpenedForBroadcast) this.broadcastPluginId = options.pluginId;
-          await opening;
+          if (signal) {
+            await new Promise<void>((resolve, reject) => {
+              if (signal.aborted) {
+                resolve();
+                return;
+              }
+              const onAbort = () => resolve();
+              signal.addEventListener("abort", onAbort, { once: true });
+              opening.then(
+                () => {
+                  signal.removeEventListener("abort", onAbort);
+                  resolve();
+                },
+                (err) => {
+                  signal.removeEventListener("abort", onAbort);
+                  reject(err);
+                },
+              );
+            });
+            if (signal.aborted) {
+              void opening
+                .finally(() => {
+                  if (
+                    !this.closed &&
+                    startedSession &&
+                    this.session === startedSession &&
+                    !startedSession.isDisposed &&
+                    this.sessionOpenedForBroadcast &&
+                    this.broadcastRequests === 0 &&
+                    !this.broadcastHoldTimer &&
+                    this.pluginListening?.session !== startedSession
+                  ) {
+                    this.scheduleBroadcastStandby(
+                      startedSession,
+                      Math.max(1_000, options.holdAliveMs ?? DEFAULT_BROADCAST_HOLD_MS),
+                    );
+                  }
+                })
+                .catch(() => {});
+              return cancelled;
+            }
+          } else {
+            await opening;
+          }
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
           return {
@@ -579,6 +724,8 @@ export class VoiceRuntime {
       active.mute(false);
     }
 
+    // Re-clear any broadcast standby timer that may have been armed concurrently while awaiting opening.
+    this.clearBroadcastHoldTimer();
     this.broadcastRequests++;
     return new Promise((resolve) => {
       const cancel = () => active.cancelNotice(notice);
@@ -633,6 +780,7 @@ export class VoiceRuntime {
       return;
     }
     if (this.state.phase === "standby" || this.standbyPreparing !== undefined) return;
+    this.prewarmLocalAsrIfNeeded();
 
     const initial = this.options.audio.status();
     if (initial.errorCode === "AUDIOFOCUS_LOSS") {
@@ -725,7 +873,7 @@ export class VoiceRuntime {
     }
   }
 
-  async start(options: { fromWakeWord?: boolean; initialMuted?: boolean } = {}): Promise<void> {
+  async start(options: { fromWakeWord?: boolean; initialMuted?: boolean; connectDeadlineMs?: number } = {}): Promise<void> {
     if (this.closed) throw new Error("@looi:runtimeVoiceClosed");
     this.clearBroadcastHoldTimer();
     this.suppressAutoStandbyPrompt = false;
@@ -760,7 +908,7 @@ export class VoiceRuntime {
     ++this.standbyGeneration;
     this.clearStandbyTimer();
     this.clearCueStopTimer();
-    if (!fromStandby) this.stop();
+    if (!fromStandby) this.stop(undefined, "", false, true);
     this.broadcastRequests = 0;
     this.broadcastPluginId = undefined;
     this.sessionOpenedForBroadcast = broadcastHold;
@@ -778,7 +926,12 @@ export class VoiceRuntime {
 
     const conversationId = this.options.conversationId?.() ?? this.conversationWindow.current();
     if (this.conversation?.id !== conversationId) {
-      if (this.conversation) this.latestContextNote = "";
+      if (this.conversation) {
+        this.contextLedger.clear();
+        for (const stale of this.pendingNotices.splice(0)) {
+          this.settleNotice(stale, "conversation_changed");
+        }
+      }
       this.conversation = { id: conversationId, messages: [], homeReferences: new VoiceHomeReferences() };
     }
     const history = [...this.conversation.messages];
@@ -787,10 +940,16 @@ export class VoiceRuntime {
     const sharedConversationHooks = {
       purpose: "conversation" as const,
       initialLanguage,
-      initialContextNote: this.latestContextNote,
+      initialContextNote: this.contextLedger.render(),
+      getContextNote: () => this.contextLedger.render(),
       initialPluginContext: this.options.initialPluginContext
         ? this.options.initialPluginContext()
         : this.pluginContextNote,
+      ambientContext: this.options.ambientContext,
+      setExpression: this.options.setExpression,
+      expressionResolver: this.options.expressionResolver,
+      onUserSpeechStarted: this.options.onUserSpeechStarted,
+      idleSleepMs: this.options.idleSleepMs,
       pluginVoiceTools: this.options.pluginVoiceTools?.(),
       evaluateVoiceToolCall: this.options.evaluateVoiceToolCall,
       transcriptReceiver: () => this.pluginListening?.onTranscript,
@@ -804,6 +963,7 @@ export class VoiceRuntime {
         let chars = retained.reduce((total, message) => total + message.content.length, 0);
         while (chars > 24_000 && retained.length > 1) chars -= retained.shift()!.content.length;
         this.conversation.messages = retained;
+        this.options.onConversationUpdated?.(conversationId, retained);
       },
       initialMuted: broadcastHold,
       audio: this.options.audio,
@@ -852,11 +1012,13 @@ export class VoiceRuntime {
         })
       : new LiveVoiceSession({
           ...sharedConversationHooks,
+          ...(options.connectDeadlineMs !== undefined ? { connectDeadlineMs: options.connectDeadlineMs } : {}),
           apiKey,
           voiceId: selectedVoiceId,
           fromWakeWord: options.fromWakeWord === true,
           protocol: protocol!,
           connect: this.options.connect,
+          takePrewarmedSocket: (url, headers) => this.socketPrewarmer.take(url, headers),
           onStatePatch: (patch) => {
             if (this.session === session) {
               this.publish(patch.phase === "listening" ? { ...patch, wakeNeedsConfiguration: false } : patch);
@@ -874,8 +1036,8 @@ export class VoiceRuntime {
     if (this.session === session && !session.isDisposed) {
       for (const notice of this.pendingNotices.splice(0)) {
         if (notice.contextNote) {
-          this.latestContextNote = notice.contextNote.trim();
-          session.updateContextNote(this.latestContextNote, true);
+          this.contextLedger.record(notice.contextNote);
+          session.updateContextNote(this.contextLedger.render(), true);
         }
         if (notice.respectQuietHours && this.options.isQuietHoursNow?.()) {
           if (this.state.phase !== "speaking") {
@@ -1055,6 +1217,7 @@ export class VoiceRuntime {
   }
 
   stopIdleCue(): void {
+    this.socketPrewarmer.invalidate();
     const hadTimer = Boolean(this.cueStopTimer);
     this.clearCueStopTimer();
     if (hadTimer && !this.session && this.state.phase === "idle") {
@@ -1069,7 +1232,14 @@ export class VoiceRuntime {
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     this.clearBroadcastHoldTimer();
-    this.finishBroadcastHandshake();
+    this.finishBroadcastHandshake(
+      preserveError
+        ? new Error(preserveError)
+        : Object.assign(new Error("broadcast_aborted"), {
+            stage: "voice.prepare",
+            code: "ERR_BROADCAST_ABORTED",
+          }),
+    );
     this.sessionOpenedForBroadcast = false;
     this.pluginListening = undefined;
     const active = this.session;
@@ -1121,19 +1291,35 @@ export class VoiceRuntime {
 
   /** Cancel pending or active local wake without ending a live conversation. */
   stopStandby(): void {
+    this.socketPrewarmer.invalidate();
     if (this.standbyPreparing !== undefined || this.standbyTimer !== undefined ||
         ["standby", "permission"].includes(this.state.phase)) {
       this.stop();
     }
   }
 
-  stop(restoredTranscriptOverride?: string, error = "", preparingPreview = false): void {
+  stop(
+    restoredTranscriptOverride?: string,
+    error = "",
+    preparingPreview = false,
+    preservePrewarmed = false,
+  ): void {
     ++this.standbyGeneration;
     this.standbyPreparing = undefined;
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     this.clearBroadcastHoldTimer();
-    this.finishBroadcastHandshake();
+    if (!preservePrewarmed) {
+      this.socketPrewarmer.invalidate();
+    }
+    this.finishBroadcastHandshake(
+      error
+        ? new Error(error)
+        : Object.assign(new Error("broadcast_aborted"), {
+            stage: "voice.prepare",
+            code: "ERR_BROADCAST_ABORTED",
+          }),
+    );
     this.sessionOpenedForBroadcast = false;
     this.pluginListening = undefined;
     const active = this.session;
@@ -1171,6 +1357,7 @@ export class VoiceRuntime {
 
   close(): void {
     this.closed = true;
+    this.socketPrewarmer.close();
     this.stop();
     void this.modelManager?.cancel("sensevoice").catch(() => {});
     void this.modelManager?.cancel("zipformer").catch(() => {});
@@ -1290,7 +1477,13 @@ export class VoiceRuntime {
       if (this.broadcastHoldTimer === timer) {
         this.broadcastHoldTimer = undefined;
       }
-      if (!this.closed && this.session === active && !active.isDisposed) {
+      if (
+        !this.closed &&
+        this.session === active &&
+        !active.isDisposed &&
+        this.broadcastRequests === 0 &&
+        this.pluginListening?.session !== active
+      ) {
         this.sessionOpenedForBroadcast = false;
         this.endSession();
       }
@@ -1417,8 +1610,12 @@ export class VoiceRuntime {
             },
           }
         : {}),
+      ...(base.prewarmLocalAsr ? { prewarmLocalAsr: () => base.prewarmLocalAsr!() } : {}),
       ...(base.transcribeLocal
         ? { transcribeLocal: (wavOrPcm: Uint8Array, sampleRate: number) => base.transcribeLocal!(wavOrPcm, sampleRate) }
+        : {}),
+      ...(base.takeLocalAsrMetrics
+        ? { takeLocalAsrMetrics: () => base.takeLocalAsrMetrics!() }
         : {}),
       ...(base.speakSystemTts
         ? { speakSystemTts: (id: string, text: string, lang: string) => base.speakSystemTts!(id, text, lang) }
@@ -1484,6 +1681,24 @@ export class VoiceRuntime {
     for (const listener of this.stageSubscribers) {
       try { listener(this.cascadedStageState()); } catch {}
     }
+  }
+
+  private isBroadcastReady(expected?: VoiceSession): boolean {
+    if (this.closed) return false;
+    const active = this.session;
+    if (!active || active.isDisposed || active.sessionPurpose !== "conversation") return false;
+    if (expected && active !== expected) return false;
+    return this.state.phase === "listening" || this.state.phase === "speaking";
+  }
+
+  private ensureBroadcastHandshake(): { ready: Promise<void>; finish: (error?: Error) => void } {
+    if (this.broadcastHandshake) return this.broadcastHandshake;
+    let finish!: (error?: Error) => void;
+    const ready = new Promise<void>((resolve, reject) => {
+      finish = (error) => (error ? reject(error) : resolve());
+    });
+    this.broadcastHandshake = { ready, finish };
+    return this.broadcastHandshake;
   }
 
   private finishBroadcastHandshake(error?: Error): void {

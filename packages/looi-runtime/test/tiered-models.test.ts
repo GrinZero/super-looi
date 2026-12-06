@@ -17,6 +17,7 @@ import {
   aggregateTaskModelUsage,
   executeWithExplicitFallback,
   PiAgentExecutor,
+  pickRecommendedModelForChannel,
   redactSensitiveErrorReason,
   resolveTierExecutionPlan,
   TierResolutionError,
@@ -26,6 +27,7 @@ import {
   type TieredModelBindings,
   type TierResolutionRegistryLike,
 } from "../src/agent/index.js";
+import { selectToolsWithSmallModel } from "../src/agent/core/tool-selector.js";
 import { runSmallModelCompactionHook } from "../src/agent/core/tiered-runner-support.js";
 import { PostTurnScheduleObserver } from "../src/schedule/post-turn-observer.js";
 import { ScheduleEngine } from "../src/schedule/engine.js";
@@ -89,6 +91,14 @@ test("1. resolveTierExecutionPlan supports cross-provider bindings, manual overr
   });
   assert.equal(mainPlan.candidates[0]?.providerId, "openai");
   assert.equal(mainPlan.candidates[0]?.routingSource, "auto-tier");
+  assert.deepEqual(
+    mainPlan.candidates.map((c) => `${c.providerId}:${c.routingSource}`),
+    [
+      "openai:auto-tier",
+      "kimi-coding:auto-fallback",
+      "minimax-cn:auto-fallback",
+    ],
+  );
 
   const subPlan = resolveTierExecutionPlan({
     tier: "subagent",
@@ -97,6 +107,14 @@ test("1. resolveTierExecutionPlan supports cross-provider bindings, manual overr
     getStoredAuthType: (id) => authTypes[id],
   });
   assert.equal(subPlan.candidates[0]?.providerId, "kimi-coding");
+  assert.deepEqual(
+    subPlan.candidates.map((c) => `${c.providerId}:${c.routingSource}`),
+    [
+      "kimi-coding:auto-tier",
+      "openai:auto-fallback",
+      "minimax-cn:auto-fallback",
+    ],
+  );
 
   const overridePlan = resolveTierExecutionPlan({
     tier: "main",
@@ -110,11 +128,27 @@ test("1. resolveTierExecutionPlan supports cross-provider bindings, manual overr
   assert.equal(overridePlan.candidates[0]?.routingSource, "manual-override");
 
   // Strict billing isolation: OAuth binding must NOT fall back silently to api_key on the same provider
+  const mismatchedPlan = resolveTierExecutionPlan({
+    tier: "main",
+    bindings,
+    registry,
+    getStoredAuthType: (id) => (id === "openai" ? "api_key" : authTypes[id]),
+  });
+  assert.equal(mismatchedPlan.skippedDetails[0]?.stage, "billing_isolation");
+  assert.equal(mismatchedPlan.skippedDetails[0]?.code, "CREDENTIAL_TYPE_MISMATCH");
+  assert.equal(
+    mismatchedPlan.candidates.some((c) => c.providerId === "openai"),
+    false,
+  );
+
   assert.throws(
     () =>
       resolveTierExecutionPlan({
         tier: "main",
-        bindings,
+        bindings: {
+          ...bindings,
+          fallbackPolicies: { main: { candidates: [], autoFallback: false } },
+        },
         registry,
         getStoredAuthType: (id) => (id === "openai" ? "api_key" : authTypes[id]),
       }),
@@ -125,11 +159,26 @@ test("1. resolveTierExecutionPlan supports cross-provider bindings, manual overr
   );
 
   // Uninstalled provider plugin yields actionable provider_unavailable error
+  const partialUnavailablePlan = resolveTierExecutionPlan({
+    tier: "main",
+    bindings,
+    registry: makeRegistry(["kimi-coding"]),
+    getStoredAuthType: (id) => authTypes[id],
+    getProviderPluginHint: (id) =>
+      id === "openai" ? { pluginId: "provider-openai", displayName: "OpenAI" } : undefined,
+  });
+  assert.equal(partialUnavailablePlan.skippedDetails[0]?.stage, "provider_unavailable");
+  assert.equal(partialUnavailablePlan.skippedDetails[0]?.code, "PROVIDER_PLUGIN_NOT_INSTALLED");
+  assert.equal(partialUnavailablePlan.candidates[0]?.providerId, "kimi-coding");
+
   assert.throws(
     () =>
       resolveTierExecutionPlan({
         tier: "main",
-        bindings,
+        bindings: {
+          ...bindings,
+          fallbackPolicies: { main: { candidates: [], autoFallback: false } },
+        },
         registry: makeRegistry(["kimi-coding"]),
         getStoredAuthType: (id) => authTypes[id],
         getProviderPluginHint: (id) =>
@@ -143,14 +192,13 @@ test("1. resolveTierExecutionPlan supports cross-provider bindings, manual overr
   );
 });
 
-test("2. executeWithExplicitFallback enforces explicit-only fallback, optional escalateToMain, and secret redaction", async () => {
+test("2. executeWithExplicitFallback enforces default bidirectional auto-fallback, opt-out autoFallback=false, and secret redaction", async () => {
   const bindings: TieredModelBindings = {
     main: { providerId: "openai", modelId: "gpt-5.4", authType: "api_key" },
     small: { providerId: "minimax-cn", modelId: "MiniMax-M3.1-Flash", authType: "api_key" },
     fallbackPolicies: {
       small: {
         candidates: [{ providerId: "kimi-coding", modelId: "k3.1-flash", authType: "api_key" }],
-        escalateToMain: true,
       },
     },
   };
@@ -167,7 +215,7 @@ test("2. executeWithExplicitFallback enforces explicit-only fallback, optional e
     [
       "minimax-cn:auto-tier",
       "kimi-coding:explicit-fallback",
-      "openai:explicit-escalation",
+      "openai:auto-fallback",
     ],
   );
 
@@ -177,21 +225,26 @@ test("2. executeWithExplicitFallback enforces explicit-only fallback, optional e
     if (candidate.providerId !== "openai") {
       throw Object.assign(new Error("HTTP 429 sk-secret-abc1234567890"), { status: 429 });
     }
-    return "ok-via-escalation";
+    return "ok-via-auto-fallback";
   });
   assert.deepEqual(called, ["minimax-cn", "kimi-coding", "openai"]);
-  assert.equal(escalated.result, "ok-via-escalation");
-  assert.equal(escalated.selectedCandidate.routingSource, "explicit-escalation");
+  assert.equal(escalated.result, "ok-via-auto-fallback");
+  assert.equal(escalated.selectedCandidate.routingSource, "auto-fallback");
 
-  // Without fallback/escalation, exact stage/code and redacted reason are preserved
+  // With autoFallback=false and no explicit candidates, exact stage/code and redacted reason are preserved
   const noFallbackPlan = resolveTierExecutionPlan({
     tier: "small",
     bindings: {
+      main: { providerId: "openai", modelId: "gpt-5.4", authType: "api_key" },
       small: { providerId: "minimax-cn", modelId: "MiniMax-M3.1-Flash", authType: "api_key" },
+      fallbackPolicies: {
+        small: { candidates: [], autoFallback: false },
+      },
     },
     registry,
     getStoredAuthType: () => "api_key",
   });
+  assert.equal(noFallbackPlan.candidates.length, 1);
   await assert.rejects(
     () =>
       executeWithExplicitFallback(noFallbackPlan, async () => {
@@ -255,6 +308,187 @@ test("2. executeWithExplicitFallback enforces explicit-only fallback, optional e
       err.stage === "model_execution" &&
       err.code === "ECONNRESET",
   );
+});
+
+test("2b. pickRecommendedModelForChannel, recommendedBindings routing, and tool-selector gating", async () => {
+  const openaiRecs = {
+    main: ["gpt-5.4", "gpt-5.2", "gpt-4o"],
+    subagent: ["gpt-5.4-mini", "gpt-5-mini", "gpt-5.4"],
+    small: ["gpt-5.4-nano", "gpt-5-nano", "gpt-5.4-mini"],
+  };
+
+  // Online-filtered OAuth subscription without nano falls back cleanly to gpt-5.4-mini
+  assert.equal(
+    pickRecommendedModelForChannel(
+      {
+        providerId: "openai",
+        defaultModelId: "gpt-5.4",
+        recommendedModels: openaiRecs,
+        onlineModelListOnly: true,
+        availableModelIds: ["gpt-5.4", "gpt-5.4-mini"],
+      },
+      "small",
+    ),
+    "gpt-5.4-mini",
+  );
+
+  // API key catalog with nano picks gpt-5.4-nano directly
+  assert.equal(
+    pickRecommendedModelForChannel(
+      {
+        providerId: "openai",
+        defaultModelId: "gpt-5.4",
+        recommendedModels: openaiRecs,
+        onlineModelListOnly: true,
+        availableModelIds: ["gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano"],
+      },
+      "small",
+    ),
+    "gpt-5.4-nano",
+  );
+
+  // Pre-fetch fallback still returns the declared recommendation
+  assert.equal(
+    pickRecommendedModelForChannel(
+      {
+        providerId: "openai",
+        defaultModelId: "gpt-5.4",
+        recommendedModels: openaiRecs,
+        onlineModelListOnly: true,
+        availableModelIds: [],
+      },
+      "subagent",
+    ),
+    "gpt-5.4-mini",
+  );
+
+  const registry = makeRegistry(["openai"]);
+  const recommendedPlan = resolveTierExecutionPlan({
+    tier: "small",
+    bindings: {},
+    recommendedBindings: {
+      main: { providerId: "openai", modelId: "gpt-5.4", authType: "oauth" },
+      subagent: { providerId: "openai", modelId: "gpt-5.4-mini", authType: "oauth" },
+      small: { providerId: "openai", modelId: "gpt-5.4-nano", authType: "oauth" },
+    },
+    registry,
+    getStoredAuthType: () => "oauth",
+  });
+  assert.deepEqual(
+    recommendedPlan.candidates.map((c) => `${c.modelId}:${c.routingSource}`),
+    [
+      "gpt-5.4-nano:provider-recommended",
+      "gpt-5.4-mini:auto-fallback",
+      "gpt-5.4:auto-fallback",
+    ],
+  );
+
+  // Tool selector skips when small only resolves via auto-fallback (not dedicated)
+  const skippedAutoFallback = await selectToolsWithSmallModel({
+    userPrompt: "check status",
+    tools: [
+      { name: "a" },
+      { name: "b" },
+      { name: "c" },
+      { name: "d" },
+      { name: "e" },
+    ],
+    resolveSmallPlan: () =>
+      resolveTierExecutionPlan({
+        tier: "small",
+        bindings: { main: { providerId: "openai", modelId: "gpt-5.4", authType: "oauth" } },
+        registry,
+        getStoredAuthType: () => "oauth",
+      }),
+    buildModelStreamConfig: () => ({ streamFn: () => { throw new Error("should not call"); } }),
+  });
+  assert.equal(skippedAutoFallback.skippedReason, "small_tier_not_dedicated");
+
+  // Tool selector runs when small resolves via dedicated provider-recommended model
+  const ranRecommended = await selectToolsWithSmallModel({
+    userPrompt: "check status",
+    tools: [
+      { name: "a" },
+      { name: "b" },
+      { name: "c" },
+      { name: "d" },
+      { name: "e" },
+    ],
+    resolveSmallPlan: () => recommendedPlan,
+    buildModelStreamConfig: (cand) => ({
+      providerId: cand.providerId,
+      model: cand.modelId,
+      streamFn: (model) => {
+        const stream = createAssistantMessageEventStream();
+        queueMicrotask(() => {
+          const msg = makeAssistant(
+            model,
+            [{ type: "text", text: JSON.stringify({ tools: ["a", "b"] }) }],
+            { input: 10, output: 5 },
+          );
+          stream.push({ type: "done", reason: "stop", message: msg });
+          stream.end(msg);
+        });
+        return stream;
+      },
+    }),
+  });
+  assert.deepEqual(ranRecommended.selectedToolNames, ["a", "b"]);
+  assert.equal(ranRecommended.candidate?.routingSource, "provider-recommended");
+
+  // validateBindingCandidate enforces CREDENTIAL_MISSING on "custom" when getStoredAuthType is supplied
+  assert.throws(
+    () =>
+      resolveTierExecutionPlan({
+        tier: "main",
+        bindings: { main: { providerId: "custom", modelId: "m1" } },
+        registry: makeRegistry(["custom"]),
+        getStoredAuthType: () => undefined,
+      }),
+    (err: unknown) =>
+      err instanceof TierResolutionError &&
+      err.stage === "provider_auth" &&
+      err.code === "CREDENTIAL_MISSING",
+  );
+
+  // When a dedicated small model throws, tool selector does NOT escalate to main via auto-fallback
+  let toolSelectionMainCalled = false;
+  const smallFailedToolSelector = await selectToolsWithSmallModel({
+    userPrompt: "check status",
+    tools: [
+      { name: "a" },
+      { name: "b" },
+      { name: "c" },
+      { name: "d" },
+      { name: "e" },
+    ],
+    resolveSmallPlan: () => recommendedPlan,
+    buildModelStreamConfig: (cand) => ({
+      providerId: cand.providerId,
+      model: cand.modelId,
+      streamFn: (model) => {
+        if (cand.routingSource === "auto-fallback") {
+          toolSelectionMainCalled = true;
+        }
+        const stream = createAssistantMessageEventStream();
+        queueMicrotask(() => {
+          const msg = makeAssistant(
+            model,
+            [{ type: "text", text: "" }],
+            undefined,
+            "error",
+            "Small model HTTP 503",
+          );
+          stream.push({ type: "error", reason: "error", error: msg });
+          stream.end(msg);
+        });
+        return stream;
+      },
+    }),
+  });
+  assert.equal(toolSelectionMainCalled, false);
+  assert.equal(smallFailedToolSelector.selectedToolNames, null);
+  assert.equal(smallFailedToolSelector.skippedReason !== undefined, true);
 });
 
 test("3. End-to-end PiAgentExecutor runs main, isolated delegate_subtask (subagent tier), and small tool-selector with per-tier usage", async () => {

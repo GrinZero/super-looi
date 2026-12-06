@@ -1782,3 +1782,457 @@ test("Scenario 9: abort_match_to_lobby and exit_to_idle clear checkpoint, claims
     db.close();
   }
 });
+
+test("Scenario 10: Foreground/background resumes night_intro cleanly without stranding night turns", async () => {
+  let releaseSleep: (() => void) | null = null;
+  let sleepCalls = 0;
+  const h = await createHarness({
+    sleep: async (_ms, signal) => {
+      sleepCalls += 1;
+      if (sleepCalls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseSleep = resolve;
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+    },
+  });
+  try {
+    await h.host.startAll();
+    await h.send({ type: "open_lobby", presetId: "6p_joy" });
+    await h.send({ type: "start_dealing" });
+    for (let seat = 1; seat <= 6; seat += 1) {
+      await h.send({ type: "confirm_seat_dealt", seat });
+    }
+    await h.send({ type: "begin_first_night" });
+    assert.equal(h.readState().phase, "night_intro");
+
+    // Backgrounding aborts the in-flight night_intro wait without advancing behind the host's back
+    h.host.setForegroundActive(false);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(h.readState().phase, "night_intro");
+    releaseSleep?.();
+
+    // Returning to foreground reschedules night_intro and smoothly enters night_wolf
+    h.host.setForegroundActive(true);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(h.readState().phase, "night_wolf");
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("Scenario 11: extend_speaker_timer adds time with ceiling, and dealing reveal freezes wheel pivot", async () => {
+  const h = await createHarness();
+  try {
+    await h.host.startAll();
+    await h.send({ type: "open_lobby", presetId: "6p_joy" });
+
+    // Non-speaking phase rejects extend_speaker_timer with explicit structured code
+    await assert.rejects(
+      () => h.send({ type: "extend_speaker_timer", deltaSeconds: 30 }),
+      (err: any) => err?.code === "ERR_WEREWOLF_NO_ACTIVE_SPEAKER",
+    );
+
+    await h.send({ type: "start_dealing" });
+    await h.send({ type: "set_deal_reveal", seat: 1, revealing: true });
+    assert.equal(h.readState().dealingRevealingSeat, 1);
+    await h.send({ type: "set_deal_reveal", seat: 1, revealing: false });
+
+    for (let seat = 1; seat <= 6; seat += 1) {
+      await h.send({ type: "confirm_seat_dealt", seat });
+    }
+    await h.send({ type: "begin_first_night" });
+    await new Promise((r) => setTimeout(r, 40));
+    await h.send({ type: "submit_wolf_action", targetSeat: null });
+    await h.send({ type: "submit_witch_action", save: false, poisonTargetSeat: null });
+    await h.send({ type: "submit_seer_check", targetSeat: 1 });
+    await h.send({ type: "finish_seer_turn" });
+
+    assert.equal(h.readState().phase, "day_discussion");
+    const beforeSec = h.readState().speakingRemainingSec;
+    await h.send({ type: "extend_speaker_timer", deltaSeconds: 30 });
+    assert.equal(h.readState().speakingRemainingSec, Math.min(300, beforeSec + 30));
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("Scenario 12: LAN companion delivers board metadata, incremental shell, and Seer-only private notes", async () => {
+  const h = await createHarness();
+  try {
+    await h.host.startAll();
+    await h.send({ type: "update_rules", patch: { surfaceMode: "lan_companion" } });
+    await h.send({ type: "open_lobby", presetId: "6p_joy" });
+    const roomId = [...h.nativeLan.rooms.keys()][0]!;
+
+    const htmlRes = await h.nativeLan.simulateHttp(roomId, { method: "GET", path: "/" });
+    assert.equal(htmlRes.status, 200);
+    assert.ok(htmlRes.text.includes('id="role-shield"'));
+    assert.ok(htmlRes.text.includes('id="action-zone"'));
+    assert.ok(htmlRes.text.includes("fetchWithTimeout"));
+    assert.ok(htmlRes.text.includes("actionPending"));
+    assert.ok(htmlRes.text.includes("visibilitychange"));
+    assert.ok(htmlRes.text.includes("peekingRole && Array.isArray(view.mySeerHistory)"));
+    assert.ok(htmlRes.text.includes("prefers-reduced-motion: reduce"));
+
+    const lobbyRes = await h.nativeLan.simulateHttp(roomId, { method: "GET", path: "/api/lobby" });
+    assert.equal(lobbyRes.status, 200);
+    assert.equal(lobbyRes.json.boardLabel, "6人欢乐屠城");
+    assert.ok(String(lobbyRes.json.roleSummary).includes("预言家×1"));
+
+    // Claim seat 3 (Seer) and seat 5 (Villager)
+    const claimSeer = await h.nativeLan.simulateHttp(roomId, {
+      method: "POST",
+      path: "/api/claim",
+      body: { seat: 3, nickname: "先知" },
+    });
+    const claimVillager = await h.nativeLan.simulateHttp(roomId, {
+      method: "POST",
+      path: "/api/claim",
+      body: { seat: 5, nickname: "村民" },
+    });
+
+    await h.send({ type: "start_dealing" });
+    for (let seat = 1; seat <= 6; seat += 1) {
+      await h.send({ type: "confirm_seat_dealt", seat });
+    }
+    await h.send({ type: "begin_first_night" });
+    await new Promise((r) => setTimeout(r, 40));
+    await h.send({ type: "submit_wolf_action", targetSeat: null });
+    await h.send({ type: "submit_witch_action", save: false, poisonTargetSeat: null });
+    await h.send({ type: "submit_seer_check", targetSeat: 1 });
+    await h.send({ type: "finish_seer_turn" });
+
+    // Seer sees private seer history; Villager must NEVER see it
+    const seerState = await h.nativeLan.simulateHttp(roomId, {
+      method: "GET",
+      path: "/api/state",
+      query: { seat: "3", token: claimSeer.json.seatToken },
+    });
+    assert.equal(seerState.status, 200);
+    assert.equal(seerState.json.view.mySeerHistory.length, 1);
+    assert.deepEqual(seerState.json.view.mySeerHistory[0], { day: 1, targetSeat: 1, isWolf: true });
+
+    const villagerState = await h.nativeLan.simulateHttp(roomId, {
+      method: "GET",
+      path: "/api/state",
+      query: { seat: "5", token: claimVillager.json.seatToken },
+    });
+    assert.equal(villagerState.status, 200);
+    assert.equal(villagerState.json.view.mySeerHistory, undefined);
+
+    // Switching back to on_device in lobby auto-closes the LAN room cleanly
+    await h.send({ type: "abort_match_to_lobby" });
+    await h.send({ type: "update_rules", patch: { surfaceMode: "on_device" } });
+    assert.equal(h.readState().lan.active, false);
+    assert.equal(h.nativeLan.rooms.size, 0);
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("Scenario 13: VoiceRuntime.prepareBroadcast works on non-Doubao providers, renews idempotently, and speak aborts cleanly during slow connect", async (t) => {
+  let connections = 0;
+  let activePush: ((data: Record<string, unknown>) => void) | null = null;
+  let holdConnect: Promise<void> | undefined;
+  const audio: VoiceAudioPort = {
+    requestPermission: () => "granted",
+    start: () => {},
+    stop: () => {},
+    beginWake: () => 0,
+    startWake: async () => true,
+    setCaptureMode: () => {},
+    playReadyCue: () => {},
+    enqueue: () => {},
+    clearPlayback: () => {},
+    setMuted: () => {},
+    drainCapture: () => [],
+    status: () => ({
+      state: "running",
+      permission: "granted",
+      error: "",
+      queuedPlaybackMs: 0,
+      captureMode: "conversation",
+      wakeWord: "",
+      kwsReady: true,
+    }),
+  };
+
+  const voice = new VoiceRuntime({
+    vault: makeMemoryVault(),
+    audio,
+    protocol: createOpenAiRealtimeProtocol({ providerId: "openai" }),
+    connect: async () => {
+      if (holdConnect) await holdConnect;
+      connections += 1;
+      let reader: ((raw: string | null) => void) | undefined;
+      const incoming: string[] = [];
+      let closed = false;
+      activePush = (data) => {
+        const raw = JSON.stringify(data);
+        if (reader) {
+          const resolve = reader;
+          reader = undefined;
+          resolve(raw);
+        } else {
+          incoming.push(raw);
+        }
+      };
+      return {
+        read: () =>
+          incoming.length > 0
+            ? Promise.resolve(incoming.shift()!)
+            : closed
+              ? Promise.resolve(null)
+              : new Promise((resolve) => { reader = resolve; }),
+        write: async () => {},
+        close: async () => {
+          closed = true;
+          reader?.(null);
+          reader = undefined;
+        },
+      };
+    },
+    onState: () => {},
+    requestTask: async () => "ok",
+    cancelTask: () => {},
+  });
+  t.after(() => voice.close());
+  voice.setWakeEnabled(false);
+  voice.configure("TEST_OPENAI_KEY");
+
+  // 1) prepareBroadcast opens OpenAI Realtime silently and resolves once session.updated arrives
+  const prep = voice.prepareBroadcast(WEREWOLF_PLUGIN_ID, { holdAliveMs: 90_000 });
+  const waitConn = Date.now() + 200;
+  while (!activePush && Date.now() < waitConn) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.ok(activePush, "prepareBroadcast should connect on non-Doubao realtime provider");
+  activePush!({ type: "session.updated", session: { id: "oai-1" } });
+  await prep;
+  assert.equal(connections, 1);
+  assert.equal(voice.snapshot().phase, "listening");
+  assert.equal(voice.snapshot().muted, true);
+
+  // 2) Calling prepareBroadcast again renews the hold timer idempotently without reconnecting
+  await voice.prepareBroadcast(WEREWOLF_PLUGIN_ID, { holdAliveMs: 90_000 });
+  assert.equal(connections, 1);
+
+  // 3) Release and test speak() immediate abort while TCP/WS connect is stalled
+  voice.releaseBroadcast(WEREWOLF_PLUGIN_ID);
+  assert.equal(voice.snapshot().phase, "idle");
+
+  const gate = Promise.withResolvers<void>();
+  holdConnect = gate.promise;
+  const ac = new AbortController();
+  const speakPromise = voice.speak({
+    pluginId: WEREWOLF_PLUGIN_ID,
+    spokenText: "狼人请睁眼",
+    capturePolicy: "muted_broadcast",
+    verbatim: true,
+    holdAliveMs: 90_000,
+    signal: ac.signal,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  ac.abort();
+  const abortedResult = await speakPromise;
+  assert.deepEqual(abortedResult, { completed: false, interruptedReason: "speech_cancelled" });
+  gate.resolve();
+  await new Promise((r) => setTimeout(r, 20));
+});
+
+test("Scenario 14: Connect/response ETIMEDOUT degrades without double-retry stall, preserves real stage, and auto-recovers via background re-warm", async (t) => {
+  let speakCalls = 0;
+  let prepareCalls = 0;
+  let holdAliveSeen: number[] = [];
+  let shouldTimeout = true;
+  const rewarmGate = Promise.withResolvers<void>();
+  let rewarmTriggered = false;
+
+  const h = await createHarness({
+    speakImpl: async ({ holdAliveMs }) => {
+      speakCalls += 1;
+      if (holdAliveMs !== undefined) holdAliveSeen.push(holdAliveMs);
+      if (shouldTimeout) {
+        return {
+          completed: false,
+          interruptedReason:
+            '@looi:runtimeVoiceStageFailed|{"provider":"doubao","stage":"websocket.connect","detail":"ETIMEDOUT: Voice connection was not ready within 8000ms"}',
+        };
+      }
+      return { completed: true };
+    },
+  });
+  t.after(async () => { await h.dispose(); h.db.close(); });
+
+  h.host.ai.setBridge({
+    prepareBroadcast: async (_pluginId, opts) => {
+      prepareCalls += 1;
+      if (opts?.holdAliveMs !== undefined) holdAliveSeen.push(opts.holdAliveMs);
+      if (prepareCalls >= 2) {
+        rewarmTriggered = true;
+        await rewarmGate.promise;
+      }
+    },
+  });
+
+  await h.host.startAll();
+  await h.send({ type: "open_lobby", presetId: "6p_joy" });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Timeout must NOT trigger a second synchronous blocking retry (speakCalls === 1)
+  assert.equal(speakCalls, 1);
+  assert.ok(holdAliveSeen.every((ms) => ms === 90_000), `Expected 90000ms keep-alive, got ${holdAliveSeen.join(",")}`);
+  assert.equal(h.readState().voiceStatus.degradedToSubtitles, true);
+  assert.match(h.readState().voiceStatus.lastInterruptedReason ?? "", /ETIMEDOUT/);
+  assert.equal(h.host.snapshot(WEREWOLF_PLUGIN_ID).lastError?.stage, "judge_speech:websocket.connect");
+
+  // Background re-warm should have been automatically queued
+  assert.equal(rewarmTriggered, true);
+
+  // Once background re-warm finishes, degraded flag clears automatically and next speech works
+  shouldTimeout = false;
+  rewarmGate.resolve();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(h.readState().voiceStatus.degradedToSubtitles, false);
+  assert.equal(h.readState().voiceStatus.connectionState, "ready");
+
+  await h.send({ type: "start_dealing" });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(h.readState().voiceStatus.degradedToSubtitles, false);
+  assert.equal(h.readState().voiceStatus.connectionState, "ready");
+});
+
+test("Scenario 15: Foreground resume, stage resume, and unmute proactively re-warm cloud voice; background releases cleanly", async (t) => {
+  const events: string[] = [];
+  const h = await createHarness({
+    speakImpl: async () => ({ completed: true }),
+  });
+  t.after(async () => { await h.dispose(); h.db.close(); });
+
+  h.host.ai.setBridge({
+    prepareBroadcast: async (_pluginId, opts) => {
+      events.push(`prepare:${opts?.holdAliveMs ?? "default"}`);
+    },
+    releaseBroadcast: () => {
+      events.push("release");
+    },
+  });
+
+  await h.host.startAll();
+  await h.send({ type: "open_lobby", presetId: "6p_joy" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(events.includes("prepare:90000"));
+  assert.equal(h.readState().voiceStatus.connectionState, "ready");
+
+  // Backgrounding releases the connection and resets connectionState to idle
+  events.length = 0;
+  h.host.setForegroundActive(false);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(events.includes("release"));
+  assert.equal(h.readState().voiceStatus.connectionState, "idle");
+
+  // Returning to foreground proactively warms the connection back to ready
+  events.length = 0;
+  h.host.setForegroundActive(true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(events.includes("prepare:90000"));
+  assert.equal(h.readState().voiceStatus.connectionState, "ready");
+
+  // Muting keeps connection warm for fast unmute; unmuting proactively refreshes keep-alive
+  events.length = 0;
+  await h.send({ type: "set_judge_voice_muted", muted: true });
+  assert.equal(events.includes("release"), false);
+  assert.equal(h.readState().voiceStatus.connectionState, "idle");
+  events.length = 0;
+  await h.send({ type: "set_judge_voice_muted", muted: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(events.includes("prepare:90000"));
+  assert.equal(h.readState().voiceStatus.connectionState, "ready");
+});
+
+test("Scenario 16: prepareBroadcast returns false when unconfigured without clearing degraded status, and ready keep-alive does not consume failure re-warm cooldown", async (t) => {
+  // Part A: Unconfigured VoiceRuntime.prepareBroadcast returns false
+  const audio: VoiceAudioPort = {
+    requestPermission: () => "granted",
+    start: () => {},
+    stop: () => {},
+    beginWake: () => 0,
+    startWake: async () => true,
+    setCaptureMode: () => {},
+    playReadyCue: () => {},
+    enqueue: () => {},
+    clearPlayback: () => {},
+    setMuted: () => {},
+    drainCapture: () => [],
+    status: () => ({
+      state: "running",
+      permission: "granted",
+      error: "",
+      queuedPlaybackMs: 0,
+      captureMode: "conversation",
+      wakeWord: "",
+      kwsReady: true,
+    }),
+  };
+  const unconfigured = new VoiceRuntime({
+    vault: makeMemoryVault(),
+    audio,
+    connect: async () => { throw new Error("should not connect"); },
+    onState: () => {},
+    requestTask: async () => "",
+    cancelTask: () => {},
+  });
+  t.after(() => unconfigured.close());
+  unconfigured.setWakeEnabled(false);
+  assert.equal(await unconfigured.prepareBroadcast(WEREWOLF_PLUGIN_ID), false);
+
+  // Part B: False prepareBroadcast must NOT clear degradedToSubtitles or falsely claim ready
+  let prepareResult = false;
+  let prepareCount = 0;
+  let shouldTimeout = true;
+  const h = await createHarness({
+    speakImpl: async () =>
+      shouldTimeout
+        ? { completed: false, interruptedReason: "ETIMEDOUT: Voice connection was not ready within 8000ms" }
+        : { completed: true },
+  });
+  t.after(async () => { await h.dispose(); h.db.close(); });
+
+  h.host.ai.setBridge({
+    prepareBroadcast: async () => {
+      prepareCount += 1;
+      return prepareResult;
+    },
+  });
+
+  await h.host.startAll();
+  await h.send({ type: "open_lobby", presetId: "6p_joy" });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(h.readState().voiceStatus.degradedToSubtitles, true);
+  assert.notEqual(h.readState().voiceStatus.connectionState, "ready");
+
+  // Part C: Once ready, keep-alive touch on night gate unlock must NOT consume the 5s re-warm cooldown
+  prepareResult = true;
+  shouldTimeout = false;
+  await h.send({ type: "start_dealing" });
+  for (let seat = 1; seat <= 6; seat += 1) {
+    await h.send({ type: "confirm_seat_dealt", seat });
+  }
+  await h.send({ type: "begin_first_night" });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(h.readState().voiceStatus.connectionState, "ready");
+
+  const countBeforeUnlock = prepareCount;
+  await h.send({ type: "set_night_gate", unlocked: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(prepareCount > countBeforeUnlock, "night gate unlock should touch keep-alive");
+
+  // Immediately fail next judge speech with timeout (< 5s after keep-alive touch): background re-warm MUST still fire!
+  const countBeforeTimeout = prepareCount;
+  shouldTimeout = true;
+  await h.send({ type: "submit_wolf_action", targetSeat: null });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(prepareCount > countBeforeTimeout, "keep-alive touch must not consume post-failure re-warm cooldown");
+});

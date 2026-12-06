@@ -8,9 +8,11 @@ export const AGENT_MODEL_TIERS: readonly AgentModelTier[] = [
 
 export type ModelRoutingSource =
   | "auto-tier"
+  | "provider-recommended"
   | "manual-override"
   | "explicit-fallback"
-  | "explicit-escalation";
+  | "explicit-escalation"
+  | "auto-fallback";
 
 export interface TaskModelCallUsage {
   inputTokens?: number;

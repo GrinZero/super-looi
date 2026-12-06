@@ -13,6 +13,7 @@ import {
 import { fetchOnlineModels, type OnlineModel } from "../model-list.js";
 import {
   applyClearTierModel,
+  applySetTierFallbackPolicy,
   applySetTierModel,
 } from "./model-tiers.js";
 import { validateCustomEndpoint } from "./model-validation.js";
@@ -100,7 +101,7 @@ export function doesRemovingCredentialAffectMain(
   envelope: ModelVaultEnvelope,
   providerId: string,
 ): boolean {
-  return envelope.tiers?.main?.providerId === providerId;
+  return !envelope.tiers?.main || envelope.tiers.main.providerId === providerId;
 }
 
 /**
@@ -116,6 +117,13 @@ export function applyRemoveCredentialMutation(
   for (const tier of AGENT_MODEL_TIERS) {
     if (nextDraft.tiers?.[tier]?.providerId === providerId) {
       nextDraft = applyClearTierModel(nextDraft, tier);
+    }
+    const existingPolicy = nextDraft.tiers?.fallbackPolicies?.[tier];
+    if (existingPolicy?.candidates.some((c) => c.providerId === providerId)) {
+      nextDraft = applySetTierFallbackPolicy(nextDraft, tier, {
+        ...existingPolicy,
+        candidates: existingPolicy.candidates.filter((c) => c.providerId !== providerId),
+      });
     }
   }
   if (nextConversationId) {
@@ -209,6 +217,7 @@ export function prepareSaveApiKeyInput(input: {
   const targetModelId =
     input.modelId?.trim() ||
     (input.providerId === "custom" ? validatedCustom?.modelId : "") ||
+    input.channel.recommendedModels?.main?.[0] ||
     input.channel.defaultModelId;
   if (!targetModelId) throw new Error("@looi:runtimeSelectOrEnterAModelId");
   return { nextCred, validatedCustom, targetModelId };

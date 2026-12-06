@@ -424,7 +424,7 @@ export interface PluginAiCapability {
     scope?: EffectScope,
   ): Dispose;
   speak(options: PluginSpeakOptions): Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>;
-  prepareBroadcast?(): Promise<void>;
+  prepareBroadcast?(options?: { readonly holdAliveMs?: number }): Promise<boolean | void>;
   releaseBroadcast?(): void;
   listenUntil(deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean): Promise<void>;
   isQuietHoursNow(): boolean;

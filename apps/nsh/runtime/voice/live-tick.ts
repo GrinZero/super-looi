@@ -2,6 +2,8 @@ import type { SessionRuntime } from "./live-session.js";
 import { nativeAudioFailure } from "./failure.js";
 
 const IDLE_SLEEP_MS = 12_000;
+const MAX_TASK_KEEP_ALIVE_MS = 60_000;
+const AWAITING_REPLY_TIMEOUT_MS = 12_000;
 const TICK_INTERVAL_MS = 20;
 
 export function tick(this: SessionRuntime): void {
@@ -40,6 +42,8 @@ export function tick(this: SessionRuntime): void {
             )
           : new Uint8Array(640)
         : this.audioPipeline.shiftCaptureOrSilence();
+      // Catch up buffered wake pre-capture frames at up to 3x realtime (60 ms per 20 ms tick)
+      // while honoring NativeRealtimeTransport's bounded write cadence.
       const extra = this.previewPcm ? 0 : Math.min(2, this.audioPipeline.captureQueueLength);
       const sendBatch = async () => {
         await this.sendAudio(captureFrame);
@@ -98,6 +102,15 @@ export function tick(this: SessionRuntime): void {
       this.phase = "listening";
       this.publish({ phase: "listening" });
       this.silenceSince = Date.now();
+      if (this.pendingAmbientSync) {
+        this.pendingAmbientSync = false;
+        void this.syncInstructions().catch((error) => {
+          console.warn("Deferred ambient voice context sync failed", {
+            stage: "voice.memory.sidecar.sync",
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
       if (this.turnActivity !== "user_speaking" && this.toolsRunning === 0) {
         this.resumeWaiting();
       }
@@ -149,23 +162,18 @@ export function startIdleTimer(this: SessionRuntime): void {
         this.startIdleTimer();
         return;
       }
-      this.options.onSessionComplete();
-    }
-  }, this.remainingSilenceMs());
-}
-
-export function startAwaitingTimer(this: SessionRuntime): void {
-  if (this.awaitingTimer) clearTimeout(this.awaitingTimer);
-  this.awaitingTimer = setTimeout(() => {
-    if (
-      !this.disposed &&
-      this.turnActivity === "awaiting_reply" &&
-      this.toolsRunning === 0 &&
-      this.phase === "listening"
-    ) {
-      if (this.noticeQueue.length > 0) {
-        this.silenceSince = Date.now();
-        this.resumeWaiting();
+      const elapsed = Date.now() - this.silenceSince;
+      const remainingKeepAlive = MAX_TASK_KEEP_ALIVE_MS - elapsed;
+      if (
+        !this.muted &&
+        this.options.taskBridge?.hasActiveTask &&
+        remainingKeepAlive > 0
+      ) {
+        this.idleHoldUntilMs = Math.max(
+          this.idleHoldUntilMs,
+          Date.now() + Math.min(8_000, remainingKeepAlive),
+        );
+        this.startIdleTimer();
         return;
       }
       this.options.onSessionComplete();
@@ -173,8 +181,45 @@ export function startAwaitingTimer(this: SessionRuntime): void {
   }, this.remainingSilenceMs());
 }
 
+export function startAwaitingTimer(this: SessionRuntime): void {
+  if (this.awaitingTimer) clearTimeout(this.awaitingTimer);
+  // Server-response timeout must stay bounded independently of idleHoldUntilMs so a long
+  // broadcast keep-alive window never turns a stalled server reply into a multi-minute hang.
+  this.awaitingTimer = setTimeout(() => {
+    if (
+      !this.disposed &&
+      this.turnActivity === "awaiting_reply" &&
+      this.toolsRunning === 0 &&
+      this.phase === "listening"
+    ) {
+      if (this.activeSpokenNotice) {
+        this.failWithCause(
+          "response.timeout",
+          Object.assign(
+            new Error(`Voice provider did not respond within ${AWAITING_REPLY_TIMEOUT_MS}ms`),
+            { code: "ETIMEDOUT" },
+          ),
+        );
+        return;
+      }
+      if (this.options.transcriptReceiver?.()) {
+        this.silenceSince = Date.now();
+        this.resumeWaiting();
+        return;
+      }
+      if (this.noticeQueue.length > 0) {
+        this.silenceSince = Date.now();
+        this.resumeWaiting();
+        return;
+      }
+      this.options.onSessionComplete();
+    }
+  }, AWAITING_REPLY_TIMEOUT_MS);
+}
+
 export function remainingSilenceMs(this: SessionRuntime): number {
-  const sinceSilence = IDLE_SLEEP_MS - (Date.now() - this.silenceSince);
+  const idleBudget = this.options.idleSleepMs ?? IDLE_SLEEP_MS;
+  const sinceSilence = idleBudget - (Date.now() - this.silenceSince);
   const untilHold = this.idleHoldUntilMs - Date.now();
   return Math.max(0, sinceSilence, untilHold);
 }
@@ -188,6 +233,7 @@ export function resumeWaiting(this: SessionRuntime): void {
 export function clearTimers(this: SessionRuntime): void {
   for (const timer of [
     this.tickTimer,
+    this.preCaptureTimer,
     this.deadlineTimer,
     this.idleTimer,
     this.awaitingTimer,
@@ -195,7 +241,9 @@ export function clearTimers(this: SessionRuntime): void {
     if (timer) clearTimeout(timer);
   }
   this.tickTimer = undefined;
+  this.preCaptureTimer = undefined;
   this.deadlineTimer = undefined;
   this.idleTimer = undefined;
   this.awaitingTimer = undefined;
+  this.preCaptureActive = false;
 }

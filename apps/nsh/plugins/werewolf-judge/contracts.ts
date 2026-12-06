@@ -139,6 +139,12 @@ export interface WerewolfNightPromptPublic {
   readonly witchContext: WerewolfWitchPromptContext | null;
   /** Populated ONLY when `activeRole === "seer" && gateUnlocked === true` after check. */
   readonly seerResult: WerewolfSeerCheckResult | null;
+  /** Populated ONLY when `activeRole === "seer" && gateUnlocked === true`. */
+  readonly seerHistory: ReadonlyArray<{
+    readonly day: number;
+    readonly targetSeat: number;
+    readonly isWolf: boolean;
+  }>;
   /** Populated ONLY when `activeRole === "guard" && gateUnlocked === true`. */
   readonly lastGuardedSeat: number | null;
   /** Populated ONLY when `activeRole === "werewolf" && gateUnlocked === true`. */
@@ -268,6 +274,7 @@ export interface WerewolfJudgeVoiceStatus {
   readonly lastSpokenText: string | null;
   readonly lastInterruptedReason: string | null;
   readonly degradedToSubtitles: boolean;
+  readonly connectionState?: "idle" | "connecting" | "ready" | "degraded";
 }
 
 export interface WerewolfPublicState {
@@ -284,6 +291,8 @@ export interface WerewolfPublicState {
   readonly previewSessionId: string | null;
   readonly visionAvailable: boolean;
   readonly nightPrompt: WerewolfNightPromptPublic | null;
+  /** True while the outgoing night role is closing eyes and completing the anti-cheat sweep. */
+  readonly closingNightRole?: boolean;
   readonly sheriffSeat: number | null;
   readonly speakingSeat: number | null;
   readonly speakingOrder: readonly number[];
@@ -357,6 +366,7 @@ export type WerewolfCommand =
   | { readonly type: "sheriff_drop_out"; readonly seat: number }
   | { readonly type: "advance_speaker" }
   | { readonly type: "toggle_timer_pause" }
+  | { readonly type: "extend_speaker_timer"; readonly deltaSeconds?: number }
   | { readonly type: "start_voting" }
   | {
       readonly type: "cast_on_device_vote";

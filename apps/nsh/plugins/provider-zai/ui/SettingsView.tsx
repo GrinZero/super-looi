@@ -17,6 +17,11 @@ export function ZaiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "glm-5.3-flash",
+          recommendedModels: {
+            main: "glm-5.4",
+            subagent: "glm-5.3-flash",
+            small: "glm-5.3-flash",
+          },
           models: ZAI_CODING_CN_MODELS,
         },
         {
@@ -26,6 +31,11 @@ export function ZaiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "glm-5.3-flash",
+          recommendedModels: {
+            main: "glm-5.4",
+            subagent: "glm-5.3-flash",
+            small: "glm-5.3-flash",
+          },
           models: ZAI_MODELS,
         },
         {
@@ -35,6 +45,11 @@ export function ZaiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "glm-5.3-flash",
+          recommendedModels: {
+            main: "glm-5.4",
+            subagent: "glm-5.3-flash",
+            small: "glm-5.3-flash",
+          },
           models: ZAI_CODING_CN_MODELS,
         },
         {
@@ -44,6 +59,11 @@ export function ZaiProviderSettingsView(props: { ctx: PluginViewContext }) {
           protocolLabel: "OpenAI Chat Completions",
           authTypes: ["api_key"],
           defaultModelId: "glm-5.3-flash",
+          recommendedModels: {
+            main: "glm-5.4",
+            subagent: "glm-5.3-flash",
+            small: "glm-5.3-flash",
+          },
           models: ZAI_MODELS,
         },
       ]}

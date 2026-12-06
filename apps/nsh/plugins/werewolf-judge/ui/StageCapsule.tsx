@@ -26,6 +26,7 @@ import {
   type WerewolfPublicState,
   type WerewolfSheriffSubphase,
 } from "../contracts";
+import { PublicChronicleDialog } from "./StageAtmosphere";
 import { WerewolfStageIcon } from "./WerewolfIcons";
 
 const DEFAULT_RULES: WerewolfPublicState["rules"] = {
@@ -186,6 +187,7 @@ export function WerewolfStageCapsule(props: {
   const explodeDialogOpen = signal(false);
   const explodeAttempted = signal(false);
   const seatManageDialogOpen = signal(false);
+  const chronicleDialogOpen = signal(false);
   const st = () => readWerewolfState(props.ctx);
   const loc = () => props.ctx.locale();
   const diagnosticError = () => readWerewolfDiagnostic(props.ctx);
@@ -205,6 +207,16 @@ export function WerewolfStageCapsule(props: {
   effect(() => {
     if (!canExplode() && explodeDialogOpen()) {
       explodeDialogOpen.set(false);
+    }
+  });
+
+  effect(() => {
+    const p = st().phase;
+    if (
+      chronicleDialogOpen() &&
+      (isNightAtmospherePhase(p) || p === "idle" || p === "lobby" || p === "dealing")
+    ) {
+      chronicleDialogOpen.set(false);
     }
   });
 
@@ -278,11 +290,20 @@ export function WerewolfStageCapsule(props: {
   const canReplaySpeech = () =>
     Boolean(st().voiceStatus.lastSpokenText || st().lastJudgeSpeech);
 
+  const showQuickReconnect = () =>
+    showJudgeVoiceControls() &&
+    st().voiceStatus.degradedToSubtitles &&
+    !st().voiceStatus.mutedByHost &&
+    canReplaySpeech();
+
   const voiceStatusLabel = () => {
     const vs = st().voiceStatus;
     if (vs.mutedByHost) return loc() === "en-US" ? "Muted" : "已静音";
     if (vs.degradedToSubtitles) {
       return loc() === "en-US" ? "Subtitles" : "字幕";
+    }
+    if (vs.connectionState === "connecting") {
+      return loc() === "en-US" ? "Connecting" : "连线中";
     }
     if (vs.speaking) return loc() === "en-US" ? "Speaking" : "播报中";
     return loc() === "en-US" ? "Voice" : "语音";
@@ -290,7 +311,13 @@ export function WerewolfStageCapsule(props: {
 
   const voiceStatusTextClass = () => {
     const vs = st().voiceStatus;
-    if (vs.mutedByHost || vs.speaking || vs.degradedToSubtitles) {
+    if (vs.mutedByHost || vs.degradedToSubtitles) {
+      return "text-face-amber-core text-xs font-semibold shrink-0";
+    }
+    if (vs.connectionState === "connecting") {
+      return "text-face-mist-core text-xs font-semibold shrink-0";
+    }
+    if (vs.speaking) {
       return "text-face-amber-core text-xs font-semibold shrink-0";
     }
     return "text-stage-muted text-xs font-medium shrink-0";
@@ -300,8 +327,9 @@ export function WerewolfStageCapsule(props: {
     const details = diagnosticError();
     if (!details) return;
     const english = loc() === "en-US";
-    const speechInterrupted = !props.ctx.uiError() &&
-      props.ctx.lastError()?.code === "ERR_JUDGE_SPEECH_INTERRUPTED";
+    const speechInterrupted =
+      !props.ctx.uiError() &&
+      Boolean(props.ctx.lastError()?.stage.startsWith("judge_speech"));
     const title = speechInterrupted
       ? (english ? "Judge speech interrupted" : "法官语音播报中断")
       : (english ? "Stage Error Details" : "舞台运行异常详情");
@@ -440,13 +468,42 @@ export function WerewolfStageCapsule(props: {
 
         <If when={showJudgeVoiceControls()}>
           <View class="w-px h-3 bg-stage-pill-border shrink-0" />
-          <Text
-            testID="werewolf-capsule-voice-status"
-            class={voiceStatusTextClass()}
-            style={{ numberOfLines: 1 }}
+          <If
+            when={showQuickReconnect()}
+            else={
+              <Text
+                testID="werewolf-capsule-voice-status"
+                class={voiceStatusTextClass()}
+                style={{ numberOfLines: 1 }}
+              >
+                {voiceStatusLabel()}
+              </Text>
+            }
           >
-            {voiceStatusLabel()}
-          </Text>
+            <Button
+              testID="werewolf-quick-reconnect-voice-btn"
+              hitSlop={4}
+              disabled={props.ctx.busy()}
+              accessibilityLabel={
+                loc() === "en-US"
+                  ? "Reconnect and replay judge voice"
+                  : "一键重连并重播法官语音"
+              }
+              onPress={() => {
+                void props.ctx.sendCommand({ type: "replay_last_speech" });
+              }}
+              class="min-h-11 rounded-full border border-stage-amber-border bg-stage-amber-bg px-2.5 flex-row items-center gap-1 shrink-0 active:opacity-75 focus-visible:border-stage-pill-fg"
+            >
+              <WerewolfStageIcon name="replay" tone="amber" size={13} />
+              <Text
+                testID="werewolf-capsule-voice-status"
+                class="text-face-amber-core text-xs font-semibold shrink-0"
+                style={{ numberOfLines: 1 }}
+              >
+                {voiceStatusLabel()}
+              </Text>
+            </Button>
+          </If>
         </If>
       </View>
 
@@ -531,6 +588,24 @@ export function WerewolfStageCapsule(props: {
             >
               <Text class="text-stage-fg text-sm font-medium">
                 {loc() === "en-US" ? "Replay Last Speech" : "重播本轮语音"}
+              </Text>
+            </MenuItem>
+          </If>
+
+          <If
+            when={
+              showJudgeVoiceControls() &&
+              !isNightAtmospherePhase(st().phase) &&
+              st().publicEvents.length > 0
+            }
+          >
+            <MenuItem
+              testID="werewolf-menu-chronicle-btn"
+              class={menuItemClass}
+              onSelect={() => chronicleDialogOpen.set(true)}
+            >
+              <Text class="text-stage-fg text-sm font-medium">
+                {loc() === "en-US" ? "Public Chronicle & Ballots…" : "本局公开战报与票型…"}
               </Text>
             </MenuItem>
           </If>
@@ -848,6 +923,14 @@ export function WerewolfStageCapsule(props: {
           </View>
         </View>
       </Dialog>
+
+      <PublicChronicleDialog
+        open={chronicleDialogOpen()}
+        state={st()}
+        locale={loc()}
+        testIdPrefix="werewolf-capsule-chronicle"
+        onClose={() => chronicleDialogOpen.set(false)}
+      />
     </View>
   );
 }

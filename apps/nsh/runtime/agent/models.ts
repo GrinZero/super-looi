@@ -9,12 +9,13 @@ import {
   type LlmChannelSpec,
   type ModelVaultEnvelope,
 } from "@super-looi/runtime/agent/llm-providers";
-import type {
-  AgentModelTier,
-  ResolvedModelCandidate,
-  TierExecutionPlan,
-  TierFallbackPolicy,
-  TierModelBinding,
+import {
+  TierResolutionError,
+  type AgentModelTier,
+  type ResolvedModelCandidate,
+  type TierExecutionPlan,
+  type TierFallbackPolicy,
+  type TierModelBinding,
 } from "@super-looi/runtime/agent/tiered-models";
 import type { UserActionRef } from "@super-looi/contracts";
 import { uiMessage } from "../messages.js";
@@ -88,7 +89,12 @@ export class LlmModelManager {
     this.registry = createLooiModelsRegistry(this.store, { catalog: this.catalog });
     this.catalogUnsubscribe = this.catalog.subscribe(() => {
       if (this.hooks.isClosed()) return;
-      syncLooiModelsRegistry(this.registry, this.store.readEnvelope(), this.catalog);
+      syncLooiModelsRegistry(
+        this.registry,
+        this.store.readEnvelope(),
+        this.catalog,
+        this.fetchedModelIdMap(),
+      );
       const snap = this.snapshot();
       this.hooks.onCatalogChanged?.(snap);
       for (const listener of this.catalogListeners) listener(snap);
@@ -136,26 +142,58 @@ export class LlmModelManager {
     return selection.providerId === "custom" ? this.isValidCustomEndpoint(envelope.custom) : true;
   }
 
+  private fetchedModelIdMap(): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const [providerId, models] of this.fetchedModels.entries()) {
+      out.set(
+        providerId,
+        models.map((m) => m.id),
+      );
+    }
+    return out;
+  }
+
+  private emitCatalogSnapshot(snapshot: LlmCatalogSnapshot): void {
+    this.hooks.onCatalogChanged?.(snapshot);
+    for (const listener of this.catalogListeners) listener(snapshot);
+  }
+
   private mainSelection(envelope: ModelVaultEnvelope): ActiveLlmSelection | undefined {
-    const main = envelope.tiers?.main;
-    if (!main) return undefined;
-    const cred = envelope.credentials[main.providerId];
-    const authType =
-      main.authType === "oauth" || (main.authType !== "api_key" && cred?.type === "oauth")
-        ? "oauth"
-        : "api_key";
-    return { providerId: main.providerId, modelId: main.modelId, authType };
+    try {
+      const plan = resolveTierPlanFromEnvelope({
+        tier: "main",
+        envelope,
+        catalog: this.catalog,
+        modelsRegistry: this.registry,
+        fetchedModels: this.fetchedModels,
+      });
+      const lead = plan.candidates[0];
+      if (!lead) return undefined;
+      const cred = envelope.credentials[lead.providerId];
+      const authType =
+        lead.authType === "oauth" || (lead.authType !== "api_key" && cred?.type === "oauth")
+          ? "oauth"
+          : "api_key";
+      return { providerId: lead.providerId, modelId: lead.modelId, authType };
+    } catch {
+      return undefined;
+    }
   }
 
   isValidCustomEndpoint(custom?: CustomEndpointConfig): boolean {
     return isValidCustomEndpoint(custom);
   }
 
-  private invalidateFetchedModels(providerId: string): number {
+  private bumpModelFetchVersion(providerId: string): number {
     const version = (this.modelFetchVersions.get(providerId) ?? 0) + 1;
     this.modelFetchVersions.set(providerId, version);
-    this.fetchedModels.delete(providerId);
     this.modelFetchErrors.delete(providerId);
+    return version;
+  }
+
+  private invalidateFetchedModels(providerId: string): number {
+    const version = this.bumpModelFetchVersion(providerId);
+    this.fetchedModels.delete(providerId);
     return version;
   }
 
@@ -181,7 +219,7 @@ export class LlmModelManager {
         );
       } catch (error) {
         this.hooks.setConversationState(prevConversation);
-        syncLooiModelsRegistry(this.registry, prevEnvelope, this.catalog);
+        syncLooiModelsRegistry(this.registry, prevEnvelope, this.catalog, this.fetchedModelIdMap());
         const prevSelection = this.mainSelection(prevEnvelope);
         if (options.willRebuildExecutor && !this.hooks.isClosed() && this.isSelectableSelection(prevEnvelope, prevSelection)) {
           this.hooks.onSelectionCommitted(prevSelection);
@@ -192,7 +230,7 @@ export class LlmModelManager {
       if (options.nextConversationId) {
         this.hooks.setConversationState({ id: options.nextConversationId, persisted: true });
       }
-      syncLooiModelsRegistry(this.registry, nextEnvelope, this.catalog);
+      syncLooiModelsRegistry(this.registry, nextEnvelope, this.catalog, this.fetchedModelIdMap());
       const nextSelection = this.mainSelection(nextEnvelope);
       if (options.willRebuildExecutor && !this.hooks.isClosed() && this.isSelectableSelection(nextEnvelope, nextSelection)) {
         this.hooks.onSelectionCommitted(nextSelection);
@@ -220,19 +258,38 @@ export class LlmModelManager {
       envelope: this.store.readEnvelope(),
       catalog: this.catalog,
       modelsRegistry: this.registry,
+      fetchedModels: this.fetchedModels,
     });
   }
 
   getAffectedTiersForPlugin(pluginId: string) {
-    return getAffectedTiersForPlugin(pluginId, this.store.readEnvelope(), this.catalog);
+    return getAffectedTiersForPlugin(
+      pluginId,
+      this.store.readEnvelope(),
+      this.catalog,
+      this.registry,
+      this.fetchedModels,
+    );
   }
 
   resolveStreamConfig(): LlmModelStreamConfig | undefined {
     const envelope = this.store.readEnvelope();
-    const active = envelope.tiers?.main;
-    if (!active || !envelope.credentials[active.providerId]) return undefined;
-    if (active.providerId === "custom" && !this.isValidCustomEndpoint(envelope.custom)) return undefined;
-    return this.buildModelStreamConfig({ providerId: active.providerId, modelId: active.modelId });
+    try {
+      const plan = resolveTierPlanFromEnvelope({
+        tier: "main",
+        envelope,
+        catalog: this.catalog,
+        modelsRegistry: this.registry,
+        fetchedModels: this.fetchedModels,
+      });
+      const lead = plan.candidates[0];
+      if (!lead || !envelope.credentials[lead.providerId]) return undefined;
+      if (lead.providerId === "custom" && !this.isValidCustomEndpoint(envelope.custom)) return undefined;
+      return this.buildModelStreamConfig({ providerId: lead.providerId, modelId: lead.modelId });
+    } catch (error) {
+      if (error instanceof TierResolutionError) return undefined;
+      throw error;
+    }
   }
 
   secretValues(): string[] {
@@ -253,7 +310,7 @@ export class LlmModelManager {
     const envelope = this.store.readEnvelope();
     if (!envelope.credentials[providerId]) return this.snapshot();
     const channel = this.findChannel(providerId);
-    const version = this.invalidateFetchedModels(providerId);
+    const version = this.bumpModelFetchVersion(providerId);
     try {
       const models = await fetchOnlineModelsForProvider({
         providerId,
@@ -265,6 +322,12 @@ export class LlmModelManager {
       signal?.throwIfAborted();
       if (models && this.modelFetchVersions.get(providerId) === version) {
         this.fetchedModels.set(providerId, models);
+        syncLooiModelsRegistry(
+          this.registry,
+          this.store.readEnvelope(),
+          this.catalog,
+          this.fetchedModelIdMap(),
+        );
       }
     } catch (error) {
       if (signal?.aborted) throw error;
@@ -275,7 +338,11 @@ export class LlmModelManager {
         );
       }
     }
-    return this.snapshot();
+    const snap = this.snapshot();
+    if (!this.hooks.isClosed()) {
+      this.emitCatalogSnapshot(snap);
+    }
+    return snap;
   }
 
   async saveApiKey(
@@ -298,7 +365,10 @@ export class LlmModelManager {
 
     const isKnownModel = Boolean(this.registry.getModel(input.providerId, targetModelId));
     const shouldSetActive = input.setActive !== false;
-    const willRebuildExecutor = shouldSetActive || envelope.tiers?.main?.providerId === input.providerId;
+    const willRebuildExecutor =
+      shouldSetActive ||
+      !envelope.tiers?.main ||
+      envelope.tiers.main.providerId === input.providerId;
     const nextConversationId = shouldSetActive ? `session_${randomUUID()}` : undefined;
 
     await this.commitVaultTransaction({
@@ -321,6 +391,12 @@ export class LlmModelManager {
       },
     });
     this.invalidateFetchedModels(input.providerId);
+    syncLooiModelsRegistry(
+      this.registry,
+      this.store.readEnvelope(),
+      this.catalog,
+      this.fetchedModelIdMap(),
+    );
     return this.snapshot();
   }
 
@@ -464,7 +540,24 @@ export class LlmModelManager {
             await this.store.modify(providerId, async () => previousCredential);
             this.invalidateFetchedModels(providerId);
             if (previousModels) this.fetchedModels.set(providerId, previousModels);
+            syncLooiModelsRegistry(
+              this.registry,
+              this.store.readEnvelope(),
+              this.catalog,
+              this.fetchedModelIdMap(),
+            );
+            if (!this.hooks.isClosed()) {
+              this.emitCatalogSnapshot(this.snapshot());
+            }
             throw new Error(reason);
+          }
+          await this.commitVaultTransaction({
+            willRebuildExecutor: true,
+            signal,
+            mutate: (draft) => draft,
+          });
+          if (!this.hooks.isClosed()) {
+            this.emitCatalogSnapshot(this.snapshot());
           }
           return;
         }
@@ -475,6 +568,7 @@ export class LlmModelManager {
           envelope.tiers?.main?.providerId === providerId ? envelope.tiers.main.modelId : "",
           targetChannel.defaultModelId,
           this.registry.getModels(providerId)[0]?.id ?? "",
+          targetChannel.recommendedModels?.main,
         );
         const conversationId = `session_${randomUUID()}`;
         await this.commitVaultTransaction({

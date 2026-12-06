@@ -1,4 +1,5 @@
 import { createControlLooiBody } from "./control-looi-body.js";
+import { createSetLooiExpression } from "./expression.js";
 import { createVoiceHomeTools } from "./home.js";
 import { createManageAgentTask } from "./manage-agent-task.js";
 import { createDelegateTask } from "./delegate-task.js";
@@ -154,6 +155,14 @@ export function createVoiceToolDefinitions(
   const builtinDefinitions: RawVoiceToolDefinition[] = [
     createDelegateTask(host),
     ...(host.taskBridge ? [createManageAgentTask(host)] : []),
+    ...(host.setExpression
+      ? [
+          createSetLooiExpression({
+            apply: host.setExpression,
+            resolver: host.expressionResolver,
+          }),
+        ]
+      : []),
     ...(host.controlBody ? [createControlLooiBody(host)] : []),
     ...(host.home
       ? createVoiceHomeTools(
