@@ -67,5 +67,35 @@
   "locales": ["zh-CN"],
   "statusBar": {
     "hidden": true
+  },
+  "watch": {
+    "ignore": [
+      "tests",
+      "scripts",
+      "target",
+      "native",
+      "docs"
+    ]
+  },
+  "ios": {
+    "infoPlist": {
+      "NSMicrophoneUsageDescription": "授权 LOOI 使用麦克风进行实时语音对话与语音唤醒。",
+      "NSLocalNetworkUsageDescription": "连接同一网络中的米家摄像头，用于实时预览和按需查看画面。",
+      "NSCameraUsageDescription": "授权 LOOI 调用手机前／后置摄像头，为已启用的视觉与桌面交互插件提供本地实时感知。",
+      "NSCalendarsUsageDescription": "授权 LOOI 访问系统日历，用于聚合查询、会前语音提醒与管理日程安排。",
+      "NSCalendarsFullAccessUsageDescription": "授权 LOOI 访问系统日历，用于聚合查询、会前语音提醒与管理日程安排。",
+      "UISupportedInterfaceOrientations": [
+        "UIInterfaceOrientationLandscapeLeft",
+        "UIInterfaceOrientationLandscapeRight"
+      ],
+      "UISupportedInterfaceOrientations~ipad": [
+        "UIInterfaceOrientationLandscapeLeft",
+        "UIInterfaceOrientationLandscapeRight"
+      ],
+      "UIRequiresFullScreen": true
+    }
+  },
+  "android": {
+    "allowBackup": false
   }
 }

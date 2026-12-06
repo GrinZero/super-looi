@@ -156,12 +156,149 @@ function checkToolchainHygiene(errors) {
   }
 }
 
+function stripTomlComment(line) {
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && inQuotes) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (ch === "#" && !inQuotes) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function bracketBalance(text) {
+  let depth = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && inQuotes) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === "[") depth += 1;
+      else if (ch === "]") depth -= 1;
+    }
+  }
+  return depth;
+}
+
+function parseCargoIosInfoPlist(tomlText) {
+  const lines = tomlText.split(/\r?\n/);
+  const result = {};
+  let inSection = false;
+  let buffer = "";
+
+  for (const rawLine of lines) {
+    const line = stripTomlComment(rawLine).trim();
+    if (!line) continue;
+    if (!buffer && line.startsWith("[") && line.endsWith("]")) {
+      if (line === "[package.metadata.nsh.ios.infoPlist]") {
+        inSection = true;
+        continue;
+      }
+      if (inSection) break;
+      continue;
+    }
+    if (!inSection) continue;
+    buffer = buffer ? `${buffer} ${line}` : line;
+    if (bracketBalance(buffer) > 0) continue;
+
+    const eq = buffer.indexOf("=");
+    if (eq < 0) {
+      throw new Error(`Invalid Cargo.toml metadata line: ${buffer}`);
+    }
+    const rawKey = buffer.slice(0, eq).trim();
+    const rawVal = buffer.slice(eq + 1).trim();
+    buffer = "";
+    const key = rawKey.startsWith('"') && rawKey.endsWith('"') ? JSON.parse(rawKey) : rawKey;
+    if (rawVal === "true") result[key] = true;
+    else if (rawVal === "false") result[key] = false;
+    else if (rawVal.startsWith("[")) result[key] = JSON.parse(rawVal.replace(/,\s*\]$/, "]"));
+    else result[key] = JSON.parse(rawVal);
+  }
+  if (buffer) {
+    throw new Error("Unterminated array in [package.metadata.nsh.ios.infoPlist]");
+  }
+  return result;
+}
+
 function checkLandscapeOrientation(errors) {
   const file = path.join(ROOT, "apps/nsh/native/plugins.json");
   const config = JSON.parse(fs.readFileSync(file, "utf8"));
   if (config.orientation !== "landscape") {
     errors.push(
       `[landscape-orientation] apps/nsh/native/plugins.json orientation must be "landscape", got ${JSON.stringify(config.orientation)}`,
+    );
+  }
+  const nshFile = path.join(ROOT, "apps/nsh/nsh.json");
+  const nshConfig = JSON.parse(fs.readFileSync(nshFile, "utf8"));
+  const infoPlist = nshConfig.ios?.infoPlist ?? {};
+  const allowed = new Set([
+    "UIInterfaceOrientationLandscapeLeft",
+    "UIInterfaceOrientationLandscapeRight",
+  ]);
+  for (const key of [
+    "UISupportedInterfaceOrientations",
+    "UISupportedInterfaceOrientations~ipad",
+  ]) {
+    const list = infoPlist[key];
+    if (!Array.isArray(list) || list.length === 0 || list.some((item) => !allowed.has(item))) {
+      errors.push(
+        `[landscape-orientation] apps/nsh/nsh.json ios.infoPlist.${key} must allow only landscape orientations, got ${JSON.stringify(list)}`,
+      );
+    }
+  }
+  if (infoPlist.UIRequiresFullScreen !== true) {
+    errors.push(
+      `[landscape-orientation] apps/nsh/nsh.json ios.infoPlist.UIRequiresFullScreen must be true, got ${JSON.stringify(infoPlist.UIRequiresFullScreen)}`,
+    );
+  }
+  try {
+    const cargoText = fs.readFileSync(path.join(ROOT, "apps/nsh/Cargo.toml"), "utf8");
+    const cargoPlist = parseCargoIosInfoPlist(cargoText);
+    const allKeys = new Set([...Object.keys(infoPlist), ...Object.keys(cargoPlist)]);
+    for (const key of [...allKeys].sort()) {
+      if (!(key in cargoPlist)) {
+        errors.push(
+          `[landscape-orientation] apps/nsh/Cargo.toml [package.metadata.nsh.ios.infoPlist] is missing key ${key} present in apps/nsh/nsh.json`,
+        );
+      } else if (!(key in infoPlist)) {
+        errors.push(
+          `[landscape-orientation] apps/nsh/Cargo.toml [package.metadata.nsh.ios.infoPlist] has extra key ${key} missing from apps/nsh/nsh.json`,
+        );
+      } else if (JSON.stringify(cargoPlist[key]) !== JSON.stringify(infoPlist[key])) {
+        errors.push(
+          `[landscape-orientation] apps/nsh/Cargo.toml [package.metadata.nsh.ios.infoPlist].${key} differs from apps/nsh/nsh.json`,
+        );
+      }
+    }
+  } catch (err) {
+    errors.push(
+      `[landscape-orientation] Failed to parse apps/nsh/Cargo.toml ios.infoPlist metadata: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 }

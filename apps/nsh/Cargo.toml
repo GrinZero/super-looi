@@ -74,3 +74,44 @@ rolldown_devtools_action = "=1.2.13"
 
 [build-dependencies]
 cc = "1"
+
+[package.metadata.nsh.ios.infoPlist]
+NSMicrophoneUsageDescription = "授权 LOOI 使用麦克风进行实时语音对话与语音唤醒。"
+NSLocalNetworkUsageDescription = "连接同一网络中的米家摄像头，用于实时预览和按需查看画面。"
+NSCameraUsageDescription = "授权 LOOI 调用手机前／后置摄像头，为已启用的视觉与桌面交互插件提供本地实时感知。"
+NSCalendarsUsageDescription = "授权 LOOI 访问系统日历，用于聚合查询、会前语音提醒与管理日程安排。"
+NSCalendarsFullAccessUsageDescription = "授权 LOOI 访问系统日历，用于聚合查询、会前语音提醒与管理日程安排。"
+UISupportedInterfaceOrientations = [
+  "UIInterfaceOrientationLandscapeLeft",
+  "UIInterfaceOrientationLandscapeRight",
+]
+"UISupportedInterfaceOrientations~ipad" = [
+  "UIInterfaceOrientationLandscapeLeft",
+  "UIInterfaceOrientationLandscapeRight",
+]
+UIRequiresFullScreen = true
+
+[package.metadata.nsh.android]
+permissions = [
+  "android.permission.CAMERA",
+  "android.permission.RECORD_AUDIO",
+  "android.permission.MODIFY_AUDIO_SETTINGS",
+  "android.permission.BLUETOOTH",
+  "android.permission.BLUETOOTH_ADMIN",
+  "android.permission.BLUETOOTH_SCAN",
+  "android.permission.BLUETOOTH_CONNECT",
+  "android.permission.ACCESS_FINE_LOCATION",
+  "android.permission.POST_NOTIFICATIONS",
+  "android.permission.FOREGROUND_SERVICE",
+  "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+  "android.permission.WAKE_LOCK",
+  "android.permission.SCHEDULE_EXACT_ALARM",
+  "android.permission.READ_CALENDAR",
+  "android.permission.WRITE_CALENDAR",
+  "android.permission.REQUEST_INSTALL_PACKAGES",
+]
+application = [
+  '<service android:name="com.superlooi.nsh.ScheduleKeepAliveService" android:exported="false" android:foregroundServiceType="dataSync"/>',
+  '<receiver android:name="com.superlooi.nsh.ScheduleAlarmReceiver" android:exported="false"/>',
+  '<provider android:name="com.superlooi.nsh.UpdateApkProvider" android:authorities="${applicationId}.update-apk" android:exported="false" android:grantUriPermissions="true"/>',
+]

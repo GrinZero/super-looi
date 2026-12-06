@@ -1,6 +1,6 @@
-"""Patch Android binary manifest for app plugin Application, permissions, orientation, and schedule components.
+"""Patch Android binary manifest for app plugin Application, extractNativeLibs, and landscape orientation.
 
-No decompile/re-link: resource IDs, icons, existing components and unknown
+No decompile/re-link: resource IDs, icons, permissions, existing components and unknown
 chunks remain intact. All string/attribute indices retain their meaning.
 """
 import struct
@@ -8,38 +8,8 @@ import struct
 NO_INDEX = 0xFFFFFFFF
 ANDROID = "http://schemas.android.com/apk/res/android"
 NAME_ID = 0x01010003
-EXPORTED_ID = 0x01010010
-AUTHORITIES_ID = 0x01010018
-GRANT_URI_PERMISSIONS_ID = 0x0101001B
 SCREEN_ORIENTATION_ID = 0x0101001E
-BACKUP_ID = 0x01010280
 EXTRACT_NATIVE_LIBS_ID = 0x010104EA
-USES_CLEARTEXT_TRAFFIC_ID = 0x010104EC
-FOREGROUND_SERVICE_TYPE_ID = 0x01010599
-DATA_SYNC_SERVICE_TYPE = 0x00000001
-
-KEEPALIVE_SERVICE = "com.superlooi.nsh.ScheduleKeepAliveService"
-ALARM_RECEIVER = "com.superlooi.nsh.ScheduleAlarmReceiver"
-UPDATE_APK_PROVIDER = "com.superlooi.nsh.UpdateApkProvider"
-
-SUPPORTED_PERMISSIONS = (
-    "android.permission.CAMERA",
-    "android.permission.RECORD_AUDIO",
-    "android.permission.MODIFY_AUDIO_SETTINGS",
-    "android.permission.BLUETOOTH",
-    "android.permission.BLUETOOTH_ADMIN",
-    "android.permission.BLUETOOTH_SCAN",
-    "android.permission.BLUETOOTH_CONNECT",
-    "android.permission.ACCESS_FINE_LOCATION",
-    "android.permission.POST_NOTIFICATIONS",
-    "android.permission.FOREGROUND_SERVICE",
-    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
-    "android.permission.WAKE_LOCK",
-    "android.permission.SCHEDULE_EXACT_ALARM",
-    "android.permission.READ_CALENDAR",
-    "android.permission.WRITE_CALENDAR",
-    "android.permission.REQUEST_INSTALL_PACKAGES",
-)
 
 
 def u16(data, offset):
@@ -115,64 +85,7 @@ def element_attrs(chunk):
     return start, count, [chunk[start + i * 20:start + (i + 1) * 20] for i in range(count)]
 
 
-def element_android_name(chunk, strings, android_ns_index, name_index):
-    _, _, attrs = element_attrs(chunk)
-    for attr in attrs:
-        if u32(attr, 0) == android_ns_index and u32(attr, 4) == name_index and attr[15] == 3:
-            return strings[u32(attr, 16)]
-    return None
-
-
-def build_element_chunks(element_index, attrs):
-    start_chunk = (
-        struct.pack("<HHIII", 0x102, 16, 36 + len(attrs) * 20, 0, NO_INDEX)
-        + struct.pack("<IIHHHHHH", NO_INDEX, element_index, 20, 20, len(attrs), 0, 0, 0)
-        + b"".join(attrs)
-    )
-    end_chunk = struct.pack("<HHIII", 0x103, 16, 24, 0, NO_INDEX) + struct.pack("<II", NO_INDEX, element_index)
-    return start_chunk, end_chunk
-
-
-def upsert_component(chunks, strings, resources, indices, element_tag, class_name, desired_attrs):
-    android_ns = indices[ANDROID]
-    name_idx = indices["name"]
-    element_idx = indices[element_tag]
-    desired_names = {u32(attr, 4): attr for attr in desired_attrs}
-
-    for index, chunk in enumerate(chunks):
-        if u16(chunk, 0) != 0x102 or strings[u32(chunk, 20)] != element_tag:
-            continue
-        if element_android_name(chunk, strings, android_ns, name_idx) != class_name:
-            continue
-        if u16(chunk, 2) != 16 or u16(chunk, 26) != 20:
-            raise ValueError(f"Unsupported {element_tag} element")
-        start, count, attrs = element_attrs(chunk)
-        specials = [attrs[u16(chunk, pos) - 1][:8] if u16(chunk, pos) else None for pos in (30, 32, 34)]
-        retained = [
-            attr for attr in attrs
-            if not (u32(attr, 0) == android_ns and u32(attr, 4) in desired_names)
-        ]
-        merged = retained + list(desired_names.values())
-        merged.sort(key=lambda attr: attr_sort_key(attr, resources))
-        prefix = bytearray(chunk[:start])
-        struct.pack_into("<H", prefix, 28, len(merged))
-        for pos, special in zip((30, 32, 34), specials):
-            struct.pack_into("<H", prefix, pos, next((i + 1 for i, attr in enumerate(merged) if attr[:8] == special), 0))
-        updated = prefix + b"".join(merged) + chunk[start + count * 20:]
-        struct.pack_into("<I", updated, 4, len(updated))
-        chunks[index] = bytes(updated)
-        return
-
-    sorted_attrs = sorted(desired_attrs, key=lambda attr: attr_sort_key(attr, resources))
-    start_chunk, end_chunk = build_element_chunks(element_idx, sorted_attrs)
-    app_end_index = next(
-        i for i, chunk in enumerate(chunks)
-        if u16(chunk, 0) == 0x103 and strings[u32(chunk, 20)] == "application"
-    )
-    chunks[app_end_index:app_end_index] = [start_chunk, end_chunk]
-
-
-def patch(data, application, allow_backup=False, orientation="landscape", permissions=()):
+def patch(data, application, orientation="landscape"):
     if len(data) < 8 or u16(data, 0) != 3 or u16(data, 2) != 8 or u32(data, 4) != len(data):
         raise ValueError("Invalid Android binary manifest")
     chunks = []
@@ -185,61 +98,23 @@ def patch(data, application, allow_backup=False, orientation="landscape", permis
         offset += size
     pool_index = next(i for i, chunk in enumerate(chunks) if u16(chunk, 0) == 1)
     strings = parse_strings(chunks[pool_index])
-    package_name = None
-    for chunk in chunks:
-        if u16(chunk, 0) != 0x102 or strings[u32(chunk, 20)] != "manifest":
-            continue
-        _, _, attrs = element_attrs(chunk)
-        for attr in attrs:
-            if u32(attr, 0) == NO_INDEX and strings[u32(attr, 4)] == "package" and attr[15] == 3:
-                package_name = strings[u32(attr, 16)]
-                break
-        if package_name:
-            break
-    if not package_name:
-        raise ValueError("Manifest missing package attribute")
-    provider_authority = f"{package_name}.update-apk"
-    permissions = tuple(dict.fromkeys(permissions))
-    if any(value not in SUPPORTED_PERMISSIONS for value in permissions):
-        raise ValueError("Unsupported app plugin permission")
     if orientation != "landscape":
         raise ValueError("Unsupported app orientation")
     required_strings = [
         ANDROID,
         "name",
-        "exported",
-        "authorities",
-        "grantUriPermissions",
-        "allowBackup",
-        "usesCleartextTraffic",
         "extractNativeLibs",
         "screenOrientation",
-        "foregroundServiceType",
         application,
-        "service",
-        "receiver",
-        "provider",
-        KEEPALIVE_SERVICE,
-        ALARM_RECEIVER,
-        UPDATE_APK_PROVIDER,
-        provider_authority,
     ]
-    if permissions:
-        required_strings.extend(["uses-permission", *permissions])
     chunks[pool_index] = extend_pool(chunks[pool_index], strings, required_strings)
     indices = {value: strings.index(value) for value in required_strings}
     resource_index = next(i for i, chunk in enumerate(chunks) if u16(chunk, 0) == 0x180)
     resources = list(struct.unpack("<" + "I" * ((len(chunks[resource_index]) - 8) // 4), chunks[resource_index][8:]))
     attr_resource_map = [
         ("name", NAME_ID),
-        ("exported", EXPORTED_ID),
-        ("authorities", AUTHORITIES_ID),
-        ("grantUriPermissions", GRANT_URI_PERMISSIONS_ID),
-        ("allowBackup", BACKUP_ID),
-        ("usesCleartextTraffic", USES_CLEARTEXT_TRAFFIC_ID),
         ("extractNativeLibs", EXTRACT_NATIVE_LIBS_ID),
         ("screenOrientation", SCREEN_ORIENTATION_ID),
-        ("foregroundServiceType", FOREGROUND_SERVICE_TYPE_ID),
     ]
     max_attr_index = max(indices[name] for name, _ in attr_resource_map)
     if max_attr_index + 1 > len(resources):
@@ -262,8 +137,6 @@ def patch(data, application, allow_backup=False, orientation="landscape", permis
         specials = [attrs[u16(chunk, position) - 1][:8] if u16(chunk, position) else None for position in (30, 32, 34)]
         replacement = {
             indices["name"]: pack_attr(indices[ANDROID], indices["name"], indices[application], 3, indices[application]),
-            indices["allowBackup"]: pack_attr(indices[ANDROID], indices["allowBackup"], NO_INDEX, 0x12, int(allow_backup)),
-            indices["usesCleartextTraffic"]: pack_attr(indices[ANDROID], indices["usesCleartextTraffic"], NO_INDEX, 0x12, 0),
             indices["extractNativeLibs"]: pack_attr(indices[ANDROID], indices["extractNativeLibs"], NO_INDEX, 0x12, 1),
         }
         retained = []
@@ -298,46 +171,6 @@ def patch(data, application, allow_backup=False, orientation="landscape", permis
         updated.extend(b"".join(attrs) + chunk[start + count * 20:])
         struct.pack_into("<I", updated, 4, len(updated))
         chunks[index] = bytes(updated)
-
-    existing_permissions = set()
-    for chunk in chunks:
-        if u16(chunk, 0) != 0x102 or strings[u32(chunk, 20)] != "uses-permission":
-            continue
-        name_value = element_android_name(chunk, strings, indices[ANDROID], indices["name"])
-        if name_value:
-            existing_permissions.add(name_value)
-    additions = []
-    for permission in permissions:
-        if permission in existing_permissions:
-            continue
-        element, value = indices["uses-permission"], indices[permission]
-        attr = pack_attr(indices[ANDROID], indices["name"], value, 3, value)
-        start_chunk, end_chunk = build_element_chunks(element, [attr])
-        additions.extend([start_chunk, end_chunk])
-    if additions:
-        application_index = next(i for i, chunk in enumerate(chunks) if u16(chunk, 0) == 0x102 and strings[u32(chunk, 20)] == "application")
-        chunks[application_index:application_index] = additions
-
-    service_attrs = [
-        pack_attr(indices[ANDROID], indices["name"], indices[KEEPALIVE_SERVICE], 3, indices[KEEPALIVE_SERVICE]),
-        pack_attr(indices[ANDROID], indices["exported"], NO_INDEX, 0x12, 0),
-        pack_attr(indices[ANDROID], indices["foregroundServiceType"], NO_INDEX, 0x11, DATA_SYNC_SERVICE_TYPE),
-    ]
-    upsert_component(chunks, strings, resources, indices, "service", KEEPALIVE_SERVICE, service_attrs)
-
-    receiver_attrs = [
-        pack_attr(indices[ANDROID], indices["name"], indices[ALARM_RECEIVER], 3, indices[ALARM_RECEIVER]),
-        pack_attr(indices[ANDROID], indices["exported"], NO_INDEX, 0x12, 0),
-    ]
-    upsert_component(chunks, strings, resources, indices, "receiver", ALARM_RECEIVER, receiver_attrs)
-
-    provider_attrs = [
-        pack_attr(indices[ANDROID], indices["name"], indices[UPDATE_APK_PROVIDER], 3, indices[UPDATE_APK_PROVIDER]),
-        pack_attr(indices[ANDROID], indices["exported"], NO_INDEX, 0x12, 0),
-        pack_attr(indices[ANDROID], indices["authorities"], indices[provider_authority], 3, indices[provider_authority]),
-        pack_attr(indices[ANDROID], indices["grantUriPermissions"], NO_INDEX, 0x12, 1),
-    ]
-    upsert_component(chunks, strings, resources, indices, "provider", UPDATE_APK_PROVIDER, provider_attrs)
 
     result = bytearray(data[:8] + b"".join(chunks))
     struct.pack_into("<I", result, 4, len(result))

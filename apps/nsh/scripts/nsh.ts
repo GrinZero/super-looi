@@ -112,7 +112,6 @@ if (command === "build" || command === "package" || target === "android" || targ
 if (isIos || isAndroid) await prepareLinuxShell(isAndroid ? "android" : "ios", { ...process.env, ...buildVariables });
 const nativeEnvironment = nativePluginEnvironment(buildVariables, {
   android: command.endsWith("-android") || target === "android",
-  androidDevice: option("--device"),
   iosReleaseSimulator: command === "package" && target === "ios-simulator",
   ios: isIos,
   iosSimulator,
@@ -125,9 +124,6 @@ if (androidRelease) {
   if (signingPassword !== undefined) nativeEnvironment.NSH_KEYSTORE_PASSWORD = signingPassword;
 }
 if (isAndroid && devToolchain) prepareAndroidRuntime(revision, command !== "package", nativeEnvironment);
-if (command === "dev" && target === "ios" && devToolchain) {
-  nativeEnvironment.NSH_DEV_HOST_SOURCE = devToolchain.source;
-}
 if (command === "dev" || command === "run") {
   const runtime = resolve(app, "generated/looi-runtime.dev.js");
   nativeEnvironment.NSH_DEV_RESOLVE_ALIAS = JSON.stringify({
@@ -136,14 +132,26 @@ if (command === "dev" || command === "run") {
   });
 }
 if (isAndroid && option("--device")) {
-  const requested = option("--device")!;
-  const inventory = spawnSync("adb", ["devices"], {encoding:"utf8"}).stdout;
-  const connected = inventory.split("\n").map(line=>line.trim().split(/\s+/)).some(fields=>fields[0]===requested && fields[1]==="device");
-  if (!connected) throw new Error(`Android device is not connected: ${requested}`);
-  const index = args.indexOf("--device");
-  if (command !== "run" && command !== "dev") {
-    if (index >= 0) args.splice(index,2);
-    else args.splice(args.findIndex(arg=>arg.startsWith("--device=")),1);
+  if (command === "package" && !args.includes("--run")) {
+    const index = args.indexOf("--device");
+    if (index >= 0) args.splice(index, 2);
+    else args.splice(args.findIndex((arg) => arg.startsWith("--device=")), 1);
+  } else {
+    const requested = option("--device")!;
+    const sdk =
+      nativeEnvironment.NSH_REAL_ANDROID_SDK ??
+      process.env.ANDROID_HOME ??
+      process.env.ANDROID_SDK_ROOT;
+    const sdkAdb = sdk ? resolve(sdk, "platform-tools/adb") : undefined;
+    const adbCommand = sdkAdb && existsSync(sdkAdb) ? sdkAdb : "adb";
+    const probe = spawnSync(adbCommand, ["devices"], { encoding: "utf8" });
+    if (probe.error) throw probe.error;
+    const inventory = probe.stdout ?? "";
+    const connected = inventory
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/))
+      .some((fields) => fields[0] === requested && fields[1] === "device");
+    if (!connected) throw new Error(`Android device is not connected: ${requested}`);
   }
 }
 if (isIos && (command === "run" || command.startsWith("probe-") || command.startsWith("linux-"))) {

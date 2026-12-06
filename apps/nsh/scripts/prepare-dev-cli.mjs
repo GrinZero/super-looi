@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 
 /** Prepare the pinned NSH toolchain shared by the mobile hosts. */
 export function prepareDevCli(binary, revision) {
-  const patches = ["dev-inputs.patch", "ios-dev-reconnect.patch", "signed-plugin-modules.patch"].map(
+  const patches = ["dev-inputs.patch", "signed-plugin-modules.patch"].map(
     name => resolve(import.meta.dirname, "nsh-patches", name),
   );
   const hash = createHash("sha256");
@@ -43,9 +43,6 @@ export function prepareDevCli(binary, revision) {
   const stagedBinary = resolve(overlay, `nsh.${process.pid}.tmp`);
   try {
     copyFileSync(resolve(target, "debug/nsh"), stagedBinary);
-    run("cargo", [
-      "test", "--locked", "-p", "nsh-dev", "--test", "roundtrip", "--target-dir", target,
-    ], { cwd: overlay });
     renameSync(stagedBinary, toolchain.binary);
   } finally {
     rmSync(stagedBinary, { force: true });

@@ -10,8 +10,6 @@
 
 启动脚本为固定 NSH CLI 应用依赖监听补丁，首次编译后缓存。入口、已导入文件、主题和应用配置变化触发重建。业务源码由 esbuild 增量编译为独立的 `generated/looi-runtime.dev.js`，与测试探针及普通 build/check/test 的产物分开。相同内容不会重复写入。
 
-每次启动的开发宿主最多自动重连两次。帧超限会立即停止连接。停止后，宿主显示原始错误，`pnpm dev:ios` 输出失败阶段及底层错误并返回非零退出码。修复后重新运行该命令。开发工具链缓存前会运行真实 WebSocket 回归测试，覆盖反复断线、帧超限和本机连接被拒绝。
-
 ## 真机运行与打包
 
 根目录安装依赖并执行 `pnpm build` 后，使用连接的手机运行开发版本。NSH 开发会话默认使用压缩包，监听到构建输入变化后重新加载整包。
@@ -83,7 +81,7 @@ pnpm --filter @super-looi/nsh ios --device "<IPHONE_UDID>"
 
 `CredentialVault.backend()` 在真实平台分别返回 `ios-keychain`、`macos-keychain`、`android-keystore`、`linux-secret-service`。宿主声明的 OS 与编译平台不同时（例如 macOS 上的移动 UI 无头测试），返回 `emulated-memory`：凭据由当前 VM 的 locals 持有，同 VM 重开可读，不同 VM 相互隔离，VM 结束后释放，不访问宿主系统凭据库。桌面实际存储回归使用专用 `probe` 槽位，运行 `cargo test --manifest-path apps/nsh/Cargo.toml desktop_system_store_round_trip -- --ignored`，覆盖缺失、Unicode、重开、覆盖更新和幂等删除。
 
-`native/plugins.json` 注册 app 自有构建插件：模拟器用 Xcode 的 `__TEXT,__entitlements` 方式提供测试 Keychain 身份；Android Application 在标准 JNI 入口登记 JVM。app 局部 SDK overlay 在签名前增量修改 binary manifest 的 application name/allowBackup 并加入有归属标记的空闲 DEX；保留原权限、资源、组件和签名参数。原生变更由 app 自有插件处理。真机签名仍使用真实 provisioning profile，模拟器身份不能用于发行。
+权限、`allowBackup`、`Info.plist` 与 Android 组件由 `nsh.json` 及 `Cargo.toml` 的 `[package.metadata.nsh]` 原生配置承载；`native/plugins.json` 仅保留自定义 `Application`、横屏守卫与模拟器 Keychain entitlements 配置：模拟器用 Xcode 的 `__TEXT,__entitlements` 方式提供测试 Keychain 身份；Android Application 在标准 JNI 入口登记 JVM。app 局部 SDK overlay 在签名前增量修改 binary manifest 的 `application` name、`extractNativeLibs` 与横屏 `screenOrientation` 并加入有归属标记的空闲 DEX；保留原权限、资源、组件和签名参数。真机签名仍使用真实 provisioning profile，模拟器身份不能用于发行。
 
 `App.tsx` 整页测试在 `tests/app_ui.rs` 中通过 Rust `Headless` 配置私有临时目录；普通 TSX headless `open()` 不提供数据目录，`App.test.tsx` 仅测试不依赖原生存储的国际化格式化。Android UI 验证采用独立系统 UiAutomation instrumentation（`scripts/verify-android-ui.mjs`）。
 

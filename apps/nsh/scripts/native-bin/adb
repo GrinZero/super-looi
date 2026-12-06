@@ -1,3 +1,0 @@
-#!/usr/bin/env node
-import { adbSelected } from "../native-plugins.mjs";
-adbSelected(process.argv.slice(2));
