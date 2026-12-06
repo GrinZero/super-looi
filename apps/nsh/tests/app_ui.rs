@@ -207,46 +207,30 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     app.press("tasks-tab-sessions")?;
     app.wait_for("任务记录")?;
     app.press("nav-plugins")?;
-    for label in [
-        "让 LOOI 连接更多能力",
-        "全部",
-        "开发工具",
-        "Codex",
-        "代码编写、任务委派与云端执行",
-    ] {
+    for label in ["让 LOOI 连接更多能力", "全部", "视觉与伴随", "视觉座位追踪"]
+    {
         app.wait_for(label)?;
     }
     app.type_text("plugin-search", "no-such-plugin")?;
     app.wait_for("未找到匹配的插件")?;
     app.press("plugin-search-clear")?;
-    app.wait_for("Codex")?;
-    app.press("plugin-category-productivity")?;
-    app.wait_for("Codex")?;
-    app.press("plugin-codex")?;
-    for label in [
-        "插件列表",
-        "账号连接",
-        "ChatGPT 账号",
-        "可用能力",
-        "任务委派",
-        "云端任务",
-        "云端默认设置",
-        "登录 ChatGPT 后可读取云端环境。",
-        "执行详情",
-    ] {
+    app.wait_for("视觉座位追踪")?;
+    app.press("plugin-category-vision_motion")?;
+    app.wait_for("视觉座位追踪")?;
+    app.press("plugin-vision-person-tracker")?;
+    for label in ["插件列表", "视觉座位追踪", "内置核心", "前置相机与取景校准"]
+    {
         app.wait_for(label)?;
     }
-    assert!(!app.shows("id:plugin-environment"));
-    assert!(!app.shows("id:plugin-branch"));
     assert!(!app.shows("back-btn"));
     app.press("plugin-back-to-list")?;
     app.wait_for("让 LOOI 连接更多能力")?;
-    app.press("plugin-codex")?;
-    app.wait_for("账号连接")?;
+    app.press("plugin-vision-person-tracker")?;
+    app.wait_for("插件列表")?;
     app.press("nav-plugins")?;
     app.wait_for("让 LOOI 连接更多能力")?;
-    app.press("plugin-codex")?;
-    app.wait_for("账号连接")?;
+    app.press("plugin-vision-person-tracker")?;
+    app.wait_for("插件列表")?;
     app.back()?;
     app.wait_for("让 LOOI 连接更多能力")?;
     app.press("nav-settings")?;

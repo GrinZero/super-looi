@@ -102,6 +102,17 @@ fn open_real_app(
 
 #[test]
 fn app_update_card_and_skip_flow_in_landscape() -> Result<(), String> {
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("nsh.json"))
+            .map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let current_version = manifest["version"]
+        .as_str()
+        .ok_or("Missing version in nsh.json")?;
+    let current_build = manifest["build"]
+        .as_u64()
+        .ok_or("Missing build in nsh.json")?;
     let app_id = "com.superlooi.updates-ui-test";
     for (color_scheme, reduce_motion) in [(ColorScheme::Light, false), (ColorScheme::Dark, true)] {
         let data = tempfile::tempdir().map_err(|error| error.to_string())?;
@@ -115,11 +126,11 @@ fn app_update_card_and_skip_flow_in_landscape() -> Result<(), String> {
         app.wait_for("settings-app-update-card")?;
         app.wait_for("app-current-version-badge")?;
         app.wait_for("app-host-api-badge")?;
-        app.wait_for("v0.2.0 (1)")?;
+        app.wait_for(&format!("v{current_version} ({current_build})"))?;
         app.wait_for("宿主 API v7")?;
         app.wait_for("app-update-available-panel")?;
         app.wait_for("app-update-version-transition")?;
-        app.wait_for("v0.2.0 → v0.3.0")?;
+        app.wait_for(&format!("v{current_version} → v0.3.0"))?;
         app.wait_for("app-update-release-notes")?;
         app.wait_for("• 新增应用内自更新\n• 修复插件批量升级体验")?;
         app.wait_for("app-update-skip-btn")?;

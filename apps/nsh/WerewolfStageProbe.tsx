@@ -615,6 +615,15 @@ function WerewolfStageProbeApp() {
     inspectedPluginId: () => inspectedPluginId(),
     setInspectedPluginId: (id: string | null) => inspectedPluginId.set(id),
     pluginBusy: () => pluginBusy(),
+    availablePluginUpdateCount: () => 0,
+    hostUpgradeRequiredPluginCount: () => 0,
+    pluginsCheckingUpdates: () => false,
+    pluginsUpdatingAll: () => false,
+    checkPluginUpdates: async () => {},
+    updateAllPlugins: async () => {},
+    updatePlugin: async () => {},
+    changePluginPackage: async () => {},
+    openAppUpdateFromPlugins: () => {},
     effectiveLocale,
     setPluginEnabled: async (id: string, enabled: boolean) => {
       const entry = entries.get(id);

@@ -31,6 +31,7 @@ import {
   type PendingInteractionItem,
   type ScheduleRuleFilter,
   type ScheduleSubView,
+  type TasksSubView,
 } from "./store";
 
 export interface SchedulesProbeProps {
@@ -48,6 +49,7 @@ function SchedulesSpaceProbe() {
     ? new Date(launchParams.nowIso).getTime()
     : Date.now();
   const activeSpace = signal<AppSpace>(launchParams.initialSpace ?? "schedules");
+  const tasksSubView = signal<TasksSubView>("checklist");
   const scheduleSubView = signal<ScheduleSubView>(
     launchParams.initialSubView ?? "rules",
   );
@@ -347,6 +349,25 @@ function SchedulesSpaceProbe() {
       error: null,
     }),
     inspectedPluginId: () => null,
+    availablePluginUpdateCount: () => 0,
+    hostUpgradeRequiredPluginCount: () => 0,
+    hasAppUpdateNotice: () => false,
+    appUpdate: () => ({
+      current: { version: "0.2.2", build: 1, hostPluginApiVersion: 7 },
+      status: "idle" as const,
+    }),
+    tasksSubView: () => tasksSubView(),
+    setTasksSubView: (view: TasksSubView) => tasksSubView.set(view),
+    workItems: () => [],
+    workItemFilter: () => "all" as const,
+    setWorkItemFilter: () => {},
+    selectedWorkItem: () => undefined,
+    selectWorkItem: () => {},
+    workItemCreateNonce: () => 0,
+    triggerCreateWorkItem: () => {},
+    createWorkItem: () => undefined,
+    updateWorkItem: () => undefined,
+    deleteWorkItem: () => {},
     tasks: () => tasks(),
     task: () => task(),
     shellOutput: () => undefined,
@@ -516,6 +537,7 @@ function SchedulesSpaceProbe() {
       }));
     },
     inspectScheduleTask: (taskId: string) => {
+      tasksSubView.set("sessions");
       activeSpace.set("tasks");
       task.set(tasksMap[taskId]);
     },
