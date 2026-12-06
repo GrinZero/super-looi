@@ -33,7 +33,7 @@
     "test:schedule-voice": "node --import tsx --test tests/schedule-voice-tools.node.ts",
     "test:home-control": "node --import tsx --test tests/home-control-errors.node.ts tests/home-runtime.node.ts",
     "test:home-cache": "node --import tsx --test tests/home-cache.node.ts",
-    "test:build-env": "node --import tsx --test tests/build-env.node.ts tests/write-generated.node.ts",
+    "test:build-env": "node --import tsx --test tests/build-env.node.ts tests/write-generated.node.ts tests/native-plugins.node.ts",
     "test:otel": "node --import tsx --test tests/otel-chain.node.ts",
     "test:model-list": "node --import tsx --test tests/model-list.node.ts",
     "test:openai-setup": "node --import tsx --test tests/openai-setup.node.ts",
