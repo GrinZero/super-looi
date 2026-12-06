@@ -31,8 +31,6 @@ import org.json.JSONObject;
 
 /** App-owned Android bridge for schedule alarms, notifications, quiet-hours snapshot, and dataSync keepalive. */
 public final class ScheduleBridge {
-    static native void registerVm();
-
     public static final String CHANNEL_ALERTS = "looi_schedule_alerts";
     public static final String CHANNEL_SILENT = "looi_schedule_silent";
 
@@ -75,7 +73,7 @@ public final class ScheduleBridge {
 
     public static void foreground(boolean active) {
         foregroundActive = active;
-        Context app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app != null) {
             ScheduleKeepAliveService.onAppForegroundChanged(app, active);
         }
@@ -146,7 +144,7 @@ public final class ScheduleBridge {
     }
 
     public static String permission() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) return "unavailable";
         NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return "unavailable";
@@ -162,7 +160,7 @@ public final class ScheduleBridge {
     }
 
     public static String requestPermission() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) return "unavailable";
         String state = permission();
         if ("granted".equals(state) || "unavailable".equals(state)) return state;
@@ -171,13 +169,13 @@ public final class ScheduleBridge {
                 == PackageManager.PERMISSION_GRANTED) {
             return state;
         }
-        final Activity owner = SuperLooiApplication.foregroundActivity();
+        final Activity owner = SuperLooiHost.foregroundActivity();
         if (owner == null) return "unavailable";
         if (!permissionPending) {
             permissionCancelled = false;
             permissionPending = true;
             new Handler(Looper.getMainLooper()).post(() -> {
-                if (SuperLooiApplication.foregroundActivity() != owner || owner.isFinishing()) {
+                if (SuperLooiHost.foregroundActivity() != owner || owner.isFinishing()) {
                     permissionPending = false;
                     return;
                 }
@@ -208,7 +206,7 @@ public final class ScheduleBridge {
 
         @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
             if (code == PERMISSION_REQUEST_CODE) {
-                SuperLooiApplication app = SuperLooiApplication.appContext();
+                Context app = SuperLooiHost.appContext();
                 permissionCancelled = results.length == 0;
                 if (!permissionCancelled && app != null) {
                     prefs(app).edit().putBoolean(PREF_PERMISSION_ASKED, true).apply();
@@ -229,7 +227,7 @@ public final class ScheduleBridge {
     }
 
     public static String exactAlarmStatusJson() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         JSONObject obj = new JSONObject();
         try {
             if (app == null) {
@@ -252,7 +250,7 @@ public final class ScheduleBridge {
     }
 
     public static boolean openExactAlarmSettings() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) {
             throw new IllegalStateException("ERR_EXACT_ALARM_UNAVAILABLE: Application context unavailable");
         }
@@ -271,7 +269,7 @@ public final class ScheduleBridge {
     }
 
     public static void syncQuietHours(String quietSnapshotJson) {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) {
             throw new IllegalStateException("ERR_SCHEDULE_ANDROID_UNAVAILABLE: Application context unavailable");
         }
@@ -379,7 +377,7 @@ public final class ScheduleBridge {
     }
 
     public static String syncUpcomingAlarms(String alarmsJson) {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) {
             throw new IllegalStateException("ERR_SCHEDULE_ANDROID_UNAVAILABLE: Application context unavailable");
         }
@@ -476,7 +474,7 @@ public final class ScheduleBridge {
     }
 
     public static boolean cancelAlarm(String ruleId) {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null || ruleId == null || ruleId.trim().isEmpty()) return false;
         String cleanId = ruleId.trim();
         AlarmManager am = (AlarmManager) app.getSystemService(Context.ALARM_SERVICE);
@@ -582,7 +580,7 @@ public final class ScheduleBridge {
     }
 
     public static String postNotification(String payloadJson) {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) {
             throw new IllegalStateException("ERR_SCHEDULE_ANDROID_UNAVAILABLE: Application context unavailable");
         }
@@ -629,7 +627,7 @@ public final class ScheduleBridge {
     }
 
     public static String setKeepAlive(boolean active, boolean hasRunningCheck, double nextTriggerAtMs) {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) {
             throw new IllegalStateException("ERR_SCHEDULE_ANDROID_UNAVAILABLE: Application context unavailable");
         }

@@ -31,7 +31,6 @@ import java.util.UUID;
 
 /** App-owned Android BLE transport bridge with immediate undock/background stop safety. */
 public final class LooiBleBridge {
-    static native void registerVm();
     private static native void onDeviceFound(String id, String name, int rssi);
     private static native void onScanError(int errorCode);
     private static native void onConnected(long generation, String id, String name);
@@ -95,7 +94,7 @@ public final class LooiBleBridge {
     }
 
     public static String permission() {
-        final Activity owner = SuperLooiApplication.foregroundActivity();
+        final Activity owner = SuperLooiHost.foregroundActivity();
         if (owner == null) return "unavailable";
         if (Build.VERSION.SDK_INT < 23) return "granted";
         for (String perm : requiredPermissions()) {
@@ -109,7 +108,7 @@ public final class LooiBleBridge {
     public static String requestPermission() {
         final String current = permission();
         if ("granted".equals(current)) return current;
-        final Activity owner = SuperLooiApplication.foregroundActivity();
+        final Activity owner = SuperLooiHost.foregroundActivity();
         if (owner == null || Build.VERSION.SDK_INT < 23 || permissionPending) return current;
         permissionPending = true;
         new Handler(Looper.getMainLooper()).post(() -> {
@@ -139,7 +138,7 @@ public final class LooiBleBridge {
     }
 
     private static BluetoothAdapter adapter() {
-        final Activity owner = SuperLooiApplication.foregroundActivity();
+        final Activity owner = SuperLooiHost.foregroundActivity();
         if (owner == null) return null;
         final BluetoothManager mgr = (BluetoothManager) owner.getSystemService(Context.BLUETOOTH_SERVICE);
         return mgr != null ? mgr.getAdapter() : null;
@@ -176,7 +175,7 @@ public final class LooiBleBridge {
 
     public static synchronized boolean connect(final long generation, final String deviceId) {
         disconnect();
-        final Activity owner = SuperLooiApplication.foregroundActivity();
+        final Activity owner = SuperLooiHost.foregroundActivity();
         final BluetoothAdapter bt = adapter();
         if (owner == null || bt == null || !bt.isEnabled()) return false;
         try {

@@ -5,7 +5,11 @@ import { developmentKeys } from "./development-plugins.js";
 import { resolveNsh, revision } from "./resolve-nsh.js";
 import { resolve } from "node:path";
 import { parseEnv } from "node:util";
-import { nativePluginEnvironment, patchIosApp } from "./native-plugins.mjs";
+import {
+  nativePluginEnvironment,
+  patchIosApp,
+  verifyAndroidReleaseApk,
+} from "./native-plugins.mjs";
 import { runIosDevice } from "./ios-device.mjs";
 import { buildRuntime } from "./build-runtime.js";
 import { isIosSimulatorBuild, isLangfuseRunning, pickBuildVariables } from "./build-env.mjs";
@@ -119,9 +123,8 @@ const nativeEnvironment = nativePluginEnvironment(buildVariables, {
     command !== "package" &&
     (command.endsWith("-ios") || target === "ios" || target === "ios-simulator"),
 });
-if (androidRelease) {
-  nativeEnvironment.LOOI_VERIFY_RELEASE_APK = "1";
-  if (signingPassword !== undefined) nativeEnvironment.NSH_KEYSTORE_PASSWORD = signingPassword;
+if (androidRelease && signingPassword !== undefined) {
+  nativeEnvironment.NSH_KEYSTORE_PASSWORD = signingPassword;
 }
 if (isAndroid && devToolchain) prepareAndroidRuntime(revision, command !== "package", nativeEnvironment);
 if (command === "dev" || command === "run") {
@@ -424,5 +427,16 @@ if (
   const name = option("--name") ??
     JSON.parse(readFileSync(resolve(app, "nsh.json"), "utf8")).name;
   patchIosApp(resolve(app, out, `${name}.app`));
+}
+if (
+  result.status === 0 &&
+  androidRelease &&
+  (option("--format") ?? "apk") === "apk"
+) {
+  const out = option("--out") ?? option("-o") ?? ".nsh/out";
+  const name =
+    option("--name") ??
+    JSON.parse(readFileSync(resolve(app, "nsh.json"), "utf8")).name;
+  verifyAndroidReleaseApk(resolve(app, out, `${name}.apk`), nativeEnvironment);
 }
 process.exitCode = result.status ?? 1;

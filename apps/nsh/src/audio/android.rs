@@ -1,9 +1,10 @@
 //! AAudio is loaded on demand, so Android <26 can still load the application.
 use super::aec::{AecEngine, AecMode, AecTelemetry};
 use super::{CascadedAudioEvent, SharedAudio, pcm};
+use crate::android_jni::{self, CachedClass};
 use jni::{
-    JNIEnv, JavaVM,
-    objects::{GlobalRef, JClass, JString, JValue},
+    JNIEnv,
+    objects::{JClass, JString, JValue},
     sys::{jboolean, jint},
 };
 use std::{
@@ -17,34 +18,24 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-static JAVA: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
+static HOST_CLASS: CachedClass = CachedClass::new("com.superlooi.nsh.SuperLooiHost");
 static SYSTEM_TTS_SHARED: Mutex<Option<Arc<Mutex<SharedAudio>>>> = Mutex::new(None);
-
-/// Registered by the app-owned Application plugin, independent of JNI_OnLoad.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_superlooi_nsh_SuperLooiApplication_registerAudioVm(
-    env: JNIEnv<'_>,
-    class: JClass<'_>,
-) {
-    if let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(class)) {
-        let _ = JAVA.set((vm, class));
-    }
-}
 
 fn with_java<T>(
     operation: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
-    let (vm, class) = JAVA
-        .get()
-        .ok_or("Android audio application plugin is not initialized")?;
+    let vm = android_jni::java_vm()?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|error| format!("Android audio VM attachment failed: {error}"))?;
-    let result = env.with_local_frame(16, |env| operation(env, class.as_obj().into()));
+    let result = env.with_local_frame(16, |env| {
+        let class = HOST_CLASS.get(env)?;
+        operation(env, class.as_obj().into())
+    });
     if result.is_err() {
         let _ = env.exception_clear();
     }
-    result.map_err(|error| format!("Android audio application plugin call failed: {error}"))
+    result.map_err(|error| format!("Android audio host bridge call failed: {error}"))
 }
 
 fn java_string(method: &str) -> Result<String, String> {

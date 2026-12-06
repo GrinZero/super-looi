@@ -65,7 +65,7 @@ iOS 13 起，`AVAudioEngine` 的 I/O 节点提供 `setVoiceProcessingEnabled(tru
 
 Android 提供 `AcousticEchoCanceler`：`isAvailable()` 查询设备是否实现，实例绑定录音的音频会话，`setEnabled(true)` 启用并通过 `getEnabled()` 读取状态。[Android AEC](https://developer.android.com/reference/android/media/audiofx/AcousticEchoCanceler)、[通信音源](https://developer.android.com/reference/android/media/MediaRecorder.AudioSource#VOICE_COMMUNICATION)。
 
-现有 [`audio/android.rs`](../apps/nsh/src/audio/android.rs) 与 [Java 音频宿主](../apps/nsh/native/android/com/superlooi/nsh/SuperLooiApplication.java) 默认采用内置 Sonora AEC3，直接取增益调整后实际写入扬声器的 PCM 作为播放参考；显式切换至 `system` 模式时通过会话 ID 绑定 Android HAL `AcousticEchoCanceler` 并上报创建、启用及读回结果。由于不同机型对系统 HAL AEC 的实装质量差异较大，具体设备的外放抑噪与双讲效果需在真机确认。
+现有 [`audio/android.rs`](../apps/nsh/src/audio/android.rs) 与 [Java 音频宿主](../apps/nsh/native/android/com/superlooi/nsh/SuperLooiHost.java) 默认采用内置 Sonora AEC3，直接取增益调整后实际写入扬声器的 PCM 作为播放参考；显式切换至 `system` 模式时通过会话 ID 绑定 Android HAL `AcousticEchoCanceler` 并上报创建、启用及读回结果。由于不同机型对系统 HAL AEC 的实装质量差异较大，具体设备的外放抑噪与双讲效果需在真机确认。
 
 ## 现行实现与剩余真机验证
 

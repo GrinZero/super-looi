@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.Application;
 import android.app.Fragment;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
@@ -23,15 +24,14 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import java.lang.ref.WeakReference;
 
-/** App-owned lifecycle, secure-vault and explicit audio permission hooks. */
-public final class SuperLooiApplication extends Application {
-    private static native void registerVm();
-    private static native void registerAudioVm();
-    private static native void registerShellVm(String nativeLibraryDir);
+/** App-owned lifecycle, Linux archive/library lookup, and voice audio/permission host helpers. */
+public final class SuperLooiHost {
     static native void onSystemTtsProgress(String utteranceId, int charOffset, int charLength);
     static native void onSystemTtsDone(
             String utteranceId, boolean cancelled, boolean stillSpeaking, String errorReason);
-    private static SuperLooiApplication instance;
+
+    private static volatile Context appContext;
+    private static boolean initialized;
     private static volatile WeakReference<Activity> activity = new WeakReference<>(null);
     private static int focusChange;
     private static String audioInterruption = "";
@@ -49,62 +49,86 @@ public final class SuperLooiApplication extends Application {
     private static View cutoutView;
     private static ViewTreeObserver.OnGlobalLayoutListener cutoutListener;
 
-    @Override public void onCreate() {
-        super.onCreate();
-        instance = this;
+    private SuperLooiHost() {}
+
+    static synchronized void initialize(Context context) {
+        if (initialized || context == null) return;
+        Context app = context.getApplicationContext();
+        if (app == null) app = context;
+        appContext = app;
         System.loadLibrary("onnxruntime");
         System.loadLibrary("sherpa-onnx-c-api");
         System.loadLibrary("nsh");
-        registerVm();
-        registerAudioVm();
-        if (android.os.Process.is64Bit() && Build.SUPPORTED_ABIS[0].equals("arm64-v8a")) registerShellVm(getApplicationInfo().nativeLibraryDir);
-        MiotLoginDialog.registerVm();
-        LooiBleBridge.registerVm();
-        CameraMedia.registerVm();
-        DeviceCameraBridge.registerVm();
-        ScheduleBridge.registerVm();
-        CalendarBridge.registerVm();
-        AppUpdateBridge.registerVm();
-        registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
-            public void onActivityResumed(Activity value) {
-                CameraMedia.foreground(true);
-                DeviceCameraBridge.foreground(true);
-                ScheduleBridge.foreground(true);
-                ScheduleBridge.captureIntent(value.getIntent());
-                value.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                activity = new WeakReference<>(value);
-                observeDisplayCutout(value);
-            }
-            public void onActivityPaused(Activity value) {
-                CameraMedia.foreground(false);
-                DeviceCameraBridge.foreground(false);
-                ScheduleBridge.foreground(false);
-                value.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                stopObservingDisplayCutout();
-                MiotLoginDialog.background(value);
-                LooiBleBridge.background();
-                if (activity.get() == value) {
-                    synchronized (SuperLooiApplication.class) {
-                        restoreVolumeControlStream(value);
-                        activity.clear();
-                        audioInterruption = "ACTIVITY_PAUSED";
-                        if (!ownsStreams) endVoiceAudio();
+        if (app instanceof Application) {
+            ((Application) app).registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+                public void onActivityResumed(Activity value) {
+                    CameraMedia.foreground(true);
+                    DeviceCameraBridge.foreground(true);
+                    ScheduleBridge.foreground(true);
+                    ScheduleBridge.captureIntent(value.getIntent());
+                    value.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    activity = new WeakReference<>(value);
+                    observeDisplayCutout(value);
+                }
+
+                public void onActivityPaused(Activity value) {
+                    CameraMedia.foreground(false);
+                    DeviceCameraBridge.foreground(false);
+                    ScheduleBridge.foreground(false);
+                    value.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    stopObservingDisplayCutout();
+                    MiotLoginDialog.background(value);
+                    LooiBleBridge.background();
+                    if (activity.get() == value) {
+                        synchronized (SuperLooiHost.class) {
+                            restoreVolumeControlStream(value);
+                            activity.clear();
+                            audioInterruption = "ACTIVITY_PAUSED";
+                            if (!ownsStreams) endVoiceAudio();
+                        }
                     }
                 }
-            }
-            public void onActivityDestroyed(Activity value) { stopObservingDisplayCutout(); MiotLoginDialog.background(value); LooiBleBridge.background(); if (activity.get() == value) activity.clear(); }
-            public void onActivityCreated(Activity value, Bundle state) {
-                ScheduleBridge.captureIntent(value.getIntent());
-                new Handler(Looper.getMainLooper()).post(() -> { CameraMedia.registerComponents(value); DeviceCameraBridge.registerComponents(value); });
-            }
-            public void onActivityStarted(Activity value) {}
-            public void onActivityStopped(Activity value) {}
-            public void onActivitySaveInstanceState(Activity value, Bundle state) {}
-        });
+
+                public void onActivityDestroyed(Activity value) {
+                    stopObservingDisplayCutout();
+                    MiotLoginDialog.background(value);
+                    LooiBleBridge.background();
+                    if (activity.get() == value) activity.clear();
+                }
+
+                public void onActivityCreated(Activity value, Bundle state) {
+                    ScheduleBridge.captureIntent(value.getIntent());
+                    new Handler(Looper.getMainLooper()).post(() -> {
+                        CameraMedia.registerComponents(value);
+                        DeviceCameraBridge.registerComponents(value);
+                    });
+                }
+
+                public void onActivityStarted(Activity value) {}
+                public void onActivityStopped(Activity value) {}
+                public void onActivitySaveInstanceState(Activity value, Bundle state) {}
+            });
+        }
+        initialized = true;
+    }
+
+    public static String linuxNativeLibraryDir() {
+        Context app = appContext;
+        if (app == null || !android.os.Process.is64Bit()
+                || Build.SUPPORTED_ABIS.length == 0
+                || !"arm64-v8a".equals(Build.SUPPORTED_ABIS[0])) {
+            return "";
+        }
+        String dir = app.getApplicationInfo().nativeLibraryDir;
+        return dir != null ? dir : "";
     }
 
     public static void copyLinuxArchive(String destination) throws java.io.IOException {
-        try (java.io.InputStream input = instance.getAssets().open("debian-13.8-arm64.tar.gz");
+        Context app = appContext;
+        if (app == null) {
+            throw new java.io.IOException("Application context is unavailable");
+        }
+        try (java.io.InputStream input = app.getAssets().open("debian-13.8-arm64.tar.gz");
              java.io.OutputStream output = new java.io.FileOutputStream(destination)) {
             byte[] buffer = new byte[65536];
             int count;
@@ -112,6 +136,7 @@ public final class SuperLooiApplication extends Application {
         }
     }
 
+    // Keep until super-looi upgrades NSH past #4634 (09b048f0) display cutout safe-inset fix.
     private static void observeDisplayCutout(Activity owner) {
         stopObservingDisplayCutout();
         FrameLayout content = owner.findViewById(android.R.id.content);
@@ -125,7 +150,7 @@ public final class SuperLooiApplication extends Application {
             DisplayCutout cutout = insets.getDisplayCutout();
             float left = 0, right = 0;
             if (cutout != null) {
-                // NSH uses getInsets(), which reports zero on this phone with its bar hidden.
+                // NSH v0.8.1 uses getInsets(), which reports zero on some phones with system bars hidden.
                 int reportedLeft, reportedRight;
                 if (Build.VERSION.SDK_INT >= 30) {
                     android.graphics.Insets reported = insets.getInsets(
@@ -163,39 +188,54 @@ public final class SuperLooiApplication extends Application {
         cutoutListener = null;
     }
 
-    static SuperLooiApplication appContext() { return instance; }
+    static Context appContext() { return appContext; }
     static Activity foregroundActivity() { return activity.get(); }
 
     public static String voicePermission() {
-        if (instance == null) return "unavailable";
+        Context app = appContext;
+        if (app == null) return "unavailable";
         if (Build.VERSION.SDK_INT < 23) return "granted";
-        if (instance.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             final Activity owner = activity.get();
             return owner != null && owner.hasWindowFocus() ? "granted" : "undetermined";
         }
         if (permissionPending) return "undetermined";
         if (permissionCancelled) return "cancelled";
-        return instance.getSharedPreferences("voice-permission", MODE_PRIVATE).getBoolean("asked", false) ? "denied" : "undetermined";
+        return app.getSharedPreferences("voice-permission", Context.MODE_PRIVATE).getBoolean("asked", false)
+                ? "denied"
+                : "undetermined";
     }
 
     public static String requestVoicePermission() {
         final String state = voicePermission();
-        if (instance != null && Build.VERSION.SDK_INT >= 23 && instance.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return state;
+        Context app = appContext;
+        if (app != null && Build.VERSION.SDK_INT >= 23
+                && app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            return state;
+        }
         if (!("undetermined".equals(state) || "cancelled".equals(state)) || permissionPending) return state;
         final Activity owner = activity.get();
         if (owner == null || Build.VERSION.SDK_INT < 23) return "unavailable";
         permissionCancelled = false;
         permissionPending = true;
         new Handler(Looper.getMainLooper()).post(() -> {
-            if (activity.get() != owner || owner.isFinishing()) { permissionPending = false; return; }
+            if (activity.get() != owner || owner.isFinishing()) {
+                permissionPending = false;
+                return;
+            }
             try {
-                owner.getFragmentManager().beginTransaction().add(new VoicePermissionFragment(), "looi-voice-permission").commit();
-            } catch (RuntimeException error) { permissionPending = false; }
+                owner.getFragmentManager()
+                        .beginTransaction()
+                        .add(new VoicePermissionFragment(), "looi-voice-permission")
+                        .commit();
+            } catch (RuntimeException error) {
+                permissionPending = false;
+            }
         });
         return "undetermined";
     }
 
-    /** Application has no permission-result callback; this fragment owns that one request. */
+    /** Host has no permission-result callback; this fragment owns that one request. */
     public static final class VoicePermissionFragment extends Fragment {
         private boolean requested;
 
@@ -210,8 +250,13 @@ public final class SuperLooiApplication extends Application {
         @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
             if (code == 7401) {
                 permissionCancelled = results.length == 0;
-                if (!permissionCancelled)
-                    instance.getSharedPreferences("voice-permission", MODE_PRIVATE).edit().putBoolean("asked", true).apply();
+                Context app = appContext;
+                if (!permissionCancelled && app != null) {
+                    app.getSharedPreferences("voice-permission", Context.MODE_PRIVATE)
+                            .edit()
+                            .putBoolean("asked", true)
+                            .apply();
+                }
                 permissionPending = false;
                 getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
             }
@@ -219,7 +264,8 @@ public final class SuperLooiApplication extends Application {
     }
 
     public static synchronized String beginVoiceAudio(boolean capture, boolean resumeFocus) {
-        if (instance == null || activity.get() == null)
+        Context app = appContext;
+        if (app == null || activity.get() == null)
             return "ACTIVITY_NOT_RESUMED: Android audio requires a resumed Activity";
         if (resumeFocus && !"ready".equals(voiceWakeFocus())) {
             String code = "waiting".equals(voiceWakeFocus()) ? "AUDIO_FOCUS_NOT_READY" : audioInterruption;
@@ -229,21 +275,22 @@ public final class SuperLooiApplication extends Application {
         final long generation = audioGeneration;
         try {
             AudioAttributes attributes = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build();
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
             if (!resumeFocus) {
-                manager = (AudioManager) instance.getSystemService(AUDIO_SERVICE);
+                manager = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
                 if (manager == null) return "AUDIO_SERVICE_UNAVAILABLE: Android AudioManager is unavailable";
                 focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                    .setAudioAttributes(attributes)
-                    .setOnAudioFocusChangeListener(change -> {
-                        synchronized (SuperLooiApplication.class) {
-                            if (generation != audioGeneration) return;
-                            focusChange = change;
-                            if (change < 0) audioInterruption = focusCode(change);
-                        }
-                    }, new Handler(Looper.getMainLooper())).build();
+                        .setAudioAttributes(attributes)
+                        .setOnAudioFocusChangeListener(change -> {
+                            synchronized (SuperLooiHost.class) {
+                                if (generation != audioGeneration) return;
+                                focusChange = change;
+                                if (change < 0) audioInterruption = focusCode(change);
+                            }
+                        }, new Handler(Looper.getMainLooper()))
+                        .build();
                 int result = manager.requestAudioFocus(focusRequest);
                 if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
                     endVoiceAudio();
@@ -258,7 +305,7 @@ public final class SuperLooiApplication extends Application {
             selectVoiceSpeaker();
             final Activity owner = activity.get();
             if (owner != null) owner.runOnUiThread(() -> {
-                synchronized (SuperLooiApplication.class) {
+                synchronized (SuperLooiHost.class) {
                     if (generation != audioGeneration || !ownsStreams || activity.get() != owner) return;
                     if (voiceVolumeActivity.get() != owner) {
                         previousVolumeStream = owner.getVolumeControlStream();
@@ -295,7 +342,7 @@ public final class SuperLooiApplication extends Application {
         ownsStreams = false;
         final Activity owner = voiceVolumeActivity.get();
         if (owner != null) owner.runOnUiThread(() -> {
-            synchronized (SuperLooiApplication.class) {
+            synchronized (SuperLooiHost.class) {
                 if (!ownsStreams) restoreVolumeControlStream(owner);
             }
         });

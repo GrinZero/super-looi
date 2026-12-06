@@ -28,6 +28,10 @@ const config = JSON.parse(
 );
 const iosInfoPlist =
   JSON.parse(readFileSync(join(app, "nsh.json"), "utf8")).ios?.infoPlist ?? {};
+const androidJavaDir = join(app, "native/android/com/superlooi/nsh");
+const androidLicensesDir = join(app, "native/linux/licenses");
+export const ANDROID_NATIVE_AAR_PATH = join(app, ".nsh/android/super-looi-native.aar");
+
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { encoding: "utf8", ...options });
   if (result.status !== 0)
@@ -36,8 +40,148 @@ function run(command, args, options = {}) {
     );
   return result.stdout;
 }
-/** App-local SDK overlay registers a pre-sign plugin without editing NSH,
- * the installed SDK, or Expo prebuild outputs. */
+
+export function resolveAndroidSdk(env = process.env) {
+  const sdk =
+    env.NSH_REAL_ANDROID_SDK ??
+    env.ANDROID_HOME ??
+    env.ANDROID_SDK_ROOT ??
+    join(homedir(), "Library/Android/sdk");
+  if (!existsSync(join(sdk, "build-tools")))
+    throw new Error("Android SDK build-tools directory is missing");
+  const versions = readdirSync(join(sdk, "build-tools"))
+    .filter((version) =>
+      existsSync(join(sdk, "build-tools", version, "apksigner")),
+    )
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (!versions.length)
+    throw new Error("Android SDK has no complete build-tools installation");
+  const version = versions.at(-1);
+  return {
+    sdk,
+    versions,
+    tools: join(sdk, "build-tools", version),
+    androidJar: join(sdk, "platforms/android-35/android.jar"),
+  };
+}
+
+/**
+ * Compile Super LOOI's Android Java sources and package them with native `.so`
+ * libraries and Linux assets into a deterministic `.aar` consumed by NSH `android.libraries`.
+ */
+export function prepareAndroidNativeLibrary(env = process.env) {
+  const { androidJar } = resolveAndroidSdk(env);
+  if (!existsSync(androidJar))
+    throw new Error(`Android platform jar is missing: ${androidJar}`);
+
+  const javaFiles = readdirSync(androidJavaDir)
+    .filter((name) => name.endsWith(".java"))
+    .sort()
+    .map((name) => join(androidJavaDir, name));
+  if (!javaFiles.length)
+    throw new Error(`No Android Java sources found under ${androidJavaDir}`);
+
+  const builderScript = join(app, "native/android/build_aar.py");
+  const stamp = createHash("sha256");
+  stamp.update(androidJar);
+  stamp.update(readFileSync(builderScript));
+  for (const file of javaFiles) {
+    stamp.update(`java:${basename(file)}\0`);
+    stamp.update(readFileSync(file));
+    stamp.update("\0");
+  }
+  const statFingerprint = (path, required) => {
+    if (!existsSync(path)) {
+      if (required) throw new Error(`Missing Android native AAR input: ${path}`);
+      return;
+    }
+    const st = statSync(path);
+    stamp.update(`${path}:${st.size}:${Math.trunc(st.mtimeMs)}\n`);
+  };
+  for (const abi of ["arm64-v8a", "armeabi-v7a", "x86_64"]) {
+    const abiDir = join(sherpaCache, "android/jniLibs", abi);
+    if (!existsSync(abiDir)) {
+      if (abi === "arm64-v8a")
+        throw new Error(`Missing sherpa-onnx jniLibs directory: ${abiDir}`);
+      continue;
+    }
+    for (const library of ["libonnxruntime.so", "libsherpa-onnx-c-api.so"]) {
+      statFingerprint(join(abiDir, library), true);
+    }
+  }
+  for (const library of ["libproot.so", "libproot-loader.so"]) {
+    statFingerprint(join(linuxCache, "android/jniLibs/arm64-v8a", library), true);
+  }
+  statFingerprint(linuxRootfs, true);
+  for (const name of readdirSync(androidLicensesDir).sort()) {
+    const file = join(androidLicensesDir, name);
+    if (!statSync(file).isFile()) continue;
+    stamp.update(`license:${name}\0`);
+    stamp.update(readFileSync(file));
+    stamp.update("\0");
+  }
+
+  const stampPath = `${ANDROID_NATIVE_AAR_PATH}.stamp`;
+  const digest = stamp.digest("hex");
+  if (
+    existsSync(ANDROID_NATIVE_AAR_PATH) &&
+    existsSync(stampPath) &&
+    readFileSync(stampPath, "utf8") === digest
+  ) {
+    return ANDROID_NATIVE_AAR_PATH;
+  }
+
+  mkdirSync(dirname(ANDROID_NATIVE_AAR_PATH), { recursive: true });
+  const work = mkdtempSync(join(dirname(ANDROID_NATIVE_AAR_PATH), "looi-aar-"));
+  try {
+    const classes = join(work, "classes");
+    mkdirSync(classes);
+    run(
+      "javac",
+      [
+        "-source",
+        "8",
+        "-target",
+        "8",
+        "-encoding",
+        "UTF-8",
+        "-classpath",
+        androidJar,
+        "-d",
+        classes,
+        ...javaFiles,
+      ],
+      { env },
+    );
+    run(
+      "python3",
+      [
+        "-B",
+        builderScript,
+        "--classes-dir",
+        classes,
+        "--out",
+        ANDROID_NATIVE_AAR_PATH,
+        "--sherpa-cache",
+        sherpaCache,
+        "--linux-cache",
+        linuxCache,
+        "--linux-rootfs",
+        linuxRootfs,
+        "--licenses-dir",
+        androidLicensesDir,
+      ],
+      { env },
+    );
+    writeFileSync(stampPath, digest);
+    return ANDROID_NATIVE_AAR_PATH;
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/** App-local SDK overlay registers irreducible pre-sign hooks without editing NSH
+ * or the installed SDK. */
 export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
   const env = { ...process.env, ...buildVariables, LOOI_SHERPA_CACHE_DIR: sherpaCache, LOOI_LINUX_CACHE_DIR: linuxCache, LOOI_LINUX_ROOTFS: linuxRootfs };
   if (env.JAVA_HOME)
@@ -97,30 +241,27 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
       .join(" ");
   }
   if (!targets.android) return env;
+  // Build the deterministic AAR before invoking `nsh` so `android.libraries`
+  // supplies Java bytecode, JNI libs, and Linux assets natively.
+  prepareAndroidNativeLibrary(env);
+
   const pluginHash = createHash("sha256").update(JSON.stringify(config));
   for (const source of [
-    "scripts/native-plugins.mjs", "native/android/merge_apk.py", "native/android/patch_manifest.py",
-    "native/android/com/superlooi/nsh/SuperLooiApplication.java",
-    "native/android/com/superlooi/nsh/SystemTtsBridge.java", "native/android/com/superlooi/nsh/MiotLoginDialog.java", "native/android/com/superlooi/nsh/LooiBleBridge.java", "native/android/com/superlooi/nsh/CameraMedia.java", "native/android/com/superlooi/nsh/DeviceCameraBridge.java",
-    "native/android/com/superlooi/nsh/ScheduleBridge.java", "native/android/com/superlooi/nsh/ScheduleKeepAliveService.java", "native/android/com/superlooi/nsh/ScheduleAlarmReceiver.java", "native/android/com/superlooi/nsh/CalendarBridge.java",
-    "native/android/com/superlooi/nsh/UpdateApkProvider.java", "native/android/com/superlooi/nsh/AppUpdateBridge.java",
-    "native/linux/sources.lock.json", "scripts/debian-rootfs.py",
-    ...readdirSync(join(app,"native/linux/licenses")).map(name=>`native/linux/licenses/${name}`),
-  ]) pluginHash.update(readFileSync(join(app,source)));
-  const pluginStamp = join(app,".nsh/android-plugin.stamp"), digest = pluginHash.digest("hex");
-  if (!existsSync(pluginStamp) || readFileSync(pluginStamp,"utf8") !== digest) {
-    for (const stamp of [".nsh/android/runtime.stamp", ".nsh/test/android/runtime.stamp"])
-      rmSync(join(app,stamp),{force:true});
-    mkdirSync(dirname(pluginStamp),{recursive:true});
-    writeFileSync(pluginStamp,digest);
+    "scripts/native-plugins.mjs",
+    "native/android/merge_apk.py",
+    "native/android/patch_manifest.py",
+  ]) {
+    pluginHash.update(readFileSync(join(app, source)));
   }
-  const sdk =
-    env.NSH_REAL_ANDROID_SDK ??
-    env.ANDROID_HOME ??
-    env.ANDROID_SDK_ROOT ??
-    join(homedir(), "Library/Android/sdk");
-  if (!existsSync(join(sdk, "build-tools")))
-    throw new Error("Android SDK build-tools directory is missing");
+  const pluginStamp = join(app, ".nsh/android-plugin.stamp"),
+    digest = pluginHash.digest("hex");
+  if (!existsSync(pluginStamp) || readFileSync(pluginStamp, "utf8") !== digest) {
+    for (const stamp of [".nsh/android/runtime.stamp", ".nsh/test/android/runtime.stamp"])
+      rmSync(join(app, stamp), { force: true });
+    mkdirSync(dirname(pluginStamp), { recursive: true });
+    writeFileSync(pluginStamp, digest);
+  }
+  const { sdk, versions } = resolveAndroidSdk(env);
   const overlay = join(app, ".nsh/native-sdk");
   mkdirSync(overlay, { recursive: true });
   const link = (source, target) => {
@@ -153,11 +294,6 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
   ])
     if (existsSync(join(sdk, name))) link(join(sdk, name), join(overlay, name));
   mkdirSync(join(overlay, "build-tools"), { recursive: true });
-  const versions = readdirSync(join(sdk, "build-tools")).filter((version) =>
-    existsSync(join(sdk, "build-tools", version, "apksigner")),
-  );
-  if (!versions.length)
-    throw new Error("Android SDK has no complete build-tools installation");
   for (const old of readdirSync(join(overlay, "build-tools"), {
     withFileTypes: true,
   }).filter((entry) => !versions.includes(entry.name)))
@@ -240,90 +376,49 @@ export function verifyAndroidReleaseSignerReport(
   return fingerprints[0];
 }
 
+/** Verify a packaged release APK with the real Android SDK `apksigner`. */
+export function verifyAndroidReleaseApk(
+  apkPath,
+  env = process.env,
+  expected = ANDROID_RELEASE_SIGNER_SHA256,
+) {
+  const { tools } = resolveAndroidSdk(env);
+  const report = run(
+    join(tools, "apksigner"),
+    ["verify", "--print-certs", apkPath],
+    { env },
+  );
+  return verifyAndroidReleaseSignerReport(report, expected);
+}
+
 export function signAndroid(args) {
   const sdk = process.env.NSH_REAL_ANDROID_SDK;
   if (!sdk) throw new Error("Native plugin requires the original Android SDK");
-  const version = readdirSync(join(sdk, "build-tools"))
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-    .at(-1);
-  const tools = join(sdk, "build-tools", version),
-    target = args.at(-1);
+  const { tools } = resolveAndroidSdk({ NSH_REAL_ANDROID_SDK: sdk });
+  const target = args.at(-1);
   if (args[0] === "sign" && target?.endsWith(".apk") && existsSync(target))
-    applyAndroidPlugin(resolve(target), sdk, tools);
+    patchAndroidManifest(resolve(target), tools);
   const result = spawnSync(join(tools, "apksigner"), args, {
     stdio: "inherit",
   });
-  if (result.status === 0 && args[0] === "sign" && process.env.LOOI_VERIFY_RELEASE_APK === "1") {
-    const report = run(join(tools, "apksigner"), ["verify", "--print-certs", target]);
-    verifyAndroidReleaseSignerReport(report);
-  }
   process.exitCode = result.status ?? 1;
 }
 
-function applyAndroidPlugin(apk, sdk, tools) {
-  const work = mkdtempSync(join(dirname(apk), "looi-plugin-"));
+function patchAndroidManifest(apk, tools) {
+  const work = mkdtempSync(join(dirname(apk), "looi-manifest-"));
   try {
-    const jar = join(sdk, "platforms/android-35/android.jar");
-    const source = join(
-      app,
-      "native/android/com/superlooi/nsh/SuperLooiApplication.java",
-    );
     const badging = run(join(tools, "aapt2"), ["dump", "badging", apk]);
-    const field = (pattern) => {
-      const value = badging.match(pattern)?.[1];
-      if (!value) throw new Error("Unsupported Android package metadata");
-      return value;
-    };
-    const packageId = field(/^package: name='([^']+)'/m);
+    const packageId = badging.match(/^package: name='([^']+)'/m)?.[1];
+    if (!packageId) throw new Error("Unsupported Android package metadata");
     if (!["com.superlooi.app", "com.longbridge.nsh.host"].includes(packageId))
       throw new Error("Native plugin received an unrelated app");
-    const min = field(/^(?:minSdkVersion|sdkVersion):'([^']+)'/m);
-    const classes = join(work, "classes"),
-      dex = join(work, "dex");
-    mkdirSync(classes);
-    mkdirSync(dex);
-    run("javac", [
-      "-source",
-      "8",
-      "-target",
-      "8",
-      "-classpath",
-      jar,
-      "-d",
-      classes,
-      source,
-      join(app, "native/android/com/superlooi/nsh/SystemTtsBridge.java"),
-      join(app, "native/android/com/superlooi/nsh/MiotLoginDialog.java"),
-      join(app, "native/android/com/superlooi/nsh/LooiBleBridge.java"),
-      join(app, "native/android/com/superlooi/nsh/CameraMedia.java"),
-      join(app, "native/android/com/superlooi/nsh/DeviceCameraBridge.java"),
-      join(app, "native/android/com/superlooi/nsh/ScheduleBridge.java"),
-      join(app, "native/android/com/superlooi/nsh/ScheduleKeepAliveService.java"),
-      join(app, "native/android/com/superlooi/nsh/ScheduleAlarmReceiver.java"),
-      join(app, "native/android/com/superlooi/nsh/CalendarBridge.java"),
-      join(app, "native/android/com/superlooi/nsh/UpdateApkProvider.java"),
-      join(app, "native/android/com/superlooi/nsh/AppUpdateBridge.java"),
-    ]);
-    run(join(tools, "d8"), [
-      "--lib",
-      jar,
-      "--min-api",
-      min,
-      "--output",
-      dex,
-      ...readdirSync(join(classes, "com/superlooi/nsh"))
-        .filter((name) => name.endsWith(".class"))
-        .map((name) => join(classes, "com/superlooi/nsh", name)),
-    ]);
     const merged = join(work, "merged.apk");
     // Stream large native debug libraries; never hold an APK in JS memory.
     run("python3", [
       "-B",
       join(app, "native/android/merge_apk.py"),
       apk,
-      join(dex, "classes.dex"),
       merged,
-      config.android.application,
       config.orientation,
     ]);
     run(join(tools, "zipalign"), ["-P", "16", "-f", "4", merged, apk]);

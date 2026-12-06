@@ -1,4 +1,4 @@
-"""Patch Android binary manifest for app plugin Application, extractNativeLibs, and landscape orientation.
+"""Patch Android binary manifest for landscape screenOrientation and dev extractNativeLibs.
 
 No decompile/re-link: resource IDs, icons, permissions, existing components and unknown
 chunks remain intact. All string/attribute indices retain their meaning.
@@ -7,7 +7,6 @@ import struct
 
 NO_INDEX = 0xFFFFFFFF
 ANDROID = "http://schemas.android.com/apk/res/android"
-NAME_ID = 0x01010003
 SCREEN_ORIENTATION_ID = 0x0101001E
 EXTRACT_NATIVE_LIBS_ID = 0x010104EA
 
@@ -45,7 +44,7 @@ def extend_pool(pool, strings, values):
     additions = [value for value in values if value not in strings]
     if not additions:
         return pool
-    header, count, styles = u16(pool, 2), u32(pool, 8), u32(pool, 12)
+    header, count, _styles = u16(pool, 2), u32(pool, 8), u32(pool, 12)
     start, style_start = u32(pool, 20), u32(pool, 24)
     utf8 = bool(u32(pool, 16) & 0x100)
     string_data = bytearray(pool[start:style_start or len(pool)])
@@ -85,7 +84,19 @@ def element_attrs(chunk):
     return start, count, [chunk[start + i * 20:start + (i + 1) * 20] for i in range(count)]
 
 
-def patch(data, application, orientation="landscape"):
+def _application_extract_native_libs_is_true(chunks, strings):
+    for chunk in chunks:
+        if u16(chunk, 0) != 0x102 or strings[u32(chunk, 20)] != "application":
+            continue
+        _, _, attrs = element_attrs(chunk)
+        for attr in attrs:
+            ns = u32(attr, 0)
+            if ns != NO_INDEX and strings[ns] == ANDROID and strings[u32(attr, 4)] == "extractNativeLibs":
+                return attr[15] == 0x12 and u32(attr, 16) != 0
+    return False
+
+
+def patch(data, orientation="landscape"):
     if len(data) < 8 or u16(data, 0) != 3 or u16(data, 2) != 8 or u32(data, 4) != len(data):
         raise ValueError("Invalid Android binary manifest")
     chunks = []
@@ -100,22 +111,20 @@ def patch(data, application, orientation="landscape"):
     strings = parse_strings(chunks[pool_index])
     if orientation != "landscape":
         raise ValueError("Unsupported app orientation")
-    required_strings = [
-        ANDROID,
-        "name",
-        "extractNativeLibs",
-        "screenOrientation",
-        application,
-    ]
+
+    # Release APKs already set android:extractNativeLibs="true" via NSH #3800; only
+    # patch <application> when extractNativeLibs is missing or false (dev APKs for PRoot).
+    patch_extract_native_libs = not _application_extract_native_libs_is_true(chunks, strings)
+    required_strings = [ANDROID, "screenOrientation"]
+    attr_resource_map = [("screenOrientation", SCREEN_ORIENTATION_ID)]
+    if patch_extract_native_libs:
+        required_strings.append("extractNativeLibs")
+        attr_resource_map.append(("extractNativeLibs", EXTRACT_NATIVE_LIBS_ID))
+
     chunks[pool_index] = extend_pool(chunks[pool_index], strings, required_strings)
     indices = {value: strings.index(value) for value in required_strings}
     resource_index = next(i for i, chunk in enumerate(chunks) if u16(chunk, 0) == 0x180)
     resources = list(struct.unpack("<" + "I" * ((len(chunks[resource_index]) - 8) // 4), chunks[resource_index][8:]))
-    attr_resource_map = [
-        ("name", NAME_ID),
-        ("extractNativeLibs", EXTRACT_NATIVE_LIBS_ID),
-        ("screenOrientation", SCREEN_ORIENTATION_ID),
-    ]
     max_attr_index = max(indices[name] for name, _ in attr_resource_map)
     if max_attr_index + 1 > len(resources):
         resources.extend([0] * (max_attr_index + 1 - len(resources)))
@@ -133,21 +142,17 @@ def patch(data, application, orientation="landscape"):
         if found or u16(chunk, 2) != 16 or u16(chunk, 26) != 20:
             raise ValueError("Unsupported application element")
         found = True
+        if not patch_extract_native_libs:
+            continue
         start, count, attrs = element_attrs(chunk)
         specials = [attrs[u16(chunk, position) - 1][:8] if u16(chunk, position) else None for position in (30, 32, 34)]
-        replacement = {
-            indices["name"]: pack_attr(indices[ANDROID], indices["name"], indices[application], 3, indices[application]),
-            indices["extractNativeLibs"]: pack_attr(indices[ANDROID], indices["extractNativeLibs"], NO_INDEX, 0x12, 1),
-        }
-        retained = []
-        for attr in attrs:
-            name = u32(attr, 4)
-            if u32(attr, 0) == indices[ANDROID] and name in replacement:
-                if name == indices["name"] and strings[u32(attr, 16)] != application:
-                    raise ValueError("An existing custom Application cannot be replaced")
-                continue
-            retained.append(attr)
-        attrs = retained + list(replacement.values())
+        extract_attr = pack_attr(indices[ANDROID], indices["extractNativeLibs"], NO_INDEX, 0x12, 0xFFFFFFFF)
+        retained = [
+            attr
+            for attr in attrs
+            if not (u32(attr, 0) == indices[ANDROID] and u32(attr, 4) == indices["extractNativeLibs"])
+        ]
+        attrs = retained + [extract_attr]
         attrs.sort(key=lambda attr: attr_sort_key(attr, resources))
         prefix = bytearray(chunk[:start])
         struct.pack_into("<H", prefix, 28, len(attrs))

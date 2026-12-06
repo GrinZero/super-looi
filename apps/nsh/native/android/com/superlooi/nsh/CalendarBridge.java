@@ -27,8 +27,6 @@ import org.json.JSONObject;
 
 /** App-owned Android bridge for CalendarContract read/write and runtime permission flow. */
 public final class CalendarBridge {
-    static native void registerVm();
-
     private static final String PREFS_NAME = "com.superlooi.nsh.calendar";
     private static final String PREF_PERMISSION_ASKED = "permission_asked";
     private static final int PERMISSION_REQUEST_CODE = 7404;
@@ -55,7 +53,7 @@ public final class CalendarBridge {
     }
 
     public static String permission() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) return "unavailable";
         if (Build.VERSION.SDK_INT < 23) return "granted";
         boolean r = hasRead(app);
@@ -69,19 +67,19 @@ public final class CalendarBridge {
     }
 
     public static String requestPermission() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) return "unavailable";
         String state = permission();
         if ("granted".equals(state) || "unavailable".equals(state) || Build.VERSION.SDK_INT < 23) {
             return state;
         }
-        final Activity owner = SuperLooiApplication.foregroundActivity();
+        final Activity owner = SuperLooiHost.foregroundActivity();
         if (owner == null) return "unavailable";
         if (!permissionPending) {
             permissionCancelled = false;
             permissionPending = true;
             new Handler(Looper.getMainLooper()).post(() -> {
-                if (SuperLooiApplication.foregroundActivity() != owner || owner.isFinishing()) {
+                if (SuperLooiHost.foregroundActivity() != owner || owner.isFinishing()) {
                     permissionPending = false;
                     return;
                 }
@@ -99,7 +97,7 @@ public final class CalendarBridge {
     }
 
     public static boolean openSettings() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) return false;
         Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
         intent.setData(Uri.fromParts("package", app.getPackageName(), null));
@@ -128,7 +126,7 @@ public final class CalendarBridge {
 
         @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
             if (code == PERMISSION_REQUEST_CODE) {
-                SuperLooiApplication app = SuperLooiApplication.appContext();
+                Context app = SuperLooiHost.appContext();
                 permissionCancelled = results.length == 0;
                 if (!permissionCancelled && app != null) {
                     prefs(app).edit().putBoolean(PREF_PERMISSION_ASKED, true).apply();
@@ -142,7 +140,7 @@ public final class CalendarBridge {
     }
 
     private static ContentResolver requireReadResolver() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) throw new IllegalStateException("ERR_SYSTEM_CALENDAR_UNAVAILABLE: Application unavailable");
         if (Build.VERSION.SDK_INT >= 23 && !hasRead(app)) {
             throw new IllegalStateException("ERR_SYSTEM_CALENDAR_PERMISSION_DENIED: READ_CALENDAR permission denied");
@@ -151,7 +149,7 @@ public final class CalendarBridge {
     }
 
     private static ContentResolver requireWriteResolver() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) throw new IllegalStateException("ERR_SYSTEM_CALENDAR_UNAVAILABLE: Application unavailable");
         if (Build.VERSION.SDK_INT >= 23 && !hasWrite(app)) {
             throw new IllegalStateException("ERR_SYSTEM_CALENDAR_PERMISSION_DENIED: WRITE_CALENDAR permission denied");
@@ -182,7 +180,7 @@ public final class CalendarBridge {
                 null,
                 CalendarContract.Calendars.IS_PRIMARY + " DESC")) {
             if (cursor == null) return "[]";
-            SuperLooiApplication app = SuperLooiApplication.appContext();
+            Context app = SuperLooiHost.appContext();
             boolean canWriteHost = app != null && (Build.VERSION.SDK_INT < 23 || hasWrite(app));
             while (cursor.moveToNext()) {
                 JSONObject item = new JSONObject();

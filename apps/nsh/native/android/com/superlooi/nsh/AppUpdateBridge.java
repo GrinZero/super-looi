@@ -18,14 +18,12 @@ import org.json.JSONObject;
 
 /** App-owned Android bridge for version lookup, unknown-sources permission, and APK system installer launch. */
 public final class AppUpdateBridge {
-    static native void registerVm();
-
     private static final String APK_MIME = "application/vnd.android.package-archive";
 
     private AppUpdateBridge() {}
 
     public static String appVersionJson() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) {
             throw new IllegalStateException("ERR_APP_UPDATE_CONTEXT: Application unavailable");
         }
@@ -50,14 +48,14 @@ public final class AppUpdateBridge {
     }
 
     public static String canRequestPackageInstalls() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) return "unavailable";
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return "granted";
         return app.getPackageManager().canRequestPackageInstalls() ? "granted" : "denied";
     }
 
     public static boolean openInstallPermissionSettings() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) return false;
         Intent intent;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -123,7 +121,7 @@ public final class AppUpdateBridge {
     }
 
     public static String installApk(String sourcePath) {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) {
             throw new IllegalStateException("ERR_ANDROID_INSTALL_CONTEXT: Application unavailable");
         }

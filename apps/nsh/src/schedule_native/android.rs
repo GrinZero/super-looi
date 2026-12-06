@@ -4,64 +4,35 @@ use super::{
     QuietHoursSnapshotInput, ScheduleAlarmInput, ScheduleAlarmSyncResult, ScheduleExactAlarmStatus,
     ScheduleKeepAliveState, ScheduleNativeEvent, format_backend_error,
 };
+use crate::android_jni::{self, CachedClass};
 use jni::{
-    JNIEnv, JavaVM,
-    objects::{GlobalRef, JClass, JString, JValue},
+    JNIEnv,
+    objects::{JClass, JString, JValue},
     sys::{jboolean, jdouble},
 };
-use std::{
-    sync::OnceLock,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-static JAVA: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_superlooi_nsh_ScheduleBridge_registerVm(
-    env: JNIEnv<'_>,
-    class: JClass<'_>,
-) {
-    if let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(class)) {
-        let _ = JAVA.set((vm, class));
-    }
-}
-
-fn extract_java_exception(env: &mut JNIEnv<'_>) -> Option<String> {
-    if !env.exception_check().unwrap_or(false) {
-        return None;
-    }
-    let throwable = env.exception_occurred().ok()?;
-    let _ = env.exception_clear();
-    let msg_obj = env
-        .call_method(&throwable, "getMessage", "()Ljava/lang/String;", &[])
-        .ok()?
-        .l()
-        .ok()?;
-    if msg_obj.is_null() {
-        return Some("ERR_SCHEDULE_ANDROID_EXCEPTION".into());
-    }
-    env.get_string(&JString::from(msg_obj))
-        .ok()
-        .map(String::from)
-}
+static SCHEDULE_CLASS: CachedClass = CachedClass::new("com.superlooi.nsh.ScheduleBridge");
 
 fn java<T>(
     stage: &str,
     operation: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
-    let (vm, class) = JAVA.get().ok_or_else(|| {
-        format!(
-            "[stage={stage} code=ERR_SCHEDULE_ANDROID_UNAVAILABLE] Android ScheduleBridge VM not registered"
-        )
-    })?;
+    let vm = android_jni::java_vm()
+        .map_err(|err| format!("[stage={stage} code=ERR_SCHEDULE_ANDROID_UNAVAILABLE] {err}"))?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|err| format!("[stage={stage} code=ERR_SCHEDULE_ANDROID_JNI_ATTACH] {err}"))?;
-    let result = env.with_local_frame(32, |env| operation(env, class.as_obj().into()));
+    let result = env.with_local_frame(32, |env| {
+        let class = SCHEDULE_CLASS.get(env)?;
+        operation(env, class.as_obj().into())
+    });
     match result {
         Ok(value) => Ok(value),
         Err(jni_err) => {
-            let detail = extract_java_exception(&mut env).unwrap_or_else(|| jni_err.to_string());
+            let detail =
+                android_jni::extract_java_exception(&mut env, "ERR_SCHEDULE_ANDROID_EXCEPTION")
+                    .unwrap_or_else(|| jni_err.to_string());
             let _ = env.exception_clear();
             Err(format_backend_error(
                 stage,

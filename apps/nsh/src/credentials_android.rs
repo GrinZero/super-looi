@@ -1,37 +1,18 @@
+use crate::android_jni;
 use jni::{
-    JNIEnv, JavaVM,
+    JNIEnv,
     objects::{JByteArray, JObject, JValue},
 };
-use std::{
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
-    path::Path,
-    sync::{Mutex, OnceLock},
-};
+use std::{io::Write, os::unix::fs::OpenOptionsExt, path::Path, sync::Mutex};
 
 const ALIAS: &str = "com.superlooi.app.credentials.v1";
 
-static VM: OnceLock<JavaVM> = OnceLock::new();
 static VAULT_LOCK: Mutex<()> = Mutex::new(());
-
-/// The app's registered Android Application calls this after loading NSH.
-/// NSH retains its own JNI_OnLoad; no private Android runtime symbols are used.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_superlooi_nsh_SuperLooiApplication_registerVm(
-    env: JNIEnv<'_>,
-    _: jni::objects::JClass<'_>,
-) {
-    if let Ok(vm) = env.get_java_vm() {
-        let _ = VM.set(vm);
-    }
-}
 
 fn with_env<T>(
     operation: impl FnOnce(&mut JNIEnv<'_>) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
-    let vm = VM
-        .get()
-        .ok_or("Android application plugin is not initialized")?;
+    let vm = android_jni::java_vm()?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|_| "Android VM attachment failed")?;

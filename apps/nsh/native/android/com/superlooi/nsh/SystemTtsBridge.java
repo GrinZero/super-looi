@@ -9,8 +9,8 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import java.util.Locale;
 
-import static com.superlooi.nsh.SuperLooiApplication.onSystemTtsDone;
-import static com.superlooi.nsh.SuperLooiApplication.onSystemTtsProgress;
+import static com.superlooi.nsh.SuperLooiHost.onSystemTtsDone;
+import static com.superlooi.nsh.SuperLooiHost.onSystemTtsProgress;
 
 final class SystemTtsBridge {
     private static final Object SYSTEM_TTS_LOCK = new Object();
@@ -23,7 +23,7 @@ final class SystemTtsBridge {
     private static String pendingLang;
     private static long systemTtsGeneration;
     public static String systemTtsSpeak(String utteranceId, String text, String lang) {
-        final SuperLooiApplication app = SuperLooiApplication.appContext();
+        final Context app = SuperLooiHost.appContext();
         if (app == null) {
             return "tts.system:ERR_BRIDGE_UNAVAILABLE:Application context is unavailable";
         }

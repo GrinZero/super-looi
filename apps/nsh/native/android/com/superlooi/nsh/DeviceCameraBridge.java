@@ -128,7 +128,6 @@ public final class DeviceCameraBridge {
         }
     }
 
-    static native void registerVm();
     private static native void foregroundChanged(boolean active);
 
     private static final ConcurrentHashMap<String, WeakReference<DeviceCameraBridge>> sessions =
@@ -186,7 +185,7 @@ public final class DeviceCameraBridge {
     }
 
     public static String permission() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) return "unavailable";
         CameraManager mgr = (CameraManager) app.getSystemService(Context.CAMERA_SERVICE);
         try {
@@ -205,17 +204,17 @@ public final class DeviceCameraBridge {
     }
 
     public static String requestPermission() {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) return "unavailable";
         String state = permission();
         if ("granted".equals(state) || "unavailable".equals(state)) return state;
-        final Activity owner = SuperLooiApplication.foregroundActivity();
+        final Activity owner = SuperLooiHost.foregroundActivity();
         if (owner == null || Build.VERSION.SDK_INT < 23) return "unavailable";
         if (!permissionPending) {
             permissionCancelled = false;
             permissionPending = true;
             new Handler(Looper.getMainLooper()).post(() -> {
-                if (SuperLooiApplication.foregroundActivity() != owner || owner.isFinishing()) {
+                if (SuperLooiHost.foregroundActivity() != owner || owner.isFinishing()) {
                     permissionPending = false;
                     return;
                 }
@@ -245,7 +244,7 @@ public final class DeviceCameraBridge {
 
         @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
             if (code == 7402) {
-                SuperLooiApplication app = SuperLooiApplication.appContext();
+                Context app = SuperLooiHost.appContext();
                 permissionCancelled = results.length == 0;
                 if (!permissionCancelled && app != null) {
                     app.getSharedPreferences("camera-permission", Context.MODE_PRIVATE)
@@ -260,7 +259,7 @@ public final class DeviceCameraBridge {
     }
 
     public static DeviceCameraBridge create(String id, int facing, int maxDimension, int maxFps) {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) {
             throw new IllegalStateException("ERR_DEVICE_CAMERA_UNAVAILABLE: Application context unavailable");
         }
@@ -796,7 +795,7 @@ public final class DeviceCameraBridge {
     }
 
     public static float queryHfovDeg(int facing) {
-        SuperLooiApplication app = SuperLooiApplication.appContext();
+        Context app = SuperLooiHost.appContext();
         if (app == null) return 0f;
         CameraManager mgr = (CameraManager) app.getSystemService(Context.CAMERA_SERVICE);
         if (mgr == null) return 0f;
@@ -962,7 +961,7 @@ public final class DeviceCameraBridge {
     }
 
     private int computeUprightRotationDegrees() {
-        Activity owner = SuperLooiApplication.foregroundActivity();
+        Activity owner = SuperLooiHost.foregroundActivity();
         int displayRotation = owner != null
                 ? owner.getWindowManager().getDefaultDisplay().getRotation()
                 : Surface.ROTATION_90;

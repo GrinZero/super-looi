@@ -3,27 +3,15 @@ use super::{
     CroppedPortraitBytes, DetectedCameraNativeFace, EncodedFrame, FacesOnlyFrame,
     NativeSessionStatus, format_backend_error,
 };
+use crate::android_jni::{self, CachedClass};
 use jni::{
-    JNIEnv, JavaVM,
+    JNIEnv,
     objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JString, JValue},
     sys::jboolean,
 };
-use std::{
-    sync::OnceLock,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-static JAVA: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_superlooi_nsh_DeviceCameraBridge_registerVm(
-    env: JNIEnv<'_>,
-    class: JClass<'_>,
-) {
-    if let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(class)) {
-        let _ = JAVA.set((vm, class));
-    }
-}
+static CAMERA_CLASS: CachedClass = CachedClass::new("com.superlooi.nsh.DeviceCameraBridge");
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_superlooi_nsh_DeviceCameraBridge_foregroundChanged(
@@ -34,40 +22,27 @@ pub extern "system" fn Java_com_superlooi_nsh_DeviceCameraBridge_foregroundChang
     super::handle_platform_foreground_change(active != 0);
 }
 
-fn extract_java_exception(env: &mut JNIEnv<'_>) -> Option<String> {
-    if !env.exception_check().unwrap_or(false) {
-        return None;
-    }
-    let throwable = env.exception_occurred().ok()?;
-    let _ = env.exception_clear();
-    let msg_obj = env
-        .call_method(&throwable, "getMessage", "()Ljava/lang/String;", &[])
-        .ok()?
-        .l()
-        .ok()?;
-    if msg_obj.is_null() {
-        return Some("ERR_DEVICE_CAMERA_ANDROID_EXCEPTION".into());
-    }
-    env.get_string(&JString::from(msg_obj))
-        .ok()
-        .map(|s| s.into())
-}
-
 fn java<T>(
     stage: &str,
     operation: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
-    let (vm, class) = JAVA
-        .get()
-        .ok_or_else(|| format!("[stage={stage} code=ERR_DEVICE_CAMERA_UNAVAILABLE] Android DeviceCameraBridge VM not registered"))?;
+    let vm = android_jni::java_vm()
+        .map_err(|err| format!("[stage={stage} code=ERR_DEVICE_CAMERA_UNAVAILABLE] {err}"))?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|err| format!("[stage={stage} code=ERR_DEVICE_CAMERA_JNI_ATTACH] {err}"))?;
-    let result = env.with_local_frame(32, |env| operation(env, class.as_obj().into()));
+    let result = env.with_local_frame(32, |env| {
+        let class = CAMERA_CLASS.get(env)?;
+        operation(env, class.as_obj().into())
+    });
     match result {
         Ok(value) => Ok(value),
         Err(jni_err) => {
-            let detail = extract_java_exception(&mut env).unwrap_or_else(|| jni_err.to_string());
+            let detail = android_jni::extract_java_exception(
+                &mut env,
+                "ERR_DEVICE_CAMERA_ANDROID_EXCEPTION",
+            )
+            .unwrap_or_else(|| jni_err.to_string());
             let _ = env.exception_clear();
             Err(format_backend_error(
                 stage,

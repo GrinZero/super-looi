@@ -1,29 +1,24 @@
 use super::{ACTIVE, Navigation, Shared};
+use crate::android_jni::{self, CachedClass};
 use jni::{
-    JNIEnv, JavaVM,
-    objects::{GlobalRef, JClass, JString, JValue},
+    JNIEnv,
+    objects::{JClass, JString, JValue},
     sys::{jboolean, jint, jlong},
 };
-use std::sync::OnceLock;
-static JAVA: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_superlooi_nsh_MiotLoginDialog_registerVm(
-    env: JNIEnv<'_>,
-    class: JClass<'_>,
-) {
-    if let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(class)) {
-        let _ = JAVA.set((vm, class));
-    }
-}
+static DIALOG_CLASS: CachedClass = CachedClass::new("com.superlooi.nsh.MiotLoginDialog");
+
 fn with_java<T>(
     operation: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
-    let (vm, class) = JAVA.get().ok_or("miot_browser_unavailable")?;
+    let vm = android_jni::java_vm().map_err(|_| "miot_browser_unavailable".to_string())?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|_| "miot_browser_unavailable")?;
-    let result = env.with_local_frame(16, |env| operation(env, class.as_obj().into()));
+    let result = env.with_local_frame(16, |env| {
+        let class = DIALOG_CLASS.get(env)?;
+        operation(env, class.as_obj().into())
+    });
     if result.is_err() {
         let _ = env.exception_clear();
     }
