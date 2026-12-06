@@ -436,4 +436,52 @@ test("wrapStreamFnWithLangfuse renders full systemPrompt across structured secti
   assert.match(input.systemPrompt, /New context/);
   assert.doesNotMatch(input.systemPrompt, /Old context/);
   assert.deepEqual(input.tools, [{ name: "ping", description: "ping", parameters: { type: "object", properties: {} } }]);
+  assert.equal(attrs(generation)["langfuse.observation.metadata.stopReason"].stringValue, "stop");
+  assert.equal(attrs(generation)["langfuse.observation.metadata.toolCallsCount"].intValue, 0);
+});
+
+test("wrapStreamFnWithLangfuse records stopReason for toolUse, length, and stream-end fallback", async () => {
+  const { tracer, spans, attrs } = fixture();
+  const model = {
+    id: "stop-reason-model",
+    api: "openai-completions",
+    provider: "openai",
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  } as any;
+  const runCase = async (
+    stopReason: "toolUse" | "length",
+    content: any[],
+    emitDoneEvent: boolean,
+  ) => {
+    const msg = {
+      role: "assistant",
+      content,
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: { input: 3, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 7, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason,
+      timestamp: Date.now(),
+    } as any;
+    const stream = createAssistantMessageEventStream();
+    if (emitDoneEvent) stream.push({ type: "done", reason: stopReason === "toolUse" ? "toolUse" : "length", message: msg });
+    stream.end(msg);
+    const wrapped = wrapStreamFnWithLangfuse(() => stream, {
+      tracer,
+      getTraceContext: () => ({ traceId: "e".repeat(32), parentSpanId: "f".repeat(16), traceName: "agent.run", sessionId: stopReason }),
+    });
+    const res = await wrapped(model, { messages: [] } as any);
+    await res.result();
+  };
+
+  await runCase("toolUse", [{ type: "toolCall", id: "tc_1", name: "ping", arguments: {} }], true);
+  await runCase("length", [{ type: "text", text: "cut" }], false);
+  await tracer.shutdown();
+
+  const chatSpans = spans().filter((span: any) => span.name === "llm.chat");
+  assert.equal(chatSpans.length, 2);
+  assert.equal(attrs(chatSpans[0])["langfuse.observation.metadata.stopReason"].stringValue, "toolUse");
+  assert.equal(attrs(chatSpans[0])["langfuse.observation.metadata.toolCallsCount"].intValue, 1);
+  assert.equal(attrs(chatSpans[1])["langfuse.observation.metadata.stopReason"].stringValue, "length");
+  assert.equal(attrs(chatSpans[1])["langfuse.observation.metadata.toolCallsCount"].intValue, 0);
 });

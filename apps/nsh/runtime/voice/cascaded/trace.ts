@@ -128,11 +128,23 @@ export function cascadedLlmGenerationAttributes(
   firstDeltaMs?: number,
 ) {
   const usage = message.usage;
+  const toolCallsCount = Array.isArray(message.content)
+    ? message.content.filter((block) => block?.type === "toolCall").length
+    : 0;
+  const usageReported =
+    (usage.input ?? 0) > 0 ||
+    (usage.output ?? 0) > 0 ||
+    (usage.cacheRead ?? 0) > 0 ||
+    (usage.cacheWrite ?? 0) > 0 ||
+    (usage.totalTokens ?? 0) > 0;
   const priced =
     usage.cost.totalFromProvider === true ||
     [model.cost.input, model.cost.output, model.cost.cacheRead, model.cost.cacheWrite].some((v) => v > 0);
   return {
     "langfuse.observation.output": message.content,
+    ...(message.stopReason ? { "langfuse.observation.metadata.stopReason": message.stopReason } : {}),
+    "langfuse.observation.metadata.toolCallsCount": toolCallsCount,
+    "langfuse.observation.metadata.usage_reported": usageReported,
     ...(message.stopReason === "aborted" ? { "langfuse.observation.metadata.cancelled": true } : {}),
     ...(firstDeltaMs !== undefined ? { "langfuse.observation.completion_start_time": firstDeltaMs } : {}),
     "langfuse.observation.usage_details": {

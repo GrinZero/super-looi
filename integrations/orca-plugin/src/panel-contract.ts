@@ -9,6 +9,7 @@ import type {
   MobileOverviewSnapshot,
   MobileTaskDetail,
   MobileTasksPage,
+  MobileTaskTraceExport,
   MobileWorkspaceChunkResult,
   MobileWorkspaceListResult,
   MobileWorkspaceReadResult,
@@ -100,6 +101,10 @@ declare module "orca" {
     "mobile.tasks.get": {
       input: { taskId: string };
       output: MobileTaskDetail;
+    };
+    "mobile.tasks.exportTrace": {
+      input: { taskId: string };
+      output: MobileTaskTraceExport;
     };
     "mobile.tasks.cancel": {
       input: { taskId: string };

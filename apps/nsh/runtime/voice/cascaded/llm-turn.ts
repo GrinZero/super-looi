@@ -58,6 +58,7 @@ export interface CascadedLlmTurnResult {
   readonly toolCallsExecuted: number;
   readonly providerId: string;
   readonly modelId: string;
+  readonly stopReason?: PiAssistantMessage["stopReason"];
 }
 
 const abortedLlmError = (cause?: unknown) =>
@@ -387,6 +388,7 @@ export async function runCascadedLlmTurn(
 
   let fullText = "";
   let toolCallsExecuted = 0;
+  let lastStopReason: PiAssistantMessage["stopReason"] | undefined;
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     if (options.signal.aborted) throw abortedLlmError();
@@ -437,24 +439,26 @@ export async function runCascadedLlmTurn(
         finalMessage = await eventStream.result();
       }
     } catch (error) {
-      const failure = isAbortError(error, options.signal) ? abortedLlmError(error) : wrapStreamFailure(error, streamErrorMessage, lastHttpStatus, redact);
-      llmSpan?.end({ "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": failure.message });
+      const aborted = isAbortError(error, options.signal);
+      const failure = aborted ? abortedLlmError(error) : wrapStreamFailure(error, streamErrorMessage, lastHttpStatus, redact);
+      llmSpan?.end({ "langfuse.observation.metadata.stopReason": aborted ? "aborted" : "error", ...(aborted ? { "langfuse.observation.metadata.cancelled": true } : {}), "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": failure.message });
       throw failure;
     }
 
     if (streamErrorMessage || finalMessage?.stopReason === "error") {
       const failure = wrapStreamFailure(undefined, streamErrorMessage ?? finalMessage, lastHttpStatus, redact);
-      llmSpan?.end({ "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": failure.message });
+      llmSpan?.end({ "langfuse.observation.metadata.stopReason": "error", "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": failure.message });
       throw failure;
     }
     if (finalMessage?.stopReason === "aborted" || options.signal.aborted) {
-      llmSpan?.end({ "langfuse.observation.metadata.cancelled": true });
+      llmSpan?.end({ "langfuse.observation.metadata.stopReason": "aborted", "langfuse.observation.metadata.cancelled": true });
       throw abortedLlmError();
     }
     if (!finalMessage) {
       llmSpan?.end({ "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": "LLM stream ended without a final message" });
       throw new CascadedStageError("llm.stream", "LLM stream ended without a final message", { code: "ERR_LLM_EMPTY_STREAM" });
     }
+    lastStopReason = finalMessage.stopReason;
     llmSpan?.end(cascadedLlmGenerationAttributes(model, finalMessage, firstDeltaMs));
 
     messages.push(finalMessage);
@@ -481,5 +485,6 @@ export async function runCascadedLlmTurn(
     toolCallsExecuted,
     providerId: model.provider,
     modelId: model.id,
+    ...(lastStopReason ? { stopReason: lastStopReason } : {}),
   };
 }

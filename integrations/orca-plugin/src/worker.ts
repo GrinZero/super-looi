@@ -14,6 +14,7 @@ import {
   type MobileOverviewSnapshot,
   type MobileTaskDetail,
   type MobileTasksPage,
+  type MobileTaskTraceExport,
   type MobileWorkspaceChunkResult,
   type MobileWorkspaceListResult,
   type MobileWorkspaceReadResult,
@@ -354,6 +355,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   );
   registerRpc("mobile.tasks.get", (input) =>
     callMobile<MobileTaskDetail>("mobile.tasks.get", { taskId: input.taskId }),
+  );
+  registerRpc("mobile.tasks.exportTrace", (input) =>
+    callMobile<MobileTaskTraceExport>("mobile.tasks.exportTrace", { taskId: input.taskId }),
   );
   registerRpc("mobile.tasks.cancel", (input) =>
     callMobile<MobileCancelTaskResult>("mobile.tasks.cancel", { taskId: input.taskId }),
