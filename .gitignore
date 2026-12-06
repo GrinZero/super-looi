@@ -35,3 +35,6 @@ data/
 
 # Rust compatibility host
 /packages/nsh-node-compat/rust/target/
+
+# Generated offline architecture source snapshot (regenerate via `node docs/arch/build-sources.mjs`)
+docs/arch/sources.js

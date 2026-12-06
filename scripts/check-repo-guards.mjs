@@ -136,7 +136,14 @@ function checkDocLinks(errors) {
 
 function checkToolchainHygiene(errors) {
   const tracked = new Set(gitFiles());
-  for (const forbidden of ["package-lock.json", "yarn.lock", "bun.lock", "bun.lockb", ".env"]) {
+  for (const forbidden of [
+    "package-lock.json",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    ".env",
+    "docs/arch/sources.js",
+  ]) {
     if (tracked.has(forbidden)) {
       errors.push(`[toolchain-hygiene] Forbidden tracked file in repo: ${forbidden}`);
     }

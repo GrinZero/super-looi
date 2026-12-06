@@ -312,8 +312,12 @@
       document.querySelectorAll("#file-tabs button").forEach((button) => button.setAttribute("aria-selected", String(Number(button.dataset.file) === index)));
       try {
         let source;
-        if (location.protocol === "file:") source = snapshot.sources[file.path];
-        else {
+        if (location.protocol === "file:") {
+          if (!snapshot?.sources) {
+            throw new Error("未检测到本地源码快照。请先在仓库根目录运行 node docs/arch/build-sources.mjs，或启动 HTTP 预览服务。");
+          }
+          source = snapshot.sources[file.path];
+        } else {
           const response = await fetch(`../../${file.path}`, { cache: "no-store" });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           source = await response.text();
@@ -328,7 +332,7 @@
         $("announcement").textContent = `已显示 ${file.path}，共 ${lines.length} 行。`;
       } catch (error) {
         if (request !== state.request) return;
-        $("source-code").textContent = `源码读取失败：${error.message}\n请从仓库根目录启动 HTTP 服务，或直接打开 index.html 读取随页快照。`;
+        $("source-code").textContent = `源码读取失败：${error.message}\n请从仓库根目录启动 HTTP 服务，或运行 node docs/arch/build-sources.mjs 生成本地快照后再通过 file:// 打开。`;
         $("source-meta").textContent = "读取失败";
       }
     }
