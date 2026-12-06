@@ -19,7 +19,10 @@ export async function handleEvent(
   ) {
     return false;
   }
-  if ("turnId" in normalized && normalized.turnId) {
+  if (responseId && responseId !== this.responseId && !this.discardOutput) {
+    this.turnId = "";
+  }
+  if (!this.discardOutput && "turnId" in normalized && normalized.turnId !== undefined) {
     this.turnId = normalized.turnId;
   }
 
@@ -29,8 +32,11 @@ export async function handleEvent(
       return false;
     }
     if (normalized.kind === "audio_started" || normalized.kind === "audio_delta") {
-      if (responseId && this.turnId) {
-        this.flushStoppedPlayback(responseId, this.turnId);
+      if (responseId) {
+        this.flushStoppedPlayback(
+          responseId,
+          normalized.turnId !== undefined ? normalized.turnId : this.turnId,
+        );
         this.finishResponseCancellation(responseId);
       }
       return false;
@@ -70,7 +76,7 @@ export async function handleEvent(
     this.serverResponseDone = false;
     if (responseId) this.toolCallResponseIds.delete(responseId);
     if (normalized.text) {
-      this.transcript = normalized.text.slice(-4096);
+      this.transcript = normalized.text;
       this.transcriptTurnOpen = false;
       this.transcriptResponseId = responseId;
       this.publish({ transcript: this.transcript });
@@ -83,7 +89,7 @@ export async function handleEvent(
       ) {
         this.flushStoppedPlayback(
           responseId || this.responseId,
-          normalized.turnId || this.turnId,
+          normalized.turnId !== undefined ? normalized.turnId : this.turnId,
         );
         this.audioPipeline.clearOutput(this.options.audio);
         this.options.onAudioLevel?.(0);
@@ -309,7 +315,8 @@ export async function handleEvent(
     ) {
       this.enterSpeaking(responseId);
     }
-    const activeTurnId = normalized.turnId ?? this.turnId;
+    const activeTurnId =
+      normalized.turnId !== undefined ? normalized.turnId : this.turnId;
     const result = normalized.pcmBytes
       ? this.audioPipeline.appendOutputPcm(
           normalized.pcmBytes,
@@ -341,7 +348,7 @@ export async function handleEvent(
     this.outputStreamDone = true;
     this.audioDoneTurn = {
       responseId: responseId || this.responseId,
-      turnId: normalized.turnId || this.turnId,
+      turnId: normalized.turnId !== undefined ? normalized.turnId : this.turnId,
     };
     if (
       this.phase !== "speaking" &&
@@ -377,7 +384,7 @@ export async function handleEvent(
     }
     this.flushStoppedPlayback(
       responseId || this.responseId,
-      normalized.turnId || this.turnId,
+      normalized.turnId !== undefined ? normalized.turnId : this.turnId,
     );
     this.audioPipeline.clearOutput(this.options.audio);
     this.options.onAudioLevel?.(0);

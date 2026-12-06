@@ -211,6 +211,7 @@ export function resolveStagePresentation(input: {
   readonly phase: WerewolfPhase;
   readonly sheriffSubphase: WerewolfSheriffSubphase | null;
   readonly surfaceMode: WerewolfSurfaceMode;
+  readonly dealingCurrentSeat?: number | null;
 }): PluginStagePresentation | null {
   const { phase, sheriffSubphase, surfaceMode } = input;
   switch (phase) {
@@ -230,7 +231,10 @@ export function resolveStagePresentation(input: {
     case "dealing":
       return {
         active: true,
-        facePosture: { kind: "split_left", widthRatio: 0.34 },
+        facePosture:
+          input.dealingCurrentSeat === null
+            ? { kind: "split_left", widthRatio: 0.34 }
+            : { kind: "floating_top", scale: 0.18, chrome: "frameless" },
         drawerDetent: "closed",
         capsulePlacement: "top_bar",
         allowUserSwipeCollapse: false,

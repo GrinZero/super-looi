@@ -235,7 +235,7 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
         ) {
           speechTriggered = true;
           if (this.options.protocol.providerId === "doubao") {
-            this.transcript = notice.spokenText.slice(-4096);
+            this.transcript = notice.spokenText;
             this.transcriptTurnOpen = false;
             this.transcriptResponseId = "";
             this.publish({ transcript: this.transcript });

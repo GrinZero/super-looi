@@ -117,10 +117,10 @@ export class VoiceAudioPipeline {
       return "overflow";
     }
     const completedChunk =
-      chunk?.responseId && chunk?.turnId && chunk?.chunkId
+      chunk?.responseId && chunk?.chunkId
         ? {
             responseId: chunk.responseId,
-            turnId: chunk.turnId,
+            turnId: chunk.turnId ?? "",
             chunkId: chunk.chunkId,
           }
         : undefined;
@@ -182,8 +182,8 @@ export class VoiceAudioPipeline {
         const key = `${frame.itemId}:${frame.contentIndex ?? 0}`;
         this.playedByItem.set(key, (this.playedByItem.get(key) ?? 0) + amount);
       }
-      if (frame.responseId && frame.turnId && frame.chunkId) {
-        const chunkKey = `${frame.responseId}:${frame.turnId}:${frame.chunkId}`;
+      if (frame.responseId && frame.chunkId) {
+        const chunkKey = `${frame.responseId}:${frame.turnId ?? ""}:${frame.chunkId}`;
         this.playedByChunk.set(chunkKey, (this.playedByChunk.get(chunkKey) ?? 0) + amount);
       }
       frame.durationMs -= amount;
@@ -207,20 +207,21 @@ export class VoiceAudioPipeline {
 
   private activeHeadProgress(): StoppedAudioProgress | undefined {
     const head = this.playback[0] ?? this.outputFrames[0];
-    if (!head?.responseId || !head?.turnId) {
+    if (!head?.responseId) {
       return undefined;
     }
+    const turnId = head.turnId ?? "";
     const playedMs = head.chunkId
       ? Math.max(
           0,
           Math.round(
-            this.playedByChunk.get(`${head.responseId}:${head.turnId}:${head.chunkId}`) ?? 0,
+            this.playedByChunk.get(`${head.responseId}:${turnId}:${head.chunkId}`) ?? 0,
           ),
         )
       : 0;
     return {
       responseId: head.responseId,
-      turnId: head.turnId,
+      turnId,
       playedMs,
     };
   }

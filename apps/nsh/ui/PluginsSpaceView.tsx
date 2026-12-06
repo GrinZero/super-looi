@@ -278,197 +278,197 @@ export function PluginsSpaceView(props: {
   };
 
   return (
-    <If
-      when={Boolean(props.store.inspectedPluginId())}
-      else={
-        <View class="flex-1 min-h-0 gap-2.5 bg-background">
-          {/* Search bar + Recessed category filter bar */}
+    <>
+      {/* Keep the catalog mounted so its scroll positions survive opening details. */}
+      <View
+        class="flex-1 flex-col min-h-0 gap-2.5 bg-background"
+        style={{ display: props.store.inspectedPluginId() ? "none" : "flex" }}
+      >
+        {/* Search bar + Recessed category filter bar */}
+        <View
+          class={wide() ? "flex-row items-center gap-2.5 shrink-0 pt-2.5" : "gap-2.5 shrink-0"}
+          style={wide() ? { paddingLeft: 14 } : undefined}
+        >
           <View
-            class={wide() ? "flex-row items-center gap-2.5 shrink-0 pt-2.5" : "gap-2.5 shrink-0"}
-            style={wide() ? { paddingLeft: 14 } : undefined}
-          >
-            <View
-              class={
-                wide()
-                  ? "w-52 shrink-0 min-h-11 rounded-xl border border-input bg-card px-3 flex-row items-center gap-2"
-                  : "min-h-11 rounded-xl border border-input bg-card px-3 flex-row items-center gap-2"
-              }
-            >
-              <PluginVectorIcon name="search" tone="muted" size={16} />
-              <Input
-                testID="plugin-search"
-                accessibilityLabel={t("pluginSearchPlaceholder")}
-                value={searchQuery()}
-                onChange={(e) => searchQuery.set(e.value)}
-                placeholder={t("pluginSearchPlaceholder")}
-                autoCorrect={false}
-                autoCapitalize="none"
-                maxLength={256}
-                class="flex-1 min-w-0 min-h-11 text-foreground text-sm"
-              />
-              <If when={Boolean(searchQuery().trim())}>
-                <Button
-                  testID="plugin-search-clear"
-                  hitSlop={6}
-                  onPress={() => searchQuery.set("")}
-                  class="h-8 px-2.5 rounded-lg bg-muted items-center justify-center shrink-0 hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <Text class="text-muted-foreground text-xs font-medium">{t("pluginClearSearch")}</Text>
-                </Button>
-              </If>
-            </View>
-
-            <Scroll
-              horizontal={true}
-              scrollbar={false}
-              class={wide() ? "flex-1 min-w-0" : "shrink-0"}
-              contentClass="flex-row items-center"
-              contentStyle={wide() ? { paddingRight: rightPadding() + 14 } : undefined}
-            >
-              <View class="rounded-xl border border-border bg-muted p-1 flex-row items-center gap-0.5">
-                <Button
-                  testID="plugin-category-all"
-                  selected={selectedCategory() === "all"}
-                  hitSlop={4}
-                  onPress={() => selectedCategory.set("all")}
-                  class={
-                    selectedCategory() === "all"
-                      ? "min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                      : "min-h-9 px-3 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                  }
-                >
-                  <Text
-                    class={
-                      selectedCategory() === "all"
-                        ? "text-foreground text-xs font-semibold"
-                        : "text-muted-foreground text-xs font-medium"
-                    }
-                    style={{ numberOfLines: 1 }}
-                  >
-                    {t("pluginCategoryAll")}
-                  </Text>
-                </Button>
-
-                <Each of={PLUGIN_CATEGORIES} key={(cat) => cat}>
-                  {(cat) => (
-                    <Button
-                      testID={`plugin-category-${cat()}`}
-                      selected={selectedCategory() === cat()}
-                      hitSlop={4}
-                      onPress={() => selectedCategory.set(cat())}
-                      class={
-                        selectedCategory() === cat()
-                          ? "min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                          : "min-h-9 px-3 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                      }
-                    >
-                      <Text
-                        class={
-                          selectedCategory() === cat()
-                            ? "text-foreground text-xs font-semibold"
-                            : "text-muted-foreground text-xs font-medium"
-                        }
-                        style={{ numberOfLines: 1 }}
-                      >
-                        {categoryLabel(cat())}
-                      </Text>
-                    </Button>
-                  )}
-                </Each>
-              </View>
-            </Scroll>
-          </View>
-
-          {/* Plugin cards grid */}
-          <Scroll
-            class="flex-1 min-h-0"
-            contentClass="gap-3"
-            contentStyle={
+            class={
               wide()
-                ? {
-                    paddingLeft: 14,
-                    paddingRight: rightPadding() + 14,
-                    paddingBottom: Math.max(12, insets().bottom),
-                  }
-                : { paddingBottom: 8 }
+                ? "w-52 shrink-0 min-h-11 rounded-xl border border-input bg-card px-3 flex-row items-center gap-2"
+                : "min-h-11 rounded-xl border border-input bg-card px-3 flex-row items-center gap-2"
             }
           >
-            <If when={props.store.hostUpgradeRequiredPluginCount() > 0}>
-              <PluginsHostUpgradeNotice
-                count={() => props.store.hostUpgradeRequiredPluginCount()}
-                onGoToAppUpdate={() => props.store.openAppUpdateFromPlugins()}
-              />
+            <PluginVectorIcon name="search" tone="muted" size={16} />
+            <Input
+              testID="plugin-search"
+              accessibilityLabel={t("pluginSearchPlaceholder")}
+              value={searchQuery()}
+              onChange={(e) => searchQuery.set(e.value)}
+              placeholder={t("pluginSearchPlaceholder")}
+              autoCorrect={false}
+              autoCapitalize="none"
+              maxLength={256}
+              class="flex-1 min-w-0 min-h-11 text-foreground text-sm"
+            />
+            <If when={Boolean(searchQuery().trim())}>
+              <Button
+                testID="plugin-search-clear"
+                hitSlop={6}
+                onPress={() => searchQuery.set("")}
+                class="h-8 px-2.5 rounded-lg bg-muted items-center justify-center shrink-0 hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Text class="text-muted-foreground text-xs font-medium">{t("pluginClearSearch")}</Text>
+              </Button>
             </If>
-            <If
-              when={filteredPlugins().length > 0}
-              else={
-                <View class="rounded-2xl border border-border bg-card p-6 items-center justify-center gap-2">
-                  <Text class="text-muted-foreground text-sm">{t("pluginNoMatch")}</Text>
-                </View>
-              }
-            >
-              <View
-                testID="plugin-catalog-grid"
+          </View>
+
+          <Scroll
+            horizontal={true}
+            scrollbar={false}
+            class={wide() ? "flex-1 min-w-0" : "shrink-0"}
+            contentClass="flex-row items-center"
+            contentStyle={wide() ? { paddingRight: rightPadding() + 14 } : undefined}
+          >
+            <View class="rounded-xl border border-border bg-muted p-1 flex-row items-center gap-0.5">
+              <Button
+                testID="plugin-category-all"
+                selected={selectedCategory() === "all"}
+                hitSlop={4}
+                onPress={() => selectedCategory.set("all")}
                 class={
-                  windowSize().width >= 960
-                    ? "grid grid-cols-3 gap-3 items-stretch"
-                    : wide()
-                      ? "grid grid-cols-2 gap-3 items-stretch"
-                      : "flex-col gap-3"
+                  selectedCategory() === "all"
+                    ? "min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                    : "min-h-9 px-3 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                 }
               >
-                <Each of={filteredPlugins()} key={(item) => item.id}>
-                  {(item) => (
-                    <Button
-                      testID={`plugin-${item().id}`}
-                      accessibilityLabel={`${localizedPluginName(item(), locale())} · ${cardStatusText(item())}`}
-                      onPress={() => props.store.setInspectedPluginId(item().id)}
-                      class="min-w-0 rounded-2xl border border-border bg-card p-3.5 gap-2.5 items-stretch justify-between hover:bg-muted active:bg-accent transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                <Text
+                  class={
+                    selectedCategory() === "all"
+                      ? "text-foreground text-xs font-semibold"
+                      : "text-muted-foreground text-xs font-medium"
+                  }
+                  style={{ numberOfLines: 1 }}
+                >
+                  {t("pluginCategoryAll")}
+                </Text>
+              </Button>
+
+              <Each of={PLUGIN_CATEGORIES} key={(cat) => cat}>
+                {(cat) => (
+                  <Button
+                    testID={`plugin-category-${cat()}`}
+                    selected={selectedCategory() === cat()}
+                    hitSlop={4}
+                    onPress={() => selectedCategory.set(cat())}
+                    class={
+                      selectedCategory() === cat()
+                        ? "min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                        : "min-h-9 px-3 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                    }
+                  >
+                    <Text
+                      class={
+                        selectedCategory() === cat()
+                          ? "text-foreground text-xs font-semibold"
+                          : "text-muted-foreground text-xs font-medium"
+                      }
+                      style={{ numberOfLines: 1 }}
                     >
-                      <View class="gap-2 min-w-0">
-                        <View class="flex-row items-center justify-between gap-2">
-                          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                            <PluginLogo plugin={item()} size={36} />
-                            <View class="flex-1 min-w-0 gap-0.5">
-                              <Text class="text-foreground text-sm font-bold" style={{ numberOfLines: 1 }}>
-                                {localizedPluginName(item(), locale())}
-                              </Text>
-                              <PluginCardUpdateMeta plugin={item()} />
-                            </View>
-                          </View>
-                          <View class="shrink-0">
-                            <PluginVectorIcon name="chevron_right" tone="muted" size={15} />
-                          </View>
-                        </View>
-
-                        <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 2 }}>
-                          {localizedPluginSummary(item(), locale())}
-                        </Text>
-                      </View>
-
-                      <View class="flex-row items-center justify-between gap-2 pt-0.5">
-                        <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
-                          <View class={cardStatusDotClass(item())} />
-                          <Text class="flex-1 min-w-0 text-muted-foreground text-xs font-medium" style={{ numberOfLines: 1 }}>
-                            {cardStatusText(item())}
-                          </Text>
-                        </View>
-                        <Text class="text-muted-foreground text-xs shrink-0" style={{ numberOfLines: 1 }}>
-                          {categoryLabel(item().category)}
-                        </Text>
-                      </View>
-                    </Button>
-                  )}
-                </Each>
-              </View>
-            </If>
+                      {categoryLabel(cat())}
+                    </Text>
+                  </Button>
+                )}
+              </Each>
+            </View>
           </Scroll>
         </View>
-      }
-    >
+
+        {/* Plugin cards grid */}
+        <Scroll
+          class="flex-1 min-h-0"
+          contentClass="gap-3"
+          contentStyle={
+            wide()
+              ? {
+                  paddingLeft: 14,
+                  paddingRight: rightPadding() + 14,
+                  paddingBottom: Math.max(12, insets().bottom),
+                }
+              : { paddingBottom: 8 }
+          }
+        >
+          <If when={props.store.hostUpgradeRequiredPluginCount() > 0}>
+            <PluginsHostUpgradeNotice
+              count={() => props.store.hostUpgradeRequiredPluginCount()}
+              onGoToAppUpdate={() => props.store.openAppUpdateFromPlugins()}
+            />
+          </If>
+          <If
+            when={filteredPlugins().length > 0}
+            else={
+              <View class="rounded-2xl border border-border bg-card p-6 items-center justify-center gap-2">
+                <Text class="text-muted-foreground text-sm">{t("pluginNoMatch")}</Text>
+              </View>
+            }
+          >
+            <View
+              testID="plugin-catalog-grid"
+              class={
+                windowSize().width >= 960
+                  ? "grid grid-cols-3 gap-3 items-stretch"
+                  : wide()
+                    ? "grid grid-cols-2 gap-3 items-stretch"
+                    : "flex-col gap-3"
+              }
+            >
+              <Each of={filteredPlugins()} key={(item) => item.id}>
+                {(item) => (
+                  <Button
+                    testID={`plugin-${item().id}`}
+                    accessibilityLabel={`${localizedPluginName(item(), locale())} · ${cardStatusText(item())}`}
+                    onPress={() => props.store.setInspectedPluginId(item().id)}
+                    class="min-w-0 rounded-2xl border border-border bg-card p-3.5 gap-2.5 items-stretch justify-between hover:bg-muted active:bg-accent transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                  >
+                    <View class="gap-2 min-w-0">
+                      <View class="flex-row items-center justify-between gap-2">
+                        <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+                          <PluginLogo plugin={item()} size={36} />
+                          <View class="flex-1 min-w-0 gap-0.5">
+                            <Text class="text-foreground text-sm font-bold" style={{ numberOfLines: 1 }}>
+                              {localizedPluginName(item(), locale())}
+                            </Text>
+                            <PluginCardUpdateMeta plugin={item()} />
+                          </View>
+                        </View>
+                        <View class="shrink-0">
+                          <PluginVectorIcon name="chevron_right" tone="muted" size={15} />
+                        </View>
+                      </View>
+
+                      <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 2 }}>
+                        {localizedPluginSummary(item(), locale())}
+                      </Text>
+                    </View>
+
+                    <View class="flex-row items-center justify-between gap-2 pt-0.5">
+                      <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+                        <View class={cardStatusDotClass(item())} />
+                        <Text class="flex-1 min-w-0 text-muted-foreground text-xs font-medium" style={{ numberOfLines: 1 }}>
+                          {cardStatusText(item())}
+                        </Text>
+                      </View>
+                      <Text class="text-muted-foreground text-xs shrink-0" style={{ numberOfLines: 1 }}>
+                        {categoryLabel(item().category)}
+                      </Text>
+                    </View>
+                  </Button>
+                )}
+              </Each>
+            </View>
+          </If>
+        </Scroll>
+      </View>
       <Each of={inspectedIds()} key={(item) => item.id + "/" + item.revision}>
         {(item) => <PluginDetailPane pluginId={item().id} store={props.store} rightInset={props.rightInset} />}
       </Each>
-    </If>
+    </>
   );
 }

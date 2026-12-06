@@ -18,11 +18,11 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       this.transcriptResponseId = responseId;
     }
     this.transcript = normalized.snapshot
-      ? normalized.delta.slice(-4096)
-      : (this.transcript + normalized.delta).slice(-4096);
+      ? normalized.delta
+      : this.transcript + normalized.delta;
     this.publish({ transcript: this.transcript });
   } else if (normalized.kind === "text_done") {
-    this.transcript = String(normalized.text ?? this.transcript).slice(-4096);
+    this.transcript = String(normalized.text ?? this.transcript);
     this.transcriptTurnOpen = false;
     this.transcriptResponseId = responseId;
     this.publish({ transcript: this.transcript });

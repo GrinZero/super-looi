@@ -193,8 +193,9 @@ impl Api {
             (self.set_format)(builder, 1); // AAUDIO_FORMAT_PCM_I16
             if input {
                 if let Some(set) = self.set_input_preset {
-                    // VOICE_COMMUNICATION may enable OEM effects; VOICE_RECOGNITION requests a calibrated speech input.
-                    set(builder, if system { 7 } else { 6 });
+                    // VOICE_RECOGNITION can return silent PCM on Flyme. Use GENERIC for
+                    // app-side processing, and VOICE_COMMUNICATION for Android's system AEC.
+                    set(builder, if system { 7 } else { 1 });
                 }
                 if system && let Some(set) = self.set_session_id {
                     set(builder, 0); // AAUDIO_SESSION_ID_ALLOCATE

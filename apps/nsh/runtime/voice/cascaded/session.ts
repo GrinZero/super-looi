@@ -135,7 +135,7 @@ export class CascadedVoiceSession implements VoiceSession {
       nextTurnIds: (prefix) => ({ turnId: `turn_${++this.turnSeq}`, responseId: `resp_${prefix}_${this.turnSeq}` }),
       setPhaseSpeaking: () => { if (this.phase !== "speaking") { this.phase = "speaking"; this.publish({ phase: "speaking" }); } },
       publish: (patch) => this.publish(patch), setTranscript: (text) => { this.transcript = text; },
-      appendTranscriptDelta: (delta) => (this.transcript = (this.transcript + delta).slice(-4096)),
+      appendTranscriptDelta: (delta) => (this.transcript += delta),
       onToolStart: () => { this.toolsRunning++; }, onToolEnd: () => { this.toolsRunning = Math.max(0, this.toolsRunning - 1); },
       onInterruptOverflow: () => { this.interrupt("manual"); this.publish({ error: "@looi:runtimePlaybackStoppedBecauseTheReplyWasTooLong" }); },
       onGuardSkipped: (reply) => {
@@ -467,7 +467,7 @@ export class CascadedVoiceSession implements VoiceSession {
     if (options.flushTruncation) {
       const summary = turn.ledger.resolveTruncation(this.audioPipeline.stopProgress(this.options.audio.status().queuedPlaybackMs));
       if (summary.wasTruncated || summary.heardText) {
-        this.transcript = summary.heardText.slice(-4096); this.publish({ transcript: this.transcript });
+        this.transcript = summary.heardText; this.publish({ transcript: this.transcript });
         if (!turn.notice) {
           this.truncatedTurnNote = formatTruncatedTurnNote(summary);
           if (turn.userText && this.purpose === "conversation") this.appendHistory(turn.userText, summary.heardText);

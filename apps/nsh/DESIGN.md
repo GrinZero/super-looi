@@ -39,7 +39,7 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 ### 3.2 外围三区轻量胶囊
 - **左上（状态呼吸区）**：状态圆点（LIVE 通话中为 `verified`，其余为 `eye-core`）+ `12pt` 状态短语（`陪伴待机` / `实时聆听中` / `Agent 思考中` / `LOOI 说话中`）。
 - **右上（主控胶囊组）**：轻量声波圆形胶囊（`testID="voice-toggle"`，通过四柱声波纹、连接三点与播放中断方标及语义色表达实时通话状态，不叠加冗长文字）、`对话`（展开顶栏下方内联输入栏 `askBar`）、`连接`（`testID="connection-settings"`，一键进入全屏后台管理空间）。
-- **底部（唤醒引导 / 字幕胶囊）**：待机未关闭引导前显示对称 7 阶声波纹与 `( 说 Hey LOOI 唤醒我 · 轻触开启 LIVE 对话 )`；有活跃转写或回复时切换为字幕胶囊（轻触查看完整回复）。
+- **底部（唤醒引导 / 字幕胶囊）**：待机未关闭引导前显示对称 7 阶声波纹与 `( 说 Hey LOOI 唤醒我 · 轻触开启 LIVE 对话 )`；有活跃转写或回复时切换为字幕胶囊。长回复在有高度上限的正文区域内上下滑动，轻触胶囊从头查看完整回复。
 
 ---
 
@@ -110,6 +110,7 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 | `StageDrawer` 档位切换与手势松手吸附 | 抽屉 FLIP `translateY` + 底部同色连续延展裙边（结合 `PanEvent.velocity.y` 速度投射与 `cancelled` 回弹） | 原生 `AnimatedValue.spring`（`stiffness: 320, damping: 32, mass: 1`） | 跳过弹簧直接 `.set(0)` 瞬时吸附 |
 | `StageCanvas` / `StageCompanion` / `StageCapsule` 挂载入场 | 容器 `opacity` | `createMotion({ enter: "fadeIn", duration: 180 })` 原生淡入 | 自动跳过淡入瞬时呈现 `opacity: 1` |
 | 顶栏 `退出舞台` 胶囊点击反馈 | 按压态透明度 `active:opacity-75` | 系统即时触控反馈 | 保留即时明度对比反馈 |
+| 回复正文更新、滑动及打开详情 | 正文位置、胶囊按压态 | 正文实时更新，滑动沿用原生 `Scroll`，点击沿用 `active:opacity-75`，详情沿用 `Panel` 的即时切换 | 保留原生滚动及即时触控反馈 |
 
 ---
 

@@ -3,7 +3,7 @@ import { appInfo, effect, host, mount, signal, Text, View } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import { createAppStore } from "./store";
 import { listSelectableTierModels } from "./store-models";
-import { ActionButton, Panel, TextField } from "./ui/Controls";
+import { ActionButton, Panel, ResponsePanel, TextField } from "./ui/Controls";
 import { developmentHost } from "./generated/looi-runtime.js";
 import { DeveloperToolsView } from "./ui/DeveloperToolsView";
 import { PluginPermissionPanel } from "./ui/PluginPermissionPanel";
@@ -188,16 +188,11 @@ function App() {
         }}
       />
       {/* Global View Response Modal */}
-      <Panel
+      <ResponsePanel
         open={responseOpen()}
-        title={t("looisReply")}
+        text={responseText()}
         onClose={() => responseOpen.set(false)}
-        height={500}
-      >
-        <View selectable={true}>
-          <Text class="text-foreground text-base">{responseText()}</Text>
-        </View>
-      </Panel>
+      />
 
       {/* Global Interactive Security & Question Modal */}
       <Panel

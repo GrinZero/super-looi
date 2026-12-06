@@ -276,10 +276,9 @@ export async function executeVerbatimTurn(
   const slices = [...chunker.push(cleaned), ...chunker.flush()];
   if (slices.length === 0 && cleaned) slices.push(cleaned);
 
-  const display = cleaned.slice(-4096);
-  host.setTranscript(display);
+  host.setTranscript(cleaned);
   host.publish({
-    transcript: display,
+    transcript: cleaned,
     ...(host.purpose === "preview"
       ? { purpose: "preview", activeVoiceId: host.getConfig().ttsVoiceId }
       : {}),

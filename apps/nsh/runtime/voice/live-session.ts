@@ -67,6 +67,10 @@ class SessionRuntime implements VoiceSession {
   pendingInstructionSync = false;
   pendingInstructionSyncStage = "context.update";
   pendingAmbientSync = false;
+  private lastSyncedInstructions = "";
+  private lastSyncedToolsSignature = "";
+  private instructionSyncScheduled = false;
+  private scheduledInstructionSyncStage = "context.update";
 
   get socket(): VoiceSocket | undefined {
     return this.transport.socket;
@@ -226,8 +230,24 @@ class SessionRuntime implements VoiceSession {
     this.agent.instructions = this.renderInstructions();
     if (this.socket && this.phase !== "connecting") {
       this.pendingInstructionSync = false;
-      void this.syncInstructions().catch((error) => {
-        this.failWithCause(stage, error);
+      if (stage !== "context.update" || !this.instructionSyncScheduled) {
+        this.scheduledInstructionSyncStage = stage;
+      }
+      if (this.instructionSyncScheduled) return;
+      this.instructionSyncScheduled = true;
+      queueMicrotask(() => {
+        const syncStage = this.scheduledInstructionSyncStage;
+        this.instructionSyncScheduled = false;
+        this.scheduledInstructionSyncStage = "context.update";
+        if (this.disposed) return;
+        if (!this.socket || this.phase === "connecting") {
+          this.pendingInstructionSync = true;
+          this.pendingInstructionSyncStage = syncStage;
+          return;
+        }
+        void this.syncInstructions().catch((error) => {
+          this.failWithCause(syncStage, error);
+        });
       });
     } else {
       this.pendingInstructionSync = true;
@@ -389,7 +409,10 @@ class SessionRuntime implements VoiceSession {
           throw new Error("MOSS preview requires its prerecorded 16 kHz input");
       }
       this.pendingInstructionSync = false;
+      this.instructionSyncScheduled = false;
       this.agent.instructions = this.renderInstructions();
+      this.lastSyncedInstructions = this.agent.instructions;
+      this.lastSyncedToolsSignature = this.toolsSignature();
       await this.session.connect({ apiKey: this.options.apiKey });
     } catch (error) {
       this.failWithCause(this.connectionStage, error);
@@ -439,6 +462,7 @@ class SessionRuntime implements VoiceSession {
     }
 
     this.clearTimers();
+    this.instructionSyncScheduled = false;
     this.noticeQueue.length = 0;
     this.seenNoticeIds.clear();
     this.toolCallResponseIds.clear();
@@ -489,10 +513,36 @@ ${JSON.stringify(this.previewSample())}`;
       .join("\n\n");
   }
 
+  private toolsSignature(): string {
+    return this.agent.tools.map((tool) => tool.name).join(",");
+  }
+
   async syncInstructions(): Promise<void> {
-    this.agent.instructions = this.renderInstructions();
-    await this.session.updateAgent(this.agent);
-    await this.writeQueue;
+    const nextInstructions = this.renderInstructions();
+    const nextToolsSig = this.toolsSignature();
+    this.agent.instructions = nextInstructions;
+    if (
+      this.lastSyncedInstructions === nextInstructions &&
+      this.lastSyncedToolsSignature === nextToolsSig
+    ) {
+      return;
+    }
+    const prevInstructions = this.lastSyncedInstructions;
+    const prevToolsSig = this.lastSyncedToolsSignature;
+    this.lastSyncedInstructions = nextInstructions;
+    this.lastSyncedToolsSignature = nextToolsSig;
+    try {
+      await this.session.updateAgent(this.agent);
+      await this.writeQueue;
+    } catch (error) {
+      if (this.lastSyncedInstructions === nextInstructions) {
+        this.lastSyncedInstructions = prevInstructions;
+      }
+      if (this.lastSyncedToolsSignature === nextToolsSig) {
+        this.lastSyncedToolsSignature = prevToolsSig;
+      }
+      throw error;
+    }
   }
 
   readonly canDispatchNotice = canDispatchNotice;

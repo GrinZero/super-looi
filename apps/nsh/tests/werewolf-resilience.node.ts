@@ -538,22 +538,27 @@ test("rapid dealing waits for audible speech and skips pending seats on the same
   await new Promise<void>((resolve) => setTimeout(resolve, 60));
   assert.ok(playbackBytes > 0, "opening announcement is audible");
 
-  const advance = h.send({ type: "confirm_seat_dealt", seat: 1 });
-  await settle();
-  assert.equal(h.readState().dealingCurrentSeat, 1);
-  assert.ok(playbackBytes > 0);
-  await event({ type: "response.output_audio.done", response_id: "seat1" });
-  await event({ type: "response.done", response: { id: "seat1", status: "completed" } });
-  assert.equal(h.readState().dealingCurrentSeat, 1);
-  playbackBytes = 0;
-  await advance;
+  await h.send({ type: "confirm_seat_dealt", seat: 1 });
+  assert.equal(h.readState().dealingCurrentSeat, 2, "confirm_seat_dealt must advance seat immediately without waiting on speech");
+  assert.ok(playbackBytes > 0, "audible seat 1 speech must not be interrupted on instant advance");
   await h.send({ type: "confirm_seat_dealt", seat: 2 });
+  assert.equal(h.readState().dealingCurrentSeat, 3);
   await h.send({ type: "step_back_deal" });
   assert.equal(h.readState().dealingCurrentSeat, 2);
   assert.equal(spoken().length, 1);
   assert.equal(cancelled(), 0);
+  await event({ type: "response.output_audio.done", response_id: "seat1" });
+  await event({ type: "response.done", response: { id: "seat1", status: "completed" } });
+  playbackBytes = 0;
+  const drainDeadline = Date.now() + 200;
+  while (h.readState().voiceStatus.speaking && Date.now() < drainDeadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
   releaseSeatPrompt?.();
-  await settle();
+  const promptDeadline = Date.now() + 200;
+  while (spoken().length < 2 && Date.now() < promptDeadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
   assert.deepEqual(spoken().slice(1), ["已退回至 2 号玩家，请重新查看并确认底牌。"]);
 
   assert.equal(h.readState().voiceStatus.speaking, true);
@@ -581,15 +586,26 @@ test("rapid dealing waits for audible speech and skips pending seats on the same
   assert.equal(h.readState().voiceStatus.degradedToSubtitles, false);
 });
 
-test("muting or leaving the stage releases a seat change waiting on playback", async (t) => {
+test("muting or leaving the stage aborts audible speech and clears pending dealing prompts after instant seat advance", async (t) => {
   for (const interrupt of ["mute", "exit"]) {
     const started = Promise.withResolvers<void>();
+    let speechAborted = false;
     const h = await createHarness({
-      speakImpl: async ({ signal }) => {
+      speakImpl: async ({ spokenText, signal }) => {
+        if (!spokenText.includes("1 号")) {
+          return { completed: true };
+        }
         started.resolve();
         await new Promise<void>((resolve) => {
-          if (signal!.aborted) resolve();
-          else signal!.addEventListener("abort", () => resolve(), { once: true });
+          if (signal!.aborted) {
+            speechAborted = true;
+            resolve();
+          } else {
+            signal!.addEventListener("abort", () => {
+              speechAborted = true;
+              resolve();
+            }, { once: true });
+          }
         });
         return { completed: false, interruptedReason: "preempted" };
       },
@@ -599,13 +615,14 @@ test("muting or leaving the stage releases a seat change waiting on playback", a
     await h.send({ type: "open_lobby", presetId: "6p_joy" });
     await h.send({ type: "start_dealing" });
     await started.promise;
-    const advance = h.send({ type: "confirm_seat_dealt", seat: 1 });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(h.readState().dealingCurrentSeat, 1);
+    await h.send({ type: "confirm_seat_dealt", seat: 1 });
+    assert.equal(h.readState().dealingCurrentSeat, 2);
+    assert.equal(speechAborted, false, "advancing seat should not cut off audible speech");
     if (interrupt === "mute") await h.send({ type: "set_judge_voice_muted", muted: true });
     else h.host.stage.exitPluginStage(WEREWOLF_PLUGIN_ID);
-    await advance;
-    assert.equal(h.readState().dealingCurrentSeat, 2);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(speechAborted, true);
+    assert.equal(h.readState().voiceStatus.speaking, false);
   }
 });
 
@@ -1505,6 +1522,52 @@ test("Scenario 5: Voice tool werewolf_open_lobby resumes active match instead of
     assert.equal(h.readState().rules.presetId, "6p_joy");
     assert.equal(h.readState().dealingCurrentSeat, 2);
     assert.equal(h.host.stage.activePluginId(), WEREWOLF_PLUGIN_ID);
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("Scenario 5b: Voice tool werewolf_open_lobby skips redundant broadcast speech and dealing toggles posture", async () => {
+  const spokenHistory: string[] = [];
+  const h = await createHarness({
+    speakImpl: async ({ spokenText }) => {
+      spokenHistory.push(spokenText);
+      return { completed: true };
+    },
+  });
+  try {
+    await h.host.startAll();
+    const openTool = h.host.ai.voiceTools().find((t) => t.name === "werewolf_open_lobby");
+    assert.ok(openTool);
+    const result = (await openTool.execute(
+      { presetId: "6p_joy", surfaceMode: "on_device" },
+      { sessionId: "s-voice-open", signal: new AbortController().signal },
+    )) as any;
+
+    assert.equal(result.phase, "lobby");
+    assert.equal(result.playerCount, 6);
+    assert.equal(result.surfaceMode, "on_device");
+    assert.equal(spokenHistory.length, 0, "Voice tool must not barge over active LLM turn with muted_broadcast");
+    assert.match(h.readState().voiceStatus.lastSpokenText ?? "", /欢迎来到狼人杀房间/);
+    assert.equal(h.host.stage.presentationForPlugin(WEREWOLF_PLUGIN_ID)?.facePosture.kind, "floating_top");
+
+    await h.send({ type: "start_dealing" });
+    assert.equal(h.readState().dealingCurrentSeat, 1);
+    assert.equal(
+      h.host.stage.presentationForPlugin(WEREWOLF_PLUGIN_ID)?.facePosture.kind,
+      "floating_top",
+      "Active dealing yields left pane to portrait capture stage",
+    );
+
+    for (let seat = 1; seat <= 6; seat += 1) {
+      await h.send({ type: "confirm_seat_dealt", seat });
+    }
+    assert.equal(h.readState().dealingCurrentSeat, null);
+    assert.equal(
+      h.host.stage.presentationForPlugin(WEREWOLF_PLUGIN_ID)?.facePosture.kind,
+      "split_left",
+      "All-confirmed countdown restores split_left RobotFace",
+    );
   } finally {
     await h.dispose();
   }

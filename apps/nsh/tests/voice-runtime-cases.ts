@@ -181,6 +181,14 @@ export async function verifyVoiceRuntime() {
   event({ type: "response.output_text.done", text: "太阳从东方升起。" });
   await settle();
   check(languageUpdates().length === 1, "same-language reply repeated session update");
+  const longReply = `回复开头${"太阳从东方升起。".repeat(600)}回复结尾`;
+  event({ type: "response.output_text.delta", delta: longReply.slice(0, 2000) });
+  event({ type: "response.output_text.delta", delta: longReply.slice(2000) });
+  await settle();
+  check(voice.snapshot().transcript === longReply, "streaming voice reply lost its opening text");
+  event({ type: "response.output_text.done", text: longReply });
+  await settle();
+  check(voice.snapshot().transcript === longReply, "finished voice reply lost its opening text");
   event({ type: "response.output_text.done", text: 'The Chinese word “你好” means hello.' });
   await settle();
   check(languageUpdates().length === 2 && languageUpdates()[1].session.instructions.includes("current conversation language is English"), "English reply with quoted Chinese did not restore English");

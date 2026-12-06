@@ -9,6 +9,7 @@ import type {
   StageDrawerDetent,
 } from "./runtime/plugins/shared-types";
 import type { FaceVisualState } from "./ui/RobotFace";
+import { ResponsePanel } from "./ui/Controls";
 import {
   registerPluginUiModule,
   unregisterPluginUiModule,
@@ -43,6 +44,8 @@ function StageProbeApp() {
   const toastText = signal("");
   const lastCrashLog = signal("");
   const staleResponseText = signal("");
+  const responseOpen = signal(false);
+  const responseText = () => voiceState().transcript || staleResponseText();
   const settingsOpenedCount = signal(0);
   const composeOpen = signal(false);
   const composeDraft = signal("");
@@ -215,7 +218,7 @@ function StageProbeApp() {
         voiceAudioLevel={0}
         voiceProviderLabel="豆包"
         wakeGuideDismissed={false}
-        responseText={voiceState().transcript || staleResponseText()}
+        responseText={responseText()}
         composeOpen={composeOpen()}
         composeDraft={composeDraft()}
         activeStage={activeStage()}
@@ -225,7 +228,7 @@ function StageProbeApp() {
         onChangeDraft={(v) => composeDraft.set(v)}
         onSubmitDraft={() => composeOpen.set(false)}
         onOpenSettings={() => settingsOpenedCount.update((n) => n + 1)}
-        onOpenResponse={() => {}}
+        onOpenResponse={() => responseOpen.set(true)}
         onExitStage={() => activeStage.set(null)}
         onReportStageCrash={(pluginId, slot, error) => {
           const reason = error instanceof Error ? error.message : String(error);
@@ -233,6 +236,11 @@ function StageProbeApp() {
           activeStage.set(null);
           toastText.set(`舞台熔断恢复:${pluginId}:${slot}:${reason}`);
         }}
+      />
+      <ResponsePanel
+        open={responseOpen()}
+        text={responseText()}
+        onClose={() => responseOpen.set(false)}
       />
 
       {/* Compact bottom-left test driver strip sitting safely away from top-right host controls */}
@@ -329,6 +337,15 @@ function StageProbeApp() {
             class="px-2 py-1 rounded bg-stage-pill-bg"
           >
             <Text class="text-stage-pill-fg text-xs">切换历史回复</Text>
+          </Button>
+          <Button
+            testID="probe-long-response"
+            onPress={() => staleResponseText.set(
+              Array.from({ length: 24 }, (_, index) => `第 ${index + 1} 行回复：上下滑动可继续阅读。`).join("\n"),
+            )}
+            class="px-2 py-1 rounded bg-stage-pill-bg"
+          >
+            <Text class="text-stage-pill-fg text-xs">显示长回复</Text>
           </Button>
           <Button
             testID="probe-toggle-live-speech"

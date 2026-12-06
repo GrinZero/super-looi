@@ -110,7 +110,7 @@ export function applyInterrupt(
   });
 
   const waitForMossRun = options?.cancelNotice && this.options.protocol.providerId === "moss" &&
-    !this.serverResponseDone && (!this.responseId || !this.turnId);
+    !this.serverResponseDone && !this.responseId;
   this.discardOutput = this.options.protocol.providerId === "doubao" ||
     Boolean(cancelEventId) || Boolean(waitForMossRun);
   this.cancelEventId = cancelEventId ?? "";
@@ -186,9 +186,10 @@ export function flushStoppedPlayback(
 ): void {
   const queuedMs = this.options.audio.status().queuedPlaybackMs;
   const progress = this.audioPipeline.stopProgress(queuedMs);
+  const canSend = Boolean(this.socket && this.phase !== "connecting");
   for (const chunk of progress.completedChunks) {
     const frame = this.options.protocol.encodePlaybackChunkCompleted?.(chunk);
-    if (frame) {
+    if (frame && canSend) {
       void this.send(frame).catch(() => {});
     }
   }
@@ -202,7 +203,7 @@ export function flushStoppedPlayback(
       turnId: stoppedTurnId,
       playedMs,
     });
-    if (frame) {
+    if (frame && canSend) {
       void this.send(frame).catch(() => {});
     }
   }

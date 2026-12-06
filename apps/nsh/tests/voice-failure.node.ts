@@ -507,3 +507,291 @@ test("startAwaitingTimer preserves an active transcriptReceiver session past 12s
   assert.equal(completed, false);
   assert.equal(session.isDisposed, false);
 });
+
+test("MOSS consecutive tool calls release createPending and microtask-coalesce identical session.update", async (t) => {
+  const writes: Array<Record<string, unknown>> = [];
+  const incoming: Array<string | Uint8Array> = [];
+  let reader: ((raw: string | Uint8Array | null) => void) | undefined;
+  const emit = (event: unknown) => {
+    const raw = JSON.stringify(event);
+    if (reader) {
+      const resolve = reader;
+      reader = undefined;
+      resolve(raw);
+    } else {
+      incoming.push(raw);
+    }
+  };
+  const audio: VoiceAudioPort = {
+    requestPermission: () => "granted",
+    start: () => {},
+    beginWake: () => 0,
+    startWake: async () => true,
+    stop: () => {},
+    enqueue: () => {},
+    clearPlayback: () => {},
+    setMuted: () => {},
+    setCaptureMode: () => {},
+    playReadyCue: () => {},
+    drainCapture: () => [],
+    status: () => ({
+      state: "running",
+      permission: "granted",
+      error: "",
+      queuedPlaybackMs: 0,
+      captureMode: "conversation",
+      wakeWord: "",
+      kwsReady: true,
+    }),
+  };
+  const executed: string[] = [];
+  const session = new LiveVoiceSession({
+    apiKey,
+    voiceId: "v",
+    initialLanguage: "zh-CN",
+    fromWakeWord: false,
+    protocol: createMossLiveProtocol(),
+    audio,
+    pluginVoiceTools: [
+      {
+        name: "tool_first",
+        description: "first tool",
+        parametersJsonSchema: { type: "object", properties: {} },
+        execute: async () => {
+          executed.push("tool_first");
+          return { ok: true, step: 1 };
+        },
+      },
+      {
+        name: "tool_second",
+        description: "second tool",
+        parametersJsonSchema: { type: "object", properties: {} },
+        execute: async () => {
+          executed.push("tool_second");
+          return { ok: true, step: 2 };
+        },
+      },
+    ],
+    connect: async () =>
+      socket({
+        read: () =>
+          incoming.length
+            ? Promise.resolve(incoming.shift()!)
+            : new Promise((resolve) => {
+                reader = resolve;
+              }),
+        write: async (raw) => {
+          if (typeof raw === "string") writes.push(JSON.parse(raw));
+        },
+      }),
+    onStatePatch: () => {},
+    onSessionComplete: () => session.dispose("immediate"),
+    onSessionError: () => session.dispose("immediate"),
+  });
+  t.after(() => session.dispose("immediate"));
+
+  await session.open();
+  emit({ action: "session_attached", data: { session_id: "moss-tools" } });
+  emit({ action: "session.updated", data: { error: "" } });
+  await flush();
+
+  const waitForFrame = async (predicate: (frame: Record<string, unknown>) => boolean, label: string) => {
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      const found = writes.find(predicate);
+      if (found) return found;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.fail(`Timed out waiting for frame: ${label}; writes=${JSON.stringify(writes)}`);
+  };
+
+  // Identical repeated context updates in the same tick coalesce into 1 session.update frame.
+  const updatesBefore = writes.filter((f) => f.action === "session.update").length;
+  session.updatePluginContext("狼人杀白天上下文", true);
+  session.updatePluginContext("狼人杀白天上下文", true);
+  session.updatePluginContext("狼人杀白天上下文", true);
+  await flush();
+  await waitForFrame(
+    (f) => f.action === "session.update" && String((f.session as { instructions?: string })?.instructions ?? "").includes("狼人杀白天上下文"),
+    "coalesced session.update",
+  );
+  assert.equal(writes.filter((f) => f.action === "session.update").length, updatesBefore + 1);
+
+  // Round 1: audio_started + tool_first -> tool_output_confirmed -> response.create (call_1)
+  emit({ action: "response.audio.started", data: { run_id: "run-1", turn_id: "turn-1" } });
+  emit({
+    action: "response.function_call_arguments.done",
+    data: { run_id: "run-1", turn_id: "turn-1", call_id: "call_1", name: "tool_first", arguments: "{}" },
+  });
+  emit({
+    action: "response.done",
+    data: {
+      run_id: "run-1",
+      response: {
+        id: "run-1",
+        output: [{ type: "function_call", call_id: "call_1", name: "tool_first", arguments: "{}" }],
+      },
+    },
+  });
+  await waitForFrame(
+    (f) => f.action === "conversation.item.create" && (f.item as { call_id?: string })?.call_id === "call_1",
+    "tool_first output",
+  );
+  emit({
+    action: "conversation.item.created",
+    data: { item: { id: "item_1", type: "function_call_output", call_id: "call_1" } },
+  });
+  await waitForFrame(
+    (f) =>
+      f.action === "response.create" &&
+      Array.isArray((f.response as { call_ids?: string[] })?.call_ids) &&
+      (f.response as { call_ids: string[] }).call_ids.includes("call_1"),
+    "continuation response.create call_1",
+  );
+
+  // Round 2: model chains tool_second WITHOUT emitting audio_started first; response.done must clear createPending.
+  emit({
+    action: "response.function_call_arguments.done",
+    data: { run_id: "run-1", turn_id: "turn-2", call_id: "call_2", name: "tool_second", arguments: "{}" },
+  });
+  emit({
+    action: "response.done",
+    data: {
+      run_id: "run-1",
+      response: {
+        id: "run-1",
+        output: [{ type: "function_call", call_id: "call_2", name: "tool_second", arguments: "{}" }],
+      },
+    },
+  });
+  await waitForFrame(
+    (f) => f.action === "conversation.item.create" && (f.item as { call_id?: string })?.call_id === "call_2",
+    "tool_second output",
+  );
+  emit({
+    action: "conversation.item.created",
+    data: { item: { id: "item_2", type: "function_call_output", call_id: "call_2" } },
+  });
+  await waitForFrame(
+    (f) =>
+      f.action === "response.create" &&
+      Array.isArray((f.response as { call_ids?: string[] })?.call_ids) &&
+      (f.response as { call_ids: string[] }).call_ids.includes("call_2"),
+    "continuation response.create call_2",
+  );
+
+  assert.deepEqual(executed, ["tool_first", "tool_second"]);
+});
+
+test("MOSS proactive speech with empty turn_id emits playback.chunk.completed, playback.completed and cancels cleanly", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  const writes: Array<Record<string, unknown>> = [];
+  const incoming: Array<string | Uint8Array> = [];
+  let reader: ((raw: string | Uint8Array | null) => void) | undefined;
+  const emit = (event: unknown) => {
+    const raw = event instanceof Uint8Array ? event : JSON.stringify(event);
+    if (reader) {
+      const resolve = reader;
+      reader = undefined;
+      resolve(raw);
+    } else {
+      incoming.push(raw);
+    }
+  };
+  const h = setup(t, async () => socket({
+    read: () => incoming.length ? Promise.resolve(incoming.shift()!) : new Promise((resolve) => { reader = resolve; }),
+    write: async (raw) => { if (typeof raw === "string") writes.push(JSON.parse(raw)); },
+  }), false, undefined, createMossLiveProtocol());
+
+  let queuedMs = 0;
+  t.mock.method(h.audio, "enqueue", (pcm: Uint8Array) => {
+    queuedMs += pcm.length / 48;
+  });
+  t.mock.method(h.audio, "clearPlayback", () => {
+    queuedMs = 0;
+  });
+  t.mock.method(h.audio, "status", () => ({
+    state: "running",
+    permission: "granted",
+    error: "",
+    queuedPlaybackMs: queuedMs,
+    captureMode: "conversation",
+    wakeWord: "",
+    kwsReady: true,
+  }));
+
+  await h.session.open();
+  emit({ action: "session_attached", data: { session_id: "moss-proactive" } });
+  emit({ action: "session.updated", data: { error: "" } });
+  await flush();
+
+  // Seed an earlier user turn with non-empty turn_id to prove it never leaks into proactive speech.
+  emit({ action: "response.audio.started", data: { run_id: "run-1", turn_id: "user-turn-1" } });
+  emit({ action: "response.audio.done", data: { run_id: "run-1", turn_id: "user-turn-1" } });
+  emit({ action: "response.ended", data: { run_id: "run-1", turn_id: "user-turn-1", status: "completed" } });
+  await flush();
+  t.mock.timers.tick(20);
+  await flush();
+
+  const results: Array<{ completed: boolean; interruptedReason?: string }> = [];
+  h.session.enqueueNotice({
+    id: "proactive-seat-2",
+    spokenText: "请 2 号玩家确认底牌。",
+    onResult: (res) => { results.push(res); },
+  });
+  await flush();
+
+  emit({ action: "response.audio.started", data: { run_id: "run-2", turn_id: "" } });
+  for (const chunkId of ["c1", "c2", "c3"]) {
+    emit({ action: "response.audio.context", data: { run_id: "run-2", turn_id: "", chunk_id: chunkId, duration_ms: 1000 } });
+    emit(new Uint8Array(48000));
+    await flush();
+    // Drain audio in steps to mimic AAudio playback progress.
+    for (let step = 0; step < 3; step++) {
+      t.mock.timers.tick(20);
+      await flush();
+    }
+    queuedMs = 0;
+    t.mock.timers.tick(20);
+    await flush();
+  }
+  emit({ action: "response.audio.done", data: { run_id: "run-2", turn_id: "" } });
+  emit({ action: "response.ended", data: { run_id: "run-2", turn_id: "", status: "completed" } });
+  await flush();
+  t.mock.timers.tick(20);
+  await flush();
+
+  const chunkAcks = writes.filter((f) => f.action === "playback.chunk.completed");
+  assert.deepEqual(
+    chunkAcks.map((f) => ({ run_id: f.run_id, turn_id: f.turn_id, chunk_id: f.chunk_id })),
+    [
+      { run_id: "run-2", turn_id: "", chunk_id: "c1" },
+      { run_id: "run-2", turn_id: "", chunk_id: "c2" },
+      { run_id: "run-2", turn_id: "", chunk_id: "c3" },
+    ],
+  );
+  assert.ok(
+    writes.some((f) => f.action === "playback.completed" && f.run_id === "run-2" && f.turn_id === ""),
+    "playback.completed must be sent even when turn_id is empty",
+  );
+  assert.deepEqual(results, [{ completed: true }]);
+
+  // Cancelling an active proactive broadcast whose turn_id === "" must NOT trigger 4s ETIMEDOUT.
+  const cancelledNotice = {
+    id: "proactive-seat-3",
+    spokenText: "请 3 号玩家确认底牌。",
+    onResult: (res: { completed: boolean; interruptedReason?: string }) => { results.push(res); },
+  };
+  h.session.enqueueNotice(cancelledNotice);
+  await flush();
+  emit({ action: "response.audio.started", data: { run_id: "run-3", turn_id: "" } });
+  await flush();
+  h.session.cancelNotice(cancelledNotice);
+  await flush();
+  t.mock.timers.tick(4_100);
+  await flush();
+
+  assert.deepEqual(h.errors, []);
+  assert.deepEqual(results.at(-1), { completed: false, interruptedReason: "speech_cancelled" });
+});

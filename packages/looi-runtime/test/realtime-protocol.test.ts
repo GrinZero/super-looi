@@ -155,4 +155,25 @@ test("MOSS-Live official handshake, negotiated PCM, playback receipts and tool c
     { action: "session.update", session: { instructions: "updated instructions" } },
     { action: "session.commentary.append", content: "任务已完成", status: "completed" },
   ]);
+
+  // New proactive run with empty turn_id must reset leaked turn-1 and still emit playback receipts.
+  protocol.parseServerEvent({ action: "response.audio.context", data: {
+    run_id: "run-2", turn_id: "", chunk_id: "chunk-p1",
+  } });
+  const proactiveDelta = protocol.parseServerEvent(new Uint8Array(960));
+  assert.equal(proactiveDelta.kind, "audio_delta");
+  if (proactiveDelta.kind === "audio_delta") {
+    assert.equal(proactiveDelta.responseId, "run-2");
+    assert.equal(proactiveDelta.turnId, "");
+    assert.equal(proactiveDelta.chunkId, "chunk-p1");
+  }
+  assert.deepEqual(protocol.encodePlaybackChunkCompleted?.({ responseId: "run-2", turnId: "", chunkId: "chunk-p1" }), {
+    action: "playback.chunk.completed", run_id: "run-2", turn_id: "", chunk_id: "chunk-p1",
+  });
+  assert.deepEqual(protocol.encodePlaybackCompleted?.({ responseId: "run-2", turnId: "" }), {
+    action: "playback.completed", run_id: "run-2", turn_id: "",
+  });
+  assert.deepEqual(protocol.encodePlaybackStopped?.({ responseId: "run-2", turnId: "", playedMs: 250, reason: "user_interrupt" }), {
+    action: "playback.stopped", run_id: "run-2", turn_id: "", played_audio_ms: 250, reason: "user_interrupt",
+  });
 });

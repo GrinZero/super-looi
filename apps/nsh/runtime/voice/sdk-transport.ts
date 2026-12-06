@@ -422,11 +422,14 @@ export class NativeRealtimeTransport
           !(event instanceof Uint8Array)
         ) {
           const action = event.action ?? event.type;
-          if (action === "response.function_call_arguments.done")
+          if (action === "response.function_call_arguments.done") {
             this.openToolBatches.add(normalized.responseId);
+            this.createPending = false;
+          }
           if (action === "response.done") {
             this.openToolBatches.delete(normalized.responseId);
             if (this.activeResponse === normalized.responseId) this.activeResponse = "";
+            this.createPending = false;
           }
         }
         if (

@@ -122,7 +122,7 @@ function buildSpeechFailure(
  */
 export class JudgeSpeechCoordinator {
   private epoch = new AbortController();
-  private dealingSpeech: AbortController | null = null;
+  private pendingDealingSpeech: AbortController | null = null;
   private speakBarrier: Promise<void> = Promise.resolve();
   private speaking = false;
   private mutedByHost = false;
@@ -195,8 +195,8 @@ export class JudgeSpeechCoordinator {
   }
 
   cancelDealingSpeech(): void {
-    this.dealingSpeech?.abort();
-    this.dealingSpeech = null;
+    this.pendingDealingSpeech?.abort();
+    this.pendingDealingSpeech = null;
   }
 
   bumpEpoch(): void {
@@ -354,21 +354,25 @@ export class JudgeSpeechCoordinator {
     }
 
     const dealingSpeech = options.dealing ? new AbortController() : null;
-    if (dealingSpeech) this.dealingSpeech = dealingSpeech;
-    const signal = dealingSpeech?.signal ?? this.epoch.signal;
+    if (dealingSpeech) this.pendingDealingSpeech = dealingSpeech;
+    const queueSignal = dealingSpeech?.signal ?? this.epoch.signal;
     const ready = options.dealing === "seat"
-      ? this.options.sleep(DEALING_SEAT_SPEECH_DELAY_MS, signal)
+      ? this.options.sleep(DEALING_SEAT_SPEECH_DELAY_MS, queueSignal)
       : undefined;
     const myEpoch = this.epoch;
-    const stale = () => signal.aborted;
     const contextNote = options.contextNote ?? this.lastContextNote;
 
     const task = this.speakBarrier.then(async () => {
       if (ready) await ready;
-      if (stale() || this.mutedByHost || this.options.isPaused()) {
+      if (queueSignal.aborted || myEpoch.signal.aborted || this.mutedByHost || this.options.isPaused()) {
         return;
       }
+      if (dealingSpeech && this.pendingDealingSpeech === dealingSpeech) {
+        this.pendingDealingSpeech = null;
+      }
 
+      const activeSignal = myEpoch.signal;
+      const stale = () => activeSignal.aborted;
       this.speaking = true;
       this.lastInterruptedReason = null;
       if (this.connectionState !== "ready") {
@@ -391,13 +395,13 @@ export class JudgeSpeechCoordinator {
               capturePolicy: "muted_broadcast",
               verbatim: true,
               holdAliveMs: this.holdAliveMs,
-              signal,
+              signal: activeSignal,
             });
           } catch (error) {
             if (stale()) return;
             const reason = error instanceof Error && error.message ? error.message : String(error);
             if (attempt === 0 && !isNonRetryableReason(reason)) {
-              await this.options.sleep(this.retryDelayMs, signal);
+              await this.options.sleep(this.retryDelayMs, activeSignal);
               continue;
             }
             if (myEpoch === this.epoch) {
@@ -430,7 +434,7 @@ export class JudgeSpeechCoordinator {
             !this.mutedByHost &&
             !this.options.isPaused();
           if (canRetry) {
-            await this.options.sleep(this.retryDelayMs, signal);
+            await this.options.sleep(this.retryDelayMs, activeSignal);
             continue;
           }
 
@@ -455,7 +459,7 @@ export class JudgeSpeechCoordinator {
     });
 
     this.speakBarrier = task.catch(() => {}).finally(() => {
-      if (dealingSpeech && this.dealingSpeech === dealingSpeech) this.dealingSpeech = null;
+      if (dealingSpeech && this.pendingDealingSpeech === dealingSpeech) this.pendingDealingSpeech = null;
     });
     await this.speakBarrier;
   }

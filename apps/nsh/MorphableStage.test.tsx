@@ -95,6 +95,27 @@ test("pure posture geometry preserves landscape invariants, asymmetric cutouts, 
   expect(nextCycledDrawerDetent("large", true)).toBe("peek");
 });
 
+test("long replies scroll on the landscape stage and open in full", async () => {
+  const app = await open("./StageProbe.tsx", { width: 844, height: 390 });
+  await app.press("id:probe-long-response");
+  const preview = "id:subtitle-text";
+  const firstY = app.layout(preview)!.y;
+  expect(app.layout(preview)!.height > app.layout("id:subtitle-scroll")!.height).toBe(true);
+  await app.scroll("id:subtitle-scroll", 120);
+  expect(app.layout(preview)!.y < firstY).toBe(true);
+  expect(app.shows("id:full-reply-text")).toBe(false);
+
+  await app.press("id:subtitle-open-full");
+  const detail = "id:full-reply-text";
+  await app.waitFor(detail);
+  expect(app.texts()).toContain(
+    Array.from({ length: 24 }, (_, index) => `第 ${index + 1} 行回复：上下滑动可继续阅读。`).join("\n"),
+  );
+  const detailY = app.layout(detail)!.y;
+  await app.scroll("id:panel-content", 360);
+  expect(app.layout(detail)!.y < detailY).toBe(true);
+});
+
 test("MorphableStage morphs across all 5 postures without unmounting RobotFace, keeps host controls unblockable, and auto-resets on plugin UI crash", async () => {
   for (const reducedMotion of [false, true]) {
     const app = await open("./StageProbe.tsx", {

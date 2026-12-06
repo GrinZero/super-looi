@@ -315,7 +315,7 @@ async function runFullLandscapeMatch(variant: {
     await app.press("id:werewolf-start-dealing-btn");
     await app.waitFor("id:werewolf-dealing-panel");
     expect(app.shows("id:werewolf-stage-capsule")).toBe(true);
-    expect(app.shows("id:werewolf-stage-companion")).toBe(true);
+    expect(app.shows("id:werewolf-dealing-portrait-stage")).toBe(true);
 
     const wolfSeats: number[] = [];
     let witchSeat = 0;
@@ -327,7 +327,8 @@ async function runFullLandscapeMatch(variant: {
       expect(app.shows("id:werewolf-deal-role-card")).toBe(false);
       if (seat === 1 && app.shows("id:werewolf-capture-portrait-btn")) {
         await app.press("id:werewolf-capture-portrait-btn");
-        await app.wait(60);
+        await app.waitFor("id:werewolf-seat-portrait");
+        expect(app.shows("id:werewolf-seat-portrait")).toBe(true);
       }
 
       // Hold-to-reveal: press & hold shield button, inspect role while held, then release (>=220ms) for 0ms instant mask!
@@ -361,6 +362,7 @@ async function runFullLandscapeMatch(variant: {
 
     // 5. Enter Night 1 -> Werewolf attack -> Witch poison Wolf #1 -> Seer check Wolf #2!
     await app.waitFor("id:werewolf-first-night-countdown");
+    expect(app.shows("id:werewolf-stage-companion")).toBe(true);
 
     // Wait for the countdown and night intro to finish before opening the privacy gate.
     await app.waitUntil(() => app.shows("id:werewolf-night-gate-btn"), { timeout: 15000 });

@@ -410,28 +410,28 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
     ],
     encodeInterrupt: () => [],
     encodePlaybackChunkCompleted: ({ responseId, turnId, chunkId }) =>
-      responseId && turnId && chunkId
+      responseId && chunkId
         ? {
             action: "playback.chunk.completed",
             run_id: responseId,
-            turn_id: turnId,
+            turn_id: turnId ?? "",
             chunk_id: chunkId,
           }
         : null,
     encodePlaybackCompleted: ({ responseId, turnId }) =>
-      responseId && turnId
+      responseId
         ? {
             action: "playback.completed",
             run_id: responseId,
-            turn_id: turnId,
+            turn_id: turnId ?? "",
           }
         : null,
     encodePlaybackStopped: ({ responseId, turnId, playedMs, reason }) =>
-      responseId && turnId
+      responseId
         ? {
             action: "playback.stopped",
             run_id: responseId,
-            turn_id: turnId,
+            turn_id: turnId ?? "",
             played_audio_ms: Math.max(0, Math.round(playedMs)),
             ...(reason ? { reason } : {}),
           }
@@ -447,7 +447,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
               ? resamplePcm16To24k(event)
               : event;
         const resolvedResponseId = ctx?.responseId || currentRunId;
-        const resolvedTurnId = ctx?.turnId || currentTurnId || undefined;
+        const resolvedTurnId = ctx !== undefined ? ctx.turnId : currentTurnId;
         const resolvedChunkId = ctx?.chunkId || undefined;
         return {
           kind: "audio_delta",
@@ -464,9 +464,16 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
       const action = string(event.action) || string(event.type);
       const data = event.data && typeof event.data === "object" ? object(event.data) : event;
       const runId = string(data.run_id) || string(data.response_id) || string(object(data.response).id);
+      const hasExplicitTurn = "turn_id" in data || "source_turn" in data || "turn" in data;
       const turnId = string(data.turn_id) || string(data.source_turn) || string(data.turn);
-      if (runId) currentRunId = runId;
-      if (turnId) currentTurnId = turnId;
+      const isNewRun = Boolean(runId && runId !== currentRunId);
+      if (isNewRun) {
+        currentRunId = runId;
+        currentTurnId = turnId;
+      } else {
+        if (runId) currentRunId = runId;
+        if (hasExplicitTurn) currentTurnId = turnId;
+      }
 
       switch (action) {
         case "session_attached": {
@@ -582,12 +589,12 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
           return {
             kind: "audio_started",
             responseId: runId || currentRunId,
-            turnId: turnId || currentTurnId || undefined,
+            turnId: hasExplicitTurn ? turnId : currentTurnId,
           };
         case "response.audio.context":
           pendingAudioContext = {
             responseId: runId || currentRunId,
-            turnId: turnId || currentTurnId,
+            turnId: hasExplicitTurn ? turnId : currentTurnId,
             chunkId: string(data.chunk_id),
             ...(typeof data.duration_ms === "number" ? { durationMs: data.duration_ms } : {}),
           };
@@ -596,14 +603,14 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
           return {
             kind: "audio_done",
             responseId: runId || currentRunId,
-            turnId: turnId || currentTurnId || undefined,
+            turnId: hasExplicitTurn ? turnId : currentTurnId,
           };
         case "response.audio.stop":
           pendingAudioContext = undefined;
           return {
             kind: "audio_stop",
             responseId: runId || currentRunId,
-            turnId: turnId || currentTurnId || undefined,
+            turnId: hasExplicitTurn ? turnId : currentTurnId,
             reason: string(data.reason) || undefined,
           };
         case "response.interrupted":
@@ -611,7 +618,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
           return {
             kind: "response_cancelled",
             responseId: runId || currentRunId,
-            turnId: turnId || currentTurnId || undefined,
+            turnId: hasExplicitTurn ? turnId : currentTurnId,
             text: string(data.text) || undefined,
             reason: string(data.reason) || undefined,
           };
@@ -630,14 +637,14 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
             return {
               kind: "response_cancelled",
               responseId: runId || currentRunId,
-              turnId: turnId || currentTurnId || undefined,
+              turnId: hasExplicitTurn ? turnId : currentTurnId,
               reason: "aborted",
             };
           }
           return {
             kind: "response_done",
             responseId: runId || currentRunId,
-            turnId: turnId || currentTurnId || undefined,
+            turnId: hasExplicitTurn ? turnId : currentTurnId,
           };
         }
         case "response.function_call_arguments.done":

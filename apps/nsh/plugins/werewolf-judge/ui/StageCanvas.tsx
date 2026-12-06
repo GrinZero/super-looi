@@ -14,7 +14,6 @@ import {
 } from "nsh";
 import { Button } from "nsh/base";
 import { IconButton } from "../../../ui/Controls";
-import { DeviceCameraPreview } from "../../../ui/DeviceCameraPreview";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
   WEREWOLF_PHASE_LABELS,
@@ -41,6 +40,7 @@ import {
   resolvePhaseAtmosphere,
   SpeakingOrderStrip,
 } from "./StageAtmosphere";
+import { DealingPortraitStage } from "./DealingPortraitStage";
 import { readWerewolfDiagnostic, readWerewolfState } from "./StageCapsule";
 import {
   WerewolfRoleIcon,
@@ -999,80 +999,16 @@ function DealingStageCard(props: {
   return (
     <View
       testID="werewolf-dealing-panel"
-      class="flex-1 min-h-0 rounded-3xl border border-stage-amber-border bg-stage-panel p-3.5 justify-between gap-2"
+      class="flex-1 min-h-0"
       style={{ pointerEvents: "auto", opacity: cardEnter.opacity }}
     >
-      {/* Top progress nodes: 1..N circular badges */}
-      <View class="gap-1.5 shrink-0">
-        <View class="flex-row items-center gap-1.5 flex-wrap">
-          <Each of={st().seats} key={(item) => item.seat}>
-            {(seatAcc) => {
-              const s = () => seatAcc();
-              const isCurrent = () => st().dealingCurrentSeat === s().seat;
-              return (
-                <View
-                  class={
-                    s().dealtConfirmed
-                      ? "w-6 h-6 rounded-full border border-face-sage-edge bg-stage-sage-bg items-center justify-center"
-                      : isCurrent()
-                        ? "w-6 h-6 rounded-full border-2 border-face-amber-edge bg-stage-amber-bg items-center justify-center"
-                        : "w-6 h-6 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center"
-                  }
-                >
-                  <If
-                    when={s().dealtConfirmed}
-                    else={
-                      <Text
-                        class={
-                          isCurrent()
-                            ? "text-face-amber-core text-xs font-bold"
-                            : "text-stage-pill-muted text-xs"
-                        }
-                        style={{ fontVariant: ["tabular-nums"] }}
-                      >
-                        {String(s().seat)}
-                      </Text>
-                    }
-                  >
-                    <WerewolfStageIcon name="check" tone="sage" size={12} />
-                  </If>
-                </View>
-              );
-            }}
-          </Each>
-        </View>
-
-        <If when={currentSeatNum() !== null}>
-          <View class="flex-row items-center gap-2.5">
-            <Text
-              class="text-stage-fg text-base font-bold"
-              style={{ fontVariant: ["tabular-nums"] }}
-            >
-              {loc() === "en-US"
-                ? `Player #${currentSeatNum()}`
-                : `${currentSeatNum()}号玩家`}
-            </Text>
-            <View class="w-px h-3.5 bg-stage-pill-border" />
-            <Text class="text-stage-pill-muted text-xs font-medium">
-              {showLanCompanionDealCard()
-                ? loc() === "en-US"
-                  ? "Waiting on phone"
-                  : "等待手机领牌"
-                : loc() === "en-US"
-                  ? "Waiting to peek"
-                  : "等待领牌"}
-            </Text>
-          </View>
-        </If>
-      </View>
-
-      {/* Main content: active seat dealing OR all-confirmed ready state */}
+      {/* Active seat dealing (left portrait stage + right role card) OR all-confirmed ready state */}
       <If
         when={currentSeatNum() !== null && Boolean(currentSeat())}
         else={
           <View
             testID="werewolf-dealing-complete"
-            class="flex-1 items-center justify-center gap-2.5 px-4"
+            class="flex-1 min-h-0 rounded-3xl border border-stage-amber-border bg-stage-panel p-3.5 items-center justify-center gap-2.5 px-4"
           >
             <Text class="text-stage-fg text-lg font-bold text-center">
               {loc() === "en-US"
@@ -1111,87 +1047,82 @@ function DealingStageCard(props: {
           </View>
         }
       >
-        <View class="flex-1 min-h-0 justify-between gap-2">
-          {/* Two-column body separated by single thin hairline (zero nested card-in-card) */}
-          <View class="flex-1 min-h-0 flex-row items-stretch gap-3">
-            {/* Left column: 56x56 Camera ring or seat portrait */}
-            <View class="w-24 shrink-0 items-center justify-center gap-1.5">
-              <View
-                class={
-                  st().dealingFaceAligned
-                    ? "w-14 h-14 rounded-full border-2 border-face-sage-edge bg-stage-tile overflow-hidden items-center justify-center"
-                    : "w-14 h-14 rounded-full border border-stage-pill-border bg-stage-tile overflow-hidden items-center justify-center"
-                }
-              >
-                <If
-                  when={Boolean(st().previewSessionId)}
-                  else={
-                    <If
-                      when={Boolean(currentSeat()?.portraitDataUri)}
-                      else={
-                        <WerewolfStageIcon
-                          name="avatar_silhouette"
-                          tone="stageMuted"
-                          size={26}
-                        />
-                      }
-                    >
-                      <Image
-                        testID="werewolf-seat-portrait"
-                        src={currentSeat()?.portraitDataUri ?? ""}
-                        class="w-full h-full rounded-full"
-                      />
-                    </If>
-                  }
-                >
-                  <DeviceCameraPreview
-                    sessionId={st().previewSessionId ?? ""}
-                    class="w-full h-full"
-                  />
-                </If>
+        <View class="flex-1 min-h-0 flex-row items-stretch gap-3">
+          <DealingPortraitStage
+            ctx={props.ctx}
+            seat={() => currentSeat()}
+            previewSessionId={() => st().previewSessionId}
+            visionAvailable={() => st().visionAvailable}
+            faceAligned={() => st().dealingFaceAligned}
+          />
+
+          <View class="flex-1 min-w-0 min-h-0 rounded-3xl border border-stage-amber-border bg-stage-panel p-3.5 justify-between gap-2">
+            {/* Top progress nodes: 1..N circular badges */}
+            <View class="gap-1.5 shrink-0">
+              <View class="flex-row items-center gap-1.5 flex-wrap">
+                <Each of={st().seats} key={(item) => item.seat}>
+                  {(seatAcc) => {
+                    const s = () => seatAcc();
+                    const isCurrent = () => st().dealingCurrentSeat === s().seat;
+                    return (
+                      <View
+                        class={
+                          s().dealtConfirmed
+                            ? "w-6 h-6 rounded-full border border-face-sage-edge bg-stage-sage-bg items-center justify-center"
+                            : isCurrent()
+                              ? "w-6 h-6 rounded-full border-2 border-face-amber-edge bg-stage-amber-bg items-center justify-center"
+                              : "w-6 h-6 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center"
+                        }
+                      >
+                        <If
+                          when={s().dealtConfirmed}
+                          else={
+                            <Text
+                              class={
+                                isCurrent()
+                                  ? "text-face-amber-core text-xs font-bold"
+                                  : "text-stage-pill-muted text-xs"
+                              }
+                              style={{ fontVariant: ["tabular-nums"] }}
+                            >
+                              {String(s().seat)}
+                            </Text>
+                          }
+                        >
+                          <WerewolfStageIcon name="check" tone="sage" size={12} />
+                        </If>
+                      </View>
+                    );
+                  }}
+                </Each>
               </View>
 
-              <If when={Boolean(st().previewSessionId) || st().visionAvailable}>
-                <Text
-                  class={
-                    st().dealingFaceAligned
-                      ? "text-face-sage-core text-xs font-medium text-center"
-                      : "text-stage-pill-muted text-xs text-center"
-                  }
-                  style={{ numberOfLines: 1 }}
-                >
-                  {st().dealingFaceAligned
-                    ? loc() === "en-US"
-                      ? "Aligned"
-                      : "已对准"
-                    : loc() === "en-US"
-                      ? "Align Face"
-                      : "请对准"}
-                </Text>
-                <Button
-                  testID="werewolf-capture-portrait-btn"
-                  hitSlop={4}
-                  onPress={() => {
-                    const seat = currentSeatNum();
-                    if (seat === null) return;
-                    void props.ctx.sendCommand({
-                      type: "capture_seat_portrait",
-                      seat,
-                    });
-                  }}
-                  class="h-9 px-3 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center active:opacity-75"
-                >
-                  <Text class="text-stage-pill-fg text-xs font-medium">
-                    {loc() === "en-US" ? "Capture" : "抓拍头像"}
+              <If when={currentSeatNum() !== null}>
+                <View class="flex-row items-center gap-2.5">
+                  <Text
+                    class="text-stage-fg text-base font-bold"
+                    style={{ fontVariant: ["tabular-nums"] }}
+                  >
+                    {loc() === "en-US"
+                      ? `Player #${currentSeatNum()}`
+                      : `${currentSeatNum()}号玩家`}
                   </Text>
-                </Button>
+                  <View class="w-px h-3.5 bg-stage-pill-border" />
+                  <Text class="text-stage-pill-muted text-xs font-medium">
+                    {showLanCompanionDealCard()
+                      ? loc() === "en-US"
+                        ? "Waiting on phone"
+                        : "等待手机领牌"
+                      : loc() === "en-US"
+                        ? "Waiting to peek"
+                        : "等待领牌"}
+                  </Text>
+                </View>
               </If>
             </View>
 
-            <View class="w-px bg-stage-pill-border my-1 shrink-0" />
-
-            {/* Right column: Privacy shield OR revealed card OR LAN companion info */}
-            <View class="flex-1 min-w-0 justify-center">
+            {/* Center body: Privacy shield OR revealed card OR LAN companion info */}
+            <View class="flex-1 min-h-0 justify-center">
               <If
                 when={showLanCompanionDealCard()}
                 else={
@@ -1275,206 +1206,206 @@ function DealingStageCard(props: {
                 </View>
               </If>
             </View>
-          </View>
 
-          {/* Bottom full-width action row (at most 3 clean controls, zero squeezing) */}
-          <If
-            when={showLanCompanionDealCard()}
-            else={
-              <View class="flex-row items-center justify-between gap-2 shrink-0">
-                <View class="flex-row items-center gap-1.5 shrink-0">
-                  <If when={st().canStepBackDeal}>
-                    <Button
-                      testID="werewolf-step-back-deal-btn"
-                      onPress={() => {
-                        dealHold.reset();
-                        lanLocalDealSeat.set(null);
-                        void props.ctx.sendCommand({ type: "step_back_deal" });
-                      }}
-                      class="min-h-11 px-3 rounded-full border border-stage-pill-border bg-stage-tile flex-row items-center gap-1 active:opacity-75"
-                    >
-                      <WerewolfStageIcon name="arrow_left" tone="stageFg" size={14} />
-                      <Text
-                        class="text-stage-pill-fg text-xs font-medium"
-                        style={{ numberOfLines: 1 }}
+            {/* Bottom full-width action row (at most 3 clean controls, zero squeezing) */}
+            <If
+              when={showLanCompanionDealCard()}
+              else={
+                <View class="flex-row items-center justify-between gap-2 shrink-0">
+                  <View class="flex-row items-center gap-1.5 shrink-0">
+                    <If when={st().canStepBackDeal}>
+                      <Button
+                        testID="werewolf-step-back-deal-btn"
+                        onPress={() => {
+                          dealHold.reset();
+                          lanLocalDealSeat.set(null);
+                          void props.ctx.sendCommand({ type: "step_back_deal" });
+                        }}
+                        class="min-h-11 px-3 rounded-full border border-stage-pill-border bg-stage-tile flex-row items-center gap-1 active:opacity-75"
                       >
-                        {loc() === "en-US" ? "Prev" : "上一位"}
-                      </Text>
-                    </Button>
-                  </If>
+                        <WerewolfStageIcon name="arrow_left" tone="stageFg" size={14} />
+                        <Text
+                          class="text-stage-pill-fg text-xs font-medium"
+                          style={{ numberOfLines: 1 }}
+                        >
+                          {loc() === "en-US" ? "Prev" : "上一位"}
+                        </Text>
+                      </Button>
+                    </If>
 
-                  <If
-                    when={
-                      st().rules.surfaceMode === "lan_companion" &&
-                      lanLocalDealSeat() === currentSeatNum()
-                    }
-                  >
-                    <Button
-                      testID="werewolf-lan-local-cancel-btn"
-                      onPress={() => {
-                        const seat = currentSeatNum();
-                        dealHold.reset();
-                        if (seat !== null && isRevealing()) {
-                          void props.ctx.sendCommand({
-                            type: "set_deal_reveal",
-                            seat,
-                            revealing: false,
-                          });
-                        }
-                        lanLocalDealSeat.set(null);
-                      }}
-                      class="min-h-11 px-2.5 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center active:opacity-75"
-                    >
-                      <Text class="text-stage-pill-fg text-xs font-medium">
-                        {loc() === "en-US" ? "Phone" : "副屏"}
-                      </Text>
-                    </Button>
-                  </If>
-                </View>
-
-                <View class="flex-1 min-w-0 flex-row items-center justify-end gap-2">
-                  <Button
-                    testID="werewolf-deal-reveal-btn"
-                    accessibilityLabel={
-                      loc() === "en-US"
-                        ? "Hold or press to reveal role card"
-                        : "按住查看底牌"
-                    }
-                    onPressDown={() => {
-                      if (currentSeatNum() === null) return;
-                      dealHold.onPressDown();
-                    }}
-                    onPressUp={() => {
-                      if (currentSeatNum() === null) return;
-                      dealHold.onPressUp();
-                    }}
-                    onPress={() => {
-                      if (currentSeatNum() === null) return;
-                      dealHold.onPress();
-                    }}
-                    class={
-                      isRevealing()
-                        ? "flex-1 min-w-0 min-h-11 px-3 rounded-full border border-stage-amber-border bg-stage-amber-bg flex-row items-center justify-center gap-1.5 active:opacity-80"
-                        : !hasPeekedCurrent()
-                          ? "flex-1 min-w-0 min-h-11 px-3 rounded-full bg-eye-core flex-row items-center justify-center gap-1.5 transition-transform duration-180 active:scale-[0.97] motion-reduce:active:scale-100"
-                          : "flex-1 min-w-0 min-h-11 px-3 rounded-full border border-stage-pill-border bg-stage-tile flex-row items-center justify-center gap-1.5 active:opacity-80"
-                    }
-                  >
-                    <WerewolfStageIcon
-                      name="hold_hand"
-                      tone={
-                        isRevealing()
-                          ? "amber"
-                          : !hasPeekedCurrent()
-                            ? "stageBg"
-                            : "stageFg"
+                    <If
+                      when={
+                        st().rules.surfaceMode === "lan_companion" &&
+                        lanLocalDealSeat() === currentSeatNum()
                       }
-                      size={16}
-                    />
-                    <Text
+                    >
+                      <Button
+                        testID="werewolf-lan-local-cancel-btn"
+                        onPress={() => {
+                          const seat = currentSeatNum();
+                          dealHold.reset();
+                          if (seat !== null && isRevealing()) {
+                            void props.ctx.sendCommand({
+                              type: "set_deal_reveal",
+                              seat,
+                              revealing: false,
+                            });
+                          }
+                          lanLocalDealSeat.set(null);
+                        }}
+                        class="min-h-11 px-2.5 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center active:opacity-75"
+                      >
+                        <Text class="text-stage-pill-fg text-xs font-medium">
+                          {loc() === "en-US" ? "Phone" : "副屏"}
+                        </Text>
+                      </Button>
+                    </If>
+                  </View>
+
+                  <View class="flex-1 min-w-0 flex-row items-center justify-end gap-2">
+                    <Button
+                      testID="werewolf-deal-reveal-btn"
+                      accessibilityLabel={
+                        loc() === "en-US"
+                          ? "Hold or press to reveal role card"
+                          : "按住查看底牌"
+                      }
+                      onPressDown={() => {
+                        if (currentSeatNum() === null) return;
+                        dealHold.onPressDown();
+                      }}
+                      onPressUp={() => {
+                        if (currentSeatNum() === null) return;
+                        dealHold.onPressUp();
+                      }}
+                      onPress={() => {
+                        if (currentSeatNum() === null) return;
+                        dealHold.onPress();
+                      }}
                       class={
                         isRevealing()
-                          ? "text-face-amber-core text-xs font-bold"
+                          ? "flex-1 min-w-0 min-h-11 px-3 rounded-full border border-stage-amber-border bg-stage-amber-bg flex-row items-center justify-center gap-1.5 active:opacity-80"
                           : !hasPeekedCurrent()
-                            ? "text-stage-bg text-xs font-bold"
-                            : "text-stage-fg text-xs font-semibold"
+                            ? "flex-1 min-w-0 min-h-11 px-3 rounded-full bg-eye-core flex-row items-center justify-center gap-1.5 transition-transform duration-180 active:scale-[0.97] motion-reduce:active:scale-100"
+                            : "flex-1 min-w-0 min-h-11 px-3 rounded-full border border-stage-pill-border bg-stage-tile flex-row items-center justify-center gap-1.5 active:opacity-80"
                       }
-                      style={{ numberOfLines: 1 }}
                     >
-                      {isRevealing()
-                        ? loc() === "en-US"
-                          ? "Tap to Hide"
-                          : "松手或点击隐藏"
-                        : loc() === "en-US"
-                          ? "Hold to Peek"
-                          : "按住查看底牌"}
+                      <WerewolfStageIcon
+                        name="hold_hand"
+                        tone={
+                          isRevealing()
+                            ? "amber"
+                            : !hasPeekedCurrent()
+                              ? "stageBg"
+                              : "stageFg"
+                        }
+                        size={16}
+                      />
+                      <Text
+                        class={
+                          isRevealing()
+                            ? "text-face-amber-core text-xs font-bold"
+                            : !hasPeekedCurrent()
+                              ? "text-stage-bg text-xs font-bold"
+                              : "text-stage-fg text-xs font-semibold"
+                        }
+                        style={{ numberOfLines: 1 }}
+                      >
+                        {isRevealing()
+                          ? loc() === "en-US"
+                            ? "Tap to Hide"
+                            : "松手或点击隐藏"
+                          : loc() === "en-US"
+                            ? "Hold to Peek"
+                            : "按住查看底牌"}
+                      </Text>
+                    </Button>
+
+                    <Button
+                      testID="werewolf-deal-confirm-btn"
+                      disabled={props.ctx.busy()}
+                      onPress={() => {
+                        const seat = currentSeatNum();
+                        if (seat === null) return;
+                        dealHold.reset();
+                        lanLocalDealSeat.set(null);
+                        void props.ctx.sendCommand({
+                          type: "confirm_seat_dealt",
+                          seat,
+                        });
+                      }}
+                      class={
+                        hasPeekedCurrent()
+                          ? "min-h-11 px-3.5 rounded-full bg-eye-core items-center justify-center shrink-0 transition-transform duration-180 active:scale-[0.97] motion-reduce:active:scale-100 disabled:opacity-50"
+                          : "min-h-11 px-3.5 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center shrink-0 active:opacity-75 disabled:opacity-50"
+                      }
+                    >
+                      <Text
+                        class={
+                          hasPeekedCurrent()
+                            ? "text-stage-bg text-xs font-bold"
+                            : "text-stage-pill-fg text-xs font-medium"
+                        }
+                        style={{ numberOfLines: 1 }}
+                      >
+                        {loc() === "en-US" ? "Next" : "记住了，下一位"}
+                      </Text>
+                    </Button>
+                  </View>
+                </View>
+              }
+            >
+              {/* LAN companion dealing actions (never silently skip undealt seats) */}
+              <View class="flex-row items-center justify-between gap-2 shrink-0">
+                <If when={st().canStepBackDeal} else={<View />}>
+                  <Button
+                    testID="werewolf-step-back-deal-btn"
+                    onPress={() => {
+                      lanLocalDealSeat.set(null);
+                      void props.ctx.sendCommand({ type: "step_back_deal" });
+                    }}
+                    class="min-h-11 px-3 rounded-full border border-stage-pill-border bg-stage-tile flex-row items-center gap-1 active:opacity-75"
+                  >
+                    <WerewolfStageIcon name="arrow_left" tone="stageFg" size={14} />
+                    <Text class="text-stage-pill-fg text-xs font-medium">
+                      {loc() === "en-US" ? "Prev" : "上一位"}
                     </Text>
                   </Button>
+                </If>
 
+                <View class="flex-row items-center gap-2">
+                  <Button
+                    testID="werewolf-lan-local-deal-btn"
+                    onPress={() => lanLocalDealSeat.set(currentSeatNum())}
+                    class="min-h-11 px-3.5 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center active:opacity-75"
+                  >
+                    <Text class="text-stage-pill-fg text-xs font-semibold">
+                      {loc() === "en-US" ? "Local Peek" : "本机查牌"}
+                    </Text>
+                  </Button>
                   <Button
                     testID="werewolf-deal-confirm-btn"
                     disabled={props.ctx.busy()}
                     onPress={() => {
                       const seat = currentSeatNum();
                       if (seat === null) return;
-                      dealHold.reset();
-                      lanLocalDealSeat.set(null);
                       void props.ctx.sendCommand({
                         type: "confirm_seat_dealt",
                         seat,
                       });
                     }}
-                    class={
-                      hasPeekedCurrent()
-                        ? "min-h-11 px-3.5 rounded-full bg-eye-core items-center justify-center shrink-0 transition-transform duration-180 active:scale-[0.97] motion-reduce:active:scale-100 disabled:opacity-50"
-                        : "min-h-11 px-3.5 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center shrink-0 active:opacity-75 disabled:opacity-50"
-                    }
+                    class="min-h-11 px-4 rounded-full bg-eye-core items-center justify-center transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 disabled:opacity-50"
                   >
-                    <Text
-                      class={
-                        hasPeekedCurrent()
-                          ? "text-stage-bg text-xs font-bold"
-                          : "text-stage-pill-fg text-xs font-medium"
-                      }
-                      style={{ numberOfLines: 1 }}
-                    >
-                      {loc() === "en-US" ? "Next" : "记住了，下一位"}
+                    <Text class="text-stage-bg text-xs font-bold">
+                      {loc() === "en-US"
+                        ? `Confirm #${currentSeatNum()}`
+                        : `代 #${currentSeatNum()} 确认`}
                     </Text>
                   </Button>
                 </View>
               </View>
-            }
-          >
-            {/* LAN companion dealing actions (never silently skip undealt seats) */}
-            <View class="flex-row items-center justify-between gap-2 shrink-0">
-              <If when={st().canStepBackDeal} else={<View />}>
-                <Button
-                  testID="werewolf-step-back-deal-btn"
-                  onPress={() => {
-                    lanLocalDealSeat.set(null);
-                    void props.ctx.sendCommand({ type: "step_back_deal" });
-                  }}
-                  class="min-h-11 px-3 rounded-full border border-stage-pill-border bg-stage-tile flex-row items-center gap-1 active:opacity-75"
-                >
-                  <WerewolfStageIcon name="arrow_left" tone="stageFg" size={14} />
-                  <Text class="text-stage-pill-fg text-xs font-medium">
-                    {loc() === "en-US" ? "Prev" : "上一位"}
-                  </Text>
-                </Button>
-              </If>
-
-              <View class="flex-row items-center gap-2">
-                <Button
-                  testID="werewolf-lan-local-deal-btn"
-                  onPress={() => lanLocalDealSeat.set(currentSeatNum())}
-                  class="min-h-11 px-3.5 rounded-full border border-stage-pill-border bg-stage-tile items-center justify-center active:opacity-75"
-                >
-                  <Text class="text-stage-pill-fg text-xs font-semibold">
-                    {loc() === "en-US" ? "Local Peek" : "本机查牌"}
-                  </Text>
-                </Button>
-                <Button
-                  testID="werewolf-deal-confirm-btn"
-                  disabled={props.ctx.busy()}
-                  onPress={() => {
-                    const seat = currentSeatNum();
-                    if (seat === null) return;
-                    void props.ctx.sendCommand({
-                      type: "confirm_seat_dealt",
-                      seat,
-                    });
-                  }}
-                  class="min-h-11 px-4 rounded-full bg-eye-core items-center justify-center transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 disabled:opacity-50"
-                >
-                  <Text class="text-stage-bg text-xs font-bold">
-                    {loc() === "en-US"
-                      ? `Confirm #${currentSeatNum()}`
-                      : `代 #${currentSeatNum()} 确认`}
-                  </Text>
-                </Button>
-              </View>
-            </View>
-          </If>
+            </If>
+          </View>
         </View>
       </If>
     </View>
