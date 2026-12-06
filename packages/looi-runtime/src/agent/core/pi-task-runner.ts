@@ -25,7 +25,10 @@ import {
   type ApprovalActionReplayGuard,
   type ToolApprovalRule,
 } from "../governance/index.js";
-import { buildAgentTurnSystemAddendum } from "../prompts/index.js";
+import {
+  buildAgentTurnSystemAddendum,
+  DEFAULT_TASK_ASSISTANT_SYSTEM_PROMPT,
+} from "../prompts/index.js";
 import {
   WorkspaceArtifactTracker,
   createWorkspaceCodingTools,
@@ -37,7 +40,11 @@ import {
   TierResolutionError,
   type TaskModelCallRecord,
 } from "../tiered-models.js";
-import { createPiSession, type PiSessionConfig } from "./pi-session.js";
+import {
+  createPiSession,
+  DEFAULT_ACTIVE_TOOLS,
+  type PiSessionConfig,
+} from "./pi-session.js";
 import { createPiExtensionUi } from "./pi-extension-ui.js";
 import { createOpenAIWebSearch, hasOpenAIWebSearch } from "./openai-web-search.js";
 import {
@@ -48,6 +55,16 @@ import {
   type TieredRunnerDeps,
 } from "./tiered-runner-support.js";
 import type { LangfuseTracer, Observation, TraceContext } from "../../telemetry/langfuse.js";
+
+const ALWAYS_INCLUDED_CORE_TOOLS = [
+  "read",
+  "ls",
+  "find",
+  "grep",
+  "tool_search",
+  DELEGATE_SUBTASK_TOOL,
+  "ask_user_question",
+] as const;
 
 export async function awaitWithin(
   promise: Promise<unknown>,
@@ -705,6 +722,9 @@ export class PiTaskRunner {
             restoredMessages: manager.buildSessionContext().messages,
             webSearchEnabled: !isIsolated && ctx.model ? hasOpenAIWebSearch(ctx.model) : false,
           });
+          event.systemPromptOptions.customPrompt = isIsolated
+            ? DEFAULT_TASK_ASSISTANT_SYSTEM_PROMPT
+            : (config.customPrompt?.trim() || DEFAULT_TASK_ASSISTANT_SYSTEM_PROMPT);
           setSection("app_instructions", options.systemPrompt !== undefined ? options.systemPrompt : config.systemPrompt);
           setSection("turn_context", assembled?.contextText);
           setSection("turn_instructions", addendum);
@@ -968,14 +988,43 @@ export class PiTaskRunner {
         host.updateTask(task);
 
         if (targetTier === "main" && !isIsolated && options.scheduleExecutionPolicy !== "check_only") {
-          await applySmallModelToolSelection({
+          const availableSkills = session.resourceLoader
+            .getSkills()
+            .skills.filter((skill) => !skill.disableModelInvocation)
+            .map((skill) => ({ name: skill.name, description: skill.description }));
+          const hasActiveGuestCli = (contribution?.guestClis?.length ?? 0) > 0;
+          const alwaysIncludeTools = [
+            ...ALWAYS_INCLUDED_CORE_TOOLS,
+            ...(hasActiveGuestCli ? ["bash"] : []),
+          ];
+
+          const selectionApplied = await applySmallModelToolSelection({
             userPrompt: prompt,
             availableTools: session.getAllTools().map((t) => ({ name: t.name, description: t.description })),
+            availableSkills,
             setActiveToolsByName: (names) => session.setActiveToolsByName(names),
             deps: tieredDeps,
-            alwaysIncludeTools: [DELEGATE_SUBTASK_TOOL, "ask_user_question"],
+            alwaysIncludeTools,
             signal: options.signal,
           });
+
+          // Clear stale _restoreToolsFromTranscript deactivation when pre-turn selection did not run.
+          if (
+            !selectionApplied &&
+            config.settings?.defaultTools === undefined &&
+            config.settings?.codemode?.mode !== "only"
+          ) {
+            const allToolNames = new Set(session.getAllTools().map((t) => t.name));
+            const currentActive = session.getActiveToolNames();
+            const baselineTools = [
+              ...alwaysIncludeTools,
+              ...DEFAULT_ACTIVE_TOOLS,
+              ...tools.map((t) => t.name),
+            ].filter((name) => allToolNames.has(name));
+            if (baselineTools.some((name) => !currentActive.includes(name))) {
+              session.setActiveToolsByName([...new Set([...currentActive, ...baselineTools])]);
+            }
+          }
         }
 
         if (config.assembleTurnContext) {

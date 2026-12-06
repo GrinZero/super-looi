@@ -75,11 +75,14 @@ export class PiAgentExecutor implements AgentExecutor {
   private closing?: Promise<void>;
 
   constructor(private readonly config: PiExecutorConfig = {}) {
-    this.approvalPolicy = createToolApprovalPolicy(config);
-    this.replayGuard = new ApprovalActionReplayGuard(config.approvalUiSessionId);
     this.root = path.resolve(
       config.stateDirectory ?? process.env.DSH_STATE_DIRECTORY ?? "data/dsh",
     );
+    this.approvalPolicy = createToolApprovalPolicy({
+      readonlySkillRoots: [path.join(this.root, "plugins")],
+      ...config,
+    });
+    this.replayGuard = new ApprovalActionReplayGuard(config.approvalUiSessionId);
     this.store = new AgentTaskStore(
       path.join(this.root, "tasks"),
       config.taskPersistence,

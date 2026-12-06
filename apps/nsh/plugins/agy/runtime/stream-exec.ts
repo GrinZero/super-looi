@@ -3,7 +3,11 @@ import type { AgyAuthMode, AgyEffortLevel } from "../contracts.js";
 
 export const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 
-export const AGY_SKILL = `# Antigravity (agy) Agent Integration
+export const AGY_SKILL = `---
+name: agy
+description: Delegate local workspace coding tasks or cloud Remote Agent tasks to the Google Antigravity CLI (agy) and inspect agy quota status.
+---
+# Antigravity (agy) Agent Integration
 
 You can delegate coding and workspace tasks to the Google Antigravity CLI (\`agy\`) running in the App's Linux environment, or offload asynchronous tasks to cloud Remote Agents.
 

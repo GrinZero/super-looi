@@ -10,8 +10,13 @@ import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
 import { coerceTraceContext, createLangfuseTracer } from "@super-looi/runtime/telemetry";
 import { WorkItemStore } from "@super-looi/runtime/work-items";
 import { AgentRuntime } from "./agent.js";
+import {
+  buildGlobalCapabilityContext,
+  collectMountedGuestClis,
+  SUPER_LOOI_APP_INSTRUCTIONS,
+  SUPER_LOOI_CUSTOM_PROMPT,
+} from "./agent/prompt-context.js";
 import { BodyRuntime } from "./body.js";
-import { deviceControlInstructions } from "./device-control-instructions.js";
 import { HomeController } from "./home-controller.js";
 import { MobileManagementFacade, createManagementCapability } from "./management.js";
 import { PluginController } from "./plugins/controller.js";
@@ -38,13 +43,6 @@ import {
 } from "./updates/index.js";
 import type { Vault } from "./vault.js";
 import { directVoiceToolName } from "./voice-tool-history.js";
-
-const AGENT_SYSTEM_PROMPT =
-  deviceControlInstructions +
-  "\n家居查询使用 list_home_devices；仅在用户要求控制时，再用返回的 entity_id 和 connectionId 调用 control_home_device。不要先检查底座状态。工具未提供时，说明当前未启用对应能力。" +
-  "\nPR 与云端任务只读查询：使用 github_pr_status 查询 GitHub PR 状态、checks 与 reviews；Codex 插件提供 codex_cloud_status 时，可查询 Codex 云端任务状态。需要自动跟踪或延后无打扰复查同一 PR/任务时，调用 manage_schedule（origin 设为 \"agent_inferred\"，executionPolicy 设为 \"check_only\"，使用唯一 dedupeKey，prompt 必须自包含完整 owner/repo/pullNumber 或 taskId 等标识）。" +
-  "\n跨轮次与云端编码任务清单：使用 list_work_items 与 manage_work_item 维护持久化的工作清单（标题与状态、关联会话/Codex Cloud threadId、完成标准与活动记录）。凡需要多轮推进或派往 Codex Cloud 的目标，先建项或更新现有项并关联 codex_cloud 的 threadId；每轮返回后对照完成标准检查：未完成且可继续时直接带同一 threadId 续聊推进并追加活动摘要，需要人做决定时设为 needs_user 并写明 blocker，全部达标再设为 done。" +
-  "\n自动化任务（原定时规则）以声明式文件夹保存在 /workspace/schedules/<id>/（含 rule.json、prompt.md、可选 precheck.py/precheck.sh 与 state.json）。当创建需要轮询监控网页、接口、文件或外部状态变化的自动化任务时，创建时应先写好确定性的 precheck 脚本（推荐 Python 3）并通过干跑验证，避免无效触发唤醒大模型；配置 precheck 时务必同时填写简明、面向用户的 precheckDescription（说明“满足什么条件时触发”），因为底层脚本路径与代码仅用于 AI 自动执行，不会展示给用户。";
 
 /** Composition root for the mobile runtime; owns shared resources and domain sub-facades. */
 export class MobileRuntime {
@@ -193,7 +191,8 @@ export class MobileRuntime {
         assertUiAction: (action) => this.assertUiAction(action),
         redactSecrets: (text) => this.redactSecrets(text),
         isClosed: () => this.closed,
-        systemPrompt: AGENT_SYSTEM_PROMPT,
+        customPrompt: SUPER_LOOI_CUSTOM_PROMPT,
+        systemPrompt: SUPER_LOOI_APP_INSTRUCTIONS,
         additionalTools: [createGitHubPrStatusTool({ vault: this.vault })],
         approvalRequiredTools: ["control_home_device"],
         resolveTaskTools: (context) => {
@@ -224,6 +223,9 @@ export class MobileRuntime {
             sessionId: context.sessionId,
             checkOnly: context.scheduleExecutionPolicy === "check_only",
           });
+          const guestClis = collectMountedGuestClis(this.plugins.snapshots()).map(
+            (item) => item.command,
+          );
           return {
             tools: [
               ...pluginContribution.tools,
@@ -248,6 +250,7 @@ export class MobileRuntime {
             ...(pluginContribution.skillPaths
               ? { skillPaths: pluginContribution.skillPaths }
               : {}),
+            ...(guestClis.length > 0 ? { guestClis } : {}),
           };
         },
         evaluateUserTurn: (text) =>
@@ -266,8 +269,15 @@ export class MobileRuntime {
             channel: "task",
             userText: turn.prompt,
           });
+          const capabilityBlock = buildGlobalCapabilityContext({
+            snapshots: this.plugins.snapshots(),
+            approvalMode: this.agent?.defaultApprovalMode() ?? "ask",
+            homeEnabled: this.home.configuration().mode !== "disabled",
+            bodyEnabled: this.body.configuration().mode !== "disabled",
+          });
           const workItemBlock = this.workItemStore.contextSummary();
           const contextText = [
+            capabilityBlock,
             workItemBlock,
             ...draft.contextBlocks.map((block) => block.text.trim()),
           ]

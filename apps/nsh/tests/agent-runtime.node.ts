@@ -16,7 +16,14 @@ import { createProviderOpenAiDefinition } from "../plugins/provider-openai/runti
 import { createProviderXiaomiDefinition } from "../plugins/provider-xiaomi/runtime/index.js";
 import { createProviderZaiDefinition } from "../plugins/provider-zai/runtime/index.js";
 import { AgentRuntime, type AgentRuntimeOptions } from "../runtime/agent.js";
+import {
+  buildGlobalCapabilityContext,
+  collectMountedGuestClis,
+  SUPER_LOOI_APP_INSTRUCTIONS,
+  SUPER_LOOI_CUSTOM_PROMPT,
+} from "../runtime/agent/prompt-context.js";
 import type { PluginContext, PluginDefinition } from "../runtime/plugins/contracts.js";
+import type { PluginSnapshot } from "../runtime/plugins/shared-types.js";
 import { createEffectScope } from "../runtime/plugins/effect-scope.js";
 import { HostModelProviderBroker } from "../runtime/plugins/model-provider-registry.js";
 
@@ -849,4 +856,148 @@ test("AgentRuntime serializes concurrent plugin background tasks in FIFO order w
     () => agent.runPluginBackgroundTask("gitlab", "AFTER_CLOSE"),
     (err: any) => err?.code === "ERR_PLUGIN_RUNTIME_CLOSED",
   );
+});
+
+test("Super LOOI customPrompt, app instructions, and global capability context reflect plugin/CLI states without Pi coding boilerplate", async (t) => {
+  assert.doesNotMatch(SUPER_LOOI_APP_INSTRUCTIONS, /工具未提供时，说明当前未启用对应能力/);
+  assert.match(SUPER_LOOI_APP_INSTRUCTIONS, /\[Runtime Capabilities & Plugins\]/);
+  assert.match(SUPER_LOOI_CUSTOM_PROMPT, /Super LOOI/);
+
+  const baseManifest = (id: string) => ({
+    id,
+    version: "1.0.0",
+    minHostApiVersion: 4,
+    category: "connectors" as const,
+    icon: "code",
+    name: { "zh-CN": id, "en-US": id },
+    summary: { "zh-CN": id, "en-US": id },
+    author: { name: "Test" },
+    permissions: [] as const,
+  });
+
+  const snapshots: PluginSnapshot<any>[] = [
+    {
+      id: "github",
+      manifest: baseManifest("github"),
+      name: "GitHub",
+      description: "",
+      category: "connectors",
+      installed: true,
+      version: "1.0.0",
+      enabled: true,
+      lifecycle: "active",
+      state: { cliStatus: "ready", cliVersion: "2.106.1", hasToken: true, user: { login: "octo" } },
+      configuration: {},
+      dependencies: [],
+    },
+    {
+      id: "gitlab",
+      manifest: baseManifest("gitlab"),
+      name: "GitLab",
+      description: "",
+      category: "connectors",
+      installed: true,
+      version: "1.0.0",
+      enabled: true,
+      lifecycle: "active",
+      state: { cliStatus: "ready", cliVersion: "1.135.0", hasToken: false },
+      configuration: {},
+      dependencies: [],
+    },
+    {
+      id: "feishu",
+      manifest: baseManifest("feishu"),
+      name: "Feishu",
+      description: "",
+      category: "connectors",
+      installed: true,
+      version: "1.0.0",
+      enabled: false,
+      lifecycle: "stopped",
+      state: {},
+      configuration: {},
+      dependencies: [],
+    },
+    {
+      id: "mail",
+      manifest: baseManifest("mail"),
+      name: "Mail",
+      description: "",
+      category: "connectors",
+      installed: true,
+      version: "1.0.0",
+      enabled: true,
+      lifecycle: "failed",
+      state: { cliStatus: "error" },
+      lastError: { stage: "mail.sync", code: "ERR_AUTH", reason: "Token expired" },
+      configuration: {},
+      dependencies: [],
+    },
+    {
+      id: "codex",
+      manifest: baseManifest("codex"),
+      name: "Codex",
+      description: "",
+      category: "productivity",
+      installed: false,
+      version: "1.0.0",
+      enabled: false,
+      lifecycle: "stopped",
+      state: {},
+      configuration: {},
+      dependencies: [],
+    },
+  ];
+
+  const clis = collectMountedGuestClis(snapshots);
+  assert.deepEqual(
+    clis.map((c) => `${c.command}@${c.path}`),
+    ["gh@/usr/local/bin/gh", "glab@/usr/local/bin/glab"],
+  );
+
+  const summary = buildGlobalCapabilityContext({
+    snapshots,
+    approvalMode: "ask",
+    homeEnabled: true,
+    bodyEnabled: false,
+  });
+  assert.match(summary, /Approval mode: ask \| Smart Home: enabled \| Robot Body: disabled/);
+  assert.match(summary, /\/usr\/local\/bin\/gh \(v2\.106\.1\), \/usr\/local\/bin\/glab \(v1\.135\.0\)/);
+  assert.match(summary, /github \(enabled, ready as @octo, cli=\/usr\/local\/bin\/gh ready\)/);
+  assert.match(summary, /gitlab \(enabled, NOT signed in \/ unconfigured, cli=\/usr\/local\/bin\/glab ready\)/);
+  assert.match(summary, /feishu \(installed, disabled/);
+  assert.match(summary, /mail \(enabled, error: Token expired/);
+  assert.match(summary, /Catalog plugins not installed: codex/);
+
+  // End-to-end AgentRuntime run injects customPrompt + turn capability summary and removes Pi defaults
+  const { agent, action } = setupStandaloneAgent(t, {
+    customPrompt: SUPER_LOOI_CUSTOM_PROMPT,
+    systemPrompt: SUPER_LOOI_APP_INSTRUCTIONS,
+    assembleTurnContext: async () => ({ contextText: summary }),
+  });
+  await configureCustomEndpoint(agent, action, {
+    baseUrl: "https://mock-agent.local/v1",
+    model: "mock-gpt",
+    apiKey: "sk-mock",
+  });
+
+  const seenBodies: Array<Record<string, unknown>> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    seenBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+    return sseResponse(openAiTextChunk("STATUS_VERIFIED"));
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const result = await agent.run("我装了 GitHub 插件吗", action(), () => {});
+  assert.equal(result.answer, "STATUS_VERIFIED");
+  const payloadText = JSON.stringify(seenBodies.at(-1));
+  assert.match(payloadText, /Super LOOI/);
+  assert.match(payloadText, /\[Runtime Capabilities & Plugins\]/);
+  assert.match(payloadText, /\/usr\/local\/bin\/gh/);
+  assert.doesNotMatch(payloadText, /You are a coding assistant running inside pi/);
+  assert.doesNotMatch(payloadText, /Pi documentation/);
+  assert.doesNotMatch(payloadText, /工具未提供时，说明当前未启用对应能力/);
 });

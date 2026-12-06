@@ -43,7 +43,8 @@ export interface PiSessionConfig extends ModelStreamConfig {
     scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
     traceContext?: TraceContext;
     getToolTraceContext?: (toolCallId: string) => TraceContext | undefined;
-  }) => { tools: AgentTool<any>[]; skillPaths?: readonly string[] };
+  }) => { tools: AgentTool<any>[]; skillPaths?: readonly string[]; guestClis?: readonly string[] };
+  customPrompt?: string;
   onShellExit?: (command: string, exitCode: number | null, stderr: string) => void;
   beforeToolCall?: (context: {
     callId: string;
@@ -91,7 +92,17 @@ import { describeTool, type ToolDetails } from "./tool-inventory.js";
 import { questionToolDefinition } from "../tools/ask-user-question.js";
 import { sessionsToolDefinition } from "../tools/sessions.js";
 
-const DEFAULT_ACTIVE_TOOLS = ["read", "bash", "edit", "write", "codemode", "tool_search"];
+export const DEFAULT_ACTIVE_TOOLS = [
+  "read",
+  "bash",
+  "edit",
+  "write",
+  "ls",
+  "find",
+  "grep",
+  "codemode",
+  "tool_search",
+] as const;
 const BUILTIN_PI_TOOL_NAMES = [
   "read",
   "bash",

@@ -40,6 +40,7 @@ export interface GitHubPrStatusOptions {
 const GITHUB_API_BASE = "https://api.github.com";
 const GITHUB_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
 const DEFAULT_GITHUB_TIMEOUT_MS = 15_000;
+export const GITHUB_VAULT_SLOT = "plugin.github";
 
 const githubPrStatusParams = obj({
   owner: str({ description: "GitHub repository owner or organization name." }),
@@ -47,21 +48,36 @@ const githubPrStatusParams = obj({
   pullNumber: int({ minimum: 1, description: "Positive pull request number." }),
 });
 
-/** Extracts the stored GitHub token from the encrypted `"github"` vault slot. */
+function readGitHubVaultMap(vault: Pick<GitHubVault, "get">): Record<string, string> | null {
+  const raw = vault.get(GITHUB_VAULT_SLOT);
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !trimmed.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string") out[k] = v;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** Extracts the stored GitHub token from the encrypted `"plugin.github"` vault slot. */
 export function readGitHubToken(vault: Pick<GitHubVault, "get">): string {
-  const raw = vault.get("github");
+  const raw = vault.get(GITHUB_VAULT_SLOT);
   if (!raw) return "";
   const trimmed = raw.trim();
   if (!trimmed) return "";
   if (trimmed.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(trimmed) as { token?: unknown };
-      if (typeof parsed?.token === "string") {
-        return parsed.token.trim();
-      }
-    } catch {
-      // Treat non-JSON slot values as raw token strings.
+    const map = readGitHubVaultMap(vault);
+    if (map) {
+      return (map.token ?? "").trim();
     }
+    return "";
   }
   return trimmed;
 }
@@ -88,7 +104,7 @@ export function githubCredentialStatus(vault: Pick<GitHubVault, "get">): GitHubC
   return { configured: true, tokenHint };
 }
 
-/** Validates and stores a GitHub fine-grained PAT in the `"github"` vault slot. */
+/** Validates and stores a GitHub fine-grained PAT in the `"plugin.github"` vault slot. */
 export function saveGitHubToken(vault: GitHubVault, rawToken: string): GitHubCredentialStatus {
   if (typeof rawToken !== "string") {
     throw new Error("@looi:runtimeEnterAValidGithubToken");
@@ -97,13 +113,26 @@ export function saveGitHubToken(vault: GitHubVault, rawToken: string): GitHubCre
   if (!trimmed || trimmed.length > 8192 || /[\r\n\s]/.test(trimmed)) {
     throw new Error("@looi:runtimeEnterAValidGithubToken");
   }
-  vault.set("github", trimmed);
+  const existing = readGitHubVaultMap(vault) ?? {};
+  vault.set(GITHUB_VAULT_SLOT, JSON.stringify({ ...existing, token: trimmed }));
   return githubCredentialStatus(vault);
 }
 
-/** Removes the stored GitHub token from the `"github"` vault slot. */
-export function clearGitHubToken(vault: Pick<GitHubVault, "remove">): GitHubCredentialStatus {
-  vault.remove("github");
+/** Removes the stored GitHub token from the `"plugin.github"` vault slot while preserving sibling secrets. */
+export function clearGitHubToken(
+  vault: Pick<GitHubVault, "remove"> & Partial<Pick<GitHubVault, "get" | "set">>,
+): GitHubCredentialStatus {
+  const existing = vault.get ? readGitHubVaultMap({ get: (key) => vault.get!(key) }) : null;
+  if (existing && vault.set) {
+    const { token: _removed, ...rest } = existing;
+    if (Object.keys(rest).length > 0) {
+      vault.set(GITHUB_VAULT_SLOT, JSON.stringify(rest));
+    } else {
+      vault.remove(GITHUB_VAULT_SLOT);
+    }
+  } else {
+    vault.remove(GITHUB_VAULT_SLOT);
+  }
   return { configured: false };
 }
 
@@ -438,7 +467,7 @@ const FAIL_CONCLUSIONS = new Set([
 ]);
 
 /**
- * Creates the read-only `github_pr_status` Pi Agent tool using the App's `"github"`
+ * Creates the read-only `github_pr_status` Pi Agent tool using the `"plugin.github"`
  * vault slot when configured and allowing anonymous GET requests for public repos.
  */
 export function createGitHubPrStatusTool(
@@ -664,7 +693,7 @@ export interface GitHubCredentials {
 }
 
 /**
- * Creates a UI-guarded credential facade over the encrypted `"github"` vault slot.
+ * Creates a UI-guarded credential facade over the encrypted `"plugin.github"` vault slot.
  */
 export function createGitHubCredentials(options: {
   vault: GitHubVault;

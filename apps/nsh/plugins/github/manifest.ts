@@ -27,6 +27,7 @@ export const githubManifest: PluginManifest = {
     "network.lan_room",
     "linux.exec",
     "ai.tools",
+    "ai.context",
     "ai.proactive",
   ],
   activation: "startup",

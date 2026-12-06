@@ -22,7 +22,11 @@ import { DELEGATE_SUBTASK_TOOL, type DelegateSubtaskResult } from "../tools/dele
 import { resolvePiModelAndStream, type ModelStreamConfig } from "./model-resolver.js";
 import { createPiSession, type PiSessionConfig } from "./pi-session.js";
 import { createPiExtensionUi } from "./pi-extension-ui.js";
-import { selectToolsWithSmallModel, type ToolSelectionCandidateDescriptor } from "./tool-selector.js";
+import {
+  selectToolsWithSmallModel,
+  type ToolSelectionCandidateDescriptor,
+  type ToolSelectionSkillDescriptor,
+} from "./tool-selector.js";
 
 export interface TieredRunnerDeps {
   resolveTierPlan?: (
@@ -127,15 +131,17 @@ export async function runSmallModelCompactionHook(
 export async function applySmallModelToolSelection(input: {
   userPrompt: string;
   availableTools: readonly ToolSelectionCandidateDescriptor[];
+  availableSkills?: readonly ToolSelectionSkillDescriptor[];
   setActiveToolsByName: (toolNames: string[]) => void;
   deps: TieredRunnerDeps;
   alwaysIncludeTools?: readonly string[];
   signal?: AbortSignal;
-}): Promise<void> {
-  if (!input.deps.resolveTierPlan || !input.deps.buildModelStreamConfig) return;
+}): Promise<boolean> {
+  if (!input.deps.resolveTierPlan || !input.deps.buildModelStreamConfig) return false;
   const result = await selectToolsWithSmallModel({
     userPrompt: input.userPrompt,
     tools: input.availableTools,
+    skills: input.availableSkills,
     resolveSmallPlan: () => input.deps.resolveTierPlan!("small"),
     buildModelStreamConfig: input.deps.buildModelStreamConfig,
     alwaysIncludeTools: input.alwaysIncludeTools,
@@ -147,7 +153,9 @@ export async function applySmallModelToolSelection(input: {
 
   if (result.selectedToolNames && result.selectedToolNames.length > 0) {
     input.setActiveToolsByName(result.selectedToolNames);
+    return true;
   }
+  return false;
 }
 
 export function createIsolatedSubtaskRunner(input: {
@@ -217,8 +225,8 @@ export function createIsolatedSubtaskRunner(input: {
 
           const extension: ExtensionFactory = (pi) => {
             pi.on("before_agent_start", async (event) => {
-              event.systemPromptOptions.sections.app_instructions =
-                "You are an isolated subagent. Complete only the delegated objective concisely using the provided context and tools. Do not assume hidden parent chat history.";
+              event.systemPromptOptions.customPrompt =
+                "You are an isolated Super LOOI subagent. Complete only the delegated objective accurately using the provided context and tools. Do not assume hidden parent chat history.";
               return undefined;
             });
           };
