@@ -199,6 +199,31 @@ export function signIos(args) {
   process.exitCode = result.status ?? 1;
 }
 
+export const ANDROID_RELEASE_SIGNER_SHA256 =
+  "6f1bc9c9ba675e8002a9b38b541c744af31cf0c5aa9ebf9aff156bb1b3915ded";
+
+const SIGNER_SHA256_LINE =
+  /^(?:Signer (?:#\d+|\([^\r\n]+\))|V\d+(?:\.\d+)? (?:Hybrid (?:Classical|PQC) )?Signer(?: #\d+)?:(?: \([^\r\n]+\))?) certificate SHA-256 digest: ([0-9a-fA-F]{64})\r?$/gm;
+
+/** Parse primary APK signer SHA-256 certificate digests from `apksigner verify --print-certs`. */
+export function parseAndroidSignerSha256Digests(report) {
+  return [...report.matchAll(SIGNER_SHA256_LINE)].map((match) =>
+    match[1].toLowerCase(),
+  );
+}
+
+/** Verify an `apksigner verify --print-certs` report matches the single expected release signer. */
+export function verifyAndroidReleaseSignerReport(
+  report,
+  expected = ANDROID_RELEASE_SIGNER_SHA256,
+) {
+  const fingerprints = parseAndroidSignerSha256Digests(report);
+  if (fingerprints.length !== 1 || fingerprints[0] !== expected.toLowerCase()) {
+    throw new Error(`Android release signer mismatch: ${report.trim()}`);
+  }
+  return fingerprints[0];
+}
+
 export function signAndroid(args) {
   const sdk = process.env.NSH_REAL_ANDROID_SDK;
   if (!sdk) throw new Error("Native plugin requires the original Android SDK");
@@ -214,10 +239,7 @@ export function signAndroid(args) {
   });
   if (result.status === 0 && args[0] === "sign" && process.env.LOOI_VERIFY_RELEASE_APK === "1") {
     const report = run(join(tools, "apksigner"), ["verify", "--print-certs", target]);
-    const fingerprints = [...report.matchAll(/^Signer #\d+ certificate SHA-256 digest: (\w+)$/gm)];
-    const expected = "6f1bc9c9ba675e8002a9b38b541c744af31cf0c5aa9ebf9aff156bb1b3915ded";
-    if (fingerprints.length !== 1 || fingerprints[0][1] !== expected)
-      throw new Error(`Android release signer mismatch: ${report.trim()}`);
+    verifyAndroidReleaseSignerReport(report);
   }
   process.exitCode = result.status ?? 1;
 }
