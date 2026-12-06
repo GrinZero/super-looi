@@ -96,6 +96,12 @@ export function TaskTraceDetails(props: { node: NativeObservation; parent?: Nati
       <TraceData label={t("traceError")} value={error()} />
       <If when={hosted()}><Text class="text-muted-foreground text-xs">{t("traceHostedSearchDetail")}</Text></If>
       <TraceData label={t(hosted() ? "traceSearchAction" : props.node.type === "generation" ? "traceModelOutput" : "traceOutput")} value={output()} />
+      <If when={props.node.type === "generation"}>
+        <TraceData
+          label={t("traceStopReason")}
+          value={props.node.attributes["langfuse.observation.metadata.stopReason"]}
+        />
+      </If>
       <TraceData
         label={t("traceUsage")}
         value={

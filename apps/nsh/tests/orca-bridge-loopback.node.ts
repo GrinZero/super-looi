@@ -197,6 +197,12 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
 
   const db = new DatabaseSync(path.join(tmp, "looi.sqlite"));
   const store = new SqliteRuntimeStore(db);
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS home_action_evidence (request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, evidence TEXT NOT NULL)",
+  );
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS body_action_evidence (request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, evidence TEXT NOT NULL)",
+  );
   const tracer = createLangfuseTracer({});
   const vault = createMemoryVault();
   let runtimeClosed = false;
@@ -335,6 +341,12 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
 
   const tasksPage = await macHost.requestPanel("mobile.tasks.list", { offset: 0, limit: 10 });
   assert.equal(tasksPage.items[0].id, "task_cancel_1");
+
+  const exportedTrace = await macHost.requestPanel("mobile.tasks.exportTrace", { taskId: "task_cancel_1" });
+  assert.equal(exportedTrace.schemaVersion, 1);
+  assert.equal(exportedTrace.meta.taskId, "task_cancel_1");
+  assert.equal(exportedTrace.sessionTranscript.status, "missing");
+  assert.equal(exportedTrace.sessionTranscript.code, "ERR_SESSION_ID_MISSING");
 
   const cancelResult = await macHost.requestPanel("mobile.tasks.cancel", { taskId: "task_cancel_1" });
   assert.equal(cancelResult.state, "cancelled");

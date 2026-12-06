@@ -68,6 +68,7 @@ export type MobileManagementMethod =
   | "mobile.overview.get"
   | "mobile.tasks.list"
   | "mobile.tasks.get"
+  | "mobile.tasks.exportTrace"
   | "mobile.tasks.cancel"
   | "mobile.memory.list"
   | "mobile.memory.read"
@@ -80,6 +81,7 @@ export const MOBILE_MANAGEMENT_METHODS: ReadonlySet<string> = new Set<MobileMana
   "mobile.overview.get",
   "mobile.tasks.list",
   "mobile.tasks.get",
+  "mobile.tasks.exportTrace",
   "mobile.tasks.cancel",
   "mobile.memory.list",
   "mobile.memory.read",
@@ -256,6 +258,64 @@ export interface MobileTaskDetail extends MobileTaskSummary {
   }>;
   readonly errorStage?: string;
   readonly errorCode?: string;
+}
+
+export interface TraceExportMeta {
+  readonly exportedAt: string;
+  readonly version: string;
+  readonly build: number;
+  readonly platform: string;
+  readonly taskId: string;
+  readonly traceId?: string;
+  readonly sessionId?: string;
+}
+
+export interface TraceExportSessionTranscript {
+  readonly status: "available" | "missing" | "unavailable";
+  readonly sessionId?: string;
+  readonly sourcePath?: string;
+  readonly entries: readonly unknown[];
+  readonly parseErrors?: ReadonlyArray<{
+    readonly line: number;
+    readonly reason: string;
+  }>;
+  readonly stage?: string;
+  readonly code?: string;
+  readonly reason?: string;
+}
+
+export interface TraceExportPluginSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly category: string;
+  readonly builtinCore: boolean;
+  readonly installed: boolean;
+  readonly enabled: boolean;
+  readonly lifecycle: string;
+  readonly ready: boolean;
+  readonly authState?: string;
+  readonly dependencies: ReadonlyArray<{
+    readonly service: string;
+    readonly satisfied: boolean;
+    readonly optional: boolean;
+    readonly providerPluginId?: string;
+    readonly reason?: string;
+  }>;
+  readonly lastError?: {
+    readonly stage: string;
+    readonly code?: string | number;
+    readonly reason: string;
+  };
+}
+
+export interface MobileTaskTraceExport {
+  readonly schemaVersion: 1;
+  readonly meta: TraceExportMeta;
+  readonly task: Record<string, unknown>;
+  readonly observations: ReadonlyArray<Record<string, unknown>>;
+  readonly sessionTranscript: TraceExportSessionTranscript;
+  readonly plugins: readonly TraceExportPluginSummary[];
 }
 
 export interface MobileCancelTaskResult {

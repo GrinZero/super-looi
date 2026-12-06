@@ -294,6 +294,7 @@ export function validateMobileManagementCall(
       break;
     }
     case "mobile.tasks.get":
+    case "mobile.tasks.exportTrace":
     case "mobile.tasks.cancel":
       params.taskId = requireNonEmptyStr(rawParams, "taskId", stage, 160);
       break;

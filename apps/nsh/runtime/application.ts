@@ -1,3 +1,4 @@
+import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { UserActionRef } from "@super-looi/contracts";
@@ -41,6 +42,7 @@ import {
   AppUpdateController,
   type AppUpdateSnapshot,
 } from "./updates/index.js";
+import { TaskTraceExporter } from "./trace-export.js";
 import type { Vault } from "./vault.js";
 import { directVoiceToolName } from "./voice-tool-history.js";
 
@@ -68,6 +70,7 @@ export class MobileRuntime {
   readonly decision: DecisionModels;
   readonly github: GitHubCredentials;
   readonly updates: AppUpdateController;
+  readonly traceExport: TaskTraceExporter;
   private readonly workItemStore: WorkItemStore;
   readonly workItems: WorkItemsFacade;
   private closed = false;
@@ -76,7 +79,7 @@ export class MobileRuntime {
   constructor(
     private readonly vault: Vault,
     private readonly releaseHost: () => void,
-    options?: { developmentPackages?: import("./plugins/distribution.js").DevelopmentPackages; connect?: PluginWebSocketConnector; preparePluginUi?: import("./plugins/distribution.js").PluginUiLoader },
+    options?: { developmentPackages?: import("./plugins/distribution.js").DevelopmentPackages; connect?: PluginWebSocketConnector; preparePluginUi?: import("./plugins/distribution.js").PluginUiLoader; platform?: string },
   ) {
     try {
       new AgentTaskStore("/home/agent/tasks", this.storage.tasks);
@@ -308,13 +311,6 @@ export class MobileRuntime {
           this.schedule.clearMutatedTask(taskId),
       });
 
-      this.management = new MobileManagementFacade({
-        agent: this.agent,
-        schedule: this.schedule,
-        isClosed: () => this.closed,
-        redactSecrets: (text) => this.redactSecrets(text),
-      });
-
       const envVersion = (process.env.LOOI_APP_VERSION ?? "").trim() || "0.2.0";
       const parsedBuild = Number(process.env.LOOI_APP_BUILD ?? "1");
       this.updates = new AppUpdateController({
@@ -324,6 +320,29 @@ export class MobileRuntime {
           build: Number.isInteger(parsedBuild) && parsedBuild >= 1 ? parsedBuild : 1,
           hostPluginApiVersion: HOST_PLUGIN_API_VERSION,
         },
+      });
+
+      this.traceExport = new TaskTraceExporter({
+        history: this.agent.history,
+        getPlugins: () => this.plugins.snapshots(),
+        sessionsDirectory: "/home/agent/sessions",
+        workspaceRoot: "/workspace",
+        getAppMeta: () => ({
+          version: this.updates.snapshot().current.version,
+          build: this.updates.snapshot().current.build,
+          platform: options?.platform ?? os.platform(),
+        }),
+        isClosed: () => this.closed,
+        redactSecrets: (text) => this.redactSecrets(text),
+      });
+
+      this.management = new MobileManagementFacade({
+        agent: this.agent,
+        schedule: this.schedule,
+        traceExporter: this.traceExport,
+        getPlugins: () => this.plugins.snapshots(),
+        isClosed: () => this.closed,
+        redactSecrets: (text) => this.redactSecrets(text),
       });
     } catch (error) {
       this.storage.close();

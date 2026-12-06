@@ -120,6 +120,13 @@ test("Mac and Mobile validators enforce P0 whitelist, clamping, and L3/L4 deny",
   const tasks = validateMobileManagementCall("mobile.tasks.list", { offset: -5, limit: 100 });
   assert.deepEqual(tasks.params, { offset: 0, limit: 50 });
 
+  const exportTrace = validateMobileManagementCall("mobile.tasks.exportTrace", { taskId: "task-export-1" });
+  assert.deepEqual(exportTrace.params, { taskId: "task-export-1" });
+  assert.throws(
+    () => validateMobileManagementCall("mobile.tasks.exportTrace", { taskId: "   " }),
+    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
+  );
+
   const chunk = validateMobileManagementCall("mobile.workspace.readChunk", {
     path: "bundle.tgz",
     offset: 1024,

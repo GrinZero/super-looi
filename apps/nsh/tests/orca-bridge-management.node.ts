@@ -76,11 +76,25 @@ test("MobileManagementFacade enforces sandboxing, size limits, schedules labelin
         }),
         details: (id) => ({
           id,
+          sessionId: "session_9",
           state: "failed",
-          prompt: "Run job",
+          prompt: "Run job with sk-topsecret-12345",
           updatedAt: 2000,
           steps: [{ summary: "step1", toolName: "bash", status: "done" }],
-          observations: [{}],
+          observations: [
+            {
+              traceId: "t".repeat(32),
+              spanId: "s".repeat(16),
+              name: "llm.chat",
+              type: "generation",
+              startedAt: 1000,
+              endedAt: 1500,
+              attributes: {
+                "langfuse.observation.metadata.stopReason": "stop",
+                "langfuse.observation.input": { systemPrompt: "secret sk-topsecret-12345" },
+              },
+            },
+          ],
           failure: { stage: "tool.exec", code: "ERR_FAIL", reason: "token sk-topsecret-12345 failed" },
         }),
         subscribe: (fn) => {
@@ -113,6 +127,19 @@ test("MobileManagementFacade enforces sandboxing, size limits, schedules labelin
   const detail = await facade.getTask("task_running_1");
   assert.equal(detail.errorCode, "ERR_FAIL");
   assert.equal(detail.errorReason?.includes("[redacted]"), true);
+
+  fs.mkdirSync(path.join(stateDir, "sessions"), { recursive: true });
+  fs.writeFileSync(
+    path.join(stateDir, "sessions/2026_session_9.jsonl"),
+    `${JSON.stringify({ type: "session", id: "session_9" })}\n${JSON.stringify({ msg: "sk-topsecret-12345" })}\n`,
+  );
+  const exportedTrace = await facade.exportTaskTrace("task_running_1");
+  assert.equal(exportedTrace.schemaVersion, 1);
+  assert.equal(exportedTrace.meta.taskId, "task_running_1");
+  assert.equal(exportedTrace.observations.length, 1);
+  assert.equal(exportedTrace.sessionTranscript.status, "available");
+  assert.equal(exportedTrace.sessionTranscript.entries.length, 2);
+  assert.equal(JSON.stringify(exportedTrace).includes("sk-topsecret-12345"), false);
 
   await assert.rejects(
     facade.cancelTask("task_running_1", { kind: "remote_management", pluginId: "evil", actorId: "a", sessionId: "s", requestedAt: 1 }),
@@ -199,6 +226,8 @@ test("MobileManagementFacade enforces sandboxing, size limits, schedules labelin
   };
   const cap = createManagementCapability(validManifest, scope, () => facade);
   assert.ok(cap);
+  const capTrace = await cap.exportTaskTrace("task_running_1");
+  assert.equal(capTrace.meta.taskId, "task_running_1");
   let seenEvent = false;
   cap.subscribeTasks(() => {
     seenEvent = true;

@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { test, type TestContext } from "node:test";
 import { VaultCredentialStore, createLooiModelsRegistry } from "@super-looi/runtime/agent/llm-providers";
+import { createLangfuseTracer, type TraceObservation } from "@super-looi/runtime/telemetry";
 import type { Vault } from "../runtime/vault.js";
 import type { CascadedPausePreset } from "../runtime/voice/credentials.js";
 import { AsrBackend, CascadedStageError } from "../runtime/voice/cascaded/asr.js";
 import { BargeInController, pauseExtraMs } from "../runtime/voice/cascaded/barge-in.js";
 import { runCascadedLlmTurn, trimCascadedHistory } from "../runtime/voice/cascaded/llm-turn.js";
+import { cascadedLlmGenerationAttributes } from "../runtime/voice/cascaded/trace.js";
 import { normalizeHypothesisText, PreemptiveTurnManager } from "../runtime/voice/cascaded/preemptive.js";
 import { createVoiceToolDefinitions, type VoiceToolDefinition } from "../runtime/voice/tools/definitions.js";
 import type { VoiceAudioPort } from "../runtime/voice/types.js";
@@ -458,4 +460,83 @@ test("PreemptiveTurnManager normalizes text, flushes buffered/gap deltas on matc
   await sleep(0);
   assert.equal(mismatchGate, "abort");
   assert.equal(mgr.activeHypothesis, undefined);
+});
+
+test("cascadedLlmGenerationAttributes and runCascadedLlmTurn record stopReason, toolCallsCount, and usage_reported", async (t) => {
+  const attrs = cascadedLlmGenerationAttributes(
+    { id: "fast-model", api: "openai-completions", provider: "custom", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as any,
+    {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "tc_1", name: "get_time", arguments: {} }],
+      api: "openai-completions",
+      provider: "custom",
+      model: "fast-model",
+      usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "toolUse",
+      timestamp: Date.now(),
+    } as any,
+    Date.now(),
+  );
+  assert.equal(attrs["langfuse.observation.metadata.stopReason"], "toolUse");
+  assert.equal(attrs["langfuse.observation.metadata.toolCallsCount"], 1);
+  assert.equal(attrs["langfuse.observation.metadata.usage_reported"], true);
+
+  let round = 0;
+  const llmBaseUrl = await withMockLlmServer(t, async (_req, res) => {
+    round++;
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    if (round === 1) {
+      res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "ping_tool", arguments: "{}" } }] }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\n`);
+    } else {
+      res.write(`data: ${JSON.stringify({ id: "c2", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "现在是下午三点。" }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: "c2", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+    }
+    res.end("data: [DONE]\n\n");
+  });
+
+  const observations: TraceObservation[] = [];
+  const tracer = createLangfuseTracer({ onObservation: (obs) => observations.push(obs) });
+  t.after(async () => { await tracer.shutdown(); });
+
+  const vault = makeVault(llmBaseUrl);
+  const store = new VaultCredentialStore(vault);
+  const registry = createLooiModelsRegistry(store);
+  const rootSpan = tracer.start("voice.session", "span", { traceId: "", traceName: "voice.session", sessionId: "casc-1" });
+  const tools: VoiceToolDefinition[] = [
+    {
+      schema: {
+        type: "function",
+        name: "ping_tool",
+        description: "ping",
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+      },
+      execute: async () => ({ ok: true }),
+      formatError: String,
+    },
+  ];
+
+  const turn = await runCascadedLlmTurn({
+    userText: "几点了",
+    language: "zh-CN",
+    llmOverride: null,
+    vault,
+    modelsRegistry: registry,
+    tools,
+    signal: new AbortController().signal,
+    tracer,
+    traceContext: rootSpan.context,
+    onTextDelta: () => {},
+  });
+  rootSpan.end();
+  await tracer.flush();
+
+  assert.equal(turn.stopReason, "stop");
+  assert.equal(turn.toolCallsExecuted, 1);
+  const llmEnded = observations.filter((obs) => obs.name === "cascaded.llm" && obs.endedAt !== undefined);
+  assert.equal(llmEnded.length, 2);
+  assert.equal(llmEnded[0]?.attributes["langfuse.observation.metadata.stopReason"], "toolUse");
+  assert.equal(llmEnded[0]?.attributes["langfuse.observation.metadata.toolCallsCount"], 1);
+  assert.equal(llmEnded[1]?.attributes["langfuse.observation.metadata.stopReason"], "stop");
+  assert.equal(llmEnded[1]?.attributes["langfuse.observation.metadata.toolCallsCount"], 0);
 });

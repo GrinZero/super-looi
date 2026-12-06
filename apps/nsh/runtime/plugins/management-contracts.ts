@@ -6,6 +6,7 @@ import type {
   MobileOverviewSnapshot,
   MobileTaskDetail,
   MobileTasksPage,
+  MobileTaskTraceExport,
   MobileWorkspaceChunkResult,
   MobileWorkspaceListResult,
   MobileWorkspaceReadResult,
@@ -17,6 +18,7 @@ export interface PluginManagementCapability {
   getOverview(): Promise<MobileOverviewSnapshot>;
   listTasks(options?: { readonly offset?: number; readonly limit?: number }): Promise<MobileTasksPage>;
   getTask(taskId: string): Promise<MobileTaskDetail>;
+  exportTaskTrace(taskId: string): Promise<MobileTaskTraceExport>;
   cancelTask(taskId: string, origin: RemoteManagementOrigin): Promise<MobileCancelTaskResult>;
   listMemory(dir?: string): Promise<MobileMemoryListResult>;
   readMemory(relativePath: string): Promise<MobileMemoryReadResult>;

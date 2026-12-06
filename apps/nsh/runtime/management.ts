@@ -9,6 +9,7 @@ import type {
   MobileTaskDetail,
   MobileTaskSummary,
   MobileTasksPage,
+  MobileTaskTraceExport,
   MobileWorkspaceChunkResult,
   MobileWorkspaceListResult,
   MobileWorkspaceReadResult,
@@ -31,6 +32,8 @@ import type {
   RemoteManagementOrigin,
 } from "./plugins/contracts.js";
 import { PluginKernelError } from "./plugins/errors.js";
+import type { PluginSnapshot } from "./plugins/shared-types.js";
+import { TaskTraceExporter } from "./trace-export.js";
 
 export { MEMORY_SCOPE_NOTE, PROTECTED_SCHEDULES_LABEL };
 
@@ -75,6 +78,8 @@ export interface ManagementScheduleSource {
 export interface MobileManagementFacadeOptions {
   readonly agent: ManagementAgentSource;
   readonly schedule: ManagementScheduleSource;
+  readonly traceExporter?: Pick<TaskTraceExporter, "buildBundle">;
+  readonly getPlugins?: () => readonly PluginSnapshot[];
   readonly workspaceRoot?: string;
   readonly stateDirectory?: string;
   readonly deviceName?: string;
@@ -96,11 +101,22 @@ export class MobileManagementFacade {
   private readonly workspaceRoot: string;
   private readonly memoryRoot: string;
   private readonly deviceName: string;
+  private readonly traceExporter: Pick<TaskTraceExporter, "buildBundle">;
 
   constructor(private readonly options: MobileManagementFacadeOptions) {
     this.workspaceRoot = options.workspaceRoot ?? "/workspace";
     this.memoryRoot = path.join(options.stateDirectory ?? "/home/agent", "memory");
     this.deviceName = options.deviceName ?? (os.hostname() || "Super LOOI");
+    this.traceExporter =
+      options.traceExporter ??
+      new TaskTraceExporter({
+        history: options.agent.history,
+        getPlugins: options.getPlugins,
+        sessionsDirectory: path.join(options.stateDirectory ?? "/home/agent", "sessions"),
+        workspaceRoot: this.workspaceRoot,
+        isClosed: options.isClosed,
+        redactSecrets: options.redactSecrets,
+      });
   }
 
   private assertOpen(stage: string): void {
@@ -192,6 +208,11 @@ export class MobileManagementFacade {
       ...(failure?.code !== undefined ? { errorCode: String(failure.code) } : {}),
       ...(errorReason ? { errorReason: this.options.redactSecrets(errorReason).slice(0, 1000) } : {}),
     };
+  }
+
+  async exportTaskTrace(taskId: string): Promise<MobileTaskTraceExport> {
+    this.assertOpen("management.tasks.exportTrace");
+    return this.traceExporter.buildBundle(taskId);
   }
 
   async cancelTask(taskId: string, origin: RemoteManagementOrigin): Promise<MobileCancelTaskResult> {
@@ -300,6 +321,7 @@ export function createManagementCapability(
     getOverview: async () => requireFacade("management.overview.get").getOverview(),
     listTasks: async (opts) => requireFacade("management.tasks.list").listTasks(opts),
     getTask: async (taskId) => requireFacade("management.tasks.get").getTask(taskId),
+    exportTaskTrace: async (taskId) => requireFacade("management.tasks.exportTrace").exportTaskTrace(taskId),
     cancelTask: async (taskId, origin) => requireFacade("management.tasks.cancel").cancelTask(taskId, origin),
     listMemory: async (dir) => requireFacade("management.memory.list").listMemory(dir),
     readMemory: async (rel) => requireFacade("management.memory.read").readMemory(rel),

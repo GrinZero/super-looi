@@ -534,6 +534,17 @@ export interface NativeAppUpdates {
  openInstallPermissionSettings():Promise<boolean>;
  onForegroundResumed():Promise<void>;
 }
+export interface TraceExportMeta {readonly exportedAt:string;readonly version:string;readonly build:number;readonly platform:string;readonly taskId:string;readonly traceId?:string;readonly sessionId?:string}
+export interface TraceExportSessionTranscript {readonly status:"available"|"missing"|"unavailable";readonly sessionId?:string;readonly sourcePath?:string;readonly entries:readonly unknown[];readonly parseErrors?:ReadonlyArray<{readonly line:number;readonly reason:string}>;readonly stage?:string;readonly code?:string;readonly reason?:string}
+export interface TraceExportPluginSummary {readonly id:string;readonly name:string;readonly version:string;readonly category:string;readonly builtinCore:boolean;readonly installed:boolean;readonly enabled:boolean;readonly lifecycle:string;readonly ready:boolean;readonly authState?:string;readonly dependencies:ReadonlyArray<{readonly service:string;readonly satisfied:boolean;readonly optional:boolean;readonly providerPluginId?:string;readonly reason?:string}>;readonly lastError?:{readonly stage:string;readonly code?:string|number;readonly reason:string}}
+export interface MobileTaskTraceExport {readonly schemaVersion:1;readonly meta:TraceExportMeta;readonly task:Record<string,unknown>;readonly observations:ReadonlyArray<Record<string,unknown>>;readonly sessionTranscript:TraceExportSessionTranscript;readonly plugins:readonly TraceExportPluginSummary[]}
+export type TraceClipboardExportResult = {readonly ok:true;readonly json:string;readonly byteLength:number;readonly bundle:MobileTaskTraceExport}|{readonly ok:false;readonly stage:string;readonly code:string;readonly reason:string;readonly byteLength?:number;readonly maxBytes?:number};
+export type TraceWorkspaceExportResult = {readonly ok:true;readonly relativePath:string;readonly absolutePath:string;readonly byteLength:number;readonly exportedAt:string;readonly observationsCount:number;readonly transcriptStatus:TraceExportSessionTranscript["status"]}|{readonly ok:false;readonly stage:string;readonly code:string;readonly reason:string};
+export interface NativeTraceExporter {
+ buildBundle(taskId:string):MobileTaskTraceExport;
+ prepareClipboardExport(taskId:string,options?:{readonly maxBytes?:number}):TraceClipboardExportResult;
+ writeWorkspaceExport(taskId:string):TraceWorkspaceExportResult;
+}
 export interface NativeRuntime {
  readonly decision: Pick<import("../runtime/decision.js").DecisionModels,"snapshot"|"save">;
  readonly uiSessionId:string;
@@ -546,6 +557,7 @@ export interface NativeRuntime {
  readonly github:NativeGitHubCredentials;
  readonly workItems:NativeWorkItems;
  readonly updates:NativeAppUpdates;
+ readonly traceExport:NativeTraceExporter;
  checkAllUpdates(options?:{readonly manual?:boolean}):Promise<{readonly app:AppUpdateSnapshot;readonly pluginError?:PluginFailure}>;
  redactSecrets(text:string):string;
  cancelForeground():Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;
@@ -566,7 +578,7 @@ export class RobotFaceController {
 }
 export function verifyEd25519Signature(message:Uint8Array,signature:Uint8Array,publicKey32:Uint8Array):boolean;
 export function verifyNshPackage(rawArchive:string|Uint8Array|{readonly format:"nshpkg-v1";readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string;readonly signature:string},options:{readonly trustedKeys:Readonly<Record<string,string|Uint8Array>>;readonly hostApiVersion?:number}):{readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string};
-export function openRuntime(host:{hasDevelopmentPlugins?():boolean;developmentPluginCatalog?():Promise<string>;stageDevelopmentPlugin?(digest:string,tool:boolean):Promise<void>;request(raw:string):string;begin(kind:string,raw:string):string;wait(ticket:string):Promise<string>;close():void},vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void},options?:{preparePluginUi?:(id:string,factory?:(translations:object)=>{readonly pluginId:string})=>()=>void;connect?:(url:string,options?:{headers?:Record<string,string>})=>Promise<PluginWebSocketConnection>}):Promise<NativeRuntime>;
+export function openRuntime(host:{hasDevelopmentPlugins?():boolean;developmentPluginCatalog?():Promise<string>;stageDevelopmentPlugin?(digest:string,tool:boolean):Promise<void>;request(raw:string):string;begin(kind:string,raw:string):string;wait(ticket:string):Promise<string>;close():void},vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void},options?:{preparePluginUi?:(id:string,factory?:(translations:object)=>{readonly pluginId:string})=>()=>void;connect?:(url:string,options?:{headers?:Record<string,string>})=>Promise<PluginWebSocketConnection>;platform?:string}):Promise<NativeRuntime>;
 `,
   );
   if (compiler) await compiler.watch();
