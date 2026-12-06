@@ -7,40 +7,32 @@ import {
   HOST_PLUGIN_API_VERSION,
   type PluginUpdateInfo,
 } from "./shared-types.js";
+import {
+  PLUGIN_CATALOG_URL,
+  parsePluginCatalogDocument,
+  type PluginCatalogDocument,
+  type PluginCatalogReleaseRecord,
+} from "./catalog-schema.js";
 
-export const PLUGIN_CATALOG_TAG = "plugins-catalog";
-export const PLUGIN_CATALOG_ASSET_NAME = "catalog.json";
-export const PLUGIN_CATALOG_URL =
-  `https://github.com/GrinZero/super-looi/releases/download/${PLUGIN_CATALOG_TAG}/${PLUGIN_CATALOG_ASSET_NAME}`;
-export const PLUGIN_CATALOG_RELEASE_HTML_URL =
-  `https://github.com/GrinZero/super-looi/releases/tag/${PLUGIN_CATALOG_TAG}`;
-export const PLUGIN_CATALOG_SCHEMA_VERSION = 1 as const;
-
-export interface PluginCatalogAuxiliaryAsset {
-  readonly name: string;
-  readonly url: string;
-  readonly sha256: string;
-  readonly size: number;
-}
-
-export interface PluginCatalogReleaseRecord {
-  readonly version: string;
-  readonly manifest: PluginManifest;
-  readonly packageAsset: string;
-  readonly packageUrl: string;
-  readonly sha256: string;
-  readonly size: number;
-  readonly publishedAt: string;
-  readonly releaseNotes?: string;
-  readonly htmlUrl?: string;
-  readonly auxiliaryAssets?: readonly PluginCatalogAuxiliaryAsset[];
-}
-
-export interface PluginCatalogDocument {
-  readonly schemaVersion: 1;
-  readonly updatedAt: string;
-  readonly plugins: Readonly<Record<string, readonly PluginCatalogReleaseRecord[]>>;
-}
+export {
+  OFFICIAL_PLUGIN_CATALOG_SOURCE,
+  PLUGIN_CATALOG_ASSET_NAME,
+  PLUGIN_CATALOG_RELEASE_HTML_URL,
+  PLUGIN_CATALOG_SCHEMA_VERSION,
+  PLUGIN_CATALOG_TAG,
+  PLUGIN_CATALOG_URL,
+  createEmptyPluginCatalog,
+  mergePluginCatalog,
+  parsePluginCatalogDocument,
+} from "./catalog-schema.js";
+export type {
+  PluginCatalogAuxiliaryAsset,
+  PluginCatalogDocument,
+  PluginCatalogHistoryEntry,
+  PluginCatalogReleaseRecord,
+  PluginCatalogSourceMetadata,
+  PluginCatalogSourceTrust,
+} from "./catalog-schema.js";
 
 export interface CatalogEntry {
   manifest: PluginManifest;
@@ -72,52 +64,6 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-export function createEmptyPluginCatalog(updatedAt = ""): PluginCatalogDocument {
-  return {
-    schemaVersion: PLUGIN_CATALOG_SCHEMA_VERSION,
-    updatedAt,
-    plugins: {},
-  };
-}
-
-export function parsePluginCatalogDocument(raw: unknown): PluginCatalogDocument {
-  if (!isPlainObject(raw)) {
-    throw new PluginKernelError({
-      stage: "plugin.catalog.parse",
-      code: "ERR_PLUGIN_CATALOG_SCHEMA",
-      reason: "Plugin catalog root must be a JSON object",
-    });
-  }
-  if (raw.schemaVersion !== PLUGIN_CATALOG_SCHEMA_VERSION) {
-    throw new PluginKernelError({
-      stage: "plugin.catalog.parse",
-      code: "ERR_PLUGIN_CATALOG_SCHEMA",
-      reason: `Unsupported plugin catalog schemaVersion: ${String(raw.schemaVersion)}`,
-    });
-  }
-  if (!isPlainObject(raw.plugins)) {
-    throw new PluginKernelError({
-      stage: "plugin.catalog.parse",
-      code: "ERR_PLUGIN_CATALOG_SCHEMA",
-      reason: "Plugin catalog plugins field must be an object",
-    });
-  }
-  for (const [id, records] of Object.entries(raw.plugins)) {
-    if (!Array.isArray(records)) {
-      throw new PluginKernelError({
-        stage: "plugin.catalog.parse",
-        code: "ERR_PLUGIN_CATALOG_SCHEMA",
-        reason: `Plugin catalog entry for "${id}" must be an array`,
-      });
-    }
-  }
-  return {
-    schemaVersion: PLUGIN_CATALOG_SCHEMA_VERSION,
-    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
-    plugins: raw.plugins as Readonly<Record<string, readonly PluginCatalogReleaseRecord[]>>,
-  };
 }
 
 export function parsePersistedCatalog(rawJson: string): PersistedCatalogPayload {
@@ -289,83 +235,6 @@ export function selectCatalogEntries(
     entries: [...latest.values()],
     blocked: [...blocked.values()],
     errors,
-  };
-}
-
-/** Upserts new releases into the catalog while keeping bounded per-Host-API compatibility history. */
-export function mergePluginCatalog(
-  existing: PluginCatalogDocument,
-  incoming: readonly PluginCatalogReleaseRecord[],
-  options?: { readonly nowIso?: string; readonly keepLatestPerPlugin?: number },
-): { readonly document: PluginCatalogDocument; readonly prunedAssets: string[] } {
-  const keepLatestPerPlugin = Math.max(1, options?.keepLatestPerPlugin ?? 2);
-  const nowIso = options?.nowIso ?? new Date().toISOString();
-  const byPlugin = new Map<string, PluginCatalogReleaseRecord[]>();
-
-  for (const [id, records] of Object.entries(existing.plugins)) {
-    byPlugin.set(id, records.map((record) => structuredClone(record)));
-  }
-
-  for (const record of incoming) {
-    const id = record.manifest.id;
-    const list = byPlugin.get(id) ?? [];
-    const idx = list.findIndex((item) => item.version === record.version);
-    const cloned = structuredClone(record);
-    if (idx >= 0) {
-      list[idx] = cloned;
-    } else {
-      list.push(cloned);
-    }
-    byPlugin.set(id, list);
-  }
-
-  const nextPlugins: Record<string, PluginCatalogReleaseRecord[]> = {};
-  const retainedAssets = new Set<string>();
-  const droppedAssets = new Set<string>();
-
-  for (const id of [...byPlugin.keys()].sort()) {
-    const sorted = byPlugin
-      .get(id)!
-      .slice()
-      .sort((a, b) => compareSemVer(b.version, a.version));
-    const seenBuckets = new Set<number>();
-    const kept: PluginCatalogReleaseRecord[] = [];
-
-    for (let index = 0; index < sorted.length; index++) {
-      const record = sorted[index]!;
-      const bucket = record.manifest.minHostApiVersion;
-      const isBucketHead = !seenBuckets.has(bucket);
-      seenBuckets.add(bucket);
-      if (index < keepLatestPerPlugin || isBucketHead) {
-        kept.push(record);
-        retainedAssets.add(record.packageAsset);
-        for (const aux of record.auxiliaryAssets ?? []) {
-          retainedAssets.add(aux.name);
-        }
-      } else {
-        droppedAssets.add(record.packageAsset);
-        for (const aux of record.auxiliaryAssets ?? []) {
-          droppedAssets.add(aux.name);
-        }
-      }
-    }
-
-    if (kept.length > 0) {
-      nextPlugins[id] = kept;
-    }
-  }
-
-  const prunedAssets = [...droppedAssets]
-    .filter((asset) => !retainedAssets.has(asset))
-    .sort();
-
-  return {
-    document: {
-      schemaVersion: PLUGIN_CATALOG_SCHEMA_VERSION,
-      updatedAt: nowIso,
-      plugins: nextPlugins,
-    },
-    prunedAssets,
   };
 }
 

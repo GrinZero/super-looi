@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { networkInterfaces } from "node:os";
+import { homedir, networkInterfaces } from "node:os";
 import { developmentKeys } from "./development-plugins.js";
 import { resolveNsh, revision } from "./resolve-nsh.js";
 import { resolve } from "node:path";
@@ -64,6 +64,18 @@ if ((command === "dev" || command === "run") && !args.includes("--help")) {
 if (command === "package" && !(/^[A-Za-z0-9+/]{43}=$/.test(process.env.LOOI_PLUGIN_PUBLIC_KEY) && Buffer.from(process.env.LOOI_PLUGIN_PUBLIC_KEY, "base64").toString("base64") === process.env.LOOI_PLUGIN_PUBLIC_KEY)) {
   throw new Error("Mobile packages require a 32-byte base64 LOOI_PLUGIN_PUBLIC_KEY");
 }
+const androidRelease = command === "package" && target === "android" && !args.includes("--help");
+let signingPassword: string | undefined;
+if (androidRelease) {
+  const directory = resolve(homedir(), ".config/super-looi/android-release");
+  const keystore = option("--keystore") ?? process.env.ANDROID_RELEASE_KEYSTORE ?? resolve(directory, "release.p12");
+  if (!existsSync(keystore)) throw new Error(`Android release keystore missing: ${keystore}`);
+  if (!option("--keystore")) args.push("--keystore", keystore);
+  if (!option("--key-alias")) args.push("--key-alias", "super-looi");
+  if (!option("--keystore-password")) {
+    signingPassword = process.env.NSH_KEYSTORE_PASSWORD ?? readFileSync(resolve(directory, "password"), "utf8").trimEnd();
+  }
+}
 const devToolchain = args.includes("--help") ? undefined : prepareDevCli(binary, revision);
 if (devToolchain) binary = devToolchain.binary;
 // Keep mobile host bundles compact during development and on-device tests.
@@ -108,6 +120,10 @@ const nativeEnvironment = nativePluginEnvironment(buildVariables, {
     command !== "package" &&
     (command.endsWith("-ios") || target === "ios" || target === "ios-simulator"),
 });
+if (androidRelease) {
+  nativeEnvironment.LOOI_VERIFY_RELEASE_APK = "1";
+  if (signingPassword !== undefined) nativeEnvironment.NSH_KEYSTORE_PASSWORD = signingPassword;
+}
 if (isAndroid && devToolchain) prepareAndroidRuntime(revision, command !== "package", nativeEnvironment);
 if (command === "dev" && target === "ios" && devToolchain) {
   nativeEnvironment.NSH_DEV_HOST_SOURCE = devToolchain.source;

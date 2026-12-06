@@ -106,9 +106,18 @@ jobs:
           mv "Super LOOI.app" Payload/
           ditto -c -k --norsrc --keepParent Payload Super-LOOI-ios-unsigned.ipa
 
-      - name: Package Android arm64 APK
+      - name: Package signed Android arm64 APK
         if: matrix.platform == 'android'
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          NSH_KEYSTORE_PASSWORD: ${{ secrets.NSH_KEYSTORE_PASSWORD }}
         run: |
+          : "${ANDROID_RELEASE_KEYSTORE_BASE64:?Missing Android release keystore}" "${NSH_KEYSTORE_PASSWORD:?Missing Android release password}"
+          umask 077
+          export ANDROID_RELEASE_KEYSTORE="$RUNNER_TEMP/super-looi-release.p12"
+          trap 'rm -f "$ANDROID_RELEASE_KEYSTORE"' EXIT
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_RELEASE_KEYSTORE"
+          unset ANDROID_RELEASE_KEYSTORE_BASE64
           pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package \
             --target android --abi arm64-v8a --out "$RUNNER_TEMP/mobile"
 

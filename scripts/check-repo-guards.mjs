@@ -218,6 +218,9 @@ async function checkPluginManifestBoundary(errors) {
   const { validateNshPkgManifest } = await import(
     pathToFileURL(path.join(ROOT, "apps/nsh/runtime/plugins/package-loader.ts")).href
   );
+  const { readPluginReleaseNotes } = await import(
+    pathToFileURL(path.join(ROOT, "apps/nsh/scripts/plugin-changelog.ts")).href
+  );
   const pluginDirs = fs
     .readdirSync(pluginsRoot, { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -271,6 +274,15 @@ async function checkPluginManifestBoundary(errors) {
       }
       if (!fs.existsSync(path.join(pluginsRoot, dir, "ui/index.ts"))) {
         errors.push(`[plugin-boundary] optional plugin "${dir}" missing ui/index.ts`);
+      }
+      if (typeof manifest.version === "string" && manifest.version.length > 0) {
+        try {
+          readPluginReleaseNotes(pluginsRoot, dir, manifest.version);
+        } catch (err) {
+          errors.push(
+            `[plugin-boundary] ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
     }
   }

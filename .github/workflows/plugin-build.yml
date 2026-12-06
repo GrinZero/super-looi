@@ -8,8 +8,10 @@ on:
       - 'apps/nsh/plugins/**'
       - 'apps/nsh/native/codex-cloud/**'
       - 'apps/nsh/scripts/package-plugin.ts'
+      - 'apps/nsh/scripts/plugin-changelog.ts'
       - 'apps/nsh/scripts/release-plugins.ts'
       - 'apps/nsh/runtime/plugins/catalog-releases.ts'
+      - 'apps/nsh/runtime/plugins/catalog-schema.ts'
   workflow_dispatch:
     inputs:
       plugins:
@@ -174,7 +176,6 @@ jobs:
           LOOI_GITHUB_OAUTH_CLIENT_ID: ${{ vars.LOOI_GITHUB_OAUTH_CLIENT_ID }}
         run: |
           set -euo pipefail
-          notes=$(git log -1 --pretty=%s)
           args=(
             --plugins "$PLUGIN_IDS"
             --out "$RUNNER_TEMP/stage"
@@ -182,7 +183,6 @@ jobs:
             --cert "$RUNNER_TEMP/release.cert"
             --root "$RUNNER_TEMP/root.pub"
             --commit-sha "$GITHUB_SHA"
-            --release-notes "$notes"
           )
           if [[ "$CATALOG_EXISTS" == "true" ]]; then
             args+=(--catalog "$CATALOG_PATH")
@@ -210,7 +210,7 @@ jobs:
             gh release create plugins-catalog "$RUNNER_TEMP"/stage/assets/* \
               --target "$GITHUB_SHA" \
               --title "Plugin Catalog" \
-              --notes "Rolling signed plugin catalog and versioned .nshpkg packages." \
+              --notes-file "$RUNNER_TEMP/stage/release-notes.md" \
               --latest=false
           else
             pkg_assets=()
@@ -227,9 +227,12 @@ jobs:
               [[ -z "$asset" ]] && continue
               status=0
               err=$(gh release delete-asset plugins-catalog "$asset" --yes 2>&1) || status=$?
-              if [[ $status -ne 0 ]] && ! grep -q "HTTP 404" <<< "$err"; then
+              if [[ $status -ne 0 ]] && ! grep -qiE "HTTP 404|not found" <<< "$err"; then
                 echo "$err" >&2
                 exit "$status"
               fi
             done < <(jq -r '.[]' "$RUNNER_TEMP/stage/pruned-assets.json")
+            gh release edit plugins-catalog \
+              --title "Plugin Catalog" \
+              --notes-file "$RUNNER_TEMP/stage/release-notes.md"
           fi

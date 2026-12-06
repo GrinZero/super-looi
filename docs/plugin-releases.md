@@ -41,14 +41,15 @@ iOS 和 Android 构建把同一把 Ed25519 根公钥编译进 NSH 引擎。使�
 
 所有可选插件集中发布在固定 Release **`plugins-catalog`**（标记为 `--latest=false`，不干扰主 App `vX.Y.Z` 的 Latest Release），目录索引与不可变包结构为：
 
-- 静态索引文件：`catalog.json`（由 `apps/nsh/scripts/release-plugins.ts` 合并生成，按 `minHostApiVersion` 分桶保留每个宿主档位最高稳定版并至少保留最新 2 个版本，自动清理被淘汰的旧资产）。
+- 静态索引文件：`catalog.json`（由 `apps/nsh/scripts/release-plugins.ts` 合并生成，按 `minHostApiVersion` 分桶保留每个宿主档位最新 1 个稳定版并附带发布源信息与历史记录，自动清理被淘汰的旧资产）。
+- 手写更新日志：每个可选插件目录下必须维护 `apps/nsh/plugins/<id>/CHANGELOG.md`（按 `## [x.y.z] - YYYY-MM-DD` 编写面向用户的更新说明），在 `pnpm check:guards` 与发版 `plan`/`build` 阶段强制校验。
 - 版本化插件包：`<id>-<version>.nshpkg`（`codex` 同版本还携带 Linux ARM64 的 `codex-<version>-looi-cloud`，其 SHA-256 在编译期写入签名模块）。
 
 日常发版流程：
 
-1. **提升清单版本并合入 `main`**：更新一个或多个插件 `apps/nsh/plugins/<id>/manifest.ts` 中的三段式 `version`（例如 `"1.1.0"` -> `"1.2.0"`）。合入 `main` 后，[Plugin packages](../.github/workflows/plugin-build.yml) 流水线在 `ubuntu-24.04` 上运行（复用按 `resolve-nsh.ts` 哈希缓存的 `nsh-cli` 二进制）：
-   - `plan` 步骤读取当前 `plugins-catalog/catalog.json`，自动识别版本高于线上（或尚未发布）的插件；若无版本提升则跳过打包。
-   - 对变更插件执行宿主与专属测试、打包签名并本地验签，随后按「**先上传新 `.nshpkg` 与附属工具 → 再更新 `catalog.json` → 最后清理被淘汰旧资产**」顺序原子发布到 `plugins-catalog`。
+1. **提升清单版本、更新 `CHANGELOG.md` 并合入 `main`**：更新一个或多个插件 `apps/nsh/plugins/<id>/manifest.ts` 中的三段式 `version`（例如 `"1.1.0"` -> `"1.2.0"`），并在同目录 `CHANGELOG.md` 补充该版本的变更条目。合入 `main` 后，[Plugin packages](../.github/workflows/plugin-build.yml) 流水线在 `ubuntu-24.04` 上运行（复用按 `resolve-nsh.ts` 哈希缓存的 `nsh-cli` 二进制）：
+   - `plan` 步骤读取当前 `plugins-catalog/catalog.json`，自动识别版本高于线上（或尚未发布）的插件并提前校验对应的 `CHANGELOG.md`；若无版本提升则跳过打包。
+   - 对变更插件执行宿主与专属测试、打包签名并本地验签，随后按「**先上传新 `.nshpkg` 与附属工具 → 再更新 `catalog.json` → 清理被淘汰旧资产 → 更新 `plugins-catalog` Release 正文（当前插件列表与最近更新记录）**」顺序原子发布。
 2. **手动触发兜底**：在 GitHub Actions 的 **Plugin packages** 中通过 `workflow_dispatch` 可指定：
    - `plugins`：`changed`（默认自动差量）、`all` 或逗号分隔的插件 ID 列表；
    - `dry_run`：仅完成测试、签名、验签并上传 Workflow Artifact，不修改线上 Release；

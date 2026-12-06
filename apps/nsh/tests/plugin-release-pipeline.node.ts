@@ -1,19 +1,29 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import {
+  OFFICIAL_PLUGIN_CATALOG_SOURCE,
   createEmptyPluginCatalog,
   fetchPublishedCatalog,
   mergePluginCatalog,
   parsePluginCatalogDocument,
   selectCatalogEntries,
+  type PluginCatalogDocument,
   type PluginCatalogReleaseRecord,
 } from "../runtime/plugins/catalog-releases.js";
 import { HOST_PLUGIN_API_VERSION, type PluginManifest } from "../runtime/plugins/shared-types.js";
 import {
+  parsePluginChangelog,
+  readPluginReleaseNotes,
+  renderCatalogReleaseNotes,
+} from "../scripts/plugin-changelog.js";
+import {
   computePluginReleasePlan,
   discoverOptionalPluginManifests,
   loadCatalogInput,
+  reconcilePluginCatalog,
   resolvePluginTestScripts,
 } from "../scripts/release-plugins.js";
 
@@ -219,10 +229,57 @@ test("mergePluginCatalog preserves highest version per Host API bucket + latest 
     "codex-1.1.0.nshpkg",
   ]);
 
+  // Default keepLatestPerPlugin=1 keeps only highest per Host API bucket + deduplicated history
+  const defaultMerged = mergePluginCatalog(existing, incoming, {
+    nowIso: "2026-12-05T12:00:00Z",
+    source: OFFICIAL_PLUGIN_CATALOG_SOURCE,
+    maxHistoryEntries: 10,
+  });
+  assert.deepEqual(
+    defaultMerged.document.plugins.codex?.map((r) => r.version),
+    ["2.1.0", "1.2.0"],
+  );
+  assert.ok(defaultMerged.prunedAssets.includes("codex-2.0.0.nshpkg"));
+  assert.equal(defaultMerged.document.source?.id, "official");
+  assert.equal(defaultMerged.document.history?.[0]?.previousVersion, "2.0.0");
+
   const empty = createEmptyPluginCatalog();
-  const parsed = parsePluginCatalogDocument(merged.document);
+  const parsed = parsePluginCatalogDocument(defaultMerged.document);
   assert.equal(parsed.schemaVersion, 1);
+  assert.equal(parsed.source?.trust, "official");
+  assert.equal(parsed.history?.length, 1);
   assert.equal(empty.schemaVersion, 1);
+
+  assert.throws(
+    () => parsePluginCatalogDocument({ schemaVersion: 1, plugins: {}, source: { id: "", name: "Bad" } }),
+    { stage: "plugin.catalog.parse", code: "ERR_PLUGIN_CATALOG_SCHEMA" },
+  );
+  assert.throws(
+    () => parsePluginCatalogDocument({ schemaVersion: 1, plugins: {}, history: [{ pluginId: 123 }] }),
+    { stage: "plugin.catalog.parse", code: "ERR_PLUGIN_CATALOG_SCHEMA" },
+  );
+  assert.throws(
+    () =>
+      parsePluginCatalogDocument({
+        schemaVersion: 1,
+        plugins: {},
+        history: [{ pluginId: "alpha", version: "bad", publishedAt: "2026-12-06T00:00:00Z", releaseNotes: "x" }],
+      }),
+    { stage: "plugin.catalog.parse", code: "ERR_PLUGIN_CATALOG_SCHEMA" },
+  );
+
+  // Mixed ISO timestamp formats compare chronologically rather than lexicographically
+  const mixedTimeMerged = mergePluginCatalog(
+    createEmptyPluginCatalog(),
+    [
+      { ...makeRecord("beta", "1.0.0"), publishedAt: "2026-12-06T02:00:00Z" },
+      { ...makeRecord("alpha", "1.0.0"), publishedAt: "2026-12-06T02:00:00.500Z" },
+    ],
+  );
+  assert.deepEqual(
+    mixedTimeMerged.document.history?.map((h) => h.pluginId),
+    ["alpha", "beta"],
+  );
 });
 
 test("resolvePluginTestScripts deduplicates provider tests and preserves host + plugin scripts", () => {
@@ -313,4 +370,73 @@ test("loadCatalogInput and fetchPublishedCatalog distinguish HTTP 404 bootstrap 
     stage: "plugin.catalog.fetch",
     code: "ERR_TIMEOUT",
   });
+});
+
+test("parsePluginChangelog, readPluginReleaseNotes, renderCatalogReleaseNotes, and reconcilePluginCatalog enforce handcrafted notes", async (t) => {
+  const parsed = parsePluginChangelog(
+    `# Changelog\n\n## [Unreleased]\n\n- WIP\n\n## [1.0.1] - 2026-12-06\n\n- Added logo | icon\n- Improved layout\n\n## [1.0.0]\n\n- Initial release\n\n[1.0.0]: https://example.com/1.0.0\n`,
+    "sample/CHANGELOG.md",
+  );
+  assert.equal(parsed.size, 2);
+  assert.equal(parsed.get("1.0.1")?.date, "2026-12-06");
+  assert.match(parsed.get("1.0.1")!.notes, /Added logo \| icon/);
+  assert.equal(parsed.get("1.0.0")?.notes, "- Initial release");
+
+  assert.throws(
+    () => parsePluginChangelog("## [1.0.0]\n- a\n## [1.0.0]\n- b\n", "dup/CHANGELOG.md"),
+    /Duplicate CHANGELOG entry/,
+  );
+
+  const tmpPlugins = mkdtempSync(join(tmpdir(), "looi-changelog-"));
+  t.after(() => rmSync(tmpPlugins, { recursive: true, force: true }));
+  mkdirSync(join(tmpPlugins, "alpha"), { recursive: true });
+  assert.throws(() => readPluginReleaseNotes(tmpPlugins, "alpha", "1.0.0"), /missing .*CHANGELOG\.md/);
+  writeFileSync(join(tmpPlugins, "alpha", "CHANGELOG.md"), "## [1.0.0]\n\n");
+  assert.throws(() => readPluginReleaseNotes(tmpPlugins, "alpha", "1.0.0"), /missing non-empty notes/);
+
+  // Verify every real optional plugin has a valid CHANGELOG.md entry for its manifest version
+  const realPluginsDir = resolve(import.meta.dirname, "../plugins");
+  const realManifests = await discoverOptionalPluginManifests(realPluginsDir);
+  for (const manifest of realManifests) {
+    const entry = readPluginReleaseNotes(realPluginsDir, manifest.id, manifest.version);
+    assert.ok(entry.notes.trim().length > 0, `empty changelog for ${manifest.id}@${manifest.version}`);
+  }
+
+  // Reconcile trims redundant same-Host-API asset, injects handcrafted notes, and renders Markdown
+  const staleCatalog: PluginCatalogDocument = {
+    schemaVersion: 1,
+    updatedAt: "2026-12-06T01:00:00Z",
+    plugins: {
+      "provider-openai": [
+        { ...makeRecord("provider-openai", "1.0.0", 7), publishedAt: "2026-12-05T10:00:00Z", releaseNotes: "git commit noise" },
+        { ...makeRecord("provider-openai", "1.0.1", 7), publishedAt: "2026-12-06T01:00:00Z", releaseNotes: "git commit noise", htmlUrl: "https://github.com/GrinZero/super-looi/commit/1234567" },
+      ],
+    },
+  };
+  const reconciled = reconcilePluginCatalog(staleCatalog, realPluginsDir, "2026-12-06T02:00:00Z");
+  assert.deepEqual(reconciled.document.plugins["provider-openai"]?.map((r) => r.version), ["1.0.1"]);
+  assert.deepEqual(reconciled.prunedAssets, ["provider-openai-1.0.0.nshpkg"]);
+  assert.match(reconciled.document.plugins["provider-openai"]![0]!.releaseNotes!, /OpenAI/);
+  assert.equal(reconciled.document.history?.length, 2);
+  assert.equal(reconciled.document.history?.[0]?.previousVersion, "1.0.0");
+
+  // Reconciling a pruned catalog preserves previously recorded history & previousVersion
+  const prunedSecondPass = reconcilePluginCatalog(
+    {
+      ...reconciled.document,
+      plugins: {
+        "provider-openai": reconciled.document.plugins["provider-openai"]!,
+      },
+    },
+    realPluginsDir,
+    "2026-12-06T03:00:00Z",
+  );
+  assert.equal(prunedSecondPass.document.history?.length, 2);
+  assert.equal(prunedSecondPass.document.history?.[0]?.previousVersion, "1.0.0");
+
+  const markdown = renderCatalogReleaseNotes(reconciled.document);
+  assert.match(markdown, /## 当前插件列表/);
+  assert.match(markdown, /\| .* \| `provider-openai` \| `v1\.0\.1` \|/);
+  assert.match(markdown, /## 最近更新记录/);
+  assert.match(markdown, /`v1\.0\.0` → `v1\.0\.1` \(\[1234567\]/);
 });

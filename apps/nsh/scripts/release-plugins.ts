@@ -15,6 +15,7 @@ import {
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  OFFICIAL_PLUGIN_CATALOG_SOURCE,
   PLUGIN_CATALOG_RELEASE_HTML_URL,
   PLUGIN_CATALOG_TAG,
   createEmptyPluginCatalog,
@@ -22,8 +23,14 @@ import {
   parsePluginCatalogDocument,
   type PluginCatalogAuxiliaryAsset,
   type PluginCatalogDocument,
+  type PluginCatalogHistoryEntry,
   type PluginCatalogReleaseRecord,
 } from "../runtime/plugins/catalog-releases.js";
+import {
+  parsePluginChangelog,
+  readPluginReleaseNotes,
+  renderCatalogReleaseNotes,
+} from "./plugin-changelog.js";
 import {
   PLUGIN_ID_RE,
   validateNshPkgManifest,
@@ -257,10 +264,58 @@ function sha256File(filePath: string): { sha256: string; size: number } {
   };
 }
 
+/** Reconciles an existing catalog against handcrafted CHANGELOG.md notes and active retention rules. */
+export function reconcilePluginCatalog(
+  existing: PluginCatalogDocument,
+  pluginsDir: string,
+  nowIso = existing.updatedAt || new Date().toISOString(),
+): {
+  readonly document: PluginCatalogDocument;
+  readonly prunedAssets: string[];
+  readonly releaseNotesMarkdown: string;
+} {
+  const orderedRecords: PluginCatalogReleaseRecord[] = [];
+  for (const id of Object.keys(existing.plugins).sort()) {
+    const sorted = (existing.plugins[id] ?? [])
+      .slice()
+      .sort((a, b) => compareSemVer(a.version, b.version));
+    for (const record of sorted) {
+      const entry = readPluginReleaseNotes(pluginsDir, id, record.version);
+      orderedRecords.push({
+        ...structuredClone(record),
+        releaseNotes: entry.notes,
+      });
+    }
+  }
+  const repairedHistory: PluginCatalogHistoryEntry[] = [];
+  for (const item of existing.history ?? []) {
+    const changelogPath = join(pluginsDir, item.pluginId, "CHANGELOG.md");
+    let notes = item.releaseNotes;
+    if (existsSync(changelogPath)) {
+      const parsed = parsePluginChangelog(readFileSync(changelogPath, "utf8"), changelogPath);
+      notes = parsed.get(item.version)?.notes || notes;
+    }
+    repairedHistory.push({ ...structuredClone(item), releaseNotes: notes });
+  }
+  const baseCatalog: PluginCatalogDocument = {
+    ...createEmptyPluginCatalog(),
+    ...(repairedHistory.length > 0 ? { history: repairedHistory } : {}),
+  };
+  const merged = mergePluginCatalog(baseCatalog, orderedRecords, {
+    nowIso,
+    source: OFFICIAL_PLUGIN_CATALOG_SOURCE,
+  });
+  return {
+    document: merged.document,
+    prunedAssets: merged.prunedAssets,
+    releaseNotesMarkdown: renderCatalogReleaseNotes(merged.document),
+  };
+}
+
 async function runCli(argv: readonly string[]): Promise<void> {
   const [subcommand, ...rest] = argv;
-  if (subcommand !== "plan" && subcommand !== "build") {
-    throw new Error("Usage: release-plugins.ts <plan|build> [options]");
+  if (subcommand !== "plan" && subcommand !== "build" && subcommand !== "reconcile") {
+    throw new Error("Usage: release-plugins.ts <plan|build|reconcile> [options]");
   }
   const flags = parseFlags(rest);
   const appDir = resolve(import.meta.dirname, "..");
@@ -280,6 +335,9 @@ async function runCli(argv: readonly string[]): Promise<void> {
       scripts: Record<string, string>;
     };
     const plan = computePluginReleasePlan(manifests, catalog, { selection, force, dryRun });
+    for (const item of plan.items) {
+      readPluginReleaseNotes(join(appDir, "plugins"), item.id, item.version);
+    }
     const testScripts = plan.pluginIds.length > 0
       ? resolvePluginTestScripts(plan.pluginIds, pkgJson.scripts)
       : [];
@@ -294,6 +352,26 @@ async function runCli(argv: readonly string[]): Promise<void> {
       appendFileSync(flags["github-output"], outputLines, "utf8");
     }
     console.log(JSON.stringify({ ...plan, testScripts }, null, 2));
+    return;
+  }
+
+  if (subcommand === "reconcile") {
+    const catalogSource = typeof flags.catalog === "string" ? flags.catalog : undefined;
+    const outArg = typeof flags.out === "string" ? flags.out : "";
+    if (!catalogSource || !outArg) {
+      throw new Error("release-plugins reconcile requires --catalog <path|url> and --out <dir>");
+    }
+    const existingCatalog = await loadCatalogInput(catalogSource, false);
+    const outDir = resolve(outArg);
+    const assetsDir = join(outDir, "assets");
+    mkdirSync(assetsDir, { recursive: true });
+    const reconciled = reconcilePluginCatalog(existingCatalog, join(appDir, "plugins"));
+    writeFileSync(join(assetsDir, "catalog.json"), JSON.stringify(reconciled.document, null, 2) + "\n");
+    writeFileSync(join(outDir, "pruned-assets.json"), JSON.stringify(reconciled.prunedAssets, null, 2) + "\n");
+    writeFileSync(join(outDir, "release-notes.md"), reconciled.releaseNotesMarkdown);
+    console.log(
+      `Reconciled ${Object.keys(reconciled.document.plugins).length} plugin(s); pruned ${reconciled.prunedAssets.length} asset(s).`,
+    );
     return;
   }
 
@@ -313,7 +391,6 @@ async function runCli(argv: readonly string[]): Promise<void> {
   const catalogSource = typeof flags.catalog === "string" ? flags.catalog : undefined;
   const existingCatalog = await loadCatalogInput(catalogSource, false);
   const commitSha = typeof flags["commit-sha"] === "string" ? flags["commit-sha"].trim() : "";
-  const releaseNotes = typeof flags["release-notes"] === "string" ? flags["release-notes"].trim() : "";
 
   const assetsDir = join(outDir, "assets");
   mkdirSync(assetsDir, { recursive: true });
@@ -335,6 +412,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
         JSON.parse(readFileSync(join(pluginWork, "manifest.json"), "utf8")),
         Infinity,
       );
+      const changelogEntry = readPluginReleaseNotes(join(appDir, "plugins"), id, manifest.version);
       const pkgFile = packageAssetName(id, manifest.version);
       const stagedPkg = join(assetsDir, pkgFile);
       copyFileSync(join(pluginWork, `${id}.nshpkg`), stagedPkg);
@@ -362,7 +440,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
         sha256: pkgDigest.sha256,
         size: pkgDigest.size,
         publishedAt: nowIso,
-        ...(releaseNotes ? { releaseNotes } : {}),
+        releaseNotes: changelogEntry.notes,
         htmlUrl: commitSha ? `${REPO_HTML_BASE}/commit/${commitSha}` : PLUGIN_CATALOG_RELEASE_HTML_URL,
         ...(auxiliaryAssets.length > 0 ? { auxiliaryAssets } : {}),
       });
@@ -371,9 +449,13 @@ async function runCli(argv: readonly string[]): Promise<void> {
     rmSync(stageRoot, { recursive: true, force: true });
   }
 
-  const merged = mergePluginCatalog(existingCatalog, records, { nowIso });
+  const merged = mergePluginCatalog(existingCatalog, records, {
+    nowIso,
+    source: OFFICIAL_PLUGIN_CATALOG_SOURCE,
+  });
   writeFileSync(join(assetsDir, "catalog.json"), JSON.stringify(merged.document, null, 2) + "\n");
   writeFileSync(join(outDir, "pruned-assets.json"), JSON.stringify(merged.prunedAssets, null, 2) + "\n");
+  writeFileSync(join(outDir, "release-notes.md"), renderCatalogReleaseNotes(merged.document));
   writeFileSync(
     join(outDir, "summary.json"),
     JSON.stringify({ built: records.map((r) => `${r.manifest.id}@${r.version}`), prunedAssets: merged.prunedAssets }, null, 2) + "\n",

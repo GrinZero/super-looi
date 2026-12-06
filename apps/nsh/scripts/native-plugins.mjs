@@ -212,6 +212,13 @@ export function signAndroid(args) {
   const result = spawnSync(join(tools, "apksigner"), args, {
     stdio: "inherit",
   });
+  if (result.status === 0 && args[0] === "sign" && process.env.LOOI_VERIFY_RELEASE_APK === "1") {
+    const report = run(join(tools, "apksigner"), ["verify", "--print-certs", target]);
+    const fingerprints = [...report.matchAll(/^Signer #\d+ certificate SHA-256 digest: (\w+)$/gm)];
+    const expected = "6f1bc9c9ba675e8002a9b38b541c744af31cf0c5aa9ebf9aff156bb1b3915ded";
+    if (fingerprints.length !== 1 || fingerprints[0][1] !== expected)
+      throw new Error(`Android release signer mismatch: ${report.trim()}`);
+  }
   process.exitCode = result.status ?? 1;
 }
 

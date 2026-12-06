@@ -751,9 +751,13 @@ try {
       },
     );
     await new Promise((resolve) => setTimeout(resolve, 30));
+    const authUrl = openaiEvents.find((ev) => ev.kind === "auth_url")?.url;
+    assert(authUrl, "OpenAI OAuth should emit auth_url");
+    const params = new URL(authUrl).searchParams;
+    equal(params.get("code_challenge_method"), "S256");
     assert(
-      openaiEvents.some((ev) => ev.kind === "auth_url"),
-      "OpenAI OAuth should emit auth_url",
+      /^[A-Za-z0-9_-]{43}$/.test(params.get("code_challenge") ?? ""),
+      "OpenAI PKCE challenge must encode 32 bytes as unpadded base64url",
     );
     for (const [callback, expectedError] of [
       ["copied the wrong text", "@looi:runtimePasteFullChatgptCallbackUrl"],

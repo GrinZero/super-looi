@@ -28,21 +28,27 @@ iPhone 在根目录 `.env` 配置 `IOS_SIGN_IDENTITY` 与 `IOS_PROVISIONING_PROF
 生成带项目图标的应用包：
 
 ```sh
-pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package --target android
+pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package --target android --abi arm64-v8a
 pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package --target ios --sign "<SIGN_IDENTITY>" --profile "/absolute/path/to/profile.mobileprovision"
 ```
+
+Android 正式打包默认读取 `~/.config/super-looi/android-release/release.p12`（密钥别名 `super-looi`）和同目录的 `password` 文件。迁移构建机时，从安全备份恢复这两个文件，并限制为仅当前用户可读。也可以通过 `ANDROID_RELEASE_KEYSTORE` 指定密钥库绝对路径，通过 `NSH_KEYSTORE_PASSWORD` 提供口令。打包脚本会校验 APK 签名及正式证书的 SHA-256 指纹。
+
+旧调试包切换到正式签名时，Android 会因证书不同拒绝覆盖安装。请先导出需要保留的数据，再卸载旧包并安装正式包；卸载会清除应用私有数据。此后相同包名、相同发布证书且构建号递增的 APK 可通过应用内更新入口交给系统覆盖安装。
 
 Linux Shell 的构建依赖和平台实现见 [Linux Shell 说明](../../docs/nsh-linux-shell.md)。
 
 ## GitHub Actions 移动端构建
 
-修改 App、工作区依赖或构建配置的 PR 及推送 `main` 会触发 **Mobile checks**（运行 lint、守卫与核心运行时单测）；推送到 `main`、数字版本 tag（如 `v0.2.1`）或手动触发时会运行 **Mobile builds** 生成并上传 Android APK 与未签名 iOS IPA（保留 7 天）。
+修改 App、工作区依赖或构建配置的 PR 及推送 `main` 会触发 **Mobile checks**（运行 lint、守卫与核心运行时单测）；推送数字版本 tag（如 `v0.2.1`）或手动触发时会运行 **Mobile builds** 生成并上传 Android APK 与未签名 iOS IPA（保留 7 天）。
+
+Android 打包步骤从仓库 Actions Secrets 读取 `ANDROID_RELEASE_KEYSTORE_BASE64`（上述 PKCS#12 文件的 Base64 编码）和 `NSH_KEYSTORE_PASSWORD`。后续版本持续使用同一份密钥，CI 的运行序号写入 Android 构建号。
 
 在要发布的提交上创建数字版本 tag（如 `v0.2.0`），然后用 `git push origin v0.2.0` 推送该 tag。Android 和 iOS 都打包成功后，流水线会发布对应的 **GitHub Release**，并在 **Assets** 中提供 `Super-LOOI-android-arm64.apk` 和 `Super-LOOI-ios-unsigned.ipa`。
 
 | 平台 | 下载内容 | 用途 |
 | --- | --- | --- |
-| Android | `Super LOOI.apk` | arm64 真机包，使用该次 runner 生成的调试密钥签名。 |
+| Android | `Super LOOI.apk` | arm64 真机包，使用固定的 Super LOOI 发布证书签名。 |
 | iOS | `Super-LOOI-ios-unsigned.ipa` | 包含 arm64 真机版 `Payload/Super LOOI.app`，安装到 iPhone 前需要使用匹配的证书和描述文件签名。 |
 
 ## 构建与验证命令

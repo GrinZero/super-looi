@@ -4,7 +4,7 @@ export const PROVIDER_MINIMAX_PLUGIN_ID = "provider-minimax";
 
 export const providerMinimaxManifest: PluginManifest = {
   id: PROVIDER_MINIMAX_PLUGIN_ID,
-  version: "1.0.0",
+  version: "1.0.1",
   minHostApiVersion: 7,
   category: "model_providers",
   icon: "cloud",
