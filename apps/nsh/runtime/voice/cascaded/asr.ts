@@ -51,6 +51,13 @@ export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   return name === "AbortError" || code === "ABORT_ERR";
 }
 
+function writeUint32LE(buf: Uint8Array, offset: number, value: number): void {
+  buf[offset] = value & 0xff;
+  buf[offset + 1] = (value >>> 8) & 0xff;
+  buf[offset + 2] = (value >>> 16) & 0xff;
+  buf[offset + 3] = (value >>> 24) & 0xff;
+}
+
 /** Ensures raw PCM16LE audio is wrapped in a valid 44-byte RIFF/WAV header for multipart upload. */
 export function ensureWavBytes(wavOrPcm: Uint8Array, sampleRate: number): Uint8Array {
   if (
@@ -69,25 +76,21 @@ export function ensureWavBytes(wavOrPcm: Uint8Array, sampleRate: number): Uint8A
 
   const dataBytes = wavOrPcm.byteLength - (wavOrPcm.byteLength % 2);
   const out = new Uint8Array(44 + dataBytes);
-  const view = new DataView(out.buffer);
-  const channels = 1;
-  const bitsPerSample = 16;
-  const byteRate = sampleRate * channels * (bitsPerSample / 8);
-  const blockAlign = channels * (bitsPerSample / 8);
-
-  out.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
-  view.setUint32(4, 36 + dataBytes, true);
-  out.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
-  out.set([0x66, 0x6d, 0x74, 0x20], 12); // fmt
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, channels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, byteRate, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, bitsPerSample, true);
-  out.set([0x64, 0x61, 0x74, 0x61], 36); // data
-  view.setUint32(40, dataBytes, true);
+  // RIFF + size + WAVEfmt 
+  out[0] = 0x52; out[1] = 0x49; out[2] = 0x46; out[3] = 0x46;
+  writeUint32LE(out, 4, 36 + dataBytes);
+  out[8] = 0x57; out[9] = 0x41; out[10] = 0x56; out[11] = 0x45;
+  out[12] = 0x66; out[13] = 0x6d; out[14] = 0x74; out[15] = 0x20;
+  out[16] = 16; // PCM fmt chunk size
+  out[20] = 1;  // PCM format = 1
+  out[22] = 1;  // mono channels = 1
+  writeUint32LE(out, 24, sampleRate);
+  writeUint32LE(out, 28, sampleRate * 2); // byteRate = sampleRate * 1 * 2
+  out[32] = 2;  // blockAlign = 2
+  out[34] = 16; // bitsPerSample = 16
+  // data + size
+  out[36] = 0x64; out[37] = 0x61; out[38] = 0x74; out[39] = 0x61;
+  writeUint32LE(out, 40, dataBytes);
   out.set(wavOrPcm.subarray(0, dataBytes), 44);
   return out;
 }
@@ -262,11 +265,13 @@ export class AsrBackend {
 
     const url = resolveCloudAsrUrl(cfg.cloudAsrBaseUrl);
     const wavBytes = ensureWavBytes(wavOrPcm, sampleRate);
-    const wavCopy = new Uint8Array(wavBytes.byteLength);
-    wavCopy.set(wavBytes);
+    const blobPart: Uint8Array<ArrayBuffer> =
+      wavBytes.buffer instanceof ArrayBuffer
+        ? (wavBytes as Uint8Array<ArrayBuffer>)
+        : new Uint8Array(wavBytes);
 
     const form = new FormData();
-    form.append("file", new Blob([wavCopy], { type: "audio/wav" }), "utterance.wav");
+    form.append("file", new Blob([blobPart], { type: "audio/wav" }), "utterance.wav");
     form.append("model", cfg.cloudAsrModel.trim() || DEFAULT_CLOUD_ASR_MODEL);
     if (options?.language) {
       const lang = options.language.split("-")[0]?.trim();

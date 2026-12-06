@@ -22,8 +22,11 @@ import { DELEGATE_SUBTASK_TOOL, type DelegateSubtaskResult } from "../tools/dele
 import { resolvePiModelAndStream, type ModelStreamConfig } from "./model-resolver.js";
 import { createPiSession, type PiSessionConfig } from "./pi-session.js";
 import { createPiExtensionUi } from "./pi-extension-ui.js";
+import { routeToolsDeterministic } from "./tool-router.js";
 import {
+  resolveDedicatedSmallPlan,
   selectToolsWithSmallModel,
+  startToolSelectionSpan,
   type ToolSelectionCandidateDescriptor,
   type ToolSelectionSkillDescriptor,
 } from "./tool-selector.js";
@@ -138,35 +141,121 @@ export async function applySmallModelToolSelection(input: {
   signal?: AbortSignal;
 }): Promise<boolean> {
   if (!input.deps.resolveTierPlan || !input.deps.buildModelStreamConfig) return false;
+  const resolveSmallPlan = () => {
+    const smallPlan = input.deps.resolveTierPlan!("small");
+    if (smallPlan.candidates[0]?.routingSource === "provider-recommended") {
+      try {
+        const mainLead = input.deps.resolveTierPlan!("main").candidates[0];
+        const smallLead = smallPlan.candidates[0];
+        if (
+          mainLead &&
+          smallLead &&
+          mainLead.providerId === smallLead.providerId &&
+          mainLead.modelId === smallLead.modelId
+        ) {
+          return undefined;
+        }
+      } catch {
+        // Proceed with smallPlan if main cannot be resolved.
+      }
+    }
+    return smallPlan;
+  };
+
+  const trace = input.deps.getTraceContext();
+  const candidateToolNames = input.availableTools.map((t) => t.name);
+  const validNames = new Set(candidateToolNames);
+  const pinnedToolNames = (input.alwaysIncludeTools ?? []).filter((name) =>
+    validNames.has(name),
+  );
+  const skills = input.availableSkills ?? [];
+
+  const emitSpan = (details: Parameters<ReturnType<typeof startToolSelectionSpan>>[0]) => {
+    startToolSelectionSpan({
+      tracer: input.deps.tracer,
+      trace,
+      userPrompt: input.userPrompt,
+      candidateToolNames,
+      pinnedToolNames,
+      availableSkillNames: skills.map((s) => s.name),
+    })(details);
+  };
+
+  let resolvedPlan: ReturnType<typeof resolveDedicatedSmallPlan>;
+  try {
+    resolvedPlan = resolveDedicatedSmallPlan(resolveSmallPlan);
+  } catch (error) {
+    emitSpan({
+      selectedTools: candidateToolNames,
+      droppedTools: [],
+      reason: error instanceof Error ? error.message : String(error),
+      level: "ERROR",
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
+
+  if (!resolvedPlan.ok) {
+    const detail = resolvedPlan.errorDetail;
+    emitSpan({
+      selectedTools: candidateToolNames,
+      droppedTools: [],
+      reason: detail?.reason ?? resolvedPlan.skippedReason,
+      ...(detail
+        ? {
+            level: "ERROR" as const,
+            stage: detail.stage,
+            code: detail.code,
+            errorMessage: detail.reason,
+          }
+        : {}),
+    });
+    return false;
+  }
+
+  const route = routeToolsDeterministic({
+    userPrompt: input.userPrompt,
+    tools: input.availableTools,
+    skills,
+    alwaysIncludeTools: input.alwaysIncludeTools,
+  });
+
+  if (route.confidence === "high") {
+    if (route.reason === "below_threshold") {
+      emitSpan({
+        selectedTools: candidateToolNames,
+        droppedTools: [],
+        reason: "below_threshold",
+      });
+      return false;
+    }
+    const selectedSet = new Set(route.selectedToolNames);
+    const matchedSet = new Set(route.matchedToolNames);
+    emitSpan({
+      selectedTools: route.selectedToolNames,
+      droppedTools: candidateToolNames.filter((name) => !selectedSet.has(name)),
+      pinnedAddedTools: route.selectedToolNames.filter((name) => !matchedSet.has(name)),
+      modelSelectedTools: route.matchedToolNames,
+      reason: route.reason,
+    });
+    if (route.selectedToolNames.length > 0) {
+      input.setActiveToolsByName(route.selectedToolNames);
+      return true;
+    }
+    return false;
+  }
+
   const result = await selectToolsWithSmallModel({
     userPrompt: input.userPrompt,
     tools: input.availableTools,
-    skills: input.availableSkills,
-    resolveSmallPlan: () => {
-      const smallPlan = input.deps.resolveTierPlan!("small");
-      if (smallPlan.candidates[0]?.routingSource === "provider-recommended") {
-        try {
-          const mainLead = input.deps.resolveTierPlan!("main").candidates[0];
-          const smallLead = smallPlan.candidates[0];
-          if (
-            mainLead &&
-            smallLead &&
-            mainLead.providerId === smallLead.providerId &&
-            mainLead.modelId === smallLead.modelId
-          ) {
-            return undefined;
-          }
-        } catch {
-          // Proceed with smallPlan if main cannot be resolved.
-        }
-      }
-      return smallPlan;
-    },
+    skills,
+    resolveSmallPlan,
+    preResolvedPlan: resolvedPlan.plan,
     buildModelStreamConfig: input.deps.buildModelStreamConfig,
     alwaysIncludeTools: input.alwaysIncludeTools,
     signal: input.signal,
     tracer: input.deps.tracer,
-    trace: input.deps.getTraceContext(),
+    trace,
     onCallRecorded: input.deps.onCallRecorded,
   });
 
@@ -181,7 +270,7 @@ export function createIsolatedSubtaskRunner(input: {
   baseConfig: PiSessionConfig;
   workspaceRoot: string;
   stateDirectory: string;
-  subtaskTools: AgentTool<any>[];
+  subtaskTools: AgentTool<any>[] | (() => AgentTool<any>[]);
   deps: TieredRunnerDeps;
 }): (request: {
   objective: string;
@@ -195,7 +284,9 @@ export function createIsolatedSubtaskRunner(input: {
         ? new Set(request.allowedTools.filter((n) => n !== DELEGATE_SUBTASK_TOOL))
         : null;
 
-    const candidateTools = input.subtaskTools.filter(
+    const resolvedSubtaskTools =
+      typeof input.subtaskTools === "function" ? input.subtaskTools() : input.subtaskTools;
+    const candidateTools = resolvedSubtaskTools.filter(
       (tool) => tool.name !== DELEGATE_SUBTASK_TOOL && (!allowedSet || allowedSet.has(tool.name)),
     );
 

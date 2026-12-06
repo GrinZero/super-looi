@@ -88,6 +88,9 @@ export class NativeRealtimeTransport
   get pendingWrites(): Promise<void> {
     return this.writeQueue;
   }
+  get pendingWriteCount(): number {
+    return this.writes;
+  }
   getDefaultAudioFormat() {
     return "pcm16" as const;
   }
@@ -405,8 +408,13 @@ export class NativeRealtimeTransport
           normalized.kind === "tool_output_confirmed"
         ) {
           if (normalized.kind === "session_attached") {
-            for (const frame of normalized.followUpMessages)
-              await this.write(frame);
+            if (normalized.followUpMessages.length === 1) {
+              await this.write(normalized.followUpMessages[0]);
+            } else if (normalized.followUpMessages.length > 1) {
+              await Promise.all(
+                normalized.followUpMessages.map((frame) => this.write(frame)),
+              );
+            }
           } else {
             const responseId = this.waitingToolResponses.get(normalized.callId);
             if (responseId) {
@@ -530,10 +538,16 @@ export class NativeRealtimeTransport
       });
     } else if (event.kind === "audio_delta") {
       const pcm = event.pcmBytes ?? Buffer.from(event.pcmBase64, "base64");
+      const data =
+        pcm.byteOffset === 0 &&
+        pcm.byteLength === pcm.buffer.byteLength &&
+        pcm.buffer instanceof ArrayBuffer
+          ? pcm.buffer
+          : pcm.slice().buffer;
       this.emit("audio", {
         type: "audio",
         responseId: event.responseId,
-        data: Uint8Array.from(pcm).buffer,
+        data,
       });
     } else if (event.kind === "audio_done") {
       this.emit("audio_done");

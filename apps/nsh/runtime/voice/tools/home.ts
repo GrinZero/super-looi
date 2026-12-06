@@ -161,14 +161,26 @@ function normalizeControlHomeArgs(args: Record<string, unknown>): Record<string,
   return normalized;
 }
 
+const LIST_HOME_TOOL_SCHEMA = {
+  type: "function" as const,
+  name: "list_home_devices",
+  description:
+    "查询智能家居设备（灯、空调、插座、窗帘等）与实时状态。query 传设备名/房间/类型（查全部时省略 query），offset 翻页。返回 ref（如 d1）供用户多选确认后传入 control_home_device；按 simulation 区分真实与离线演示。",
+  parameters: voiceParameters(listHomeParameters),
+};
+
+const CONTROL_HOME_TOOL_SCHEMA = {
+  type: "function" as const,
+  name: "control_home_device",
+  description:
+    "控制单个智能家居设备（不用于 LOOI 机器人底座补光灯）。已知设备传 target={name, room?}；仅在收到 needs_selection 或 list_home_devices 返回候选后按用户选择传 target={ref}（切勿编造 ref）。未调亮度（1..255）或色温（Kelvin，如 2700..6500）时省略对应字段，勿传 None 或空串。仅 verified 表示已回读确认。",
+  parameters: voiceParameters(controlVoiceHomeParameters),
+};
+
 export function createVoiceHomeTools(home: VoiceHome, sessionId: string, references: VoiceHomeReferences) {
   return [
     {
-      schema: {
-        name: "list_home_devices",
-        description: "查找家居设备并读取状态。query 可填写名称、房间或类型，offset 用于翻页。用户从结果中选设备时，使用被选项的 ref 控制。根据实际状态和 simulation 标记回答。",
-        parameters: voiceParameters(listHomeParameters),
-      },
+      schema: LIST_HOME_TOOL_SCHEMA,
       async execute(args: Record<string, unknown>) {
         const cleaned = normalizeListHomeArgs(args);
         if (!listArgs.check(cleaned)) throw invalidArguments(listArgs.errors(cleaned));
@@ -180,11 +192,7 @@ export function createVoiceHomeTools(home: VoiceHome, sessionId: string, referen
       },
     },
     {
-      schema: {
-        name: "control_home_device",
-        description: "按用户明确要求控制单个家居设备。直接传 target.name 和可选的 target.room，或在用户从候选中选定后传 target.ref。needs_selection 时询问用户。开启支持调光的灯可带 brightness（1–255）或 color_temp_kelvin（色温 K），未调节时请省略对应字段。verified 表示状态已回读确认，simulation 表示离线演示。",
-        parameters: voiceParameters(controlVoiceHomeParameters),
-      },
+      schema: CONTROL_HOME_TOOL_SCHEMA,
       async execute(args: Record<string, unknown>, callId: string) {
         const cleaned = normalizeControlHomeArgs(args);
         if (!controlArgs.check(cleaned)) throw invalidArguments(controlArgs.errors(cleaned));

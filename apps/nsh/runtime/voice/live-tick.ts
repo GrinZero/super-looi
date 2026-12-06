@@ -42,9 +42,11 @@ export function tick(this: SessionRuntime): void {
             )
           : new Uint8Array(640)
         : this.audioPipeline.shiftCaptureOrSilence();
-      // Catch up buffered wake pre-capture frames at up to 3x realtime (60 ms per 20 ms tick)
+      // Catch up buffered pre-capture frames at up to 3x realtime (60 ms per 20 ms tick)
       // while honoring NativeRealtimeTransport's bounded write cadence.
-      const extra = this.previewPcm ? 0 : Math.min(2, this.audioPipeline.captureQueueLength);
+      const pendingWrites = this.transport?.pendingWriteCount ?? 0;
+      const maxExtra = Math.max(0, Math.min(2, 6 - pendingWrites));
+      const extra = this.previewPcm ? 0 : Math.min(maxExtra, this.audioPipeline.captureQueueLength);
       const sendBatch = async () => {
         await this.sendAudio(captureFrame);
         for (let i = 0; i < extra && !this.disposed && !this.muted; i++) {
@@ -137,7 +139,13 @@ export function scheduleTick(this: SessionRuntime): void {
 }
 
 export async function sendAudio(this: SessionRuntime, frame: Uint8Array): Promise<void> {
-  this.session.sendAudio(Uint8Array.from(frame).buffer);
+  const payload =
+    frame.byteOffset === 0 &&
+    frame.byteLength === frame.buffer.byteLength &&
+    frame.buffer instanceof ArrayBuffer
+      ? frame.buffer
+      : frame.slice().buffer;
+  this.session.sendAudio(payload);
   await this.writeQueue;
 }
 

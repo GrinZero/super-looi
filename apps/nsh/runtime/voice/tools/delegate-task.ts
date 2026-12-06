@@ -8,27 +8,32 @@ function capInlineAnswer(raw: string): string {
     : raw;
 }
 
+const DELEGATE_TASK_SCHEMA: VoiceToolSchema = {
+  type: "function",
+  name: "delegate_task",
+  description:
+    "将即时语音工具（家居控制、底座动作、表情、定时/勿扰、后台任务控制）无法直接完成的请求委派给后台 Agent，例如飞书/邮件/日历读写、GitHub/GitLab/代码/文件、网页检索或多步深度调研。简单控灯、控底座或设闹钟请直接调用对应即时工具，不要走 delegate_task。",
+  parameters: {
+    type: "object",
+    properties: {
+      prompt: {
+        type: "string",
+        description: "自包含的完整任务目标、涉及对象与已知上下文（不超过 4000 字）。",
+      },
+    },
+    required: ["prompt"],
+    additionalProperties: false,
+  },
+};
+
 export function createDelegateTask(
   context: Pick<
     VoiceToolContext,
     "requestTask" | "taskBridge" | "toolTraceContext"
   >,
 ) {
-  const schema: VoiceToolSchema = {
-    type: "function",
-    name: "delegate_task",
-    description:
-      "当前无法完成用户请求时，可以调用此工具，将目标、对象和已知上下文交给后台 Agent。可能直接返回完成结果，也可能先返回受理并稍后将结果带回对话；用户可以继续交流。工具审批方式由用户设置。",
-    parameters: {
-      type: "object",
-      properties: { prompt: { type: "string" } },
-      required: ["prompt"],
-      additionalProperties: false,
-    },
-  };
-
   return {
-    schema,
+    schema: DELEGATE_TASK_SCHEMA,
     async execute(
       args: Record<string, unknown>,
       callId: string,

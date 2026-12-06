@@ -70,6 +70,53 @@ export interface RealtimeProtocolAdapter {
   parseServerEvent(event: Record<string, unknown> | Uint8Array): NormalizedRealtimeEvent;
 }
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+const toBase64 = (bytes: Uint8Array): string =>
+  Buffer.isBuffer(bytes)
+    ? bytes.toString("base64")
+    : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+const div3Round = (sum: number): number => {
+  const u = sum + 98305;
+  return ((u * 21845 + ((u * 11) >> 5)) >>> 16) - 32768;
+};
+
+const CACHED_PCM_BASE64 = Symbol("pcmBase64");
+
+class MossAudioDeltaEvent {
+  readonly kind = "audio_delta" as const;
+  readonly responseId: string;
+  readonly turnId?: string;
+  readonly chunkId?: string;
+  readonly itemId?: string;
+  readonly durationMs?: number;
+  readonly pcmBytes: Uint8Array;
+  declare readonly pcmBase64: string;
+  [CACHED_PCM_BASE64]?: string;
+
+  constructor(
+    responseId: string,
+    turnId: string | undefined,
+    chunkId: string | undefined,
+    durationMs: number,
+    pcmBytes: Uint8Array,
+  ) {
+    this.responseId = responseId;
+    this.turnId = turnId;
+    this.chunkId = chunkId;
+    this.itemId = chunkId;
+    this.durationMs = durationMs;
+    this.pcmBytes = pcmBytes;
+  }
+}
+
+Object.defineProperty(MossAudioDeltaEvent.prototype, "pcmBase64", {
+  enumerable: true,
+  configurable: true,
+  get(this: MossAudioDeltaEvent): string {
+    return (this[CACHED_PCM_BASE64] ??= toBase64(this.pcmBytes));
+  },
+});
+
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" ? value as Record<string, unknown> : {};
 const string = (value: unknown): string => typeof value === "string" ? value : "";
@@ -120,7 +167,7 @@ export function createDoubaoDuplexV3Protocol(options: { instructions?: string; m
       const clean = sampleText.trim();
       return clean ? [{ type: "speech_text_buffer.commit", text: clean }] : [];
     },
-    encodeAudioAppend: (pcm) => ({ type: "input_audio_buffer.append", audio: Buffer.from(pcm).toString("base64") }),
+    encodeAudioAppend: (pcm) => ({ type: "input_audio_buffer.append", audio: toBase64(pcm) }),
     encodeMute: (muted) => ({ type: muted ? "input_audio_mute.commit" : "input_audio_unmute.commit" }),
     encodeToolReply: (callId, output) => [{ type: "conversation.item.create", items: [{ call_id: callId, role: "tool", content: [{ type: "input_text", text: reply(output) }] }] }],
     encodeInterrupt: () => [{ type: "response.cancel" }],
@@ -161,12 +208,45 @@ export function createDoubaoDuplexV3Protocol(options: { instructions?: string; m
 
 /** Linear interpolation preserves 20 ms frame duration (320 samples -> 480). */
 export function resamplePcm16To24k(pcm: Uint8Array): Uint8Array {
-  const count = Math.floor(pcm.byteLength / 2), targetCount = Math.floor(count * 3 / 2);
+  const count = pcm.byteLength >> 1;
+  const targetCount = Math.floor((count * 3) / 2);
+  if (targetCount <= 0) return new Uint8Array(0);
+  if (IS_LITTLE_ENDIAN && (pcm.byteOffset & 1) === 0) {
+    const src = new Int16Array(pcm.buffer, pcm.byteOffset, count);
+    const dst = new Int16Array(targetCount);
+    let sIdx = 0;
+    let dIdx = 0;
+    while (sIdx + 2 < count) {
+      const s0 = src[sIdx]!;
+      const s1 = src[sIdx + 1]!;
+      const s2 = src[sIdx + 2]!;
+      dst[dIdx] = s0;
+      dst[dIdx + 1] = div3Round(s0 + (s1 << 1));
+      dst[dIdx + 2] = div3Round((s1 << 1) + s2);
+      sIdx += 2;
+      dIdx += 3;
+    }
+    if (sIdx + 1 < count) {
+      const s0 = src[sIdx]!;
+      const s1 = src[sIdx + 1]!;
+      dst[dIdx] = s0;
+      dst[dIdx + 1] = div3Round(s0 + (s1 << 1));
+      dst[dIdx + 2] = s1;
+    } else if (sIdx < count) {
+      dst[dIdx] = src[sIdx]!;
+    }
+    return new Uint8Array(dst.buffer);
+  }
+  const result = new Uint8Array(targetCount * 2);
   const source = new DataView(pcm.buffer, pcm.byteOffset, count * 2);
-  const result = new Uint8Array(targetCount * 2), output = new DataView(result.buffer);
+  const output = new DataView(result.buffer);
   for (let i = 0; i < targetCount; i++) {
-    const position = i * 2 / 3, left = Math.floor(position), right = Math.min(count - 1, left + 1);
-    const sample = source.getInt16(left * 2, true) * (1 - (position - left)) + source.getInt16(right * 2, true) * (position - left);
+    const position = (i * 2) / 3;
+    const left = Math.floor(position);
+    const right = Math.min(count - 1, left + 1);
+    const sample =
+      source.getInt16(left * 2, true) * (1 - (position - left)) +
+      source.getInt16(right * 2, true) * (position - left);
     output.setInt16(i * 2, Math.round(sample), true);
   }
   return result;
@@ -174,22 +254,38 @@ export function resamplePcm16To24k(pcm: Uint8Array): Uint8Array {
 
 /** 2:1 box-filter decimation converts 48 kHz mono PCM16LE to 24 kHz mono PCM16LE. */
 export function downsamplePcm48To24k(pcm: Uint8Array): Uint8Array {
-  const count = Math.floor(pcm.byteLength / 2);
-  const targetCount = Math.floor(count / 2);
-  const source = new DataView(pcm.buffer, pcm.byteOffset, count * 2);
+  const count = pcm.byteLength >> 1;
+  const targetCount = count >> 1;
+  if (targetCount <= 0) return new Uint8Array(0);
+  if (IS_LITTLE_ENDIAN && (pcm.byteOffset & 1) === 0) {
+    const src = new Int16Array(pcm.buffer, pcm.byteOffset, targetCount * 2);
+    const dst = new Int16Array(targetCount);
+    for (let i = 0, j = 0; i < targetCount; i++, j += 2) {
+      dst[i] = (src[j]! + src[j + 1]! + 1) >> 1;
+    }
+    return new Uint8Array(dst.buffer);
+  }
   const result = new Uint8Array(targetCount * 2);
+  const source = new DataView(pcm.buffer, pcm.byteOffset, count * 2);
   const output = new DataView(result.buffer);
   for (let i = 0; i < targetCount; i++) {
     const left = source.getInt16(i * 4, true);
     const right = source.getInt16(i * 4 + 2, true);
-    output.setInt16(i * 2, Math.round((left + right) / 2), true);
+    output.setInt16(i * 2, (left + right + 1) >> 1, true);
   }
   return result;
 }
 
 const truncateUnicode = (text: string, maxChars: number): string => {
-  const chars = Array.from(text);
-  return chars.length <= maxChars ? text : chars.slice(0, maxChars).join("");
+  if (text.length <= maxChars) return text;
+  let count = 0;
+  let index = 0;
+  while (index < text.length && count < maxChars) {
+    const code = text.codePointAt(index)!;
+    index += code > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  return index >= text.length ? text : text.slice(0, index);
 };
 
 export function createOpenAiRealtimeProtocol(options: { instructions?: string; model?: string; baseUrl?: string; providerId?: RealtimeProviderId } = {}): RealtimeProtocolAdapter {
@@ -259,7 +355,7 @@ export function createOpenAiRealtimeProtocol(options: { instructions?: string; m
         { type: "response.create" },
       ];
     },
-    encodeAudioAppend: (pcm) => ({ type: "input_audio_buffer.append", audio: Buffer.from(resamplePcm16To24k(pcm)).toString("base64") }),
+    encodeAudioAppend: (pcm) => ({ type: "input_audio_buffer.append", audio: toBase64(resamplePcm16To24k(pcm)) }),
     encodeMute: (muted) => muted ? { type: "input_audio_buffer.clear" } : null,
     encodeToolReply: (callId, output) => [
       { type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: reply(output) } },
@@ -322,6 +418,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
   const defaultPersonaPrompt =
     options.personaPrompt ||
     "You are LOOI, a playful, warm, and capable desktop robot companion.";
+  const truncatedPersonaPrompt = truncateUnicode(defaultPersonaPrompt, 8000);
   let pendingHandshake: {
     tools: VoiceToolSchema[];
     voiceId?: string;
@@ -449,16 +546,14 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
         const resolvedResponseId = ctx?.responseId || currentRunId;
         const resolvedTurnId = ctx !== undefined ? ctx.turnId : currentTurnId;
         const resolvedChunkId = ctx?.chunkId || undefined;
-        return {
-          kind: "audio_delta",
-          responseId: resolvedResponseId,
-          turnId: resolvedTurnId,
-          chunkId: resolvedChunkId,
-          itemId: resolvedChunkId,
-          durationMs: ctx?.durationMs ?? Math.round(pcm24k.byteLength / 48),
-          pcmBase64: Buffer.from(pcm24k).toString("base64"),
-          pcmBytes: pcm24k,
-        };
+        const durationMs = ctx?.durationMs ?? Math.round(pcm24k.byteLength / 48);
+        return new MossAudioDeltaEvent(
+          resolvedResponseId,
+          resolvedTurnId,
+          resolvedChunkId,
+          durationMs,
+          pcm24k,
+        );
       }
 
       const action = string(event.action) || string(event.type);
@@ -498,7 +593,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
             session: {
               persona: {
                 name: "LOOI",
-                prompt: truncateUnicode(defaultPersonaPrompt, 8000),
+                prompt: truncatedPersonaPrompt,
               },
               instructions: truncateUnicode(pendingHandshake.instructions, 16000),
               tools: pendingHandshake.tools,

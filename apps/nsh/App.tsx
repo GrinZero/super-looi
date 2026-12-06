@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import { appInfo, effect, host, mount, signal, Text, View } from "nsh";
+import { appInfo, computed, effect, host, mount, signal, Text, View } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import { createAppStore } from "./store";
 import { listSelectableTierModels } from "./store-models";
@@ -90,6 +90,9 @@ function App() {
     }
   });
 
+  const inFace = computed(() => store.activeSpace() === "face");
+  const selectableTierModels = computed(() => listSelectableTierModels(store.llm()));
+
   const toggleLiveVoice = () => {
     store.dismissWakeGuide();
     if (!store.ready()) return;
@@ -120,15 +123,15 @@ function App() {
   return (
     <View
       class={
-        store.activeSpace() === "face"
+        inFace()
           ? "flex-1 bg-stage-bg"
           : "flex-1 bg-background"
       }
     >
       <View class="flex-1 min-h-0" style={{ display: debugPage() ? "none" : "flex" }}>
-      <RetainedPage active={store.activeSpace() === "face"}>
+      <RetainedPage active={inFace()}>
         <MorphableStage
-          active={store.activeSpace() === "face" && debugPage() === null}
+          active={inFace() && debugPage() === null}
           ready={store.ready()}
           busy={store.busy()}
           cutoutInsets={missingCutout()}
@@ -142,7 +145,7 @@ function App() {
           responseText={responseText()}
           composeOpen={compose()}
           composeDraft={draft()}
-          modelOverrideOptions={listSelectableTierModels(store.llm())}
+          modelOverrideOptions={selectableTierModels()}
           turnModelOverride={store.turnModelOverride()}
           onSelectTurnModelOverride={(binding) => store.setTurnModelOverride(binding)}
           activeStage={store.activeStage()}
@@ -165,7 +168,7 @@ function App() {
           }
         />
       </RetainedPage>
-      <RetainedPage active={store.activeSpace() !== "face"}>
+      <RetainedPage active={!inFace()}>
         <ManagementShell
           store={store}
           cutoutInsets={missingCutout()}

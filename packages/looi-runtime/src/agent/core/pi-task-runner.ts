@@ -66,6 +66,19 @@ const ALWAYS_INCLUDED_CORE_TOOLS = [
   "ask_user_question",
 ] as const;
 
+const MAX_KNOWN_WORKSPACE_ROOTS = 256;
+const knownWorkspaceRoots = new Set<string>();
+
+function ensureWorkspaceRoot(workspaceRoot: string): void {
+  if (knownWorkspaceRoots.has(workspaceRoot)) return;
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  knownWorkspaceRoots.add(workspaceRoot);
+  if (knownWorkspaceRoots.size > MAX_KNOWN_WORKSPACE_ROOTS) {
+    const oldest = knownWorkspaceRoots.keys().next().value;
+    if (oldest !== undefined) knownWorkspaceRoots.delete(oldest);
+  }
+}
+
 export async function awaitWithin(
   promise: Promise<unknown>,
   milliseconds: number,
@@ -429,7 +442,7 @@ export class PiTaskRunner {
         };
         throw new AgentExecutionError(failure.reason, task.id, { failure });
       }
-      fs.mkdirSync(task.workspaceRoot, { recursive: true });
+      ensureWorkspaceRoot(task.workspaceRoot);
 
       const sessionFile = SessionManager.findById(
         task.workspaceRoot, task.sessionId, host.sessionsDirectory,
@@ -607,7 +620,7 @@ export class PiTaskRunner {
         getTraceContext: () => trace?.context,
         onCallRecorded: recordCall,
       };
-      const baseToolsForSubtask = createWorkspaceCodingTools({
+      const baseWorkspaceToolOptions = {
         taskId: task.id,
         sessionId: task.sessionId,
         workspaceRoot: task.workspaceRoot,
@@ -620,7 +633,11 @@ export class PiTaskRunner {
         isStopped: () => this.stopped,
         onShellOutput: options.onShellOutput,
         onShellExit: config.onShellExit,
-        askUserQuestion: (requestId, questions, signal) =>
+        askUserQuestion: (
+          requestId: string,
+          questions: Parameters<NonNullable<Parameters<typeof createWorkspaceCodingTools>[0]["askUserQuestion"]>>[1],
+          signal?: AbortSignal,
+        ) =>
           this.waitForInteraction(
             "question",
             { requestId, sessionId: task.sessionId, questions },
@@ -629,9 +646,10 @@ export class PiTaskRunner {
         additionalTools: combinedAdditionalTools,
         scheduleExecutionPolicy: options.scheduleExecutionPolicy,
         tracer: config.tracer,
-        getToolTraceContext: (toolCallId) =>
+        getToolTraceContext: (toolCallId: string) =>
           toolTraces.get(toolCallId)?.context ?? trace?.context,
-      });
+      };
+      let cachedSubtaskTools: AgentTool<any>[] | undefined;
       const canDelegateSubtask =
         targetTier === "main" &&
         !isIsolated &&
@@ -642,7 +660,7 @@ export class PiTaskRunner {
             baseConfig: config,
             workspaceRoot: task.workspaceRoot,
             stateDirectory: path.dirname(host.sessionsDirectory),
-            subtaskTools: baseToolsForSubtask,
+            subtaskTools: () => (cachedSubtaskTools ??= createWorkspaceCodingTools(baseWorkspaceToolOptions)),
             deps: tieredDeps,
           })
         : undefined;
@@ -653,33 +671,7 @@ export class PiTaskRunner {
               : true,
           )
         : createWorkspaceCodingTools({
-            taskId: task.id,
-            sessionId: task.sessionId,
-            workspaceRoot: task.workspaceRoot,
-            sessionsDirectory: host.sessionsDirectory,
-            commandTimeoutMs: config.commandTimeoutMs ?? 300_000,
-            artifacts,
-            executions,
-            pendingShell: this.pendingShell,
-            killShells: this.killShells,
-            isStopped: () => this.stopped,
-            onShellOutput: options.onShellOutput,
-            onShellExit: config.onShellExit,
-            askUserQuestion: (requestId, questions, signal) =>
-              this.waitForInteraction(
-                "question",
-                {
-                  requestId,
-                  sessionId: task.sessionId,
-                  questions,
-                },
-                signal,
-              ),
-            additionalTools: combinedAdditionalTools,
-            scheduleExecutionPolicy: options.scheduleExecutionPolicy,
-            tracer: config.tracer,
-            getToolTraceContext: (toolCallId) =>
-              toolTraces.get(toolCallId)?.context ?? trace?.context,
+            ...baseWorkspaceToolOptions,
             runSubtask,
           });
 
@@ -987,52 +979,69 @@ export class PiTaskRunner {
         task.state = "running";
         host.updateTask(task);
 
-        if (targetTier === "main" && !isIsolated && options.scheduleExecutionPolicy !== "check_only") {
-          const availableSkills = session.resourceLoader
-            .getSkills()
-            .skills.filter((skill) => !skill.disableModelInvocation)
-            .map((skill) => ({ name: skill.name, description: skill.description }));
-          const hasActiveGuestCli = (contribution?.guestClis?.length ?? 0) > 0;
-          const alwaysIncludeTools = [
-            ...ALWAYS_INCLUDED_CORE_TOOLS,
-            ...(hasActiveGuestCli ? ["bash"] : []),
-          ];
+        const shouldRunToolSelection =
+          targetTier === "main" && !isIsolated && options.scheduleExecutionPolicy !== "check_only";
+        const alwaysIncludeTools = shouldRunToolSelection
+          ? [
+              ...ALWAYS_INCLUDED_CORE_TOOLS,
+              ...((contribution?.guestClis?.length ?? 0) > 0 ? ["bash"] : []),
+            ]
+          : [];
 
-          const selectionApplied = await applySmallModelToolSelection({
-            userPrompt: prompt,
-            availableTools: session.getAllTools().map((t) => ({ name: t.name, description: t.description })),
-            availableSkills,
-            setActiveToolsByName: (names) => session.setActiveToolsByName(names),
-            deps: tieredDeps,
-            alwaysIncludeTools,
-            signal: options.signal,
-          });
+        const toolSelectionPromise = shouldRunToolSelection
+          ? (() => {
+              const availableSkills = session.resourceLoader
+                .getSkills()
+                .skills.filter((skill) => !skill.disableModelInvocation)
+                .map((skill) => ({ name: skill.name, description: skill.description }));
+              return applySmallModelToolSelection({
+                userPrompt: prompt,
+                availableTools: session.getAllTools().map((t) => ({ name: t.name, description: t.description })),
+                availableSkills,
+                setActiveToolsByName: (names) => session.setActiveToolsByName(names),
+                deps: tieredDeps,
+                alwaysIncludeTools,
+                signal: options.signal,
+              });
+            })()
+          : Promise.resolve(false);
 
+        const turnContextPromise = config.assembleTurnContext
+          ? Promise.resolve(
+              config.assembleTurnContext({
+                taskId: task.id,
+                sessionId: task.sessionId,
+                prompt,
+              }),
+            )
+          : Promise.resolve(undefined);
+
+        const [selectionApplied, assembledInitial] = await Promise.all([
+          toolSelectionPromise,
+          turnContextPromise,
+        ]);
+
+        if (
+          shouldRunToolSelection &&
+          !selectionApplied &&
+          config.settings?.defaultTools === undefined &&
+          config.settings?.codemode?.mode !== "only"
+        ) {
           // Clear stale _restoreToolsFromTranscript deactivation when pre-turn selection did not run.
-          if (
-            !selectionApplied &&
-            config.settings?.defaultTools === undefined &&
-            config.settings?.codemode?.mode !== "only"
-          ) {
-            const allToolNames = new Set(session.getAllTools().map((t) => t.name));
-            const currentActive = session.getActiveToolNames();
-            const baselineTools = [
-              ...alwaysIncludeTools,
-              ...DEFAULT_ACTIVE_TOOLS,
-              ...tools.map((t) => t.name),
-            ].filter((name) => allToolNames.has(name));
-            if (baselineTools.some((name) => !currentActive.includes(name))) {
-              session.setActiveToolsByName([...new Set([...currentActive, ...baselineTools])]);
-            }
+          const allToolNames = new Set(session.getAllTools().map((t) => t.name));
+          const currentActive = session.getActiveToolNames();
+          const baselineTools = [
+            ...alwaysIncludeTools,
+            ...DEFAULT_ACTIVE_TOOLS,
+            ...tools.map((t) => t.name),
+          ].filter((name) => allToolNames.has(name));
+          if (baselineTools.some((name) => !currentActive.includes(name))) {
+            session.setActiveToolsByName([...new Set([...currentActive, ...baselineTools])]);
           }
         }
 
         if (config.assembleTurnContext) {
-          initialAssembled = await config.assembleTurnContext({
-            taskId: task.id,
-            sessionId: task.sessionId,
-            prompt,
-          });
+          initialAssembled = assembledInitial;
           initialAssembledReady = true;
         }
 

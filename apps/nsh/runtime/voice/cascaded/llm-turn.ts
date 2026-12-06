@@ -77,13 +77,12 @@ export function trimCascadedHistory(
   maxChars = 12_000,
 ): VoiceConversationMessage[] {
   if (!history?.length || maxMessages <= 0) return [];
-  const nonEmpty = history.filter((m) => m.content.trim().length > 0);
-  if (nonEmpty.length === 0) return [];
-  const capped = nonEmpty.slice(-maxMessages);
   const kept: VoiceConversationMessage[] = [];
   let totalChars = 0;
-  for (let i = capped.length - 1; i >= 0; i--) {
-    const msg = capped[i]!;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const msg = history[i]!;
+    if (msg.content.trim().length === 0) continue;
+    if (kept.length >= maxMessages) break;
     if (kept.length > 0 && totalChars + msg.content.length > maxChars) break;
     kept.push(msg);
     totalChars += msg.content.length;
@@ -116,20 +115,34 @@ function buildHistoryMessages(
   });
 }
 
+const BASE_INSTRUCTIONS_CACHE = new Map<string, string>();
+
+function cachedVoiceInstructions(language: ConversationLanguage, continuingLanguage?: boolean): string {
+  const key = `${language}:${continuingLanguage ? "1" : "0"}`;
+  let cached = BASE_INSTRUCTIONS_CACHE.get(key);
+  if (cached === undefined) {
+    cached = voiceInstructions(language, continuingLanguage);
+    BASE_INSTRUCTIONS_CACHE.set(key, cached);
+  }
+  return cached;
+}
+
 function buildSystemPrompt(options: RunCascadedLlmTurnOptions): string {
-  const base = voiceInstructions(options.language, options.continuingLanguage);
-  return [
-    base,
+  const parts: string[] = [
+    cachedVoiceInstructions(options.language, options.continuingLanguage),
     CASCADED_SPOKEN_ADDENDUM,
-    options.ambientContext?.trim(),
-    options.previousHomeChoices?.trim(),
-    options.pluginContextNote?.trim(),
-    options.turnWaterfallNote?.trim(),
-    options.contextNote?.trim(),
-    options.truncatedTurnNote?.trim(),
-  ]
-    .filter((part): part is string => Boolean(part))
-    .join("\n\n");
+  ];
+  const pushTrimmed = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    if (trimmed) parts.push(trimmed);
+  };
+  pushTrimmed(options.ambientContext);
+  pushTrimmed(options.previousHomeChoices);
+  pushTrimmed(options.pluginContextNote);
+  pushTrimmed(options.turnWaterfallNote);
+  pushTrimmed(options.contextNote);
+  pushTrimmed(options.truncatedTurnNote);
+  return parts.join("\n\n");
 }
 
 function resolveLowTtftReasoning(model: PiModel): PiSimpleStreamOptions["reasoning"] {
@@ -141,16 +154,92 @@ function resolveLowTtftReasoning(model: PiModel): PiSimpleStreamOptions["reasoni
   return "minimal";
 }
 
+interface CachedResolution {
+  readonly rawModelSlot: string;
+  readonly manager: LlmModelManager | undefined;
+  readonly catalog: ModelProviderCatalogRegistry | undefined;
+  readonly explicitRegistry: ModelsRegistry | undefined;
+  readonly overrideProviderId: string;
+  readonly overrideModelId: string;
+  readonly selectionProviderId: string;
+  readonly selectionModelId: string;
+  readonly registry: ModelsRegistry;
+  readonly model: PiModel;
+  readonly secrets: readonly string[];
+}
+
+const resolutionCache = new WeakMap<Vault, CachedResolution>();
+
+interface CachedPiTools {
+  readonly length: number;
+  readonly first?: VoiceToolDefinition;
+  readonly last?: VoiceToolDefinition;
+  readonly toolByName: ReadonlyMap<string, VoiceToolDefinition>;
+  readonly piTools: PiTool[];
+}
+
+const piToolsCache = new WeakMap<readonly VoiceToolDefinition[], CachedPiTools>();
+
+function resolveToolMappings(toolDefs: readonly VoiceToolDefinition[]): {
+  toolByName: ReadonlyMap<string, VoiceToolDefinition>;
+  piTools: PiTool[];
+} {
+  if (toolDefs.length === 0) {
+    return { toolByName: new Map(), piTools: [] };
+  }
+  const first = toolDefs[0];
+  const last = toolDefs[toolDefs.length - 1];
+  const cached = piToolsCache.get(toolDefs);
+  if (cached && cached.length === toolDefs.length && cached.first === first && cached.last === last) {
+    return { toolByName: cached.toolByName, piTools: cached.piTools };
+  }
+  const toolByName = new Map<string, VoiceToolDefinition>();
+  const piTools: PiTool[] = new Array(toolDefs.length);
+  for (let i = 0; i < toolDefs.length; i++) {
+    const def = toolDefs[i]!;
+    toolByName.set(def.schema.name, def);
+    piTools[i] = {
+      name: def.schema.name,
+      description: def.schema.description,
+      parameters: def.schema.parameters,
+    };
+  }
+  piToolsCache.set(toolDefs, { length: toolDefs.length, first, last, toolByName, piTools });
+  return { toolByName, piTools };
+}
+
 function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
   registry: ModelsRegistry;
   model: PiModel;
-  secrets: string[];
+  secrets: readonly string[];
 } {
   const manager = options.llmModelManager;
-  const store = manager?.store ?? new VaultCredentialStore(options.vault);
   const catalog = options.providerCatalog ?? manager?.catalog;
+  const explicitRegistry = options.modelsRegistry;
+  const rawModelSlot = options.vault.get("model");
+  const overrideProviderId = options.llmOverride?.providerId ?? "";
+  const overrideModelId = options.llmOverride?.modelId ?? "";
+
+  const cached = resolutionCache.get(options.vault);
+  if (
+    cached &&
+    cached.rawModelSlot === rawModelSlot &&
+    cached.manager === manager &&
+    cached.catalog === catalog &&
+    cached.explicitRegistry === explicitRegistry &&
+    cached.overrideProviderId === overrideProviderId &&
+    cached.overrideModelId === overrideModelId
+  ) {
+    const liveModel =
+      manager || explicitRegistry
+        ? cached.registry.getModel(cached.selectionProviderId, cached.selectionModelId) ?? cached.model
+        : cached.model;
+    return { registry: cached.registry, model: liveModel, secrets: cached.secrets };
+  }
+
+  const store = manager?.store ?? new VaultCredentialStore(options.vault);
   const registry =
-    options.modelsRegistry ??
+    explicitRegistry ??
     manager?.registry ??
     createLooiModelsRegistry(store, { catalog });
   const envelope = store.readEnvelope();
@@ -177,14 +266,29 @@ function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
         };
   }
 
-  const secrets = manager?.secretValues() ?? [];
+  const rawSecrets = manager?.secretValues() ?? [];
   const cred = envelope.credentials[selection.providerId];
-  if (cred?.type === "api_key" && cred.key) secrets.push(cred.key);
+  if (cred?.type === "api_key" && cred.key) rawSecrets.push(cred.key);
   if (cred?.type === "oauth") {
     const oauth = cred as unknown as { access?: string; refresh?: string };
-    if (oauth.access) secrets.push(oauth.access);
-    if (oauth.refresh) secrets.push(oauth.refresh);
+    if (oauth.access) rawSecrets.push(oauth.access);
+    if (oauth.refresh) rawSecrets.push(oauth.refresh);
   }
+  const secrets = rawSecrets.filter((s) => s.length >= 4);
+
+  resolutionCache.set(options.vault, {
+    rawModelSlot,
+    manager,
+    catalog,
+    explicitRegistry,
+    overrideProviderId,
+    overrideModelId,
+    selectionProviderId: selection.providerId,
+    selectionModelId: selection.modelId,
+    registry,
+    model,
+    secrets,
+  });
 
   return { registry, model, secrets };
 }
@@ -343,6 +447,57 @@ async function executeToolCallsParallel(
   );
 }
 
+const warmedApis = new Set<string>();
+
+/**
+ * Warms the `Vault` resolution cache and dynamically loads `pi-ai`'s lazy provider
+ * adapter during `CascadedVoiceSession.open()` with zero network requests or billing.
+ */
+export async function prewarmCascadedLlm(options: {
+  readonly vault: Vault;
+  readonly llmOverride: CascadedLlmOverride | null;
+  readonly llmModelManager?: LlmModelManager;
+  readonly providerCatalog?: ModelProviderCatalogRegistry;
+}): Promise<void> {
+  try {
+    const { registry, model } = resolveRegistryAndModel({
+      userText: "",
+      language: "zh-CN",
+      llmOverride: options.llmOverride,
+      llmModelManager: options.llmModelManager,
+      providerCatalog: options.providerCatalog,
+      vault: options.vault,
+      signal: new AbortController().signal,
+      onTextDelta: () => {},
+    });
+    if (warmedApis.has(model.api)) return;
+    const provider = registry.getProvider(model.provider) as
+      | { streamSimple?: (m: PiModel, c: PiContext, o: Record<string, unknown>) => { result?: () => Promise<unknown> } }
+      | undefined;
+    if (!provider?.streamSimple) return;
+    warmedApis.add(model.api);
+    const ac = new AbortController();
+    const stream = provider.streamSimple(
+      model,
+      { systemPrompt: "", messages: [] },
+      {
+        apiKey: "prewarm",
+        signal: ac.signal,
+        onPayload: () => {
+          ac.abort();
+          throw new Error("prewarm");
+        },
+        fetch: () => {
+          throw new Error("prewarm");
+        },
+      },
+    );
+    await stream.result?.().catch(() => {});
+  } catch {
+    // Unconfigured models are reported only when an actual turn runs.
+  }
+}
+
 /**
  * Streams a cascaded foreground voice LLM turn via `LlmModelManager` / `@earendil-works/pi-ai`,
  * suppressing reasoning for low TTFT and executing multi-round voice tool calls.
@@ -351,13 +506,14 @@ export async function runCascadedLlmTurn(
   options: RunCascadedLlmTurnOptions,
 ): Promise<CascadedLlmTurnResult> {
   const { registry, model, secrets } = resolveRegistryAndModel(options);
-  const redact = (raw: string): string => {
-    let out = options.redactSecrets ? options.redactSecrets(raw) : raw;
-    for (const s of secrets) {
-      if (s.length >= 4) out = out.replaceAll(s, "[redacted]");
-    }
-    return out;
-  };
+  const redact =
+    !options.redactSecrets && secrets.length === 0
+      ? (raw: string): string => raw
+      : (raw: string): string => {
+          let out = options.redactSecrets ? options.redactSecrets(raw) : raw;
+          for (const s of secrets) out = out.replaceAll(s, "[redacted]");
+          return out;
+        };
 
   if (options.signal.aborted) throw abortedLlmError();
 
@@ -371,15 +527,7 @@ export async function runCascadedLlmTurn(
     throw extractStreamError(error, undefined, redact);
   }
 
-  const toolDefs = options.tools ?? [];
-  const toolByName = new Map<string, VoiceToolDefinition>(
-    toolDefs.map((def) => [def.schema.name, def]),
-  );
-  const piTools: PiTool[] = toolDefs.map((def) => ({
-    name: def.schema.name,
-    description: def.schema.description,
-    parameters: def.schema.parameters,
-  }));
+  const { toolByName, piTools } = resolveToolMappings(options.tools ?? []);
 
   const messages: PiMessage[] = [
     ...buildHistoryMessages(options.history, model),

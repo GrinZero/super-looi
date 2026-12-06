@@ -31,12 +31,22 @@ export type PreemptiveResolveResult =
 interface ActiveSpeculativeRun {
   readonly hypothesis: string;
   readonly normalizedHypothesis: string;
+  readonly snapshot?: readonly unknown[];
   readonly controller: AbortController;
   readonly buffered: string[];
   resultPromise: Promise<CascadedLlmTurnResult>;
   readonly settleGate: (decision: "proceed" | "abort") => void;
   readonly setListener: (cb: (delta: string) => void) => void;
   closed: boolean;
+}
+
+function snapshotsMatch(a: readonly unknown[] | undefined, b: readonly unknown[] | undefined): boolean {
+  if (a === undefined && b === undefined) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 /**
@@ -54,6 +64,7 @@ export class PreemptiveTurnManager {
   start(
     hypothesis: string,
     launch: (ctx: PreemptiveLaunchContext) => Promise<CascadedLlmTurnResult>,
+    snapshot?: readonly unknown[],
   ): void {
     this.cancel();
     const normalizedHypothesis = normalizeHypothesisText(hypothesis);
@@ -76,6 +87,7 @@ export class PreemptiveTurnManager {
     const run: ActiveSpeculativeRun = {
       hypothesis,
       normalizedHypothesis,
+      snapshot,
       controller,
       buffered,
       resultPromise: undefined as unknown as Promise<CascadedLlmTurnResult>,
@@ -119,13 +131,13 @@ export class PreemptiveTurnManager {
    * (without re-emitting `bufferedDeltas`).
    * On mismatch: settles the gate with `"abort"`, aborts the controller, and returns `{ matched: false }`.
    */
-  resolve(finalText: string): PreemptiveResolveResult {
+  resolve(finalText: string, expectedSnapshot?: readonly unknown[]): PreemptiveResolveResult {
     const run = this.active;
     if (!run) return { matched: false };
     this.active = undefined;
 
     const normalizedFinal = normalizeHypothesisText(finalText);
-    if (!normalizedFinal || normalizedFinal !== run.normalizedHypothesis) {
+    if (!normalizedFinal || normalizedFinal !== run.normalizedHypothesis || !snapshotsMatch(run.snapshot, expectedSnapshot)) {
       run.closed = true;
       run.settleGate("abort");
       run.controller.abort();

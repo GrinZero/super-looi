@@ -264,7 +264,7 @@ export function clearInteractionsBySourceInQueue(
 /** One owner for the surface. Credentials stay in the native vault/runtime. */
 export function createAppStore() {
   const languagePreference = signal<LanguagePreference>("system");
-  const effectiveLocale = () => resolveLocale(languagePreference(), locale());
+  const effectiveLocale = computed(() => resolveLocale(languagePreference(), locale()));
   bindLocale(effectiveLocale);
   const ready = signal(false),
     textTaskRunning = signal(false),
@@ -399,10 +399,23 @@ export function createAppStore() {
   let unsubscribePlugins: (() => void) | undefined;
   let stopDevelopmentPoll = () => {};
   let previousCatalogError = "";
+  const SPACE_AUTO_REFRESH_COOLDOWN_MS = 3_000;
+  const lastSpaceAutoRefreshAt: Partial<Record<AppSpace, number>> = {};
+  let spaceRefreshEpoch = 0;
+  const canAutoRefreshSpace = (space: AppSpace): boolean => {
+    const last = lastSpaceAutoRefreshAt[space];
+    return last === undefined || Date.now() - last >= SPACE_AUTO_REFRESH_COOLDOWN_MS;
+  };
+  const markSpaceRefreshed = (space: AppSpace): void => {
+    lastSpaceAutoRefreshAt[space] = Date.now();
+  };
   const refreshPluginCatalog = async (manual = false) => {
     const opened = runtime;
     if (!opened) return;
-    if (manual) pluginsCheckingUpdates.set(true);
+    if (manual) {
+      markSpaceRefreshed("plugins");
+      pluginsCheckingUpdates.set(true);
+    }
     try {
       await opened.plugins.refreshCatalog({ manual });
       previousCatalogError = "";
@@ -1259,21 +1272,38 @@ export function createAppStore() {
       scheduleMinuteTimer = undefined;
     }
   });
+  let standbyArmed = false;
   effect(() => {
     if (!ready() || !voice) return;
+    const state = voiceState();
     if (lifecycle() !== "active" || homeLoggingIn() || oauthFlow().running) {
+      standbyArmed = false;
       voice.stopStandby();
-      if (voiceState().phase !== "idle") voice.stop();
+      if (state.phase !== "idle") voice.stop();
       else voice.stopIdleCue();
-    } else if (activeSpace() !== "face" && activeSpace() !== "voice") {
-      voice.stopStandby();
-      if (voiceState().phase !== "idle" && !voiceState().broadcast) voice.stop();
-    } else if (activeSpace() === "face" && voiceState().purpose === "preview") {
+      return;
+    }
+    const space = activeSpace();
+    if (space !== "face" && space !== "voice") {
+      if (state.broadcast) return;
+      if (state.phase === "standby" || state.phase === "permission" || (state.phase === "idle" && standbyArmed)) {
+        standbyArmed = false;
+        voice.stopStandby();
+      } else if (state.phase !== "idle") {
+        standbyArmed = false;
+        voice.stop();
+      }
+      return;
+    }
+    if (space === "face" && state.purpose === "preview") {
+      standbyArmed = false;
       voice.endSession();
-    } else if (voiceState().wakeEnabled && voiceState().phase === "idle") {
+    } else if (state.wakeEnabled && state.phase === "idle") {
+      standbyArmed = true;
       void voice.enterStandby();
       voice.prewarm();
-    } else if (voiceState().phase === "idle" || voiceState().phase === "standby") {
+    } else if (state.phase === "idle" || state.phase === "standby") {
+      if (state.phase === "standby") standbyArmed = true;
       voice.prewarm();
     }
   });
@@ -2290,16 +2320,34 @@ export function createAppStore() {
       }
       if (space !== "home" && homeSubView() === "video_login") api.cancelXiaomiVideoLogin();
       activeSpace.set(space);
-      if (space === "plugins") void refreshPluginCatalog();
-      if (space === "tasks" && ready()) {
-        refreshWorkItemsState();
-        api.refreshTasks(tasks().offset);
-      }
-      if (space === "schedules" && ready()) {
-        void api.refreshSchedules();
-      }
-      if (space === "settings") {
-        refreshSystemPermissions(false);
+      const epoch = ++spaceRefreshEpoch;
+      if (
+        space === "plugins" ||
+        space === "tasks" ||
+        space === "schedules" ||
+        space === "settings"
+      ) {
+        queueMicrotask(() => {
+          if (!alive || epoch !== spaceRefreshEpoch || activeSpace() !== space) return;
+          if (!canAutoRefreshSpace(space)) return;
+          if (space === "plugins") {
+            if (!runtime) return;
+            markSpaceRefreshed("plugins");
+            void refreshPluginCatalog();
+          } else if (space === "tasks") {
+            if (!ready()) return;
+            markSpaceRefreshed("tasks");
+            refreshWorkItemsState();
+            api.refreshTasks(tasks().offset);
+          } else if (space === "schedules") {
+            if (!ready()) return;
+            markSpaceRefreshed("schedules");
+            void api.refreshSchedules();
+          } else if (space === "settings") {
+            markSpaceRefreshed("settings");
+            refreshSystemPermissions(false);
+          }
+        });
       }
     },
     requestedPluginCategory: () => requestedPluginCategory(),
@@ -2314,6 +2362,7 @@ export function createAppStore() {
       api.openSpace("plugins");
     },
     backToFace() {
+      ++spaceRefreshEpoch;
       if (oauthFlow().running) {
         api.cancelProviderOAuth();
       }
@@ -2375,7 +2424,10 @@ export function createAppStore() {
     appearance: () => colorScheme(),
     appearanceMode: () => appearancePreference(),
     systemPermissions: () => systemPermissions(),
-    refreshSystemPermissions: () => refreshSystemPermissions(false),
+    refreshSystemPermissions: () => {
+      markSpaceRefreshed("settings");
+      return refreshSystemPermissions(false);
+    },
     async openSystemAppSettings() {
       if (!hostCalendarBridge) return false;
       return await hostCalendarBridge.openSettings();
@@ -2873,6 +2925,7 @@ export function createAppStore() {
       }
     },
     async retryVoiceWake() {
+      if (voice) standbyArmed = true;
       await voice?.enterStandby();
     },
     async restartVoiceSession() {
@@ -3955,8 +4008,9 @@ export function createAppStore() {
     pendingInteractions: () => pendingInteractions(),
     interaction: () => interaction(),
     interactionQueueCount: () => pendingInteractions().length,
-    pendingScheduleInteractionCount: () =>
-      pendingInteractions().filter((item) => item.source === "schedule").length,
+    pendingScheduleInteractionCount: computed(
+      () => pendingInteractions().filter((item) => item.source === "schedule").length,
+    ),
     scheduleRules: () => scheduleRules(),
     scheduleRuns: () => scheduleRuns(),
     scheduleSettings: () => scheduleSettings(),
@@ -3998,6 +4052,7 @@ export function createAppStore() {
     },
     async refreshSchedules() {
       if (!runtime) return;
+      markSpaceRefreshed("schedules");
       try {
         const snap = await runtime.schedule.snapshot();
         applyScheduleData(snap, snap.permissionStatus);

@@ -44,6 +44,8 @@ const MIMO_PRESET_IDS = new Set(["mimo_default", "default_zh", "default_en"]);
 const OPENAI_PRESET_IDS = new Set([
   "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse",
 ]);
+const MINIMAX_VOICE_ID_SET = new Set<string>(MINIMAX_TTS_VOICES.map((voice) => voice.id));
+const MINIMAX_DEFAULT_VOICE_ID = MINIMAX_TTS_VOICES[0].id;
 
 const MIMO_PROVIDER_IDS = [
   "xiaomi",
@@ -51,6 +53,7 @@ const MIMO_PROVIDER_IDS = [
   "xiaomi-token-plan-sgp",
   "xiaomi-token-plan-ams",
 ] as const;
+const MINIMAX_PROVIDER_IDS = ["minimax-cn", "minimax"] as const;
 
 function resolveSpeechEndpoint(baseUrl: string): string {
   const normalized = baseUrl.trim().replace(/\/+$/, "");
@@ -79,34 +82,62 @@ function extractHttpErrorMeta(bodyText: string, status: number): { code: string;
   return { code: `HTTP_${status}`, message: `TTS request failed with HTTP ${status}` };
 }
 
-function resolveModelCredential(vault: Vault, providerIds: readonly string[]): { baseUrl: string; apiKey: string } | undefined {
+function pickModelCredential(
+  preferredProviderId: string | undefined,
+  creds: Record<string, { type?: string; key?: string }>,
+  providerIds: readonly string[],
+): { baseUrl: string; apiKey: string } | undefined {
+  if (preferredProviderId && providerIds.includes(preferredProviderId)) {
+    const preferred = creds[preferredProviderId];
+    const baseUrl = VOICE_TTS_BASE_URLS[preferredProviderId];
+    if (baseUrl && preferred?.type === "api_key" && typeof preferred.key === "string" && preferred.key.trim()) {
+      return { baseUrl, apiKey: preferred.key.trim() };
+    }
+  }
+  for (const providerId of providerIds) {
+    if (providerId === preferredProviderId) continue;
+    const cred = creds[providerId];
+    const baseUrl = VOICE_TTS_BASE_URLS[providerId];
+    if (baseUrl && cred?.type === "api_key" && typeof cred.key === "string" && cred.key.trim()) {
+      return { baseUrl, apiKey: cred.key.trim() };
+    }
+  }
+  return undefined;
+}
+
+function resolveTtsModelCredentials(rawModel: string): {
+  mimo?: { baseUrl: string; apiKey: string };
+  minimax?: { baseUrl: string; apiKey: string };
+} {
+  if (!rawModel) return {};
   try {
-    const modelVault = JSON.parse(vault.get("model") || "{}") as {
+    const modelVault = JSON.parse(rawModel) as {
       version?: number;
       tiers?: { main?: { providerId?: string } };
       credentials?: Record<string, { type?: string; key?: string }>;
     };
-    if (modelVault.version !== 3) return undefined;
+    if (modelVault.version !== 3) return {};
     const creds = modelVault.credentials ?? {};
-    const preferredProviderId = modelVault.tiers?.main?.providerId;
-    const orderedIds =
-      preferredProviderId && providerIds.includes(preferredProviderId)
-        ? [preferredProviderId, ...providerIds.filter((id) => id !== preferredProviderId)]
-        : providerIds;
-    for (const providerId of orderedIds) {
-      const cred = creds[providerId];
-      const baseUrl = VOICE_TTS_BASE_URLS[providerId];
-      if (baseUrl && cred?.type === "api_key" && typeof cred.key === "string" && cred.key.trim()) {
-        return {
-          baseUrl,
-          apiKey: cred.key.trim(),
-        };
-      }
-    }
+    const preferred = modelVault.tiers?.main?.providerId;
+    return {
+      mimo: pickModelCredential(preferred, creds, MIMO_PROVIDER_IDS),
+      minimax: pickModelCredential(preferred, creds, MINIMAX_PROVIDER_IDS),
+    };
   } catch {
     // Ignore malformed vault JSON.
+    return {};
   }
-  return undefined;
+}
+
+interface CachedTtsTargetEntry {
+  readonly rawModel: string;
+  readonly rawVoice: string;
+  readonly ttsSource: CascadedVoiceConfig["ttsSource"];
+  readonly ttsVoiceId: string;
+  readonly ttsCustomBaseUrl: string;
+  readonly ttsCustomApiKey: string;
+  readonly ttsCustomModel: string;
+  readonly target: ResolvedTtsTarget;
 }
 
 /**
@@ -117,6 +148,7 @@ export class TtsBackend {
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly systemWaiters = new Map<string, { resolve: () => void; reject: (err: Error) => void }>();
   private systemUtteranceSeq = 0;
+  private cachedTarget?: CachedTtsTargetEntry;
 
   constructor(private readonly options: TtsBackendOptions) {
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
@@ -130,11 +162,30 @@ export class TtsBackend {
 
   resolveTarget(): ResolvedTtsTarget {
     const cfg = this.options.config();
+    const rawModel = this.options.vault.get("model");
+    const rawVoice = this.options.vault.get("voice");
+    const cached = this.cachedTarget;
+    if (
+      cached &&
+      cached.rawModel === rawModel &&
+      cached.rawVoice === rawVoice &&
+      cached.ttsSource === cfg.ttsSource &&
+      cached.ttsVoiceId === cfg.ttsVoiceId &&
+      cached.ttsCustomBaseUrl === cfg.ttsCustomBaseUrl &&
+      cached.ttsCustomApiKey === cfg.ttsCustomApiKey &&
+      cached.ttsCustomModel === cfg.ttsCustomModel
+    ) {
+      return cached.target;
+    }
+
     const voiceId = cfg.ttsVoiceId.trim();
-    const mimo = resolveModelCredential(this.options.vault, MIMO_PROVIDER_IDS);
-    const minimax = resolveModelCredential(this.options.vault, ["minimax-cn", "minimax"]);
-    const isMiniMaxPreset = MINIMAX_TTS_VOICES.some((voice) => voice.id === voiceId);
-    const openaiKey = this.options.credentials.resolveApiKey("openai").trim();
+    const isMiniMaxPreset = MINIMAX_VOICE_ID_SET.has(voiceId);
+    const needsModelCreds = cfg.ttsSource === "mimo" || cfg.ttsSource === "minimax" || cfg.ttsSource === "auto";
+    const { mimo, minimax } = needsModelCreds ? resolveTtsModelCredentials(rawModel) : {};
+    const openaiKey =
+      cfg.ttsSource === "openai" || cfg.ttsSource === "auto"
+        ? this.options.credentials.resolveApiKey("openai").trim()
+        : "";
     const customUrl = cfg.ttsCustomBaseUrl.trim();
 
     const buildMimo = (): ResolvedTtsTarget => {
@@ -169,7 +220,7 @@ export class TtsBackend {
         apiKey: minimax.apiKey,
         model: "speech-2.8-turbo",
         voiceId: !voiceId || MIMO_PRESET_IDS.has(voiceId) || OPENAI_PRESET_IDS.has(voiceId)
-          ? MINIMAX_TTS_VOICES[0].id : voiceId,
+          ? MINIMAX_DEFAULT_VOICE_ID : voiceId,
       };
     };
 
@@ -218,19 +269,33 @@ export class TtsBackend {
       voiceId,
     });
 
+    let target: ResolvedTtsTarget;
     switch (cfg.ttsSource) {
-      case "mimo": return buildMimo();
-      case "minimax": return buildMiniMax();
-      case "openai": return buildOpenAi();
-      case "custom": return buildCustom();
-      case "system": return buildSystem();
+      case "mimo": target = buildMimo(); break;
+      case "minimax": target = buildMiniMax(); break;
+      case "openai": target = buildOpenAi(); break;
+      case "custom": target = buildCustom(); break;
+      case "system": target = buildSystem(); break;
       case "auto":
-        if (mimo) return buildMimo();
-        if (openaiKey) return buildOpenAi();
-        if (minimax) return buildMiniMax();
-        if (customUrl) return buildCustom();
-        return buildSystem();
+        if (mimo) target = buildMimo();
+        else if (openaiKey) target = buildOpenAi();
+        else if (minimax) target = buildMiniMax();
+        else if (customUrl) target = buildCustom();
+        else target = buildSystem();
+        break;
     }
+
+    this.cachedTarget = {
+      rawModel,
+      rawVoice,
+      ttsSource: cfg.ttsSource,
+      ttsVoiceId: cfg.ttsVoiceId,
+      ttsCustomBaseUrl: cfg.ttsCustomBaseUrl,
+      ttsCustomApiKey: cfg.ttsCustomApiKey,
+      ttsCustomModel: cfg.ttsCustomModel,
+      target,
+    };
+    return target;
   }
 
   get canDuck(): boolean {

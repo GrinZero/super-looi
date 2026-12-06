@@ -70,7 +70,7 @@ interface ManagedTaskRecord {
   latestSummary: string;
   announcedInteractions: Set<string>;
   cancelPromise?: Promise<boolean>;
-  pendingStartTimer?: ReturnType<typeof setTimeout>;
+  pendingStartCancelled?: boolean;
   runEntered?: boolean;
   cancelRequested?: boolean;
   hostCancelDispatched?: boolean;
@@ -239,14 +239,23 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     record.state = "running";
     record.latestSummary = "starting";
     record.runEntered = false;
+    record.pendingStartCancelled = false;
     this.activeTasks.set(record.localId, record);
     this.latestTask = record;
     this.recordHistory(record);
-    // Let the tool receipt leave before task startup touches the model or storage.
-    record.pendingStartTimer = setTimeout(() => {
-      record.pendingStartTimer = undefined;
-      void this.run(record, record.traceContext);
-    }, 0);
+    // Defer two microtask ticks so `await submit()` returns the receipt before
+    // `runTask` starts and an immediate `cancel()` can still abort locally.
+    queueMicrotask(() => {
+      if (record.pendingStartCancelled || !this.activeTasks.has(record.localId) || this.isCancelled(record)) {
+        return;
+      }
+      queueMicrotask(() => {
+        if (record.pendingStartCancelled || !this.activeTasks.has(record.localId) || this.isCancelled(record)) {
+          return;
+        }
+        void this.run(record, record.traceContext);
+      });
+    });
   }
 
   private promoteNextQueued(): void {
@@ -489,10 +498,7 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
       queued.latestSummary = "cancelled";
     }
     for (const active of this.activeTasks.values()) {
-      if (active.pendingStartTimer) {
-        clearTimeout(active.pendingStartTimer);
-        active.pendingStartTimer = undefined;
-      }
+      active.pendingStartCancelled = true;
       active.state = "cancelled";
       active.latestSummary = "cancelled";
     }
@@ -500,12 +506,9 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
   }
 
   private applyConfirmedCancel(record: ManagedTaskRecord): void {
+    record.pendingStartCancelled = true;
     record.state = "cancelled";
     record.latestSummary = "cancelled";
-    if (record.pendingStartTimer) {
-      clearTimeout(record.pendingStartTimer);
-      record.pendingStartTimer = undefined;
-    }
     if (this.activeTasks.get(record.localId) === record) {
       this.activeTasks.delete(record.localId);
     }

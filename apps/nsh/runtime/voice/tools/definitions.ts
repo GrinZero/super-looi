@@ -1,3 +1,4 @@
+import type { PluginVoiceTool } from "../../plugins/contracts.js";
 import { createControlLooiBody } from "./control-looi-body.js";
 import { createSetLooiExpression } from "./expression.js";
 import { createVoiceHomeTools } from "./home.js";
@@ -74,20 +75,129 @@ function createToolSignal(
   };
 }
 
+const MAX_REDACTOR_CACHE = 32;
+const secretRegexCache = new Map<string, RegExp>();
+const plainRedactorCache = new Map<string, (raw: string) => string>();
+const pluginSchemaCache = new WeakMap<
+  PluginVoiceTool,
+  {
+    readonly name: string;
+    readonly description: string;
+    readonly paramsRef: unknown;
+    readonly schema: VoiceToolNormalizedSchema;
+  }
+>();
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function getCompiledSecretRegex(secretList: readonly string[]): RegExp {
+  const rawKey = secretList.join("\0");
+  let cached = secretRegexCache.get(rawKey);
+  if (cached) return cached;
+  const sorted = [...new Set(secretList)].sort((a, b) => b.length - a.length);
+  const canonicalKey = sorted.join("\0");
+  cached = secretRegexCache.get(canonicalKey);
+  if (cached) {
+    secretRegexCache.set(rawKey, cached);
+    return cached;
+  }
+  const compiled = new RegExp(sorted.map(escapeRegExp).join("|"), "g");
+  secretRegexCache.set(canonicalKey, compiled);
+  if (rawKey !== canonicalKey) secretRegexCache.set(rawKey, compiled);
+  while (secretRegexCache.size > MAX_REDACTOR_CACHE) {
+    const oldest = secretRegexCache.keys().next().value;
+    if (oldest !== undefined) secretRegexCache.delete(oldest);
+  }
+  return compiled;
+}
+
+const IDENTITY_REDACTOR = (raw: string): string => raw;
+
+function normalizePluginSchema(pluginTool: PluginVoiceTool): VoiceToolNormalizedSchema {
+  const cached = pluginSchemaCache.get(pluginTool);
+  if (
+    cached &&
+    cached.name === pluginTool.name &&
+    cached.description === pluginTool.description &&
+    cached.paramsRef === pluginTool.parametersJsonSchema
+  ) {
+    return cached.schema;
+  }
+  const rawParams = pluginTool.parametersJsonSchema ?? {};
+  const schema: VoiceToolNormalizedSchema = {
+    type: "function",
+    name: pluginTool.name,
+    description: pluginTool.description,
+    parameters: {
+      type: "object",
+      properties:
+        (rawParams.properties as VoiceToolJsonSchema["properties"]) ?? {},
+      required: Array.isArray(rawParams.required)
+        ? (rawParams.required as string[])
+        : [],
+      additionalProperties: false,
+    },
+  };
+  pluginSchemaCache.set(pluginTool, {
+    name: pluginTool.name,
+    description: pluginTool.description,
+    paramsRef: pluginTool.parametersJsonSchema,
+    schema,
+  });
+  return schema;
+}
+
 export function createVoiceRedactor(
   host: Pick<VoiceToolHost, "redactSecrets">,
   secrets: string | readonly string[] = "",
 ): (raw: string) => string {
-  const secretList = (Array.isArray(secrets) ? secrets : [secrets]).filter(
+  const hasMultiple = Array.isArray(secrets);
+  if (!hasMultiple) {
+    if (typeof secrets !== "string" || secrets.length === 0) {
+      return host.redactSecrets ? (raw: string) => host.redactSecrets!(raw) : IDENTITY_REDACTOR;
+    }
+    if (!host.redactSecrets) {
+      let cached = plainRedactorCache.get(secrets);
+      if (!cached) {
+        cached = (raw: string): string => (raw.includes(secrets) ? raw.replaceAll(secrets, "[redacted]") : raw);
+        plainRedactorCache.set(secrets, cached);
+        if (plainRedactorCache.size > MAX_REDACTOR_CACHE) {
+          plainRedactorCache.delete(plainRedactorCache.keys().next().value!);
+        }
+      }
+      return cached;
+    }
+    return (raw: string): string => {
+      const base = host.redactSecrets!(raw);
+      return base.includes(secrets) ? base.replaceAll(secrets, "[redacted]") : base;
+    };
+  }
+  const secretList = secrets.filter(
     (item): item is string => typeof item === "string" && item.length > 0,
   );
-  return (raw: string): string => {
-    let redacted = host.redactSecrets ? host.redactSecrets(raw) : raw;
-    for (const secret of secretList) {
-      redacted = redacted.replaceAll(secret, "[redacted]");
+  if (secretList.length === 0) {
+    return host.redactSecrets ? (raw: string) => host.redactSecrets!(raw) : IDENTITY_REDACTOR;
+  }
+  if (secretList.length === 1) {
+    return createVoiceRedactor(host, secretList[0]!);
+  }
+  const cacheKey = secretList.join("\0");
+  if (!host.redactSecrets) {
+    let cached = plainRedactorCache.get(cacheKey);
+    if (!cached) {
+      const secretRegex = getCompiledSecretRegex(secretList);
+      cached = (raw: string): string => raw.replace(secretRegex, "[redacted]");
+      plainRedactorCache.set(cacheKey, cached);
+      if (plainRedactorCache.size > MAX_REDACTOR_CACHE) {
+        plainRedactorCache.delete(plainRedactorCache.keys().next().value!);
+      }
     }
-    return redacted;
-  };
+    return cached;
+  }
+  const secretRegex = getCompiledSecretRegex(secretList);
+  return (raw: string): string => host.redactSecrets!(raw).replace(secretRegex, "[redacted]");
 }
 
 export async function guardVoiceTool(
@@ -142,6 +252,48 @@ export function toolFailure(
   };
 }
 
+function makeToolAbortedError(toolName: string, cause: unknown) {
+  return Object.assign(new Error("Tool execution aborted"), {
+    stage: `tool.${toolName}`,
+    code: "ERR_TOOL_ABORTED",
+    ...(cause !== undefined ? { cause } : {}),
+  });
+}
+
+function wrapVoiceTool(
+  raw: RawVoiceToolDefinition,
+  host: VoiceToolHost,
+  redactText: (raw: string) => string,
+): VoiceToolDefinition {
+  const schema: VoiceToolNormalizedSchema =
+    raw.schema.type === "function"
+      ? (raw.schema as VoiceToolNormalizedSchema)
+      : {
+          type: "function",
+          name: raw.schema.name,
+          description: raw.schema.description,
+          parameters: raw.schema.parameters,
+        };
+  return {
+    schema,
+    execute: async (args, callId = "", signal) => {
+      if (signal?.aborted) throw makeToolAbortedError(schema.name, signal.reason);
+      const record = (args ?? {}) as Record<string, unknown>;
+      if (host.evaluateToolCall) {
+        await guardVoiceTool(host, schema.name, record);
+        if (signal?.aborted) throw makeToolAbortedError(schema.name, signal.reason);
+      }
+      return raw.execute(record, callId, signal);
+    },
+    formatError: (error) =>
+      redactText(
+        JSON.stringify({
+          error: toolFailure(`tool.${schema.name}`, error),
+        }),
+      ),
+  };
+}
+
 /**
  * Builds transport-agnostic voice tool definitions (built-in + plugin-contributed)
  * with unified tool-guard enforcement, structured error serialization, and secret redaction.
@@ -151,99 +303,52 @@ export function createVoiceToolDefinitions(
   secrets: string | readonly string[] = "",
 ): VoiceToolDefinition[] {
   const redactText = createVoiceRedactor(host, secrets);
+  const definitions: VoiceToolDefinition[] = [];
+  const push = (raw: RawVoiceToolDefinition) => {
+    definitions.push(wrapVoiceTool(raw, host, redactText));
+  };
 
-  const builtinDefinitions: RawVoiceToolDefinition[] = [
-    createDelegateTask(host),
-    ...(host.taskBridge ? [createManageAgentTask(host)] : []),
-    ...(host.setExpression
-      ? [
-          createSetLooiExpression({
-            apply: host.setExpression,
-            resolver: host.expressionResolver,
-          }),
-        ]
-      : []),
-    ...(host.controlBody ? [createControlLooiBody(host)] : []),
-    ...(host.home
-      ? createVoiceHomeTools(
-          host.home.runtime,
-          host.sessionId ?? "",
-          host.home.references,
-        )
-      : []),
-    ...(host.schedule
-      ? createVoiceScheduleTools(host.schedule, host.sessionId ?? "")
-      : []),
-  ];
+  push(createDelegateTask(host));
+  if (host.taskBridge) push(createManageAgentTask(host));
+  if (host.setExpression) {
+    push(
+      createSetLooiExpression({
+        apply: host.setExpression,
+        resolver: host.expressionResolver,
+      }),
+    );
+  }
+  if (host.controlBody) push(createControlLooiBody(host));
+  if (host.home) {
+    for (const toolDef of createVoiceHomeTools(
+      host.home.runtime,
+      host.sessionId ?? "",
+      host.home.references,
+    )) {
+      push(toolDef);
+    }
+  }
+  if (host.schedule) {
+    for (const toolDef of createVoiceScheduleTools(host.schedule, host.sessionId ?? "")) {
+      push(toolDef);
+    }
+  }
+  if (host.pluginTools) {
+    const sessionId = host.sessionId ?? "";
+    for (const pluginTool of host.pluginTools) {
+      push({
+        schema: normalizePluginSchema(pluginTool),
+        execute: async (args, _callId, signal) => {
+          const { signal: combinedSignal, cleanup } = createToolSignal(30_000, signal);
+          try {
+            return await pluginTool.execute(args, { sessionId, signal: combinedSignal });
+          } finally {
+            cleanup();
+          }
+        },
+      });
+    }
+  }
 
-  const contributedDefinitions: RawVoiceToolDefinition[] = (
-    host.pluginTools ?? []
-  ).map((pluginTool) => {
-    const rawParams = pluginTool.parametersJsonSchema ?? {};
-    const parameters: VoiceToolJsonSchema = {
-      type: "object",
-      properties:
-        (rawParams.properties as VoiceToolJsonSchema["properties"]) ??
-        {},
-      required: Array.isArray(rawParams.required)
-        ? (rawParams.required as string[])
-        : [],
-      additionalProperties: false,
-    };
-    return {
-      schema: {
-        type: "function",
-        name: pluginTool.name,
-        description: pluginTool.description,
-        parameters,
-      },
-      execute: async (args, _callId, signal) => {
-        const { signal: combinedSignal, cleanup } = createToolSignal(30_000, signal);
-        try {
-          return await pluginTool.execute(args, {
-            sessionId: host.sessionId ?? "",
-            signal: combinedSignal,
-          });
-        } finally {
-          cleanup();
-        }
-      },
-    };
-  });
-
-  return [...builtinDefinitions, ...contributedDefinitions].map(
-    ({ schema, execute }) => ({
-      schema: {
-        type: "function" as const,
-        name: schema.name,
-        description: schema.description,
-        parameters: schema.parameters,
-      },
-      execute: async (args, callId = "", signal) => {
-        if (signal?.aborted) {
-          throw Object.assign(new Error("Tool execution aborted"), {
-            stage: `tool.${schema.name}`,
-            code: "ERR_TOOL_ABORTED",
-            ...(signal.reason !== undefined ? { cause: signal.reason } : {}),
-          });
-        }
-        const record = (args ?? {}) as Record<string, unknown>;
-        await guardVoiceTool(host, schema.name, record);
-        if (signal?.aborted) {
-          throw Object.assign(new Error("Tool execution aborted"), {
-            stage: `tool.${schema.name}`,
-            code: "ERR_TOOL_ABORTED",
-            ...(signal.reason !== undefined ? { cause: signal.reason } : {}),
-          });
-        }
-        return execute(record, callId, signal);
-      },
-      formatError: (error) =>
-        redactText(
-          JSON.stringify({
-            error: toolFailure(`tool.${schema.name}`, error),
-          }),
-        ),
-    }),
-  );
+  return definitions;
 }

@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { effect, safeAreaInsets, signal, Text, View, Scroll, windowSize } from "nsh";
+import { computed, effect, safeAreaInsets, signal, Text, View, Scroll, windowSize, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { isDecisionConfigured } from "../runtime/openai-setup";
 import type { createAppStore, AppSpace } from "../store";
@@ -17,6 +17,31 @@ import { SchedulesContextBar, SchedulesSpaceView } from "./SchedulesSpaceView";
 import { PluginsContextBar, PluginsSpaceView } from "./PluginsSpaceView";
 import { SettingsSpaceView } from "./SettingsSpaceView";
 import { RetainedPage } from "./RetainedPage";
+
+function RetainedContextSlot(props: { active: boolean; children?: JSX.Element }) {
+  const active = computed(() => props.active);
+  const visited = signal(active());
+  let hasVisited = visited();
+
+  effect(() => {
+    if (hasVisited) return;
+    if (active()) {
+      hasVisited = true;
+      visited.set(true);
+    }
+  });
+
+  return (
+    <If when={visited()}>
+      <View
+        class="flex-1 min-w-0 h-11 flex-row items-center"
+        style={{ display: active() ? "flex" : "none" }}
+      >
+        {props.children}
+      </View>
+    </If>
+  );
+}
 
 export function ManagementShell(props: {
   store: ReturnType<typeof createAppStore>;
@@ -47,12 +72,13 @@ export function ManagementShell(props: {
     }
   });
 
-  const wide = () => windowSize().width >= 600;
+  const activeSpace = computed(() => props.store.activeSpace());
+  const wide = computed(() => windowSize().width >= 600);
 
   const contextBarHeight = signal(0);
   const taskBarOffset = signal(0);
   const scrollTaskBar = (delta: number) => {
-    if (wide() && props.store.activeSpace() === "tasks") {
+    if (wide() && activeSpace() === "tasks") {
       taskBarOffset.update((offset) => Math.max(0, Math.min(contextBarHeight(), offset + delta)));
     }
   };
@@ -62,30 +88,96 @@ export function ManagementShell(props: {
     { space: "voice", id: "model-tab-voice", label: "voiceModels" },
     { space: "decisions", id: "model-tab-decision", label: "decisionModels" },
   ] as const;
-  const inModels = () => modelSections.some((section) => section.space === props.store.activeSpace());
-  const edgeToEdge = () =>
-    inModels() ||
-    props.store.activeSpace() === "plugins" ||
-    (props.store.activeSpace() === "tasks" && props.store.tasksSubView() === "checklist");
-  const activeDecisionReady = () =>
-    isDecisionConfigured(props.store.decisionSettings());
-  const openAiInstalled = () =>
-    props.store.llm().brands.some((item) => item.brandId === "openai");
-  const allModelsConfigured = () =>
-    Boolean(props.store.llm().active) &&
-    props.store.voiceConfigured() &&
-    activeDecisionReady();
-  const activeModelSummary = () => {
-    const space = props.store.activeSpace();
+  const inModels = computed(() => {
+    const space = activeSpace();
+    return space === "models" || space === "voice" || space === "decisions";
+  });
+  const edgeToEdge = computed(
+    () =>
+      inModels() ||
+      activeSpace() === "plugins" ||
+      (activeSpace() === "tasks" && props.store.tasksSubView() === "checklist"),
+  );
+  const activeDecisionReady = computed(() =>
+    typeof props.store.decisionSettings === "function"
+      ? isDecisionConfigured(props.store.decisionSettings())
+      : false,
+  );
+  const openAiInstalled = computed(() =>
+    props.store.llm().brands.some((item) => item.brandId === "openai"),
+  );
+  const allModelsConfigured = computed(
+    () =>
+      Boolean(props.store.llm().active) &&
+      (typeof props.store.voiceConfigured === "function"
+        ? props.store.voiceConfigured()
+        : false) &&
+      activeDecisionReady(),
+  );
+  const activeModelSummary = computed(() => {
+    const space = activeSpace();
     if (space === "models") return props.store.llm().active?.modelId ?? "";
-    if (space === "voice") return props.store.voiceConfigured() ? props.store.voiceProviderLabel() : "";
+    if (space === "voice") {
+      return typeof props.store.voiceConfigured === "function" &&
+        props.store.voiceConfigured()
+        ? (props.store.voiceProviderLabel?.() ?? "")
+        : "";
+    }
     if (space === "decisions") {
-      const settings = props.store.decisionSettings();
+      const settings = props.store.decisionSettings?.();
       const profile = settings?.profiles.find((item) => item.id === settings.active);
       return profile?.hasKey ? profile.model : "";
     }
     return "";
-  };
+  });
+  const modelTabsItems = computed(() =>
+    modelSections.map((section) => ({
+      value: section.space,
+      testID: section.id,
+      label: t(section.label),
+      showDot: true,
+      ready:
+        section.space === "models"
+          ? Boolean(props.store.llm().active)
+          : section.space === "voice"
+            ? Boolean(props.store.voiceConfigured?.())
+            : activeDecisionReady(),
+    })),
+  );
+  const scheduleNavStatus = computed(() => {
+    if (props.store.pendingScheduleInteractionCount() > 0) return "warning" as const;
+    let hasActive = false;
+    for (const item of props.store.scheduleRules()) {
+      if (item.state === "unconfirmed") return "warning" as const;
+      if (item.state === "running" || (item.state === "active" && item.enabled)) {
+        hasActive = true;
+      }
+    }
+    return hasActive ? ("active" as const) : ("idle" as const);
+  });
+  const scheduleHasWarning = computed(() => scheduleNavStatus() === "warning");
+  const scheduleIsActive = computed(() => scheduleNavStatus() === "active");
+  const tasksNavStatus = computed(() => {
+    let hasActive = false;
+    for (const item of props.store.workItems()) {
+      if (item.state === "needs_user") return "needs_user" as const;
+      if (item.state === "in_progress" || item.state === "waiting_cloud") {
+        hasActive = true;
+      }
+    }
+    return hasActive ? ("active" as const) : ("idle" as const);
+  });
+  const tasksNeedsUser = computed(() => tasksNavStatus() === "needs_user");
+  const tasksIsActive = computed(() => tasksNavStatus() === "active");
+  const pluginUpdateCount = computed(() => props.store.availablePluginUpdateCount());
+  const pluginHostUpgradeOnly = computed(
+    () =>
+      pluginUpdateCount() === 0 &&
+      props.store.hostUpgradeRequiredPluginCount() > 0,
+  );
+  const settingsHasUpdate = computed(() => props.store.hasAppUpdateNotice());
+  const bodyConnected = computed(() => props.store.bodyStatus().connected);
+  const homeHealthy = computed(() => Boolean(props.store.homeConnection()?.healthy));
 
   const renderNavButton = (
     space: AppSpace,
@@ -93,48 +185,26 @@ export function ManagementShell(props: {
     testId: string,
     rail = false,
   ) => {
-    const isSelected = () => space === "models" ? inModels() : props.store.activeSpace() === space;
+    const isSelected = computed(() =>
+      space === "models" ? inModels() : activeSpace() === space,
+    );
     const widthClass = rail ? "w-full min-h-11 px-1" : "min-h-11 min-w-11 px-1.5";
     const focusRingClass = rail
       ? "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
       : "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card";
-    const scheduleHasWarning = () =>
-      space === "schedules" &&
-      (props.store.pendingScheduleInteractionCount() > 0 ||
-        props.store.scheduleRules().some((item) => item.state === "unconfirmed"));
-    const scheduleIsActive = () =>
-      space === "schedules" &&
-      !scheduleHasWarning() &&
-      props.store
-        .scheduleRules()
-        .some((item) => item.state === "running" || (item.state === "active" && item.enabled));
-    const tasksNeedsUser = () =>
-      space === "tasks" &&
-      props.store.workItems().some((item) => item.state === "needs_user");
-    const tasksIsActive = () =>
-      space === "tasks" &&
-      !tasksNeedsUser() &&
-      props.store
-        .workItems()
-        .some((item) => item.state === "in_progress" || item.state === "waiting_cloud");
-    const pluginUpdateCount = () =>
-      space === "plugins" ? props.store.availablePluginUpdateCount() : 0;
-    const pluginHostUpgradeOnly = () =>
-      space === "plugins" &&
-      pluginUpdateCount() === 0 &&
-      props.store.hostUpgradeRequiredPluginCount() > 0;
-    const settingsHasUpdate = () =>
-      space === "settings" && props.store.hasAppUpdateNotice();
     const navAccessibilityLabel = () => {
-      if (tasksNeedsUser()) return `${label()} · ${t("workItemStateNeedsUser")}`;
-      if (tasksIsActive()) return `${label()} · ${t("workItemFilterActive")}`;
-      if (pluginUpdateCount() > 0) {
-        return `${label()} · ${t("pluginUpdateAvailableBadge")} ${pluginUpdateCount()}`;
-      }
-      if (pluginHostUpgradeOnly()) {
-        return `${label()} · ${t("pluginHostUpgradeBadge")}`;
-      }
-      if (settingsHasUpdate()) {
+      if (space === "tasks") {
+        if (tasksNeedsUser()) return `${label()} · ${t("workItemStateNeedsUser")}`;
+        if (tasksIsActive()) return `${label()} · ${t("workItemFilterActive")}`;
+      } else if (space === "plugins") {
+        const updates = pluginUpdateCount();
+        if (updates > 0) {
+          return `${label()} · ${t("pluginUpdateAvailableBadge")} ${updates}`;
+        }
+        if (pluginHostUpgradeOnly()) {
+          return `${label()} · ${t("pluginHostUpgradeBadge")}`;
+        }
+      } else if (space === "settings" && settingsHasUpdate()) {
         return `${label()} · ${t("appUpdateAvailableBadge", { version: props.store.appUpdate().latest?.version ?? "" })}`;
       }
       return label();
@@ -162,73 +232,72 @@ export function ManagementShell(props: {
           >
             {label()}
           </Text>
-          <If
-            when={
-              space === "body" &&
-              props.store.bodyStatus().connected
-            }
-          >
-            <View class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
-          </If>
-          <If
-            when={
-              space === "home" &&
-              Boolean(props.store.homeConnection()?.healthy)
-            }
-          >
-            <View class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
-          </If>
-          <If when={scheduleHasWarning()}>
-            <View testID="nav-schedules-warning-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning" />
-          </If>
-          <If when={scheduleIsActive()}>
-            <View testID="nav-schedules-active-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
-          </If>
-          <If when={tasksNeedsUser()}>
-            <View testID="nav-tasks-warning-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning" />
-          </If>
-          <If when={tasksIsActive()}>
-            <View testID="nav-tasks-active-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
-          </If>
-          <If when={pluginUpdateCount() > 0}>
-            <View
-              testID="nav-plugins-update-badge"
-              class="absolute -top-1.5 right-0 min-w-4 h-4 px-1 rounded-full bg-warning items-center justify-center"
-            >
-              <Text class="text-primary-foreground text-xs font-bold tabular-nums">
-                {String(pluginUpdateCount())}
-              </Text>
-            </View>
-          </If>
-          <If when={pluginHostUpgradeOnly()}>
-            <View
-              testID="nav-plugins-host-upgrade-dot"
-              class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning"
-            />
-          </If>
-          <If when={settingsHasUpdate()}>
-            <View
-              testID="nav-settings-update-dot"
-              class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning"
-            />
-          </If>
+          {space === "body" ? (
+            <If when={bodyConnected()}>
+              <View class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
+            </If>
+          ) : null}
+          {space === "home" ? (
+            <If when={homeHealthy()}>
+              <View class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
+            </If>
+          ) : null}
+          {space === "schedules" ? (
+            <>
+              <If when={scheduleHasWarning()}>
+                <View testID="nav-schedules-warning-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning" />
+              </If>
+              <If when={scheduleIsActive()}>
+                <View testID="nav-schedules-active-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
+              </If>
+            </>
+          ) : null}
+          {space === "tasks" ? (
+            <>
+              <If when={tasksNeedsUser()}>
+                <View testID="nav-tasks-warning-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning" />
+              </If>
+              <If when={tasksIsActive()}>
+                <View testID="nav-tasks-active-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
+              </If>
+            </>
+          ) : null}
+          {space === "plugins" ? (
+            <>
+              <If when={pluginUpdateCount() > 0}>
+                <View
+                  testID="nav-plugins-update-badge"
+                  class="absolute -top-1.5 right-0 min-w-4 h-4 px-1 rounded-full bg-warning items-center justify-center"
+                >
+                  <Text class="text-primary-foreground text-xs font-bold tabular-nums">
+                    {String(pluginUpdateCount())}
+                  </Text>
+                </View>
+              </If>
+              <If when={pluginHostUpgradeOnly()}>
+                <View
+                  testID="nav-plugins-host-upgrade-dot"
+                  class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning"
+                />
+              </If>
+            </>
+          ) : null}
+          {space === "settings" ? (
+            <If when={settingsHasUpdate()}>
+              <View
+                testID="nav-settings-update-dot"
+                class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning"
+              />
+            </If>
+          ) : null}
         </View>
       </Button>
     );
   };
 
-  const homeModes: Array<{
-    id: "direct_miot" | "external_ha" | "simulation";
-    label: string;
-  }> = [
-    { id: "direct_miot", get label() { return t("xiaomiHome92"); } },
-    { id: "external_ha", label: "Home Assistant" },
-    { id: "simulation", get label() { return t("offlineDemo"); } },
-  ];
-
   const renderContextPillBar = () => (
     <View class="flex-1 min-w-0 h-11 flex-row items-center">
-      <If when={inModels()}>
+      <RetainedContextSlot active={inModels()}>
         <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-3">
           <Scroll
             horizontal={true}
@@ -238,19 +307,8 @@ export function ManagementShell(props: {
           >
             <ModelSegmentedTabs
               accessibilityLabel={t("models")}
-              value={props.store.activeSpace()}
-              items={modelSections.map((section) => ({
-                value: section.space,
-                testID: section.id,
-                label: t(section.label),
-                showDot: true,
-                ready:
-                  section.space === "models"
-                    ? Boolean(props.store.llm().active)
-                    : section.space === "voice"
-                      ? props.store.voiceConfigured()
-                      : activeDecisionReady(),
-              }))}
+              value={activeSpace()}
+              items={modelTabsItems()}
               onChange={(space) => props.store.openSpace(space)}
             />
           </Scroll>
@@ -271,12 +329,12 @@ export function ManagementShell(props: {
             </View>
           </If>
         </View>
-      </If>
-      <If when={props.store.activeSpace() === "plugins"}>
+      </RetainedContextSlot>
+      <RetainedContextSlot active={activeSpace() === "plugins"}>
         <PluginsContextBar store={props.store} />
-      </If>
+      </RetainedContextSlot>
 
-      <If when={props.store.activeSpace() === "home"}>
+      <RetainedContextSlot active={activeSpace() === "home"}>
         <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-2">
           <Scroll
             horizontal={true}
@@ -366,9 +424,9 @@ export function ManagementShell(props: {
             </View>
           </If>
         </View>
-      </If>
+      </RetainedContextSlot>
 
-      <If when={props.store.activeSpace() === "body"}>
+      <RetainedContextSlot active={activeSpace() === "body"}>
         <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-2">
           <Scroll
             horizontal={true}
@@ -431,33 +489,33 @@ export function ManagementShell(props: {
             onPress={() => void props.store.scanBodyDevices()}
           />
         </View>
-      </If>
+      </RetainedContextSlot>
 
-      <If when={props.store.activeSpace() === "tasks"}>
+      <RetainedContextSlot active={activeSpace() === "tasks"}>
         <TasksContextBar store={props.store} />
-      </If>
+      </RetainedContextSlot>
 
-      <If when={props.store.activeSpace() === "schedules"}>
+      <RetainedContextSlot active={activeSpace() === "schedules"}>
         <SchedulesContextBar
           store={props.store}
           onNewRule={() => scheduleCreateRuleNonce.update((n) => n + 1)}
           onAddQuietWindow={() => scheduleAddQuietNonce.update((n) => n + 1)}
         />
-      </If>
+      </RetainedContextSlot>
 
-      <If when={props.store.activeSpace() === "settings"}>
+      <RetainedContextSlot active={activeSpace() === "settings"}>
         <View class="flex-row items-center gap-2 flex-1 min-w-0 h-11">
           <Text class="text-foreground text-xs font-semibold">
             {t("generalSettings")}
           </Text>
         </View>
-      </If>
+      </RetainedContextSlot>
     </View>
   );
 
   const renderActiveWorkspace = () => (
     <View class="flex-1 min-h-0">
-      <RetainedPage active={props.store.activeSpace() === "models"}>
+      <RetainedPage active={activeSpace() === "models"}>
         <ModelsSpaceView
           store={props.store}
           rightInset={rightInset}
@@ -465,22 +523,22 @@ export function ManagementShell(props: {
           onOpenOpenAiGuide={() => openAiGuideOpen.set(true)}
         />
       </RetainedPage>
-      <RetainedPage active={props.store.activeSpace() === "decisions"}>
+      <RetainedPage active={activeSpace() === "decisions"}>
         <DecisionModelSettings store={props.store} rightInset={rightInset} />
       </RetainedPage>
-      <RetainedPage active={props.store.activeSpace() === "voice"}>
+      <RetainedPage active={activeSpace() === "voice"}>
         <VoiceSpaceView store={props.store} rightInset={rightInset} />
       </RetainedPage>
-      <RetainedPage active={props.store.activeSpace() === "home"}>
+      <RetainedPage active={activeSpace() === "home"}>
         <HomeSpaceView
           store={props.store}
           modeTab={() => homeModeTab()}
         />
       </RetainedPage>
-      <RetainedPage active={props.store.activeSpace() === "body"}>
+      <RetainedPage active={activeSpace() === "body"}>
         <BodySpaceView store={props.store} />
       </RetainedPage>
-      <RetainedPage active={props.store.activeSpace() === "tasks"}>
+      <RetainedPage active={activeSpace() === "tasks"}>
         <View class="flex-1 min-h-0 relative">
           <RetainedPage active={props.store.tasksSubView() === "checklist"}>
             <WorkItemsSpaceView store={props.store} rightInset={rightInset} />
@@ -490,17 +548,17 @@ export function ManagementShell(props: {
           </RetainedPage>
         </View>
       </RetainedPage>
-      <RetainedPage active={props.store.activeSpace() === "schedules"}>
+      <RetainedPage active={activeSpace() === "schedules"}>
         <SchedulesSpaceView
           store={props.store}
           createRuleNonce={() => scheduleCreateRuleNonce()}
           addQuietNonce={() => scheduleAddQuietNonce()}
         />
       </RetainedPage>
-      <RetainedPage active={props.store.activeSpace() === "plugins"}>
+      <RetainedPage active={activeSpace() === "plugins"}>
         <PluginsSpaceView store={props.store} rightInset={rightInset} />
       </RetainedPage>
-      <RetainedPage active={props.store.activeSpace() === "settings"}>
+      <RetainedPage active={activeSpace() === "settings"}>
         <SettingsSpaceView store={props.store} />
       </RetainedPage>
     </View>
@@ -537,7 +595,7 @@ export function ManagementShell(props: {
             <If
               when={
                 !(
-                  props.store.activeSpace() === "plugins" &&
+                  activeSpace() === "plugins" &&
                   Boolean(props.store.inspectedPluginId())
                 )
               }
@@ -651,13 +709,13 @@ export function ManagementShell(props: {
           <View
             class="min-h-12 border-b border-border px-4 py-1.5 flex-row items-center justify-between gap-3 bg-card"
             onLayout={(event) => contextBarHeight.set(event.bounds.size.height)}
-            style={{ marginTop: props.store.activeSpace() === "tasks" && props.store.tasksSubView() === "sessions" ? -taskBarOffset() : 0, paddingTop: insets().top + 6, paddingRight: rightInset() + 16 }}
+            style={{ marginTop: activeSpace() === "tasks" && props.store.tasksSubView() === "sessions" ? -taskBarOffset() : 0, paddingTop: insets().top + 6, paddingRight: rightInset() + 16 }}
           >
             {renderContextPillBar()}
             <If
               when={
                 !(
-                  props.store.activeSpace() === "plugins" &&
+                  activeSpace() === "plugins" &&
                   Boolean(props.store.inspectedPluginId())
                 )
               }

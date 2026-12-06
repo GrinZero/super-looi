@@ -15,14 +15,16 @@ export function createTrailingSilencePcm24k(durationMs = 120): Uint8Array {
   return new Uint8Array(samples * 2);
 }
 
+function hasFourCC(buf: Uint8Array, offset: number, b0: number, b1: number, b2: number, b3: number): boolean {
+  return buf[offset] === b0 && buf[offset + 1] === b1 && buf[offset + 2] === b2 && buf[offset + 3] === b3;
+}
+
 /** Parses a RIFF/WAV buffer, validates PCM16LE, downmixes stereo, and resamples to 24 kHz mono. */
 export function parseWavToPcm24k(wavBytes: Uint8Array, stage: TtsStage): Uint8Array {
   if (wavBytes.byteLength < 44) {
     throw new CascadedStageError(stage, "WAV payload is too short", { code: "ERR_INVALID_WAV" });
   }
-  const ascii = (offset: number, len: number) =>
-    String.fromCharCode(...wavBytes.subarray(offset, offset + len));
-  if (ascii(0, 4) !== "RIFF" || ascii(8, 4) !== "WAVE") {
+  if (!hasFourCC(wavBytes, 0, 0x52, 0x49, 0x46, 0x46) || !hasFourCC(wavBytes, 8, 0x57, 0x41, 0x56, 0x45)) {
     throw new CascadedStageError(stage, "Invalid RIFF/WAVE header", { code: "ERR_INVALID_WAV" });
   }
 
@@ -36,17 +38,16 @@ export function parseWavToPcm24k(wavBytes: Uint8Array, stage: TtsStage): Uint8Ar
 
   let offset = 12;
   while (offset + 8 <= wavBytes.byteLength) {
-    const chunkId = ascii(offset, 4);
     const chunkSize = view.getUint32(offset + 4, true);
     const bodyOffset = offset + 8;
     const boundedSize = Math.min(chunkSize, wavBytes.byteLength - bodyOffset);
 
-    if (chunkId === "fmt " && boundedSize >= 16) {
+    if (hasFourCC(wavBytes, offset, 0x66, 0x6d, 0x74, 0x20) && boundedSize >= 16) {
       audioFormat = view.getUint16(bodyOffset, true);
       numChannels = view.getUint16(bodyOffset + 2, true);
       sampleRate = view.getUint32(bodyOffset + 4, true);
       bitsPerSample = view.getUint16(bodyOffset + 14, true);
-    } else if (chunkId === "data") {
+    } else if (hasFourCC(wavBytes, offset, 0x64, 0x61, 0x74, 0x61)) {
       dataStart = bodyOffset;
       dataSize = boundedSize;
       break;
@@ -93,16 +94,31 @@ export function resamplePcm16LeMono(pcm: Uint8Array, srcRate: number, dstRate: n
   if (srcSamples === 0 || srcRate === dstRate) return pcm.subarray(0, srcSamples * 2);
   const dstSamples = Math.max(1, Math.round((srcSamples * dstRate) / srcRate));
   const out = new Uint8Array(dstSamples * 2);
-  const inView = new DataView(pcm.buffer, pcm.byteOffset, srcSamples * 2);
   const outView = new DataView(out.buffer);
   const ratio = srcRate / dstRate;
+  const lastIdx = srcSamples - 1;
 
+  if (pcm.byteOffset % 2 === 0) {
+    const inSamples = new Int16Array(pcm.buffer, pcm.byteOffset, srcSamples);
+    for (let i = 0; i < dstSamples; i++) {
+      const srcPos = i * ratio;
+      const idx = Math.floor(srcPos);
+      const frac = srcPos - idx;
+      const s0 = inSamples[idx < lastIdx ? idx : lastIdx]!;
+      const s1 = inSamples[idx + 1 < lastIdx ? idx + 1 : lastIdx]!;
+      const interpolated = Math.round(s0 + (s1 - s0) * frac);
+      outView.setInt16(i * 2, interpolated < -32768 ? -32768 : interpolated > 32767 ? 32767 : interpolated, true);
+    }
+    return out;
+  }
+
+  const inView = new DataView(pcm.buffer, pcm.byteOffset, srcSamples * 2);
   for (let i = 0; i < dstSamples; i++) {
     const srcPos = i * ratio;
     const idx = Math.floor(srcPos);
     const frac = srcPos - idx;
-    const s0 = inView.getInt16(Math.min(idx, srcSamples - 1) * 2, true);
-    const s1 = inView.getInt16(Math.min(idx + 1, srcSamples - 1) * 2, true);
+    const s0 = inView.getInt16(Math.min(idx, lastIdx) * 2, true);
+    const s1 = inView.getInt16(Math.min(idx + 1, lastIdx) * 2, true);
     const interpolated = Math.round(s0 + (s1 - s0) * frac);
     outView.setInt16(i * 2, Math.max(-32768, Math.min(32767, interpolated)), true);
   }
@@ -126,6 +142,7 @@ interface QueuedChunk {
 export class TtsSynthesisQueue {
   private readonly items: QueuedChunk[] = [];
   private inFlight = 0;
+  private nextStartIndex = 0;
   private flushIndex = 0;
   private playedIndex = 0;
   private readonly playbackGated: boolean;
@@ -218,8 +235,11 @@ export class TtsSynthesisQueue {
     if (this.aborted || this.settled) return;
     const concurrencyLimit = this.target.canDuck ? MAX_PREFETCH_CONCURRENCY : 1;
     while (this.inFlight < concurrencyLimit) {
-      const nextIdx = this.items.findIndex((item) => item.state === "pending");
-      if (nextIdx < 0) break;
+      while (this.nextStartIndex < this.items.length && this.items[this.nextStartIndex]!.state !== "pending") {
+        this.nextStartIndex++;
+      }
+      if (this.nextStartIndex >= this.items.length) break;
+      const nextIdx = this.nextStartIndex;
       if (this.playbackGated && !(nextIdx === this.playedIndex && this.inFlight === 0)) {
         let activeAheadCount = 0;
         for (let i = this.playedIndex; i < this.items.length; i++) {
@@ -235,6 +255,7 @@ export class TtsSynthesisQueue {
           break;
         }
       }
+      this.nextStartIndex = nextIdx + 1;
       this.startItem(this.items[nextIdx]!);
     }
   }
@@ -286,10 +307,11 @@ export class TtsSynthesisQueue {
   }
 
   private flushHeadBuffered(item: QueuedChunk): void {
-    while (item.bufferedPcm.length > 0) {
-      const pcm = item.bufferedPcm.shift()!;
+    if (item.bufferedPcm.length === 0) return;
+    for (const pcm of item.bufferedPcm) {
       this.options.onChunkPcm(item.chunkId, item.subIndex++, pcm);
     }
+    item.bufferedPcm.length = 0;
   }
 
   private advanceFlush(): void {

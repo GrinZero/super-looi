@@ -221,7 +221,9 @@ export async function handleEvent(
         activeVoiceId: this.options.voiceId,
       });
       for (const frame of previewFrames) {
-        await this.send(frame);
+        void this.transport.write(frame).catch((error) => {
+          this.failWithCause("websocket.write", error);
+        });
       }
       this.tick();
       return true;
@@ -232,7 +234,9 @@ export async function handleEvent(
     if (this.muted || this.options.protocol.providerId === "moss") {
       const micFrame = this.options.protocol.encodeMute(this.muted);
       if (micFrame) {
-        await this.send(micFrame);
+        void this.transport.write(micFrame).catch((error) => {
+          this.failWithCause("microphone.mute", error);
+        });
       }
     }
     this.publish({

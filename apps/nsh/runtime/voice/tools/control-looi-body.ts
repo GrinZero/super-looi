@@ -27,50 +27,50 @@ function parseOptionalNumber(raw: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+const CONTROL_LOOI_BODY_SCHEMA: VoiceToolSchema = {
+  type: "function",
+  name: "control_looi_body",
+  description:
+    "仅控制 LOOI 机器人蓝牙底座本身：头部俯仰（head_up/head_center/head_down/head_set）、底盘移动或停下（forward/backward/turn_left/turn_right/move/stop，stop 仅停底座运动，取消后台任务用 manage_agent_task）、底座自带补光灯（light_on/light_off/light_set，不控家居灯具）及读取电量（read_power）。",
+  parameters: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [...VALID_BODY_ACTIONS],
+        description: "底座动作枚举值，如 head_up、head_set、move、light_set、read_power 或 stop。",
+      },
+      duration_ms: {
+        type: "string",
+        description: "移动脉冲时长（50..1200 毫秒整数字符串）",
+      },
+      head_degrees: {
+        type: "string",
+        description: "头部俯仰角度（25=低头..55=平视..85=抬头，配合 head_set）",
+      },
+      brightness: {
+        type: "string",
+        description: "底座补光灯亮度（0..255，配合 light_set 或 light_on）",
+      },
+      speed: {
+        type: "string",
+        description: "直行速度（-127..127，正数前进负数后退，配合 move）",
+      },
+      turn: {
+        type: "string",
+        description: "转向角速度（-127..127，正数左转负数右转，配合 move）",
+      },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+};
+
 export function createControlLooiBody(
   context: Pick<VoiceToolContext, "controlBody">,
 ) {
-  const schema: VoiceToolSchema = {
-    type: "function",
-    name: "control_looi_body",
-    description:
-      "仅控制 LOOI 机器人自身的蓝牙底座：头部俯仰（head_up/head_center/head_down 或 head_set 搭配 head_degrees 25..85）、方向或合成向量脉冲移动（forward/backward/turn_left/turn_right 或 move 搭配 speed/turn -127..127）、底座自带补光灯（light_on/light_off 或 light_set 搭配 brightness 0..255）、读取电量与外接供电（read_power）或立即停止（stop）。台灯、房间灯等家居设备使用 list_home_devices 和 control_home_device，不依赖底座连接。",
-    parameters: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: [...VALID_BODY_ACTIONS],
-        },
-        duration_ms: {
-          type: "string",
-          description: "移动脉冲时长（50..1200 毫秒）",
-        },
-        head_degrees: {
-          type: "string",
-          description: "头部俯仰角度（25..85 度，配合 head_set）",
-        },
-        brightness: {
-          type: "string",
-          description:
-            "底座自带补光灯亮度（0..255，配合 light_set 或 light_on）",
-        },
-        speed: {
-          type: "string",
-          description: "直行速度（-127..127，正数前进负数后退，配合 move）",
-        },
-        turn: {
-          type: "string",
-          description: "转向角速度（-127..127，正数左转负数右转，配合 move）",
-        },
-      },
-      required: ["action"],
-      additionalProperties: false,
-    },
-  };
-
   return {
-    schema,
+    schema: CONTROL_LOOI_BODY_SCHEMA,
     async execute(args: Record<string, unknown>): Promise<unknown> {
       if (!context.controlBody)
         throw new Error("Body control is not connected");

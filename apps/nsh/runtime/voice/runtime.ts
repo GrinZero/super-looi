@@ -97,6 +97,9 @@ export class VoiceRuntime {
   private readonly stageSubscribers = new Set<(state: CascadedStageState) => void>();
   private manualInterruptPending = false;
   private interruptedClearTimer?: ReturnType<typeof setTimeout>;
+  private prewarmActive = false;
+  private cachedPreviewInput?: Uint8Array;
+  private previewInputLoad?: Promise<Uint8Array>;
   private closed = false;
 
   toolInventory() {
@@ -118,7 +121,10 @@ export class VoiceRuntime {
   }
 
   constructor(private readonly options: VoiceRuntimeOptions) {
-    this.socketPrewarmer = new VoiceSocketPrewarmer({ connect: options.connect });
+    this.socketPrewarmer = new VoiceSocketPrewarmer({
+      connect: options.connect,
+      keepWarm: true,
+    });
     this.pluginContextNote = (options.initialPluginContext?.() ?? "").trim();
     this.credentials = new VoiceCredentialStore(options.vault);
     if (options.cascadedModelsDir?.trim()) {
@@ -294,11 +300,13 @@ export class VoiceRuntime {
     ) {
       void this.enterStandby();
     }
+    this.prewarm();
     return this.configuration();
   }
 
   refreshCredentials(autoStandby = true, modelProviderId?: string): VoiceConfigurationSnapshot {
     if (!modelProviderId || modelProviderId === this.providerId) {
+      this.prewarmActive = false;
       this.socketPrewarmer.invalidate();
     }
     if (this.state.wakeNeedsConfiguration && modelProviderId === this.providerId &&
@@ -417,10 +425,11 @@ export class VoiceRuntime {
       this.prewarmLocalAsrIfNeeded();
       return;
     }
-    if (this.session && !this.session.isDisposed) return;
     if (!this.protocol) return;
     const apiKey = this.credentials.resolveApiKey(this.protocol.providerId);
     if (!apiKey) return;
+    this.prewarmActive = true;
+    if (this.session && !this.session.isDisposed) return;
     try {
       const target = this.protocol.connectTarget(apiKey);
       this.socketPrewarmer.prewarm(target);
@@ -859,6 +868,9 @@ export class VoiceRuntime {
         activeVoiceId: undefined,
         error: sessionError,
       });
+      if (this.prewarmActive && !sessionError && !resumeFocus) {
+        this.prewarm();
+      }
       this.pollStandby(generation);
     } catch (error) {
       if (!this.isStandbyGeneration(generation)) return;
@@ -1076,8 +1088,22 @@ export class VoiceRuntime {
     ++this.standbyGeneration;
     this.clearStandbyTimer();
     this.clearCueStopTimer();
-    this.stop(undefined, "", true);
+    this.stop(undefined, "", true, true);
     this.prePreviewTranscript = savedTranscript;
+
+    let previewInput = this.options.previewInput;
+    if (!isCascaded && protocol && protocol.providerId === "moss" && this.options.previewInput) {
+      const cached = this.cachedPreviewInput;
+      if (cached?.length) {
+        previewInput = () => Promise.resolve(cached);
+      } else {
+        const inputPromise = this.resolvePreviewInput();
+        inputPromise.catch(() => {});
+        previewInput = () => inputPromise;
+        // Overlap cold preview PCM loading with zero-billing naked WebSocket connect.
+        this.prewarm();
+      }
+    }
 
     const session: VoiceSession = isCascaded
       ? new CascadedVoiceSession({
@@ -1108,13 +1134,14 @@ export class VoiceRuntime {
           apiKey,
           voiceId: targetVoiceId,
           purpose: "preview",
-          previewInput: this.options.previewInput,
+          previewInput,
           previewText: options.sampleText,
           initialLanguage,
           fromWakeWord: false,
           protocol: protocol!,
           audio: this.options.audio,
           connect: this.options.connect,
+          takePrewarmedSocket: (url, headers) => this.socketPrewarmer.take(url, headers),
           tracer: this.options.tracer,
           onStatePatch: (patch) => {
             if (this.session === session) this.publish(patch);
@@ -1274,6 +1301,8 @@ export class VoiceRuntime {
       !this.closed &&
       this.options.canAutoStandby?.() !== false &&
       (!wasPreview || this.options.audio.status().permission === "granted");
+    const shouldRePrewarm =
+      this.prewarmActive && !this.closed && !preserveError && !standbyError;
     if (canResumeWake) {
       this.publish({
         phase: preserveError ? "error" : "idle",
@@ -1284,13 +1313,20 @@ export class VoiceRuntime {
         ...(preserveError ? { error: preserveError } : {}),
       });
       void this.enterStandby(standbyError);
+      if (shouldRePrewarm) {
+        this.prewarm();
+      }
     } else {
-      this.stop(restoredTranscript, preserveError);
+      this.stop(restoredTranscript, preserveError, false, shouldRePrewarm);
+      if (shouldRePrewarm) {
+        this.prewarm();
+      }
     }
   }
 
   /** Cancel pending or active local wake without ending a live conversation. */
   stopStandby(): void {
+    this.prewarmActive = false;
     this.socketPrewarmer.invalidate();
     if (this.standbyPreparing !== undefined || this.standbyTimer !== undefined ||
         ["standby", "permission"].includes(this.state.phase)) {
@@ -1310,6 +1346,7 @@ export class VoiceRuntime {
     this.clearCueStopTimer();
     this.clearBroadcastHoldTimer();
     if (!preservePrewarmed) {
+      this.prewarmActive = false;
       this.socketPrewarmer.invalidate();
     }
     this.finishBroadcastHandshake(
@@ -1357,6 +1394,9 @@ export class VoiceRuntime {
 
   close(): void {
     this.closed = true;
+    this.prewarmActive = false;
+    this.cachedPreviewInput = undefined;
+    this.previewInputLoad = undefined;
     this.socketPrewarmer.close();
     this.stop();
     void this.modelManager?.cancel("sensevoice").catch(() => {});
@@ -1366,6 +1406,34 @@ export class VoiceRuntime {
     for (const pending of this.pendingNotices.splice(0)) {
       this.settleNotice(pending, "runtime_closed");
     }
+  }
+
+  private resolvePreviewInput(): Promise<Uint8Array> {
+    if (this.cachedPreviewInput?.length) {
+      return Promise.resolve(this.cachedPreviewInput);
+    }
+    if (this.previewInputLoad) {
+      return this.previewInputLoad;
+    }
+    const loader = this.options.previewInput;
+    if (!loader) {
+      return Promise.resolve(new Uint8Array(0));
+    }
+    const pending = loader().then(
+      (pcm) => {
+        if (this.previewInputLoad === pending) this.previewInputLoad = undefined;
+        if (!this.closed && pcm.length > 0) {
+          this.cachedPreviewInput = pcm;
+        }
+        return pcm;
+      },
+      (error) => {
+        if (this.previewInputLoad === pending) this.previewInputLoad = undefined;
+        throw error;
+      },
+    );
+    this.previewInputLoad = pending;
+    return pending;
   }
 
   private settleNotice(notice: VoiceProactiveNotice, reason: string): void {

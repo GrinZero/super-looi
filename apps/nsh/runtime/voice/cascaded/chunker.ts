@@ -34,11 +34,114 @@ export interface SpeechChunkerOptions {
   maxChunkChars?: number;
 }
 
+function isUnicodeExtraWs(code: number): boolean {
+  return (
+    code === 11 ||
+    code === 12 ||
+    code === 160 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function isWhitespaceCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || isUnicodeExtraWs(code);
+}
+
+/**
+ * Single-pass O(N) fast path for plain spoken text without Markdown control markers,
+ * line-start list syntax, CRLF, multi-spaces, or extra blank lines.
+ * Returns `null` if any construct requires full regex sanitization.
+ */
+function trySanitizePlainText(text: string): string | null {
+  const len = text.length;
+  if (len === 0) return "";
+
+  let trimStart = 0;
+  while (trimStart < len) {
+    const c = text.charCodeAt(trimStart);
+    if (c !== 32 && c !== 9 && c !== 10) break;
+    trimStart++;
+  }
+  let trimEnd = len;
+  while (trimEnd > trimStart) {
+    const c = text.charCodeAt(trimEnd - 1);
+    if (c !== 32 && c !== 9 && c !== 10) break;
+    trimEnd--;
+  }
+  if (trimStart >= trimEnd) return "";
+
+  let prevWs = false;
+  let nlCount = 0;
+  // 0: line start, 1: digits at line start, 2: digits+'.' at line start, 3: line body
+  let lineState = 0;
+
+  for (let i = trimStart; i < len; i++) {
+    const c = text.charCodeAt(i);
+    if (
+      c === 96 || // `
+      c === 42 || // *
+      c === 95 || // _
+      c === 126 || // ~
+      c === 35 || // #
+      c === 62 || // >
+      c === 91 || // [
+      c === 13 || // \r
+      isUnicodeExtraWs(c)
+    ) {
+      return null;
+    }
+
+    if (c === 10) {
+      if (i < trimEnd) {
+        if (prevWs) return null;
+        nlCount++;
+        if (nlCount >= 3) return null;
+      }
+      prevWs = false;
+      lineState = 0;
+      continue;
+    }
+
+    nlCount = 0;
+    if (c === 32 || c === 9) {
+      if (lineState === 2) return null;
+      if (i < trimEnd) {
+        if (lineState === 0 || prevWs) return null;
+        prevWs = true;
+      }
+      continue;
+    }
+
+    prevWs = false;
+    if (lineState === 0) {
+      if (c === 45 || c === 43) return null; // - or +
+      lineState = c >= 48 && c <= 57 ? 1 : 3;
+    } else if (lineState === 1) {
+      if (c === 46) lineState = 2;
+      else if (c < 48 || c > 57) lineState = 3;
+    } else if (lineState === 2) {
+      lineState = 3;
+    }
+  }
+
+  return trimStart === 0 && trimEnd === len ? text : text.slice(trimStart, trimEnd);
+}
+
 /**
  * Strips Markdown formatting (fences, backticks, headings, emphasis, list prefixes, link URLs)
  * while preserving readable labels, numeric punctuation, and underscore identifiers.
  */
 export function sanitizeSpeakableText(text: string): string {
+  const fast = trySanitizePlainText(text);
+  if (fast !== null) return fast;
+
   let out = text.replace(/\r\n?/g, "\n");
   out = out.replace(FENCE_LINE_RE, "");
   out = out.replace(HR_LINE_RE, "");
@@ -84,7 +187,7 @@ function isAsciiAlphaNum(ch: string | undefined): boolean {
 function countNonWhitespace(text: string): number {
   let count = 0;
   for (let i = 0; i < text.length; i++) {
-    if (!/\s/.test(text[i]!)) count++;
+    if (!isWhitespaceCode(text.charCodeAt(i))) count++;
   }
   return count;
 }
@@ -153,9 +256,20 @@ function findBoundaries(raw: string, allowPendingAsciiTrailing: boolean): Bounda
 function findWhitespaceFallback(raw: string, maxChars: number): number {
   const limit = Math.min(raw.length, maxChars);
   for (let i = limit; i > 0; i--) {
-    if (/\s/.test(raw[i - 1]!)) return i;
+    if (isWhitespaceCode(raw.charCodeAt(i - 1))) return i;
   }
   return limit;
+}
+
+function hasTokenBoundaryTrigger(token: string, prevLastChar: string, sentenceOnly: boolean): boolean {
+  if (prevLastChar === ".") return true;
+  if (!sentenceOnly && (prevLastChar === "," || prevLastChar === ":")) return true;
+  for (let i = 0; i < token.length; i++) {
+    const ch = token[i]!;
+    if (SENTENCE_TERMINATORS.has(ch) || CLOSING_PUNCT.has(ch)) return true;
+    if (!sentenceOnly && CLAUSE_SEPARATORS.has(ch)) return true;
+  }
+  return false;
 }
 
 function hasUnclosedConstruct(raw: string): boolean {
@@ -194,7 +308,18 @@ export class SpeechChunker {
 
   push(token: string): string[] {
     if (!token) return [];
+    const prevLen = this.buffer.length;
+    const prevLast = prevLen > 0 ? this.buffer[prevLen - 1]! : "";
     this.buffer += token;
+
+    const minNeeded = this.emittedFirst
+      ? Math.min(this.minChunkChars, this.maxChunkChars)
+      : this.firstMinChars;
+    if (this.buffer.length < minNeeded) return [];
+    if (this.buffer.length <= this.maxChunkChars && !hasTokenBoundaryTrigger(token, prevLast, this.emittedFirst)) {
+      return [];
+    }
+
     const chunks: string[] = [];
 
     while (true) {
@@ -252,16 +377,18 @@ export class SpeechChunker {
 
   private nextSplitIndex(): number {
     if (!this.buffer) return -1;
+    const mightExceedMax = this.buffer.length > this.maxChunkChars;
     const boundaries = findBoundaries(this.buffer, false);
 
     if (!this.emittedFirst) {
       for (const b of boundaries) {
+        if (b.rawEnd < this.firstMinChars) continue;
         const candidate = sanitizeSpeakableText(this.buffer.slice(0, b.rawEnd));
         if (countNonWhitespace(candidate) >= this.firstMinChars) {
           return b.rawEnd;
         }
       }
-      if (!hasUnclosedConstruct(this.buffer) && sanitizeSpeakableText(this.buffer).length > this.maxChunkChars) {
+      if (mightExceedMax && !hasUnclosedConstruct(this.buffer) && sanitizeSpeakableText(this.buffer).length > this.maxChunkChars) {
         return findWhitespaceFallback(this.buffer, this.maxChunkChars);
       }
       return -1;
@@ -270,6 +397,9 @@ export class SpeechChunker {
     let lastSentenceInWindow = -1;
     let lastClauseInWindow = -1;
     for (const b of boundaries) {
+      if (!mightExceedMax && (b.kind !== "sentence" || b.rawEnd < this.minChunkChars)) {
+        continue;
+      }
       const len = sanitizeSpeakableText(this.buffer.slice(0, b.rawEnd)).length;
       if (len > this.maxChunkChars) break;
       if (b.kind === "sentence") {
@@ -282,7 +412,7 @@ export class SpeechChunker {
       }
     }
 
-    if (hasUnclosedConstruct(this.buffer)) {
+    if (!mightExceedMax || hasUnclosedConstruct(this.buffer)) {
       return -1;
     }
 

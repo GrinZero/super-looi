@@ -24,6 +24,7 @@ export interface SmallModelToolSelectionInput {
   tools: readonly ToolSelectionCandidateDescriptor[];
   skills?: readonly ToolSelectionSkillDescriptor[];
   resolveSmallPlan: () => TierExecutionPlan | undefined;
+  preResolvedPlan?: TierExecutionPlan;
   buildModelStreamConfig: (candidate: ResolvedModelCandidate) => ModelStreamConfig;
   alwaysIncludeTools?: readonly string[];
   minToolsForSelection?: number;
@@ -76,17 +77,93 @@ function extractToolNamesFromResponse(
   }
 }
 
-export async function selectToolsWithSmallModel(
-  input: SmallModelToolSelectionInput,
-): Promise<SmallModelToolSelectionOutput> {
-  const candidateToolNames = input.tools.map((t) => t.name);
-  const validNames = new Set(candidateToolNames);
-  const pinnedToolNames = (input.alwaysIncludeTools ?? []).filter((name) =>
-    validNames.has(name),
-  );
-  const skills = input.skills ?? [];
-  const availableSkillNames = skills.map((s) => s.name);
+export type DedicatedSmallPlanOutcome =
+  | { readonly ok: true; readonly plan: TierExecutionPlan }
+  | {
+      readonly ok: false;
+      readonly skippedReason: string;
+      readonly errorDetail?: TierResolutionErrorDetail;
+    };
 
+/** Resolves the small-tier execution plan while stripping cross-tier auto-fallbacks. */
+export function resolveDedicatedSmallPlan(
+  resolveSmallPlan: () => TierExecutionPlan | undefined,
+): DedicatedSmallPlanOutcome {
+  let plan: TierExecutionPlan | undefined;
+  try {
+    plan = resolveSmallPlan();
+  } catch (error) {
+    if (error instanceof TierResolutionError && error.code === "TIER_NOT_CONFIGURED") {
+      return { ok: false, skippedReason: "small_tier_not_configured" };
+    }
+    if (error instanceof TierResolutionError) {
+      return {
+        ok: false,
+        skippedReason: error.code,
+        errorDetail: {
+          stage: error.stage,
+          code: error.code,
+          reason: error.reason,
+          providerId: error.providerId,
+          modelId: error.modelId,
+          authType: error.authType,
+        },
+      };
+    }
+    throw error;
+  }
+
+  if (!plan || plan.candidates.length === 0) {
+    return { ok: false, skippedReason: "small_tier_not_configured" };
+  }
+  // Skip pre-turn tool selection if no dedicated small model or explicit fallback exists,
+  // and strip cross-tier fallback/escalation candidates so a failing small model never triggers a redundant main call.
+  const dedicatedCandidates = plan.candidates.filter(
+    (c) =>
+      c.routingSource !== "explicit-escalation" &&
+      c.routingSource !== "auto-fallback",
+  );
+  if (dedicatedCandidates.length === 0) {
+    return { ok: false, skippedReason: "small_tier_not_dedicated" };
+  }
+  return {
+    ok: true,
+    plan: { ...plan, candidates: dedicatedCandidates },
+  };
+}
+
+const CATALOG_TEXT_CACHE = new Map<string, string>();
+const MAX_CATALOG_TEXT_CACHE = 32;
+
+function formatDescriptorLines(
+  items: readonly { readonly name: string; readonly description?: string }[],
+): string {
+  if (items.length === 0) return "";
+  const cacheKey = items.map((i) => `${i.name}\t${i.description ?? ""}`).join("\n");
+  const cached = CATALOG_TEXT_CACHE.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const formatted = items
+    .map((item) => {
+      const summary = (item.description ?? "").replace(/\s+/g, " ").trim().slice(0, 180);
+      return `- ${item.name}: ${summary}`;
+    })
+    .join("\n");
+  CATALOG_TEXT_CACHE.set(cacheKey, formatted);
+  if (CATALOG_TEXT_CACHE.size > MAX_CATALOG_TEXT_CACHE) {
+    const oldest = CATALOG_TEXT_CACHE.keys().next().value;
+    if (oldest !== undefined) CATALOG_TEXT_CACHE.delete(oldest);
+  }
+  return formatted;
+}
+
+export function startToolSelectionSpan(input: {
+  tracer?: LangfuseTracer;
+  trace?: TraceContext;
+  userPrompt: string;
+  candidateToolNames: readonly string[];
+  pinnedToolNames: readonly string[];
+  availableSkillNames: readonly string[];
+}) {
   const selectionSpan = input.tracer?.start(
     "agent.tool_selection",
     "span",
@@ -94,17 +171,17 @@ export async function selectToolsWithSmallModel(
     {
       "langfuse.observation.input": {
         userPrompt: input.userPrompt,
-        candidateTools: candidateToolNames,
-        alwaysIncludeTools: pinnedToolNames,
-        availableSkills: availableSkillNames,
+        candidateTools: input.candidateToolNames,
+        alwaysIncludeTools: input.pinnedToolNames,
+        availableSkills: input.availableSkillNames,
       },
-      "langfuse.observation.metadata.candidateTools": candidateToolNames,
-      "langfuse.observation.metadata.alwaysIncludeTools": pinnedToolNames,
-      "langfuse.observation.metadata.availableSkills": availableSkillNames,
+      "langfuse.observation.metadata.candidateTools": input.candidateToolNames,
+      "langfuse.observation.metadata.alwaysIncludeTools": input.pinnedToolNames,
+      "langfuse.observation.metadata.availableSkills": input.availableSkillNames,
     },
   );
 
-  const finishSelectionSpan = (details: {
+  return (details: {
     selectedTools: readonly string[];
     droppedTools: readonly string[];
     reason: string;
@@ -118,7 +195,7 @@ export async function selectToolsWithSmallModel(
   }) => {
     selectionSpan?.end({
       "langfuse.observation.output": {
-        candidateTools: candidateToolNames,
+        candidateTools: input.candidateToolNames,
         selectedTools: details.selectedTools,
         droppedTools: details.droppedTools,
         ...(details.pinnedAddedTools
@@ -132,7 +209,7 @@ export async function selectToolsWithSmallModel(
         ...(details.code !== undefined ? { code: details.code } : {}),
         ...(details.errorMessage ? { errorMessage: details.errorMessage } : {}),
       },
-      "langfuse.observation.metadata.candidateTools": [...candidateToolNames],
+      "langfuse.observation.metadata.candidateTools": [...input.candidateToolNames],
       "langfuse.observation.metadata.selectedTools": [...details.selectedTools],
       "langfuse.observation.metadata.droppedTools": [...details.droppedTools],
       "langfuse.observation.metadata.reason": details.reason,
@@ -152,6 +229,27 @@ export async function selectToolsWithSmallModel(
         : {}),
     });
   };
+}
+
+export async function selectToolsWithSmallModel(
+  input: SmallModelToolSelectionInput,
+): Promise<SmallModelToolSelectionOutput> {
+  const candidateToolNames = input.tools.map((t) => t.name);
+  const validNames = new Set(candidateToolNames);
+  const pinnedToolNames = (input.alwaysIncludeTools ?? []).filter((name) =>
+    validNames.has(name),
+  );
+  const skills = input.skills ?? [];
+  const availableSkillNames = skills.map((s) => s.name);
+
+  const finishSelectionSpan = startToolSelectionSpan({
+    tracer: input.tracer,
+    trace: input.trace,
+    userPrompt: input.userPrompt,
+    candidateToolNames,
+    pinnedToolNames,
+    availableSkillNames,
+  });
 
   const threshold = input.minToolsForSelection ?? 4;
   if (input.tools.length <= threshold) {
@@ -163,93 +261,49 @@ export async function selectToolsWithSmallModel(
     return { selectedToolNames: null, skippedReason: "below_threshold" };
   }
 
-  let plan: TierExecutionPlan | undefined;
-  try {
-    plan = input.resolveSmallPlan();
-  } catch (error) {
-    if (error instanceof TierResolutionError && error.code === "TIER_NOT_CONFIGURED") {
+  let dedicatedPlan: TierExecutionPlan;
+  if (input.preResolvedPlan) {
+    dedicatedPlan = input.preResolvedPlan;
+  } else {
+    let resolved: DedicatedSmallPlanOutcome;
+    try {
+      resolved = resolveDedicatedSmallPlan(input.resolveSmallPlan);
+    } catch (error) {
       finishSelectionSpan({
         selectedTools: candidateToolNames,
         droppedTools: [],
-        reason: "small_tier_not_configured",
-      });
-      return { selectedToolNames: null, skippedReason: "small_tier_not_configured" };
-    }
-    if (error instanceof TierResolutionError) {
-      const detail: TierResolutionErrorDetail = {
-        stage: error.stage,
-        code: error.code,
-        reason: error.reason,
-        providerId: error.providerId,
-        modelId: error.modelId,
-        authType: error.authType,
-      };
-      finishSelectionSpan({
-        selectedTools: candidateToolNames,
-        droppedTools: [],
-        reason: detail.reason,
+        reason: error instanceof Error ? error.message : String(error),
         level: "ERROR",
-        stage: detail.stage,
-        code: detail.code,
-        errorMessage: detail.reason,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+    if (!resolved.ok) {
+      const detail = resolved.errorDetail;
+      finishSelectionSpan({
+        selectedTools: candidateToolNames,
+        droppedTools: [],
+        reason: detail?.reason ?? resolved.skippedReason,
+        ...(detail
+          ? {
+              level: "ERROR" as const,
+              stage: detail.stage,
+              code: detail.code,
+              errorMessage: detail.reason,
+            }
+          : {}),
       });
       return {
         selectedToolNames: null,
-        skippedReason: detail.code,
-        errorDetail: detail,
+        skippedReason: resolved.skippedReason,
+        ...(detail ? { errorDetail: detail } : {}),
       };
     }
-    finishSelectionSpan({
-      selectedTools: candidateToolNames,
-      droppedTools: [],
-      reason: error instanceof Error ? error.message : String(error),
-      level: "ERROR",
-      errorMessage: error instanceof Error ? error.message : String(error),
-    });
-    throw error;
+    dedicatedPlan = resolved.plan;
   }
 
-  if (!plan || plan.candidates.length === 0) {
-    finishSelectionSpan({
-      selectedTools: candidateToolNames,
-      droppedTools: [],
-      reason: "small_tier_not_configured",
-    });
-    return { selectedToolNames: null, skippedReason: "small_tier_not_configured" };
-  }
-  // Skip pre-turn tool selection if no dedicated small model or explicit fallback exists,
-  // and strip cross-tier fallback/escalation candidates so a failing small model never triggers a redundant main call.
-  const dedicatedCandidates = plan.candidates.filter(
-    (c) =>
-      c.routingSource !== "explicit-escalation" &&
-      c.routingSource !== "auto-fallback",
-  );
-  if (dedicatedCandidates.length === 0) {
-    finishSelectionSpan({
-      selectedTools: candidateToolNames,
-      droppedTools: [],
-      reason: "small_tier_not_dedicated",
-    });
-    return { selectedToolNames: null, skippedReason: "small_tier_not_dedicated" };
-  }
-  const dedicatedPlan: TierExecutionPlan = {
-    ...plan,
-    candidates: dedicatedCandidates,
-  };
-
-  const catalogLines = input.tools
-    .map((tool) => {
-      const summary = (tool.description ?? "").replace(/\s+/g, " ").trim().slice(0, 180);
-      return `- ${tool.name}: ${summary}`;
-    })
-    .join("\n");
-
-  const skillLines = skills
-    .map((skill) => {
-      const summary = (skill.description ?? "").replace(/\s+/g, " ").trim().slice(0, 180);
-      return `- ${skill.name}: ${summary}`;
-    })
-    .join("\n");
+  const catalogLines = formatDescriptorLines(input.tools);
+  const skillLines = formatDescriptorLines(skills);
 
   const systemPrompt = [
     "You select the subset of tools relevant to the user's request.",

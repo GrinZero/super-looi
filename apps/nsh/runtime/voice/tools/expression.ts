@@ -180,6 +180,45 @@ function buildCriteriaMap(candidates: readonly CanonicalFaceExpression[]): Recor
   return criteria;
 }
 
+const EXPLICIT_ALLOWED_SET = new Set<string>(FACE_EXPRESSION_IDS);
+const AUTONOMOUS_ALLOWED_SET = new Set<string>(AUTONOMOUS_VOICE_EXPRESSIONS);
+const EXPLICIT_CRITERIA = buildCriteriaMap(FACE_EXPRESSION_IDS);
+const AUTONOMOUS_CRITERIA = buildCriteriaMap(AUTONOMOUS_VOICE_EXPRESSIONS);
+const EXPLICIT_CATALOG_TEXT = FACE_EXPRESSION_IDS.map(
+  (id) => `${id}: ${FACE_EXPRESSION_DESCRIPTIONS[id]}`,
+).join("\n");
+const AUTONOMOUS_CATALOG_TEXT = AUTONOMOUS_VOICE_EXPRESSIONS.map(
+  (id) => `${id}: ${FACE_EXPRESSION_DESCRIPTIONS[id]}`,
+).join("\n");
+
+const SET_LOOI_EXPRESSION_SCHEMA = {
+  type: "function" as const,
+  name: "set_looi_expression",
+  description:
+    "用简短自然语言让 LOOI 屏幕展示情绪或神态（如“恍然大悟”“得意地眨眨眼”“犯困打哈欠”）。普通对话省略 explicit；仅用户明确点名要看某个表情或表演时传 explicit=true。不要把表情描述念出声。",
+  parameters: {
+    type: "object" as const,
+    properties: {
+      mood: {
+        type: "string",
+        description: "简短情绪/神态自然语言描述（<=120字）。",
+      },
+      explicit: {
+        type: "boolean",
+        description: "仅用户明确要求做某个表情/表演时传 true；日常对话自主表达省略或传 false。",
+      },
+      duration_ms: {
+        type: "integer",
+        minimum: 1000,
+        maximum: 15000,
+        description: "可选持续时长（毫秒）：自主表达 1000–6000，明确表演 1000–15000；未指定时省略。",
+      },
+    },
+    required: ["mood"],
+    additionalProperties: false as const,
+  },
+};
+
 function extractCanonicalIdFromText(
   raw: string,
   allowed: ReadonlySet<string>,
@@ -208,20 +247,19 @@ export async function resolveVoiceExpressionMood(input: {
   readonly rejectedReason?: string;
 }> {
   const mood = input.mood.replace(/\s+/g, " ").trim();
-  const candidates: readonly CanonicalFaceExpression[] =
-    input.intent === "explicit" ? FACE_EXPRESSION_IDS : AUTONOMOUS_VOICE_EXPRESSIONS;
-  const allowedSet = new Set<string>(candidates);
+  const isExplicit = input.intent === "explicit";
+  const allowedSet = isExplicit ? EXPLICIT_ALLOWED_SET : AUTONOMOUS_ALLOWED_SET;
 
   // Fast path: caller passed an exact canonical expression ID directly.
-  if (isFaceExpression(mood) && (FACE_EXPRESSION_IDS as readonly string[]).includes(mood)) {
+  if (isFaceExpression(mood) && EXPLICIT_ALLOWED_SET.has(mood)) {
     const canonical = mood as CanonicalFaceExpression;
-    if (input.intent === "autonomous" && !isAutonomousVoiceExpression(canonical)) {
+    if (!isExplicit && !isAutonomousVoiceExpression(canonical)) {
       return { rejectedReason: "expression_requires_explicit_intent" };
     }
     return { expression: canonical };
   }
 
-  const criteria = buildCriteriaMap(candidates);
+  const criteria = isExplicit ? EXPLICIT_CRITERIA : AUTONOMOUS_CRITERIA;
 
   // 1. Try fast JEV / decision classifier if configured.
   if (input.resolver?.resolveWithDecision) {
@@ -238,9 +276,7 @@ export async function resolveVoiceExpressionMood(input: {
 
   // 2. Resolve via mandatory small/main LLM tier.
   if (input.resolver?.resolveWithSmallLlm) {
-    const catalogLines = candidates
-      .map((id) => `${id}: ${FACE_EXPRESSION_DESCRIPTIONS[id]}`)
-      .join("\n");
+    const catalogLines = isExplicit ? EXPLICIT_CATALOG_TEXT : AUTONOMOUS_CATALOG_TEXT;
     const raw = await input.resolver.resolveWithSmallLlm({
       systemPrompt:
         "你是桌面机器人表情选择器。根据自然语言描述，从候选列表中选出最贴切的一个表情 ID。只输出该表情 ID 原文，不要输出任何解释或标点。",
@@ -271,32 +307,7 @@ export async function resolveVoiceExpressionMood(input: {
  */
 export function createSetLooiExpression(host: VoiceExpressionToolHost) {
   return {
-    schema: {
-      name: "set_looi_expression",
-      description:
-        "用自然语言让 LOOI 屏幕展示对应情绪或神态（例如“恍然大悟”“有点得意地眨眨眼”“犯困打哈欠”）。普通对话情绪契合时直接传 mood 即可；用户明确要求表演指定表情时额外传 explicit=true。不要把表情说明念出来。",
-      parameters: {
-        type: "object" as const,
-        properties: {
-          mood: {
-            type: "string",
-            description: "简短自然语言描述想要展示的情绪、神态或表情。",
-          },
-          explicit: {
-            type: "boolean",
-            description: "仅当用户明确要求做某个表情或表演时设为 true；日常对话自主表达省略或为 false。",
-          },
-          duration_ms: {
-            type: "integer",
-            minimum: 1000,
-            maximum: 15000,
-            description: "可选持续时长（毫秒）。明确表演 1000–15000，自主表达 1000–6000。",
-          },
-        },
-        required: ["mood"],
-        additionalProperties: false as const,
-      },
-    },
+    schema: SET_LOOI_EXPRESSION_SCHEMA,
     async execute(
       args: Record<string, unknown>,
       _callId = "",

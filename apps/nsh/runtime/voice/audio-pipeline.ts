@@ -30,26 +30,128 @@ export interface StoppedAudioProgress {
 
 const CAPTURE_SAMPLE_RATE = 16000;
 const CAPTURE_FRAME_BYTES = 640; // 20 ms mono PCM16 @ 16 kHz
-const MAX_CAPTURE_FRAMES = 150;  // 3000 ms bounded pre-capture FIFO for zero-wait wake speech
+const MAX_CAPTURE_FRAMES = 150; // 3000 ms bounded pre-capture FIFO for zero-wait wake speech
 
 const OUTPUT_SAMPLE_RATE = 24000;
-const OUTPUT_BYTES_PER_MS = 48;  // 24 samples/ms * 2 bytes
+const OUTPUT_BYTES_PER_MS = 48; // 24 samples/ms * 2 bytes
 const OUTPUT_CHUNK_BYTES = 4800; // 100 ms mono PCM16 @ 24 kHz
 const MAX_OUTPUT_BYTES = 1_440_000; // 30 s upper bound
 const MAX_OUTPUT_FRAMES = 300;
 const MAX_NATIVE_QUEUE_MS = 4500;
 const MAX_ENQUEUE_PER_TICK = 5;
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+class HeadQueue<T> {
+  private items: Array<T | undefined> = [];
+  private head = 0;
+
+  get length(): number {
+    return this.items.length - this.head;
+  }
+
+  get first(): T | undefined {
+    return this.head < this.items.length ? this.items[this.head] : undefined;
+  }
+
+  get last(): T | undefined {
+    return this.head < this.items.length ? this.items[this.items.length - 1] : undefined;
+  }
+
+  push(item: T): void {
+    this.items.push(item);
+  }
+
+  shift(): T | undefined {
+    if (this.head >= this.items.length) return undefined;
+    const item = this.items[this.head];
+    this.items[this.head] = undefined;
+    this.head += 1;
+    if (this.head === this.items.length) {
+      this.items.length = 0;
+      this.head = 0;
+    } else if (this.head >= 64 && this.head * 2 >= this.items.length) {
+      this.items = this.items.slice(this.head);
+      this.head = 0;
+    }
+    return item;
+  }
+
+  trimToMax(maxLength: number): void {
+    const excess = this.length - maxLength;
+    if (excess <= 0) return;
+    const targetHead = this.head + excess;
+    for (let i = this.head; i < targetHead; i++) {
+      this.items[i] = undefined;
+    }
+    this.head = targetHead;
+    if (this.head >= 64 && this.head * 2 >= this.items.length) {
+      this.items = this.items.slice(this.head);
+      this.head = 0;
+    }
+  }
+
+  clear(): void {
+    this.items.length = 0;
+    this.head = 0;
+  }
+}
 
 export function pcm16Rms(pcm: Uint8Array): number {
-  const samples = Math.floor(pcm.byteLength / 2);
+  const samples = pcm.byteLength >> 1;
   if (samples <= 0) return 0;
-  const view = new DataView(pcm.buffer, pcm.byteOffset, samples * 2);
   let sumSq = 0;
-  for (let i = 0; i < samples; i++) {
-    const sample = view.getInt16(i * 2, true) / 32768;
-    sumSq += sample * sample;
+  if (IS_LITTLE_ENDIAN && (pcm.byteOffset & 1) === 0) {
+    const view = new Int16Array(pcm.buffer, pcm.byteOffset, samples);
+    let s0 = 0;
+    let s1 = 0;
+    let s2 = 0;
+    let s3 = 0;
+    let i = 0;
+    const limit = samples - 3;
+    for (; i < limit; i += 4) {
+      const a = view[i]!;
+      const b = view[i + 1]!;
+      const c = view[i + 2]!;
+      const d = view[i + 3]!;
+      s0 += a * a;
+      s1 += b * b;
+      s2 += c * c;
+      s3 += d * d;
+    }
+    sumSq = s0 + s1 + s2 + s3;
+    for (; i < samples; i++) {
+      const sample = view[i]!;
+      sumSq += sample * sample;
+    }
+  } else {
+    const view = new DataView(pcm.buffer, pcm.byteOffset, samples * 2);
+    for (let i = 0; i < samples; i++) {
+      const sample = view.getInt16(i * 2, true);
+      sumSq += sample * sample;
+    }
   }
-  return Math.min(1, Math.sqrt(sumSq / samples) * 3.2);
+  return Math.min(1, (Math.sqrt(sumSq / samples) / 32768) * 3.2);
+}
+
+interface OutputFrame {
+  pcm: Uint8Array;
+  itemId?: string;
+  contentIndex?: number;
+  responseId?: string;
+  turnId?: string;
+  chunkId?: string;
+  completesChunks?: CompletedAudioChunk[];
+}
+
+interface PlaybackFrame {
+  itemId?: string;
+  contentIndex?: number;
+  responseId?: string;
+  turnId?: string;
+  chunkId?: string;
+  durationMs: number;
+  rms: number;
+  completesChunks?: CompletedAudioChunk[];
 }
 
 /**
@@ -57,26 +159,10 @@ export function pcm16Rms(pcm: Uint8Array): number {
  * live voice session. Owns no timers or network sockets.
  */
 export class VoiceAudioPipeline {
-  private captureFrames: Uint8Array[] = [];
-  private outputFrames: Array<{
-    pcm: Uint8Array;
-    itemId?: string;
-    contentIndex?: number;
-    responseId?: string;
-    turnId?: string;
-    chunkId?: string;
-    completesChunks?: CompletedAudioChunk[];
-  }> = [];
-  private playback: Array<{
-    itemId?: string;
-    contentIndex?: number;
-    responseId?: string;
-    turnId?: string;
-    chunkId?: string;
-    durationMs: number;
-    rms: number;
-    completesChunks?: CompletedAudioChunk[];
-  }> = [];
+  private readonly captureQueue = new HeadQueue<Uint8Array>();
+  private readonly outputQueue = new HeadQueue<OutputFrame>();
+  private readonly playbackQueue = new HeadQueue<PlaybackFrame>();
+  private playbackTotalMs = 0;
   private activePlaybackLevel = 0;
   private playedByItem = new Map<string, number>();
   private playedByChunk = new Map<string, number>();
@@ -85,7 +171,7 @@ export class VoiceAudioPipeline {
   private outputBytes = 0;
 
   get hasPendingOutputFrames(): boolean {
-    return this.outputFrames.length > 0;
+    return this.outputQueue.length > 0;
   }
 
   get bufferedOutputBytes(): number {
@@ -93,7 +179,7 @@ export class VoiceAudioPipeline {
   }
 
   isDrained(audio: VoiceAudioPort): boolean {
-    return this.outputFrames.length === 0 && audio.status().queuedPlaybackMs <= 0;
+    return this.outputQueue.length === 0 && audio.status().queuedPlaybackMs <= 0;
   }
 
   trackAudioItem(itemId?: string, contentIndex?: number): void {
@@ -112,7 +198,7 @@ export class VoiceAudioPipeline {
     if (pcm.byteLength % 2) throw new Error("Invalid PCM length");
     if (
       this.outputBytes + pcm.byteLength > MAX_OUTPUT_BYTES ||
-      this.outputFrames.length + Math.ceil(pcm.byteLength / OUTPUT_CHUNK_BYTES) > MAX_OUTPUT_FRAMES
+      this.outputQueue.length + Math.ceil(pcm.byteLength / OUTPUT_CHUNK_BYTES) > MAX_OUTPUT_FRAMES
     ) {
       return "overflow";
     }
@@ -126,9 +212,7 @@ export class VoiceAudioPipeline {
         : undefined;
     if (pcm.byteLength === 0) {
       if (completedChunk) {
-        const lastPending =
-          this.outputFrames[this.outputFrames.length - 1] ??
-          this.playback[this.playback.length - 1];
+        const lastPending = this.outputQueue.last ?? this.playbackQueue.last;
         if (lastPending) {
           lastPending.completesChunks = [...(lastPending.completesChunks ?? []), completedChunk];
         } else {
@@ -140,7 +224,7 @@ export class VoiceAudioPipeline {
     for (let offset = 0; offset < pcm.byteLength; offset += OUTPUT_CHUNK_BYTES) {
       const nextOffset = offset + OUTPUT_CHUNK_BYTES;
       const isLastSlice = nextOffset >= pcm.byteLength;
-      this.outputFrames.push({
+      this.outputQueue.push({
         pcm: pcm.subarray(offset, nextOffset),
         itemId,
         contentIndex,
@@ -171,12 +255,9 @@ export class VoiceAudioPipeline {
   }
 
   syncPlayback(queuedPlaybackMs: number): void {
-    let played = Math.max(
-      0,
-      this.playback.reduce((sum, item) => sum + item.durationMs, 0) - Math.max(0, queuedPlaybackMs),
-    );
-    while (played > 0 && this.playback.length) {
-      const frame = this.playback[0];
+    let played = Math.max(0, this.playbackTotalMs - Math.max(0, queuedPlaybackMs));
+    while (played > 0 && this.playbackQueue.length > 0) {
+      const frame = this.playbackQueue.first!;
       const amount = Math.min(frame.durationMs, played);
       if (frame.itemId) {
         const key = `${frame.itemId}:${frame.contentIndex ?? 0}`;
@@ -187,15 +268,22 @@ export class VoiceAudioPipeline {
         this.playedByChunk.set(chunkKey, (this.playedByChunk.get(chunkKey) ?? 0) + amount);
       }
       frame.durationMs -= amount;
+      this.playbackTotalMs -= amount;
       played -= amount;
       if (frame.durationMs <= 1e-6) {
-        this.playback.shift();
+        this.playbackTotalMs -= frame.durationMs;
+        this.playbackQueue.shift();
         if (frame.completesChunks?.length) {
           this.completedChunks.push(...frame.completesChunks);
         }
       }
     }
-    this.activePlaybackLevel = this.playback.length > 0 ? this.playback[0].rms : 0;
+    if (this.playbackQueue.length === 0) {
+      this.playbackTotalMs = 0;
+    } else if (this.playbackTotalMs < 0) {
+      this.playbackTotalMs = 0;
+    }
+    this.activePlaybackLevel = this.playbackQueue.first?.rms ?? 0;
   }
 
   takeCompletedChunks(queuedPlaybackMs?: number): CompletedAudioChunk[] {
@@ -206,7 +294,7 @@ export class VoiceAudioPipeline {
   }
 
   private activeHeadProgress(): StoppedAudioProgress | undefined {
-    const head = this.playback[0] ?? this.outputFrames[0];
+    const head = this.playbackQueue.first ?? this.outputQueue.first;
     if (!head?.responseId) {
       return undefined;
     }
@@ -261,18 +349,21 @@ export class VoiceAudioPipeline {
     audio: VoiceAudioPort,
     muted: boolean,
   ): { peakLevel: number; drained: boolean; completedChunks: CompletedAudioChunk[] } {
-    this.syncPlayback(audio.status().queuedPlaybackMs);
-    for (let count = 0; count < MAX_ENQUEUE_PER_TICK && this.outputFrames.length; count++) {
-      const frame = this.outputFrames[0];
+    let queuedPlaybackMs = audio.status().queuedPlaybackMs;
+    this.syncPlayback(queuedPlaybackMs);
+    let enqueued = false;
+    for (let count = 0; count < MAX_ENQUEUE_PER_TICK && this.outputQueue.length > 0; count++) {
+      const frame = this.outputQueue.first!;
       const durationMs = frame.pcm.length / OUTPUT_BYTES_PER_MS;
-      if (audio.status().queuedPlaybackMs + durationMs > MAX_NATIVE_QUEUE_MS) {
+      if (queuedPlaybackMs + durationMs > MAX_NATIVE_QUEUE_MS) {
         break;
       }
-      this.outputFrames.shift();
+      this.outputQueue.shift();
       this.outputBytes -= frame.pcm.length;
       const rms = pcm16Rms(frame.pcm);
       audio.enqueue(frame.pcm, OUTPUT_SAMPLE_RATE);
-      this.playback.push({
+      this.playbackTotalMs += durationMs;
+      this.playbackQueue.push({
         itemId: frame.itemId,
         contentIndex: frame.contentIndex,
         responseId: frame.responseId,
@@ -282,8 +373,12 @@ export class VoiceAudioPipeline {
         rms,
         completesChunks: frame.completesChunks,
       });
+      enqueued = true;
+      queuedPlaybackMs = audio.status().queuedPlaybackMs;
     }
-    this.syncPlayback(audio.status().queuedPlaybackMs);
+    if (enqueued) {
+      this.syncPlayback(queuedPlaybackMs);
+    }
     let capturePeakLevel = 0;
     for (const packet of audio.drainCapture()) {
       if (packet.sampleRate !== CAPTURE_SAMPLE_RATE || packet.pcm.length !== CAPTURE_FRAME_BYTES) {
@@ -292,12 +387,10 @@ export class VoiceAudioPipeline {
       if (!muted) {
         capturePeakLevel = Math.max(capturePeakLevel, pcm16Rms(packet.pcm));
       }
-      this.captureFrames.push(packet.pcm);
+      this.captureQueue.push(packet.pcm);
     }
-    if (this.captureFrames.length > MAX_CAPTURE_FRAMES) {
-      this.captureFrames.splice(0, this.captureFrames.length - MAX_CAPTURE_FRAMES);
-    }
-    const drained = this.outputFrames.length === 0 && audio.status().queuedPlaybackMs <= 0;
+    this.captureQueue.trimToMax(MAX_CAPTURE_FRAMES);
+    const drained = this.outputQueue.length === 0 && queuedPlaybackMs <= 0;
     return {
       peakLevel: Math.max(this.activePlaybackLevel, capturePeakLevel),
       drained,
@@ -317,23 +410,21 @@ export class VoiceAudioPipeline {
       }
       if (muted) continue;
       capturePeakLevel = Math.max(capturePeakLevel, pcm16Rms(packet.pcm));
-      this.captureFrames.push(packet.pcm);
+      this.captureQueue.push(packet.pcm);
     }
-    if (this.captureFrames.length > MAX_CAPTURE_FRAMES) {
-      this.captureFrames.splice(0, this.captureFrames.length - MAX_CAPTURE_FRAMES);
-    }
+    this.captureQueue.trimToMax(MAX_CAPTURE_FRAMES);
     return {
       peakLevel: capturePeakLevel,
-      bufferedFrames: this.captureFrames.length,
+      bufferedFrames: this.captureQueue.length,
     };
   }
 
   get captureQueueLength(): number {
-    return this.captureFrames.length;
+    return this.captureQueue.length;
   }
 
   shiftCapture(): Uint8Array | undefined {
-    return this.captureFrames.shift();
+    return this.captureQueue.shift();
   }
 
   shiftCaptureOrSilence(): Uint8Array {
@@ -341,13 +432,14 @@ export class VoiceAudioPipeline {
   }
 
   clearCapture(): void {
-    this.captureFrames = [];
+    this.captureQueue.clear();
   }
 
   clearOutput(audio: VoiceAudioPort): void {
-    this.outputFrames = [];
+    this.outputQueue.clear();
     this.outputBytes = 0;
-    this.playback = [];
+    this.playbackQueue.clear();
+    this.playbackTotalMs = 0;
     this.activePlaybackLevel = 0;
     this.playedByItem.clear();
     this.playedByChunk.clear();

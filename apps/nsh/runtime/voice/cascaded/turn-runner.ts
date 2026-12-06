@@ -18,8 +18,9 @@ import type { VoiceToolHost } from "../tools/types.js";
 import type { VoiceAudioPort, VoiceProactiveNotice, VoiceTaskBridge } from "../types.js";
 import { CascadedStageError, isAbortError } from "./asr.js";
 import { generateThinkingTonePcm24k, sanitizeSpeakableText, SpeechChunker } from "./chunker.js";
-import { runCascadedLlmTurn } from "./llm-turn.js";
+import { runCascadedLlmTurn, type CascadedLlmTurnResult, type RunCascadedLlmTurnOptions } from "./llm-turn.js";
 import { TurnPlaybackLedger } from "./playback-ledger.js";
+import { normalizeHypothesisText, type PreemptiveResolveResult, type PreemptiveTurnManager } from "./preemptive.js";
 import {
   settleTurnTraces,
   startCascadedTtsTrace,
@@ -140,6 +141,7 @@ export interface TurnExecutionHost {
   readonly previousHomeChoices: string;
   readonly getPluginContextNote: () => string;
   readonly getContextNote: () => string;
+  readonly peekTruncatedTurnNote: () => string;
   readonly takeTruncatedTurnNote: () => string;
   readonly evaluateVoiceUserTurn?: (
     text: string,
@@ -159,6 +161,12 @@ export interface TurnExecutionHost {
   readonly onInterruptOverflow: () => void;
   readonly onGuardSkipped: (spokenReply?: string) => void;
   readonly onTurnDrainedReady: () => void;
+  readonly flushAudioOutput: () => void;
+  readonly resolvePreemptiveTurn?: (
+    text: string,
+    context: { readonly turnWaterfallNote: string; readonly truncatedTurnNote: string },
+  ) => PreemptiveResolveResult;
+  readonly cancelPreemptiveTurn?: () => void;
   readonly resolveNotice: (
     notice: VoiceProactiveNotice | undefined,
     result: { readonly completed: boolean; readonly interruptedReason?: string },
@@ -191,6 +199,8 @@ function createTurnTtsQueue(
       });
       if (res === "overflow") {
         host.onInterruptOverflow();
+      } else {
+        host.flushAudioOutput();
       }
     },
     onChunkSynthDone: (chunkId) => {
@@ -222,6 +232,7 @@ function scheduleTurnThinkingCue(host: TurnExecutionHost, turn: ActiveTurnState)
     }
     turn.thinkingCueFired = true;
     host.audioPipeline.appendOutputPcm(generateThinkingTonePcm24k());
+    host.flushAudioOutput();
   }, THINKING_CUE_DELAY_MS);
 }
 
@@ -310,6 +321,114 @@ export async function executeVerbatimTurn(
   }
 }
 
+function speculativeSnapshotForHost(
+  host: TurnExecutionHost,
+  truncatedTurnNote: string,
+  turnWaterfallNote = "",
+): readonly unknown[] {
+  const override = host.getConfig().llmOverride;
+  return [
+    host.getLanguage(),
+    host.getContinuingLanguage(),
+    host.getHistory().length,
+    host.getContextNote(),
+    host.getPluginContextNote(),
+    host.getAmbientContext?.() ?? "",
+    truncatedTurnNote,
+    turnWaterfallNote,
+    override?.providerId ?? "",
+    override?.modelId ?? "",
+    host.getTools(),
+  ];
+}
+
+function buildLlmTurnBaseOptions(
+  host: TurnExecutionHost,
+  params: {
+    readonly userText: string;
+    readonly history: readonly VoiceConversationMessage[];
+    readonly turnWaterfallNote: string;
+    readonly truncatedTurnNote: string;
+    readonly traceContext: TraceContext | undefined;
+    readonly signal: AbortSignal;
+    readonly onTextDelta: (delta: string) => void;
+    readonly deferToolCallsUntil?: Promise<"proceed" | "abort">;
+  },
+): RunCascadedLlmTurnOptions {
+  return {
+    userText: params.userText,
+    language: host.getLanguage(),
+    continuingLanguage: host.getContinuingLanguage(),
+    history: params.history,
+    ambientContext: host.getAmbientContext?.(),
+    previousHomeChoices: host.previousHomeChoices,
+    pluginContextNote: host.getPluginContextNote(),
+    turnWaterfallNote: params.turnWaterfallNote,
+    contextNote: host.getContextNote(),
+    truncatedTurnNote: params.truncatedTurnNote,
+    llmOverride: host.getConfig().llmOverride,
+    llmModelManager: host.llmModelManager,
+    vault: host.vault,
+    tools: host.getTools(),
+    signal: params.signal,
+    ...(params.deferToolCallsUntil ? { deferToolCallsUntil: params.deferToolCallsUntil } : {}),
+    tracer: host.tracer,
+    traceContext: params.traceContext,
+    onToolTraceContext: host.setToolTraceContext,
+    redactSecrets: host.redactSecrets,
+    onTextDelta: params.onTextDelta,
+    onToolStart: host.onToolStart,
+    onToolEnd: host.onToolEnd,
+  };
+}
+
+/** Launches a speculative LLM turn from a streaming ASR endpoint hypothesis with deferred tool calls. */
+export function launchSpeculativeUserTurn(
+  host: TurnExecutionHost,
+  preemptive: PreemptiveTurnManager,
+  hypothesis: string,
+): void {
+  const normalized = normalizeHypothesisText(hypothesis);
+  if (!normalized) return;
+  if (preemptive.activeHypothesis !== undefined && normalizeHypothesisText(preemptive.activeHypothesis) === normalized) {
+    return;
+  }
+  const truncatedTurnNote = host.peekTruncatedTurnNote();
+  const snapshot = speculativeSnapshotForHost(host, truncatedTurnNote);
+  const historySnapshot = [...host.getHistory()];
+  preemptive.start(
+    hypothesis,
+    ({ signal, deferToolCallsUntil, onTextDelta }) =>
+      runCascadedLlmTurn(
+        buildLlmTurnBaseOptions(host, {
+          userText: hypothesis,
+          history: historySnapshot,
+          turnWaterfallNote: "",
+          truncatedTurnNote,
+          traceContext: host.getSessionTraceContext(),
+          signal,
+          deferToolCallsUntil,
+          onTextDelta,
+        }),
+      ),
+    snapshot,
+  );
+}
+
+/** Resolves any active speculative run if the final prompt context matches the speculative launch snapshot. */
+export function resolveSpeculativeUserTurn(
+  host: TurnExecutionHost,
+  preemptive: PreemptiveTurnManager,
+  text: string,
+  context: { readonly turnWaterfallNote: string; readonly truncatedTurnNote: string },
+): PreemptiveResolveResult {
+  if (context.turnWaterfallNote) {
+    preemptive.cancel();
+    return { matched: false };
+  }
+  return preemptive.resolve(text, speculativeSnapshotForHost(host, context.truncatedTurnNote));
+}
+
 /** Runs an LLM-backed user or proactive-notice turn with synchronous plugin hooks and pipelined TTS. */
 export async function executeLlmBackedTurn(
   host: TurnExecutionHost,
@@ -366,11 +485,13 @@ export async function executeLlmBackedTurn(
       if (host.evaluateVoiceUserTurn) {
         const guard = await host.evaluateVoiceUserTurn(input.text);
         if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) {
+          host.cancelPreemptiveTurn?.();
           turn.userTurnTrace?.end({ "langfuse.observation.metadata.cancelled": true });
           turn.userTurnTrace = undefined;
           return;
         }
         if (guard) {
+          host.cancelPreemptiveTurn?.();
           clearTurnThinkingCue(turn);
           turn.userTurnTrace?.end({
             "langfuse.observation.output": guard.spokenReply?.trim() ?? "",
@@ -385,6 +506,7 @@ export async function executeLlmBackedTurn(
       if (host.assembleVoiceTurn) {
         const draft = await host.assembleVoiceTurn(input.text);
         if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) {
+          host.cancelPreemptiveTurn?.();
           turn.userTurnTrace?.end({ "langfuse.observation.metadata.cancelled": true });
           turn.userTurnTrace = undefined;
           return;
@@ -412,43 +534,57 @@ export async function executeLlmBackedTurn(
     };
 
     host.setTranscript("");
-    const promptText =
-      input.kind === "user"
-        ? input.text
-        : `[Proactive Notification] 请用简短自然的口语向用户播报以下通知内容：${input.notice.spokenText}`;
+    const onDelta = (delta: string) => {
+      if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) return;
+      if (!turn.firstTextReceived) {
+        turn.firstTextReceived = true;
+        clearTurnThinkingCue(turn);
+      }
+      host.publish({ transcript: host.appendTranscriptDelta(delta) });
+      for (const piece of chunker.push(delta)) emitChunk(piece);
+    };
 
-    const llmResult = await runCascadedLlmTurn({
-      userText: promptText,
-      language: host.getLanguage(),
-      continuingLanguage: host.getContinuingLanguage(),
-      history: host.getHistory(),
-      ambientContext: host.getAmbientContext?.(),
-      previousHomeChoices: host.previousHomeChoices,
-      pluginContextNote: host.getPluginContextNote(),
-      turnWaterfallNote,
-      contextNote: host.getContextNote(),
-      truncatedTurnNote,
-      llmOverride: host.getConfig().llmOverride,
-      llmModelManager: host.llmModelManager,
-      vault: host.vault,
-      tools: host.getTools(),
-      signal: controller.signal,
-      tracer: host.tracer,
-      traceContext: turnParent,
-      onToolTraceContext: host.setToolTraceContext,
-      redactSecrets: host.redactSecrets,
-      onTextDelta: (delta) => {
-        if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) return;
-        if (!turn.firstTextReceived) {
-          turn.firstTextReceived = true;
-          clearTurnThinkingCue(turn);
+    const preemptive =
+      input.kind === "user"
+        ? host.resolvePreemptiveTurn?.(input.text, { turnWaterfallNote, truncatedTurnNote })
+        : undefined;
+
+    let llmResult: CascadedLlmTurnResult;
+    if (preemptive?.matched) {
+      if (controller.signal.aborted || host.isDisposed() || host.getActiveTurn() !== turn) {
+        preemptive.controller.abort();
+        return;
+      }
+      const onTurnAbort = () => preemptive.controller.abort();
+      controller.signal.addEventListener("abort", onTurnAbort, { once: true });
+      try {
+        if (preemptive.bufferedDeltas.length > 0) {
+          const bufferedText = preemptive.bufferedDeltas.join("");
+          if (bufferedText) onDelta(bufferedText);
         }
-        host.publish({ transcript: host.appendTranscriptDelta(delta) });
-        for (const piece of chunker.push(delta)) emitChunk(piece);
-      },
-      onToolStart: host.onToolStart,
-      onToolEnd: host.onToolEnd,
-    });
+        preemptive.attachDeltaListener(onDelta);
+        llmResult = await preemptive.resultPromise;
+      } finally {
+        controller.signal.removeEventListener("abort", onTurnAbort);
+      }
+    } else {
+      const promptText =
+        input.kind === "user"
+          ? input.text
+          : `[Proactive Notification] 请用简短自然的口语向用户播报以下通知内容：${input.notice.spokenText}`;
+
+      llmResult = await runCascadedLlmTurn(
+        buildLlmTurnBaseOptions(host, {
+          userText: promptText,
+          history: host.getHistory(),
+          turnWaterfallNote,
+          truncatedTurnNote,
+          traceContext: turnParent,
+          signal: controller.signal,
+          onTextDelta: onDelta,
+        }),
+      );
+    }
 
     if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) return;
     clearTurnThinkingCue(turn);
