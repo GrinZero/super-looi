@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.1] - 2026-12-07
+
+- 为内置 `AGY_SKILL` 说明文档补充 YAML frontmatter（`name` 与 `description`），修复技能元数据加载问题。
+
 ## [1.0.0] - 2026-12-05
 
 - 首次发布，支持 Google Antigravity (`agy`) 本地代理执行、Google OAuth / Gemini API Key 鉴权与 Remote Agents 远程任务委派。

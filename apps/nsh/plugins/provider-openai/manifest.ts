@@ -4,7 +4,7 @@ export const PROVIDER_OPENAI_PLUGIN_ID = "provider-openai";
 
 export const providerOpenAiManifest: PluginManifest = {
   id: PROVIDER_OPENAI_PLUGIN_ID,
-  version: "1.0.1",
+  version: "1.1.0",
   minHostApiVersion: 7,
   category: "model_providers",
   icon: "sparkles",
