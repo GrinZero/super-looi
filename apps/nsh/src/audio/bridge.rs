@@ -26,6 +26,7 @@ impl VoiceAudio {
             kws_directory: data.join("kws"),
             node_compat_files_dir: node_compat_files_dir.clone(),
             wake_generation: 0,
+            wake_doa_enabled: true,
             cascaded: CascadedSettings::default(),
             sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
             system_tts: platform::SystemTts::new(active_shared),
@@ -37,6 +38,18 @@ impl VoiceAudio {
     pub fn set_aec_mode(&mut self, mode: String) -> Result<(), String> {
         self.aec_mode = aec::AecMode::parse(&mode)?;
         Ok(())
+    }
+
+    /// Enable or disable stereo ring-buffer DoA estimation during wake standby.
+    pub fn set_wake_doa_enabled(&mut self, enabled: bool) {
+        self.wake_doa_enabled = enabled;
+        if let Ok(mut buffers) = self.shared.lock() {
+            buffers.wake_doa_enabled = enabled;
+            if !enabled {
+                buffers.wake_ring.clear();
+                buffers.detected_wake_doa = None;
+            }
+        }
     }
 
     /// Request microphone permission explicitly; poll status for the result.
@@ -465,60 +478,7 @@ impl VoiceAudio {
 
     /// Poll native state; no audio thread invokes JavaScript callbacks.
     pub fn status(&mut self) -> VoiceAudioStatus {
-        self.refresh_native();
-        let telemetry = self
-            .native
-            .as_ref()
-            .map(|a| a.aec_status(self.aec_mode))
-            .unwrap_or_else(|| aec::AecTelemetry::idle(self.aec_mode));
-        let mut buffers = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        VoiceAudioStatus {
-            aec_mode: telemetry.mode,
-            aec_backend: telemetry.backend,
-            aec_active: telemetry.active,
-            aec_system_available: telemetry.system_available,
-            aec_system_enabled: telemetry.system_enabled,
-            aec_bypassed: telemetry.bypassed,
-            aec_delay_ms: telemetry.delay_ms,
-            aec_erle_db: telemetry.erle_db,
-            aec_detail: telemetry.detail,
-            state: if !buffers.error.is_empty() {
-                "error"
-            } else if self.native.is_some() {
-                "running"
-            } else {
-                "idle"
-            }
-            .into(),
-            permission: platform::permission(),
-            route: self
-                .native
-                .as_ref()
-                .map(|a| a.route())
-                .unwrap_or_else(|| "unavailable".into()),
-            capture: self.capture && self.native.is_some(),
-            muted: buffers.muted,
-            queued_playback_ms: buffers
-                .pending_samples
-                .saturating_sub(buffers.cue_pending_samples) as f64
-                / 24.0,
-            dropped_capture_packets: buffers.dropped_packets,
-            error: buffers.error.clone(),
-            error_code: buffers.error_code.clone(),
-            wake_focus: self.wake_focus(),
-            capture_mode: if self.native.is_none() {
-                "idle"
-            } else {
-                match buffers.mode {
-                    CaptureMode::KwsStandby => "kws",
-                    CaptureMode::RealtimeCapture => "conversation",
-                    CaptureMode::CascadedCall => "cascaded",
-                }
-            }
-            .into(),
-            wake_word: buffers.detected_wake_word.take().unwrap_or_default(),
-            kws_ready: self.kws_worker.is_some(),
-        }
+        self.build_status()
     }
 
     /// Idempotently stop devices, release audio focus, and discard all audio.

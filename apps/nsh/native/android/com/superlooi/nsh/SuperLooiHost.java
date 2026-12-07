@@ -264,6 +264,11 @@ public final class SuperLooiHost {
     }
 
     public static synchronized String beginVoiceAudio(boolean capture, boolean resumeFocus) {
+        return beginVoiceAudio(capture, resumeFocus, false);
+    }
+
+    public static synchronized String beginVoiceAudio(
+            boolean capture, boolean resumeFocus, boolean normalModeForStereo) {
         Context app = appContext;
         if (app == null || activity.get() == null)
             return "ACTIVITY_NOT_RESUMED: Android audio requires a resumed Activity";
@@ -275,7 +280,9 @@ public final class SuperLooiHost {
         final long generation = audioGeneration;
         try {
             AudioAttributes attributes = new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setUsage(normalModeForStereo
+                            ? AudioAttributes.USAGE_MEDIA
+                            : AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build();
             if (!resumeFocus) {
@@ -301,8 +308,14 @@ public final class SuperLooiHost {
             audioInterruption = "";
             previousMode = manager.getMode();
             ownsStreams = true;
-            if (capture) manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-            selectVoiceSpeaker();
+            if (capture) {
+                manager.setMode(normalModeForStereo
+                        ? AudioManager.MODE_NORMAL
+                        : AudioManager.MODE_IN_COMMUNICATION);
+            }
+            if (!normalModeForStereo) {
+                selectVoiceSpeaker();
+            }
             final Activity owner = activity.get();
             if (owner != null) owner.runOnUiThread(() -> {
                 synchronized (SuperLooiHost.class) {
@@ -351,7 +364,7 @@ public final class SuperLooiHost {
             else manager.setSpeakerphoneOn(false);
             ownsSpeakerRoute = false;
         }
-        if (manager.getMode() == AudioManager.MODE_IN_COMMUNICATION) manager.setMode(previousMode);
+        if (manager.getMode() != previousMode) manager.setMode(previousMode);
     }
 
     public static synchronized String attachVoiceAec(int audioSessionId) {

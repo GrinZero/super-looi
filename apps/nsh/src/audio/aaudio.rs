@@ -174,34 +174,49 @@ impl Api {
         }
     }
 
-    fn stream(&'static self, input: bool, system: bool) -> Result<Stream, String> {
+    fn stream(
+        &'static self,
+        input: bool,
+        system: bool,
+        normal_mode: bool,
+    ) -> Result<Stream, String> {
+        let rate = if input {
+            pcm::CAPTURE_RATE
+        } else {
+            pcm::PLAYBACK_RATE
+        };
+        let preset = if system { 7 } else { 1 };
+        self.open_exact(input, rate, 1, preset, system, normal_mode)
+    }
+
+    fn open_exact(
+        &'static self,
+        input: bool,
+        rate: u32,
+        channels: u32,
+        preset: i32,
+        allocate_session: bool,
+        normal_mode: bool,
+    ) -> Result<Stream, String> {
         unsafe {
             let mut builder = ptr::null_mut();
             if (self.create)(&mut builder) != 0 || builder.is_null() {
                 return Err("Cannot create native voice audio stream".into());
             }
             (self.set_direction)(builder, if input { 1 } else { 0 });
-            (self.set_rate)(
-                builder,
-                if input {
-                    pcm::CAPTURE_RATE
-                } else {
-                    pcm::PLAYBACK_RATE
-                } as i32,
-            );
-            (self.set_channels)(builder, 1);
+            (self.set_rate)(builder, rate as i32);
+            (self.set_channels)(builder, channels as i32);
             (self.set_format)(builder, 1); // AAUDIO_FORMAT_PCM_I16
             if input {
                 if let Some(set) = self.set_input_preset {
-                    // VOICE_RECOGNITION can return silent PCM on Flyme. Use GENERIC for
-                    // app-side processing, and VOICE_COMMUNICATION for Android's system AEC.
-                    set(builder, if system { 7 } else { 1 });
+                    set(builder, preset);
                 }
-                if system && let Some(set) = self.set_session_id {
+                if allocate_session && let Some(set) = self.set_session_id {
                     set(builder, 0); // AAUDIO_SESSION_ID_ALLOCATE
                 }
             } else if let Some(set) = self.set_usage {
-                set(builder, 2); // AAUDIO_USAGE_VOICE_COMMUNICATION
+                // USAGE_MEDIA = 1 in MODE_NORMAL, USAGE_VOICE_COMMUNICATION = 2 in comm mode.
+                set(builder, if normal_mode { 1 } else { 2 });
             }
             let mut handle = ptr::null_mut();
             let result = (self.open)(builder, &mut handle);
@@ -216,16 +231,11 @@ impl Api {
                 handle: handle as usize,
                 api: self,
             };
-            let expected_rate = if input {
-                pcm::CAPTURE_RATE
-            } else {
-                pcm::PLAYBACK_RATE
-            } as i32;
-            if (self.rate)(handle) != expected_rate
-                || (self.channels)(handle) != 1
+            if (self.rate)(handle) != rate as i32
+                || (self.channels)(handle) != channels as i32
                 || (self.format)(handle) != 1
             {
-                return Err("Native device cannot provide the required mono PCM format".into());
+                return Err("Native device cannot provide the requested PCM format".into());
             }
             let status = (self.start)(handle);
             if status != 0 {
@@ -233,6 +243,30 @@ impl Api {
             }
             Ok(stream)
         }
+    }
+
+    fn open_stereo_or_mono_input(
+        &'static self,
+        stereo_preferred: bool,
+    ) -> Result<(Stream, u32, u32, String, String), String> {
+        if stereo_preferred {
+            // Phase-0 verified order on Android MODE_NORMAL: CAMCORDER 48k 2ch -> UNPROCESSED 48k 2ch.
+            for (preset, _label) in [(5, "camcorder"), (9, "unprocessed")] {
+                if let Ok(stream) = self.open_exact(true, 48_000, 2, preset, false, true) {
+                    return Ok((stream, 48_000, 2, String::new(), String::new()));
+                }
+            }
+            let mono = self.open_exact(true, pcm::CAPTURE_RATE, 1, 1, false, true)?;
+            return Ok((
+                mono,
+                pcm::CAPTURE_RATE,
+                1,
+                "ERR_DOA_MONO_FALLBACK".into(),
+                "Device rejected 48 kHz stereo input; fell back to 16 kHz mono".into(),
+            ));
+        }
+        let mono = self.open_exact(true, pcm::CAPTURE_RATE, 1, 1, false, false)?;
+        Ok((mono, pcm::CAPTURE_RATE, 1, String::new(), String::new()))
     }
 }
 

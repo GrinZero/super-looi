@@ -18,6 +18,18 @@ use std::{
 mod aec;
 #[path = "audio/asr.rs"]
 mod asr;
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+#[path = "audio/doa.rs"]
+mod doa;
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+#[path = "audio/fft.rs"]
+mod fft;
 #[path = "audio/gate.rs"]
 mod gate;
 #[cfg(target_os = "ios")]
@@ -33,6 +45,12 @@ mod model_download;
 mod pcm;
 #[path = "audio/sha256.rs"]
 mod sha256;
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+#[path = "audio/wake_ring.rs"]
+mod wake_ring;
 #[cfg(target_os = "ios")]
 use ios as platform;
 #[cfg(target_os = "android")]
@@ -96,6 +114,7 @@ pub struct VoiceAudio {
     kws_directory: PathBuf,
     node_compat_files_dir: PathBuf,
     wake_generation: u32,
+    wake_doa_enabled: bool,
     cascaded: CascadedSettings,
     sense_voice: Arc<asr::SenseVoiceRunner>,
     system_tts: platform::SystemTts,
@@ -103,6 +122,8 @@ pub struct VoiceAudio {
 }
 
 include!("audio/bridge.rs");
+
+include!("audio/status.rs");
 
 include!("audio/device.rs");
 
@@ -126,6 +147,9 @@ mod platform {
     }
     pub fn request_permission() -> Result<String, String> {
         Err("Native voice audio requires iOS or Android".into())
+    }
+    pub fn orientation_sign() -> f64 {
+        1.0
     }
     impl Audio {
         pub fn aec_status(&self, mode: super::aec::AecMode) -> super::aec::AecTelemetry {

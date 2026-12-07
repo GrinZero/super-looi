@@ -18,6 +18,8 @@ import {
   SUPER_LOOI_CUSTOM_PROMPT,
 } from "./agent/prompt-context.js";
 import { BodyRuntime } from "./body.js";
+import { LooiBodyAdapter } from "./wake-orientation/base-controller.js";
+import { WakeOrientationCoordinator } from "./wake-orientation/coordinator.js";
 import { HomeController } from "./home-controller.js";
 import { MobileManagementFacade, createManagementCapability } from "./management.js";
 import { PluginController } from "./plugins/controller.js";
@@ -80,6 +82,7 @@ export class MobileRuntime {
   readonly schedule: ScheduleRuntime;
   readonly home: HomeController;
   readonly body: BodyRuntime;
+  readonly wakeOrientation: WakeOrientationCoordinator;
   readonly plugins: PluginController;
   readonly management: MobileManagementFacade;
   readonly decision: DecisionModels;
@@ -168,6 +171,12 @@ export class MobileRuntime {
           this.agent.runPluginBackgroundTask(pluginId, prompt, taskOptions),
         assertUiAction: (action) => this.assertUiAction(action),
         isClosed: () => this.closed,
+      });
+
+      this.wakeOrientation = new WakeOrientationCoordinator({
+        base: new LooiBodyAdapter(this.body),
+        motion: this.plugins.getMotionBroker(),
+        tracer: this.tracer,
       });
 
       this.github = createGitHubCredentials({
@@ -575,6 +584,7 @@ export class MobileRuntime {
     if (this.closing) return this.closing;
     this.closed = true;
     this.updates.close();
+    this.wakeOrientation.close();
     this.agent.models.cancelOAuth();
     this.plugins.deactivateBrokers();
     this.home.close();

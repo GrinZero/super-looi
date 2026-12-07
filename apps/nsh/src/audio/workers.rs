@@ -241,14 +241,98 @@ impl KwsWorker {
                     if epoch != seen_epoch {
                         spotter.reset();
                         seen_epoch = epoch;
+                        if let Ok(mut state) = shared.lock() {
+                            let start_16k = state.captured_samples;
+                            state.kws_stream_start_16k = start_16k;
+                            state.wake_ring.set_kws_stream_start(start_16k);
+                        }
                     }
                     for chunk in chunks {
-                        if let Some(word) = spotter.accept_pcm16(&chunk) {
+                        if let Some(hit) = spotter.accept_pcm16_with_timing(&chunk) {
+                            let snapshot_and_geo = {
+                                let state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                                if state.kws_epoch != seen_epoch
+                                    || state.mode != CaptureMode::KwsStandby
+                                {
+                                    None
+                                } else if !state.wake_doa_enabled {
+                                    Some((
+                                        None,
+                                        None,
+                                        state.mic_geometry.clone(),
+                                        String::new(),
+                                        String::new(),
+                                    ))
+                                } else if !state.doa_available {
+                                    Some((
+                                        None,
+                                        None,
+                                        state.mic_geometry.clone(),
+                                        state.doa_degrade_code.clone(),
+                                        state.doa_degrade_reason.clone(),
+                                    ))
+                                } else {
+                                    let win = state.wake_ring.extract_wake_window(
+                                        hit.start_time_sec,
+                                        hit.end_time_sec,
+                                        state.captured_samples,
+                                    );
+                                    Some((
+                                        Some(win),
+                                        Some(platform::orientation_sign()),
+                                        state.mic_geometry.clone(),
+                                        String::new(),
+                                        String::new(),
+                                    ))
+                                }
+                            };
+                            let doa_snapshot = match snapshot_and_geo {
+                                None => continue,
+                                Some((None, _, geo, code, reason)) => {
+                                    if code.is_empty() && reason.is_empty() {
+                                        None
+                                    } else {
+                                        Some(WakeDoaSnapshot {
+                                            status: "degraded".into(),
+                                            mic_geometry_source: geo.source,
+                                            degrade_code: code,
+                                            degrade_reason: reason,
+                                            ..Default::default()
+                                        })
+                                    }
+                                }
+                                Some((Some(win), orient_sign, mut geo, _, _)) => {
+                                    if let Some(sign) = orient_sign {
+                                        geo.orientation_sign = sign;
+                                    }
+                                    let t0 = std::time::Instant::now();
+                                    let localizer = doa::GccPhat2MicLocalizer;
+                                    let est =
+                                        doa::SoundSourceLocalizer::estimate(&localizer, &win, &geo);
+                                    let compute_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                                    Some(WakeDoaSnapshot {
+                                        status: est.status,
+                                        azimuth_deg: est.azimuth_deg,
+                                        confidence: est.confidence,
+                                        snr_db: est.snr_db,
+                                        psr: est.psr,
+                                        inlier_ratio: est.inlier_ratio,
+                                        compute_ms,
+                                        mic_geometry_source: est.mic_geometry_source,
+                                        degrade_code: est.degrade_code,
+                                        degrade_reason: est.degrade_reason,
+                                    })
+                                }
+                            };
                             let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                             if state.kws_epoch == seen_epoch
                                 && state.mode == CaptureMode::KwsStandby
                             {
-                                state.detected_wake_word = Some(word);
+                                state.detected_wake_word = Some(hit.word);
+                                state.detected_wake_doa = doa_snapshot;
+                                let start_16k = state.captured_samples;
+                                state.kws_stream_start_16k = start_16k;
+                                state.wake_ring.set_kws_stream_start(start_16k);
                             }
                             break;
                         }

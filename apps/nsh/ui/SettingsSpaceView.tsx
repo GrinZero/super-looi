@@ -196,6 +196,31 @@ export function SettingsSpaceView(props: {
     </View>
   );
 
+  const renderWakeAutoTurnCard = () => (
+    <View testID="settings-wake-turn-card" class="rounded-2xl border border-border bg-card p-4 gap-3.5">
+      <View class="border-b border-border pb-2.5 gap-1">
+        <Text class="text-foreground text-sm font-semibold" role="header">
+          {t("voiceWakeAutoTurnSection")}
+        </Text>
+        <Text class="text-muted-foreground text-xs">
+          {t("voiceWakeAutoTurnDesc")}
+        </Text>
+      </View>
+
+      <SwitchRow
+        testID="settings-wake-auto-turn-toggle"
+        label={t("voiceWakeAutoTurn")}
+        checked={props.store.voiceState().wakeAutoTurnEnabled !== false}
+        disabled={!props.store.ready()}
+        onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
+      />
+
+      <Text class="text-muted-foreground text-xs">
+        {t("voiceWakeAutoTurnHint")}
+      </Text>
+    </View>
+  );
+
   const permissionRows: Array<{
     kind: HostSystemPermissionKind;
     title: "systemPermissionCalendar" | "systemPermissionNotification" | "systemPermissionCamera";
@@ -295,6 +320,7 @@ export function SettingsSpaceView(props: {
           <AppUpdateCard store={props.store} />
           {renderAppearanceCard()}
           {renderSystemPermissionsCard()}
+          {renderWakeAutoTurnCard()}
           {renderLanguageCard()}
           {renderTaskApprovalCard()}
           {renderMemoryCard()}
@@ -306,6 +332,7 @@ export function SettingsSpaceView(props: {
           <Scroll class="flex-1" contentClass="gap-3 pb-6">
             {renderAppearanceCard()}
             {renderSystemPermissionsCard()}
+            {renderWakeAutoTurnCard()}
           </Scroll>
         </View>
         <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>

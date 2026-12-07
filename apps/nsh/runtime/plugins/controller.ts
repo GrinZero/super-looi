@@ -380,6 +380,10 @@ export class PluginController {
     this.motionBroker.setForegroundActive(active);
   }
 
+  getMotionBroker(): MotionBroker {
+    return this.motionBroker;
+  }
+
   attachNativeLanRoom(port: NativeLanRoomPort | null) {
     this.lanRoomBroker.attachNativePort(port);
   }

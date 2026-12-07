@@ -34,7 +34,9 @@ impl VoiceAudio {
         self.native.take();
         self.capture = false;
         if let Ok(mut buffers) = self.shared.lock() {
-            *buffers = AudioBuffers::default();
+            let mut next = AudioBuffers::default();
+            next.wake_doa_enabled = self.wake_doa_enabled;
+            *buffers = next;
         }
     }
 
@@ -57,7 +59,9 @@ impl VoiceAudio {
         self.owns_session = true;
         // Completion handlers from a stopped session retain its old buffers;
         // they can never decrement a subsequent session's playback counters.
-        self.shared = Arc::new(Mutex::new(AudioBuffers::default()));
+        let mut init_buffers = AudioBuffers::default();
+        init_buffers.wake_doa_enabled = self.wake_doa_enabled;
+        self.shared = Arc::new(Mutex::new(init_buffers));
         if let Ok(mut active) = self.active_shared.lock() {
             *active = self.shared.clone();
         }

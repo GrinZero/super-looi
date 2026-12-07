@@ -291,6 +291,7 @@ export function createAppStore() {
     phase: "idle",
     muted: false,
     wakeEnabled: true,
+    wakeAutoTurnEnabled: true,
     transcript: "",
     error: "",
   });
@@ -321,6 +322,7 @@ export function createAppStore() {
   let voiceMemoryObserver: VoiceMemoryObserver | undefined;
   const stopVoiceSessionMotion = () => {
     if (!alive || !runtime) return;
+    void runtime.wakeOrientation.preempt("voice_stop").catch(() => {});
     void runtime.body
       .stopNonPluginMotion()
       .then((next) => {
@@ -484,6 +486,7 @@ export function createAppStore() {
   let appearancePreferenceTouched = false;
   let taskApprovalModeTouched = false;
   let wakePreferenceTouched = false;
+  let wakeAutoTurnTouched = false;
   let wakeGuideTouched = false;
   const decisionSettings = signal<ReturnType<NativeRuntime["decision"]["snapshot"]> | null>(null);
   const llmSnapshot = signal<LlmCatalogSnapshot>(INITIAL_LLM_SNAPSHOT);
@@ -1170,6 +1173,7 @@ export function createAppStore() {
       return;
     }
     try {
+      void runtime.wakeOrientation.preempt("user_stop").catch(() => {});
       if (stopPitch) await runtime.body.control({ action: "stop" });
       const snap = stopPitch ? runtime.body.status() : await runtime.body.stop();
       if (alive) syncBodyStatus(snap);
@@ -1828,6 +1832,9 @@ export function createAppStore() {
         },
         onUserSpeechStarted: ({ interruptedSpeaking }) =>
           handleVoiceUserSpeechStarted(interruptedSpeaking),
+        onWakeDetected: (event) => {
+          opened.wakeOrientation.onWakeDetected(event);
+        },
         onConversationUpdated: (conversationId, messages) => {
           voiceMemoryObserver?.observe(conversationId, messages);
         },
@@ -1920,6 +1927,10 @@ export function createAppStore() {
       if (wakePreferenceTouched) {
         voice.setWakeEnabled(voiceState().wakeEnabled, { autoStandby: false });
       }
+      if (wakeAutoTurnTouched) {
+        voice.setWakeAutoTurnEnabled(voiceState().wakeAutoTurnEnabled !== false);
+      }
+      opened.wakeOrientation.setEnabled(voice.snapshot().wakeAutoTurnEnabled !== false);
       syncVoiceConfig(voice.configuration());
       voiceState.set(voice.snapshot());
       unsubscribeCascadedModels = voice.subscribeCascadedModels((snap) => {
@@ -2954,6 +2965,18 @@ export function createAppStore() {
         voice.setWakeEnabled(enabled, {
           autoStandby: canAutoStandby(),
         });
+      }
+      catch (error) { fail(error); }
+    },
+    setWakeAutoTurnEnabled(enabled: boolean) {
+      wakeAutoTurnTouched = true;
+      runtime?.wakeOrientation.setEnabled(enabled);
+      if (!voice) {
+        voiceState.update((previous) => ({ ...previous, wakeAutoTurnEnabled: enabled }));
+        return;
+      }
+      try {
+        voice.setWakeAutoTurnEnabled(enabled);
       }
       catch (error) { fail(error); }
     },

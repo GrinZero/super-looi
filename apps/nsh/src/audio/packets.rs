@@ -9,6 +9,22 @@ pub struct VoiceCapturePacket {
     pub sample_rate: u32,
 }
 
+/// Structured DoA estimate attached to a wake-word detection status poll.
+#[derive(Clone, Default, JsObject)]
+pub struct WakeDoaSnapshot {
+    /// "valid" | "rejected" | "degraded" | "unavailable"
+    pub status: String,
+    pub azimuth_deg: f64,
+    pub confidence: f64,
+    pub snr_db: f64,
+    pub psr: f64,
+    pub inlier_ratio: f64,
+    pub compute_ms: f64,
+    pub mic_geometry_source: String,
+    pub degrade_code: String,
+    pub degrade_reason: String,
+}
+
 /// Observable native audio state. AEC effectiveness requires physical hardware.
 #[derive(Clone, JsObject)]
 pub struct VoiceAudioStatus {
@@ -43,6 +59,7 @@ pub struct VoiceAudioStatus {
     pub capture_mode: String,
     pub wake_word: String,
     pub kws_ready: bool,
+    pub wake_doa: Option<WakeDoaSnapshot>,
 }
 
 #[derive(Clone, Default, JsObject)]

@@ -1,8 +1,12 @@
 //! AVAudioEngine ownership stays in the app crate, independent of the NSH host.
 use super::aec::{AecEngine, AecMode, AecTelemetry, AntiAliasedResampler};
-use super::{CascadedAudioEvent, SharedAudio, pcm};
+use super::{CascadedAudioEvent, SharedAudio, doa, pcm};
+
+#[path = "ios_doa.rs"]
+mod ios_doa;
 use crate::application_lifecycle;
 use block2::RcBlock;
+pub use ios_doa::orientation_sign;
 use objc2::{
     msg_send,
     rc::{Allocated, Retained},
@@ -180,34 +184,46 @@ impl Audio {
                 interrupted: Arc::new(AtomicBool::new(false)),
                 observers: Vec::new(),
             };
-            let category = NSString::from_str(if capture {
-                "AVAudioSessionCategoryPlayAndRecord"
+            let wake_doa_enabled = audio
+                .shared
+                .lock()
+                .map(|s| s.wake_doa_enabled)
+                .unwrap_or(true);
+            let zero_switch_stereo = capture && mode != AecMode::System && wake_doa_enabled;
+            let mut ios_stereo = None;
+            if zero_switch_stereo {
+                let stereo_info = ios_doa::configure_stereo_session(true)?;
+                ios_stereo = Some(stereo_info);
             } else {
-                "AVAudioSessionCategoryPlayback"
-            });
-            let session_mode = NSString::from_str(
-                if capture && matches!(mode, AecMode::Auto | AecMode::System) {
+                let category = NSString::from_str(if capture {
+                    "AVAudioSessionCategoryPlayAndRecord"
+                } else {
+                    "AVAudioSessionCategoryPlayback"
+                });
+                let session_mode = NSString::from_str(if capture && mode == AecMode::System {
                     "AVAudioSessionModeVoiceChat"
                 } else if capture {
                     "AVAudioSessionModeDefault"
                 } else {
                     "AVAudioSessionModeSpokenAudio"
-                },
-            );
-            let mut error: *mut AnyObject = ptr::null_mut();
-            let configured: bool = msg_send![&audio.session, setCategory: &*category, mode: &*session_mode, options: if capture { 12usize } else { 0usize }, error: &mut error];
-            if !configured {
-                return Err(audio_failure("set_category", error.as_ref()));
-            }
-            error = ptr::null_mut();
-            let active: bool = msg_send![&audio.session, setActive: true, error: &mut error];
-            if !active {
-                return Err(audio_failure("activate_session", error.as_ref()));
+                });
+                let mut error: *mut AnyObject = ptr::null_mut();
+                let configured: bool = msg_send![&audio.session, setCategory: &*category, mode: &*session_mode, options: if capture { 12usize } else { 0usize }, error: &mut error];
+                if !configured {
+                    return Err(audio_failure("set_category", error.as_ref()));
+                }
+                error = ptr::null_mut();
+                let active: bool = msg_send![&audio.session, setActive: true, error: &mut error];
+                if !active {
+                    return Err(audio_failure("activate_session", error.as_ref()));
+                }
             }
             if capture {
                 let input: Retained<AnyObject> = msg_send![&audio.engine, inputNode];
-                if matches!(mode, AecMode::Auto | AecMode::System) {
-                    error = ptr::null_mut();
+                if zero_switch_stereo {
+                    audio.telemetry.software();
+                } else if mode == AecMode::System {
+                    let mut error: *mut AnyObject = ptr::null_mut();
                     let ok: bool =
                         msg_send![&input,setVoiceProcessingEnabled:true,error:&mut error];
                     let enabled: bool = msg_send![&input, isVoiceProcessingEnabled];
@@ -227,26 +243,6 @@ impl Audio {
                         t.detail = audio_failure("enable_voice_processing", error.as_ref());
                     } else if !enabled {
                         t.detail = "iOS isVoiceProcessingEnabled returned false".into();
-                    }
-                    if mode == AecMode::Auto && !t.active {
-                        if bypassed && ok {
-                            t.detail =
-                                "iOS VoiceProcessingIO bypassed; fell back to Sonora AEC3".into();
-                        }
-                        if !ok || !enabled {
-                            let default_mode = NSString::from_str("AVAudioSessionModeDefault");
-                            error = ptr::null_mut();
-                            let configured: bool =
-                                msg_send![&audio.session,setMode:&*default_mode,error:&mut error];
-                            if !configured {
-                                return Err(format!(
-                                    "{}; {}",
-                                    t.detail,
-                                    audio_failure("fallback_set_mode", error.as_ref())
-                                ));
-                            }
-                        }
-                        t.software();
                     }
                 } else if mode == AecMode::Software {
                     audio.telemetry.software();
@@ -280,6 +276,33 @@ impl Audio {
                 {
                     return Err("Microphone PCM format unavailable".into());
                 }
+                if let Some(stereo_info) = ios_stereo {
+                    let doa_avail = stereo_info.doa_available && channels >= 2;
+                    let (degrade_code, degrade_reason) = if !stereo_info.doa_available {
+                        (stereo_info.degrade_code, stereo_info.degrade_reason)
+                    } else if channels < 2 {
+                        (
+                            "ERR_DOA_MONO_ONLY".into(),
+                            format!("inputNode opened {channels} ch instead of stereo"),
+                        )
+                    } else {
+                        (String::new(), String::new())
+                    };
+                    if let Ok(mut st) = audio.shared.lock() {
+                        st.configure_stereo_doa(
+                            rate.round() as u32,
+                            channels,
+                            doa_avail,
+                            doa::MicArrayGeometry {
+                                baseline_m: doa::DEFAULT_LANDSCAPE_BASELINE_M,
+                                orientation_sign: stereo_info.orientation_sign,
+                                source: "ios_stereo".into(),
+                            },
+                            degrade_code,
+                            degrade_reason,
+                        );
+                    }
+                }
                 if let Some(aec) = audio.aec.clone() {
                     install_render_tap(&mixer, &audio.session, aec, audio.shared.clone())?;
                     audio.mixer_tap = Some(mixer);
@@ -287,6 +310,7 @@ impl Audio {
                 let aec = audio.aec.clone();
                 let capture_shared = audio.shared.clone();
                 let converter = Mutex::new(AntiAliasedResampler::new(rate.round() as u32));
+                let stereo_scratch = Mutex::new(Vec::<i16>::with_capacity(2048));
                 let tap = RcBlock::new(move |buffer: *mut AnyObject, _time: *mut AnyObject| {
                     let Some(buffer) = buffer.as_ref() else {
                         return;
@@ -329,7 +353,20 @@ impl Audio {
                         raw
                     };
                     let bytes: Vec<_> = pcm.into_iter().flat_map(i16::to_le_bytes).collect();
+                    let mut stereo_buf = stereo_scratch.lock().unwrap_or_else(|e| e.into_inner());
+                    if channels >= 2 {
+                        stereo_buf.clear();
+                        let p0 = std::slice::from_raw_parts(pointers[0], length as usize);
+                        let p1 = std::slice::from_raw_parts(pointers[1], length as usize);
+                        for i in 0..(length as usize) {
+                            stereo_buf.push(pcm::quantize_sample(p0[i]));
+                            stereo_buf.push(pcm::quantize_sample(p1[i]));
+                        }
+                    }
                     if let Ok(mut state) = capture_shared.lock() {
+                        if channels >= 2 {
+                            state.push_stereo_interleaved(&stereo_buf, 2);
+                        }
                         state.captured(&bytes);
                     }
                 });
@@ -337,7 +374,7 @@ impl Audio {
                 audio.tap_installed = true;
             }
             let _: () = msg_send![&audio.engine, prepare];
-            error = ptr::null_mut();
+            let mut error: *mut AnyObject = ptr::null_mut();
             let started: bool = msg_send![&audio.engine, startAndReturnError: &mut error];
             if !started {
                 return Err(audio_failure("start_engine", error.as_ref()));

@@ -62,9 +62,23 @@ mod mobile {
         keywords_buf: *const c_char,
         keywords_buf_size: i32,
     }
+    /// Word-level wake match metadata extracted from `SherpaOnnxKeywordResult`.
+    #[derive(Clone, Debug)]
+    pub struct KwsDetection {
+        pub word: String,
+        pub start_time_sec: Option<f32>,
+        pub end_time_sec: Option<f32>,
+    }
+
     #[repr(C)]
     struct KeywordResult {
         keyword: *const c_char,
+        tokens: *const c_char,
+        tokens_arr: *const *const c_char,
+        count: i32,
+        timestamps: *const f32,
+        start_time: f32,
+        json: *const c_char,
     }
     unsafe extern "C" {
         fn SherpaOnnxCreateKeywordSpotter(config: *const SpotterConfig) -> *const c_void;
@@ -197,6 +211,9 @@ mod mobile {
             unsafe { SherpaOnnxResetKeywordStream(self.spotter, self.stream) };
         }
         pub fn accept_pcm16(&mut self, bytes: &[u8]) -> Option<String> {
+            self.accept_pcm16_with_timing(bytes).map(|d| d.word)
+        }
+        pub fn accept_pcm16_with_timing(&mut self, bytes: &[u8]) -> Option<KwsDetection> {
             let samples = bytes
                 .chunks_exact(2)
                 .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
@@ -221,10 +238,19 @@ mod mobile {
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_owned)
                         };
+                        let (start_time_sec, end_time_sec) = if word.is_some() {
+                            extract_timing(&*result)
+                        } else {
+                            (None, None)
+                        };
                         SherpaOnnxDestroyKeywordResult(result);
                         if let Some(word) = word {
                             self.reset();
-                            return Some(word);
+                            return Some(KwsDetection {
+                                word,
+                                start_time_sec,
+                                end_time_sec,
+                            });
                         }
                     }
                 }
@@ -232,6 +258,32 @@ mod mobile {
             None
         }
     }
+    unsafe fn extract_timing(result: &KeywordResult) -> (Option<f32>, Option<f32>) {
+        let count = usize::try_from(result.count).unwrap_or(0);
+        if count == 0 || result.timestamps.is_null() {
+            return (None, None);
+        }
+        let ts = unsafe { std::slice::from_raw_parts(result.timestamps, count) };
+        let base = if result.start_time.is_finite() && result.start_time >= 0.0 {
+            result.start_time
+        } else {
+            0.0
+        };
+        let Some(&first) = ts.first() else {
+            return (None, None);
+        };
+        let Some(&last) = ts.last() else {
+            return (None, None);
+        };
+        if !first.is_finite() || !last.is_finite() || first < 0.0 || last < first {
+            return (None, None);
+        }
+        // Sherpa-Onnx token timestamps are segment-relative offsets from `start_time`.
+        let start = base + first;
+        let end = (base + last + 0.12).max(start);
+        (Some(start), Some(end))
+    }
+
     impl Drop for KeywordSpotter {
         fn drop(&mut self) {
             unsafe {
@@ -242,7 +294,15 @@ mod mobile {
     }
 }
 #[cfg(any(target_os = "ios", target_os = "android"))]
-pub use mobile::KeywordSpotter;
+pub use mobile::{KeywordSpotter, KwsDetection};
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[derive(Clone, Debug)]
+pub struct KwsDetection {
+    pub word: String,
+    pub start_time_sec: Option<f32>,
+    pub end_time_sec: Option<f32>,
+}
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub struct KeywordSpotter;
@@ -253,6 +313,9 @@ impl KeywordSpotter {
     }
     pub fn reset(&mut self) {}
     pub fn accept_pcm16(&mut self, _: &[u8]) -> Option<String> {
+        None
+    }
+    pub fn accept_pcm16_with_timing(&mut self, _: &[u8]) -> Option<KwsDetection> {
         None
     }
 }

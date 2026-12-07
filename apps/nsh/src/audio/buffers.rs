@@ -20,12 +20,20 @@ pub(super) struct AudioBuffers {
     kws_epoch: u64,
     kws_notify: Arc<Condvar>,
     detected_wake_word: Option<String>,
+    detected_wake_doa: Option<WakeDoaSnapshot>,
     suppress_until_sample: u64,
     gate_queue: VecDeque<Vec<u8>>,
     gate_epoch: u64,
     gate_notify: Arc<Condvar>,
     cascaded_events: VecDeque<CascadedAudioEvent>,
     pub(super) system_tts_speaking: bool,
+    pub(super) wake_doa_enabled: bool,
+    pub(super) doa_available: bool,
+    pub(super) doa_degrade_code: String,
+    pub(super) doa_degrade_reason: String,
+    pub(super) mic_geometry: doa::MicArrayGeometry,
+    pub(super) wake_ring: wake_ring::WakeAudioRingBuffer,
+    pub(super) kws_stream_start_16k: u64,
 }
 
 impl Default for AudioBuffers {
@@ -48,12 +56,20 @@ impl Default for AudioBuffers {
             kws_epoch: 0,
             kws_notify: Arc::new(Condvar::new()),
             detected_wake_word: None,
+            detected_wake_doa: None,
             suppress_until_sample: 0,
             gate_queue: VecDeque::with_capacity(MAX_GATE_CHUNKS),
             gate_epoch: 0,
             gate_notify: Arc::new(Condvar::new()),
             cascaded_events: VecDeque::with_capacity(MAX_CASCADED_EVENTS),
             system_tts_speaking: false,
+            wake_doa_enabled: true,
+            doa_available: false,
+            doa_degrade_code: String::new(),
+            doa_degrade_reason: String::new(),
+            mic_geometry: doa::MicArrayGeometry::default(),
+            wake_ring: wake_ring::WakeAudioRingBuffer::default(),
+            kws_stream_start_16k: 0,
         }
     }
 }
@@ -78,11 +94,48 @@ impl AudioBuffers {
         self.gate_queue.clear();
         self.cascaded_events.clear();
         self.detected_wake_word = None;
+        self.detected_wake_doa = None;
         self.kws_epoch = self.kws_epoch.wrapping_add(1);
         self.gate_epoch = self.gate_epoch.wrapping_add(1);
         self.suppress_until_sample = self.captured_samples + 2400;
+        self.kws_stream_start_16k = self.suppress_until_sample;
+        self.wake_ring.clear();
+        self.wake_ring
+            .set_kws_stream_start(self.kws_stream_start_16k);
         self.kws_notify.notify_one();
         self.gate_notify.notify_one();
+    }
+    pub(super) fn configure_stereo_doa(
+        &mut self,
+        sample_rate: u32,
+        channels: u32,
+        doa_available: bool,
+        geometry: doa::MicArrayGeometry,
+        degrade_code: String,
+        degrade_reason: String,
+    ) {
+        self.doa_available = doa_available;
+        self.mic_geometry = geometry;
+        self.doa_degrade_code = degrade_code;
+        self.doa_degrade_reason = degrade_reason;
+        self.wake_ring.configure(sample_rate, channels);
+        self.wake_ring
+            .set_kws_stream_start(self.kws_stream_start_16k);
+    }
+    pub(super) fn push_stereo_interleaved(&mut self, interleaved: &[i16], channels: usize) {
+        if !self.wake_doa_enabled
+            || !self.doa_available
+            || self.mode != CaptureMode::KwsStandby
+            || self.muted
+            || !self.error.is_empty()
+            || self.captured_samples < self.suppress_until_sample
+        {
+            return;
+        }
+        let playback_active =
+            self.pending_samples > self.cue_pending_samples || self.system_tts_speaking;
+        self.wake_ring
+            .push_interleaved(interleaved, channels, playback_active);
     }
     fn captured(&mut self, bytes: &[u8]) {
         if bytes.is_empty() || !self.error.is_empty() {
@@ -106,6 +159,9 @@ impl AudioBuffers {
             if self.kws_queue.len() == MAX_KWS_CHUNKS {
                 self.kws_queue.clear();
                 self.kws_epoch = self.kws_epoch.wrapping_add(1);
+                self.kws_stream_start_16k = self.captured_samples;
+                self.wake_ring
+                    .set_kws_stream_start(self.kws_stream_start_16k);
             }
             self.kws_queue.push_back(bytes.to_vec());
             self.kws_notify.notify_one();

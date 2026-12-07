@@ -156,11 +156,15 @@ export class VoiceRuntime {
       phase: this.credentials.corruptOnLoad ? "error" : "idle",
       muted: false,
       wakeEnabled: this.credentials.wakeEnabled,
+      wakeAutoTurnEnabled: this.credentials.wakeAutoTurnEnabled,
       transcript: "",
       error: this.credentials.corruptOnLoad
         ? "@looi:runtimeVoiceCredentialsUnavailableConfigureThemAgain"
         : "",
     };
+    try {
+      options.audio.setWakeDoaEnabled?.(this.credentials.wakeAutoTurnEnabled);
+    } catch {}
     if (this.modelManager) {
       void this.cascadedModelsStatus().catch(() => {});
     }
@@ -370,6 +374,16 @@ export class VoiceRuntime {
       this.publish({ wakeNeedsConfiguration: false });
       void this.enterStandby();
     }
+  }
+
+  setWakeAutoTurnEnabled(enabled: boolean): void {
+    if (this.closed) return;
+    const next = Boolean(enabled);
+    this.publish({ wakeAutoTurnEnabled: next });
+    this.credentials.setWakeAutoTurnEnabled(next);
+    try {
+      this.options.audio.setWakeDoaEnabled?.(next);
+    } catch {}
   }
 
   setWakeEnabled(enabled: boolean, options: { autoStandby?: boolean } = {}): void {
@@ -1482,6 +1496,15 @@ export class VoiceRuntime {
       return;
     }
     if (status.wakeWord) {
+      try {
+        this.options.onWakeDetected?.({
+          wakeWord: status.wakeWord,
+          wakeDoa: status.wakeDoa ?? undefined,
+          detectedAtMs: Date.now(),
+        });
+      } catch {
+        // Isolate wake orientation callback errors from main voice startup.
+      }
       void this.start({ fromWakeWord: true }).catch(() => {});
       return;
     }
