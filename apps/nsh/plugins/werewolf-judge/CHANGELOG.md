@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.1] - 2026-12-07
+
+- 新增「天黑请闭眼」直达狼人杀对局大厅能力：说出或输入「天黑请闭眼」即可直接登上首屏进入对局大厅（复用已保存规则，已有暂停对局时直接恢复），无需二次确认；同步强化 `werewolf_open_lobby` 工具引导，避免带人数/板型口令触发多余追问。
+- Added direct lobby entry on "天黑请闭眼": opens the Werewolf stage lobby immediately with saved defaults (or resumes a paused match) without asking for confirmation, and updated `werewolf_open_lobby` tool guidance for immediate launch.
+
 ## [1.2.0] - 2026-12-07
 
 - 新增完整英文（`en-US`）国际化支持，无需重新发版 App 即可与 `v0.2.4` 宿主应用语言实时双向同步（覆盖角色、预设板型、阶段标题、法官语音台词、语音工具/AI 终局复盘、错误原因、战报回放与扫码副屏网页）。

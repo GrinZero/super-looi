@@ -1573,6 +1573,122 @@ test("Scenario 5b: Voice tool werewolf_open_lobby skips redundant broadcast spee
   }
 });
 
+test("Scenario 5c: Saying '天黑请闭眼' directly opens or resumes lobby without confirmation", async (t) => {
+  const spokenHistory: string[] = [];
+  const h = await createHarness({
+    speakImpl: async ({ spokenText }) => {
+      spokenHistory.push(spokenText);
+      return { completed: true };
+    },
+  });
+  t.after(async () => {
+    await h.dispose();
+    h.db.close();
+  });
+  await h.host.startAll();
+
+  const openTool = h.host.ai.voiceTools().find((tool) => tool.name === "werewolf_open_lobby");
+  assert.ok(openTool);
+  assert.match(openTool.description, /天黑请闭眼/);
+  assert.match(openTool.description, /without asking for confirmation/i);
+
+  // Non-trigger question and parameterized prompt pass through to LLM / tool router
+  assert.equal(
+    await h.host.ai.evaluateUserTurn({ channel: "voice", text: "天黑请闭眼是什么意思？" }),
+    undefined,
+  );
+  assert.equal(
+    await h.host.ai.evaluateUserTurn({ channel: "voice", text: "天黑请闭眼，开九人标准局" }),
+    undefined,
+  );
+
+  // 1. From idle via voice channel -> enters lobby immediately with saved defaults (9p_standard) and no muted_broadcast speech
+  const firstEntry = await h.host.ai.evaluateUserTurn({
+    channel: "voice",
+    text: "天黑请闭眼",
+  });
+  assert.equal(firstEntry?.decision, "handled");
+  assert.match(firstEntry?.spokenReply ?? "", /欢迎来到狼人杀房间/);
+  assert.match(firstEntry?.answer ?? "", /欢迎来到狼人杀房间/);
+  assert.equal(h.readState().phase, "lobby");
+  assert.equal(h.readState().rules.presetId, "9p_standard");
+  assert.equal(h.host.stage.activePluginId(), WEREWOLF_PLUGIN_ID);
+  assert.equal(
+    h.host.stage.presentationForPlugin(WEREWOLF_PLUGIN_ID)?.facePosture.kind,
+    "floating_top",
+  );
+  assert.match(h.readState().voiceStatus.lastSpokenText ?? "", /欢迎来到狼人杀房间/);
+  assert.equal(spokenHistory.length, 0);
+
+  // Switch to 6p_joy (matching FIXED_6P_ROLES) and verify paused lobby preserves LAN claims
+  await h.send({ type: "select_preset", presetId: "6p_joy" });
+  await h.send({ type: "update_rules", patch: { surfaceMode: "lan_companion" } });
+  const roomId = [...h.nativeLan.rooms.keys()][0]!;
+  const claim = await h.nativeLan.simulateHttp(roomId, {
+    method: "POST",
+    path: "/api/claim",
+    body: { seat: 1 },
+  });
+  assert.equal(claim.status, 200);
+  h.host.stage.exitPluginStage(WEREWOLF_PLUGIN_ID);
+  const lobbyPauseDeadline = Date.now() + 300;
+  while (!h.readState().hostPaused && Date.now() < lobbyPauseDeadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const lobbyReentry = await h.host.ai.evaluateUserTurn({
+    channel: "task",
+    text: "LOOI，天黑请闭眼！",
+  });
+  assert.equal(lobbyReentry?.decision, "handled");
+  assert.equal(h.readState().phase, "lobby");
+  assert.equal(h.host.stage.activePluginId(), WEREWOLF_PLUGIN_ID);
+  assert.deepEqual(h.readState().lan.claimedSeats, [1]);
+
+  // 3. Active match: on-stage passes through; night blocks; paused resumes without resetting
+  await h.send({ type: "update_rules", patch: { surfaceMode: "on_device" } });
+  await h.send({ type: "start_dealing" });
+  assert.equal(
+    await h.host.ai.evaluateUserTurn({ channel: "voice", text: "天黑请闭眼" }),
+    undefined,
+  );
+  h.host.stage.exitPluginStage(WEREWOLF_PLUGIN_ID);
+  const dealingPauseDeadline = Date.now() + 300;
+  while (!h.readState().hostPaused && Date.now() < dealingPauseDeadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const pausedResume = await h.host.ai.evaluateUserTurn({
+    channel: "voice",
+    text: "天黑，请闭眼。",
+  });
+  assert.equal(pausedResume?.decision, "handled");
+  assert.match(pausedResume?.spokenReply ?? "", /回到进行中的狼人杀对局/);
+  assert.equal(h.readState().phase, "dealing");
+  assert.equal(h.host.stage.activePluginId(), WEREWOLF_PLUGIN_ID);
+
+  for (let seat = 1; seat <= 6; seat += 1) {
+    await h.send({ type: "confirm_seat_dealt", seat });
+  }
+  await h.send({ type: "begin_first_night" });
+  const nightBlocked = await h.host.ai.evaluateUserTurn({
+    channel: "voice",
+    text: "天黑请闭眼",
+  });
+  assert.equal(nightBlocked?.decision, "block");
+  assert.equal(nightBlocked?.code, "ERR_WEREWOLF_NIGHT_SILENCE");
+
+  // 4. Host-muted keeps spokenReply undefined while still entering lobby directly
+  await h.send({ type: "exit_to_idle" });
+  await h.send({ type: "set_judge_voice_muted", muted: true });
+  const mutedEntry = await h.host.ai.evaluateUserTurn({
+    channel: "voice",
+    text: "天黑请闭眼",
+  });
+  assert.equal(mutedEntry?.decision, "handled");
+  assert.equal(mutedEntry?.spokenReply, undefined);
+  assert.match(mutedEntry?.answer ?? "", /欢迎来到狼人杀房间/);
+  assert.equal(h.readState().phase, "lobby");
+});
+
 test("Scenario 6: step_back_deal rewinds during dealing and after final seat before night, rejecting seat 1", async () => {
   const h = await createHarness();
   try {

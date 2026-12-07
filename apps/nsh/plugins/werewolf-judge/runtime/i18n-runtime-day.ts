@@ -377,7 +377,8 @@ export function msgRuntimeText(
     | "lan_invalid_json"
     | "lan_json_not_object"
     | "lan_seer_requires_target"
-    | "lan_token_invalid",
+    | "lan_token_invalid"
+    | "resumed_active_match",
 ): string {
   const en = locale === "en-US";
   switch (key) {
@@ -433,6 +434,10 @@ export function msgRuntimeText(
       return en
         ? "Seat token verification failed; please claim your seat again"
         : "座位专属防窥令牌校验失败，请重新认领座位";
+    case "resumed_active_match":
+      return en
+        ? "Resumed your in-progress Werewolf match."
+        : "已为你回到进行中的狼人杀对局。";
   }
 }
 

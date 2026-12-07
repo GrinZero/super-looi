@@ -423,6 +423,20 @@ const EVAL_CASES: readonly EvalCase[] = [
     expectedTools: ["werewolf_open_lobby"],
   },
   {
+    id: "werewolf-zh-dark-eyes-direct",
+    lang: "zh",
+    category: "werewolf",
+    prompt: "天黑请闭眼",
+    expectedTools: ["werewolf_open_lobby"],
+  },
+  {
+    id: "werewolf-zh-dark-eyes-preset",
+    lang: "zh",
+    category: "werewolf",
+    prompt: "天黑请闭眼，开九人标准局",
+    expectedTools: ["werewolf_open_lobby"],
+  },
+  {
     id: "werewolf-en-host",
     lang: "en",
     category: "werewolf",

@@ -33,6 +33,7 @@ import { normalizeWerewolfLocale } from "../i18n.js";
 import {
   msgAllDealtCloseEyes,
   msgEndgameMvpPrompt,
+  msgLobbyGreeting,
   msgNightRoleClose,
   msgResumableSubtitle,
   msgRuntimeText,
@@ -100,6 +101,13 @@ interface TerminalMatch {
 
 function isMatchActivePhase(phase: WerewolfPhase): boolean {
   return phase !== "idle" && phase !== "lobby" && phase !== "game_over";
+}
+
+const DIRECT_LOBBY_TRIGGER_RE =
+  /^(?:(?:hey[\s,，]+)?(?:looi|洛伊|露伊|法官)[\s,，:：]+)?天黑[\s,，、~～-]*请闭眼(?:吧|啦|呀|啊)?[.!?。！？~～]*$/iu;
+
+function isDirectLobbyTriggerPhrase(text: string): boolean {
+  return DIRECT_LOBBY_TRIGGER_RE.test(text.trim());
 }
 
 function shouldRunSpeakerClock(
@@ -441,7 +449,7 @@ export class WerewolfJudgePluginRuntime
       void this.enqueueOperation(() => this.handleForegroundChanged(active));
     }, this.ctx.scope);
 
-    // 4. Register daytime voice tools and consume the start phrase during the countdown.
+    // 4. Register daytime voice tools and consume start/direct-lobby phrases.
     this.ctx.ai?.useContribution(
       {
         voiceTools: this.buildVoiceTools(),
@@ -451,16 +459,19 @@ export class WerewolfJudgePluginRuntime
     this.ctx.ai?.interceptUserTurn(async ({ channel, text }) => {
       const countdown = this.firstNightCountdown;
       if (
-        !countdown ||
-        channel !== "voice" ||
-        !/^(?:(?:looi|洛伊)[\s,，]+)?(?:开始游戏|(?:start|begin)(?:\s+the)?\s+game)[.!?。！？]*$/iu.test(
+        countdown &&
+        channel === "voice" &&
+        /^(?:(?:looi|洛伊)[\s,，]+)?(?:开始游戏|(?:start|begin)(?:\s+the)?\s+game)[.!?。！？]*$/iu.test(
           text.trim(),
         )
       ) {
-        return;
+        await this.finishFirstNightCountdown(countdown.timer);
+        return { decision: "handled" };
       }
-      await this.finishFirstNightCountdown(countdown.timer);
-      return { decision: "handled" };
+      if (isDirectLobbyTriggerPhrase(text)) {
+        return this.handleDirectLobbyTrigger();
+      }
+      return;
     }, this.ctx.scope);
 
     // 5. Restore cold-boot match checkpoint non-intrusively into hostPaused state
@@ -582,6 +593,48 @@ export class WerewolfJudgePluginRuntime
   // ===========================================================================
   // Command Dispatch
   // ===========================================================================
+
+  private async handleDirectLobbyTrigger(): Promise<
+    | {
+        readonly decision: "handled";
+        readonly spokenReply?: string;
+        readonly answer: string;
+      }
+    | undefined
+  > {
+    if (isMatchActivePhase(this.engine.getPhase()) && !this.hostPaused) {
+      return undefined;
+    }
+    const result = await this.enqueueOperation(async () => {
+      const currentPhase = this.engine.getPhase();
+      if (isMatchActivePhase(currentPhase) && !this.hostPaused) {
+        return undefined;
+      }
+      this.ctx.setLastError(undefined);
+      try {
+        if (currentPhase === "lobby") {
+          await this.dispatchCommand({ type: "resume_stage" });
+          return { reply: msgLobbyGreeting(this.locale, this.ctx.getState().rules.playerCount) };
+        }
+        if (isMatchActivePhase(currentPhase)) {
+          await this.dispatchCommand({ type: "resume_stage" });
+          return { reply: msgRuntimeText(this.locale, "resumed_active_match") };
+        }
+        await this.openLobbyFlow(undefined, { announce: false });
+        return { reply: msgLobbyGreeting(this.locale, this.ctx.getState().rules.playerCount) };
+      } catch (error) {
+        const failure = toPluginFailure(error, "voice:werewolf_direct_lobby");
+        this.ctx.setLastError(failure);
+        return rethrowWithStage(error, failure.stage);
+      }
+    });
+    if (!result) return undefined;
+    return {
+      decision: "handled",
+      spokenReply: this.speechCoordinator.isMutedByHost() ? undefined : result.reply,
+      answer: result.reply,
+    };
+  }
 
   private async openLobbyFlow(
     presetId?: WerewolfPresetId,
@@ -1972,7 +2025,7 @@ export class WerewolfJudgePluginRuntime
     }> = {
       name: "werewolf_open_lobby",
       description:
-        "Open the offline Werewolf party game setup lobby on LOOI's stage (supports 6p_joy, 9p_standard, 12p_guard, 12p_idiot). Resumes an in-progress match instead of overwriting it.",
+        'Immediately open the offline Werewolf party game setup lobby on LOOI\'s stage (supports 6p_joy, 9p_standard, 12p_guard, 12p_idiot). When the user says "天黑请闭眼" or asks to open/play Werewolf, call this tool directly right away using saved defaults without asking for confirmation or clarifying player count, preset, or mode first. Resumes an in-progress match instead of overwriting it.',
       parametersJsonSchema: {
         type: "object",
         properties: {

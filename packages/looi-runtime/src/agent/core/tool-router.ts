@@ -46,7 +46,7 @@ const AMBIGUOUS_GUARD_RE =
   /(?:\b(?:follow up|same session|that thing|that update|let (?:them|the team|everyone) know|delegate\s+(?:analysis|this|that|it|the task)|from yesterday)\b|刚才说的|那个事|处理一下那个|弄一下那个|看看怎么回事|同步给大家)/i;
 
 const ACTION_OR_TASK_CUE_RE =
-  /(?:[\/~.]\S+|\.(?:ts|tsx|js|jsx|py|md|json|yaml|yml|sh)\b|\b(?:pr|mr|ci|api|http|git|gh|glab|bash|shell|cli|run|exec|check|search|find|list|read|write|edit|create|update|delete|remove|cancel|open|close|turn|dim|set|send|reply|book|schedule|remind|remember|forget|inspect|fix|refactor|test|build|deploy|analyze|delegate)\b|打开|关闭|关掉|开启|调亮|调暗|亮度|色温|查询|查看|查一下|检查|搜索|搜一下|提醒|定时|勿扰|别出声|飞书|邮件|邮箱|日历|会议|日程|预约|记住|忘掉|重构|修改|编辑|写入|创建|运行|执行|测试|删除|取消|停止|抬头|低头|前进|后退|左转|右转|补光灯|电量|狼人杀)/i;
+  /(?:[\/~.]\S+|\.(?:ts|tsx|js|jsx|py|md|json|yaml|yml|sh)\b|\b(?:pr|mr|ci|api|http|git|gh|glab|bash|shell|cli|run|exec|check|search|find|list|read|write|edit|create|update|delete|remove|cancel|open|close|turn|dim|set|send|reply|book|schedule|remind|remember|forget|inspect|fix|refactor|test|build|deploy|analyze|delegate)\b|打开|关闭|关掉|开启|调亮|调暗|亮度|色温|查询|查看|查一下|检查|搜索|搜一下|提醒|定时|勿扰|别出声|飞书|邮件|邮箱|日历|会议|日程|预约|记住|忘掉|重构|修改|编辑|写入|创建|运行|执行|测试|删除|取消|停止|抬头|低头|前进|后退|左转|右转|补光灯|电量|狼人杀|天黑[\s,，、~～-]*请闭眼)/i;
 
 const CHITCHAT_CLAUSE_RE =
   /^(?:你好(?:呀|啊|吗)?|嗨|哈喽|早(?:上好|安)|下午好|晚上好|晚安|在吗|在不在|谢谢(?:你)?(?:啦|啊|呀|了)?|多谢|辛苦了|不客气|拜拜|再见|(?:给我)?讲个?(?:冷)?笑话(?:吧|呀)?|(?:陪我)?聊聊天|今天(?:过得怎么样|心情不错|阳光真好)|(?:hi|hey|hello)(?:\s+there)?|good\s+(?:morning|afternoon|evening|night)|how\s+are\s+you(?:\s+doing)?(?:\s+today)?|what'?s\s+up|thanks?(?:\s+you)?|bye|goodbye|tell\s+me\s+(?:a\s+)?(?:funny\s+)?(?:joke|story)|who\s+are\s+you|what\s+is\s+your\s+name)$/;
@@ -185,10 +185,10 @@ const DOMAIN_RULES: readonly DomainRule[] = [
   { id: "sessions", pattern: /(?:历史会话|之前的对话|上次.*聊|past\s+conversation|previous\s+session|search\s+sessions)/i, selectTools: fixed(["sessions"]) },
   {
     id: "werewolf",
-    pattern: /(?:狼人杀|werewolf)/i,
+    pattern: /(?:狼人杀|werewolf|天黑[\s,，、~～-]*请闭眼)/i,
     selectTools: (prompt, available) => {
       const out: string[] = [];
-      if (/(?:打开|开局|大厅|lobby|open)/i.test(prompt)) out.push("werewolf_open_lobby");
+      if (/(?:打开|开局|大厅|lobby|open|天黑[\s,，、~～-]*请闭眼)/i.test(prompt)) out.push("werewolf_open_lobby");
       if (/(?:发言|公投|投票|暂停|speaker|voting|host|pause)/i.test(prompt)) out.push("werewolf_host_control");
       return pick(available, out.length ? out : ["werewolf_open_lobby", "werewolf_host_control"]);
     },
