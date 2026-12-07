@@ -74,6 +74,7 @@ pub(super) fn test_audio(shared: SharedAudio, capture: bool) -> VoiceAudio {
         node_compat_files_dir: PathBuf::new(),
         wake_generation: 0,
         wake_doa_enabled: true,
+        device_wake_doa_enabled: true,
         cascaded: CascadedSettings::default(),
         sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
         system_tts: platform::SystemTts::new(active_shared),

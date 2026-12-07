@@ -254,6 +254,11 @@ impl Audio {
             }
             let aec = audio.aec.clone();
             let shared = audio.shared.clone();
+            let wake_ring = audio
+                .shared
+                .lock()
+                .map(|s| s.wake_ring.clone())
+                .unwrap_or_default();
             let running = audio.running.clone();
             let ch_usize = in_channels.max(1) as usize;
             let frames_per_read = ((in_rate.max(8_000) / 50) as usize).max(160);
@@ -292,6 +297,7 @@ impl Audio {
                             &mut resampler,
                             aec.as_deref(),
                             &shared,
+                            &wake_ring,
                             &mut downmixed,
                             &mut clean,
                             &mut bytes,

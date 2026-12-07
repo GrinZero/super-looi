@@ -40,7 +40,7 @@
     "test:openai-setup": "node --import tsx --test tests/openai-setup.node.ts",
     "test:voice-runtime": "node --import tsx --test tests/voice-failure.node.ts tests/voice-sdk.node.ts tests/voice-jarvis-experience.node.ts && node --import tsx -e 'Promise.all([import(\"./tests/voice-runtime-cases.ts\"), import(\"./tests/voice-wake-cases.ts\"), import(\"./tests/voice-openai-cases.ts\"), import(\"./tests/voice-async-task-cases.ts\"), import(\"./tests/body-runtime-cases.ts\")]).then(async ([voice, wake, openai, asyncTask, body]) => { await voice.verifyVoiceRuntime(); await wake.verifyWakeRuntime(); await openai.verifyOpenAiVoiceRuntime(); await openai.verifyVoiceTraceFinalization(); await asyncTask.verifyAsyncVoiceTasks(); await body.verifyBodyRuntime(); })'",
     "test:voice-cascaded": "node --import tsx --test tests/voice-cascaded-core.node.ts tests/voice-cascaded.node.ts tests/voice-cascaded-llm-barge.node.ts tests/voice-cascaded-opt-audio.node.ts",
-    "test:wake-orientation": "node --import tsx --test tests/wake-orientation.node.ts",
+    "test:wake-orientation": "node --import tsx --test tests/wake-orientation.node.ts tests/wake-orientation-regressions.node.ts tests/wake-orientation-p1-regressions.node.ts",
     "test:ios": "pnpm build:probe && node --import tsx scripts/nsh.ts probe-ios",
     "test:android": "pnpm build:probe && node --import tsx scripts/nsh.ts probe-android",
     "dev:ios": "node --import tsx scripts/nsh.ts dev --target ios",

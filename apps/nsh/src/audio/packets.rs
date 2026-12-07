@@ -58,8 +58,10 @@ pub struct VoiceAudioStatus {
     pub wake_focus: String,
     pub capture_mode: String,
     pub wake_word: String,
+    pub wake_seq: u32,
     pub kws_ready: bool,
     pub wake_doa: Option<WakeDoaSnapshot>,
+    pub wake_doa_seq: u32,
 }
 
 #[derive(Clone, Default, JsObject)]

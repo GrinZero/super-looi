@@ -1,6 +1,7 @@
 //! Android DoA geometry metadata lookup and stereo-to-16kHz capture processing helper.
 use super::super::aec::{AecEngine, AntiAliasedResampler};
 use super::super::doa::{DEFAULT_LANDSCAPE_BASELINE_M, MicArrayGeometry};
+use super::super::wake_ring::SharedWakeRing;
 use super::super::{SharedAudio, pcm};
 use crate::android_jni::{self, CachedClass};
 use jni::objects::JString;
@@ -76,6 +77,7 @@ pub fn process_captured_chunk(
     resampler: &mut AntiAliasedResampler,
     aec: Option<&AecEngine>,
     shared: &SharedAudio,
+    wake_ring: &SharedWakeRing,
     downmixed: &mut Vec<i16>,
     clean: &mut Vec<i16>,
     bytes: &mut Vec<u8>,
@@ -108,10 +110,10 @@ pub fn process_captured_chunk(
     for sample in samples {
         bytes.extend_from_slice(&sample.to_le_bytes());
     }
+    if channels >= 2 {
+        wake_ring.push_if_enabled(raw_interleaved, channels);
+    }
     if let Ok(mut state) = shared.lock() {
-        if channels >= 2 {
-            state.push_stereo_interleaved(raw_interleaved, channels);
-        }
         state.captured(bytes);
     }
     Ok(())

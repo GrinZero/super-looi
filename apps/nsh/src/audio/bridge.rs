@@ -27,6 +27,7 @@ impl VoiceAudio {
             node_compat_files_dir: node_compat_files_dir.clone(),
             wake_generation: 0,
             wake_doa_enabled: true,
+            device_wake_doa_enabled: true,
             cascaded: CascadedSettings::default(),
             sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
             system_tts: platform::SystemTts::new(active_shared),
@@ -42,14 +43,12 @@ impl VoiceAudio {
 
     /// Enable or disable stereo ring-buffer DoA estimation during wake standby.
     pub fn set_wake_doa_enabled(&mut self, enabled: bool) {
-        self.wake_doa_enabled = enabled;
-        if let Ok(mut buffers) = self.shared.lock() {
-            buffers.wake_doa_enabled = enabled;
-            if !enabled {
-                buffers.wake_ring.clear();
-                buffers.detected_wake_doa = None;
-            }
-        }
+        self.apply_wake_doa_enabled(enabled);
+    }
+
+    /// Consume the async DoA snapshot associated with `wake_seq`, if ready.
+    pub fn take_wake_doa(&mut self, wake_seq: u32) -> Option<WakeDoaSnapshot> {
+        self.take_wake_doa_inner(wake_seq)
     }
 
     /// Request microphone permission explicitly; poll status for the result.
@@ -171,7 +170,10 @@ impl VoiceAudio {
             } else {
                 audio.start(true)?;
             }
-            audio.kws_worker = Some(KwsWorker::with_spotter(audio.shared.clone(), spotter)?);
+            audio.kws_worker = Some(KwsWorker::with_spotter(
+                audio.active_shared.clone(),
+                spotter,
+            )?);
             audio
                 .shared
                 .lock()
@@ -191,6 +193,11 @@ impl VoiceAudio {
         };
         if self.native.is_none() || !self.capture {
             self.start(true)?;
+        } else if next == CaptureMode::KwsStandby
+            && self.aec_mode != aec::AecMode::System
+            && self.device_wake_doa_enabled != self.wake_doa_enabled
+        {
+            self.restart_standby_device()?;
         }
         // Clear stale queued events before spawning GateWorker so early gate_degraded events are preserved.
         {
@@ -199,7 +206,7 @@ impl VoiceAudio {
         }
         if next == CaptureMode::KwsStandby && self.kws_worker.is_none() {
             self.kws_worker = Some(KwsWorker::start(
-                self.shared.clone(),
+                self.active_shared.clone(),
                 self.kws_directory.clone(),
             )?);
         }
@@ -435,6 +442,7 @@ impl VoiceAudio {
             if state.mode == CaptureMode::KwsStandby {
                 state.kws_queue.clear();
                 state.kws_epoch = state.kws_epoch.wrapping_add(1);
+                state.sync_wake_ring_flags();
             }
         }
         self.enqueue_cue(pcm, 24000)

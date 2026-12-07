@@ -1,10 +1,10 @@
 import type { LangfuseTracer } from "@super-looi/runtime/telemetry";
-import type { MotionBroker, NativeDeviceMotionSample } from "../device-motion.js";
-import type { MotorizedBaseController, PivotLease } from "./base-controller.js";
+import type { MotionBroker } from "../device-motion.js";
+import type { MotorizedBaseController } from "./base-controller.js";
+import { executeTurnSession } from "./turn-session.js";
 import {
   WAKE_TURN_DEFAULTS,
   clampNumber,
-  extractFailureFields,
   round1,
   type WakeDetectedEvent,
   type WakeDoaTelemetry,
@@ -13,8 +13,6 @@ import {
 } from "./types.js";
 
 export { WAKE_TURN_DEFAULTS, type WakeDetectedEvent, type WakeDoaTelemetry, type WakeOrientationOutcome, type WakeTurnConfig };
-
-const clamp = clampNumber;
 
 /**
  * Coordinates asynchronous, IMU-closed-loop LOOI base orientation on wake-word detection.
@@ -26,7 +24,12 @@ export class WakeOrientationCoordinator {
   private enabled = true;
   private closed = false;
   private cooldownUntilMs = 0;
+  private wakeEnqueueSeq = 0;
+  private externalPreemptSeq = 0;
+  private turnGeneration = 0;
+  private activeAbortController: AbortController | null = null;
   private activeAbort: ((code: string, reason: string) => Promise<void>) | null = null;
+  private activeCancelReason = "";
   private activeTurnPromise: Promise<WakeOrientationOutcome> | null = null;
   private lastOutcome: WakeOrientationOutcome | null = null;
 
@@ -47,7 +50,11 @@ export class WakeOrientationCoordinator {
   setEnabled(enabled: boolean): void {
     this.enabled = Boolean(enabled);
     if (!this.enabled) {
-      void this.preempt("wake_auto_turn_disabled");
+      this.externalPreemptSeq += 1;
+      this.turnGeneration += 1;
+      this.activeCancelReason = "wake_auto_turn_disabled";
+      this.activeAbortController?.abort();
+      void this.preemptInternal("wake_auto_turn_disabled");
     }
   }
 
@@ -56,7 +63,7 @@ export class WakeOrientationCoordinator {
   }
 
   isTurning(): boolean {
-    return this.activeAbort !== null;
+    return this.activeTurnPromise !== null;
   }
 
   lastResult(): WakeOrientationOutcome | null {
@@ -71,6 +78,14 @@ export class WakeOrientationCoordinator {
 
   /** Immediately halts any active wake turn (<100ms) on touch, voice stop, or stage preemption. */
   async preempt(reason = "user_preempt"): Promise<void> {
+    this.externalPreemptSeq += 1;
+    await this.preemptInternal(reason);
+  }
+
+  private async preemptInternal(reason: string): Promise<void> {
+    this.turnGeneration += 1;
+    this.activeCancelReason = reason;
+    this.activeAbortController?.abort();
     const abort = this.activeAbort;
     if (abort) {
       await abort("ERR_TURN_PREEMPTED", reason);
@@ -81,7 +96,11 @@ export class WakeOrientationCoordinator {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    void this.preempt("coordinator_closed");
+    this.externalPreemptSeq += 1;
+    this.turnGeneration += 1;
+    this.activeCancelReason = "coordinator_closed";
+    this.activeAbortController?.abort();
+    void this.preemptInternal("coordinator_closed");
   }
 
   async handleWakeAsync(event: WakeDetectedEvent): Promise<WakeOrientationOutcome> {
@@ -91,8 +110,9 @@ export class WakeOrientationCoordinator {
     const recordAndReturn = (outcome: WakeOrientationOutcome): WakeOrientationOutcome => {
       this.lastOutcome = outcome;
       const doa = event.wakeDoa;
+      const hasCleanupErr = Boolean(outcome.stopError || outcome.releaseError);
       span?.end({
-        ...(outcome.status === "failed" ? { "langfuse.observation.level": "WARNING" } : {}),
+        ...(outcome.status === "failed" || hasCleanupErr ? { "langfuse.observation.level": "WARNING" } : {}),
         "langfuse.observation.status_message": outcome.reason,
         "langfuse.observation.metadata.status": outcome.status,
         "langfuse.observation.metadata.stage": outcome.stage,
@@ -101,6 +121,23 @@ export class WakeOrientationCoordinator {
         "langfuse.observation.metadata.requestedYawDeg": outcome.requestedYawDeg,
         "langfuse.observation.metadata.actualYawDeg": outcome.actualYawDeg,
         "langfuse.observation.metadata.turnDurationMs": outcome.turnDurationMs,
+        ...(outcome.wakeToFirstMotorMs !== undefined
+          ? { "langfuse.observation.metadata.wakeToFirstMotorMs": outcome.wakeToFirstMotorMs }
+          : {}),
+        ...(outcome.stopError
+          ? {
+              "langfuse.observation.metadata.stopErrorStage": outcome.stopError.stage,
+              "langfuse.observation.metadata.stopErrorCode": outcome.stopError.code,
+              "langfuse.observation.metadata.stopErrorReason": outcome.stopError.reason,
+            }
+          : {}),
+        ...(outcome.releaseError
+          ? {
+              "langfuse.observation.metadata.releaseErrorStage": outcome.releaseError.stage,
+              "langfuse.observation.metadata.releaseErrorCode": outcome.releaseError.code,
+              "langfuse.observation.metadata.releaseErrorReason": outcome.releaseError.reason,
+            }
+          : {}),
         ...(doa
           ? {
               "langfuse.observation.metadata.doaStatus": doa.status,
@@ -120,126 +157,119 @@ export class WakeOrientationCoordinator {
       return outcome;
     };
 
-    if (this.closed) {
-      return recordAndReturn({
+    const skip = (stage: string, code: string, reason: string, requestedYawDeg = 0) =>
+      recordAndReturn({
         status: "skipped",
-        stage: "wake_orient.state",
-        code: "ERR_COORDINATOR_CLOSED",
-        reason: "WakeOrientationCoordinator is closed",
+        stage,
+        code,
+        reason,
         wakeWord: event.wakeWord,
-        requestedYawDeg: 0,
+        requestedYawDeg,
         actualYawDeg: 0,
         turnDurationMs: 0,
       });
-    }
-    if (!this.enabled) {
-      return recordAndReturn({
-        status: "skipped",
-        stage: "wake_orient.config",
-        code: "SKIP_DISABLED",
-        reason: "Wake auto-turn is disabled",
-        wakeWord: event.wakeWord,
-        requestedYawDeg: 0,
-        actualYawDeg: 0,
-        turnDurationMs: 0,
-      });
-    }
+
+    if (this.closed) return skip("wake_orient.state", "ERR_COORDINATOR_CLOSED", "WakeOrientationCoordinator is closed");
+    if (!this.enabled) return skip("wake_orient.config", "SKIP_DISABLED", "Wake auto-turn is disabled");
     if (this.now() < this.cooldownUntilMs) {
+      return skip("wake_orient.cooldown", "SKIP_COOLDOWN", "Post-turn motor cooldown active");
+    }
+
+    const myWakeSeq = ++this.wakeEnqueueSeq;
+    const myPreemptSeq = this.externalPreemptSeq;
+    if (this.activeTurnPromise || this.activeAbort) {
+      await this.preemptInternal("secondary_wake_preempt");
+    }
+    if (this.closed) return skip("wake_orient.state", "ERR_COORDINATOR_CLOSED", "WakeOrientationCoordinator is closed");
+    if (!this.enabled) return skip("wake_orient.config", "SKIP_DISABLED", "Wake auto-turn is disabled");
+    if (myWakeSeq !== this.wakeEnqueueSeq || myPreemptSeq !== this.externalPreemptSeq) {
       return recordAndReturn({
-        status: "skipped",
-        stage: "wake_orient.cooldown",
-        code: "SKIP_COOLDOWN",
-        reason: "Post-turn motor cooldown active",
+        status: "preempted",
+        stage: "wake_orient.preempt",
+        code: "ERR_TURN_PREEMPTED",
+        reason: this.activeCancelReason || "Superseded by newer wake or preemption",
         wakeWord: event.wakeWord,
         requestedYawDeg: 0,
         actualYawDeg: 0,
         turnDurationMs: 0,
       });
-    }
-    if (this.activeAbort) {
-      await this.preempt("secondary_wake_preempt");
     }
 
     const doa = event.wakeDoa;
     if (!doa || doa.status !== "valid") {
-      return recordAndReturn({
-        status: "skipped",
-        stage: "wake_orient.doa",
-        code: doa?.degradeCode || "ERR_DOA_UNAVAILABLE",
-        reason: doa?.degradeReason || "No valid stereo DoA estimate for this wake",
-        wakeWord: event.wakeWord,
-        requestedYawDeg: 0,
-        actualYawDeg: 0,
-        turnDurationMs: 0,
-      });
+      return skip(
+        "wake_orient.doa",
+        doa?.degradeCode || "ERR_DOA_UNAVAILABLE",
+        doa?.degradeReason || "No valid stereo DoA estimate for this wake",
+      );
     }
 
-    const targetDeg = round1(clamp(doa.azimuthDeg, -this.cfg.maxAngleDeg, this.cfg.maxAngleDeg));
+    const targetDeg = round1(clampNumber(doa.azimuthDeg, -this.cfg.maxAngleDeg, this.cfg.maxAngleDeg));
     if (Math.abs(targetDeg) < this.cfg.deadzoneDeg) {
-      return recordAndReturn({
-        status: "skipped",
-        stage: "wake_orient.deadzone",
-        code: "SKIP_IN_DEADZONE",
-        reason: `Estimated azimuth ${targetDeg}° is within ${this.cfg.deadzoneDeg}° deadzone`,
-        wakeWord: event.wakeWord,
-        requestedYawDeg: targetDeg,
-        actualYawDeg: 0,
-        turnDurationMs: 0,
-      });
+      return skip(
+        "wake_orient.deadzone",
+        "SKIP_IN_DEADZONE",
+        `Estimated azimuth ${targetDeg}° is within ${this.cfg.deadzoneDeg}° deadzone`,
+        targetDeg,
+      );
     }
 
     const caps = this.options.base.capabilities();
-    if (!caps.canPivot) {
+    if (!caps.canPivot) return skip("wake_orient.base", "ERR_BASE_DISABLED", "Motorized base mode is disabled", targetDeg);
+    if (!caps.isConnected) return skip("wake_orient.base", "ERR_BASE_NOT_CONNECTED", "LOOI base is not connected", targetDeg);
+    if (!caps.isDocked) return skip("wake_orient.base", "ERR_BASE_NOT_DOCKED", "Phone is not docked on LOOI base", targetDeg);
+    if (caps.cliffTriggered) {
       return recordAndReturn({
-        status: "skipped",
-        stage: "wake_orient.base",
-        code: "ERR_BASE_DISABLED",
-        reason: "Motorized base mode is disabled",
+        status: "failed",
+        stage: "wake_orient.hazard",
+        code: "ERR_CLIFF_TRIGGERED",
+        reason: "Cliff sensor already triggered",
         wakeWord: event.wakeWord,
         requestedYawDeg: targetDeg,
         actualYawDeg: 0,
         turnDurationMs: 0,
       });
     }
-    if (!caps.isConnected) {
-      return recordAndReturn({
-        status: "skipped",
-        stage: "wake_orient.base",
-        code: "ERR_BASE_NOT_CONNECTED",
-        reason: "LOOI base is not connected",
-        wakeWord: event.wakeWord,
-        requestedYawDeg: targetDeg,
-        actualYawDeg: 0,
-        turnDurationMs: 0,
-      });
-    }
-    if (!caps.isDocked) {
-      return recordAndReturn({
-        status: "skipped",
-        stage: "wake_orient.base",
-        code: "ERR_BASE_NOT_DOCKED",
-        reason: "Phone is not docked on LOOI base",
-        wakeWord: event.wakeWord,
-        requestedYawDeg: targetDeg,
-        actualYawDeg: 0,
-        turnDurationMs: 0,
-      });
-    }
-
     if (this.options.motion.availability() !== "available") {
-      return recordAndReturn({
-        status: "skipped",
-        stage: "wake_orient.imu",
-        code: "ERR_IMU_UNAVAILABLE",
-        reason: "6-axis IMU unavailable; blind turn prohibited",
-        wakeWord: event.wakeWord,
-        requestedYawDeg: targetDeg,
-        actualYawDeg: 0,
-        turnDurationMs: 0,
-      });
+      return skip("wake_orient.imu", "ERR_IMU_UNAVAILABLE", "6-axis IMU unavailable; blind turn prohibited", targetDeg);
     }
 
-    const run = this.executeClosedLoopTurn(event.wakeWord, targetDeg);
+    const turnGen = ++this.turnGeneration;
+    const ac = new AbortController();
+    this.activeAbortController = ac;
+    this.activeCancelReason = "";
+
+    const run = executeTurnSession({
+      base: this.options.base,
+      motion: this.options.motion,
+      cfg: this.cfg,
+      now: this.now,
+      wakeWord: event.wakeWord,
+      targetDeg,
+      detectedAtMs: event.detectedAtMs,
+      signal: ac.signal,
+      isCancelled: () => {
+        if (this.closed) return { cancelled: true, code: "ERR_TURN_PREEMPTED", reason: "coordinator_closed" };
+        if (!this.enabled) return { cancelled: true, code: "ERR_TURN_PREEMPTED", reason: "wake_auto_turn_disabled" };
+        if (ac.signal.aborted || this.turnGeneration !== turnGen) {
+          return {
+            cancelled: true,
+            code: "ERR_TURN_PREEMPTED",
+            reason: this.activeCancelReason || "user_preempt",
+          };
+        }
+        return { cancelled: false, code: "", reason: "" };
+      },
+      registerAbort: (handler) => {
+        this.activeAbort = handler;
+      },
+      onTurnFinished: (durationMs) => {
+        if (durationMs > 0) {
+          this.cooldownUntilMs = this.now() + this.cfg.postTurnCooldownMs;
+        }
+      },
+    });
+
     this.activeTurnPromise = run;
     try {
       const outcome = await run;
@@ -247,244 +277,9 @@ export class WakeOrientationCoordinator {
     } finally {
       if (this.activeTurnPromise === run) {
         this.activeTurnPromise = null;
+        this.activeAbort = null;
+        this.activeAbortController = null;
       }
     }
-  }
-
-  private async executeClosedLoopTurn(
-    wakeWord: string,
-    targetDeg: number,
-  ): Promise<WakeOrientationOutcome> {
-    let lease: PivotLease | null = null;
-    try {
-      lease = await this.options.base.acquirePivotLease();
-    } catch (err) {
-      const f = extractFailureFields(err, "wake_orient.lease", "ERR_LEASE_REJECTED");
-      return {
-        status: f.code.includes("PREEMPTED") ? "preempted" : "skipped",
-        stage: f.stage,
-        code: f.code,
-        reason: f.reason,
-        wakeWord,
-        requestedYawDeg: targetDeg,
-        actualYawDeg: 0,
-        turnDurationMs: 0,
-      };
-    }
-
-    const dirSign = (targetDeg >= 0 ? 1 : -1) * this.cfg.directionPolarity;
-    const absTarget = Math.abs(targetDeg);
-    const stopTargetAbs = Math.max(this.cfg.stopToleranceDeg, absTarget - this.cfg.brakeMarginDeg);
-
-    let startHeading: number | null = null;
-    let startPitch: number | null = null;
-    let startRoll: number | null = null;
-    let latestHeading: number | null = null;
-    let imuSub: { close(): void } | null = null;
-    let unsubPreempt: (() => void) | undefined;
-    let unsubHazard: (() => void) | undefined;
-    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
-    let settled = false;
-    let turnStartedAt = 0;
-    let driveStartedAt = 0;
-    let lastCommandTurn = 0;
-    let lastCommandAt = 0;
-
-    return await new Promise<WakeOrientationOutcome>((resolve) => {
-      const finish = async (
-        status: WakeOrientationOutcome["status"],
-        stage: string,
-        code: string,
-        reason: string,
-      ) => {
-        if (settled) return;
-        settled = true;
-        if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
-        this.activeAbort = null;
-        unsubPreempt?.();
-        unsubHazard?.();
-        imuSub?.close();
-        try {
-          await lease?.stop();
-        } catch {}
-        try {
-          await lease?.release();
-        } catch {}
-        const turnDurationMs = turnStartedAt > 0 ? Math.max(0, this.now() - turnStartedAt) : 0;
-        const actualYawDeg =
-          startHeading !== null && latestHeading !== null
-            ? round1(latestHeading - startHeading)
-            : 0;
-        if (turnDurationMs > 0) {
-          this.cooldownUntilMs = this.now() + this.cfg.postTurnCooldownMs;
-        }
-        resolve({
-          status,
-          stage,
-          code,
-          reason,
-          wakeWord,
-          requestedYawDeg: targetDeg,
-          actualYawDeg,
-          turnDurationMs,
-        });
-      };
-
-      this.activeAbort = (code, reason) =>
-        finish("preempted", "wake_orient.preempt", code, reason);
-
-      unsubPreempt = lease!.onPreempted((preemptReason) => {
-        void finish(
-          "preempted",
-          "wake_orient.preempt",
-          "ERR_TURN_PREEMPTED",
-          `Preempted by ${preemptReason}`,
-        );
-      });
-      unsubHazard = lease!.onHazard((hazard) => {
-        void finish("failed", "wake_orient.hazard", hazard.code, hazard.reason);
-      });
-
-      const onSample = (sample: NativeDeviceMotionSample) => {
-        if (settled) return;
-        if (startHeading === null) {
-          startHeading = sample.headingDeg;
-          startPitch = sample.pitchDeg;
-          startRoll = sample.rollDeg;
-        }
-        latestHeading = sample.headingDeg;
-
-        if (
-          startPitch !== null &&
-          Math.abs(sample.pitchDeg - startPitch) > this.cfg.maxPitchDeltaDeg
-        ) {
-          void finish(
-            "failed",
-            "wake_orient.tilt",
-            "ERR_USER_HANDLED",
-            "Pitch delta exceeded safety threshold",
-          );
-          return;
-        }
-        if (
-          startRoll !== null &&
-          Math.abs(sample.rollDeg - startRoll) > this.cfg.maxRollDeltaDeg
-        ) {
-          void finish(
-            "failed",
-            "wake_orient.tilt",
-            "ERR_USER_HANDLED",
-            "Roll delta exceeded safety threshold",
-          );
-          return;
-        }
-        if (turnStartedAt === 0) return;
-
-        const signedMoved = (sample.headingDeg - startHeading) * this.cfg.directionPolarity;
-        const movedTowardTarget = signedMoved * (targetDeg >= 0 ? 1 : -1);
-        const movedAbs = Math.abs(sample.headingDeg - startHeading);
-        const elapsed = this.now() - turnStartedAt;
-        const driveElapsed = driveStartedAt > 0 ? this.now() - driveStartedAt : 0;
-
-        if (movedTowardTarget >= stopTargetAbs || movedAbs >= absTarget) {
-          void finish(
-            "turned",
-            "wake_orient.done",
-            "OK",
-            `Turned ${round1(movedAbs)} deg toward ${targetDeg} deg`,
-          );
-          return;
-        }
-        if (driveStartedAt > 0 && driveElapsed >= this.cfg.stallDetectMs && movedAbs < this.cfg.stallMinYawDeg) {
-          void finish(
-            "failed",
-            "wake_orient.stall",
-            "ERR_BASE_STALLED",
-            `Moved ${round1(movedAbs)} deg in ${driveElapsed} ms (< ${this.cfg.stallMinYawDeg} deg)`,
-          );
-          return;
-        }
-
-        const remainingAbs = Math.max(0, absTarget - movedTowardTarget);
-        const propSpeed = clamp(
-          this.cfg.kp * remainingAbs,
-          this.cfg.turnSpeedMin,
-          this.cfg.turnSpeedMax,
-        );
-        const rampRatio =
-          this.cfg.softRampMs > 0 ? clamp(elapsed / this.cfg.softRampMs, 0.25, 1.0) : 1.0;
-        const rampedMag = Math.round(
-          this.cfg.turnSpeedMin + (propSpeed - this.cfg.turnSpeedMin) * rampRatio,
-        );
-        const nextCmd = dirSign * rampedMag;
-        if (
-          Math.abs(nextCmd - lastCommandTurn) >= 3 ||
-          this.now() - lastCommandAt >= 90
-        ) {
-          lastCommandTurn = nextCmd;
-          lastCommandAt = this.now();
-          void lease!.setTurn(nextCmd).catch((err) => {
-            const f = extractFailureFields(err, "wake_orient.drive", "ERR_BASE_WRITE_FAILED");
-            const isPreempt = f.code.includes("PREEMPTED");
-            void finish(
-              isPreempt ? "preempted" : "failed",
-              isPreempt ? "wake_orient.preempt" : f.stage,
-              isPreempt ? "ERR_TURN_PREEMPTED" : f.code,
-              f.reason,
-            );
-          });
-        }
-      };
-
-      void (async () => {
-        try {
-          imuSub = await this.options.motion.subscribeHeading({ rateHz: 50 }, onSample);
-          const waitStart = this.now();
-          while (
-            startHeading === null &&
-            !settled &&
-            this.now() - waitStart < this.cfg.imuWaitTimeoutMs
-          ) {
-            await new Promise((r) => setTimeout(r, 15));
-          }
-          if (settled) return;
-          if (startHeading === null) {
-            await finish(
-              "failed",
-              "wake_orient.imu",
-              "ERR_IMU_TIMEOUT",
-              "Timed out waiting for initial IMU heading sample",
-            );
-            return;
-          }
-          turnStartedAt = this.now();
-          timeoutTimer = setTimeout(() => {
-            void finish(
-              "failed",
-              "wake_orient.timeout",
-              "ERR_TURN_TIMEOUT",
-              `Turn exceeded ${this.cfg.maxTurnDurationMs} ms safety limit`,
-            );
-          }, this.cfg.maxTurnDurationMs);
-
-          const initialCmd = dirSign * this.cfg.turnSpeedMin;
-          lastCommandTurn = initialCmd;
-          lastCommandAt = turnStartedAt;
-          await lease!.setTurn(initialCmd);
-          if (!settled) {
-            driveStartedAt = this.now();
-          }
-        } catch (err) {
-          const f = extractFailureFields(err, "wake_orient.drive", "ERR_TURN_FAILED");
-          const isPreempt = f.code.includes("PREEMPTED");
-          await finish(
-            isPreempt ? "preempted" : "failed",
-            isPreempt ? "wake_orient.preempt" : f.stage,
-            isPreempt ? "ERR_TURN_PREEMPTED" : f.code,
-            f.reason,
-          );
-        }
-      })();
-    });
   }
 }

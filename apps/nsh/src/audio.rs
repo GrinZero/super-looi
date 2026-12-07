@@ -35,6 +35,12 @@ mod gate;
 #[cfg(target_os = "ios")]
 #[path = "audio/ios.rs"]
 mod ios;
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+#[path = "audio/ios_policy.rs"]
+mod ios_policy;
 #[path = "audio/kws.rs"]
 mod kws;
 #[path = "audio/mel.rs"]
@@ -115,6 +121,7 @@ pub struct VoiceAudio {
     node_compat_files_dir: PathBuf,
     wake_generation: u32,
     wake_doa_enabled: bool,
+    device_wake_doa_enabled: bool,
     cascaded: CascadedSettings,
     sense_voice: Arc<asr::SenseVoiceRunner>,
     system_tts: platform::SystemTts,
@@ -178,3 +185,6 @@ mod bridge_tests;
 #[cfg(test)]
 #[path = "audio/gate_worker_tests.rs"]
 mod gate_worker_tests;
+#[cfg(test)]
+#[path = "audio/wake_audio_tests.rs"]
+mod wake_audio_tests;

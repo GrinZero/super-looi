@@ -101,6 +101,7 @@ export class VoiceRuntime {
   private localAsrPrewarmPaused = false;
   private cachedPreviewInput?: Uint8Array;
   private previewInputLoad?: Promise<Uint8Array>;
+  private wakeDoaTimer?: ReturnType<typeof setTimeout>;
   private closed = false;
 
   toolInventory() {
@@ -849,7 +850,11 @@ export class VoiceRuntime {
         }
         this.publish({ phase: "permission", error: "@looi:runtimeAllowMicrophoneAccess" });
         const generation = ++this.standbyGeneration;
-        this.clearStandbyTimer();
+        if (this.wakeDoaTimer !== undefined) {
+      clearTimeout(this.wakeDoaTimer);
+      this.wakeDoaTimer = undefined;
+    }
+    this.clearStandbyTimer();
         this.standbyTimer = setTimeout(() => {
           if (this.isStandbyGeneration(generation) && this.state.wakeEnabled) {
             void this.enterStandby(sessionError);
@@ -888,7 +893,11 @@ export class VoiceRuntime {
       if (status.state !== "running" || status.captureMode !== "kws" || !status.kwsReady) {
         throw nativeAudioFailure(status);
       }
-      this.clearStandbyTimer();
+      if (this.wakeDoaTimer !== undefined) {
+      clearTimeout(this.wakeDoaTimer);
+      this.wakeDoaTimer = undefined;
+    }
+    this.clearStandbyTimer();
       this.standbyPreparing = undefined;
       this.publish({
         phase: "standby",
@@ -947,6 +956,10 @@ export class VoiceRuntime {
     const fromStandby = this.state.phase === "standby";
 
     ++this.standbyGeneration;
+    if (this.wakeDoaTimer !== undefined) {
+      clearTimeout(this.wakeDoaTimer);
+      this.wakeDoaTimer = undefined;
+    }
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     if (!fromStandby) this.stop(undefined, "", false, true);
@@ -1115,6 +1128,10 @@ export class VoiceRuntime {
         : this.state.transcript;
     const initialLanguage = this.options.defaultLanguage?.() ?? "zh-CN";
     ++this.standbyGeneration;
+    if (this.wakeDoaTimer !== undefined) {
+      clearTimeout(this.wakeDoaTimer);
+      this.wakeDoaTimer = undefined;
+    }
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     this.stop(undefined, "", true, true);
@@ -1285,6 +1302,10 @@ export class VoiceRuntime {
 
   endSession(preserveError = "", standbyError = preserveError): void {
     ++this.standbyGeneration;
+    if (this.wakeDoaTimer !== undefined) {
+      clearTimeout(this.wakeDoaTimer);
+      this.wakeDoaTimer = undefined;
+    }
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     this.clearBroadcastHoldTimer();
@@ -1371,6 +1392,10 @@ export class VoiceRuntime {
   ): void {
     ++this.standbyGeneration;
     this.standbyPreparing = undefined;
+    if (this.wakeDoaTimer !== undefined) {
+      clearTimeout(this.wakeDoaTimer);
+      this.wakeDoaTimer = undefined;
+    }
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     this.clearBroadcastHoldTimer();
@@ -1496,23 +1521,78 @@ export class VoiceRuntime {
       return;
     }
     if (status.wakeWord) {
-      try {
-        this.options.onWakeDetected?.({
-          wakeWord: status.wakeWord,
-          wakeDoa: status.wakeDoa ?? undefined,
-          detectedAtMs: Date.now(),
-        });
-      } catch {
-        // Isolate wake orientation callback errors from main voice startup.
-      }
+      const detectedAtMs = Date.now();
+      const wakeWord = status.wakeWord;
+      const wakeSeq = status.wakeSeq ?? 0;
+      const initialDoa = status.wakeDoa ?? null;
+      const initialDoaSeq = status.wakeDoaSeq ?? (initialDoa ? wakeSeq : 0);
+
+      // Start the voice conversation main chain immediately with zero blocking.
       void this.start({ fromWakeWord: true }).catch(() => {});
+
+      if (initialDoa || wakeSeq === 0 || this.state.wakeAutoTurnEnabled === false) {
+        const matchedDoa =
+          initialDoa && (initialDoaSeq === 0 || initialDoaSeq === wakeSeq) ? initialDoa : undefined;
+        this.dispatchWakeDetected({ wakeWord, wakeDoa: matchedDoa, detectedAtMs });
+      } else {
+        this.awaitAsyncWakeDoa(wakeWord, wakeSeq, detectedAtMs);
+      }
       return;
     }
     this.standbyTimer = setTimeout(() => this.pollStandby(generation), STANDBY_POLL_MS);
   }
 
+  private dispatchWakeDetected(event: {
+    readonly wakeWord: string;
+    readonly wakeDoa?: import("./types.js").VoiceAudioStatusWakeDoa;
+    readonly detectedAtMs: number;
+  }): void {
+    const observer = this.options.onWakeDetected;
+    if (!observer || this.closed) return;
+    Promise.resolve()
+      .then(() => observer(event))
+      .catch(() => {
+        // Isolate both synchronous throws and asynchronous Promise rejections from VoiceRuntime.
+      });
+  }
+
+  private awaitAsyncWakeDoa(wakeWord: string, wakeSeq: number, detectedAtMs: number): void {
+    if (this.wakeDoaTimer !== undefined) {
+      clearTimeout(this.wakeDoaTimer);
+      this.wakeDoaTimer = undefined;
+    }
+    const deadlineMs = detectedAtMs + 80;
+    const poll = () => {
+      this.wakeDoaTimer = undefined;
+      if (this.closed) return;
+      let doa = this.options.audio.takeWakeDoa?.(wakeSeq) ?? null;
+      if (!doa && !this.options.audio.takeWakeDoa) {
+        const st = this.options.audio.status();
+        if (st.wakeDoa && (st.wakeDoaSeq === undefined || st.wakeDoaSeq === 0 || st.wakeDoaSeq === wakeSeq)) {
+          doa = st.wakeDoa;
+        }
+      }
+      if (doa || Date.now() >= deadlineMs) {
+        this.dispatchWakeDetected({
+          wakeWord,
+          wakeDoa: doa ?? undefined,
+          detectedAtMs,
+        });
+        return;
+      }
+      this.wakeDoaTimer = setTimeout(poll, 5);
+      (this.wakeDoaTimer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+    };
+    this.wakeDoaTimer = setTimeout(poll, 0);
+    (this.wakeDoaTimer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+  }
+
   private waitForAudioFocus(sessionError = ""): void {
     const generation = ++this.standbyGeneration;
+    if (this.wakeDoaTimer !== undefined) {
+      clearTimeout(this.wakeDoaTimer);
+      this.wakeDoaTimer = undefined;
+    }
     this.clearStandbyTimer();
     this.standbyTimer = setTimeout(() => {
       if (!this.isStandbyGeneration(generation) || !this.state.wakeEnabled ||

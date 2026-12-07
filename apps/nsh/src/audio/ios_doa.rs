@@ -2,6 +2,50 @@
 use serde_json::Value;
 use std::ffi::{CStr, c_char};
 
+pub const MAX_TAP_FRAMES: usize = 32_768;
+
+pub struct TapScratch {
+    pub mono: Vec<f32>,
+    pub raw: Vec<i16>,
+    pub clean: Vec<i16>,
+    pub bytes: Vec<u8>,
+    pub stereo: Vec<i16>,
+}
+
+impl TapScratch {
+    pub fn new() -> Self {
+        Self {
+            mono: vec![0.0; MAX_TAP_FRAMES],
+            raw: Vec::with_capacity(MAX_TAP_FRAMES),
+            clean: Vec::with_capacity(MAX_TAP_FRAMES),
+            bytes: Vec::with_capacity(MAX_TAP_FRAMES * 2),
+            stereo: Vec::with_capacity(MAX_TAP_FRAMES * 2),
+        }
+    }
+
+    pub unsafe fn fill_mono_and_stereo(&mut self, pointers: &[*const f32], len: usize) {
+        let channels = pointers.len();
+        self.mono[..len].fill(0.0);
+        for &pointer in pointers {
+            for (to, &from) in self.mono[..len]
+                .iter_mut()
+                .zip(unsafe { std::slice::from_raw_parts(pointer, len) })
+            {
+                *to += from / channels as f32;
+            }
+        }
+        if channels >= 2 {
+            self.stereo.clear();
+            let p0 = unsafe { std::slice::from_raw_parts(pointers[0], len) };
+            let p1 = unsafe { std::slice::from_raw_parts(pointers[1], len) };
+            for i in 0..len {
+                self.stereo.push(super::pcm::quantize_sample(p0[i]));
+                self.stereo.push(super::pcm::quantize_sample(p1[i]));
+            }
+        }
+    }
+}
+
 unsafe extern "C" {
     fn looi_wake_audio_free_cstr(ptr: *mut c_char);
     fn looi_wake_audio_orientation_sign() -> i32;

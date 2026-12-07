@@ -4,6 +4,7 @@ export interface MotorizedBaseCapabilities {
   readonly canPivot: boolean;
   readonly isConnected: boolean;
   readonly isDocked: boolean;
+  readonly cliffTriggered?: boolean;
 }
 
 export interface PivotHazardEvent {
@@ -16,6 +17,7 @@ export interface PivotLease {
   stop(): Promise<void>;
   onPreempted(listener: (reason: string) => void): () => void;
   onHazard(listener: (hazard: PivotHazardEvent) => void): () => void;
+  checkHazard?(): PivotHazardEvent | null;
   release(): Promise<void>;
 }
 
@@ -37,12 +39,38 @@ function clampTurn(turn: number): number {
 export class LooiBodyAdapter implements MotorizedBaseController {
   constructor(private readonly body: BodyRuntime) {}
 
+  private currentHazard(): PivotHazardEvent | null {
+    const cliff = this.body.latestCliffState();
+    if (cliff?.anyTriggered) {
+      return {
+        code: "ERR_CLIFF_TRIGGERED",
+        reason: `Cliff sensor already triggered (${cliff.rawHex})`,
+      };
+    }
+    const snap = this.body.status();
+    if (!snap.connected) {
+      return {
+        code: "ERR_BASE_DISCONNECTED",
+        reason: "LOOI base BLE disconnected",
+      };
+    }
+    if (!snap.isDocked) {
+      return {
+        code: "ERR_BASE_UNDOCKED",
+        reason: "Phone undocked from LOOI base",
+      };
+    }
+    return null;
+  }
+
   capabilities(): MotorizedBaseCapabilities {
     const snap = this.body.status();
+    const cliff = this.body.latestCliffState();
     return {
       canPivot: snap.mode !== "disabled",
       isConnected: snap.connected,
       isDocked: snap.isDocked,
+      cliffTriggered: cliff?.anyTriggered === true,
     };
   }
 
@@ -53,6 +81,14 @@ export class LooiBodyAdapter implements MotorizedBaseController {
         code: "ERR_TURN_PREEMPTED",
       });
     }
+    const preCliff = this.body.latestCliffState();
+    if (preCliff?.anyTriggered) {
+      throw Object.assign(new Error(`Cliff sensor already triggered (${preCliff.rawHex})`), {
+        stage: "wake_orient.hazard",
+        code: "ERR_CLIFF_TRIGGERED",
+        reason: `Cliff sensor already triggered (${preCliff.rawHex})`,
+      });
+    }
 
     const servo = await this.body.acquireHostServo({
       holderId: "host:wake_orientation",
@@ -60,6 +96,7 @@ export class LooiBodyAdapter implements MotorizedBaseController {
     });
 
     let released = false;
+    let preemptedByHost = false;
     const hazardListeners = new Set<(hazard: PivotHazardEvent) => void>();
     const emitHazard = (code: string, reason: string) => {
       if (released) return;
@@ -82,23 +119,40 @@ export class LooiBodyAdapter implements MotorizedBaseController {
 
     const unsubPackets = this.body.subscribeSensorPackets((pkt) => {
       if (pkt.kind === "cliff" && pkt.cliff?.anyTriggered) {
-        emitHazard("ERR_BASE_CLIFF", `Cliff sensor triggered (${pkt.rawHex})`);
+        emitHazard("ERR_CLIFF_TRIGGERED", `Cliff sensor triggered (${pkt.rawHex})`);
       } else if (pkt.kind === "dock" && pkt.docked === false) {
         emitHazard("ERR_BASE_UNDOCKED", "Dock notification reported undocked (0x06)");
       }
     });
 
-    const onAbort = () => {
-      void servo.setDriveVector(0, 0).catch(() => {});
-    };
-    options?.signal?.addEventListener("abort", onAbort, { once: true });
+    const unsubPreemptTrack = servo.onPreempted(() => {
+      preemptedByHost = true;
+    });
 
     const cleanupSubs = () => {
-      options?.signal?.removeEventListener("abort", onAbort);
       unsubStatus();
       unsubPackets();
+      unsubPreemptTrack();
       hazardListeners.clear();
     };
+
+    // Re-check cliff and connection state AFTER subscribing to eliminate check-then-subscribe races.
+    const postHazard = this.currentHazard();
+    if (options?.signal?.aborted || postHazard) {
+      cleanupSubs();
+      await servo.release().catch(() => {});
+      if (options?.signal?.aborted) {
+        throw Object.assign(new Error("Pivot lease acquisition aborted"), {
+          stage: "wake_orient.lease",
+          code: "ERR_TURN_PREEMPTED",
+        });
+      }
+      throw Object.assign(new Error(postHazard!.reason), {
+        stage: "wake_orient.hazard",
+        code: postHazard!.code,
+        reason: postHazard!.reason,
+      });
+    }
 
     return {
       setTurn: async (turn: number) => {
@@ -106,8 +160,17 @@ export class LooiBodyAdapter implements MotorizedBaseController {
         await servo.setDriveVector(0, clampTurn(turn));
       },
       stop: async () => {
-        if (released) return;
-        await servo.setDriveVector(0, 0).catch(() => {});
+        if (released || preemptedByHost) return;
+        try {
+          await servo.setDriveVector(0, 0);
+        } catch (err) {
+          const code = (err as { code?: unknown } | null)?.code;
+          if (code === "ERR_BODY_SERVO_PREEMPTED" || code === "ERR_BODY_SERVO_RELEASED") {
+            preemptedByHost = true;
+            return;
+          }
+          throw err;
+        }
       },
       onPreempted: (listener) => servo.onPreempted((reason) => listener(reason)),
       onHazard: (listener) => {
@@ -117,11 +180,12 @@ export class LooiBodyAdapter implements MotorizedBaseController {
           hazardListeners.delete(listener);
         };
       },
+      checkHazard: () => this.currentHazard(),
       release: async () => {
         if (released) return;
         released = true;
         cleanupSubs();
-        await servo.release().catch(() => {});
+        await servo.release();
       },
     };
   }

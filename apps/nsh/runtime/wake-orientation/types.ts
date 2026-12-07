@@ -20,7 +20,8 @@ export interface WakeDetectedEvent {
 export interface WakeTurnConfig {
   /**
    * Motor polarity multiplier (+1 or -1).
-   * Phase-0 live test on LOOI L-01 verified +1 (`targetDeg >= 0 -> positive turn`) aligns with speaker.
+   * Phase-0 closed-loop wake-to-turn benchmark passed on Meizu 20 Pro; default +1 polarity
+   * awaits final physical base pulse calibration, and iPhone awaits live device verification.
    */
   readonly directionPolarity: 1 | -1;
   readonly deadzoneDeg: number;
@@ -38,6 +39,7 @@ export interface WakeTurnConfig {
   readonly maxRollDeltaDeg: number;
   readonly postTurnCooldownMs: number;
   readonly imuWaitTimeoutMs: number;
+  readonly imuStaleTimeoutMs: number;
 }
 
 export const WAKE_TURN_DEFAULTS: WakeTurnConfig = {
@@ -57,7 +59,14 @@ export const WAKE_TURN_DEFAULTS: WakeTurnConfig = {
   maxRollDeltaDeg: 12,
   postTurnCooldownMs: 1200,
   imuWaitTimeoutMs: 400,
+  imuStaleTimeoutMs: 110,
 };
+
+export interface WakeCleanupError {
+  readonly stage: string;
+  readonly code: string;
+  readonly reason: string;
+}
 
 export interface WakeOrientationOutcome {
   readonly status: "turned" | "skipped" | "preempted" | "failed";
@@ -68,6 +77,9 @@ export interface WakeOrientationOutcome {
   readonly requestedYawDeg: number;
   readonly actualYawDeg: number;
   readonly turnDurationMs: number;
+  readonly wakeToFirstMotorMs?: number;
+  readonly stopError?: WakeCleanupError;
+  readonly releaseError?: WakeCleanupError;
 }
 
 export function clampNumber(value: number, min: number, max: number): number {

@@ -209,28 +209,81 @@ impl GateWorker {
     }
 }
 
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+pub(super) trait KwsBackend: Send {
+    fn reset(&mut self);
+    fn accept_pcm16_with_timing(&mut self, bytes: &[u8]) -> Option<kws::KwsDetection>;
+}
+
+impl KwsBackend for kws::KeywordSpotter {
+    fn reset(&mut self) {
+        kws::KeywordSpotter::reset(self);
+    }
+    fn accept_pcm16_with_timing(&mut self, bytes: &[u8]) -> Option<kws::KwsDetection> {
+        kws::KeywordSpotter::accept_pcm16_with_timing(self, bytes)
+    }
+}
+
+pub(super) type DoaEstimateFn = Arc<
+    dyn Fn(&wake_ring::WakeWindowSnapshot, &doa::MicArrayGeometry) -> doa::DoaEstimate
+        + Send
+        + Sync,
+>;
+
+fn default_doa_estimator() -> DoaEstimateFn {
+    Arc::new(|win, geo| doa::SoundSourceLocalizer::estimate(&doa::GccPhat2MicLocalizer, win, geo))
+}
+
 struct KwsWorker {
     stop: Arc<AtomicBool>,
 }
 impl KwsWorker {
-    fn start(shared: SharedAudio, directory: PathBuf) -> Result<Self, String> {
-        Self::with_spotter(shared, kws::KeywordSpotter::new(&directory)?)
+    fn start(active_shared: Arc<Mutex<SharedAudio>>, directory: PathBuf) -> Result<Self, String> {
+        Self::with_spotter(active_shared, kws::KeywordSpotter::new(&directory)?)
     }
-    fn with_spotter(shared: SharedAudio, mut spotter: kws::KeywordSpotter) -> Result<Self, String> {
+    fn with_spotter(
+        active_shared: Arc<Mutex<SharedAudio>>,
+        spotter: kws::KeywordSpotter,
+    ) -> Result<Self, String> {
+        Self::with_backend(active_shared, Box::new(spotter), default_doa_estimator())
+    }
+    #[cfg_attr(
+        not(any(target_os = "ios", target_os = "android", test)),
+        allow(dead_code)
+    )]
+    fn with_backend(
+        active_shared: Arc<Mutex<SharedAudio>>,
+        mut spotter: Box<dyn KwsBackend>,
+        doa_estimator: DoaEstimateFn,
+    ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let _ = std::thread::Builder::new()
             .name("looi-kws".into())
             .spawn(move || {
+                let mut seen_shared_ptr: usize = 0;
                 let mut seen_epoch = u64::MAX;
+                let mut stream_aligned = false;
                 while !stopping.load(Ordering::Acquire) {
-                    let (epoch, chunks) = {
+                    let shared = match active_shared.lock() {
+                        Ok(s) => s.clone(),
+                        Err(_) => break,
+                    };
+                    let shared_ptr = Arc::as_ptr(&shared) as usize;
+                    let (retired, epoch, chunks) = {
                         let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
-                        while state.kws_queue.is_empty() && !stopping.load(Ordering::Acquire) {
+                        while state.kws_queue.is_empty()
+                            && !state.retired
+                            && !stopping.load(Ordering::Acquire)
+                        {
                             let signal = state.kws_notify.clone();
                             state = signal.wait(state).unwrap_or_else(|e| e.into_inner());
                         }
                         (
+                            state.retired,
                             state.kws_epoch,
                             state.kws_queue.drain(..).collect::<Vec<_>>(),
                         )
@@ -238,101 +291,142 @@ impl KwsWorker {
                     if stopping.load(Ordering::Acquire) {
                         break;
                     }
-                    if epoch != seen_epoch {
+                    if retired {
+                        continue;
+                    }
+                    if shared_ptr != seen_shared_ptr || epoch != seen_epoch {
                         spotter.reset();
+                        seen_shared_ptr = shared_ptr;
                         seen_epoch = epoch;
-                        if let Ok(mut state) = shared.lock() {
-                            let start_16k = state.captured_samples;
-                            state.kws_stream_start_16k = start_16k;
-                            state.wake_ring.set_kws_stream_start(start_16k);
+                        stream_aligned = false;
+                    }
+                    if !stream_aligned {
+                        if let Some((_, first_chunk_start_16k)) = chunks.first() {
+                            let start_16k = *first_chunk_start_16k;
+                            let wake_ring = if let Ok(mut state) = shared.lock() {
+                                state.kws_stream_start_16k = start_16k;
+                                Some(state.wake_ring.clone())
+                            } else {
+                                None
+                            };
+                            if let Some(ring) = wake_ring {
+                                ring.set_kws_stream_start(start_16k);
+                            }
+                            stream_aligned = true;
                         }
                     }
-                    for chunk in chunks {
+                    for (chunk, _chunk_start_16k) in chunks {
                         if let Some(hit) = spotter.accept_pcm16_with_timing(&chunk) {
-                            let snapshot_and_geo = {
-                                let state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            stream_aligned = false;
+                            let hit_ctx = {
+                                let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                                 if state.kws_epoch != seen_epoch
                                     || state.mode != CaptureMode::KwsStandby
                                 {
                                     None
-                                } else if !state.wake_doa_enabled {
-                                    Some((
-                                        None,
-                                        None,
-                                        state.mic_geometry.clone(),
-                                        String::new(),
-                                        String::new(),
-                                    ))
-                                } else if !state.doa_available {
-                                    Some((
-                                        None,
-                                        None,
-                                        state.mic_geometry.clone(),
-                                        state.doa_degrade_code.clone(),
-                                        state.doa_degrade_reason.clone(),
-                                    ))
                                 } else {
-                                    let win = state.wake_ring.extract_wake_window(
-                                        hit.start_time_sec,
-                                        hit.end_time_sec,
-                                        state.captured_samples,
-                                    );
-                                    Some((
-                                        Some(win),
-                                        Some(platform::orientation_sign()),
-                                        state.mic_geometry.clone(),
-                                        String::new(),
-                                        String::new(),
-                                    ))
-                                }
-                            };
-                            let doa_snapshot = match snapshot_and_geo {
-                                None => continue,
-                                Some((None, _, geo, code, reason)) => {
-                                    if code.is_empty() && reason.is_empty() {
-                                        None
+                                    let next_seq = if state.wake_seq == u32::MAX {
+                                        1
                                     } else {
-                                        Some(WakeDoaSnapshot {
+                                        state.wake_seq + 1
+                                    };
+                                    state.wake_seq = next_seq;
+                                    // Publish wake_word immediately so voice startup never waits for GCC-PHAT.
+                                    state.detected_wake_word = Some(hit.word);
+                                    state.detected_wake_seq = Some(next_seq);
+                                    state.detected_wake_doa = None;
+                                    state.detected_wake_doa_seq = None;
+                                    state.kws_queue.clear();
+                                    state.kws_epoch = state.kws_epoch.wrapping_add(1);
+                                    seen_epoch = state.kws_epoch;
+                                    let captured_16k = state.captured_samples;
+                                    state.kws_stream_start_16k = captured_16k;
+
+                                    if !state.wake_doa_enabled {
+                                        Some((
+                                            next_seq,
+                                            captured_16k,
+                                            false,
+                                            false,
+                                            state.wake_ring.clone(),
+                                            state.mic_geometry.clone(),
+                                        ))
+                                    } else if !state.doa_available {
+                                        state.detected_wake_doa = Some(WakeDoaSnapshot {
                                             status: "degraded".into(),
-                                            mic_geometry_source: geo.source,
-                                            degrade_code: code,
-                                            degrade_reason: reason,
+                                            mic_geometry_source: state.mic_geometry.source.clone(),
+                                            degrade_code: state.doa_degrade_code.clone(),
+                                            degrade_reason: state.doa_degrade_reason.clone(),
                                             ..Default::default()
-                                        })
+                                        });
+                                        state.detected_wake_doa_seq = Some(next_seq);
+                                        Some((
+                                            next_seq,
+                                            captured_16k,
+                                            true,
+                                            false,
+                                            state.wake_ring.clone(),
+                                            state.mic_geometry.clone(),
+                                        ))
+                                    } else {
+                                        Some((
+                                            next_seq,
+                                            captured_16k,
+                                            true,
+                                            true,
+                                            state.wake_ring.clone(),
+                                            state.mic_geometry.clone(),
+                                        ))
                                     }
-                                }
-                                Some((Some(win), orient_sign, mut geo, _, _)) => {
-                                    if let Some(sign) = orient_sign {
-                                        geo.orientation_sign = sign;
-                                    }
-                                    let t0 = std::time::Instant::now();
-                                    let localizer = doa::GccPhat2MicLocalizer;
-                                    let est =
-                                        doa::SoundSourceLocalizer::estimate(&localizer, &win, &geo);
-                                    let compute_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                                    Some(WakeDoaSnapshot {
-                                        status: est.status,
-                                        azimuth_deg: est.azimuth_deg,
-                                        confidence: est.confidence,
-                                        snr_db: est.snr_db,
-                                        psr: est.psr,
-                                        inlier_ratio: est.inlier_ratio,
-                                        compute_ms,
-                                        mic_geometry_source: est.mic_geometry_source,
-                                        degrade_code: est.degrade_code,
-                                        degrade_reason: est.degrade_reason,
-                                    })
                                 }
                             };
-                            let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
-                            if state.kws_epoch == seen_epoch
-                                && state.mode == CaptureMode::KwsStandby
-                            {
-                                state.detected_wake_word = Some(hit.word);
-                                state.detected_wake_doa = doa_snapshot;
-                                let start_16k = state.captured_samples;
-                                state.kws_stream_start_16k = start_16k;
-                                state.wake_ring.set_kws_stream_start(start_16k);
+                            let Some((
+                                wake_seq,
+                                captured_16k,
+                                _wake_doa_enabled,
+                                run_async_doa,
+                                wake_ring,
+                                mut geo,
+                            )) = hit_ctx
+                            else {
+                                continue;
+                            };
+                            wake_ring.set_kws_stream_start(captured_16k);
+                            if run_async_doa {
+                                let win = wake_ring.extract_wake_window(
+                                    hit.start_time_sec,
+                                    hit.end_time_sec,
+                                    captured_16k,
+                                );
+                                // Lock-free atomic orientation read outside SharedAudio lock.
+                                geo.orientation_sign = platform::orientation_sign();
+                                let doa_shared = shared.clone();
+                                let estimator = doa_estimator.clone();
+                                let _ = std::thread::Builder::new().name("looi-doa".into()).spawn(
+                                    move || {
+                                        let t0 = std::time::Instant::now();
+                                        let est = estimator(&win, &geo);
+                                        let compute_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                                        let snap = WakeDoaSnapshot {
+                                            status: est.status,
+                                            azimuth_deg: est.azimuth_deg,
+                                            confidence: est.confidence,
+                                            snr_db: est.snr_db,
+                                            psr: est.psr,
+                                            inlier_ratio: est.inlier_ratio,
+                                            compute_ms,
+                                            mic_geometry_source: est.mic_geometry_source,
+                                            degrade_code: est.degrade_code,
+                                            degrade_reason: est.degrade_reason,
+                                        };
+                                        if let Ok(mut state) = doa_shared.lock()
+                                            && state.wake_seq == wake_seq
+                                        {
+                                            state.detected_wake_doa = Some(snap);
+                                            state.detected_wake_doa_seq = Some(wake_seq);
+                                        }
+                                    },
+                                );
                             }
                             break;
                         }

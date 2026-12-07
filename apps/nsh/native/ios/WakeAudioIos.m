@@ -1,8 +1,11 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+
+static atomic_int g_cached_orientation_sign = -1;
 
 static char *DupJson(NSDictionary *dict) {
     NSError *err = nil;
@@ -14,33 +17,65 @@ static char *DupJson(NSDictionary *dict) {
     return strdup(str ? str.UTF8String : "{}");
 }
 
-static UIInterfaceOrientation ReadLandscapeOrientation(void) {
-    __block UIInterfaceOrientation found = UIInterfaceOrientationLandscapeRight;
-    void (^readBlock)(void) = ^{
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:UIWindowScene.class]) continue;
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            UIInterfaceOrientation io;
-            if (@available(iOS 26.0, *)) {
-                io = ws.effectiveGeometry.interfaceOrientation;
-            } else {
+static UIInterfaceOrientation ReadLandscapeOrientationOnMainThread(void) {
+    UIInterfaceOrientation found = UIInterfaceOrientationLandscapeRight;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        UIInterfaceOrientation io;
+        if (@available(iOS 26.0, *)) {
+            io = ws.effectiveGeometry.interfaceOrientation;
+        } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                io = ws.interfaceOrientation;
+            io = ws.interfaceOrientation;
 #pragma clang diagnostic pop
-            }
-            if (io == UIInterfaceOrientationLandscapeLeft || io == UIInterfaceOrientationLandscapeRight) {
-                found = io;
-                if (ws.activationState == UISceneActivationStateForegroundActive) break;
-            }
         }
-    };
-    if (NSThread.isMainThread) {
-        readBlock();
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), readBlock);
+        if (io == UIInterfaceOrientationLandscapeLeft || io == UIInterfaceOrientationLandscapeRight) {
+            found = io;
+            if (ws.activationState == UISceneActivationStateForegroundActive) break;
+        }
     }
     return found;
+}
+
+static void UpdateCachedOrientationOnMainThread(void) {
+    UIInterfaceOrientation io = ReadLandscapeOrientationOnMainThread();
+    int sign = (io == UIInterfaceOrientationLandscapeRight) ? -1 : 1;
+    atomic_store_explicit(&g_cached_orientation_sign, sign, memory_order_release);
+}
+
+static void EnsureOrientationObserversOnMainThread(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
+        NSArray<NSNotificationName> *names = @[
+            UIDeviceOrientationDidChangeNotification,
+            UIApplicationDidBecomeActiveNotification,
+            UISceneDidActivateNotification,
+        ];
+        for (NSNotificationName name in names) {
+            [center addObserverForName:name
+                                object:nil
+                                 queue:mainQueue
+                            usingBlock:^(__unused NSNotification *note) {
+                                UpdateCachedOrientationOnMainThread();
+                            }];
+        }
+    });
+    UpdateCachedOrientationOnMainThread();
+}
+
+static void ScheduleOrientationCacheRefresh(void) {
+    if (NSThread.isMainThread) {
+        EnsureOrientationObserversOnMainThread();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            EnsureOrientationObserversOnMainThread();
+        });
+    }
 }
 
 void looi_wake_audio_free_cstr(char *ptr) {
@@ -48,14 +83,13 @@ void looi_wake_audio_free_cstr(char *ptr) {
 }
 
 int32_t looi_wake_audio_orientation_sign(void) {
-    @autoreleasepool {
-        UIInterfaceOrientation io = ReadLandscapeOrientation();
-        return io == UIInterfaceOrientationLandscapeRight ? -1 : 1;
-    }
+    return (int32_t)atomic_load_explicit(&g_cached_orientation_sign, memory_order_acquire);
 }
 
 char *looi_wake_audio_configure_stereo(BOOL stereoPreferred) {
     @autoreleasepool {
+        ScheduleOrientationCacheRefresh();
+
         AVAudioSession *session = [AVAudioSession sharedInstance];
         AVAudioSessionCategoryOptions opts = AVAudioSessionCategoryOptionDefaultToSpeaker;
 #pragma clang diagnostic push
@@ -127,9 +161,9 @@ char *looi_wake_audio_configure_stereo(BOOL stereoPreferred) {
                 degradeReason = @"AVAudioSessionPortBuiltInMic not available";
             }
 
-            UIInterfaceOrientation io = ReadLandscapeOrientation();
+            int32_t cachedSign = looi_wake_audio_orientation_sign();
             if (@available(iOS 14.0, *)) {
-                AVAudioStereoOrientation stereoOrient = (io == UIInterfaceOrientationLandscapeLeft)
+                AVAudioStereoOrientation stereoOrient = (cachedSign > 0)
                     ? AVAudioStereoOrientationLandscapeLeft
                     : AVAudioStereoOrientationLandscapeRight;
                 err = nil;
@@ -159,11 +193,11 @@ char *looi_wake_audio_configure_stereo(BOOL stereoPreferred) {
             degradeReason = [NSString stringWithFormat:@"Active input route is %@ (%@)", routePort, activeIn.portName ?: @""];
         }
 
-        UIInterfaceOrientation io = ReadLandscapeOrientation();
+        int32_t finalSign = looi_wake_audio_orientation_sign();
         return DupJson(@{
             @"ok": @YES,
             @"doaAvailable": @(doaAvailable),
-            @"orientationSign": @(io == UIInterfaceOrientationLandscapeRight ? -1 : 1),
+            @"orientationSign": @(finalSign),
             @"route": routePort,
             @"degradeCode": degradeCode,
             @"degradeReason": degradeReason,

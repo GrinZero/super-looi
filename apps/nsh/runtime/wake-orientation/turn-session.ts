@@ -1,0 +1,407 @@
+import type { MotionBroker, NativeDeviceMotionSample } from "../device-motion.js";
+import type { MotorizedBaseController, PivotLease } from "./base-controller.js";
+import {
+  clampNumber,
+  extractFailureFields,
+  round1,
+  type WakeCleanupError,
+  type WakeOrientationOutcome,
+  type WakeTurnConfig,
+} from "./types.js";
+
+export interface TurnCancellationState {
+  readonly cancelled: boolean;
+  readonly code: string;
+  readonly reason: string;
+}
+
+export interface TurnSessionParams {
+  readonly base: MotorizedBaseController;
+  readonly motion: MotionBroker;
+  readonly cfg: WakeTurnConfig;
+  readonly now: () => number;
+  readonly wakeWord: string;
+  readonly targetDeg: number;
+  readonly detectedAtMs?: number;
+  readonly signal: AbortSignal;
+  readonly isCancelled: () => TurnCancellationState;
+  readonly registerAbort: (handler: (code: string, reason: string) => Promise<void>) => void;
+  readonly onTurnFinished: (turnDurationMs: number) => void;
+}
+
+function acquireLeaseWithAbort(
+  base: MotorizedBaseController,
+  signal: AbortSignal,
+): Promise<{ readonly lease: PivotLease | null; readonly aborted: boolean }> {
+  if (signal.aborted) {
+    return Promise.resolve({ lease: null, aborted: true });
+  }
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const onAbort = () => {
+      if (done) return;
+      done = true;
+      resolve({ lease: null, aborted: true });
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    base.acquirePivotLease({ signal }).then(
+      (lease) => {
+        signal.removeEventListener("abort", onAbort);
+        if (done) {
+          // Lease resolved after cancellation: release immediately without ever calling setTurn.
+          void lease.release().catch(() => {});
+          return;
+        }
+        done = true;
+        resolve({ lease, aborted: false });
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        if (done) return;
+        done = true;
+        reject(err);
+      },
+    );
+  });
+}
+
+export async function executeTurnSession(params: TurnSessionParams): Promise<WakeOrientationOutcome> {
+  const {
+    base,
+    motion,
+    cfg,
+    now,
+    wakeWord,
+    targetDeg,
+    detectedAtMs,
+    signal,
+    isCancelled,
+    registerAbort,
+    onTurnFinished,
+  } = params;
+
+  let lease: PivotLease | null = null;
+  let imuSub: { close(): void } | null = null;
+  let unsubPreempt: (() => void) | undefined;
+  let unsubHazard: (() => void) | undefined;
+  let watchdogTimer: ReturnType<typeof setInterval> | undefined;
+  let settled = false;
+  let driveAttempted = false;
+
+  let startHeading: number | null = null;
+  let startPitch: number | null = null;
+  let startRoll: number | null = null;
+  let latestHeading: number | null = null;
+  let turnStartedAt = 0;
+  let driveStartedAt = 0;
+  let firstMotorAt: number | undefined;
+  let lastSampleAt = 0;
+  let lastCommandTurn = 0;
+  let lastCommandAt = 0;
+
+  let resolveOutcome!: (outcome: WakeOrientationOutcome) => void;
+  const outcomePromise = new Promise<WakeOrientationOutcome>((resolve) => {
+    resolveOutcome = resolve;
+  });
+
+  const finish = async (
+    status: WakeOrientationOutcome["status"],
+    stage: string,
+    code: string,
+    reason: string,
+  ): Promise<WakeOrientationOutcome> => {
+    if (settled) return outcomePromise;
+    settled = true;
+    if (watchdogTimer !== undefined) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = undefined;
+    }
+    unsubPreempt?.();
+    unsubHazard?.();
+    imuSub?.close();
+    imuSub = null;
+
+    let stopError: WakeCleanupError | undefined;
+    let releaseError: WakeCleanupError | undefined;
+    const heldLease = lease;
+    lease = null;
+    if (heldLease) {
+      if (driveAttempted) {
+        try {
+          await heldLease.stop();
+        } catch (err) {
+          stopError = extractFailureFields(err, "wake_orient.stop", "ERR_BASE_STOP_FAILED");
+        }
+      }
+      try {
+        await heldLease.release();
+      } catch (err) {
+        releaseError = extractFailureFields(err, "wake_orient.release", "ERR_LEASE_RELEASE_FAILED");
+      }
+    }
+
+    const turnDurationMs = turnStartedAt > 0 ? Math.max(0, now() - turnStartedAt) : 0;
+    const actualYawDeg =
+      startHeading !== null && latestHeading !== null ? round1(latestHeading - startHeading) : 0;
+    const wakeToFirstMotorMs =
+      firstMotorAt !== undefined && detectedAtMs !== undefined && Number.isFinite(detectedAtMs)
+        ? Math.max(0, round1(firstMotorAt - detectedAtMs))
+        : undefined;
+    if (turnDurationMs > 0) {
+      onTurnFinished(turnDurationMs);
+    }
+
+    let finalStatus = status;
+    let finalStage = stage;
+    let finalCode = code;
+    let finalReason = reason;
+    if (stopError && (finalStatus === "turned" || finalStatus === "preempted")) {
+      finalStatus = "failed";
+      finalStage = stopError.stage;
+      finalCode = stopError.code;
+      finalReason =
+        status === "turned"
+          ? `Turn completed (${actualYawDeg} deg) but base stop failed: ${stopError.reason}`
+          : `Turn preempted (${reason}) but base stop failed: ${stopError.reason}`;
+    } else if (releaseError && finalStatus === "turned") {
+      finalStatus = "failed";
+      finalStage = releaseError.stage;
+      finalCode = releaseError.code;
+      finalReason = `Turn completed (${actualYawDeg} deg) but lease release failed: ${releaseError.reason}`;
+    }
+
+    const outcome: WakeOrientationOutcome = {
+      status: finalStatus,
+      stage: finalStage,
+      code: finalCode,
+      reason: finalReason,
+      wakeWord,
+      requestedYawDeg: targetDeg,
+      actualYawDeg,
+      turnDurationMs,
+      ...(wakeToFirstMotorMs !== undefined ? { wakeToFirstMotorMs } : {}),
+      ...(stopError ? { stopError } : {}),
+      ...(releaseError ? { releaseError } : {}),
+    };
+    resolveOutcome(outcome);
+    return outcome;
+  };
+
+  registerAbort(async (code, reason) => {
+    await finish("preempted", "wake_orient.preempt", code, reason);
+  });
+
+  try {
+    const acquired = await acquireLeaseWithAbort(base, signal);
+    if (acquired.aborted || isCancelled().cancelled) {
+      if (acquired.lease) {
+        lease = acquired.lease;
+      }
+      const c = isCancelled();
+      return await finish(
+        "preempted",
+        "wake_orient.preempt",
+        c.cancelled ? c.code : "ERR_TURN_PREEMPTED",
+        c.cancelled ? c.reason : "Wake turn cancelled during lease acquisition",
+      );
+    }
+    lease = acquired.lease!;
+  } catch (err) {
+    const c = isCancelled();
+    if (c.cancelled) {
+      return await finish("preempted", "wake_orient.preempt", c.code, c.reason);
+    }
+    const f = extractFailureFields(err, "wake_orient.lease", "ERR_LEASE_REJECTED");
+    const status = f.code.includes("PREEMPTED")
+      ? "preempted"
+      : f.code === "ERR_CLIFF_TRIGGERED" || f.stage === "wake_orient.hazard"
+        ? "failed"
+        : "skipped";
+    return await finish(status, f.stage, f.code, f.reason);
+  }
+
+  unsubPreempt = lease.onPreempted((preemptReason) => {
+    void finish("preempted", "wake_orient.preempt", "ERR_TURN_PREEMPTED", `Preempted by ${preemptReason}`);
+  });
+  unsubHazard = lease.onHazard((hazard) => {
+    void finish("failed", "wake_orient.hazard", hazard.code, hazard.reason);
+  });
+
+  const dirSign = (targetDeg >= 0 ? 1 : -1) * cfg.directionPolarity;
+  const absTarget = Math.abs(targetDeg);
+  const stopTargetAbs = Math.max(cfg.stopToleranceDeg, absTarget - cfg.brakeMarginDeg);
+
+  const onSample = (sample: NativeDeviceMotionSample) => {
+    if (settled) return;
+    lastSampleAt = now();
+    if (startHeading === null) {
+      startHeading = sample.headingDeg;
+      startPitch = sample.pitchDeg;
+      startRoll = sample.rollDeg;
+    }
+    latestHeading = sample.headingDeg;
+
+    if (startPitch !== null && Math.abs(sample.pitchDeg - startPitch) > cfg.maxPitchDeltaDeg) {
+      void finish("failed", "wake_orient.tilt", "ERR_USER_HANDLED", "Pitch delta exceeded safety threshold");
+      return;
+    }
+    if (startRoll !== null && Math.abs(sample.rollDeg - startRoll) > cfg.maxRollDeltaDeg) {
+      void finish("failed", "wake_orient.tilt", "ERR_USER_HANDLED", "Roll delta exceeded safety threshold");
+      return;
+    }
+    if (turnStartedAt === 0 || !lease) return;
+
+    const signedMoved = (sample.headingDeg - startHeading) * cfg.directionPolarity;
+    const movedTowardTarget = signedMoved * (targetDeg >= 0 ? 1 : -1);
+    const movedAbs = Math.abs(sample.headingDeg - startHeading);
+    const elapsed = now() - turnStartedAt;
+    const driveElapsed = driveStartedAt > 0 ? now() - driveStartedAt : 0;
+
+    if (movedTowardTarget >= stopTargetAbs || movedAbs >= absTarget) {
+      void finish("turned", "wake_orient.done", "OK", `Turned ${round1(movedAbs)} deg toward ${targetDeg} deg`);
+      return;
+    }
+    if (driveStartedAt > 0 && driveElapsed >= cfg.stallDetectMs && movedAbs < cfg.stallMinYawDeg) {
+      void finish(
+        "failed",
+        "wake_orient.stall",
+        "ERR_BASE_STALLED",
+        `Moved ${round1(movedAbs)} deg in ${driveElapsed} ms (< ${cfg.stallMinYawDeg} deg)`,
+      );
+      return;
+    }
+
+    const remainingAbs = Math.max(0, absTarget - movedTowardTarget);
+    const propSpeed = clampNumber(cfg.kp * remainingAbs, cfg.turnSpeedMin, cfg.turnSpeedMax);
+    const rampRatio = cfg.softRampMs > 0 ? clampNumber(elapsed / cfg.softRampMs, 0.25, 1.0) : 1.0;
+    const rampedMag = Math.round(cfg.turnSpeedMin + (propSpeed - cfg.turnSpeedMin) * rampRatio);
+    const nextCmd = dirSign * rampedMag;
+    if (Math.abs(nextCmd - lastCommandTurn) >= 3 || now() - lastCommandAt >= 90) {
+      lastCommandTurn = nextCmd;
+      lastCommandAt = now();
+      void lease.setTurn(nextCmd).catch((err) => {
+        const f = extractFailureFields(err, "wake_orient.drive", "ERR_BASE_WRITE_FAILED");
+        const isPreempt = f.code.includes("PREEMPTED");
+        void finish(
+          isPreempt ? "preempted" : "failed",
+          isPreempt ? "wake_orient.preempt" : f.stage,
+          isPreempt ? "ERR_TURN_PREEMPTED" : f.code,
+          f.reason,
+        );
+      });
+    }
+  };
+
+  try {
+    const sub = await motion.subscribeHeading(
+      {
+        rateHz: 50,
+        onError: (err) => {
+          const f = extractFailureFields(err, "wake_orient.imu", "ERR_IMU_STREAM_LOST");
+          void finish("failed", "wake_orient.imu", "ERR_IMU_STREAM_LOST", `[${f.code}] ${f.reason}`);
+        },
+      },
+      onSample,
+    );
+    if (settled || isCancelled().cancelled) {
+      sub.close();
+      if (!settled) {
+        const c = isCancelled();
+        await finish("preempted", "wake_orient.preempt", c.code, c.reason);
+      }
+      return await outcomePromise;
+    }
+    imuSub = sub;
+
+    const waitStart = now();
+    while (startHeading === null && !settled && !isCancelled().cancelled && now() - waitStart < cfg.imuWaitTimeoutMs) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    if (settled) return await outcomePromise;
+    if (isCancelled().cancelled) {
+      const c = isCancelled();
+      return await finish("preempted", "wake_orient.preempt", c.code, c.reason);
+    }
+    if (startHeading === null) {
+      return await finish(
+        "failed",
+        "wake_orient.imu",
+        "ERR_IMU_TIMEOUT",
+        "Timed out waiting for initial IMU heading sample",
+      );
+    }
+
+    const preDriveHazard = lease.checkHazard?.();
+    if (preDriveHazard) {
+      return await finish("failed", "wake_orient.hazard", preDriveHazard.code, preDriveHazard.reason);
+    }
+    if (base.capabilities().cliffTriggered) {
+      return await finish("failed", "wake_orient.hazard", "ERR_CLIFF_TRIGGERED", "Cliff sensor already triggered");
+    }
+
+    turnStartedAt = now();
+    lastSampleAt = Math.max(lastSampleAt, turnStartedAt);
+    watchdogTimer = setInterval(() => {
+      if (settled) return;
+      const c = isCancelled();
+      if (c.cancelled) {
+        void finish("preempted", "wake_orient.preempt", c.code, c.reason);
+        return;
+      }
+      const currentNow = now();
+      if (currentNow - lastSampleAt >= cfg.imuStaleTimeoutMs) {
+        void finish(
+          "failed",
+          "wake_orient.imu",
+          "ERR_IMU_STALE",
+          `IMU sample stream stalled (${currentNow - lastSampleAt} ms >= ${cfg.imuStaleTimeoutMs} ms)`,
+        );
+        return;
+      }
+      if (driveStartedAt > 0) {
+        const driveElapsed = currentNow - driveStartedAt;
+        const movedAbs =
+          startHeading !== null && latestHeading !== null ? Math.abs(latestHeading - startHeading) : 0;
+        if (driveElapsed >= cfg.stallDetectMs && movedAbs < cfg.stallMinYawDeg) {
+          void finish(
+            "failed",
+            "wake_orient.stall",
+            "ERR_BASE_STALLED",
+            `Moved ${round1(movedAbs)} deg in ${driveElapsed} ms (< ${cfg.stallMinYawDeg} deg)`,
+          );
+          return;
+        }
+      }
+      if (currentNow - turnStartedAt >= cfg.maxTurnDurationMs) {
+        void finish(
+          "failed",
+          "wake_orient.timeout",
+          "ERR_TURN_TIMEOUT",
+          `Turn exceeded ${cfg.maxTurnDurationMs} ms safety limit`,
+        );
+      }
+    }, 20);
+    (watchdogTimer as ReturnType<typeof setInterval> & { unref?: () => void }).unref?.();
+
+    const initialCmd = dirSign * cfg.turnSpeedMin;
+    firstMotorAt = now();
+    lastCommandTurn = initialCmd;
+    lastCommandAt = firstMotorAt;
+    driveAttempted = true;
+    await lease.setTurn(initialCmd);
+    if (!settled) {
+      driveStartedAt = now();
+    }
+  } catch (err) {
+    const f = extractFailureFields(err, "wake_orient.drive", "ERR_TURN_FAILED");
+    const isPreempt = f.code.includes("PREEMPTED");
+    await finish(
+      isPreempt ? "preempted" : "failed",
+      isPreempt ? "wake_orient.preempt" : f.stage,
+      isPreempt ? "ERR_TURN_PREEMPTED" : f.code,
+      f.reason,
+    );
+  }
+  return await outcomePromise;
+}

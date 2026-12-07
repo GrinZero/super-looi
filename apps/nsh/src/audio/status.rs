@@ -8,11 +8,22 @@ impl VoiceAudio {
             .unwrap_or_else(|| aec::AecTelemetry::idle(self.aec_mode));
         let mut buffers = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         let wake_word = buffers.detected_wake_word.take().unwrap_or_default();
-        let wake_doa = if wake_word.is_empty() {
-            buffers.detected_wake_doa.take();
-            None
+        let wake_seq = if wake_word.is_empty() {
+            buffers.detected_wake_seq.take();
+            0
         } else {
-            buffers.detected_wake_doa.take()
+            buffers.detected_wake_seq.take().unwrap_or(0)
+        };
+        let (wake_doa, wake_doa_seq) = if !wake_word.is_empty()
+            && buffers.detected_wake_doa.is_some()
+            && buffers.detected_wake_doa_seq == Some(wake_seq)
+        {
+            (
+                buffers.detected_wake_doa.take(),
+                buffers.detected_wake_doa_seq.take().unwrap_or(0),
+            )
+        } else {
+            (None, 0)
         };
         VoiceAudioStatus {
             aec_mode: telemetry.mode,
@@ -59,8 +70,10 @@ impl VoiceAudio {
             }
             .into(),
             wake_word,
+            wake_seq,
             kws_ready: self.kws_worker.is_some(),
             wake_doa,
+            wake_doa_seq,
         }
     }
 }

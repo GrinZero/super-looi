@@ -16,11 +16,15 @@ pub(super) struct AudioBuffers {
     error: String,
     error_code: String,
     mode: CaptureMode,
-    kws_queue: VecDeque<Vec<u8>>,
+    kws_queue: VecDeque<(Vec<u8>, u64)>,
     kws_epoch: u64,
     kws_notify: Arc<Condvar>,
+    retired: bool,
+    wake_seq: u32,
     detected_wake_word: Option<String>,
+    detected_wake_seq: Option<u32>,
     detected_wake_doa: Option<WakeDoaSnapshot>,
+    detected_wake_doa_seq: Option<u32>,
     suppress_until_sample: u64,
     gate_queue: VecDeque<Vec<u8>>,
     gate_epoch: u64,
@@ -32,7 +36,7 @@ pub(super) struct AudioBuffers {
     pub(super) doa_degrade_code: String,
     pub(super) doa_degrade_reason: String,
     pub(super) mic_geometry: doa::MicArrayGeometry,
-    pub(super) wake_ring: wake_ring::WakeAudioRingBuffer,
+    pub(super) wake_ring: Arc<wake_ring::SharedWakeRing>,
     pub(super) kws_stream_start_16k: u64,
 }
 
@@ -55,8 +59,12 @@ impl Default for AudioBuffers {
             kws_queue: VecDeque::with_capacity(MAX_KWS_CHUNKS),
             kws_epoch: 0,
             kws_notify: Arc::new(Condvar::new()),
+            retired: false,
+            wake_seq: 0,
             detected_wake_word: None,
+            detected_wake_seq: None,
             detected_wake_doa: None,
+            detected_wake_doa_seq: None,
             suppress_until_sample: 0,
             gate_queue: VecDeque::with_capacity(MAX_GATE_CHUNKS),
             gate_epoch: 0,
@@ -68,7 +76,7 @@ impl Default for AudioBuffers {
             doa_degrade_code: String::new(),
             doa_degrade_reason: String::new(),
             mic_geometry: doa::MicArrayGeometry::default(),
-            wake_ring: wake_ring::WakeAudioRingBuffer::default(),
+            wake_ring: Arc::new(wake_ring::SharedWakeRing::default()),
             kws_stream_start_16k: 0,
         }
     }
@@ -79,6 +87,19 @@ impl Default for AudioBuffers {
     allow(dead_code)
 )]
 impl AudioBuffers {
+    pub(super) fn sync_wake_ring_flags(&self) {
+        let rec = self.wake_doa_enabled
+            && self.doa_available
+            && self.mode == CaptureMode::KwsStandby
+            && !self.muted
+            && self.error.is_empty();
+        self.wake_ring.set_record_enabled(rec);
+        self.wake_ring
+            .set_suppressed(self.captured_samples < self.suppress_until_sample);
+        let playback = self.pending_samples > self.cue_pending_samples || self.system_tts_speaking;
+        self.wake_ring.set_playback_active(playback);
+    }
+
     pub(super) fn push_cascaded_event(&mut self, ev: CascadedAudioEvent) {
         if self.cascaded_events.len() == MAX_CASCADED_EVENTS {
             self.cascaded_events.pop_front();
@@ -94,7 +115,11 @@ impl AudioBuffers {
         self.gate_queue.clear();
         self.cascaded_events.clear();
         self.detected_wake_word = None;
-        self.detected_wake_doa = None;
+        self.detected_wake_seq = None;
+        if next == CaptureMode::KwsStandby {
+            self.detected_wake_doa = None;
+            self.detected_wake_doa_seq = None;
+        }
         self.kws_epoch = self.kws_epoch.wrapping_add(1);
         self.gate_epoch = self.gate_epoch.wrapping_add(1);
         self.suppress_until_sample = self.captured_samples + 2400;
@@ -102,6 +127,7 @@ impl AudioBuffers {
         self.wake_ring.clear();
         self.wake_ring
             .set_kws_stream_start(self.kws_stream_start_16k);
+        self.sync_wake_ring_flags();
         self.kws_notify.notify_one();
         self.gate_notify.notify_one();
     }
@@ -121,21 +147,7 @@ impl AudioBuffers {
         self.wake_ring.configure(sample_rate, channels);
         self.wake_ring
             .set_kws_stream_start(self.kws_stream_start_16k);
-    }
-    pub(super) fn push_stereo_interleaved(&mut self, interleaved: &[i16], channels: usize) {
-        if !self.wake_doa_enabled
-            || !self.doa_available
-            || self.mode != CaptureMode::KwsStandby
-            || self.muted
-            || !self.error.is_empty()
-            || self.captured_samples < self.suppress_until_sample
-        {
-            return;
-        }
-        let playback_active =
-            self.pending_samples > self.cue_pending_samples || self.system_tts_speaking;
-        self.wake_ring
-            .push_interleaved(interleaved, channels, playback_active);
+        self.sync_wake_ring_flags();
     }
     fn captured(&mut self, bytes: &[u8]) {
         if bytes.is_empty() || !self.error.is_empty() {
@@ -152,18 +164,18 @@ impl AudioBuffers {
                 self.gate_notify.notify_one();
             }
             self.captured_samples += (bytes.len() / 2) as u64;
+            self.sync_wake_ring_flags();
             return;
         }
         if self.mode == CaptureMode::KwsStandby {
+            let chunk_start_16k = self.captured_samples;
             self.captured_samples += (bytes.len() / 2) as u64;
             if self.kws_queue.len() == MAX_KWS_CHUNKS {
                 self.kws_queue.clear();
                 self.kws_epoch = self.kws_epoch.wrapping_add(1);
-                self.kws_stream_start_16k = self.captured_samples;
-                self.wake_ring
-                    .set_kws_stream_start(self.kws_stream_start_16k);
             }
-            self.kws_queue.push_back(bytes.to_vec());
+            self.kws_queue.push_back((bytes.to_vec(), chunk_start_16k));
+            self.sync_wake_ring_flags();
             self.kws_notify.notify_one();
             return;
         }
@@ -187,7 +199,7 @@ impl AudioBuffers {
             self.captured_samples += pcm::PACKET_SAMPLES as u64;
         }
     }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     fn fail(&mut self, code: &str, error: &str) {
         if !self.error.is_empty() {
             return;
@@ -197,6 +209,7 @@ impl AudioBuffers {
         self.capture.clear();
         self.partial.clear();
         self.clear_playback();
+        self.sync_wake_ring_flags();
     }
 
     fn clear_playback(&mut self) {
@@ -205,5 +218,6 @@ impl AudioBuffers {
         self.pending_samples = 0;
         self.cue_pending_samples = 0;
         self.cue_queued_samples = 0;
+        self.sync_wake_ring_flags();
     }
 }
