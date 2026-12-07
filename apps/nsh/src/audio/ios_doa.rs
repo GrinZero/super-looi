@@ -3,6 +3,16 @@ use serde_json::Value;
 use std::ffi::{CStr, c_char};
 
 pub const MAX_TAP_FRAMES: usize = 32_768;
+pub const MIN_SUPPORTED_SAMPLE_RATE: usize = 8_000;
+pub const TARGET_PCM_SAMPLE_RATE: usize = 16_000;
+pub const AEC_FRAME_SAMPLES: usize = 160;
+/// Worst-case 8 kHz -> 16 kHz upsampling (2x) plus fractional phase carryover across callbacks.
+pub const MAX_RESAMPLED_16K_SAMPLES: usize =
+    MAX_TAP_FRAMES * (TARGET_PCM_SAMPLE_RATE / MIN_SUPPORTED_SAMPLE_RATE) + 1;
+/// Includes up to `AEC_FRAME_SAMPLES - 1` carried-over samples emitted on the next callback.
+pub const MAX_AEC_CLEAN_SAMPLES: usize = MAX_RESAMPLED_16K_SAMPLES + AEC_FRAME_SAMPLES;
+pub const MAX_PCM_BYTES: usize = MAX_AEC_CLEAN_SAMPLES * 2;
+pub const MAX_STEREO_SAMPLES: usize = MAX_TAP_FRAMES * 2;
 
 pub struct TapScratch {
     pub mono: Vec<f32>,
@@ -16,14 +26,15 @@ impl TapScratch {
     pub fn new() -> Self {
         Self {
             mono: vec![0.0; MAX_TAP_FRAMES],
-            raw: Vec::with_capacity(MAX_TAP_FRAMES),
-            clean: Vec::with_capacity(MAX_TAP_FRAMES),
-            bytes: Vec::with_capacity(MAX_TAP_FRAMES * 2),
-            stereo: Vec::with_capacity(MAX_TAP_FRAMES * 2),
+            raw: Vec::with_capacity(MAX_RESAMPLED_16K_SAMPLES),
+            clean: Vec::with_capacity(MAX_AEC_CLEAN_SAMPLES),
+            bytes: Vec::with_capacity(MAX_PCM_BYTES),
+            stereo: Vec::with_capacity(MAX_STEREO_SAMPLES),
         }
     }
 
     pub unsafe fn fill_mono_and_stereo(&mut self, pointers: &[*const f32], len: usize) {
+        let len = len.min(self.mono.len());
         let channels = pointers.len();
         self.mono[..len].fill(0.0);
         for &pointer in pointers {

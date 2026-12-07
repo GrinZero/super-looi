@@ -27,11 +27,13 @@ export interface TurnSessionParams {
   readonly isCancelled: () => TurnCancellationState;
   readonly registerAbort: (handler: (code: string, reason: string) => Promise<void>) => void;
   readonly onTurnFinished: (turnDurationMs: number) => void;
+  readonly onLateCleanupError?: (kind: "stop" | "release", error: WakeCleanupError) => void;
 }
 
 function acquireLeaseWithAbort(
   base: MotorizedBaseController,
   signal: AbortSignal,
+  onLateLease: (lease: PivotLease) => void,
 ): Promise<{ readonly lease: PivotLease | null; readonly aborted: boolean }> {
   if (signal.aborted) {
     return Promise.resolve({ lease: null, aborted: true });
@@ -50,7 +52,7 @@ function acquireLeaseWithAbort(
         signal.removeEventListener("abort", onAbort);
         if (done) {
           // Lease resolved after cancellation: release immediately without ever calling setTurn.
-          void lease.release().catch(() => {});
+          onLateLease(lease);
           return;
         }
         done = true;
@@ -79,6 +81,7 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     isCancelled,
     registerAbort,
     onTurnFinished,
+    onLateCleanupError,
   } = params;
 
   let lease: PivotLease | null = null;
@@ -88,6 +91,7 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
   let watchdogTimer: ReturnType<typeof setInterval> | undefined;
   let settled = false;
   let driveAttempted = false;
+  const outcomeBox: { current: WakeOrientationOutcome | null } = { current: null };
 
   let startHeading: number | null = null;
   let startPitch: number | null = null;
@@ -105,13 +109,23 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     resolveOutcome = resolve;
   });
 
+  const releaseDetachedLease = async (detached: PivotLease): Promise<WakeCleanupError | undefined> => {
+    try {
+      await detached.release();
+      return undefined;
+    } catch (err) {
+      return extractFailureFields(err, "wake_orient.release", "ERR_LEASE_RELEASE_FAILED");
+    }
+  };
+
   const finish = async (
     status: WakeOrientationOutcome["status"],
     stage: string,
     code: string,
     reason: string,
+    extra?: { readonly errorCategory?: string; readonly releaseError?: WakeCleanupError },
   ): Promise<WakeOrientationOutcome> => {
-    if (settled) return outcomePromise;
+    if (settled) return outcomeBox.current ?? (await outcomePromise);
     settled = true;
     if (watchdogTimer !== undefined) {
       clearInterval(watchdogTimer);
@@ -123,7 +137,7 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     imuSub = null;
 
     let stopError: WakeCleanupError | undefined;
-    let releaseError: WakeCleanupError | undefined;
+    let releaseError: WakeCleanupError | undefined = extra?.releaseError;
     const heldLease = lease;
     lease = null;
     if (heldLease) {
@@ -134,11 +148,8 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
           stopError = extractFailureFields(err, "wake_orient.stop", "ERR_BASE_STOP_FAILED");
         }
       }
-      try {
-        await heldLease.release();
-      } catch (err) {
-        releaseError = extractFailureFields(err, "wake_orient.release", "ERR_LEASE_RELEASE_FAILED");
-      }
+      const relErr = await releaseDetachedLease(heldLease);
+      releaseError ??= relErr;
     }
 
     const turnDurationMs = turnStartedAt > 0 ? Math.max(0, now() - turnStartedAt) : 0;
@@ -176,6 +187,7 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
       stage: finalStage,
       code: finalCode,
       reason: finalReason,
+      ...(extra?.errorCategory ? { errorCategory: extra.errorCategory } : {}),
       wakeWord,
       requestedYawDeg: targetDeg,
       actualYawDeg,
@@ -184,6 +196,7 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
       ...(stopError ? { stopError } : {}),
       ...(releaseError ? { releaseError } : {}),
     };
+    outcomeBox.current = outcome;
     resolveOutcome(outcome);
     return outcome;
   };
@@ -193,8 +206,30 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
   });
 
   try {
-    const acquired = await acquireLeaseWithAbort(base, signal);
-    if (acquired.aborted || isCancelled().cancelled) {
+    const acquired = await acquireLeaseWithAbort(base, signal, (lateLease) => {
+      void releaseDetachedLease(lateLease).then((lateRelErr) => {
+        if (lateRelErr) {
+          onLateCleanupError?.("release", lateRelErr);
+        }
+      });
+    });
+    if (settled || acquired.aborted || isCancelled().cancelled) {
+      if (settled) {
+        if (acquired.lease) {
+          const lateRelErr = await releaseDetachedLease(acquired.lease);
+          if (lateRelErr) {
+            if (outcomeBox.current) {
+              outcomeBox.current = {
+                ...outcomeBox.current,
+                releaseError: outcomeBox.current.releaseError ?? lateRelErr,
+              };
+            } else {
+              onLateCleanupError?.("release", lateRelErr);
+            }
+          }
+        }
+        return outcomeBox.current ?? (await outcomePromise);
+      }
       if (acquired.lease) {
         lease = acquired.lease;
       }
@@ -208,9 +243,12 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     }
     lease = acquired.lease!;
   } catch (err) {
+    const postHazardReleaseErr = (err as { releaseError?: WakeCleanupError } | null)?.releaseError;
     const c = isCancelled();
     if (c.cancelled) {
-      return await finish("preempted", "wake_orient.preempt", c.code, c.reason);
+      return await finish("preempted", "wake_orient.preempt", c.code, c.reason, {
+        releaseError: postHazardReleaseErr,
+      });
     }
     const f = extractFailureFields(err, "wake_orient.lease", "ERR_LEASE_REJECTED");
     const status = f.code.includes("PREEMPTED")
@@ -218,7 +256,7 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
       : f.code === "ERR_CLIFF_TRIGGERED" || f.stage === "wake_orient.hazard"
         ? "failed"
         : "skipped";
-    return await finish(status, f.stage, f.code, f.reason);
+    return await finish(status, f.stage, f.code, f.reason, { releaseError: postHazardReleaseErr });
   }
 
   unsubPreempt = lease.onPreempted((preemptReason) => {
@@ -299,7 +337,7 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
         rateHz: 50,
         onError: (err) => {
           const f = extractFailureFields(err, "wake_orient.imu", "ERR_IMU_STREAM_LOST");
-          void finish("failed", "wake_orient.imu", "ERR_IMU_STREAM_LOST", `[${f.code}] ${f.reason}`);
+          void finish("failed", f.stage, f.code, f.reason, { errorCategory: "stream_lost" });
         },
       },
       onSample,
@@ -341,7 +379,14 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     }
 
     turnStartedAt = now();
-    lastSampleAt = Math.max(lastSampleAt, turnStartedAt);
+    if (lastSampleAt > 0 && turnStartedAt - lastSampleAt >= cfg.imuStaleTimeoutMs) {
+      return await finish(
+        "failed",
+        "wake_orient.imu",
+        "ERR_IMU_STALE",
+        `IMU sample stream stalled (${turnStartedAt - lastSampleAt} ms >= ${cfg.imuStaleTimeoutMs} ms)`,
+      );
+    }
     watchdogTimer = setInterval(() => {
       if (settled) return;
       const c = isCancelled();
@@ -381,7 +426,7 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
           `Turn exceeded ${cfg.maxTurnDurationMs} ms safety limit`,
         );
       }
-    }, 20);
+    }, 10);
     (watchdogTimer as ReturnType<typeof setInterval> & { unref?: () => void }).unref?.();
 
     const initialCmd = dirSign * cfg.turnSpeedMin;
@@ -403,5 +448,5 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
       f.reason,
     );
   }
-  return await outcomePromise;
+  return outcomeBox.current ?? (await outcomePromise);
 }

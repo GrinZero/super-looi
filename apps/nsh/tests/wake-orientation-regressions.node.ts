@@ -52,7 +52,7 @@ test("P0-1: cancelling via setEnabled(false), preempt(), or close() during pendi
   motion.close();
 });
 
-test("P0-2: IMU stream stall watchdog (ERR_IMU_STALE), external stall check, and MotionBroker error (ERR_IMU_STREAM_LOST) halt <150ms", async () => {
+test("P0-2: IMU stream stall watchdog (ERR_IMU_STALE), external stall check, and MotionBroker error halt <150ms", async () => {
   const body = new BodyRuntime({ vault: createTestVault() });
   await body.configure({ mode: "simulation" });
   await body.connect();
@@ -91,7 +91,7 @@ test("P0-2: IMU stream stall watchdog (ERR_IMU_STALE), external stall check, and
   assert.equal(body.status().motion.turn, 0);
   assert.ok(stallElapsed < 200, `Expected <200ms external stall stop, got ${stallElapsed}ms`);
 
-  // 3. MotionBroker reports read failure -> ERR_IMU_STREAM_LOST immediately
+  // 3. MotionBroker reports read failure -> preserves real stage/code/reason with stream_lost category immediately
   motionPort.stopAfterSamples = null;
   const coord3 = new WakeOrientationCoordinator({
     base: new LooiBodyAdapter(body),
@@ -107,7 +107,10 @@ test("P0-2: IMU stream stall watchdog (ERR_IMU_STALE), external stall check, and
   motionPort.triggerWaiters();
   const streamRes = await pErr;
   assert.equal(streamRes.status, "failed");
-  assert.equal(streamRes.code, "ERR_IMU_STREAM_LOST");
+  assert.equal(streamRes.stage, "motion.readNextSample");
+  assert.equal(streamRes.code, "ERR_DEVICE_MOTION_HARDWARE_FAULT");
+  assert.match(streamRes.reason, /IMU hardware fault/);
+  assert.equal(streamRes.errorCategory, "stream_lost");
   assert.equal(body.status().motion.turn, 0);
   assert.ok(Date.now() - tErr0 < 100, "Must stop <100ms on MotionBroker error");
 

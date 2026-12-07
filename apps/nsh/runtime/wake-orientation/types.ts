@@ -59,7 +59,7 @@ export const WAKE_TURN_DEFAULTS: WakeTurnConfig = {
   maxRollDeltaDeg: 12,
   postTurnCooldownMs: 1200,
   imuWaitTimeoutMs: 400,
-  imuStaleTimeoutMs: 110,
+  imuStaleTimeoutMs: 60,
 };
 
 export interface WakeCleanupError {
@@ -73,6 +73,7 @@ export interface WakeOrientationOutcome {
   readonly stage: string;
   readonly code: string;
   readonly reason: string;
+  readonly errorCategory?: string;
   readonly wakeWord: string;
   readonly requestedYawDeg: number;
   readonly actualYawDeg: number;

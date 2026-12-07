@@ -233,8 +233,20 @@ pub(super) type DoaEstimateFn = Arc<
         + Sync,
 >;
 
+pub(super) type DoaSpawnFn =
+    Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()> + Send + Sync>;
+
 fn default_doa_estimator() -> DoaEstimateFn {
     Arc::new(|win, geo| doa::SoundSourceLocalizer::estimate(&doa::GccPhat2MicLocalizer, win, geo))
+}
+
+fn default_doa_spawner() -> DoaSpawnFn {
+    Arc::new(|task| {
+        std::thread::Builder::new()
+            .name("looi-doa".into())
+            .spawn(task)
+            .map(|_| ())
+    })
 }
 
 struct KwsWorker {
@@ -256,8 +268,20 @@ impl KwsWorker {
     )]
     fn with_backend(
         active_shared: Arc<Mutex<SharedAudio>>,
+        spotter: Box<dyn KwsBackend>,
+        doa_estimator: DoaEstimateFn,
+    ) -> Result<Self, String> {
+        Self::with_backend_and_spawner(active_shared, spotter, doa_estimator, default_doa_spawner())
+    }
+    #[cfg_attr(
+        not(any(target_os = "ios", target_os = "android", test)),
+        allow(dead_code)
+    )]
+    fn with_backend_and_spawner(
+        active_shared: Arc<Mutex<SharedAudio>>,
         mut spotter: Box<dyn KwsBackend>,
         doa_estimator: DoaEstimateFn,
+        doa_spawner: DoaSpawnFn,
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
@@ -267,13 +291,15 @@ impl KwsWorker {
                 let mut seen_shared_ptr: usize = 0;
                 let mut seen_epoch = u64::MAX;
                 let mut stream_aligned = false;
+                let mut local_chunks: Vec<(Vec<u8>, u64)> = Vec::with_capacity(MAX_KWS_CHUNKS);
                 while !stopping.load(Ordering::Acquire) {
                     let shared = match active_shared.lock() {
                         Ok(s) => s.clone(),
                         Err(_) => break,
                     };
                     let shared_ptr = Arc::as_ptr(&shared) as usize;
-                    let (retired, epoch, chunks) = {
+                    local_chunks.clear();
+                    let (retired, epoch) = {
                         let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                         while state.kws_queue.is_empty()
                             && !state.retired
@@ -282,11 +308,8 @@ impl KwsWorker {
                             let signal = state.kws_notify.clone();
                             state = signal.wait(state).unwrap_or_else(|e| e.into_inner());
                         }
-                        (
-                            state.retired,
-                            state.kws_epoch,
-                            state.kws_queue.drain(..).collect::<Vec<_>>(),
-                        )
+                        local_chunks.extend(state.kws_queue.drain(..));
+                        (state.retired, state.kws_epoch)
                     };
                     if stopping.load(Ordering::Acquire) {
                         break;
@@ -301,22 +324,17 @@ impl KwsWorker {
                         stream_aligned = false;
                     }
                     if !stream_aligned {
-                        if let Some((_, first_chunk_start_16k)) = chunks.first() {
+                        if let Some((_, first_chunk_start_16k)) = local_chunks.first() {
                             let start_16k = *first_chunk_start_16k;
-                            let wake_ring = if let Ok(mut state) = shared.lock() {
+                            if let Ok(mut state) = shared.lock() {
                                 state.kws_stream_start_16k = start_16k;
-                                Some(state.wake_ring.clone())
-                            } else {
-                                None
-                            };
-                            if let Some(ring) = wake_ring {
-                                ring.set_kws_stream_start(start_16k);
+                                state.wake_ring.set_kws_stream_start(start_16k);
                             }
                             stream_aligned = true;
                         }
                     }
-                    for (chunk, _chunk_start_16k) in chunks {
-                        if let Some(hit) = spotter.accept_pcm16_with_timing(&chunk) {
+                    for (chunk, _chunk_start_16k) in &local_chunks {
+                        if let Some(hit) = spotter.accept_pcm16_with_timing(chunk) {
                             stream_aligned = false;
                             let hit_ctx = {
                                 let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -331,27 +349,21 @@ impl KwsWorker {
                                         state.wake_seq + 1
                                     };
                                     state.wake_seq = next_seq;
-                                    // Publish wake_word immediately so voice startup never waits for GCC-PHAT.
-                                    state.detected_wake_word = Some(hit.word);
-                                    state.detected_wake_seq = Some(next_seq);
-                                    state.detected_wake_doa = None;
-                                    state.detected_wake_doa_seq = None;
-                                    state.kws_queue.clear();
+                                    state.clear_kws_queue();
                                     state.kws_epoch = state.kws_epoch.wrapping_add(1);
                                     seen_epoch = state.kws_epoch;
                                     let captured_16k = state.captured_samples;
                                     state.kws_stream_start_16k = captured_16k;
 
-                                    if !state.wake_doa_enabled {
-                                        Some((
-                                            next_seq,
-                                            captured_16k,
-                                            false,
-                                            false,
-                                            state.wake_ring.clone(),
-                                            state.mic_geometry.clone(),
-                                        ))
+                                    // Freeze the immutable wake window BEFORE publishing `detected_wake_word`
+                                    // and BEFORE advancing wake_ring's model origin to `captured_16k`.
+                                    let frozen_win = if !state.wake_doa_enabled {
+                                        state.wake_ring.set_kws_stream_start(captured_16k);
+                                        state.detected_wake_doa = None;
+                                        state.detected_wake_doa_seq = None;
+                                        None
                                     } else if !state.doa_available {
+                                        state.wake_ring.set_kws_stream_start(captured_16k);
                                         state.detected_wake_doa = Some(WakeDoaSnapshot {
                                             status: "degraded".into(),
                                             mic_geometry_source: state.mic_geometry.source.clone(),
@@ -360,76 +372,79 @@ impl KwsWorker {
                                             ..Default::default()
                                         });
                                         state.detected_wake_doa_seq = Some(next_seq);
-                                        Some((
-                                            next_seq,
-                                            captured_16k,
-                                            true,
-                                            false,
-                                            state.wake_ring.clone(),
-                                            state.mic_geometry.clone(),
-                                        ))
+                                        None
                                     } else {
-                                        Some((
-                                            next_seq,
-                                            captured_16k,
-                                            true,
-                                            true,
-                                            state.wake_ring.clone(),
-                                            state.mic_geometry.clone(),
-                                        ))
-                                    }
+                                        let win =
+                                            state.wake_ring.extract_wake_window_and_set_origin(
+                                                hit.start_time_sec,
+                                                hit.end_time_sec,
+                                                captured_16k,
+                                                captured_16k,
+                                            );
+                                        state.detected_wake_doa = None;
+                                        state.detected_wake_doa_seq = None;
+                                        Some(win)
+                                    };
+
+                                    // Publish wake_word only after window snapshot ownership is detached from ring.
+                                    state.detected_wake_word = Some(hit.word);
+                                    state.detected_wake_seq = Some(next_seq);
+                                    frozen_win
+                                        .map(|win| (next_seq, win, state.mic_geometry.clone()))
                                 }
                             };
-                            let Some((
-                                wake_seq,
-                                captured_16k,
-                                _wake_doa_enabled,
-                                run_async_doa,
-                                wake_ring,
-                                mut geo,
-                            )) = hit_ctx
-                            else {
-                                continue;
-                            };
-                            wake_ring.set_kws_stream_start(captured_16k);
-                            if run_async_doa {
-                                let win = wake_ring.extract_wake_window(
-                                    hit.start_time_sec,
-                                    hit.end_time_sec,
-                                    captured_16k,
-                                );
+                            if let Some((wake_seq, win, mut geo)) = hit_ctx {
                                 // Lock-free atomic orientation read outside SharedAudio lock.
                                 geo.orientation_sign = platform::orientation_sign();
                                 let doa_shared = shared.clone();
                                 let estimator = doa_estimator.clone();
-                                let _ = std::thread::Builder::new().name("looi-doa".into()).spawn(
-                                    move || {
-                                        let t0 = std::time::Instant::now();
-                                        let est = estimator(&win, &geo);
-                                        let compute_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                                        let snap = WakeDoaSnapshot {
-                                            status: est.status,
-                                            azimuth_deg: est.azimuth_deg,
-                                            confidence: est.confidence,
-                                            snr_db: est.snr_db,
-                                            psr: est.psr,
-                                            inlier_ratio: est.inlier_ratio,
-                                            compute_ms,
-                                            mic_geometry_source: est.mic_geometry_source,
-                                            degrade_code: est.degrade_code,
-                                            degrade_reason: est.degrade_reason,
-                                        };
-                                        if let Ok(mut state) = doa_shared.lock()
-                                            && state.wake_seq == wake_seq
-                                        {
-                                            state.detected_wake_doa = Some(snap);
-                                            state.detected_wake_doa_seq = Some(wake_seq);
-                                        }
-                                    },
-                                );
+                                let geo_source = geo.source.clone();
+                                if let Err(err) = doa_spawner(Box::new(move || {
+                                    let t0 = std::time::Instant::now();
+                                    let est = estimator(&win, &geo);
+                                    let compute_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                                    let snap = WakeDoaSnapshot {
+                                        status: est.status,
+                                        azimuth_deg: est.azimuth_deg,
+                                        confidence: est.confidence,
+                                        snr_db: est.snr_db,
+                                        psr: est.psr,
+                                        inlier_ratio: est.inlier_ratio,
+                                        compute_ms,
+                                        mic_geometry_source: est.mic_geometry_source,
+                                        degrade_code: est.degrade_code,
+                                        degrade_reason: est.degrade_reason,
+                                    };
+                                    if let Ok(mut state) = doa_shared.lock()
+                                        && state.wake_seq == wake_seq
+                                    {
+                                        state.detected_wake_doa = Some(snap);
+                                        state.detected_wake_doa_seq = Some(wake_seq);
+                                    }
+                                })) {
+                                    if let Ok(mut state) = shared.lock()
+                                        && state.wake_seq == wake_seq
+                                    {
+                                        state.detected_wake_doa = Some(WakeDoaSnapshot {
+                                            status: "degraded".into(),
+                                            mic_geometry_source: geo_source,
+                                            degrade_code: "ERR_DOA_WORKER_SPAWN".into(),
+                                            degrade_reason: format!(
+                                                "Failed to spawn DoA worker thread: {err}"
+                                            ),
+                                            ..Default::default()
+                                        });
+                                        state.detected_wake_doa_seq = Some(wake_seq);
+                                    }
+                                }
                             }
                             break;
                         }
+                    }
+                    if !local_chunks.is_empty()
+                        && let Ok(mut state) = shared.lock()
+                    {
+                        state.recycle_kws_chunks(local_chunks.drain(..).map(|(buf, _)| buf));
                     }
                 }
             })

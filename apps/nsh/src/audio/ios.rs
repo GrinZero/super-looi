@@ -362,7 +362,7 @@ impl Audio {
                     let pcm_slice: &[i16] = if let Some(aec) = &aec {
                         clean.clear();
                         if let Err(e) = aec.process_capture_16k_i16(raw, clean) {
-                            if let Ok(mut state) = capture_shared.lock() {
+                            if let Ok(mut state) = capture_shared.try_lock() {
                                 state.fail("AEC_PROCESS", &e);
                             }
                             return;
@@ -378,7 +378,7 @@ impl Audio {
                     if channels >= 2 {
                         wake_ring.push_if_enabled(stereo, 2);
                     }
-                    if let Ok(mut state) = capture_shared.lock() {
+                    if let Ok(mut state) = capture_shared.try_lock() {
                         state.captured(bytes);
                     }
                 });

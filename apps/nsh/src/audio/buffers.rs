@@ -1,9 +1,13 @@
+const PARTIAL_PREALLOC_BYTES: usize = (32_768 * 2 + 1 + 160) * 2;
+const KWS_CHUNK_PREALLOC_BYTES: usize = 8_192;
+
 #[cfg_attr(
     not(any(target_os = "ios", target_os = "android", test)),
     allow(dead_code)
 )]
 pub(super) struct AudioBuffers {
     capture: VecDeque<(Vec<u8>, u64)>,
+    free_capture_packets: Vec<Vec<u8>>,
     partial: Vec<u8>,
     playback: VecDeque<i16>,
     captured_samples: u64,
@@ -17,6 +21,7 @@ pub(super) struct AudioBuffers {
     error_code: String,
     mode: CaptureMode,
     kws_queue: VecDeque<(Vec<u8>, u64)>,
+    free_kws_chunks: Vec<Vec<u8>>,
     kws_epoch: u64,
     kws_notify: Arc<Condvar>,
     retired: bool,
@@ -44,7 +49,10 @@ impl Default for AudioBuffers {
     fn default() -> Self {
         Self {
             capture: VecDeque::with_capacity(pcm::MAX_CAPTURE_PACKETS),
-            partial: Vec::with_capacity(2048),
+            free_capture_packets: (0..pcm::MAX_CAPTURE_PACKETS)
+                .map(|_| Vec::with_capacity(pcm::PACKET_SAMPLES * 2))
+                .collect(),
+            partial: Vec::with_capacity(PARTIAL_PREALLOC_BYTES),
             playback: VecDeque::new(),
             captured_samples: 0,
             dropped_packets: 0,
@@ -57,6 +65,9 @@ impl Default for AudioBuffers {
             error_code: String::new(),
             mode: CaptureMode::RealtimeCapture,
             kws_queue: VecDeque::with_capacity(MAX_KWS_CHUNKS),
+            free_kws_chunks: (0..MAX_KWS_CHUNKS)
+                .map(|_| Vec::with_capacity(KWS_CHUNK_PREALLOC_BYTES))
+                .collect(),
             kws_epoch: 0,
             kws_notify: Arc::new(Condvar::new()),
             retired: false,
@@ -106,12 +117,39 @@ impl AudioBuffers {
         }
         self.cascaded_events.push_back(ev);
     }
+    pub(super) fn recycle_kws_chunks<I>(&mut self, chunks: I)
+    where
+        I: IntoIterator<Item = Vec<u8>>,
+    {
+        for mut buf in chunks {
+            if self.free_kws_chunks.len() >= MAX_KWS_CHUNKS {
+                break;
+            }
+            buf.clear();
+            self.free_kws_chunks.push(buf);
+        }
+    }
+
+    pub(super) fn clear_kws_queue(&mut self) {
+        while let Some((mut buf, _)) = self.kws_queue.pop_front() {
+            if self.free_kws_chunks.len() < MAX_KWS_CHUNKS {
+                buf.clear();
+                self.free_kws_chunks.push(buf);
+            }
+        }
+    }
+
     fn switch_mode(&mut self, next: CaptureMode) {
         self.mode = next;
         self.muted = false;
-        self.capture.clear();
+        while let Some((mut pkt, _)) = self.capture.pop_front() {
+            if self.free_capture_packets.len() < pcm::MAX_CAPTURE_PACKETS {
+                pkt.clear();
+                self.free_capture_packets.push(pkt);
+            }
+        }
         self.partial.clear();
-        self.kws_queue.clear();
+        self.clear_kws_queue();
         self.gate_queue.clear();
         self.cascaded_events.clear();
         self.detected_wake_word = None;
@@ -156,7 +194,7 @@ impl AudioBuffers {
         if self.muted || self.captured_samples < self.suppress_until_sample {
             let had_gate = !self.gate_queue.is_empty();
             self.partial.clear();
-            self.kws_queue.clear();
+            self.clear_kws_queue();
             self.gate_queue.clear();
             self.kws_epoch = self.kws_epoch.wrapping_add(1);
             self.gate_epoch = self.gate_epoch.wrapping_add(1);
@@ -171,10 +209,16 @@ impl AudioBuffers {
             let chunk_start_16k = self.captured_samples;
             self.captured_samples += (bytes.len() / 2) as u64;
             if self.kws_queue.len() == MAX_KWS_CHUNKS {
-                self.kws_queue.clear();
+                self.clear_kws_queue();
                 self.kws_epoch = self.kws_epoch.wrapping_add(1);
             }
-            self.kws_queue.push_back((bytes.to_vec(), chunk_start_16k));
+            let mut chunk = self
+                .free_kws_chunks
+                .pop()
+                .unwrap_or_else(|| Vec::with_capacity(bytes.len().max(KWS_CHUNK_PREALLOC_BYTES)));
+            chunk.clear();
+            chunk.extend_from_slice(bytes);
+            self.kws_queue.push_back((chunk, chunk_start_16k));
             self.sync_wake_ring_flags();
             self.kws_notify.notify_one();
             return;
@@ -190,9 +234,21 @@ impl AudioBuffers {
         }
         self.partial.extend_from_slice(bytes);
         while self.partial.len() >= pcm::PACKET_SAMPLES * 2 {
-            let packet: Vec<u8> = self.partial.drain(..pcm::PACKET_SAMPLES * 2).collect();
-            if self.capture.len() == pcm::MAX_CAPTURE_PACKETS {
-                self.capture.pop_front();
+            let packet_bytes = pcm::PACKET_SAMPLES * 2;
+            let mut packet = self
+                .free_capture_packets
+                .pop()
+                .unwrap_or_else(|| Vec::with_capacity(packet_bytes));
+            packet.clear();
+            packet.extend_from_slice(&self.partial[..packet_bytes]);
+            self.partial.drain(..packet_bytes);
+            if self.capture.len() == pcm::MAX_CAPTURE_PACKETS
+                && let Some((mut dropped, _)) = self.capture.pop_front()
+            {
+                if self.free_capture_packets.len() < pcm::MAX_CAPTURE_PACKETS {
+                    dropped.clear();
+                    self.free_capture_packets.push(dropped);
+                }
                 self.dropped_packets += 1;
             }
             self.capture.push_back((packet, self.captured_samples));

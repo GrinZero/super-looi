@@ -24,6 +24,13 @@ function createMotionError(stage: string, code: string, reason: string): Error {
 
 function normalizeMotionError(err: unknown, fallbackStage: string, fallbackCode: string): Error {
   if (err instanceof Error && typeof (err as { code?: unknown }).code === "string") {
+    const typed = err as Error & { stage?: string; reason?: string };
+    if (typeof typed.stage !== "string" || !typed.stage) {
+      typed.stage = fallbackStage;
+    }
+    if (typeof typed.reason !== "string" || !typed.reason) {
+      typed.reason = typed.message;
+    }
     return err;
   }
   const msg = err instanceof Error ? err.message : String(err);

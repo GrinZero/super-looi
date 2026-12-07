@@ -2351,7 +2351,7 @@ export class BodyRuntime {
                   servoState.motorLease = null;
                   servoState.motion = { speed: 0, turn: 0 };
                   if (held && this.supervisor.getActiveLease()?.lease_id === held.lease_id) {
-                    await this.supervisor.stop("lease_expired");
+                    await this.supervisor.stop("lease_expired", { throwOnError: true });
                   }
                   this.notifyStatusListeners();
                   continue;
@@ -2474,14 +2474,29 @@ export class BodyRuntime {
           servoState.renewTimer = null;
         }
         servoState.preemptListeners.clear();
-        await servoState.driveFlushPromise?.catch(() => {});
+        let releaseErr: unknown = null;
+        try {
+          await servoState.driveFlushPromise;
+        } catch (err) {
+          const code = (err as { code?: unknown } | null)?.code;
+          if (code !== "ERR_BODY_SERVO_RELEASED" && code !== "ERR_BODY_SERVO_PREEMPTED") {
+            releaseErr = err;
+          }
+        }
         const held = servoState.motorLease;
         servoState.motorLease = null;
         servoState.motion = { speed: 0, turn: 0 };
         if (held && this.supervisor.getActiveLease()?.lease_id === held.lease_id) {
-          await this.supervisor.stop("lease_expired").catch(() => {});
+          try {
+            await this.supervisor.stop("lease_expired", { throwOnError: true });
+          } catch (err) {
+            releaseErr ??= err;
+          }
         }
         this.notifyStatusListeners();
+        if (releaseErr !== null) {
+          throw releaseErr;
+        }
       },
     };
 

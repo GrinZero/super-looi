@@ -2,7 +2,7 @@
 
 use std::sync::{
     Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 const RING_DURATION_SEC: usize = 2;
@@ -128,16 +128,24 @@ impl WakeAudioRingBuffer {
         self.total_frames.saturating_sub(self.len as u64)
     }
 
-    fn read_range(&self, start_frame: u64, end_frame: u64) -> (Vec<i16>, Vec<i16>) {
+    fn read_range_into(
+        &self,
+        start_frame: u64,
+        end_frame: u64,
+        out0: &mut Vec<i16>,
+        mut out1: Option<&mut Vec<i16>>,
+    ) {
+        out0.clear();
+        if let Some(ref mut buf1) = out1 {
+            buf1.clear();
+        }
         let oldest = self.oldest_frame();
         let clamped_start = start_frame.max(oldest).min(self.total_frames);
         let clamped_end = end_frame.max(clamped_start).min(self.total_frames);
         let count = (clamped_end - clamped_start) as usize;
         if count == 0 || self.capacity == 0 {
-            return (Vec::new(), Vec::new());
+            return;
         }
-        let mut out0 = Vec::with_capacity(count);
-        let mut out1 = Vec::with_capacity(count);
         let offset_from_oldest = (clamped_start - oldest) as usize;
         let oldest_idx = if self.len < self.capacity {
             0
@@ -148,21 +156,25 @@ impl WakeAudioRingBuffer {
         let first_len = count.min(self.capacity - start_idx);
         let second_len = count - first_len;
         out0.extend_from_slice(&self.ch0[start_idx..start_idx + first_len]);
-        out1.extend_from_slice(&self.ch1[start_idx..start_idx + first_len]);
+        if let Some(ref mut buf1) = out1 {
+            buf1.extend_from_slice(&self.ch1[start_idx..start_idx + first_len]);
+        }
         if second_len > 0 {
             out0.extend_from_slice(&self.ch0[..second_len]);
-            out1.extend_from_slice(&self.ch1[..second_len]);
+            if let Some(ref mut buf1) = out1 {
+                buf1.extend_from_slice(&self.ch1[..second_len]);
+            }
         }
-        (out0, out1)
     }
 
-    /// Extract wake-word window and leading ambient-noise window using KWS timestamps with energy fallback.
-    pub fn extract_wake_window(
+    /// Copy raw integer wake-word and ambient-noise slices into pre-allocated `out` without extra work under lock.
+    pub fn extract_wake_window_into(
         &self,
         kw_start_sec: Option<f32>,
         kw_end_sec: Option<f32>,
         current_16k_samples: u64,
-    ) -> WakeWindowSnapshot {
+        out: &mut WakeWindowSnapshot,
+    ) {
         let trigger_frame = self.total_frames;
         let rate = f64::from(self.sample_rate);
         let kws_elapsed_sec =
@@ -216,27 +228,63 @@ impl WakeAudioRingBuffer {
                 (ss, se, ns, ne, false)
             };
 
-        let (speech_ch0, speech_ch1) = self.read_range(speech_start, speech_end);
-        let (noise_ch0, _) = self.read_range(noise_start, noise_end);
-        let self_playback_active = self
+        self.read_range_into(
+            speech_start,
+            speech_end,
+            &mut out.speech_ch0,
+            Some(&mut out.speech_ch1),
+        );
+        self.read_range_into(noise_start, noise_end, &mut out.noise_ch0, None);
+        out.sample_rate = self.sample_rate;
+        out.channels = self.channels;
+        out.used_word_timestamps = used_word_timestamps;
+        out.self_playback_active = self
             .last_playback_active_frame
             .is_some_and(|frame| frame >= speech_start && frame <= speech_end);
+    }
 
-        WakeWindowSnapshot {
+    /// Extract wake-word window and leading ambient-noise window using KWS timestamps with energy fallback.
+    pub fn extract_wake_window(
+        &self,
+        kw_start_sec: Option<f32>,
+        kw_end_sec: Option<f32>,
+        current_16k_samples: u64,
+    ) -> WakeWindowSnapshot {
+        let mut out = WakeWindowSnapshot {
             sample_rate: self.sample_rate,
             channels: self.channels,
-            speech_ch0,
-            speech_ch1,
-            noise_ch0,
-            used_word_timestamps,
-            self_playback_active,
-        }
+            speech_ch0: Vec::with_capacity(self.capacity),
+            speech_ch1: Vec::with_capacity(self.capacity),
+            noise_ch0: Vec::with_capacity(self.capacity),
+            used_word_timestamps: false,
+            self_playback_active: false,
+        };
+        self.extract_wake_window_into(kw_start_sec, kw_end_sec, current_16k_samples, &mut out);
+        out
+    }
+
+    /// Extract wake window using the current model origin FIRST, then advance origin for the next epoch.
+    #[cfg_attr(
+        not(any(target_os = "ios", target_os = "android", test)),
+        allow(dead_code)
+    )]
+    pub fn extract_wake_window_and_set_origin(
+        &mut self,
+        kw_start_sec: Option<f32>,
+        kw_end_sec: Option<f32>,
+        current_16k_samples: u64,
+        next_origin_16k: u64,
+    ) -> WakeWindowSnapshot {
+        let snap = self.extract_wake_window(kw_start_sec, kw_end_sec, current_16k_samples);
+        self.set_kws_stream_start(next_origin_16k);
+        snap
     }
 }
 
 /// Lock-separated stereo ring handle so audio tap callbacks never contend with `SharedAudio`.
 pub struct SharedWakeRing {
     ring: Mutex<WakeAudioRingBuffer>,
+    sample_rate: AtomicU32,
     record_enabled: AtomicBool,
     suppressed: AtomicBool,
     playback_active: AtomicBool,
@@ -246,6 +294,7 @@ impl Default for SharedWakeRing {
     fn default() -> Self {
         Self {
             ring: Mutex::new(WakeAudioRingBuffer::default()),
+            sample_rate: AtomicU32::new(DEFAULT_SAMPLE_RATE),
             record_enabled: AtomicBool::new(false),
             suppressed: AtomicBool::new(false),
             playback_active: AtomicBool::new(false),
@@ -270,19 +319,22 @@ impl SharedWakeRing {
         self.record_enabled.load(Ordering::Acquire) && !self.suppressed.load(Ordering::Acquire)
     }
 
+    /// Non-blocking write for real-time audio callbacks: drops frame rather than stalling on snapshot lock.
     pub fn push_if_enabled(&self, interleaved: &[i16], channels: usize) {
         if !self.should_record() {
             return;
         }
         let playback = self.playback_active.load(Ordering::Acquire);
-        if let Ok(mut ring) = self.ring.lock() {
+        if let Ok(mut ring) = self.ring.try_lock() {
             ring.push_interleaved(interleaved, channels, playback);
         }
     }
 
     pub fn configure(&self, sample_rate: u32, channels: u32) {
+        let rate = sample_rate.max(8_000);
+        self.sample_rate.store(rate, Ordering::Release);
         if let Ok(mut ring) = self.ring.lock() {
-            ring.configure(sample_rate, channels);
+            ring.configure(rate, channels);
         }
     }
 
@@ -298,13 +350,53 @@ impl SharedWakeRing {
         }
     }
 
+    fn prealloc_snapshot(&self) -> WakeWindowSnapshot {
+        let rate = self.sample_rate.load(Ordering::Acquire).max(8_000) as usize;
+        let cap = rate * RING_DURATION_SEC;
+        WakeWindowSnapshot {
+            sample_rate: rate as u32,
+            channels: 2,
+            speech_ch0: Vec::with_capacity(cap),
+            speech_ch1: Vec::with_capacity(cap),
+            noise_ch0: Vec::with_capacity(cap),
+            used_word_timestamps: false,
+            self_playback_active: false,
+        }
+    }
+
+    #[cfg_attr(
+        not(any(target_os = "ios", target_os = "android", test)),
+        allow(dead_code)
+    )]
     pub fn extract_wake_window(
         &self,
         kw_start_sec: Option<f32>,
         kw_end_sec: Option<f32>,
         current_16k_samples: u64,
     ) -> WakeWindowSnapshot {
+        let mut snap = self.prealloc_snapshot();
         let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
-        ring.extract_wake_window(kw_start_sec, kw_end_sec, current_16k_samples)
+        ring.extract_wake_window_into(kw_start_sec, kw_end_sec, current_16k_samples, &mut snap);
+        snap
+    }
+
+    /// Atomically extract snapshot with pre-allocated storage using current origin, then set next origin.
+    pub fn extract_wake_window_and_set_origin(
+        &self,
+        kw_start_sec: Option<f32>,
+        kw_end_sec: Option<f32>,
+        current_16k_samples: u64,
+        next_origin_16k: u64,
+    ) -> WakeWindowSnapshot {
+        let mut snap = self.prealloc_snapshot();
+        let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        ring.extract_wake_window_into(kw_start_sec, kw_end_sec, current_16k_samples, &mut snap);
+        ring.set_kws_stream_start(next_origin_16k);
+        snap
+    }
+
+    #[cfg(test)]
+    pub(super) fn lock_for_test(&self) -> std::sync::MutexGuard<'_, WakeAudioRingBuffer> {
+        self.ring.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

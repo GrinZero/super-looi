@@ -553,7 +553,10 @@ export class BodySupervisor {
    * High-priority stop: clears timer, rejects in-flight pulses, revokes active lease,
    * sends 0000 stop payload to drive.
    */
-  public async stop(reason: BodyStopRequest["reason"] = "user_stop"): Promise<void> {
+  public async stop(
+    reason: BodyStopRequest["reason"] = "user_stop",
+    options?: { readonly throwOnError?: boolean }
+  ): Promise<void> {
     this.clearLeaseTimer();
     this.drivePayload = MOVE_PAYLOADS.stop;
     const revokedEpoch = this.currentLeaseEpoch;
@@ -572,6 +575,7 @@ export class BodySupervisor {
     const previousStop = this.activeStopPromise;
     this.transitionTo("stopping");
 
+    let writeError: Error | null = null;
     let runStop!: Promise<void>;
     runStop = (async () => {
       await previousStop;
@@ -593,6 +597,7 @@ export class BodySupervisor {
       } catch (err) {
         const error = err instanceof Error ? err : new Error(String(err));
         this.events.onError?.(error);
+        writeError = error;
       } finally {
         if (!this.isTearingDown && connectionEpoch === this.connectionEpoch) {
           if (!this.transport.isConnected()) {
@@ -610,6 +615,9 @@ export class BodySupervisor {
 
     this.activeStopPromise = runStop;
     await runStop;
+    if (options?.throwOnError && writeError) {
+      throw writeError;
+    }
   }
 
   public stopSync(reason: BodyStopRequest["reason"]): void {

@@ -1,4 +1,5 @@
 import type { BodyRuntime } from "../body.js";
+import { extractFailureFields } from "./types.js";
 
 export interface MotorizedBaseCapabilities {
   readonly canPivot: boolean;
@@ -140,17 +141,24 @@ export class LooiBodyAdapter implements MotorizedBaseController {
     const postHazard = this.currentHazard();
     if (options?.signal?.aborted || postHazard) {
       cleanupSubs();
-      await servo.release().catch(() => {});
+      let releaseError: ReturnType<typeof extractFailureFields> | undefined;
+      try {
+        await servo.release();
+      } catch (err) {
+        releaseError = extractFailureFields(err, "wake_orient.release", "ERR_LEASE_RELEASE_FAILED");
+      }
       if (options?.signal?.aborted) {
         throw Object.assign(new Error("Pivot lease acquisition aborted"), {
           stage: "wake_orient.lease",
           code: "ERR_TURN_PREEMPTED",
+          ...(releaseError ? { releaseError } : {}),
         });
       }
       throw Object.assign(new Error(postHazard!.reason), {
         stage: "wake_orient.hazard",
         code: postHazard!.code,
         reason: postHazard!.reason,
+        ...(releaseError ? { releaseError } : {}),
       });
     }
 

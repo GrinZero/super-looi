@@ -186,5 +186,8 @@ mod bridge_tests;
 #[path = "audio/gate_worker_tests.rs"]
 mod gate_worker_tests;
 #[cfg(test)]
+#[path = "audio/wake_audio_round2_tests.rs"]
+mod wake_audio_round2_tests;
+#[cfg(test)]
 #[path = "audio/wake_audio_tests.rs"]
 mod wake_audio_tests;

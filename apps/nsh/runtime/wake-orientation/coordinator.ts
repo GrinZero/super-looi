@@ -118,6 +118,9 @@ export class WakeOrientationCoordinator {
         "langfuse.observation.metadata.stage": outcome.stage,
         "langfuse.observation.metadata.code": outcome.code,
         "langfuse.observation.metadata.reason": outcome.reason,
+        ...(outcome.errorCategory
+          ? { "langfuse.observation.metadata.errorCategory": outcome.errorCategory }
+          : {}),
         "langfuse.observation.metadata.requestedYawDeg": outcome.requestedYawDeg,
         "langfuse.observation.metadata.actualYawDeg": outcome.actualYawDeg,
         "langfuse.observation.metadata.turnDurationMs": outcome.turnDurationMs,
@@ -267,6 +270,19 @@ export class WakeOrientationCoordinator {
         if (durationMs > 0) {
           this.cooldownUntilMs = this.now() + this.cfg.postTurnCooldownMs;
         }
+      },
+      onLateCleanupError: (kind, err) => {
+        const prefix = kind === "stop" ? "stopError" : "releaseError";
+        const lateSpan = this.options.tracer?.start("voice.wake_orient.late_cleanup", "span", undefined, {
+          "langfuse.observation.metadata.wakeWord": event.wakeWord,
+        });
+        lateSpan?.end({
+          "langfuse.observation.level": "WARNING",
+          "langfuse.observation.status_message": err.reason,
+          [`langfuse.observation.metadata.${prefix}Stage`]: err.stage,
+          [`langfuse.observation.metadata.${prefix}Code`]: err.code,
+          [`langfuse.observation.metadata.${prefix}Reason`]: err.reason,
+        });
       },
     });
 
