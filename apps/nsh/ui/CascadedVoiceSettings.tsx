@@ -33,10 +33,22 @@ export function CascadedVoiceSettings(props: {
   const asrError = signal("");
   const llmCustomExpanded = signal(initial.llmOverride !== null);
   const modelActionBusy = signal<CascadedModelId | null>(null);
+  const releasingModels = signal(false);
 
   const cfg = () => props.store.cascadedConfig();
   const isLlmCustomSelected = () => llmCustomExpanded() || cfg().llmOverride !== null;
   const models = () => props.store.cascadedModels();
+  const releaseModels = async () => {
+    releasingModels.set(true);
+    try {
+      await props.store.releaseCascadedModelMemory();
+      props.store.notify(uiMessage("cascadedMemoryReleased"));
+    } catch (error) {
+      props.store.notify(nativeErrorReason(error));
+    } finally {
+      releasingModels.set(false);
+    }
+  };
 
   const patchConfig = (patch: Partial<CascadedVoiceConfig>, toastKey?: string): boolean => {
     try {
@@ -142,6 +154,18 @@ export function CascadedVoiceSettings(props: {
 
   return (
     <View testID="cascaded-voice-settings" class="gap-3">
+      <View class="flex-row items-center justify-between gap-2">
+        <Text class="flex-1 text-muted-foreground text-xs">{t("cascadedMemoryHint")}</Text>
+        <ActionButton
+          testID="cascaded-release-memory"
+          compact={true}
+          label={releasingModels() ? t("cascadedMemoryReleasing") : t("cascadedMemoryRelease")}
+          disabled={
+            releasingModels() || !["idle", "standby", "error"].includes(props.store.voiceState().phase)
+          }
+          onPress={() => void releaseModels()}
+        />
+      </View>
       {/* Slot 1: Recognition (Local SenseVoice vs Cloud ASR) */}
       <View class="rounded-xl border border-border bg-background p-3 gap-2">
         <View class="flex-row items-center justify-between gap-2">

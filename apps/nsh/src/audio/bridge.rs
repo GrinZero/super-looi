@@ -289,6 +289,48 @@ impl VoiceAudio {
         self.sense_voice.prewarm();
     }
 
+    /// Release local cascaded recognizers and the neural gate while keeping wake capture available.
+    pub async fn release_cascaded_model_memory(this: Instance<Self>) -> Result<(), String> {
+        let (gate, unloaded) = this.with_mut(|audio| {
+            let mode = audio
+                .shared
+                .lock()
+                .map_err(|_| {
+                    "voice.models.release:ERR_LOCK_POISONED:Audio state unavailable".to_owned()
+                })?
+                .mode;
+            if mode == CaptureMode::CascadedCall {
+                return Err(
+                    "voice.models.release:ERR_VOICE_ACTIVE:Cascaded capture is active".to_owned(),
+                );
+            }
+            let unloaded = audio.sense_voice.request_unload()?;
+            let gate = audio.gate_worker.take().map(|mut worker| {
+                worker.stop(&audio.shared);
+                worker.thread
+            });
+            Ok((gate, unloaded))
+        })?;
+        blocking(move || {
+            if let Some(thread) = gate {
+                thread.join().map_err(|_| {
+                    "voice.models.release:ERR_GATE_WORKER_PANICKED:Neural gate worker panicked"
+                        .to_owned()
+                })?;
+            }
+            unloaded.recv().map_err(|_| {
+                asr::asr_error(
+                    "ERR_WORKER_STOPPED",
+                    "SenseVoice worker stopped during release",
+                )
+            })
+        })
+        .await
+        .map_err(|_| {
+            "voice.models.release:ERR_THREAD_CANCELLED:Model release task cancelled".to_owned()
+        })?
+    }
+
     /// Take and clear timing metrics (`modelLoadMs`, `decodeMs`, `audioMs`) from the last local ASR call.
     pub fn take_local_asr_metrics(&self) -> String {
         self.sense_voice.take_last_metrics_json()

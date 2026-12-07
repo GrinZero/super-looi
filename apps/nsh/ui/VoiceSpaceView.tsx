@@ -3,11 +3,11 @@ import { Switch } from "nsh/base";
 import { t, translateMessage } from "../i18n";
 import type { createAppStore } from "../store";
 import { CascadedVoiceSettings } from "./CascadedVoiceSettings";
-import { ExternalLink } from "./Controls";
+import { ActionButton, ExternalLink } from "./Controls";
 import { ModelOptionGroup } from "./ModelPrimitives";
 import { RealtimeVoiceSettings } from "./RealtimeVoiceSettings";
 import { VoiceStagePane } from "./VoiceStagePane";
-import { VOICE_PROVIDERS, type VoiceProviderId } from "./doubao-voices";
+import { voiceProviderLabel, VOICE_PROVIDERS } from "./doubao-voices";
 
 /** Voice conversation stage and provider/cascaded settings inspector. */
 export function VoiceSpaceView(props: {
@@ -17,10 +17,12 @@ export function VoiceSpaceView(props: {
   const insets = safeAreaInsets();
   const rightPadding = () => props.rightInset?.() ?? 0;
   const providerResetSeq = signal(0);
+  const choosingProvider = signal(false);
   const state = () => props.store.voiceState();
   const isCascaded = () => props.store.voiceProviderId() === "cascaded";
 
-  const selectVoiceProvider = (providerId: VoiceProviderId) => {
+  const selectVoiceProvider = (providerId: string) => {
+    choosingProvider.set(false);
     if (props.store.voiceProviderId() === providerId) return;
     providerResetSeq.update((n) => n + 1);
     props.store.selectVoiceProvider(providerId);
@@ -59,18 +61,30 @@ export function VoiceSpaceView(props: {
           </Each>
         </View>
 
-        <ModelOptionGroup
-          testID="voice-current-provider"
-          value={props.store.voiceProviderId()}
-          items={VOICE_PROVIDERS.map((provider) => ({
-            value: provider.id,
-            testID: `voice-provider-${provider.id}`,
-            label: translateMessage(provider.label),
-            showDot: true,
-            ready: props.store.isVoiceProviderConfigured(provider.id),
-          }))}
-          onChange={(providerId) => selectVoiceProvider(providerId as VoiceProviderId)}
-        />
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class="flex-1 text-foreground text-sm font-semibold" testID="voice-current-provider">
+            {translateMessage(voiceProviderLabel(props.store.voiceProviderId()))}
+          </Text>
+          <ActionButton
+            testID="voice-switch-provider"
+            compact={true}
+            label={choosingProvider() ? t("cancel") : t("voiceSwitchModel")}
+            onPress={() => choosingProvider.update((open) => !open)}
+          />
+        </View>
+        <If when={choosingProvider()}>
+          <ModelOptionGroup
+            value={props.store.voiceProviderId()}
+            items={VOICE_PROVIDERS.map((provider) => ({
+              value: provider.id,
+              testID: `voice-provider-${provider.id}`,
+              label: translateMessage(provider.label),
+              showDot: true,
+              ready: props.store.isVoiceProviderConfigured(provider.id),
+            }))}
+            onChange={selectVoiceProvider}
+          />
+        </If>
 
         <If
           when={isCascaded()}

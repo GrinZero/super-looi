@@ -883,6 +883,7 @@ test("Regression: local ASR prewarm configures senseVoiceDir first and connectin
     prewarmLocalAsr: () => {
       events.push("prewarm");
     },
+    releaseCascadedModelMemory: async () => { events.push("release"); },
     playReadyCue: () => {},
     drainCapture: () => pendingPackets.splice(0),
     status: () => ({
@@ -951,6 +952,13 @@ test("Regression: local ASR prewarm configures senseVoiceDir first and connectin
     const prewarmIdx = events.indexOf("prewarm");
     assert.ok(cfgIdx >= 0, "senseVoiceDir must be pushed before prewarm");
     assert.ok(prewarmIdx > cfgIdx, "prewarmLocalAsr must run after setCascadedConfig");
+
+    const phase = voice.snapshot().phase;
+    events.length = 0;
+    await voice.releaseCascadedModelMemory();
+    voice.prewarm();
+    assert.deepEqual(events, ["release"], "idle prewarm must stay paused after release");
+    assert.equal(voice.snapshot().phase, phase, "release must preserve the wake state");
   } finally {
     voice.close();
   }

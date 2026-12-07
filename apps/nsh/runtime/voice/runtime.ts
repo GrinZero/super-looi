@@ -98,6 +98,7 @@ export class VoiceRuntime {
   private manualInterruptPending = false;
   private interruptedClearTimer?: ReturnType<typeof setTimeout>;
   private prewarmActive = false;
+  private localAsrPrewarmPaused = false;
   private cachedPreviewInput?: Uint8Array;
   private previewInputLoad?: Promise<Uint8Array>;
   private closed = false;
@@ -251,6 +252,18 @@ export class VoiceRuntime {
     return this.cascadedModelsStatus();
   }
 
+  async releaseCascadedModelMemory(): Promise<void> {
+    if (!["idle", "standby", "error"].includes(this.state.phase)) {
+      throw new Error("voice.models.release:ERR_VOICE_ACTIVE:End the conversation before releasing model memory");
+    }
+    const audio = this.options.audio;
+    if (!audio.releaseCascadedModelMemory) {
+      throw new Error("voice.models.release:ERR_UNSUPPORTED:Native model memory release is unavailable");
+    }
+    this.localAsrPrewarmPaused = true;
+    await audio.releaseCascadedModelMemory();
+  }
+
   subscribeCascadedModels(listener: (snapshot: CascadedModelsSnapshot) => void): () => void {
     this.modelSubscribers.add(listener);
     if (this.cascadedModelsCache) {
@@ -278,6 +291,7 @@ export class VoiceRuntime {
   selectProvider(providerId: string): VoiceConfigurationSnapshot {
     if (this.closed) throw new Error("@looi:runtimeVoiceClosed");
     this.suppressAutoStandbyPrompt = false;
+    this.localAsrPrewarmPaused = false;
     const normalized = providerId.trim();
     if (normalized === "cascaded") {
       this.protocol = undefined;
@@ -449,6 +463,7 @@ export class VoiceRuntime {
   private prewarmLocalAsrIfNeeded(): void {
     if (
       this.closed ||
+      this.localAsrPrewarmPaused ||
       this.providerId !== "cascaded" ||
       this.credentials.cascadedConfig.asrMode !== "local"
     ) {

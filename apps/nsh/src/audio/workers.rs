@@ -1,6 +1,7 @@
 type GateSettingsState = (gate::GateConfig, bool, Option<PathBuf>, u64);
 
 struct GateWorker {
+    thread: std::thread::JoinHandle<()>,
     stop: Arc<AtomicBool>,
     cfg_ver: Arc<AtomicU64>,
     settings: Arc<Mutex<GateSettingsState>>,
@@ -55,7 +56,7 @@ impl GateWorker {
             1u64,
         )));
         let (stopping, ver_ref, cfg_ref) = (stop.clone(), cfg_ver.clone(), settings.clone());
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("looi-gate".into())
             .spawn(move || {
                 if let Some((stage, reason)) = init_degraded
@@ -183,6 +184,7 @@ impl GateWorker {
             })
             .map_err(|_| "gate.init:ERR_THREAD_SPAWN:Cannot start neural gate worker")?;
         Ok(Self {
+            thread,
             stop,
             cfg_ver,
             settings,

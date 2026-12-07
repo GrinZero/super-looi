@@ -68,8 +68,10 @@ fn voice_picker_selects_named_presets_and_keeps_custom_ids_optional() -> Result<
         assert!(!app.shows("voice-id"));
 
         // Switch to MOSS-Live via extensible provider selector and verify MOSS preset voices
+        app.press("voice-switch-provider")?;
         app.press("voice-provider-moss")?;
         app.wait_for(moss_preset)?;
+        app.press("voice-switch-provider")?;
         app.press("voice-provider-doubao")?;
         app.wait_for(preset)?;
     }

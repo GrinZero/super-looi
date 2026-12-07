@@ -114,6 +114,7 @@ type SenseVoiceLoader =
 enum SenseVoiceMsg {
     SetDir(Option<PathBuf>),
     Prewarm,
+    Unload(mpsc::Sender<()>),
     Transcribe {
         wav_or_pcm: Vec<u8>,
         sample_rate: u32,
@@ -200,6 +201,27 @@ impl SenseVoiceRunner {
         self.queue.0.lock().map(|g| g.loaded).unwrap_or(false)
     }
 
+    pub fn request_unload(&self) -> Result<mpsc::Receiver<()>, String> {
+        if self
+            .worker
+            .as_ref()
+            .is_none_or(|worker| worker.is_finished())
+        {
+            return Err(asr_error("ERR_WORKER_STOPPED", "SenseVoice worker stopped"));
+        }
+        let (tx, rx) = mpsc::channel();
+        let (lock, cv) = &*self.queue;
+        let mut queue = lock
+            .lock()
+            .map_err(|_| asr_error("ERR_LOCK_POISONED", "SenseVoice queue unavailable"))?;
+        queue
+            .items
+            .retain(|msg| !matches!(msg, SenseVoiceMsg::Prewarm));
+        queue.items.push_back(SenseVoiceMsg::Unload(tx));
+        cv.notify_one();
+        Ok(rx)
+    }
+
     pub fn transcribe(&self, wav_or_pcm: Vec<u8>, sample_rate: u32) -> Result<String, String> {
         let (tx, rx) = mpsc::channel();
         {
@@ -263,6 +285,11 @@ impl SenseVoiceRunner {
                     if let Ok(mut g) = lock.lock() {
                         g.loaded = loaded.is_some();
                     }
+                }
+                SenseVoiceMsg::Unload(reply) => {
+                    loaded = None;
+                    lock.lock().unwrap_or_else(|e| e.into_inner()).loaded = false;
+                    let _ = reply.send(());
                 }
                 SenseVoiceMsg::Transcribe {
                     wav_or_pcm,
@@ -709,6 +736,18 @@ mod tests {
             !runner.is_loaded(),
             "prewarmed model must still unload after idle timeout"
         );
+
+        runner.transcribe(vec![0; 640], 16000).unwrap();
+        runner.request_unload().unwrap().recv().unwrap();
+        assert!(
+            !runner.is_loaded(),
+            "manual release should unload immediately"
+        );
+        assert_eq!(
+            runner.transcribe(vec![0; 640], 16000).unwrap(),
+            "你好世界。"
+        );
+        assert_eq!(loads.load(Ordering::SeqCst), 4);
 
         let fail_runner = SenseVoiceRunner::with_loader(
             Duration::from_millis(60),

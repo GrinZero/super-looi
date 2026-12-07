@@ -2860,6 +2860,10 @@ export function createAppStore() {
     cascadedConfig: () => cascadedConfig(),
     cascadedModels: () => cascadedModels(),
     cascadedStage: () => cascadedStage(),
+    async releaseCascadedModelMemory() {
+      if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
+      await voice.releaseCascadedModelMemory();
+    },
     updateCascadedConfig(patch: Partial<CascadedVoiceConfig>) {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
       syncVoiceConfig(voice.setCascadedConfig(patch));
