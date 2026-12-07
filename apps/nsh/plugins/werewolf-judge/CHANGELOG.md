@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.0] - 2026-12-07
+
+- 新增完整英文（`en-US`）国际化支持，无需重新发版 App 即可与 `v0.2.4` 宿主应用语言实时双向同步（覆盖角色、预设板型、阶段标题、法官语音台词、语音工具/AI 终局复盘、错误原因、战报回放与扫码副屏网页）。
+- Full `en-US` internationalization following the active Super-LOOI host app locale (100% hot-installable on `v0.2.4`): covers roles, presets, phases, spoken judge announcements, voice tools, AI MVP commentary, LAN QR companion web UI (with automatic host locale sync + optional `EN / 中文` toggle), and replay views.
+
 ## [1.1.0] - 2026-12-07
 
 - 重构发牌阶段与舞台交互，新增发牌人像舞台组件（支持实景预览、抓拍与重拍）及阶段氛围视觉体系。

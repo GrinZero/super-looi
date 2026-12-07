@@ -1,10 +1,13 @@
 import type { PluginAiCapability, PluginFailure } from "../../../runtime/plugins/contracts.js";
-import type { WerewolfJudgeVoiceStatus } from "../contracts.js";
+import type { WerewolfJudgeVoiceStatus, WerewolfLocale } from "../contracts.js";
+import { DEFAULT_WEREWOLF_LOCALE } from "../i18n.js";
+import { msgRuntimeText } from "./i18n-runtime.js";
 import { WerewolfRuleError } from "./engine.js";
 
 export interface JudgeSpeechCoordinatorOptions {
   readonly ai?: PluginAiCapability;
   readonly pluginId: string;
+  readonly getLocale?: () => WerewolfLocale;
   readonly isPaused: () => boolean;
   readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly onStatusChange: () => void;
@@ -135,7 +138,15 @@ export class JudgeSpeechCoordinator {
   private lastBackgroundRewarmAt = -Infinity;
 
   constructor(private readonly options: JudgeSpeechCoordinatorOptions) {
-    this.lastContextNote = `[${options.pluginId}] 法官台词播报`;
+    this.lastContextNote = this.defaultContextNote();
+  }
+
+  private currentLocale(): WerewolfLocale {
+    return this.options.getLocale?.() ?? DEFAULT_WEREWOLF_LOCALE;
+  }
+
+  private defaultContextNote(): string {
+    return `[${this.options.pluginId}] ${msgRuntimeText(this.currentLocale(), "judge_context_note").replace(/^\[werewolf-judge\]\s*/, "")}`;
   }
 
   private get holdAliveMs(): number {
@@ -223,7 +234,7 @@ export class JudgeSpeechCoordinator {
     this.degradedToSubtitles = false;
     this.connectionState = "idle";
     this.lastBackgroundRewarmAt = -Infinity;
-    this.lastContextNote = `[${this.options.pluginId}] 法官台词播报`;
+    this.lastContextNote = this.defaultContextNote();
   }
 
   seedSubtitle(text: string): void {
@@ -231,6 +242,13 @@ export class JudgeSpeechCoordinator {
     if (clean) {
       this.lastSpokenText = clean;
     }
+  }
+
+  syncOnLocaleChange(text: string): void {
+    const clean = text.trim();
+    this.lastSpokenText = clean || null;
+    this.lastContextNote = this.defaultContextNote();
+    this.lastInterruptedReason = null;
   }
 
   /**
@@ -465,18 +483,19 @@ export class JudgeSpeechCoordinator {
   }
 
   async replayLast(inDealing: boolean): Promise<void> {
+    const locale = this.currentLocale();
     if (!this.lastSpokenText) {
       throw new WerewolfRuleError(
         "replay_last_speech",
         "ERR_NO_JUDGE_SPEECH",
-        "当前暂无可重播的法官台词",
+        msgRuntimeText(locale, "no_judge_speech"),
       );
     }
     if (this.mutedByHost) {
       throw new WerewolfRuleError(
         "replay_last_speech",
         "ERR_JUDGE_VOICE_MUTED",
-        "法官语音当前处于静音状态，请先取消静音或查看屏幕字幕",
+        msgRuntimeText(locale, "judge_voice_muted"),
       );
     }
     this.bumpEpoch();

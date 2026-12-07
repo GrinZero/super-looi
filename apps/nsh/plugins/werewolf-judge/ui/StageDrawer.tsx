@@ -8,6 +8,7 @@ import type { WerewolfCommand, WerewolfPublicState } from "../contracts";
 import { resolvePhaseAtmosphere } from "./StageAtmosphere";
 import { readWerewolfState } from "./StageCapsule";
 import { WerewolfNightActionBody } from "./StageCanvas";
+import { useSyncWerewolfLocale } from "./locale-sync";
 import { WerewolfStageIcon } from "./WerewolfIcons";
 
 export function WerewolfStageDrawer(props: {
@@ -19,6 +20,7 @@ export function WerewolfStageDrawer(props: {
   let lastPhaseKey = "";
 
   const st = () => readWerewolfState(props.ctx);
+  useSyncWerewolfLocale(props.ctx);
   const loc = () => props.ctx.locale();
 
   effect(() => {

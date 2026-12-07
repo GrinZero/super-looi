@@ -27,6 +27,7 @@ import {
   type WerewolfSheriffSubphase,
 } from "../contracts";
 import { PublicChronicleDialog } from "./StageAtmosphere";
+import { useSyncWerewolfLocale } from "./locale-sync";
 import { WerewolfStageIcon } from "./WerewolfIcons";
 
 const DEFAULT_RULES: WerewolfPublicState["rules"] = {
@@ -157,7 +158,7 @@ const PHASE_CAPSULE_LABELS: Partial<
 > = {
   night_intro: { "zh-CN": "入夜", "en-US": "Night" },
   night_guard: { "zh-CN": "守卫", "en-US": "Guard" },
-  night_wolf: { "zh-CN": "狼人", "en-US": "Wolves" },
+  night_wolf: { "zh-CN": "狼人", "en-US": "Wolf" },
   night_witch: { "zh-CN": "女巫", "en-US": "Witch" },
   night_seer: { "zh-CN": "预言家", "en-US": "Seer" },
   sheriff_election: { "zh-CN": "警长竞选", "en-US": "Sheriff" },
@@ -189,6 +190,7 @@ export function WerewolfStageCapsule(props: {
   const seatManageDialogOpen = signal(false);
   const chronicleDialogOpen = signal(false);
   const st = () => readWerewolfState(props.ctx);
+  useSyncWerewolfLocale(props.ctx);
   const loc = () => props.ctx.locale();
   const diagnosticError = () => readWerewolfDiagnostic(props.ctx);
 
@@ -239,11 +241,11 @@ export function WerewolfStageCapsule(props: {
       const dealt = s.seats.filter((seat) => seat.dealtConfirmed).length;
       const total = totalCount();
       return loc() === "en-US"
-        ? `Dealing · ${dealt}/${total}`
+        ? "Deal"
         : `环视发牌 · 已领 ${dealt}/${total}`;
     }
     if (s.phase === "game_over") {
-      return loc() === "en-US" ? "Game Over" : "终局复盘";
+      return loc() === "en-US" ? "Results" : "终局复盘";
     }
     const dayPrefix =
       s.day > 0
@@ -264,7 +266,9 @@ export function WerewolfStageCapsule(props: {
       return "";
     }
     if (s.phase === "game_over") {
-      return WEREWOLF_PRESET_LABELS[s.rules.presetId]?.[loc()] ?? `${totalCount()}P`;
+      return loc() === "en-US"
+        ? `${totalCount()}P`
+        : (WEREWOLF_PRESET_LABELS[s.rules.presetId]?.[loc()] ?? `${totalCount()}P`);
     }
     if (s.seats.length === 0) return "";
     return `${aliveCount()}/${totalCount()}`;

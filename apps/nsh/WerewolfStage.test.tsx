@@ -750,3 +750,221 @@ test(
   },
   120_000,
 );
+
+function assertUiHasNoChinese(
+  app: Awaited<ReturnType<typeof open>>,
+  stage: string,
+): void {
+  const cjk = /[\u4e00-\u9fff]/;
+  const leaked = app.texts().filter((txt) => cjk.test(txt));
+  expect(
+    leaked,
+    `Chinese text leaked at UI stage "${stage}": ${JSON.stringify(leaked)}`,
+  ).toEqual([]);
+}
+
+test(
+  "Werewolf full en-US dark landscape 844x390 E2E flow: Settings, 12P Guard + LAN QR, Dealing, Night, Day Chronicle, Voting, Replay & Zero Chinese Leakage",
+  async () => {
+    const app = await open("./WerewolfStageProbe.tsx", {
+      width: 844,
+      height: 390,
+      locale: "en-US",
+      colorScheme: "dark",
+      reducedMotion: true,
+    });
+
+    try {
+      await app.waitUntil(() => app.shows("id:connection-settings"), { timeout: 10000 });
+      assertUiHasNoChinese(app, "home-standby");
+
+      await app.press("id:connection-settings");
+      await app.waitFor("id:nav-plugins");
+      await app.press("id:nav-plugins");
+      await app.waitFor("id:plugin-werewolf-judge");
+      assertUiHasNoChinese(app, "plugins-list");
+
+      await app.press("id:plugin-werewolf-judge");
+      await app.waitFor("id:werewolf-settings-view");
+      await app.waitFor("text:Launch Stage");
+      assertUiHasNoChinese(app, "werewolf-settings");
+
+      await app.press("id:werewolf-launch-stage-btn");
+      await app.waitFor("id:werewolf-lobby-panel");
+      await app.press("id:werewolf-preset-12p_guard");
+      await app.waitFor("text:12P Guard");
+      assertUiHasNoChinese(app, "lobby-12p-guard");
+
+      await app.press("id:werewolf-surface-lan_companion");
+      await app.waitFor("id:werewolf-qr-card");
+      await app.waitUntil(
+        () => app.texts().some((txt) => /\d+\.\d+\.\d+\.\d+:\d+/.test(txt)),
+        { timeout: 5000 },
+      );
+      assertUiHasNoChinese(app, "lobby-lan-qr");
+
+      await app.press("id:werewolf-preset-6p_joy");
+      await app.press("id:werewolf-surface-on_device");
+      await app.waitFor("text:6P Classic");
+      assertUiHasNoChinese(app, "lobby-6p-on-device");
+
+      await app.press("id:werewolf-start-dealing-btn");
+      await app.waitFor("id:werewolf-dealing-panel");
+      assertUiHasNoChinese(app, "dealing-start");
+
+      const wolfSeats: number[] = [];
+      let witchSeat = 0;
+      let seerSeat = 0;
+      const villagerSeats: number[] = [];
+
+      for (let seat = 1; seat <= 6; seat += 1) {
+        await app.waitFor("id:werewolf-deal-masked-card");
+        await app.dragAndHold("id:werewolf-deal-reveal-btn", { x: 0, y: 0 });
+        await app.waitFor("id:werewolf-deal-role-card");
+        assertUiHasNoChinese(app, `dealing-reveal-seat-${seat}`);
+
+        const visibleTexts = app.texts();
+        if (visibleTexts.includes("Werewolf")) {
+          wolfSeats.push(seat);
+        } else if (visibleTexts.includes("Witch")) {
+          witchSeat = seat;
+        } else if (visibleTexts.includes("Seer")) {
+          seerSeat = seat;
+        } else {
+          villagerSeats.push(seat);
+        }
+
+        await app.wait(250);
+        await app.drop();
+        await app.waitFor("id:werewolf-deal-masked-card");
+        await app.press("id:werewolf-deal-confirm-btn");
+        if (seat === 1) {
+          await app.waitFor("id:werewolf-step-back-deal-btn");
+          await app.press("id:werewolf-step-back-deal-btn");
+          await app.waitFor("text:Player #1");
+          assertUiHasNoChinese(app, "dealing-step-back");
+          await app.press("id:werewolf-deal-confirm-btn");
+        }
+        await app.wait(50);
+      }
+
+      expect(wolfSeats.length).toBe(2);
+      expect(witchSeat > 0).toBe(true);
+      expect(seerSeat > 0).toBe(true);
+      expect(villagerSeats.length).toBe(2);
+
+      // Verify double-back resumable pill on Home in English, then resume
+      await app.waitFor("id:werewolf-first-night-countdown");
+      assertUiHasNoChinese(app, "first-night-countdown");
+      await app.back();
+      await app.waitFor("text:Press Back again to minimize stage (match saved)");
+      await app.back();
+      await app.waitFor("id:stage-resumable-pill");
+      expect(app.texts().some((t) => t.startsWith("Werewolf · "))).toBe(true);
+      expect(app.shows("text:Resume")).toBe(true);
+      assertUiHasNoChinese(app, "home-resumable-pill");
+
+      await app.press("id:stage-resumable-pill");
+      await app.waitUntil(() => app.shows("id:werewolf-night-gate-btn"), { timeout: 15000 });
+      assertUiHasNoChinese(app, "night-wolf-locked");
+
+      // Night 1: Wolves bite Villager #1, Witch poisons Wolf #1, Seer checks Wolf #2
+      await app.press("id:werewolf-night-gate-btn");
+      await app.waitFor("id:werewolf-night-unlocked-panel");
+      assertUiHasNoChinese(app, "night-wolf-unlocked");
+      await app.press(`id:werewolf-night-seat-${villagerSeats[0]}`);
+      await app.press("id:werewolf-wolf-submit-btn");
+
+      await app.waitUntil(() => app.shows("id:werewolf-night-gate-btn"), { timeout: 5000 });
+      await app.press("id:werewolf-night-gate-btn");
+      await app.waitFor("id:werewolf-night-unlocked-panel");
+      assertUiHasNoChinese(app, "night-witch-unlocked");
+      await app.press(`id:werewolf-night-seat-${wolfSeats[0]}`);
+      await app.press("id:werewolf-witch-poison-btn");
+
+      await app.waitUntil(() => app.shows("id:werewolf-night-gate-btn"), { timeout: 5000 });
+      await app.press("id:werewolf-night-gate-btn");
+      await app.waitFor("id:werewolf-night-unlocked-panel");
+      await app.press(`id:werewolf-night-seat-${wolfSeats[1]}`);
+      await app.press("id:werewolf-seer-check-btn");
+      await app.waitFor("id:werewolf-seer-result-card");
+      expect(app.texts().some((t) => t.includes("Werewolf"))).toBe(true);
+      assertUiHasNoChinese(app, "night-seer-result");
+      await app.press("id:werewolf-finish-seer-btn");
+
+      await app.waitUntil(
+        () =>
+          app.shows("id:werewolf-finish-last-words-btn") ||
+          app.shows("id:werewolf-tabletop-stage"),
+        { timeout: 5000 },
+      );
+      while (app.shows("id:werewolf-finish-last-words-btn")) {
+        assertUiHasNoChinese(app, "leave-last-words");
+        await app.press("id:werewolf-finish-last-words-btn");
+        await app.wait(80);
+      }
+
+      await app.waitFor("id:werewolf-tabletop-stage");
+      assertUiHasNoChinese(app, "day-discussion");
+
+      // Open Public Chronicle Dialog in English
+      await app.press("id:werewolf-open-chronicle-btn");
+      await app.waitFor("id:werewolf-chronicle-dialog");
+      assertUiHasNoChinese(app, "chronicle-dialog");
+      await app.press("id:werewolf-chronicle-close-btn");
+      await app.waitUntil(() => !app.shows("id:werewolf-chronicle-dialog"), { timeout: 3000 });
+
+      // Voting -> Exile remaining Wolf #2 -> Game Over -> Replay
+      await app.press("id:werewolf-start-voting-btn");
+      await app.waitFor("id:werewolf-voting-panel");
+      assertUiHasNoChinese(app, "day-voting");
+      const remainingWolf = wolfSeats[1]!;
+      for (const voter of [witchSeat, seerSeat, villagerSeats[1]!]) {
+        await app.press(`id:werewolf-voter-${voter}`);
+        await app.press(`id:werewolf-vote-target-${remainingWolf}`);
+      }
+      await app.press(`id:werewolf-voter-${remainingWolf}`);
+      await app.press("id:werewolf-vote-abstain");
+      await app.press("id:werewolf-finalize-votes-btn");
+
+      await app.waitFor("id:werewolf-gameover-panel");
+      expect(app.texts().some((t) => t.includes("Good Wins"))).toBe(true);
+      assertUiHasNoChinese(app, "game-over");
+
+      await app.press("id:werewolf-start-replay");
+      await app.waitFor("id:werewolf-replay-view");
+      expect(app.shows("id:werewolf-mvp-card")).toBe(true);
+      assertUiHasNoChinese(app, "replay-overview");
+
+      await app.press("id:werewolf-replay-round-deal");
+      await app.waitFor("id:werewolf-replay-content");
+      assertUiHasNoChinese(app, "replay-deal");
+
+      await app.press("id:werewolf-replay-round-day-1");
+      await app.waitFor("id:werewolf-replay-content");
+      await app.scroll("id:werewolf-replay-content", 210);
+      await app.waitFor("id:werewolf-replay-ballot-exile-1");
+      await app.press("id:werewolf-replay-ballot-exile-1");
+      await app.scroll("id:werewolf-replay-content", 170);
+      await app.waitFor("id:werewolf-replay-ballot-detail-exile-1");
+      assertUiHasNoChinese(app, "replay-day-ballot");
+
+      await app.press("id:werewolf-replay-back");
+      await app.waitUntil(() => !app.shows("id:werewolf-history-page"));
+      await app.press("id:werewolf-play-again-btn");
+      await app.waitFor("id:werewolf-lobby-panel");
+      await app.press("id:werewolf-lobby-open-history");
+      await app.waitFor("id:werewolf-history-list");
+      await app.waitFor("text:6-Player Classic");
+      assertUiHasNoChinese(app, "match-history");
+      await app.press("id:werewolf-history-open-record");
+      await app.waitFor("id:werewolf-replay-view");
+      await app.waitFor("text:MVP: Player 3 (Seer) carried Good to victory!");
+      assertUiHasNoChinese(app, "replay-mvp-ready");
+    } finally {
+      app.dispose();
+    }
+  },
+  120_000,
+);
+

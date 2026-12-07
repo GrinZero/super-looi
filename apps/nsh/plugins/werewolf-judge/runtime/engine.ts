@@ -9,6 +9,7 @@ import {
   type WerewolfJudgeVoiceStatus,
   type WerewolfLanStatus,
   type WerewolfLeaveReason,
+  type WerewolfLocale,
   type WerewolfMatchHighlight,
   type WerewolfMatchSummary,
   type WerewolfReplayEvent,
@@ -29,6 +30,30 @@ import {
   type WerewolfTimelineRevealEntry,
   type WerewolfVoteTallyItem,
 } from "../contracts.js";
+import {
+  DEFAULT_WEREWOLF_LOCALE,
+  defaultSeatNickname,
+  isDefaultSeatNickname,
+  normalizeWerewolfLocale,
+} from "../i18n.js";
+import { msgEngineError } from "./i18n-engine-errors.js";
+import {
+  msgAllDealtCloseEyes,
+  msgBattleReportForAi,
+  msgConfirmNextSeat,
+  msgDayAndEndgame,
+  msgDealingStart,
+  msgDealingTruth,
+  msgLeaveTaskPrompt,
+  msgLobbyGreeting,
+  msgNightActionTruth,
+  msgNightIntro,
+  msgNightRoleWake,
+  msgPlayerSpeechSummary,
+  msgPublicDayContextSummary,
+  msgSheriffFlow,
+  msgStepBackDeal,
+} from "./i18n-runtime.js";
 import {
   applyCustomRoleCount,
   buildPresetRules,
@@ -83,6 +108,7 @@ interface LeaveTask {
 }
 
 export interface CompanionSeatPrivateView {
+  readonly locale?: WerewolfLocale;
   readonly revision: number;
   readonly seat: number;
   readonly nickname: string;
@@ -177,6 +203,7 @@ export interface EngineTransitionOutcome {
 }
 
 export interface WerewolfEngineOptions {
+  readonly locale?: WerewolfLocale;
   readonly initialRules?: WerewolfRulesConfig;
   readonly randomInt?: RandomIntFn;
   readonly now?: () => number;
@@ -185,6 +212,7 @@ export interface WerewolfEngineOptions {
 export interface WerewolfMatchCheckpointV1 {
   readonly version: 1;
   readonly savedAtMs: number;
+  readonly locale?: WerewolfLocale;
   readonly revision: number;
   readonly phase: WerewolfPhase;
   readonly sheriffSubphase: WerewolfSheriffSubphase | null;
@@ -270,6 +298,7 @@ export class WerewolfEngine {
   private readonly randomInt: RandomIntFn;
   private readonly now: () => number;
 
+  private locale: WerewolfLocale;
   private revision = 1;
   private phase: WerewolfPhase = "idle";
   private sheriffSubphase: WerewolfSheriffSubphase | null = null;
@@ -339,6 +368,7 @@ export class WerewolfEngine {
   constructor(options: WerewolfEngineOptions = {}) {
     this.randomInt = options.randomInt ?? defaultCsprngInt;
     this.now = options.now ?? (() => Date.now());
+    this.locale = normalizeWerewolfLocale(options.locale);
     this.rules = options.initialRules ?? buildPresetRules("9p_standard");
     this.rebuildSeats(this.rules.playerCount, true);
   }
@@ -346,6 +376,37 @@ export class WerewolfEngine {
   // ===========================================================================
   // State Inspection & Safe Projections
   // ===========================================================================
+
+  getLocale(): WerewolfLocale {
+    return this.locale;
+  }
+
+  getLastJudgeSpeech(): string {
+    return this.lastJudgeSpeech;
+  }
+
+  setLocale(nextLocale: WerewolfLocale): boolean {
+    const normalized = normalizeWerewolfLocale(nextLocale);
+    if (this.locale === normalized) {
+      return false;
+    }
+    const prevLocale = this.locale;
+    this.locale = normalized;
+    for (const seat of this.seats) {
+      if (isDefaultSeatNickname(seat.seat, seat.nickname)) {
+        seat.nickname = defaultSeatNickname(seat.seat, normalized);
+      }
+    }
+    if (this.phase === "lobby") {
+      if (this.lastJudgeSpeech === msgLobbyGreeting(prevLocale, this.rules.playerCount)) {
+        this.lastJudgeSpeech = msgLobbyGreeting(normalized, this.rules.playerCount);
+      }
+    } else {
+      this.lastJudgeSpeech = "";
+    }
+    this.bumpRevision();
+    return true;
+  }
 
   getPhase(): WerewolfPhase {
     return this.phase;
@@ -396,9 +457,10 @@ export class WerewolfEngine {
   /** Bind delayed recognition results to the match, day and seat that owned the microphone. */
   playerSpeechRecorder(day: number, seat: number, lastWords: boolean): (text: string) => boolean {
     const events = this.replayEvents;
+    const summaryLocale = this.locale;
     return (text) => {
       if (this.replayEvents !== events || this.phase === "idle") return false;
-      const summary = `${seat} 号${lastWords ? "遗言" : "发言"}：${text}`;
+      const summary = msgPlayerSpeechSummary(summaryLocale, seat, lastWords, text);
       events.push({ day, round: "day", sequence: events.length + 1, type: "event", visibility: "public", seats: [seat], text: summary });
       this.truthTimeline.push({ day, summary, actors: [seat] });
       this.bumpRevision();
@@ -561,6 +623,7 @@ export class WerewolfEngine {
     }
 
     return {
+      locale: this.locale,
       revision: this.revision,
       phase: this.phase,
       sheriffSubphase: this.sheriffSubphase,
@@ -613,6 +676,7 @@ export class WerewolfEngine {
     return structuredClone({
       version: 1 as const,
       savedAtMs: this.now(),
+      locale: this.locale,
       revision: this.revision,
       phase: this.phase,
       sheriffSubphase: this.sheriffSubphase,
@@ -689,6 +753,9 @@ export class WerewolfEngine {
     }
 
     const cloned = structuredClone(ck as WerewolfMatchCheckpointV1);
+    if (cloned.locale === "zh-CN" || cloned.locale === "en-US") {
+      this.locale = cloned.locale;
+    }
     this.revision = Math.max(1, cloned.revision);
     this.phase = cloned.phase;
     this.sheriffSubphase = cloned.sheriffSubphase ?? null;
@@ -746,7 +813,11 @@ export class WerewolfEngine {
     };
   }
 
-  projectCompanionSeatView(seatNumber: number): CompanionSeatPrivateView {
+  projectCompanionSeatView(
+    seatNumber: number,
+    localeOverride?: WerewolfLocale,
+  ): CompanionSeatPrivateView {
+    const viewLocale = localeOverride ? normalizeWerewolfLocale(localeOverride) : this.locale;
     const me = this.requireSeat(seatNumber, "companion_view");
     const isGameOver = this.phase === "game_over";
     const myRole = this.phase === "idle" || this.phase === "lobby" ? null : me.role;
@@ -766,17 +837,18 @@ export class WerewolfEngine {
     }));
 
     return {
+      locale: viewLocale,
       revision: this.revision,
       seat: me.seat,
       nickname: me.nickname,
       alive: me.alive,
       phase: this.phase,
-      phaseLabel: WEREWOLF_PHASE_LABELS[this.phase]["zh-CN"],
+      phaseLabel: WEREWOLF_PHASE_LABELS[this.phase][viewLocale],
       sheriffSubphase: this.sheriffSubphase,
       day: this.day,
       myRole,
-      myRoleLabel: myRole ? WEREWOLF_ROLE_LABELS[myRole]["zh-CN"] : null,
-      myRoleHint: myRole ? WEREWOLF_ROLE_HINTS[myRole]["zh-CN"] : null,
+      myRoleLabel: myRole ? WEREWOLF_ROLE_LABELS[myRole][viewLocale] : null,
+      myRoleHint: myRole ? WEREWOLF_ROLE_HINTS[myRole][viewLocale] : null,
       dealtConfirmed: me.dealtConfirmed,
       isSheriff: me.isSheriff,
       canSelfExplode:
@@ -812,24 +884,18 @@ export class WerewolfEngine {
    * Contains ZERO secret role or night action data.
    */
   exportPublicDayContextSummary(): string {
-    const living = this.seats.filter((s) => s.alive).map((s) => `${s.seat}号(${s.nickname})`);
-    const out = this.seats
-      .filter((s) => !s.alive)
-      .map((s) => `${s.seat}号(第${s.deathDay ?? "?"}天${s.deathPhase ?? "出局"})`);
-    const recentLogs = this.publicEvents
-      .slice(-8)
-      .map((ev) => `- [第${ev.day}天] ${ev.text}`)
-      .join("\n");
-    return [
-      `[狼人杀公开台面状态] 第 ${this.day} 天 · ${WEREWOLF_PHASE_LABELS[this.phase]["zh-CN"]}`,
-      `存活座位(${living.length}人): ${living.join("、") || "无"}`,
-      `已出局座位(${out.length}人): ${out.join("、") || "无"}`,
-      `当前警长: ${this.sheriffSeat ? `${this.sheriffSeat}号` : "无/已流失"}`,
-      `当前发言位: ${this.speakingSeat ? `${this.speakingSeat}号（剩余 ${this.speakingRemainingSec}s）` : "非发言环节"}`,
-      recentLogs ? `近期公开战报:\n${recentLogs}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
+    return msgPublicDayContextSummary(this.locale, {
+      day: this.day,
+      phase: this.phase,
+      living: this.seats.filter((s) => s.alive).map((s) => ({ seat: s.seat, nickname: s.nickname })),
+      eliminated: this.seats
+        .filter((s) => !s.alive)
+        .map((s) => ({ seat: s.seat, deathDay: s.deathDay, deathPhase: s.deathPhase })),
+      sheriffSeat: this.sheriffSeat,
+      speakingSeat: this.speakingSeat,
+      speakingRemainingSec: this.speakingRemainingSec,
+      recentEvents: this.publicEvents.slice(-8),
+    });
   }
 
   /**
@@ -840,23 +906,17 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "mvp_report",
         "ERR_WEREWOLF_MATCH_NOT_OVER",
-        "对局尚未结束，禁止导出全量底牌战报",
+        msgEngineError(this.locale, { type: "match_not_over_report" }),
       );
     }
-    const roster = this.seats
-      .map((s) => {
-        const roleName = s.role ? WEREWOLF_ROLE_LABELS[s.role]["zh-CN"] : "未知";
-        const status = s.alive ? "存活到终局" : `第${s.deathDay}天(${s.deathPhase})出局`;
-        return `${s.seat}号 ${s.nickname}：底牌【${roleName}】，${status}${s.isSheriff ? "，终局警长" : ""}`;
-      })
-      .join("\n");
-    const truth = this.truthTimeline.map((t) => `[第${t.day}天] ${t.summary}`).join("\n");
-    return [
-      `胜负结果：${this.winner === "good" ? "好人阵营获胜" : "狼人阵营获胜"}（${this.winReason ?? ""}）`,
-      `板子配置：${this.rules.playerCount}人局（${this.rules.winMode === "slaughter_all" ? "屠城" : "屠边"}）`,
-      `全员底牌：\n${roster}`,
-      `真实全量时间轴：\n${truth}`,
-    ].join("\n\n");
+    return msgBattleReportForAi(this.locale, {
+      winner: this.winner,
+      winReason: this.winReason,
+      playerCount: this.rules.playerCount,
+      winMode: this.rules.winMode,
+      seats: this.seats,
+      truthTimeline: this.truthTimeline,
+    });
   }
 
   // ===========================================================================
@@ -873,7 +933,7 @@ export class WerewolfEngine {
     this.resetMatchFields();
     this.phase = "lobby";
     this.rebuildSeats(this.rules.playerCount, true);
-    const announcement = `欢迎来到狼人杀房间，当前为 ${this.rules.playerCount} 人局，请入座准备。`;
+    const announcement = msgLobbyGreeting(this.locale, this.rules.playerCount);
     this.lastJudgeSpeech = announcement;
     this.bumpRevision();
     return { announcement };
@@ -909,7 +969,7 @@ export class WerewolfEngine {
         throw new WerewolfRuleError(
           "update_rules",
           "ERR_WEREWOLF_RULES_LOCKED_IN_MATCH",
-          `对局进行中不可修改板子规则字段: ${illegal.join(", ")}`,
+          msgEngineError(this.locale, { type: "rules_locked_in_match", illegal }),
         );
       }
     }
@@ -942,7 +1002,7 @@ export class WerewolfEngine {
   setSeatNickname(seat: number, nickname: string): void {
     const target = this.requireSeat(seat, "set_seat_nickname");
     const trimmed = nickname.trim().slice(0, 16);
-    target.nickname = trimmed || `${seat}号玩家`;
+    target.nickname = trimmed || defaultSeatNickname(seat, this.locale);
     this.bumpRevision();
   }
 
@@ -953,10 +1013,10 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "start_dealing",
         "ERR_WEREWOLF_INVALID_PHASE",
-        `当前阶段 ${this.phase} 无法重新发牌`,
+        msgEngineError(this.locale, { type: "cannot_redeal_phase", phase: this.phase }),
       );
     }
-    const check = validateRulesConfig(this.rules);
+    const check = validateRulesConfig(this.rules, this.locale);
     if (!check.valid) {
       throw new WerewolfRuleError(check.stage, check.code, check.reason);
     }
@@ -967,7 +1027,7 @@ export class WerewolfEngine {
           throw new WerewolfRuleError(
             "start_dealing",
             "ERR_WEREWOLF_INCOMPLETE_FIXED_DECK",
-            `测试固定牌组缺少 ${seat} 号座位身份`,
+            msgEngineError(this.locale, { type: "incomplete_fixed_deck", seat }),
           );
         }
       }
@@ -994,15 +1054,16 @@ export class WerewolfEngine {
     this.dealingRevealingSeat = null;
     this.recordTruth(
       1,
-      `完成洗牌发牌：${this.seats
-        .map((s) => `${s.seat}号=${WEREWOLF_ROLE_LABELS[s.role!]["zh-CN"]}`)
-        .join("，")}`,
+      msgDealingTruth(
+        this.locale,
+        this.seats.map((s) => ({ seat: s.seat, role: s.role! })),
+      ),
       this.seats.map((s) => s.seat),
     );
-    const announcement =
-      this.rules.surfaceMode === "lan_companion"
-        ? "底牌已下发至各位手机副屏，我将依次环视认座，请确认各自身份。"
-        : "开始顺时针发牌，请 1 号玩家正对屏幕，按住防窥盾查看底牌。";
+    const announcement = msgDealingStart(
+      this.locale,
+      this.rules.surfaceMode === "lan_companion",
+    );
     this.addPublicEvent(announcement);
     this.lastJudgeSpeech = announcement;
     this.bumpRevision();
@@ -1014,14 +1075,18 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "set_deal_reveal",
         "ERR_WEREWOLF_INVALID_PHASE",
-        "仅发牌阶段可按住查看底牌",
+        msgEngineError(this.locale, { type: "deal_reveal_phase" }),
       );
     }
     if (this.dealingCurrentSeat !== seat) {
       throw new WerewolfRuleError(
         "set_deal_reveal",
         "ERR_WEREWOLF_WRONG_DEALING_SEAT",
-        `当前轮到 ${this.dealingCurrentSeat} 号领牌，${seat} 号不可越序查看`,
+        msgEngineError(this.locale, {
+          type: "deal_reveal_wrong_seat",
+          expected: this.dealingCurrentSeat,
+          actual: seat,
+        }),
       );
     }
     this.dealingRevealingSeat = revealing ? seat : null;
@@ -1033,7 +1098,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "confirm_seat_dealt",
         "ERR_WEREWOLF_INVALID_PHASE",
-        "当前不在发牌阶段",
+        msgEngineError(this.locale, { type: "not_in_dealing" }),
       );
     }
     const target = this.requireSeat(seat, "confirm_seat_dealt");
@@ -1046,7 +1111,10 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "confirm_seat_dealt",
         "ERR_WEREWOLF_WRONG_DEALING_SEAT",
-        `请先由 ${this.dealingCurrentSeat} 号确认领牌`,
+        msgEngineError(this.locale, {
+          type: "confirm_deal_wrong_seat",
+          expected: this.dealingCurrentSeat,
+        }),
       );
     }
 
@@ -1062,11 +1130,11 @@ export class WerewolfEngine {
     this.bumpRevision();
 
     if (!nextUnconfirmed) {
-      const announcement = "全员领牌完毕，请闭眼。";
+      const announcement = msgAllDealtCloseEyes(this.locale);
       this.lastJudgeSpeech = announcement;
       return { announcement };
     }
-    const announcement = `请 ${nextUnconfirmed.seat} 号玩家确认底牌。`;
+    const announcement = msgConfirmNextSeat(this.locale, nextUnconfirmed.seat);
     this.lastJudgeSpeech = announcement;
     return { announcement };
   }
@@ -1076,7 +1144,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "step_back_deal",
         "ERR_WEREWOLF_INVALID_PHASE",
-        "仅发牌阶段支持退回上一位",
+        msgEngineError(this.locale, { type: "step_back_phase" }),
       );
     }
     const prevSeat = this.dealingHistorySeats.pop();
@@ -1084,14 +1152,14 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "step_back_deal",
         "ERR_WEREWOLF_CANNOT_STEP_BACK",
-        "当前已经是第一位玩家，无法继续回退",
+        msgEngineError(this.locale, { type: "step_back_first_seat" }),
       );
     }
     const target = this.requireSeat(prevSeat, "step_back_deal");
     target.dealtConfirmed = false;
     this.dealingCurrentSeat = prevSeat;
     this.dealingRevealingSeat = null;
-    const announcement = `已退回至 ${prevSeat} 号玩家，请重新查看并确认底牌。`;
+    const announcement = msgStepBackDeal(this.locale, prevSeat);
     this.lastJudgeSpeech = announcement;
     this.bumpRevision();
     return { announcement };
@@ -1102,14 +1170,14 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "begin_first_night",
         "ERR_WEREWOLF_INVALID_PHASE",
-        "仅发牌阶段完成后可进入首夜",
+        msgEngineError(this.locale, { type: "begin_night_phase" }),
       );
     }
     if (!this.canBeginFirstNight()) {
       throw new WerewolfRuleError(
         "begin_first_night",
         "ERR_WEREWOLF_DEALING_INCOMPLETE",
-        "请等待全员确认领牌",
+        msgEngineError(this.locale, { type: "dealing_incomplete" }),
       );
     }
     this.dealingCurrentSeat = null;
@@ -1143,7 +1211,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "select_night_target",
         "ERR_WEREWOLF_INVALID_PHASE",
-        "当前不在夜晚阶段",
+        msgEngineError(this.locale, { type: "not_night_phase" }),
       );
     }
     this.selectedNightDraftTarget = targetSeat;
@@ -1155,7 +1223,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "advance_night_intro",
         "ERR_WEREWOLF_INVALID_PHASE",
-        "当前不在入夜引导阶段",
+        msgEngineError(this.locale, { type: "not_night_intro" }),
       );
     }
     return this.enterNextNightRoleAfter("night_intro");
@@ -1174,14 +1242,14 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "advance_decoy_night_step",
         "ERR_WEREWOLF_INVALID_PHASE",
-        `阶段 ${this.phase} 不支持伪装空窗推进`,
+        msgEngineError(this.locale, { type: "decoy_unsupported_phase", phase: this.phase }),
       );
     }
     if (!this.currentNightStepIsDecoy) {
       throw new WerewolfRuleError(
         "advance_decoy_night_step",
         "ERR_WEREWOLF_NOT_DECOY_STEP",
-        "当前夜晚角色仍存活，必须由玩家提交动作",
+        msgEngineError(this.locale, { type: "not_decoy_step" }),
       );
     }
     const from = this.phase;
@@ -1202,14 +1270,22 @@ export class WerewolfEngine {
         throw new WerewolfRuleError(
           "submit_guard_action",
           "ERR_WEREWOLF_CONSECUTIVE_GUARD",
-          `守卫不能连续两晚守护同一名玩家（昨晚已守护 ${this.lastGuardedSeat} 号）`,
+          msgEngineError(this.locale, { type: "consecutive_guard", lastSeat: this.lastGuardedSeat }),
         );
       }
       this.currentNightGuardTarget = target.seat;
-      this.recordTruth(this.day, `守卫守护了 ${target.seat} 号`, [target.seat]);
+      this.recordTruth(
+        this.day,
+        msgNightActionTruth(this.locale, { type: "guard", targetSeat: target.seat }),
+        [target.seat],
+      );
     } else {
       this.currentNightGuardTarget = null;
-      this.recordTruth(this.day, "守卫选择空守", []);
+      this.recordTruth(
+        this.day,
+        msgNightActionTruth(this.locale, { type: "guard", targetSeat: null }),
+        [],
+      );
     }
     this.lastGuardedSeat = this.currentNightGuardTarget;
     this.nightGateUnlocked = false;
@@ -1231,7 +1307,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "submit_wolf_companion_vote",
         "ERR_WEREWOLF_NOT_A_WOLF",
-        `${wolfSeat} 号不是狼人，无权参与狼队袭击决策`,
+        msgEngineError(this.locale, { type: "not_a_wolf_vote", seat: wolfSeat }),
       );
     }
     if (targetSeat !== null) {
@@ -1261,10 +1337,18 @@ export class WerewolfEngine {
     if (targetSeat !== null) {
       this.requireLivingSeat(targetSeat, "submit_wolf_action");
       this.currentNightWolfTarget = targetSeat;
-      this.recordTruth(this.day, `狼人阵营袭击了 ${targetSeat} 号`, [targetSeat]);
+      this.recordTruth(
+        this.day,
+        msgNightActionTruth(this.locale, { type: "wolf", targetSeat }),
+        [targetSeat],
+      );
     } else {
       this.currentNightWolfTarget = null;
-      this.recordTruth(this.day, "狼人阵营选择空刀", []);
+      this.recordTruth(
+        this.day,
+        msgNightActionTruth(this.locale, { type: "wolf", targetSeat: null }),
+        [],
+      );
     }
     this.nightGateUnlocked = false;
     return this.enterNextNightRoleAfter("night_wolf");
@@ -1287,7 +1371,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "submit_witch_action",
         "ERR_WEREWOLF_DUAL_POTION_FORBIDDEN",
-        "女巫同一晚最多只能使用一瓶药水（解药与毒药互斥）",
+        msgEngineError(this.locale, { type: "witch_dual_potion" }),
       );
     }
 
@@ -1296,28 +1380,31 @@ export class WerewolfEngine {
         throw new WerewolfRuleError(
           "submit_witch_action",
           "ERR_WEREWOLF_NO_ANTIDOTE",
-          "女巫解药已用尽",
+          msgEngineError(this.locale, { type: "witch_no_antidote" }),
         );
       }
       if (this.currentNightWolfTarget === null) {
         throw new WerewolfRuleError(
           "submit_witch_action",
           "ERR_WEREWOLF_NO_WOLF_VICTIM",
-          "今晚无人被狼人袭击，无法使用解药",
+          msgEngineError(this.locale, { type: "witch_no_victim" }),
         );
       }
       if (!this.canWitchSaveTarget(this.currentNightWolfTarget)) {
         throw new WerewolfRuleError(
           "submit_witch_action",
           "ERR_WEREWOLF_SELF_SAVE_FORBIDDEN",
-          "当前板子规则禁止女巫在此回合自救",
+          msgEngineError(this.locale, { type: "witch_self_save_forbidden" }),
         );
       }
       this.witchAntidoteAvailable = false;
       this.currentNightWitchSave = true;
       this.recordTruth(
         this.day,
-        `女巫对 ${this.currentNightWolfTarget} 号使用了解药`,
+        msgNightActionTruth(this.locale, {
+          type: "witch_save",
+          targetSeat: this.currentNightWolfTarget,
+        }),
         [this.currentNightWolfTarget],
       );
     }
@@ -1327,17 +1414,21 @@ export class WerewolfEngine {
         throw new WerewolfRuleError(
           "submit_witch_action",
           "ERR_WEREWOLF_NO_POISON",
-          "女巫毒药已用尽",
+          msgEngineError(this.locale, { type: "witch_no_poison" }),
         );
       }
       const victim = this.requireLivingSeat(poisonTargetSeat, "submit_witch_action");
       this.witchPoisonAvailable = false;
       this.currentNightWitchPoisonTarget = victim.seat;
-      this.recordTruth(this.day, `女巫对 ${victim.seat} 号使用了毒药`, [victim.seat]);
+      this.recordTruth(
+        this.day,
+        msgNightActionTruth(this.locale, { type: "witch_poison", targetSeat: victim.seat }),
+        [victim.seat],
+      );
     }
 
     if (!save && poisonTargetSeat === null) {
-      this.recordTruth(this.day, "女巫选择不用药", []);
+      this.recordTruth(this.day, msgNightActionTruth(this.locale, { type: "witch_pass" }), []);
     }
 
     this.nightGateUnlocked = false;
@@ -1350,7 +1441,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "submit_seer_check",
         "ERR_WEREWOLF_SEER_DEAD",
-        "当前预言家已出局",
+        msgEngineError(this.locale, { type: "seer_dead" }),
       );
     }
     const seerSeats = this.getInternalLivingRoleSeats("seer");
@@ -1359,7 +1450,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "submit_seer_check",
         "ERR_WEREWOLF_WRONG_ROLE",
-        `${actorSeat} 号不是预言家`,
+        msgEngineError(this.locale, { type: "not_seer", seat: actorSeat }),
       );
     }
     if (this.currentNightSeerChecked && this.currentNightSeerResult) {
@@ -1370,7 +1461,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "submit_seer_check",
         "ERR_WEREWOLF_INVALID_SEER_TARGET",
-        "预言家不能查验自己，请选择其他存活座位",
+        msgEngineError(this.locale, { type: "seer_self_check" }),
       );
     }
     const isWolf = target.role !== null && isWolfRole(target.role);
@@ -1380,7 +1471,7 @@ export class WerewolfEngine {
     this.seerHistory.push({ day: this.day, targetSeat: target.seat, isWolf });
     this.recordTruth(
       this.day,
-      `预言家查验了 ${target.seat} 号，结果为【${isWolf ? "狼人查杀" : "好人金水"}】`,
+      msgNightActionTruth(this.locale, { type: "seer", targetSeat: target.seat, isWolf }),
       [target.seat],
     );
     this.bumpRevision();
@@ -1409,7 +1500,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "toggle_sheriff_candidate",
         "ERR_WEREWOLF_INVALID_PHASE",
-        "当前不在上警报名环节",
+        msgEngineError(this.locale, { type: "not_sheriff_signup" }),
       );
     }
     const player = this.requireLivingSeat(seat, "toggle_sheriff_candidate");
@@ -1423,22 +1514,28 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "lock_sheriff_candidates",
         "ERR_WEREWOLF_INVALID_PHASE",
-        "当前不在上警报名环节",
+        msgEngineError(this.locale, { type: "not_sheriff_signup" }),
       );
     }
     const candidates = this.seats.filter((s) => s.alive && s.isCandidate).map((s) => s.seat);
     if (candidates.length === 0) {
       this.sheriffSubphase = null;
-      this.addPublicEvent("无人报名上警，本局警徽流失。");
-      this.recordTruth(this.day, "无人上警，警徽流失", []);
+      this.addPublicEvent(msgSheriffFlow(this.locale, { type: "no_signup" }));
+      this.recordTruth(this.day, msgSheriffFlow(this.locale, { type: "no_signup_truth" }), []);
       return this.enterDawnAnnounce();
     }
     if (candidates.length === 1) {
       const winnerSeat = candidates[0]!;
       this.assignSheriff(winnerSeat);
       this.sheriffSubphase = null;
-      this.addPublicEvent(`仅 ${winnerSeat} 号上警，自动当选警长。`, { seats: [winnerSeat] });
-      this.recordTruth(this.day, `${winnerSeat} 号单人上警自动当选警长`, [winnerSeat]);
+      this.addPublicEvent(msgSheriffFlow(this.locale, { type: "sole_candidate", seat: winnerSeat }), {
+        seats: [winnerSeat],
+      });
+      this.recordTruth(
+        this.day,
+        msgSheriffFlow(this.locale, { type: "sole_candidate_truth", seat: winnerSeat }),
+        [winnerSeat],
+      );
       return this.enterDawnAnnounce();
     }
 
@@ -1446,7 +1543,11 @@ export class WerewolfEngine {
     const ordered = this.buildRandomOrderedSeats(candidates);
     this.sheriffSubphase = "speech";
     this.startSpeechQueue(ordered);
-    const announcement = `上警玩家为 ${candidates.join("、")} 号，随机由 ${ordered[0]} 号开始竞选发言。`;
+    const announcement = msgSheriffFlow(this.locale, {
+      type: "start_speech",
+      candidates,
+      firstSeat: ordered[0]!,
+    });
     this.addPublicEvent(announcement);
     this.lastJudgeSpeech = announcement;
     this.bumpRevision();
@@ -1461,7 +1562,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "sheriff_drop_out",
         "ERR_WEREWOLF_INVALID_PHASE",
-        "仅上警报名或竞选发言阶段可退水",
+        msgEngineError(this.locale, { type: "sheriff_drop_phase" }),
       );
     }
     const target = this.requireSeat(seat, "sheriff_drop_out");
@@ -1469,19 +1570,19 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "sheriff_drop_out",
         "ERR_WEREWOLF_NOT_CANDIDATE",
-        `${seat} 号并非警上候选人`,
+        msgEngineError(this.locale, { type: "not_sheriff_candidate", seat }),
       );
     }
     target.isCandidate = false;
     target.droppedOutSheriff = true;
-    this.addPublicEvent(`${seat} 号玩家选择退水。`, { seats: [seat] });
-    this.recordTruth(this.day, `${seat} 号警上退水`, [seat]);
+    this.addPublicEvent(msgSheriffFlow(this.locale, { type: "dropout_event", seat }), { seats: [seat] });
+    this.recordTruth(this.day, msgSheriffFlow(this.locale, { type: "dropout_truth", seat }), [seat]);
 
     const remaining = this.seats.filter((s) => s.alive && s.isCandidate).map((s) => s.seat);
     if (remaining.length === 0) {
       this.sheriffSubphase = null;
       this.clearSpeechState();
-      this.addPublicEvent("警上候选人全部退水，警徽流失。");
+      this.addPublicEvent(msgSheriffFlow(this.locale, { type: "all_dropped" }));
       return this.enterDawnAnnounce();
     }
     if (remaining.length === 1) {
@@ -1489,7 +1590,9 @@ export class WerewolfEngine {
       this.assignSheriff(sole);
       this.sheriffSubphase = null;
       this.clearSpeechState();
-      this.addPublicEvent(`其余候选人退水，${sole} 号自动当选警长。`, { seats: [sole] });
+      this.addPublicEvent(msgSheriffFlow(this.locale, { type: "sole_remaining", seat: sole }), {
+        seats: [sole],
+      });
       return this.enterDawnAnnounce();
     }
 
@@ -1507,7 +1610,13 @@ export class WerewolfEngine {
     }
 
     this.bumpRevision();
-    return { announcement: `${seat} 号退水，请 ${this.speakingSeat} 号继续发言。` };
+    return {
+      announcement: msgSheriffFlow(this.locale, {
+        type: "dropout_continue",
+        droppedSeat: seat,
+        nextSeat: this.speakingSeat!,
+      }),
+    };
   }
 
   advanceSpeaker(): EngineTransitionOutcome {
@@ -1516,14 +1625,17 @@ export class WerewolfEngine {
         throw new WerewolfRuleError(
           "advance_speaker",
           "ERR_WEREWOLF_INVALID_PHASE",
-          "当前不在警上发言阶段",
+          msgEngineError(this.locale, { type: "not_sheriff_speech" }),
         );
       }
       this.speakingIndex += 1;
       if (this.speakingIndex < this.speakingOrder.length) {
         this.speakingSeat = this.speakingOrder[this.speakingIndex]!;
         this.speakingRemainingSec = this.rules.speechSeconds;
-        const announcement = `请 ${this.speakingSeat} 号候选人发言。`;
+        const announcement = msgSheriffFlow(this.locale, {
+          type: "next_candidate_speaker",
+          seat: this.speakingSeat,
+        });
         this.lastJudgeSpeech = announcement;
         this.bumpRevision();
         return { announcement };
@@ -1543,7 +1655,10 @@ export class WerewolfEngine {
       if (this.speakingIndex < this.speakingOrder.length) {
         this.speakingSeat = this.speakingOrder[this.speakingIndex]!;
         this.speakingRemainingSec = this.rules.speechSeconds;
-        const announcement = `请 ${this.speakingSeat} 号玩家发言。`;
+        const announcement = msgDayAndEndgame(this.locale, {
+          type: "day_speaker_next",
+          seat: this.speakingSeat,
+        });
         this.lastJudgeSpeech = announcement;
         this.bumpRevision();
         return { announcement };
@@ -1556,7 +1671,10 @@ export class WerewolfEngine {
       if (this.speakingIndex < this.speakingOrder.length) {
         this.speakingSeat = this.speakingOrder[this.speakingIndex]!;
         this.speakingRemainingSec = this.rules.speechSeconds;
-        const announcement = `请平票台上的 ${this.speakingSeat} 号玩家进行 PK 发言。`;
+        const announcement = msgDayAndEndgame(this.locale, {
+          type: "day_pk_speaker_next",
+          seat: this.speakingSeat,
+        });
         this.lastJudgeSpeech = announcement;
         this.bumpRevision();
         return { announcement };
@@ -1567,7 +1685,7 @@ export class WerewolfEngine {
     throw new WerewolfRuleError(
       "advance_speaker",
       "ERR_WEREWOLF_INVALID_PHASE",
-      `当前阶段 ${this.phase} 没有发言队列`,
+      msgEngineError(this.locale, { type: "no_speech_queue_phase", phase: this.phase }),
     );
   }
 
@@ -1590,7 +1708,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "extend_speaker_timer",
         "ERR_WEREWOLF_NO_ACTIVE_SPEAKER",
-        "当前不在玩家发言阶段，无法延长时间",
+        msgEngineError(this.locale, { type: "no_active_speaker" }),
       );
     }
     const clampedDelta = Math.max(5, Math.min(120, Math.round(deltaSeconds)));
@@ -1609,7 +1727,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "start_voting",
         "ERR_WEREWOLF_INVALID_PHASE",
-        `当前阶段 ${this.phase} 无法直接发起放逐投票`,
+        msgEngineError(this.locale, { type: "cannot_start_voting", phase: this.phase }),
       );
     }
     this.clearSpeechState();
@@ -1619,7 +1737,7 @@ export class WerewolfEngine {
     this.eligibleVoterSeats = this.seats
       .filter((s) => s.alive && s.canVote)
       .map((s) => s.seat);
-    const announcement = "发言结束，现在开始放逐公投，请选择放逐目标或弃票。";
+    const announcement = msgDayAndEndgame(this.locale, { type: "start_day_voting" });
     this.addPublicEvent(announcement);
     this.lastJudgeSpeech = announcement;
     this.bumpRevision();
@@ -1640,7 +1758,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "cast_vote",
         "ERR_WEREWOLF_INVALID_PHASE",
-        `当前阶段 ${this.phase} 不在投票环节`,
+        msgEngineError(this.locale, { type: "not_voting_phase", phase: this.phase }),
       );
     }
 
@@ -1648,7 +1766,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "cast_vote",
         "ERR_WEREWOLF_INELIGIBLE_VOTER",
-        `${voterSeat} 号在当前投票轮次无投票权`,
+        msgEngineError(this.locale, { type: "ineligible_voter", seat: voterSeat }),
       );
     }
 
@@ -1658,7 +1776,11 @@ export class WerewolfEngine {
         throw new WerewolfRuleError(
           "cast_vote",
           "ERR_WEREWOLF_INVALID_VOTE_TARGET",
-          `${targetSeat} 号不在有效候选目标列表 [${validTargets.join(", ")}] 中`,
+          msgEngineError(this.locale, {
+            type: "invalid_vote_target",
+            seat: targetSeat,
+            valid: validTargets,
+          }),
         );
       }
     }
@@ -1686,7 +1808,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "finalize_votes",
         "ERR_WEREWOLF_INVALID_PHASE",
-        `当前阶段 ${this.phase} 无法结算选票`,
+        msgEngineError(this.locale, { type: "cannot_finalize_phase", phase: this.phase }),
       );
     }
 
@@ -1710,7 +1832,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "resolve_hunter_shot",
         "ERR_WEREWOLF_WRONG_ACTOR",
-        `当前待发动技能的猎人是 ${task.seat} 号`,
+        msgEngineError(this.locale, { type: "wrong_hunter", seat: task.seat }),
       );
     }
     const victim =
@@ -1719,14 +1841,18 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "resolve_hunter_shot",
         "ERR_WEREWOLF_INVALID_HUNTER_TARGET",
-        "猎人不能开枪带走自己",
+        msgEngineError(this.locale, { type: "hunter_self_shot" }),
       );
     }
     this.leaveQueue.shift();
 
     if (victim !== null) {
       this.killSeat(victim.seat, "hunter_shot");
-      const msg = `猎人 ${task.seat} 号翻牌开枪，带走了 ${victim.seat} 号！`;
+      const msg = msgDayAndEndgame(this.locale, {
+        type: "hunter_shot",
+        hunterSeat: task.seat,
+        victimSeat: victim.seat,
+      });
       this.addPublicEvent(msg, { seats: [task.seat, victim.seat] });
       this.recordTruth(this.day, msg, [task.seat, victim.seat]);
 
@@ -1739,7 +1865,10 @@ export class WerewolfEngine {
         this.leaveQueue.unshift({ seat: victim.seat, reason: "sheriff_badge" });
       }
     } else {
-      const msg = `${task.seat} 号选择压枪不发动技能。`;
+      const msg = msgDayAndEndgame(this.locale, {
+        type: "hunter_hold",
+        hunterSeat: task.seat,
+      });
       this.addPublicEvent(msg, { seats: [task.seat] });
       this.recordTruth(this.day, msg, [task.seat]);
     }
@@ -1753,7 +1882,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "resolve_sheriff_transfer",
         "ERR_WEREWOLF_WRONG_ACTOR",
-        `当前待移交警徽的警长是 ${task.seat} 号`,
+        msgEngineError(this.locale, { type: "wrong_sheriff", seat: task.seat }),
       );
     }
     const heir =
@@ -1762,19 +1891,26 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "resolve_sheriff_transfer",
         "ERR_WEREWOLF_IDIOT_CANNOT_BE_SHERIFF",
-        "已翻牌的白痴无法接任警徽",
+        msgEngineError(this.locale, { type: "idiot_cannot_be_sheriff" }),
       );
     }
     this.leaveQueue.shift();
 
     if (heir !== null) {
       this.assignSheriff(heir.seat);
-      const msg = `${task.seat} 号将警徽移交给 ${heir.seat} 号。`;
+      const msg = msgDayAndEndgame(this.locale, {
+        type: "sheriff_transfer",
+        fromSeat: task.seat,
+        toSeat: heir.seat,
+      });
       this.addPublicEvent(msg, { highlight: "badge_transfer", seats: [task.seat, heir.seat] });
       this.recordTruth(this.day, msg, [task.seat, heir.seat]);
     } else {
       this.clearSheriff();
-      const msg = `${task.seat} 号选择撕毁警徽，本局无警长。`;
+      const msg = msgDayAndEndgame(this.locale, {
+        type: "sheriff_tear",
+        seat: task.seat,
+      });
       this.addPublicEvent(msg, { seats: [task.seat] });
       this.recordTruth(this.day, msg, [task.seat]);
     }
@@ -1785,7 +1921,10 @@ export class WerewolfEngine {
   finishLastWords(): EngineTransitionOutcome {
     const task = this.requireLeaveTask("last_words", "finish_last_words");
     this.leaveQueue.shift();
-    const text = `${task.seat} 号发表完毕遗言`;
+    const text = msgDayAndEndgame(this.locale, {
+      type: "last_words_done",
+      seat: task.seat,
+    });
     this.recordTruth(this.day, text, [task.seat]);
     this.addReplayEvent("day", { type: "event", visibility: "public", text, seats: [task.seat] });
     return this.advanceLeaveQueue();
@@ -1804,7 +1943,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "trigger_wolf_explode",
         "ERR_WEREWOLF_EXPLODE_PHASE_FORBIDDEN",
-        `当前阶段 ${this.phase} 不可自爆`,
+        msgEngineError(this.locale, { type: "explode_phase_forbidden", phase: this.phase }),
       );
     }
 
@@ -1813,7 +1952,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "trigger_wolf_explode",
         "ERR_WEREWOLF_NOT_A_WOLF",
-        `法官校验未通过：${wolfSeat} 号并非狼人阵营，无法自爆`,
+        msgEngineError(this.locale, { type: "not_wolf_explode", seat: wolfSeat }),
       );
     }
 
@@ -1826,7 +1965,7 @@ export class WerewolfEngine {
         throw new WerewolfRuleError(
           "trigger_wolf_explode",
           "ERR_WEREWOLF_INVALID_WHITE_WOLF_TARGET",
-          "白狼王自爆带人目标不能是自己",
+          msgEngineError(this.locale, { type: "wwk_self_drag" }),
         );
       }
       this.requireLivingSeat(whiteWolfTargetSeat, "trigger_wolf_explode");
@@ -1844,20 +1983,25 @@ export class WerewolfEngine {
       }
       // Apply Night 1 pending casualties immediately since Sheriff election was swallowed!
       const nightDeathsApplied = this.applyPendingNightDeaths();
+      const nightDeathSeats = nightDeathsApplied.map((d) => d.seat);
       const nightMsg =
-        nightDeathsApplied.length > 0
-          ? `昨晚倒牌玩家为 ${nightDeathsApplied.map((d) => d.seat).join("、")} 号。`
-          : "昨晚是平安夜。";
-      const msg = `${wolfSeat} 号狼人警上自爆，本局警徽流失！${nightMsg}`;
-      this.addPublicEvent(msg, { seats: [wolfSeat, ...nightDeathsApplied.map(({ seat }) => seat)] });
+        nightDeathSeats.length > 0
+          ? msgDayAndEndgame(this.locale, { type: "dawn_truth_deaths", seats: nightDeathSeats })
+          : msgDayAndEndgame(this.locale, { type: "dawn_truth_peaceful" });
+      const msg = msgDayAndEndgame(this.locale, {
+        type: "explode_sheriff",
+        wolfSeat,
+        nightDeaths: nightDeathSeats,
+      });
+      this.addPublicEvent(msg, { seats: [wolfSeat, ...nightDeathSeats] });
       this.addReplayEvent("night", {
         type: "dawn",
         visibility: "public",
         text: nightMsg,
-        seats: nightDeathsApplied.map(({ seat }) => seat),
-        highlight: nightDeathsApplied.length === 0 ? "peaceful_night" : undefined,
+        seats: nightDeathSeats,
+        highlight: nightDeathSeats.length === 0 ? "peaceful_night" : undefined,
       });
-      this.recordTruth(this.day, msg, [wolfSeat, ...nightDeathsApplied.map((d) => d.seat)]);
+      this.recordTruth(this.day, msg, [wolfSeat, ...nightDeathSeats]);
 
       if (this.evaluateAndEnterGameOverIfFinished()) {
         return { announcement: this.lastJudgeSpeech, gameEnded: true };
@@ -1874,12 +2018,23 @@ export class WerewolfEngine {
       if (this.leaveQueue.length > 0) {
         this.phase = "leave_resolution";
         const nextTask = this.leaveQueue[0]!;
-        const announcement = `${msg} 请 ${nextTask.seat} 号发动离场技能。`;
+        const announcement = msgDayAndEndgame(this.locale, {
+          type: "explode_sheriff_leave",
+          prefix: msg,
+          nextSeat: nextTask.seat,
+        });
         this.lastJudgeSpeech = announcement;
         this.bumpRevision();
         return { announcement };
       }
-      return this.enterNight(this.day + 1, `${msg} 直接进入第 ${this.day + 1} 夜，天黑请闭眼。`);
+      return this.enterNight(
+        this.day + 1,
+        msgDayAndEndgame(this.locale, {
+          type: "explode_sheriff_next_night",
+          prefix: msg,
+          nextDay: this.day + 1,
+        }),
+      );
     }
 
     // Outside sheriff election
@@ -1890,15 +2045,24 @@ export class WerewolfEngine {
     if (isWhiteWolfKing) {
       if (whiteWolfTargetSeat === undefined) {
         // Prompt UI / companion for White Wolf King target selection
-        this.addPublicEvent(`白狼王 ${wolfSeat} 号自爆！请选择要带走的一名玩家。`);
-        this.recordTruth(this.day, `白狼王 ${wolfSeat} 号自爆，等待选择带人目标`, [wolfSeat]);
+        this.addPublicEvent(
+          msgDayAndEndgame(this.locale, { type: "wwk_explode_prompt_event", wolfSeat }),
+        );
+        this.recordTruth(
+          this.day,
+          msgDayAndEndgame(this.locale, { type: "wwk_explode_prompt_truth", wolfSeat }),
+          [wolfSeat],
+        );
         if (this.evaluateAndEnterGameOverIfFinished()) {
           return { announcement: this.lastJudgeSpeech, gameEnded: true };
         }
         this.leaveQueue.unshift({ seat: wolfSeat, reason: "white_wolf_explode" });
         this.postLeaveDestination = "next_night";
         this.phase = "leave_resolution";
-        const announcement = `白狼王 ${wolfSeat} 号自爆，请指定要带走的目标。`;
+        const announcement = msgDayAndEndgame(this.locale, {
+          type: "wwk_explode_prompt_speech",
+          wolfSeat,
+        });
         this.lastJudgeSpeech = announcement;
         this.bumpRevision();
         return { announcement };
@@ -1906,12 +2070,12 @@ export class WerewolfEngine {
       if (whiteWolfTargetSeat !== null) {
         this.applyWhiteWolfDragTarget(wolfSeat, whiteWolfTargetSeat);
       } else {
-        const msg = `白狼王 ${wolfSeat} 号自爆并选择不带人！白天立即结束。`;
+        const msg = msgDayAndEndgame(this.locale, { type: "wwk_explode_skip", wolfSeat });
         this.addPublicEvent(msg, { seats: [wolfSeat] });
         this.recordTruth(this.day, msg, [wolfSeat]);
       }
     } else {
-      const msg = `${wolfSeat} 号狼人拍刀自爆！白天发言与投票立即中止。`;
+      const msg = msgDayAndEndgame(this.locale, { type: "wolf_explode", wolfSeat });
       this.addPublicEvent(msg, { seats: [wolfSeat] });
       this.recordTruth(this.day, msg, [wolfSeat]);
     }
@@ -1923,7 +2087,10 @@ export class WerewolfEngine {
     this.postLeaveDestination = "next_night";
     if (this.leaveQueue.length > 0) {
       this.phase = "leave_resolution";
-      const announcement = `请 ${this.leaveQueue[0]!.seat} 号结算离场动作。`;
+      const announcement = msgDayAndEndgame(this.locale, {
+        type: "leave_next_seat",
+        seat: this.leaveQueue[0]!.seat,
+      });
       this.lastJudgeSpeech = announcement;
       this.bumpRevision();
       return { announcement };
@@ -1944,7 +2111,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         "resolve_white_wolf_explode_target",
         "ERR_WEREWOLF_WRONG_ACTOR",
-        `当前待选择带人目标的白狼王是 ${task.seat} 号`,
+        msgEngineError(this.locale, { type: "wrong_white_wolf", seat: task.seat }),
       );
     }
     const victim =
@@ -1956,7 +2123,7 @@ export class WerewolfEngine {
     if (victim !== null) {
       this.applyWhiteWolfDragTarget(task.seat, victim.seat);
     } else {
-      const msg = `白狼王 ${task.seat} 号放弃带人。`;
+      const msg = msgDayAndEndgame(this.locale, { type: "wwk_skip_drag", wolfSeat: task.seat });
       this.addPublicEvent(msg, { seats: [task.seat] });
       this.recordTruth(this.day, msg, [task.seat]);
     }
@@ -1974,7 +2141,11 @@ export class WerewolfEngine {
   private applyWhiteWolfDragTarget(wolfSeat: number, victimSeat: number): void {
     const victim = this.requireLivingSeat(victimSeat, "white_wolf_drag");
     this.killSeat(victim.seat, "wolf_explode");
-    const msg = `白狼王 ${wolfSeat} 号自爆，强行带走了 ${victim.seat} 号！`;
+    const msg = msgDayAndEndgame(this.locale, {
+      type: "wwk_drag",
+      wolfSeat,
+      victimSeat: victim.seat,
+    });
     this.addPublicEvent(msg, { seats: [wolfSeat, victim.seat] });
     this.recordTruth(this.day, msg, [wolfSeat, victim.seat]);
 
@@ -2007,8 +2178,9 @@ export class WerewolfEngine {
     this.eligibleVoterSeats = [];
     this.clearSpeechState();
 
-    const announcement = customPrefix ?? `第 ${this.day} 夜降临，天黑请闭眼。`;
-    this.addPublicEvent(`第 ${this.day} 夜开始，天黑请闭眼。`);
+    const nightText = msgNightIntro(this.locale, this.day);
+    const announcement = customPrefix ?? nightText.speech;
+    this.addPublicEvent(nightText.event);
     this.lastJudgeSpeech = announcement;
     this.bumpRevision();
     return {
@@ -2056,19 +2228,19 @@ export class WerewolfEngine {
       switch (role) {
         case "guard":
           this.phase = "night_guard";
-          this.lastJudgeSpeech = "守卫请睁眼，请选择今晚要守护的目标。";
+          this.lastJudgeSpeech = msgNightRoleWake(this.locale, "guard");
           break;
         case "werewolf":
           this.phase = "night_wolf";
-          this.lastJudgeSpeech = "狼人请睁眼，请确认今晚袭击的目标。";
+          this.lastJudgeSpeech = msgNightRoleWake(this.locale, "werewolf");
           break;
         case "witch":
           this.phase = "night_witch";
-          this.lastJudgeSpeech = "女巫请睁眼，请确认是否使用解药或毒药。";
+          this.lastJudgeSpeech = msgNightRoleWake(this.locale, "witch");
           break;
         case "seer":
           this.phase = "night_seer";
-          this.lastJudgeSpeech = "预言家请睁眼，请选择要查验身份的座位。";
+          this.lastJudgeSpeech = msgNightRoleWake(this.locale, "seer");
           break;
       }
       this.bumpRevision();
@@ -2102,11 +2274,15 @@ export class WerewolfEngine {
         if (wolfKillSucceeds) {
           this.recordTruth(
             this.day,
-            `${bitten} 号遭遇同守同救（奶穿），判定夜间倒牌`,
+            msgNightActionTruth(this.locale, { type: "clash_dies", targetSeat: bitten }),
             [bitten],
           );
         } else {
-          this.recordTruth(this.day, `${bitten} 号同守同救存活`, [bitten]);
+          this.recordTruth(
+            this.day,
+            msgNightActionTruth(this.locale, { type: "clash_lives", targetSeat: bitten }),
+            [bitten],
+          );
         }
       } else if (wasGuarded || wasSaved) {
         wolfKillSucceeds = false;
@@ -2135,7 +2311,7 @@ export class WerewolfEngine {
         s.signedUpSheriff = false;
         s.droppedOutSheriff = false;
       }
-      const announcement = "天亮了，现在进行警长竞选，请想要上警的玩家报名。";
+      const announcement = msgSheriffFlow(this.locale, { type: "signup_open" });
       this.addPublicEvent(announcement);
       this.lastJudgeSpeech = announcement;
       this.bumpRevision();
@@ -2169,23 +2345,26 @@ export class WerewolfEngine {
     this.phase = "dawn_announce";
     this.sheriffSubphase = null;
 
+    const deathSeats = deaths.map((d) => d.seat);
     const deathText =
       deaths.length === 0
-        ? `第 ${this.day} 天天亮了，昨晚是平安夜。`
-        : `第 ${this.day} 天天亮了，昨晚倒牌的玩家是 ${deaths
-            .map((d) => `${d.seat}号`)
-            .join("、")}（排名不分先后）。`;
+        ? msgDayAndEndgame(this.locale, { type: "dawn_peaceful", day: this.day })
+        : msgDayAndEndgame(this.locale, {
+            type: "dawn_deaths",
+            day: this.day,
+            seats: deathSeats,
+          });
     this.addPublicEvent(deathText, {
       dawn: true,
       highlight: deaths.length === 0 ? "peaceful_night" : undefined,
-      seats: deaths.map(({ seat }) => seat),
+      seats: deathSeats,
     });
     this.recordTruth(
       this.day,
       deaths.length === 0
-        ? "天亮公布：平安夜"
-        : `天亮公布死讯：${deaths.map((d) => `${d.seat}号`).join("、")}`,
-      deaths.map((d) => d.seat),
+        ? msgDayAndEndgame(this.locale, { type: "dawn_truth_peaceful" })
+        : msgDayAndEndgame(this.locale, { type: "dawn_truth_deaths", seats: deathSeats }),
+      deathSeats,
     );
     this.lastJudgeSpeech = deathText;
 
@@ -2251,16 +2430,7 @@ export class WerewolfEngine {
   }
 
   private describeLeaveTaskPrompt(task: LeaveTask): string {
-    switch (task.reason) {
-      case "hunter_shoot":
-        return `请 ${task.seat} 号玩家确认是否发动猎人开枪技能。`;
-      case "sheriff_badge":
-        return `请警长 ${task.seat} 号选择移交警徽或撕毁警徽。`;
-      case "last_words":
-        return `请 ${task.seat} 号玩家发表遗言。`;
-      case "white_wolf_explode":
-        return `请白狼王 ${task.seat} 号指定自爆带走的目标。`;
-    }
+    return msgLeaveTaskPrompt(this.locale, task.seat, task.reason);
   }
 
   private enterDayDiscussion(prefix?: string): EngineTransitionOutcome {
@@ -2269,7 +2439,9 @@ export class WerewolfEngine {
     const order = this.computeDaySpeakingOrder();
     this.startSpeechQueue(order);
     const speakHint =
-      order.length > 0 ? `现在按顺序由 ${order[0]} 号玩家开始发言。` : "";
+      order.length > 0
+        ? msgDayAndEndgame(this.locale, { type: "day_speaker_start", seat: order[0]! })
+        : "";
     const announcement = [prefix, speakHint].filter(Boolean).join(" ");
     this.lastJudgeSpeech = announcement;
     this.bumpRevision();
@@ -2297,13 +2469,16 @@ export class WerewolfEngine {
       for (const s of this.seats) {
         s.isCandidate = false;
       }
-      this.addPublicEvent("全员上警且警下无人可投票，本局警徽流失。");
-      this.recordTruth(this.day, "全员上警无警下选票，警徽流失", []);
+      this.addPublicEvent(msgSheriffFlow(this.locale, { type: "all_on_badge" }));
+      this.recordTruth(this.day, msgSheriffFlow(this.locale, { type: "all_on_badge_truth" }), []);
       return this.enterDawnAnnounce();
     }
 
     this.eligibleVoterSeats = offBadgeVoters;
-    const announcement = `警上发言完毕，请警下玩家（${offBadgeVoters.join("、")}号）投票选出警长。`;
+    const announcement = msgSheriffFlow(this.locale, {
+      type: "start_voting",
+      voters: offBadgeVoters,
+    });
     this.addPublicEvent(announcement);
     this.lastJudgeSpeech = announcement;
     this.bumpRevision();
@@ -2329,7 +2504,7 @@ export class WerewolfEngine {
       }
       this.sheriffSubphase = null;
       this.pkCandidates = [];
-      const msg = `${elected} 号高票当选警长！`;
+      const msg = msgSheriffFlow(this.locale, { type: "elected", seat: elected });
       this.addPublicEvent(msg, { seats: [elected] });
       this.recordTruth(this.day, msg, [elected]);
       return this.enterDawnAnnounce();
@@ -2349,7 +2524,11 @@ export class WerewolfEngine {
       this.pkCandidates = tiedCandidates;
       const ordered = this.buildRandomOrderedSeats(tiedCandidates);
       this.startSpeechQueue(ordered);
-      const announcement = `警长投票出现平票（${tiedCandidates.join("、")}号），进入 PK 发言，由 ${ordered[0]} 号开始。`;
+      const announcement = msgSheriffFlow(this.locale, {
+        type: "runoff",
+        tied: tiedCandidates,
+        firstSeat: ordered[0]!,
+      });
       this.addPublicEvent(announcement, { highlight: "sheriff_tie", seats: tiedCandidates });
       this.lastJudgeSpeech = announcement;
       this.bumpRevision();
@@ -2364,7 +2543,7 @@ export class WerewolfEngine {
     }
     this.sheriffSubphase = null;
     this.pkCandidates = [];
-    const msg = "警长 PK 再次平票，本局警徽流失。";
+    const msg = msgSheriffFlow(this.locale, { type: "tied_again_badge_lost" });
     this.addPublicEvent(msg);
     this.recordTruth(this.day, msg, []);
     return this.enterDawnAnnounce();
@@ -2386,7 +2565,10 @@ export class WerewolfEngine {
         ? offBenchVoters
         : this.seats.filter((s) => s.alive && s.canVote).map((s) => s.seat);
 
-    const announcement = `PK 发言结束，请投票在 ${this.pkCandidates.join("、")} 号之间做出放逐选择。`;
+    const announcement = msgDayAndEndgame(this.locale, {
+      type: "begin_day_pk_voting",
+      candidates: this.pkCandidates,
+    });
     this.addPublicEvent(announcement);
     this.lastJudgeSpeech = announcement;
     this.bumpRevision();
@@ -2405,10 +2587,17 @@ export class WerewolfEngine {
 
     if (topTargets.length === 0) {
       this.publishBallotsSnapshot(tallies, kind, "no_votes", []);
-      const msg = "本轮全员弃票，无人出局，直接进入黑夜。";
+      const msg = msgDayAndEndgame(this.locale, { type: "exile_all_abstain" });
       this.addPublicEvent(msg);
       this.recordTruth(this.day, msg, []);
-      return this.enterNight(this.day + 1, `${msg} 第 ${this.day + 1} 夜降临，天黑请闭眼。`);
+      return this.enterNight(
+        this.day + 1,
+        msgDayAndEndgame(this.locale, {
+          type: "enter_night_prefix",
+          prefix: msg,
+          nextDay: this.day + 1,
+        }),
+      );
     }
 
     if (topTargets.length === 1) {
@@ -2422,15 +2611,26 @@ export class WerewolfEngine {
         if (exiled.seat === this.sheriffSeat) {
           this.clearSheriff();
         }
-        const msg = `${exiled.seat} 号得最高票（${topScore}票），翻出【白痴】身份牌免于放逐，后续失去投票权！`;
+        const msg = msgDayAndEndgame(this.locale, {
+          type: "idiot_revealed",
+          seat: exiled.seat,
+          score: topScore,
+        });
         this.addPublicEvent(msg, { seats: [exiled.seat] });
         this.recordTruth(this.day, msg, [exiled.seat]);
-        return this.enterNight(this.day + 1, `${msg} 天黑请闭眼。`);
+        return this.enterNight(
+          this.day + 1,
+          `${msg} ${msgNightIntro(this.locale, this.day + 1).speech}`,
+        );
       }
 
       this.publishBallotsSnapshot(tallies, kind, "exiled", [exiled.seat]);
       this.killSeat(exiled.seat, "vote");
-      const msg = `${exiled.seat} 号以 ${topScore} 票被公投放逐出局。`;
+      const msg = msgDayAndEndgame(this.locale, {
+        type: "exiled",
+        seat: exiled.seat,
+        score: topScore,
+      });
       this.addPublicEvent(msg, { seats: [exiled.seat] });
       this.recordTruth(this.day, msg, [exiled.seat]);
 
@@ -2462,7 +2662,12 @@ export class WerewolfEngine {
       this.pkCandidates = topTargets;
       const ordered = this.buildRandomOrderedSeats(topTargets);
       this.startSpeechQueue(ordered);
-      const announcement = `${topTargets.join("、")} 号同得最高票（${topScore}票），进入平票 PK 发言，请 ${ordered[0]} 号开始。`;
+      const announcement = msgDayAndEndgame(this.locale, {
+        type: "exile_runoff",
+        tied: topTargets,
+        score: topScore,
+        firstSeat: ordered[0]!,
+      });
       this.addPublicEvent(announcement, { highlight: "day_tie", seats: topTargets });
       this.recordTruth(this.day, announcement, topTargets);
       this.bumpRevision();
@@ -2472,10 +2677,20 @@ export class WerewolfEngine {
     // Second tie in `day_pk_voting` -> peaceful day!
     this.publishBallotsSnapshot(tallies, kind, "tied_again", topTargets);
     this.pkCandidates = [];
-    const msg = `${topTargets.join("、")} 号二次平票，今日平安日无人出局。`;
+    const msg = msgDayAndEndgame(this.locale, {
+      type: "exile_tied_again",
+      tied: topTargets,
+    });
     this.addPublicEvent(msg, { seats: topTargets });
     this.recordTruth(this.day, msg, topTargets);
-    return this.enterNight(this.day + 1, `${msg} 第 ${this.day + 1} 夜降临，天黑请闭眼。`);
+    return this.enterNight(
+      this.day + 1,
+      msgDayAndEndgame(this.locale, {
+        type: "enter_night_prefix",
+        prefix: msg,
+        nextDay: this.day + 1,
+      }),
+    );
   }
 
   private evaluateAndEnterGameOverIfFinished(): boolean {
@@ -2494,19 +2709,19 @@ export class WerewolfEngine {
 
     if (livingWolves === 0) {
       winner = "good";
-      reason = "全部狼人已出局，好人阵营获胜！";
+      reason = msgDayAndEndgame(this.locale, { type: "win_reason_good" });
     } else if (this.rules.winMode === "slaughter_all") {
       if (livingGods + livingVillagers === 0) {
         winner = "werewolf";
-        reason = "好人全员出局（屠城达成），狼人阵营获胜！";
+        reason = msgDayAndEndgame(this.locale, { type: "win_reason_slaughter_all" });
       }
     } else {
       if (livingGods === 0) {
         winner = "werewolf";
-        reason = "神职阵营全员出局（屠神达成），狼人阵营获胜！";
+        reason = msgDayAndEndgame(this.locale, { type: "win_reason_gods_out" });
       } else if (livingVillagers === 0) {
         winner = "werewolf";
-        reason = "平民阵营全员出局（屠民达成），狼人阵营获胜！";
+        reason = msgDayAndEndgame(this.locale, { type: "win_reason_villagers_out" });
       }
     }
 
@@ -2530,9 +2745,13 @@ export class WerewolfEngine {
     this.leaveQueue = [];
     this.clearSpeechState();
     this.nightGateUnlocked = false;
-    this.addPublicEvent(`游戏结束：${reason}`);
-    this.recordTruth(this.day, `终局判定：${reason}`, []);
-    this.lastJudgeSpeech = `游戏结束！${reason}`;
+    this.addPublicEvent(msgDayAndEndgame(this.locale, { type: "game_over_event", reason }));
+    this.recordTruth(
+      this.day,
+      msgDayAndEndgame(this.locale, { type: "game_over_truth", reason }),
+      [],
+    );
+    this.lastJudgeSpeech = msgDayAndEndgame(this.locale, { type: "game_over_speech", reason });
     this.bumpRevision();
     return true;
   }
@@ -2577,19 +2796,15 @@ export class WerewolfEngine {
     this.lastPublishedTallies = [...tallies];
     this.addReplayEvent("day", { type: "ballot", kind, outcome, seats, votes: snapshot, tallies });
 
-    const summaryParts = tallies.map(
-      (t) => `${t.targetSeat}号(${t.weightedVotes}票: ${t.voterSeats.join("/")}号)`,
-    );
     const abstained = Array.from(this.currentBallots.entries())
       .filter(([, target]) => target === null)
       .map(([voter]) => voter)
       .sort((a, b) => a - b);
-    const logLine = [
-      summaryParts.length > 0 ? `票型公布：${summaryParts.join("；")}` : "票型公布：无人得票",
-      abstained.length > 0 ? `弃票：${abstained.join("/")}号` : "",
-    ]
-      .filter(Boolean)
-      .join("，");
+    const logLine = msgDayAndEndgame(this.locale, {
+      type: "ballot_summary",
+      tallies,
+      abstained,
+    });
     this.addPublicEvent(logLine, { skipReplay: true });
     this.recordTruth(this.day, logLine, []);
   }
@@ -2976,7 +3191,7 @@ export class WerewolfEngine {
       const prev = preserveMeta ? prevBySeat.get(i) : undefined;
       next.push({
         seat: i,
-        nickname: prev?.nickname ?? `${i}号玩家`,
+        nickname: prev?.nickname ?? defaultSeatNickname(i, this.locale),
         alive: true,
         role: null,
         dealtConfirmed: false,
@@ -3088,7 +3303,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         stage,
         "ERR_WEREWOLF_MATCH_IN_PROGRESS",
-        "对局进行中，请先结束当前牌局再调整板子预设",
+        msgEngineError(this.locale, { type: "match_in_progress_preset" }),
       );
     }
   }
@@ -3098,7 +3313,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         stage,
         "ERR_WEREWOLF_INVALID_PHASE",
-        `期望阶段为 ${expected}，当前实际阶段为 ${this.phase}`,
+        msgEngineError(this.locale, { type: "phase_mismatch", expected, actual: this.phase }),
       );
     }
   }
@@ -3109,7 +3324,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         stage,
         "ERR_WEREWOLF_WRONG_ROLE",
-        `${seat} 号并非存活的 ${expected}`,
+        msgEngineError(this.locale, { type: "wrong_role", seat, expected }),
       );
     }
   }
@@ -3119,7 +3334,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         stage,
         "ERR_WEREWOLF_INVALID_SEAT",
-        `座位号 ${String(seat)} 超出有效范围 1..${this.seats.length}`,
+        msgEngineError(this.locale, { type: "invalid_seat", seat, max: this.seats.length }),
       );
     }
     return this.seats[seat - 1]!;
@@ -3131,7 +3346,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         stage,
         "ERR_WEREWOLF_SEAT_ALREADY_OUT",
-        `${seat} 号玩家已出局，不可作为操作对象`,
+        msgEngineError(this.locale, { type: "seat_already_out", seat }),
       );
     }
     return target;
@@ -3142,7 +3357,7 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         stage,
         "ERR_WEREWOLF_NO_PENDING_LEAVE_TASK",
-        "当前没有待结算的离场技能或遗言",
+        msgEngineError(this.locale, { type: "no_pending_leave" }),
       );
     }
     const top = this.leaveQueue[0]!;
@@ -3150,7 +3365,12 @@ export class WerewolfEngine {
       throw new WerewolfRuleError(
         stage,
         "ERR_WEREWOLF_LEAVE_TASK_MISMATCH",
-        `当前待处理事项为 ${top.reason}（${top.seat}号），而非 ${reason}`,
+        msgEngineError(this.locale, {
+          type: "leave_mismatch",
+          actual: top.reason,
+          seat: top.seat,
+          expected: reason,
+        }),
       );
     }
     return top;

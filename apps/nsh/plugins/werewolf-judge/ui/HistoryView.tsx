@@ -4,10 +4,10 @@ import { formatDate } from "../../../i18n";
 import type { PluginFailure } from "../../../runtime/plugins/shared-types";
 import { ActionIcon, type ActionIconName } from "../../../ui/HomeIcons";
 import {
-  WEREWOLF_PRESET_LABELS,
   type WerewolfMatchHighlight,
   type WerewolfMatchSummary,
 } from "../contracts";
+import { formatBoardLabelText } from "../i18n";
 import { WerewolfRoleIcon, WerewolfStageIcon } from "./WerewolfIcons";
 
 export const WEREWOLF_HISTORY_TITLE = { "zh-CN": "历史对局", "en-US": "Match History" };
@@ -46,8 +46,7 @@ function MatchBoardIcon(props: { preset: WerewolfMatchSummary["presetId"] }) {
 }
 
 export function formatBoardLabel(match: WerewolfMatchSummary, locale: HistoryLocale): string {
-  if (match.presetId !== "custom") return WEREWOLF_PRESET_LABELS[match.presetId][locale];
-  return locale === "en-US" ? `${match.playerCount}P Custom Board` : `${match.playerCount} 人自定义局`;
+  return formatBoardLabelText(match.presetId, match.playerCount, locale);
 }
 
 export function formatHighlightLabel(highlight: WerewolfMatchHighlight, locale: HistoryLocale): string {

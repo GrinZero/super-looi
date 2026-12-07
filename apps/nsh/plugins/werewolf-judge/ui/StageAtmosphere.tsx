@@ -503,7 +503,7 @@ export function PublicChronicleDialog(props: {
                           style={{ fontVariant: ["tabular-nums"] }}
                         >
                           {isEn()
-                            ? `${item().weightedVotes} votes`
+                            ? `${item().weightedVotes} ${item().weightedVotes === 1 ? "vote" : "votes"}`
                             : `${item().weightedVotes} 票`}
                         </Text>
                       </View>
