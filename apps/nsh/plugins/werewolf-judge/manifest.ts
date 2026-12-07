@@ -5,7 +5,7 @@ import { WEREWOLF_PLUGIN_ID } from "./contracts.js";
 
 export const werewolfJudgeManifest: PluginManifest = {
   id: WEREWOLF_PLUGIN_ID,
-  version: "1.0.0",
+  version: "1.1.0",
   minHostApiVersion: 2,
   category: "games_social",
   icon: "gamepad",
