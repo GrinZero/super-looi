@@ -2327,7 +2327,7 @@ export class BodyRuntime {
       servoState.motorLease = null;
       servoState.motion = { speed: 0, turn: 0 };
       if (held && this.supervisor.getActiveLease()?.lease_id === held.lease_id) {
-        await this.supervisor.stop("lease_expired", { throwOnError: true });
+        await this.supervisor.stop("lease_expired", { throwOnError: true, immediate: true });
       }
     };
 
@@ -2501,7 +2501,7 @@ export class BodyRuntime {
         servoState.motion = { speed: 0, turn: 0 };
         if (held && this.supervisor.getActiveLease()?.lease_id === held.lease_id) {
           try {
-            await this.supervisor.stop("lease_expired", { throwOnError: true });
+            await this.supervisor.stop("lease_expired", { throwOnError: true, immediate: true });
           } catch (err) {
             releaseErr ??= err;
           }

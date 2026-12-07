@@ -782,4 +782,133 @@ describe("BodySupervisor and LOOI Protocol Driver (Phase 1)", () => {
 
     await supervisor.disconnect();
   });
+
+  it("dispatches immediate 0000 emergency stop bypassing stalled drive/GATT queues, isolates stale completions, and preserves stop errors", async () => {
+    const transport = new SimulatedBleTransport();
+    const errors: Error[] = [];
+    const supervisor = new BodySupervisor(transport, {
+      onError: (err) => {
+        errors.push(err);
+      },
+    });
+    await supervisor.connect();
+    transport.emitNotification("dockNotify", "05");
+    await new Promise((r) => setTimeout(r, 35));
+
+    // 1. Stalled non-zero drive write + queued write must not delay emergency stop("0000").
+    let releaseHungDrive!: () => void;
+    let rejectHungDrive!: (err: Error) => void;
+    let notifyHungDriveStarted!: () => void;
+    let hungDriveStarted = new Promise<void>((resolve) => {
+      notifyHungDriveStarted = resolve;
+    });
+    let hangMode: "none" | "resolve" | "reject" = "resolve";
+    const baseWrite = transport.write.bind(transport);
+    const writeLog: Array<{ characteristic: string; payload: string; at: number }> = [];
+    transport.write = async (characteristic, payload, options) => {
+      writeLog.push({ characteristic, payload, at: Date.now() });
+      if (characteristic === "drive" && payload !== MOVE_PAYLOADS.stop && hangMode !== "none") {
+        const mode = hangMode;
+        hangMode = "none";
+        await new Promise<void>((resolve, reject) => {
+          releaseHungDrive = resolve;
+          rejectHungDrive = reject;
+          notifyHungDriveStarted();
+        });
+        if (mode === "reject") {
+          throw new Error("hung non-zero drive failed");
+        }
+      }
+      return baseWrite(characteristic, payload, options);
+    };
+
+    const lease1 = await supervisor.acquireLease({ holder: "wake_orient", primitive: "turn_right", durationMs: 800 });
+    const hungDrive = supervisor.setMotion(lease1, 0, 45);
+    await hungDriveStarted;
+    // Queue another drive update on unackedWriteTail before emergency stop.
+    const queuedDrive = supervisor.setMotion(lease1, 0, 80, { paceIfBusy: true });
+
+    const stopStart = Date.now();
+    await supervisor.stop("lease_expired", { throwOnError: true, immediate: true });
+    const stopElapsedMs = Date.now() - stopStart;
+    assert.ok(stopElapsedMs < 50, `Expected immediate stop <50ms despite hung drive, got ${stopElapsedMs}ms`);
+    assert.equal(writeLog.at(-1)?.payload, MOVE_PAYLOADS.stop);
+    const stopIdx = writeLog.length - 1;
+
+    // Settle hung drive + queued drive after stop; neither may overwrite hardware with non-zero velocity.
+    releaseHungDrive();
+    await Promise.allSettled([hungDrive, queuedDrive]);
+    await new Promise((r) => setTimeout(r, 70));
+    assert.ok(
+      writeLog.slice(stopIdx).every((entry) => entry.characteristic !== "drive" || entry.payload === MOVE_PAYLOADS.stop),
+      `Expected no non-zero drive writes after emergency stop: ${JSON.stringify(writeLog.slice(stopIdx))}`,
+    );
+
+    // 2. Late rejection of an obsolete hung drive write must not stop a newer active lease.
+    await new Promise((r) => setTimeout(r, 35));
+    hangMode = "reject";
+    hungDriveStarted = new Promise<void>((resolve) => {
+      notifyHungDriveStarted = resolve;
+    });
+    const lease2 = await supervisor.acquireLease({ holder: "wake_orient_2", primitive: "turn_left", durationMs: 800 });
+    const failingOldDrive = supervisor.setMotion(lease2, 0, -40);
+    await hungDriveStarted;
+    await supervisor.stop("lease_expired", { throwOnError: true, immediate: true });
+
+    const lease3 = await supervisor.acquireLease({ holder: "wake_orient_3", primitive: "forward", durationMs: 800 });
+    rejectHungDrive(new Error("late failure"));
+    await assert.rejects(() => failingOldDrive, /late failure/);
+    assert.equal(supervisor.getActiveLease()?.lease_id, lease3.lease_id);
+    await supervisor.stop("lease_expired", { throwOnError: true, immediate: true });
+
+    // 3. Stalled gattControlTail (light write) must not block emergency stop("0000").
+    let releaseHungLight!: () => void;
+    let notifyHungLightStarted!: () => void;
+    const hungLightStarted = new Promise<void>((resolve) => {
+      notifyHungLightStarted = resolve;
+    });
+    transport.write = async (characteristic, payload, options) => {
+      writeLog.push({ characteristic, payload, at: Date.now() });
+      if (characteristic === "light") {
+        await new Promise<void>((resolve) => {
+          releaseHungLight = resolve;
+          notifyHungLightStarted();
+        });
+      }
+      return baseWrite(characteristic, payload, options);
+    };
+    const pendingLight = supervisor.setLightBrightness(64);
+    await hungLightStarted;
+    const controlStopStart = Date.now();
+    await supervisor.stop("lease_expired", { throwOnError: true, immediate: true });
+    const controlStopElapsedMs = Date.now() - controlStopStart;
+    assert.ok(controlStopElapsedMs < 50, `Expected immediate stop <50ms despite hung light write, got ${controlStopElapsedMs}ms`);
+    assert.equal(writeLog.at(-1)?.characteristic, "drive");
+    assert.equal(writeLog.at(-1)?.payload, MOVE_PAYLOADS.stop);
+    releaseHungLight();
+    await pendingLight;
+
+    // 4. Real stop write failure must be thrown intact when throwOnError=true.
+    const realStopError = Object.assign(new Error("real emergency stop write failed"), {
+      stage: "ble.write",
+      code: "ERR_GATT_STOP_WRITE",
+    });
+    transport.write = async (characteristic, payload, options) => {
+      if (characteristic === "drive" && payload === MOVE_PAYLOADS.stop) {
+        throw realStopError;
+      }
+      return baseWrite(characteristic, payload, options);
+    };
+    await assert.rejects(
+      () => supervisor.stop("lease_expired", { throwOnError: true, immediate: true }),
+      (err: unknown) => {
+        const typed = err as { stage?: string; code?: string; message?: string };
+        return typed === realStopError && typed.stage === "ble.write" && typed.code === "ERR_GATT_STOP_WRITE";
+      },
+    );
+    assert.ok(errors.includes(realStopError));
+
+    transport.write = baseWrite;
+    await supervisor.disconnect();
+  });
 });
