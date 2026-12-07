@@ -32,6 +32,17 @@ Connect a LOOI dock to give your companion a body that can turn, tilt its head, 
 
 ## Quick start
 
+### Download beta (v0.2.4)
+
+Try Super-LOOI without building from source using the prebuilt packages on the [`v0.2.4` release page](https://github.com/GrinZero/super-looi/releases/tag/v0.2.4):
+
+- **Android (arm64):** [`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.4/Super-LOOI-android-arm64.apk) — direct sideload on Android arm64 devices.
+- **iOS:** [`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.4/Super-LOOI-ios-unsigned.ipa) — unsigned beta build; sign and sideload with AltStore / SideStore / Sideloadly / Xcode.
+
+**No LOOI dock is required** — Super-LOOI runs standalone on any spare phone with an offline smart-home demo built in, and optional plugins install in-app from [`plugins-catalog`](https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog). Once installed, jump straight to [step 3](#3-connect-your-accounts-and-start-using-it) to connect your model and voice accounts.
+
+Or build from source:
+
 ### 1. Prepare your environment
 
 To build from source, you need:
