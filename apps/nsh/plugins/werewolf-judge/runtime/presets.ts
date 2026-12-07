@@ -2,12 +2,15 @@ import {
   GOD_FACTION_ROLES,
   WEREWOLF_ROLES,
   WOLF_FACTION_ROLES,
+  type WerewolfLocale,
   type WerewolfMotionMode,
   type WerewolfPresetId,
   type WerewolfRole,
   type WerewolfRulesConfig,
   type WerewolfSurfaceMode,
 } from "../contracts.js";
+import { DEFAULT_WEREWOLF_LOCALE } from "../i18n.js";
+import { msgRulesValidationReason } from "./i18n-runtime.js";
 
 function makeRoleCounts(
   partial: Partial<Record<WerewolfRole, number>>,
@@ -149,6 +152,7 @@ const SINGLETON_ROLES: readonly WerewolfRole[] = [
 
 export function validateRulesConfig(
   rules: WerewolfRulesConfig,
+  locale: WerewolfLocale = DEFAULT_WEREWOLF_LOCALE,
 ): RulesValidationResult {
   const total = sumRoleCounts(rules.roleCounts);
   if (rules.playerCount < 6 || rules.playerCount > 12) {
@@ -156,7 +160,10 @@ export function validateRulesConfig(
       valid: false,
       stage: "validate_rules",
       code: "ERR_WEREWOLF_PLAYER_COUNT_RANGE",
-      reason: `人数必须在 6–12 人之间（当前 ${rules.playerCount} 人）`,
+      reason: msgRulesValidationReason(locale, {
+        type: "player_count_range",
+        playerCount: rules.playerCount,
+      }),
     };
   }
   if (total !== rules.playerCount) {
@@ -164,7 +171,11 @@ export function validateRulesConfig(
       valid: false,
       stage: "validate_rules",
       code: "ERR_WEREWOLF_ROLE_SUM_MISMATCH",
-      reason: `角色总数（${total}）与房间人数（${rules.playerCount}）不一致`,
+      reason: msgRulesValidationReason(locale, {
+        type: "role_sum_mismatch",
+        total,
+        playerCount: rules.playerCount,
+      }),
     };
   }
   for (const role of WEREWOLF_ROLES) {
@@ -174,7 +185,11 @@ export function validateRulesConfig(
         valid: false,
         stage: "validate_rules",
         code: "ERR_WEREWOLF_NEGATIVE_ROLE_COUNT",
-        reason: `角色 ${role} 数量非法（${String(count)}）`,
+        reason: msgRulesValidationReason(locale, {
+          type: "negative_role_count",
+          role,
+          count,
+        }),
       };
     }
   }
@@ -184,7 +199,10 @@ export function validateRulesConfig(
         valid: false,
         stage: "validate_rules",
         code: "ERR_WEREWOLF_DUPLICATE_SINGLETON_ROLE",
-        reason: `神职或特殊狼王角色 ${singleton} 最多配置 1 张`,
+        reason: msgRulesValidationReason(locale, {
+          type: "duplicate_singleton",
+          role: singleton,
+        }),
       };
     }
   }
@@ -205,7 +223,7 @@ export function validateRulesConfig(
       valid: false,
       stage: "validate_rules",
       code: "ERR_WEREWOLF_NO_WOLVES",
-      reason: "至少需要配置 1 名狼人阵营角色",
+      reason: msgRulesValidationReason(locale, { type: "no_wolves" }),
     };
   }
   if (goodCount <= wolfCount) {
@@ -213,7 +231,11 @@ export function validateRulesConfig(
       valid: false,
       stage: "validate_rules",
       code: "ERR_WEREWOLF_WOLF_MAJORITY_AT_START",
-      reason: `开局好人数量（${goodCount}）必须多于狼人数量（${wolfCount}）`,
+      reason: msgRulesValidationReason(locale, {
+        type: "wolf_majority",
+        goodCount,
+        wolfCount,
+      }),
     };
   }
   if (rules.winMode === "slaughter_side") {
@@ -222,7 +244,9 @@ export function validateRulesConfig(
         valid: false,
         stage: "validate_rules",
         code: "ERR_WEREWOLF_SLAUGHTER_SIDE_REQUIRES_BOTH_SIDES",
-        reason: "屠边模式下神职阵营与平民阵营各至少需要 1 人（否则请切换为屠城模式）",
+        reason: msgRulesValidationReason(locale, {
+          type: "slaughter_side_requires_both",
+        }),
       };
     }
   }
@@ -231,7 +255,10 @@ export function validateRulesConfig(
       valid: false,
       stage: "validate_rules",
       code: "ERR_WEREWOLF_SPEECH_SECONDS_RANGE",
-      reason: `单人发言时长需在 15–300 秒之间（当前 ${rules.speechSeconds} 秒）`,
+      reason: msgRulesValidationReason(locale, {
+        type: "speech_seconds_range",
+        speechSeconds: rules.speechSeconds,
+      }),
     };
   }
   return { valid: true };

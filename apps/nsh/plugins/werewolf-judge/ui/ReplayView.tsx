@@ -12,6 +12,7 @@ import {
   type WerewolfReplayVoteKind,
   type WerewolfReplayVoteOutcome,
 } from "../contracts";
+import { isDefaultSeatNickname } from "../i18n";
 import { formatBoardLabel, formatHighlightLabel, type HistoryLocale } from "./HistoryView";
 import { WerewolfRoleIcon, WerewolfStageIcon } from "./WerewolfIcons";
 
@@ -66,8 +67,14 @@ function eventRound(event: WerewolfReplayEvent): ReplayRound {
 }
 
 function formatSeat(seat: number, seats: readonly WerewolfReplaySeat[], locale: HistoryLocale): string {
-  const label = copy(locale, [`${seat} 号`, `Seat ${seat}`]);
   const name = seats.find((player) => player.seat === seat)?.nickname;
+  if (locale === "en-US") {
+    if (!name || isDefaultSeatNickname(seat, name)) {
+      return `Seat ${seat}`;
+    }
+    return `Seat ${seat} · ${name}`;
+  }
+  const label = `${seat} 号`;
   return name ? `${label} ${name}` : label;
 }
 
@@ -126,13 +133,13 @@ function BallotCard(props: {
               {(tally) => (
                 <View class="flex-row items-start gap-3">
                   <Text class="text-stage-fg font-semibold text-sm">{formatSeat(tally().targetSeat, props.seats, props.locale)}</Text>
-                  <Text class="flex-1 min-w-0 text-stage-pill-muted text-sm">← {names(tally().voterSeats).join("、")}</Text>
-                  <Text class="text-stage-fg text-sm">{copy(props.locale, [`${tally().weightedVotes} 票`, `${tally().weightedVotes} votes`])}</Text>
+                  <Text class="flex-1 min-w-0 text-stage-pill-muted text-sm">← {names(tally().voterSeats).join(props.locale === "en-US" ? ", " : "、")}</Text>
+                  <Text class="text-stage-fg text-sm">{copy(props.locale, [`${tally().weightedVotes} 票`, `${tally().weightedVotes} ${tally().weightedVotes === 1 ? "vote" : "votes"}`])}</Text>
                 </View>
               )}
             </Each>
             <Text class="text-stage-pill-muted text-sm">
-              {copy(props.locale, ["弃票", "Abstained"])} · {names(abstained()).join("、") || copy(props.locale, ["无", "None"])}
+              {copy(props.locale, ["弃票", "Abstained"])} · {names(abstained()).join(props.locale === "en-US" ? ", " : "、") || copy(props.locale, ["无", "None"])}
             </Text>
           </View>
         </ReplayReveal>

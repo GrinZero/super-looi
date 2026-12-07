@@ -2,6 +2,8 @@ import type { LocalizedText, PluginFailure } from "../../runtime/plugins/shared-
 
 export const WEREWOLF_PLUGIN_ID = "werewolf-judge" as const;
 
+export type WerewolfLocale = "zh-CN" | "en-US";
+
 export const WEREWOLF_ROLES = [
   "werewolf",
   "white_wolf_king",
@@ -278,6 +280,7 @@ export interface WerewolfJudgeVoiceStatus {
 }
 
 export interface WerewolfPublicState {
+  readonly locale?: WerewolfLocale;
   readonly revision: number;
   readonly phase: WerewolfPhase;
   readonly sheriffSubphase: WerewolfSheriffSubphase | null;
@@ -331,8 +334,9 @@ export interface WerewolfPublicState {
 }
 
 export type WerewolfCommand =
-  | { readonly type: "open_lobby"; readonly presetId?: WerewolfPresetId }
-  | { readonly type: "resume_stage" }
+  | { readonly type: "set_locale"; readonly locale: WerewolfLocale }
+  | { readonly type: "open_lobby"; readonly presetId?: WerewolfPresetId; readonly locale?: WerewolfLocale }
+  | { readonly type: "resume_stage"; readonly locale?: WerewolfLocale }
   | { readonly type: "exit_to_idle" }
   | { readonly type: "abort_match_to_lobby" }
   | { readonly type: "select_preset"; readonly presetId: WerewolfPresetId }
@@ -406,7 +410,7 @@ export const WEREWOLF_ROLE_HINTS: Readonly<Record<WerewolfRole, LocalizedText>> 
   },
   white_wolf_king: {
     "zh-CN": "狼人阵营领袖，白天非警上发言阶段自爆可额外带走一名玩家。",
-    "en-US": "Wolf leader; daytime self-explosion outside sheriff campaign drags one player.",
+    "en-US": "Wolf leader; daytime self-explosion outside sheriff campaign drags down one player.",
   },
   seer: {
     "zh-CN": "每晚可查验一名存活玩家的阵营（好人金水 / 狼人查杀）。",
@@ -438,28 +442,28 @@ export const WEREWOLF_PHASE_LABELS: Readonly<Record<WerewolfPhase, LocalizedText
   idle: { "zh-CN": "待机", "en-US": "Standby" },
   lobby: { "zh-CN": "建房准备", "en-US": "Lobby" },
   dealing: { "zh-CN": "环视发牌", "en-US": "Dealing" },
-  night_intro: { "zh-CN": "天黑闭眼", "en-US": "Nightfall" },
+  night_intro: { "zh-CN": "天黑闭眼", "en-US": "Night Falls" },
   night_guard: { "zh-CN": "守卫行动", "en-US": "Guard Turn" },
-  night_wolf: { "zh-CN": "狼人行动", "en-US": "Werewolves Turn" },
+  night_wolf: { "zh-CN": "狼人行动", "en-US": "Werewolves' Turn" },
   night_witch: { "zh-CN": "女巫行动", "en-US": "Witch Turn" },
   night_seer: { "zh-CN": "预言家行动", "en-US": "Seer Turn" },
-  dawn_settle: { "zh-CN": "拂晓结算", "en-US": "Dawn Settlement" },
+  dawn_settle: { "zh-CN": "拂晓结算", "en-US": "Dawn" },
   sheriff_election: { "zh-CN": "警长竞选", "en-US": "Sheriff Election" },
   dawn_announce: { "zh-CN": "天亮死讯", "en-US": "Dawn Announcement" },
   leave_resolution: { "zh-CN": "遗言与技能", "en-US": "Leave Resolution" },
   day_discussion: { "zh-CN": "白天发言", "en-US": "Day Discussion" },
   day_voting: { "zh-CN": "放逐公投", "en-US": "Exile Vote" },
-  day_pk_speech: { "zh-CN": "平票 PK 发言", "en-US": "Tie-Break Speech" },
-  day_pk_voting: { "zh-CN": "平票 PK 投票", "en-US": "Tie-Break Vote" },
+  day_pk_speech: { "zh-CN": "平票 PK 发言", "en-US": "Runoff Speech" },
+  day_pk_voting: { "zh-CN": "平票 PK 投票", "en-US": "Runoff Vote" },
   game_over: { "zh-CN": "终局复盘", "en-US": "Game Over" },
 };
 
 export const WEREWOLF_PRESET_LABELS: Readonly<Record<WerewolfPresetId, LocalizedText>> = {
-  "6p_joy": { "zh-CN": "6人欢乐屠城", "en-US": "6P Joy Slaughter-All" },
-  "9p_standard": { "zh-CN": "9人标准预女猎", "en-US": "9P Standard" },
-  "12p_guard": { "zh-CN": "12人预女猎守", "en-US": "12P Guard" },
-  "12p_idiot": { "zh-CN": "12人预女猎白", "en-US": "12P Idiot" },
-  custom: { "zh-CN": "自定义板子", "en-US": "Custom Board" },
+  "6p_joy": { "zh-CN": "6人欢乐屠城", "en-US": "6-Player Classic" },
+  "9p_standard": { "zh-CN": "9人标准预女猎", "en-US": "9-Player Standard" },
+  "12p_guard": { "zh-CN": "12人预女猎守", "en-US": "12-Player Guard" },
+  "12p_idiot": { "zh-CN": "12人预女猎白", "en-US": "12-Player Idiot" },
+  custom: { "zh-CN": "自定义板子", "en-US": "Custom" },
 };
 
 export function isWolfRole(role: WerewolfRole): boolean {

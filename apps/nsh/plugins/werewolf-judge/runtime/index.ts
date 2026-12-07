@@ -16,11 +16,11 @@ import {
   type PersonTrackerService,
 } from "../../vision-person-tracker/contracts.js";
 import {
-  WEREWOLF_PHASE_LABELS,
   WEREWOLF_PLUGIN_ID,
   type WerewolfAiMvpReview,
   type WerewolfCommand,
   type WerewolfLanStatus,
+  type WerewolfLocale,
   type WerewolfMatchRecord,
   type WerewolfReplaySource,
   type WerewolfPhase,
@@ -29,6 +29,14 @@ import {
   type WerewolfRole,
   type WerewolfRulesConfig,
 } from "../contracts.js";
+import { normalizeWerewolfLocale } from "../i18n.js";
+import {
+  msgAllDealtCloseEyes,
+  msgEndgameMvpPrompt,
+  msgNightRoleClose,
+  msgResumableSubtitle,
+  msgRuntimeText,
+} from "./i18n-runtime.js";
 import { werewolfJudgeManifest } from "../manifest.js";
 import {
   WerewolfChoreographer,
@@ -49,6 +57,7 @@ import { buildPresetRules, type RandomIntFn } from "./presets.js";
 import { JudgeSpeechCoordinator } from "./speech-coordinator.js";
 
 const STORAGE_RULES_KEY = "rules_v1";
+const STORAGE_LOCALE_KEY = "locale_v1";
 const STORAGE_MATCH_CHECKPOINT_KEY = "match_checkpoint_v1";
 const STORAGE_MATCH_HISTORY_KEY = "match_history_v1";
 const FIRST_NIGHT_COUNTDOWN_MS = 10_000;
@@ -106,6 +115,7 @@ function shouldRunSpeakerClock(
 }
 
 export interface WerewolfJudgePluginOptions {
+  readonly locale?: WerewolfLocale;
   readonly randomInt?: RandomIntFn;
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -230,7 +240,12 @@ export function werewolfJudgeDefinition(
     manifest: werewolfJudgeManifest,
     initialState: (storage) => {
       const rules = readStoredRules(storage);
+      const initialLocale =
+        options.locale !== undefined
+          ? normalizeWerewolfLocale(options.locale)
+          : normalizeWerewolfLocale(storage.get(STORAGE_LOCALE_KEY));
       const bootstrapEngine = new WerewolfEngine({
+        locale: initialLocale,
         initialRules: rules,
         randomInt: options.randomInt,
         now: options.now,
@@ -289,6 +304,7 @@ export class WerewolfJudgePluginRuntime
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly nightIntroDelayMs: number;
   private readonly speakerTickMs: number;
+  private locale: WerewolfLocale;
 
   private personTracker: PersonTrackerService | null = null;
   private dealingTrackScope: EffectScope | null = null;
@@ -337,8 +353,13 @@ export class WerewolfJudgePluginRuntime
     this.sleep = options.sleep ?? defaultAbortableSleep;
     this.nightIntroDelayMs = options.nightIntroDelayMs ?? 1200;
     this.speakerTickMs = options.speakerTickMs ?? 1000;
+    this.locale =
+      options.locale !== undefined
+        ? normalizeWerewolfLocale(options.locale)
+        : normalizeWerewolfLocale(ctx.storage.get(STORAGE_LOCALE_KEY));
 
     this.engine = new WerewolfEngine({
+      locale: this.locale,
       initialRules,
       randomInt: options.randomInt,
       now: options.now,
@@ -356,6 +377,7 @@ export class WerewolfJudgePluginRuntime
 
     this.lanCompanion = new LanCompanionController({
       engine: this.engine,
+      getLocale: () => this.locale,
       onClaimsChanged: () => {
         this.persistCheckpoint();
         this.syncPublicState();
@@ -368,6 +390,7 @@ export class WerewolfJudgePluginRuntime
     this.speechCoordinator = new JudgeSpeechCoordinator({
       ai: ctx.ai,
       pluginId: WEREWOLF_PLUGIN_ID,
+      getLocale: () => this.locale,
       isPaused: () => this.hostPaused || !this.appForegroundActive,
       sleep: (ms, signal) => this.sleep(ms, signal),
       onStatusChange: () => {
@@ -430,7 +453,9 @@ export class WerewolfJudgePluginRuntime
       if (
         !countdown ||
         channel !== "voice" ||
-        !/^(?:(?:looi|洛伊)[\s,，]+)?(?:开始游戏|start the game)[.!?。！？]*$/iu.test(text.trim())
+        !/^(?:(?:looi|洛伊)[\s,，]+)?(?:开始游戏|(?:start|begin)(?:\s+the)?\s+game)[.!?。！？]*$/iu.test(
+          text.trim(),
+        )
       ) {
         return;
       }
@@ -445,6 +470,7 @@ export class WerewolfJudgePluginRuntime
     if (savedCheckpoint) {
       const outcome = this.engine.restoreCheckpoint(savedCheckpoint);
       if (outcome.restored) {
+        this.locale = this.engine.getLocale();
         this.hostPaused = true;
         if (this.engine.getCompletedMatch()) {
           try {
@@ -587,9 +613,36 @@ export class WerewolfJudgePluginRuntime
     await this.applyPostTransitionEffects(outcome);
   }
 
+  private applyLocale(nextLocale: WerewolfLocale): void {
+    const normalized = normalizeWerewolfLocale(nextLocale);
+    this.ctx.storage.set(STORAGE_LOCALE_KEY, normalized);
+    const localeChanged = this.locale !== normalized;
+    this.locale = normalized;
+    const engineChanged = this.engine.setLocale(normalized);
+    if (!localeChanged && !engineChanged) {
+      return;
+    }
+    this.speechCoordinator.syncOnLocaleChange(this.engine.getLastJudgeSpeech());
+    if (this.dayContext?.scope.active) {
+      void this.disposeDayContext();
+    }
+    this.syncLifecycleScopesForCurrentPhase();
+    this.syncResumableSession();
+    this.persistCheckpoint();
+    this.syncPublicState();
+  }
+
   private async dispatchCommand(command: MatchCommand): Promise<void> {
     switch (command.type) {
+      case "set_locale": {
+        this.applyLocale(command.locale);
+        return;
+      }
+
       case "open_lobby": {
+        if (command.locale) {
+          this.applyLocale(command.locale);
+        }
         await this.openLobbyFlow(command.presetId, { announce: true });
         return;
       }
@@ -613,6 +666,9 @@ export class WerewolfJudgePluginRuntime
       }
 
       case "resume_stage": {
+        if (command.locale) {
+          this.applyLocale(command.locale);
+        }
         this.hostPaused = false;
         this.syncResumableSession();
         if (this.engine.getPhase() === "idle") {
@@ -809,14 +865,14 @@ export class WerewolfJudgePluginRuntime
           throw new WerewolfRuleError(
             "replay_last_speech",
             "ERR_NO_JUDGE_SPEECH",
-            "当前暂无可重播的法官台词",
+            msgRuntimeText(this.locale, "no_judge_speech"),
           );
         }
         if (voiceStatus.mutedByHost) {
           throw new WerewolfRuleError(
             "replay_last_speech",
             "ERR_JUDGE_VOICE_MUTED",
-            "法官语音当前处于静音状态，请先取消静音或查看屏幕字幕",
+            msgRuntimeText(this.locale, "judge_voice_muted"),
           );
         }
         if (this.playerSpeech?.failed) this.stopPlayerSpeech();
@@ -848,7 +904,7 @@ export class WerewolfJudgePluginRuntime
           throw new WerewolfRuleError(
             "begin_first_night",
             "ERR_WEREWOLF_HOST_PAUSED",
-            "请先回到狼人杀舞台",
+            msgRuntimeText(this.locale, "return_to_stage"),
           );
         }
         await this.speechCoordinator.finishDealingPrompt();
@@ -876,13 +932,13 @@ export class WerewolfJudgePluginRuntime
 
       case "submit_guard_action": {
         const outcome = this.engine.submitGuardAction(command.targetSeat);
-        await this.finishLivingNightRoleStep("守卫请闭眼。", outcome);
+        await this.finishLivingNightRoleStep(msgNightRoleClose(this.locale, "guard"), outcome);
         return;
       }
 
       case "submit_wolf_action": {
         const outcome = this.engine.submitWolfAction(command.targetSeat);
-        await this.finishLivingNightRoleStep("狼人请闭眼。", outcome);
+        await this.finishLivingNightRoleStep(msgNightRoleClose(this.locale, "werewolf"), outcome);
         return;
       }
 
@@ -891,7 +947,7 @@ export class WerewolfJudgePluginRuntime
           save: command.save,
           poisonTargetSeat: command.poisonTargetSeat,
         });
-        await this.finishLivingNightRoleStep("女巫请闭眼。", outcome);
+        await this.finishLivingNightRoleStep(msgNightRoleClose(this.locale, "witch"), outcome);
         return;
       }
 
@@ -904,7 +960,7 @@ export class WerewolfJudgePluginRuntime
 
       case "finish_seer_turn": {
         const outcome = this.engine.finishSeerTurn();
-        await this.finishLivingNightRoleStep("预言家请闭眼。", outcome);
+        await this.finishLivingNightRoleStep(msgNightRoleClose(this.locale, "seer"), outcome);
         return;
       }
 
@@ -1038,7 +1094,7 @@ export class WerewolfJudgePluginRuntime
           throw new WerewolfRuleError(
             "regenerate_mvp_review",
             "ERR_WEREWOLF_MATCH_NOT_OVER",
-            "仅终局阶段可生成 AI 复盘点评",
+            msgRuntimeText(this.locale, "match_not_over_mvp"),
           );
         }
         void this.generateEndgameMvpReview();
@@ -1079,7 +1135,7 @@ export class WerewolfJudgePluginRuntime
       }
       case "guard_pick": {
         const outcome = this.engine.submitGuardAction(payload.targetSeat, seat);
-        await this.finishLivingNightRoleStep("守卫请闭眼。", outcome);
+        await this.finishLivingNightRoleStep(msgNightRoleClose(this.locale, "guard"), outcome);
         return;
       }
       case "wolf_vote": {
@@ -1089,7 +1145,7 @@ export class WerewolfJudgePluginRuntime
           payload.confirm !== false,
         );
         if (outcome) {
-          await this.finishLivingNightRoleStep("狼人请闭眼。", outcome);
+          await this.finishLivingNightRoleStep(msgNightRoleClose(this.locale, "werewolf"), outcome);
         } else {
           this.persistCheckpoint();
           this.syncPublicState();
@@ -1104,7 +1160,7 @@ export class WerewolfJudgePluginRuntime
           },
           seat,
         );
-        await this.finishLivingNightRoleStep("女巫请闭眼。", outcome);
+        await this.finishLivingNightRoleStep(msgNightRoleClose(this.locale, "witch"), outcome);
         return;
       }
       case "seer_check": {
@@ -1115,7 +1171,7 @@ export class WerewolfJudgePluginRuntime
       }
       case "seer_finish": {
         const outcome = this.engine.finishSeerTurn(seat);
-        await this.finishLivingNightRoleStep("预言家请闭眼。", outcome);
+        await this.finishLivingNightRoleStep(msgNightRoleClose(this.locale, "seer"), outcome);
         return;
       }
       case "sheriff_toggle_signup": {
@@ -1319,12 +1375,7 @@ export class WerewolfJudgePluginRuntime
         : role === "witch"
           ? "night_witch"
           : "night_seer";
-    const closeLine =
-      role === "guard"
-        ? "守卫请闭眼。"
-        : role === "witch"
-          ? "女巫请闭眼。"
-          : "预言家请闭眼。";
+    const closeLine = msgNightRoleClose(this.locale, role);
 
     void (async () => {
       await this.choreographer.runDeadRoleTimingMask(
@@ -1583,7 +1634,7 @@ export class WerewolfJudgePluginRuntime
             stage: "werewolf_night_guard",
             code: "ERR_WEREWOLF_NIGHT_SILENCE",
             reason: "werewolf_night_silence",
-            spokenReply: "天黑请保持安静",
+            spokenReply: msgRuntimeText(this.locale, "night_silence_reply"),
           };
         }, ns);
       }
@@ -1604,8 +1655,7 @@ export class WerewolfJudgePluginRuntime
     ai.usePersonaOverlay(
       {
         mode: "append_rules",
-        instructions:
-          "你正在担任线下聚会狼人杀的 AI 法官主持。仅根据公开台面状态简要回答存活座位、公投票型或阶段规则，严禁编造任何未公开身份。",
+        instructions: msgRuntimeText(this.locale, "day_persona_instructions"),
       },
       scope,
     );
@@ -1718,7 +1768,7 @@ export class WerewolfJudgePluginRuntime
       throw new WerewolfRuleError(
         "capture_seat_portrait",
         "ERR_WEREWOLF_VISION_UNAVAILABLE",
-        "视觉座位追踪插件未启用或不可用",
+        msgRuntimeText(this.locale, "vision_unavailable"),
       );
     }
     const portrait = await this.personTracker.capturePortrait({ maxDimension: 320 });
@@ -1740,7 +1790,7 @@ export class WerewolfJudgePluginRuntime
       const failure: PluginFailure = {
         stage: "lan_open",
         code: "ERR_LAN_CAPABILITY_UNAVAILABLE",
-        reason: "当前宿主未注入局域网房间能力（network.lan_room）",
+        reason: msgRuntimeText(this.locale, "lan_capability_missing"),
       };
       this.lanError = failure.reason;
       this.ctx.setLastError(failure);
@@ -1859,7 +1909,7 @@ export class WerewolfJudgePluginRuntime
       this.ctx.setLastError(toPluginFailure(error, "first_night_listen"));
     });
     this.speechCoordinator.bumpEpoch();
-    void this.speakJudgeLine("全员领牌完毕，请闭眼。");
+    void this.speakJudgeLine(msgAllDealtCloseEyes(this.locale));
     return true;
   }
 
@@ -1918,26 +1968,35 @@ export class WerewolfJudgePluginRuntime
     const openLobbyTool: PluginVoiceTool<{
       presetId?: WerewolfPresetId;
       surfaceMode?: "on_device" | "lan_companion";
+      language?: WerewolfLocale;
     }> = {
       name: "werewolf_open_lobby",
       description:
-        "在 LOOI 首屏舞台打开线下聚会狼人杀准备大厅（支持 6p_joy / 9p_standard / 12p_guard / 12p_idiot 预设）；若当前有未结束对局则恢复该对局而不覆盖进度。",
+        "Open the offline Werewolf party game setup lobby on LOOI's stage (supports 6p_joy, 9p_standard, 12p_guard, 12p_idiot). Resumes an in-progress match instead of overwriting it.",
       parametersJsonSchema: {
         type: "object",
         properties: {
           presetId: {
             type: "string",
             enum: ["6p_joy", "9p_standard", "12p_guard", "12p_idiot"],
-            description: "狼人杀板子预设 ID",
+            description: "Werewolf board preset ID",
           },
           surfaceMode: {
             type: "string",
             enum: ["on_device", "lan_companion"],
-            description: "交互模式：本机防窥触控或局域网手机扫码副屏",
+            description: "Player interaction surface: on_device privacy shield or lan_companion QR phones",
+          },
+          language: {
+            type: "string",
+            enum: ["zh-CN", "en-US"],
+            description: "Optional judge language override matching the conversation",
           },
         },
       },
       execute: async (params) => {
+        if (params.language) {
+          await this.handleCommand({ type: "set_locale", locale: params.language });
+        }
         if (isMatchActivePhase(this.engine.getPhase())) {
           const resumed = await this.handleCommand({ type: "resume_stage" });
           return {
@@ -1981,7 +2040,7 @@ export class WerewolfJudgePluginRuntime
     }> = {
       name: "werewolf_host_control",
       description:
-        "仅限狼人杀白天公开阶段使用：推进到下一位发言玩家、发起放逐公投或暂停/恢复发言倒计时。",
+        "Daytime public-phase control only: advance to the next speaker, start exile voting, or pause/resume the speech countdown timer.",
       parametersJsonSchema: {
         type: "object",
         required: ["action"],
@@ -1997,7 +2056,9 @@ export class WerewolfJudgePluginRuntime
           throw new WerewolfRuleError(
             "voice_host_control",
             "ERR_WEREWOLF_NIGHT_LOCKED",
-            "黑夜阶段严禁语音干预流程",
+            this.locale === "en-US"
+              ? "Voice control is locked during night phases"
+              : "黑夜阶段严禁语音干预流程",
           );
         }
         if (params.action === "next_speaker") {
@@ -2027,19 +2088,24 @@ export class WerewolfJudgePluginRuntime
 
     let result: WerewolfAiMvpReview;
     let reviewFailure: PluginFailure | undefined;
+    const reviewLocale = this.locale;
     try {
       if (!this.ctx.ai) {
-        throw new WerewolfRuleError("mvp_review", "ERR_WEREWOLF_AI_UNAVAILABLE", "AI 后台复盘服务未启用");
+        throw new WerewolfRuleError(
+          "mvp_review",
+          "ERR_WEREWOLF_AI_UNAVAILABLE",
+          msgRuntimeText(reviewLocale, "ai_unavailable"),
+        );
       }
-      const prompt = [
-        "你是线下聚会狼人杀的毒舌幽默 AI 法官。请严格根据下方真实战报，在 110 字以内颁出本局【全场 MVP】与一针见血的名场面复盘颁奖词（不要使用 Markdown 标题，直接给出适合语音朗读的精彩中文点评）：",
-        "",
-        battleReport,
-      ].join("\n");
+      const prompt = msgEndgameMvpPrompt(reviewLocale, battleReport);
       const response = await this.ctx.ai.runBackgroundTask(prompt);
       const text = response.answer.trim();
       if (!text) {
-        throw new WerewolfRuleError("mvp_review", "ERR_WEREWOLF_EMPTY_MVP_REVIEW", "后台模型返回空复盘文本");
+        throw new WerewolfRuleError(
+          "mvp_review",
+          "ERR_WEREWOLF_EMPTY_MVP_REVIEW",
+          msgRuntimeText(reviewLocale, "ai_empty_review"),
+        );
       }
       result = { status: "ready", text, error: null };
     } catch (error) {
@@ -2100,7 +2166,7 @@ export class WerewolfJudgePluginRuntime
     if (!text.trim() || this.hostPaused) return;
     await this.speechCoordinator.speakSequential({
       text,
-      contextNote: `[${WEREWOLF_PLUGIN_ID}] 法官台词播报`,
+      contextNote: msgRuntimeText(this.locale, "judge_context_note"),
       dealing: this.engine.getPhase() === "dealing" ? (dealingSeatPrompt ? "seat" : "phase") : undefined,
     });
   }
@@ -2159,14 +2225,22 @@ export class WerewolfJudgePluginRuntime
     if ("current" in source) {
       const match = this.currentMatch()?.record;
       if (!match) {
-        throw new WerewolfRuleError("history.read", "ERR_WEREWOLF_MATCH_NOT_OVER", "当前对局尚未结算");
+        throw new WerewolfRuleError(
+          "history.read",
+          "ERR_WEREWOLF_MATCH_NOT_OVER",
+          msgRuntimeText(this.locale, "match_not_settled"),
+        );
       }
       return match;
     }
     this.ensureHistoryReadable();
     const record = this.history.records.find(({ id }) => id === source.matchId);
     if (!record) {
-      throw new WerewolfRuleError("history.read", "ERR_WEREWOLF_HISTORY_NOT_FOUND", "找不到该局历史记录");
+      throw new WerewolfRuleError(
+        "history.read",
+        "ERR_WEREWOLF_HISTORY_NOT_FOUND",
+        msgRuntimeText(this.locale, "history_not_found"),
+      );
     }
     if (record.replay && this.pendingMvpReviews.has(record.id)) {
       return { ...record, replay: { ...record.replay, review: { status: "generating", text: null, error: null } } };
@@ -2226,15 +2300,19 @@ export class WerewolfJudgePluginRuntime
       this.ctx.stage.setResumableSession(null);
       return;
     }
-    const phaseLabel = WEREWOLF_PHASE_LABELS[phase]["zh-CN"];
-    const subtitle =
-      phase === "game_over"
-        ? phaseLabel
-        : `第 ${Math.max(1, this.engine.getDay())} 天 · ${phaseLabel}`;
+    const subtitle = msgResumableSubtitle(
+      this.locale,
+      phase,
+      this.engine.getDay(),
+      this.engine.isNightPhase(),
+    );
     this.ctx.stage.setResumableSession({
-      title: "狼人杀",
+      title: msgRuntimeText(this.locale, "resumable_title"),
       subtitle,
-      badgeText: phase === "game_over" ? "查看复盘" : "继续主持",
+      badgeText: msgRuntimeText(
+        this.locale,
+        phase === "game_over" ? "resumable_badge_replay" : "resumable_badge_resume",
+      ),
       onResume: async () => {
         await this.handleCommand({ type: "resume_stage" });
       },
@@ -2352,7 +2430,7 @@ export class WerewolfJudgePluginRuntime
         this.syncPublicState();
       }
       // An explicitly addressed question can still go to the judge.
-      return !/^(?:hey[ ,，]+)?(?:looi|洛伊|法官)(?:[ ,，。！!？?]|请)/iu.test(clean);
+      return !/^(?:hey[ ,，]+)?(?:looi|洛伊|法官|judge)(?:[ ,，。！!？?]|请)/iu.test(clean);
     }).catch((error) => {
       if (!turn.listening.signal.aborted) {
         turn.failed = true;

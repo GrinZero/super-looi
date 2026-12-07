@@ -42,6 +42,7 @@ import {
 } from "./StageAtmosphere";
 import { DealingPortraitStage } from "./DealingPortraitStage";
 import { readWerewolfDiagnostic, readWerewolfState } from "./StageCapsule";
+import { useSyncWerewolfLocale } from "./locale-sync";
 import {
   WerewolfRoleIcon,
   WerewolfStageIcon,
@@ -144,7 +145,7 @@ const PRESET_TABS: ReadonlyArray<{
   readonly zh: string;
   readonly en: string;
 }> = [
-  { id: "6p_joy", zh: "6人欢乐局", en: "6P Joy" },
+  { id: "6p_joy", zh: "6人欢乐局", en: "6P Classic" },
   { id: "9p_standard", zh: "9人标准局", en: "9P Std" },
   { id: "12p_guard", zh: "12人守卫", en: "12P Guard" },
   { id: "12p_idiot", zh: "12人白痴", en: "12P Idiot" },
@@ -170,7 +171,7 @@ function roleFactionTag(
   }
   if (isGodRole(role)) {
     return {
-      label: locale === "en-US" ? "Priesthood" : "神职阵营",
+      label: locale === "en-US" ? "Special Roles" : "神职阵营",
       cardClass:
         "rounded-2xl border border-stage-amber-border bg-stage-amber-bg p-3 gap-1.5",
       badgeTextClass: "text-face-amber-core text-xs font-semibold",
@@ -195,6 +196,7 @@ export function WerewolfStageCompanion(props: {
   ctx: PluginViewContext<WerewolfPublicState, WerewolfCommand>;
 }) {
   const st = () => readWerewolfState(props.ctx);
+  useSyncWerewolfLocale(props.ctx);
   const loc = () => props.ctx.locale();
 
   const phase = () => st().phase;
@@ -325,7 +327,7 @@ export function WerewolfStageCompanion(props: {
           >
             {goodWon()
               ? loc() === "en-US"
-                ? "Good Camp Wins"
+                ? "Good Wins"
                 : "好人阵营获胜"
               : loc() === "en-US"
                 ? "Werewolves Win"
@@ -446,7 +448,7 @@ function LobbyStagePanel(props: {
               style={{ numberOfLines: 1 }}
             >
               {loc() === "en-US"
-                ? "Choose a board and let LOOI host"
+                ? "Pick a board to host."
                 : "选择板子，让 LOOI 主持"}
             </Text>
           </View>
@@ -651,10 +653,10 @@ function LobbyStagePanel(props: {
             >
               {st().rules.winMode === "slaughter_all"
                 ? loc() === "en-US"
-                  ? "Slaughter All"
+                  ? "Eliminate All"
                   : "屠城"
                 : loc() === "en-US"
-                  ? "Slaughter Side"
+                  ? "Side Win"
                   : "屠边"}
             </Text>
           </Button>
@@ -788,10 +790,10 @@ function LobbyStagePanel(props: {
                 >
                   {st().visionAvailable
                     ? loc() === "en-US"
-                      ? "Pass seat-by-seat; camera aligns & captures portraits."
+                      ? "Pass around; camera snaps portraits."
                       : "按座位轮流传递主机查看底牌；视觉追踪就绪可抓拍。"
                     : loc() === "en-US"
-                      ? "Pass seat-by-seat; hold shield to peek, release to hide."
+                      ? "Pass around; hold shield to peek."
                       : "按座位轮流传递主机查看底牌，按住查看、松手遮蔽。"}
                 </Text>
               </View>
@@ -1480,9 +1482,12 @@ export function WerewolfNightActionBody(props: {
           : "请选择一名存活玩家守护，或直接空守。";
     }
     if (r === "werewolf") {
-      const mates = p?.wolfTeammateSeats.map((s) => `${s}号`).join("、") || "-";
+      const mates =
+        loc() === "en-US"
+          ? p?.wolfTeammateSeats.map((s) => `#${s}`).join(", ") || "-"
+          : p?.wolfTeammateSeats.map((s) => `${s}号`).join("、") || "-";
       return loc() === "en-US"
-        ? `Pack teammates: ${p?.wolfTeammateSeats.map((s) => `#${s}`).join(", ") || "-"}`
+        ? `Pack teammates: ${mates}. Select a target and confirm.`
         : `狼队存活同伴：${mates}，选座后点击确认袭击。`;
     }
     if (r === "witch") {
@@ -1877,10 +1882,10 @@ export function WerewolfNightActionBody(props: {
                     >
                       {res.isWolf
                         ? loc() === "en-US"
-                          ? "Werewolf (Wolf Pack)"
+                          ? "Werewolf"
                           : "查杀 · 狼人阵营"
                         : loc() === "en-US"
-                          ? "Gold Water (Good)"
+                          ? "Good (Cleared)"
                           : "金水 · 好人阵营"}
                     </Text>
                   </View>
@@ -2264,7 +2269,7 @@ function TabletopRingStage(props: {
       return loc() === "en-US" ? "Peaceful Night" : "昨夜平安夜";
     }
     return loc() === "en-US"
-      ? `Night Out: ${s.dawnDeathsToday.map((n) => `#${n}`).join(",")}`
+      ? `Night Out: ${s.dawnDeathsToday.map((n) => `#${n}`).join(", ")}`
       : `昨夜倒牌 ${s.dawnDeathsToday.map((n) => `${n}号`).join("、")}`;
   };
 
@@ -2996,7 +3001,7 @@ function VotingStagePanel(props: {
                             style={{ fontVariant: ["tabular-nums"] }}
                           >
                             {loc() === "en-US"
-                              ? `${item().weightedVotes} votes`
+                              ? `${item().weightedVotes} ${item().weightedVotes === 1 ? "vote" : "votes"}`
                               : `${item().weightedVotes} 票`}
                           </Text>
                         </View>
@@ -3781,6 +3786,7 @@ export function WerewolfStageCanvas(props: {
   ctx: PluginViewContext<WerewolfPublicState, WerewolfCommand>;
 }) {
   const st = () => readWerewolfState(props.ctx);
+  useSyncWerewolfLocale(props.ctx);
   const loc = () => props.ctx.locale();
   const historyRoute = signal<WerewolfHistoryRoute | null>(null);
   const chronicleOpen = signal(false);

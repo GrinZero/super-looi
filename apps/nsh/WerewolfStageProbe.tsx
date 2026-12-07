@@ -322,7 +322,7 @@ function createInMemoryStorage(): PluginStorage {
 }
 
 function WerewolfStageProbeApp() {
-  const effectiveLocale = () => resolveLocale("zh-CN", locale());
+  const effectiveLocale = () => resolveLocale("system", locale());
   bindLocale(effectiveLocale);
 
   const activeSpace = signal<"face" | "plugins">("face");
@@ -375,9 +375,17 @@ function WerewolfStageProbeApp() {
   const aiBus = new DualLoopAiBus(() => stageManager?.activePluginId() ?? null);
   let finishReview: (() => void) | undefined;
   aiBus.setBridge({
-    runBackgroundTask: () => new Promise((resolve) => {
-      finishReview = () => resolve({ taskId: "probe-review", answer: "这局点评已生成" });
-    }),
+    runBackgroundTask: ({ prompt }) =>
+      new Promise((resolve) => {
+        const isEn = !/[\u4e00-\u9fff]/.test(prompt);
+        finishReview = () =>
+          resolve({
+            taskId: "probe-review",
+            answer: isEn
+              ? "MVP: Player 3 (Seer) carried Good to victory!"
+              : "这局点评已生成",
+          });
+      }),
   });
   const services = new PluginServiceBroker(
     topology,
@@ -392,8 +400,8 @@ function WerewolfStageProbeApp() {
       const m = entry.manifest;
       list.push({
         id: m.id,
-        name: m.name["zh-CN"],
-        description: m.summary["zh-CN"],
+        name: m.name[effectiveLocale()],
+        description: m.summary[effectiveLocale()],
         version: m.version,
         source: "builtin",
         category: m.category,
@@ -707,11 +715,11 @@ function WerewolfStageProbeApp() {
           ready={true}
           busy={false}
           faceState={face()}
-          statusText="陪伴待机"
+          statusText={effectiveLocale() === "en-US" ? "Standing by" : "陪伴待机"}
           toastText={toast()}
           voiceState={voiceState()}
           voiceAudioLevel={0}
-          voiceProviderLabel="豆包语音"
+          voiceProviderLabel={effectiveLocale() === "en-US" ? "Doubao Voice" : "豆包语音"}
           wakeGuideDismissed={true}
           responseText=""
           composeOpen={composeOpen()}
@@ -743,7 +751,11 @@ function WerewolfStageProbeApp() {
             lastStageBackExitArmMs = 0;
             stageManager.exitPluginStage(id);
             resumableStage.set(stageManager.activeResumable());
-            toast.set(`舞台熔断:${id}:${slot}:${String(error)}`);
+            toast.set(
+              effectiveLocale() === "en-US"
+                ? `Stage crash:${id}:${slot}:${String(error)}`
+                : `舞台熔断:${id}:${slot}:${String(error)}`,
+            );
           }}
         />
       </RetainedPage>
@@ -755,7 +767,9 @@ function WerewolfStageProbeApp() {
               onPress={() => activeSpace.set("face")}
               class="min-h-11 px-3 rounded-xl bg-muted border border-border items-center justify-center"
             >
-              <Text class="text-foreground text-xs font-semibold">返回陪伴</Text>
+              <Text class="text-foreground text-xs font-semibold">
+                {effectiveLocale() === "en-US" ? "Back" : "返回陪伴"}
+              </Text>
             </Button>
             <Button
               testID="nav-plugins"
@@ -765,7 +779,9 @@ function WerewolfStageProbeApp() {
               }}
               class="min-h-11 px-3 rounded-xl bg-primary items-center justify-center"
             >
-              <Text class="text-primary-foreground text-xs font-bold">插件</Text>
+              <Text class="text-primary-foreground text-xs font-bold">
+                {effectiveLocale() === "en-US" ? "Plugins" : "插件"}
+              </Text>
             </Button>
             <PluginsContextBar store={storeShim} />
           </View>
