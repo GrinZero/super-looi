@@ -318,3 +318,134 @@ test("R6: real BodyRuntime + failing BLE adapter propagates real stop and releas
   motion.close();
   body.close();
 });
+
+test("R2-round3: emergency stopNow bypasses stalled setMotion/driveFlushPromise and halts <100ms without stale overwrite", async () => {
+  const body = new BodyRuntime({ vault: createTestVault() });
+  await body.configure({ mode: "simulation" });
+  await body.connect();
+
+  const supervisor = (body as unknown as {
+    supervisor: {
+      setMotion: (...args: unknown[]) => Promise<void>;
+      stop: (...args: unknown[]) => Promise<void>;
+    };
+  }).supervisor;
+  const origSetMotion = supervisor.setMotion.bind(supervisor);
+  const origStop = supervisor.stop.bind(supervisor);
+
+  let realSampleAt = 0;
+  let supervisorStopAt = 0;
+  const setMotionCalls: unknown[][] = [];
+  supervisor.setMotion = async (...args: unknown[]) => {
+    setMotionCalls.push(args);
+    await origSetMotion(...args);
+    await new Promise((r) => setTimeout(r, 160));
+  };
+  supervisor.stop = async (...args: unknown[]) => {
+    if (supervisorStopAt === 0) supervisorStopAt = Date.now();
+    return origStop(...args);
+  };
+
+  const port = new RegressionMotionPort();
+  port.stopAfterSamples = 1;
+  port.setTickHook(() => {
+    realSampleAt = Date.now();
+  });
+  const motion = new MotionBroker();
+  motion.attachNativePort(port, { rateHz: 50 });
+
+  const coord = new WakeOrientationCoordinator({
+    base: new LooiBodyAdapter(body),
+    motion,
+    config: { postTurnCooldownMs: 0 },
+  });
+  const outcome = await coord.handleWakeAsync({ wakeWord: "Hey_LOOI", wakeDoa: validDoa(45) });
+
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.code, "ERR_IMU_STALE");
+  assert.ok(realSampleAt > 0 && supervisorStopAt >= realSampleAt);
+  const stopDelayMs = supervisorStopAt - realSampleAt;
+  assert.ok(stopDelayMs < 100, `supervisor.stop took ${stopDelayMs}ms from last real sample (expected <100ms)`);
+
+  // Wait past the 160ms stalled setMotion and verify stale flush never overwrote motor state.
+  await new Promise((r) => setTimeout(r, 180));
+  assert.equal(setMotionCalls.length, 1);
+  assert.equal(body.status().motion.turn, 0);
+
+  // Also verify BodyServoLease.stopNow() drops queued pendingMotion so old flush cannot re-drive after stopNow.
+  const servo = await body.acquireHostServo({ holderId: "host:wake_orientation", priority: "wake_orientation" });
+  const firstDrive = servo.setDriveVector(0, 30);
+  await new Promise((r) => setTimeout(r, 10));
+  const queuedSecondDrive = servo.setDriveVector(0, 65);
+  await servo.stopNow!();
+  await Promise.allSettled([firstDrive, queuedSecondDrive]);
+  await new Promise((r) => setTimeout(r, 180));
+  assert.equal(setMotionCalls.length, 2, "Queued second drive must be discarded by stopNow()");
+  assert.equal(body.status().motion.turn, 0);
+  await servo.release();
+
+  coord.close();
+  motion.close();
+  body.close();
+});
+
+test("R6-round3: cancelled acquireHostServo surfaces adapter releaseError via onLateCleanupError and late_cleanup span", async () => {
+  let resolveServo: (servo: unknown) => void = () => {};
+  let releases = 0;
+  let drives = 0;
+  const servoPromise = new Promise((resolve) => {
+    resolveServo = resolve;
+  });
+  const body = {
+    latestCliffState: () => null,
+    status: () => ({ mode: "simulation", connected: true, isDocked: true }),
+    acquireHostServo: () => servoPromise,
+    subscribeStatus: () => () => {},
+    subscribeSensorPackets: () => () => {},
+  };
+
+  const port = new RegressionMotionPort();
+  const motion = new MotionBroker();
+  motion.attachNativePort(port, { rateHz: 50 });
+
+  const { tracer, spans } = createTestTracer();
+  const coord = new WakeOrientationCoordinator({
+    base: new LooiBodyAdapter(body as unknown as BodyRuntime),
+    motion,
+    tracer,
+    config: { postTurnCooldownMs: 0 },
+  });
+
+  const run = coord.handleWakeAsync({ wakeWord: "Hey_LOOI", wakeDoa: validDoa(30) });
+  await new Promise((r) => setTimeout(r, 10));
+  await coord.preempt("cancel-during-acquireHostServo");
+  const outcome = await run;
+  assert.equal(outcome.status, "preempted");
+  assert.equal(outcome.code, "ERR_TURN_PREEMPTED");
+
+  resolveServo({
+    onPreempted: () => () => {},
+    setDriveVector: async () => {
+      drives += 1;
+    },
+    release: async () => {
+      releases += 1;
+      throw Object.assign(new Error("real cleanup failed"), {
+        stage: "ble.release",
+        code: "ERR_REAL_RELEASE",
+      });
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(releases, 1);
+  assert.equal(drives, 0);
+  const lateSpan = spans.find((s) => s.name === "voice.wake_orient.late_cleanup");
+  assert.ok(lateSpan, "Late adapter release failure after abort must emit late_cleanup span");
+  assert.equal(lateSpan?.attrs["langfuse.observation.metadata.releaseErrorStage"], "ble.release");
+  assert.equal(lateSpan?.attrs["langfuse.observation.metadata.releaseErrorCode"], "ERR_REAL_RELEASE");
+  assert.equal(lateSpan?.attrs["langfuse.observation.metadata.releaseErrorReason"], "real cleanup failed");
+
+  coord.close();
+  motion.close();
+});

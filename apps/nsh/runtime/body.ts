@@ -2318,6 +2318,19 @@ export class BodyRuntime {
       servoState.renewTimer = timer;
     };
 
+    const revokeAndStopMotorLease = async (): Promise<void> => {
+      if (servoState.renewTimer !== null) {
+        clearInterval(servoState.renewTimer);
+        servoState.renewTimer = null;
+      }
+      const held = servoState.motorLease;
+      servoState.motorLease = null;
+      servoState.motion = { speed: 0, turn: 0 };
+      if (held && this.supervisor.getActiveLease()?.lease_id === held.lease_id) {
+        await this.supervisor.stop("lease_expired", { throwOnError: true });
+      }
+    };
+
     const lease: BodyServoLease = {
       setDriveVector: async (speed, turn) => {
         ensureActive("body.servo.setDriveVector");
@@ -2343,16 +2356,7 @@ export class BodyRuntime {
                 servoState.pendingMotion = null;
 
                 if (target.speed === 0 && target.turn === 0) {
-                  if (servoState.renewTimer !== null) {
-                    clearInterval(servoState.renewTimer);
-                    servoState.renewTimer = null;
-                  }
-                  const held = servoState.motorLease;
-                  servoState.motorLease = null;
-                  servoState.motion = { speed: 0, turn: 0 };
-                  if (held && this.supervisor.getActiveLease()?.lease_id === held.lease_id) {
-                    await this.supervisor.stop("lease_expired", { throwOnError: true });
-                  }
+                  await revokeAndStopMotorLease();
                   this.notifyStatusListeners();
                   continue;
                 }
@@ -2417,6 +2421,15 @@ export class BodyRuntime {
           servoState.driveFlushPromise = run;
         }
         await servoState.driveFlushPromise;
+      },
+
+      stopNow: async () => {
+        ensureActive("body.servo.stopNow");
+        servoState.pendingMotion = null;
+        servoState.driveGeneration += 1;
+        servoState.driveFlushPromise = null;
+        await revokeAndStopMotorLease();
+        this.notifyStatusListeners();
       },
 
       setHeadDegrees: async (degrees) => {

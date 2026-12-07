@@ -98,6 +98,7 @@ export class LooiBodyAdapter implements MotorizedBaseController {
 
     let released = false;
     let preemptedByHost = false;
+    let stopped = false;
     const hazardListeners = new Set<(hazard: PivotHazardEvent) => void>();
     const emitHazard = (code: string, reason: string) => {
       if (released) return;
@@ -164,13 +165,18 @@ export class LooiBodyAdapter implements MotorizedBaseController {
 
     return {
       setTurn: async (turn: number) => {
-        if (released) return;
+        if (released || stopped) return;
         await servo.setDriveVector(0, clampTurn(turn));
       },
       stop: async () => {
         if (released || preemptedByHost) return;
+        stopped = true;
         try {
-          await servo.setDriveVector(0, 0);
+          if (typeof servo.stopNow === "function") {
+            await servo.stopNow();
+          } else {
+            await servo.setDriveVector(0, 0);
+          }
         } catch (err) {
           const code = (err as { code?: unknown } | null)?.code;
           if (code === "ERR_BODY_SERVO_PREEMPTED" || code === "ERR_BODY_SERVO_RELEASED") {

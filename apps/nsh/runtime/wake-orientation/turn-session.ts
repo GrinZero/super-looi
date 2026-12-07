@@ -30,10 +30,23 @@ export interface TurnSessionParams {
   readonly onLateCleanupError?: (kind: "stop" | "release", error: WakeCleanupError) => void;
 }
 
+function extractLateReleaseError(err: unknown): WakeCleanupError | undefined {
+  const rawReleaseErr = (err as { releaseError?: unknown } | null)?.releaseError;
+  if (rawReleaseErr !== undefined && rawReleaseErr !== null) {
+    return extractFailureFields(rawReleaseErr, "wake_orient.release", "ERR_LEASE_RELEASE_FAILED");
+  }
+  const fields = extractFailureFields(err, "wake_orient.lease", "ERR_LEASE_REJECTED");
+  if (fields.stage.includes("release") || fields.code.includes("RELEASE")) {
+    return fields;
+  }
+  return undefined;
+}
+
 function acquireLeaseWithAbort(
   base: MotorizedBaseController,
   signal: AbortSignal,
   onLateLease: (lease: PivotLease) => void,
+  onLateRejection: (err: unknown) => void,
 ): Promise<{ readonly lease: PivotLease | null; readonly aborted: boolean }> {
   if (signal.aborted) {
     return Promise.resolve({ lease: null, aborted: true });
@@ -60,7 +73,10 @@ function acquireLeaseWithAbort(
       },
       (err) => {
         signal.removeEventListener("abort", onAbort);
-        if (done) return;
+        if (done) {
+          onLateRejection(err);
+          return;
+        }
         done = true;
         reject(err);
       },
@@ -91,6 +107,7 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
   let watchdogTimer: ReturnType<typeof setInterval> | undefined;
   let settled = false;
   let driveAttempted = false;
+  let pendingLateReleaseError: WakeCleanupError | undefined;
   const outcomeBox: { current: WakeOrientationOutcome | null } = { current: null };
 
   let startHeading: number | null = null;
@@ -137,7 +154,7 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     imuSub = null;
 
     let stopError: WakeCleanupError | undefined;
-    let releaseError: WakeCleanupError | undefined = extra?.releaseError;
+    let releaseError: WakeCleanupError | undefined = extra?.releaseError ?? pendingLateReleaseError;
     const heldLease = lease;
     lease = null;
     if (heldLease) {
@@ -205,14 +222,32 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     await finish("preempted", "wake_orient.preempt", code, reason);
   });
 
+  const reportLateReleaseError = (relErr: WakeCleanupError) => {
+    if (outcomeBox.current || settled) {
+      onLateCleanupError?.("release", relErr);
+      return;
+    }
+    pendingLateReleaseError ??= relErr;
+  };
+
   try {
-    const acquired = await acquireLeaseWithAbort(base, signal, (lateLease) => {
-      void releaseDetachedLease(lateLease).then((lateRelErr) => {
+    const acquired = await acquireLeaseWithAbort(
+      base,
+      signal,
+      (lateLease) => {
+        void releaseDetachedLease(lateLease).then((lateRelErr) => {
+          if (lateRelErr) {
+            reportLateReleaseError(lateRelErr);
+          }
+        });
+      },
+      (lateErr) => {
+        const lateRelErr = extractLateReleaseError(lateErr);
         if (lateRelErr) {
-          onLateCleanupError?.("release", lateRelErr);
+          reportLateReleaseError(lateRelErr);
         }
-      });
-    });
+      },
+    );
     if (settled || acquired.aborted || isCancelled().cancelled) {
       if (settled) {
         if (acquired.lease) {
