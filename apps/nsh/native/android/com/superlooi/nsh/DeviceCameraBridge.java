@@ -137,6 +137,15 @@ public final class DeviceCameraBridge {
 
     private final String id;
     private final int facing; // 0 = front, 1 = back
+    private static final CaptureResult.Key<Rect[]> KEY_STATISTICS_FACE_RECTANGLES =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? new CaptureResult.Key<>("android.statistics.faceRectangles", Rect[].class)
+                    : null;
+    private static final CaptureResult.Key<byte[]> KEY_STATISTICS_FACE_SCORES =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? new CaptureResult.Key<>("android.statistics.faceScores", byte[].class)
+                    : null;
+
     private final HandlerThread thread;
     private final Handler handler;
     private final Object lock = new Object();
@@ -509,9 +518,33 @@ public final class DeviceCameraBridge {
                 }
             };
 
+    private Face[] readDetectedFacesSafely(TotalCaptureResult result) {
+        if (faceDetectMode == CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF) {
+            return null;
+        }
+        Integer reportedMode = result.get(CaptureResult.STATISTICS_FACE_DETECT_MODE);
+        if (reportedMode != null && reportedMode == CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF) {
+            return null;
+        }
+        if (KEY_STATISTICS_FACE_RECTANGLES != null && KEY_STATISTICS_FACE_SCORES != null) {
+            try {
+                // Guard synthetic STATISTICS_FACES lookup on empty frames so CameraMetadataNative
+                // does not spam "Expect face scores and rectangles to be non-null" every frame.
+                Rect[] rects = result.get(KEY_STATISTICS_FACE_RECTANGLES);
+                byte[] scores = result.get(KEY_STATISTICS_FACE_SCORES);
+                if (rects == null || rects.length == 0 || scores == null || scores.length == 0) {
+                    return null;
+                }
+            } catch (IllegalArgumentException ignored) {
+                // Fall back to the synthetic key if a HAL rejects direct tag lookup.
+            }
+        }
+        return result.get(CaptureResult.STATISTICS_FACES);
+    }
+
     private void updateDetectedFaces(TotalCaptureResult result) {
         if (closed || result == null) return;
-        Face[] rawFaces = result.get(CaptureResult.STATISTICS_FACES);
+        Face[] rawFaces = readDetectedFacesSafely(result);
         Rect active = sensorActiveRect;
         long now = System.currentTimeMillis();
         long monoMs = System.nanoTime() / 1_000_000L;
