@@ -1,19 +1,19 @@
 //! Pluggable SoundSourceLocalizer trait and wideband 2-mic GCC-PHAT DoA estimator.
-use super::fft::{Complex, direct_xcorr_peak, fft_in_place, prepare_frame, to_dbfs};
+use super::fft::{Complex, fft_in_place, prepare_frame, to_dbfs};
 use super::wake_ring::WakeWindowSnapshot;
 use std::f64::consts::PI;
 
 const SPEED_OF_SOUND_M_S: f64 = 343.0;
 pub(super) const DEFAULT_LANDSCAPE_BASELINE_M: f64 = 0.150;
-const PHAT_BETA: f64 = 0.80;
+const PHAT_BETA: f64 = 0.65;
 const BAND_LOW_HZ: f64 = 300.0;
-const BAND_HIGH_HZ: f64 = 3800.0;
+const BAND_HIGH_HZ: f64 = 3000.0;
 const MIN_PSEUDO_CHECK_SEC: f64 = 0.20;
-const MIN_ACTIVE_FRAMES: usize = 8;
-const MIN_SNR_DB: f64 = 6.0;
-const MIN_PSR: f64 = 4.5;
-const MIN_PEAK_TO_SIDELOBE: f64 = 1.35;
-const MIN_INLIER_RATIO: f64 = 0.55;
+const MIN_ACTIVE_FRAMES: usize = 5;
+const MIN_SNR_DB: f64 = 5.0;
+const MIN_PSR: f64 = 3.2;
+const MIN_PEAK_TO_SIDELOBE: f64 = 1.25;
+const MIN_INLIER_RATIO: f64 = 0.35;
 const MAX_HALF_PLANE_DEG: f64 = 85.0;
 
 /// Physical microphone pair geometry and landscape rotation sign.
@@ -187,14 +187,19 @@ impl SoundSourceLocalizer for GccPhat2MicLocalizer {
         let max_lag = ((tau_max_sec * 1.15 * f64::from(rate)).ceil() as isize)
             .max(4)
             .min((fft_len as isize) / 4) as usize;
-        let _ = direct_xcorr_peak(&s0[..n], &s1[..n], max_lag as isize, sum0_sq, sum1_sq);
 
         let hann: Vec<f64> = (0..fft_len)
             .map(|i| 0.5 * (1.0 - (2.0 * PI * (i as f64) / ((fft_len - 1) as f64)).cos()))
             .collect();
 
         let p15_rms = percentile15_frame_rms(&s0[..n], fft_len, hop_len);
-        let lead_noise_rms = if snapshot.noise_ch0.len() >= fft_len / 2 {
+        let lead_noise_rms = if snapshot.noise_ch0.len() >= fft_len {
+            Some(percentile15_frame_rms(
+                &snapshot.noise_ch0,
+                fft_len,
+                hop_len,
+            ))
+        } else if snapshot.noise_ch0.len() >= fft_len / 2 {
             let sum_sq: f64 = snapshot
                 .noise_ch0
                 .iter()
@@ -207,17 +212,25 @@ impl SoundSourceLocalizer for GccPhat2MicLocalizer {
         } else {
             None
         };
-        let noise_rms = lead_noise_rms
+        let mut noise_rms = lead_noise_rms
             .filter(|&r| r > 1e-6 && r <= p15_rms * 2.0)
-            .unwrap_or(p15_rms)
-            .max(1e-5);
+            .unwrap_or(p15_rms);
+        if let Some(amb) = snapshot.ambient_noise_floor_rms
+            && amb.is_finite()
+            && amb > 1e-6
+        {
+            noise_rms = noise_rms.min(amb);
+        }
+        let noise_rms = noise_rms.max(1e-5);
         let active_thresh_db = to_dbfs(noise_rms) + 3.0;
 
         let low_bin = ((BAND_LOW_HZ * (fft_len as f64)) / f64::from(rate)).floor() as usize;
         let high_bin = (((BAND_HIGH_HZ * (fft_len as f64)) / f64::from(rate)).ceil() as usize)
             .min(fft_len / 2);
 
-        let bg_lag = max_lag.max(48).min(fft_len / 4);
+        // Use ±fft_len/4 (±5.3 ms at 48 kHz) so early tabletop reflections near ±1 ms
+        // do not inflate the background variance and depress PSR on real indoor speech.
+        let bg_lag = (fft_len / 4).max(max_lag).min(fft_len / 2 - 1);
         let corr_len = bg_lag * 2 + 1;
         let mut agg = vec![0.0; corr_len];
         let mut frame_peaks = Vec::new();
@@ -350,17 +363,23 @@ impl SoundSourceLocalizer for GccPhat2MicLocalizer {
             .count();
         let inlier_ratio = (inliers as f64) / (active_frames as f64);
 
+        let win_ms = ((n as f64) * 1000.0 / f64::from(rate)).round() as u32;
+        let used_ts = snapshot.used_word_timestamps;
         let (status, degrade_code, degrade_reason) = if active_frames < MIN_ACTIVE_FRAMES {
             (
                 "rejected",
                 "ERR_DOA_LOW_ACTIVE_FRAMES",
-                format!("Active frames {active_frames} < {MIN_ACTIVE_FRAMES}"),
+                format!(
+                    "Active frames {active_frames} < {MIN_ACTIVE_FRAMES} (win={win_ms}ms, ts={used_ts})"
+                ),
             )
         } else if snr_db < MIN_SNR_DB {
             (
                 "rejected",
                 "ERR_DOA_LOW_SNR",
-                format!("SNR {snr_db:.1} dB < {MIN_SNR_DB:.1} dB"),
+                format!(
+                    "SNR {snr_db:.1} dB < {MIN_SNR_DB:.1} dB (frames={active_frames}, win={win_ms}ms, ts={used_ts})"
+                ),
             )
         } else if tdoa_sec.abs() > tau_max_sec * 1.1 {
             (
@@ -373,14 +392,16 @@ impl SoundSourceLocalizer for GccPhat2MicLocalizer {
                 "rejected",
                 "ERR_DOA_LOW_PSR",
                 format!(
-                    "PSR {psr:.2} (<{MIN_PSR:.1}) or sidelobe ratio {peak_to_sidelobe:.2} (<{MIN_PEAK_TO_SIDELOBE:.2})"
+                    "PSR {psr:.2} (<{MIN_PSR:.1}) or sidelobe ratio {peak_to_sidelobe:.2} (<{MIN_PEAK_TO_SIDELOBE:.2}) (frames={active_frames}, win={win_ms}ms, ts={used_ts})"
                 ),
             )
         } else if inlier_ratio < MIN_INLIER_RATIO {
             (
                 "rejected",
                 "ERR_DOA_LOW_INLIER",
-                format!("Frame consistency {inlier_ratio:.2} < {MIN_INLIER_RATIO:.2}"),
+                format!(
+                    "Frame consistency {inlier_ratio:.2} < {MIN_INLIER_RATIO:.2} (frames={active_frames}, win={win_ms}ms, ts={used_ts})"
+                ),
             )
         } else {
             ("valid", "", String::new())

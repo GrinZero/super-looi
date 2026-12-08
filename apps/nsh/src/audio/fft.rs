@@ -110,35 +110,3 @@ pub(super) fn prepare_frame(samples: &[i16], window: &[f64], out: &mut [Complex]
         };
     }
 }
-
-pub(super) fn direct_xcorr_peak(
-    s0: &[i16],
-    s1: &[i16],
-    max_lag: isize,
-    sum0_sq: f64,
-    sum1_sq: f64,
-) -> (f64, i32) {
-    let denom = (sum0_sq * sum1_sq).sqrt();
-    if denom <= 1e-12 || s0.len() <= (max_lag.max(0) as usize) * 2 {
-        return (0.0, 0);
-    }
-    let n = s0.len() as isize;
-    let mut best_corr = f64::NEG_INFINITY;
-    let mut best_lag = 0i32;
-    for lag in -max_lag..=max_lag {
-        let start = lag.max(0);
-        let end = (n + lag).min(n);
-        let mut dot = 0.0;
-        for idx in start..end {
-            let a = f64::from(s0[idx as usize]) / 32768.0;
-            let b = f64::from(s1[(idx - lag) as usize]) / 32768.0;
-            dot += a * b;
-        }
-        let corr = dot / denom;
-        if corr > best_corr {
-            best_corr = corr;
-            best_lag = lag as i32;
-        }
-    }
-    (best_corr, best_lag)
-}

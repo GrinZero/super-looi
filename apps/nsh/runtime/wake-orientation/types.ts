@@ -19,11 +19,16 @@ export interface WakeDetectedEvent {
 
 export interface WakeTurnConfig {
   /**
-   * Motor polarity multiplier (+1 or -1).
-   * Phase-0 closed-loop wake-to-turn benchmark passed on Meizu 20 Pro; default +1 polarity
-   * awaits final physical base pulse calibration, and iPhone awaits live device verification.
+   * Motor command polarity multiplier (+1 or -1) mapping signed DoA azimuth to LOOI `turn` sign.
+   * Verified on Meizu 20 Pro + LOOI base: +azimuth -> +turn rotates toward the speaker.
    */
   readonly directionPolarity: 1 | -1;
+  /**
+   * IMU heading-delta polarity relative to positive LOOI `turn` (+1 or -1).
+   * Verified on LOOI base (matching `base-motion-controller.ts` `cwTurnSign = -1`):
+   * positive `turn` decreases `DeviceMotionHost.headingDeg`, negative `turn` increases it.
+   */
+  readonly headingPolarity: 1 | -1;
   readonly deadzoneDeg: number;
   readonly maxAngleDeg: number;
   readonly turnSpeedMin: number;
@@ -44,11 +49,12 @@ export interface WakeTurnConfig {
 
 export const WAKE_TURN_DEFAULTS: WakeTurnConfig = {
   directionPolarity: 1,
+  headingPolarity: -1,
   deadzoneDeg: 15,
   maxAngleDeg: 85,
-  turnSpeedMin: 28,
-  turnSpeedMax: 48,
-  kp: 1.1,
+  turnSpeedMin: 36,
+  turnSpeedMax: 72,
+  kp: 1.35,
   softRampMs: 110,
   brakeMarginDeg: 6,
   stopToleranceDeg: 5,

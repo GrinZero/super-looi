@@ -170,8 +170,11 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     }
 
     const turnDurationMs = turnStartedAt > 0 ? Math.max(0, now() - turnStartedAt) : 0;
-    const actualYawDeg =
-      startHeading !== null && latestHeading !== null ? round1(latestHeading - startHeading) : 0;
+    const rawYaw =
+      startHeading !== null && latestHeading !== null
+        ? round1((latestHeading - startHeading) * cfg.headingPolarity)
+        : 0;
+    const actualYawDeg = Object.is(rawYaw, -0) ? 0 : rawYaw;
     const wakeToFirstMotorMs =
       firstMotorAt !== undefined && detectedAtMs !== undefined && Number.isFinite(detectedAtMs)
         ? Math.max(0, round1(firstMotorAt - detectedAtMs))
@@ -325,7 +328,8 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     }
     if (turnStartedAt === 0 || !lease) return;
 
-    const signedMoved = (sample.headingDeg - startHeading) * cfg.directionPolarity;
+    const signedMoved =
+      (sample.headingDeg - startHeading) * cfg.headingPolarity * cfg.directionPolarity;
     const movedTowardTarget = signedMoved * (targetDeg >= 0 ? 1 : -1);
     const movedAbs = Math.abs(sample.headingDeg - startHeading);
     const elapsed = now() - turnStartedAt;

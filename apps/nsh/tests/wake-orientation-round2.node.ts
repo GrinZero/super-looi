@@ -156,7 +156,7 @@ test("R2: production default config halts <100ms from last real IMU sample on st
   motionPort.stopAfterSamples = null;
   motionPort.sample = { ...motionPort.sample, headingDeg: 0 };
   motionPort.setTickHook((dtMs) => {
-    motionPort.sample = { ...motionPort.sample, headingDeg: motionPort.sample.headingDeg + (120 * dtMs) / 1000 };
+    motionPort.sample = { ...motionPort.sample, headingDeg: motionPort.sample.headingDeg - (120 * dtMs) / 1000 };
   });
   const okOutcome = await coord.handleWakeAsync({ wakeWord: "Hey_LOOI", wakeDoa: validDoa(35) });
   assert.equal(okOutcome.status, "turned");
@@ -277,7 +277,7 @@ test("R6: real BodyRuntime + failing BLE adapter propagates real stop and releas
   // Part A: real BodyRuntime + failing stop BLE write surfaces stopError transparently in outcome & span.
   const motionPort = new RegressionMotionPort();
   motionPort.setTickHook((dtMs) => {
-    motionPort.sample = { ...motionPort.sample, headingDeg: motionPort.sample.headingDeg + (240 * dtMs) / 1000 };
+    motionPort.sample = { ...motionPort.sample, headingDeg: motionPort.sample.headingDeg - (240 * dtMs) / 1000 };
   });
   const motion = new MotionBroker();
   motion.attachNativePort(motionPort, { rateHz: 50 });

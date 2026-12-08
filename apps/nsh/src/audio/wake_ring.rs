@@ -20,6 +20,7 @@ pub struct WakeWindowSnapshot {
     pub speech_ch0: Vec<i16>,
     pub speech_ch1: Vec<i16>,
     pub noise_ch0: Vec<i16>,
+    pub ambient_noise_floor_rms: Option<f64>,
     pub used_word_timestamps: bool,
     pub self_playback_active: bool,
 }
@@ -36,6 +37,7 @@ pub struct WakeAudioRingBuffer {
     total_frames: u64,
     kws_stream_start_frame_16k: u64,
     last_playback_active_frame: Option<u64>,
+    noise_floor_rms: Option<f64>,
 }
 
 impl Default for WakeAudioRingBuffer {
@@ -59,6 +61,7 @@ impl WakeAudioRingBuffer {
             total_frames: 0,
             kws_stream_start_frame_16k: 0,
             last_playback_active_frame: None,
+            noise_floor_rms: None,
         }
     }
 
@@ -82,6 +85,7 @@ impl WakeAudioRingBuffer {
         self.len = 0;
         self.total_frames = 0;
         self.last_playback_active_frame = None;
+        self.noise_floor_rms = None;
     }
 
     pub fn set_kws_stream_start(&mut self, start_16k: u64) {
@@ -121,7 +125,63 @@ impl WakeAudioRingBuffer {
         }
         if playback_active {
             self.last_playback_active_frame = Some(self.total_frames);
+        } else {
+            // Continuously track standby room noise floor (same asymmetric tracker as Phase-0).
+            let sub_step = ((self.sample_rate / 50) as usize).max(160);
+            let frames = interleaved.len() / channels;
+            let mut idx = 0usize;
+            while idx < frames {
+                let take = (frames - idx).min(sub_step);
+                let mut sub_e = 0.0;
+                for f in 0..take {
+                    let s = f64::from(interleaved[(idx + f) * channels]) / 32768.0;
+                    sub_e += s * s;
+                }
+                let sub_rms = (sub_e / (take as f64)).sqrt();
+                if sub_rms > 1e-6 {
+                    self.noise_floor_rms = Some(match self.noise_floor_rms {
+                        Some(prev) if sub_rms < prev => 0.55 * prev + 0.45 * sub_rms,
+                        Some(prev) => 0.995 * prev + 0.005 * sub_rms,
+                        None => sub_rms,
+                    });
+                }
+                idx += take;
+            }
         }
+    }
+
+    fn range_peak_rms(&self, start_frame: u64, end_frame: u64) -> f64 {
+        let oldest = self.oldest_frame();
+        let clamped_start = start_frame.max(oldest).min(self.total_frames);
+        let clamped_end = end_frame.max(clamped_start).min(self.total_frames);
+        let count = (clamped_end - clamped_start) as usize;
+        if count == 0 || self.capacity == 0 {
+            return 0.0;
+        }
+        let step = ((self.sample_rate / 50) as usize).max(160);
+        let offset_from_oldest = (clamped_start - oldest) as usize;
+        let oldest_idx = if self.len < self.capacity {
+            0
+        } else {
+            self.write_pos
+        };
+        let mut peak = 0.0_f64;
+        let mut pos = 0usize;
+        while pos < count {
+            let take = (count - pos).min(step);
+            let mut e = 0.0;
+            for k in 0..take {
+                let ring_idx = (oldest_idx + offset_from_oldest + pos + k) % self.capacity;
+                let s = f64::from(self.ch0[ring_idx]) / 32768.0;
+                e += s * s;
+            }
+            let rms = (e / (take as f64)).sqrt();
+            if rms > peak {
+                peak = rms;
+            }
+            pos += take;
+        }
+        peak
     }
 
     fn oldest_frame(&self) -> u64 {
@@ -215,17 +275,26 @@ impl WakeAudioRingBuffer {
             _ => None,
         };
 
+        let fb_ss =
+            trigger_frame.saturating_sub((FALLBACK_BACKTRACK_START_SEC * rate).round() as u64);
+        let fb_se =
+            trigger_frame.saturating_sub((FALLBACK_BACKTRACK_END_SEC * rate).round() as u64);
+        let fb_ns = trigger_frame.saturating_sub((1.95 * rate).round() as u64);
+        let fb_ne = trigger_frame.saturating_sub((1.30 * rate).round() as u64);
+
         let (speech_start, speech_end, noise_start, noise_end, used_word_timestamps) =
             if let Some((ss, se, ns, ne)) = valid_ts {
-                (ss, se, ns, ne, true)
+                // Verify that the KWS timestamp window actually covers the wake-word speech energy;
+                // if KWS token timestamps drifted onto post-speech silence, fall back to the 1.25 s tail.
+                let ts_peak = self.range_peak_rms(ss, se);
+                let tail_peak = self.range_peak_rms(fb_ss, trigger_frame);
+                if tail_peak > 1e-3 && ts_peak < tail_peak * 0.55 {
+                    (fb_ss, trigger_frame, fb_ns, fb_ne, false)
+                } else {
+                    (ss, se, ns, ne, true)
+                }
             } else {
-                let ss = trigger_frame
-                    .saturating_sub((FALLBACK_BACKTRACK_START_SEC * rate).round() as u64);
-                let se = trigger_frame
-                    .saturating_sub((FALLBACK_BACKTRACK_END_SEC * rate).round() as u64);
-                let ns = trigger_frame.saturating_sub((1.95 * rate).round() as u64);
-                let ne = trigger_frame.saturating_sub((1.30 * rate).round() as u64);
-                (ss, se, ns, ne, false)
+                (fb_ss, fb_se, fb_ns, fb_ne, false)
             };
 
         self.read_range_into(
@@ -237,6 +306,7 @@ impl WakeAudioRingBuffer {
         self.read_range_into(noise_start, noise_end, &mut out.noise_ch0, None);
         out.sample_rate = self.sample_rate;
         out.channels = self.channels;
+        out.ambient_noise_floor_rms = self.noise_floor_rms;
         out.used_word_timestamps = used_word_timestamps;
         out.self_playback_active = self
             .last_playback_active_frame
@@ -256,6 +326,7 @@ impl WakeAudioRingBuffer {
             speech_ch0: Vec::with_capacity(self.capacity),
             speech_ch1: Vec::with_capacity(self.capacity),
             noise_ch0: Vec::with_capacity(self.capacity),
+            ambient_noise_floor_rms: None,
             used_word_timestamps: false,
             self_playback_active: false,
         };
@@ -359,6 +430,7 @@ impl SharedWakeRing {
             speech_ch0: Vec::with_capacity(cap),
             speech_ch1: Vec::with_capacity(cap),
             noise_ch0: Vec::with_capacity(cap),
+            ambient_noise_floor_rms: None,
             used_word_timestamps: false,
             self_playback_active: false,
         }

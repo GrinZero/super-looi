@@ -151,7 +151,7 @@ test("IMU closed-loop turn executes speed=0 pure rotation, stops at brake margin
     const snap = body.status();
     if (snap.motion.turn !== 0) {
       assert.equal(snap.motion.speed, 0, "speed must strictly remain 0 during wake turn");
-      const omegaDegPerSec = snap.motion.turn * 2.2;
+      const omegaDegPerSec = -snap.motion.turn * 2.2;
       motionPort.sample = {
         ...motionPort.sample,
         headingDeg: motionPort.sample.headingDeg + (omegaDegPerSec * dtMs) / 1000,
@@ -188,6 +188,14 @@ test("IMU closed-loop turn executes speed=0 pure rotation, stops at brake margin
   assert.equal(recordedSpans.length, 1);
   assert.equal(recordedSpans[0]!.name, "voice.wake_orient");
   assert.equal(recordedSpans[0]!.attrs["langfuse.observation.metadata.status"], "turned");
+
+  const outcomeNeg = await coord.handleWakeAsync({
+    wakeWord: "Hey_LOOI",
+    wakeDoa: validDoa(-48),
+  });
+  assert.equal(outcomeNeg.status, "turned");
+  assert.equal(outcomeNeg.requestedYawDeg, -48);
+  assert.ok(outcomeNeg.actualYawDeg <= -40 && outcomeNeg.actualYawDeg >= -52, `actualYawNeg=${outcomeNeg.actualYawDeg}`);
 
   coord.close();
   motion.close();
@@ -262,7 +270,7 @@ test("priority hierarchy: preempts background_companion, yields to foreground_st
     if (body.status().motion.turn !== 0) {
       motionPort.sample = {
         ...motionPort.sample,
-        headingDeg: motionPort.sample.headingDeg + (120 * dtMs) / 1000,
+        headingDeg: motionPort.sample.headingDeg - (120 * dtMs) / 1000,
       };
     }
   });

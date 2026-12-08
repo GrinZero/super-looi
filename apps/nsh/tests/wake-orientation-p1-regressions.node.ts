@@ -42,7 +42,7 @@ test("P1-4 & P2: stop/release failures surface transparently in outcome + span a
   const motion = new MotionBroker();
   motion.attachNativePort(motionPort, { rateHz: 50 });
   motionPort.setTickHook((dtMs) => {
-    motionPort.sample = { ...motionPort.sample, headingDeg: motionPort.sample.headingDeg + (200 * dtMs) / 1000 };
+    motionPort.sample = { ...motionPort.sample, headingDeg: motionPort.sample.headingDeg - (200 * dtMs) / 1000 };
   });
 
   const spans: Array<{ name: string; attrs: Record<string, unknown> }> = [];

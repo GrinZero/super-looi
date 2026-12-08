@@ -154,6 +154,38 @@ export class WakeOrientationCoordinator {
             }
           : {}),
       });
+      const logPayload = {
+        wakeWord: event.wakeWord,
+        status: outcome.status,
+        stage: outcome.stage,
+        code: outcome.code,
+        reason: outcome.reason,
+        requestedYawDeg: outcome.requestedYawDeg,
+        actualYawDeg: outcome.actualYawDeg,
+        turnDurationMs: outcome.turnDurationMs,
+        ...(outcome.wakeToFirstMotorMs !== undefined ? { wakeToFirstMotorMs: outcome.wakeToFirstMotorMs } : {}),
+        ...(doa
+          ? {
+              doa: {
+                status: doa.status,
+                azimuthDeg: round1(doa.azimuthDeg),
+                confidence: Number(doa.confidence.toFixed(3)),
+                snrDb: round1(doa.snrDb),
+                psr: Number(doa.psr.toFixed(2)),
+                inlierRatio: Number(doa.inlierRatio.toFixed(2)),
+                computeMs: Number(doa.computeMs.toFixed(2)),
+                micGeometrySource: doa.micGeometrySource,
+                ...(doa.degradeCode ? { degradeCode: doa.degradeCode } : {}),
+                ...(doa.degradeReason ? { degradeReason: doa.degradeReason } : {}),
+              },
+            }
+          : { doa: null }),
+      };
+      if (outcome.status === "turned" && !hasCleanupErr) {
+        console.info("[wake.orient]", logPayload);
+      } else {
+        console.warn("[wake.orient]", logPayload);
+      }
       try {
         this.options.onOutcome?.(outcome);
       } catch {}

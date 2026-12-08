@@ -67,6 +67,7 @@ fn gcc_phat_estimates_minus60_zero_and_plus60_degrees() {
             speech_ch0,
             speech_ch1,
             noise_ch0: vec![12; 12_000],
+            ambient_noise_floor_rms: None,
             used_word_timestamps: true,
             self_playback_active: false,
         };
@@ -94,6 +95,7 @@ fn landscape_180_flip_inverts_azimuth_sign() {
         speech_ch0,
         speech_ch1,
         noise_ch0: vec![10; 10_000],
+        ambient_noise_floor_rms: None,
         used_word_timestamps: true,
         self_playback_active: false,
     };
@@ -132,6 +134,7 @@ fn rejects_pseudo_stereo_low_snr_uncorrelated_noise_and_self_playback() {
         speech_ch0: mono_sig.clone(),
         speech_ch1: mono_sig,
         noise_ch0: vec![10; 8_000],
+        ambient_noise_floor_rms: None,
         used_word_timestamps: true,
         self_playback_active: false,
     };
@@ -147,6 +150,7 @@ fn rejects_pseudo_stereo_low_snr_uncorrelated_noise_and_self_playback() {
         speech_ch0: weak0,
         speech_ch1: weak1,
         noise_ch0: vec![2200; 12_000],
+        ambient_noise_floor_rms: None,
         used_word_timestamps: true,
         self_playback_active: false,
     };
@@ -162,6 +166,7 @@ fn rejects_pseudo_stereo_low_snr_uncorrelated_noise_and_self_playback() {
         speech_ch0: n0,
         speech_ch1: n1,
         noise_ch0: vec![300; 8_000],
+        ambient_noise_floor_rms: None,
         used_word_timestamps: false,
         self_playback_active: false,
     };
@@ -176,6 +181,7 @@ fn rejects_pseudo_stereo_low_snr_uncorrelated_noise_and_self_playback() {
         speech_ch0: sp0,
         speech_ch1: sp1,
         noise_ch0: vec![10; 8_000],
+        ambient_noise_floor_rms: None,
         used_word_timestamps: true,
         self_playback_active: true,
     };
@@ -222,4 +228,106 @@ fn wake_ring_buffer_aligns_kws_word_window_and_envelope_fallback() {
     let fb_est = GccPhat2MicLocalizer.estimate(&fb, &MicArrayGeometry::default());
     assert_eq!(fb_est.status, "valid", "fallback window failed: {fb_est:?}");
     assert!((fb_est.azimuth_deg - 45.0).abs() < 6.0);
+}
+
+#[test]
+fn handles_transient_in_lead_noise_and_early_tabletop_reflection() {
+    let rate = 48_000u32;
+    let baseline = 0.1426;
+    let localizer = GccPhat2MicLocalizer;
+    let geo = MicArrayGeometry {
+        baseline_m: baseline,
+        orientation_sign: 1.0,
+        source: "android_mic_info".into(),
+    };
+    let (mut sp0, mut sp1) = synthesize_stereo_speech(rate, 0.45, baseline, 65.0, 0.30, 0.005, 73);
+    // Add an early tabletop reflection (~0.8 ms = 38 samples) at 40% amplitude with different arrival.
+    let refl_delay = 38usize;
+    let orig0 = sp0.clone();
+    let orig1 = sp1.clone();
+    for i in refl_delay..sp0.len() {
+        sp0[i] = (i32::from(sp0[i]) + (i32::from(orig0[i - refl_delay]) * 2 / 5))
+            .clamp(-32768, 32767) as i16;
+        sp1[i] = (i32::from(sp1[i]) + (i32::from(orig1[i - refl_delay]) * 2 / 5))
+            .clamp(-32768, 32767) as i16;
+    }
+    // Lead noise has a brief loud tap/breath burst that should not poison the 15th-percentile floor.
+    let mut noise = vec![20i16; 24_000];
+    for sample in &mut noise[8_000..11_000] {
+        *sample = 14_000;
+    }
+    let snap = WakeWindowSnapshot {
+        sample_rate: rate,
+        channels: 2,
+        speech_ch0: sp0,
+        speech_ch1: sp1,
+        noise_ch0: noise,
+        ambient_noise_floor_rms: None,
+        used_word_timestamps: true,
+        self_playback_active: false,
+    };
+    let est = localizer.estimate(&snap, &geo);
+    assert_eq!(
+        est.status, "valid",
+        "indoor reflection + transient noise failed: {est:?}"
+    );
+    assert!(
+        (est.azimuth_deg - 65.0).abs() < 8.0,
+        "expected ~65 deg, got {:.2}",
+        est.azimuth_deg
+    );
+    assert!(
+        est.snr_db > 10.0,
+        "expected true SNR > 10 dB, got {:.1}",
+        est.snr_db
+    );
+}
+
+#[test]
+fn recovers_speech_when_kws_timestamps_drift_onto_trailing_silence() {
+    let rate = 48_000u32;
+    let mut ring = WakeAudioRingBuffer::new(rate, 2);
+    ring.set_kws_stream_start(0);
+
+    // 2.0s standby: quiet [0..0.9s], directional speech at -55 deg in [0.9s..1.45s], trailing silence [1.45s..2.0s].
+    let (sp0, sp1) = synthesize_stereo_speech(rate, 0.55, 0.1426, -55.0, 0.32, 0.004, 19);
+    let total_48k = (rate as usize) * 2;
+    let speech_start_idx = (rate as usize) * 9 / 10;
+    let mut interleaved = Vec::with_capacity(total_48k * 2);
+    for i in 0..total_48k {
+        if i >= speech_start_idx && i - speech_start_idx < sp0.len() {
+            let k = i - speech_start_idx;
+            interleaved.push(sp0[k]);
+            interleaved.push(sp1[k]);
+        } else {
+            interleaved.push(15);
+            interleaved.push(15);
+        }
+    }
+    ring.push_interleaved(&interleaved, 2, false);
+
+    // Simulate drifted Sherpa-ONNX timestamps pointing at the silent tail [1.80s, 1.98s].
+    let snap = ring.extract_wake_window(Some(1.80), Some(1.98), 32_000);
+    assert!(
+        !snap.used_word_timestamps,
+        "drifted silent timestamp window should fall back to energy tail"
+    );
+    assert!(snap.ambient_noise_floor_rms.is_some());
+    let est = GccPhat2MicLocalizer.estimate(
+        &snap,
+        &MicArrayGeometry {
+            baseline_m: 0.1426,
+            orientation_sign: 1.0,
+            source: "android_mic_info".into(),
+        },
+    );
+    assert_eq!(
+        est.status, "valid",
+        "drifted timestamp recovery failed: {est:?}"
+    );
+    assert!(
+        (est.azimuth_deg + 55.0).abs() < 8.0,
+        "expected ~-55 deg, got {:.2}",
+        est.azimuth_deg
+    );
 }
