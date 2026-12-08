@@ -34,7 +34,9 @@ impl VoiceAudio {
         self.native.take();
         self.capture = false;
         if let Ok(mut buffers) = self.shared.lock() {
-            *buffers = AudioBuffers::default();
+            let mut next = AudioBuffers::default();
+            next.wake_doa_enabled = self.wake_doa_enabled;
+            *buffers = next;
         }
     }
 
@@ -57,7 +59,9 @@ impl VoiceAudio {
         self.owns_session = true;
         // Completion handlers from a stopped session retain its old buffers;
         // they can never decrement a subsequent session's playback counters.
-        self.shared = Arc::new(Mutex::new(AudioBuffers::default()));
+        let mut init_buffers = AudioBuffers::default();
+        init_buffers.wake_doa_enabled = self.wake_doa_enabled;
+        self.shared = Arc::new(Mutex::new(init_buffers));
         if let Ok(mut active) = self.active_shared.lock() {
             *active = self.shared.clone();
         }
@@ -70,6 +74,7 @@ impl VoiceAudio {
             Ok(native) => {
                 self.native = Some(native);
                 self.capture = capture;
+                self.device_wake_doa_enabled = self.wake_doa_enabled;
                 Ok(())
             }
             Err(error) => {
@@ -84,6 +89,89 @@ impl VoiceAudio {
                 {
                     self.release_owner();
                 }
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn apply_wake_doa_enabled(&mut self, enabled: bool) {
+        let changed = self.wake_doa_enabled != enabled;
+        self.wake_doa_enabled = enabled;
+        let (is_kws_standby, wake_ring) = if let Ok(mut buffers) = self.shared.lock() {
+            buffers.wake_doa_enabled = enabled;
+            if !enabled {
+                buffers.detected_wake_doa = None;
+                buffers.detected_wake_doa_seq = None;
+            }
+            buffers.sync_wake_ring_flags();
+            (
+                buffers.mode == CaptureMode::KwsStandby,
+                Some(buffers.wake_ring.clone()),
+            )
+        } else {
+            (false, None)
+        };
+        if !enabled && let Some(ring) = wake_ring {
+            ring.clear();
+        }
+        if changed
+            && is_kws_standby
+            && self.native.is_some()
+            && self.capture
+            && self.aec_mode != aec::AecMode::System
+            && self.device_wake_doa_enabled != enabled
+        {
+            let _ = self.restart_standby_device();
+        }
+    }
+
+    pub(super) fn take_wake_doa_inner(&mut self, wake_seq: u32) -> Option<WakeDoaSnapshot> {
+        let mut buffers = self.shared.lock().ok()?;
+        if wake_seq == 0 || buffers.detected_wake_doa_seq == Some(wake_seq) {
+            buffers.detected_wake_doa_seq.take();
+            buffers.detected_wake_doa.take()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn restart_standby_device(&mut self) -> Result<(), String> {
+        let old_shared = self.shared.clone();
+        self.native.take();
+        let mut init_buffers = AudioBuffers::default();
+        init_buffers.wake_doa_enabled = self.wake_doa_enabled;
+        init_buffers.switch_mode(CaptureMode::KwsStandby);
+        self.shared = Arc::new(Mutex::new(init_buffers));
+        if let Ok(mut active) = self.active_shared.lock() {
+            *active = self.shared.clone();
+        }
+        if let Ok(mut prev) = old_shared.lock() {
+            prev.retired = true;
+            prev.kws_notify.notify_all();
+        }
+        #[cfg(target_os = "android")]
+        let started = platform::Audio::start(self.shared.clone(), self.aec_mode, true, false);
+        #[cfg(not(target_os = "android"))]
+        let started = platform::Audio::start(self.shared.clone(), self.aec_mode, true);
+        match started {
+            Ok(native) => {
+                self.native = Some(native);
+                self.capture = true;
+                self.device_wake_doa_enabled = self.wake_doa_enabled;
+                Ok(())
+            }
+            Err(error) => {
+                self.capture = false;
+                if let Ok(mut buffers) = self.shared.lock() {
+                    if buffers.error.is_empty() {
+                        buffers.error = error.clone();
+                    }
+                    buffers.sync_wake_ring_flags();
+                }
+                if let Some(mut worker) = self.kws_worker.take() {
+                    worker.stop(&self.shared);
+                }
+                self.release_owner();
                 Err(error)
             }
         }

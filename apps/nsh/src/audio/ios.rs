@@ -1,8 +1,12 @@
 //! AVAudioEngine ownership stays in the app crate, independent of the NSH host.
 use super::aec::{AecEngine, AecMode, AecTelemetry, AntiAliasedResampler};
-use super::{CascadedAudioEvent, SharedAudio, pcm};
+use super::{CascadedAudioEvent, SharedAudio, doa, pcm};
+
+#[path = "ios_doa.rs"]
+mod ios_doa;
 use crate::application_lifecycle;
 use block2::RcBlock;
+pub use ios_doa::orientation_sign;
 use objc2::{
     msg_send,
     rc::{Allocated, Retained},
@@ -180,34 +184,39 @@ impl Audio {
                 interrupted: Arc::new(AtomicBool::new(false)),
                 observers: Vec::new(),
             };
-            let category = NSString::from_str(if capture {
-                "AVAudioSessionCategoryPlayAndRecord"
+            let wake_doa_enabled = audio
+                .shared
+                .lock()
+                .map(|s| s.wake_doa_enabled)
+                .unwrap_or(true);
+            let policy =
+                super::ios_policy::resolve_ios_capture_policy(mode, capture, wake_doa_enabled);
+            let mut ios_stereo = None;
+            if policy.stereo_session {
+                let stereo_info = ios_doa::configure_stereo_session(true)?;
+                ios_stereo = Some(stereo_info);
             } else {
-                "AVAudioSessionCategoryPlayback"
-            });
-            let session_mode = NSString::from_str(
-                if capture && matches!(mode, AecMode::Auto | AecMode::System) {
-                    "AVAudioSessionModeVoiceChat"
-                } else if capture {
-                    "AVAudioSessionModeDefault"
+                let category = NSString::from_str(if capture {
+                    "AVAudioSessionCategoryPlayAndRecord"
                 } else {
-                    "AVAudioSessionModeSpokenAudio"
-                },
-            );
-            let mut error: *mut AnyObject = ptr::null_mut();
-            let configured: bool = msg_send![&audio.session, setCategory: &*category, mode: &*session_mode, options: if capture { 12usize } else { 0usize }, error: &mut error];
-            if !configured {
-                return Err(audio_failure("set_category", error.as_ref()));
-            }
-            error = ptr::null_mut();
-            let active: bool = msg_send![&audio.session, setActive: true, error: &mut error];
-            if !active {
-                return Err(audio_failure("activate_session", error.as_ref()));
+                    "AVAudioSessionCategoryPlayback"
+                });
+                let session_mode = NSString::from_str(policy.session_mode);
+                let mut error: *mut AnyObject = ptr::null_mut();
+                let configured: bool = msg_send![&audio.session, setCategory: &*category, mode: &*session_mode, options: if capture { 12usize } else { 0usize }, error: &mut error];
+                if !configured {
+                    return Err(audio_failure("set_category", error.as_ref()));
+                }
+                error = ptr::null_mut();
+                let active: bool = msg_send![&audio.session, setActive: true, error: &mut error];
+                if !active {
+                    return Err(audio_failure("activate_session", error.as_ref()));
+                }
             }
             if capture {
                 let input: Retained<AnyObject> = msg_send![&audio.engine, inputNode];
-                if matches!(mode, AecMode::Auto | AecMode::System) {
-                    error = ptr::null_mut();
+                if policy.enable_vpio {
+                    let mut error: *mut AnyObject = ptr::null_mut();
                     let ok: bool =
                         msg_send![&input,setVoiceProcessingEnabled:true,error:&mut error];
                     let enabled: bool = msg_send![&input, isVoiceProcessingEnabled];
@@ -228,7 +237,7 @@ impl Audio {
                     } else if !enabled {
                         t.detail = "iOS isVoiceProcessingEnabled returned false".into();
                     }
-                    if mode == AecMode::Auto && !t.active {
+                    if policy.fallback_to_software_on_vpio_fail && !t.active {
                         if bypassed && ok {
                             t.detail =
                                 "iOS VoiceProcessingIO bypassed; fell back to Sonora AEC3".into();
@@ -248,7 +257,7 @@ impl Audio {
                         }
                         t.software();
                     }
-                } else if mode == AecMode::Software {
+                } else if policy.use_software_aec {
                     audio.telemetry.software();
                 }
                 if audio.telemetry.backend == "sonora_aec3" {
@@ -280,64 +289,104 @@ impl Audio {
                 {
                     return Err("Microphone PCM format unavailable".into());
                 }
+                if let Some(stereo_info) = ios_stereo {
+                    let doa_avail = stereo_info.doa_available && channels >= 2;
+                    let (degrade_code, degrade_reason) = if !stereo_info.doa_available {
+                        (stereo_info.degrade_code, stereo_info.degrade_reason)
+                    } else if channels < 2 {
+                        (
+                            "ERR_DOA_MONO_ONLY".into(),
+                            format!("inputNode opened {channels} ch instead of stereo"),
+                        )
+                    } else {
+                        (String::new(), String::new())
+                    };
+                    if let Ok(mut st) = audio.shared.lock() {
+                        st.configure_stereo_doa(
+                            rate.round() as u32,
+                            channels,
+                            doa_avail,
+                            doa::MicArrayGeometry {
+                                baseline_m: doa::DEFAULT_LANDSCAPE_BASELINE_M,
+                                orientation_sign: stereo_info.orientation_sign,
+                                source: "ios_stereo".into(),
+                            },
+                            degrade_code,
+                            degrade_reason,
+                        );
+                    }
+                }
                 if let Some(aec) = audio.aec.clone() {
                     install_render_tap(&mixer, &audio.session, aec, audio.shared.clone())?;
                     audio.mixer_tap = Some(mixer);
                 }
                 let aec = audio.aec.clone();
                 let capture_shared = audio.shared.clone();
+                let wake_ring = audio
+                    .shared
+                    .lock()
+                    .map(|s| s.wake_ring.clone())
+                    .unwrap_or_default();
                 let converter = Mutex::new(AntiAliasedResampler::new(rate.round() as u32));
+                let scratch = Mutex::new(ios_doa::TapScratch::new());
                 let tap = RcBlock::new(move |buffer: *mut AnyObject, _time: *mut AnyObject| {
                     let Some(buffer) = buffer.as_ref() else {
                         return;
                     };
                     let length: u32 = msg_send![buffer, frameLength];
                     let data: *const *const f32 = msg_send![buffer, floatChannelData];
-                    if data.is_null() || length == 0 || length > 32_768 {
+                    let len = length as usize;
+                    if data.is_null() || len == 0 || len > ios_doa::MAX_TAP_FRAMES {
                         return;
                     }
                     let pointers = std::slice::from_raw_parts(data, channels as usize);
                     if pointers.iter().any(|p| p.is_null()) {
                         return;
                     }
-                    let mut mono = vec![0.0; length as usize];
-                    for &pointer in pointers {
-                        for (to, &from) in mono
-                            .iter_mut()
-                            .zip(std::slice::from_raw_parts(pointer, length as usize))
-                        {
-                            *to += from / channels as f32;
-                        }
-                    }
-                    let mut raw = Vec::with_capacity(length as usize);
+                    let mut sc = scratch.lock().unwrap_or_else(|e| e.into_inner());
+                    sc.fill_mono_and_stereo(pointers, len);
+                    let ios_doa::TapScratch {
+                        mono,
+                        raw,
+                        clean,
+                        bytes,
+                        stereo,
+                    } = &mut *sc;
+                    raw.clear();
                     {
                         let mut resampler = converter.lock().unwrap_or_else(|e| e.into_inner());
-                        for sample in mono {
+                        for &sample in &mono[..len] {
                             raw.extend(resampler.push(sample).map(pcm::quantize_sample));
                         }
                     }
-                    let mut clean = Vec::new();
-                    let pcm = if let Some(aec) = &aec {
-                        if let Err(e) = aec.process_capture_16k_i16(&raw, &mut clean) {
-                            if let Ok(mut state) = capture_shared.lock() {
+                    let pcm_slice: &[i16] = if let Some(aec) = &aec {
+                        clean.clear();
+                        if let Err(e) = aec.process_capture_16k_i16(raw, clean) {
+                            if let Ok(mut state) = capture_shared.try_lock() {
                                 state.fail("AEC_PROCESS", &e);
                             }
                             return;
                         }
-                        clean
+                        clean.as_slice()
                     } else {
-                        raw
+                        raw.as_slice()
                     };
-                    let bytes: Vec<_> = pcm.into_iter().flat_map(i16::to_le_bytes).collect();
-                    if let Ok(mut state) = capture_shared.lock() {
-                        state.captured(&bytes);
+                    bytes.clear();
+                    for &s in pcm_slice {
+                        bytes.extend_from_slice(&s.to_le_bytes());
+                    }
+                    if channels >= 2 {
+                        wake_ring.push_if_enabled(stereo, 2);
+                    }
+                    if let Ok(mut state) = capture_shared.try_lock() {
+                        state.captured(bytes);
                     }
                 });
                 let _: () = msg_send![input, installTapOnBus: 0usize, bufferSize: 1024u32, format: &*format, block: &*tap];
                 audio.tap_installed = true;
             }
             let _: () = msg_send![&audio.engine, prepare];
-            error = ptr::null_mut();
+            let mut error: *mut AnyObject = ptr::null_mut();
             let started: bool = msg_send![&audio.engine, startAndReturnError: &mut error];
             if !started {
                 return Err(audio_failure("start_engine", error.as_ref()));

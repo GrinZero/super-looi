@@ -310,6 +310,7 @@ export function createBodyCapability(
       });
       return {
         setDriveVector: wrapServoMethod(manifest.id, "setDriveVector", rawLease.setDriveVector),
+        ...(rawLease.stopNow ? { stopNow: wrapServoMethod(manifest.id, "stopNow", rawLease.stopNow) } : {}),
         setHeadDegrees: wrapServoMethod(manifest.id, "setHeadDegrees", rawLease.setHeadDegrees),
         setLight: wrapServoMethod(manifest.id, "setLight", rawLease.setLight),
         onPreempted: rawLease.onPreempted,

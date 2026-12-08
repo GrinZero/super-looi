@@ -52,7 +52,7 @@ export type BodyServoPreemptReason =
 interface ActivePluginServoState {
   readonly id: number;
   readonly pluginId: string;
-  readonly priority: "foreground_stage" | "background_companion";
+  readonly priority: "foreground_stage" | "wake_orientation" | "background_companion";
   motorLease: BodyActionLease | null;
   renewTimer: ReturnType<typeof setInterval> | null;
   motion: BodyMotionVector;
@@ -175,8 +175,11 @@ function normalizeBodyErrorMessage(raw: string): string {
   }
   if (trimmed === "蓝牙特征值写入失败") return "@looi:body_write_failed";
   if (trimmed === "蓝牙特征值读取失败") return "@looi:body_read_failed";
-  if (trimmed === "无法启动蓝牙扫描，请检查蓝牙与权限" || trimmed.startsWith("蓝牙扫描失败")) {
+  if (trimmed === "无法启动蓝牙扫描，请检查蓝牙与权限") {
     return "@looi:body_scan_failed";
+  }
+  if (trimmed.startsWith("蓝牙扫描失败")) {
+    return trimmed;
   }
   if (
     trimmed === "无法连接到指定 LOOI 底座" ||
@@ -268,15 +271,35 @@ export class NshNativeBleAdapter implements NativeBleAdapter {
     _serviceUuid: string,
     timeoutMs = 8000,
     concurrentConnection = false,
+    onProgress?: (candidates: LooiDeviceCandidate[]) => void,
   ): Promise<LooiDeviceCandidate[]> {
     const generation = ++this.scanGeneration;
     await this.ensurePermission();
     if (generation !== this.scanGeneration) return [];
     this.port.startScan();
     this.activeScanGeneration = generation;
+    let lastReportKey = "";
+    const mapDevices = (): LooiDeviceCandidate[] =>
+      this.port.scannedDevices().map((d) => ({
+        id: d.id,
+        name: d.name || "LOOI 桌面底座",
+        rssi: typeof d.rssi === "number" ? d.rssi : null,
+      }));
     try {
       const deadline = Date.now() + Math.max(100, timeoutMs);
       while (Date.now() < deadline && generation === this.scanGeneration) {
+        const nativeStatus = this.port.status();
+        if (!concurrentConnection && nativeStatus.state === "error") {
+          throw new Error(normalizeBodyErrorMessage(nativeStatus.error || "@looi:body_scan_failed"));
+        }
+        if (onProgress) {
+          const current = mapDevices();
+          const key = current.map((d) => `${d.id}:${d.rssi ?? ""}`).join("|");
+          if (key !== lastReportKey) {
+            lastReportKey = key;
+            onProgress(current);
+          }
+        }
         await new Promise((resolve) => setTimeout(resolve, Math.min(100, deadline - Date.now())));
       }
       if (generation !== this.scanGeneration) return [];
@@ -284,11 +307,7 @@ export class NshNativeBleAdapter implements NativeBleAdapter {
       if (!concurrentConnection && nativeStatus.state === "error") {
         throw new Error(normalizeBodyErrorMessage(nativeStatus.error || "@looi:body_scan_failed"));
       }
-      return this.port.scannedDevices().map((d) => ({
-        id: d.id,
-        name: d.name || "LOOI 桌面底座",
-        rssi: typeof d.rssi === "number" ? d.rssi : null,
-      }));
+      return mapDevices();
     } finally {
       if (this.activeScanGeneration === generation) {
         this.activeScanGeneration = null;
@@ -645,6 +664,7 @@ export class BodyRuntime {
   private readonly dockGreetingLeadMs: number;
   private readonly dockGreetingSettleMs: number;
   private scanRequest = 0;
+  private activeScan: Promise<BodyStatusSnapshot> | null = null;
   private connectionRequest = 0;
   private activeConnect: Promise<void> | null = null;
   private activeDisconnect: Promise<void> | null = null;
@@ -1368,6 +1388,9 @@ export class BodyRuntime {
     if (this.config.mode === "disabled") {
       return this.status();
     }
+    if (this.scanning && this.activeScan) {
+      return this.activeScan;
+    }
     this.clearAutoReconnectTimer();
     if (this.silentConnecting) {
       await this.abortSilentReconnect();
@@ -1376,32 +1399,54 @@ export class BodyRuntime {
     this.lastError = null;
     this.scanning = true;
     this.scanCompleted = false;
+    this.notifyStatusListeners();
+    const task = (async () => {
+      try {
+        if (this.config.mode === "simulation") {
+          if (request === this.scanRequest) {
+            this.candidates = [...DEFAULT_SIM_CANDIDATES];
+            this.scanCompleted = true;
+          }
+        } else if (!this.nativeAdapter) {
+          if (request === this.scanRequest) this.lastError = "@looi:body_scan_unavailable";
+        } else {
+          const candidates = await this.nativeAdapter.scanCandidates(
+            "",
+            timeoutMs,
+            this.connecting,
+            (liveCandidates) => {
+              if (request === this.scanRequest) {
+                this.candidates = liveCandidates;
+                this.notifyStatusListeners();
+              }
+            },
+          );
+          if (request === this.scanRequest) {
+            this.candidates = candidates;
+            this.scanCompleted = true;
+          }
+        }
+      } catch (error) {
+        if (request === this.scanRequest) {
+          this.lastError = normalizeBodyErrorMessage(error instanceof Error ? error.message : String(error));
+        }
+      } finally {
+        if (request === this.scanRequest) {
+          this.scanning = false;
+          this.scheduleAutoReconnect(false);
+          this.notifyStatusListeners();
+        }
+      }
+      return this.status();
+    })();
+    this.activeScan = task;
     try {
-      if (this.config.mode === "simulation") {
-        if (request === this.scanRequest) {
-          this.candidates = [...DEFAULT_SIM_CANDIDATES];
-          this.scanCompleted = true;
-        }
-      } else if (!this.nativeAdapter) {
-        if (request === this.scanRequest) this.lastError = "@looi:body_scan_unavailable";
-      } else {
-        const candidates = await this.nativeAdapter.scanCandidates("", timeoutMs, this.connecting);
-        if (request === this.scanRequest) {
-          this.candidates = candidates;
-          this.scanCompleted = true;
-        }
-      }
-    } catch (error) {
-      if (request === this.scanRequest) {
-        this.lastError = normalizeBodyErrorMessage(error instanceof Error ? error.message : String(error));
-      }
+      return await task;
     } finally {
-      if (request === this.scanRequest) {
-        this.scanning = false;
-        this.scheduleAutoReconnect(false);
+      if (this.activeScan === task) {
+        this.activeScan = null;
       }
     }
-    return this.status();
   }
 
   public async connect(target?: {
@@ -1438,6 +1483,7 @@ export class BodyRuntime {
     ++this.scanRequest;
     this.scanning = false;
     this.nativeAdapter?.cancelScan();
+    this.notifyStatusListeners();
     const task = (async () => {
       try {
         await pendingDisconnect;
@@ -1491,6 +1537,7 @@ export class BodyRuntime {
           if (!this.status().connected) {
             this.scheduleAutoReconnect(false);
           }
+          this.notifyStatusListeners();
         }
       }
     })();
@@ -1534,6 +1581,7 @@ export class BodyRuntime {
       if (request === this.connectionRequest) {
         this.connectedDeviceId = null;
         this.connecting = false;
+        this.notifyStatusListeners();
       }
     })();
     this.activeDisconnect = task;
@@ -1627,6 +1675,10 @@ export class BodyRuntime {
   public async stopNonPluginMotion(): Promise<BodyStatusSnapshot> {
     if (this.voiceHeadCommandEpoch === this.headCommandEpoch) {
       this.cancelDockGreeting();
+    }
+    if (this.activePluginServo?.priority === "wake_orientation") {
+      await this.preemptActiveServo("voice_command", true, true);
+      return this.status();
     }
     if (this.activePluginServo !== null || this.heldDrive !== null) {
       return this.status();
@@ -2044,11 +2096,34 @@ export class BodyRuntime {
 
   /**
    * Acquires a continuous preemptible servo lease for visual tracking or game choreography.
-   * Priority hierarchy: `user_stop > undocked > user_panel > voice_command > foreground_stage > background_companion`.
+   * Priority hierarchy: `user_stop > undocked > user_panel > voice_command > foreground_stage > wake_orientation > background_companion`.
    */
   public async acquireServo(options: {
     pluginId: string;
     priority: "foreground_stage" | "background_companion";
+    scope?: EffectScope;
+  }): Promise<BodyServoLease> {
+    return this.acquireServoWithPriority(options);
+  }
+
+  /**
+   * Acquires the host-level `wake_orientation` servo lease (sits below `foreground_stage` and above `background_companion`).
+   */
+  public async acquireHostServo(options: {
+    holderId: string;
+    priority: "wake_orientation";
+    scope?: EffectScope;
+  }): Promise<BodyServoLease> {
+    return this.acquireServoWithPriority({
+      pluginId: options.holderId,
+      priority: options.priority,
+      scope: options.scope,
+    });
+  }
+
+  private async acquireServoWithPriority(options: {
+    pluginId: string;
+    priority: "foreground_stage" | "wake_orientation" | "background_companion";
     scope?: EffectScope;
   }): Promise<BodyServoLease> {
     const assertEligibility = () => {
@@ -2097,6 +2172,17 @@ export class BodyRuntime {
             code: "ERR_BODY_SERVO_BUSY_FOREGROUND",
             pluginId: options.pluginId,
             reason: `Foreground stage plugin "${this.activePluginServo.pluginId}" holds body servo lease`,
+          });
+        }
+        if (
+          this.activePluginServo.priority === "wake_orientation" &&
+          options.priority === "background_companion"
+        ) {
+          throw new PluginKernelError({
+            stage: "body.servo.acquire",
+            code: "ERR_BODY_SERVO_BUSY_WAKE_ORIENTATION",
+            pluginId: options.pluginId,
+            reason: "Host wake orientation holds body servo lease",
           });
         }
         if (options.priority === "background_companion") {
@@ -2232,6 +2318,19 @@ export class BodyRuntime {
       servoState.renewTimer = timer;
     };
 
+    const revokeAndStopMotorLease = async (): Promise<void> => {
+      if (servoState.renewTimer !== null) {
+        clearInterval(servoState.renewTimer);
+        servoState.renewTimer = null;
+      }
+      const held = servoState.motorLease;
+      servoState.motorLease = null;
+      servoState.motion = { speed: 0, turn: 0 };
+      if (held && this.supervisor.getActiveLease()?.lease_id === held.lease_id) {
+        await this.supervisor.stop("lease_expired", { throwOnError: true, immediate: true });
+      }
+    };
+
     const lease: BodyServoLease = {
       setDriveVector: async (speed, turn) => {
         ensureActive("body.servo.setDriveVector");
@@ -2257,16 +2356,7 @@ export class BodyRuntime {
                 servoState.pendingMotion = null;
 
                 if (target.speed === 0 && target.turn === 0) {
-                  if (servoState.renewTimer !== null) {
-                    clearInterval(servoState.renewTimer);
-                    servoState.renewTimer = null;
-                  }
-                  const held = servoState.motorLease;
-                  servoState.motorLease = null;
-                  servoState.motion = { speed: 0, turn: 0 };
-                  if (held && this.supervisor.getActiveLease()?.lease_id === held.lease_id) {
-                    await this.supervisor.stop("lease_expired");
-                  }
+                  await revokeAndStopMotorLease();
                   this.notifyStatusListeners();
                   continue;
                 }
@@ -2333,6 +2423,15 @@ export class BodyRuntime {
         await servoState.driveFlushPromise;
       },
 
+      stopNow: async () => {
+        ensureActive("body.servo.stopNow");
+        servoState.pendingMotion = null;
+        servoState.driveGeneration += 1;
+        servoState.driveFlushPromise = null;
+        await revokeAndStopMotorLease();
+        this.notifyStatusListeners();
+      },
+
       setHeadDegrees: async (degrees) => {
         ensureActive("body.servo.setHeadDegrees");
         if (typeof degrees !== "number" || !Number.isFinite(degrees)) {
@@ -2388,14 +2487,29 @@ export class BodyRuntime {
           servoState.renewTimer = null;
         }
         servoState.preemptListeners.clear();
-        await servoState.driveFlushPromise?.catch(() => {});
+        let releaseErr: unknown = null;
+        try {
+          await servoState.driveFlushPromise;
+        } catch (err) {
+          const code = (err as { code?: unknown } | null)?.code;
+          if (code !== "ERR_BODY_SERVO_RELEASED" && code !== "ERR_BODY_SERVO_PREEMPTED") {
+            releaseErr = err;
+          }
+        }
         const held = servoState.motorLease;
         servoState.motorLease = null;
         servoState.motion = { speed: 0, turn: 0 };
         if (held && this.supervisor.getActiveLease()?.lease_id === held.lease_id) {
-          await this.supervisor.stop("lease_expired").catch(() => {});
+          try {
+            await this.supervisor.stop("lease_expired", { throwOnError: true, immediate: true });
+          } catch (err) {
+            releaseErr ??= err;
+          }
         }
         this.notifyStatusListeners();
+        if (releaseErr !== null) {
+          throw releaseErr;
+        }
       },
     };
 

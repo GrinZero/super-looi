@@ -84,7 +84,11 @@ export class BodySupervisor {
   private gattControlDepth = 0;
   private unackedWriteTail: Promise<void> = Promise.resolve();
   private unackedWriteDepth = 0;
+  private unackedWriteSeq = 0;
   private lastUnackedWriteAt = 0;
+  private motionGeneration = 0;
+  private stopImmediateRequested = false;
+  private wakePendingStopPace: (() => void) | null = null;
   private activeStopPromise: Promise<void> | null = null;
   private currentSessionEpoch: Id = "";
   private connectionEpoch = 0;
@@ -177,6 +181,8 @@ export class BodySupervisor {
     this.currentSessionEpoch = `sess_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     this.activationComplete = false;
     this.stopDriveHeartbeat();
+    ++this.motionGeneration;
+    this.stopImmediateRequested = false;
     this.drivePayload = MOVE_PAYLOADS.stop;
     this.lastUnackedWriteAt = 0;
     const connectionEpoch = ++this.connectionEpoch;
@@ -245,6 +251,9 @@ export class BodySupervisor {
   public handleUnexpectedDisconnect(): void {
     this.clearLeaseTimer();
     this.stopDriveHeartbeat();
+    ++this.motionGeneration;
+    this.stopImmediateRequested = false;
+    this.wakePendingStopPace?.();
     this.drivePayload = MOVE_PAYLOADS.stop;
     this.lastUnackedWriteAt = 0;
     this.activeLease = null;
@@ -288,7 +297,7 @@ export class BodySupervisor {
    * Acquire single-active lease mutex for a bounded motor/head action.
    */
   public async acquireLease(request: LeaseAcquisitionRequest): Promise<BodyActionLease> {
-    if (this.activeStopPromise !== null) {
+    while (this.activeStopPromise !== null) {
       await this.activeStopPromise;
     }
     if (!this.activationComplete) {
@@ -358,7 +367,9 @@ export class BodySupervisor {
     this.activeSelfWindows.push(selfWindow);
     this.events.onSelfEvent?.(selfWindow);
 
-    const abortIfRevoked = () => this.activeLease?.lease_id !== lease.lease_id;
+    const startMotionGeneration = this.motionGeneration;
+    const abortIfRevoked = () =>
+      this.activeLease?.lease_id !== lease.lease_id || this.motionGeneration !== startMotionGeneration;
     try {
       switch (lease.primitive) {
         case "forward":
@@ -405,7 +416,9 @@ export class BodySupervisor {
         this.lastVerifiedAt = new Date().toISOString();
       }
     } catch (err) {
-      await this.stop("fault");
+      if (this.motionGeneration === startMotionGeneration && this.activeLease?.lease_id === lease.lease_id) {
+        await this.stop("fault");
+      }
       throw err;
     }
   }
@@ -444,13 +457,15 @@ export class BodySupervisor {
       this.activeSelfWindows.push(selfWindow);
       this.events.onSelfEvent?.(selfWindow);
     }
+    const startMotionGeneration = this.motionGeneration;
     const payload = motionToPayload(speed, turn);
     const prevPayload = this.drivePayload;
     this.drivePayload = payload;
     const isBoundaryTransition =
       (prevPayload === MOVE_PAYLOADS.stop && payload !== MOVE_PAYLOADS.stop) ||
       (prevPayload !== MOVE_PAYLOADS.stop && payload === MOVE_PAYLOADS.stop);
-    const abortIfLeaseRevoked = () => this.activeLease?.lease_id !== lease.lease_id;
+    const abortIfLeaseRevoked = () =>
+      this.activeLease?.lease_id !== lease.lease_id || this.motionGeneration !== startMotionGeneration;
     try {
       if (
         options?.paceIfBusy ||
@@ -467,9 +482,13 @@ export class BodySupervisor {
       } else if (this.driveHeartbeatTimer === null && this.activationComplete && this.transport.isConnected()) {
         this.startDriveHeartbeat();
       }
-      this.lastVerifiedAt = new Date().toISOString();
+      if (!abortIfLeaseRevoked()) {
+        this.lastVerifiedAt = new Date().toISOString();
+      }
     } catch (error) {
-      await this.stop("fault");
+      if (this.motionGeneration === startMotionGeneration && this.activeLease?.lease_id === lease.lease_id) {
+        await this.stop("fault");
+      }
       throw error;
     }
   }
@@ -553,12 +572,21 @@ export class BodySupervisor {
    * High-priority stop: clears timer, rejects in-flight pulses, revokes active lease,
    * sends 0000 stop payload to drive.
    */
-  public async stop(reason: BodyStopRequest["reason"] = "user_stop"): Promise<void> {
+  public async stop(
+    reason: BodyStopRequest["reason"] = "user_stop",
+    options?: { readonly throwOnError?: boolean; readonly immediate?: boolean }
+  ): Promise<void> {
     this.clearLeaseTimer();
+    this.stopDriveHeartbeat();
     this.drivePayload = MOVE_PAYLOADS.stop;
+    ++this.motionGeneration;
     const revokedEpoch = this.currentLeaseEpoch;
     this.activeLease = null;
     this.rejectInFlightPulses(new Error(`Pulse preempted by stop: ${reason}`));
+    if (options?.immediate) {
+      this.stopImmediateRequested = true;
+      this.wakePendingStopPace?.();
+    }
 
     const stopRequest = createBodyStopRequest(this.currentSessionEpoch, revokedEpoch, reason);
     this.events.onStop?.(stopRequest);
@@ -572,6 +600,7 @@ export class BodySupervisor {
     const previousStop = this.activeStopPromise;
     this.transitionTo("stopping");
 
+    let writeError: Error | null = null;
     let runStop!: Promise<void>;
     runStop = (async () => {
       await previousStop;
@@ -585,14 +614,11 @@ export class BodySupervisor {
         return;
       }
       try {
-        await this.writePacedUnacked(
-          "drive",
-          MOVE_PAYLOADS.stop,
-          () => this.activeLease !== null || this.currentLeaseEpoch !== revokedEpoch
-        );
+        await this.writeEmergencyStopUnacked(connectionEpoch, revokedEpoch, options?.immediate === true);
       } catch (err) {
         const error = err instanceof Error ? err : new Error(String(err));
         this.events.onError?.(error);
+        writeError = error;
       } finally {
         if (!this.isTearingDown && connectionEpoch === this.connectionEpoch) {
           if (!this.transport.isConnected()) {
@@ -605,11 +631,26 @@ export class BodySupervisor {
     })().finally(() => {
       if (this.activeStopPromise === runStop) {
         this.activeStopPromise = null;
+        this.stopImmediateRequested = false;
+        if (
+          !writeError &&
+          this.unackedWriteDepth === 0 &&
+          this.gattControlDepth === 0 &&
+          !this.isTearingDown &&
+          this.activationComplete &&
+          connectionEpoch === this.connectionEpoch &&
+          this.transport.isConnected()
+        ) {
+          this.startDriveHeartbeat();
+        }
       }
     });
 
     this.activeStopPromise = runStop;
     await runStop;
+    if (options?.throwOnError && writeError) {
+      throw writeError;
+    }
   }
 
   public stopSync(reason: BodyStopRequest["reason"]): void {
@@ -683,10 +724,11 @@ export class BodySupervisor {
 
   public async disconnect(): Promise<void> {
     ++this.connectionEpoch;
+    ++this.motionGeneration;
     this.isTearingDown = true;
     this.stopDriveHeartbeat();
     try {
-      await this.stop("disconnected");
+      await this.stop("disconnected", { immediate: true });
       await this.transport.disconnect();
     } finally {
       this.clearLeaseTimer();
@@ -723,19 +765,67 @@ export class BodySupervisor {
 
   private async writeUnacked(characteristic: "drive" | "head", payload: string): Promise<void> {
     const startedAt = Date.now();
+    const writeSeq = ++this.unackedWriteSeq;
     this.lastUnackedWriteAt = startedAt;
     const write = this.transport.write(characteristic, payload, { response: false });
     this.inFlightDriveHeartbeats.add(write);
     try {
       await write;
     } catch (error) {
-      if (this.lastUnackedWriteAt === startedAt) {
+      if (this.unackedWriteSeq === writeSeq) {
         this.lastUnackedWriteAt = 0;
       }
       throw error;
     } finally {
       this.inFlightDriveHeartbeats.delete(write);
     }
+  }
+
+  /**
+   * Direct emergency-stop write path: bypasses queued unacked writes, active
+   * heartbeats, and GATT control quiet windows so `drive / 0000` is dispatched immediately.
+   */
+  private async writeEmergencyStopUnacked(
+    connectionEpoch: number,
+    revokedEpoch: number,
+    immediate: boolean
+  ): Promise<void> {
+    if (!immediate && !this.stopImmediateRequested) {
+      while (this.lastUnackedWriteAt > 0) {
+        if (
+          this.stopImmediateRequested ||
+          connectionEpoch !== this.connectionEpoch ||
+          !this.transport.isConnected() ||
+          this.activeLease !== null ||
+          this.currentLeaseEpoch !== revokedEpoch
+        ) {
+          break;
+        }
+        const remaining = MOVE_HEARTBEAT_MS - (Date.now() - this.lastUnackedWriteAt);
+        if (remaining <= 0) break;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (this.wakePendingStopPace === wake) this.wakePendingStopPace = null;
+            resolve();
+          }, remaining);
+          const wake = () => {
+            clearTimeout(timer);
+            if (this.wakePendingStopPace === wake) this.wakePendingStopPace = null;
+            resolve();
+          };
+          this.wakePendingStopPace = wake;
+        });
+      }
+    }
+    if (
+      connectionEpoch !== this.connectionEpoch ||
+      !this.transport.isConnected() ||
+      this.activeLease !== null ||
+      this.currentLeaseEpoch !== revokedEpoch
+    ) {
+      return;
+    }
+    await this.writeUnacked("drive", MOVE_PAYLOADS.stop);
   }
 
   /**
@@ -765,6 +855,10 @@ export class BodySupervisor {
         ) {
           return;
         }
+        if (this.activeStopPromise !== null) {
+          await this.activeStopPromise;
+          continue;
+        }
         if (!this.isTearingDown && this.gattControlDepth > 0) {
           await this.gattControlTail;
           continue;
@@ -777,6 +871,9 @@ export class BodySupervisor {
           shouldAbort?.()
         ) {
           return;
+        }
+        if (this.activeStopPromise !== null) {
+          continue;
         }
         if (!this.isTearingDown && this.gattControlDepth > 0) {
           continue;
@@ -794,6 +891,7 @@ export class BodySupervisor {
       if (
         this.unackedWriteDepth === 0 &&
         this.gattControlDepth === 0 &&
+        this.activeStopPromise === null &&
         !this.isTearingDown &&
         this.activationComplete &&
         connectionEpoch === this.connectionEpoch &&
@@ -844,6 +942,7 @@ export class BodySupervisor {
       if (
         this.gattControlDepth === 0 &&
         this.unackedWriteDepth === 0 &&
+        this.activeStopPromise === null &&
         !this.isTearingDown &&
         this.activationComplete &&
         connectionEpoch === this.connectionEpoch &&
@@ -857,8 +956,11 @@ export class BodySupervisor {
 
   private startDriveHeartbeat(): void {
     this.stopDriveHeartbeat();
+    const generation = this.motionGeneration;
     const timer = setInterval(() => {
       if (
+        this.motionGeneration !== generation ||
+        this.activeStopPromise !== null ||
         this.gattControlDepth > 0 ||
         this.unackedWriteDepth > 0 ||
         !this.activationComplete ||
@@ -866,7 +968,8 @@ export class BodySupervisor {
       ) {
         return;
       }
-      void this.writeUnacked("drive", this.drivePayload)
+      const payload = this.activeLease ? this.drivePayload : MOVE_PAYLOADS.stop;
+      void this.writeUnacked("drive", payload)
         .then(() => {
           this.driveHeartbeatErrorReported = false;
         })

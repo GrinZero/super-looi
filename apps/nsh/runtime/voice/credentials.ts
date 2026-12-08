@@ -164,6 +164,7 @@ export class VoiceCredentialStore {
   private voiceIds: Record<string, string> = {};
   private selectedProvider = "";
   private wake = true;
+  private wakeAutoTurn = true;
   private cascadedState: CascadedVoiceConfig = defaultCascadedConfig();
   private cascadedPersisted = false;
   readonly corruptOnLoad: boolean;
@@ -197,6 +198,7 @@ export class VoiceCredentialStore {
           this.cascadedPersisted = true;
         }
         this.wake = config.wakeEnabled !== false;
+        this.wakeAutoTurn = config.wakeAutoTurnEnabled !== false;
       }
     } catch {
       corrupt = true;
@@ -206,6 +208,10 @@ export class VoiceCredentialStore {
 
   get wakeEnabled(): boolean {
     return this.wake;
+  }
+
+  get wakeAutoTurnEnabled(): boolean {
+    return this.wakeAutoTurn;
   }
 
   get selectedProviderId(): string {
@@ -389,6 +395,11 @@ export class VoiceCredentialStore {
     this.save();
   }
 
+  setWakeAutoTurnEnabled(enabled: boolean): void {
+    this.wakeAutoTurn = enabled;
+    this.save();
+  }
+
   private resolveModelVaultKey(providerId: string): string {
     return readModelVaultApiKey(this.vault, providerId);
   }
@@ -427,6 +438,7 @@ export class VoiceCredentialStore {
           ...(this.apiKeys.doubao ? { apiKey: this.apiKeys.doubao } : {}),
           apiKeys: this.apiKeys,
           wakeEnabled: this.wake,
+          wakeAutoTurnEnabled: this.wakeAutoTurn,
           ...(this.selectedVoiceId ? { voiceId: this.selectedVoiceId } : {}),
           ...(Object.keys(this.voiceIds).length > 0 ? { voiceIds: this.voiceIds } : {}),
           ...(this.selectedProvider ? { providerId: this.selectedProvider } : {}),

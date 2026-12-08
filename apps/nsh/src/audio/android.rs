@@ -1,7 +1,11 @@
 //! AAudio is loaded on demand, so Android <26 can still load the application.
-use super::aec::{AecEngine, AecMode, AecTelemetry};
+use super::aec::{AecEngine, AecMode, AecTelemetry, AntiAliasedResampler};
 use super::{CascadedAudioEvent, SharedAudio, pcm};
+
+#[path = "android_doa.rs"]
+mod android_doa;
 use crate::android_jni::{self, CachedClass};
+pub use android_doa::orientation_sign;
 use jni::{
     JNIEnv,
     objects::{JClass, JString, JValue},
@@ -165,15 +169,18 @@ impl Audio {
         if capture && permission() != "granted" {
             return Err(format!("Microphone permission is {}", permission()));
         }
+        let wake_doa_enabled = shared.lock().map(|s| s.wake_doa_enabled).unwrap_or(true);
+        let normal_mode = capture && mode != AecMode::System && wake_doa_enabled;
         let focus_error: String = with_java(|env, class| {
             let result = env
                 .call_static_method(
                     class,
                     "beginVoiceAudio",
-                    "(ZZ)Ljava/lang/String;",
+                    "(ZZZ)Ljava/lang/String;",
                     &[
                         JValue::Bool(capture as u8),
                         JValue::Bool(resume_focus as u8),
+                        JValue::Bool(normal_mode as u8),
                     ],
                 )?
                 .l()?;
@@ -197,17 +204,22 @@ impl Audio {
             device: Arc::new(AtomicI32::new(0)),
             gain_cmd: Arc::new(AtomicU64::new(pack_gain_command(1.0, 0, 0))),
         };
-        let output = api.stream(false, false)?;
+        let output = api.stream(false, false, normal_mode)?;
         audio.device.store(
             unsafe { (api.device)(output.handle as Handle) },
             Ordering::Release,
         );
-        let input = if capture {
-            Some(api.stream(true, mode == AecMode::System)?)
+        let input_opened = if capture {
+            if mode == AecMode::System {
+                let s = api.stream(true, true, false)?;
+                Some((s, pcm::CAPTURE_RATE, 1u32, String::new(), String::new()))
+            } else {
+                Some(api.open_stereo_or_mono_input(normal_mode)?)
+            }
         } else {
             None
         };
-        if let Some(input) = input {
+        if let Some((input, in_rate, in_channels, degrade_code, degrade_reason)) = input_opened {
             if mode == AecMode::System {
                 let sid = api
                     .get_session_id
@@ -226,19 +238,42 @@ impl Audio {
                     audio.telemetry.detail = result;
                 }
             }
+            if normal_mode {
+                let geo = android_doa::mic_geometry();
+                let doa_avail = in_channels >= 2;
+                if let Ok(mut st) = audio.shared.lock() {
+                    st.configure_stereo_doa(
+                        in_rate,
+                        in_channels,
+                        doa_avail,
+                        geo,
+                        degrade_code,
+                        degrade_reason,
+                    );
+                }
+            }
             let aec = audio.aec.clone();
             let shared = audio.shared.clone();
+            let wake_ring = audio
+                .shared
+                .lock()
+                .map(|s| s.wake_ring.clone())
+                .unwrap_or_default();
             let running = audio.running.clone();
+            let ch_usize = in_channels.max(1) as usize;
+            let frames_per_read = ((in_rate.max(8_000) / 50) as usize).max(160);
             audio.workers.push(thread::spawn(move || {
-                let mut buffer = [0i16; 320];
-                let mut bytes = Vec::with_capacity(buffer.len() * 2);
-                let mut clean = Vec::with_capacity(buffer.len());
+                let mut buffer = vec![0i16; frames_per_read * ch_usize];
+                let mut resampler = AntiAliasedResampler::new(in_rate.max(8_000));
+                let mut downmixed = Vec::with_capacity(frames_per_read);
+                let mut bytes = Vec::with_capacity(frames_per_read * 2);
+                let mut clean = Vec::with_capacity(frames_per_read);
                 while running.load(Ordering::Acquire) {
                     let count = unsafe {
                         (api.read)(
                             input.handle as Handle,
                             buffer.as_mut_ptr().cast(),
-                            320,
+                            frames_per_read as i32,
                             20_000_000,
                         )
                     };
@@ -254,23 +289,22 @@ impl Audio {
                         break;
                     }
                     if count > 0 && running.load(Ordering::Acquire) {
-                        bytes.clear();
-                        let raw = &buffer[..count as usize];
-                        let samples = if let Some(aec) = &aec {
-                            if let Err(e) = aec.process_capture_16k_i16(raw, &mut clean) {
-                                fail(&shared, "AEC_PROCESS", &e);
-                                running.store(false, Ordering::Release);
-                                break;
-                            }
-                            clean.as_slice()
-                        } else {
-                            raw
-                        };
-                        for sample in samples {
-                            bytes.extend_from_slice(&sample.to_le_bytes());
-                        }
-                        if let Ok(mut state) = shared.lock() {
-                            state.captured(&bytes);
+                        let raw_interleaved = &buffer[..(count as usize) * ch_usize];
+                        if let Err(e) = android_doa::process_captured_chunk(
+                            raw_interleaved,
+                            ch_usize,
+                            in_rate,
+                            &mut resampler,
+                            aec.as_deref(),
+                            &shared,
+                            &wake_ring,
+                            &mut downmixed,
+                            &mut clean,
+                            &mut bytes,
+                        ) {
+                            fail(&shared, "AEC_PROCESS", &e);
+                            running.store(false, Ordering::Release);
+                            break;
                         }
                     }
                 }

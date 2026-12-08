@@ -122,6 +122,27 @@ export function VoiceSpaceView(props: {
             thumbClass="w-5 h-5 rounded-full bg-card checked:translate-x-5"
           />
         </View>
+        <View class="min-h-9 rounded-xl border border-border bg-muted px-3 py-1 flex-row items-center justify-between gap-3">
+          <Text
+            class="text-foreground text-xs font-semibold flex-1"
+            style={{ numberOfLines: 1 }}
+          >
+            {t("voiceWakeAutoTurn")}
+          </Text>
+          <Switch
+            testID="wake-auto-turn-toggle"
+            accessibilityLabel={t("voiceWakeAutoTurn")}
+            checked={state().wakeAutoTurnEnabled !== false}
+            hitSlop={10}
+            onChange={(ev) => props.store.setWakeAutoTurnEnabled(ev.checked)}
+            class="flex-row items-center justify-center disabled:opacity-40"
+            trackClass="w-11 h-6 rounded-full bg-border border border-border p-0.5 justify-center checked:bg-verified checked:border-verified"
+            thumbClass="w-5 h-5 rounded-full bg-card checked:translate-x-5"
+          />
+        </View>
+        <Text class="text-muted-foreground text-xs">
+          {t("voiceWakeAutoTurnHint")}
+        </Text>
       </View>
     </View>
   );

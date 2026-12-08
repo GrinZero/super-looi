@@ -247,6 +247,7 @@ export interface PluginFaceCapability {
 
 export interface BodyServoLease {
   setDriveVector(speed: number, turn: number): Promise<void>;
+  stopNow?(): Promise<void>;
   setHeadDegrees(degrees: number): Promise<void>;
   setLight(on: boolean, brightness?: number): Promise<void>;
   onPreempted(
