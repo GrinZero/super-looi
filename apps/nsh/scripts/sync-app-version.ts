@@ -46,7 +46,7 @@ export function resolveAppBuildMetadata(
   const manifestVersion =
     typeof manifestConfig.version === "string" && manifestConfig.version.trim()
       ? normalizeVersion(manifestConfig.version, "nsh.json")
-      : "0.2.8";
+      : "0.2.9";
   const manifestBuild =
     manifestConfig.build !== undefined
       ? parsePositiveBuildNumber(manifestConfig.build, "nsh.json")
