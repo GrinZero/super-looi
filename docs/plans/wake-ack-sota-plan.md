@@ -96,11 +96,11 @@ this.wakeAck.observeUserAudio({ rms, speechDetected });
 ## 3. 分阶段实施步骤
 
 ### Phase 1：原生音频层最小精准增强（Rust）
-- [apps/nsh/src/audio/cues.rs](file:///Users/bugyaluwang/project/super-looi/apps/nsh/src/audio/cues.rs)：新增柔和的 `wake_soft()` 双音耳标（更短更轻，适合作为冷缓存兜底与「提示音」模式）。
-- [apps/nsh/src/audio/buffers.rs](file:///Users/bugyaluwang/project/super-looi/apps/nsh/src/audio/buffers.rs)、[bridge.rs](file:///Users/bugyaluwang/project/super-looi/apps/nsh/src/audio/bridge.rs)、[workers.rs](file:///Users/bugyaluwang/project/super-looi/apps/nsh/src/audio/workers.rs)：
+- [apps/nsh/src/audio/cues.rs](../../apps/nsh/src/audio/cues.rs)：新增柔和的 `wake_soft()` 双音耳标（更短更轻，适合作为冷缓存兜底与「提示音」模式）。
+- [apps/nsh/src/audio/buffers.rs](../../apps/nsh/src/audio/buffers.rs)、[bridge.rs](../../apps/nsh/src/audio/bridge.rs)、[workers.rs](../../apps/nsh/src/audio/workers.rs)：
   - 新增 `play_wake_soft_cue()`（不清空 `capture`、不设 `suppress_until_sample`）；
   - 新增 `play_wake_ack_pcm(pcm, sample_rate)`（走主 24kHz AEC 输出流、不计入 `queued_playback_ms` 避免卡住 `listening` 状态、但向 `GateWorker` 暴露 `wake_ack_pending_samples` 防止级联回声误触发）。
-- 在 [apps/nsh/src/audio/bridge_tests.rs](file:///Users/bugyaluwang/project/super-looi/apps/nsh/src/audio/bridge_tests.rs) 补充单元测试（验证不丢 capture、正确递减计数、`clear_playback` 立即清零）。
+- 在 [apps/nsh/src/audio/bridge_tests.rs](../../apps/nsh/src/audio/bridge_tests.rs) 补充单元测试（验证不丢 capture、正确递减计数、`clear_playback` 立即清零）。
 
 ### Phase 2：`wake-ack` 深模块实现（TypeScript）
 - 实现 `catalog.ts`：文案池、键规范化与哈希、PCM 首尾静音裁切 + 淡入淡出 + 时长/能量合法性校验。
@@ -111,12 +111,12 @@ this.wakeAck.observeUserAudio({ rms, speechDetected });
 - 实现 `controller.ts`：180ms 连说检测状态机、命中缓存即时播报、`system` TTS 直播、冷缓存柔耳标兜底、播报中瞬时打断。
 
 ### Phase 3：接入 `VoiceRuntime`、双会话链路与配置 UI
-- [apps/nsh/runtime/voice/credentials.ts](file:///Users/bugyaluwang/project/super-looi/apps/nsh/runtime/voice/credentials.ts) & [types.ts](file:///Users/bugyaluwang/project/super-looi/apps/nsh/runtime/voice/types.ts)：持久化 `wakeAckMode: "voice" | "chime" | "off"`（默认 `"voice"`），扩展 `VoiceAudioPort` 可选方法。
-- [apps/nsh/runtime/voice/runtime.ts](file:///Users/bugyaluwang/project/super-looi/apps/nsh/runtime/voice/runtime.ts)：
+- [apps/nsh/runtime/voice/credentials.ts](../../apps/nsh/runtime/voice/credentials.ts) & [types.ts](../../apps/nsh/runtime/voice/types.ts)：持久化 `wakeAckMode: "voice" | "chime" | "off"`（默认 `"voice"`），扩展 `VoiceAudioPort` 可选方法。
+- [apps/nsh/runtime/voice/runtime.ts](../../apps/nsh/runtime/voice/runtime.ts)：
   - 集成 `WakeAckController`；
   - 将 `fromWakeWord` 与 `onWakeAudioObserved` 同时接通 `LiveVoiceSession` 与 `CascadedVoiceSession`；
   - 在配置变更、切音色、切语言、待机空闲时自动 `syncProfile()`。
-- [apps/nsh/store.ts](file:///Users/bugyaluwang/project/super-looi/apps/nsh/store.ts)、[VoiceSpaceView.tsx](file:///Users/bugyaluwang/project/super-looi/apps/nsh/ui/VoiceSpaceView.tsx)、[SettingsSpaceView.tsx](file:///Users/bugyaluwang/project/super-looi/apps/nsh/ui/SettingsSpaceView.tsx) & i18n：增加简洁的「唤醒应答」切换项（人声应答 / 轻提示音 / 关闭）。
+- [apps/nsh/store.ts](../../apps/nsh/store.ts)、[VoiceSpaceView.tsx](../../apps/nsh/ui/VoiceSpaceView.tsx)、[SettingsSpaceView.tsx](../../apps/nsh/ui/SettingsSpaceView.tsx) & i18n：增加简洁的「唤醒应答」切换项（人声应答 / 轻提示音 / 关闭）。
 
 ### Phase 4：验证与独立 Review
 1. **自动化测试**：
