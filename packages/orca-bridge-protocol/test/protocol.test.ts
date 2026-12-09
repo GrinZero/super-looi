@@ -143,3 +143,57 @@ test("Mac and Mobile validators enforce P0 whitelist, clamping, and L3/L4 deny",
     (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_WIRE_FRAME",
   );
 });
+
+test("Mobile schedule management validators enforce schema and sandboxed precheck entries", () => {
+  const created = validateMobileManagementCall("mobile.schedules.create", {
+    id: "pr-watch",
+    title: "Watch PR",
+    prompt: "Check PR status",
+    trigger: { kind: "interval", everySeconds: 300 },
+    executionPolicy: "check_only",
+    precheck: { kind: "script", entry: "check.py", runtime: "python3", timeoutSeconds: 15 },
+    precheckScript: "print('{\"matched\": true}')",
+    stopOnMatch: true,
+  });
+  assert.equal(created.method, "mobile.schedules.create");
+  assert.equal((created.params.trigger as { everySeconds: number }).everySeconds, 300);
+
+  const runs = validateMobileManagementCall("mobile.schedules.runs.list", { ruleId: "pr-watch", limit: 999 });
+  assert.equal(runs.params.ruleId, "pr-watch");
+  assert.equal(runs.params.limit, 200);
+
+  const toggle = validateMobileManagementCall("mobile.schedules.setEnabled", { ruleId: "pr-watch", enabled: false });
+  assert.equal(toggle.params.enabled, false);
+
+  const updated = validateMobileManagementCall("mobile.schedules.update", {
+    ruleId: "pr-watch",
+    patch: { title: "Updated PR Watch", precheck: null },
+  });
+  assert.equal((updated.params.patch as { precheck: null }).precheck, null);
+
+  assert.throws(
+    () =>
+      validateMobileManagementCall("mobile.schedules.create", {
+        title: "Too fast",
+        prompt: "p",
+        trigger: { kind: "interval", everySeconds: 10 },
+      }),
+    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
+  );
+
+  assert.throws(
+    () =>
+      validateMobileManagementCall("mobile.schedules.create", {
+        title: "Escape precheck",
+        prompt: "p",
+        trigger: { kind: "interval", everySeconds: 120 },
+        precheck: { kind: "script", entry: "../escape.py" },
+      }),
+    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
+  );
+
+  assert.throws(
+    () => validateMobileManagementCall("mobile.schedules.delete", { ruleId: "../bad" }),
+    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
+  );
+});

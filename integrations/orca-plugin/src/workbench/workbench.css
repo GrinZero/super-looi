@@ -307,6 +307,24 @@
 .wb-tl-dot { position: absolute; left: -5px; top: 4px; width: 9px; height: 9px; border-radius: 999px; background: var(--wb-surface); border: 2px solid var(--orca-primary); }
 .wb-tl-card { padding: 9px 12px; border: 1px solid var(--wb-border); border-radius: var(--wb-radius-sm); background: var(--wb-surface); display: flex; flex-direction: column; gap: 4px; }
 
+.wb-modal-wide { width: min(640px, calc(100vw - 24px)); }
+.wb-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--wb-border-strong);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-surface);
+  color: var(--orca-foreground);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.wb-textarea:focus { outline: none; border-color: var(--orca-primary); }
+.wb-form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.wb-form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+
 @media (max-width: 860px) {
   .wb-telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wb-tel-cell:nth-child(2n) { border-right: none; }
@@ -319,4 +337,5 @@
   .wb-onboard { flex-direction: column; align-items: flex-start; }
   .wb-split-flush { grid-template-columns: minmax(0, 1fr); grid-template-rows: 240px minmax(0, 1fr); }
   .wb-pane-left { border-right: none; border-bottom: 1px solid var(--wb-border); }
+  .wb-form-grid-2, .wb-form-grid-3 { grid-template-columns: minmax(0, 1fr); }
 }

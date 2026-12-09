@@ -7,8 +7,8 @@ const ORCA_BRIDGE_ICON_DATA_URL =
 
 export const orcaBridgeManifest: PluginManifest = {
   id: ORCA_BRIDGE_PLUGIN_ID,
-  version: "0.2.1",
-  minHostApiVersion: 6,
+  version: "0.3.0",
+  minHostApiVersion: 8,
   category: "connectors",
   icon: "link",
   iconDataUrl: ORCA_BRIDGE_ICON_DATA_URL,

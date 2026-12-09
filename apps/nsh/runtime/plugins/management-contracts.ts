@@ -4,6 +4,16 @@ import type {
   MobileMemoryReadResult,
   MobileMemorySearchResult,
   MobileOverviewSnapshot,
+  MobileScheduleCreateInput,
+  MobileScheduleCreateResult,
+  MobileScheduleDeleteResult,
+  MobileScheduleRunNowResult,
+  MobileScheduleRunsListResult,
+  MobileScheduleSetEnabledResult,
+  MobileSchedulesSnapshot,
+  MobileScheduleSyncResult,
+  MobileScheduleUpdatePatch,
+  MobileScheduleUpdateResult,
   MobileTaskDetail,
   MobileTasksPage,
   MobileTaskTraceExport,
@@ -26,8 +36,36 @@ export interface PluginManagementCapability {
   listWorkspace(dir?: string, maxEntries?: number): Promise<MobileWorkspaceListResult>;
   readWorkspaceFile(relativePath: string): Promise<MobileWorkspaceReadResult>;
   readWorkspaceChunk(relativePath: string, offset?: number, length?: number): Promise<MobileWorkspaceChunkResult>;
+  getSchedulesSnapshot(): Promise<MobileSchedulesSnapshot>;
+  listScheduleRuns(options?: { readonly ruleId?: string; readonly limit?: number }): Promise<MobileScheduleRunsListResult>;
+  createScheduleRule(
+    input: MobileScheduleCreateInput,
+    origin: RemoteManagementOrigin,
+  ): Promise<MobileScheduleCreateResult>;
+  updateScheduleRule(
+    ruleId: string,
+    patch: MobileScheduleUpdatePatch,
+    origin: RemoteManagementOrigin,
+  ): Promise<MobileScheduleUpdateResult>;
+  setScheduleRuleEnabled(
+    ruleId: string,
+    enabled: boolean,
+    origin: RemoteManagementOrigin,
+  ): Promise<MobileScheduleSetEnabledResult>;
+  runScheduleRuleNow(ruleId: string, origin: RemoteManagementOrigin): Promise<MobileScheduleRunNowResult>;
+  deleteScheduleRule(ruleId: string, origin: RemoteManagementOrigin): Promise<MobileScheduleDeleteResult>;
+  syncSchedules(origin: RemoteManagementOrigin): Promise<MobileScheduleSyncResult>;
   subscribeTasks(
     listener: (event: { readonly historyChanged: boolean; readonly updatedAt: number }) => void,
+    scope?: EffectScope,
+  ): Dispose;
+  subscribeSchedules(
+    listener: (event: {
+      readonly kind: string;
+      readonly ruleId?: string;
+      readonly runId?: string;
+      readonly updatedAt: number;
+    }) => void,
     scope?: EffectScope,
   ): Dispose;
 }

@@ -1,4 +1,5 @@
 import type { BridgeError, DisconnectReason } from "./errors.js";
+import type { MobileSchedulesOverviewStats } from "./schedule-messages.js";
 
 export type MacRiskTier = "L1" | "L2";
 
@@ -75,7 +76,15 @@ export type MobileManagementMethod =
   | "mobile.memory.search"
   | "mobile.workspace.list"
   | "mobile.workspace.read"
-  | "mobile.workspace.readChunk";
+  | "mobile.workspace.readChunk"
+  | "mobile.schedules.snapshot"
+  | "mobile.schedules.runs.list"
+  | "mobile.schedules.create"
+  | "mobile.schedules.update"
+  | "mobile.schedules.setEnabled"
+  | "mobile.schedules.runNow"
+  | "mobile.schedules.delete"
+  | "mobile.schedules.sync";
 
 export const MOBILE_MANAGEMENT_METHODS: ReadonlySet<string> = new Set<MobileManagementMethod>([
   "mobile.overview.get",
@@ -89,6 +98,14 @@ export const MOBILE_MANAGEMENT_METHODS: ReadonlySet<string> = new Set<MobileMana
   "mobile.workspace.list",
   "mobile.workspace.read",
   "mobile.workspace.readChunk",
+  "mobile.schedules.snapshot",
+  "mobile.schedules.runs.list",
+  "mobile.schedules.create",
+  "mobile.schedules.update",
+  "mobile.schedules.setEnabled",
+  "mobile.schedules.runNow",
+  "mobile.schedules.delete",
+  "mobile.schedules.sync",
 ]);
 
 export type BridgeMethod = MacControlMethod | MobileManagementMethod;
@@ -158,7 +175,8 @@ export type BridgeEventName =
   | "mac.workspace.changed"
   | "mac.agent.status.changed"
   | "mobile.tasks.changed"
-  | "mobile.overview.changed";
+  | "mobile.overview.changed"
+  | "mobile.schedules.changed";
 
 export interface BridgeEventEnvelope {
   readonly kind: "event";
@@ -225,6 +243,7 @@ export interface MobileOverviewSnapshot {
     readonly activeScheduleRunId?: string;
   };
   readonly tasksTotal: number;
+  readonly schedules?: MobileSchedulesOverviewStats;
   readonly memoryScopeNote: string;
   readonly updatedAt: number;
 }

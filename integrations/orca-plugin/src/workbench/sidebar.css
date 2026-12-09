@@ -29,9 +29,9 @@
 
 [data-surface="sidebar"] .sb-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 2px;
-  padding: 5px 10px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--wb-border);
   background: var(--wb-canvas);
   flex-shrink: 0;
@@ -40,15 +40,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   height: 27px;
-  padding: 0 4px;
+  padding: 0 2px;
   border: 1px solid transparent;
   border-radius: var(--wb-radius-sm);
   background: transparent;
   color: var(--orca-muted-foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;

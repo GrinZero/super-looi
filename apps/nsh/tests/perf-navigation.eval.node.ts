@@ -503,7 +503,7 @@ let activeLooiRuntime: Record<string, unknown> | undefined;
 
 const looiRuntimeMock = {
   developmentHost: false,
-  HOST_PLUGIN_API_VERSION: 7,
+  HOST_PLUGIN_API_VERSION: 8,
   utf8Tail: (s: string) => s,
   allowedWorkItemStates: () => ["todo", "in_progress", "waiting_cloud", "needs_user", "done", "cancelled"],
   isWithinQuietHours: () => false,

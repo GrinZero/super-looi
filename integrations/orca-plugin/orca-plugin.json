@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "super-looi",
   "name": "Super LOOI",
-  "version": "0.1.1",
-  "description": "Pair your Super LOOI mobile device with Orca to inspect tasks, memory, workspace files, and run controlled remote Mac actions.",
+  "version": "0.2.0",
+  "description": "Pair your Super LOOI mobile device with Orca to inspect tasks, automations & run history, memory, workspace files, and run controlled remote Mac/Mobile actions.",
   "author": {
     "name": "GrinZero",
     "url": "https://github.com/GrinZero/super-looi"
@@ -41,6 +41,11 @@
       {
         "id": "super-looi.openWorkbench",
         "title": "Super LOOI: Open Workbench",
+        "when": "global"
+      },
+      {
+        "id": "super-looi.openSchedules",
+        "title": "Super LOOI: Open Automations",
         "when": "global"
       },
       {

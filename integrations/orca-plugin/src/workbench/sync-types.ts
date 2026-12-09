@@ -3,16 +3,24 @@ import type {
   MobileMemoryReadResult,
   MobileMemorySearchHit,
   MobileOverviewSnapshot,
+  MobileScheduleRunRecord,
+  MobileSchedulesSnapshot,
   MobileTaskDetail,
   MobileTasksPage,
   MobileWorkspaceEntry,
   MobileWorkspaceReadResult,
 } from "../generated/protocol.js";
 import type { BridgePanelSnapshot } from "../panel-contract.js";
+import type {
+  ScheduleFormDraft,
+  ScheduleRuleFilterId,
+  ScheduleRunFilterId,
+  ScheduleViewMode,
+} from "./schedule-helpers.ts";
 import type { AuditFilterId, TaskFilterId } from "./view-model.ts";
 
 export type SurfaceMode = "workbench" | "sidebar";
-export type WorkbenchTabId = "overview" | "tasks" | "memory" | "workspace";
+export type WorkbenchTabId = "overview" | "tasks" | "schedules" | "memory" | "workspace";
 
 export interface EditorTypographyState {
   readonly cssFontFamily: string;
@@ -48,6 +56,19 @@ export interface WorkbenchState {
   readonly taskSearchQuery: string;
   readonly selectedTaskId: string | null;
   readonly selectedTaskDetail: MobileTaskDetail | null;
+  readonly schedulesSnapshot: MobileSchedulesSnapshot | null;
+  readonly scheduleViewMode: ScheduleViewMode;
+  readonly scheduleRuleFilter: ScheduleRuleFilterId;
+  readonly scheduleRunFilter: ScheduleRunFilterId;
+  readonly scheduleSearchQuery: string;
+  readonly selectedScheduleRuleId: string | null;
+  readonly selectedRuleRuns: readonly MobileScheduleRunRecord[] | null;
+  readonly selectedRulePrecheckCode: string | null;
+  readonly scheduleDeleteConfirmId: string | null;
+  readonly scheduleFormDraft: ScheduleFormDraft | null;
+  readonly scheduleFormError: string | null;
+  readonly scheduleFormSubmitting: boolean;
+  readonly schedulesLoading: boolean;
   readonly memoryEntries: Record<string, readonly MobileMemoryEntry[]>;
   readonly memoryExpanded: readonly string[];
   readonly selectedMemoryPath: string | null;
@@ -87,7 +108,9 @@ export function formatErr(error: unknown): string {
 }
 
 export function parseTabId(raw: unknown): WorkbenchTabId | null {
-  return raw === "overview" || raw === "tasks" || raw === "memory" || raw === "workspace" ? raw : null;
+  return raw === "overview" || raw === "tasks" || raw === "schedules" || raw === "memory" || raw === "workspace"
+    ? raw
+    : null;
 }
 
 export function createInitialWorkbenchState(options?: {
@@ -107,6 +130,19 @@ export function createInitialWorkbenchState(options?: {
     taskSearchQuery: "",
     selectedTaskId: null,
     selectedTaskDetail: null,
+    schedulesSnapshot: null,
+    scheduleViewMode: "rules",
+    scheduleRuleFilter: "all",
+    scheduleRunFilter: "all",
+    scheduleSearchQuery: "",
+    selectedScheduleRuleId: null,
+    selectedRuleRuns: null,
+    selectedRulePrecheckCode: null,
+    scheduleDeleteConfirmId: null,
+    scheduleFormDraft: null,
+    scheduleFormError: null,
+    scheduleFormSubmitting: false,
+    schedulesLoading: false,
     memoryEntries: {},
     memoryExpanded: [],
     selectedMemoryPath: null,

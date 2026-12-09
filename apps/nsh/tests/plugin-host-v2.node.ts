@@ -1030,7 +1030,7 @@ test("Host API v7 enforces calendar.system, host.management, and ai.model_provid
   const { HOST_PLUGIN_API_VERSION } = await import("../runtime/plugins/shared-types.js");
   const { SystemCalendarBroker, createNativeSystemCalendarPort, createSystemCalendarCapability } = await import("../runtime/system-calendar.js");
   const { createManagementCapability } = await import("../runtime/management.js");
-  assert.equal(HOST_PLUGIN_API_VERSION, 7);
+  assert.equal(HOST_PLUGIN_API_VERSION, 8);
 
   const mgmtScope = createEffectScope("plugin:mgmt-test", "mgmt-test");
   const fakeFacade = { getOverview: async () => ({} as any) } as any;

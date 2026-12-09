@@ -6,6 +6,7 @@ import { createSidebarShell } from "./sidebar-shell.ts";
 import { formatCountdown } from "./view-model.ts";
 import { renderMemoryView } from "./views-memory.ts";
 import { renderOverviewView } from "./views-overview.ts";
+import { renderSchedulesView } from "./views-schedules.ts";
 import { renderTasksView } from "./views-tasks.ts";
 import { renderWorkspaceView } from "./views-workspace.ts";
 
@@ -27,6 +28,8 @@ function renderActiveStage(state: WorkbenchState, ctrl: WorkbenchController): HT
   switch (state.activeTab) {
     case "tasks":
       return renderTasksView(state, ctrl);
+    case "schedules":
+      return renderSchedulesView(state, ctrl);
     case "memory":
       return renderMemoryView(state, ctrl);
     case "workspace":
@@ -75,6 +78,20 @@ function computeStageKey(state: WorkbenchState): unknown[] {
         state.selectedTaskId,
         state.selectedTaskDetail,
         state.tasksLoading,
+      ];
+    case "schedules":
+      return [
+        ...base,
+        state.schedulesSnapshot,
+        state.scheduleViewMode,
+        state.scheduleRuleFilter,
+        state.scheduleRunFilter,
+        state.scheduleSearchQuery,
+        state.selectedScheduleRuleId,
+        state.selectedRuleRuns,
+        state.selectedRulePrecheckCode,
+        state.scheduleDeleteConfirmId,
+        state.schedulesLoading,
       ];
     case "memory":
       return [
@@ -146,13 +163,19 @@ function renderStageWithScroll(stage: HTMLElement, state: WorkbenchState, ctrl: 
 }
 
 function bindKeyboardShortcuts(ctrl: WorkbenchController): () => void {
-  const tabs: readonly WorkbenchTabId[] = ["overview", "tasks", "memory", "workspace"];
+  const tabs: readonly WorkbenchTabId[] = ["overview", "tasks", "schedules", "memory", "workspace"];
   const handler = (ev: KeyboardEvent) => {
     const target = ev.target as HTMLElement | null;
-    const inInput = Boolean(target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable));
+    const inInput = Boolean(
+      target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable),
+    );
     const state = ctrl.getState();
 
-    if ((ev.metaKey || ev.ctrlKey) && ev.key >= "1" && ev.key <= "4") {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key >= "1" && ev.key <= "5") {
       ev.preventDefault();
       const idx = Number(ev.key) - 1;
       if (tabs[idx]) ctrl.setTab(tabs[idx]!);
@@ -160,7 +183,10 @@ function bindKeyboardShortcuts(ctrl: WorkbenchController): () => void {
     }
 
     if (ev.key === "Escape") {
-      if (state.pairingModalOpen) {
+      if (state.scheduleFormDraft) {
+        ev.preventDefault();
+        ctrl.schedules.closeFormModal();
+      } else if (state.pairingModalOpen) {
         ev.preventDefault();
         ctrl.closePairingModal();
       } else if (state.surface === "sidebar" && state.sidebarDetailOpen) {
@@ -170,11 +196,11 @@ function bindKeyboardShortcuts(ctrl: WorkbenchController): () => void {
       return;
     }
 
-    if (inInput) return;
+    if (inInput || state.pairingModalOpen || state.scheduleFormDraft) return;
 
     if (ev.key === "/") {
       const searchTarget = document.querySelector<HTMLInputElement>(
-        '[data-preserve-focus="memory-search"], [data-preserve-focus="tasks-search"], [data-preserve-focus="ws-filter"]',
+        '[data-preserve-focus="schedules-search"], [data-preserve-focus="memory-search"], [data-preserve-focus="tasks-search"], [data-preserve-focus="ws-filter"]',
       );
       if (searchTarget) {
         ev.preventDefault();
@@ -183,7 +209,7 @@ function bindKeyboardShortcuts(ctrl: WorkbenchController): () => void {
       return;
     }
 
-    if (!state.pairingModalOpen && state.activeTab === "tasks") {
+    if (state.activeTab === "tasks") {
       if (ev.key === "ArrowDown") {
         ev.preventDefault();
         ctrl.selectAdjacentTask(1);
@@ -201,7 +227,7 @@ function bindKeyboardShortcuts(ctrl: WorkbenchController): () => void {
 function readInitialTabFromUrl(): WorkbenchTabId | undefined {
   const params = new URLSearchParams(window.location.search);
   const raw = params.get("tab") ?? window.location.hash.replace(/^#/, "");
-  if (raw === "overview" || raw === "tasks" || raw === "memory" || raw === "workspace") return raw;
+  if (raw === "overview" || raw === "tasks" || raw === "schedules" || raw === "memory" || raw === "workspace") return raw;
   return undefined;
 }
 

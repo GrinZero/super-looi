@@ -244,6 +244,13 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
       this.ctx.scope,
     );
 
+    this.ctx.management?.subscribeSchedules?.(
+      (evt) => {
+        void this.conn.pushEvent("mobile.schedules.changed", evt);
+      },
+      this.ctx.scope,
+    );
+
     this.ctx.onAppForegroundChange((active) => {
       void this.conn.onForegroundChange(active);
     }, this.ctx.scope);

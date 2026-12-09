@@ -9,6 +9,7 @@ import type { BridgePanelSnapshot } from "../panel-contract.js";
 
 let ctrl: WorkbenchController | undefined;
 let worker: TestWorker | undefined;
+process.env.SUPER_LOOI_BRIDGE_INFO_PATH = "off";
 
 afterEach(async () => {
   ctrl?.dispose();
@@ -373,4 +374,103 @@ test("safe markdown parser and DOM renderer support tables, task lists, and stri
   } finally {
     (globalThis as { document?: unknown }).document = prevDoc;
   }
+});
+
+test("workbench controller loads schedules, handles mobile.schedules.changed, and creates rules", async () => {
+  let snapshotLoads = 0;
+  let createdPayload: unknown = null;
+  const bridge = createPluginBridgeProxy({
+    "bridge.state": () => makeConnectedSnapshot(),
+    "mobile.overview.get": () => ({
+      deviceName: "Looi iPhone",
+      approvalMode: "ask",
+      activeConversationId: "s-1",
+      lanes: { foregroundBusy: false, activePluginTasks: 0 },
+      tasksTotal: 0,
+      schedules: { total: 1, active: 1, running: 0, isQuietNow: false },
+      memoryScopeNote: "note",
+      updatedAt: 1000,
+    }),
+    "mobile.tasks.list": () => ({ total: 0, offset: 0, limit: 20, items: [] }),
+    "mobile.schedules.snapshot": () => {
+      snapshotLoads += 1;
+      return {
+        rules: [
+          {
+            id: "r1",
+            title: "巡检任务",
+            prompt: "检查状态",
+            origin: "user",
+            trigger: { kind: "interval", everySeconds: 300 },
+            executionPolicy: "check_only",
+            enabled: true,
+            state: "active",
+            nextRunAt: "2026-12-09T10:00:00.000Z",
+            chain: { rootRuleId: "r1", followUpCount: 0, maxFollowUps: 3 },
+            misfireGraceSeconds: 3600,
+            createdAt: "2026-12-09T00:00:00.000Z",
+            updatedAt: "2026-12-09T00:00:00.000Z",
+          },
+        ],
+        recentRuns: [
+          {
+            id: "run-1",
+            ruleId: "r1",
+            ruleTitle: "巡检任务",
+            triggerReason: "scheduled",
+            scheduledFor: "2026-12-09T09:55:00.000Z",
+            startedAt: "2026-12-09T09:55:01.000Z",
+            finishedAt: "2026-12-09T09:55:03.000Z",
+            status: "succeeded",
+            sideEffectDispatched: false,
+            summary: "一切正常",
+          },
+        ],
+        settings: { autoFollowUpEnabled: true, maxActiveInferredRules: 8, quietHoursEnabled: false, quietHours: [] },
+        isQuietNow: false,
+        loadErrors: [],
+        updatedAt: 1000,
+      };
+    },
+    "mobile.schedules.runs.list": () => ({ ruleId: "r1", runs: [] }),
+    "mobile.schedules.create": (input) => {
+      createdPayload = input;
+      return {
+        merged: false,
+        workspaceRuleDir: "schedules/new-rule",
+        rule: {
+          id: "new-rule",
+          title: "新规则",
+          prompt: "执行巡检",
+          origin: "user",
+          trigger: { kind: "interval", everySeconds: 600 },
+          executionPolicy: "check_only",
+          enabled: true,
+          state: "active",
+          nextRunAt: "2026-12-09T10:10:00.000Z",
+          chain: { rootRuleId: "new-rule", followUpCount: 0, maxFollowUps: 3 },
+          misfireGraceSeconds: 3600,
+          createdAt: "2026-12-09T00:00:00.000Z",
+          updatedAt: "2026-12-09T00:00:00.000Z",
+        },
+      };
+    },
+  });
+
+  const frame = createFrameHostMock(bridge.api);
+  ctrl = createWorkbenchController(frame.api, { surface: "workbench", initialTab: "schedules" });
+  await ctrl.init();
+  assert.equal(ctrl.getState().schedulesSnapshot?.rules.length, 1);
+  assert.equal(ctrl.getState().selectedScheduleRuleId, "r1");
+
+  const prevLoads = snapshotLoads;
+  bridge.emitPanelEvent("mobile.schedules.changed", { kind: "run_settled", ruleId: "r1", updatedAt: 2000 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(snapshotLoads > prevLoads);
+
+  ctrl.schedules.openCreateModal();
+  ctrl.schedules.updateFormDraft({ id: "new-rule", title: "新规则", prompt: "执行巡检", intervalMinutes: "10" });
+  await ctrl.schedules.submitForm();
+  assert.ok(createdPayload);
+  assert.equal(ctrl.getState().scheduleFormDraft, null);
 });

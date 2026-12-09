@@ -8,6 +8,13 @@ import {
   type MacControlMethod,
   type MobileManagementMethod,
 } from "./messages.js";
+import {
+  validateScheduleCreateParams,
+  validateScheduleRuleIdParams,
+  validateScheduleRunsListParams,
+  validateScheduleSetEnabledParams,
+  validateScheduleUpdateParams,
+} from "./schedule-validators.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -320,6 +327,25 @@ export function validateMobileManagementCall(
     case "mobile.memory.search":
       params.query = requireNonEmptyStr(rawParams, "query", stage, 200);
       params.limit = typeof rawParams.limit === "number" ? Math.max(1, Math.min(50, Math.floor(rawParams.limit))) : 20;
+      break;
+    case "mobile.schedules.snapshot":
+    case "mobile.schedules.sync":
+      break;
+    case "mobile.schedules.runs.list":
+      Object.assign(params, validateScheduleRunsListParams(rawParams, stage));
+      break;
+    case "mobile.schedules.create":
+      Object.assign(params, validateScheduleCreateParams(rawParams, stage));
+      break;
+    case "mobile.schedules.update":
+      Object.assign(params, validateScheduleUpdateParams(rawParams, stage));
+      break;
+    case "mobile.schedules.setEnabled":
+      Object.assign(params, validateScheduleSetEnabledParams(rawParams, stage));
+      break;
+    case "mobile.schedules.runNow":
+    case "mobile.schedules.delete":
+      Object.assign(params, validateScheduleRuleIdParams(rawParams, stage));
       break;
   }
   return { method: method as MobileManagementMethod, params };

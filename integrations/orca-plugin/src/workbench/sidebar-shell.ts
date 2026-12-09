@@ -1,9 +1,10 @@
 import { el, statusMeta } from "./dom.ts";
 import { createIcon } from "./icons.ts";
 import { renderPairingModal } from "./pairing-modal.ts";
+import { renderScheduleFormModal } from "./schedule-modal.ts";
 import { WORKBENCH_NAV_ITEMS, type MountedShell } from "./shell.ts";
 import type { WorkbenchController, WorkbenchState, WorkbenchTabId } from "./sync.ts";
-import { makeIconBtn } from "./ui-helpers.ts";
+import { makeIconBtn, replaceSlotPreservingFocus } from "./ui-helpers.ts";
 
 export function createSidebarShell(root: HTMLElement, ctrl: WorkbenchController): MountedShell {
   const statusDot = el("span", { class: "wb-dot", style: "width:6px;height:6px;box-shadow:none;" });
@@ -114,6 +115,11 @@ export function createSidebarShell(root: HTMLElement, ctrl: WorkbenchController)
         (state.overview?.lanes.foregroundBusy ? 1 : 0) + (state.overview?.lanes.activePluginTasks ?? 0);
       const tasksTotal = state.tasksPage?.total ?? state.overview?.tasksTotal;
 
+      const schedActive =
+        state.schedulesSnapshot
+          ? state.schedulesSnapshot.rules.filter((r) => r.state === "running" || (r.state === "active" && r.enabled)).length
+          : state.overview?.schedules?.active;
+
       for (const item of WORKBENCH_NAV_ITEMS) {
         const ref = tabRefs.get(item.id)!;
         const active = state.activeTab === item.id;
@@ -124,6 +130,9 @@ export function createSidebarShell(root: HTMLElement, ctrl: WorkbenchController)
         if (item.id === "tasks" && snap?.status === "connected" && tasksTotal !== undefined) {
           ref.count.style.display = "inline-block";
           ref.count.textContent = activeCount > 0 ? `${activeCount}` : String(tasksTotal);
+        } else if (item.id === "schedules" && snap?.status === "connected" && schedActive !== undefined) {
+          ref.count.style.display = "inline-block";
+          ref.count.textContent = String(schedActive);
         } else {
           ref.count.style.display = "none";
         }
@@ -145,13 +154,18 @@ export function createSidebarShell(root: HTMLElement, ctrl: WorkbenchController)
     updateModal(state: WorkbenchState) {
       const snap = state.snapshot;
       const hostsKey = (snap?.availableHosts ?? []).map((h) => `${h.address}:${h.interfaceName}:${h.kind}`).join(",");
-      const modalKey = state.pairingModalOpen
-        ? `open|${snap?.status}|${snap?.advertisedHost ?? ""}|${snap?.advertisedHostMode ?? ""}|${snap?.bindHost ?? ""}|${hostsKey}|${state.customHostEditing}|${state.error ?? ""}|${snap?.pairing?.code ?? ""}|${snap?.pairedDevice?.mobileDeviceId ?? ""}|${state.unpairConfirming}|${state.busy}|${state.copiedKey === "pair-code"}`
-        : "closed";
+      const schedFormKey = state.scheduleFormDraft
+        ? `sched|${state.scheduleFormDraft.mode}|${state.scheduleFormDraft.editingRuleId ?? ""}|${state.scheduleFormDraft.triggerKind}|${state.scheduleFormDraft.executionPolicy}|${state.scheduleFormDraft.enabled}|${state.scheduleFormDraft.stopOnMatch}|${state.scheduleFormDraft.precheckEnabled}|${state.scheduleFormDraft.precheckRuntime}|${state.scheduleFormError ?? ""}|${state.scheduleFormSubmitting}`
+        : "";
+      const modalKey = state.scheduleFormDraft
+        ? schedFormKey
+        : state.pairingModalOpen
+          ? `open|${snap?.status}|${snap?.advertisedHost ?? ""}|${snap?.advertisedHostMode ?? ""}|${snap?.bindHost ?? ""}|${hostsKey}|${state.customHostEditing}|${state.error ?? ""}|${snap?.pairing?.code ?? ""}|${snap?.pairedDevice?.mobileDeviceId ?? ""}|${state.unpairConfirming}|${state.busy}|${state.copiedKey === "pair-code"}`
+          : "closed";
       if (modalKey === lastModalKey) return;
       lastModalKey = modalKey;
-      const node = renderPairingModal(state, ctrl);
-      modalSlot.replaceChildren(...(node ? [node] : []));
+      const node = state.scheduleFormDraft ? renderScheduleFormModal(state, ctrl) : renderPairingModal(state, ctrl);
+      replaceSlotPreservingFocus(modalSlot, node);
     },
     dispose() {
       root.replaceChildren();

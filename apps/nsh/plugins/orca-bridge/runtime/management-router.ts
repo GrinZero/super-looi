@@ -1,9 +1,22 @@
 import {
   BridgeProtocolError,
   validateMobileManagementCall,
+  type MobileScheduleCreateInput,
+  type MobileScheduleUpdatePatch,
 } from "@super-looi/orca-bridge-protocol";
 import type { PluginManagementCapability, RemoteManagementOrigin } from "../../../runtime/plugins/contracts.js";
 import { ORCA_BRIDGE_PLUGIN_ID } from "../manifest.js";
+
+function buildRemoteOrigin(actorId: string, sessionId: string, reason: string): RemoteManagementOrigin {
+  return {
+    kind: "remote_management",
+    pluginId: ORCA_BRIDGE_PLUGIN_ID,
+    actorId: actorId || "paired_mac",
+    sessionId,
+    requestedAt: Date.now(),
+    reason,
+  };
+}
 
 export async function routeManagementRequest(options: {
   readonly management?: PluginManagementCapability;
@@ -34,17 +47,11 @@ export async function routeManagementRequest(options: {
       return management.getTask(String(params.taskId));
     case "mobile.tasks.exportTrace":
       return management.exportTaskTrace(String(params.taskId));
-    case "mobile.tasks.cancel": {
-      const origin: RemoteManagementOrigin = {
-        kind: "remote_management",
-        pluginId: ORCA_BRIDGE_PLUGIN_ID,
-        actorId: actorId || "paired_mac",
-        sessionId,
-        requestedAt: Date.now(),
-        reason: "Cancelled from Orca Sidebar Panel",
-      };
-      return management.cancelTask(String(params.taskId), origin);
-    }
+    case "mobile.tasks.cancel":
+      return management.cancelTask(
+        String(params.taskId),
+        buildRemoteOrigin(actorId, sessionId, "Cancelled from Orca Workbench"),
+      );
     case "mobile.memory.list":
       return management.listMemory(String(params.dir ?? "."));
     case "mobile.memory.read":
@@ -60,6 +67,44 @@ export async function routeManagementRequest(options: {
         String(params.path),
         Number(params.offset ?? 0),
         Number(params.length ?? 1_048_576),
+      );
+    case "mobile.schedules.snapshot":
+      return management.getSchedulesSnapshot();
+    case "mobile.schedules.runs.list":
+      return management.listScheduleRuns({
+        ...(typeof params.ruleId === "string" ? { ruleId: params.ruleId } : {}),
+        limit: Number(params.limit ?? 40),
+      });
+    case "mobile.schedules.create":
+      return management.createScheduleRule(
+        params as unknown as MobileScheduleCreateInput,
+        buildRemoteOrigin(actorId, sessionId, "Created schedule rule from Orca"),
+      );
+    case "mobile.schedules.update":
+      return management.updateScheduleRule(
+        String(params.ruleId),
+        params.patch as MobileScheduleUpdatePatch,
+        buildRemoteOrigin(actorId, sessionId, "Updated schedule rule from Orca"),
+      );
+    case "mobile.schedules.setEnabled":
+      return management.setScheduleRuleEnabled(
+        String(params.ruleId),
+        Boolean(params.enabled),
+        buildRemoteOrigin(actorId, sessionId, "Toggled schedule rule from Orca"),
+      );
+    case "mobile.schedules.runNow":
+      return management.runScheduleRuleNow(
+        String(params.ruleId),
+        buildRemoteOrigin(actorId, sessionId, "Triggered schedule rule from Orca"),
+      );
+    case "mobile.schedules.delete":
+      return management.deleteScheduleRule(
+        String(params.ruleId),
+        buildRemoteOrigin(actorId, sessionId, "Deleted schedule rule from Orca"),
+      );
+    case "mobile.schedules.sync":
+      return management.syncSchedules(
+        buildRemoteOrigin(actorId, sessionId, "Synced workspace schedules from Orca"),
       );
   }
 }

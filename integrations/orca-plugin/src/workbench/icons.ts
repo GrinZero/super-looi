@@ -36,7 +36,12 @@ export type IconId =
   | "cpu"
   | "external-link"
   | "sun"
-  | "moon";
+  | "moon"
+  | "plus"
+  | "play"
+  | "pause"
+  | "edit"
+  | "zap";
 
 const ICON_PATHS: Record<IconId, readonly string[]> = {
   looi: [
@@ -156,7 +161,7 @@ const ICON_PATHS: Record<IconId, readonly string[]> = {
     "m7 10 5 5 5-5",
     "M12 15V3",
   ],
-  clock: ["M12 12a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 6v6l4 2"],
+  clock: ["M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z", "M12 6v6l4 2"],
   terminal: ["m4 17 6-6-6-6", "M12 19h8"],
   activity: ["M22 12h-4l-3 7-4-14-3 7H2"],
   cpu: [
@@ -188,6 +193,14 @@ const ICON_PATHS: Record<IconId, readonly string[]> = {
     "m19.07 4.93-1.41 1.41",
   ],
   moon: ["M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"],
+  plus: ["M12 5v14", "M5 12h14"],
+  play: ["M6 4l14 8-14 8V4Z"],
+  pause: ["M6 4h4v16H6Z", "M14 4h4v16h-4Z"],
+  edit: [
+    "M12 20h9",
+    "M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z",
+  ],
+  zap: ["M13 2 3 14h9l-1 8 10-12h-9l1-8Z"],
 };
 
 export function createIcon(name: IconId, size = 15, extraClass = ""): SVGSVGElement {

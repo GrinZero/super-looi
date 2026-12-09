@@ -2,8 +2,9 @@ import { toggleBrowserColorScheme } from "./browser-host.ts";
 import { copyTextToClipboard, el, statusMeta } from "./dom.ts";
 import { createIcon, type IconId } from "./icons.ts";
 import { renderPairingModal } from "./pairing-modal.ts";
+import { renderScheduleFormModal } from "./schedule-modal.ts";
 import type { WorkbenchController, WorkbenchState, WorkbenchTabId } from "./sync.ts";
-import { makeBtn, makeIconBtn } from "./ui-helpers.ts";
+import { makeBtn, makeIconBtn, replaceSlotPreservingFocus } from "./ui-helpers.ts";
 
 export interface NavItemDef {
   readonly id: WorkbenchTabId;
@@ -15,8 +16,9 @@ export interface NavItemDef {
 export const WORKBENCH_NAV_ITEMS: readonly NavItemDef[] = [
   { id: "overview", label: "总览", icon: "overview", kbd: "⌘1" },
   { id: "tasks", label: "任务", icon: "tasks", kbd: "⌘2" },
-  { id: "memory", label: "记忆", icon: "memory", kbd: "⌘3" },
-  { id: "workspace", label: "工作区", icon: "workspace", kbd: "⌘4" },
+  { id: "schedules", label: "自动化", icon: "clock", kbd: "⌘3" },
+  { id: "memory", label: "记忆", icon: "memory", kbd: "⌘4" },
+  { id: "workspace", label: "工作区", icon: "workspace", kbd: "⌘5" },
 ];
 
 export interface MountedShell {
@@ -140,6 +142,15 @@ export function createWorkbenchShell(root: HTMLElement, ctrl: WorkbenchControlle
         (state.overview?.lanes.foregroundBusy ? 1 : 0) + (state.overview?.lanes.activePluginTasks ?? 0);
       const tasksTotal = state.tasksPage?.total ?? state.overview?.tasksTotal;
 
+      const schedActive =
+        state.schedulesSnapshot
+          ? state.schedulesSnapshot.rules.filter((r) => r.state === "running" || (r.state === "active" && r.enabled)).length
+          : state.overview?.schedules?.active;
+      const schedRunning =
+        state.schedulesSnapshot
+          ? state.schedulesSnapshot.rules.filter((r) => r.state === "running").length
+          : (state.overview?.schedules?.running ?? 0);
+
       for (const item of WORKBENCH_NAV_ITEMS) {
         const ref = navBtns.get(item.id)!;
         const active = state.activeTab === item.id;
@@ -151,6 +162,10 @@ export function createWorkbenchShell(root: HTMLElement, ctrl: WorkbenchControlle
           ref.badge.style.display = "inline-flex";
           ref.badge.className = `wb-pill wb-num${activeCount > 0 ? " wb-pill-accent" : ""}`;
           ref.badge.textContent = activeCount > 0 ? `${activeCount} 运行` : String(tasksTotal);
+        } else if (item.id === "schedules" && schedActive !== undefined && snap?.status === "connected") {
+          ref.badge.style.display = "inline-flex";
+          ref.badge.className = `wb-pill wb-num${schedRunning > 0 ? " wb-pill-accent" : ""}`;
+          ref.badge.textContent = schedRunning > 0 ? `${schedRunning} 运行` : String(schedActive);
         } else {
           ref.badge.style.display = "none";
         }
@@ -197,13 +212,18 @@ export function createWorkbenchShell(root: HTMLElement, ctrl: WorkbenchControlle
     updateModal(state: WorkbenchState) {
       const snap = state.snapshot;
       const hostsKey = (snap?.availableHosts ?? []).map((h) => `${h.address}:${h.interfaceName}:${h.kind}`).join(",");
-      const modalKey = state.pairingModalOpen
-        ? `open|${snap?.status}|${snap?.advertisedHost ?? ""}|${snap?.advertisedHostMode ?? ""}|${snap?.bindHost ?? ""}|${hostsKey}|${state.customHostEditing}|${state.error ?? ""}|${snap?.pairing?.code ?? ""}|${snap?.pairedDevice?.mobileDeviceId ?? ""}|${state.unpairConfirming}|${state.busy}|${state.copiedKey === "pair-code"}`
-        : "closed";
+      const schedFormKey = state.scheduleFormDraft
+        ? `sched|${state.scheduleFormDraft.mode}|${state.scheduleFormDraft.editingRuleId ?? ""}|${state.scheduleFormDraft.triggerKind}|${state.scheduleFormDraft.executionPolicy}|${state.scheduleFormDraft.enabled}|${state.scheduleFormDraft.stopOnMatch}|${state.scheduleFormDraft.precheckEnabled}|${state.scheduleFormDraft.precheckRuntime}|${state.scheduleFormError ?? ""}|${state.scheduleFormSubmitting}`
+        : "";
+      const modalKey = state.scheduleFormDraft
+        ? schedFormKey
+        : state.pairingModalOpen
+          ? `open|${snap?.status}|${snap?.advertisedHost ?? ""}|${snap?.advertisedHostMode ?? ""}|${snap?.bindHost ?? ""}|${hostsKey}|${state.customHostEditing}|${state.error ?? ""}|${snap?.pairing?.code ?? ""}|${snap?.pairedDevice?.mobileDeviceId ?? ""}|${state.unpairConfirming}|${state.busy}|${state.copiedKey === "pair-code"}`
+          : "closed";
       if (modalKey === lastModalKey) return;
       lastModalKey = modalKey;
-      const node = renderPairingModal(state, ctrl);
-      modalSlot.replaceChildren(...(node ? [node] : []));
+      const node = state.scheduleFormDraft ? renderScheduleFormModal(state, ctrl) : renderPairingModal(state, ctrl);
+      replaceSlotPreservingFocus(modalSlot, node);
     },
     dispose() {
       root.replaceChildren();

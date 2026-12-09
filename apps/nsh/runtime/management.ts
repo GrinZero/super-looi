@@ -6,6 +6,16 @@ import type {
   MobileMemoryReadResult,
   MobileMemorySearchResult,
   MobileOverviewSnapshot,
+  MobileScheduleCreateInput,
+  MobileScheduleCreateResult,
+  MobileScheduleDeleteResult,
+  MobileScheduleRunNowResult,
+  MobileScheduleRunsListResult,
+  MobileScheduleSetEnabledResult,
+  MobileSchedulesSnapshot,
+  MobileScheduleSyncResult,
+  MobileScheduleUpdatePatch,
+  MobileScheduleUpdateResult,
   MobileTaskDetail,
   MobileTaskSummary,
   MobileTasksPage,
@@ -35,8 +45,21 @@ import { PluginKernelError } from "./plugins/errors.js";
 import type { PluginSnapshot } from "./plugins/shared-types.js";
 import { TaskTraceExporter } from "./trace-export.js";
 
-export { MEMORY_SCOPE_NOTE, PROTECTED_SCHEDULES_LABEL };
+import {
+  buildSchedulesOverviewStats,
+  buildSchedulesSnapshot,
+  createScheduleRuleFromSource,
+  deleteScheduleRuleFromSource,
+  listScheduleRunsFromSource,
+  runScheduleRuleNowFromSource,
+  setScheduleRuleEnabledFromSource,
+  syncSchedulesFromSource,
+  updateScheduleRuleFromSource,
+  type ManagementScheduleSource,
+} from "./management-schedules.js";
+export type { ManagementScheduleSource };
 
+export { MEMORY_SCOPE_NOTE, PROTECTED_SCHEDULES_LABEL };
 const OFFICIAL_MANAGEMENT_PLUGIN_ID = "orca-bridge";
 
 function parseTimestampMs(raw: unknown): number {
@@ -66,12 +89,6 @@ export interface ManagementAgentSource {
     };
     details(id: string): Record<string, unknown>;
     subscribe(listener: (historyChanged: boolean) => void): () => void;
-  };
-}
-
-export interface ManagementScheduleSource {
-  snapshotSync(): {
-    rules: ReadonlyArray<{ readonly activeRunId?: string }>;
   };
 }
 
@@ -140,6 +157,7 @@ export class MobileManagementFacade {
         ...(activeSchedule?.activeRunId ? { activeScheduleRunId: activeSchedule.activeRunId } : {}),
       },
       tasksTotal: page.total,
+      schedules: buildSchedulesOverviewStats(this.options.schedule),
       memoryScopeNote: MEMORY_SCOPE_NOTE,
       updatedAt: Date.now(),
     };
@@ -215,8 +233,7 @@ export class MobileManagementFacade {
     return this.traceExporter.buildBundle(taskId);
   }
 
-  async cancelTask(taskId: string, origin: RemoteManagementOrigin): Promise<MobileCancelTaskResult> {
-    this.assertOpen("management.tasks.cancel");
+  private assertRemoteOrigin(stage: string, origin: RemoteManagementOrigin): void {
     if (
       !origin ||
       origin.kind !== "remote_management" ||
@@ -225,11 +242,16 @@ export class MobileManagementFacade {
       !origin.sessionId.trim()
     ) {
       throw new PluginKernelError({
-        stage: "management.tasks.cancel",
+        stage,
         code: "ERR_INVALID_REMOTE_ORIGIN",
-        reason: "cancelTask requires a valid RemoteManagementOrigin audit context",
+        reason: `${stage} requires a valid RemoteManagementOrigin audit context`,
       });
     }
+  }
+
+  async cancelTask(taskId: string, origin: RemoteManagementOrigin): Promise<MobileCancelTaskResult> {
+    this.assertOpen("management.tasks.cancel");
+    this.assertRemoteOrigin("management.tasks.cancel", origin);
     this.options.onRemoteAction?.({ action: "cancel_task", targetId: taskId, origin });
     const stopped = await this.options.agent.cancelTask(taskId);
     return { taskId, state: stopped.state, confirmed: stopped.confirmed, runtimeExited: stopped.runtimeExited };
@@ -269,12 +291,116 @@ export class MobileManagementFacade {
     return readWorkspaceChunkDoc(this.workspaceRoot, relativePath, offset, length);
   }
 
+  async getSchedulesSnapshot(): Promise<MobileSchedulesSnapshot> {
+    this.assertOpen("management.schedules.snapshot");
+    return buildSchedulesSnapshot(this.options.schedule, this.options.redactSecrets);
+  }
+
+  async listScheduleRuns(
+    options: { readonly ruleId?: string; readonly limit?: number } = {},
+  ): Promise<MobileScheduleRunsListResult> {
+    this.assertOpen("management.schedules.runs.list");
+    return listScheduleRunsFromSource(this.options.schedule, this.options.redactSecrets, options);
+  }
+
+  async createScheduleRule(
+    input: MobileScheduleCreateInput,
+    origin: RemoteManagementOrigin,
+  ): Promise<MobileScheduleCreateResult> {
+    this.assertOpen("management.schedules.create");
+    this.assertRemoteOrigin("management.schedules.create", origin);
+    const result = createScheduleRuleFromSource(this.options.schedule, input, this.options.redactSecrets);
+    this.options.onRemoteAction?.({ action: "create_schedule_rule", targetId: result.rule.id, origin });
+    return result;
+  }
+
+  async updateScheduleRule(
+    ruleId: string,
+    patch: MobileScheduleUpdatePatch,
+    origin: RemoteManagementOrigin,
+  ): Promise<MobileScheduleUpdateResult> {
+    this.assertOpen("management.schedules.update");
+    this.assertRemoteOrigin("management.schedules.update", origin);
+    const result = updateScheduleRuleFromSource(this.options.schedule, ruleId, patch, this.options.redactSecrets);
+    this.options.onRemoteAction?.({ action: "update_schedule_rule", targetId: ruleId, origin });
+    return result;
+  }
+
+  async setScheduleRuleEnabled(
+    ruleId: string,
+    enabled: boolean,
+    origin: RemoteManagementOrigin,
+  ): Promise<MobileScheduleSetEnabledResult> {
+    this.assertOpen("management.schedules.setEnabled");
+    this.assertRemoteOrigin("management.schedules.setEnabled", origin);
+    const result = setScheduleRuleEnabledFromSource(
+      this.options.schedule,
+      ruleId,
+      enabled,
+      this.options.redactSecrets,
+    );
+    this.options.onRemoteAction?.({
+      action: enabled ? "enable_schedule_rule" : "disable_schedule_rule",
+      targetId: ruleId,
+      origin,
+    });
+    return result;
+  }
+
+  async runScheduleRuleNow(ruleId: string, origin: RemoteManagementOrigin): Promise<MobileScheduleRunNowResult> {
+    this.assertOpen("management.schedules.runNow");
+    this.assertRemoteOrigin("management.schedules.runNow", origin);
+    this.options.onRemoteAction?.({ action: "run_schedule_rule", targetId: ruleId, origin });
+    return runScheduleRuleNowFromSource(this.options.schedule, ruleId, this.options.redactSecrets);
+  }
+
+  async deleteScheduleRule(ruleId: string, origin: RemoteManagementOrigin): Promise<MobileScheduleDeleteResult> {
+    this.assertOpen("management.schedules.delete");
+    this.assertRemoteOrigin("management.schedules.delete", origin);
+    this.options.onRemoteAction?.({ action: "delete_schedule_rule", targetId: ruleId, origin });
+    return deleteScheduleRuleFromSource(this.options.schedule, ruleId, this.options.redactSecrets);
+  }
+
+  async syncSchedules(origin: RemoteManagementOrigin): Promise<MobileScheduleSyncResult> {
+    this.assertOpen("management.schedules.sync");
+    this.assertRemoteOrigin("management.schedules.sync", origin);
+    this.options.onRemoteAction?.({ action: "sync_schedules", targetId: "schedules", origin });
+    return syncSchedulesFromSource(this.options.schedule, this.options.redactSecrets);
+  }
+
   subscribeTasks(
     listener: (event: { readonly historyChanged: boolean; readonly updatedAt: number }) => void,
     scope?: EffectScope,
   ): () => void {
     const unsub = this.options.agent.history.subscribe((historyChanged) => {
       listener({ historyChanged, updatedAt: Date.now() });
+    });
+    const detach = scope?.onDispose(unsub);
+    return () => {
+      detach?.();
+      unsub();
+    };
+  }
+
+  subscribeSchedules(
+    listener: (event: {
+      readonly kind: string;
+      readonly ruleId?: string;
+      readonly runId?: string;
+      readonly updatedAt: number;
+    }) => void,
+    scope?: EffectScope,
+  ): () => void {
+    if (!this.options.schedule.subscribeActivity) {
+      return () => {};
+    }
+    const unsub = this.options.schedule.subscribeActivity((evt) => {
+      listener({
+        kind: evt.kind,
+        ...(evt.ruleId ? { ruleId: evt.ruleId } : {}),
+        ...(evt.runId ? { runId: evt.runId } : {}),
+        updatedAt: Date.now(),
+      });
     });
     const detach = scope?.onDispose(unsub);
     return () => {
@@ -330,7 +456,22 @@ export function createManagementCapability(
     readWorkspaceFile: async (rel) => requireFacade("management.workspace.read").readWorkspaceFile(rel),
     readWorkspaceChunk: async (rel, offset, length) =>
       requireFacade("management.workspace.readChunk").readWorkspaceChunk(rel, offset, length),
+    getSchedulesSnapshot: async () => requireFacade("management.schedules.snapshot").getSchedulesSnapshot(),
+    listScheduleRuns: async (opts) => requireFacade("management.schedules.runs.list").listScheduleRuns(opts),
+    createScheduleRule: async (input, origin) =>
+      requireFacade("management.schedules.create").createScheduleRule(input, origin),
+    updateScheduleRule: async (ruleId, patch, origin) =>
+      requireFacade("management.schedules.update").updateScheduleRule(ruleId, patch, origin),
+    setScheduleRuleEnabled: async (ruleId, enabled, origin) =>
+      requireFacade("management.schedules.setEnabled").setScheduleRuleEnabled(ruleId, enabled, origin),
+    runScheduleRuleNow: async (ruleId, origin) =>
+      requireFacade("management.schedules.runNow").runScheduleRuleNow(ruleId, origin),
+    deleteScheduleRule: async (ruleId, origin) =>
+      requireFacade("management.schedules.delete").deleteScheduleRule(ruleId, origin),
+    syncSchedules: async (origin) => requireFacade("management.schedules.sync").syncSchedules(origin),
     subscribeTasks: (listener, targetScope = scope) =>
       requireFacade("management.subscribeTasks").subscribeTasks(listener, targetScope),
+    subscribeSchedules: (listener, targetScope = scope) =>
+      requireFacade("management.subscribeSchedules").subscribeSchedules(listener, targetScope),
   };
 }

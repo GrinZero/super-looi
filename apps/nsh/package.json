@@ -13,7 +13,7 @@
     "test": "pnpm test:plugin-host && pnpm test:updates && pnpm test:embodied && pnpm test:ecosystem && pnpm test:werewolf && pnpm test:codex && pnpm test:agy && pnpm test:work-items && pnpm test:feishu && pnpm test:gitlab && pnpm test:github && pnpm test:calendar && pnpm test:mail && pnpm test:orca-bridge && pnpm test:voice-runtime && pnpm test:voice-cascaded && pnpm test:wake-orientation && pnpm test:agent-runtime && pnpm test:provider-plugins && pnpm test:schedule-runtime && pnpm test:schedule-voice && pnpm test:proactive && pnpm test:model-list && pnpm test:openai-setup && pnpm test:home-power && pnpm test:home-control && pnpm test:home-cache && pnpm test:home-camera && pnpm test:video-account && pnpm test:otel && pnpm test:build-env && pnpm test:offline-evals && pnpm build:probe && node --import tsx scripts/nsh.ts test",
     "test:offline-evals": "node --import tsx --test tests/offline-eval-suites.node.ts",
     "test:updates": "node --import tsx --test tests/update-system.node.ts tests/update-regressions.node.ts tests/sync-app-version.node.ts",
-    "test:orca-bridge": "node --import tsx --test tests/orca-bridge-management.node.ts tests/orca-bridge-loopback.node.ts tests/orca-bridge-reconnect.node.ts",
+    "test:orca-bridge": "node --import tsx --test tests/orca-bridge-management.node.ts tests/orca-bridge-loopback.node.ts tests/orca-bridge-reconnect.node.ts tests/orca-bridge-schedules.node.ts",
     "test:agent-runtime": "node --import tsx --test tests/agent-runtime.node.ts tests/memory-dream.node.ts tests/trace-export.node.ts",
     "test:trace-export": "node --import tsx --test tests/trace-export.node.ts",
     "test:provider-plugins": "node --import tsx --test tests/provider-plugins.node.ts",

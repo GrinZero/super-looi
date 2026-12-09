@@ -1,3 +1,9 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from "orca/testing";
 import {
   decodePairingCode,
@@ -15,6 +21,8 @@ import { detectAdvertisableHost, listAdvertisableHosts } from "./ws-server.js";
 
 let worker: TestWorker | undefined;
 const openSockets: WebSocket[] = [];
+const execFileAsync = promisify(execFile);
+process.env.SUPER_LOOI_BRIDGE_INFO_PATH = "off";
 
 afterEach(async () => {
   for (const ws of openSockets.splice(0)) {
@@ -300,4 +308,102 @@ test("bridge.setAdvertisedHost overrides pairing host, refreshes active pairing 
   assert.equal(autoAgain.advertisedHostMode, "auto");
   assert.ok(autoAgain.pairing);
   assert.equal(decodePairingCode(autoAgain.pairing.code).host, autoAgain.advertisedHost);
+});
+
+test("worker writes 0600 local discovery file and super-looi-bridge CLI forwards mobile.schedules.create", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "looi-discovery-"));
+  const discoveryPath = path.join(tmpDir, "orca-bridge.json");
+  const prevDiscovery = process.env.SUPER_LOOI_BRIDGE_INFO_PATH;
+  process.env.SUPER_LOOI_BRIDGE_INFO_PATH = discoveryPath;
+
+  try {
+    const host = mockHost({
+      settings: { port: 0, bindHost: "127.0.0.1", allowRemoteControl: true, pairingTtlSeconds: 300 },
+    });
+    worker = await mountWorker(main, { host });
+
+    assert.equal(fs.existsSync(discoveryPath), true);
+    const stat = fs.statSync(discoveryPath);
+    assert.equal(stat.mode & 0o777, 0o600);
+
+    const pairingSnap = await worker.request("bridge.startPairing", {});
+    const payload = decodePairingCode(pairingSnap.pairing!.code);
+    const client = await connectWs(`ws://127.0.0.1:${pairingSnap.listeningPort}`);
+    const pairHello = await sealFrame(
+      payload.initialKeyB64,
+      { phase: "pair", dir: "m2d", seq: 0, contextId: payload.pairToken },
+      JSON.stringify({
+        kind: "pair_hello",
+        protocolVersion: 1,
+        pairToken: payload.pairToken,
+        mobileDeviceId: "mob-cli-1",
+        mobileDeviceName: "CLI Test Phone",
+        platform: "ios",
+        sentAt: Date.now(),
+      }),
+    );
+    client.ws.send(JSON.stringify(pairHello));
+    const ackWire = (await client.nextJson()) as EncryptedWireFrame;
+    const ack = JSON.parse(await openFrame(payload.initialKeyB64, ackWire, "d2m", "pair", payload.pairToken)) as PairAckPayload;
+
+    // Mock mobile device replying to mobile.schedules.create from desktop CLI
+    let mobileSeq = 0;
+    const inboundTask = (async () => {
+      const reqWire = (await client.nextJson()) as EncryptedWireFrame;
+      const reqPlain = await openFrame(ack.deviceKeyB64, reqWire, "d2m", "session", "mob-cli-1");
+      const req = JSON.parse(reqPlain) as { id: string; method: string; params: Record<string, unknown> };
+      assert.equal(req.method, "mobile.schedules.create");
+      assert.equal(req.params.id, "agent-rule");
+      assert.equal(req.params.title, "Agent Added Rule");
+      assert.equal(req.params.prompt, "--check CI every 10 minutes");
+      assert.equal(req.params.stopOnMatch, true);
+      const respWire = await sealFrame(
+        ack.deviceKeyB64,
+        { phase: "session", dir: "m2d", seq: ++mobileSeq, contextId: "mob-cli-1" },
+        JSON.stringify({
+          kind: "response",
+          id: req.id,
+          ok: true,
+          result: {
+            merged: false,
+            workspaceRuleDir: "schedules/agent-rule",
+            rule: { id: "agent-rule", title: "Agent Added Rule", enabled: true, state: "active" },
+          },
+          sentAt: Date.now(),
+        }),
+      );
+      client.ws.send(JSON.stringify(respWire));
+    })();
+
+    const cliPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../bin/super-looi-bridge.mjs");
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        cliPath,
+        "schedules",
+        "--stop-on-match",
+        "create",
+        "--id",
+        "agent-rule",
+        "--title",
+        "Agent Added Rule",
+        "--prompt",
+        "--check CI every 10 minutes",
+        "--interval",
+        "600",
+      ],
+      { env: { ...process.env, SUPER_LOOI_BRIDGE_INFO_PATH: discoveryPath } },
+    );
+    await inboundTask;
+    const cliOut = JSON.parse(stdout) as { workspaceRuleDir?: string; rule?: { id: string } };
+    assert.equal(cliOut.workspaceRuleDir, "schedules/agent-rule");
+    assert.equal(cliOut.rule?.id, "agent-rule");
+
+    await worker.deactivate();
+    worker = undefined;
+    assert.equal(fs.existsSync(discoveryPath), false);
+  } finally {
+    process.env.SUPER_LOOI_BRIDGE_INFO_PATH = prevDiscovery;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

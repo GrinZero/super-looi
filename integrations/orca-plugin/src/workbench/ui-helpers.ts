@@ -198,3 +198,40 @@ export function makeDownloadBar(dl: DownloadStatusState | null, targetPath: stri
   }
   return null;
 }
+
+export function replaceSlotPreservingFocus(container: HTMLElement, nextNode: HTMLElement | null): void {
+  const activeEl = document.activeElement as (HTMLInputElement | HTMLTextAreaElement) | null;
+  const inContainer = Boolean(activeEl && container.contains(activeEl));
+  const focusKey = inContainer ? activeEl?.getAttribute("data-preserve-focus") : null;
+  const selStart = inContainer && activeEl && "selectionStart" in activeEl ? activeEl.selectionStart : null;
+  const selEnd = inContainer && activeEl && "selectionEnd" in activeEl ? activeEl.selectionEnd : null;
+
+  const scrollPositions = new Map<string, number>();
+  for (const sc of Array.from(container.querySelectorAll<HTMLElement>("[data-scroll-key]"))) {
+    const key = sc.getAttribute("data-scroll-key");
+    if (key) scrollPositions.set(key, sc.scrollTop);
+  }
+
+  container.replaceChildren(...(nextNode ? [nextNode] : []));
+
+  for (const [key, top] of scrollPositions) {
+    const target = container.querySelector<HTMLElement>(`[data-scroll-key="${key}"]`);
+    if (target) target.scrollTop = top;
+  }
+
+  if (focusKey) {
+    const nextInput = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      `[data-preserve-focus="${focusKey}"]`,
+    );
+    if (nextInput) {
+      nextInput.focus();
+      if (selStart !== null && selEnd !== null) {
+        try {
+          nextInput.setSelectionRange(selStart, selEnd);
+        } catch {
+          // Ignore inputs that do not support selection range.
+        }
+      }
+    }
+  }
+}
