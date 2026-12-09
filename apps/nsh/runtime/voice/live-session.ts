@@ -2,7 +2,7 @@ import { resolveSpokenNotice, enqueueNotice, cancelNotice, takePendingNotices, c
 import { applyMute, applyInterrupt, markResponseCancelled, finishResponseCancellation, flushStoppedPlayback } from "./live-interrupt.js";
 import { handleEvent } from "./live-events.js";
 import { handleTurnEvent, publishHistory, enterSpeaking } from "./live-turn-events.js";
-import { tick, scheduleTick, sendAudio, pauseTurnTimers, startIdleTimer, startAwaitingTimer, remainingSilenceMs, resumeWaiting, clearTimers } from "./live-tick.js";
+import { tick, scheduleTick, sendAudio, pauseTurnTimers, startIdleTimer, startAwaitingTimer, startUserSpeakingWatchdog, remainingSilenceMs, resumeWaiting, clearTimers } from "./live-tick.js";
 import type { LiveVoiceSessionOptions } from "./live-options.js";
 export type { LiveVoiceSessionOptions } from "./live-options.js";
 import { describeTool } from "@super-looi/runtime/agent/tool-inventory";
@@ -104,6 +104,12 @@ class SessionRuntime implements VoiceSession {
   deadlineTimer?: ReturnType<typeof setTimeout>;
   idleTimer?: ReturnType<typeof setTimeout>;
   awaitingTimer?: ReturnType<typeof setTimeout>;
+  userSpeakingTimer?: ReturnType<typeof setTimeout>;
+  speakingLastActivityAt = 0;
+  speakingDrainStartedAt = 0;
+  noticeResponseFinishedDuringDispatch = false;
+  readonly sessionAbortController = new AbortController();
+  private resolveOpenCancel?: () => void;
 
   audioWriting = false;
   dispatchingNotice = false;
@@ -230,6 +236,7 @@ class SessionRuntime implements VoiceSession {
     return createVoiceTools(
       {
         sessionId: this.sessionId,
+        signal: this.sessionAbortController.signal,
         requestTask: this.options.requestTask,
         taskBridge: this.options.taskBridge,
         home: this.options.home,
@@ -420,6 +427,9 @@ class SessionRuntime implements VoiceSession {
       1_000,
       this.options.connectDeadlineMs ?? CONNECT_DEADLINE_MS,
     );
+    const openCancelled = new Promise<void>((resolve) => {
+      this.resolveOpenCancel = resolve;
+    });
     this.deadlineTimer = setTimeout(() => {
       this.failWithCause(
         this.connectionStage,
@@ -428,6 +438,8 @@ class SessionRuntime implements VoiceSession {
           { code: "ETIMEDOUT" },
         ),
       );
+      this.resolveOpenCancel?.();
+      this.resolveOpenCancel = undefined;
     }, connectDeadlineMs);
 
     try {
@@ -448,9 +460,14 @@ class SessionRuntime implements VoiceSession {
       }
       this.lastSyncedInstructions = this.renderedInstructions;
       this.lastSyncedToolsSignature = this.cachedToolsSignature;
-      await this.session.connect({ apiKey: this.options.apiKey });
+      const connectPromise = this.session.connect({ apiKey: this.options.apiKey });
+      connectPromise.catch(() => {});
+      await Promise.race([connectPromise, openCancelled]);
     } catch (error) {
       this.failWithCause(this.connectionStage, error);
+    } finally {
+      this.resolveOpenCancel?.();
+      this.resolveOpenCancel = undefined;
     }
   }
 
@@ -480,6 +497,9 @@ class SessionRuntime implements VoiceSession {
   dispose(mode: "graceful" | "immediate", reason = "session_disposed"): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.sessionAbortController.abort(new Error(reason));
+    this.resolveOpenCancel?.();
+    this.resolveOpenCancel = undefined;
 
     if (this.activeSpokenNotice) {
       const active = this.activeSpokenNotice;
@@ -684,6 +704,7 @@ class SessionRuntime implements VoiceSession {
   readonly pauseTurnTimers = pauseTurnTimers;
   readonly startIdleTimer = startIdleTimer;
   readonly startAwaitingTimer = startAwaitingTimer;
+  readonly startUserSpeakingWatchdog = startUserSpeakingWatchdog;
   readonly remainingSilenceMs = remainingSilenceMs;
   readonly resumeWaiting = resumeWaiting;
   readonly clearTimers = clearTimers;

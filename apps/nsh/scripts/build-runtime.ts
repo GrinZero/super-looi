@@ -85,6 +85,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     export {verifyEd25519Signature, verifyNshPackage} from "./runtime/plugins/package-loader.ts";
     export {parseCron, previewCronOccurrences, isWithinQuietHours} from "@super-looi/runtime/schedule";
     export {allowedWorkItemStates} from "@super-looi/runtime/work-items";
+    export {RuntimeClient, connectRuntimeClient} from "./runtime/client/runtime-client.ts";
     export async function openRuntime(host,vault,options) {
       const release=installNshNativeCompat(host);
       try {
@@ -135,9 +136,109 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     ],
     outfile: resolve(root, options.developmentHost ? "generated/looi-runtime.dev.js" : "generated/looi-runtime.js"),
   };
+  const workerSettings: BuildOptions = {
+    write: false,
+    stdin: {
+      resolveDir: root,
+      contents: `
+    import { installNodeCompatGlobals } from "../../packages/nsh-node-compat/src/polyfills.ts";
+    installNodeCompatGlobals();
+    const { bootRuntimeWorker } = await import("./runtime/worker/entry.ts");
+    await bootRuntimeWorker();
+  `,
+    },
+    tsconfig: resolve(root, "../../packages/nsh-node-compat/tsconfig.json"),
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    target: "es2022",
+    minify: true,
+    keepNames: true,
+    define: {
+      "import.meta.url": JSON.stringify("file:///app/looi-runtime-worker.mjs"),
+      "process.env.LOOI_IOS_SIMULATOR": JSON.stringify(options.simulator ? "1" : "0"),
+      "process.env.LOOI_APP_VERSION": JSON.stringify(appBuildMeta.version),
+      "process.env.LOOI_APP_BUILD": JSON.stringify(String(appBuildMeta.build)),
+      ...Object.fromEntries(Object.entries(variables).map(([key, value]) => [`process.env.${key}`, JSON.stringify(value)])),
+    },
+    plugins: [
+      createLooiRuntimeSourcePlugin(runtimePackageRoot),
+      createPortableSourcePlugin(root),
+      nshPiSdkPlugin(),
+      nshCodemodePlugin(),
+      nshPiCodingToolsPlugin(),
+      nshNodeCompatPlugin(),
+      {
+        name: "write-worker-output",
+        setup(builder) {
+          builder.onEnd(async result => {
+            for (const output of result.outputFiles || []) await writeGenerated(output.path, output.contents);
+          });
+        },
+      },
+    ],
+    outfile: resolve(
+      root,
+      options.developmentHost
+        ? "generated/looi-runtime-worker.dev.js"
+        : "generated/looi-runtime-worker.js",
+    ),
+  };
+  const uiSharedSettings: BuildOptions = {
+    write: false,
+    stdin: {
+      resolveDir: root,
+      contents: `
+    export const developmentHost = ${options.developmentHost === true};
+    export function utf8Tail(text, maxBytes) {
+      const bytes = new TextEncoder().encode(text);
+      if (bytes.byteLength <= maxBytes) return text;
+      let start = bytes.byteLength - maxBytes;
+      while (start < bytes.byteLength && (bytes[start] & 0xc0) === 0x80) start++;
+      return new TextDecoder().decode(bytes.subarray(start));
+    }
+    export {resolveApplianceCardView, packBentoTiles} from "@super-looi/home-devices";
+    export {RobotFaceController, FACE_EXPRESSION_IDS, AUTONOMOUS_VOICE_EXPRESSIONS, FACE_PRIORITY, isFaceExpression, isAutonomousVoiceExpression, getFaceExpressionBehavior} from "../../packages/looi-runtime/src/face/index.ts";
+    export {HOST_PLUGIN_API_VERSION} from "./runtime/plugins/shared-types.ts";
+    export {parseCron, previewCronOccurrences, isWithinQuietHours} from "../../packages/looi-runtime/src/schedule/cron.ts";
+    export {allowedWorkItemStates} from "../../packages/looi-runtime/src/work-items/state-machine.ts";
+    export {MiotLoginFlow} from "./runtime/miot-login.ts";
+    export {RuntimeClient, connectRuntimeClient} from "./runtime/client/runtime-client.ts";
+    export {createRemoteRuntimeBridge} from "./runtime/client/remote-runtime-adapter.ts";
+  `,
+    },
+    tsconfig: resolve(root, "tsconfig.runtime.json"),
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    target: "es2022",
+    minify: true,
+    keepNames: true,
+    plugins: [
+      createLooiRuntimeSourcePlugin(runtimePackageRoot),
+      createPortableSourcePlugin(root),
+      {
+        name: "write-ui-shared-output",
+        setup(builder) {
+          builder.onEnd(async result => {
+            for (const output of result.outputFiles || []) await writeGenerated(output.path, output.contents);
+          });
+        },
+      },
+    ],
+    outfile: resolve(
+      root,
+      options.developmentHost ? "generated/looi-ui-shared.dev.js" : "generated/looi-ui-shared.js",
+    ),
+  };
   const compiler = options.development ? await context(settings) : undefined;
-  if (compiler) await compiler.rebuild();
-  else await build(settings);
+  const workerCompiler = options.development ? await context(workerSettings) : undefined;
+  const uiSharedCompiler = options.development ? await context(uiSharedSettings) : undefined;
+  if (compiler && workerCompiler && uiSharedCompiler) {
+    await Promise.all([compiler.rebuild(), workerCompiler.rebuild(), uiSharedCompiler.rebuild()]);
+  } else {
+    await Promise.all([build(settings), build(workerSettings), build(uiSharedSettings)]);
+  }
   await writeGenerated(
     resolve(root, "generated/looi-runtime.d.ts"),
     `
@@ -161,17 +262,18 @@ export interface CascadedStageState {readonly activity:"idle"|"listening"|"think
 export interface VoiceProactiveNotice {id:string;taskId?:string;traceContext?:TraceContext;spokenText:string;contextNote?:string;delivery?:"when_idle"|"interrupt";verbatim?:boolean;respectQuietHours?:boolean;onResult?:(result:{readonly completed:boolean;readonly interruptedReason?:string})=>void}
 export type VoiceTaskSubmissionResult = {status:"completed";taskId:string;answer:string}|{status:"running_in_background";taskId:string;latestSummary:string}|{status:"queued";taskId:string;position:number;latestSummary:string}|{status:"waiting_user_confirmation";taskId:string;interactionKind:"approval"|"question";latestSummary:string}|{status:"busy";taskId:string;latestSummary:string}|{status:"failed";taskId?:string;error:string};
 export interface VoiceTaskStatusSnapshot {taskId:string;prompt:string;state:"running"|"queued"|"waiting_user"|"completed"|"failed"|"cancelled";latestSummary:string;queuePosition?:number;answer?:string;error?:string}
-export interface VoiceTaskBridge {submit(prompt:string,traceContext?:TraceContext):Promise<VoiceTaskSubmissionResult>;inspect(taskId?:string):VoiceTaskStatusSnapshot|null;recentTasks?():VoiceTaskStatusSnapshot[];cancel(taskId?:string):Promise<{cancelled:boolean;taskId?:string}>;sendMessage?(message:string,behavior:"steer"|"followUp",taskId?:string):Promise<{status:"queued"|"handled";taskId:string}>}
+export interface VoiceTaskBridge {submit(prompt:string,traceContext?:TraceContext):Promise<VoiceTaskSubmissionResult>;inspect(taskId?:string):VoiceTaskStatusSnapshot|null;recentTasks?():VoiceTaskStatusSnapshot[];cancel(taskId?:string,reason?:string):Promise<{cancelled:boolean;taskId?:string}>;sendMessage?(message:string,behavior:"steer"|"followUp",taskId?:string):Promise<{status:"queued"|"handled";taskId:string}>}
 export class VoiceTaskCoordinator implements VoiceTaskBridge {
- constructor(options:{defaultLanguage?:()=>"zh-CN"|"en-US";isExternalBusy?:()=>boolean;maxConcurrentTasks?:number;maxQueuedTasks?:number;runTask:(prompt:string,hooks:{onStep:(event:NativeStep)=>void},traceContext?:TraceContext)=>Promise<{answer:string;taskId?:string}>;cancelRunningTask:(taskId?:string)=>Promise<boolean>;sendRunningTaskMessage?:(taskId:string,message:string,behavior:"steer"|"followUp")=>Promise<"queued"|"handled">;onNotice?:(notice:VoiceProactiveNotice)=>void;onContextNote?:(note:string)=>void;onTasksChanged?:()=>void});
+ constructor(options:{defaultLanguage?:()=>"zh-CN"|"en-US";isExternalBusy?:()=>boolean;maxConcurrentTasks?:number;maxQueuedTasks?:number;runTask:(prompt:string,hooks:{onStep:(event:NativeStep)=>void},traceContext?:TraceContext)=>Promise<{answer:string;taskId?:string}>;cancelRunningTask:(taskId?:string,reason?:string)=>Promise<boolean>;sendRunningTaskMessage?:(taskId:string,message:string,behavior:"steer"|"followUp")=>Promise<"queued"|"handled">;onNotice?:(notice:VoiceProactiveNotice)=>void;onContextNote?:(note:string)=>void;onTasksChanged?:()=>void});
  readonly hasActiveTask:boolean;
  submit(prompt:string,traceContext?:TraceContext):Promise<VoiceTaskSubmissionResult>;
  inspect(taskId?:string):VoiceTaskStatusSnapshot|null;
  recentTasks():VoiceTaskStatusSnapshot[];
- cancel(taskId?:string):Promise<{cancelled:boolean;taskId?:string}>;
- cancelAll():Promise<{cancelled:boolean;taskId?:string}>;
+ cancel(taskId?:string,reason?:string):Promise<{cancelled:boolean;taskId?:string}>;
+ cancelAll(reason?:string):Promise<{cancelled:boolean;taskId?:string}>;
  sendMessage(message:string,behavior:"steer"|"followUp",taskId?:string):Promise<{status:"queued"|"handled";taskId:string}>;
  markExternallyCancelled():void;
+ notifyExternalIdle():void;
 }
 export type VoiceExpressionIntent = "explicit" | "autonomous";
 export interface VoiceExpressionRequest {readonly expression:CanonicalFaceExpression;readonly intent:VoiceExpressionIntent;readonly durationMs:number}
@@ -222,7 +324,7 @@ export interface UiAction {event_id:string;ui_session_id:string;kind:"tap"|"gest
 export function utf8Tail(text:string,limit:number):string;
 export interface NativeShellOutput {taskId:string;callId:string;command:string;stream:"stdout"|"stderr"|"status";chunk:string}
 export interface NativeStep {step:number;phase:string;summary:string;taskId?:string;interaction?:{id:string;kind:"approval"|"question";details:Record<string,unknown>;expiresAt:string}}
-export interface NativeTaskSummary {id:string;prompt:string;state:string;updatedAt:string;lane?:"foreground"|"plugin"|"schedule";voiceToolName?:string}
+export interface NativeTaskSummary {id:string;prompt:string;state:string;updatedAt:string;lane?:"foreground"|"voice"|"plugin"|"schedule";voiceToolName?:string}
 export interface NativeObservation {traceId:string;spanId:string;parentSpanId?:string;name:string;type:"span"|"agent"|"generation"|"tool";startedAt:number;endedAt?:number;attributes:Record<string,unknown>}
 export interface NativeTask extends NativeTaskSummary {trace?:{traceId:string;spanId:string};observations?:NativeObservation[];voiceToolCall?:{input:unknown;output:unknown};homeActions:Array<{requestId:string;connectionId:string;command:Record<string,unknown>;simulation:boolean;recordedAt:string;status:string;receipt:unknown}>;bodyActions?:Array<{requestId:string;command:{action:string;durationMs?:number;headDegrees?:number;brightness?:number;speed?:number;turn?:number};simulation:boolean;recordedAt:string;status:string;receipt:unknown}>;sessionId:string;createdAt:string;error?:string;runtimeExited?:boolean;steps:NativeStep[];modelUsage?:TaskModelUsageSummary;result?:{answer:string;modelUsage?:TaskModelUsageSummary;executions?:Array<{callId:string;stdout?:string;stderr?:string;command:string;exitCode:number|null;signal:string|null;timedOut:boolean;aborted:boolean}>;artifacts?:Array<{path:string;sha256:string;size:number}>}}
 export interface NativeTaskPage {total:number;offset:number;items:NativeTaskSummary[]}
@@ -370,7 +472,7 @@ export interface NativeAgentModels {
 export interface NativeActiveTaskSummary {
  readonly id:string;
  readonly sessionId:string;
- readonly lane:"foreground"|"plugin"|"schedule";
+ readonly lane:"foreground"|"voice"|"plugin"|"schedule";
  readonly state:"queued"|"running"|"awaiting_approval"|"awaiting_input"|"cancelling";
  readonly prompt:string;
  readonly createdAt:string;
@@ -407,8 +509,8 @@ export interface NativeAgentRuntime {
  run(prompt:string,action:UiAction,onStep:(event:NativeStep)=>void,options?:{onShellOutput?:(event:NativeShellOutput)=>void;agentOnly?:boolean;mode?:"text"|"voice";approvalMode?:"ask"|"local_auto"|"yolo";defaultLanguage?:"zh-CN"|"en-US";modelTier?:AgentModelTier;modelOverride?:TierModelBinding;traceContext?:TraceContext}):Promise<{answer:string;taskId:string;runtimeExited:boolean}>;
  respond(taskId:string,requestId:string,answer:{outcome:"allowed-once"|"rejected"|"cancelled";userAction?:UiAction}|{answers:Array<{id:string;selected:string[];custom?:string}>}|{cancelled:true}):void;
  sendMessage(taskId:string,message:string,behavior:"steer"|"followUp",action:UiAction):Promise<"queued"|"handled">;
- cancelTask(taskId:string):Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;
- cancelForeground(taskId?:string):Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;
+ cancelTask(taskId:string,reason?:string):Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;
+ cancelForeground(taskId?:string,reason?:string):Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;
 }
 export interface NativeScheduleRuntime {
  readonly schedulesDir:string|undefined;
@@ -416,6 +518,7 @@ export interface NativeScheduleRuntime {
  testPrecheck(input:{ruleId?:string;precheck?:SchedulePrecheck;precheckScript?:string;title?:string;signal?:AbortSignal}):Promise<SchedulePrecheckResult>;
  attachNative(hostOrPort:NativeScheduleHost|NativeSchedulePort|null,options?:{foregroundActive?:boolean}):Promise<void>;
  setForegroundActive(active:boolean):Promise<void>;
+ syncKeepAlive():Promise<void>;
  handleNativeEvents(events?:readonly NativeScheduleEvent[]):Promise<{tappedRule?:ScheduleRule;tappedRun?:ScheduleRunRecord}>;
  reconcileDueRules():Promise<ScheduleRunRecord[]>;
  exactAlarmStatus():NativeScheduleExactAlarmStatus|null;
@@ -625,7 +728,7 @@ export interface NativeRuntime {
  completeSidecarSmallLlm(request:{readonly systemPrompt:string;readonly prompt:string;readonly maxTokens?:number;readonly signal?:AbortSignal}):Promise<string>;
  checkAllUpdates(options?:{readonly manual?:boolean}):Promise<{readonly app:AppUpdateSnapshot;readonly pluginError?:PluginFailure}>;
  redactSecrets(text:string):string;
- cancelForeground(taskId?:string):Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;
+ cancelForeground(taskId?:string,reason?:string):Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;
  close():Promise<void>;
 }
 export const FACE_EXPRESSION_IDS: readonly ["neutral","listening","thinking","speaking","curious","sleeping","alarmed","wake_spark","aha_eureka","confused","interrupted","wave_bye","happy_squint","laughing","wink","love_eyes","shy_blush","starry_eyed","smug_proud","kitty_playful","touched_warm","kissy","excited_bounce","zen_content","pouty","sad_droop","teary_cry","grumpy_puff","angry_glare","speechless","side_eye","shocked","dizzy_spiral","nervous_sweat","mischievous","relieved_sigh","sleepy_drowsy","yawning","deep_snore","coffee_sip","munching","sipping_straw","music_vibe","focus_glasses","reading_scan","pomodoro_timer","celebrate_party","bored_sigh","coding_terminal","searching_radar","approval_ask","task_verified","task_warning","memory_recall","memory_saved","sync_pulse","privacy_shield","rate_limited","offline_lost","night_watch","dock_snap","undock_float","drive_forward","turn_peek","head_up_sky","head_down_floor","charging_pulse","low_battery","fill_light_glow","home_command","weather_sunny","weather_rain_chill"];
@@ -645,9 +748,23 @@ export class RobotFaceController {
 }
 export function verifyEd25519Signature(message:Uint8Array,signature:Uint8Array,publicKey32:Uint8Array):boolean;
 export function verifyNshPackage(rawArchive:string|Uint8Array|{readonly format:"nshpkg-v1";readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string;readonly signature:string},options:{readonly trustedKeys:Readonly<Record<string,string|Uint8Array>>;readonly hostApiVersion?:number}):{readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string};
+export { RuntimeClient, connectRuntimeClient, type NativeRuntimeHostPort, type RuntimeClientUiHandlers } from "../runtime/client/runtime-client.js";
+export { createRemoteRuntimeBridge, type RemoteRuntimeBridge, type RemoteProjectionState } from "../runtime/client/remote-runtime-adapter.js";
+export type { RuntimeDeltaEvent, RuntimeHealthSnapshot, RuntimeHydrationPayload, RuntimeUiRequest, InstalledPluginUiEntry } from "../runtime/rpc/protocol.js";
 export function openRuntime(host:{hasDevelopmentPlugins?():boolean;bundledDevelopmentPluginCatalog?():string|null|undefined;developmentPluginCatalog?():Promise<string>;stageDevelopmentPlugin?(digest:string,tool:boolean):Promise<void>;request(raw:string):string;begin(kind:string,raw:string):string;wait(ticket:string):Promise<string>;close():void},vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void},options?:{preparePluginUi?:(id:string,factory?:(translations:object)=>{readonly pluginId:string})=>()=>void;connect?:(url:string,options?:{headers?:Record<string,string>})=>Promise<PluginWebSocketConnection>;platform?:string}):Promise<NativeRuntime>;
 `,
   );
-  if (compiler) await compiler.watch();
+  await writeGenerated(
+    resolve(root, "generated/looi-ui-shared.d.ts"),
+    `export * from "./looi-runtime.js";\n`,
+  );
+  if (compiler && workerCompiler && uiSharedCompiler) {
+    await Promise.all([compiler.watch(), workerCompiler.watch(), uiSharedCompiler.watch()]);
+    return {
+      async dispose() {
+        await Promise.all([compiler.dispose(), workerCompiler.dispose(), uiSharedCompiler.dispose()]);
+      },
+    };
+  }
   return compiler;
 }

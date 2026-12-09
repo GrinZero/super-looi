@@ -83,14 +83,30 @@ export class WakeOrientationCoordinator {
   }
 
   private async preemptInternal(reason: string): Promise<void> {
+    const PREEMPT_BOUND_MS = 2_000;
     this.turnGeneration += 1;
     this.activeCancelReason = reason;
     this.activeAbortController?.abort();
+    const waitBounded = async (promise: Promise<unknown> | null | undefined) => {
+      if (!promise) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      promise.catch(() => {});
+      try {
+        await Promise.race([
+          promise,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, PREEMPT_BOUND_MS);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
     const abort = this.activeAbort;
     if (abort) {
-      await abort("ERR_TURN_PREEMPTED", reason);
+      await waitBounded(abort("ERR_TURN_PREEMPTED", reason));
     }
-    await this.activeTurnPromise?.catch(() => {});
+    await waitBounded(this.activeTurnPromise);
   }
 
   close(): void {

@@ -605,6 +605,18 @@ fn on_main<R: Send>(f: impl FnOnce(MainThreadMarker) -> R + Send) -> Result<R, S
     }
 }
 
+fn on_main_async(f: impl FnOnce(MainThreadMarker) + Send + 'static) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        f(mtm);
+    } else {
+        DispatchQueue::main().exec_async(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                f(mtm);
+            }
+        });
+    }
+}
+
 fn emergency_stop_on_main() {
     BLE_MANAGER.with(|slot| {
         let borrow = slot.borrow();
@@ -761,7 +773,7 @@ pub(super) fn start_scan(shared: &SharedBle) -> Result<(), String> {
 }
 
 pub(super) fn stop_scan() {
-    let _ = on_main(|_mtm| {
+    on_main_async(|_mtm| {
         BLE_MANAGER.with(|slot| {
             if let Some(mgr) = slot.borrow_mut().as_mut() {
                 mgr.want_scan = false;
@@ -815,7 +827,7 @@ pub(super) fn connect(shared: &SharedBle, generation: u64, device_id: &str) -> R
 }
 
 pub(super) fn disconnect() {
-    let _ = on_main(|_mtm| {
+    on_main_async(|_mtm| {
         emergency_stop_on_main();
         BLE_MANAGER.with(|slot| {
             if let Some(mgr) = slot.borrow_mut().as_mut() {

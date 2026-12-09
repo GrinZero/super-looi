@@ -5,6 +5,7 @@ struct GateWorker {
     stop: Arc<AtomicBool>,
     cfg_ver: Arc<AtomicU64>,
     settings: Arc<Mutex<GateSettingsState>>,
+    active_shared: Arc<Mutex<SharedAudio>>,
 }
 
 type StreamingFactory =
@@ -55,17 +56,22 @@ impl GateWorker {
             initial.zipformer_dir.clone(),
             1u64,
         )));
-        let (stopping, ver_ref, cfg_ref) = (stop.clone(), cfg_ver.clone(), settings.clone());
+        let (stopping, ver_ref, cfg_ref, worker_active_shared) = (
+            stop.clone(),
+            cfg_ver.clone(),
+            settings.clone(),
+            active_shared.clone(),
+        );
         let thread = std::thread::Builder::new()
             .name("looi-gate".into())
             .spawn(move || {
                 if let Some((stage, reason)) = init_degraded
-                    && let Ok(shared) = active_shared.lock()
+                    && let Ok(shared) = worker_active_shared.lock()
                     && let Ok(mut buf) = shared.lock()
                 {
                     buf.push_cascaded_event(CascadedAudioEvent::gate_degraded(stage, reason));
                 }
-                let mut seen_epoch = active_shared
+                let mut seen_epoch = worker_active_shared
                     .lock()
                     .ok()
                     .and_then(|s| s.lock().ok().map(|b| b.gate_epoch))
@@ -84,41 +90,51 @@ impl GateWorker {
                         if next_streaming != seen_streaming_cfg {
                             seen_streaming_cfg = next_streaming;
                             streaming = if g.1 {
-                                g.2.as_deref()
-                                    .and_then(|dir| streaming_factory(dir, active_shared.clone()))
+                                g.2.as_deref().and_then(|dir| {
+                                    streaming_factory(dir, worker_active_shared.clone())
+                                })
                             } else {
                                 None
                             };
                         }
                     }
-                    let shared = match active_shared.lock() {
+                    let shared = match worker_active_shared.lock() {
                         Ok(s) => s.clone(),
                         Err(_) => break,
                     };
-                    let (epoch, chunks, ai_speaking) = {
+                    let (retired, epoch, chunks, ai_speaking) = {
                         let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                         while state.gate_queue.is_empty()
                             && state.gate_epoch == seen_epoch
                             && ver_ref.load(Ordering::Acquire) == seen_cfg_ver
+                            && !state.retired
                             && !stopping.load(Ordering::Acquire)
                         {
                             let sig = state.gate_notify.clone();
                             state = sig.wait(state).unwrap_or_else(|e| e.into_inner());
                         }
-                        if state.cue_pending_samples == 0 {
-                            state.cue_has_speech = false;
+                        if state.retired {
+                            (true, state.gate_epoch, Vec::new(), false)
+                        } else {
+                            if state.cue_pending_samples == 0 {
+                                state.cue_has_speech = false;
+                            }
+                            let ai = state.pending_samples > state.cue_pending_samples
+                                || (state.cue_has_speech && state.cue_pending_samples > 0)
+                                || state.system_tts_speaking;
+                            (
+                                false,
+                                state.gate_epoch,
+                                state.gate_queue.drain(..).collect::<Vec<_>>(),
+                                ai,
+                            )
                         }
-                        let ai = state.pending_samples > state.cue_pending_samples
-                            || (state.cue_has_speech && state.cue_pending_samples > 0)
-                            || state.system_tts_speaking;
-                        (
-                            state.gate_epoch,
-                            state.gate_queue.drain(..).collect::<Vec<_>>(),
-                            ai,
-                        )
                     };
                     if stopping.load(Ordering::Acquire) {
                         break;
+                    }
+                    if retired {
+                        continue;
                     }
                     if epoch != seen_epoch {
                         neural_gate.reset();
@@ -192,6 +208,7 @@ impl GateWorker {
             stop,
             cfg_ver,
             settings,
+            active_shared,
         })
     }
 
@@ -208,6 +225,12 @@ impl GateWorker {
     fn stop(&mut self, shared: &SharedAudio) {
         self.stop.store(true, Ordering::Release);
         if let Ok(state) = shared.lock() {
+            state.gate_notify.notify_all();
+        }
+        if let Ok(active) = self.active_shared.lock()
+            && !Arc::ptr_eq(&active, shared)
+            && let Ok(state) = active.lock()
+        {
             state.gate_notify.notify_all();
         }
     }

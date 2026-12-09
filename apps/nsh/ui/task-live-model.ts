@@ -113,6 +113,7 @@ export function formatLiveStepSummary(
 }
 
 export function taskLaneBadgeLabel(lane?: string): string | undefined {
+  if (lane === "voice") return t("taskLaneVoice");
   if (lane === "plugin") return t("taskLanePlugin");
   if (lane === "schedule") return t("taskLaneSchedule");
   return undefined;

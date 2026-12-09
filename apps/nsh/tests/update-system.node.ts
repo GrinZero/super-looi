@@ -145,6 +145,111 @@ test("GitHub Releases filtering separates App vX.Y.Z from plugin-* tags, drafts,
   assert.equal(summarizeReleaseNotes("## What's Changed\n**Full Changelog**: x"), "");
 });
 
+test("Incremental multi-platform releases filter by current platform asset until uploaded", async (t) => {
+  const androidOnlyLatest: GitHubReleaseRecord[] = [
+    {
+      tag_name: "v0.3.1",
+      draft: false,
+      prerelease: false,
+      html_url: "https://github.com/GrinZero/super-looi/releases/tag/v0.3.1",
+      assets: [
+        { id: 1, name: "Super-LOOI-android-arm64.apk", browser_download_url: "https://example.com/v0.3.1.apk", size: 2048 },
+        { id: 2, name: "Super-LOOI-ios-unsigned.ipa", browser_download_url: "https://example.com/v0.3.1.ipa", size: 4096 },
+      ],
+    },
+    {
+      tag_name: "v0.4.0",
+      draft: false,
+      prerelease: false,
+      html_url: "https://github.com/GrinZero/super-looi/releases/tag/v0.4.0",
+      assets: [
+        { id: 3, name: "Super-LOOI-android-arm64.apk", browser_download_url: "https://example.com/v0.4.0.apk", size: 3072 },
+      ],
+    },
+  ];
+
+  assert.equal(selectLatestAppRelease(androidOnlyLatest, "android")?.version, "0.4.0");
+  assert.equal(selectLatestAppRelease(androidOnlyLatest, "ios")?.version, "0.3.1");
+
+  const iosOnlyLatest: GitHubReleaseRecord[] = [
+    ...androidOnlyLatest,
+    {
+      tag_name: "v0.5.0",
+      draft: false,
+      prerelease: false,
+      html_url: "https://github.com/GrinZero/super-looi/releases/tag/v0.5.0",
+      assets: [
+        { id: 4, name: "Super-LOOI-ios-unsigned.ipa", browser_download_url: "https://example.com/v0.5.0.ipa", size: 5120 },
+      ],
+    },
+  ];
+  assert.equal(selectLatestAppRelease(iosOnlyLatest, "ios")?.version, "0.5.0");
+  assert.equal(selectLatestAppRelease(iosOnlyLatest, "android")?.version, "0.4.0");
+
+  const dir = mkdtempSync(join(tmpdir(), "looi-incremental-upd-"));
+  const db = new DatabaseSync(":memory:");
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  let releases = androidOnlyLatest;
+  const fetcher: typeof fetch = async () => Response.json(releases);
+
+  // Android publishes v0.4.0 first; iOS stays up_to_date on 0.3.1 without prematurely alerting
+  const iosCtrl = new AppUpdateController({
+    database: db,
+    platform: "ios",
+    buildInfo: { version: "0.3.1", build: 10, hostPluginApiVersion: HOST_PLUGIN_API_VERSION },
+    apkDir: join(dir, "apks"),
+    fetcher,
+  });
+  let snap = await iosCtrl.checkForUpdate({ manual: true });
+  assert.equal(snap.status, "up_to_date");
+  assert.equal(snap.latest?.version, "0.3.1");
+
+  // Once iOS incrementally uploads its IPA to v0.4.0, iOS discovers the update immediately
+  releases = [
+    androidOnlyLatest[0]!,
+    {
+      ...androidOnlyLatest[1]!,
+      assets: [
+        ...androidOnlyLatest[1]!.assets,
+        { id: 5, name: "Super-LOOI-ios-unsigned.ipa", browser_download_url: "https://example.com/v0.4.0.ipa", size: 4096 },
+      ],
+    },
+  ];
+  snap = await iosCtrl.checkForUpdate({ manual: true });
+  assert.equal(snap.status, "available");
+  assert.equal(snap.latest?.version, "0.4.0");
+  assert.equal(snap.latest?.iosIpaUrl, "https://example.com/v0.4.0.ipa");
+  iosCtrl.close();
+
+  // Persisted APK-only cached release is ignored when reopened on iOS
+  const staleDb = new DatabaseSync(":memory:");
+  t.after(() => staleDb.close());
+  const androidCtrl = new AppUpdateController({
+    database: staleDb,
+    platform: "android",
+    buildInfo: { version: "0.3.1", build: 10, hostPluginApiVersion: HOST_PLUGIN_API_VERSION },
+    apkDir: join(dir, "apks-android"),
+    fetcher: async () => Response.json(androidOnlyLatest),
+  });
+  assert.equal((await androidCtrl.checkForUpdate({ manual: true })).latest?.version, "0.4.0");
+  androidCtrl.close();
+
+  const iosReopened = new AppUpdateController({
+    database: staleDb,
+    platform: "ios",
+    buildInfo: { version: "0.3.1", build: 10, hostPluginApiVersion: HOST_PLUGIN_API_VERSION },
+    apkDir: join(dir, "apks-android"),
+    fetcher,
+  });
+  assert.equal(iosReopened.snapshot().latest, undefined);
+  assert.equal(iosReopened.snapshot().status, "up_to_date");
+  iosReopened.close();
+});
+
 test("PluginDistribution detects update_available, host_upgrade_required, releaseNotes, and silent throttling", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "looi-plugin-upd-"));
   const db = new DatabaseSync(":memory:");
@@ -421,7 +526,7 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
   Object.defineProperty(globalThis, "__nsh_import", {
     configurable: true,
     value: async (name: string) => {
-      const m = /^looi-plugin-([a-z0-9-]+)-([a-f0-9]{64})\.js$/.exec(name);
+      const m = /^looi-plugin-runtime-([a-z0-9-]+)-([a-f0-9]{64})\.js$/.exec(name);
       assert.ok(m, `unexpected module name: ${name}`);
       const id = m[1]!;
       const digest = m[2]!;

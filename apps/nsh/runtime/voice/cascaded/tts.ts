@@ -12,8 +12,14 @@ export const VOICE_TTS_BASE_URLS: Readonly<Record<string, string>> = {
   "xiaomi-token-plan-ams": "https://token-plan-ams.xiaomimimo.com/v1",
 };
 import type { CascadedVoiceConfig, VoiceCredentialStore } from "../credentials.js";
+import { composeTimeoutSignal, type ComposedTimeoutSignal } from "../timeout.js";
 import type { VoiceAudioPort } from "../types.js";
 import { CascadedStageError, isAbortError } from "./asr.js";
+
+const TTS_REQUEST_TIMEOUT_MS = 25_000;
+const TTS_BODY_TIMEOUT_MS = 25_000;
+const SYSTEM_TTS_MIN_TIMEOUT_MS = 8_000;
+const SYSTEM_TTS_MAX_TIMEOUT_MS = 45_000;
 import { createTrailingSilencePcm24k, parseWavToPcm24k, resamplePcm16LeMono, SHORT_REPLY_MIN_MS, TtsSynthesisQueue } from "./tts-audio.js";
 
 export { createTrailingSilencePcm24k, parseWavToPcm24k, resamplePcm16LeMono, SHORT_REPLY_MIN_MS, TtsSynthesisQueue };
@@ -358,7 +364,7 @@ export class TtsBackend {
     target: ResolvedTtsTarget,
     options: { readonly signal: AbortSignal; readonly onPcmChunk: (pcm24k: Uint8Array) => void },
   ): Promise<void> {
-    const response = await this.performFetch(target.stage, `${target.baseUrl}/v1/t2a_v2`, {
+    const { response, timeout } = await this.performFetch(target.stage, `${target.baseUrl}/v1/t2a_v2`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${target.apiKey}` },
       body: JSON.stringify({
@@ -372,9 +378,10 @@ export class TtsBackend {
     }, target.apiKey);
     let raw: string;
     try {
-      raw = await response.text();
-    } catch (error) {
-      this.throwStreamError(target.stage, error, options.signal, target.apiKey);
+      timeout.resetTimer(TTS_BODY_TIMEOUT_MS);
+      raw = await this.readText(target.stage, response, options.signal, timeout, target.apiKey);
+    } finally {
+      timeout.cleanup();
     }
     let payload: { base_resp?: { status_code: number; status_msg: string }; data?: { audio?: string } };
     try {
@@ -402,7 +409,7 @@ export class TtsBackend {
     options: { readonly signal: AbortSignal; readonly onPcmChunk: (pcm24k: Uint8Array) => void },
   ): Promise<void> {
     const url = `${target.baseUrl.replace(/\/+$/, "")}/chat/completions`;
-    const response = await this.performFetch(
+    const { response, timeout } = await this.performFetch(
       target.stage,
       url,
       {
@@ -418,12 +425,13 @@ export class TtsBackend {
       target.apiKey,
     );
 
-    await this.ensureResponseOk(target.stage, response, target.apiKey);
     let rawText: string;
     try {
-      rawText = await response.text();
-    } catch (error) {
-      this.throwStreamError(target.stage, error, options.signal, target.apiKey);
+      timeout.resetTimer(TTS_BODY_TIMEOUT_MS);
+      await this.ensureResponseOk(target.stage, response, target.apiKey);
+      rawText = await this.readText(target.stage, response, options.signal, timeout, target.apiKey);
+    } finally {
+      timeout.cleanup();
     }
 
     let audioBase64 = "";
@@ -458,7 +466,7 @@ export class TtsBackend {
   ): Promise<void> {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (target.apiKey) headers.Authorization = `Bearer ${target.apiKey}`;
-    const response = await this.performFetch(
+    const { response, timeout } = await this.performFetch(
       target.stage,
       resolveSpeechEndpoint(target.baseUrl),
       {
@@ -475,85 +483,115 @@ export class TtsBackend {
       target.apiKey,
     );
 
-    await this.ensureResponseOk(target.stage, response, target.apiKey);
-
-    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-    if (contentType.includes("audio/wav") || contentType.includes("audio/x-wav")) {
-      const pcm24k = parseWavToPcm24k(await this.readArrayBuffer(target.stage, response, options.signal, target.apiKey), target.stage);
-      if (pcm24k.byteLength > 0) options.onPcmChunk(pcm24k);
-      return;
-    }
-
-    if (!response.body) {
-      const bytes = await this.readArrayBuffer(target.stage, response, options.signal, target.apiKey);
-      if (bytes.byteLength >= 44 && String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF") {
-        options.onPcmChunk(parseWavToPcm24k(bytes, target.stage));
-      } else {
-        const aligned = bytes.subarray(0, bytes.byteLength - (bytes.byteLength % 2));
-        if (aligned.byteLength > 0) options.onPcmChunk(aligned);
-      }
-      return;
-    }
-
-    const reader = response.body.getReader();
-    let carry: number | undefined;
-    let sniffedWav = false;
-    const wavChunks: Uint8Array[] = [];
-    let checkedHeader = false;
-
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value || value.byteLength === 0) continue;
-        if (options.signal.aborted) {
-          throw new CascadedStageError(target.stage, "TTS stream aborted", { code: "ERR_TTS_ABORTED" });
-        }
+      timeout.resetTimer(TTS_BODY_TIMEOUT_MS);
+      await this.ensureResponseOk(target.stage, response, target.apiKey);
 
-        if (!checkedHeader && target.channel === "custom" && value.byteLength >= 4) {
-          checkedHeader = true;
-          if (value[0] === 0x52 && value[1] === 0x49 && value[2] === 0x46 && value[3] === 0x46) {
-            sniffedWav = true;
+      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+      if (contentType.includes("audio/wav") || contentType.includes("audio/x-wav")) {
+        const pcm24k = parseWavToPcm24k(
+          await this.readArrayBuffer(target.stage, response, options.signal, timeout, target.apiKey),
+          target.stage,
+        );
+        if (pcm24k.byteLength > 0) options.onPcmChunk(pcm24k);
+        return;
+      }
+
+      if (!response.body) {
+        const bytes = await this.readArrayBuffer(target.stage, response, options.signal, timeout, target.apiKey);
+        if (bytes.byteLength >= 44 && String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF") {
+          options.onPcmChunk(parseWavToPcm24k(bytes, target.stage));
+        } else {
+          const aligned = bytes.subarray(0, bytes.byteLength - (bytes.byteLength % 2));
+          if (aligned.byteLength > 0) options.onPcmChunk(aligned);
+        }
+        return;
+      }
+
+      const reader = response.body.getReader();
+      let carry: number | undefined;
+      let sniffedWav = false;
+      const wavChunks: Uint8Array[] = [];
+      let checkedHeader = false;
+      let rejectAbort: ((err: Error) => void) | undefined;
+      const onStreamAbort = () => {
+        void reader.cancel().catch(() => {});
+        rejectAbort?.(
+          timeout.timedOut()
+            ? new CascadedStageError(target.stage, `TTS stream timed out after ${TTS_BODY_TIMEOUT_MS}ms`, {
+                code: "ETIMEDOUT",
+              })
+            : new CascadedStageError(target.stage, "TTS stream aborted", { code: "ERR_TTS_ABORTED" }),
+        );
+      };
+      const abortPromise = new Promise<never>((_, reject) => {
+        rejectAbort = reject;
+        if (timeout.signal.aborted) onStreamAbort();
+        else timeout.signal.addEventListener("abort", onStreamAbort, { once: true });
+      });
+      abortPromise.catch(() => {});
+
+      try {
+        while (true) {
+          timeout.resetTimer(TTS_BODY_TIMEOUT_MS);
+          const readPromise = reader.read();
+          readPromise.catch(() => {});
+          const { done, value } = await Promise.race([readPromise, abortPromise]);
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          if (options.signal.aborted) {
+            throw new CascadedStageError(target.stage, "TTS stream aborted", { code: "ERR_TTS_ABORTED" });
           }
-        } else {
-          checkedHeader = true;
-        }
 
-        if (sniffedWav) {
-          wavChunks.push(value);
-          continue;
-        }
+          if (!checkedHeader && target.channel === "custom" && value.byteLength >= 4) {
+            checkedHeader = true;
+            if (value[0] === 0x52 && value[1] === 0x49 && value[2] === 0x46 && value[3] === 0x46) {
+              sniffedWav = true;
+            }
+          } else {
+            checkedHeader = true;
+          }
 
-        let combined: Uint8Array;
-        if (carry !== undefined) {
-          combined = new Uint8Array(1 + value.byteLength);
-          combined[0] = carry;
-          combined.set(value, 1);
-          carry = undefined;
-        } else {
-          combined = value;
+          if (sniffedWav) {
+            wavChunks.push(value);
+            continue;
+          }
+
+          let combined: Uint8Array;
+          if (carry !== undefined) {
+            combined = new Uint8Array(1 + value.byteLength);
+            combined[0] = carry;
+            combined.set(value, 1);
+            carry = undefined;
+          } else {
+            combined = value;
+          }
+          if (combined.byteLength % 2 === 1) {
+            carry = combined[combined.byteLength - 1];
+            combined = combined.subarray(0, combined.byteLength - 1);
+          }
+          if (combined.byteLength > 0) options.onPcmChunk(combined);
         }
-        if (combined.byteLength % 2 === 1) {
-          carry = combined[combined.byteLength - 1];
-          combined = combined.subarray(0, combined.byteLength - 1);
-        }
-        if (combined.byteLength > 0) options.onPcmChunk(combined);
+      } catch (error) {
+        await reader.cancel().catch(() => {});
+        this.throwStreamError(target.stage, error, options.signal, target.apiKey, timeout);
+      } finally {
+        timeout.signal.removeEventListener("abort", onStreamAbort);
       }
-    } catch (error) {
-      await reader.cancel().catch(() => {});
-      this.throwStreamError(target.stage, error, options.signal, target.apiKey);
-    }
 
-    if (sniffedWav && wavChunks.length > 0) {
-      const total = wavChunks.reduce((sum, c) => sum + c.byteLength, 0);
-      const merged = new Uint8Array(total);
-      let pos = 0;
-      for (const c of wavChunks) {
-        merged.set(c, pos);
-        pos += c.byteLength;
+      if (sniffedWav && wavChunks.length > 0) {
+        const total = wavChunks.reduce((sum, c) => sum + c.byteLength, 0);
+        const merged = new Uint8Array(total);
+        let pos = 0;
+        for (const c of wavChunks) {
+          merged.set(c, pos);
+          pos += c.byteLength;
+        }
+        const pcm24k = parseWavToPcm24k(merged, target.stage);
+        if (pcm24k.byteLength > 0) options.onPcmChunk(pcm24k);
       }
-      const pcm24k = parseWavToPcm24k(merged, target.stage);
-      if (pcm24k.byteLength > 0) options.onPcmChunk(pcm24k);
+    } finally {
+      timeout.cleanup();
     }
   }
 
@@ -573,22 +611,48 @@ export class TtsBackend {
     const utteranceId = `sys_tts_${++this.systemUtteranceSeq}`;
     options.onSystemUtterance?.(utteranceId, text);
 
+    const safetyTimeoutMs = Math.max(
+      SYSTEM_TTS_MIN_TIMEOUT_MS,
+      Math.min(SYSTEM_TTS_MAX_TIMEOUT_MS, text.length * 400 + 6_000),
+    );
+
     await new Promise<void>((resolve, reject) => {
+      let safetyTimer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        if (safetyTimer !== undefined) {
+          clearTimeout(safetyTimer);
+          safetyTimer = undefined;
+        }
+        options.signal.removeEventListener("abort", onAbort);
+      };
       const onAbort = () => {
+        cleanup();
         this.systemWaiters.delete(utteranceId);
         this.options.audio.stopSystemTts?.();
         reject(new CascadedStageError("tts.system", "System TTS aborted", { code: "ERR_TTS_ABORTED" }));
       };
       if (options.signal.aborted) { onAbort(); return; }
+      safetyTimer = setTimeout(() => {
+        cleanup();
+        if (!this.systemWaiters.delete(utteranceId)) return;
+        this.options.audio.stopSystemTts?.();
+        reject(
+          new CascadedStageError(
+            "tts.system",
+            `System TTS did not finish within ${safetyTimeoutMs}ms`,
+            { code: "ETIMEDOUT" },
+          ),
+        );
+      }, safetyTimeoutMs);
       this.systemWaiters.set(utteranceId, {
-        resolve: () => { options.signal.removeEventListener("abort", onAbort); resolve(); },
-        reject: (err) => { options.signal.removeEventListener("abort", onAbort); reject(err); },
+        resolve: () => { cleanup(); resolve(); },
+        reject: (err) => { cleanup(); reject(err); },
       });
       options.signal.addEventListener("abort", onAbort, { once: true });
       try {
         this.options.audio.speakSystemTts!(utteranceId, text, options.lang);
       } catch (error) {
-        options.signal.removeEventListener("abort", onAbort);
+        cleanup();
         this.systemWaiters.delete(utteranceId);
         reject(
           new CascadedStageError("tts.system", error instanceof Error ? error.message : String(error), {
@@ -610,7 +674,19 @@ export class TtsBackend {
     });
   }
 
-  private throwStreamError(stage: TtsStage, error: unknown, signal: AbortSignal, secret: string): never {
+  private throwStreamError(
+    stage: TtsStage,
+    error: unknown,
+    signal: AbortSignal,
+    secret: string,
+    timeout?: ComposedTimeoutSignal,
+  ): never {
+    if (timeout?.timedOut()) {
+      throw new CascadedStageError(stage, `TTS response body timed out after ${TTS_BODY_TIMEOUT_MS}ms`, {
+        code: "ETIMEDOUT",
+        cause: error,
+      });
+    }
     if (isAbortError(error, signal)) {
       throw new CascadedStageError(stage, "TTS stream aborted", { code: "ERR_TTS_ABORTED", cause: error });
     }
@@ -621,19 +697,80 @@ export class TtsBackend {
     });
   }
 
-  private async readArrayBuffer(stage: TtsStage, response: Response, signal: AbortSignal, secret: string): Promise<Uint8Array> {
+  private async raceBodyRead<T>(
+    stage: TtsStage,
+    work: Promise<T>,
+    signal: AbortSignal,
+    timeout: ComposedTimeoutSignal,
+    secret: string,
+  ): Promise<T> {
+    work.catch(() => {});
+    let rejectAbort: ((err: Error) => void) | undefined;
+    const onAbort = () => {
+      rejectAbort?.(
+        timeout.timedOut()
+          ? new CascadedStageError(stage, `TTS response body timed out after ${TTS_BODY_TIMEOUT_MS}ms`, {
+              code: "ETIMEDOUT",
+            })
+          : new CascadedStageError(stage, "TTS stream aborted", { code: "ERR_TTS_ABORTED" }),
+      );
+    };
+    const abortPromise = new Promise<never>((_, reject) => {
+      rejectAbort = reject;
+      if (timeout.signal.aborted) onAbort();
+      else timeout.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    abortPromise.catch(() => {});
     try {
-      return new Uint8Array(await response.arrayBuffer());
+      return await Promise.race([work, abortPromise]);
     } catch (error) {
-      this.throwStreamError(stage, error, signal, secret);
+      return this.throwStreamError(stage, error, signal, secret, timeout);
+    } finally {
+      timeout.signal.removeEventListener("abort", onAbort);
     }
   }
 
-  private async performFetch(stage: TtsStage, url: string, init: RequestInit, secret: string): Promise<Response> {
+  private async readText(
+    stage: TtsStage,
+    response: Response,
+    signal: AbortSignal,
+    timeout: ComposedTimeoutSignal,
+    secret: string,
+  ): Promise<string> {
+    return this.raceBodyRead(stage, response.text(), signal, timeout, secret);
+  }
+
+  private async readArrayBuffer(
+    stage: TtsStage,
+    response: Response,
+    signal: AbortSignal,
+    timeout: ComposedTimeoutSignal,
+    secret: string,
+  ): Promise<Uint8Array> {
+    const buf = await this.raceBodyRead(stage, response.arrayBuffer(), signal, timeout, secret);
+    return new Uint8Array(buf);
+  }
+
+  private async performFetch(
+    stage: TtsStage,
+    url: string,
+    init: RequestInit,
+    secret: string,
+  ): Promise<{ response: Response; timeout: ComposedTimeoutSignal }> {
+    const parentSignal = init.signal ?? undefined;
+    const timeout = composeTimeoutSignal(TTS_REQUEST_TIMEOUT_MS, parentSignal);
     try {
-      return await this.fetchImpl(url, init);
+      const response = await this.fetchImpl(url, { ...init, signal: timeout.signal });
+      return { response, timeout };
     } catch (error) {
-      if (isAbortError(error, init.signal ?? undefined)) {
+      timeout.cleanup();
+      if (timeout.timedOut()) {
+        throw new CascadedStageError(stage, `TTS request timed out after ${TTS_REQUEST_TIMEOUT_MS}ms`, {
+          code: "ETIMEDOUT",
+          cause: error,
+        });
+      }
+      if (isAbortError(error, parentSignal)) {
         throw new CascadedStageError(stage, "TTS request aborted", { code: "ERR_TTS_ABORTED", cause: error });
       }
       const errObj = error as { code?: unknown } | undefined;

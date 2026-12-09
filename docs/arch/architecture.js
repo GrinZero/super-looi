@@ -3,7 +3,7 @@ globalThis.LOOI_ARCH = {
   width: 1040,
   height: 800,
   views: [
-    { id: "all", label: "架构总览", description: "手机本地运行 Agent，直接连接模型、语音（Realtime / 级联）、具身底座与家居服务。", nodes: [] },
+    { id: "all", label: "架构总览", description: "双 QuickJS VM 物理隔离架构：UI Engine VM #1 专注横屏 60fps SolidJS 渲染与薄 RPC 投影，独立 OS 线程 Runtime VM #2 独占运行 MobileRuntime、VoiceRuntime、Pi Agent、插件后台与 SQLite WAL（100ms 写后批量落盘）。", nodes: [] },
     { id: "agent", label: "任务执行", description: "Pi AgentSession 按主 / 子 / 小三层文本角色槽位调度推理：主模型常驻核心与具身工具（可选插件 taskTools 默认以 exposure: \"deferred\" 配合 namespace 由官方 tool_search 按需单调追加激活，保护 Prompt Cache），delegate_subtask 通过子模型执行隔离上下文的子任务，小模型承担 session_before_compact 压缩与后台预检/记忆整理；仅遵循显式回退并按层统计真实 Token 用量。", nodes: ["app", "store", "runtime", "agent", "models", "compat", "native", "contracts", "body"] },
     { id: "voice", label: "语音唤醒", description: "Rust 本地 KWS 待机；VoiceRuntime 通过 VoiceSession 接缝调度 Realtime（LiveVoiceSession）与级联（CascadedVoiceSession：端侧 Silero VAD v6.2 + Smart-Turn v3.2 神经门控、SenseVoiceSmall / 云端 ASR + 可选 Zipformer 流式字幕、LlmModelManager + pi-ai 对话、MiMo / OpenAI / 自定义 / 系统 TTS）并共享 VoiceTools；后台 LLM 在 15 分钟活跃窗口内复用上下文，待交付结果跨连接保留。", nodes: ["app", "store", "runtime", "agent", "models", "voice", "audio", "doubao", "native", "body"] },
     { id: "telemetry", label: "可观测性", description: "Voice Socket、Agent Loop 与模型请求共用 observation；开始和结束写入本机 SQLite，同一 trace/span ID 可导出至 Langfuse，任务页展示真实输入、工具回执与跨连接语音交付。", nodes: ["voice", "store", "runtime", "agent", "doubao"] },
@@ -82,6 +82,10 @@ globalThis.LOOI_ARCH = {
         { path: "apps/nsh/runtime/body.ts", entry: "export class BodyRuntime" },
         { path: "packages/looi-runtime/src/agent/memory/task-store.ts", entry: "export class AgentTaskStore" },
         { path: "packages/looi-runtime/src/storage/sqlite.ts", entry: "export class SqliteRuntimeStore" },
+        { path: "packages/looi-runtime/src/storage/write-behind.ts", entry: "export class SqliteWriteBehindBuffer" },
+        { path: "apps/nsh/runtime/worker/server.ts", entry: "export class WorkerRuntimeServer", anchors: [{ label: "独立 VM #2 服务端", match: "export class WorkerRuntimeServer" }, { label: "初始化与组装", match: "async initialize()" }] },
+        { path: "apps/nsh/runtime/worker/rpc-handlers.ts", entry: "export async function dispatchWorkerRpc" },
+        { path: "apps/nsh/runtime/rpc/protocol.ts", entry: "export interface RuntimeHydrationPayload" },
         { path: "packages/looi-runtime/src/telemetry/langfuse.ts", entry: "export function createLangfuseTracer", anchors: [{ label: "本地记录与 OTLP 导出", match: "export function createLangfuseTracer(" }, { label: "关闭刷新", match: "async shutdown()" }] },
         { path: "packages/looi-eval/src/runner.ts", entry: "export async function runEvalSession" },
         { path: "packages/looi-eval/src/distill.ts", entry: "export function distillTraceBundle" },
@@ -93,7 +97,7 @@ globalThis.LOOI_ARCH = {
       description: "createAgentSession 创建官方会话，负责模型与工具轮次、JSONL 记录、活动分支投影、自动压缩、重试及 steer/follow-up 队列。DefaultResourceLoader 按 Pi 约定加载规则、Skills、提示模板、设置和扩展，官方 MCP、tool_search 与 codemode 工厂提供生态入口。App 适配层连接凭据、原生对话、任务预算、审批和 observation；SQLite 保存任务及执行回执，Pi JSONL 保存会话与压缩检查点。",
       files: [
         { path: "packages/looi-runtime/src/agent/core/pi-executor.ts", entry: "export class PiAgentExecutor", anchors: [{ label: "执行器入口", match: "export class PiAgentExecutor" }, { label: "任务准入", match: "run(prompt: string" }] },
-        { path: "packages/looi-runtime/src/agent/core/pi-task-runner.ts", entry: "export class PiTaskRunner", anchors: [{ label: "单任务运行器", match: "export class PiTaskRunner" }, { label: "会话恢复", match: "SessionManager.findById(" }, { label: "官方执行入口", match: "await session.prompt(" }, { label: "扩展生命周期", match: "session.bindExtensions(" }, { label: "优雅停止", match: "cancel(): Promise<AgentStopResult>" }] },
+        { path: "packages/looi-runtime/src/agent/core/pi-task-runner.ts", entry: "export class PiTaskRunner", anchors: [{ label: "单任务运行器", match: "export class PiTaskRunner" }, { label: "会话恢复", match: "SessionManager.findById(" }, { label: "官方执行入口", match: "await session.prompt(" }, { label: "扩展生命周期", match: "session.bindExtensions(" }, { label: "优雅停止", match: "cancel(reason?: string): Promise<AgentStopResult>" }] },
         { path: "packages/looi-runtime/src/agent/core/pi-session.ts", entry: "export async function createPiSession", anchors: [{ label: "标准资源", match: "new DefaultResourceLoader(" }, { label: "官方会话", match: "await createAgentSession(" }, { label: "MCP 扩展", match: "createMcpExtension(" }] },
         { path: "packages/looi-runtime/src/agent/core/pi-extension-ui.ts", entry: "export function createPiExtensionUi" },
         { path: "packages/looi-runtime/src/agent/core/model-resolver.ts", entry: "export function resolvePiModelAndStream" },
@@ -131,10 +135,12 @@ globalThis.LOOI_ARCH = {
       ],
     },
     {
-      id: "store", x: 28, y: 274, title: "响应式应用状态", symbol: "sliders", category: "TypeScript · 状态编排", detail: "signal / 生命周期 / 运行时接线", path: "apps/nsh/store.ts",
-      description: "createAppStore 把原生宿主、MobileRuntime、VoiceRuntime、VoiceTaskCoordinator 和界面接在一起。前台恢复本地唤醒，后台与米家登录时停麦；执行占用与前台任务呈现分开，语音委派不改写首页进度与文字回复。",
+      id: "store", x: 28, y: 274, title: "响应式应用状态", symbol: "sliders", category: "TypeScript · 状态编排", detail: "signal / 双 VM RPC 客户端 / 投影", path: "apps/nsh/store.ts",
+      description: "createAppStore 运行在 UI Engine VM #1 中，仅加载 ~24 KB 轻量共享工具包（looi-ui-shared.js），通过 LooiRuntimeHost + RuntimeClient 与独立 OS 线程中的 Runtime VM #2 进行异步 RPC 与 16ms 帧合并增量投影。按三层生命周期解耦：UI 视图重建或切后台仅 detach UI 订阅并收敛第一层前台 I/O，保留 Runtime VM #2 单例中的 VoiceTaskCoordinator 与 Task Agent 持续运行，重连即刻无损重水合。",
       files: [
-        { path: "apps/nsh/store.ts", entry: "export function createAppStore", anchors: [{ label: "状态入口", match: "export function createAppStore" }, { label: "原生接线", match: "const opened = await openRuntime" }, { label: "唤醒恢复", match: "void voice.enterStandby()" }, { label: "语音协同任务", match: "voiceTaskCoordinator = new VoiceTaskCoordinator(" }] },
+        { path: "apps/nsh/store.ts", entry: "export function createAppStore", anchors: [{ label: "状态入口", match: "export function createAppStore" }, { label: "双 VM 客户端连接", match: "connectRuntimeClient(" }, { label: "唤醒恢复", match: "void voice.enterStandby()" }] },
+        { path: "apps/nsh/runtime/client/runtime-client.ts", entry: "export async function connectRuntimeClient" },
+        { path: "apps/nsh/runtime/client/remote-runtime-adapter.ts", entry: "export function createRemoteRuntimeBridge" },
       ],
     },
     {
@@ -274,10 +280,15 @@ globalThis.LOOI_ARCH = {
       ],
     },
     {
-      id: "native", x: 28, y: 676, compact: true, title: "NSH 原生宿主", symbol: "chip", category: "Rust · 原生模块注册", detail: "src/lib.rs", path: "apps/nsh/src/lib.rs",
-      description: "原生模块注册入口 super-looi/native。向 TSX 暴露 NodeCompat、CredentialVault、VoiceAudio、MiotLoginBrowser、LooiBle、本机前／后置摄像头 DeviceCameraHost、局域网／热点 HTTP 房间服务 LanRoomHost 以及 AppUpdateHost（应用真实版本读取、Android UpdateApkProvider / REQUEST_INSTALL_PACKAGES 安装器桥接与 iOS 系统边界），供 store 完成接线。",
+      id: "native", x: 28, y: 676, compact: true, title: "NSH 原生宿主", symbol: "chip", category: "Rust · 原生模块注册", detail: "src/lib.rs / LooiRuntimeHost", path: "apps/nsh/src/lib.rs",
+      description: "原生模块注册入口 super-looi/native。核心新增进程级单例 LooiRuntimeHost（独立 8 MiB OS 线程承载 Runtime VM #2、reqwest 流式 HTTP/SSE、tokio-tungstenite WebSocket、nsh_package 双入口 runtime.mjs 原生验签加载及 16ms 零轮询增量推送），并向 VM #2 直挂全部 10 项硬件/凭据/调度/音视频原生服务；向 UI VM #1 保留 OAuthSafariBrowser / MiotLoginBrowser 等 UI 模态视图。",
       files: [
         { path: "apps/nsh/src/lib.rs", entry: 'fn native(' },
+        { path: "apps/nsh/src/runtime_host/mod.rs", entry: "pub struct LooiRuntimeHost", anchors: [{ label: "双 VM 宿主入口", match: "pub struct LooiRuntimeHost" }, { label: "进程单例协调器", match: "struct RuntimeCoordinator" }] },
+        { path: "apps/nsh/src/runtime_host/worker.rs", entry: "pub(crate) fn spawn_worker" },
+        { path: "apps/nsh/src/runtime_host/timers.rs", entry: "pub(crate) struct VmTimers" },
+        { path: "apps/nsh/src/runtime_host/net.rs", entry: "pub(crate) fn install(" },
+        { path: "apps/nsh/src/runtime_host/plugin_loader.rs", entry: "pub(crate) fn install(" },
         { path: "apps/nsh/src/app_update/mod.rs", entry: "pub struct AppUpdateHost" },
         { path: "apps/nsh/src/device_camera/mod.rs", entry: "pub struct DeviceCameraHost" },
         { path: "apps/nsh/src/lan_room.rs", entry: "pub struct LanRoomHost" },

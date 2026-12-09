@@ -21,6 +21,7 @@ mod lan_room;
 mod linux_shell;
 mod login_browser;
 mod oauth_safari;
+mod runtime_host;
 mod schedule_native;
 use app_update::AppUpdateHost;
 use audio::VoiceAudio;
@@ -68,7 +69,8 @@ fn native(registry: &mut Registry) {
         .class::<lan_room::LanRoomHost>()
         .class::<ScheduleHost>()
         .class::<CalendarHost>()
-        .class::<AppUpdateHost>();
+        .class::<AppUpdateHost>()
+        .class::<runtime_host::LooiRuntimeHost>();
 }
 
 #[cfg(target_os = "ios")]

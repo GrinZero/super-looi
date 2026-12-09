@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.3.1] - 2026-12-09
+
+- 适配双 VM 隔离运行时（Host API v9），采用双入口签名插件包格式（`runtime.mjs` 与 `ui.mjs` 分离加载）。
+
 ## [1.3.0] - 2026-12-09
 
 - 新增桌面空间导演（Spatial Director）与座位图编辑面板（`SeatMapPanel`）：支持结合 `vision-person-tracker` 360° 桌面环视扫描认座、手动调整座位方位，并新增「桌中转向（Center Pivot）」「进击停靠（Approach）」「纯眼神（Gaze Only）」三种具身主持动作模式。

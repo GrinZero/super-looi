@@ -69,6 +69,7 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
     }
     this.turnActivity = "user_speaking";
     this.pauseTurnTimers();
+    this.startUserSpeakingWatchdog();
     // MOSS is full duplex; only its explicit interruption events stop playback.
     if (
       !isMoss &&
@@ -80,6 +81,9 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
     this.userTranscript = normalized.text.slice(-1024);
     this.currentUtteranceTranscript = normalized.text.trim().slice(-1024);
     this.publish({ userTranscript: this.userTranscript });
+    if (this.turnActivity === "user_speaking") {
+      this.startUserSpeakingWatchdog();
+    }
   } else if (normalized.kind === "user_speech_stopped") {
     if (normalized.itemId && !normalized.transcriptionFinal && !this.transcriptReceivers.has(normalized.itemId)) {
       this.transcriptReceivers.set(normalized.itemId, this.utteranceReceiver);
@@ -196,10 +200,13 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
     if (this.phase === "speaking") {
       // Guarantees `tick()` drains back to `listening` even if `audio_done` was omitted.
       this.outputStreamDone = true;
+      this.speakingDrainStartedAt ||= Date.now();
     } else {
       this.responseId = "";
       this.turnId = "";
-      if (this.activeSpokenNotice && !this.dispatchingNotice) {
+      if (this.dispatchingNotice && this.activeSpokenNotice) {
+        this.noticeResponseFinishedDuringDispatch = true;
+      } else if (this.activeSpokenNotice) {
         const completedNotice = this.activeSpokenNotice;
         this.activeSpokenNotice = undefined;
         this.resolveSpokenNotice(completedNotice, { completed: true });
@@ -226,6 +233,9 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       this.turnActivity = "awaiting_reply";
     }
     this.pauseTurnTimers();
+    if (normalized.calls.length === 0) {
+      this.startAwaitingTimer();
+    }
   } else if (normalized.kind === "error") {
     return true; // SDK forwards the provider's original failure to the App.
   }
@@ -269,6 +279,8 @@ export function publishHistory(this: SessionRuntime, history: RealtimeItem[]): v
 export function enterSpeaking(this: SessionRuntime, responseId: string): void {
   this.pauseTurnTimers();
   this.outputStreamDone = false;
+  this.speakingLastActivityAt = Date.now();
+  this.speakingDrainStartedAt = 0;
   this.audioStartedResponseId = responseId;
   this.phase = "speaking";
   this.publish({ phase: "speaking", error: "" });

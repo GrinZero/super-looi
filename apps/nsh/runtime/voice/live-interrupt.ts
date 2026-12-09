@@ -18,6 +18,17 @@ export function applyMute(this: SessionRuntime, value: boolean): void {
   if (this.phase !== "listening" && this.phase !== "speaking") {
     return;
   }
+  if (
+    value &&
+    this.phase === "listening" &&
+    this.turnActivity === "user_speaking" &&
+    this.toolsRunning === 0 &&
+    !this.dispatchingNotice &&
+    !this.discardOutput
+  ) {
+    this.silenceSince = Date.now();
+    this.resumeWaiting();
+  }
   const frame = this.options.protocol.encodeMute(value);
   if (frame) {
     void this.send(frame).catch((error) => {
@@ -119,6 +130,8 @@ export function applyInterrupt(
   this.audioPipeline.clearOutput(this.options.audio);
   this.options.onAudioLevel?.(0);
   this.outputStreamDone = false;
+  this.speakingLastActivityAt = 0;
+  this.speakingDrainStartedAt = 0;
   if (this.options.protocol.providerId === "moss") {
     this.responseInProgress = false;
     this.serverResponseDone = false;
@@ -143,6 +156,14 @@ export function applyInterrupt(
           : "The voice provider did not acknowledge the interruption before the deadline",
       });
     }, CANCEL_ACK_DEADLINE_MS);
+  } else if (
+    !options?.cancelNotice &&
+    this.toolsRunning === 0 &&
+    !this.dispatchingNotice &&
+    this.turnActivity !== "user_speaking"
+  ) {
+    this.silenceSince = Date.now();
+    this.resumeWaiting();
   }
 
   for (const frame of frames) {

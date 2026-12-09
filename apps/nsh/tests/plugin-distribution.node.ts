@@ -84,7 +84,7 @@ test("discovers a new release, keeps the compatible version offline and retains 
   assert.equal(digest, archiveSha);
   assert.equal(readFileSync(join(root, digest + ".nshpkg"), "utf8"), archive);
   const importModule = t.mock.fn(async (name: string) => {
-    assert.equal(name, `looi-plugin-${manifest.id}-${digest}.js`);
+    assert.equal(name, `looi-plugin-runtime-${manifest.id}-${digest}.js`);
     return { createRuntime: () => ({ manifest }), createUi: () => ({ pluginId: manifest.id }) };
   });
   Object.defineProperty(globalThis, "__nsh_import", { configurable: true, value: importModule });

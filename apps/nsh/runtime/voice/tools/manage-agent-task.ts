@@ -71,7 +71,7 @@ export function createManageAgentTask(
               message: "当前没有运行中或最近记录的后台任务。",
             };
       } else if (action === "cancel") {
-        output = await context.taskBridge.cancel(taskId);
+        output = await context.taskBridge.cancel(taskId, "Cancelled by voice assistant tool");
       } else {
         if (typeof args.message !== "string" || !args.message.trim())
           throw new Error("补充任务要求需要非空 message。");

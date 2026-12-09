@@ -88,6 +88,8 @@ export interface ScheduleRuntimeOptions {
   assertUiAction: UiActionGuard;
   isClosed: () => boolean;
   redactSecrets: (text: string) => string;
+  /** Optional probe for active non-schedule Layer 3 Task Agent runs that require background keep-alive. */
+  hasExternalRunningTask?: () => boolean;
 }
 
 /**
@@ -135,6 +137,9 @@ export class ScheduleRuntime {
       onActivity: (event) => {
         this.emitActivity(event);
       },
+      ...(options.hasExternalRunningTask
+        ? { hasExternalRunningTask: options.hasExternalRunningTask }
+        : {}),
     });
     this.postTurnObserver = new PostTurnScheduleObserver({
       engine: this.engine,
@@ -256,6 +261,11 @@ export class ScheduleRuntime {
     this.foregroundActive = active;
     this.attachedHost?.setForeground(active);
     await this.engine.setForegroundActive(active);
+  }
+
+  async syncKeepAlive(): Promise<void> {
+    if (this.isClosed()) return;
+    await this.engine.syncKeepAlive();
   }
 
   async handleNativeEvents(

@@ -19,6 +19,10 @@ import type {
   RealtimeProtocolAdapter,
 } from "./protocol.js";
 import type { VoiceSocket } from "./types.js";
+import { createTimeoutError, raceWithTimeout } from "./timeout.js";
+
+const SOCKET_WRITE_TIMEOUT_MS = 10_000;
+const GRACEFUL_CLOSE_TIMEOUT_MS = 3_000;
 
 interface NativeTransportOptions {
   protocol: RealtimeProtocolAdapter;
@@ -212,7 +216,15 @@ export class NativeRealtimeTransport
     const pending = this.writeQueue.then(async () => {
       if (this.closed && this.closeMode === "immediate")
         throw new Error("@looi:runtimeVoiceConnectionClosed");
-      await socket.write(raw);
+      await raceWithTimeout(
+        socket.write(raw),
+        SOCKET_WRITE_TIMEOUT_MS,
+        () =>
+          createTimeoutError(
+            "websocket.write",
+            `Voice WebSocket write timed out after ${SOCKET_WRITE_TIMEOUT_MS}ms`,
+          ),
+      );
     });
     this.writeQueue = pending.catch((error) => {
       this.writeFailure ??= error;
@@ -354,11 +366,31 @@ export class NativeRealtimeTransport
       let stage = "websocket.write";
       try {
         if (mode === "graceful") {
-          if (hasPendingWrites) await pending;
+          if (hasPendingWrites) {
+            await raceWithTimeout(
+              pending,
+              GRACEFUL_CLOSE_TIMEOUT_MS,
+              () =>
+                createTimeoutError(
+                  "websocket.write",
+                  `Voice graceful write drain timed out after ${GRACEFUL_CLOSE_TIMEOUT_MS}ms`,
+                ),
+            );
+          }
           if (this.writeFailure !== undefined) throw this.writeFailure;
           stage = "session.close";
           const frame = this.options.protocol.encodeSessionClose();
-          if (frame) await socket.write(JSON.stringify(frame));
+          if (frame) {
+            await raceWithTimeout(
+              socket.write(JSON.stringify(frame)),
+              GRACEFUL_CLOSE_TIMEOUT_MS,
+              () =>
+                createTimeoutError(
+                  "session.close",
+                  `Voice session close frame timed out after ${GRACEFUL_CLOSE_TIMEOUT_MS}ms`,
+                ),
+            );
+          }
         }
         socket.finalizeSession?.(mode === "graceful" ? "end_session" : "stop");
       } catch (error) {
@@ -441,13 +473,26 @@ export class NativeRealtimeTransport
           }
         }
         if (
-          (normalized.kind === "response_done" ||
-            normalized.kind === "response_cancelled") &&
-          (!this.activeResponse ||
-            this.activeResponse === normalized.responseId)
+          normalized.kind === "response_done" ||
+          normalized.kind === "response_cancelled"
         ) {
-          this.activeResponse = "";
-          this.createPending = false;
+          if (normalized.responseId) {
+            this.openToolBatches.delete(normalized.responseId);
+            if (normalized.kind === "response_cancelled") {
+              for (const [callId, pendingResponseId] of this.waitingToolResponses) {
+                if (pendingResponseId === normalized.responseId) {
+                  this.waitingToolResponses.delete(callId);
+                }
+              }
+            }
+          }
+          if (
+            !this.activeResponse ||
+            this.activeResponse === normalized.responseId
+          ) {
+            this.activeResponse = "";
+            this.createPending = false;
+          }
         }
         if (normalized.kind === "response_cancelled") {
           this.finishAssistant(

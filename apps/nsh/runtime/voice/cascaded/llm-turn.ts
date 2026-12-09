@@ -12,6 +12,10 @@ import type { CascadedLlmOverride } from "../credentials.js";
 import { voiceInstructions } from "../prompts.js";
 import type { VoiceToolDefinition } from "../tools/definitions.js";
 import { CascadedStageError, isAbortError } from "./asr.js";
+import { composeTimeoutSignal } from "../timeout.js";
+
+const LLM_AUTH_TIMEOUT_MS = 15_000;
+const LLM_STREAM_IDLE_TIMEOUT_MS = 30_000;
 
 export type ModelsRegistry = ReturnType<typeof createLooiModelsRegistry>;
 type PiModel = Parameters<ModelsRegistry["streamSimple"]>[0];
@@ -517,14 +521,23 @@ export async function runCascadedLlmTurn(
 
   if (options.signal.aborted) throw abortedLlmError();
 
+  const authTimeout = composeTimeoutSignal(LLM_AUTH_TIMEOUT_MS, options.signal);
   try {
-    const auth = await registry.getAuth(model, { signal: options.signal });
+    const auth = await registry.getAuth(model, { signal: authTimeout.signal });
     if (!auth) {
       throw new CascadedStageError("llm.stream", `Credentials for LLM provider "${model.provider}" are not configured`, { code: "ERR_LLM_AUTH_UNCONFIGURED" });
     }
   } catch (error) {
+    if (authTimeout.timedOut()) {
+      throw new CascadedStageError("llm.stream", `LLM auth timed out after ${LLM_AUTH_TIMEOUT_MS}ms`, {
+        code: "ETIMEDOUT",
+        cause: error,
+      });
+    }
     if (isAbortError(error, options.signal)) throw abortedLlmError(error);
     throw extractStreamError(error, undefined, redact);
+  } finally {
+    authTimeout.cleanup();
   }
 
   const { toolByName, piTools } = resolveToolMappings(options.tools ?? []);
@@ -548,8 +561,41 @@ export async function runCascadedLlmTurn(
       messages,
       ...(piTools.length > 0 ? { tools: piTools } : {}),
     };
+    const roundController = new AbortController();
+    let streamTimedOut = false;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearStreamIdleTimer = () => {
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
+      }
+    };
+    const onParentAbort = () => {
+      clearStreamIdleTimer();
+      if (!roundController.signal.aborted) {
+        roundController.abort(options.signal.reason);
+      }
+    };
+    options.signal.addEventListener("abort", onParentAbort, { once: true });
+    const armStreamIdleTimer = () => {
+      clearStreamIdleTimer();
+      if (roundController.signal.aborted) return;
+      idleTimer = setTimeout(() => {
+        idleTimer = undefined;
+        if (roundController.signal.aborted) return;
+        streamTimedOut = true;
+        roundController.abort(
+          new CascadedStageError(
+            "llm.stream",
+            `LLM stream produced no events for ${LLM_STREAM_IDLE_TIMEOUT_MS}ms`,
+            { code: "ETIMEDOUT" },
+          ),
+        );
+      }, LLM_STREAM_IDLE_TIMEOUT_MS);
+    };
+
     const streamOptions: PiSimpleStreamOptions = {
-      signal: options.signal,
+      signal: roundController.signal,
       ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
       ...(reasoning !== undefined ? { reasoning } : {}),
     };
@@ -565,13 +611,39 @@ export async function runCascadedLlmTurn(
     });
 
     try {
+      armStreamIdleTimer();
+      let rejectRoundAbort: ((err: Error) => void) | undefined;
+      const onRoundAbort = () => {
+        rejectRoundAbort?.(
+          streamTimedOut
+            ? new CascadedStageError(
+                "llm.stream",
+                `LLM stream produced no events for ${LLM_STREAM_IDLE_TIMEOUT_MS}ms`,
+                { code: "ETIMEDOUT" },
+              )
+            : abortedLlmError(),
+        );
+      };
+      const roundAbortPromise = new Promise<never>((_, reject) => {
+        rejectRoundAbort = reject;
+        if (roundController.signal.aborted) onRoundAbort();
+        else roundController.signal.addEventListener("abort", onRoundAbort, { once: true });
+      });
+      roundAbortPromise.catch(() => {});
       const eventStream = registry.streamSimple(model, context, {
         ...streamOptions,
         onResponse: (resp) => {
           if (typeof resp?.status === "number") lastHttpStatus = resp.status;
         },
       });
-      for await (const event of eventStream) {
+      const iterator = eventStream[Symbol.asyncIterator]();
+      while (true) {
+        const nextPromise = iterator.next();
+        nextPromise.catch(() => {});
+        const step = await Promise.race([nextPromise, roundAbortPromise]);
+        if (step.done) break;
+        armStreamIdleTimer();
+        const event = step.value;
         if (options.signal.aborted) throw abortedLlmError();
         if (!firstDeltaMs && (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta")) {
           firstDeltaMs = Date.now();
@@ -586,13 +658,28 @@ export async function runCascadedLlmTurn(
         }
       }
       if (!finalMessage && !streamErrorMessage) {
-        finalMessage = await eventStream.result();
+        armStreamIdleTimer();
+        const resultPromise = eventStream.result();
+        resultPromise.catch(() => {});
+        finalMessage = await Promise.race([resultPromise, roundAbortPromise]);
       }
     } catch (error) {
+      if (streamTimedOut) {
+        const failure = new CascadedStageError(
+          "llm.stream",
+          `LLM stream produced no events for ${LLM_STREAM_IDLE_TIMEOUT_MS}ms`,
+          { code: "ETIMEDOUT", cause: error },
+        );
+        llmSpan?.end({ "langfuse.observation.metadata.stopReason": "error", "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": failure.message });
+        throw failure;
+      }
       const aborted = isAbortError(error, options.signal);
       const failure = aborted ? abortedLlmError(error) : wrapStreamFailure(error, streamErrorMessage, lastHttpStatus, redact);
       llmSpan?.end({ "langfuse.observation.metadata.stopReason": aborted ? "aborted" : "error", ...(aborted ? { "langfuse.observation.metadata.cancelled": true } : {}), "langfuse.observation.level": "ERROR", "langfuse.observation.status_message": failure.message });
       throw failure;
+    } finally {
+      clearStreamIdleTimer();
+      options.signal.removeEventListener("abort", onParentAbort);
     }
 
     if (streamErrorMessage || finalMessage?.stopReason === "error") {

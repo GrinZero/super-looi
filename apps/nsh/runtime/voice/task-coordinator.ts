@@ -50,7 +50,7 @@ export interface VoiceTaskCoordinatorOptions {
     hooks: VoiceTaskRunHooks,
     traceContext?: TraceContext,
   ) => Promise<{ answer: string; taskId?: string }>;
-  cancelRunningTask: (taskId?: string) => Promise<boolean>;
+  cancelRunningTask: (taskId?: string, reason?: string) => Promise<boolean>;
   sendRunningTaskMessage?: (
     taskId: string,
     message: string,
@@ -73,6 +73,7 @@ interface ManagedTaskRecord {
   pendingStartCancelled?: boolean;
   runEntered?: boolean;
   cancelRequested?: boolean;
+  cancelReason?: string;
   hostCancelDispatched?: boolean;
   answer?: string;
   error?: string;
@@ -258,6 +259,11 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     });
   }
 
+  /** Call when an external foreground task finishes so stranded queued voice tasks can start. */
+  notifyExternalIdle(): void {
+    this.promoteNextQueued();
+  }
+
   private promoteNextQueued(): void {
     while (this.activeTasks.size < this.maxConcurrent && this.queuedTasks.length > 0) {
       if (this.options.isExternalBusy?.()) return;
@@ -292,7 +298,9 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
               record.runtimeTaskId = event.taskId;
               if (record.cancelRequested && !record.hostCancelDispatched) {
                 record.hostCancelDispatched = true;
-                void this.options.cancelRunningTask(event.taskId).catch(() => {});
+                void this.options
+                  .cancelRunningTask(event.taskId, record.cancelReason)
+                  .catch(() => {});
               }
             }
             if (this.isCancelled(record)) return;
@@ -409,22 +417,25 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     return { status, taskId: this.publicId(record) };
   }
 
-  private async cancelActiveRecord(record: ManagedTaskRecord): Promise<boolean> {
+  private async cancelActiveRecord(record: ManagedTaskRecord, reason?: string): Promise<boolean> {
     if (!record.runEntered) {
       // Task is still waiting on pendingStartTimer; cancel locally without touching host or sibling tasks.
       this.applyConfirmedCancel(record);
       return true;
     }
-    if (!record.runtimeTaskId && this.maxConcurrent > 1) {
-      // Never escalate an unknown runtimeTaskId to a global foreground kill when parallel tasks are enabled.
+    if (!record.runtimeTaskId) {
       record.cancelRequested = true;
-      this.applyConfirmedCancel(record);
-      return true;
+      record.cancelReason = reason;
+      if (this.maxConcurrent > 1) {
+        // Never escalate an unknown runtimeTaskId to a global foreground kill when parallel tasks are enabled.
+        this.applyConfirmedCancel(record);
+        return true;
+      }
     }
     if (!record.cancelPromise) {
       record.hostCancelDispatched = true;
       record.cancelPromise = this.options
-        .cancelRunningTask(record.runtimeTaskId)
+        .cancelRunningTask(record.runtimeTaskId, reason)
         .catch(() => false)
         .then((confirmed) => {
           record.cancelPromise = undefined;
@@ -437,7 +448,7 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     return await record.cancelPromise;
   }
 
-  async cancel(taskId?: string): Promise<{ cancelled: boolean; taskId?: string }> {
+  async cancel(taskId?: string, reason?: string): Promise<{ cancelled: boolean; taskId?: string }> {
     const target = taskId?.trim();
     if (target) {
       const queuedIdx = this.queuedTasks.findIndex(
@@ -456,7 +467,7 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
           (active.localId === target || active.runtimeTaskId === target) &&
           (active.state === "running" || active.state === "waiting_user")
         ) {
-          const confirmed = await this.cancelActiveRecord(active);
+          const confirmed = await this.cancelActiveRecord(active, reason);
           return { cancelled: confirmed, taskId: this.publicId(active) };
         }
       }
@@ -477,12 +488,12 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
       }
       return { cancelled: false };
     }
-    const confirmed = await this.cancelActiveRecord(active);
+    const confirmed = await this.cancelActiveRecord(active, reason);
     return { cancelled: confirmed, taskId: this.publicId(active) };
   }
 
-  /** Cancels both queued tasks and all actively running parallel tasks (used on global stop / background). */
-  async cancelAll(): Promise<{ cancelled: boolean; taskId?: string }> {
+  /** Cancels both queued tasks and all actively running parallel tasks (used on explicit global stop). */
+  async cancelAll(reason?: string): Promise<{ cancelled: boolean; taskId?: string }> {
     let cancelledAny = false;
     for (const queued of this.queuedTasks.splice(0)) {
       queued.state = "cancelled";
@@ -492,7 +503,9 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     const running = [...this.activeTasks.values()].filter(
       (entry) => entry.state === "running" || entry.state === "waiting_user",
     );
-    const results = await Promise.all(running.map((entry) => this.cancelActiveRecord(entry)));
+    const results = await Promise.all(
+      running.map((entry) => this.cancelActiveRecord(entry, reason)),
+    );
     const activeCancelled = results.some(Boolean);
     const lastId = running.length > 0 ? this.publicId(running[running.length - 1]!) : undefined;
     return {

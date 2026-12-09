@@ -318,9 +318,32 @@ export class ProactiveAnnouncer {
     entries: ReadonlyArray<Omit<CoalescedEntry, "resolve">>,
     overrideSpokenText?: string,
   ): Promise<ProactiveDecisionResult> {
+    const DELIVERY_WATCHDOG_MS = 90_000;
     return new Promise<ProactiveDecisionResult>((resolve) => {
       this.deliveryChain = this.deliveryChain
-        .then(async () => resolve(await this.performSpeechDelivery(entries, overrideSpokenText)))
+        .then(async () => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const work = this.performSpeechDelivery(entries, overrideSpokenText);
+          work.catch(() => {});
+          try {
+            const result = await Promise.race([
+              work,
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => {
+                  reject(
+                    Object.assign(
+                      new Error(`Proactive speech delivery timed out after ${DELIVERY_WATCHDOG_MS}ms`),
+                      { stage: "proactive.delivery", code: "ETIMEDOUT" },
+                    ),
+                  );
+                }, DELIVERY_WATCHDOG_MS);
+              }),
+            ]);
+            resolve(result);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
+        })
         .catch((error) => {
           const primary = entries[0]!;
           const nowMs = this.now();

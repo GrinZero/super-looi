@@ -161,9 +161,9 @@ public final class ScheduleKeepAliveService extends Service {
     }
 
     private Notification buildForegroundNotification(boolean hasRunningCheck) {
-        String title = hasRunningCheck ? "LOOI 正在执行定时检查" : "LOOI 定时调度待命中";
+        String title = hasRunningCheck ? "LOOI 正在后台执行任务" : "LOOI 定时调度待命中";
         String body = hasRunningCheck
-                ? "正在后台完成只读状态检查"
+                ? "任务完成后将自动释放后台保活"
                 : "短窗口定时任务即将触发";
         PendingIntent tapIntent = ScheduleBridge.buildTapPendingIntent(this, "", "looi.sched.keepalive", "", "", "keepalive");
         return ScheduleBridge.buildNotification(this, ScheduleBridge.CHANNEL_SILENT, title, body, true, tapIntent);

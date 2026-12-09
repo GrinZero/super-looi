@@ -20,7 +20,7 @@ import {
   type ScheduleRunRecord,
   type ScheduleSettings,
   type UpdateScheduleRuleInput,
-} from "./generated/looi-runtime.js";
+} from "./generated/looi-ui-shared.js";
 import {
   clearInteractionByKeyInQueue,
   clearInteractionsBySourceInQueue,

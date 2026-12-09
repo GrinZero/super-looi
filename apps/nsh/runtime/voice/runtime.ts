@@ -44,12 +44,15 @@ import {
   playStandbyDirectTts,
   resolveStandbyTtsRoute,
 } from "./standby-broadcast.js";
+import { createTimeoutError } from "./timeout.js";
 import type {
   VoiceAudioPort,
   VoiceProactiveNotice,
   VoiceRuntimeOptions,
   VoiceState,
 } from "./types.js";
+
+type VoiceAudioStatus = ReturnType<VoiceAudioPort["status"]>;
 
 export interface CascadedModelCardSnapshot extends ModelCardStatus {
   readonly progress?: ModelDownloadProgress;
@@ -71,6 +74,8 @@ const INTERRUPTED_BADGE_HOLD_MS = 3_000;
 const DEFAULT_BROADCAST_HOLD_MS = 20_000;
 const DEFAULT_PROACTIVE_FOLLOW_UP_MS = 8_000;
 const BROADCAST_CONNECT_DEADLINE_MS = 8_000;
+const START_WAKE_TIMEOUT_MS = 10_000;
+const STANDBY_RETRY_MS = 1_500;
 const DEFAULT_CASCADED_STAGE: CascadedStageState = {
   activity: "idle",
   ducking: false,
@@ -123,6 +128,12 @@ export class VoiceRuntime {
   private prewarmActive = false;
   private localAsrPrewarmPaused = false;
   private wakeDoaTimer?: ReturnType<typeof setTimeout>;
+  private bufferedWakeEvent?: {
+    readonly wakeWord: string;
+    readonly wakeSeq?: number;
+    readonly wakeDoa?: VoiceAudioStatus["wakeDoa"];
+    readonly wakeDoaSeq?: number;
+  };
   private closed = false;
 
   toolInventory() {
@@ -604,7 +615,7 @@ export class VoiceRuntime {
       return this.isBroadcastReady();
     }
     if (
-      this.options.audio.status().permission !== "granted" ||
+      this.readAudioStatus().permission !== "granted" ||
       !this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })
     ) {
       return false;
@@ -635,7 +646,7 @@ export class VoiceRuntime {
   /** Temporarily enables capture on a session opened for plugin broadcasts. */
   async listenUntil(deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean, pluginId?: string): Promise<void> {
     if (signal.aborted) return;
-    const permission = this.options.audio.status().permission;
+    const permission = this.readAudioStatus().permission;
     const reason = this.closed ? "voice_closed"
       : permission !== "granted" ? `microphone_permission_${permission}`
       : this.session?.sessionPurpose === "preview" ? "voice_preview_active"
@@ -650,9 +661,10 @@ export class VoiceRuntime {
     const active = this.session;
     if (active && !active.isDisposed) {
       let fail: ((cause: unknown) => void) | undefined;
+      let resolveFinished: (() => void) | undefined;
       const finished = onTranscript ? new Promise<void>((resolve, reject) => {
+        resolveFinished = resolve;
         fail = reject;
-        signal.addEventListener("abort", () => resolve(), { once: true });
       }) : undefined;
       const ownsMic = this.sessionOpenedForBroadcast;
       if (ownsMic) {
@@ -663,8 +675,16 @@ export class VoiceRuntime {
       const listening = { session: active, deadlineMs, onTranscript, fail };
       this.pluginListening = listening;
       if (ownsMic) active.mute(false);
-      if (!active.isMuted) active.holdIdleFor(deadlineMs - Date.now());
-      signal.addEventListener("abort", () => {
+      const remainingMs = Math.max(0, deadlineMs - Date.now());
+      if (!active.isMuted) active.holdIdleFor(remainingMs);
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      const cleanupListening = () => {
+        if (deadlineTimer !== undefined) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = undefined;
+        }
+        signal.removeEventListener("abort", cleanupListening);
+        resolveFinished?.();
         if (this.pluginListening !== listening) return;
         this.pluginListening = undefined;
         if (this.session !== active || active.isDisposed) return;
@@ -672,7 +692,15 @@ export class VoiceRuntime {
           active.mute(true);
           this.scheduleBroadcastStandby(active, 20_000);
         }
-      }, { once: true });
+      };
+      signal.addEventListener("abort", cleanupListening, { once: true });
+      if (Number.isFinite(deadlineMs)) {
+        deadlineTimer = setTimeout(cleanupListening, remainingMs);
+      }
+      if (signal.aborted) {
+        cleanupListening();
+        return;
+      }
       await Promise.all([opening, finished]);
       return;
     }
@@ -752,7 +780,7 @@ export class VoiceRuntime {
       if (!this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })) {
         return { completed: false, channel: "none", interruptedReason: "voice_provider_unconfigured" };
       }
-      if (this.options.audio.status().permission !== "granted") {
+      if (this.readAudioStatus().permission !== "granted") {
         return { completed: false, channel: "none", interruptedReason: "microphone_permission_required" };
       }
       if (this.session?.sessionPurpose === "preview") {
@@ -848,6 +876,7 @@ export class VoiceRuntime {
       this.abortStandbyTts();
       ++this.standbyGeneration;
       this.standbyPreparing = undefined;
+      this.bufferedWakeEvent = undefined;
       this.clearStandbyTimer();
       this.clearCueStopTimer();
       this.wakeAck.cancel("standby_proactive_tts");
@@ -863,28 +892,31 @@ export class VoiceRuntime {
         error: "",
       });
 
-      const outcome = await playStandbyDirectTts({
-        ctx: standbyCtx,
-        route: directRoute,
-        spokenText: text,
-        signal: controller.signal,
-        isOwner: () => this.standbyTtsAbort === controller,
-      });
-
-      const stillOwner = this.standbyTtsAbort === controller;
-      if (stillOwner) {
-        this.standbyTtsAbort = undefined;
-      }
-      if (stillOwner && !this.closed && !this.session) {
-        this.sessionOpenedForBroadcast = false;
-        this.options.audio.stop();
-        const canResumeWake =
-          this.state.wakeEnabled &&
-          this.options.canAutoStandby?.() !== false &&
-          this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() });
-        this.publish({ phase: "idle", muted: false });
-        if (canResumeWake) {
-          void this.enterStandby();
+      let outcome: Awaited<ReturnType<typeof playStandbyDirectTts>>;
+      try {
+        outcome = await playStandbyDirectTts({
+          ctx: standbyCtx,
+          route: directRoute,
+          spokenText: text,
+          signal: controller.signal,
+          isOwner: () => this.standbyTtsAbort === controller,
+        });
+      } finally {
+        const stillOwner = this.standbyTtsAbort === controller;
+        if (stillOwner) {
+          this.standbyTtsAbort = undefined;
+        }
+        if (stillOwner && !this.closed && !this.session) {
+          this.sessionOpenedForBroadcast = false;
+          this.options.audio.stop();
+          const canResumeWake =
+            this.state.wakeEnabled &&
+            this.options.canAutoStandby?.() !== false &&
+            this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() });
+          this.publish({ phase: "idle", muted: false });
+          if (canResumeWake) {
+            void this.enterStandby();
+          }
         }
       }
       return {
@@ -956,7 +988,7 @@ export class VoiceRuntime {
       if (!this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })) {
         return { completed: false, interruptedReason: "voice_provider_unconfigured" };
       }
-      if (this.options.audio.status().permission !== "granted") {
+      if (this.readAudioStatus().permission !== "granted") {
         return { completed: false, interruptedReason: "microphone_permission_required" };
       }
       if (this.session?.sessionPurpose === "preview") {
@@ -1113,13 +1145,14 @@ export class VoiceRuntime {
       this.state.phase === "standby" ||
       this.standbyPreparing !== undefined ||
       this.standbyTtsAbort !== undefined ||
-      this.state.phase === "speaking"
+      this.state.phase === "speaking" ||
+      (this.session !== undefined && !this.session.isDisposed)
     ) {
       return;
     }
     this.prewarmLocalAsrIfNeeded();
 
-    const initial = this.options.audio.status();
+    const initial = this.readAudioStatus();
     if (initial.errorCode === "AUDIOFOCUS_LOSS") {
       this.failWake("wake.focus", nativeAudioFailure(initial));
       return;
@@ -1169,18 +1202,46 @@ export class VoiceRuntime {
 
     const generation = ++this.standbyGeneration;
     this.standbyPreparing = generation;
+    let startWakeTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (this.cueStopTimer) {
         this.clearCueStopTimer();
         this.options.audio.stop();
       }
       const resumeFocus = initial.wakeFocus === "ready";
+      startWakeTimer = setTimeout(() => {
+        startWakeTimer = undefined;
+        if (!this.isStandbyGeneration(generation) || this.standbyPreparing !== generation) return;
+        ++this.standbyGeneration;
+        this.standbyPreparing = undefined;
+        this.failWake(
+          "wake.start",
+          createTimeoutError(
+            "wake.start",
+            `Voice wake engine did not start within ${START_WAKE_TIMEOUT_MS}ms`,
+          ),
+        );
+      }, START_WAKE_TIMEOUT_MS);
       const started = await this.options.audio.startWake(this.options.audio.beginWake(), resumeFocus);
+      if (startWakeTimer !== undefined) {
+        clearTimeout(startWakeTimer);
+        startWakeTimer = undefined;
+      }
       if (!this.isStandbyGeneration(generation)) return;
-      const status = this.options.audio.status();
+      const status = this.readAudioStatus();
       if (!started) {
-        if (status.wakeFocus) this.waitForAudioFocus(sessionError);
-        else if (resumeFocus) this.failWake("wake.focus", nativeAudioFailure(status));
+        if (status.wakeFocus) {
+          this.waitForAudioFocus(sessionError);
+        } else if (resumeFocus) {
+          this.failWake("wake.focus", nativeAudioFailure(status));
+        } else if (this.state.wakeEnabled) {
+          this.clearStandbyTimer();
+          this.standbyTimer = setTimeout(() => {
+            if (this.isStandbyGeneration(generation) && this.state.wakeEnabled) {
+              void this.enterStandby(sessionError);
+            }
+          }, STANDBY_RETRY_MS);
+        }
         return;
       }
       if (status.wakeFocus) {
@@ -1192,10 +1253,10 @@ export class VoiceRuntime {
         throw nativeAudioFailure(status);
       }
       if (this.wakeDoaTimer !== undefined) {
-      clearTimeout(this.wakeDoaTimer);
-      this.wakeDoaTimer = undefined;
-    }
-    this.clearStandbyTimer();
+        clearTimeout(this.wakeDoaTimer);
+        this.wakeDoaTimer = undefined;
+      }
+      this.clearStandbyTimer();
       this.standbyPreparing = undefined;
       this.publish({
         phase: "standby",
@@ -1218,6 +1279,10 @@ export class VoiceRuntime {
         : error;
       this.failWake("wake.start", cause);
     } finally {
+      if (startWakeTimer !== undefined) {
+        clearTimeout(startWakeTimer);
+        startWakeTimer = undefined;
+      }
       if (this.standbyPreparing === generation) this.standbyPreparing = undefined;
     }
   }
@@ -1234,6 +1299,9 @@ export class VoiceRuntime {
     if (!proactiveBroadcast) {
       this.sessionOpenedForBroadcast = false;
       if (!this.pluginListening?.onTranscript) this.pluginListening = undefined;
+      if (this.session?.sessionPurpose === "preview" && !this.session.isDisposed) {
+        this.stop(undefined, "", false, true);
+      }
       if (
         this.session &&
         this.session.sessionPurpose === "conversation" &&
@@ -1258,6 +1326,7 @@ export class VoiceRuntime {
     const fromStandby = this.state.phase === "standby";
 
     ++this.standbyGeneration;
+    this.bufferedWakeEvent = undefined;
     if (this.wakeDoaTimer !== undefined) {
       clearTimeout(this.wakeDoaTimer);
       this.wakeDoaTimer = undefined;
@@ -1467,6 +1536,7 @@ export class VoiceRuntime {
         : this.state.transcript;
     const initialLanguage = this.options.defaultLanguage?.() ?? "zh-CN";
     ++this.standbyGeneration;
+    this.bufferedWakeEvent = undefined;
     if (this.wakeDoaTimer !== undefined) {
       clearTimeout(this.wakeDoaTimer);
       this.wakeDoaTimer = undefined;
@@ -1580,7 +1650,7 @@ export class VoiceRuntime {
     ) {
       return;
     }
-    const audioRunning = this.options.audio.status().state === "running";
+    const audioRunning = this.readAudioStatus().state === "running";
     if (audioRunning && !this.cueStopTimer) {
       try {
         if (this.options.audio.playDockCue) {
@@ -1643,6 +1713,7 @@ export class VoiceRuntime {
 
   endSession(preserveError = "", standbyError = preserveError): void {
     ++this.standbyGeneration;
+    this.bufferedWakeEvent = undefined;
     if (this.wakeDoaTimer !== undefined) {
       clearTimeout(this.wakeDoaTimer);
       this.wakeDoaTimer = undefined;
@@ -1737,6 +1808,7 @@ export class VoiceRuntime {
   ): void {
     ++this.standbyGeneration;
     this.standbyPreparing = undefined;
+    this.bufferedWakeEvent = undefined;
     if (this.wakeDoaTimer !== undefined) {
       clearTimeout(this.wakeDoaTimer);
       this.wakeDoaTimer = undefined;
@@ -1826,6 +1898,19 @@ export class VoiceRuntime {
     this.pendingNotices.push(notice);
   }
 
+  private readAudioStatus(): VoiceAudioStatus {
+    const status = this.options.audio.status();
+    if (status.wakeWord && this.state.phase === "standby") {
+      this.bufferedWakeEvent = {
+        wakeWord: status.wakeWord,
+        wakeSeq: status.wakeSeq,
+        wakeDoa: status.wakeDoa,
+        wakeDoaSeq: status.wakeDoaSeq,
+      };
+    }
+    return status;
+  }
+
   private pollStandby(generation: number): void {
     if (!this.isStandbyGeneration(generation) || this.state.phase !== "standby") {
       return;
@@ -1840,15 +1925,23 @@ export class VoiceRuntime {
       if (status.wakeFocus) void this.enterStandby();
       return;
     }
-    if (status.wakeWord) {
+    const buffered = this.bufferedWakeEvent;
+    this.bufferedWakeEvent = undefined;
+    const wakeWord = status.wakeWord || buffered?.wakeWord;
+    if (wakeWord) {
       const detectedAtMs = Date.now();
-      const wakeWord = status.wakeWord;
-      const wakeSeq = status.wakeSeq ?? 0;
-      const initialDoa = status.wakeDoa ?? null;
-      const initialDoaSeq = status.wakeDoaSeq ?? (initialDoa ? wakeSeq : 0);
+      const wakeSeq = (status.wakeWord ? status.wakeSeq : buffered?.wakeSeq) ?? 0;
+      const initialDoa = (status.wakeWord ? status.wakeDoa : buffered?.wakeDoa) ?? null;
+      const initialDoaSeq =
+        (status.wakeWord ? status.wakeDoaSeq : buffered?.wakeDoaSeq) ??
+        (initialDoa ? wakeSeq : 0);
 
       // Start the voice conversation main chain immediately with zero blocking.
-      void this.start({ fromWakeWord: true }).catch(() => {});
+      void this.start({ fromWakeWord: true }).catch((error) => {
+        if (!this.closed && this.state.phase === "standby" && !this.session) {
+          this.failWake("wake.start", error);
+        }
+      });
 
       if (initialDoa || wakeSeq === 0 || this.state.wakeAutoTurnEnabled === false) {
         const matchedDoa =

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.1] - 2026-12-09
+
+- 适配双 VM 隔离运行时（Host API v9），采用双入口签名插件包格式（`runtime.mjs` 与 `ui.mjs` 分离加载）。
+
 ## [0.3.0] - 2026-12-09
 
 - 新增自动化配置与运行记录管理路由（`mobile.schedules.snapshot`、`runs.list`、`create`、`update`、`setEnabled`、`runNow`、`delete`、`sync`），支持在 Orca 插件及本地 Agent CLI 中查看、控制并原子向手机 `/workspace/schedules/` 写入声明式规则与预检脚本。

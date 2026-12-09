@@ -4,7 +4,7 @@ import { BackHandler } from "nsh/mobile";
 import { createAppStore } from "./store";
 import { listSelectableTierModels } from "./store-models";
 import { ActionButton, Panel, ResponsePanel, TextField } from "./ui/Controls";
-import { developmentHost } from "./generated/looi-runtime.js";
+import { developmentHost } from "./generated/looi-ui-shared.js";
 import { DeveloperToolsView } from "./ui/DeveloperToolsView";
 import { PluginPermissionPanel } from "./ui/PluginPermissionPanel";
 import { ManagementShell } from "./ui/ManagementShell";
@@ -114,7 +114,7 @@ function App() {
 
   const send = () => {
     const text = draft().trim();
-    if (!text || store.busy() || !store.ready()) return;
+    if (!text || store.foregroundBusy() || !store.ready()) return;
     draft.set("");
     compose.set(false);
     void store.send(text);
@@ -133,7 +133,7 @@ function App() {
         <MorphableStage
           active={inFace() && debugPage() === null}
           ready={store.ready()}
-          busy={store.busy()}
+          busy={store.foregroundBusy()}
           cutoutInsets={missingCutout()}
           faceState={store.face()}
           statusText={store.status()}

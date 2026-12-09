@@ -6,6 +6,7 @@ import {
   formatElapsedDuration,
   isTaskActiveState,
   selectPrimaryActiveTask,
+  taskLaneBadgeLabel,
 } from "../ui/task-live-model.ts";
 
 test("appendTaskShellOutput keeps concurrent task streams isolated and resets on new callId", () => {
@@ -103,4 +104,13 @@ test("areActiveTasksEqual detects step or state changes without churning on equa
     areActiveTasksEqual(base, [{ ...base[0]!, stepCount: 3 }]),
     false,
   );
+});
+
+test("taskLaneBadgeLabel maps voice, plugin, and schedule lanes distinctly", () => {
+  assert.equal(taskLaneBadgeLabel("foreground"), undefined);
+  assert.ok(taskLaneBadgeLabel("voice"));
+  assert.ok(taskLaneBadgeLabel("plugin"));
+  assert.ok(taskLaneBadgeLabel("schedule"));
+  assert.notEqual(taskLaneBadgeLabel("voice"), taskLaneBadgeLabel("plugin"));
+  assert.notEqual(taskLaneBadgeLabel("voice"), taskLaneBadgeLabel("schedule"));
 });

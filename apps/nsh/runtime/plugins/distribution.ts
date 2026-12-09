@@ -44,17 +44,49 @@ export type PluginUiLoader = (
   id: string,
   factory?: PluginUiFactory,
 ) => () => void;
+export type PluginUiLifecycleEvent =
+  | { readonly kind: "mounted"; readonly pluginId: string; readonly digest: string }
+  | { readonly kind: "unmounted"; readonly pluginId: string };
+
 interface SignedPlugin {
   createRuntime(
     modules: Record<string, unknown>,
     options: object,
   ): PluginDefinition<any, any>;
-  createUi: PluginUiFactory;
+  createUi?: PluginUiFactory;
 }
 declare const __nsh_import: (
   name: string,
   dependencies: readonly string[],
 ) => Promise<SignedPlugin>;
+
+async function loadSignedRuntimeModule(
+  id: string,
+  digest: string,
+): Promise<SignedPlugin> {
+  const nativeLoader = (
+    globalThis as {
+      __looi_load_plugin_runtime?: (raw: string) => Promise<string>;
+    }
+  ).__looi_load_plugin_runtime;
+  if (typeof nativeLoader === "function") {
+    const raw = await nativeLoader(JSON.stringify({ plugin: id, digest }));
+    const parsed = JSON.parse(raw) as { value?: string; error?: string };
+    if (parsed.error || typeof parsed.value !== "string") {
+      throw new Error(parsed.error ?? `plugin.module.read: ${id}`);
+    }
+    const body = parsed.value.replace(
+      /\bexport\s+function\s+createRuntime\b/,
+      "return function createRuntime",
+    );
+    const factory = new Function(body)() as SignedPlugin["createRuntime"];
+    if (typeof factory !== "function") {
+      throw new Error(`plugin.module.export: ${id} lacks createRuntime`);
+    }
+    return { createRuntime: factory };
+  }
+  return __nsh_import(`looi-plugin-runtime-${id}-${digest}.js`, []);
+}
 
 const DEFAULT_CATALOG_THROTTLE_MS = 6 * 60 * 60 * 1000;
 
@@ -100,6 +132,7 @@ export class PluginDistribution {
     private readonly prepareUi?: PluginUiLoader,
     private readonly directory = "/home/plugin-packages",
     private readonly development?: DevelopmentPackages,
+    private readonly onUiLifecycle?: (event: PluginUiLifecycleEvent) => void,
   ) {
     this.developmentEntries = development?.bundledCatalog?.entries ?? [];
     this.developmentBuildErrors = development?.bundledCatalog?.errors ?? [];
@@ -206,9 +239,8 @@ export class PluginDistribution {
         reason: id,
       });
     }
-    // The mobile engine reads this content-addressed archive, verifies its signing chain
-    // and package ID, then supplies its ES module to QuickJS's release chunk loader.
-    const module = await __nsh_import(`looi-plugin-${id}-${digest}.js`, []);
+    // Runtime VM #2 verifies the content-addressed `.nshpkg` archive natively and loads only `runtime.mjs`.
+    const module = await loadSignedRuntimeModule(id, digest);
     const definition = module.createRuntime(
       runtimeModules,
       this.runtimeOptions,
@@ -224,7 +256,16 @@ export class PluginDistribution {
         reason: id,
       });
     }
-    return { definition, applyUi: this.prepareUi?.(id, module.createUi) };
+    const legacyApplyUi = module.createUi
+      ? this.prepareUi?.(id, module.createUi)
+      : undefined;
+    return {
+      definition,
+      applyUi: () => {
+        legacyApplyUi?.();
+        this.onUiLifecycle?.({ kind: "mounted", pluginId: id, digest });
+      },
+    };
   }
 
   installed() {
@@ -300,6 +341,7 @@ export class PluginDistribution {
     this.db.prepare("DELETE FROM plugin_packages WHERE id = ?").run(id);
     this.errors.delete(id);
     this.prepareUi?.(id)?.();
+    this.onUiLifecycle?.({ kind: "unmounted", pluginId: id });
   }
 
   prune() {

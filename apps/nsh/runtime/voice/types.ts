@@ -187,7 +187,7 @@ export interface VoiceTaskBridge {
   ): Promise<VoiceTaskSubmissionResult>;
   inspect(taskId?: string): VoiceTaskStatusSnapshot | null;
   recentTasks?(): VoiceTaskStatusSnapshot[];
-  cancel(taskId?: string): Promise<{ cancelled: boolean; taskId?: string }>;
+  cancel(taskId?: string, reason?: string): Promise<{ cancelled: boolean; taskId?: string }>;
   sendMessage?(message: string, behavior: "steer" | "followUp", taskId?: string): Promise<{ status: "queued" | "handled"; taskId: string }>;
 }
 

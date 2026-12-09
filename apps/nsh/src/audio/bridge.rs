@@ -1,3 +1,125 @@
+impl VoiceAudio {
+    pub(crate) fn from_data_dir(data: &std::path::Path) -> Result<Self, String> {
+        let shared = Arc::new(Mutex::new(AudioBuffers::default()));
+        let active_shared = Arc::new(Mutex::new(shared.clone()));
+        let node_compat_files_dir = data.join("node-compat/files");
+        Ok(Self {
+            shared,
+            active_shared: active_shared.clone(),
+            aec_mode: Default::default(),
+            native: None,
+            capture: false,
+            owns_session: false,
+            kws_worker: None,
+            gate_worker: None,
+            kws_directory: data.join("kws"),
+            node_compat_files_dir: node_compat_files_dir.clone(),
+            wake_generation: 0,
+            wake_doa_enabled: true,
+            device_wake_doa_enabled: true,
+            cascaded: CascadedSettings::default(),
+            sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
+            system_tts: platform::SystemTts::new(active_shared),
+            downloader: model_download::ModelDownloadManager::new(node_compat_files_dir),
+        })
+    }
+
+    pub(crate) fn prepare_wake_direct(
+        &mut self,
+        generation: u32,
+    ) -> Result<Option<Option<PathBuf>>, String> {
+        if self.wake_generation != generation {
+            return Ok(None);
+        }
+        self.refresh_native();
+        if self.native.is_some() && self.capture && self.kws_worker.is_some() {
+            self.set_capture_mode("kws".into())?;
+            return Ok(Some(None));
+        }
+        Ok(Some(Some(self.kws_directory.clone())))
+    }
+
+    pub(crate) fn finish_wake_direct(
+        &mut self,
+        generation: u32,
+        resume_focus: bool,
+        spotter: kws::KeywordSpotter,
+    ) -> Result<bool, String> {
+        if self.wake_generation != generation {
+            drop(spotter);
+            return Ok(false);
+        }
+        self.refresh_native();
+        if resume_focus {
+            match self.wake_focus().as_str() {
+                "waiting" => return Ok(false),
+                "ready" => {}
+                _ => {
+                    let state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+                    return Err(format!("{}: {}", state.error_code, state.error));
+                }
+            }
+            self.clear_streams();
+            if let Err(error) = self.start_device(true, true) {
+                if error.starts_with("AUDIO_FOCUS_NOT_READY:") && !self.wake_focus().is_empty() {
+                    return Ok(false);
+                }
+                return Err(error);
+            }
+        } else {
+            self.start(true)?;
+        }
+        self.kws_worker = Some(KwsWorker::with_spotter(
+            self.active_shared.clone(),
+            spotter,
+        )?);
+        self.shared
+            .lock()
+            .map_err(|_| "Audio state unavailable")?
+            .switch_mode(CaptureMode::KwsStandby);
+        Ok(true)
+    }
+
+    pub(crate) fn sense_voice_runner(&self) -> Arc<asr::SenseVoiceRunner> {
+        self.sense_voice.clone()
+    }
+
+    pub(crate) fn begin_release_cascaded_direct(
+        &mut self,
+    ) -> Result<
+        (
+            Option<std::thread::JoinHandle<()>>,
+            std::sync::mpsc::Receiver<()>,
+        ),
+        String,
+    > {
+        let mode = self
+            .shared
+            .lock()
+            .map_err(|_| {
+                "voice.models.release:ERR_LOCK_POISONED:Audio state unavailable".to_owned()
+            })?
+            .mode;
+        if mode == CaptureMode::CascadedCall {
+            return Err(
+                "voice.models.release:ERR_VOICE_ACTIVE:Cascaded capture is active".to_owned(),
+            );
+        }
+        let unloaded = self.sense_voice.request_unload()?;
+        let gate = self.gate_worker.take().map(|mut worker| {
+            worker.stop(&self.shared);
+            worker.thread
+        });
+        Ok((gate, unloaded))
+    }
+
+    pub(crate) fn kws_new_blocking(
+        directory: &std::path::Path,
+    ) -> Result<kws::KeywordSpotter, String> {
+        kws::KeywordSpotter::new(directory)
+    }
+}
+
 #[class]
 impl VoiceAudio {
     /// Create an idle bridge; neither capture nor permission prompts begin here.

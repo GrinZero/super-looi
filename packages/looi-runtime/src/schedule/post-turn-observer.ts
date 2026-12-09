@@ -269,10 +269,12 @@ export class PostTurnScheduleObserver {
       return { observed: false, skippedReason: "auto_followup_disabled", created: false };
     }
 
-    // Gate 2: foreground user task succeeded
-    const isForeground =
-      input.task.lane === undefined || input.task.lane === "foreground";
-    if (!isForeground || input.task.state !== "succeeded") {
+    // Gate 2: user-initiated task (foreground text or voice-delegated) succeeded
+    const isUserTask =
+      input.task.lane === undefined ||
+      input.task.lane === "foreground" ||
+      input.task.lane === "voice";
+    if (!isUserTask || input.task.state !== "succeeded") {
       return {
         observed: false,
         skippedReason: "task_not_foreground_succeeded",

@@ -6,7 +6,7 @@ import {
   type WorkItemSessionKind,
   type WorkItemState,
   type WorkItemSummary,
-} from "../generated/looi-runtime.js";
+} from "../generated/looi-ui-shared.js";
 
 export { allowedWorkItemStates };
 

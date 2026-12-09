@@ -403,6 +403,48 @@ pub struct ScheduleHost {
     backend: Backend,
 }
 
+impl ScheduleHost {
+    pub(crate) fn from_os_name(os_name: &str) -> Self {
+        let use_platform =
+            cfg!(any(target_os = "ios", target_os = "android")) && os_name == std::env::consts::OS;
+        if use_platform {
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            {
+                #[cfg(target_os = "ios")]
+                ios::install();
+                return Self {
+                    backend: Backend::Platform,
+                };
+            }
+        }
+        Self {
+            backend: Backend::Desktop(Arc::new(Mutex::new(DesktopSimState::new(
+                os_name.to_owned(),
+            )))),
+        }
+    }
+
+    pub(crate) async fn request_permission_direct(&self) -> Result<String, String> {
+        match &self.backend {
+            Backend::Desktop(sim) => {
+                let mut guard = sim.lock().unwrap();
+                if guard.permission == "undetermined" {
+                    guard.permission = "granted".into();
+                }
+                Ok(guard.permission.clone())
+            }
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            Backend::Platform => tokio::task::spawn_blocking(platform::request_permission_blocking)
+                .await
+                .map_err(|err| {
+                    format!(
+                        "[stage=schedule_native.requestPermission code=ERR_SCHEDULE_PERMISSION_JOIN] {err}"
+                    )
+                })?,
+        }
+    }
+}
+
 #[class]
 impl ScheduleHost {
     /// Construct an idle `ScheduleHost` without prompting for OS permissions.

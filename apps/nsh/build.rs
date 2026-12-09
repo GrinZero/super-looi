@@ -19,6 +19,37 @@ fn main() {
     )
     .expect("Generate development plugin bindings");
 
+    println!("cargo:rerun-if-env-changed=LOOI_RUNTIME_WORKER_BUNDLE");
+    println!("cargo:rerun-if-changed=generated/looi-runtime-worker.js");
+    println!("cargo:rerun-if-changed=generated/looi-runtime-worker.dev.js");
+    let worker_bundle_path = env::var_os("LOOI_RUNTIME_WORKER_BUNDLE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let prod = PathBuf::from("generated/looi-runtime-worker.js");
+            prod.is_file().then_some(prod)
+        });
+    let worker_rs = match worker_bundle_path {
+        Some(path) => {
+            let canonical = fs::canonicalize(&path).unwrap_or(path);
+            let escaped = canonical
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            format!(
+                "pub(crate) fn bundled_runtime_worker_source() -> Option<&'static str> {{ Some(include_str!(\"{escaped}\")) }}\n"
+            )
+        }
+        None => String::from(
+            "pub(crate) fn bundled_runtime_worker_source() -> Option<&'static str> { None }\n",
+        ),
+    };
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("runtime-worker-bundle.rs"),
+        worker_rs,
+    )
+    .expect("Generate runtime worker bundle binding");
+
     println!("cargo:rerun-if-env-changed=LOOI_SHERPA_CACHE_DIR");
     let target = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target != "ios" && target != "android" {

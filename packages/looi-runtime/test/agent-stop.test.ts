@@ -72,3 +72,65 @@ test("an unresponsive tool cannot turn a stop timeout into an exit receipt", asy
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("an unconfirmed cancel releases session and lane occupancy while close still reports unconfirmed", async () => {
+  const root = mkdtempSync(join(tmpdir(), "looi-stop-slot-"));
+  const faux = fauxProvider(),
+    models = createModels();
+  models.setProvider(faux.provider);
+  let release!: () => void, started!: () => void;
+  const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+    entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("hold", {}), { stopReason: "toolUse" }),
+    fauxAssistantMessage("next turn succeeded"),
+  ]);
+  const executor = new PiAgentExecutor({
+    stateDirectory: join(root, "state"),
+    workspaceRoot: join(root, "workspace"),
+    modelSpec: faux.getModel(),
+    modelsRegistry: models,
+    streamFn: models.streamSimple.bind(models),
+    stopGraceMs: 20,
+    laneLimits: { foreground: 1 },
+    customTools: [
+      {
+        name: "hold",
+        label: "Hold",
+        description: "Blocks until released",
+        parameters: { type: "object", properties: {} },
+        execute: async () => {
+          started();
+          await gate;
+          return { content: [{ type: "text", text: "released" }], details: {} };
+        },
+      },
+    ],
+  });
+  const firstRun = executor.run("stuck", {
+    taskId: "stuck_1",
+    sessionId: "shared_session",
+    lane: "foreground",
+  });
+  const firstRejected = assert.rejects(firstRun);
+  try {
+    await entered;
+    const stop = await executor.cancel("stuck_1");
+    assert.deepEqual(stop, { state: "unknown", runtimeExited: false, confirmed: false });
+    const next = await executor.run("follow up", {
+      taskId: "next_1",
+      sessionId: "shared_session",
+      lane: "foreground",
+    });
+    assert.equal(next.answer, "next turn succeeded");
+    await assert.rejects(executor.close(), /exit is unconfirmed/);
+  } finally {
+    release();
+    await firstRejected;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

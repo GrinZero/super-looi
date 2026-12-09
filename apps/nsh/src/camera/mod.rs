@@ -663,7 +663,8 @@ impl Drop for CaptureLease {
 }
 
 /// One JPEG from the native camera, acquired after the capture request.
-#[derive(JsObject)]
+#[derive(serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct CameraFrame {
     /// Base64-encoded JPEG bytes.
     pub data: String,
@@ -681,6 +682,142 @@ pub struct CameraFrame {
 #[class]
 pub struct XiaomiCameraHost {
     host: Arc<Host>,
+}
+
+impl XiaomiCameraHost {
+    pub(crate) fn from_vault(vault: crate::credentials::CredentialVault) -> Self {
+        Self {
+            host: Arc::new(Host {
+                owned: Mutex::new(HashMap::new()),
+                cloud: tokio::sync::Mutex::new(None),
+                requests: Mutex::new(HashMap::new()),
+                epoch: AtomicU64::new(0),
+                account_generation: AtomicU64::new(0),
+                ready: AtomicBool::new(false),
+                ptz_busy: AtomicBool::new(false),
+                vault,
+            }),
+        }
+    }
+
+    pub(crate) async fn initialize_direct(&self) -> Result<String, String> {
+        let generation = self.host.account_generation.load(Ordering::Acquire);
+        self.host.account(AccountAction::Restore, generation).await
+    }
+
+    pub(crate) async fn login_direct(
+        &self,
+        username: String,
+        password: String,
+        region: String,
+    ) -> Result<String, String> {
+        self.host.ready.store(false, Ordering::Release);
+        self.host.close_all();
+        let generation = self.host.account_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.host
+            .account(
+                AccountAction::Password(username, password, region),
+                generation,
+            )
+            .await
+    }
+
+    pub(crate) async fn submit_direct(&self, answer: String) -> Result<String, String> {
+        let generation = self.host.account_generation.load(Ordering::Acquire);
+        self.host
+            .account(AccountAction::Submit(answer), generation)
+            .await
+    }
+
+    pub(crate) async fn resume_login_direct(&self) -> Result<String, String> {
+        let generation = self.host.account_generation.load(Ordering::Acquire);
+        self.host.account(AccountAction::Resume, generation).await
+    }
+
+    pub(crate) async fn refresh_captcha_direct(&self) -> Result<String, String> {
+        let generation = self.host.account_generation.load(Ordering::Acquire);
+        self.host
+            .account(AccountAction::RefreshCaptcha, generation)
+            .await
+    }
+
+    pub(crate) async fn resend_ticket_direct(&self) -> Result<String, String> {
+        let generation = self.host.account_generation.load(Ordering::Acquire);
+        self.host
+            .account(AccountAction::ResendTicket, generation)
+            .await
+    }
+
+    pub(crate) async fn logout_direct(&self) -> Result<(), String> {
+        self.host.ready.store(false, Ordering::Release);
+        self.host.close_all();
+        self.host.account_generation.fetch_add(1, Ordering::AcqRel);
+        *self.host.cloud.lock().await = None;
+        self.host.ready.store(false, Ordering::Release);
+        self.host.vault.remove("camera".into())
+    }
+
+    pub(crate) async fn open_preview_direct(&self, did: String) -> Result<String, String> {
+        let token = self.host.token();
+        self.host.acquire(&did, true, token).map(|s| s.id.clone())
+    }
+
+    pub(crate) async fn pan_tilt_direct(
+        &self,
+        did: String,
+        direction: String,
+    ) -> Result<(), String> {
+        let token = self.host.token();
+        self.host.pan_tilt(&did, &direction, token).await
+    }
+
+    pub(crate) async fn capture_device_direct(
+        &self,
+        request_id: String,
+    ) -> Result<CameraFrame, String> {
+        let request = self
+            .host
+            .requests
+            .lock()
+            .unwrap()
+            .get(&request_id)
+            .cloned()
+            .ok_or("camera_request_cancelled")?;
+        if request.cancelled.load(Ordering::Acquire) {
+            return Err("camera_request_cancelled".into());
+        }
+        let session = match self.host.acquire(&request.did, false, request.token) {
+            Ok(session) => session,
+            Err(error) => {
+                self.host.requests.lock().unwrap().remove(&request_id);
+                return Err(error);
+            }
+        };
+        let _lease = CaptureLease {
+            host: self.host.clone(),
+            session: session.clone(),
+            request_id: Some(request_id),
+        };
+        session.capture(Some(request)).await
+    }
+
+    pub(crate) async fn capture_direct(&self, session_id: String) -> Result<CameraFrame, String> {
+        let session = {
+            let owned = self.host.owned.lock().unwrap();
+            let session = owned
+                .get(&session_id)
+                .cloned()
+                .ok_or("camera_session_missing")?;
+            session.consumers.lock().unwrap().captures += 1;
+            session
+        };
+        let _lease = CaptureLease {
+            host: self.host.clone(),
+            session: session.clone(),
+            request_id: None,
+        };
+        session.capture(None).await
+    }
 }
 #[class]
 impl XiaomiCameraHost {

@@ -157,17 +157,22 @@ export async function synthesizeMossTtsStream(
   );
   const onParentAbort = () => controller.abort();
   options.signal?.addEventListener("abort", onParentAbort, { once: true });
-  let firstByteTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, firstByteTimeoutMs);
-  (firstByteTimer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+  const armReadTimer = () => {
+    clearFirstByteTimer();
+    firstByteTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, firstByteTimeoutMs);
+    (firstByteTimer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+  };
+  let firstByteTimer: ReturnType<typeof setTimeout> | undefined;
   const clearFirstByteTimer = () => {
     if (firstByteTimer) {
       clearTimeout(firstByteTimer);
       firstByteTimer = undefined;
     }
   };
+  armReadTimer();
 
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
@@ -288,7 +293,7 @@ export async function synthesizeMossTtsStream(
         }
         if (step.done) break;
         if (step.value && step.value.byteLength > 0) {
-          clearFirstByteTimer();
+          armReadTimer();
           if (options.signal?.aborted) {
             throw new MossTtsError("MOSS TTS aborted", { code: "ERR_TTS_ABORTED" });
           }

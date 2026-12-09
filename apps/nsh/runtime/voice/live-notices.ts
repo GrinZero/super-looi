@@ -165,6 +165,7 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
 
     this.activeSpokenNotice = notice;
     this.noticeResponseRequested = false;
+    this.noticeResponseFinishedDuringDispatch = false;
     this.serverResponseDone = false;
     this.responseId = "";
     this.turnId = "";
@@ -271,7 +272,21 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
       .finally(() => {
         if (!this.disposed) {
           this.dispatchingNotice = false;
-          if (this.turnActivity === "waiting_user") {
+          if (this.noticeResponseFinishedDuringDispatch) {
+            this.noticeResponseFinishedDuringDispatch = false;
+            if (this.activeSpokenNotice === notice) {
+              this.activeSpokenNotice = undefined;
+              this.resolveSpokenNotice(notice, { completed: true });
+            }
+            if (
+              this.phase !== "speaking" &&
+              this.toolsRunning === 0 &&
+              this.turnActivity !== "user_speaking"
+            ) {
+              this.silenceSince = Date.now();
+              this.resumeWaiting();
+            }
+          } else if (this.turnActivity === "waiting_user") {
             this.flushNoticeIfIdle();
           }
         }

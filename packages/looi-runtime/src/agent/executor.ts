@@ -6,7 +6,7 @@ import type {
   TierModelBinding,
 } from "./tiered-models.js";
 
-export type AgentExecutionLane = "foreground" | "plugin" | "schedule";
+export type AgentExecutionLane = "foreground" | "voice" | "plugin" | "schedule";
 export type AgentScheduleExecutionPolicy = "check_only" | "authorized_action";
 
 export interface AgentFailureInfo {
@@ -166,8 +166,8 @@ export interface AgentExecutor {
     requestId: string,
     answer: AgentInteractionAnswer,
   ): void;
-  cancel(taskId: string): Promise<AgentStopResult>;
-  close(): Promise<void>;
+  cancel(taskId: string, reason?: string): Promise<AgentStopResult>;
+  close(reason?: string): Promise<void>;
 }
 
 export class AgentExecutionError extends Error {

@@ -4,7 +4,19 @@ use std::path::{Path, PathBuf};
 
 include!(concat!(env!("OUT_DIR"), "/development-plugins.rs"));
 
-async fn development_file(name: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn has_dev_plugins() -> bool {
+    option_env!("LOOI_PLUGIN_DEV_URL").is_some()
+}
+
+pub(crate) fn bundled_dev_catalog() -> Option<&'static str> {
+    bundled_development_catalog()
+}
+
+pub(crate) fn bundled_dev_file(digest: &str) -> Option<&'static [u8]> {
+    bundled_development_file(digest)
+}
+
+pub(crate) async fn development_file(name: &str) -> Result<Vec<u8>, String> {
     let origin = option_env!("LOOI_PLUGIN_DEV_URL").ok_or("plugin.dev: no development server")?;
     let url = format!("{origin}/{name}");
     let client = reqwest::Client::builder()
@@ -23,7 +35,7 @@ async fn development_file(name: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("plugin.dev.read: {e:#}"))
 }
 
-fn stage_file(directory: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn stage_file(directory: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(directory)?;
     let temp = directory.join(format!("{name}.{}.part", uuid::Uuid::new_v4()));
     let result =

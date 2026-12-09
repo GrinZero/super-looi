@@ -96,7 +96,9 @@ export class PiAgentExecutor implements AgentExecutor {
     const definitions = new Map<string, import("./tool-inventory.js").ToolDetails>();
     let hasSession = false;
     for (const [id, runner] of this.runners) {
-      if ((this.runnerLanes.get(id) === "foreground") !== foreground) continue;
+      const lane = this.runnerLanes.get(id);
+      const isForeground = lane === "foreground" || lane === "voice";
+      if (isForeground !== foreground) continue;
       const tools = runner.registeredTools();
       if (!tools) continue;
       hasSession = true;
@@ -227,7 +229,7 @@ export class PiAgentExecutor implements AgentExecutor {
       const siblings = this.store
         .list()
         .filter((task) => task.sessionId === sessionId && task.id !== id);
-      if (siblings.some((task) => this.runners.has(task.id))) {
+      if (siblings.some((task) => this.isOccupyingSlot(task.id))) {
         return this.rejectAdmission(
           "Conversation already has an active task",
           "ERR_AGENT_SESSION_BUSY",
@@ -253,7 +255,10 @@ export class PiAgentExecutor implements AgentExecutor {
     const lane: AgentExecutionLane = options.lane ?? "foreground";
     const laneLimit = this.config.laneLimits?.[lane] ?? DEFAULT_LANE_LIMIT;
     let activeInLane = 0;
-    for (const activeLane of this.runnerLanes.values()) {
+    let activeTotal = 0;
+    for (const [runnerId, activeLane] of this.runnerLanes.entries()) {
+      if (!this.isOccupyingSlot(runnerId)) continue;
+      activeTotal++;
       if (activeLane === lane) activeInLane++;
     }
     if (activeInLane >= laneLimit) {
@@ -264,7 +269,7 @@ export class PiAgentExecutor implements AgentExecutor {
       );
     }
 
-    if (this.runners.size >= (this.config.maxConcurrentTasks ?? DEFAULT_MAX_CONCURRENT_TASKS)) {
+    if (activeTotal >= (this.config.maxConcurrentTasks ?? DEFAULT_MAX_CONCURRENT_TASKS)) {
       return this.rejectAdmission(
         "Agent worker capacity reached",
         "ERR_AGENT_CAPACITY_REACHED",
@@ -346,7 +351,13 @@ export class PiAgentExecutor implements AgentExecutor {
     runner.respond(requestId, answer);
   }
 
-  async cancel(taskId: string): Promise<AgentStopResult> {
+  private isOccupyingSlot(taskId: string): boolean {
+    if (!this.runners.has(taskId)) return false;
+    const task = this.store.get(taskId);
+    return task?.state !== "unknown";
+  }
+
+  async cancel(taskId: string, reason?: string): Promise<AgentStopResult> {
     const task = this.store.get(taskId);
     if (!task) throw new Error("Task not found");
     if (["succeeded", "failed", "cancelled"].includes(task.state)) {
@@ -360,23 +371,23 @@ export class PiAgentExecutor implements AgentExecutor {
     if (!runner) {
       return { state: task.state, runtimeExited: false, confirmed: false };
     }
-    return runner.cancel();
+    return runner.cancel(reason);
   }
 
-  close(): Promise<void> {
+  close(reason = "Cancelled because runtime closed"): Promise<void> {
     return (this.closing ??= (async () => {
       try {
-        await this.closeRunners();
+        await this.closeRunners(reason);
       } finally {
         await this.config.tracer?.flush();
       }
     })());
   }
 
-  private async closeRunners(): Promise<void> {
+  private async closeRunners(reason: string): Promise<void> {
     this.closed = true;
     await Promise.allSettled(
-      [...this.runners.keys()].map((id) => this.cancel(id)),
+      [...this.runners.keys()].map((id) => this.cancel(id, reason)),
     );
     const settled = await awaitWithin(
       Promise.allSettled(

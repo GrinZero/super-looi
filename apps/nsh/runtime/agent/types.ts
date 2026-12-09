@@ -111,7 +111,7 @@ export interface AgentTaskToolContext {
 export interface ActiveTaskSummary {
   readonly id: string;
   readonly sessionId: string;
-  readonly lane: "foreground" | "plugin" | "schedule";
+  readonly lane: "foreground" | "voice" | "plugin" | "schedule";
   readonly state:
     | "queued"
     | "running"
@@ -237,6 +237,7 @@ export interface AgentRuntimeOptions {
     userPrompt: string;
   }) => void;
   onForegroundTurnFinished?: (taskId: string) => void;
+  onActiveTasksChanged?: () => void;
 }
 
 export type { CompatibleApiProtocol, CustomEndpointConfig, LlmBrandId };

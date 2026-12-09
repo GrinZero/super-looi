@@ -10,7 +10,7 @@ import {
   type ScheduleRule,
   type ScheduleRunRecord,
   type ScheduleTrigger,
-} from "../generated/looi-runtime.js";
+} from "../generated/looi-ui-shared.js";
 import { formatDate, t, translateMessage } from "../i18n";
 import type { createAppStore, ScheduleRuleFilter } from "../store";
 import { ActionButton, IconButton, LoadingIndicator, TextField, ToggleSwitch } from "./Controls";

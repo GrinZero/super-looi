@@ -188,7 +188,8 @@ impl HeadingAccumulator {
     }
 }
 
-#[derive(Clone, Debug, JsObject)]
+#[derive(Clone, Debug, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceMotionNativeSample {
     pub seq: f64,
     pub heading_deg: f64,
@@ -390,6 +391,136 @@ impl HostInner {
 #[class]
 pub struct DeviceMotionHost {
     inner: Arc<HostInner>,
+}
+
+impl DeviceMotionHost {
+    pub(crate) async fn start_session_direct(
+        &self,
+        rate_hz: i32,
+        session_id: String,
+    ) -> Result<String, String> {
+        let app_epoch = APP_EPOCH.load(Ordering::Acquire);
+        let host_epoch = self.inner.host_epoch.load(Ordering::Acquire);
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err("[stage=device_motion.start code=ERR_DEVICE_MOTION_CLOSED] DeviceMotionHost is disposed".into());
+        }
+        if !APP_ACTIVE.load(Ordering::Acquire) {
+            return Err("[stage=device_motion.start code=ERR_DEVICE_MOTION_BACKGROUNDED] Cannot start IMU session while app is in background".into());
+        }
+        let id = if session_id.trim().is_empty() {
+            format!("motion-{}", host_monotonic_ms() as u64)
+        } else {
+            session_id
+        };
+        let session = SessionInner::new(id.clone(), "starting");
+        let sink = MotionSessionSink {
+            inner: session.clone(),
+        };
+        let mut backend =
+            tokio::task::spawn_blocking(move || platform::PlatformSession::start(rate_hz, sink))
+                .await
+                .map_err(|err| {
+                    format!("[stage=device_motion.start code=ERR_DEVICE_MOTION_JOIN] {err}")
+                })??;
+        let prev_session = {
+            let mut guard = self.inner.owned.lock().unwrap();
+            if !APP_ACTIVE.load(Ordering::Acquire) || APP_EPOCH.load(Ordering::Acquire) != app_epoch
+            {
+                drop(guard);
+                backend.close();
+                return Err("[stage=device_motion.start code=ERR_DEVICE_MOTION_BACKGROUNDED] App entered background during IMU startup".into());
+            }
+            if self.inner.closed.load(Ordering::Acquire)
+                || self.inner.host_epoch.load(Ordering::Acquire) != host_epoch
+            {
+                drop(guard);
+                backend.close();
+                return Err("[stage=device_motion.start code=ERR_DEVICE_MOTION_CLOSED] DeviceMotionHost stopped during IMU startup".into());
+            }
+            *session.backend.lock().unwrap() = Some(backend);
+            {
+                let mut st = session.state.lock().unwrap();
+                if !st.closed && st.status == "starting" {
+                    st.status = "streaming".to_string();
+                }
+            }
+            guard.insert(id.clone(), session)
+        };
+        if let Some(prev) = prev_session {
+            prev.close_with_status("stopped");
+        }
+        Ok(id)
+    }
+
+    pub(crate) async fn start_sample_direct(
+        &self,
+        _rate_hz: i32,
+        session_id: String,
+    ) -> Result<String, String> {
+        if !APP_ACTIVE.load(Ordering::Acquire) {
+            return Err("[stage=device_motion.startSample code=ERR_DEVICE_MOTION_BACKGROUNDED] Cannot start sample IMU session while app is in background".into());
+        }
+        let id = if session_id.trim().is_empty() {
+            format!("motion-sample-{}", host_monotonic_ms() as u64)
+        } else {
+            session_id
+        };
+        let session = SessionInner::new(id.clone(), "streaming");
+        let sink = MotionSessionSink {
+            inner: session.clone(),
+        };
+        sink.push_quaternion([1.0, 0.0, 0.0, 0.0], host_monotonic_ms(), "sample", 3);
+        if let Some(prev) = self.inner.owned.lock().unwrap().insert(id.clone(), session) {
+            prev.close_with_status("stopped");
+        }
+        Ok(id)
+    }
+
+    pub(crate) async fn read_next_sample_direct(
+        &self,
+        session_id: String,
+        after_seq: f64,
+    ) -> Result<DeviceMotionNativeSample, String> {
+        let session = self
+            .inner
+            .owned
+            .lock()
+            .unwrap()
+            .get(&session_id)
+            .cloned()
+            .ok_or_else(|| format!("[stage=device_motion.read code=ERR_DEVICE_MOTION_SESSION_NOT_FOUND] Unknown IMU session \"{session_id}\""))?;
+        let min_seq = if after_seq.is_finite() && after_seq > 0.0 {
+            after_seq as u64
+        } else {
+            0
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if !APP_ACTIVE.load(Ordering::Acquire) {
+                return Err("[stage=device_motion.read code=ERR_DEVICE_MOTION_BACKGROUNDED] IMU paused while app is in background".into());
+            }
+            {
+                let st = session.state.lock().unwrap();
+                if let Some(err) = &st.failure {
+                    return Err(err.clone());
+                }
+                if st.closed {
+                    return Err("[stage=device_motion.read code=ERR_DEVICE_MOTION_CLOSED] IMU session stopped".into());
+                }
+                if st.seq > min_seq {
+                    if let Some(sample) = &st.latest {
+                        return Ok(sample.clone());
+                    }
+                }
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err("[stage=device_motion.read code=ERR_DEVICE_MOTION_TIMEOUT] Timed out waiting for next IMU sample".into());
+            }
+            let remaining = (deadline - now).min(Duration::from_millis(100));
+            let _ = tokio::time::timeout(remaining, session.notify.notified()).await;
+        }
+    }
 }
 
 #[class]

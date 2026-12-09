@@ -93,13 +93,26 @@ export function createBashTool(
                 });
               };
               output("status", "@looi:shellCommandRunning");
-              const terminateChild = () => {
+              let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
+              const sendSignal = (sig: NodeJS.Signals) => {
                 if (child.pid && process.platform !== "win32") {
                   try {
-                    process.kill(-child.pid, "SIGTERM");
+                    process.kill(-child.pid, sig);
                   } catch { }
                 }
-                child.kill("SIGTERM");
+                try {
+                  child.kill(sig);
+                } catch { }
+              };
+              const terminateChild = () => {
+                sendSignal("SIGTERM");
+                if (forceKillTimer === undefined) {
+                  forceKillTimer = setTimeout(() => {
+                    forceKillTimer = undefined;
+                    sendSignal("SIGKILL");
+                  }, 250);
+                  (forceKillTimer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+                }
               };
               const killChild = () => {
                 aborted = true;
@@ -132,6 +145,10 @@ export function createBashTool(
 
               child.once("close", (code, sig) => {
                 if (timeout) clearTimeout(timeout);
+                if (forceKillTimer !== undefined) {
+                  clearTimeout(forceKillTimer);
+                  forceKillTimer = undefined;
+                }
                 output("stdout", decoders.stdout.end());
                 output("stderr", decoders.stderr.end());
                 timedOut =

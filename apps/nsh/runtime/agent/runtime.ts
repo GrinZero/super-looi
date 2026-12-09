@@ -61,7 +61,8 @@ export class AgentRuntime {
   private conversationPersisted = false;
   private readonly activeForegroundTaskIds = new Set<string>();
   private readonly activeVoiceTaskIds = new Set<string>();
-  private readonly cancelledBeforeStartTaskIds = new Set<string>();
+  private readonly cancelledBeforeStartTaskIds = new Map<string, string>();
+  private readonly preStartAbortControllers = new Map<string, AbortController>();
   private readonly memoryTaskIds = new Set<string>();
   private textForegroundBusy = false;
   private readonly activePluginTaskIds = new Set<string>();
@@ -222,6 +223,14 @@ export class AgentRuntime {
 
   isForegroundBusy(): boolean {
     return this.textForegroundBusy || this.activeForegroundTaskIds.size > 0;
+  }
+
+  hasActiveTasks(): boolean {
+    return (
+      this.textForegroundBusy ||
+      this.activeForegroundTaskIds.size > 0 ||
+      this.activePluginTaskIds.size > 0
+    );
   }
 
   activePluginTaskCount(): number {
@@ -415,7 +424,8 @@ export class AgentRuntime {
       },
       maxConcurrentTasks: 6,
       laneLimits: {
-        foreground: 4,
+        foreground: 1,
+        voice: 3,
         plugin: 1,
         schedule: 1,
       },
@@ -477,12 +487,13 @@ export class AgentRuntime {
   }
 
   private async closeExecutorForRebuild(): Promise<void> {
+    const rebuildReason = "Cancelled because model executor is rebuilding";
     await this.options.beforeExecutorClose?.().catch(() => {});
     await this.memoryDream.cancelActiveRun().catch(() => {});
     for (const bgTaskId of this.activePluginTaskIds) {
-      await this.executor?.cancel(bgTaskId).catch(() => {});
+      await this.executor?.cancel(bgTaskId, rebuildReason).catch(() => {});
     }
-    await this.executor?.close();
+    await this.executor?.close(rebuildReason);
     this.executor = undefined;
   }
 
@@ -528,11 +539,46 @@ export class AgentRuntime {
     }
     this.activeForegroundTaskIds.add(taskId);
     this.memoryTaskIds.add(taskId);
+    const preStartController = new AbortController();
+    this.preStartAbortControllers.set(taskId, preStartController);
+    const racePreStart = async <T>(work: Promise<T>): Promise<T> => {
+      work.catch(() => {});
+      let onAbort: (() => void) | undefined;
+      try {
+        return await Promise.race([
+          work,
+          new Promise<never>((_, reject) => {
+            onAbort = () => {
+              const cancelReason =
+                this.cancelledBeforeStartTaskIds.get(taskId) ??
+                (this.isClosed() ? "Cancelled because runtime closed" : "@looi:runtimeTaskStopped");
+              reject(
+                new AgentExecutionError(cancelReason, taskId, {
+                  stage: "agent.cancel",
+                  code: "ERR_AGENT_CANCELLED",
+                }),
+              );
+            };
+            if (preStartController.signal.aborted) onAbort();
+            else preStartController.signal.addEventListener("abort", onAbort, { once: true });
+          }),
+        ]);
+      } finally {
+        if (onAbort) preStartController.signal.removeEventListener("abort", onAbort);
+      }
+    };
+    this.options.onActiveTasksChanged?.();
     let ephemeralExecutor: PiAgentExecutor | undefined;
     try {
-      const handled = await this.evaluatePluginUserTurn(text);
+      const handled = await racePreStart(this.evaluatePluginUserTurn(text));
       if (this.cancelledBeforeStartTaskIds.has(taskId) || this.isClosed()) {
-        throw new Error("@looi:runtimeTaskStopped");
+        const cancelReason =
+          this.cancelledBeforeStartTaskIds.get(taskId) ??
+          (this.isClosed() ? "Cancelled because runtime closed" : "@looi:runtimeTaskStopped");
+        throw new AgentExecutionError(cancelReason, taskId, {
+          stage: "agent.cancel",
+          code: "ERR_AGENT_CANCELLED",
+        });
       }
       if (handled) {
         return { ...handled, runtimeExited: true };
@@ -550,10 +596,17 @@ export class AgentRuntime {
         }
       }
       const activeExecutor = this.executor ?? ephemeralExecutor!;
-      await this.memoryDream.cancelActiveRun();
+      await racePreStart(this.memoryDream.cancelActiveRun());
       if (this.cancelledBeforeStartTaskIds.has(taskId) || this.isClosed()) {
-        throw new Error("@looi:runtimeTaskStopped");
+        const cancelReason =
+          this.cancelledBeforeStartTaskIds.get(taskId) ??
+          (this.isClosed() ? "Cancelled because runtime closed" : "@looi:runtimeTaskStopped");
+        throw new AgentExecutionError(cancelReason, taskId, {
+          stage: "agent.cancel",
+          code: "ERR_AGENT_CANCELLED",
+        });
       }
+      this.preStartAbortControllers.delete(taskId);
       if (!this.conversationPersisted && this.options.vault.get("model")) {
         this.models.store.updateEnvelope((draft) => {
           draft.conversationId = this.conversationId;
@@ -565,7 +618,7 @@ export class AgentRuntime {
         options.defaultLanguage ?? this.lastDefaultLanguage;
       const result = await activeExecutor.run(text, {
         taskId,
-        lane: "foreground",
+        lane: isVoiceMode ? "voice" : "foreground",
         extraTools: [
           createMemoryTool(this.options.stateDirectory ?? "/home/agent", {
             now: this.options.now,
@@ -608,7 +661,9 @@ export class AgentRuntime {
       if (!isVoiceMode) this.textForegroundBusy = false;
       this.activeForegroundTaskIds.delete(taskId);
       this.cancelledBeforeStartTaskIds.delete(taskId);
+      this.preStartAbortControllers.delete(taskId);
       this.memoryTaskIds.delete(taskId);
+      this.options.onActiveTasksChanged?.();
     }
   }
 
@@ -733,6 +788,7 @@ export class AgentRuntime {
       const bgTaskId = `task_plugin_${randomUUID()}`;
       const blockedApprovals: Array<{ toolName?: string; operation?: string }> = [];
       this.activePluginTaskIds.add(bgTaskId);
+      this.options.onActiveTasksChanged?.();
       try {
         const taskAbort = new AbortController();
         const forwardCallerAbort = () => taskAbort.abort(options.signal?.reason);
@@ -805,6 +861,7 @@ export class AgentRuntime {
         }
       } finally {
         this.activePluginTaskIds.delete(bgTaskId);
+        this.options.onActiveTasksChanged?.();
       }
     };
 
@@ -1038,13 +1095,24 @@ export class AgentRuntime {
     return this.executor.sendMessage(taskId, message, behavior);
   }
 
-  async cancelForeground(taskId?: string): Promise<AgentStopResult> {
+  async cancelForeground(taskId?: string, reason?: string): Promise<AgentStopResult> {
     const cancelOne = async (id: string): Promise<AgentStopResult> => {
+      const preStart = this.preStartAbortControllers.get(id);
+      if (preStart) {
+        this.cancelledBeforeStartTaskIds.set(
+          id,
+          reason?.trim() || "@looi:runtimeTaskStopped",
+        );
+        preStart.abort();
+      }
       if (!this.executor || !this.executor.getTask(id)) {
-        this.cancelledBeforeStartTaskIds.add(id);
+        this.cancelledBeforeStartTaskIds.set(
+          id,
+          reason?.trim() || "@looi:runtimeTaskStopped",
+        );
         return { state: "cancelled", runtimeExited: true, confirmed: true };
       }
-      return this.executor.cancel(id);
+      return this.executor.cancel(id, reason);
     };
     if (taskId) {
       if (this.activeForegroundTaskIds.has(taskId)) {
@@ -1067,29 +1135,35 @@ export class AgentRuntime {
     return { state: "cancelled", runtimeExited: true, confirmed: true };
   }
 
-  async cancelTask(taskId: string): Promise<AgentStopResult> {
+  async cancelTask(taskId: string, reason?: string): Promise<AgentStopResult> {
     if (this.isClosed() || !this.executor) {
       throw new Error("@looi:runtimeRuntimeUnavailable");
     }
     if (this.activeForegroundTaskIds.has(taskId)) {
-      return this.cancelForeground(taskId);
+      return this.cancelForeground(taskId, reason);
     }
-    return this.executor.cancel(taskId);
+    return this.executor.cancel(taskId, reason);
   }
 
   async close(): Promise<void> {
+    const closeReason = "Cancelled because runtime closed";
     this.closed = true;
     this.closeAbortController.abort(new Error("@looi:runtimeRuntimeClosed"));
+    for (const [taskId, controller] of this.preStartAbortControllers.entries()) {
+      this.cancelledBeforeStartTaskIds.set(taskId, closeReason);
+      controller.abort();
+    }
+    this.preStartAbortControllers.clear();
     const waiters = this.mutationWaiters.splice(0);
     for (const wake of waiters) wake();
     this.models.cancelOAuth();
     this.models.dispose();
     await this.memoryDream.close().catch(() => {});
     for (const bgTaskId of this.activePluginTaskIds) {
-      void this.executor?.cancel(bgTaskId).catch(() => {});
+      void this.executor?.cancel(bgTaskId, closeReason).catch(() => {});
     }
     try {
-      await this.executor?.close();
+      await this.executor?.close(closeReason);
     } finally {
       this.executor = undefined;
       this.history.clearListeners();

@@ -1552,6 +1552,7 @@ dependencies = [
 name = "nsh-node-compat-rs"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cap-fs-ext",
  "cap-std",
  "crc32fast",
@@ -1564,6 +1565,7 @@ dependencies = [
  "quickjs-jit-stdlib",
  "regex",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde_json",
  "tempfile",

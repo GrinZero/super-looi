@@ -313,7 +313,7 @@ export async function executeVerbatimTurn(
     turn.outputStreamDone = true;
     if (!turn.spokenText) host.onTurnDrainedReady();
   } catch (error) {
-    if (host.isDisposed() || host.getActiveTurn() !== turn || isAbortError(error, controller.signal)) {
+    if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) {
       settleTurnTraces(turn, { kind: "interrupted", reason: "aborted" });
       return;
     }
@@ -606,7 +606,7 @@ export async function executeLlmBackedTurn(
     if (!turn.spokenText) host.onTurnDrainedReady();
   } catch (error) {
     clearTurnThinkingCue(turn);
-    if (host.isDisposed() || host.getActiveTurn() !== turn || isAbortError(error, controller.signal)) {
+    if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) {
       settleTurnTraces(turn, { kind: "interrupted", reason: "aborted" });
       return;
     }

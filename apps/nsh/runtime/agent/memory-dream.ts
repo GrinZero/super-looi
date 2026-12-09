@@ -313,14 +313,26 @@ export class MemoryDreamScheduler {
     }, delayMs);
   }
 
-  async cancelActiveRun(): Promise<void> {
+  async cancelActiveRun(graceMs = 5_000): Promise<void> {
     const taskId = this.activeTaskIdValue;
     const executor = this.options.getExecutor();
     if (taskId && executor) {
       await executor.cancel(taskId).catch(() => {});
     }
-    if (this.activeRunPromise) {
-      await this.activeRunPromise.catch(() => {});
+    const active = this.activeRunPromise;
+    if (active) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      active.catch(() => {});
+      try {
+        await Promise.race([
+          active.catch(() => {}),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, Math.max(200, graceMs));
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     }
   }
 

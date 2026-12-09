@@ -201,16 +201,18 @@ try {
     "en-US": messages({ ...en, ...pluginsEn, ...extraEn, ...runtimeEn, ...tieredModelsEn, ...updatesEn }),
   };
   mkdirSync(pkg);
-  const module = `
-import * as nsh from "nsh";
-import * as base from "nsh/base";
-import * as dom from "nsh:rt";
+  const runtimeModule = `
 export function createRuntime(modules, options) {
   const require = name => modules[name];
   const module = {exports:{}}, exports = module.exports;
   ${runtime.outputFiles[0]!.text}
   return module.exports.create(options);
 }
+`;
+  const uiModule = `
+import * as nsh from "nsh";
+import * as base from "nsh/base";
+import * as dom from "nsh:rt";
 export function createUi(hostTranslations) {
   const pluginTranslations = {...hostTranslations, t: hostTranslations.pluginTranslator(${JSON.stringify(id)}, ${JSON.stringify(locales)})};
   const modules = {"nsh":nsh, "nsh/base":base, "nsh:rt":{...dom,setup(){},i18n(){}}};
@@ -220,10 +222,11 @@ export function createUi(hostTranslations) {
   return module.exports.default;
 }
 `;
-  writeFileSync(join(pkg, "plugin.mjs"), module);
+  writeFileSync(join(pkg, "runtime.mjs"), runtimeModule);
+  writeFileSync(join(pkg, "ui.mjs"), uiModule);
   writeFileSync(
     join(pkg, "Entry.ts"),
-    'export { default as moduleUrl } from "./plugin.mjs?url";',
+    'export { default as runtimeUrl } from "./runtime.mjs?url";\nexport { default as uiUrl } from "./ui.mjs?url";\n',
   );
   writeFileSync(
     join(pkg, "nsh.json"),
@@ -235,10 +238,11 @@ export function createUi(hostTranslations) {
     }),
   );
   const archive = join(out, id + ".nshpkg");
-  // Development rebuilds can reuse the signature when the module, identity and metadata match.
+  // Development rebuilds can reuse the signature when the modules, identity and metadata match.
   const cache = join(app, ".nsh/development-plugins/signed");
   const cacheKey = createHash("sha256")
-    .update(module)
+    .update(runtimeModule)
+    .update(uiModule)
     .update(readFileSync(join(pkg, "nsh.json")))
     .update(readFileSync(resolve(certificate)))
     .update(readFileSync(resolve(rootPublicKey)))

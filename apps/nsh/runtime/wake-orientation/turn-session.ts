@@ -153,6 +153,28 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     imuSub?.close();
     imuSub = null;
 
+    const CLEANUP_TIMEOUT_MS = 1_500;
+    const boundedCleanup = async <T>(work: Promise<T>, label: string): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      work.catch(() => {});
+      try {
+        return await Promise.race([
+          work,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              reject(
+                Object.assign(new Error(`${label} timed out after ${CLEANUP_TIMEOUT_MS}ms`), {
+                  code: "ETIMEDOUT",
+                }),
+              );
+            }, CLEANUP_TIMEOUT_MS);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+
     let stopError: WakeCleanupError | undefined;
     let releaseError: WakeCleanupError | undefined = extra?.releaseError ?? pendingLateReleaseError;
     const heldLease = lease;
@@ -160,13 +182,17 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     if (heldLease) {
       if (driveAttempted) {
         try {
-          await heldLease.stop();
+          await boundedCleanup(heldLease.stop(), "Wake orientation base stop");
         } catch (err) {
           stopError = extractFailureFields(err, "wake_orient.stop", "ERR_BASE_STOP_FAILED");
         }
       }
-      const relErr = await releaseDetachedLease(heldLease);
-      releaseError ??= relErr;
+      try {
+        const relErr = await boundedCleanup(releaseDetachedLease(heldLease), "Wake orientation lease release");
+        releaseError ??= relErr;
+      } catch (err) {
+        releaseError ??= extractFailureFields(err, "wake_orient.release", "ERR_LEASE_RELEASE_FAILED");
+      }
     }
 
     const turnDurationMs = turnStartedAt > 0 ? Math.max(0, now() - turnStartedAt) : 0;
@@ -370,8 +396,42 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     }
   };
 
+  const raceWithAbortAndTimeout = async <T>(
+    work: Promise<T>,
+    timeoutMs: number,
+    timeoutStage: string,
+    timeoutCode: string,
+    timeoutMessage: string,
+  ): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    work.catch(() => {});
+    try {
+      return await Promise.race([
+        work,
+        new Promise<never>((_, reject) => {
+          onAbort = () => {
+            const c = isCancelled();
+            reject(Object.assign(new Error(c.reason), { stage: "wake_orient.preempt", code: c.code }));
+          };
+          if (isCancelled().cancelled) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener("abort", onAbort, { once: true });
+          timer = setTimeout(() => {
+            reject(Object.assign(new Error(timeoutMessage), { stage: timeoutStage, code: timeoutCode }));
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+    }
+  };
+
   try {
-    const sub = await motion.subscribeHeading(
+    const subscribePromise = motion.subscribeHeading(
       {
         rateHz: 50,
         onError: (err) => {
@@ -380,6 +440,21 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
         },
       },
       onSample,
+    );
+    void subscribePromise.then(
+      (lateSub) => {
+        if (settled || isCancelled().cancelled) {
+          lateSub.close();
+        }
+      },
+      () => {},
+    );
+    const sub = await raceWithAbortAndTimeout(
+      subscribePromise,
+      Math.max(500, cfg.imuWaitTimeoutMs),
+      "wake_orient.imu",
+      "ERR_IMU_TIMEOUT",
+      `Timed out subscribing to IMU heading after ${cfg.imuWaitTimeoutMs}ms`,
     );
     if (settled || isCancelled().cancelled) {
       sub.close();
@@ -473,7 +548,13 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
     lastCommandTurn = initialCmd;
     lastCommandAt = firstMotorAt;
     driveAttempted = true;
-    await lease.setTurn(initialCmd);
+    await raceWithAbortAndTimeout(
+      lease.setTurn(initialCmd),
+      Math.max(500, Math.min(2_000, cfg.maxTurnDurationMs)),
+      "wake_orient.drive",
+      "ERR_TURN_TIMEOUT",
+      "Timed out sending initial turn command to base",
+    );
     if (!settled) {
       driveStartedAt = now();
     }

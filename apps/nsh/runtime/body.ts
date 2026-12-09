@@ -251,20 +251,29 @@ export class NshNativeBleAdapter implements NativeBleAdapter {
     return this.connectedFlag && this.port.status().state === "connected";
   }
 
-  private async ensurePermission(): Promise<void> {
+  private async ensurePermission(
+    isCancelled?: () => boolean,
+    timeoutMs = 15_000,
+  ): Promise<boolean> {
     let permission = this.port.permission();
     if (permission !== "granted") {
       permission = this.port.requestPermission();
+      const deadline = Date.now() + Math.max(200, timeoutMs);
       while (permission === "undetermined") {
-        permission = this.port.permission();
-        if (permission === "undetermined") {
-          await new Promise((resolve) => setTimeout(resolve, 100));
+        if (isCancelled?.()) return false;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new Error("body_ble_permission_timeout");
         }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(100, remaining)));
+        if (isCancelled?.()) return false;
+        permission = this.port.permission();
       }
       if (permission !== "granted") {
         throw new Error(permission === "denied" ? "body_ble_permission_denied" : "body_ble_unavailable");
       }
     }
+    return !isCancelled?.();
   }
 
   public async scanCandidates(
@@ -274,8 +283,8 @@ export class NshNativeBleAdapter implements NativeBleAdapter {
     onProgress?: (candidates: LooiDeviceCandidate[]) => void,
   ): Promise<LooiDeviceCandidate[]> {
     const generation = ++this.scanGeneration;
-    await this.ensurePermission();
-    if (generation !== this.scanGeneration) return [];
+    const ready = await this.ensurePermission(() => generation !== this.scanGeneration);
+    if (!ready || generation !== this.scanGeneration) return [];
     this.port.startScan();
     this.activeScanGeneration = generation;
     let lastReportKey = "";
@@ -376,7 +385,8 @@ export class NshNativeBleAdapter implements NativeBleAdapter {
         throw new Error("body_ble_permission_denied");
       }
     } else {
-      await this.ensurePermission();
+      const ready = await this.ensurePermission(() => generation !== this.connectionGeneration);
+      if (!ready) throw new Error("BLE connection cancelled");
     }
     if (generation !== this.connectionGeneration) throw new Error("BLE connection cancelled");
     let deviceId = target?.deviceId?.trim() ?? "";

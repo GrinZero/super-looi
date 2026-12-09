@@ -141,6 +141,35 @@ pub struct AppUpdateHost {
     files_root: Option<PathBuf>,
 }
 
+impl AppUpdateHost {
+    pub(crate) fn from_data_dir(data_dir: Option<&Path>) -> Self {
+        Self {
+            files_root: data_dir.map(|d| d.join("node-compat").join("files")),
+        }
+    }
+
+    pub(crate) async fn open_install_permission_settings_direct(&self) -> Result<bool, String> {
+        tokio::task::spawn_blocking(platform::open_install_permission_settings)
+            .await
+            .map_err(|e| {
+                format!("[stage=app.update.native.openInstallPermissionSettings code=ERR_JOIN] {e}")
+            })?
+    }
+
+    pub(crate) async fn install_apk_direct(&self, virtual_path: String) -> Result<String, String> {
+        let root = self.files_root.clone().ok_or_else(|| {
+            "[stage=app.update.native.installApk code=ERR_DATA_DIR_UNAVAILABLE] Host has no app data directory"
+                .to_owned()
+        })?;
+        tokio::task::spawn_blocking(move || {
+            let host_path = resolve_apk_host_path(&root, &virtual_path)?;
+            platform::install_apk(&host_path)
+        })
+        .await
+        .map_err(|e| format!("[stage=app.update.native.installApk code=ERR_JOIN] {e}"))?
+    }
+}
+
 #[class]
 impl AppUpdateHost {
     /// Open the native App update host bound to the app sandbox data directory.

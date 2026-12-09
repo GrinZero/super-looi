@@ -192,8 +192,17 @@ pub(super) struct CroppedPortraitBytes {
     pub captured_monotonic_ms: f64,
 }
 
+fn serialize_jpeg_b64<S: serde::Serializer>(
+    bytes: &[u8],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use base64::Engine as _;
+    serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
 /// Hardware ISP detected face normalized to landscape `[-1, 1]` center offsets.
-#[derive(Clone, Debug, JsObject)]
+#[derive(Clone, Debug, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct DetectedCameraNativeFace {
     /// Stable hardware face tracking identifier (`0` when untracked).
     pub track_id: u32,
@@ -210,9 +219,11 @@ pub struct DetectedCameraNativeFace {
 }
 
 /// One downscaled JPEG frame captured from the device front or back camera.
-#[derive(Clone, JsObject)]
+#[derive(Clone, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceCameraNativeFrame {
     /// Raw JPEG bytes mapped directly to a JS `Uint8Array` without disk writes.
+    #[serde(serialize_with = "serialize_jpeg_b64")]
     pub jpeg: Vec<u8>,
     /// Encoded JPEG width in pixels.
     pub width: u32,
@@ -235,7 +246,8 @@ pub struct DeviceCameraNativeFrame {
 }
 
 /// Lightweight metadata + hardware face array sampled without JPEG encoding overhead.
-#[derive(Clone, JsObject)]
+#[derive(Clone, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceCameraNativeFacesFrame {
     pub width: u32,
     pub height: u32,
@@ -249,7 +261,8 @@ pub struct DeviceCameraNativeFacesFrame {
 }
 
 /// Native single-person cropped portrait cached on private app disk (`file://...`).
-#[derive(Clone, JsObject)]
+#[derive(Clone, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceCameraNativePortrait {
     pub uri: String,
     pub portrait_id: String,
@@ -857,6 +870,197 @@ pub struct DeviceCameraHost {
 }
 
 impl DeviceCameraHost {
+    pub(crate) fn from_data_dir(data_dir: Option<&std::path::Path>) -> Self {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            remember_tokio_handle(&handle);
+        }
+        Self {
+            inner: Arc::new(HostInner {
+                owned: Mutex::new(HashMap::new()),
+                portraits_dir: data_dir.map(|dir| dir.join("portraits")),
+                host_epoch: AtomicU64::new(0),
+                closed: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    pub(crate) async fn request_permission_direct(&self) -> Result<String, String> {
+        remember_tokio_handle(&tokio::runtime::Handle::current());
+        tokio::task::spawn_blocking(platform::request_permission_blocking)
+            .await
+            .map_err(|err| {
+                format!(
+                    "[stage=device_camera.requestPermission code=ERR_CAMERA_PERMISSION_JOIN] {err}"
+                )
+            })
+    }
+
+    pub(crate) async fn open_session_direct(
+        &self,
+        facing: String,
+        max_dimension: i32,
+        max_fps: i32,
+        session_id: String,
+    ) -> Result<String, String> {
+        let epoch_before = APP_EPOCH.load(Ordering::Acquire);
+        let host_epoch = self.inner.host_epoch.load(Ordering::Acquire);
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err("[stage=device_camera.open code=ERR_DEVICE_CAMERA_CLOSED] DeviceCameraHost is disposed".into());
+        }
+        if !APP_ACTIVE.load(Ordering::Acquire) {
+            return Err("[stage=device_camera.open code=ERR_DEVICE_CAMERA_BACKGROUNDED] Cannot open phone camera while app is in background".into());
+        }
+        let runtime = tokio::runtime::Handle::current();
+        remember_tokio_handle(&runtime);
+        let requested = (!session_id.trim().is_empty()).then_some(session_id);
+        let session = tokio::task::spawn_blocking(move || {
+            Session::open_platform(
+                runtime,
+                requested.as_deref(),
+                &facing,
+                max_dimension,
+                max_fps,
+            )
+        })
+        .await
+        .map_err(|err| {
+            format!("[stage=device_camera.open code=ERR_DEVICE_CAMERA_OPEN_JOIN] {err}")
+        })??;
+
+        let id = session.id.clone();
+        let prev_session = {
+            let mut guard = self.inner.owned.lock().unwrap();
+            if !APP_ACTIVE.load(Ordering::Acquire)
+                || APP_EPOCH.load(Ordering::Acquire) != epoch_before
+            {
+                drop(guard);
+                session.close();
+                return Err("[stage=device_camera.open code=ERR_DEVICE_CAMERA_BACKGROUNDED] App entered background during camera open".into());
+            }
+            if self.inner.closed.load(Ordering::Acquire)
+                || self.inner.host_epoch.load(Ordering::Acquire) != host_epoch
+            {
+                drop(guard);
+                session.close();
+                return Err("[stage=device_camera.open code=ERR_DEVICE_CAMERA_CLOSED] DeviceCameraHost stopped during camera open".into());
+            }
+            guard.insert(id.clone(), session)
+        };
+        if let Some(prev) = prev_session {
+            prev.close();
+        }
+        Ok(id)
+    }
+
+    pub(crate) async fn open_sample_direct(
+        &self,
+        facing: String,
+        max_dimension: i32,
+        max_fps: i32,
+        session_id: String,
+    ) -> Result<String, String> {
+        if !APP_ACTIVE.load(Ordering::Acquire) {
+            return Err("[stage=device_camera.openSample code=ERR_DEVICE_CAMERA_BACKGROUNDED] Cannot open camera sample in background".into());
+        }
+        remember_tokio_handle(&tokio::runtime::Handle::current());
+        let requested = (!session_id.trim().is_empty()).then_some(session_id);
+        let session = Session::open_sample(requested.as_deref(), &facing, max_dimension, max_fps)?;
+        let id = session.id.clone();
+        if let Some(prev) = self.inner.owned.lock().unwrap().insert(id.clone(), session) {
+            prev.close();
+        }
+        Ok(id)
+    }
+
+    pub(crate) async fn capture_frame_direct(
+        &self,
+        session_id: String,
+        max_dimension: i32,
+        after_seq: f64,
+    ) -> Result<DeviceCameraNativeFrame, String> {
+        let session = self
+            .inner
+            .owned
+            .lock()
+            .unwrap()
+            .get(&session_id)
+            .cloned()
+            .ok_or_else(|| format!("[stage=device_camera.capture code=ERR_DEVICE_CAMERA_SESSION_MISSING] Unknown session \"{session_id}\""))?;
+        let min_seq = if after_seq.is_finite() && after_seq > 0.0 {
+            after_seq as u64
+        } else {
+            0
+        };
+        session.capture_frame(max_dimension, min_seq).await
+    }
+
+    pub(crate) async fn capture_faces_direct(
+        &self,
+        session_id: String,
+        after_seq: f64,
+    ) -> Result<DeviceCameraNativeFacesFrame, String> {
+        let session = self
+            .inner
+            .owned
+            .lock()
+            .unwrap()
+            .get(&session_id)
+            .cloned()
+            .ok_or_else(|| format!("[stage=device_camera.captureFaces code=ERR_DEVICE_CAMERA_SESSION_MISSING] Unknown session \"{session_id}\""))?;
+        let min_seq = if after_seq.is_finite() && after_seq > 0.0 {
+            after_seq as u64
+        } else {
+            0
+        };
+        session.capture_faces(min_seq).await
+    }
+
+    pub(crate) async fn capture_cropped_portrait_direct(
+        &self,
+        session_id: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        portrait_id: String,
+        max_dimension: i32,
+        jpeg_quality: i32,
+    ) -> Result<DeviceCameraNativePortrait, String> {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+        {
+            return Err("[stage=device_camera.captureCroppedPortrait code=ERR_PORTRAIT_INVALID_RECT] Crop rect requires positive finite width and height".into());
+        }
+        let validated_id = validate_portrait_id(&portrait_id)?;
+        let portraits_dir = self.inner.portraits_dir.clone().ok_or_else(|| {
+            "[stage=device_camera.captureCroppedPortrait code=ERR_PORTRAIT_STORAGE_UNAVAILABLE] Private app data directory is unavailable".to_string()
+        })?;
+        let session = self
+            .inner
+            .owned
+            .lock()
+            .unwrap()
+            .get(&session_id)
+            .cloned()
+            .ok_or_else(|| format!("[stage=device_camera.captureCroppedPortrait code=ERR_DEVICE_CAMERA_SESSION_MISSING] Unknown session \"{session_id}\""))?;
+        session
+            .capture_cropped_portrait(
+                portraits_dir,
+                x,
+                y,
+                width,
+                height,
+                validated_id,
+                max_dimension,
+                jpeg_quality,
+            )
+            .await
+    }
+
     #[cfg(test)]
     fn new_with_portraits_dir(portraits_dir: PathBuf) -> Self {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {

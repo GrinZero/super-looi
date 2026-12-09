@@ -954,7 +954,13 @@ export class PluginHost {
     this.publishSnapshot(entry);
 
     try {
-      await activeRuntime.start();
+      await this.runLifecycleBounded(
+        () => activeRuntime.start(),
+        15_000,
+        `${manifest.id}.start`,
+        manifest.id,
+        `Plugin "${manifest.id}" start timed out after 15000ms`,
+      );
       if (
         !entry.enabled ||
         this.closing ||
@@ -1016,7 +1022,13 @@ export class PluginHost {
     let stopError: unknown;
     try {
       if (runtime?.stop) {
-        await runtime.stop(reason);
+        await this.runLifecycleBounded(
+          () => runtime.stop!(reason),
+          10_000,
+          `${manifest.id}.stop`,
+          manifest.id,
+          `Plugin "${manifest.id}" stop timed out after 10000ms`,
+        );
       }
     } catch (error) {
       stopError = error;
@@ -1024,7 +1036,13 @@ export class PluginHost {
 
     try {
       if (scope) {
-        await scope.dispose();
+        await this.runLifecycleBounded(
+          () => scope.dispose(),
+          10_000,
+          `${manifest.id}.dispose`,
+          manifest.id,
+          `Plugin "${manifest.id}" scope dispose timed out after 10000ms`,
+        );
       }
     } catch (error) {
       if (!stopError) stopError = error;
@@ -1044,6 +1062,37 @@ export class PluginHost {
 
     entry.lifecycle = reason === "dependency_lost" ? "waiting_dependency" : "stopped";
     this.publishSnapshot(entry);
+  }
+
+  private async runLifecycleBounded(
+    work: () => Promise<void> | void,
+    timeoutMs: number,
+    stage: string,
+    pluginId: string,
+    reason: string,
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const promise = Promise.resolve().then(work);
+    promise.catch(() => {});
+    try {
+      await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new PluginKernelError({
+                stage,
+                code: "ERR_PLUGIN_LIFECYCLE_TIMEOUT",
+                pluginId,
+                reason,
+              }),
+            );
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   private async suspendHardDependents(providerPluginId: string): Promise<void> {

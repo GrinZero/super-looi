@@ -239,6 +239,25 @@ export function verifyEd25519Signature(
   publicKey32: Uint8Array,
 ): boolean {
   if (signature.length !== 64 || publicKey32.length !== 32) return false;
+  const nativeCompat = (globalThis as { __nsh_compat?: (req: string) => string }).__nsh_compat;
+  if (typeof nativeCompat === "function") {
+    try {
+      const raw = nativeCompat(
+        JSON.stringify({
+          op: "ed25519.verify",
+          message: uint8ArrayToBase64(message),
+          signature: uint8ArrayToBase64(signature),
+          publicKey: uint8ArrayToBase64(publicKey32),
+        }),
+      );
+      const parsed = JSON.parse(raw) as { value?: boolean; error?: string };
+      if (typeof parsed.value === "boolean" && !parsed.error) {
+        return parsed.value;
+      }
+    } catch {
+      // Fall back to pure JS RFC 8032 verifier when native compat does not expose ed25519.verify.
+    }
+  }
   const rBytes = signature.subarray(0, 32);
   const sBytes = signature.subarray(32, 64);
   const S = decodeLittleEndian(sBytes);

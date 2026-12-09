@@ -105,6 +105,16 @@ export async function handleEvent(
       }
     } else if (this.phase === "speaking") {
       this.outputStreamDone = true;
+      this.speakingDrainStartedAt ||= Date.now();
+    } else if (
+      this.toolsRunning === 0 &&
+      !this.dispatchingNotice &&
+      this.turnActivity !== "user_speaking"
+    ) {
+      this.responseId = "";
+      this.turnId = "";
+      this.silenceSince = Date.now();
+      this.resumeWaiting();
     }
   }
   if (normalized.kind === "response_done") {
@@ -319,6 +329,8 @@ export async function handleEvent(
     ) {
       this.enterSpeaking(responseId);
     }
+    this.speakingLastActivityAt = Date.now();
+    this.speakingDrainStartedAt = 0;
     const activeTurnId =
       normalized.turnId !== undefined ? normalized.turnId : this.turnId;
     const result = normalized.pcmBytes
@@ -350,6 +362,7 @@ export async function handleEvent(
     }
   } else if (normalized.kind === "audio_done") {
     this.outputStreamDone = true;
+    this.speakingDrainStartedAt ||= Date.now();
     this.audioDoneTurn = {
       responseId: responseId || this.responseId,
       turnId: normalized.turnId !== undefined ? normalized.turnId : this.turnId,
@@ -393,11 +406,21 @@ export async function handleEvent(
     this.audioPipeline.clearOutput(this.options.audio);
     this.options.onAudioLevel?.(0);
     this.outputStreamDone = false;
+    this.speakingLastActivityAt = 0;
+    this.speakingDrainStartedAt = 0;
     this.responseInProgress = false;
     this.serverResponseDone = false;
     if (this.phase === "speaking") {
       this.phase = "listening";
       this.publish({ phase: "listening" });
+    }
+    if (
+      this.toolsRunning === 0 &&
+      !this.dispatchingNotice &&
+      this.turnActivity !== "user_speaking"
+    ) {
+      this.silenceSince = Date.now();
+      this.resumeWaiting();
     }
   } else {
     return this.handleTurnEvent(normalized, responseId);

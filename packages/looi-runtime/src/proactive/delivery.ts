@@ -70,8 +70,10 @@ export async function dispatchTerminalDelivery(input: {
       deliveryError = extractProactiveFailure("proactive.visual", error, redact);
     }
   } else if (action === "os_notification" && delivery.postOsNotification) {
+    const OS_NOTIFICATION_TIMEOUT_MS = 15_000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await delivery.postOsNotification({
+      const notifyPromise = delivery.postOsNotification({
         id: event.id,
         title: event.title,
         body,
@@ -80,9 +82,25 @@ export async function dispatchTerminalDelivery(input: {
         runId: event.runId,
         sessionId: event.sessionId,
       });
+      notifyPromise.catch(() => {});
+      await Promise.race([
+        notifyPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              Object.assign(
+                new Error(`OS notification timed out after ${OS_NOTIFICATION_TIMEOUT_MS}ms`),
+                { stage: "proactive.os_notification", code: "ETIMEDOUT" },
+              ),
+            );
+          }, OS_NOTIFICATION_TIMEOUT_MS);
+        }),
+      ]);
       channel = "os_notification";
     } catch (error) {
       deliveryError = extractProactiveFailure("proactive.os_notification", error, redact);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 

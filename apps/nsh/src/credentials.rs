@@ -21,6 +21,25 @@ pub struct CredentialVault {
     emulated: Option<Arc<Mutex<HashMap<String, String>>>>,
 }
 
+impl CredentialVault {
+    pub(crate) fn from_data_dir(data_dir: &std::path::Path, os_name: &str) -> Result<Self, String> {
+        let directory = data_dir.join("credentials");
+        let emulated =
+            (os_name != std::env::consts::OS).then(|| Arc::new(Mutex::new(HashMap::new())));
+        #[cfg(target_os = "android")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(&directory).map_err(|_| "Cannot create credential storage")?;
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+                .map_err(|_| "Cannot protect credential storage")?;
+        }
+        Ok(Self {
+            directory,
+            emulated,
+        })
+    }
+}
+
 fn is_valid_plugin_slot_id(plugin_id: &str) -> bool {
     let bytes = plugin_id.as_bytes();
     if bytes.is_empty() || bytes.len() > 64 {

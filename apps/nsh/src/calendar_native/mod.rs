@@ -185,6 +185,69 @@ where
 #[class]
 pub struct CalendarHost {}
 
+impl CalendarHost {
+    pub(crate) async fn request_permission_direct(&self) -> Result<String, String> {
+        tokio::task::spawn_blocking(platform::request_permission_blocking)
+            .await
+            .map_err(|e| format!("[stage=calendar.native.requestPermission code=ERR_JOIN] {e}"))?
+    }
+
+    pub(crate) async fn open_settings_direct(&self) -> Result<bool, String> {
+        tokio::task::spawn_blocking(platform::open_settings)
+            .await
+            .map_err(|e| format!("[stage=calendar.native.openSettings code=ERR_JOIN] {e}"))?
+    }
+
+    pub(crate) async fn list_calendars_direct(&self) -> Result<String, String> {
+        tokio::task::spawn_blocking(platform::list_calendars)
+            .await
+            .map_err(|e| format!("[stage=calendar.native.listCalendars code=ERR_JOIN] {e}"))?
+    }
+
+    pub(crate) async fn list_events_direct(&self, query_json: String) -> Result<String, String> {
+        let query = validate_events_query(&query_json)?;
+        tokio::task::spawn_blocking(move || platform::list_events(&query))
+            .await
+            .map_err(|e| format!("[stage=calendar.native.listEvents code=ERR_JOIN] {e}"))?
+    }
+
+    pub(crate) async fn create_event_direct(&self, input_json: String) -> Result<String, String> {
+        let validated = validate_create_input(&input_json)?;
+        tokio::task::spawn_blocking(move || platform::create_event(&validated))
+            .await
+            .map_err(|e| format!("[stage=calendar.native.createEvent code=ERR_JOIN] {e}"))?
+    }
+
+    pub(crate) async fn update_event_direct(
+        &self,
+        event_id: String,
+        patch_json: String,
+    ) -> Result<String, String> {
+        let (id, validated) = validate_update_input(&event_id, &patch_json)?;
+        tokio::task::spawn_blocking(move || platform::update_event(&id, &validated))
+            .await
+            .map_err(|e| format!("[stage=calendar.native.updateEvent code=ERR_JOIN] {e}"))?
+    }
+
+    pub(crate) async fn delete_event_direct(
+        &self,
+        event_id: String,
+        calendar_id: String,
+    ) -> Result<(), String> {
+        let id = event_id.trim().to_owned();
+        if id.is_empty() {
+            return Err(
+                "[stage=calendar.native.deleteEvent code=ERR_MISSING_EVENT_ID] eventId is required"
+                    .into(),
+            );
+        }
+        let cal_id = calendar_id.trim().to_owned();
+        tokio::task::spawn_blocking(move || platform::delete_event(&id, &cal_id))
+            .await
+            .map_err(|e| format!("[stage=calendar.native.deleteEvent code=ERR_JOIN] {e}"))?
+    }
+}
+
 #[class]
 impl CalendarHost {
     /// Creates a new native calendar bridge handle.

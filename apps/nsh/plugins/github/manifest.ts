@@ -5,8 +5,8 @@ export const GITHUB_CONNECTOR_SERVICE_ID = "connector.github" as const;
 
 export const githubManifest: PluginManifest = {
   id: GITHUB_PLUGIN_ID,
-  version: "1.2.0",
-  minHostApiVersion: 4,
+  version: "1.2.1",
+  minHostApiVersion: 9,
   category: "connectors",
   icon: "code",
   name: {

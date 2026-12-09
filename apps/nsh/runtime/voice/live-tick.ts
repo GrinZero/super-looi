@@ -4,6 +4,10 @@ import { nativeAudioFailure } from "./failure.js";
 const IDLE_SLEEP_MS = 12_000;
 const MAX_TASK_KEEP_ALIVE_MS = 60_000;
 const AWAITING_REPLY_TIMEOUT_MS = 12_000;
+const SPEAKING_STREAM_STALL_MS = 20_000;
+const SPEAKING_DRAIN_MAX_MS = 25_000;
+const USER_SPEAKING_WATCHDOG_MS = 25_000;
+const NOTICE_DRAIN_RETRY_MS = 250;
 const TICK_INTERVAL_MS = 20;
 
 export function tick(this: SessionRuntime): void {
@@ -59,7 +63,45 @@ export function tick(this: SessionRuntime): void {
         });
     }
 
-    if (this.phase === "speaking" && this.outputStreamDone && drained) {
+    let forcedDrain = false;
+    if (this.phase === "speaking") {
+      const nowMs = Date.now();
+      if (!this.outputStreamDone) {
+        if (
+          this.speakingLastActivityAt > 0 &&
+          nowMs - this.speakingLastActivityAt > SPEAKING_STREAM_STALL_MS &&
+          drained
+        ) {
+          this.failWithCause(
+            "response.stream.timeout",
+            Object.assign(
+              new Error(`Voice audio stream stalled for ${SPEAKING_STREAM_STALL_MS}ms`),
+              { code: "ETIMEDOUT" },
+            ),
+          );
+          return;
+        }
+      } else if (!drained) {
+        if (this.speakingDrainStartedAt === 0) {
+          this.speakingDrainStartedAt = nowMs;
+        } else if (nowMs - this.speakingDrainStartedAt > SPEAKING_DRAIN_MAX_MS) {
+          this.audioPipeline.clearOutput(this.options.audio);
+          this.options.onAudioLevel?.(0);
+          this.speakingDrainStartedAt = 0;
+          forcedDrain = true;
+        }
+      }
+    }
+
+    const effectiveDrained =
+      forcedDrain ||
+      drained ||
+      (this.phase === "speaking" &&
+        this.outputStreamDone &&
+        this.audioPipeline.bufferedOutputBytes === 0 &&
+        this.options.audio.status().queuedPlaybackMs <= 0);
+
+    if (this.phase === "speaking" && this.outputStreamDone && effectiveDrained) {
       const doneTurn = this.audioDoneTurn ?? {
         responseId: this.responseId,
         turnId: this.turnId,
@@ -75,6 +117,8 @@ export function tick(this: SessionRuntime): void {
         }
       }
       this.outputStreamDone = false;
+      this.speakingLastActivityAt = 0;
+      this.speakingDrainStartedAt = 0;
       this.serverResponseDone = false;
       this.responseInProgress = false;
       this.responseId = "";
@@ -105,6 +149,13 @@ export function tick(this: SessionRuntime): void {
       if (this.turnActivity !== "user_speaking" && this.toolsRunning === 0) {
         this.resumeWaiting();
       }
+    } else if (
+      this.phase === "listening" &&
+      this.noticeQueue.length > 0 &&
+      drained &&
+      this.canDispatchNotice()
+    ) {
+      this.flushNoticeIfIdle();
     }
 
     this.scheduleTick();
@@ -141,40 +192,71 @@ export async function sendAudio(this: SessionRuntime, frame: Uint8Array): Promis
 export function pauseTurnTimers(this: SessionRuntime): void {
   if (this.idleTimer) clearTimeout(this.idleTimer);
   if (this.awaitingTimer) clearTimeout(this.awaitingTimer);
+  if (this.userSpeakingTimer) clearTimeout(this.userSpeakingTimer);
   this.idleTimer = undefined;
   this.awaitingTimer = undefined;
+  this.userSpeakingTimer = undefined;
+}
+
+export function startUserSpeakingWatchdog(this: SessionRuntime): void {
+  if (this.userSpeakingTimer) clearTimeout(this.userSpeakingTimer);
+  this.userSpeakingTimer = setTimeout(() => {
+    this.userSpeakingTimer = undefined;
+    if (
+      !this.disposed &&
+      this.turnActivity === "user_speaking" &&
+      this.phase === "listening" &&
+      this.toolsRunning === 0 &&
+      !this.dispatchingNotice &&
+      !this.discardOutput
+    ) {
+      this.silenceSince = Date.now();
+      this.resumeWaiting();
+    }
+  }, USER_SPEAKING_WATCHDOG_MS);
 }
 
 export function startIdleTimer(this: SessionRuntime): void {
   this.pauseTurnTimers();
   this.idleTimer = setTimeout(() => {
     if (
-      !this.disposed &&
-      this.turnActivity === "waiting_user" &&
-      this.toolsRunning === 0 &&
-      this.noticeQueue.length === 0
+      this.disposed ||
+      this.turnActivity !== "waiting_user" ||
+      this.toolsRunning !== 0
     ) {
-      if (this.options.transcriptReceiver?.()) {
-        this.silenceSince = Date.now();
-        this.startIdleTimer();
-        return;
-      }
-      const elapsed = Date.now() - this.silenceSince;
-      const remainingKeepAlive = MAX_TASK_KEEP_ALIVE_MS - elapsed;
-      if (
-        !this.muted &&
-        this.options.taskBridge?.hasActiveTask &&
-        remainingKeepAlive > 0
-      ) {
-        this.idleHoldUntilMs = Math.max(
-          this.idleHoldUntilMs,
-          Date.now() + Math.min(8_000, remainingKeepAlive),
-        );
-        this.startIdleTimer();
-        return;
-      }
-      this.options.onSessionComplete();
+      return;
     }
+    if (this.noticeQueue.length > 0) {
+      if (this.flushNoticeIfIdle()) return;
+      this.idleTimer = setTimeout(() => {
+        if (!this.disposed && this.turnActivity === "waiting_user" && this.toolsRunning === 0) {
+          if (!this.flushNoticeIfIdle()) {
+            this.startIdleTimer();
+          }
+        }
+      }, NOTICE_DRAIN_RETRY_MS);
+      return;
+    }
+    if (this.options.transcriptReceiver?.()) {
+      this.silenceSince = Date.now();
+      this.startIdleTimer();
+      return;
+    }
+    const elapsed = Date.now() - this.silenceSince;
+    const remainingKeepAlive = MAX_TASK_KEEP_ALIVE_MS - elapsed;
+    if (
+      !this.muted &&
+      this.options.taskBridge?.hasActiveTask &&
+      remainingKeepAlive > 0
+    ) {
+      this.idleHoldUntilMs = Math.max(
+        this.idleHoldUntilMs,
+        Date.now() + Math.min(8_000, remainingKeepAlive),
+      );
+      this.startIdleTimer();
+      return;
+    }
+    this.options.onSessionComplete();
   }, this.remainingSilenceMs());
 }
 
@@ -234,6 +316,7 @@ export function clearTimers(this: SessionRuntime): void {
     this.deadlineTimer,
     this.idleTimer,
     this.awaitingTimer,
+    this.userSpeakingTimer,
   ]) {
     if (timer) clearTimeout(timer);
   }
@@ -242,5 +325,6 @@ export function clearTimers(this: SessionRuntime): void {
   this.deadlineTimer = undefined;
   this.idleTimer = undefined;
   this.awaitingTimer = undefined;
+  this.userSpeakingTimer = undefined;
   this.preCaptureActive = false;
 }

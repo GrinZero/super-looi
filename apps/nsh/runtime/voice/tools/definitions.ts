@@ -252,11 +252,20 @@ export function toolFailure(
   };
 }
 
+const DEFAULT_VOICE_TOOL_TIMEOUT_MS = 30_000;
+
 function makeToolAbortedError(toolName: string, cause: unknown) {
   return Object.assign(new Error("Tool execution aborted"), {
     stage: `tool.${toolName}`,
     code: "ERR_TOOL_ABORTED",
     ...(cause !== undefined ? { cause } : {}),
+  });
+}
+
+function makeToolTimeoutError(toolName: string, timeoutMs: number) {
+  return Object.assign(new Error(`Voice tool "${toolName}" timed out after ${timeoutMs}ms`), {
+    stage: `tool.${toolName}`,
+    code: "ETIMEDOUT",
   });
 }
 
@@ -277,13 +286,45 @@ function wrapVoiceTool(
   return {
     schema,
     execute: async (args, callId = "", signal) => {
-      if (signal?.aborted) throw makeToolAbortedError(schema.name, signal.reason);
+      const parentSignal = signal ?? host.signal;
+      if (parentSignal?.aborted) throw makeToolAbortedError(schema.name, parentSignal.reason);
       const record = (args ?? {}) as Record<string, unknown>;
-      if (host.evaluateToolCall) {
-        await guardVoiceTool(host, schema.name, record);
-        if (signal?.aborted) throw makeToolAbortedError(schema.name, signal.reason);
+      const { signal: combinedSignal, cleanup } = createToolSignal(
+        DEFAULT_VOICE_TOOL_TIMEOUT_MS,
+        parentSignal,
+      );
+      let abortReject: ((error: Error) => void) | undefined;
+      const onSignalAbort = () => {
+        if (parentSignal?.aborted) {
+          abortReject?.(makeToolAbortedError(schema.name, parentSignal.reason));
+        } else {
+          abortReject?.(makeToolTimeoutError(schema.name, DEFAULT_VOICE_TOOL_TIMEOUT_MS));
+        }
+      };
+      const abortPromise = new Promise<never>((_, reject) => {
+        abortReject = reject;
+        if (combinedSignal.aborted) {
+          onSignalAbort();
+        } else {
+          combinedSignal.addEventListener("abort", onSignalAbort, { once: true });
+        }
+      });
+      try {
+        const run = async () => {
+          if (host.evaluateToolCall) {
+            await guardVoiceTool(host, schema.name, record);
+            if (parentSignal?.aborted) throw makeToolAbortedError(schema.name, parentSignal.reason);
+            if (combinedSignal.aborted) throw makeToolTimeoutError(schema.name, DEFAULT_VOICE_TOOL_TIMEOUT_MS);
+          }
+          return raw.execute(record, callId, combinedSignal);
+        };
+        const runPromise = run();
+        runPromise.catch(() => {});
+        return await Promise.race([runPromise, abortPromise]);
+      } finally {
+        combinedSignal.removeEventListener("abort", onSignalAbort);
+        cleanup();
       }
-      return raw.execute(record, callId, signal);
     },
     formatError: (error) =>
       redactText(

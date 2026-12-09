@@ -148,6 +148,7 @@ impl VoiceAudio {
         if let Ok(mut prev) = old_shared.lock() {
             prev.retired = true;
             prev.kws_notify.notify_all();
+            prev.gate_notify.notify_all();
         }
         #[cfg(target_os = "android")]
         let started = platform::Audio::start(self.shared.clone(), self.aec_mode, true, false);

@@ -20,6 +20,42 @@ import { extractPluginFailure, PluginKernelError } from "./errors.js";
 
 export const VOICE_WATERFALL_BUDGET_MS = 80;
 export const TASK_WATERFALL_BUDGET_MS = 1500;
+const USER_TURN_GUARD_TIMEOUT_MS: Readonly<Record<"voice" | "task", number>> = {
+  voice: 2_000,
+  task: 5_000,
+};
+const TOOL_CALL_GUARD_TIMEOUT_MS: Readonly<Record<"voice" | "task", number>> = {
+  voice: 3_000,
+  task: 5_000,
+};
+
+async function runGuardWithinTimeout<T>(
+  work: () => Promise<T> | T,
+  timeoutMs: number,
+  stage: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const promise = Promise.resolve().then(work);
+  promise.catch(() => {});
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new PluginKernelError({
+              stage,
+              code: "ERR_PLUGIN_GUARD_TIMEOUT",
+              reason: `Plugin guard timed out after ${timeoutMs}ms`,
+            }),
+          );
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 export interface DualLoopAiBusBridge {
   decide?: (pluginId: string, request: Parameters<PluginAiCapability["decide"]>[0]) => ReturnType<PluginAiCapability["decide"]>;
@@ -219,14 +255,19 @@ export class DualLoopAiBus {
     channel: "voice" | "task";
     text: string;
   }): Promise<(Exclude<UserTurnBailResult, undefined> & { readonly pluginId: string }) | undefined> {
+    const guardTimeoutMs = USER_TURN_GUARD_TIMEOUT_MS[input.channel];
     for (const guard of this.sortByPriority(this.userGuards)) {
+      const defaultStage = `${guard.pluginId}:ai.interceptUserTurn`;
       try {
-        const outcome = await guard.fn(input);
+        const outcome = await runGuardWithinTimeout(
+          () => guard.fn(input),
+          guardTimeoutMs,
+          defaultStage,
+        );
         if (outcome !== undefined) {
           return { ...outcome, pluginId: guard.pluginId };
         }
       } catch (error) {
-        const defaultStage = `${guard.pluginId}:ai.interceptUserTurn`;
         const failure = extractPluginFailure(error, defaultStage, "ERR_PLUGIN_USER_TURN_GUARD_FAILED");
         return {
           decision: "block",
@@ -256,10 +297,16 @@ export class DualLoopAiBus {
   }): Promise<(Exclude<ToolCallBailResult, undefined> & { readonly pluginId: string }) | undefined> {
     let pendingAsk: (Extract<ToolCallBailResult, { decision: "ask" }> & { readonly pluginId: string }) | undefined;
     let pendingAllow: (Extract<ToolCallBailResult, { decision: "allow" }> & { readonly pluginId: string }) | undefined;
+    const guardTimeoutMs = TOOL_CALL_GUARD_TIMEOUT_MS[call.channel];
 
     for (const guard of this.sortByPriority(this.toolGuards)) {
+      const defaultStage = `${guard.pluginId}:ai.interceptToolCall`;
       try {
-        const outcome = await guard.fn(call);
+        const outcome = await runGuardWithinTimeout(
+          () => guard.fn(call),
+          guardTimeoutMs,
+          defaultStage,
+        );
         if (!outcome) continue;
         if (outcome.decision === "deny") {
           return { ...outcome, pluginId: guard.pluginId };
@@ -274,7 +321,6 @@ export class DualLoopAiBus {
           }
         }
       } catch (error) {
-        const defaultStage = `${guard.pluginId}:ai.interceptToolCall`;
         const failure = extractPluginFailure(error, defaultStage, "ERR_PLUGIN_TOOL_GUARD_FAILED");
         return {
           decision: "deny",

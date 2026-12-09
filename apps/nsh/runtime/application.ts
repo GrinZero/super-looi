@@ -101,7 +101,13 @@ export class MobileRuntime {
   constructor(
     private readonly vault: Vault,
     private readonly releaseHost: () => void,
-    options?: { developmentPackages?: import("./plugins/distribution.js").DevelopmentPackages; connect?: PluginWebSocketConnector; preparePluginUi?: import("./plugins/distribution.js").PluginUiLoader; platform?: string },
+    options?: {
+      developmentPackages?: import("./plugins/distribution.js").DevelopmentPackages;
+      connect?: PluginWebSocketConnector;
+      preparePluginUi?: import("./plugins/distribution.js").PluginUiLoader;
+      onPluginUiLifecycle?: (event: import("./plugins/distribution.js").PluginUiLifecycleEvent) => void;
+      platform?: string;
+    },
   ) {
     try {
       new AgentTaskStore("/home/agent/tasks", this.storage.tasks);
@@ -165,6 +171,7 @@ export class MobileRuntime {
         createManagementCapability: (manifest, scope) =>
           createManagementCapability(manifest, scope, () => this.management),
         preparePluginUi: options?.preparePluginUi,
+        onPluginUiLifecycle: options?.onPluginUiLifecycle,
         developmentPackages: options?.developmentPackages,
         isQuietHoursNow: () => this.schedule?.isQuietHoursNow() ?? false,
         getDefaultApprovalMode: () => this.agent?.defaultApprovalMode() ?? "ask",
@@ -221,6 +228,7 @@ export class MobileRuntime {
         assertUiAction: (action) => this.assertUiAction(action),
         isClosed: () => this.closed,
         redactSecrets: (text) => this.redactSecrets(text),
+        hasExternalRunningTask: () => this.agent?.hasActiveTasks() ?? false,
       });
 
       this.proactive = new ProactiveRuntime({
@@ -391,12 +399,19 @@ export class MobileRuntime {
           this.schedule.observeForegroundTurn(input),
         onForegroundTurnFinished: (taskId) =>
           this.schedule.clearMutatedTask(taskId),
+        onActiveTasksChanged: () => {
+          if (!this.closed) {
+            void this.schedule.syncKeepAlive().catch(() => {});
+          }
+        },
       });
 
       const envVersion = (process.env.LOOI_APP_VERSION ?? "").trim() || "0.2.0";
       const parsedBuild = Number(process.env.LOOI_APP_BUILD ?? "1");
+      const platform = options?.platform ?? os.platform();
       this.updates = new AppUpdateController({
         database: this.database,
+        platform,
         buildInfo: {
           version: envVersion,
           build: Number.isInteger(parsedBuild) && parsedBuild >= 1 ? parsedBuild : 1,
@@ -627,14 +642,14 @@ export class MobileRuntime {
     return res.text;
   }
 
-  async cancelForeground(taskId?: string): Promise<AgentStopResult> {
+  async cancelForeground(taskId?: string, reason?: string): Promise<AgentStopResult> {
     if (taskId) {
-      return this.agent.cancelForeground(taskId);
+      return this.agent.cancelForeground(taskId, reason);
     }
     this.home.cancelMiotLogin();
     this.home.suspend();
     void this.body.control({ action: "stop" });
-    return this.agent.cancelForeground();
+    return this.agent.cancelForeground(undefined, reason);
   }
 
   async close(): Promise<void> {

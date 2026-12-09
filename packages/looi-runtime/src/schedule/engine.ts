@@ -69,7 +69,7 @@ const MAX_SUMMARY_CHARS = 400;
 
 export interface ScheduleEngineExecutor {
   run(prompt: string, options?: AgentRunOptions): Promise<AgentRunResult>;
-  cancel(taskId: string): Promise<AgentStopResult>;
+  cancel(taskId: string, reason?: string): Promise<AgentStopResult>;
   getTask?(id: string): AgentTask | undefined;
 }
 
@@ -156,6 +156,8 @@ export interface ScheduleEngineOptions {
   onRunSettled?: (context: ScheduleDeliveryContext) => void | Promise<void>;
   onActivity?: (event: ScheduleActivityEvent) => void;
   scheduledRunExtraTools?: (rule: ScheduleRule, run: ScheduleRunRecord) => AgentTool<any>[];
+  /** Optional probe for active non-schedule Layer 3 Task Agent runs that require background keep-alive. */
+  hasExternalRunningTask?: () => boolean;
 }
 
 const scheduleReportParams = obj({
@@ -389,6 +391,7 @@ export class ScheduleEngine {
   };
   private lastLoadErrors: ScheduleManifestError[] = [];
   private iosGraceHandle?: string | null;
+  private iosGraceBeginInFlight?: Promise<void>;
 
   constructor(private readonly options: ScheduleEngineOptions) {
     this.now = options.now ?? (() => new Date());
@@ -1317,14 +1320,21 @@ export class ScheduleEngine {
     });
 
     if (activePrecheckPromise) {
-      await activePrecheckPromise.catch(() => {});
+      await this.awaitBoundedCancel(activePrecheckPromise);
       updated = this.store.getScheduleRule(id) ?? updated;
     }
+    let cancelConfirmed = true;
     if (activeTaskIdToCancel) {
-      await this.options.getExecutor()?.cancel(activeTaskIdToCancel).catch(() => {});
+      const stopResult = await this.options
+        .getExecutor()
+        ?.cancel(activeTaskIdToCancel)
+        .catch(() => ({ confirmed: false }));
+      if (stopResult && !stopResult.confirmed) {
+        cancelConfirmed = false;
+      }
     }
-    if (activeRunPromise) {
-      await activeRunPromise.catch(() => {});
+    if (activeRunPromise && cancelConfirmed) {
+      await this.awaitBoundedCancel(activeRunPromise);
       updated = this.store.getScheduleRule(id) ?? updated;
     }
     await this.nativePort?.cancelAlarm(id);
@@ -1336,6 +1346,7 @@ export class ScheduleEngine {
 
   async deleteRule(id: string): Promise<boolean> {
     if (this.activePrecheck?.ruleId === id) {
+      const precheckPromise = this.activePrecheck.promise;
       this.activePrecheck.abortController.abort(
         new ScheduleError({
           stage: "schedule.delete",
@@ -1343,10 +1354,11 @@ export class ScheduleEngine {
           reason: "Schedule rule deleted",
         }),
       );
-      await this.activePrecheck.promise.catch(() => {});
+      await this.awaitBoundedCancel(precheckPromise);
     }
     if (this.activeRun?.ruleId === id) {
       const taskId = this.activeRun.taskId;
+      const runPromise = this.activeRun.promise;
       this.activeRun.abortController.abort(
         new ScheduleError({
           stage: "schedule.delete",
@@ -1354,8 +1366,13 @@ export class ScheduleEngine {
           reason: "Schedule rule deleted",
         }),
       );
-      await this.options.getExecutor()?.cancel(taskId).catch(() => {});
-      await this.activeRun?.promise.catch(() => {});
+      const stopResult = await this.options
+        .getExecutor()
+        ?.cancel(taskId)
+        .catch(() => ({ confirmed: false }));
+      if (!stopResult || stopResult.confirmed) {
+        await this.awaitBoundedCancel(runPromise);
+      }
     }
     const deleted = this.store.deleteScheduleRule(id);
     if (this.options.schedulesDir) {
@@ -1397,6 +1414,9 @@ export class ScheduleEngine {
   }
 
   private async releaseIosGrace(): Promise<void> {
+    if (this.iosGraceBeginInFlight) {
+      await this.iosGraceBeginInFlight.catch(() => {});
+    }
     if (this.iosGraceHandle && this.nativePort) {
       const handle = this.iosGraceHandle;
       this.iosGraceHandle = undefined;
@@ -1404,12 +1424,42 @@ export class ScheduleEngine {
     }
   }
 
-  private async ensureIosGrace(ruleId: string): Promise<void> {
-    if (!this.foregroundActive && this.nativePort && !this.iosGraceHandle) {
-      this.iosGraceHandle = await Promise.resolve(
-        this.nativePort.beginIosBackgroundGrace(`looi.sched.${ruleId}`),
-      ).catch(() => null);
+  private async releaseIosGraceIfIdle(): Promise<void> {
+    if (!this.hasBackgroundRunningWork()) {
+      await this.releaseIosGrace();
     }
+  }
+
+  private async beginIosGraceLocked(name: string): Promise<void> {
+    if (this.closed || this.foregroundActive || !this.nativePort || this.iosGraceHandle) {
+      return;
+    }
+    if (this.iosGraceBeginInFlight) {
+      await this.iosGraceBeginInFlight.catch(() => {});
+      return;
+    }
+    const port = this.nativePort;
+    const pending = (async () => {
+      const handle = await Promise.resolve(port.beginIosBackgroundGrace(name)).catch(() => null);
+      if (!handle) return;
+      if (this.closed || this.foregroundActive || !this.hasBackgroundRunningWork()) {
+        await Promise.resolve(port.endIosBackgroundGrace(handle)).catch(() => {});
+        return;
+      }
+      this.iosGraceHandle = handle;
+    })();
+    this.iosGraceBeginInFlight = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.iosGraceBeginInFlight === pending) {
+        this.iosGraceBeginInFlight = undefined;
+      }
+    }
+  }
+
+  private async ensureIosGrace(ruleId: string): Promise<void> {
+    await this.beginIosGraceLocked(`looi.sched.${ruleId}`);
   }
 
   private advanceRuleNextRun(
@@ -1491,7 +1541,7 @@ export class ScheduleEngine {
       fresh.state === "cancelled" ||
       (!fresh.enabled && triggerReason !== "manual_now")
     ) {
-      await this.releaseIosGrace();
+      await this.releaseIosGraceIfIdle();
       return { action: "cancelled" };
     }
 
@@ -1533,7 +1583,7 @@ export class ScheduleEngine {
       };
     }
 
-    await this.releaseIosGrace();
+    await this.releaseIosGraceIfIdle();
 
     if (result.outcome === "unmatched") {
       const writeRun = triggerReason === "manual_now" || fresh.trigger.kind === "once";
@@ -1713,7 +1763,7 @@ export class ScheduleEngine {
 
     const executor = this.options.getExecutor();
     if (!executor) {
-      await this.releaseIosGrace();
+      await this.releaseIosGraceIfIdle();
       throw new ScheduleError({
         stage: "schedule.run_now",
         code: "ERR_EXECUTOR_UNAVAILABLE",
@@ -1722,7 +1772,7 @@ export class ScheduleEngine {
     }
     const run = await this.claimAndExecute(targetRule, "manual_now", executor, precheckMeta);
     if (!run) {
-      await this.releaseIosGrace();
+      await this.releaseIosGraceIfIdle();
       throw new ScheduleError({
         stage: "schedule.run_now",
         code: "ERR_SCHEDULE_CLAIM_FAILED",
@@ -1788,13 +1838,13 @@ export class ScheduleEngine {
 
             const executor = this.options.getExecutor();
             if (!executor) {
-              await this.releaseIosGrace();
+              await this.releaseIosGraceIfIdle();
               break;
             }
 
             const run = await this.claimAndExecute(targetRule, reason, executor, precheckMeta);
             if (!run) {
-              await this.releaseIosGrace();
+              await this.releaseIosGraceIfIdle();
               // Avoid spinning if claim was skipped due to concurrent mutation or busy lane.
               if (nowIso === this.now().toISOString()) break;
               continue;
@@ -1821,7 +1871,7 @@ export class ScheduleEngine {
         await this.syncNative();
         resolveRun(settledRuns);
       } catch (error) {
-        await this.releaseIosGrace();
+        await this.releaseIosGraceIfIdle();
         if (this.reconcilingPromise === promise) {
           this.reconcilingPromise = undefined;
         }
@@ -1980,7 +2030,7 @@ export class ScheduleEngine {
       if (this.activeRun?.runId === runId) {
         this.activeRun = undefined;
       }
-      await this.releaseIosGrace();
+      await this.releaseIosGraceIfIdle();
     }
   }
 
@@ -2501,7 +2551,8 @@ export class ScheduleEngine {
 
     const hasRunningCheck =
       this.activeRun !== undefined ||
-      this.store.listScheduleRules({ state: "running" }).length > 0;
+      this.store.listScheduleRules({ state: "running" }).length > 0 ||
+      Boolean(this.options.hasExternalRunningTask?.());
     const nextTriggerAtMs =
       alarms.length > 0 ? alarms[0]!.triggerAtMs : null;
     const nowMs = this.now().getTime();
@@ -2512,6 +2563,37 @@ export class ScheduleEngine {
       hasRunningCheck,
       nextTriggerAtMs,
     });
+  }
+
+  private hasBackgroundRunningWork(): boolean {
+    return Boolean(
+      this.activeRun ||
+        this.activePrecheck ||
+        this.store.listScheduleRules({ state: "running" }).length > 0 ||
+        this.options.hasExternalRunningTask?.(),
+    );
+  }
+
+  private async ensureIosGraceForBackground(): Promise<void> {
+    if (this.foregroundActive || !this.nativePort) return;
+    if (this.hasBackgroundRunningWork()) {
+      const graceName = this.activeRun
+        ? `looi.sched.${this.activeRun.ruleId}`
+        : this.activePrecheck
+          ? `looi.sched.${this.activePrecheck.ruleId}`
+          : "looi.agent.background_task";
+      await this.beginIosGraceLocked(graceName);
+      return;
+    }
+    await this.releaseIosGrace();
+  }
+
+  async syncKeepAlive(): Promise<void> {
+    if (this.closed || !this.nativePort) return;
+    if (!this.foregroundActive) {
+      await this.ensureIosGraceForBackground();
+    }
+    await this.syncNative();
   }
 
   async attachNativePort(port: NativeSchedulePort | null): Promise<void> {
@@ -2525,12 +2607,7 @@ export class ScheduleEngine {
   async setForegroundActive(active: boolean): Promise<void> {
     this.foregroundActive = active;
     if (!active) {
-      if ((this.activeRun || this.activePrecheck) && this.nativePort && !this.iosGraceHandle) {
-        const ruleId = this.activeRun?.ruleId ?? this.activePrecheck!.ruleId;
-        this.iosGraceHandle = await this.nativePort.beginIosBackgroundGrace(
-          `looi.sched.${ruleId}`,
-        );
-      }
+      await this.ensureIosGraceForBackground();
       await this.syncNative();
       return;
     }
@@ -2574,8 +2651,9 @@ export class ScheduleEngine {
               reason: "iOS background grace window expired",
             }),
           );
-          await this.options.getExecutor()?.cancel(taskId).catch(() => {});
+          await this.options.getExecutor()?.cancel(taskId, "iOS background grace window expired").catch(() => {});
         }
+        await this.releaseIosGrace();
       } else if (event.kind === "keepalive_timeout") {
         shouldReconcile = true;
       }
@@ -2593,6 +2671,21 @@ export class ScheduleEngine {
     };
   }
 
+  private async awaitBoundedCancel(promise: Promise<unknown>, graceMs = 4_000): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    promise.catch(() => {});
+    try {
+      await Promise.race([
+        promise.catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, graceMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   async cancelActiveRun(): Promise<void> {
     const runningPrecheck = this.activePrecheck;
     if (runningPrecheck) {
@@ -2603,7 +2696,7 @@ export class ScheduleEngine {
           reason: "Scheduled precheck cancelled",
         }),
       );
-      await runningPrecheck.promise.catch(() => {});
+      await this.awaitBoundedCancel(runningPrecheck.promise);
     }
     const running = this.activeRun;
     if (!running) return;
@@ -2614,8 +2707,13 @@ export class ScheduleEngine {
         reason: "Scheduled run cancelled",
       }),
     );
-    await this.options.getExecutor()?.cancel(running.taskId).catch(() => {});
-    await running.promise.catch(() => {});
+    const stopResult = await this.options
+      .getExecutor()
+      ?.cancel(running.taskId, "Scheduled run cancelled")
+      .catch(() => ({ confirmed: false }));
+    if (!stopResult || stopResult.confirmed) {
+      await this.awaitBoundedCancel(running.promise);
+    }
   }
 
   async close(): Promise<void> {

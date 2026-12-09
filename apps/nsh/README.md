@@ -42,7 +42,7 @@ Linux Shell 的构建依赖和平台实现见 [Linux Shell 说明](../../docs/ns
 
 Android 打包步骤从仓库 Actions Secrets 读取 `ANDROID_RELEASE_KEYSTORE_BASE64`（上述 PKCS#12 文件的 Base64 编码）和 `NSH_KEYSTORE_PASSWORD`。后续版本持续使用同一份密钥，CI 的运行序号写入 Android 构建号。
 
-在要发布的提交上创建数字版本 tag（如 `v0.2.0`），然后用 `git push origin v0.2.0` 推送该 tag。Android 和 iOS 都打包成功后，流水线会发布对应的 **GitHub Release**，并在 **Assets** 中提供 `Super-LOOI-android-arm64.apk` 和 `Super-LOOI-ios-unsigned.ipa`。
+在要发布的提交上创建数字版本 tag（如 `v0.2.0`），然后用 `git push origin v0.2.0` 推送该 tag。Android 和 iOS 并行打包，任一平台完成后即增量发布到对应的 **GitHub Release**（先完成的平台创建 Release，后完成的平台向同一 Release 追加资产），在 **Assets** 中提供 `Super-LOOI-android-arm64.apk` 和 `Super-LOOI-ios-unsigned.ipa`。客户端更新检测会按当前平台过滤，仅在对应平台安装包已上传后才提示该版本更新。
 
 | 平台 | 下载内容 | 用途 |
 | --- | --- | --- |

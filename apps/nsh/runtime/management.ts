@@ -79,7 +79,7 @@ export interface ManagementAgentSource {
   isForegroundBusy(): boolean;
   activeForegroundTaskId(): string | undefined;
   activePluginTaskCount(): number;
-  cancelTask(taskId: string): Promise<AgentStopResult>;
+  cancelTask(taskId: string, reason?: string): Promise<AgentStopResult>;
   readonly history: {
     page(offset?: number, limit?: number): {
       total: number;
@@ -253,7 +253,11 @@ export class MobileManagementFacade {
     this.assertOpen("management.tasks.cancel");
     this.assertRemoteOrigin("management.tasks.cancel", origin);
     this.options.onRemoteAction?.({ action: "cancel_task", targetId: taskId, origin });
-    const stopped = await this.options.agent.cancelTask(taskId);
+    const originTag = origin.actorId?.trim() || origin.pluginId;
+    const cancelReason = origin.reason?.trim()
+      ? `Cancelled via remote management (${originTag}): ${origin.reason.trim()}`
+      : `Cancelled via remote management (${originTag})`;
+    const stopped = await this.options.agent.cancelTask(taskId, cancelReason);
     return { taskId, state: stopped.state, confirmed: stopped.confirmed, runtimeExited: stopped.runtimeExited };
   }
 

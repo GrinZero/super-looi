@@ -45,12 +45,25 @@ export function summarizeReleaseNotes(
   return `${joined.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
 }
 
+/** Checks whether a release contains the required installable asset for the given platform. */
+export function matchesPlatformRelease(
+  release: Pick<AppReleaseInfo, "androidApkUrl" | "iosIpaUrl">,
+  platform?: string,
+): boolean {
+  const normalized = platform?.trim().toLowerCase();
+  if (normalized === "android") return Boolean(release.androidApkUrl);
+  if (normalized === "ios") return Boolean(release.iosIpaUrl);
+  return true;
+}
+
 /**
  * Selects the newest stable App release from GitHub Releases, strictly excluding
- * drafts, prereleases, and `plugin-*` release tags.
+ * drafts, prereleases, `plugin-*` release tags, and releases missing the current
+ * mobile platform's installable asset.
  */
 export function selectLatestAppRelease(
   releases: readonly GitHubReleaseRecord[],
+  platform?: string,
 ): AppReleaseInfo | undefined {
   const candidates: AppReleaseInfo[] = [];
 
@@ -63,7 +76,7 @@ export function selectLatestAppRelease(
     const apk = assets.find((asset) => asset.name === ANDROID_APK_ASSET_NAME);
     const ipa = assets.find((asset) => asset.name === IOS_IPA_ASSET_NAME);
 
-    candidates.push({
+    const candidate: AppReleaseInfo = {
       tagName: release.tag_name,
       version,
       releaseNotes: summarizeReleaseNotes(release.body),
@@ -81,7 +94,9 @@ export function selectLatestAppRelease(
           }
         : {}),
       ...(ipa ? { iosIpaUrl: ipa.browser_download_url } : {}),
-    });
+    };
+    if (!matchesPlatformRelease(candidate, platform)) continue;
+    candidates.push(candidate);
   }
 
   candidates.sort((a, b) => compareSemVer(b.version, a.version));

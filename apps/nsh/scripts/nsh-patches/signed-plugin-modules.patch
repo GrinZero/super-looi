@@ -47,14 +47,21 @@ index 33f804e..3b19072 100644
      core: Core<M>,
      published_content_height: Option<Points>,
      /// The design tokens JS has (`token()`): the core's when they were
-@@ -3466,6 +3471,37 @@ enum Requester {
+@@ -3466,6 +3471,44 @@ enum Requester {
      Task(u32),
  }
  
 +#[cfg(all(feature = "js-core", not(target_arch = "wasm32")))]
 +fn signed_plugin_chunk(data: Option<&std::path::Path>, id: &str) -> Result<Chunk, String> {
-+    let (plugin, hash) = id.strip_prefix("looi-plugin-")
-+        .and_then(|id| id.strip_suffix(".js"))
++    let (rest, asset_name) = if let Some(r) = id.strip_prefix("looi-plugin-ui-") {
++        (r, "ui.mjs")
++    } else if let Some(r) = id.strip_prefix("looi-plugin-runtime-") {
++        (r, "runtime.mjs")
++    } else {
++        return Err(format!("plugin.module.name: {id}"));
++    };
++    let (plugin, hash) = rest
++        .strip_suffix(".js")
 +        .and_then(|id| id.rsplit_once('-'))
 +        .ok_or_else(|| format!("plugin.module.name: {id}"))?;
 +    if !(2..=48).contains(&plugin.len()) || plugin.starts_with('-')
@@ -76,8 +83,8 @@ index 33f804e..3b19072 100644
 +    if verified.sha256 != hash || verified.app.id != format!("com.superlooi.plugin.{plugin}") {
 +        return Err(format!("plugin.module.identity: {id}"));
 +    }
-+    let (_, module) = verified.assets.into_iter().find(|(name, _)| name == "plugin.mjs")
-+        .ok_or("plugin.module.read: signed package lacks plugin.mjs")?;
++    let (_, module) = verified.assets.into_iter().find(|(name, _)| name == asset_name)
++        .ok_or_else(|| format!("plugin.module.read: signed package lacks {asset_name}"))?;
 +    let source = String::from_utf8(module).map_err(|e| format!("plugin.module.decode: {e}"))?;
 +    Ok(Chunk::source(id, source))
 +}
@@ -85,7 +92,7 @@ index 33f804e..3b19072 100644
  /// Requests between the app (JS and Rust components' tasks) and the
  /// platform's network stack.
  struct Net {
-@@ -4020,6 +4056,17 @@ impl<M: TextEngine> State<M> {
+@@ -4020,6 +4063,17 @@ impl<M: TextEngine> State<M> {
          let mut ids = Vec::new();
          script.take_chunk_requests(&mut ids);
          for id in ids {

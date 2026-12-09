@@ -1,6 +1,10 @@
 import { updatePermissionPrompts, type PendingPluginPermission } from "./runtime/plugins/permission-prompts";
-import { preparePluginUi } from "./ui/plugins/registry";
-import { VideoAccount, type XiaomiVideoLoginState, type XiaomiVideoAuthState } from "./runtime/video-account";
+import {
+  loadPluginUiModule,
+  syncInstalledPluginUis,
+  unregisterPluginUiModule,
+} from "./ui/plugins/registry";
+import type { XiaomiVideoLoginState, XiaomiVideoAuthState } from "./runtime/video-account";
 import type { CameraVideoState } from "./ui/CameraVideo";
 export type { XiaomiVideoLoginStep, XiaomiVideoLoginState, XiaomiVideoAuthState } from "./runtime/video-account";
 import { nativeErrorReason, uiMessage } from "./runtime/messages";
@@ -30,20 +34,9 @@ import {
   windowSize,
 } from "nsh";
 import {
-  AppUpdateHost,
-  CalendarHost,
-  CredentialVault,
-  DeviceCameraHost,
-  DeviceMotionHost,
-  LanRoomHost,
-  NodeCompat,
-  ScheduleHost,
-  VoiceAudio,
+  LooiRuntimeHost,
   MiotLoginBrowser,
-  XiaomiCameraHost,
-  LooiBle,
 } from "super-looi/native";
-import { connect } from "websocket";
 import {
   appendTaskShellOutput,
   areActiveTasksEqual,
@@ -52,14 +45,13 @@ import {
 import {
   type NativeActiveTaskSummary,
   type NativeShellOutput,
-  VoiceRuntime,
-  VoiceTaskCoordinator,
-  VoiceMemoryObserver,
+  type VoiceRuntime,
+  type VoiceTaskCoordinator,
+  type VoiceMemoryObserver,
   type VoiceExpressionRequest,
   type VoiceExpressionResult,
   type CanonicalFaceExpression,
   MiotLoginFlow,
-  verifyOpenAiApiKey,
   type OpenAiKeyVerificationFailure,
   type VoiceState,
   type VoiceConfigurationSnapshot,
@@ -68,7 +60,10 @@ import {
   type CascadedStageState,
   type CascadedVoiceConfig,
   type CascadedVoiceConfigurationSnapshot,
-  openRuntime,
+  connectRuntimeClient,
+  createRemoteRuntimeBridge,
+  type RuntimeClient,
+  type RemoteRuntimeBridge,
   RobotFaceController,
   isWithinQuietHours,
   type BodyConfiguration,
@@ -113,7 +108,7 @@ import {
   type WorkItemFilter,
   type WorkItemSessionRef,
   type WorkItemSummary,
-} from "./generated/looi-runtime.js";
+} from "./generated/looi-ui-shared.js";
 import { buildWorkItemAdvancePrompt } from "./ui/work-item-view-model";
 type TraceContext = { traceId: string; parentSpanId?: string; traceName: string; sessionId?: string };
 
@@ -546,25 +541,22 @@ export function createAppStore() {
     if (alive) homeDashboard.set(dashboard);
   });
   const homeSubView = signal<HomeSubView>("devices");
-  let cameraHost: XiaomiCameraHost | undefined;
   const xiaomiVideoAuth = signal<XiaomiVideoAuthState>({ authorized: false, account: "", cameraCount: 0 });
   const xiaomiVideoLogin = signal<XiaomiVideoLoginState>({
     step: "credentials", attempt: 0, account: "", region: "cn", error: null, busy: false, canResume: false,
     captchaImage: "", destination: "", smsCountdown: 0,
   });
-  const videoAccount = new VideoAccount({
-    native: () => cameraHost,
-    onChange: () => {
-      if (!alive) return;
-      const becameAuthorized = !xiaomiVideoAuth().authorized && videoAccount.auth.authorized;
-      xiaomiVideoLogin.set({ ...videoAccount.login });
-      xiaomiVideoAuth.set({ ...videoAccount.auth });
-      if (becameAuthorized) cameraRetry.update(value => value + 1);
-    },
-    onAuthorized: () => {
-      homeSubView.set("services");
-    },
-  });
+  const videoAccount = {
+    start: (region: string) => remoteBridge?.video.start(region),
+    credentials: (params: { account: string; password?: string; region?: string }) =>
+      remoteBridge?.video.credentials(params) ?? Promise.resolve(),
+    refreshCaptcha: () => remoteBridge?.video.refreshCaptcha() ?? Promise.resolve(),
+    answer: (code: string) => remoteBridge?.video.answer(code) ?? Promise.resolve(),
+    resend: () => remoteBridge?.video.resend() ?? Promise.resolve(),
+    resume: () => remoteBridge?.video.resume() ?? Promise.resolve(),
+    cancel: () => remoteBridge?.video.cancel(),
+    disconnect: () => remoteBridge?.video.disconnect() ?? Promise.resolve(),
+  };
   cleanup(() => videoAccount.cancel());
   const homeSelectedRoom = signal<string>("all");
   const homeOverviewCollapsed = signal(false);
@@ -809,8 +801,22 @@ export function createAppStore() {
   const tasks = signal<NativeTaskPage>({ total: 0, offset: 0, items: [] });
   const task = signal<NativeTask | undefined>(undefined);
   const activeTasks = signal<NativeActiveTaskSummary[]>([]);
+  let liveShellBuffer: Record<string, LiveShellOutputBuffer> = {};
   const shellOutputs = signal<Record<string, LiveShellOutputBuffer>>({});
-  const refreshTaskActivity = (historyChanged: boolean) => {
+  let shellFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  let taskActivityCoalesceTimer: ReturnType<typeof setTimeout> | undefined;
+  let taskActivityPendingHistoryChanged = false;
+  const flushShellOutputsNow = () => {
+    if (shellFlushTimer) {
+      clearTimeout(shellFlushTimer);
+      shellFlushTimer = undefined;
+    }
+    if (!alive) return;
+    if (shellOutputs() !== liveShellBuffer) {
+      shellOutputs.set(liveShellBuffer);
+    }
+  };
+  const runTaskActivityRefresh = (historyChanged: boolean) => {
     if (!alive || !runtime) return;
     try {
       if (historyChanged || activeTasks().length > 0) {
@@ -828,9 +834,35 @@ export function createAppStore() {
       fail(error);
     }
   };
+  const refreshTaskActivity = (historyChanged: boolean) => {
+    if (!alive || !runtime) return;
+    if (activeSpace() === "tasks" || activeTasks().length === 0) {
+      if (taskActivityCoalesceTimer) {
+        clearTimeout(taskActivityCoalesceTimer);
+        taskActivityCoalesceTimer = undefined;
+        historyChanged = historyChanged || taskActivityPendingHistoryChanged;
+        taskActivityPendingHistoryChanged = false;
+      }
+      runTaskActivityRefresh(historyChanged);
+      return;
+    }
+    taskActivityPendingHistoryChanged =
+      taskActivityPendingHistoryChanged || historyChanged;
+    if (taskActivityCoalesceTimer) return;
+    taskActivityCoalesceTimer = setTimeout(() => {
+      taskActivityCoalesceTimer = undefined;
+      const pending = taskActivityPendingHistoryChanged;
+      taskActivityPendingHistoryChanged = false;
+      runTaskActivityRefresh(pending);
+    }, 100);
+  };
   const receiveShellOutput = (event: NativeShellOutput) => {
     if (!alive) return;
-    shellOutputs.update((previous) => appendTaskShellOutput(previous, event));
+    liveShellBuffer = appendTaskShellOutput(liveShellBuffer, event);
+    if (activeSpace() !== "tasks") return;
+    if (!shellFlushTimer) {
+      shellFlushTimer = setTimeout(flushShellOutputsNow, 80);
+    }
   };
   const pendingInteractions = signal<PendingInteractionItem[]>([]);
   const interaction = computed(() => pendingInteractions()[0]);
@@ -876,8 +908,21 @@ export function createAppStore() {
   const scheduleClockTick = signal(Date.now());
   const memoryDreamEnabled = signal(true);
   const composeRequestNonce = signal(0);
+  const syncFaceVisualState = () => {
+    const next = driver.getState();
+    const prev = face();
+    if (
+      prev.expression === next.expression &&
+      prev.gaze?.x === next.gaze?.x &&
+      prev.gaze?.y === next.gaze?.y &&
+      prev.blinkProgress === next.blinkProgress
+    ) {
+      return;
+    }
+    face.set(next);
+  };
   const driver = new RobotFaceController({
-    onStateChange: () => face.set(driver.getState()),
+    onStateChange: () => syncFaceVisualState(),
   });
   driver.attachRecipeSyncBridge((id, recipe) => {
     if (recipe) {
@@ -894,9 +939,8 @@ export function createAppStore() {
   let unsubscribeScheduleInteractions: (() => void) | undefined;
   let scheduleMinuteTimer: ReturnType<typeof setTimeout> | undefined;
   let runtime: NativeRuntime | undefined,
-    hostCalendarBridge: CalendarHost | undefined,
-    hostScheduleBridge: ScheduleHost | undefined,
-    hostCameraBridge: DeviceCameraHost | undefined,
+    runtimeClient: RuntimeClient | undefined,
+    remoteBridge: RemoteRuntimeBridge | undefined,
     alive = true,
     sequence = 0;
   const systemPermissions = signal<HostSystemPermissionsSnapshot>({
@@ -920,10 +964,11 @@ export function createAppStore() {
     perm === "granted" || perm === "read_only";
   const refreshSystemPermissions = (syncOnCalendarGrant = false) => {
     const prevCal = systemPermissions().calendar;
+    const rawPerms = remoteBridge?.permissions.status();
     const next: HostSystemPermissionsSnapshot = {
-      calendar: normalizeHostPerm(hostCalendarBridge?.permissionStatus()),
-      notification: normalizeHostPerm(hostScheduleBridge?.permissionStatus()),
-      camera: normalizeHostPerm(hostCameraBridge?.permission()),
+      calendar: normalizeHostPerm(rawPerms?.calendar),
+      notification: normalizeHostPerm(rawPerms?.notification),
+      camera: normalizeHostPerm(rawPerms?.camera),
     };
     systemPermissions.set(next);
     if (syncOnCalendarGrant && !isCalendarReadable(prevCal) && isCalendarReadable(next.calendar)) {
@@ -1156,6 +1201,52 @@ export function createAppStore() {
       armScheduleMinuteRefresh();
     }, delayMs);
   };
+  const isBodyStatusEqual = (a: BodyStatusSnapshot, b: BodyStatusSnapshot): boolean => {
+    if (
+      a.mode !== b.mode ||
+      a.simulation !== b.simulation ||
+      a.permission !== b.permission ||
+      a.supervisorState !== b.supervisorState ||
+      a.connected !== b.connected ||
+      a.isDocked !== b.isDocked ||
+      a.lightOn !== b.lightOn ||
+      a.lightBrightness !== b.lightBrightness ||
+      a.powerReading !== b.powerReading ||
+      a.headPose !== b.headPose ||
+      a.headDegrees !== b.headDegrees ||
+      a.deviceId !== b.deviceId ||
+      a.deviceName !== b.deviceName ||
+      a.autoConnect !== b.autoConnect ||
+      a.scanning !== b.scanning ||
+      a.scanCompleted !== b.scanCompleted ||
+      a.connecting !== b.connecting ||
+      a.lastVerifiedAt !== b.lastVerifiedAt ||
+      a.error !== b.error ||
+      a.motion.speed !== b.motion.speed ||
+      a.motion.turn !== b.motion.turn ||
+      a.candidates.length !== b.candidates.length
+    ) {
+      return false;
+    }
+    if (a.powerStatus !== b.powerStatus) {
+      if (
+        !a.powerStatus ||
+        !b.powerStatus ||
+        a.powerStatus.batteryPercent !== b.powerStatus.batteryPercent ||
+        a.powerStatus.externalPower !== b.powerStatus.externalPower
+      ) {
+        return false;
+      }
+    }
+    for (let i = 0; i < a.candidates.length; i++) {
+      const ca = a.candidates[i];
+      const cb = b.candidates[i];
+      if (!cb || ca.id !== cb.id || ca.name !== cb.name || ca.rssi !== cb.rssi) {
+        return false;
+      }
+    }
+    return true;
+  };
   const syncBodyStatus = (
     next: BodyStatusSnapshot,
     options?: { suppressFeedback?: boolean },
@@ -1163,7 +1254,9 @@ export function createAppStore() {
     const prev = bodyStatus();
     const wasDocked = prev.connected && prev.isDocked;
     const nowDocked = next.connected && next.isDocked;
-    bodyStatus.set(next);
+    if (!isBodyStatusEqual(prev, next)) {
+      bodyStatus.set(next);
+    }
     if (options?.suppressFeedback || !alive || lifecycle() !== "active") {
       return;
     }
@@ -1190,16 +1283,16 @@ export function createAppStore() {
       if (alive) syncBodyStatus(snap);
     } catch {}
   };
-  const stop = async () => {
+  const stop = async (reason = "Cancelled by user") => {
     clearInteractionsBySource("foreground");
     void stopBodyNow();
     try {
       const hadVoiceTasks = Boolean(voiceTaskCoordinator?.hasActiveTask);
       if (hadVoiceTasks) {
-        await voiceTaskCoordinator?.cancelAll();
+        await voiceTaskCoordinator?.cancelAll(reason);
       }
       if (textTaskRunning() || !hadVoiceTasks) {
-        const stopped = await runtime?.cancelForeground();
+        const stopped = await runtime?.cancelForeground(undefined, reason);
         if (!alive) return;
         status.set(stopped?.confirmed ? "@looi:runtimeTaskStopped" : "@looi:runtimeStopResultUnverified");
       }
@@ -1217,7 +1310,7 @@ export function createAppStore() {
     runtime?.plugins.setDeviceMotionForegroundActive(active);
     runtime?.plugins.setLanRoomForegroundActive(active);
     runtime?.plugins.setForegroundActive(active);
-    void runtime?.schedule.setForegroundActive(active);
+    void runtime?.schedule.setForegroundActive(active).catch(() => {});
     const baseConversational = !active
       ? null
       : voiceState().phase === "speaking"
@@ -1249,13 +1342,14 @@ export function createAppStore() {
       void stopBodyNow();
       if (voiceState().phase !== "idle") voice?.stop();
       else voice?.stopIdleCue();
+      // Layer 1 (realtime voice I/O, camera, motion, body servos, login browser) stops when backgrounded.
+      // Layer 2 (VoiceTaskCoordinator) and Layer 3 (Task Agent runs) survive app backgrounding under native keep-alive.
       driver.setHostPresence({
         systemCritical: "sleeping",
         dockTransient: null,
         conversational: null,
         idle: "neutral",
       });
-      if (lifecycle() === "background" && busy()) void stop();
     } else {
       driver.setHostPresence({
         systemCritical: null,
@@ -1288,10 +1382,23 @@ export function createAppStore() {
     }
   });
   let standbyArmed = false;
+  let wakeErrorRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let wakeErrorRecoveryAttempts = 0;
+  const clearWakeErrorRecovery = (resetAttempts = false) => {
+    if (wakeErrorRecoveryTimer !== undefined) {
+      clearTimeout(wakeErrorRecoveryTimer);
+      wakeErrorRecoveryTimer = undefined;
+    }
+    if (resetAttempts) wakeErrorRecoveryAttempts = 0;
+  };
   effect(() => {
     if (!ready() || !voice) return;
     const state = voiceState();
+    if (state.phase !== "error") {
+      clearWakeErrorRecovery(true);
+    }
     if (lifecycle() !== "active" || homeLoggingIn() || oauthFlow().running) {
+      clearWakeErrorRecovery(true);
       standbyArmed = false;
       voice.stopStandby();
       if (state.phase !== "idle") voice.stop();
@@ -1300,6 +1407,7 @@ export function createAppStore() {
     }
     const space = activeSpace();
     if (space !== "face" && space !== "voice") {
+      clearWakeErrorRecovery(false);
       if (state.broadcast) return;
       if (state.phase === "standby" || state.phase === "permission" || (state.phase === "idle" && standbyArmed)) {
         standbyArmed = false;
@@ -1317,6 +1425,32 @@ export function createAppStore() {
       standbyArmed = true;
       void voice.enterStandby();
       voice.prewarm();
+    } else if (
+      state.wakeEnabled &&
+      state.phase === "error" &&
+      !state.wakeNeedsConfiguration &&
+      voiceConfigured() &&
+      !state.error.includes("runtimeMicrophoneAccessUnavailable") &&
+      !state.error.includes("runtimeMicrophoneRequestCancelled") &&
+      wakeErrorRecoveryTimer === undefined &&
+      wakeErrorRecoveryAttempts < 3
+    ) {
+      const delayMs = 3_000 * 2 ** wakeErrorRecoveryAttempts;
+      wakeErrorRecoveryAttempts += 1;
+      wakeErrorRecoveryTimer = setTimeout(() => {
+        wakeErrorRecoveryTimer = undefined;
+        if (!alive || !voice || lifecycle() !== "active") return;
+        const current = voiceState();
+        const currentSpace = activeSpace();
+        if (
+          (currentSpace === "face" || currentSpace === "voice") &&
+          current.wakeEnabled &&
+          current.phase === "error" &&
+          !current.wakeNeedsConfiguration
+        ) {
+          void voice.enterStandby();
+        }
+      }, delayMs);
     } else if (state.phase === "idle" || state.phase === "standby") {
       if (state.phase === "standby") standbyArmed = true;
       voice.prewarm();
@@ -1329,26 +1463,16 @@ export function createAppStore() {
     }, 4800);
     return () => clearInterval(timer);
   });
-  const isBodyConnected = computed(() => bodyStatus().connected);
+  // Sync UI lifecycle/space/locale into isolated Runtime VM #2; body dock status is pushed from VM #2 (no 250ms UI polling).
   effect(() => {
-    const cfg = bodyConfiguration();
-    const watchingPairedBle =
-      cfg.mode === "real_ble" &&
-      cfg.autoConnect &&
-      Boolean(cfg.savedDeviceId);
-    if (
-      !ready() ||
-      lifecycle() !== "active" ||
-      (!watchingPairedBle && activeSpace() !== "body" && !isBodyConnected())
-    ) {
-      return;
-    }
-    const timer = setInterval(() => {
-      if (alive && runtime && !bodyStatus().scanning) {
-        syncBodyStatus(runtime.body.status());
-      }
-    }, 250);
-    return () => clearInterval(timer);
+    if (!ready() || !remoteBridge) return;
+    remoteBridge.syncUiContext({
+      lifecycle: lifecycle(),
+      activeSpace: activeSpace(),
+      locale: effectiveLocale(),
+      homeLoggingIn: homeLoggingIn(),
+      oauthRunning: oauthFlow().running,
+    });
   });
   effect(() => {
     if (
@@ -1404,167 +1528,165 @@ export function createAppStore() {
       ) {
         taskApprovalMode.set(savedTaskApprovalMode);
       }
-      const vault = new CredentialVault();
-      try {
-        cameraHost = new XiaomiCameraHost();
-        void videoAccount.initialize();
-      } catch (error) {
-        xiaomiVideoLogin.update(state => ({ ...state, error: String(error) }));
-      }
-      const opened = await openRuntime(new NodeCompat(), vault, {
-        connect,
-        preparePluginUi,
-        platform: platform.os,
-      });
+      const host = new LooiRuntimeHost();
+      let liveBridge: RemoteRuntimeBridge | undefined;
+      const { client, initial } = await connectRuntimeClient(
+        host,
+        {
+          openUrl: async (url) => {
+            await openUrl(url);
+          },
+          onDelta: (ev) => {
+            if (!alive) return;
+            liveBridge?.applyDelta(ev);
+          },
+          onRehydrated: (snap) => {
+            if (!alive) return;
+            liveBridge?.applyHydration(snap);
+            void syncInstalledPluginUis(snap.installedPluginUis);
+            refreshSystemPermissions(false);
+          },
+          onCrashed: (reason) => {
+            if (alive) notify(reason);
+          },
+        },
+        { approvalMode: taskApprovalMode() },
+      );
       if (!alive) {
-        await opened.close();
+        client.detach();
         return;
       }
+      runtimeClient = client;
+      const bridge = createRemoteRuntimeBridge(client, initial, {
+        onPluginUiMounted: (pluginId, digest) => {
+          if (alive) void loadPluginUiModule(pluginId, digest).catch(() => {});
+        },
+        onPluginUiUnmounted: (pluginId) => {
+          if (alive) unregisterPluginUiModule(pluginId);
+        },
+        onVoiceState: (state) => {
+          if (!alive) return;
+          const previousError = voiceState().error;
+          voiceState.set(state);
+          if (state.phase !== "listening" && state.phase !== "speaking") {
+            if (voiceAudioLevel() !== 0) voiceAudioLevel.set(0);
+            driver.updateAudioLevel(0);
+          }
+          if (state.error && state.error !== previousError && activeSpace() !== "voice") {
+            notify(state.error);
+          }
+        },
+        onVoiceAudioLevel: (level) => {
+          if (!alive) return;
+          const prev = voiceAudioLevel();
+          if ((level === 0 && prev !== 0) || Math.abs(level - prev) >= 0.015) {
+            voiceAudioLevel.set(level);
+          }
+          driver.updateAudioLevel(level);
+        },
+        onVoiceExpression: (request) => {
+          if (alive) applyVoiceExpression(request);
+        },
+        onVoiceUserSpeechStarted: (interruptedSpeaking) => {
+          if (alive) handleVoiceUserSpeechStarted(interruptedSpeaking);
+        },
+        onVoiceSessionEnded: () => {
+          if (!alive) return;
+          clearVoiceExpression();
+          clearInterruptedExpression();
+        },
+        onBodyChanged: (cfg, nextStatus) => {
+          if (!alive) return;
+          if (cfg) bodyConfiguration.set(cfg);
+          if (nextStatus) syncBodyStatus(nextStatus);
+        },
+        onBodyDockChanged: (docked) => {
+          if (!alive) return;
+          flashDockExpression(
+            docked ? "dock_snap" : "undock_float",
+            docked ? 1800 : 1400,
+          );
+        },
+        onHomeChanged: (cfg, conn, dash) => {
+          if (!alive) return;
+          if (cfg) homeConfiguration.set(cfg);
+          if (conn !== undefined) homeConnection.set(conn);
+          if (dash !== undefined) homeDashboard.set(dash);
+        },
+        onDecisionChanged: (snap) => {
+          if (alive && snap) decisionSettings.set(snap);
+        },
+        onFaceRecipeRegister: (_pluginId, payload) => {
+          if (alive && payload?.id && payload?.recipe) {
+            registerDynamicFaceRecipe(payload.id, payload.recipe);
+          }
+        },
+        onFaceRecipeClear: (_pluginId, expressionId) => {
+          if (alive && expressionId) {
+            clearDynamicFaceRecipe(expressionId as `plugin:${string}:${string}`);
+          }
+        },
+        onProactiveVisual: (title, body) => {
+          if (!alive || lifecycle() !== "active") return;
+          flashScheduleExpression("task_verified", 2200);
+          notify(
+            title && body && body !== title
+              ? t("scheduleRunNotifyToast", { title, summary: body })
+              : body || title,
+          );
+        },
+        onVideoChanged: (login, auth) => {
+          if (!alive) return;
+          const becameAuthorized = !xiaomiVideoAuth().authorized && Boolean(auth?.authorized);
+          if (login) xiaomiVideoLogin.set(login);
+          if (auth) xiaomiVideoAuth.set(auth);
+          if (becameAuthorized) {
+            homeSubView.set("services");
+            cameraRetry.update((value) => value + 1);
+          }
+        },
+        onTaskInteraction: (ev) => {
+          if (!alive) return;
+          enqueueInteraction({
+            ...(ev.interaction as any),
+            taskId: ev.taskId,
+            source: ev.source,
+            ...(ev.ruleId ? { ruleId: ev.ruleId } : {}),
+            ...(ev.ruleTitle ? { ruleTitle: ev.ruleTitle } : {}),
+            ...(ev.runId ? { runId: ev.runId } : {}),
+          });
+        },
+        onTaskInteractionResolved: (taskId, requestId) => {
+          if (!alive) return;
+          pendingInteractions.update((items) =>
+            items.filter((item) => !(item.taskId === taskId && item.id === requestId)),
+          );
+        },
+      });
+      liveBridge = bridge;
+      remoteBridge = bridge;
+      const opened = bridge.runtime as NativeRuntime;
       runtime = opened;
-      opened.agent.setDefaultApprovalMode(taskApprovalMode());
-      opened.plugins.attachFaceController(driver);
-      opened.plugins.setDeviceCameraForegroundActive(lifecycle() === "active");
-      try {
-        const camHost = new DeviceCameraHost();
-        hostCameraBridge = camHost;
-        opened.plugins.attachNativeDeviceCamera(camHost);
-      } catch {}
-      opened.plugins.setDeviceMotionForegroundActive(lifecycle() === "active");
-      try {
-        opened.plugins.attachNativeDeviceMotion(new DeviceMotionHost());
-      } catch {}
-      opened.plugins.setLanRoomForegroundActive(lifecycle() === "active");
-      try {
-        opened.plugins.attachNativeLanRoom(new LanRoomHost());
-      } catch {}
-      try {
-        const calHost = new CalendarHost();
-        hostCalendarBridge = calHost;
-        opened.plugins.attachNativeSystemCalendarHost(calHost);
-      } catch {}
-      try {
-        const updateHost = new AppUpdateHost();
-        opened.updates.attachNativeInstaller({
-          appInfo: () => {
-            const raw = updateHost.appInfo();
-            if (!raw) return null;
-            try {
-              const parsed = JSON.parse(raw) as { version?: string; build?: number };
-              if (typeof parsed.version === "string" && parsed.version.trim()) {
-                return {
-                  version: parsed.version.trim(),
-                  build: typeof parsed.build === "number" && parsed.build >= 1 ? parsed.build : 1,
-                };
-              }
-            } catch {
-              return null;
-            }
-            return null;
-          },
-          canRequestPackageInstalls: () => {
-            const state = updateHost.canRequestPackageInstalls();
-            return state === "granted" || state === "denied" ? state : "unavailable";
-          },
-          openInstallPermissionSettings: () => updateHost.openInstallPermissionSettings(),
-          installApk: async (virtualPath) => {
-            const raw = await updateHost.installApk(virtualPath);
-            return JSON.parse(raw) as { status: "launched" | "permission_required" };
-          },
-        });
-      } catch {}
+      voice = bridge.voice as VoiceRuntime;
+      void syncInstalledPluginUis(initial.installedPluginUis);
+      refreshSystemPermissions(false);
       appUpdate.set(opened.updates.snapshot());
       unsubscribeAppUpdate = opened.updates.subscribe((snap) => {
         if (alive) appUpdate.set(snap);
       });
-      opened.plugins.setForegroundActive(lifecycle() === "active");
       plugins.set(opened.plugins.snapshots());
-      if (opened.plugins.watchesDevelopmentPackages) {
-        let stopped = false;
-        let timer: ReturnType<typeof setTimeout>;
-        const poll = async () => {
-          await refreshPluginCatalog();
-          if (!stopped) timer = setTimeout(poll, 1200);
-        };
-        stopDevelopmentPoll = () => { stopped = true; clearTimeout(timer); };
-        void poll();
-      } else if (activeSpace() === "plugins") void refreshPluginCatalog();
       activeStage.set(opened.plugins.activeStagePresentation());
       resumableStage.set(opened.plugins.resumableStage());
-      unsubscribePlugins = opened.plugins.subscribe(event => {
+      unsubscribePlugins = opened.plugins.subscribe(() => {
         if (!alive) return;
-        if (event.type === "permission_changed") {
-          permissionPrompts.update(items => updatePermissionPrompts(items, event));
-        }
-        if (event.type === "state_changed") {
-          if (!event.snapshot.enabled || event.snapshot.installed === false) {
-            permissionPrompts.update(items => items.filter(item => item.pluginId !== event.pluginId));
-          }
-          plugins.update(current => {
-            const idx = current.findIndex(item => item.id === event.pluginId);
-            if (idx < 0) return [...current, event.snapshot];
-            const next = [...current];
-            next[idx] = event.snapshot;
-            return next;
-          });
-        }
-        if (event.type === "stage_changed") {
-          lastStageBackExitArmMs = 0;
-          activeStage.set(
-            event.pluginId && event.presentation
-              ? {
-                  pluginId: event.pluginId,
-                  ...(event.revision !== undefined ? { revision: event.revision } : {}),
-                  presentation: event.presentation,
-                }
-              : null,
-          );
-          resumableStage.set(opened.plugins.resumableStage());
-        }
-        if (event.type === "resumable_changed") {
-          resumableStage.set(event.resumable);
-        }
-        if (event.type === "auth_challenge") {
-          const current = plugins().find(item => item.id === event.pluginId);
-          if (current?.enabled && current.auth?.state === "authorizing" && current.auth.sessionId === event.sessionId) void openUrl(event.url).catch(error => { if (alive) setPluginUiError(event.pluginId, String(error)); });
-        }
+        plugins.set(opened.plugins.snapshots());
+        activeStage.set(opened.plugins.activeStagePresentation());
+        resumableStage.set(opened.plugins.resumableStage());
       });
       unsubscribeTaskActivity = opened.agent.history.subscribe(refreshTaskActivity);
       unsubscribeShellOutput = opened.agent.subscribeShellOutput(receiveShellOutput);
-      unsubscribeWorkItems = opened.workItems.subscribe((event) => {
-        if (!alive) return;
-        const preferred =
-          event.kind === "created"
-            ? event.workItemId
-            : event.kind === "deleted" && selectedWorkItemId() === event.workItemId
-              ? undefined
-              : selectedWorkItemId();
-        refreshWorkItemsState(preferred);
-        if (event.kind === "updated") {
-          const item = opened.workItems.get(event.workItemId);
-          if (item && (item.state === "needs_user" || item.state === "done")) {
-            const isNeedsUser = item.state === "needs_user";
-            const summary =
-              (isNeedsUser ? item.blocker || item.nextAction : item.summary) ||
-              item.activities.at(-1)?.summary ||
-              item.title;
-            void opened.proactive.submit({
-              id: `work_item_${item.id}_${item.state}_${item.updatedAt}`,
-              source: "work_item",
-              category: isNeedsUser ? "approval_needed" : "task_result",
-              contract: isNeedsUser ? "user_delegated" : "rule_watch",
-              dedupeKey: `work_item:${item.id}:${item.state}`,
-              title: item.title,
-              rawSummary: summary,
-              spokenCandidate: isNeedsUser
-                ? `工作项 ${item.title} 需要你确认一下：${summary}`
-                : `工作项 ${item.title} 已经完成了：${summary}`,
-              contextReceipt: `[WorkItem ${item.id} (${item.state})] ${item.title}: ${summary}`,
-              urgencyHint: isNeedsUser ? "high" : "normal",
-              followUpExpected: isNeedsUser,
-              expressionHint: isNeedsUser ? "task_warning" : "task_verified",
-            });
-          }
-        }
+      unsubscribeWorkItems = opened.workItems.subscribe(() => {
+        if (alive) refreshWorkItemsState(selectedWorkItemId());
       });
       for (const pending of opened.schedule.pendingInteractions()) {
         enqueueInteraction({
@@ -1576,451 +1698,20 @@ export function createAppStore() {
           runId: pending.runId,
         });
       }
-      unsubscribeScheduleInteractions = opened.schedule.subscribeInteractions((event) => {
-        if (!alive) return;
-        if (event.type === "requested") {
-          enqueueInteraction({
-            ...event.interaction,
-            taskId: event.taskId,
-            source: "schedule",
-            ruleId: event.ruleId,
-            ruleTitle: event.ruleTitle,
-            runId: event.runId,
-          });
-          const label = event.ruleTitle || t("scheduleUntitledRule");
-          const isApproval = event.interaction.kind === "approval";
-          void opened.proactive.submit({
-            id: `schedule_interaction_${event.taskId}_${event.interaction.id}`,
-            source: "interaction",
-            category: "approval_needed",
-            contract: "user_delegated",
-            dedupeKey: `interaction:${event.taskId}:${event.interaction.id}`,
-            title: label,
-            rawSummary: isApproval
-              ? `后台任务「${label}」需要你在屏幕上审批确认`
-              : `后台任务「${label}」有个问题需要你确认`,
-            spokenCandidate: isApproval
-              ? `后台任务 ${label} 需要你在屏幕上确认权限，确认后我继续。`
-              : `后台任务 ${label} 有个问题需要你看一下屏幕。`,
-            contextReceipt: `[Schedule Interaction (${event.interaction.kind})] ${label}`,
-            urgencyHint: "high",
-            followUpExpected: true,
-            expressionHint: "task_warning",
-            taskId: event.taskId,
-            ...(event.ruleId ? { ruleId: event.ruleId } : {}),
-            ...(event.runId ? { runId: event.runId } : {}),
-          });
-        } else {
-          clearInteractionByKey(event.taskId, event.interactionId);
-        }
+      unsubscribeScheduleActivity = opened.schedule.subscribeActivity(() => {
+        if (alive) applyScheduleData(opened.schedule.snapshotSync());
       });
-      unsubscribeScheduleActivity = opened.schedule.subscribeActivity((event) => {
-        if (!alive) return;
-        syncScheduleSync();
-        if (event.kind === "rule_created" && event.rule?.origin === "agent_inferred") {
-          notify(
-            t("scheduleAutoFollowUpToast", {
-              title: event.rule.title || t("scheduleUntitledRule"),
-            }),
-          );
-          return;
-        }
-        if (event.kind !== "run_settled" || !event.run) return;
-        const run = event.run;
-        const ruleTitle = event.rule?.title || run.ruleTitle || t("scheduleUntitledRule");
-        const errorText = run.error
-          ? `[stage=${run.error.stage}${run.error.code !== undefined ? ` code=${run.error.code}` : ""}] ${run.error.reason}`
-          : "";
-        const rawSummary = run.summary?.trim() || errorText || ruleTitle;
-        const redactedSummary = opened.redactSecrets(rawSummary);
-        const clippedSummary =
-          redactedSummary.length > 220
-            ? `${redactedSummary.slice(0, 217)}...`
-            : redactedSummary;
-        const contextNote = `[Scheduled Task: ${ruleTitle}] ${clippedSummary}`;
-        const importance = run.importance ?? "silent";
-        if (importance === "silent") {
-          voice?.setContextNote(contextNote, true);
-          return;
-        }
-        // When backgrounded and ScheduleRuntime already posted the native OS notification,
-        // only record the voice context receipt here to avoid duplicate OS notifications.
-        if (lifecycle() !== "active" && event.notificationPosted) {
-          voice?.setContextNote(contextNote, false);
-          return;
-        }
-        const isFailure = run.status === "failed" || run.status === "result_unconfirmed";
-        const isUserOneShot =
-          event.rule?.origin === "user" && event.rule.trigger.kind === "once";
-        const contract = isUserOneShot
-          ? "user_explicit"
-          : event.rule?.origin === "agent_inferred"
-            ? "agent_inferred"
-            : "rule_watch";
-        const spokenCandidate =
-          event.spokenSummary?.trim() ||
-          (isUserOneShot ? clippedSummary : undefined);
-        void opened.proactive.submit({
-          id: `schedule_${run.id}`,
-          source: "schedule",
-          category: isFailure ? "alert" : isUserOneShot ? "reminder" : "task_result",
-          contract,
-          dedupeKey: event.rule ? `schedule:${event.rule.id}:${run.status}` : undefined,
-          threadKey: event.rule ? `schedule:${event.rule.id}` : undefined,
-          title: ruleTitle,
-          rawSummary: clippedSummary,
-          ...(spokenCandidate ? { spokenCandidate } : {}),
-          contextReceipt: contextNote,
-          urgencyHint: isFailure ? "high" : isUserOneShot ? "high" : "normal",
-          followUpExpected: Boolean(event.followUpExpected || isFailure),
-          expressionHint: isFailure ? "task_warning" : "task_verified",
-          ...(run.taskId ? { taskId: run.taskId } : {}),
-          ...(event.rule ? { ruleId: event.rule.id } : {}),
-          runId: run.id,
-          ...(run.sessionId ? { sessionId: run.sessionId } : {}),
-        });
-      });
-      let deferInitialScheduleDrain = true;
-      const scheduleHost = new ScheduleHost();
-      hostScheduleBridge = scheduleHost;
-      refreshSystemPermissions(false);
-      const deferredScheduleHost: NativeScheduleHost = {
-        permissionStatus: () => scheduleHost.permissionStatus(),
-        requestPermission: () => scheduleHost.requestPermission(),
-        exactAlarmStatus: () => scheduleHost.exactAlarmStatus(),
-        openExactAlarmSettings: () => scheduleHost.openExactAlarmSettings(),
-        syncUpcomingAlarms: (alarmsJson) => scheduleHost.syncUpcomingAlarms(alarmsJson),
-        cancelAlarm: (ruleId) => scheduleHost.cancelAlarm(ruleId),
-        syncQuietHours: (quietSnapshotJson) => scheduleHost.syncQuietHours(quietSnapshotJson),
-        postNotification: (payloadJson) => scheduleHost.postNotification(payloadJson),
-        setAndroidKeepAlive: (active, hasRunningCheck, nextTriggerAtMs) =>
-          scheduleHost.setAndroidKeepAlive(active, hasRunningCheck, nextTriggerAtMs),
-        beginIosBackgroundGrace: (label) => scheduleHost.beginIosBackgroundGrace(label),
-        endIosBackgroundGrace: (handle) => scheduleHost.endIosBackgroundGrace(handle),
-        drainEvents: () => (deferInitialScheduleDrain ? [] : scheduleHost.drainEvents()),
-        setForeground: (active) => scheduleHost.setForeground(active),
-        dispose: () => scheduleHost.dispose?.(),
-      };
-      try {
-        await opened.schedule.attachNative(deferredScheduleHost, {
-          foregroundActive: lifecycle() === "active",
-        });
-      } catch (error) {
-        if (alive) fail(error);
-      } finally {
-        deferInitialScheduleDrain = false;
-      }
-      try {
-        const initialSnap = await opened.schedule.snapshot();
-        if (alive) {
-          applyScheduleData(initialSnap, initialSnap.permissionStatus);
-        }
-      } catch (error) {
-        if (alive) fail(error);
-      }
-      if (alive) {
-        void syncNativeScheduleOnForeground(opened);
-      }
-      if (cameraHost) opened.home.attachCamera(cameraHost);
-      opened.body.setForegroundActive(lifecycle() === "active");
-      try {
-        opened.body.attachNativeBle(new LooiBle());
-      } catch {}
+      applyScheduleData(opened.schedule.snapshotSync());
       bodyConfiguration.set(opened.body.configuration());
-      syncBodyStatus(opened.body.status(), { suppressFeedback: true });
-      voiceTaskCoordinator = new VoiceTaskCoordinator({
-        defaultLanguage: effectiveLocale,
-        maxConcurrentTasks: 3,
-        maxQueuedTasks: 3,
-        sendRunningTaskMessage: (taskId, message, behavior) => {
-          if (!runtime) throw new Error("@looi:runtimeRuntimeUnavailable");
-          return runtime.agent.sendMessage(taskId, message, behavior, action());
-        },
-        runTask: async (prompt, hooks, traceContext) => {
-          if (!alive || !runtime || !prompt.trim()) {
-            throw new Error("@looi:runtimeATaskIsRunningTryAgainLater");
-          }
-          api.dismissWakeGuide();
-          activeVoiceTaskCount.update((count) => count + 1);
-          let activeVoiceTaskId: string | undefined;
-          try {
-            const result = await runtime.agent.run(
-              prompt,
-              action(),
-              (event) => {
-                if (!alive) return;
-                if (event.taskId) activeVoiceTaskId = event.taskId;
-                if (event.interaction && event.taskId) {
-                  enqueueInteraction({
-                    ...event.interaction,
-                    taskId: event.taskId,
-                    source: "foreground",
-                  });
-                }
-                hooks.onStep(event);
-              },
-              {
-                agentOnly: true,
-                mode: "voice",
-                approvalMode: taskApprovalMode(),
-                traceContext,
-                defaultLanguage: effectiveLocale(),
-              },
-            );
-            return { answer: result.answer, taskId: result.taskId };
-          } finally {
-            if (alive) {
-              activeVoiceTaskCount.update((count) => Math.max(0, count - 1));
-              if (activeVoiceTaskId) clearInteractionsForTask(activeVoiceTaskId);
-              else if (activeVoiceTaskCount() === 0 && !textTaskRunning()) {
-                clearInteractionsBySource("foreground");
-              }
-              syncBodyStatus(runtime.body.status());
-            }
-          }
-        },
-        cancelRunningTask: async (taskId) => {
-          if (taskId) {
-            clearInteractionsForTask(taskId);
-          } else {
-            clearInteractionsBySource("foreground");
-            void stopBodyNow();
-          }
-          try {
-            const stopped = await runtime?.cancelForeground(taskId);
-            if (alive) {
-              status.set(
-                stopped?.confirmed
-                  ? "@looi:runtimeTaskStopped"
-                  : "@looi:runtimeStopResultUnverified",
-              );
-            }
-            return Boolean(stopped?.confirmed);
-          } catch (error) {
-            if (alive) fail(error);
-            return false;
-          }
-        },
-        onNotice: (notice) => {
-          if (!alive) return;
-          let task: ReturnType<typeof opened.agent.history.details> | undefined;
-          if (notice.taskId) {
-            try {
-              task = opened.agent.history.details(notice.taskId);
-            } catch {
-              task = undefined;
-            }
-          }
-          const traceContext = task?.trace ? {
-            traceId: task.trace.traceId,
-            parentSpanId: task.trace.spanId,
-            traceName: notice.traceContext?.traceName ?? "agent.run",
-            sessionId: notice.traceContext?.sessionId ?? task.sessionId,
-          } : notice.traceContext;
-          if (traceContext) opened.tracer.start("voice.notice", "span", traceContext, {
-            "langfuse.observation.input": notice,
-          }).end({ "langfuse.observation.output": { status: "queued" } });
-          const isInteraction = notice.id.includes(":interaction:");
-          const isFailed = notice.id.endsWith(":failed");
-          void opened.proactive.submit({
-            id: `voice_task_${notice.id}`,
-            source: "voice_task",
-            category: isInteraction
-              ? "approval_needed"
-              : isFailed
-                ? "alert"
-                : "task_result",
-            contract: "user_delegated",
-            title: isInteraction ? "后台任务等待确认" : "语音委派任务结果",
-            rawSummary: notice.spokenText,
-            spokenCandidate: notice.spokenText,
-            contextReceipt: notice.contextNote,
-            urgencyHint: isInteraction || isFailed ? "high" : "normal",
-            followUpExpected: isInteraction || isFailed,
-            expressionHint: isInteraction || isFailed ? "task_warning" : "task_verified",
-            ...(notice.taskId ? { taskId: notice.taskId } : {}),
-            ...(traceContext ? { traceContext } : {}),
-          });
-        },
-        onContextNote: (note) => {
-          if (alive) voice?.setContextNote(note);
-        },
-        onTasksChanged: () => {
-          if (alive) voice?.refreshAmbientContext(true);
-        },
-      });
-      voiceMemoryObserver = new VoiceMemoryObserver({
-        stateDirectory: opened.memoryStateDirectory,
-        completeSmallLlm: (req) => opened.completeSidecarSmallLlm(req),
-        onMemoryUpdated: () => {
-          if (alive) voice?.refreshAmbientContext(true);
-        },
-        onError: (err) => {
-          console.warn("Voice sidecar memory extraction failed", err);
-        },
-      });
-      voice = new VoiceRuntime({
-        vault,
-        conversationId: () => opened.agent.voiceConversationId(),
-        defaultLanguage: effectiveLocale,
-        tracer: opened.tracer,
-        llmModelManager: () => opened.agent.models,
-        cascadedModelsDir: "/home/voice-models",
-        wakeAckCacheDir: "/home/voice-wake-ack",
-        audio: new VoiceAudio(),
-        canAutoStandby,
-        connect,
-        onState: (state) => {
-          if (!alive) return;
-          const previousError = voiceState().error;
-          voiceState.set(state);
-          if (state.phase !== "listening" && state.phase !== "speaking") {
-            voiceAudioLevel.set(0);
-            driver.updateAudioLevel(0);
-            face.set(driver.getState());
-          }
-          if (state.error && state.error !== previousError && activeSpace() !== "voice") {
-            notify(state.error);
-          }
-        },
-        onAudioLevel: (level) => {
-          if (alive) {
-            voiceAudioLevel.set(level);
-            driver.updateAudioLevel(level);
-            face.set(driver.getState());
-          }
-        },
-        taskBridge: voiceTaskCoordinator,
-        home: () => opened.home.voiceHome(),
-        schedule: () => runtime?.schedule.voiceSchedule(),
-        isQuietHoursNow: () => Boolean(runtime?.schedule.isQuietHoursNow()),
-        idleSleepMs: 25_000,
-        ambientContext: () =>
-          runtime ? runtime.voiceAmbientContext(voiceTaskCoordinator?.recentTasks()) : "",
-        setExpression: (request) => applyVoiceExpression(request),
-        expressionResolver: {
-          resolveWithDecision: (input) => opened.decideVoiceExpressionWithJev(input),
-          resolveWithSmallLlm: (input) => opened.completeSidecarSmallLlm(input),
-        },
-        onUserSpeechStarted: ({ interruptedSpeaking }) =>
-          handleVoiceUserSpeechStarted(interruptedSpeaking),
-        onWakeDetected: (event) => {
-          opened.wakeOrientation.onWakeDetected(event);
-        },
-        onConversationUpdated: (conversationId, messages) => {
-          voiceMemoryObserver?.observe(conversationId, messages);
-        },
-        onConversationActivity: () => opened.agent.touchVoiceConversation(),
-        onSessionEnd: () => {
-          clearVoiceExpression();
-          clearInterruptedExpression();
-          void voiceMemoryObserver?.flush();
-          stopVoiceSessionMotion();
-        },
-        initialPluginContext: () => opened.plugins.ambientVoiceContext(),
-        pluginVoiceTools: () => opened.plugins.voiceTools(),
-        evaluateVoiceToolCall: (call) => opened.plugins.evaluateVoiceToolCall(call),
-        evaluateVoiceUserTurn: (text) => opened.plugins.evaluateVoiceUserTurn(text),
-        assembleVoiceTurn: (text) => opened.plugins.assembleVoiceTurn(text),
-        controlBody: async (actionName, durationMs, extra) => {
-          if (!alive || !runtime) {
-            throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
-          }
-          const receipt = await runtime.body.control(
-            {
-              action: actionName as BodyControlAction,
-              ...(durationMs !== undefined ? { durationMs } : {}),
-              ...(extra?.headDegrees !== undefined ? { headDegrees: extra.headDegrees } : {}),
-              ...(extra?.brightness !== undefined ? { brightness: extra.brightness } : {}),
-              ...(extra?.speed !== undefined ? { speed: extra.speed } : {}),
-              ...(extra?.turn !== undefined ? { turn: extra.turn } : {}),
-            },
-            "voice_realtime",
-          );
-          if (alive) syncBodyStatus(runtime.body.status());
-          return receipt;
-        },
-        stopVoiceMotion: async () => {
-          if (!alive || !runtime) return;
-          const next = await runtime.body.stopNonPluginMotion();
-          if (alive) syncBodyStatus(next);
-        },
-        redactSecrets: (text) => (runtime ? runtime.redactSecrets(text) : text),
-      });
-      opened.proactive.attachForegroundBridge({
-        isForegroundActive: () => alive && lifecycle() === "active",
-        voicePhase: () => voice?.snapshot().phase ?? "idle",
-        voicePurpose: () => voice?.snapshot().purpose,
-        exclusiveStagePluginId: () => activeStage()?.pluginId ?? null,
-        announceProactive: (request) =>
-          voice
-            ? voice.announceProactive(request)
-            : Promise.resolve({
-                completed: false,
-                channel: "none",
-                interruptedReason: "voice_unavailable",
-              }),
-        recordContext: (note, syncActiveSession) => {
-          if (alive) voice?.setContextNote(note, syncActiveSession);
-        },
-        showVisual: ({ title, body, isWarning }) => {
-          if (!alive || lifecycle() !== "active") return;
-          flashScheduleExpression(isWarning ? "task_warning" : "task_verified", 2200);
-          notify(
-            title && body && body !== title
-              ? t("scheduleRunNotifyToast", { title, summary: body })
-              : body || title,
-          );
-        },
-      });
-      opened.plugins.setAiBridge({
-        prepareBroadcast: async (pluginId, options) => (alive && voice ? voice.prepareBroadcast(pluginId, options) : false),
-        releaseBroadcast: (pluginId) => voice?.releaseBroadcast(pluginId),
-        speak: ({
-          pluginId,
-          spokenText,
-          contextNote,
-          delivery,
-          capturePolicy,
-          verbatim,
-          respectQuietHours,
-          holdAliveMs,
-          closeToStandbyOnComplete,
-          signal,
-        }) =>
-          voice
-            ? voice.speak({
-                pluginId,
-                spokenText,
-                contextNote,
-                delivery,
-                capturePolicy,
-                verbatim,
-                respectQuietHours,
-                holdAliveMs,
-                closeToStandbyOnComplete,
-                signal,
-              })
-            : Promise.resolve({ completed: false, interruptedReason: "voice_unavailable" }),
-        listenUntil: async (deadlineMs, signal, onTranscript, pluginId) => {
-          if (alive && !voice && onTranscript) {
-            throw Object.assign(new Error("语音服务尚未就绪"), { stage: "voice.listen", code: "ERR_VOICE_UNAVAILABLE" });
-          }
-          if (alive) await voice?.listenUntil(deadlineMs, signal, onTranscript, pluginId);
-        },
-        onVoiceContextUpdated: (summaryPrompt) => {
-          if (alive) voice?.setPluginContext(summaryPrompt, true);
-        },
-        onVoiceToolsUpdated: () => {
-          if (alive) voice?.refreshPluginVoiceTools();
-        },
-      });
-      void opened.plugins.startStartupPlugins().finally(() => {
-        if (alive) {
-          plugins.set(opened.plugins.snapshots());
-          activeStage.set(opened.plugins.activeStagePresentation());
-          resumableStage.set(opened.plugins.resumableStage());
-        }
+      syncBodyStatus(opened.body.status());
+      if (initial.videoLogin) xiaomiVideoLogin.set(initial.videoLogin as any);
+      if (initial.videoAuth) xiaomiVideoAuth.set(initial.videoAuth as any);
+      bridge.syncUiContext({
+        lifecycle: lifecycle(),
+        activeSpace: activeSpace(),
+        locale: effectiveLocale(),
+        homeLoggingIn: homeLoggingIn(),
+        oauthRunning: oauthFlow().running,
       });
       if (wakePreferenceTouched) {
         voice.setWakeEnabled(voiceState().wakeEnabled, { autoStandby: false });
@@ -2123,7 +1814,6 @@ export function createAppStore() {
     unsubscribeShellOutput?.();
     unsubscribeWorkItems?.();
     unsubscribeScheduleActivity?.();
-    runtime?.proactive.attachForegroundBridge(null);
     unsubscribeScheduleInteractions?.();
     stopDevelopmentPoll();
     unsubscribePlugins?.();
@@ -2133,20 +1823,19 @@ export function createAppStore() {
     unsubscribeCascadedStage?.();
     unsubscribeLlmCatalog?.();
     if (toastTimer) clearTimeout(toastTimer);
+    clearWakeErrorRecovery(true);
     if (dockExpressionTimer) clearTimeout(dockExpressionTimer);
     if (scheduleExpressionTimer) clearTimeout(scheduleExpressionTimer);
     if (voiceExpressionTimer) clearTimeout(voiceExpressionTimer);
     if (interruptedExpressionTimer) clearTimeout(interruptedExpressionTimer);
     if (scheduleMinuteTimer) clearTimeout(scheduleMinuteTimer);
-    voiceTaskCoordinator?.markExternallyCancelled();
-    voiceMemoryObserver?.close();
+    if (shellFlushTimer) clearTimeout(shellFlushTimer);
+    if (taskActivityCoalesceTimer) clearTimeout(taskActivityCoalesceTimer);
     homeLogin?.cancel();
-    runtime?.agent.models.cancelOAuth();
-    runtime?.plugins.attachFaceController(undefined);
     driver.attachRecipeSyncBridge(undefined);
-    voice?.close();
     driver.dispose();
-    void runtime?.close().catch(() => {});
+    // Detach UI subscriptions only: process-global Runtime VM #2 keeps running background tasks.
+    runtimeClient?.detach();
   });
 
   const api = {
@@ -2341,7 +2030,8 @@ export function createAppStore() {
         { allowConcurrent: true },
       ),
     beginPluginLogin: (id: string) => pluginAction(id, host => host.plugins.beginLogin(id, action())),
-    cancelPluginLogin: (id: string) => pluginAction(id, host => host.plugins.cancelLogin(id)),
+    cancelPluginLogin: (id: string) =>
+      pluginAction(id, host => host.plugins.cancelLogin(id), { allowConcurrent: true }),
     logoutPlugin: (id: string) => pluginAction(id, host => host.plugins.logout(id, action())),
     pluginViewContext<TState = Record<string, unknown>, TCommand = unknown>(
       id: string,
@@ -2435,6 +2125,19 @@ export function createAppStore() {
       }
       if (space !== "home" && homeSubView() === "video_login") api.cancelXiaomiVideoLogin();
       activeSpace.set(space);
+      if (space === "tasks") {
+        flushShellOutputsNow();
+        if (taskActivityCoalesceTimer) {
+          clearTimeout(taskActivityCoalesceTimer);
+          taskActivityCoalesceTimer = undefined;
+          const pending = taskActivityPendingHistoryChanged;
+          taskActivityPendingHistoryChanged = false;
+          runTaskActivityRefresh(pending);
+        }
+      } else if (shellFlushTimer) {
+        clearTimeout(shellFlushTimer);
+        shellFlushTimer = undefined;
+      }
       const epoch = ++spaceRefreshEpoch;
       if (
         space === "plugins" ||
@@ -2544,22 +2247,17 @@ export function createAppStore() {
       return refreshSystemPermissions(false);
     },
     async openSystemAppSettings() {
-      if (!hostCalendarBridge) return false;
-      return await hostCalendarBridge.openSettings();
+      if (!remoteBridge) return false;
+      return await remoteBridge.permissions.openSettings("calendar");
     },
     async requestSystemPermission(kind: HostSystemPermissionKind) {
       const current = systemPermissions()[kind];
       if (current === "denied") {
-        await hostCalendarBridge?.openSettings();
+        await remoteBridge?.permissions.openSettings("calendar");
         return refreshSystemPermissions(true)[kind];
       }
-      if (kind === "calendar") {
-        await hostCalendarBridge?.requestPermission();
-      } else if (kind === "notification") {
-        await hostScheduleBridge?.requestPermission();
-        if (runtime) void syncNativeScheduleOnForeground(runtime);
-      } else if (kind === "camera") {
-        await hostCameraBridge?.requestPermission();
+      if (remoteBridge) {
+        await remoteBridge.permissions.request(kind);
       }
       return refreshSystemPermissions(true)[kind];
     },
@@ -2638,7 +2336,9 @@ export function createAppStore() {
         };
       }
       const trimmedKey = input.apiKey.trim();
-      const verified = await verifyOpenAiApiKey(trimmedKey);
+      const verified = (await (runtime as any).verifyOpenAiApiKey(trimmedKey)) as
+        | { ok: true }
+        | { ok: false; failure: OpenAiKeyVerificationFailure };
       if (!verified.ok) return verified;
 
       // Never overwrite vault("model").credentials.openai so Step 1's ChatGPT OAuth stays intact.
@@ -3130,6 +2830,7 @@ export function createAppStore() {
     }),
     ready: () => ready(),
     busy: () => busy(),
+    foregroundBusy: () => foregroundBusy(),
     toast: () => translateMessage(toast()),
     notify,
     wakeGuideDismissed: () => wakeGuideDismissed(),
@@ -3211,10 +2912,10 @@ export function createAppStore() {
     homeCameraPtzBusy: () => homeCameraPtzBusy(),
     toggleHomeCameraAudio() {
       const { sessionId, audio } = homeCamera();
-      if (!sessionId || !cameraHost) return;
+      if (!sessionId || !remoteBridge) return;
       const enabled = audio !== "waiting" && audio !== "playing";
       try {
-        cameraHost.setPreviewAudio(sessionId, enabled);
+        remoteBridge.video.setPreviewAudio(sessionId, enabled);
         homeCamera.update(state => ({ ...state, audio: enabled ? "waiting" : "off", audioError: undefined }));
       } catch (error) {
         homeCamera.update(state => ({ ...state, audio: "off", audioError: String(error) }));
@@ -3248,7 +2949,7 @@ export function createAppStore() {
         homeCamera.set({ phase: "error", sessionId: null, seconds: 0, buffering: false, error: event.failure ?? "camera_session_closed" });
         return;
       }
-      const audioState = cameraHost?.previewAudioState(event.sessionId) ?? "off";
+      const audioState = remoteBridge?.video.previewAudioState(event.sessionId) ?? "off";
       const audio = audioState === "waiting" || audioState === "playing" ? audioState : "off";
       const audioError = audioState === audio ? undefined : audioState;
       homeCamera.update(state => {
@@ -3877,6 +3578,7 @@ export function createAppStore() {
     },
     async cancelTaskById(taskId: string): Promise<boolean> {
       if (!runtime || !taskId) return false;
+      const cancelReason = "Cancelled by user in Tasks";
       clearInteractionsForTask(taskId);
       try {
         const managed = voiceTaskCoordinator?.inspect(taskId);
@@ -3886,14 +3588,14 @@ export function createAppStore() {
             managed.state === "waiting_user" ||
             managed.state === "queued")
         ) {
-          const result = await voiceTaskCoordinator!.cancel(taskId);
+          const result = await voiceTaskCoordinator!.cancel(taskId, cancelReason);
           if (alive) {
             refreshTaskActivity(true);
             if (result.cancelled) notify(t("taskLiveCancelledNotice"));
           }
           return result.cancelled;
         }
-        const stopped = await runtime.agent.cancelTask(taskId);
+        const stopped = await runtime.agent.cancelTask(taskId, cancelReason);
         if (alive) {
           refreshTaskActivity(true);
           syncScheduleSync();
@@ -4419,6 +4121,7 @@ export function createAppStore() {
       message.set("");
       status.set("@looi:runtimeAgentIsThinking");
       let activeSendTaskId: string | undefined;
+      const announcedBackgroundInteractions = new Set<string>();
       const manualOverride = turnModelOverride();
       if (manualOverride) turnModelOverride.set(null);
       try {
@@ -4435,6 +4138,36 @@ export function createAppStore() {
                 taskId: event.taskId,
                 source: "foreground",
               });
+              if (
+                lifecycle() !== "active" &&
+                !announcedBackgroundInteractions.has(event.interaction.id)
+              ) {
+                announcedBackgroundInteractions.add(event.interaction.id);
+                const isZh = effectiveLocale() !== "en-US";
+                const summary =
+                  event.interaction.kind === "approval"
+                    ? isZh
+                      ? "前台任务需要你确认权限后继续。"
+                      : "Your task needs your approval to continue."
+                    : isZh
+                      ? "前台任务需要你回答问题后继续。"
+                      : "Your task needs your answer to continue.";
+                void runtime?.proactive
+                  .submit({
+                    id: `text_task_${event.taskId}:interaction:${event.interaction.id}`,
+                    source: "agent_task",
+                    category: "approval_needed",
+                    contract: "user_delegated",
+                    title: isZh ? "任务等待确认" : "Task awaiting confirmation",
+                    rawSummary: summary,
+                    spokenCandidate: summary,
+                    urgencyHint: "high",
+                    followUpExpected: true,
+                    expressionHint: "task_warning",
+                    taskId: event.taskId,
+                  })
+                  .catch(() => {});
+              }
             }
           },
           {
@@ -4449,6 +4182,29 @@ export function createAppStore() {
         if (alive) {
           message.set(result.answer);
           status.set("@looi:runtimeStandingBy");
+          if (lifecycle() !== "active") {
+            const isZh = effectiveLocale() !== "en-US";
+            const safeAnswer = runtime.redactSecrets(result.answer).trim();
+            const summary =
+              safeAnswer.slice(0, 180) ||
+              (isZh ? "任务已完成。" : "Task completed.");
+            const noticeKey = result.taskId || `handled_${Date.now()}`;
+            void runtime?.proactive
+              .submit({
+                id: `text_task_${noticeKey}:completed`,
+                source: "agent_task",
+                category: "task_result",
+                contract: "user_delegated",
+                title: isZh ? "任务已完成" : "Task completed",
+                rawSummary: summary,
+                spokenCandidate: summary,
+                urgencyHint: "normal",
+                followUpExpected: false,
+                expressionHint: "task_verified",
+                ...(result.taskId ? { taskId: result.taskId } : {}),
+              })
+              .catch(() => {});
+          }
         }
         return true;
       } catch (error) {
@@ -4462,12 +4218,34 @@ export function createAppStore() {
             status.set("@looi:runtimeTaskStopped");
           } else {
             fail(error);
+            if (lifecycle() !== "active" && activeSendTaskId) {
+              const isZh = effectiveLocale() !== "en-US";
+              const reason = runtime
+                .redactSecrets(uiMessage(nativeErrorReason(error)))
+                .slice(0, 140);
+              void runtime?.proactive
+                .submit({
+                  id: `text_task_${activeSendTaskId}:failed`,
+                  source: "agent_task",
+                  category: "alert",
+                  contract: "user_delegated",
+                  title: isZh ? "任务执行失败" : "Task failed",
+                  rawSummary: reason || (isZh ? "任务执行失败。" : "Task failed."),
+                  spokenCandidate: reason || (isZh ? "任务执行失败。" : "Task failed."),
+                  urgencyHint: "high",
+                  followUpExpected: false,
+                  expressionHint: "task_warning",
+                  taskId: activeSendTaskId,
+                })
+                .catch(() => {});
+            }
           }
         }
         return false;
       } finally {
         if (alive) {
           textTaskRunning.set(false);
+          voiceTaskCoordinator?.notifyExternalIdle();
           if (activeSendTaskId) clearInteractionsForTask(activeSendTaskId);
           else if (activeVoiceTaskCount() === 0) clearInteractionsBySource("foreground");
           syncBodyStatus(runtime.body.status());
@@ -4481,9 +4259,10 @@ export function createAppStore() {
           outcome: allowed ? "allowed-once" : "rejected",
           userAction: allowed ? action() : undefined,
         });
-        clearInteractionByKey(target.taskId, target.id);
       } catch (error) {
         fail(error);
+      } finally {
+        clearInteractionByKey(target.taskId, target.id);
       }
     },
     answer(
@@ -4493,16 +4272,18 @@ export function createAppStore() {
       if (!target || !runtime) return;
       try {
         runtime.agent.respond(target.taskId, target.id, { answers });
-        clearInteractionByKey(target.taskId, target.id);
       } catch (error) {
         fail(error);
+      } finally {
+        clearInteractionByKey(target.taskId, target.id);
       }
     },
     async cancelInteractionTask(target = interaction()) {
       if (!target) return;
+      const cancelReason = "Cancelled from interaction prompt";
       if (target.source === "foreground") {
         if (!target.taskId) {
-          await stop();
+          await stop(cancelReason);
           return;
         }
         clearInteractionsForTask(target.taskId);
@@ -4514,14 +4295,14 @@ export function createAppStore() {
             managed.state === "queued")
         ) {
           try {
-            await voiceTaskCoordinator?.cancel(target.taskId);
+            await voiceTaskCoordinator?.cancel(target.taskId, cancelReason);
           } catch (error) {
             if (alive) fail(error);
           }
           return;
         }
         try {
-          const stopped = await runtime?.cancelForeground(target.taskId);
+          const stopped = await runtime?.cancelForeground(target.taskId, cancelReason);
           if (alive) {
             status.set(
               stopped?.confirmed
@@ -4537,7 +4318,7 @@ export function createAppStore() {
       clearInteractionsForTask(target.taskId);
       if (!runtime) return;
       try {
-        await runtime.agent.cancelTask(target.taskId);
+        await runtime.agent.cancelTask(target.taskId, cancelReason);
         if (alive) syncScheduleSync();
       } catch (error) {
         if (alive) fail(error);

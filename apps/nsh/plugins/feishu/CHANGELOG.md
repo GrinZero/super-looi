@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.1] - 2026-12-09
+
+- 适配双 VM 隔离运行时（Host API v9），采用双入口签名插件包格式（`runtime.mjs` 与 `ui.mjs` 分离加载）。
+
 ## [1.2.0] - 2026-12-09
 
 - 飞书来信语音提醒接入宿主主动播报管线 `proposeAnnouncement`（兼容旧宿主 `speak` 回退），并将 `feishu_read_inbox` 迁移至任务工具集、移除冗余语音直调工具。

@@ -22,6 +22,7 @@ import type { WorkItemPersistence } from "../work-items/types.js";
 import type { ProactiveAuditStore } from "../proactive/types.js";
 import { createSqliteProactiveAuditStore, initProactiveSchema } from "./proactive-sqlite.js";
 import { createSqliteWorkItemPersistence, initWorkItemsSchema } from "./work-items-sqlite.js";
+import { SqliteWriteBehindBuffer } from "./write-behind.js";
 
 type Value = string | number | null;
 export interface RuntimeDatabase {
@@ -153,16 +154,17 @@ export class SqliteRuntimeStore {
   private txDepth = 0;
   private savepointSeq = 0;
   private readonly now: () => Date;
+  private readonly writeBehind: SqliteWriteBehindBuffer;
   readonly tasks: TaskPersistence;
   readonly workItems: WorkItemPersistence;
   readonly proactive: ProactiveAuditStore;
 
   constructor(
     private readonly db: RuntimeDatabase,
-    options?: { now?: () => Date },
+    options?: { now?: () => Date; writeBehindDelayMs?: number },
   ) {
     this.now = options?.now ?? (() => new Date());
-    db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+    db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;
       CREATE TABLE IF NOT EXISTS runtime_tasks (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runtime_observations (span_id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, started_at INTEGER NOT NULL, snapshot TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS runtime_observations_trace ON runtime_observations(trace_id, started_at);
@@ -242,19 +244,50 @@ export class SqliteRuntimeStore {
         AND json_type(snapshot, ?) IS NOT 'true'
     `).run(interrupted, interrupted);
     this.recoverInterruptedSchedules();
+    this.writeBehind = new SqliteWriteBehindBuffer(
+      {
+        validateTask: (task) => {
+          encode(task);
+        },
+        inTransaction: (fn) => this.inTransaction(fn),
+        flushTasks: (tasks) => {
+          const stmt = db.prepare(
+            "INSERT INTO runtime_tasks(id,snapshot) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot",
+          );
+          for (const task of tasks) {
+            stmt.run(task.id, encode(task));
+          }
+        },
+        flushObservations: (observations) => {
+          const stmt = db.prepare(
+            "INSERT INTO runtime_observations(span_id,trace_id,started_at,snapshot) VALUES(?,?,?,?) ON CONFLICT(span_id) DO UPDATE SET snapshot=excluded.snapshot",
+          );
+          for (const observation of observations) {
+            stmt.run(
+              observation.spanId,
+              observation.traceId,
+              observation.startedAt,
+              JSON.stringify(observation),
+            );
+          }
+        },
+      },
+      { delayMs: options?.writeBehindDelayMs ?? 100 },
+    );
     this.tasks = {
       load: () => {
         this.assertOpen();
-        return db
+        this.writeBehind.flush();
+        const loaded = db
           .prepare("SELECT id,snapshot FROM runtime_tasks ORDER BY id")
           .all()
           .map(decodeTask);
+        this.writeBehind.seedTaskStates(loaded);
+        return loaded;
       },
       save: (task) => {
         this.assertOpen();
-        db.prepare(
-          "INSERT INTO runtime_tasks(id,snapshot) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot",
-        ).run(task.id, encode(task));
+        this.writeBehind.enqueueTask(task);
       },
     };
     this.workItems = createSqliteWorkItemPersistence(
@@ -748,12 +781,14 @@ export class SqliteRuntimeStore {
 
   task(id: string): AgentTask | undefined {
     this.assertOpen();
+    this.writeBehind.flush();
     const row = this.db.prepare("SELECT id,snapshot FROM runtime_tasks WHERE id = ?").get(id);
     return row ? decodeTask(row) : undefined;
   }
 
   taskHistoryPage(offset: number, limit: number) {
     this.assertOpen();
+    this.writeBehind.flush();
     const total = this.db.prepare(`SELECT
       (SELECT count(*) FROM runtime_tasks) + (SELECT count(*) ${voiceToolCalls}) AS total`).get();
     const rows = this.db.prepare(`SELECT id, prompt, state, updatedAt, lane, observation FROM (
@@ -781,20 +816,29 @@ export class SqliteRuntimeStore {
 
   observation(spanId: string): TraceObservation | undefined {
     this.assertOpen();
+    this.writeBehind.flush();
     const row = this.db.prepare("SELECT snapshot FROM runtime_observations WHERE span_id = ?").get(spanId);
     return row ? JSON.parse(String(row.snapshot)) as TraceObservation : undefined;
   }
 
   saveObservation(observation: TraceObservation): void {
     this.assertOpen();
-    this.db.prepare("INSERT INTO runtime_observations(span_id,trace_id,started_at,snapshot) VALUES(?,?,?,?) ON CONFLICT(span_id) DO UPDATE SET snapshot=excluded.snapshot")
-      .run(observation.spanId, observation.traceId, observation.startedAt, JSON.stringify(observation));
+    this.writeBehind.enqueueObservation(observation);
   }
 
   traceObservations(traceId: string): TraceObservation[] {
     this.assertOpen();
+    this.writeBehind.flush();
     return this.db.prepare("SELECT snapshot FROM runtime_observations WHERE trace_id = ? ORDER BY started_at, rowid")
       .all(traceId).map(row => JSON.parse(String(row.snapshot)) as TraceObservation);
+  }
+
+  flushPendingWrites(): void {
+    if (!this.closed) this.writeBehind.flush();
+  }
+
+  writeBehindStats(): { readonly flushCount: number; readonly bufferedCount: number } {
+    return this.writeBehind.stats();
   }
 
   private assertOpen(): void {
@@ -802,8 +846,13 @@ export class SqliteRuntimeStore {
   }
   close(): void {
     if (!this.closed) {
-      this.db.close();
-      this.closed = true;
+      try {
+        this.writeBehind.flush();
+      } finally {
+        this.writeBehind.dispose();
+        this.db.close();
+        this.closed = true;
+      }
     }
   }
 }

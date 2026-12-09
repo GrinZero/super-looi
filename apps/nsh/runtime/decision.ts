@@ -3,6 +3,9 @@ import { decisionProviders, type DecisionProtocol, type DecisionProviderId } fro
 import type { TraceContextLike } from "@super-looi/runtime/telemetry";
 import type { Vault } from "./vault.js";
 import { extractPluginFailure, PluginKernelError } from "./plugins/errors.js";
+import { composeTimeoutSignal, createTimeoutError } from "./voice/timeout.js";
+
+const DECISION_REQUEST_TIMEOUT_MS = 15_000;
 import { readModelVaultApiKey } from "./openai-setup.js";
 
 export type DecisionQuestion =
@@ -129,18 +132,30 @@ export class DecisionModels {
       const protocol = profile?.protocol ?? defaults.protocol;
       secret = apiKey;
       stage = "decision.request";
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: protocol === "google"
-          ? { "x-goog-api-key": apiKey, "Content-Type": "application/json" }
-          : { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify(decisionPayload(protocol, model, request)),
-      });
-      stage = "decision.response";
-      if (!response.ok) {
-        throw new PluginKernelError({ stage, code: response.status, reason: (await response.text()) || response.statusText || String(response.status) });
+      const timeout = composeTimeoutSignal(DECISION_REQUEST_TIMEOUT_MS);
+      let result: DecisionResult;
+      try {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: protocol === "google"
+            ? { "x-goog-api-key": apiKey, "Content-Type": "application/json" }
+            : { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify(decisionPayload(protocol, model, request)),
+          signal: timeout.signal,
+        });
+        stage = "decision.response";
+        if (!response.ok) {
+          throw new PluginKernelError({ stage, code: response.status, reason: (await response.text()) || response.statusText || String(response.status) });
+        }
+        result = decisionResponse(protocol, model, await response.json());
+      } catch (error) {
+        if (timeout.timedOut()) {
+          throw createTimeoutError(stage, `Decision request timed out after ${DECISION_REQUEST_TIMEOUT_MS}ms`);
+        }
+        throw error;
+      } finally {
+        timeout.cleanup();
       }
-      const result = decisionResponse(protocol, model, await response.json());
       if (typeof result?.model !== "string") throw new Error("Missing decision response model");
       for (const [name, question] of Object.entries(request.questions)) {
         const answer = result.answers?.[name];

@@ -11,10 +11,7 @@ import {
   pruneOldApks,
   saveAppUpdateState,
 } from "./app-update-store.js";
-import {
-  fetchGitHubReleases,
-  selectLatestAppRelease,
-} from "./github-releases.js";
+import { fetchGitHubReleases, matchesPlatformRelease, selectLatestAppRelease } from "./github-releases.js";
 import type {
   AppBuildInfo,
   AppDownloadProgress,
@@ -48,6 +45,7 @@ export class AppUpdateController {
   private downloadAbort?: AbortController;
   private closed = false;
   private readonly listeners = new Set<(snapshot: AppUpdateSnapshot) => void>();
+  private readonly platform?: string;
   private readonly apkDir: string;
   private readonly throttleMs: number;
   private readonly apiUrl?: string;
@@ -58,6 +56,7 @@ export class AppUpdateController {
     private readonly options: {
       readonly database: DatabaseSync;
       readonly buildInfo: AppBuildInfo;
+      readonly platform?: string;
       readonly apkDir?: string;
       readonly throttleMs?: number;
       readonly apiUrl?: string;
@@ -67,6 +66,7 @@ export class AppUpdateController {
     },
   ) {
     this.current = { ...options.buildInfo };
+    this.platform = options.platform;
     this.apkDir = options.apkDir ?? APK_DIR_DEFAULT;
     this.throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS;
     this.apiUrl = options.apiUrl;
@@ -77,7 +77,9 @@ export class AppUpdateController {
     const persisted = loadAppUpdateState(options.database);
     this.skippedVersion = persisted.skippedVersion;
     this.lastCheckedAt = persisted.lastCheckedAt;
-    this.latest = persisted.latest;
+    this.latest = persisted.latest && matchesPlatformRelease(persisted.latest, this.platform)
+      ? persisted.latest
+      : undefined;
     this.recomputeStatusFromRelease();
   }
 
@@ -254,7 +256,7 @@ export class AppUpdateController {
           }));
         if (this.closed) return this.snapshot();
 
-        const selected = selectLatestAppRelease(releases);
+        const selected = selectLatestAppRelease(releases, this.platform);
         this.latest = selected;
         this.lastCheckedAt = new Date(this.now()).toISOString();
         if (manual && this.latest && this.skippedVersion === this.latest.version) {

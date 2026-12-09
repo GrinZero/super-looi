@@ -2,7 +2,7 @@ import { expect, open, test } from "nsh/test";
 import {
   FACE_EXPRESSION_IDS as RUNTIME_FACE_EXPRESSION_IDS,
   getFaceExpressionBehavior,
-} from "./generated/looi-runtime.js";
+} from "./generated/looi-ui-shared.js";
 import { FACE_EXPRESSION_IDS, FACE_EXPRESSION_RECIPES } from "./ui/face-recipes";
 import {
   drawRobotFace,
@@ -10,6 +10,7 @@ import {
   hasAmbientMotion,
   normalizeBlinkProgress,
 } from "./ui/RobotFace";
+import { createNativeFaceMotion } from "./ui/face/native-face-motion";
 import type { CanvasRenderingContext2D } from "nsh";
 
 function createAuditCanvas() {
@@ -524,4 +525,64 @@ test("native NSH Canvas mounts and replays all 72 expressions, transitions, and 
   await app.press("face-pick-listening");
   await app.wait(300);
   expect(app.texts()).toContain("Expression 2/72: listening");
+});
+
+test("native face motion decouples gaze & blink from expression transitions and tears down ambient cleanly", async () => {
+  const motion = createNativeFaceMotion({
+    expression: "neutral",
+    gazeX: 0,
+    gazeY: 0,
+    blinkProgress: 0,
+    hasAmbient: hasAmbientMotion,
+  });
+
+  // Start expression transition neutral -> happy_squint
+  motion.sync({
+    active: true,
+    expression: "happy_squint",
+    gazeX: 0,
+    gazeY: 0,
+    blinkProgress: 0,
+  });
+  const startedScene = motion.scene();
+  expect(startedScene.from).toBe("neutral");
+  expect(startedScene.to).toBe("happy_squint");
+  expect(startedScene.transitioning).toBe(true);
+
+  // Rapid 6 FPS gaze updates & blink mid-flight MUST NOT alter scene() (zero Canvas re-record, zero rewind)
+  motion.sync({
+    active: true,
+    expression: "happy_squint",
+    gazeX: 0.42,
+    gazeY: -0.25,
+    blinkProgress: 0.5,
+  });
+  motion.sync({
+    active: true,
+    expression: "happy_squint",
+    gazeX: -0.31,
+    gazeY: 0.18,
+    blinkProgress: 1,
+  });
+  expect(motion.scene()).toBe(startedScene);
+
+  // Exiting a lively expression keeps ambientActive during transition, then stops on settle/inactive
+  motion.sync({
+    active: true,
+    expression: "dizzy_spiral",
+    gazeX: 0,
+    gazeY: 0,
+    blinkProgress: 0,
+  });
+  expect(motion.scene().ambientActive).toBe(true);
+  motion.sync({
+    active: false,
+    expression: "neutral",
+    gazeX: 0,
+    gazeY: 0,
+    blinkProgress: 0,
+  });
+  expect(motion.scene().transitioning).toBe(false);
+  expect(motion.scene().ambientActive).toBe(false);
+  motion.dispose();
 });

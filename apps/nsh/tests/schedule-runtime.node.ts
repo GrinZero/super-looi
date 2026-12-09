@@ -1800,3 +1800,72 @@ test("manage_schedule creates declarative folder with precheck dry-run, rolls ba
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("ScheduleEngine keeps Android keep-alive and iOS background grace active for external Layer 3 tasks and releases on syncKeepAlive", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nsh-sched-ext-keepalive-"));
+  const db = new DatabaseSync(path.join(root, "looi.sqlite"));
+  const store = new SqliteRuntimeStore(db);
+  let externalRunning = true;
+  const keepAliveUpdates: Array<{ active: boolean; hasRunningCheck: boolean }> = [];
+  const beganGrace: string[] = [];
+  const endedGrace: string[] = [];
+
+  const engine = new ScheduleEngine({
+    store,
+    getExecutor: () => undefined,
+    hasExternalRunningTask: () => externalRunning,
+  });
+
+  try {
+    await engine.attachNativePort({
+      permissionStatus: async () => ({ notification: "granted", exactAlarmAllowed: true }),
+      requestPermission: async () => ({ notification: "granted", exactAlarmAllowed: true }),
+      syncUpcomingAlarms: async () => {},
+      syncQuietHours: async () => {},
+      postNotification: async () => {},
+      setAndroidKeepAlive: async (state) => {
+        keepAliveUpdates.push({
+          active: state.active,
+          hasRunningCheck: state.hasRunningCheck,
+        });
+      },
+      beginIosBackgroundGrace: async (name) => {
+        beganGrace.push(name);
+        await new Promise((r) => setTimeout(r, 10));
+        return `grace_${beganGrace.length}`;
+      },
+      endIosBackgroundGrace: async (handle) => {
+        endedGrace.push(handle);
+      },
+      drainEvents: async () => [],
+    });
+
+    // Concurrent background transitions (e.g. lifecycle effect re-running on voice.stop()) must single-flight iOS grace.
+    await Promise.all([
+      engine.setForegroundActive(false),
+      engine.setForegroundActive(false),
+    ]);
+    assert.deepEqual(beganGrace, ["looi.agent.background_task"]);
+    assert.deepEqual(keepAliveUpdates.at(-1), {
+      active: true,
+      hasRunningCheck: true,
+    });
+
+    // A scheduled check settling while an external Layer 3 task is still running must NOT release iOS grace prematurely.
+    await engine.reconcileDueRules();
+    assert.deepEqual(endedGrace, []);
+
+    // External Layer 3 task completes while still in background -> syncKeepAlive must release both.
+    externalRunning = false;
+    await engine.syncKeepAlive();
+    assert.deepEqual(endedGrace, ["grace_1"]);
+    assert.deepEqual(keepAliveUpdates.at(-1), {
+      active: false,
+      hasRunningCheck: false,
+    });
+  } finally {
+    await engine.close();
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

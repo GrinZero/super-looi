@@ -26,7 +26,8 @@ pub(super) type SharedBle = Arc<Mutex<BleState>>;
 static ACTIVE_BLE: OnceLock<Mutex<Weak<Mutex<BleState>>>> = OnceLock::new();
 
 /// One nearby BLE device candidate discovered during scanning.
-#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct ScannedBleDevice {
     /// Platform BLE peripheral identifier.
     pub id: String,
@@ -37,7 +38,8 @@ pub struct ScannedBleDevice {
 }
 
 /// One pollable BLE lifecycle or GATT notification event.
-#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct BleNativeEvent {
     /// "connected" | "disconnected" | "notification" | "write_ack" | "error"
     pub kind: String,
@@ -48,7 +50,8 @@ pub struct BleNativeEvent {
 }
 
 /// Snapshot of native BLE connection and permission state.
-#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct BleNativeStatus {
     /// "disconnected" | "scanning" | "connecting" | "connected" | "error"
     pub state: String,

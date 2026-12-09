@@ -130,10 +130,18 @@ if (androidRelease && signingPassword !== undefined) {
 if (isAndroid && devToolchain) prepareAndroidRuntime(revision, command !== "package", nativeEnvironment);
 if (command === "dev" || command === "run") {
   const runtime = resolve(app, "generated/looi-runtime.dev.js");
+  const uiShared = resolve(app, "generated/looi-ui-shared.dev.js");
+  const workerBundle = resolve(app, "generated/looi-runtime-worker.dev.js");
   nativeEnvironment.NSH_DEV_RESOLVE_ALIAS = JSON.stringify({
     "./generated/looi-runtime.js": runtime,
     "../generated/looi-runtime.js": runtime,
+    "./generated/looi-ui-shared.js": uiShared,
+    "../generated/looi-ui-shared.js": uiShared,
   });
+  nativeEnvironment.LOOI_RUNTIME_WORKER_PATH = workerBundle;
+  nativeEnvironment.LOOI_RUNTIME_WORKER_BUNDLE = workerBundle;
+} else {
+  nativeEnvironment.LOOI_RUNTIME_WORKER_BUNDLE = resolve(app, "generated/looi-runtime-worker.js");
 }
 if (isAndroid && option("--device")) {
   if (command === "package" && !args.includes("--run")) {

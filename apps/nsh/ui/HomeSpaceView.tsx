@@ -25,7 +25,7 @@ import {
   type PackedBentoTile,
   type ResolvedApplianceCardView,
   type TileSpan,
-} from "../generated/looi-runtime.js";
+} from "../generated/looi-ui-shared.js";
 
 const REGIONS = (): Array<{
   value: HomeConfiguration["region"];

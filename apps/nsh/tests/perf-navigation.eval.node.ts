@@ -4,6 +4,8 @@ import { registerHooks } from "node:module";
 import { dirname, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { connectRuntimeClient } from "../runtime/client/runtime-client.js";
+import { createRemoteRuntimeBridge } from "../runtime/client/remote-runtime-adapter.js";
 import ts from "typescript";
 
 const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -440,6 +442,97 @@ const nativeMock = {
   MiotLoginBrowser: class { open() {} status() { return "idle"; } takeCallback() { return ""; } cancel() {} },
   XiaomiCameraHost: class {},
   LooiBle: class {},
+  LooiRuntimeHost: class {
+    private eventListeners = new Set<(batchJson: string) => void>();
+    private uiListeners = new Set<(reqJson: string) => void>();
+    private voiceState = { phase: "idle", muted: false, wakeEnabled: true, wakeAutoTurnEnabled: true, wakeAckMode: "voice", transcript: "", broadcast: false, error: "" };
+    private emit(ev: Record<string, unknown>) {
+      const batch = JSON.stringify([ev]);
+      for (const cb of this.eventListeners) cb(batch);
+    }
+    async start() {
+      capturedAiBridge = {
+        prepareBroadcast: async () => {
+          this.voiceState = { ...this.voiceState, phase: "speaking", broadcast: true };
+          this.emit({ type: "voice.state", state: this.voiceState });
+          return true;
+        },
+        releaseBroadcast: () => {
+          this.voiceState = { ...this.voiceState, phase: "idle", broadcast: false };
+          this.emit({ type: "voice.state", state: this.voiceState });
+        },
+      };
+    }
+    onEvents(cb: (batchJson: string) => void) {
+      this.eventListeners.add(cb);
+      return () => { this.eventListeners.delete(cb); };
+    }
+    onUiRequest(cb: (reqJson: string) => void) {
+      this.uiListeners.add(cb);
+      return () => { this.uiListeners.delete(cb); };
+    }
+    replyUiRequest() {}
+    health() { return JSON.stringify({ status: "running", alive: true, restarts: 0, subscribers: 1 }); }
+    async restart() {}
+    shutdown() {}
+    async call(method: string, paramsJson: string) {
+      const params = JSON.parse(paramsJson || "{}") as Record<string, any>;
+      switch (method) {
+        case "runtime.hydrate":
+          return JSON.stringify({
+            uiSessionId: "eval-session",
+            watchesDevelopmentPackages: false,
+            installedPluginUis: [],
+            plugins: [],
+            activeStage: null,
+            resumableStage: null,
+            llmCatalog: mockedLlmSnap,
+            decision: { active: "openai", profiles: [{ id: "openai", model: "gpt-4o-mini", hasKey: true }] },
+            memoryDream: { enabled: false },
+            activeTasks: [],
+            taskPage: { total: 0, offset: 0, items: [] },
+            workItems: runtimeControl.workItems,
+            schedule: { rules: runtimeControl.rules, recentRuns: [], settings: { autoFollowUpEnabled: true, maxActiveInferredRules: 5, quietHoursEnabled: false, quietHours: [] }, isQuietNow: false },
+            scheduleExactAlarm: null,
+            pendingInteractions: [],
+            homeConfiguration: { mode: "disabled", haUrl: "", region: "cn", hasToken: false, hasMiotAccount: false, enabledSources: { direct_miot: false, external_ha: false, simulation: false } },
+            homeConnection: undefined,
+            homeDashboard: { homeName: "Home", totalAppliances: 0, activeAppliances: 0, rooms: [], allAppliances: [] },
+            bodyConfiguration: { mode: "simulation", savedDeviceId: "", savedDeviceName: "Sim", autoConnect: false },
+            bodyStatus: { mode: "simulation", simulation: true, permission: "granted", supervisorState: "disconnected", connected: false, isDocked: false, lightOn: false, lightBrightness: 0, powerStatus: null, powerReading: false, motion: { speed: 0, turn: 0 }, headPose: "center", headDegrees: 55, deviceId: null, deviceName: "Sim", autoConnect: false, scanning: false, scanCompleted: false, connecting: false, candidates: [], lastVerifiedAt: null, error: null },
+            voiceState: this.voiceState,
+            voiceConfig: { providerId: "doubao", hasKey: true, configuredProviders: ["doubao"], voiceId: "default", mode: "realtime" },
+            cascadedConfig: {},
+            cascadedModels: {},
+            appUpdate: { current: { version: "0.2.3", build: 1, hostPluginApiVersion: 8 }, status: "idle" },
+            videoLogin: { step: "idle" },
+            videoAuth: { authorized: false },
+            systemPermissions: { calendar: "granted", notification: "granted", camera: "granted" },
+            toolInventory: { voice: [], foreground: [], background: [] },
+          });
+        case "plugins.refreshCatalog":
+          stats.refreshCatalogCalls += 1;
+          return JSON.stringify([]);
+        case "schedule.snapshot":
+          stats.scheduleSnapshotCalls += 1;
+          return JSON.stringify({ rules: runtimeControl.rules, recentRuns: [], settings: { autoFollowUpEnabled: true, maxActiveInferredRules: 5, quietHoursEnabled: false, quietHours: [] }, isQuietNow: false, permissionStatus: { notification: "granted" } });
+        case "home.dashboard":
+          return JSON.stringify({ homeName: "Home", totalAppliances: 0, activeAppliances: 0, rooms: [], allAppliances: [] });
+        case "voice.stopStandby":
+          stats.stopStandbyCalls += 1;
+          return JSON.stringify({ ok: true });
+        case "voice.setWakeEnabled":
+          this.voiceState = { ...this.voiceState, wakeEnabled: Boolean(params.enabled) };
+          this.emit({ type: "voice.state", state: this.voiceState });
+          return JSON.stringify(this.voiceState);
+        case "permissions.status":
+          stats.permissionStatusCalls += 1;
+          return JSON.stringify({ calendar: "granted", notification: "granted", camera: "granted" });
+        default:
+          return JSON.stringify({ ok: true });
+      }
+    }
+  },
 };
 
 function makeTrackedRules() {
@@ -503,11 +596,37 @@ let activeLooiRuntime: Record<string, unknown> | undefined;
 
 const looiRuntimeMock = {
   developmentHost: false,
-  HOST_PLUGIN_API_VERSION: 8,
+  HOST_PLUGIN_API_VERSION: 9,
   utf8Tail: (s: string) => s,
   allowedWorkItemStates: () => ["todo", "in_progress", "waiting_cloud", "needs_user", "done", "cancelled"],
   isWithinQuietHours: () => false,
   verifyOpenAiApiKey: async () => ({ ok: true }),
+  connectRuntimeClient,
+  createRemoteRuntimeBridge: (...args: Parameters<typeof createRemoteRuntimeBridge>) => {
+    const bridge = createRemoteRuntimeBridge(...args);
+    const origWorkItemsList = bridge.runtime.workItems.list;
+    bridge.runtime.workItems.list = () => {
+      stats.workItemsListCalls += 1;
+      origWorkItemsList();
+      return makeTrackedWorkItems();
+    };
+    const origHistoryPage = bridge.runtime.agent.history.page;
+    bridge.runtime.agent.history.page = (...pageArgs: unknown[]) => {
+      stats.historyPageCalls += 1;
+      return origHistoryPage(...pageArgs);
+    };
+    const origScheduleSnapSync = bridge.runtime.schedule.snapshotSync;
+    bridge.runtime.schedule.snapshotSync = () => ({
+      ...origScheduleSnapSync(),
+      rules: makeTrackedRules(),
+    });
+    const origPermStatus = bridge.permissions.status;
+    bridge.permissions.status = () => {
+      stats.permissionStatusCalls += 1;
+      return origPermStatus();
+    };
+    return bridge;
+  },
   VoiceRuntime,
   VoiceTaskCoordinator: class { hasActiveTask = false; recentTasks() { return []; } markExternallyCancelled() {} },
   VoiceMemoryObserver: class { observe() {} async flush() {} close() {} },
@@ -640,6 +759,9 @@ const pluginRegistryMock = {
   preparePluginUi: () => () => {},
   getPluginUiModule: () => undefined,
   pluginUiRevision: () => 0,
+  loadPluginUiModule: async () => {},
+  syncInstalledPluginUis: async () => {},
+  unregisterPluginUiModule: () => {},
 };
 
 let capturedMorphableStageProps: Record<string, unknown> | undefined;
@@ -814,6 +936,10 @@ const BASENAME_STUBS: Record<string, string> = {
   "../generated/looi-runtime.js": "looiRuntime",
   "../generated/looi-runtime": "looiRuntime",
   "./generated/looi-runtime": "looiRuntime",
+  "./generated/looi-ui-shared.js": "looiRuntime",
+  "../generated/looi-ui-shared.js": "looiRuntime",
+  "../generated/looi-ui-shared": "looiRuntime",
+  "./generated/looi-ui-shared": "looiRuntime",
   "./ui/plugins/registry": "pluginRegistry",
   "./Controls": "Controls",
   "./ui/Controls": "Controls",

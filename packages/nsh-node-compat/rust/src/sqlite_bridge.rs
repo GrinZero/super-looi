@@ -49,11 +49,13 @@ impl Databases {
             .map_err(|e| e.to_string())?;
             connection
                 .busy_timeout(std::time::Duration::from_millis(
-                    v["timeout"].as_u64().unwrap_or(100).min(1000),
+                    v["timeout"].as_u64().unwrap_or(5000).min(5000),
                 ))
                 .map_err(|e| e.to_string())?;
             connection
-                .execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")
+                .execute_batch(
+                    "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;",
+                )
                 .map_err(|e| e.to_string())?;
             use rusqlite::limits::Limit;
             connection
@@ -103,9 +105,16 @@ impl Databases {
             .connections
             .get(&id)
             .ok_or("ERR_INVALID_STATE: database is closed")?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1000);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5000);
         conn.progress_handler(1000, Some(move || std::time::Instant::now() >= deadline))
             .map_err(|e| e.to_string())?;
+        struct ClearProgress<'a>(&'a Connection);
+        impl Drop for ClearProgress<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.progress_handler(0, Option::<fn() -> bool>::None);
+            }
+        }
+        let _clear_progress = ClearProgress(conn);
         let sql = v["sql"].as_str().ok_or("missing SQL")?;
         if op == "exec" {
             conn.execute_batch(sql).map_err(|e| e.to_string())?;

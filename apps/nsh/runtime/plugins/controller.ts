@@ -5,7 +5,12 @@ import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry
 import type { RobotFaceController } from "@super-looi/runtime/face";
 import { visionPersonTrackerDefinition } from "../../plugins/vision-person-tracker/runtime/index.js";
 import { PluginKernelError, extractPluginFailure } from "./errors.js";
-import { PluginDistribution, type DevelopmentPackages, type PluginUiLoader } from "./distribution.js";
+import {
+  PluginDistribution,
+  type DevelopmentPackages,
+  type PluginUiLifecycleEvent,
+  type PluginUiLoader,
+} from "./distribution.js";
 import type { BodyRuntime } from "../body.js";
 import {
   VisionBroker,
@@ -78,6 +83,7 @@ export class PluginController {
       database: DatabaseSync;
       packagesDirectory?: string;
       preparePluginUi?: PluginUiLoader;
+      onPluginUiLifecycle?: (event: PluginUiLifecycleEvent) => void;
       developmentPackages?: DevelopmentPackages;
       vault?: Vault;
       body: BodyRuntime;
@@ -103,8 +109,14 @@ export class PluginController {
       modelProviderCatalog?: ModelProviderCatalogRegistry;
     },
   ) {
-    this.distribution = new PluginDistribution(options.database,
-      { tracer: options.tracer, traceContext: options.traceContext }, options.preparePluginUi, options.packagesDirectory, options.developmentPackages);
+    this.distribution = new PluginDistribution(
+      options.database,
+      { tracer: options.tracer, traceContext: options.traceContext },
+      options.preparePluginUi,
+      options.packagesDirectory,
+      options.developmentPackages,
+      options.onPluginUiLifecycle,
+    );
     this.host = new PluginHost(
       options.database,
       [visionPersonTrackerDefinition()],
@@ -238,6 +250,10 @@ export class PluginController {
       return result;
     }).finally(() => { this.refreshing = undefined; });
     return this.refreshing;
+  }
+
+  installedUiPackages(): ReadonlyArray<{ readonly id: string; readonly digest: string }> {
+    return this.distribution.installed();
   }
 
   async restorePackages() {

@@ -15,6 +15,7 @@ export function createVoiceTools(host: VoiceToolHost, apiKey = "") {
         definition.execute(
           (args ?? {}) as Record<string, unknown>,
           details?.toolCall?.callId ?? "",
+          host.signal,
         ),
     }),
   );

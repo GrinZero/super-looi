@@ -1,14 +1,12 @@
 import { t } from "../i18n";
 import {
   Canvas,
-  cleanup,
   computed,
   createMotion,
   effect,
   lifecycle,
   reduceMotion,
   safeArea,
-  signal,
   token,
   type CanvasRenderingContext2D,
 } from "nsh";
@@ -19,33 +17,27 @@ import {
   type FaceExpression,
   type FaceExpressionRecipe,
   type FaceGlyphKind,
-  type FaceTint,
   type MouthSpec,
 } from "./face-recipes";
+import { drawNativeAnimatedFace } from "./face/native-face-draw";
+import { createNativeFaceMotion } from "./face/native-face-motion";
+import {
+  clamp,
+  lerp,
+  mixTintPalette,
+  resolveTintPalette,
+  type FaceTokenKey,
+  type TintPalette,
+  type TokenResolver,
+} from "./face/palette";
 
 export { FACE_EXPRESSION_RECIPES, type FaceExpression, type FaceExpressionRecipe };
+export type { FaceTokenKey, TokenResolver };
 
 export interface FaceVisualState {
   expression: FaceExpression;
   gaze: { x: number; y: number };
   blinkProgress: number;
-}
-
-type AllTokenKeys = Parameters<typeof token>[0];
-export type FaceTokenKey = {
-  [K in AllTokenKeys]: ReturnType<typeof token<K>> extends string ? K : never;
-}[AllTokenKeys];
-export type TokenResolver = (name: FaceTokenKey) => string;
-
-interface TintPalette {
-  core: string;
-  mid: string;
-  edge: string;
-  haloCore: string;
-  haloMid: string;
-  haloLow: string;
-  haloZero: string;
-  stroke: string;
 }
 
 export type FaceInsets = ReturnType<typeof safeArea>;
@@ -202,21 +194,6 @@ function computeAmbientKinematics(
   }
 }
 
-function clamp(value: number, minimum: number, maximum: number): number {
-  return Number.isFinite(value)
-    ? Math.max(minimum, Math.min(maximum, value))
-    : minimum;
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function easeOutCubic(t: number): number {
-  const u = 1 - clamp(t, 0, 1);
-  return 1 - u * u * u;
-}
-
 function easeOutBack(t: number, startValue: number, endValue: number): number {
   const x = clamp(t, 0, 1);
   const c1 = 1.45;
@@ -224,167 +201,6 @@ function easeOutBack(t: number, startValue: number, endValue: number): number {
   const u = x - 1;
   const eased = 1 + c3 * u * u * u + c1 * u * u;
   return startValue + (endValue - startValue) * eased;
-}
-
-function parseCssRgba(input: string): [number, number, number, number] | null {
-  const s = input.trim();
-  if (s.startsWith("#")) {
-    const hex = s.slice(1);
-    if (hex.length === 3) {
-      return [
-        parseInt(hex[0] + hex[0], 16),
-        parseInt(hex[1] + hex[1], 16),
-        parseInt(hex[2] + hex[2], 16),
-        1,
-      ];
-    }
-    if (hex.length === 6 || hex.length === 8) {
-      const r = parseInt(hex.slice(0, 2), 16);
-      const g = parseInt(hex.slice(2, 4), 16);
-      const b = parseInt(hex.slice(4, 6), 16);
-      const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) && Number.isFinite(a)) {
-        return [r, g, b, a];
-      }
-    }
-    return null;
-  }
-  const m = s.match(
-    /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i,
-  );
-  if (!m) return null;
-  return [
-    Number(m[1]),
-    Number(m[2]),
-    Number(m[3]),
-    m[4] !== undefined ? Number(m[4]) : 1,
-  ];
-}
-
-function mixCssColor(a: string, b: string, t: number): string {
-  if (t <= 0 || a === b) return a;
-  if (t >= 1) return b;
-  const ca = parseCssRgba(a);
-  const cb = parseCssRgba(b);
-  if (!ca || !cb) return t < 0.5 ? a : b;
-  const r = Math.round(lerp(ca[0], cb[0], t));
-  const g = Math.round(lerp(ca[1], cb[1], t));
-  const bl = Math.round(lerp(ca[2], cb[2], t));
-  const al = clamp(lerp(ca[3], cb[3], t), 0, 1);
-  return `rgba(${r},${g},${bl},${al.toFixed(3)})`;
-}
-
-function mixTintPalette(a: TintPalette, b: TintPalette, t: number): TintPalette {
-  if (t <= 0) return a;
-  if (t >= 1) return b;
-  return {
-    core: mixCssColor(a.core, b.core, t),
-    mid: mixCssColor(a.mid, b.mid, t),
-    edge: mixCssColor(a.edge, b.edge, t),
-    haloCore: mixCssColor(a.haloCore, b.haloCore, t),
-    haloMid: mixCssColor(a.haloMid, b.haloMid, t),
-    haloLow: mixCssColor(a.haloLow, b.haloLow, t),
-    haloZero: mixCssColor(a.haloZero, b.haloZero, t),
-    stroke: mixCssColor(a.stroke, b.stroke, t),
-  };
-}
-
-function resolveTintPalette(
-  tint: FaceTint,
-  resolveToken: TokenResolver,
-): TintPalette {
-  switch (tint) {
-    case "coral": {
-      const zero = resolveToken("alarmed-zero");
-      return {
-        core: resolveToken("alarmed-highlight"),
-        mid: resolveToken("destructive"),
-        edge: resolveToken("alarmed-rim"),
-        haloCore: resolveToken("alarmed-halo"),
-        haloMid: zero,
-        haloLow: zero,
-        haloZero: zero,
-        stroke: resolveToken("destructive"),
-      };
-    }
-    case "ivory": {
-      const zero = resolveToken("face-ivory-zero");
-      return {
-        core: resolveToken("face-ivory-core"),
-        mid: resolveToken("face-ivory-core"),
-        edge: resolveToken("face-ivory-edge"),
-        haloCore: resolveToken("face-ivory-halo"),
-        haloMid: resolveToken("halo-mid"),
-        haloLow: resolveToken("halo-low"),
-        haloZero: zero,
-        stroke: resolveToken("face-ivory-core"),
-      };
-    }
-    case "amber": {
-      const zero = resolveToken("face-amber-zero");
-      return {
-        core: resolveToken("face-amber-core"),
-        mid: resolveToken("face-amber-core"),
-        edge: resolveToken("face-amber-edge"),
-        haloCore: resolveToken("face-amber-halo"),
-        haloMid: zero,
-        haloLow: zero,
-        haloZero: zero,
-        stroke: resolveToken("face-amber-core"),
-      };
-    }
-    case "sage": {
-      const zero = resolveToken("face-sage-zero");
-      return {
-        core: resolveToken("face-sage-core"),
-        mid: resolveToken("face-sage-core"),
-        edge: resolveToken("face-sage-edge"),
-        haloCore: resolveToken("face-sage-halo"),
-        haloMid: zero,
-        haloLow: zero,
-        haloZero: zero,
-        stroke: resolveToken("face-sage-core"),
-      };
-    }
-    case "rose": {
-      const zero = resolveToken("face-rose-zero");
-      return {
-        core: resolveToken("face-rose-core"),
-        mid: resolveToken("face-rose-core"),
-        edge: resolveToken("face-rose-edge"),
-        haloCore: resolveToken("face-rose-halo"),
-        haloMid: zero,
-        haloLow: zero,
-        haloZero: zero,
-        stroke: resolveToken("face-stroke"),
-      };
-    }
-    case "mist": {
-      const zero = resolveToken("face-mist-zero");
-      return {
-        core: resolveToken("eye-core"),
-        mid: resolveToken("eye-core"),
-        edge: resolveToken("eye-edge"),
-        haloCore: resolveToken("face-mist-halo"),
-        haloMid: zero,
-        haloLow: zero,
-        haloZero: zero,
-        stroke: resolveToken("face-stroke"),
-      };
-    }
-    case "warm":
-    default:
-      return {
-        core: resolveToken("eye-core"),
-        mid: resolveToken("eye-core"),
-        edge: resolveToken("eye-edge"),
-        haloCore: resolveToken("eye-halo"),
-        haloMid: resolveToken("halo-mid"),
-        haloLow: resolveToken("halo-low"),
-        haloZero: resolveToken("halo-zero"),
-        stroke: resolveToken("face-stroke"),
-      };
-  }
 }
 
 /**
@@ -763,10 +579,10 @@ function drawTransitionEye(
   }
 
   // Discrete shape change (e.g. orb <-> crescent_up / heart / star4 / line):
-  // Organic micro-blink squash out -> spring pop in at the continuously gliding center
-  if (u < 0.54) {
-    const outT = clamp(u / 0.5, 0, 1);
-    const squashY = Math.max(0.06, 1 - outT * 0.92);
+  // Zero-ghosting micro-blink squash out -> crisp spring pop in at the continuously gliding center
+  if (u < 0.45) {
+    const outT = clamp(u / 0.44, 0, 1);
+    const squashY = Math.max(0.06, 1 - outT * 0.94);
     const outAlpha = fromAmbient * (1 - outT);
     if (outAlpha > 0.005) {
       cx.save();
@@ -777,10 +593,10 @@ function drawTransitionEye(
       cx.restore();
     }
   }
-  if (u > 0.3) {
-    const inT = clamp((u - 0.3) / 0.7, 0, 1);
-    const popY = Math.max(0.06, easeOutBack(inT, 0.14, 1));
-    const inAlpha = toAmbient * clamp(inT * 1.35, 0, 1);
+  if (u > 0.4) {
+    const inT = clamp((u - 0.4) / 0.6, 0, 1);
+    const popY = Math.max(0.06, easeOutBack(inT, 0.08, 1));
+    const inAlpha = toAmbient * clamp(inT * 2.2, 0, 1);
     if (inAlpha > 0.005) {
       cx.save();
       cx.translate(baseX, baseY);
@@ -893,9 +709,9 @@ function drawTransitionMouth(
     return;
   }
 
-  if (fromMouth.kind !== "none" && u < 0.52) {
-    const outT = clamp(u / 0.48, 0, 1);
-    const sy = Math.max(0.15, 1 - outT * 0.8);
+  if (fromMouth.kind !== "none" && u < 0.44) {
+    const outT = clamp(u / 0.42, 0, 1);
+    const sy = Math.max(0.14, 1 - outT * 0.86);
     const sx = 1 - outT * 0.16;
     const outAlpha = fromAmbient * (1 - outT);
     if (outAlpha > 0.005) {
@@ -907,11 +723,11 @@ function drawTransitionMouth(
       cx.restore();
     }
   }
-  if (toMouth.kind !== "none" && u > 0.3) {
-    const inT = clamp((u - 0.3) / 0.7, 0, 1);
-    const sy = Math.max(0.15, easeOutBack(inT, 0.2, 1));
+  if (toMouth.kind !== "none" && u > 0.4) {
+    const inT = clamp((u - 0.4) / 0.6, 0, 1);
+    const sy = Math.max(0.14, easeOutBack(inT, 0.16, 1));
     const sx = lerp(0.84, 1, inT);
-    const inAlpha = toAmbient * clamp(inT * 1.35, 0, 1);
+    const inAlpha = toAmbient * clamp(inT * 2.2, 0, 1);
     if (inAlpha > 0.005) {
       cx.save();
       cx.translate(mouthX, mouthY);
@@ -2133,15 +1949,9 @@ function fillCircle(
   cx.fill();
 }
 
-function cloneVisualState(s: FaceVisualState): FaceVisualState {
-  return {
-    expression: s.expression,
-    gaze: { x: s.gaze.x, y: s.gaze.y },
-    blinkProgress: s.blinkProgress,
-  };
-}
-
-/** The 620 x 340 OLED companion face driven by declarative 72-expression recipes. */
+/** The 620 x 340 OLED companion face driven by declarative 72-expression recipes.
+ * All expression morphs, gaze tracking, blinks, and ambient micro-motions execute
+ * on the OS UI thread via NSH native `AnimatedNode`s (zero JS ticks per frame). */
 export function RobotFace(props: {
   active?: boolean;
   state: FaceVisualState;
@@ -2173,162 +1983,24 @@ export function RobotFace(props: {
     return () => breath.stop();
   });
 
-  const mountEpoch = Date.now();
-  const initial = cloneVisualState(props.state);
-  let fromSnapshot = initial;
-  let toSnapshot = initial;
-  let transitionStartMs = mountEpoch;
-  let transitionDurationMs = 0;
-  let currentEased = 1;
-  let timer: ReturnType<typeof setInterval> | null = null;
-  let timerIntervalMs = 0;
-  const frame = signal<{
-    from: FaceVisualState;
-    to: FaceVisualState;
-    progress: number;
-    timeSec: number;
-  }>({
-    from: initial,
-    to: initial,
-    progress: 1,
-    timeSec: 0,
+  const motion = createNativeFaceMotion({
+    expression: props.state.expression,
+    gazeX: props.state.gaze.x,
+    gazeY: props.state.gaze.y,
+    blinkProgress: normalizeBlinkProgress(props.state),
+    hasAmbient: hasAmbientMotion,
   });
-
-  const stopTimer = () => {
-    if (timer !== null) {
-      clearInterval(timer);
-      timer = null;
-      timerIntervalMs = 0;
-    }
-  };
-  cleanup(stopTimer);
-
-  const syncTicker = (active: boolean) => {
-    if (!active) {
-      stopTimer();
-      fromSnapshot = toSnapshot;
-      currentEased = 1;
-      frame.set({
-        from: toSnapshot,
-        to: toSnapshot,
-        progress: 1,
-        timeSec: 0,
-      });
-      return;
-    }
-
-    const inTransition = currentEased < 1;
-    const needsAmbient =
-      hasAmbientMotion(toSnapshot.expression) ||
-      (inTransition && hasAmbientMotion(fromSnapshot.expression));
-
-    if (!inTransition && !needsAmbient) {
-      stopTimer();
-      return;
-    }
-
-    const desiredIntervalMs = inTransition ? 16 : 28;
-    if (timer !== null && timerIntervalMs === desiredIntervalMs) {
-      return;
-    }
-
-    stopTimer();
-    timerIntervalMs = desiredIntervalMs;
-    timer = setInterval(() => {
-      const now = Date.now();
-      const elapsedSec = (now - mountEpoch) / 1000;
-      if (currentEased < 1) {
-        const raw =
-          transitionDurationMs > 0
-            ? (now - transitionStartMs) / transitionDurationMs
-            : 1;
-        if (raw >= 1) {
-          fromSnapshot = toSnapshot;
-          currentEased = 1;
-          const keepAmbient = hasAmbientMotion(toSnapshot.expression);
-          frame.set({
-            from: toSnapshot,
-            to: toSnapshot,
-            progress: 1,
-            timeSec: keepAmbient ? elapsedSec : 0,
-          });
-          syncTicker(true);
-          return;
-        }
-        currentEased = easeOutCubic(raw);
-        frame.set({
-          from: fromSnapshot,
-          to: toSnapshot,
-          progress: currentEased,
-          timeSec: elapsedSec,
-        });
-        return;
-      }
-      frame.set({
-        from: toSnapshot,
-        to: toSnapshot,
-        progress: 1,
-        timeSec: elapsedSec,
-      });
-    }, desiredIntervalMs);
-  };
 
   effect(() => {
     const active = pageActive() && lifecycle() === "active" && !reduceMotion();
-    const next = cloneVisualState(props.state);
-    const exprChanged = toSnapshot.expression !== next.expression;
-    const gazeDelta =
-      Math.abs(toSnapshot.gaze.x - next.gaze.x) +
-      Math.abs(toSnapshot.gaze.y - next.gaze.y);
-    const blinkDelta = Math.abs(
-      normalizeBlinkProgress(toSnapshot) - normalizeBlinkProgress(next),
-    );
-
-    if (!active) {
-      fromSnapshot = next;
-      toSnapshot = next;
-      currentEased = 1;
-      syncTicker(false);
-      return;
-    }
-
-    if (!exprChanged && gazeDelta < 0.002 && blinkDelta < 0.002) {
-      syncTicker(true);
-      return;
-    }
-
-    // Mid-flight interruption: start seamlessly from the currently displayed state
-    const now = Date.now();
-    const elapsedSec = (now - mountEpoch) / 1000;
-    const startFrom: FaceVisualState =
-      currentEased >= 0.999
-        ? toSnapshot
-        : {
-            expression:
-              currentEased < 0.45 ? fromSnapshot.expression : toSnapshot.expression,
-            gaze: {
-              x: lerp(fromSnapshot.gaze.x, toSnapshot.gaze.x, currentEased),
-              y: lerp(fromSnapshot.gaze.y, toSnapshot.gaze.y, currentEased),
-            },
-            blinkProgress: lerp(
-              normalizeBlinkProgress(fromSnapshot),
-              normalizeBlinkProgress(toSnapshot),
-              currentEased,
-            ),
-          };
-
-    transitionDurationMs = exprChanged ? 260 : gazeDelta >= 0.01 ? 190 : 95;
-    transitionStartMs = now;
-    fromSnapshot = startFrom;
-    toSnapshot = next;
-    currentEased = 0;
-    frame.set({
-      from: startFrom,
-      to: next,
-      progress: 0,
-      timeSec: elapsedSec,
+    const state = props.state;
+    motion.sync({
+      active,
+      expression: state.expression,
+      gazeX: state.gaze.x,
+      gazeY: state.gaze.y,
+      blinkProgress: normalizeBlinkProgress(state),
     });
-    syncTicker(true);
   });
 
   return (
@@ -2340,18 +2012,16 @@ export function RobotFace(props: {
       style={{ minHeight: 180, opacity: breath.opacity, pointerEvents: "none" }}
       draw={(cx, size) => {
         if (!pageActive()) return;
-        const currentFrame = frame();
-        drawRobotFaceTransition(
+        drawNativeAnimatedFace(
           cx,
           size,
-          currentFrame.from,
-          currentFrame.to,
-          currentFrame.progress,
+          motion.scene(),
+          motion.channels,
           props.shift,
           token,
           props.insets ?? safeArea(),
-          currentFrame.timeSec,
           props.skipBackdrop === true,
+          drawStageAmbientBackdrop,
         );
       }}
     />

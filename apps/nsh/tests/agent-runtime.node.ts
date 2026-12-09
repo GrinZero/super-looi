@@ -1171,16 +1171,69 @@ test("Regression: 1 text task + 3 parallel voice tasks coexist cleanly and pre-e
     globalThis.fetch = originalFetch;
   });
 
-  // 1 text foreground task + 3 voice foreground tasks simultaneously (laneLimits.foreground === 4).
+  // 1 text foreground task (lane="foreground") + 3 voice assistant tasks (lane="voice") simultaneously.
   const pText = agent.run("TEXT_1", action(), () => {}, { mode: "text" });
   const pV1 = agent.run("VOICE_1", action(), () => {}, { agentOnly: true, mode: "voice" });
   const pV2 = agent.run("VOICE_2", action(), () => {}, { agentOnly: true, mode: "voice" });
   const pV3 = agent.run("VOICE_3", action(), () => {}, { agentOnly: true, mode: "voice" });
   await waitFourStarted;
   assert.equal(peakFetch, 4, "1 text + 3 voice tasks must execute concurrently");
+  assert.equal(agent.hasActiveTasks(), true);
+  const runningSummaries = agent.activeTasks();
+  assert.equal(
+    runningSummaries.filter((item) => item.lane === "foreground").length,
+    1,
+    "Text task must run on the foreground lane",
+  );
+  assert.equal(
+    runningSummaries.filter((item) => item.lane === "voice").length,
+    3,
+    "Voice-delegated tasks must run on the dedicated voice lane",
+  );
   for (const r of releases.splice(0)) r();
   const settled = await Promise.all([pText, pV1, pV2, pV3]);
   assert.equal(settled.every((r) => r.answer === "OK"), true);
+  assert.equal(agent.hasActiveTasks(), false);
+
+  // Explicit cancellation reason must propagate to persisted failure.reason.
+  let cancelTaskStarted!: () => void;
+  const waitCancelTaskStarted = new Promise<void>((r) => { cancelTaskStarted = r; });
+  let cancelTaskId = "";
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    cancelTaskStarted();
+    await new Promise<void>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        "abort",
+        () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+        { once: true },
+      );
+    });
+    return sseResponse(openAiTextChunk("NEVER"));
+  }) as typeof fetch;
+  const cancelledRun = agent.run(
+    "CANCEL_REASON_TEST",
+    action(),
+    (step) => {
+      if (step.taskId) cancelTaskId = step.taskId;
+    },
+    { agentOnly: true, mode: "voice" },
+  );
+  await waitCancelTaskStarted;
+  assert.ok(cancelTaskId, "Expected taskId before cancellation");
+  const explicitStop = await agent.cancelForeground(
+    cancelTaskId,
+    "Cancelled by voice assistant tool",
+  );
+  assert.equal(explicitStop.confirmed, true);
+  await assert.rejects(() => cancelledRun, /Cancelled by voice assistant tool/);
+  const cancelledDetails = agent.history.details(cancelTaskId);
+  assert.equal(cancelledDetails.state, "cancelled");
+  assert.equal(cancelledDetails.lane, "voice");
+  assert.equal(cancelledDetails.failure?.stage, "agent.cancel");
+  assert.equal(cancelledDetails.failure?.code, "ERR_AGENT_CANCELLED");
+  assert.equal(cancelledDetails.failure?.reason, "Cancelled by voice assistant tool");
+  globalThis.fetch = prevFetch;
 
   // Cancel during pre-executor async window (evaluatePluginUserTurn) must not throw "Task not found" and must abort before LLM call.
   blockNextPluginCheck = true;

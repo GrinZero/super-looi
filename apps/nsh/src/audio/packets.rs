@@ -1,7 +1,17 @@
+fn serialize_bytes_b64<S: serde::Serializer>(
+    bytes: &[u8],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use base64::Engine as _;
+    serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
 /// A 20 ms, mono PCM16LE microphone packet. Timestamps are sample based.
-#[derive(Clone, JsObject)]
+#[derive(Clone, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct VoiceCapturePacket {
     /// Exactly 640 bytes at 16 kHz, never written to disk.
+    #[serde(serialize_with = "serialize_bytes_b64")]
     pub pcm: Vec<u8>,
     /// Milliseconds since this capture session began.
     pub timestamp_ms: f64,
@@ -10,7 +20,8 @@ pub struct VoiceCapturePacket {
 }
 
 /// Structured DoA estimate attached to a wake-word detection status poll.
-#[derive(Clone, Default, JsObject)]
+#[derive(Clone, Default, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct WakeDoaSnapshot {
     /// "valid" | "rejected" | "degraded" | "unavailable"
     pub status: String,
@@ -26,7 +37,8 @@ pub struct WakeDoaSnapshot {
 }
 
 /// Observable native audio state. AEC effectiveness requires physical hardware.
-#[derive(Clone, JsObject)]
+#[derive(Clone, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct VoiceAudioStatus {
     pub aec_mode: String,
     pub aec_backend: String,
@@ -64,9 +76,11 @@ pub struct VoiceAudioStatus {
     pub wake_doa_seq: u32,
 }
 
-#[derive(Clone, Default, JsObject)]
+#[derive(Clone, Default, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct CascadedAudioEvent {
     pub kind: String,
+    #[serde(serialize_with = "serialize_bytes_b64")]
     pub pcm: Vec<u8>,
     pub duration_ms: u32,
     pub rms: f64,

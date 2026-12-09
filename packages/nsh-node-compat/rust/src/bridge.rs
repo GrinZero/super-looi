@@ -188,6 +188,25 @@ impl Bridge {
                 hash.update(&data);
                 Ok(json!(hash.finalize()))
             }
+            "ed25519.verify" => {
+                use base64::Engine as _;
+                let msg = base64::engine::general_purpose::STANDARD
+                    .decode(v["message"].as_str().ok_or("missing message")?)
+                    .map_err(|e| e.to_string())?;
+                let sig = base64::engine::general_purpose::STANDARD
+                    .decode(v["signature"].as_str().ok_or("missing signature")?)
+                    .map_err(|e| e.to_string())?;
+                let pk = base64::engine::general_purpose::STANDARD
+                    .decode(v["publicKey"].as_str().ok_or("missing publicKey")?)
+                    .map_err(|e| e.to_string())?;
+                if sig.len() != 64 || pk.len() != 32 {
+                    return Ok(json!(false));
+                }
+                let ok = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &pk)
+                    .verify(&msg, &sig)
+                    .is_ok();
+                Ok(json!(ok))
+            }
             "uuid" => Ok(json!(uuid::Uuid::new_v4().to_string())),
             _ => Err(format!("ERR_NOT_SUPPORTED: {op}")),
         }

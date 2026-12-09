@@ -1,5 +1,8 @@
 import type { CascadedVoiceConfig } from "../credentials.js";
+import { composeTimeoutSignal } from "../timeout.js";
 import type { CascadedAudioEvent, VoiceAudioPort } from "../types.js";
+
+const ASR_TIMEOUT_MS = 25_000;
 
 export type CascadedAsrStage = "asr.local" | "asr.cloud";
 
@@ -229,8 +232,37 @@ export class AsrBackend {
         { code: "ERR_LOCAL_ASR_UNAVAILABLE" },
       );
     }
+    if (signal?.aborted) {
+      throw new CascadedStageError("asr.local", "Local ASR request aborted", {
+        code: "ERR_ASR_ABORTED",
+      });
+    }
+    const timeout = composeTimeoutSignal(ASR_TIMEOUT_MS, signal);
+    let abortReject: ((err: Error) => void) | undefined;
+    const onAbort = () => {
+      if (timeout.timedOut()) {
+        abortReject?.(
+          new CascadedStageError("asr.local", `Local ASR timed out after ${ASR_TIMEOUT_MS}ms`, {
+            code: "ETIMEDOUT",
+          }),
+        );
+      } else {
+        abortReject?.(
+          new CascadedStageError("asr.local", "Local ASR request aborted", {
+            code: "ERR_ASR_ABORTED",
+          }),
+        );
+      }
+    };
+    const abortPromise = new Promise<never>((_, reject) => {
+      abortReject = reject;
+      if (timeout.signal.aborted) onAbort();
+      else timeout.signal.addEventListener("abort", onAbort, { once: true });
+    });
     try {
-      const text = await this.options.audio.transcribeLocal(wavOrPcm, sampleRate);
+      const localPromise = this.options.audio.transcribeLocal(wavOrPcm, sampleRate);
+      localPromise.catch(() => {});
+      const text = await Promise.race([localPromise, abortPromise]);
       if (signal?.aborted) {
         throw new CascadedStageError("asr.local", "Local ASR request aborted", {
           code: "ERR_ASR_ABORTED",
@@ -238,6 +270,7 @@ export class AsrBackend {
       }
       return text.trim();
     } catch (error) {
+      if (error instanceof CascadedStageError) throw error;
       if (signal?.aborted) {
         throw new CascadedStageError("asr.local", "Local ASR request aborted", {
           code: "ERR_ASR_ABORTED",
@@ -245,6 +278,9 @@ export class AsrBackend {
         });
       }
       throw parseLocalAsrError(error, (s) => this.redact(s));
+    } finally {
+      timeout.signal.removeEventListener("abort", onAbort);
+      timeout.cleanup();
     }
   }
 
@@ -278,33 +314,72 @@ export class AsrBackend {
       if (lang) form.append("language", lang);
     }
 
+    const timeout = composeTimeoutSignal(ASR_TIMEOUT_MS, options?.signal);
     let response: Response;
+    let rawBody = "";
     try {
-      response = await this.fetchImpl(url, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}` },
-        body: form,
-        signal: options?.signal,
-      });
-    } catch (error) {
-      if (isAbortError(error, options?.signal)) {
-        throw new CascadedStageError("asr.cloud", "Cloud ASR request aborted", {
-          code: "ERR_ASR_ABORTED",
-          cause: error,
+      try {
+        response = await this.fetchImpl(url, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body: form,
+          signal: timeout.signal,
         });
+      } catch (error) {
+        if (timeout.timedOut()) {
+          throw new CascadedStageError("asr.cloud", `Cloud ASR request timed out after ${ASR_TIMEOUT_MS}ms`, {
+            code: "ETIMEDOUT",
+            cause: error,
+          });
+        }
+        if (isAbortError(error, options?.signal)) {
+          throw new CascadedStageError("asr.cloud", "Cloud ASR request aborted", {
+            code: "ERR_ASR_ABORTED",
+            cause: error,
+          });
+        }
+        const errObj = error as { code?: unknown; message?: unknown } | undefined;
+        throw new CascadedStageError(
+          "asr.cloud",
+          this.redact(error instanceof Error ? error.message : String(error), apiKey),
+          {
+            code: typeof errObj?.code === "string" && errObj.code ? errObj.code : "ERR_CLOUD_ASR_NETWORK",
+            cause: error,
+          },
+        );
       }
-      const errObj = error as { code?: unknown; message?: unknown } | undefined;
-      throw new CascadedStageError(
-        "asr.cloud",
-        this.redact(error instanceof Error ? error.message : String(error), apiKey),
-        {
-          code: typeof errObj?.code === "string" && errObj.code ? errObj.code : "ERR_CLOUD_ASR_NETWORK",
-          cause: error,
-        },
-      );
+      if (!response.ok) {
+        rawBody = await response.text().catch(() => "");
+      } else {
+        try {
+          rawBody = await response.text();
+        } catch (error) {
+          if (timeout.timedOut()) {
+            throw new CascadedStageError("asr.cloud", `Cloud ASR response timed out after ${ASR_TIMEOUT_MS}ms`, {
+              code: "ETIMEDOUT",
+              cause: error,
+            });
+          }
+          if (isAbortError(error, options?.signal)) {
+            throw new CascadedStageError("asr.cloud", "Cloud ASR request aborted", {
+              code: "ERR_ASR_ABORTED",
+              cause: error,
+            });
+          }
+          const errObj = error as { code?: unknown; message?: unknown } | undefined;
+          throw new CascadedStageError(
+            "asr.cloud",
+            this.redact(error instanceof Error ? error.message : String(error), apiKey),
+            {
+              code: typeof errObj?.code === "string" && errObj.code ? errObj.code : "ERR_CLOUD_ASR_NETWORK",
+              cause: error,
+            },
+          );
+        }
+      }
+    } finally {
+      timeout.cleanup();
     }
-
-    const rawBody = await response.text().catch(() => "");
     if (!response.ok) {
       const meta = extractCloudErrorMeta(rawBody, response.status);
       throw new CascadedStageError(

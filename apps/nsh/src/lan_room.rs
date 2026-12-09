@@ -35,7 +35,8 @@ const MIN_WAIT_TIMEOUT_MS: u64 = 50;
 const MAX_WAIT_TIMEOUT_MS: u64 = 25_000;
 
 /// Connection endpoint metadata for an opened LAN companion room.
-#[derive(Clone, Debug, JsObject)]
+#[derive(Clone, Debug, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct NativeLanRoomInfo {
     /// Unique identifier for this LAN room session.
     pub room_id: String,
@@ -48,7 +49,8 @@ pub struct NativeLanRoomInfo {
 }
 
 /// One parsed HTTP `GET` or `POST` request bridged from `LanRoomHost` to TypeScript.
-#[derive(Clone, Debug, JsObject)]
+#[derive(Clone, Debug, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
 pub struct NativeLanHttpRequest {
     /// Per-request correlation ticket used by `respondRequest`.
     pub request_id: String,
@@ -1300,6 +1302,39 @@ impl HostInner {
 #[class]
 pub struct LanRoomHost {
     inner: Arc<HostInner>,
+}
+
+impl LanRoomHost {
+    pub(crate) async fn open_room_direct(
+        &self,
+        requested_id: String,
+        preferred_port: Option<u32>,
+    ) -> Result<NativeLanRoomInfo, String> {
+        self.inner
+            .open_room_with_port(requested_id, preferred_port, false)
+            .await
+    }
+
+    pub(crate) async fn open_loopback_room_direct(
+        &self,
+        requested_id: String,
+    ) -> Result<NativeLanRoomInfo, String> {
+        self.inner
+            .open_room_with_port(requested_id, None, true)
+            .await
+    }
+
+    pub(crate) async fn next_request_direct(
+        &self,
+        room_id: String,
+    ) -> Result<NativeLanHttpRequest, String> {
+        let session = self.inner.lookup(&room_id).ok_or_else(|| {
+            format!(
+                "[stage=lan_room.nextRequest code=ERR_LAN_ROOM_MISSING] Unknown LAN room \"{room_id}\""
+            )
+        })?;
+        session.next_request().await
+    }
 }
 
 #[class]

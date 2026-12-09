@@ -11,15 +11,20 @@ license = "GPL-3.0-only"
 sonora = "=0.3.0"
 nsh-core = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47" }
 nsh-base = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47" }
+nsh-package = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47" }
 nsh-node-compat-rs = { path = "../../packages/nsh-node-compat/rust" }
+rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["std", "futures", "loader", "macro"] }
+quickjs-jit-stdlib = { version = "=0.14.2", default-features = false, features = ["buffer", "path", "crypto", "url", "zlib"] }
 url = "=2.5.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 opus-decoder = "=0.1.1"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
-tokio = { version = "1", features = ["net", "sync", "time", "io-util"] }
-reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "gzip", "deflate", "json"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "gzip", "deflate", "json", "stream"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+futures-util = "0.3"
 x25519-dalek = "=3.0.0"
 chacha20 = "=0.10.2"
 salsa20 = "=0.11.0"
@@ -35,6 +40,7 @@ libc = "0.2"
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 tar = "0.4"
 flate2 = "1"
+rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["bindgen"] }
 
 [target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
 security-framework = "=3.7.0"

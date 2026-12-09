@@ -239,14 +239,15 @@ export class PiTaskRunner {
     return behavior === "steer" ? session.steer(message) : session.followUp(message);
   }
 
-  cancel(): Promise<AgentStopResult> {
+  cancel(reason?: string): Promise<AgentStopResult> {
     if (this.stopPromise) return this.stopPromise;
 
     this.stopped = true;
+    const cancelReason = reason?.trim() ? this.sanitize(reason.trim()) : "Task cancelled";
     this.taskFailure ??= {
       stage: "agent.cancel",
       code: "ERR_AGENT_CANCELLED",
-      reason: "Task cancelled",
+      reason: cancelReason,
     };
     this.interactionGate.cancelPending();
     for (const kill of this.killShells) kill();
