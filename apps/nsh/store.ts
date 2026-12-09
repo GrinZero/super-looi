@@ -1559,7 +1559,14 @@ export function createAppStore() {
       runtimeClient = client;
       const bridge = createRemoteRuntimeBridge(client, initial, {
         onPluginUiMounted: (pluginId, digest) => {
-          if (alive) void loadPluginUiModule(pluginId, digest).catch(() => {});
+          if (alive) {
+            void loadPluginUiModule(pluginId, digest).catch((error) => {
+              console.error(
+                `[plugin.ui] failed to mount ${pluginId}@${digest.slice(0, 12)}:`,
+                error,
+              );
+            });
+          }
         },
         onPluginUiUnmounted: (pluginId) => {
           if (alive) unregisterPluginUiModule(pluginId);

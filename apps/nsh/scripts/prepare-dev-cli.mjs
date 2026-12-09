@@ -4,6 +4,47 @@ import { existsSync, mkdirSync, readFileSync, copyFileSync, symlinkSync, renameS
 import { dirname, resolve, isAbsolute, basename } from "node:path";
 import { homedir } from "node:os";
 
+/** Extract the built `nsh` executable path from `cargo build --message-format=json*` output. */
+export function resolveCargoBinary(stdout, overlay, target) {
+  let executable;
+  for (const line of String(stdout ?? "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const message = JSON.parse(trimmed);
+      if (
+        message?.reason === "compiler-artifact" &&
+        message?.target?.name === "nsh" &&
+        typeof message?.executable === "string" &&
+        message.executable.length > 0
+      ) {
+        executable = message.executable;
+      }
+    } catch {
+      // Ignore non-JSON diagnostic lines.
+    }
+  }
+  if (executable) return executable;
+  const overlayBinary = resolve(overlay, "target/debug/nsh");
+  if (existsSync(overlayBinary)) return overlayBinary;
+  return resolve(target, "debug/nsh");
+}
+
+/** Validate that a cached dev-cli stamp matches the current overlay and patch digest. */
+export function hasValidDevCliStamp(stampPath, expected) {
+  if (!existsSync(stampPath)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(stampPath, "utf8"));
+    return (
+      parsed?.digest === expected.digest &&
+      parsed?.overlay === expected.overlay &&
+      parsed?.revision === expected.revision
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Prepare the pinned NSH toolchain shared by the mobile hosts. */
 export function prepareDevCli(binary, revision) {
   const patches = ["dev-inputs.patch", "signed-plugin-modules.patch"].map(
@@ -15,7 +56,10 @@ export function prepareDevCli(binary, revision) {
   const source = resolve(homedir(), ".cache/super-looi/nsh", revision);
   const overlay = resolve(source, "../dev-cli", `${revision.slice(0, 7)}-${digest}`);
   const toolchain = { binary: resolve(overlay, "nsh"), source: overlay };
-  if (existsSync(toolchain.binary)) return toolchain;
+  const stampPath = resolve(overlay, ".dev-cli-stamp.json");
+  if (existsSync(toolchain.binary) && hasValidDevCliStamp(stampPath, { digest, overlay, revision })) {
+    return toolchain;
+  }
   const run = (command, args, options = {}) => {
     const result = spawnSync(command, args, { stdio: "inherit", ...options });
     if (result.error) throw result.error;
@@ -27,11 +71,15 @@ export function prepareDevCli(binary, revision) {
     run("git", ["clone", "--filter=blob:none", "--no-checkout", "https://github.com/longbridge/nsh", source]);
     run("git", ["checkout", "--detach", revision], { cwd: source });
   }
-  mkdirSync(overlay, { recursive: true });
-  const archive = run("git", ["archive", revision], { cwd: source, stdio: ["ignore", "pipe", "inherit"], maxBuffer: 128 * 1024 * 1024 });
-  run("tar", ["-xf", "-", "-C", overlay], { input: archive, stdio: ["pipe", "inherit", "inherit"] });
-  run("git", ["apply", ...patches], { cwd: overlay });
-  writeFileSync(resolve(overlay, "crates/nsh-cli/.cargo_vcs_info.json"), JSON.stringify({ git: { sha1: revision } }));
+  const vcsInfo = resolve(overlay, "crates/nsh-cli/.cargo_vcs_info.json");
+  if (!existsSync(vcsInfo)) {
+    rmSync(overlay, { recursive: true, force: true });
+    mkdirSync(overlay, { recursive: true });
+    const archive = run("git", ["archive", revision], { cwd: source, stdio: ["ignore", "pipe", "inherit"], maxBuffer: 128 * 1024 * 1024 });
+    run("tar", ["-xf", "-", "-C", overlay], { input: archive, stdio: ["pipe", "inherit", "inherit"] });
+    run("git", ["apply", ...patches], { cwd: overlay });
+    writeFileSync(vcsInfo, JSON.stringify({ git: { sha1: revision } }));
+  }
   // Keep the configured CLI's existing Cargo artifacts warm.
   const target = process.env.CARGO_TARGET_DIR
     ? resolve(process.env.CARGO_TARGET_DIR)
@@ -39,11 +87,26 @@ export function prepareDevCli(binary, revision) {
       ? resolve(dirname(binary), "..")
       : resolve(source, "target");
   console.log("Preparing NSH development toolchain (first run after patch changes)");
-  run("cargo", ["build", "--locked", "-p", "nsh-cli", "--target-dir", target], { cwd: overlay });
+  const cargoStdout = run(
+    "cargo",
+    ["build", "--locked", "-p", "nsh-cli", "--target-dir", target, "--message-format=json-render-diagnostics"],
+    { cwd: overlay, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  const builtBinary = resolveCargoBinary(cargoStdout, overlay, target);
+  if (!existsSync(builtBinary)) {
+    throw new Error(`Built NSH CLI binary missing at ${builtBinary}`);
+  }
+  const expectedManifestDir = resolve(overlay, "crates/nsh-cli");
+  if (!readFileSync(builtBinary).includes(Buffer.from(expectedManifestDir))) {
+    throw new Error(
+      `Built NSH CLI at ${builtBinary} does not embed current overlay ${expectedManifestDir}; refusing stale binary`,
+    );
+  }
   const stagedBinary = resolve(overlay, `nsh.${process.pid}.tmp`);
   try {
-    copyFileSync(resolve(target, "debug/nsh"), stagedBinary);
+    copyFileSync(builtBinary, stagedBinary);
     renameSync(stagedBinary, toolchain.binary);
+    writeFileSync(stampPath, JSON.stringify({ digest, overlay, revision, builtBinary }) + "\n");
   } finally {
     rmSync(stagedBinary, { force: true });
   }

@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { isIosSimulatorBuild, isLangfuseRunning, loadRuntimeVariables } from "../scripts/build-env.mjs";
+import { hasValidDevCliStamp, resolveCargoBinary } from "../scripts/prepare-dev-cli.mjs";
 
 test("Android debug telemetry follows collector availability", async () => {
   const server = createServer((request, response) => {
@@ -58,4 +62,44 @@ test("physical iOS packaging excludes simulator proxy without a device argument"
   assert.equal(isIosSimulatorBuild("run", "ios", "device-udid"), false);
   assert.equal(isIosSimulatorBuild("dev", "ios", undefined), true);
   assert.equal(isIosSimulatorBuild("package", "android", undefined), false);
+});
+
+test("resolveCargoBinary prefers cargo compiler-artifact executable over shared target-dir", () => {
+  const dir = mkdtempSync(join(tmpdir(), "looi-dev-cli-test-"));
+  try {
+    const overlay = join(dir, "overlay");
+    const sharedTarget = join(dir, "shared-target");
+    mkdirSync(join(overlay, "target/debug"), { recursive: true });
+    mkdirSync(join(sharedTarget, "debug"), { recursive: true });
+    const overlayBin = join(overlay, "target/debug/nsh");
+    const sharedBin = join(sharedTarget, "debug/nsh");
+    writeFileSync(overlayBin, "new");
+    writeFileSync(sharedBin, "old");
+
+    const jsonOutput = [
+      JSON.stringify({ reason: "compiler-artifact", target: { name: "nsh-engine" }, executable: null }),
+      JSON.stringify({ reason: "compiler-artifact", target: { name: "nsh" }, executable: overlayBin }),
+      JSON.stringify({ reason: "build-finished", success: true }),
+    ].join("\n");
+    assert.equal(resolveCargoBinary(jsonOutput, overlay, sharedTarget), overlayBin);
+    // Fallback without JSON still prefers overlay/target/debug/nsh (huacnlee/cargo) over stale shared target
+    assert.equal(resolveCargoBinary("", overlay, sharedTarget), overlayBin);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("hasValidDevCliStamp invalidates missing or mismatched cached dev-cli stamps", () => {
+  const dir = mkdtempSync(join(tmpdir(), "looi-dev-cli-stamp-"));
+  try {
+    const stampPath = join(dir, ".dev-cli-stamp.json");
+    const expected = { digest: "858c18d2cf46", overlay: "/tmp/overlay", revision: "98b97b1" };
+    assert.equal(hasValidDevCliStamp(stampPath, expected), false);
+    writeFileSync(stampPath, JSON.stringify({ ...expected, digest: "559d712e9f50" }));
+    assert.equal(hasValidDevCliStamp(stampPath, expected), false);
+    writeFileSync(stampPath, JSON.stringify(expected));
+    assert.equal(hasValidDevCliStamp(stampPath, expected), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

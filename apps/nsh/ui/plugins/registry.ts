@@ -84,7 +84,16 @@ export async function syncInstalledPluginUis(
       unregisterPluginUiModule(id);
     }
   }
-  await Promise.allSettled(
+  const results = await Promise.allSettled(
     entries.map((entry) => loadPluginUiModule(entry.id, entry.digest)),
   );
+  results.forEach((result, index) => {
+    if (result.status === "rejected") {
+      const entry = entries[index]!;
+      console.error(
+        `[plugin.ui] failed to load ${entry.id}@${entry.digest.slice(0, 12)}:`,
+        result.reason,
+      );
+    }
+  });
 }
