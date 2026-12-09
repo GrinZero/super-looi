@@ -494,6 +494,8 @@ export async function dispatchWorkerRpc(
       return runtime.schedule.updateQuietHoursWindow(String(params.id), params.patch, action());
     case "schedule.removeQuietHoursWindow":
       return runtime.schedule.removeQuietHoursWindow(String(params.id), action());
+    case "schedule.handleNativeEvents":
+      return await runtime.schedule.handleNativeEvents(params.events as any);
 
     // ── WorkItems ───────────────────────────────────────────────────────
     case "workItems.list":

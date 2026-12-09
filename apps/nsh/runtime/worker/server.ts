@@ -693,7 +693,6 @@ export class WorkerRuntimeServer {
       this.runtime.schedule.setForegroundActive(active);
       if (active) {
         void this.runtime.updates.onForegroundResumed().catch(() => {});
-        void this.runtime.schedule.handleNativeEvents().catch(() => {});
       } else {
         // Layer 1 stops immediately on background; Layer 2/3 tasks keep running under native keep-alive!
         void Promise.resolve(this.voice.stop()).catch(() => {});

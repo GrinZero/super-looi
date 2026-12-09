@@ -31,7 +31,7 @@
     "test:gitlab": "node --import tsx --test tests/gitlab-webhook.node.ts tests/gitlab-plugin.node.ts",
     "test:github": "node --import tsx --test tests/github-webhook.node.ts tests/github-plugin.node.ts",
     "test:calendar": "node --import tsx --test tests/calendar-ical.node.ts tests/calendar-plugin.node.ts",
-    "test:schedule-runtime": "node --import tsx --test tests/schedule-runtime.node.ts",
+    "test:schedule-runtime": "node --import tsx --test tests/schedule-runtime.node.ts tests/schedule-remote-bridge.node.ts",
     "test:schedule-voice": "node --import tsx --test tests/schedule-voice-tools.node.ts",
     "test:proactive": "node --import tsx --test tests/proactive-broadcast.node.ts",
     "test:home-control": "node --import tsx --test tests/home-control-errors.node.ts tests/home-runtime.node.ts",

@@ -521,7 +521,8 @@ export function createRemoteRuntimeBridge(
           lifecycle: active ? "active" : "background",
         });
       },
-      handleNativeEvents: async () => {},
+      handleNativeEvents: async (events?: readonly any[]) =>
+        (await client.call("schedule.handleNativeEvents", { events })) ?? {},
     },
     home: {
       configuration: () => state.homeConfiguration,
