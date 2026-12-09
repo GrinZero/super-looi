@@ -196,8 +196,9 @@ export function createWorkbenchShell(root: HTMLElement, ctrl: WorkbenchControlle
     },
     updateModal(state: WorkbenchState) {
       const snap = state.snapshot;
+      const hostsKey = (snap?.availableHosts ?? []).map((h) => `${h.address}:${h.interfaceName}:${h.kind}`).join(",");
       const modalKey = state.pairingModalOpen
-        ? `open|${snap?.status}|${snap?.pairing?.code ?? ""}|${snap?.pairedDevice?.mobileDeviceId ?? ""}|${state.unpairConfirming}|${state.busy}|${state.copiedKey === "pair-code"}`
+        ? `open|${snap?.status}|${snap?.advertisedHost ?? ""}|${snap?.advertisedHostMode ?? ""}|${snap?.bindHost ?? ""}|${hostsKey}|${state.customHostEditing}|${state.error ?? ""}|${snap?.pairing?.code ?? ""}|${snap?.pairedDevice?.mobileDeviceId ?? ""}|${state.unpairConfirming}|${state.busy}|${state.copiedKey === "pair-code"}`
         : "closed";
       if (modalKey === lastModalKey) return;
       lastModalKey = modalKey;

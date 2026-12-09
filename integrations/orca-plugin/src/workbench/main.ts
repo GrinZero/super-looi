@@ -51,7 +51,20 @@ function computeStageKey(state: WorkbenchState): unknown[] {
   ];
   switch (state.activeTab) {
     case "overview":
-      return [...base, snap?.auditLogs, state.overview, state.tasksPage, state.tasksLoading, state.auditFilter, state.busy];
+      return [
+        ...base,
+        snap?.advertisedHost ?? null,
+        snap?.advertisedHostMode ?? null,
+        snap?.bindHost ?? null,
+        (snap?.availableHosts ?? []).map((h) => `${h.address}:${h.interfaceName}:${h.kind}`).join(","),
+        state.customHostEditing,
+        snap?.auditLogs,
+        state.overview,
+        state.tasksPage,
+        state.tasksLoading,
+        state.auditFilter,
+        state.busy,
+      ];
     case "tasks":
       return [
         ...base,

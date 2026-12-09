@@ -11,6 +11,7 @@ import {
 import { renderQrPngDataUrl } from "./qr.js";
 import * as main from "./worker.js";
 import { __getActiveWorkbenchServerInfo, __setWorkerTestHooks } from "./worker.js";
+import { detectAdvertisableHost, listAdvertisableHosts } from "./ws-server.js";
 
 let worker: TestWorker | undefined;
 const openSockets: WebSocket[] = [];
@@ -253,4 +254,50 @@ test("worker workbench.open creates a browser tab once and reuses it on subseque
     "--focus",
     "--json",
   ]);
+});
+
+test("listAdvertisableHosts prioritizes physical LAN over Tailscale and filters fake-IP/link-local", () => {
+  const ifaces = {
+    lo0: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4" as const, mac: "00:00:00:00:00:00", internal: true, cidr: "127.0.0.1/8" }],
+    utun1500: [{ address: "198.18.0.1", netmask: "255.255.255.252", family: "IPv4" as const, mac: "00:00:00:00:00:00", internal: false, cidr: "198.18.0.1/30" }],
+    utun4: [{ address: "100.108.15.36", netmask: "255.255.255.255", family: "IPv4" as const, mac: "00:00:00:00:00:00", internal: false, cidr: "100.108.15.36/32" }],
+    utun9: [{ address: "172.16.8.2", netmask: "255.255.255.0", family: "IPv4" as const, mac: "00:00:00:00:00:00", internal: false, cidr: "172.16.8.2/24" }],
+    en5: [{ address: "169.254.10.20", netmask: "255.255.0.0", family: "IPv4" as const, mac: "00:00:00:00:00:00", internal: false, cidr: "169.254.10.20/16" }],
+    en0: [{ address: "10.11.18.197", netmask: "255.255.255.0", family: "IPv4" as const, mac: "aa:bb:cc:dd:ee:ff", internal: false, cidr: "10.11.18.197/24" }],
+  };
+
+  const candidates = listAdvertisableHosts("0.0.0.0", ifaces);
+  assert.deepEqual(
+    candidates.map((c) => `${c.address}:${c.kind}:${c.interfaceName}`),
+    ["10.11.18.197:lan:en0", "100.108.15.36:tailscale:utun4", "172.16.8.2:vpn:utun9"],
+  );
+  assert.equal(candidates[0]?.recommended, true);
+  assert.equal(detectAdvertisableHost("0.0.0.0", ifaces), "10.11.18.197");
+});
+
+test("bridge.setAdvertisedHost overrides pairing host, refreshes active pairing code, and resets to auto", async () => {
+  const host = mockHost({
+    settings: { port: 0, bindHost: "0.0.0.0", allowRemoteControl: true, pairingTtlSeconds: 300 },
+  });
+  worker = await mountWorker(main, { host });
+
+  const initial = await worker.request("bridge.startPairing", { ttlSeconds: 120 });
+  assert.ok(initial.pairing);
+
+  const manual = await worker.request("bridge.setAdvertisedHost", { host: "10.11.18.197" });
+  assert.equal(manual.advertisedHost, "10.11.18.197");
+  assert.equal(manual.advertisedHostMode, "manual");
+  assert.ok(manual.pairing);
+  assert.equal(manual.pairing.host, "10.11.18.197");
+  assert.equal(decodePairingCode(manual.pairing.code).host, "10.11.18.197");
+
+  await assert.rejects(
+    () => worker!.request("bridge.setAdvertisedHost", { host: "ws://10.11.18.197:39417" }),
+    /ERR_INVALID_PARAMS/,
+  );
+
+  const autoAgain = await worker.request("bridge.setAdvertisedHost", { host: null });
+  assert.equal(autoAgain.advertisedHostMode, "auto");
+  assert.ok(autoAgain.pairing);
+  assert.equal(decodePairingCode(autoAgain.pairing.code).host, autoAgain.advertisedHost);
 });

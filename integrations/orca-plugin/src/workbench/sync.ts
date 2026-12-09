@@ -142,8 +142,15 @@ export class WorkbenchController {
   }
 
   openPairingModal(): void { this.patch({ pairingModalOpen: true, unpairConfirming: false }); }
-  closePairingModal(): void { this.patch({ pairingModalOpen: false, unpairConfirming: false }); }
+  closePairingModal(): void { this.patch({ pairingModalOpen: false, unpairConfirming: false, customHostEditing: false }); }
   setUnpairConfirming(unpairConfirming: boolean): void { this.patch({ unpairConfirming }); }
+  setCustomHostEditing(customHostEditing: boolean, draft?: string): void {
+    this.patch({
+      customHostEditing,
+      ...(draft !== undefined ? { customHostDraft: draft } : {}),
+    });
+  }
+  setCustomHostDraft(customHostDraft: string): void { this.patch({ customHostDraft }); }
   setTaskFilter(taskFilter: TaskFilterId): void { this.patch({ taskFilter }); }
   setTaskSearchQuery(taskSearchQuery: string): void { this.patch({ taskSearchQuery }); }
   setAuditFilter(auditFilter: AuditFilterId): void { this.patch({ auditFilter }); }
@@ -205,6 +212,14 @@ export class WorkbenchController {
     await this.runWithError("busy", async () => {
       const snapshot = await this.api.plugin.request("bridge.startPairing", {});
       this.patch({ snapshot });
+    });
+  }
+
+  async setAdvertisedHost(host: string | null): Promise<void> {
+    this.patch({ error: null });
+    await this.runWithError("busy", async () => {
+      const snapshot = await this.api.plugin.request("bridge.setAdvertisedHost", { host });
+      this.patch({ snapshot, customHostEditing: false, customHostDraft: "" });
     });
   }
 

@@ -66,6 +66,8 @@ export interface WorkbenchState {
   readonly auditFilter: AuditFilterId;
   readonly pairingModalOpen: boolean;
   readonly unpairConfirming: boolean;
+  readonly customHostEditing: boolean;
+  readonly customHostDraft: string;
   readonly sidebarDetailOpen: boolean;
   readonly downloadState: DownloadStatusState | null;
   readonly busy: boolean;
@@ -123,6 +125,8 @@ export function createInitialWorkbenchState(options?: {
     auditFilter: "all",
     pairingModalOpen: false,
     unpairConfirming: false,
+    customHostEditing: false,
+    customHostDraft: "",
     sidebarDetailOpen: false,
     downloadState: null,
     busy: false,

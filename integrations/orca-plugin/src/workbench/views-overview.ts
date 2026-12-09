@@ -1,6 +1,7 @@
 import type { MacAuditEntry, MobileTaskSummary } from "../generated/protocol.js";
 import { el, formatRelativeTime, statusMeta } from "./dom.ts";
 import { createIcon } from "./icons.ts";
+import { renderHostSelector } from "./pairing-modal.ts";
 import type { WorkbenchController, WorkbenchState } from "./sync.ts";
 import { makeBtn, makeCopyBtn, makeSegmented } from "./ui-helpers.ts";
 import {
@@ -179,6 +180,7 @@ function renderOnboardingView(state: WorkbenchState, ctrl: WorkbenchController):
       activePairing && countdown ? el("span", { class: "wb-pill wb-pill-accent wb-num", "data-pairing-countdown": String(activePairing.expiresAt) }, `剩余 ${countdown.text}`) : null,
     ),
     errorBlock,
+    renderHostSelector(state, ctrl),
     activePairing
       ? el(
           "div",

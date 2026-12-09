@@ -21,6 +21,7 @@ import type {
 } from "../../../runtime/plugins/contracts.js";
 import type { OrcaBridgeConnectionState } from "../contracts.js";
 import {
+  parseTargetAddress,
   performAuthHandshake,
   performPairHandshake,
   type PairedMacTarget,
@@ -48,11 +49,12 @@ export class OrcaBridgeConnection {
   private inboundReplay = new ReplayWindow();
   private outboundSeq = 0;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private reconnectResolve?: () => void;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
   private lastPongAt = 0;
   private readonly pendingPings = new Map<string, number>();
   private readonly pendingRpcs = new Map<string, PendingRpc>();
-  private connectLoopPromise?: Promise<void>;
+  private loopGen = 0;
   private activeSessionId = `orca_conn_${randomUUID()}`;
 
   constructor(
@@ -138,8 +140,7 @@ export class OrcaBridgeConnection {
       this.options.saveTarget(target);
       this.target = target;
       this.sessionKey = await importAesGcmKey(deviceKeyB64);
-      this.stopped = false;
-      void this.runActiveSocket(ws, pairScope).catch(() => {});
+      this.startLoopWithInitialSocket(ws, pairScope);
       return target;
     } catch (error) {
       await ws?.close(1008, "pair_failed").catch(() => {});
@@ -148,6 +149,22 @@ export class OrcaBridgeConnection {
       this.setState("error", { error: err });
       throw new BridgeProtocolError(err);
     }
+  }
+
+  async updateTarget(rawHost: string, explicitPort?: number): Promise<PairedMacTarget> {
+    if (!this.target || !this.options.secrets?.get(SECRET_DEVICE_KEY)) {
+      throw new BridgeProtocolError({
+        stage: "orca_bridge.target",
+        code: "ERR_NOT_PAIRED",
+        reason: "Pair with Mac Orca first",
+      });
+    }
+    const { host, port } = parseTargetAddress(rawHost, explicitPort, this.target.port);
+    const nextTarget: PairedMacTarget = { ...this.target, host, port };
+    this.options.saveTarget(nextTarget);
+    this.target = nextTarget;
+    await this.reconnect();
+    return nextTarget;
   }
 
   async reconnect(): Promise<void> {
@@ -182,7 +199,7 @@ export class OrcaBridgeConnection {
     if (!active) {
       if (this.ws || !this.stopped) {
         await this.disconnectInternal("offline_backgrounded", true);
-        if (this.isPaired()) {
+        if (!this.foregroundActive && this.isPaired()) {
           this.setState("backgrounded", { disconnectReason: "offline_backgrounded", rttMs: null });
         }
       }
@@ -244,30 +261,91 @@ export class OrcaBridgeConnection {
   private startLoop(): void {
     if (!this.stopped) return;
     this.stopped = false;
+    const gen = ++this.loopGen;
     this.setState("connecting");
-    this.connectLoopPromise = this.connectLoop().finally(() => {
-      this.connectLoopPromise = undefined;
+    void this.connectLoop(gen);
+  }
+
+  private startLoopWithInitialSocket(ws: PluginWebSocketConnection, scope: EffectScope): void {
+    this.stopped = false;
+    const gen = ++this.loopGen;
+    void this.connectLoop(gen, { ws, scope });
+  }
+
+  private sleepReconnect(delayMs: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      this.reconnectResolve = resolve;
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = undefined;
+        this.reconnectResolve = undefined;
+        resolve();
+      }, delayMs);
     });
   }
 
-  private async connectLoop(): Promise<void> {
+  private cancelReconnectSleep(): void {
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    if (this.reconnectResolve) {
+      const resolve = this.reconnectResolve;
+      this.reconnectResolve = undefined;
+      resolve();
+    }
+  }
+
+  private isLoopActive(gen: number): boolean {
+    return gen === this.loopGen && !this.stopped && this.foregroundActive && this.options.scope.active;
+  }
+
+  private async connectLoop(gen: number, initial?: { ws: PluginWebSocketConnection; scope: EffectScope }): Promise<void> {
     let attempt = 0;
-    while (!this.stopped && this.foregroundActive && this.options.scope.active) {
+    let pendingInitial = initial;
+    if (pendingInitial && !this.isLoopActive(gen)) {
+      await pendingInitial.ws.close(1000, "loop_inactive").catch(() => {});
+      await pendingInitial.scope.dispose().catch(() => {});
+      return;
+    }
+    while (this.isLoopActive(gen)) {
       if (!this.target || !this.sessionKey || !this.options.network) return;
-      const scope = this.options.scope.fork("ws");
+      const activeInitial = pendingInitial;
+      pendingInitial = undefined;
+      const scope = activeInitial ? activeInitial.scope : this.options.scope.fork("ws");
+      this.connScope = scope;
       try {
-        const ws = await this.options.network.connectWebSocket(`ws://${this.target.host}:${this.target.port}`, undefined, scope);
-        await performAuthHandshake({
-          ws,
-          sessionKey: this.sessionKey,
-          mobileDeviceId: this.options.mobileDeviceId,
-          mobileDeviceName: this.options.mobileDeviceName,
-        });
+        const ws = activeInitial
+          ? activeInitial.ws
+          : await this.options.network.connectWebSocket(`ws://${this.target.host}:${this.target.port}`, undefined, scope);
+        if (!this.isLoopActive(gen)) {
+          await ws.close(1000, "loop_superseded").catch(() => {});
+          await scope.dispose().catch(() => {});
+          return;
+        }
+        if (!activeInitial) {
+          await performAuthHandshake({
+            ws,
+            sessionKey: this.sessionKey,
+            mobileDeviceId: this.options.mobileDeviceId,
+            mobileDeviceName: this.options.mobileDeviceName,
+          });
+        }
+        if (!this.isLoopActive(gen)) {
+          await ws.close(1000, "loop_superseded").catch(() => {});
+          await scope.dispose().catch(() => {});
+          return;
+        }
         attempt = 0;
         await this.runActiveSocket(ws, scope);
+        if (!this.isLoopActive(gen)) return;
+        const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)]!;
+        attempt++;
+        this.setState("reconnecting", { rttMs: null });
+        await this.sleepReconnect(delayMs);
       } catch (error) {
+        if (this.connScope === scope) this.connScope = undefined;
         await scope.dispose().catch(() => {});
-        if (this.stopped || !this.foregroundActive) return;
+        if (!this.isLoopActive(gen)) return;
         const err = extractBridgeError(error, "orca_bridge.connect", "ERR_WS_CONNECT_FAILED");
         if (err.code === "ERR_DEVICE_NOT_PAIRED" || err.code === "ERR_UNKNOWN_DEVICE" || err.code === "ERR_DECRYPT_FAILED") {
           this.setState("error", { error: err, rttMs: null });
@@ -277,9 +355,7 @@ export class OrcaBridgeConnection {
         const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)]!;
         attempt++;
         this.setState("reconnecting", { error: err, rttMs: null });
-        await new Promise<void>((resolve) => {
-          this.reconnectTimer = setTimeout(resolve, delayMs);
-        });
+        await this.sleepReconnect(delayMs);
       }
     }
   }
@@ -411,12 +487,10 @@ export class OrcaBridgeConnection {
     reason: "offline_backgrounded" | "user_disconnect" | "unpaired" | "shutdown",
     sendNotice: boolean,
   ): Promise<void> {
+    this.loopGen++;
     this.stopped = true;
     this.clearHeartbeat();
-    if (this.reconnectTimer !== undefined) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = undefined;
-    }
+    this.cancelReconnectSleep();
     if (sendNotice && this.ws && this.sessionKey) {
       await this.sendSessionEnvelope({ kind: "disconnect", reason, sentAt: Date.now() }).catch(() => {});
     }
@@ -427,7 +501,6 @@ export class OrcaBridgeConnection {
       this.connScope = undefined;
     }
     this.rejectAllPending(reason);
-    await this.connectLoopPromise?.catch(() => {});
   }
 
   private rejectAllPending(reason: string): void {

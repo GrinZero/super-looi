@@ -20,6 +20,74 @@ export interface PairedMacTarget {
   readonly macName: string;
 }
 
+export function parseTargetAddress(
+  rawHost: string,
+  explicitPort: number | undefined,
+  fallbackPort: number,
+): { readonly host: string; readonly port: number } {
+  const trimmed = rawHost.trim().replace(/^wss?:\/\//i, "").replace(/\/+$/, "");
+  if (!trimmed || /\s/.test(trimmed) || /[/?#@\\]/.test(trimmed)) {
+    throw new BridgeProtocolError({
+      stage: "orca_bridge.target",
+      code: "ERR_INVALID_TARGET",
+      reason: `Invalid Mac target address "${rawHost}"`,
+    });
+  }
+  let host = trimmed;
+  let port = explicitPort ?? fallbackPort;
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    if (end < 2) {
+      throw new BridgeProtocolError({
+        stage: "orca_bridge.target",
+        code: "ERR_INVALID_TARGET",
+        reason: `Malformed IPv6 target "${rawHost}"`,
+      });
+    }
+    host = trimmed.slice(0, end + 1);
+    const rest = trimmed.slice(end + 1);
+    if (rest) {
+      if (!rest.startsWith(":") || !/^\d+$/.test(rest.slice(1))) {
+        throw new BridgeProtocolError({
+          stage: "orca_bridge.target",
+          code: "ERR_INVALID_TARGET",
+          reason: `Malformed IPv6 port suffix in "${rawHost}"`,
+        });
+      }
+      if (explicitPort === undefined) port = Number(rest.slice(1));
+    }
+  } else if (trimmed.includes(":")) {
+    const parts = trimmed.split(":");
+    if (parts.length !== 2 || !parts[0]?.trim() || !/^\d+$/.test(parts[1] ?? "")) {
+      throw new BridgeProtocolError({
+        stage: "orca_bridge.target",
+        code: "ERR_INVALID_TARGET",
+        reason: `Invalid host:port format "${rawHost}"`,
+      });
+    }
+    host = parts[0]!.trim();
+    if (explicitPort === undefined) port = Number(parts[1]!);
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new BridgeProtocolError({
+      stage: "orca_bridge.target",
+      code: "ERR_INVALID_TARGET",
+      reason: `Port must be an integer between 1 and 65535, got ${port}`,
+    });
+  }
+  try {
+    const parsed = new URL(`ws://${host}:${port}`);
+    if (!parsed.hostname) throw new Error("empty hostname");
+  } catch {
+    throw new BridgeProtocolError({
+      stage: "orca_bridge.target",
+      code: "ERR_INVALID_TARGET",
+      reason: `Invalid Mac target address "${rawHost}"`,
+    });
+  }
+  return { host, port };
+}
+
 export async function performPairHandshake(options: {
   ws: PluginWebSocketConnection;
   pairing: PairingPayload;

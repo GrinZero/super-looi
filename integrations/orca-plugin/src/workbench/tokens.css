@@ -306,6 +306,22 @@ html, body {
 }
 .wb-input::placeholder { color: var(--orca-muted-foreground); }
 .wb-input:focus { outline: none; border-color: var(--orca-ring); box-shadow: 0 0 0 2px color-mix(in srgb, var(--orca-ring) 25%, transparent); }
+.wb-input-plain { padding: 0 10px; }
+.wb-select {
+  padding: 0 10px;
+  cursor: pointer;
+}
+.wb-host-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: var(--wb-radius-sm);
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface-subtle);
+  text-align: left;
+}
 .wb-input-clear {
   position: absolute;
   right: 4px;

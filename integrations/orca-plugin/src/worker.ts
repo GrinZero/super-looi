@@ -328,9 +328,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   registerRpc("bridge.state", async () => manager.snapshot());
   registerRpc("bridge.startPairing", async (input) => {
     try {
-      return await manager.startPairing(input?.ttlSeconds);
+      return await manager.startPairing(input?.ttlSeconds, input?.host);
     } catch (error) {
       throw toPanelError(error, "bridge.startPairing");
+    }
+  });
+  registerRpc("bridge.setAdvertisedHost", async (input) => {
+    try {
+      return await manager.setAdvertisedHost(input?.host ?? null);
+    } catch (error) {
+      throw toPanelError(error, "bridge.setAdvertisedHost");
     }
   });
   registerRpc("bridge.disconnect", async () => manager.disconnect());

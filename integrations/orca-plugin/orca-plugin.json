@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "super-looi",
   "name": "Super LOOI",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pair your Super LOOI mobile device with Orca to inspect tasks, memory, workspace files, and run controlled remote Mac actions.",
   "author": {
     "name": "GrinZero",
@@ -86,6 +86,14 @@
         "description": "Network interface address to listen on (default 0.0.0.0 for LAN / hotspot / Tailscale).",
         "type": "string",
         "default": "0.0.0.0",
+        "maxLength": 128
+      },
+      {
+        "key": "advertisedHost",
+        "title": "Advertised Pairing Host (Optional)",
+        "description": "Override the IP or hostname embedded in pairing codes while keeping Bind Address on 0.0.0.0. Leave empty to auto-detect LAN IP.",
+        "type": "string",
+        "default": "",
         "maxLength": 128
       },
       {

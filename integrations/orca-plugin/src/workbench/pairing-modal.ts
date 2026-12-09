@@ -1,8 +1,143 @@
+import type { HostAddressKind } from "../panel-contract.js";
 import { el, formatRelativeTime, statusMeta } from "./dom.ts";
 import { createIcon } from "./icons.ts";
 import type { WorkbenchController, WorkbenchState } from "./sync.ts";
 import { makeBtn, makeCopyBtn, makeIconBtn } from "./ui-helpers.ts";
 import { formatCountdown, isPairingActive } from "./view-model.ts";
+
+const CUSTOM_HOST_VALUE = "__custom__";
+
+function hostKindLabel(kind: HostAddressKind): string {
+  switch (kind) {
+    case "lan":
+      return "局域网";
+    case "tailscale":
+      return "Tailscale";
+    case "vpn":
+      return "VPN / 虚拟网卡";
+    default:
+      return "其他";
+  }
+}
+
+export function renderHostSelector(state: WorkbenchState, ctrl: WorkbenchController): HTMLElement | null {
+  const snap = state.snapshot;
+  if (!snap) return null;
+
+  const candidates = snap.availableHosts ?? [];
+  const recommended = candidates.find((c) => c.recommended) ?? candidates[0];
+  const currentInList = candidates.some((c) => c.address === snap.advertisedHost);
+  const isManualOutsideList = snap.advertisedHostMode === "manual" && !currentInList;
+  const showCustomInput = state.customHostEditing || isManualOutsideList;
+  const selectedValue = showCustomInput
+    ? CUSTOM_HOST_VALUE
+    : snap.advertisedHostMode === "auto"
+      ? ""
+      : snap.advertisedHost;
+
+  const selectEl = el("select", {
+    class: "wb-input wb-select",
+    "aria-label": "选择配对 IP 地址",
+    disabled: state.busy,
+  }) as HTMLSelectElement;
+
+  const autoOpt = el(
+    "option",
+    { value: "" },
+    recommended
+      ? `自动识别（推荐：${recommended.address} · ${recommended.interfaceName} ${hostKindLabel(recommended.kind)}）`
+      : "自动识别",
+  ) as HTMLOptionElement;
+  selectEl.appendChild(autoOpt);
+
+  for (const cand of candidates) {
+    selectEl.appendChild(
+      el(
+        "option",
+        { value: cand.address },
+        `${cand.address} · ${cand.interfaceName}（${hostKindLabel(cand.kind)}）`,
+      ),
+    );
+  }
+  selectEl.appendChild(el("option", { value: CUSTOM_HOST_VALUE }, "自定义 IP / 主机名…"));
+  selectEl.value = selectedValue;
+
+  selectEl.addEventListener("change", () => {
+    const val = selectEl.value;
+    if (val === CUSTOM_HOST_VALUE) {
+      ctrl.setCustomHostEditing(true, snap.advertisedHostMode === "manual" ? snap.advertisedHost : "");
+      return;
+    }
+    ctrl.setCustomHostEditing(false, "");
+    void ctrl.setAdvertisedHost(val || null);
+  });
+
+  const children: Array<HTMLElement | null> = [
+    el(
+      "div",
+      { class: "wb-row-between", style: "gap:8px;" },
+      el("span", { style: "font-size:12px;font-weight:600;" }, "配对地址 (IP)"),
+      el(
+        "span",
+        { class: `wb-pill ${snap.advertisedHostMode === "manual" ? "wb-pill-accent" : ""}` },
+        snap.advertisedHostMode === "manual" ? `手动 · ${snap.advertisedHost}` : `自动 · ${snap.advertisedHost}`,
+      ),
+    ),
+    selectEl,
+  ];
+
+  if (showCustomInput) {
+    const draft = state.customHostEditing ? state.customHostDraft : snap.advertisedHost;
+    const inputEl = el("input", {
+      class: "wb-input wb-input-plain wb-mono",
+      type: "text",
+      "data-preserve-focus": "custom-host",
+      placeholder: "输入局域网 IP 或主机名，例如 192.168.1.20",
+      value: draft,
+      disabled: state.busy,
+    }) as HTMLInputElement;
+    inputEl.addEventListener("input", () => {
+      if (!state.customHostEditing) ctrl.setCustomHostEditing(true, inputEl.value);
+      else ctrl.setCustomHostDraft(inputEl.value);
+    });
+    const applyCustom = () => {
+      const next = inputEl.value.trim();
+      void ctrl.setAdvertisedHost(next || null);
+    };
+    inputEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        applyCustom();
+      }
+    });
+    children.push(
+      el(
+        "div",
+        { class: "wb-row", style: "gap:6px;" },
+        inputEl,
+        makeBtn({
+          label: "应用",
+          variant: "primary",
+          size: "sm",
+          disabled: state.busy,
+          onClick: applyCustom,
+        }),
+      ),
+    );
+  }
+
+  if (snap.bindHost && snap.bindHost !== "0.0.0.0" && snap.bindHost !== "::") {
+    children.push(
+      el(
+        "div",
+        { class: "wb-muted", style: "font-size:11px;" },
+        `当前设置 bindHost 仅监听 ${snap.bindHost}；如需跨网卡切换请将 bindHost 保持为 0.0.0.0。`,
+      ),
+    );
+  }
+
+  return el("div", { class: "wb-host-picker" }, ...children);
+}
 
 export function renderPairingModal(state: WorkbenchState, ctrl: WorkbenchController): HTMLElement | null {
   if (!state.pairingModalOpen) return null;
@@ -19,6 +154,21 @@ export function renderPairingModal(state: WorkbenchState, ctrl: WorkbenchControl
   });
 
   const bodyChildren: HTMLElement[] = [];
+  if (state.error) {
+    bodyChildren.push(
+      el(
+        "div",
+        {
+          class: "wb-panel-box",
+          role: "alert",
+          style: "padding:8px 10px;border-color:color-mix(in srgb,var(--wb-red) 45%,transparent);background:var(--wb-red-bg);color:var(--wb-red-fg);font-size:12px;",
+        },
+        state.error,
+      ),
+    );
+  }
+  const hostSelector = renderHostSelector(state, ctrl);
+  if (hostSelector) bodyChildren.push(hostSelector);
 
   if (activePairing) {
     const countdown = formatCountdown(activePairing.expiresAt);

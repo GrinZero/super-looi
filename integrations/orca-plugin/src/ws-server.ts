@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import http from "node:http";
 import type { Duplex } from "node:stream";
 import os from "node:os";
+import type { HostAddressCandidate, HostAddressKind } from "./panel-contract.js";
 
 const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_FRAME_BYTES = 32 * 1024 * 1024;
@@ -19,40 +20,136 @@ export interface LocalWebSocketServer {
   close(): Promise<void>;
 }
 
-function isTailscaleIp(ip: string): boolean {
-  const parts = ip.split(".").map(Number);
-  return parts.length === 4 && parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127;
+function parseIpv4Octets(ip: string): [number, number, number, number] | null {
+  const raw = ip.split(".");
+  if (raw.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of raw) {
+    if (!/^\d+$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return nums as [number, number, number, number];
 }
 
-function isPrivateLanIp(ip: string): boolean {
-  const parts = ip.split(".").map(Number);
-  if (parts.length !== 4) return false;
-  if (parts[0] === 192 && parts[1] === 168) return true;
-  if (parts[0] === 10) return true;
-  if (parts[0] === 172 && parts[1]! >= 16 && parts[1]! <= 31) return true;
+function isTailscaleIp(ip: string): boolean {
+  const parts = parseIpv4Octets(ip);
+  return parts !== null && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+}
+
+function isLinkLocalOrFakeProxyIp(ip: string): boolean {
+  const parts = parseIpv4Octets(ip);
+  if (!parts) return false;
+  // 169.254.0.0/16 (APIPA link-local)
+  if (parts[0] === 169 && parts[1] === 254) return true;
+  // 198.18.0.0/15 (RFC 2544 benchmark / Clash / Surge / Mihomo Fake-IP TUN)
+  if (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) return true;
   return false;
 }
 
-export function detectAdvertisableHost(bindHost: string): string {
-  if (bindHost && bindHost !== "0.0.0.0" && bindHost !== "::") {
-    return bindHost;
-  }
-  const ifaces = os.networkInterfaces();
-  const candidates: string[] = [];
-  for (const list of Object.values(ifaces)) {
+function isPrivateLanIp(ip: string): boolean {
+  const parts = parseIpv4Octets(ip);
+  if (!parts) return false;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  if (parts[0] === 10) return true;
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  return false;
+}
+
+function isVirtualInterfaceName(name: string): boolean {
+  return /^(?:utun|tun|tap|ppp|wg|tailscale|docker|veth|br-|bridge|vmnet|vboxnet|awdl|llw|lo|anpi|ap)(?:\d|$|[-_])/i.test(name);
+}
+
+function formatAdvertisableLiteral(host: string): string {
+  return host.includes(":") && !(host.startsWith("[") && host.endsWith("]")) ? `[${host}]` : host;
+}
+
+function classifyHostAddress(interfaceName: string, ip: string): HostAddressKind {
+  if (isTailscaleIp(ip)) return "tailscale";
+  if (isPrivateLanIp(ip)) return isVirtualInterfaceName(interfaceName) ? "vpn" : "lan";
+  return "other";
+}
+
+function interfaceRank(name: string): number {
+  const lower = name.toLowerCase();
+  if (lower === "en0" || lower === "eth0" || lower === "wlan0" || lower === "wi-fi") return 0;
+  if (/^(en|eth|wlan)\d+$/.test(lower)) return 1;
+  return 2;
+}
+
+const KIND_PRIORITY: Record<HostAddressKind, number> = {
+  lan: 0,
+  tailscale: 1,
+  vpn: 2,
+  other: 3,
+};
+
+export function listAdvertisableHosts(
+  bindHost = "0.0.0.0",
+  ifacesOverride?: NodeJS.Dict<os.NetworkInterfaceInfo[]>,
+): HostAddressCandidate[] {
+  const ifaces = ifacesOverride ?? os.networkInterfaces();
+  const raw: Array<{ address: string; interfaceName: string; kind: HostAddressKind }> = [];
+  for (const [interfaceName, list] of Object.entries(ifaces)) {
     if (!Array.isArray(list)) continue;
     for (const info of list) {
-      if (info && info.family === "IPv4" && !info.internal) {
-        candidates.push(info.address);
-      }
+      if (!info || info.family !== "IPv4" || info.internal) continue;
+      if (isLinkLocalOrFakeProxyIp(info.address)) continue;
+      raw.push({
+        address: info.address,
+        interfaceName,
+        kind: classifyHostAddress(interfaceName, info.address),
+      });
     }
   }
-  return (
-    candidates.find(isTailscaleIp) ??
-    candidates.find(isPrivateLanIp) ??
-    candidates[0] ??
-    "127.0.0.1"
-  );
+
+  raw.sort((a, b) => {
+    const kindDiff = KIND_PRIORITY[a.kind] - KIND_PRIORITY[b.kind];
+    if (kindDiff !== 0) return kindDiff;
+    const rankDiff = interfaceRank(a.interfaceName) - interfaceRank(b.interfaceName);
+    if (rankDiff !== 0) return rankDiff;
+    const ifaceDiff = a.interfaceName.localeCompare(b.interfaceName, undefined, { numeric: true });
+    if (ifaceDiff !== 0) return ifaceDiff;
+    return a.address.localeCompare(b.address, undefined, { numeric: true });
+  });
+
+  const seen = new Set<string>();
+  const deduped: Array<{ address: string; interfaceName: string; kind: HostAddressKind }> = [];
+  for (const item of raw) {
+    if (seen.has(item.address)) continue;
+    seen.add(item.address);
+    deduped.push(item);
+  }
+
+  const trimmedBind = bindHost.trim();
+  if (trimmedBind && trimmedBind !== "0.0.0.0" && trimmedBind !== "::") {
+    const formattedBind = formatAdvertisableLiteral(trimmedBind);
+    const existingIdx = deduped.findIndex((item) => item.address === formattedBind);
+    if (existingIdx >= 0) {
+      const [found] = deduped.splice(existingIdx, 1);
+      deduped.unshift(found!);
+    } else {
+      deduped.unshift({
+        address: formattedBind,
+        interfaceName: "bindHost",
+        kind: classifyHostAddress("bindHost", formattedBind),
+      });
+    }
+  }
+
+  return deduped.map((item, idx) => (idx === 0 ? { ...item, recommended: true } : item));
+}
+
+export function detectAdvertisableHost(
+  bindHost: string,
+  ifacesOverride?: NodeJS.Dict<os.NetworkInterfaceInfo[]>,
+): string {
+  const trimmedBind = bindHost.trim();
+  if (trimmedBind && trimmedBind !== "0.0.0.0" && trimmedBind !== "::") {
+    return formatAdvertisableLiteral(trimmedBind);
+  }
+  return listAdvertisableHosts(bindHost, ifacesOverride)[0]?.address ?? "127.0.0.1";
 }
 
 function encodeWsFrame(opcode: number, payload: Buffer): Buffer {

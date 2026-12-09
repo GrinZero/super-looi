@@ -260,6 +260,9 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
       case "pair_with_code":
         await this.conn.pairWithCode(command.code);
         return this.ctx.getState();
+      case "update_target":
+        await this.conn.updateTarget(command.host, command.port);
+        return this.ctx.getState();
       case "reconnect":
         await this.conn.reconnect();
         return this.ctx.getState();

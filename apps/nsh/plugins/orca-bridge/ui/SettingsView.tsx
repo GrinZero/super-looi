@@ -9,6 +9,7 @@ export function OrcaBridgeSettingsView(props: {
   ctx: PluginViewContext<OrcaBridgePluginState, OrcaBridgePluginCommand>;
 }) {
   const pairCode = signal("");
+  const targetAddressDraft = signal<string | null>(null);
   const localError = signal("");
 
   const wide = () => windowSize().width >= 600;
@@ -64,6 +65,28 @@ export function OrcaBridgeSettingsView(props: {
     return `[stage=${failure.stage}${failure.code === undefined ? "" : ` code=${failure.code}`}] ${failure.reason}`;
   };
 
+  const currentTargetAddress = () => {
+    const s = state();
+    return s?.macHost && s?.macPort ? `${s.macHost}:${s.macPort}` : "";
+  };
+
+  const targetAddressValue = () => targetAddressDraft() ?? currentTargetAddress();
+
+  const handleUpdateTarget = () => {
+    const raw = targetAddressValue().trim();
+    if (!raw) {
+      localError.set(t("orcaBridgeTargetAddressRequired"));
+      return;
+    }
+    localError.set("");
+    void props.ctx.sendCommand({ type: "update_target", host: raw }).then((res) => {
+      if (res && !props.ctx.uiError()) {
+        targetAddressDraft.set(null);
+        props.ctx.notify(t("orcaBridgeTargetAddressUpdated"));
+      }
+    });
+  };
+
   const handlePair = () => {
     const code = pairCode().trim();
     if (!code.startsWith("looi-orca://pair/v1/")) {
@@ -74,6 +97,7 @@ export function OrcaBridgeSettingsView(props: {
     void props.ctx.sendCommand({ type: "pair_with_code", code }).then((res) => {
       if (res && !props.ctx.uiError()) {
         pairCode.set("");
+        targetAddressDraft.set(null);
         props.ctx.notify(t("orcaBridgePairSuccess"));
       }
     });
@@ -115,6 +139,32 @@ export function OrcaBridgeSettingsView(props: {
               </View>
             </View>
           </View>
+
+          <If when={Boolean(state()?.paired)}>
+            <View class="gap-2">
+              <TextField
+                testID="orca-bridge-target-address"
+                compact
+                mono
+                label={t("orcaBridgeTargetAddressLabel")}
+                value={targetAddressValue()}
+                onChange={(val) => {
+                  targetAddressDraft.set(val);
+                  if (localError()) localError.set("");
+                }}
+                placeholder={t("orcaBridgeTargetAddressPlaceholder")}
+              />
+              <View class="flex-row items-center gap-2">
+                <ActionButton
+                  testID="orca-bridge-update-target-btn"
+                  compact
+                  label={t("orcaBridgeTargetAddressUpdateButton")}
+                  disabled={busy() || !enabled() || !targetAddressValue().trim()}
+                  onPress={handleUpdateTarget}
+                />
+              </View>
+            </View>
+          </If>
 
           <TextField
             testID="orca-bridge-pair-code"
@@ -164,6 +214,7 @@ export function OrcaBridgeSettingsView(props: {
                 label={t("orcaBridgeUnpairButton")}
                 disabled={busy() || !enabled()}
                 onPress={() => {
+                  targetAddressDraft.set(null);
                   void props.ctx.sendCommand({ type: "unpair" });
                 }}
               />

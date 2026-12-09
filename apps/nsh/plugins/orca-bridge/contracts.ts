@@ -37,6 +37,7 @@ export interface OrcaBridgePluginState {
 
 export type OrcaBridgePluginCommand =
   | { readonly type: "pair_with_code"; readonly code: string }
+  | { readonly type: "update_target"; readonly host: string; readonly port?: number }
   | { readonly type: "reconnect" }
   | { readonly type: "disconnect" }
   | { readonly type: "unpair" }

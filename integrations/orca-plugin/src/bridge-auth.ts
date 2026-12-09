@@ -17,12 +17,76 @@ import {
   type PairHelloPayload,
   type PairingPayload,
 } from "./generated/protocol.js";
-import type { ActivePairingInfo, BridgeConnectionStatus, PairedDeviceMeta } from "./panel-contract.js";
+import type { ActivePairingInfo, BridgeConnectionStatus, HostAddressCandidate, PairedDeviceMeta } from "./panel-contract.js";
 import { renderQrPngDataUrl } from "./qr.js";
+import { listAdvertisableHosts } from "./ws-server.js";
 
 export const SECRET_DEVICE_KEY = "device_key";
 export const STORAGE_PAIRED_META = "paired_device";
 export const STORAGE_MAC_ID = "mac_id";
+export const STORAGE_ADVERTISED_HOST = "advertised_host_override";
+
+export function normalizeAdvertisedHostOverride(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "auto") return null;
+  if (/\s/.test(trimmed) || /[/?#@\\]/.test(trimmed) || trimmed.includes("://")) {
+    throw new BridgeProtocolError({
+      stage: "bridge.host",
+      code: "ERR_INVALID_PARAMS",
+      reason: `Invalid pairing host "${trimmed}"; provide a plain IP or hostname without scheme or port`,
+    });
+  }
+  if (trimmed.includes(":") && !(trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+    throw new BridgeProtocolError({
+      stage: "bridge.host",
+      code: "ERR_INVALID_PARAMS",
+      reason: `Invalid pairing host "${trimmed}"; omit port (or wrap IPv6 in brackets)`,
+    });
+  }
+  try {
+    const parsed = new URL(`ws://${trimmed}:1`);
+    if (!parsed.hostname) throw new Error("empty hostname");
+  } catch {
+    throw new BridgeProtocolError({
+      stage: "bridge.host",
+      code: "ERR_INVALID_PARAMS",
+      reason: `Invalid pairing host "${trimmed}"`,
+    });
+  }
+  return trimmed;
+}
+
+export function safeNormalizeAdvertisedHost(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    return normalizeAdvertisedHostOverride(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function resolveAdvertisedHostState(options: {
+  bindHost: string;
+  storedOverride: string | null;
+  settingsOverride: string | null;
+}): {
+  advertisedHost: string;
+  advertisedHostMode: "auto" | "manual";
+  availableHosts: HostAddressCandidate[];
+} {
+  const availableHosts = listAdvertisableHosts(options.bindHost);
+  const rawBind = options.bindHost.trim();
+  const explicitBind =
+    rawBind && rawBind !== "0.0.0.0" && rawBind !== "::"
+      ? rawBind.includes(":") && !(rawBind.startsWith("[") && rawBind.endsWith("]"))
+        ? `[${rawBind}]`
+        : rawBind
+      : null;
+  const manual = options.storedOverride ?? options.settingsOverride;
+  const advertisedHost = manual ?? explicitBind ?? availableHosts[0]?.address ?? "127.0.0.1";
+  return { advertisedHost, advertisedHostMode: manual || explicitBind ? "manual" : "auto", availableHosts };
+}
 
 export interface PendingPairingState {
   readonly info: ActivePairingInfo;

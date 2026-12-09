@@ -2,11 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { OrcaWorkerApi } from "orca/worker";
 import {
   SECRET_DEVICE_KEY,
+  STORAGE_ADVERTISED_HOST,
   STORAGE_MAC_ID,
   STORAGE_PAIRED_META,
   buildStatusBarPayload,
   createPairingSession,
+  normalizeAdvertisedHostOverride,
   processHandshakeFrame,
+  resolveAdvertisedHostState,
+  safeNormalizeAdvertisedHost,
   type PendingPairingState,
 } from "./bridge-auth.js";
 import { BridgeHeartbeatController } from "./bridge-heartbeat.js";
@@ -28,7 +32,6 @@ import {
 import type { MacControlExecutor } from "./mac-executor.js";
 import type { BridgeConnectionStatus, BridgePanelSnapshot, PairedDeviceMeta } from "./panel-contract.js";
 import {
-  detectAdvertisableHost,
   startLocalWebSocketServer,
   type LocalWebSocketServer,
   type WebSocketClientHandle,
@@ -47,6 +50,8 @@ export class BridgeSessionManager {
   private macId = "";
   private bindHost = "0.0.0.0";
   private advertisedHost = "127.0.0.1";
+  private settingsAdvertisedHost: string | null = null;
+  private storedAdvertisedHost: string | null = null;
   private listeningPort = 0;
   private allowRemoteControl = true;
   private status: BridgeConnectionStatus = "unpaired";
@@ -75,6 +80,7 @@ export class BridgeSessionManager {
     }
     this.macId = savedMacId;
 
+    this.storedAdvertisedHost = safeNormalizeAdvertisedHost(await this.orca.storage.get(STORAGE_ADVERTISED_HOST));
     const savedDevice = await this.orca.storage.get(STORAGE_PAIRED_META);
     if (savedDevice && typeof savedDevice === "object" && !Array.isArray(savedDevice)) {
       this.pairedDevice = savedDevice as unknown as PairedDeviceMeta;
@@ -100,7 +106,12 @@ export class BridgeSessionManager {
     const bindHost = typeof settings.bindHost === "string" && settings.bindHost.trim() ? settings.bindHost.trim() : "0.0.0.0";
     this.allowRemoteControl = settings.allowRemoteControl !== false;
     this.bindHost = bindHost;
-    this.advertisedHost = detectAdvertisableHost(bindHost);
+    this.settingsAdvertisedHost = safeNormalizeAdvertisedHost(settings.advertisedHost);
+    this.advertisedHost = resolveAdvertisedHostState({
+      bindHost: this.bindHost,
+      storedOverride: this.storedAdvertisedHost,
+      settingsOverride: this.settingsAdvertisedHost,
+    }).advertisedHost;
 
     try {
       this.server = await startLocalWebSocketServer({
@@ -124,9 +135,21 @@ export class BridgeSessionManager {
     const nextPort = typeof settings.port === "number" ? settings.port : 39417;
     const nextHost = typeof settings.bindHost === "string" && settings.bindHost.trim() ? settings.bindHost.trim() : "0.0.0.0";
     this.allowRemoteControl = settings.allowRemoteControl !== false;
+    const prevAdvertised = this.advertisedHost;
+    this.settingsAdvertisedHost = safeNormalizeAdvertisedHost(settings.advertisedHost);
     if (nextHost !== this.bindHost || (nextPort !== 0 && nextPort !== this.listeningPort)) {
       await this.restartServer();
     } else {
+      const { advertisedHost } = resolveAdvertisedHostState({
+        bindHost: this.bindHost,
+        storedOverride: this.storedAdvertisedHost,
+        settingsOverride: this.settingsAdvertisedHost,
+      });
+      this.advertisedHost = advertisedHost;
+      if (advertisedHost !== prevAdvertised) {
+        await this.refreshActivePairingHost(advertisedHost);
+      }
+      await this.syncStatusBar();
       this.emitSnapshot();
     }
   }
@@ -135,11 +158,17 @@ export class BridgeSessionManager {
     if (this.pendingPairing && this.pendingPairing.info.expiresAt <= Date.now()) {
       this.pendingPairing = undefined;
     }
+    const hostState = resolveAdvertisedHostState({
+      bindHost: this.bindHost,
+      storedOverride: this.storedAdvertisedHost,
+      settingsOverride: this.settingsAdvertisedHost,
+    });
+    this.advertisedHost = hostState.advertisedHost;
     return {
       status: this.status,
       listeningPort: this.listeningPort,
       bindHost: this.bindHost,
-      advertisedHost: this.advertisedHost,
+      ...hostState,
       allowRemoteControl: this.allowRemoteControl,
       rttMs: this.rttMs,
       ...(this.disconnectReason ? { disconnectReason: this.disconnectReason } : {}),
@@ -150,16 +179,61 @@ export class BridgeSessionManager {
     };
   }
 
-  async startPairing(ttlOverride?: number): Promise<BridgePanelSnapshot> {
+  private async applyHostOverride(host: string | null): Promise<string> {
+    const normalized = normalizeAdvertisedHostOverride(host);
+    this.storedAdvertisedHost = normalized;
+    if (normalized) await this.orca.storage.set(STORAGE_ADVERTISED_HOST, normalized);
+    else await this.orca.storage.delete(STORAGE_ADVERTISED_HOST);
+    const { advertisedHost } = resolveAdvertisedHostState({
+      bindHost: this.bindHost,
+      storedOverride: this.storedAdvertisedHost,
+      settingsOverride: this.settingsAdvertisedHost,
+    });
+    this.advertisedHost = advertisedHost;
+    return advertisedHost;
+  }
+
+  private async refreshActivePairingHost(advertisedHost: string): Promise<void> {
+    const prevPairing = this.pendingPairing;
+    if (!prevPairing || prevPairing.info.expiresAt <= Date.now() || this.listeningPort <= 0) return;
+    const remainingSec = Math.max(30, Math.ceil((prevPairing.info.expiresAt - Date.now()) / 1000));
+    const refreshed = await createPairingSession({
+      advertisedHost,
+      listeningPort: this.listeningPort,
+      macId: this.macId,
+      ttlSeconds: remainingSec,
+    });
+    if (this.pendingPairing === prevPairing) {
+      this.pendingPairing = refreshed;
+    }
+  }
+
+  async setAdvertisedHost(host: string | null): Promise<BridgePanelSnapshot> {
+    const advertisedHost = await this.applyHostOverride(host);
+    await this.refreshActivePairingHost(advertisedHost);
+    await this.syncStatusBar();
+    const snap = this.snapshot();
+    this.emitSnapshot();
+    return snap;
+  }
+
+  async startPairing(ttlOverride?: number, hostOverride?: string): Promise<BridgePanelSnapshot> {
+    if (hostOverride !== undefined) await this.applyHostOverride(hostOverride);
     if (!this.server || this.listeningPort <= 0) await this.restartServer();
     if (this.listeningPort <= 0) {
       throw new BridgeProtocolError(
         this.lastError ?? { stage: "bridge.pairing", code: "ERR_WS_NOT_LISTENING", reason: "Bridge WebSocket server is not listening" },
       );
     }
+    const { advertisedHost } = resolveAdvertisedHostState({
+      bindHost: this.bindHost,
+      storedOverride: this.storedAdvertisedHost,
+      settingsOverride: this.settingsAdvertisedHost,
+    });
+    this.advertisedHost = advertisedHost;
     const rawTtl = ttlOverride ?? Number(await this.orca.settings.get("pairingTtlSeconds"));
     this.pendingPairing = await createPairingSession({
-      advertisedHost: this.advertisedHost,
+      advertisedHost,
       listeningPort: this.listeningPort,
       macId: this.macId,
       ttlSeconds: Number.isFinite(rawTtl) ? rawTtl : 300,

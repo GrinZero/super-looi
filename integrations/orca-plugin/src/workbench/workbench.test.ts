@@ -59,6 +59,8 @@ function makeConnectedSnapshot(port = 39417): BridgePanelSnapshot {
     listeningPort: port,
     bindHost: "0.0.0.0",
     advertisedHost: "192.168.1.42",
+    advertisedHostMode: "auto",
+    availableHosts: [{ address: "192.168.1.42", interfaceName: "en0", kind: "lan", recommended: true }],
     allowRemoteControl: true,
     rttMs: 11,
     pairedDevice: {
@@ -143,6 +145,8 @@ test("workbench controller tracks theme, worker events, workbench.open, and work
     listeningPort: 39417,
     bindHost: "0.0.0.0",
     advertisedHost: "192.168.1.42",
+    advertisedHostMode: "auto",
+    availableHosts: [{ address: "192.168.1.42", interfaceName: "en0", kind: "lan", recommended: true }],
     allowRemoteControl: true,
     rttMs: null,
     auditLogs: [],

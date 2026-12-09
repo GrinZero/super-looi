@@ -41,11 +41,22 @@ export interface PairedDeviceMeta {
   readonly lastSeenAt: number;
 }
 
+export type HostAddressKind = "lan" | "tailscale" | "vpn" | "other";
+
+export interface HostAddressCandidate {
+  readonly address: string;
+  readonly interfaceName: string;
+  readonly kind: HostAddressKind;
+  readonly recommended?: boolean;
+}
+
 export interface BridgePanelSnapshot {
   readonly status: BridgeConnectionStatus;
   readonly listeningPort: number;
   readonly bindHost: string;
   readonly advertisedHost: string;
+  readonly advertisedHostMode: "auto" | "manual";
+  readonly availableHosts: readonly HostAddressCandidate[];
   readonly allowRemoteControl: boolean;
   readonly rttMs: number | null;
   readonly disconnectReason?: DisconnectReason;
@@ -82,7 +93,11 @@ declare module "orca" {
       output: BridgePanelSnapshot;
     };
     "bridge.startPairing": {
-      input: { ttlSeconds?: number } | undefined;
+      input: { ttlSeconds?: number; host?: string } | undefined;
+      output: BridgePanelSnapshot;
+    };
+    "bridge.setAdvertisedHost": {
+      input: { host: string | null };
       output: BridgePanelSnapshot;
     };
     "bridge.disconnect": {
