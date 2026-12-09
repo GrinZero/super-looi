@@ -32,12 +32,12 @@ Super-LOOI 是运行在手机上的个人 AI Agent（智能体）。平时，它
 
 ## 快速上手
 
-### 直接下载体验（v0.2.6 Beta）
+### 直接下载体验（v0.2.7 Beta）
 
-如果不想从源码构建，可以直接从 [`v0.2.6` 发布页](https://github.com/GrinZero/super-looi/releases/tag/v0.2.6) 下载预构建安装包：
+如果不想从源码构建，可以直接从 [`v0.2.7` 发布页](https://github.com/GrinZero/super-looi/releases/tag/v0.2.7) 下载预构建安装包：
 
-- **Android（arm64）**：[`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.6/Super-LOOI-android-arm64.apk) — 适用于 Android arm64 设备，下载后直接侧载安装。
-- **iOS**：[`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.6/Super-LOOI-ios-unsigned.ipa) — 未签名 Beta 包，需通过 AltStore / SideStore / Sideloadly / Xcode 签名后侧载安装。
+- **Android（arm64）**：[`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.7/Super-LOOI-android-arm64.apk) — 适用于 Android arm64 设备，下载后直接侧载安装。
+- **iOS**：[`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.7/Super-LOOI-ios-unsigned.ipa) — 未签名 Beta 包，需通过 AltStore / SideStore / Sideloadly / Xcode 签名后侧载安装。
 
 **无需 LOOI 底座**，任意备用手机即可独立运行，且内置离线智能家居演示；可选插件可在应用内直接从 [`plugins-catalog`](https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog) 安装。安装后可直接跳至[第 3 步](#3-连接账号开始使用)连接账号。
 
