@@ -122,6 +122,39 @@ export function VoiceSpaceView(props: {
             thumbClass="w-5 h-5 rounded-full bg-card checked:translate-x-5"
           />
         </View>
+        <View class="gap-1.5 pt-0.5">
+          <Text class="text-foreground text-xs font-semibold">
+            {t("voiceWakeAckLabel")}
+          </Text>
+          <ModelOptionGroup
+            value={state().wakeAckMode ?? "voice"}
+            items={[
+              {
+                value: "voice",
+                testID: "wake-ack-mode-voice",
+                label: t("voiceWakeAckVoice"),
+              },
+              {
+                value: "chime",
+                testID: "wake-ack-mode-chime",
+                label: t("voiceWakeAckChime"),
+              },
+              {
+                value: "off",
+                testID: "wake-ack-mode-off",
+                label: t("voiceWakeAckOff"),
+              },
+            ]}
+            onChange={(value) => {
+              if (value === "voice" || value === "chime" || value === "off") {
+                props.store.setWakeAckMode(value);
+              }
+            }}
+          />
+          <Text class="text-muted-foreground text-xs">
+            {t("voiceWakeAckHint")}
+          </Text>
+        </View>
         <View class="min-h-9 rounded-xl border border-border bg-muted px-3 py-1 flex-row items-center justify-between gap-3">
           <Text
             class="text-foreground text-xs font-semibold flex-1"

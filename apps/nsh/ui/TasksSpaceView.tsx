@@ -3,19 +3,26 @@ import { Button, Tab, Tabs, TextView } from "nsh/base";
 import type { NativeTask, NativeTaskSummary } from "../generated/looi-runtime.js";
 import { formatDate, t, translateMessage } from "../i18n";
 import type { createAppStore } from "../store";
-import { IconButton } from "./Controls";
+import { ActionButton, IconButton } from "./Controls";
 import { RetainedPage } from "./RetainedPage";
+import { TaskLiveBanner } from "./TaskLiveBanner";
 import { TaskReceipts } from "./TaskReceipts";
 import { TaskShellOutput } from "./TaskShellOutput";
 import { TaskModelUsageCard } from "./TaskModelUsageCard";
 import { TaskTraceView } from "./TaskTraceView";
+import { taskLaneBadgeLabel } from "./task-live-model";
 import { traceText } from "./task-trace-model";
 
 type TaskStore = Pick<
   ReturnType<typeof createAppStore>,
   "task" | "tasks" | "inspectTask" | "closeTask" | "refreshTasks" | "shellOutput"
 > &
-  Partial<Pick<ReturnType<typeof createAppStore>, "copyTaskTrace" | "exportTaskTraceFile">>;
+  Partial<
+    Pick<
+      ReturnType<typeof createAppStore>,
+      "copyTaskTrace" | "exportTaskTraceFile" | "cancelTaskById" | "steerTask"
+    >
+  >;
 
 const pageSize = 10;
 const panel = "min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden";
@@ -89,7 +96,16 @@ function TaskRow(props: {
         {taskTitle(props.item)}
       </Text>
       <View class="min-w-0 flex-row items-center justify-between gap-1.5">
-        <TaskStatus state={props.item.state} />
+        <View class="min-w-0 flex-row items-center gap-1.5">
+          <TaskStatus state={props.item.state} />
+          <If when={Boolean(taskLaneBadgeLabel(props.item.lane))}>
+            <View class="px-1.5 py-0.5 rounded-md bg-muted shrink-0">
+              <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
+                {taskLaneBadgeLabel(props.item.lane) ?? ""}
+              </Text>
+            </View>
+          </If>
+        </View>
         <Text class="text-muted-foreground text-xs shrink-0" style={timestampStyle}>{date()}</Text>
       </View>
     </Button>
@@ -203,14 +219,19 @@ function TaskHistory(props: TaskScrollProps & { store: TaskStore }) {
 type TaskSection = "overview" | "activity" | "receipts";
 
 function TaskInspector(props: TaskScrollProps & {
+  visible?: boolean;
   task: NativeTask;
   output: ReturnType<TaskStore["shellOutput"]>;
   onCopyTrace?: TaskStore["copyTaskTrace"];
   onExportTraceFile?: TaskStore["exportTaskTraceFile"];
+  onCancelTask?: TaskStore["cancelTaskById"];
+  onSteerTask?: TaskStore["steerTask"];
   onBack?: () => void;
 }) {
   const section = signal<TaskSection>("overview");
+  const stopping = signal(false);
   const active = computed(() => taskStatus(props.task.state).active);
+  const isCancelling = computed(() => stopping() || props.task.state === "cancelling");
   const receiptCount = () =>
     (props.task.result?.executions?.length ?? 0) +
     (props.task.result?.artifacts?.length ?? 0) +
@@ -223,6 +244,15 @@ function TaskInspector(props: TaskScrollProps & {
     const archived = props.task.result?.executions?.some((receipt) => receipt.callId === output.callId);
     return archived ? undefined : output;
   };
+  const stopCurrentTask = async () => {
+    if (!props.onCancelTask || isCancelling()) return;
+    stopping.set(true);
+    try {
+      await props.onCancelTask(props.task.id);
+    } finally {
+      stopping.set(false);
+    }
+  };
   const sections = [
     { id: "overview", label: () => t("taskOverview") },
     { id: "activity", label: () => t("taskExecution") },
@@ -231,7 +261,7 @@ function TaskInspector(props: TaskScrollProps & {
 
   return (
     <View class="flex-1 min-h-0 min-w-0">
-      <View class="min-h-9 px-3 flex-row items-center gap-2 min-w-0 shrink-0">
+      <View class="min-h-11 px-3 flex-row items-center gap-2 min-w-0 shrink-0">
         <If when={Boolean(props.onBack)}>
           <IconButton testID="task-detail-close" icon="back" label={t("backToTaskList")} onPress={() => props.onBack?.()} />
         </If>
@@ -241,6 +271,16 @@ function TaskInspector(props: TaskScrollProps & {
         <View class="px-2 py-0.5 rounded-full bg-muted shrink-0">
           <TaskStatus state={props.task.state} />
         </View>
+        <If when={active() && Boolean(props.onCancelTask)}>
+          <ActionButton
+            compact={true}
+            kind="danger"
+            testID="task-stop-btn"
+            disabled={isCancelling()}
+            label={t(isCancelling() ? "taskLiveStoppingAction" : "taskLiveStopAction")}
+            onPress={() => void stopCurrentTask()}
+          />
+        </If>
       </View>
       <Tabs
         class="flex-row px-3 border-b border-border shrink-0"
@@ -266,6 +306,12 @@ function TaskInspector(props: TaskScrollProps & {
       </Tabs>
       <RetainedPage active={section() === "overview"}>
         <TaskScroll onRevealBar={props.onRevealBar} onScrollDelta={props.onScrollDelta} contentClass="px-4 py-3 gap-4">
+          <TaskLiveBanner
+            visible={(props.visible ?? true) && section() === "overview"}
+            task={props.task}
+            output={commandOutput()}
+            onSteer={props.onSteerTask}
+          />
           <If when={Boolean(props.task.error)}>
             <View class="rounded-xl border border-destructive bg-muted px-3 py-2.5 gap-1" selectable={true}>
               <Text class="text-destructive text-xs font-semibold" role="header">{t("traceError")}</Text>
@@ -273,9 +319,9 @@ function TaskInspector(props: TaskScrollProps & {
             </View>
           </If>
           <If when={Boolean(props.task.result?.answer)} else={
-            <If when={!props.task.error && (!props.task.voiceToolCall || active())}>
+            <If when={!props.task.error && !active() && !props.task.voiceToolCall}>
               <Text class="text-muted-foreground text-sm">
-                {active() ? t("taskResultPending") : t("taskNoAnswer")}
+                {t("taskNoAnswer")}
               </Text>
             </If>
           }>
@@ -320,7 +366,7 @@ function TaskInspector(props: TaskScrollProps & {
   );
 }
 
-export function TasksSpaceView(props: TaskScrollProps & { store: TaskStore }) {
+export function TasksSpaceView(props: TaskScrollProps & { active?: boolean; store: TaskStore }) {
   const wide = () => windowSize().width >= 600;
   const currentTask = () => props.store.task();
   const selected = computed(() => {
@@ -348,11 +394,14 @@ export function TasksSpaceView(props: TaskScrollProps & { store: TaskStore }) {
             <Each of={selected()} key={(task) => task.id}>
               {(task) => (
                 <TaskInspector
+                  visible={props.active}
                   onRevealBar={props.onRevealBar} onScrollDelta={props.onScrollDelta}
                   task={task()}
-                  output={props.store.shellOutput()}
+                  output={props.store.shellOutput(task().id)}
                   onCopyTrace={props.store.copyTaskTrace}
                   onExportTraceFile={props.store.exportTaskTraceFile}
+                  onCancelTask={props.store.cancelTaskById}
+                  onSteerTask={props.store.steerTask}
                   onBack={wide() ? undefined : () => props.store.closeTask()}
                 />
               )}

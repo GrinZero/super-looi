@@ -360,13 +360,26 @@ test("GitLabPlugin provisions CLI & SKILLs, hides secret from configuration, han
   assert.equal(selfRes.status, 200);
   assert.equal(selfRes.json.status, "ignored_self");
 
-  // DAG service & voice tool exposure
+  // DAG service & deferred task tool exposure (voice channel stays clean)
   assert.equal(consumerService?.getWebhookUrl(), saved.activeWebhookUrl);
   assert.equal(consumerService?.isCliReady(), true);
-  const vt = host1.ai.voiceTools().find((tool) => tool.name === "gitlab_recent_triggers");
-  assert.ok(vt);
-  const vtRes = (await vt.execute({ limit: 5 }, { sessionId: "v1", signal: new AbortController().signal })) as any;
-  assert.ok(vtRes.items.length >= 2);
+  assert.deepEqual(
+    host1.ai.voiceTools().filter((tool) => tool.name.startsWith("gitlab_")),
+    [],
+  );
+  const glTaskContrib = host1.ai.taskContribution({
+    taskId: "t_gl_1",
+    workspaceRoot: "/workspace",
+    approvalMode: "ask",
+    commandTimeoutMs: 5000,
+  });
+  const glTool = glTaskContrib.tools.find((tool) => tool.name === "gitlab_recent_triggers");
+  assert.ok(glTool);
+  assert.equal(glTool.exposure, "deferred");
+  const glRes = (await glTool.execute("tc_gl_1", { limit: 5 }, new AbortController().signal)) as {
+    details: { items: unknown[] };
+  };
+  assert.ok(glRes.details.items.length >= 2);
 
   // Stop while an in-flight background task is aborted: must NOT overwrite clean stop state with failed log or lastError.
   let releaseHold!: () => void;

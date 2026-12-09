@@ -397,7 +397,7 @@ export function observeVoiceSocket(socket: Socket, options: {
           const frameType = String(event.type || event.action || "");
           if (frameType === "response.cancel") {
             cancelRequest?.observation.end({ "langfuse.observation.output": { status: "superseded" } });
-            const reply = findReply(event.response_id);
+            const reply = findReply(event.response_id || event.run_id);
             cancelRequest = { eventId: event.event_id, reply, observation: tracer.start("realtime.cancel", "span", reply?.observation.context ?? root.context, { "langfuse.observation.input": event }) };
           }
           if (frameType === "session.create" || frameType === "session.update") {
@@ -408,6 +408,17 @@ export function observeVoiceSocket(socket: Socket, options: {
           }
           if (frameType === "session.commentary.append" && typeof event.content === "string" && event.content.trim()) {
             ensureResponse().requestedSpeech = event.content;
+          }
+          if (frameType === "response.create") {
+            const requested =
+              typeof event.response?.speech === "string" && event.response.speech.trim()
+                ? event.response.speech
+                : typeof event.response?.instructions === "string" && event.response.instructions.trim()
+                  ? event.response.instructions
+                  : "";
+            if (requested) {
+              ensureResponse().requestedSpeech = requested;
+            }
           }
           if (frameType === "input_audio_buffer.append" && typeof event.audio === "string") {
             if (turn) {

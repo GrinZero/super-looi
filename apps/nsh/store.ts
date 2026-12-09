@@ -1,6 +1,5 @@
 import { updatePermissionPrompts, type PendingPluginPermission } from "./runtime/plugins/permission-prompts";
 import { preparePluginUi } from "./ui/plugins/registry";
-import mossPreviewInputUrl from "./assets/moss-preview-greeting.pcm?url";
 import { VideoAccount, type XiaomiVideoLoginState, type XiaomiVideoAuthState } from "./runtime/video-account";
 import type { CameraVideoState } from "./ui/CameraVideo";
 export type { XiaomiVideoLoginStep, XiaomiVideoLoginState, XiaomiVideoAuthState } from "./runtime/video-account";
@@ -46,7 +45,12 @@ import {
 } from "super-looi/native";
 import { connect } from "websocket";
 import {
-  utf8Tail,
+  appendTaskShellOutput,
+  areActiveTasksEqual,
+  type LiveShellOutputBuffer,
+} from "./ui/task-live-model";
+import {
+  type NativeActiveTaskSummary,
   type NativeShellOutput,
   VoiceRuntime,
   VoiceTaskCoordinator,
@@ -292,6 +296,7 @@ export function createAppStore() {
     muted: false,
     wakeEnabled: true,
     wakeAutoTurnEnabled: true,
+    wakeAckMode: "voice",
     transcript: "",
     error: "",
   });
@@ -487,6 +492,7 @@ export function createAppStore() {
   let taskApprovalModeTouched = false;
   let wakePreferenceTouched = false;
   let wakeAutoTurnTouched = false;
+  let wakeAckModeTouched = false;
   let wakeGuideTouched = false;
   const decisionSettings = signal<ReturnType<NativeRuntime["decision"]["snapshot"]> | null>(null);
   const llmSnapshot = signal<LlmCatalogSnapshot>(INITIAL_LLM_SNAPSHOT);
@@ -802,10 +808,18 @@ export function createAppStore() {
   };
   const tasks = signal<NativeTaskPage>({ total: 0, offset: 0, items: [] });
   const task = signal<NativeTask | undefined>(undefined);
-  const shellOutput = signal<{taskId:string;callId:string;command:string;text:string;status:string} | undefined>(undefined);
+  const activeTasks = signal<NativeActiveTaskSummary[]>([]);
+  const shellOutputs = signal<Record<string, LiveShellOutputBuffer>>({});
   const refreshTaskActivity = (historyChanged: boolean) => {
-    if (!alive || !runtime || activeSpace() !== "tasks") return;
+    if (!alive || !runtime) return;
     try {
+      if (historyChanged || activeTasks().length > 0) {
+        const nextActive = runtime.agent.activeTasks();
+        if (!areActiveTasksEqual(activeTasks(), nextActive)) {
+          activeTasks.set(nextActive);
+        }
+      }
+      if (activeSpace() !== "tasks") return;
       const page = historyChanged ? runtime.agent.history.page(tasks().offset) : undefined;
       const id = task()?.id ?? (windowSize().width >= 600 ? page?.items[0]?.id : undefined);
       if (id) task.set(runtime.agent.history.details(id));
@@ -816,12 +830,7 @@ export function createAppStore() {
   };
   const receiveShellOutput = (event: NativeShellOutput) => {
     if (!alive) return;
-    const previous = shellOutput();
-    const current = previous?.callId === event.callId && previous.taskId === event.taskId
-      ? previous : {taskId:event.taskId,callId:event.callId,command:event.command,text:"",status:""};
-    shellOutput.set({ ...current,
-      ...(event.stream === "status" ? {status:event.chunk} : {text:utf8Tail(current.text + event.chunk, 16 * 1024),status:""}),
-    });
+    shellOutputs.update((previous) => appendTaskShellOutput(previous, event));
   };
   const pendingInteractions = signal<PendingInteractionItem[]>([]);
   const interaction = computed(() => pendingInteractions()[0]);
@@ -879,6 +888,7 @@ export function createAppStore() {
   });
   const face = signal(driver.getState());
   let unsubscribeTaskActivity: (() => void) | undefined;
+  let unsubscribeShellOutput: (() => void) | undefined;
   let unsubscribeWorkItems: (() => void) | undefined;
   let unsubscribeScheduleActivity: (() => void) | undefined;
   let unsubscribeScheduleInteractions: (() => void) | undefined;
@@ -1519,6 +1529,7 @@ export function createAppStore() {
         }
       });
       unsubscribeTaskActivity = opened.agent.history.subscribe(refreshTaskActivity);
+      unsubscribeShellOutput = opened.agent.subscribeShellOutput(receiveShellOutput);
       unsubscribeWorkItems = opened.workItems.subscribe((event) => {
         if (!alive) return;
         const preferred =
@@ -1528,6 +1539,32 @@ export function createAppStore() {
               ? undefined
               : selectedWorkItemId();
         refreshWorkItemsState(preferred);
+        if (event.kind === "updated") {
+          const item = opened.workItems.get(event.workItemId);
+          if (item && (item.state === "needs_user" || item.state === "done")) {
+            const isNeedsUser = item.state === "needs_user";
+            const summary =
+              (isNeedsUser ? item.blocker || item.nextAction : item.summary) ||
+              item.activities.at(-1)?.summary ||
+              item.title;
+            void opened.proactive.submit({
+              id: `work_item_${item.id}_${item.state}_${item.updatedAt}`,
+              source: "work_item",
+              category: isNeedsUser ? "approval_needed" : "task_result",
+              contract: isNeedsUser ? "user_delegated" : "rule_watch",
+              dedupeKey: `work_item:${item.id}:${item.state}`,
+              title: item.title,
+              rawSummary: summary,
+              spokenCandidate: isNeedsUser
+                ? `工作项 ${item.title} 需要你确认一下：${summary}`
+                : `工作项 ${item.title} 已经完成了：${summary}`,
+              contextReceipt: `[WorkItem ${item.id} (${item.state})] ${item.title}: ${summary}`,
+              urgencyHint: isNeedsUser ? "high" : "normal",
+              followUpExpected: isNeedsUser,
+              expressionHint: isNeedsUser ? "task_warning" : "task_verified",
+            });
+          }
+        }
       });
       for (const pending of opened.schedule.pendingInteractions()) {
         enqueueInteraction({
@@ -1549,6 +1586,29 @@ export function createAppStore() {
             ruleId: event.ruleId,
             ruleTitle: event.ruleTitle,
             runId: event.runId,
+          });
+          const label = event.ruleTitle || t("scheduleUntitledRule");
+          const isApproval = event.interaction.kind === "approval";
+          void opened.proactive.submit({
+            id: `schedule_interaction_${event.taskId}_${event.interaction.id}`,
+            source: "interaction",
+            category: "approval_needed",
+            contract: "user_delegated",
+            dedupeKey: `interaction:${event.taskId}:${event.interaction.id}`,
+            title: label,
+            rawSummary: isApproval
+              ? `后台任务「${label}」需要你在屏幕上审批确认`
+              : `后台任务「${label}」有个问题需要你确认`,
+            spokenCandidate: isApproval
+              ? `后台任务 ${label} 需要你在屏幕上确认权限，确认后我继续。`
+              : `后台任务 ${label} 有个问题需要你看一下屏幕。`,
+            contextReceipt: `[Schedule Interaction (${event.interaction.kind})] ${label}`,
+            urgencyHint: "high",
+            followUpExpected: true,
+            expressionHint: "task_warning",
+            taskId: event.taskId,
+            ...(event.ruleId ? { ruleId: event.ruleId } : {}),
+            ...(event.runId ? { runId: event.runId } : {}),
           });
         } else {
           clearInteractionByKey(event.taskId, event.interactionId);
@@ -1583,47 +1643,42 @@ export function createAppStore() {
           voice?.setContextNote(contextNote, true);
           return;
         }
-        const quietNow = Boolean(event.isQuietHours || opened.schedule.isQuietHoursNow());
-        const toastText = t("scheduleRunNotifyToast", {
-          title: ruleTitle,
-          summary: clippedSummary,
-        });
-        if (quietNow) {
-          voice?.setContextNote(contextNote, true);
-          if (lifecycle() === "active") {
-            notify(toastText);
-          }
+        // When backgrounded and ScheduleRuntime already posted the native OS notification,
+        // only record the voice context receipt here to avoid duplicate OS notifications.
+        if (lifecycle() !== "active" && event.notificationPosted) {
+          voice?.setContextNote(contextNote, false);
           return;
         }
-        if (lifecycle() === "active") {
-          flashScheduleExpression(
-            run.status === "failed" || run.status === "result_unconfirmed"
-              ? "task_warning"
-              : "task_verified",
-            2200,
-          );
-          notify(toastText);
-          voice?.enqueueNotice({
-            id: `schedule_${run.id}`,
-            taskId: run.taskId,
-            spokenText: toastText,
-            contextNote,
-            delivery: "when_idle",
-            respectQuietHours: true,
-            onResult: (result) => {
-              if (
-                !result.completed &&
-                result.interruptedReason === "quiet_hours_suppressed" &&
-                alive &&
-                lifecycle() === "active"
-              ) {
-                notify(toastText);
-              }
-            },
-          });
-        } else {
-          voice?.setContextNote(contextNote, false);
-        }
+        const isFailure = run.status === "failed" || run.status === "result_unconfirmed";
+        const isUserOneShot =
+          event.rule?.origin === "user" && event.rule.trigger.kind === "once";
+        const contract = isUserOneShot
+          ? "user_explicit"
+          : event.rule?.origin === "agent_inferred"
+            ? "agent_inferred"
+            : "rule_watch";
+        const spokenCandidate =
+          event.spokenSummary?.trim() ||
+          (isUserOneShot ? clippedSummary : undefined);
+        void opened.proactive.submit({
+          id: `schedule_${run.id}`,
+          source: "schedule",
+          category: isFailure ? "alert" : isUserOneShot ? "reminder" : "task_result",
+          contract,
+          dedupeKey: event.rule ? `schedule:${event.rule.id}:${run.status}` : undefined,
+          threadKey: event.rule ? `schedule:${event.rule.id}` : undefined,
+          title: ruleTitle,
+          rawSummary: clippedSummary,
+          ...(spokenCandidate ? { spokenCandidate } : {}),
+          contextReceipt: contextNote,
+          urgencyHint: isFailure ? "high" : isUserOneShot ? "high" : "normal",
+          followUpExpected: Boolean(event.followUpExpected || isFailure),
+          expressionHint: isFailure ? "task_warning" : "task_verified",
+          ...(run.taskId ? { taskId: run.taskId } : {}),
+          ...(event.rule ? { ruleId: event.rule.id } : {}),
+          runId: run.id,
+          ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+        });
       });
       let deferInitialScheduleDrain = true;
       const scheduleHost = new ScheduleHost();
@@ -1687,9 +1742,6 @@ export function createAppStore() {
           }
           api.dismissWakeGuide();
           activeVoiceTaskCount.update((count) => count + 1);
-          if (activeVoiceTaskCount() === 1 && !textTaskRunning()) {
-            shellOutput.set(undefined);
-          }
           let activeVoiceTaskId: string | undefined;
           try {
             const result = await runtime.agent.run(
@@ -1712,7 +1764,6 @@ export function createAppStore() {
                 mode: "voice",
                 approvalMode: taskApprovalMode(),
                 traceContext,
-                onShellOutput: receiveShellOutput,
                 defaultLanguage: effectiveLocale(),
               },
             );
@@ -1769,7 +1820,27 @@ export function createAppStore() {
           if (traceContext) opened.tracer.start("voice.notice", "span", traceContext, {
             "langfuse.observation.input": notice,
           }).end({ "langfuse.observation.output": { status: "queued" } });
-          voice?.enqueueNotice({ ...notice, traceContext });
+          const isInteraction = notice.id.includes(":interaction:");
+          const isFailed = notice.id.endsWith(":failed");
+          void opened.proactive.submit({
+            id: `voice_task_${notice.id}`,
+            source: "voice_task",
+            category: isInteraction
+              ? "approval_needed"
+              : isFailed
+                ? "alert"
+                : "task_result",
+            contract: "user_delegated",
+            title: isInteraction ? "后台任务等待确认" : "语音委派任务结果",
+            rawSummary: notice.spokenText,
+            spokenCandidate: notice.spokenText,
+            contextReceipt: notice.contextNote,
+            urgencyHint: isInteraction || isFailed ? "high" : "normal",
+            followUpExpected: isInteraction || isFailed,
+            expressionHint: isInteraction || isFailed ? "task_warning" : "task_verified",
+            ...(notice.taskId ? { taskId: notice.taskId } : {}),
+            ...(traceContext ? { traceContext } : {}),
+          });
         },
         onContextNote: (note) => {
           if (alive) voice?.setContextNote(note);
@@ -1795,9 +1866,9 @@ export function createAppStore() {
         tracer: opened.tracer,
         llmModelManager: () => opened.agent.models,
         cascadedModelsDir: "/home/voice-models",
+        wakeAckCacheDir: "/home/voice-wake-ack",
         audio: new VoiceAudio(),
         canAutoStandby,
-        previewInput: async () => new Uint8Array(await (await fetch(mossPreviewInputUrl)).arrayBuffer()),
         connect,
         onState: (state) => {
           if (!alive) return;
@@ -1876,6 +1947,32 @@ export function createAppStore() {
         },
         redactSecrets: (text) => (runtime ? runtime.redactSecrets(text) : text),
       });
+      opened.proactive.attachForegroundBridge({
+        isForegroundActive: () => alive && lifecycle() === "active",
+        voicePhase: () => voice?.snapshot().phase ?? "idle",
+        voicePurpose: () => voice?.snapshot().purpose,
+        exclusiveStagePluginId: () => activeStage()?.pluginId ?? null,
+        announceProactive: (request) =>
+          voice
+            ? voice.announceProactive(request)
+            : Promise.resolve({
+                completed: false,
+                channel: "none",
+                interruptedReason: "voice_unavailable",
+              }),
+        recordContext: (note, syncActiveSession) => {
+          if (alive) voice?.setContextNote(note, syncActiveSession);
+        },
+        showVisual: ({ title, body, isWarning }) => {
+          if (!alive || lifecycle() !== "active") return;
+          flashScheduleExpression(isWarning ? "task_warning" : "task_verified", 2200);
+          notify(
+            title && body && body !== title
+              ? t("scheduleRunNotifyToast", { title, summary: body })
+              : body || title,
+          );
+        },
+      });
       opened.plugins.setAiBridge({
         prepareBroadcast: async (pluginId, options) => (alive && voice ? voice.prepareBroadcast(pluginId, options) : false),
         releaseBroadcast: (pluginId) => voice?.releaseBroadcast(pluginId),
@@ -1930,6 +2027,9 @@ export function createAppStore() {
       }
       if (wakeAutoTurnTouched) {
         voice.setWakeAutoTurnEnabled(voiceState().wakeAutoTurnEnabled !== false);
+      }
+      if (wakeAckModeTouched) {
+        voice.setWakeAckMode(voiceState().wakeAckMode ?? "voice");
       }
       opened.wakeOrientation.setEnabled(voice.snapshot().wakeAutoTurnEnabled !== false);
       syncVoiceConfig(voice.configuration());
@@ -1996,7 +2096,7 @@ export function createAppStore() {
       }
       ready.set(true);
       refreshWorkItemsState();
-      if (activeSpace() === "tasks") refreshTaskActivity(true);
+      refreshTaskActivity(true);
       status.set("@looi:runtimeStandingBy");
       startupUpdateTimer = setTimeout(() => {
         if (!alive || runtime !== opened) return;
@@ -2020,8 +2120,10 @@ export function createAppStore() {
   cleanup(() => {
     alive = false;
     unsubscribeTaskActivity?.();
+    unsubscribeShellOutput?.();
     unsubscribeWorkItems?.();
     unsubscribeScheduleActivity?.();
+    runtime?.proactive.attachForegroundBridge(null);
     unsubscribeScheduleInteractions?.();
     stopDevelopmentPoll();
     unsubscribePlugins?.();
@@ -2310,6 +2412,7 @@ export function createAppStore() {
       languagePreferenceTouched = true;
       languagePreference.set(value);
       syncHomeDashboard();
+      voice?.refreshWakeAck();
       try {
         await Storage.setItem(LANGUAGE_PREFERENCE_KEY, value);
       } catch (error) {
@@ -2984,6 +3087,17 @@ export function createAppStore() {
       }
       try {
         voice.setWakeAutoTurnEnabled(enabled);
+      }
+      catch (error) { fail(error); }
+    },
+    setWakeAckMode(mode: "voice" | "chime" | "off") {
+      wakeAckModeTouched = true;
+      if (!voice) {
+        voiceState.update((previous) => ({ ...previous, wakeAckMode: mode }));
+        return;
+      }
+      try {
+        voice.setWakeAckMode(mode);
       }
       catch (error) { fail(error); }
     },
@@ -3750,7 +3864,62 @@ export function createAppStore() {
     },
     tasks: () => tasks(),
     task: () => task(),
-    shellOutput: () => shellOutput(),
+    activeTasks: () => activeTasks(),
+    shellOutput: (taskId?: string) => {
+      const id = taskId ?? task()?.id;
+      return id ? shellOutputs()[id] : undefined;
+    },
+    openActiveTask(taskId: string) {
+      if (!runtime || !taskId) return;
+      tasksSubView.set("sessions");
+      api.openSpace("tasks");
+      api.inspectTask(taskId);
+    },
+    async cancelTaskById(taskId: string): Promise<boolean> {
+      if (!runtime || !taskId) return false;
+      clearInteractionsForTask(taskId);
+      try {
+        const managed = voiceTaskCoordinator?.inspect(taskId);
+        if (
+          managed &&
+          (managed.state === "running" ||
+            managed.state === "waiting_user" ||
+            managed.state === "queued")
+        ) {
+          const result = await voiceTaskCoordinator!.cancel(taskId);
+          if (alive) {
+            refreshTaskActivity(true);
+            if (result.cancelled) notify(t("taskLiveCancelledNotice"));
+          }
+          return result.cancelled;
+        }
+        const stopped = await runtime.agent.cancelTask(taskId);
+        if (alive) {
+          refreshTaskActivity(true);
+          syncScheduleSync();
+          if (stopped.confirmed) notify(t("taskLiveCancelledNotice"));
+        }
+        return stopped.confirmed;
+      } catch (error) {
+        if (alive) fail(error);
+        return false;
+      }
+    },
+    async steerTask(taskId: string, guidance: string): Promise<boolean> {
+      const trimmed = guidance.trim();
+      if (!runtime || !taskId || !trimmed) return false;
+      try {
+        await runtime.agent.sendMessage(taskId, trimmed, "steer", action());
+        if (alive) {
+          refreshTaskActivity(false);
+          notify(t("taskLiveSteerSent"));
+        }
+        return true;
+      } catch (error) {
+        if (alive) notify(uiMessage(nativeErrorReason(error)));
+        return false;
+      }
+    },
     refreshTasks(offset = 0) {
       if (!runtime) return;
       try {
@@ -4033,7 +4202,18 @@ export function createAppStore() {
         api.backToFace();
         return await api.send(prompt);
       } catch (error) {
-        if (alive) fail(error);
+        if (alive) {
+          const code =
+            error && typeof error === "object"
+              ? ((error as { code?: unknown; failure?: { code?: unknown } }).failure?.code ??
+                (error as { code?: unknown }).code)
+              : undefined;
+          if (code === "ERR_AGENT_CANCELLED") {
+            status.set("@looi:runtimeTaskStopped");
+          } else {
+            fail(error);
+          }
+        }
         return false;
       } finally {
         if (alive) workItemBusy.set(false);
@@ -4236,7 +4416,6 @@ export function createAppStore() {
       if (textTaskRunning() || !runtime || !prompt.trim()) return false;
       api.dismissWakeGuide();
       textTaskRunning.set(true);
-      shellOutput.set(undefined);
       message.set("");
       status.set("@looi:runtimeAgentIsThinking");
       let activeSendTaskId: string | undefined;
@@ -4259,7 +4438,6 @@ export function createAppStore() {
             }
           },
           {
-            onShellOutput: receiveShellOutput,
             agentOnly,
             mode: agentOnly ? "voice" : "text",
             approvalMode: taskApprovalMode(),
@@ -4274,7 +4452,18 @@ export function createAppStore() {
         }
         return true;
       } catch (error) {
-        if (alive) fail(error);
+        if (alive) {
+          const code =
+            error && typeof error === "object"
+              ? ((error as { code?: unknown; failure?: { code?: unknown } }).failure?.code ??
+                (error as { code?: unknown }).code)
+              : undefined;
+          if (code === "ERR_AGENT_CANCELLED") {
+            status.set("@looi:runtimeTaskStopped");
+          } else {
+            fail(error);
+          }
+        }
         return false;
       } finally {
         if (alive) {

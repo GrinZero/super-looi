@@ -1,4 +1,3 @@
-import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type {
   AiTurnDraft,
   Dispose,
@@ -9,7 +8,10 @@ import type {
   PluginLlmCompleteRequest,
   PluginManifest,
   PluginPermission,
+  PluginProactiveOutcome,
+  PluginProactiveProposal,
   PluginTaskContext,
+  PluginTaskTool,
   PluginVoiceTool,
   ToolCallBailResult,
   UserTurnBailResult,
@@ -33,6 +35,10 @@ export interface DualLoopAiBusBridge {
     closeToStandbyOnComplete?: boolean;
     signal?: AbortSignal;
   }) => Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>;
+  proposeAnnouncement?: (options: {
+    pluginId: string;
+    proposal: PluginProactiveProposal;
+  }) => Promise<PluginProactiveOutcome>;
   prepareBroadcast?: (pluginId: string, options?: { readonly holdAliveMs?: number }) => Promise<boolean | void>;
   releaseBroadcast?: (pluginId: string) => void;
   listenUntil?: (deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean, pluginId?: string) => Promise<void>;
@@ -85,8 +91,9 @@ interface RegisteredToolGuard {
 
 interface RegisteredContribution {
   readonly pluginId: string;
+  readonly pluginNamespaceDescription?: string;
   readonly voiceTools?: readonly PluginVoiceTool[];
-  readonly taskTools?: (context: PluginTaskContext) => readonly AgentTool<any>[];
+  readonly taskTools?: (context: PluginTaskContext) => readonly PluginTaskTool[];
   readonly skillPaths?: readonly string[];
 }
 
@@ -162,10 +169,23 @@ export class DualLoopAiBus {
     return parts.join("\n");
   }
 
-  taskContribution(context: PluginTaskContext): { tools: AgentTool<any>[]; skillPaths: string[] } {
+  taskContribution(context: PluginTaskContext): { tools: PluginTaskTool[]; skillPaths: string[] } {
     const active = [...this.contributions];
     return {
-      tools: active.flatMap((entry) => (entry.taskTools ? [...entry.taskTools(context)] : [])),
+      tools: active.flatMap((entry) =>
+        entry.taskTools
+          ? entry.taskTools(context).map((tool): PluginTaskTool => ({
+              ...tool,
+              exposure: tool.exposure ?? "deferred",
+              namespace: tool.namespace ?? {
+                name: entry.pluginId,
+                ...(entry.pluginNamespaceDescription
+                  ? { description: entry.pluginNamespaceDescription }
+                  : {}),
+              },
+            }))
+          : [],
+      ),
       skillPaths: active.flatMap((entry) => [...(entry.skillPaths ?? [])]),
     };
   }
@@ -513,8 +533,23 @@ export class DualLoopAiBus {
 
       useContribution: (contribution, scope = defaultScope): Dispose => {
         assertPermission(manifest, "ai.tools", "plugin.ai.useContribution");
+        const collectText = (field: unknown): string[] => {
+          if (typeof field === "string") return field.trim() ? [field.trim()] : [];
+          if (field && typeof field === "object") {
+            return Object.values(field)
+              .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+              .map((v) => v.trim());
+          }
+          return [];
+        };
+        const namespaceDescParts = [
+          ...new Set([...collectText(manifest.name), ...collectText(manifest.summary)]),
+        ];
         const record: RegisteredContribution = {
           pluginId: manifest.id,
+          ...(namespaceDescParts.length > 0
+            ? { pluginNamespaceDescription: namespaceDescParts.join(" — ") }
+            : {}),
           voiceTools: contribution.voiceTools,
           taskTools: contribution.taskTools,
           skillPaths: contribution.skillPaths,
@@ -575,6 +610,34 @@ export class DualLoopAiBus {
             : {}),
         });
       },
+
+      ...(this.bridge.proposeAnnouncement
+        ? {
+            proposeAnnouncement: async (proposal) => {
+              assertPermission(manifest, "ai.proactive", "plugin.ai.proposeAnnouncement");
+              if (!defaultScope.active) {
+                throw new PluginKernelError({
+                  stage: "plugin.ai.proposeAnnouncement",
+                  code: "ERR_PLUGIN_INACTIVE",
+                  pluginId: manifest.id,
+                  reason: `Plugin "${manifest.id}" is not active`,
+                });
+              }
+              if (!this.bridge.proposeAnnouncement) {
+                throw new PluginKernelError({
+                  stage: "plugin.ai.proposeAnnouncement",
+                  code: "ERR_PROACTIVE_BRIDGE_UNAVAILABLE",
+                  pluginId: manifest.id,
+                  reason: "Host proactive announcement bridge is not attached",
+                });
+              }
+              return this.bridge.proposeAnnouncement({
+                pluginId: manifest.id,
+                proposal,
+              });
+            },
+          }
+        : {}),
 
       prepareBroadcast: async (options) => {
         assertPermission(manifest, "ai.proactive", "plugin.ai.prepareBroadcast");

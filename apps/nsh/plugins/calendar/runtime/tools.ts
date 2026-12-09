@@ -274,25 +274,9 @@ export function createCalendarTools(
     return { opened: true, viewMode: viewMode ?? "today" };
   };
 
+  // Explicit opt-in: expose only the instant local Stage presentation reflex to voice;
+  // calendar queries, availability checks, and mutations stay on taskTools behind delegate_task.
   const voiceTools: PluginVoiceTool[] = [
-    {
-      name: "calendar_list_events",
-      description: "Query user's aggregated calendar events across System, Google, Feishu, CalDAV, and ICS sources.",
-      parametersJsonSchema: listEventsParams,
-      execute: async (raw) => execListEvents(validateArgs(listEventsValidator, raw, "calendar.voice.list_events") as any),
-    },
-    {
-      name: "calendar_check_availability",
-      description: "Check busy conflicts and free time slots across all enabled calendars.",
-      parametersJsonSchema: availabilityParams,
-      execute: async (raw) => execAvailability(validateArgs(availabilityValidator, raw, "calendar.voice.check_availability") as any),
-    },
-    {
-      name: "calendar_create_event",
-      description: "Create a new calendar event on the default or specified writable calendar.",
-      parametersJsonSchema: createEventParams,
-      execute: async (raw) => execCreate(validateArgs(createEventValidator, raw, "calendar.voice.create_event") as any),
-    },
     {
       name: "calendar_open_stage",
       description: "Open the full-screen Stage calendar agenda view on the device display.",

@@ -12,6 +12,23 @@ pub(super) fn ready() -> Vec<u8> {
     }
     pcm
 }
+pub(super) fn wake_soft() -> Vec<u8> {
+    // 95 ms gentle ascending A5 (880 Hz) -> E6 (1318.5 Hz) soft earcon for cold-cache wake ack
+    const HALF: usize = 1140;
+    const TOTAL: usize = HALF * 2;
+    let mut pcm = Vec::with_capacity(TOTAL * 2);
+    for n in 0..TOTAL {
+        let frequency = if n < HALF { 880.0 } else { 1318.51 };
+        let phase = (n % HALF) as f64 / HALF as f64;
+        let envelope = (std::f64::consts::PI * phase).sin().powi(2);
+        let sample = (envelope
+            * 0.13
+            * (2.0 * std::f64::consts::PI * frequency * n as f64 / 24000.0).sin()
+            * i16::MAX as f64) as i16;
+        pcm.extend_from_slice(&sample.to_le_bytes());
+    }
+    pcm
+}
 pub(super) fn dock(docked: bool, total_samples: usize) -> Vec<u8> {
     let mut pcm = Vec::with_capacity(total_samples * 2);
     if docked {

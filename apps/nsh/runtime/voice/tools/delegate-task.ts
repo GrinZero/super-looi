@@ -12,7 +12,7 @@ const DELEGATE_TASK_SCHEMA: VoiceToolSchema = {
   type: "function",
   name: "delegate_task",
   description:
-    "将即时语音工具（家居控制、底座动作、表情、定时/勿扰、后台任务控制）无法直接完成的请求委派给后台 Agent，例如飞书/邮件/日历读写、GitHub/GitLab/代码/文件、网页检索或多步深度调研。简单控灯、控底座或设闹钟请直接调用对应即时工具，不要走 delegate_task。",
+    "将当前即时语音工具无法直接处理的请求静默委派或咨询给全能后台 Agent（支持已安装的各类外部服务与插件能力、深度查询、读写外部消息/日程/邮件、代码/文件、网页检索及多步任务）。仅当前手头已有对应即时工具可直接完成的本地动作（控灯、控底座、表情、本地舞台、定时/勿扰）才直接调用，不要走 delegate_task。",
   parameters: {
     type: "object",
     properties: {

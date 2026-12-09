@@ -86,15 +86,18 @@ fn gate_worker_emits_mic_level_and_isolates_streaming_asr() {
         buf.captured(&silence_320);
     }
     for _ in 0..40 {
-        if !shared.lock().unwrap().cascaded_events.is_empty() {
+        if shared.lock().unwrap().cascaded_events.len() >= 2 {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     let silent_evs = audio.drain_cascaded_events();
-    assert_eq!(silent_evs.len(), 1);
-    assert_eq!(silent_evs[0].kind, "mic_level");
-    assert_eq!(silent_evs[0].rms, 0.0);
+    assert_eq!(silent_evs.len(), 2);
+    assert!(
+        silent_evs
+            .iter()
+            .all(|e| e.kind == "mic_level" && e.rms == 0.0)
+    );
     assert_eq!(
         fed.load(Ordering::SeqCst),
         0,

@@ -27,7 +27,6 @@ import {
   type TieredModelBindings,
   type TierResolutionRegistryLike,
 } from "../src/agent/index.js";
-import { selectToolsWithSmallModel } from "../src/agent/core/tool-selector.js";
 import { runSmallModelCompactionHook } from "../src/agent/core/tiered-runner-support.js";
 import { PostTurnScheduleObserver } from "../src/schedule/post-turn-observer.js";
 import { ScheduleEngine } from "../src/schedule/engine.js";
@@ -310,7 +309,7 @@ test("2. executeWithExplicitFallback enforces default bidirectional auto-fallbac
   );
 });
 
-test("2b. pickRecommendedModelForChannel, recommendedBindings routing, and tool-selector gating", async () => {
+test("2b. pickRecommendedModelForChannel, recommendedBindings routing, and custom credential enforcement", async () => {
   const openaiRecs = {
     main: ["gpt-5.4", "gpt-5.2", "gpt-4o"],
     subagent: ["gpt-5.4-mini", "gpt-5-mini", "gpt-5.4"],
@@ -383,59 +382,6 @@ test("2b. pickRecommendedModelForChannel, recommendedBindings routing, and tool-
     ],
   );
 
-  // Tool selector skips when small only resolves via auto-fallback (not dedicated)
-  const skippedAutoFallback = await selectToolsWithSmallModel({
-    userPrompt: "check status",
-    tools: [
-      { name: "a" },
-      { name: "b" },
-      { name: "c" },
-      { name: "d" },
-      { name: "e" },
-    ],
-    resolveSmallPlan: () =>
-      resolveTierExecutionPlan({
-        tier: "small",
-        bindings: { main: { providerId: "openai", modelId: "gpt-5.4", authType: "oauth" } },
-        registry,
-        getStoredAuthType: () => "oauth",
-      }),
-    buildModelStreamConfig: () => ({ streamFn: () => { throw new Error("should not call"); } }),
-  });
-  assert.equal(skippedAutoFallback.skippedReason, "small_tier_not_dedicated");
-
-  // Tool selector runs when small resolves via dedicated provider-recommended model
-  const ranRecommended = await selectToolsWithSmallModel({
-    userPrompt: "check status",
-    tools: [
-      { name: "a" },
-      { name: "b" },
-      { name: "c" },
-      { name: "d" },
-      { name: "e" },
-    ],
-    resolveSmallPlan: () => recommendedPlan,
-    buildModelStreamConfig: (cand) => ({
-      providerId: cand.providerId,
-      model: cand.modelId,
-      streamFn: (model) => {
-        const stream = createAssistantMessageEventStream();
-        queueMicrotask(() => {
-          const msg = makeAssistant(
-            model,
-            [{ type: "text", text: JSON.stringify({ tools: ["a", "b"] }) }],
-            { input: 10, output: 5 },
-          );
-          stream.push({ type: "done", reason: "stop", message: msg });
-          stream.end(msg);
-        });
-        return stream;
-      },
-    }),
-  });
-  assert.deepEqual(ranRecommended.selectedToolNames, ["a", "b"]);
-  assert.equal(ranRecommended.candidate?.routingSource, "provider-recommended");
-
   // validateBindingCandidate enforces CREDENTIAL_MISSING on "custom" when getStoredAuthType is supplied
   assert.throws(
     () =>
@@ -450,48 +396,9 @@ test("2b. pickRecommendedModelForChannel, recommendedBindings routing, and tool-
       err.stage === "provider_auth" &&
       err.code === "CREDENTIAL_MISSING",
   );
-
-  // When a dedicated small model throws, tool selector does NOT escalate to main via auto-fallback
-  let toolSelectionMainCalled = false;
-  const smallFailedToolSelector = await selectToolsWithSmallModel({
-    userPrompt: "check status",
-    tools: [
-      { name: "a" },
-      { name: "b" },
-      { name: "c" },
-      { name: "d" },
-      { name: "e" },
-    ],
-    resolveSmallPlan: () => recommendedPlan,
-    buildModelStreamConfig: (cand) => ({
-      providerId: cand.providerId,
-      model: cand.modelId,
-      streamFn: (model) => {
-        if (cand.routingSource === "auto-fallback") {
-          toolSelectionMainCalled = true;
-        }
-        const stream = createAssistantMessageEventStream();
-        queueMicrotask(() => {
-          const msg = makeAssistant(
-            model,
-            [{ type: "text", text: "" }],
-            undefined,
-            "error",
-            "Small model HTTP 503",
-          );
-          stream.push({ type: "error", reason: "error", error: msg });
-          stream.end(msg);
-        });
-        return stream;
-      },
-    }),
-  });
-  assert.equal(toolSelectionMainCalled, false);
-  assert.equal(smallFailedToolSelector.selectedToolNames, null);
-  assert.equal(smallFailedToolSelector.skippedReason !== undefined, true);
 });
 
-test("3. End-to-end PiAgentExecutor runs main, isolated delegate_subtask (subagent tier), and small tool-selector with per-tier usage", async () => {
+test("3. End-to-end PiAgentExecutor runs main and isolated delegate_subtask (subagent tier) without pre-turn small tool filtering", async () => {
   const root = mkdtempSync(join(tmpdir(), "looi-tiered-e2e-"));
   const parentTranscriptSecret = "PARENT_PRIVATE_CONTEXT_9981";
   const observedCalls: Array<{
@@ -618,7 +525,7 @@ test("3. End-to-end PiAgentExecutor runs main, isolated delegate_subtask (subage
     assert.ok(seedRun.answer.length > 0);
     observedCalls.length = 0;
 
-    // Second turn triggers small tool selection -> main delegates to subagent
+    // Second turn runs main directly without pre-turn small tool filtering -> main delegates to subagent
     const mainRun = await executor.run("Delegate analysis of alpha-7", {
       sessionId,
       approvalMode: "yolo",
@@ -635,20 +542,19 @@ test("3. End-to-end PiAgentExecutor runs main, isolated delegate_subtask (subage
     // No recursion: subagent MUST NOT receive delegate_subtask tool
     assert.equal(subCalls[0]!.toolNames.includes("delegate_subtask"), false);
 
-    // Check small tool selector ran
+    // Pre-turn small tool selection has been removed to preserve main-model prompt cache and avoid extra RTT
     const smallCalls = observedCalls.filter((c) => c.tier === "small");
-    assert.ok(smallCalls.length >= 1);
-    assert.equal(smallCalls[0]?.model, "MiniMax-M3.1-Flash");
+    assert.equal(smallCalls.length, 0);
 
-    // Check aggregated usage breaks down main / subagent / small accurately
+    // Check aggregated usage breaks down main / subagent accurately
     assert.ok(mainRun.modelUsage);
     assert.equal(mainRun.modelUsage.byTier.main.calls, 2);
     assert.equal(mainRun.modelUsage.byTier.main.totalTokens, 290);
     assert.equal(mainRun.modelUsage.byTier.subagent.calls, 1);
     assert.equal(mainRun.modelUsage.byTier.subagent.totalTokens, 70);
-    assert.equal(mainRun.modelUsage.byTier.small.calls, 1);
-    assert.equal(mainRun.modelUsage.byTier.small.totalTokens, 42);
-    assert.equal(mainRun.modelUsage.totalTokens, 402);
+    assert.equal(mainRun.modelUsage.byTier.small.calls, 0);
+    assert.equal(mainRun.modelUsage.byTier.small.totalTokens, 0);
+    assert.equal(mainRun.modelUsage.totalTokens, 360);
 
     // Manual override bypasses auto-tier completely
     observedCalls.length = 0;

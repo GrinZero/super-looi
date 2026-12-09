@@ -272,24 +272,63 @@ async function dispatchTriggeredTask(
         });
         span.end({ output: { taskId: result.taskId, sessionId: result.sessionId } });
 
-        if (rule.voiceNotify && !deps.isStopped() && deps.ctx.scope.active && !deps.ctx.ai!.isQuietHoursNow()) {
+        if (rule.voiceNotify && !deps.isStopped() && deps.ctx.scope.active) {
           const spokenText = `GitHub ${event.repository} ${event.objectLabel}: ${rule.name}`;
-          void deps.ctx.ai!
-            .speak({
-              spokenText,
-              contextNote: `GitHub trigger ${triggerId}`,
-              delivery: "when_idle",
-              respectQuietHours: true,
-            })
-            .catch((speakErr) => {
-              if (deps.isStopped() || !deps.ctx.scope.active) return;
-              const failure = extractPluginFailure(
-                speakErr,
-                "github.trigger.voice_notify",
-                "ERR_GITHUB_VOICE_NOTIFY",
-              );
-              deps.ctx.setLastError(failure);
-            });
+          if (deps.ctx.ai!.proposeAnnouncement) {
+            void deps.ctx.ai!
+              .proposeAnnouncement({
+                id: `github_${triggerId}`,
+                category: "task_result",
+                contract: "external_push",
+                dedupeKey: `github:${event.repository}:${event.objectLabel}:${rule.id}`,
+                threadKey: `github:${event.repository}`,
+                title: `GitHub ${event.repository} ${event.objectLabel}`,
+                rawSummary: answerPreview || spokenText,
+                spokenCandidate: spokenText,
+                contextReceipt: `[GitHub ${event.repository} ${event.objectLabel}] ${rule.name}: ${answerPreview || "completed"}`,
+                urgencyHint: "normal",
+                ...(result.taskId ? { taskId: result.taskId } : {}),
+                ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+                traceContext: span.context,
+              })
+              .then((outcome) => {
+                if (!outcome.error || deps.isStopped() || !deps.ctx.scope.active) return;
+                deps.ctx.setLastError({
+                  stage: outcome.error.stage,
+                  ...(outcome.error.code !== undefined ? { code: outcome.error.code } : {}),
+                  reason: outcome.error.reason,
+                });
+              })
+              .catch((speakErr) => {
+                if (deps.isStopped() || !deps.ctx.scope.active) return;
+                const failure = extractPluginFailure(
+                  speakErr,
+                  "github.trigger.voice_notify",
+                  "ERR_GITHUB_VOICE_NOTIFY",
+                );
+                deps.ctx.setLastError(failure);
+              });
+          } else if (!deps.ctx.ai!.isQuietHoursNow()) {
+            void deps.ctx.ai!
+              .speak({
+                spokenText,
+                contextNote: `GitHub trigger ${triggerId}`,
+                delivery: "when_idle",
+                capturePolicy: "muted_broadcast",
+                verbatim: true,
+                respectQuietHours: true,
+                closeToStandbyOnComplete: true,
+              })
+              .catch((speakErr) => {
+                if (deps.isStopped() || !deps.ctx.scope.active) return;
+                const failure = extractPluginFailure(
+                  speakErr,
+                  "github.trigger.voice_notify",
+                  "ERR_GITHUB_VOICE_NOTIFY",
+                );
+                deps.ctx.setLastError(failure);
+              });
+          }
         }
       },
     );

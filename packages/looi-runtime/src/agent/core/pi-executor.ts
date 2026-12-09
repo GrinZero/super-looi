@@ -9,6 +9,7 @@ import {
   type AgentInteractionAnswer,
   type AgentRunOptions,
   type AgentRunResult,
+  type AgentShellOutput,
   type AgentStopResult,
   type AgentTask,
 } from "../executor.js";
@@ -44,6 +45,7 @@ export interface PiExecutorConfig extends ToolApprovalConfig, PiSessionConfig {
   interactionTimeoutMs?: number;
   stopGraceMs?: number;
   commandTimeoutMs?: number;
+  onShellOutput?: (event: AgentShellOutput) => void;
   streamFn?: StreamFn;
   modelSpec?: Model<Api>;
   customTools?: AgentTool<any>[];
@@ -110,6 +112,16 @@ export class PiAgentExecutor implements AgentExecutor {
 
   listTasks(): AgentTask[] {
     return structuredClone(this.store.list());
+  }
+
+  /** Returns snapshots only for currently active runners (O(active), never clones history). */
+  listActiveTasks(): AgentTask[] {
+    const active: AgentTask[] = [];
+    for (const id of this.runners.keys()) {
+      const task = this.store.get(id);
+      if (task) active.push(task);
+    }
+    return active;
   }
 
   listTaskSummaries(): Pick<AgentTask, "id" | "prompt" | "state" | "updatedAt">[] {

@@ -462,13 +462,26 @@ test("CalendarPlugin integrates System, Google, Feishu (reused connector), CalDA
     host.stage.exitPluginStage("calendar");
     assert.equal(host.stage.activePluginId(), null);
 
-    // Invoke voice tools (including invalid timestamp rejection) & verify Quiet Hours reminder suppression
-    const voiceList = host.ai.voiceTools().find((t) => t.name === "calendar_list_events");
-    assert.ok(voiceList);
-    const voiceListRes = (await voiceList.execute({})) as { count: number };
-    assert.ok(voiceListRes.count >= 2);
+    // Calendar only opts calendar_open_stage into voice; query/mutation tools live as deferred taskTools
+    assert.deepEqual(
+      host.ai.voiceTools().filter((t) => t.name.startsWith("calendar_")).map((t) => t.name),
+      ["calendar_open_stage"],
+    );
+    const calTaskContrib = host.ai.taskContribution({
+      taskId: "t_cal_1",
+      workspaceRoot: root,
+      approvalMode: "ask",
+      commandTimeoutMs: 5000,
+    });
+    const taskList = calTaskContrib.tools.find((t) => t.name === "calendar_list_events");
+    assert.ok(taskList);
+    assert.equal(taskList.exposure, "deferred");
+    const taskListRes = (await taskList.execute("tc_cal_1", {}, new AbortController().signal)) as {
+      details: { count: number };
+    };
+    assert.ok(taskListRes.details.count >= 2);
     await assert.rejects(
-      voiceList.execute({ startIso: "not-a-valid-date" }),
+      taskList.execute("tc_cal_2", { startIso: "not-a-valid-date" }, new AbortController().signal),
       (err: unknown) => err instanceof PluginKernelError && err.code === "ERR_CALENDAR_INVALID_TIME",
     );
 

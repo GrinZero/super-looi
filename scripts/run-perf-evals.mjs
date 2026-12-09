@@ -26,7 +26,7 @@ const SUITES = [
   },
   {
     id: "intent-tools-runtime",
-    title: "User Intent -> Tool Routing & PiTaskRunner Setup",
+    title: "PiTaskRunner Zero-Pre-Filter Setup & Tool Prefix Stability",
     command: "node",
     args: ["--import", "tsx", "--test", "packages/looi-runtime/test/eval-intent-tools.test.ts"],
   },

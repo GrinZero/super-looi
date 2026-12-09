@@ -7,11 +7,7 @@ export async function handleEvent(
   normalized: NormalizedRealtimeEvent,
   event: Record<string, unknown> | Uint8Array,
 ): Promise<boolean> {
-  if (
-    this.disposed ||
-    (this.previewPcm && normalized.kind.startsWith("user_"))
-  )
-    return false;
+  if (this.disposed) return false;
   const responseId = "responseId" in normalized ? normalized.responseId ?? "" : "";
   if (
     responseId && this.cancelledResponses.has(responseId) &&
@@ -132,7 +128,7 @@ export async function handleEvent(
   if (
     this.discardOutput &&
     !(event instanceof Uint8Array) &&
-    String(event.type ?? event.event ?? "").startsWith("response.")
+    String(event.type ?? event.action ?? event.event ?? "").startsWith("response.")
   ) {
     return false;
   }
@@ -160,12 +156,16 @@ export async function handleEvent(
         } else {
           // Keep the already-running unmuted conversation stream and drain final pre-captured packets
           // without calling `setMuted(false)` (which clears native capture buffers in Rust).
-          const { bufferedFrames } = this.audioPipeline.drainPreCapture(audio, false);
+          const { frameLevels, bufferedFrames } = this.audioPipeline.drainPreCapture(audio, false);
           this.preCapturedFrames = bufferedFrames;
+          for (const rms of frameLevels) {
+            this.options.onWakeAudioObserved?.({ rms });
+          }
         }
       } else {
         audio.setCaptureMode("conversation");
         audio.setMuted(this.muted);
+        this.options.onWakeCaptureReady?.();
       }
     } catch (error) {
       const status = audio.status();

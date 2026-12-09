@@ -105,7 +105,11 @@ impl GateWorker {
                             let sig = state.gate_notify.clone();
                             state = sig.wait(state).unwrap_or_else(|e| e.into_inner());
                         }
+                        if state.cue_pending_samples == 0 {
+                            state.cue_has_speech = false;
+                        }
                         let ai = state.pending_samples > state.cue_pending_samples
+                            || (state.cue_has_speech && state.cue_pending_samples > 0)
                             || state.system_tts_speaking;
                         (
                             state.gate_epoch,
@@ -138,7 +142,7 @@ impl GateWorker {
                             let f = f64::from(s) / 32768.0;
                             mic_sum_sq += f * f;
                             mic_count += 1;
-                            if mic_count >= 640 {
+                            if mic_count >= 320 {
                                 let level = ((mic_sum_sq / mic_count as f64).sqrt() * 3.2).min(1.0);
                                 mic_sum_sq = 0.0;
                                 mic_count = 0;

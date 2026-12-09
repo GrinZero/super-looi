@@ -19,7 +19,6 @@ import type {
   PluginTraceContext,
 } from "../../../runtime/plugins/contracts.js";
 import { extractPluginFailure, PluginKernelError } from "../../../runtime/plugins/errors.js";
-import type { PluginVoiceTool } from "../../../runtime/plugins/shared-types.js";
 import type {
   FeishuConnectionState,
   FeishuConnectorService,
@@ -608,7 +607,6 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     this.ctx.ai?.useContribution(
       {
         skillPaths: [this.skillPath],
-        voiceTools: this.buildVoiceTools(),
         taskTools: () => this.buildTaskTools(),
       },
       this.ctx.scope,
@@ -677,33 +675,32 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     }
   }
 
-  private buildVoiceTools(): readonly PluginVoiceTool[] {
+  private buildTaskTools(): readonly AgentTool<any>[] {
     return [
       {
         name: "feishu_read_inbox",
-        description: "查看 App 本地最近收发的飞书消息。查询云端会话、聊天历史或下载附件时，直接调用 delegate_task，让后台 Agent 使用 lark-cli。",
-        parametersJsonSchema: inboxSchema,
-        execute: async (params) => {
-          const { chatId, pageSize = 20 } = validateVoiceToolArgs(inboxValidator, params, "feishu.voice_tool.read_inbox");
-          const messages = this.ctx.getState().recentMessages;
-          const items = chatId ? messages.filter((message) => message.chatId === chatId) : messages;
-          return { source: "inbox", items: items.slice(-pageSize), hasMore: items.length > pageSize };
-        },
+        label: "Feishu Read Inbox",
+        description:
+          "Read recent Feishu messages cached locally in the App. For cloud history or attachments, use lark-cli via bash.",
+        parameters: inboxSchema,
+        execute: async (_id, params) =>
+          this.runToolAction("feishu.tool.read_inbox", "ERR_FEISHU_READ_INBOX", async () => {
+            const { chatId, pageSize = 20 } = validateVoiceToolArgs(
+              inboxValidator,
+              params,
+              "feishu.tool.read_inbox",
+            );
+            const messages = this.ctx.getState().recentMessages;
+            const items = chatId
+              ? messages.filter((message) => message.chatId === chatId)
+              : messages;
+            return {
+              source: "inbox",
+              items: items.slice(-pageSize),
+              hasMore: items.length > pageSize,
+            };
+          }),
       },
-      {
-        name: "feishu_send_message",
-        description: "发送飞书消息或回复指定消息：支持纯文本、Markdown 卡片、自动上传本地图片(imagePath)和文件(filePath)。",
-        parametersJsonSchema: sendMessageSchema,
-        execute: (params) =>
-          this.executeSendMessage(
-            validateVoiceToolArgs(sendMessageValidator, params, "feishu.voice_tool.send_message"),
-          ),
-      },
-    ];
-  }
-
-  private buildTaskTools(): readonly AgentTool<any>[] {
-    return [
       {
         name: "feishu_send_message",
         label: "Feishu Send Message",

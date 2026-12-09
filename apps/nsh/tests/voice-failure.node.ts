@@ -135,7 +135,7 @@ for (const provider of ["openai", "moss"] as const) {
           await holdOpenAiWrite.promise;
         }
       },
-    }), false, undefined, provider === "moss" ? createMossLiveProtocol() : createOpenAiRealtimeProtocol());
+    }), false, undefined, provider === "moss" ? createMossLiveProtocol({ model: "moss-live-1.1" }) : createOpenAiRealtimeProtocol());
     const emit = async (event: unknown) => {
       read(JSON.stringify(event));
       await flush();
@@ -164,8 +164,9 @@ for (const provider of ["openai", "moss"] as const) {
 
     if (provider === "moss") {
       await emit({ action: "response.audio.started", data: { run_id: "old", turn_id: "old-turn" } });
+      assert.ok(writes.some(frame => frame.action === "response.cancel"));
       assert.ok(writes.some(frame => frame.action === "playback.stopped" && frame.run_id === "old"));
-      assert.ok(writes.some(frame => frame.action === "session.commentary.append" && frame.content === latest.spokenText));
+      assert.ok(writes.some(frame => frame.action === "response.create" && (frame.response as { speech?: string } | undefined)?.speech === latest.spokenText));
       await emit({ action: "response.audio.stop", data: { run_id: "old", turn_id: "old-turn" } });
       await emit({ action: "response.interrupted", data: { run_id: "old", turn_id: "old-turn" } });
       await emit({ action: "response.ended", data: { run_id: "old", turn_id: "old-turn", status: "aborted" } });
@@ -199,7 +200,7 @@ for (const provider of ["openai", "moss"] as const) {
   });
 }
 
-test("MOSS preview uses a real voice turn, acknowledges all PCM and waits for the provider terminal event", async (t) => {
+test("MOSS 1.1 preview sends native response.create speech, acknowledges PCM and closes cleanly", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   t.mock.method(performance, "now", () => Date.now());
   const writes: Array<string | Uint8Array> = [];
@@ -213,7 +214,7 @@ test("MOSS preview uses a real voice turn, acknowledges all PCM and waits for th
   const h = setup(t, async () => socket({
     read: () => incoming.length ? Promise.resolve(incoming.shift()!) : new Promise(resolve => { reader = resolve; }),
     write: async raw => { writes.push(raw); },
-  }), true, async () => new Uint8Array(640).fill(42));
+  }), true);
   let enqueued = 0, hold = true;
   t.mock.method(h.audio, "enqueue", (pcm: Uint8Array, rate: number) => {
     assert.equal(rate, 24000); enqueued += pcm.length;
@@ -223,8 +224,7 @@ test("MOSS preview uses a real voice turn, acknowledges all PCM and waits for th
   await h.session.open();
   emit({ action: "session_attached", data: { session_id: "preview" } });
   emit({ action: "session.updated", data: { error: "" } });
-  emit({ action: "input.speech.started" });
-  emit({ action: "input.transcript.done", data: { text: "你好，请说一句问候语。", turn: "1" } });
+  emit({ action: "response.created", data: { run_id: "r", turn_id: "t" } });
   emit({ action: "response.audio.started", data: { run_id: "r", turn_id: "t" } });
   for (let i = 1; i <= 3; i++) {
     emit({ action: "response.audio.context", data: { run_id: "r", turn_id: "t", chunk_id: String(i), duration_ms: 1000 } });
@@ -234,32 +234,15 @@ test("MOSS preview uses a real voice turn, acknowledges all PCM and waits for th
   await flush();
   for (let i = 0; i < 8; i++) { t.mock.timers.tick(20); await flush(); }
   const frames = () => writes.filter((raw): raw is string => typeof raw === "string").map(raw => JSON.parse(raw));
-  assert.ok(frames().some(frame => frame.action === "mic_state" && frame.enabled));
-  assert.ok(!frames().some(frame => frame.action === "session.commentary.append"));
-  assert.ok(writes.some(raw => raw instanceof Uint8Array && raw[0] === 42));
+  assert.ok(frames().some(frame => frame.action === "response.create" && typeof frame.response?.speech === "string"));
+  assert.ok(!frames().some(frame => frame.action === "mic_state"));
+  assert.ok(!writes.some(raw => raw instanceof Uint8Array));
   assert.equal(enqueued, 144000, "preview was truncated at two seconds");
   assert.equal(h.session.isDisposed, false);
   hold = false; t.mock.timers.tick(20); await flush();
   assert.equal(frames().filter(frame => frame.action === "playback.chunk.completed").length, 3);
   assert.equal(frames().filter(frame => frame.action === "playback.completed").length, 1);
-  assert.equal(h.session.isDisposed, false, "preview closed before response.ended");
-  emit({ action: "output.transcript.done", data: { text: "你好，试听必须完整读到最后。", run_id: "r", turn_id: "t" } });
-  emit({ action: "response.ended", data: { status: "completed", run_id: "r", turn_id: "t" } });
-  await flush();
   assert.equal(h.session.isDisposed, true);
-  assert.deepEqual(h.errors, []);
-});
-
-test("stopping before the preview input loads discards its late result", async (t) => {
-  let deliver!: (pcm: Uint8Array) => void;
-  let connections = 0;
-  const h = setup(t, async () => { connections++; return socket(); }, true,
-    () => new Promise<Uint8Array>(resolve => { deliver = resolve; }));
-  const opening = h.session.open();
-  h.session.dispose("immediate");
-  deliver(new Uint8Array(640));
-  await opening;
-  assert.equal(connections, 0);
   assert.deepEqual(h.errors, []);
 });
 

@@ -15,6 +15,7 @@ pub(super) struct AudioBuffers {
     pending_samples: usize,
     cue_pending_samples: usize,
     cue_queued_samples: usize,
+    cue_has_speech: bool,
     generation: u64,
     muted: bool,
     error: String,
@@ -59,6 +60,7 @@ impl Default for AudioBuffers {
             pending_samples: 0,
             cue_pending_samples: 0,
             cue_queued_samples: 0,
+            cue_has_speech: false,
             generation: 0,
             muted: false,
             error: String::new(),
@@ -107,7 +109,9 @@ impl AudioBuffers {
         self.wake_ring.set_record_enabled(rec);
         self.wake_ring
             .set_suppressed(self.captured_samples < self.suppress_until_sample);
-        let playback = self.pending_samples > self.cue_pending_samples || self.system_tts_speaking;
+        let playback = self.pending_samples > self.cue_pending_samples
+            || (self.cue_has_speech && self.cue_pending_samples > 0)
+            || self.system_tts_speaking;
         self.wake_ring.set_playback_active(playback);
     }
 
@@ -274,6 +278,7 @@ impl AudioBuffers {
         self.pending_samples = 0;
         self.cue_pending_samples = 0;
         self.cue_queued_samples = 0;
+        self.cue_has_speech = false;
         self.sync_wake_ring_flags();
     }
 }

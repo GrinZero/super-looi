@@ -1,7 +1,7 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { compile, int, obj, opt } from "@earendil-works/pi-schema";
 import type { LanHttpResponse, PluginContext, PluginStorage } from "../../../runtime/plugins/contracts.js";
 import { PluginKernelError } from "../../../runtime/plugins/errors.js";
-import type { PluginVoiceTool } from "../../../runtime/plugins/shared-types.js";
 import {
   DEFAULT_GITLAB_INSTANCE_URL,
   DEFAULT_GITLAB_WEBHOOK_PATH,
@@ -17,32 +17,42 @@ const recentTriggersSchema = obj({
 });
 const recentTriggersValidator = compile(recentTriggersSchema, { coerce: true });
 
-export function buildGitLabVoiceTools(
+export function buildGitLabTaskTools(
   ctx: PluginContext<GitLabPluginState>,
   triggerStore: GitLabTriggerStore,
-): readonly PluginVoiceTool[] {
+): readonly AgentTool<any>[] {
   return [
     {
       name: "gitlab_recent_triggers",
+      label: "GitLab Recent Triggers",
       description: "Query recent inbound GitLab webhook triggers, outcomes, and errors.",
-      parametersJsonSchema: recentTriggersSchema,
-      execute: async (params) => {
+      parameters: recentTriggersSchema,
+      execute: async (_callId, params) => {
         const parsed = recentTriggersValidator.parse(params ?? {});
         if (!parsed.ok) {
           const detail = parsed.errors.map((e) => `${e.path || "<root>"}: ${e.message}`).join("; ");
-          throw new PluginKernelError({
-            stage: "gitlab.voice_tool.recent_triggers",
+          const failure = {
+            stage: "gitlab.task_tool.recent_triggers",
             code: "ERR_GITLAB_INVALID_ARGUMENT",
             pluginId: GITLAB_PLUGIN_ID,
             reason: `Invalid arguments: ${detail}`,
-          });
+          };
+          return {
+            content: [{ type: "text" as const, text: JSON.stringify({ failure }) }],
+            details: { failure },
+            isError: true,
+          };
         }
         const st = ctx.getState();
-        return {
+        const payload = {
           webhookUrl: st.activeWebhookUrl,
           cliStatus: st.cliStatus,
           installedSkills: st.installedSkills,
           items: triggerStore.listLogs(parsed.value.limit ?? 15),
+        };
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(payload) }],
+          details: payload,
         };
       },
     },

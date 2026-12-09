@@ -151,7 +151,14 @@ export class TtsBackend {
   private cachedTarget?: CachedTtsTargetEntry;
 
   constructor(private readonly options: TtsBackendOptions) {
-    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.fetchImpl =
+      options.fetch ??
+      ((...args: Parameters<typeof globalThis.fetch>) => {
+        if (typeof globalThis.fetch !== "function") {
+          return Promise.reject(new Error("Global fetch is unavailable in this runtime"));
+        }
+        return globalThis.fetch(...args);
+      });
   }
 
   private redact(text: string, secret = ""): string {

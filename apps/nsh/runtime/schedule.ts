@@ -16,6 +16,7 @@ import {
   type CreateScheduleRuleInput,
   type NativePermissionStatusResult,
   type NativeScheduleEvent,
+  type NativeScheduleNotification,
   type NativeSchedulePort,
   type QuietHoursWindow,
   type ScheduleActivityEvent,
@@ -54,6 +55,8 @@ export type ScheduleActivityNotification = ScheduleActivityEvent & {
   foregroundActive?: boolean;
   notificationPosted?: boolean;
   notificationError?: ScheduleFailure;
+  spokenSummary?: string;
+  followUpExpected?: boolean;
 };
 
 export type ScheduleInteractionEvent =
@@ -428,6 +431,13 @@ export class ScheduleRuntime {
     return this.engine.isQuietHoursNow();
   }
 
+  /** Posts a native OS local notification through the attached schedule port when backgrounded. */
+  async postNativeNotification(notification: NativeScheduleNotification): Promise<boolean> {
+    if (this.isClosed() || !this.attachedPort) return false;
+    await this.attachedPort.postNotification(notification);
+    return true;
+  }
+
   handlePersistedTask(task: AgentTask): void {
     if (task.lane !== "schedule") return;
     const prev = this.activeInteractions.get(task.id);
@@ -611,6 +621,10 @@ export class ScheduleRuntime {
         foregroundActive: context.foregroundActive,
         notificationPosted,
         ...(notificationError ? { notificationError } : {}),
+        ...(context.spokenSummary ? { spokenSummary: context.spokenSummary } : {}),
+        ...(typeof context.followUpExpected === "boolean"
+          ? { followUpExpected: context.followUpExpected }
+          : {}),
       };
       for (const listener of this.activityListeners) {
         try {

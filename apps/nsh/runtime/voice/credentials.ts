@@ -1,6 +1,7 @@
 import type { Vault } from "../vault.js";
 import { MOSS_DEFAULT_VOICE_ID } from "../../voice-defaults.js";
 import { readModelVaultApiKey } from "../openai-setup.js";
+import { normalizeWakeAckMode, type WakeAckMode } from "./wake-ack/catalog.js";
 
 export type CascadedAsrMode = "local" | "cloud";
 export type CascadedTtsSource = "auto" | "mimo" | "minimax" | "openai" | "custom" | "system";
@@ -165,6 +166,7 @@ export class VoiceCredentialStore {
   private selectedProvider = "";
   private wake = true;
   private wakeAutoTurn = true;
+  private wakeAck: WakeAckMode = "voice";
   private cascadedState: CascadedVoiceConfig = defaultCascadedConfig();
   private cascadedPersisted = false;
   readonly corruptOnLoad: boolean;
@@ -199,6 +201,7 @@ export class VoiceCredentialStore {
         }
         this.wake = config.wakeEnabled !== false;
         this.wakeAutoTurn = config.wakeAutoTurnEnabled !== false;
+        this.wakeAck = normalizeWakeAckMode(config.wakeAckMode);
       }
     } catch {
       corrupt = true;
@@ -212,6 +215,10 @@ export class VoiceCredentialStore {
 
   get wakeAutoTurnEnabled(): boolean {
     return this.wakeAutoTurn;
+  }
+
+  get wakeAckMode(): WakeAckMode {
+    return this.wakeAck;
   }
 
   get selectedProviderId(): string {
@@ -400,6 +407,11 @@ export class VoiceCredentialStore {
     this.save();
   }
 
+  setWakeAckMode(mode: WakeAckMode): void {
+    this.wakeAck = normalizeWakeAckMode(mode);
+    this.save();
+  }
+
   private resolveModelVaultKey(providerId: string): string {
     return readModelVaultApiKey(this.vault, providerId);
   }
@@ -439,6 +451,7 @@ export class VoiceCredentialStore {
           apiKeys: this.apiKeys,
           wakeEnabled: this.wake,
           wakeAutoTurnEnabled: this.wakeAutoTurn,
+          wakeAckMode: this.wakeAck,
           ...(this.selectedVoiceId ? { voiceId: this.selectedVoiceId } : {}),
           ...(Object.keys(this.voiceIds).length > 0 ? { voiceIds: this.voiceIds } : {}),
           ...(this.selectedProvider ? { providerId: this.selectedProvider } : {}),

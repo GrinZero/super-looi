@@ -2,7 +2,6 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { compile, int, obj, opt } from "@earendil-works/pi-schema";
 import type { LanHttpResponse, PluginContext, PluginStorage } from "../../../runtime/plugins/contracts.js";
 import { PluginKernelError } from "../../../runtime/plugins/errors.js";
-import type { PluginVoiceTool } from "../../../runtime/plugins/shared-types.js";
 import {
   DEFAULT_GITHUB_INSTANCE_URL,
   DEFAULT_GITHUB_WEBHOOK_PATH,
@@ -19,38 +18,6 @@ const recentTriggersSchema = obj({
   limit: opt(int({ minimum: 1, maximum: 40, description: "Number of recent GitHub trigger logs to return" })),
 });
 const recentTriggersValidator = compile(recentTriggersSchema, { coerce: true });
-
-export function buildGitHubVoiceTools(
-  ctx: PluginContext<GitHubPluginState>,
-  triggerStore: GitHubTriggerStore,
-): readonly PluginVoiceTool[] {
-  return [
-    {
-      name: "github_recent_triggers",
-      description: "Query recent inbound GitHub webhook triggers, outcomes, and errors.",
-      parametersJsonSchema: recentTriggersSchema,
-      execute: async (params) => {
-        const parsed = recentTriggersValidator.parse(params ?? {});
-        if (!parsed.ok) {
-          const detail = parsed.errors.map((e) => `${e.path || "<root>"}: ${e.message}`).join("; ");
-          throw new PluginKernelError({
-            stage: "github.voice_tool.recent_triggers",
-            code: "ERR_GITHUB_INVALID_ARGUMENT",
-            pluginId: GITHUB_PLUGIN_ID,
-            reason: `Invalid arguments: ${detail}`,
-          });
-        }
-        const st = ctx.getState();
-        return {
-          webhookUrl: st.activeWebhookUrl,
-          cliStatus: st.cliStatus,
-          installedSkills: st.installedSkills,
-          items: triggerStore.listLogs(parsed.value.limit ?? 15),
-        };
-      },
-    },
-  ];
-}
 
 export function formatGitHubContextSlice(
   state: GitHubPluginState,

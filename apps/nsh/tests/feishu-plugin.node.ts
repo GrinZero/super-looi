@@ -1242,15 +1242,23 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
     commandTimeoutMs: 5000,
   });
   const sendTool = contrib.tools.find((tool) => tool.name === "feishu_send_message")!;
-  assert.deepEqual(contrib.tools.filter((tool) => tool.name.startsWith("feishu_")).map((tool) => tool.name), ["feishu_send_message"]);
+  const feishuTaskTools = contrib.tools.filter((tool) => tool.name.startsWith("feishu_"));
+  assert.deepEqual(
+    feishuTaskTools.map((tool) => tool.name).sort(),
+    ["feishu_read_inbox", "feishu_send_message"],
+  );
+  assert.ok(feishuTaskTools.every((tool) => tool.exposure === "deferred"));
   assert.ok(contrib.skillPaths.some((p) => fs.existsSync(p)));
-  const voiceTools = host.ai.voiceTools().filter((v) => v.name.startsWith("feishu_"));
-  assert.deepEqual(voiceTools.map((tool) => tool.name).sort(), ["feishu_read_inbox", "feishu_send_message"]);
-  for (const vt of voiceTools) {
-    const props = (vt.parametersJsonSchema as { properties?: Record<string, { type?: string }> }).properties ?? {};
+  assert.deepEqual(
+    host.ai.voiceTools().filter((v) => v.name.startsWith("feishu_")),
+    [],
+    "Feishu plugin must not crowd voice channel tools; delegate_task routes to taskTools",
+  );
+  for (const tt of feishuTaskTools) {
+    const props = (tt.parameters as { properties?: Record<string, { type?: string }> }).properties ?? {};
     for (const [key, propSchema] of Object.entries(props)) {
       if (Array.isArray((propSchema as any).enum)) {
-        assert.equal(propSchema.type, "string", `${vt.name}.${key} enum must declare type="string"`);
+        assert.equal(propSchema.type, "string", `${tt.name}.${key} enum must declare type="string"`);
       }
     }
   }
@@ -1264,16 +1272,14 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   assert.equal(sendRes.isError, false);
   assert.ok(sentOutbound.some((s) => s.body.msg_type === "image"));
 
-  const inboxTool = voiceTools.find((tool) => tool.name === "feishu_read_inbox")!;
-  const inboxRes: any = await inboxTool.execute({ chatId: "oc_team" }, {
-    sessionId: "s", signal: new AbortController().signal,
-  });
+  const inboxTool = feishuTaskTools.find((tool) => tool.name === "feishu_read_inbox")!;
+  const inboxOut: any = await inboxTool.execute("call_inbox_1", { chatId: "oc_team" }, new AbortController().signal);
+  const inboxRes = inboxOut.details;
   assert.ok(inboxRes.items.every((item: { chatId: string }) => item.chatId === "oc_team"));
   assert.equal(inboxRes.source, "inbox");
   assert.ok(inboxRes.items.length >= 2);
-  const latest: any = await inboxTool.execute({ chatId: "oc_team", pageSize: 1 }, {
-    sessionId: "s", signal: new AbortController().signal,
-  });
+  const latestOut: any = await inboxTool.execute("call_inbox_2", { chatId: "oc_team", pageSize: 1 }, new AbortController().signal);
+  const latest = latestOut.details;
   assert.deepEqual(latest.items, inboxRes.items.slice(-1));
   assert.equal(latest.hasMore, true);
 

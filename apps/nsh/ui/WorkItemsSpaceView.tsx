@@ -17,6 +17,12 @@ import { WorkItemEditorDialog } from "./WorkItemDialogs";
 /** Top segmented bar shared by the Tasks workspace (Checklist vs Sessions). */
 export function TasksContextBar(props: { store: ReturnType<typeof createAppStore> }) {
   const counts = computed(() => computeWorkItemCounts(props.store.workItems()));
+  const runningSessions = computed(() => props.store.activeTasks().length);
+  const sessionsWaitingUser = computed(() =>
+    props.store.activeTasks().some(
+      (item) => item.state === "awaiting_approval" || item.state === "awaiting_input",
+    ),
+  );
   const tabs = () => [
     {
       value: "checklist" as const,
@@ -28,8 +34,13 @@ export function TasksContextBar(props: { store: ReturnType<typeof createAppStore
     },
     {
       value: "sessions" as const,
-      label: t("taskSessionsTab"),
+      label:
+        runningSessions() > 0
+          ? `${t("taskSessionsTab")} (${runningSessions()})`
+          : t("taskSessionsTab"),
       testID: "tasks-tab-sessions",
+      showDot: runningSessions() > 0,
+      ready: !sessionsWaitingUser(),
     },
   ];
 

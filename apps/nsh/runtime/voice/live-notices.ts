@@ -153,6 +153,7 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
       spokenText: notice.spokenText,
       instructions: notice.contextNote ? this.renderInstructions() : undefined,
       verbatim: notice.verbatim,
+      interrupt: notice.delivery === "interrupt",
     });
     if (frames.length === 0) {
       this.resolveSpokenNotice(notice, {
@@ -231,6 +232,7 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
         if (
           frameType === "speech_text_buffer.commit" ||
           frameType === "conversation.item.create" ||
+          frameAction === "response.create" ||
           frameAction === "session.commentary.append"
         ) {
           speechTriggered = true;

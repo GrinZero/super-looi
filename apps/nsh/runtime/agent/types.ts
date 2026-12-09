@@ -100,6 +100,41 @@ export interface AgentTaskToolContext {
   isForegroundTask: boolean;
   traceContext?: TraceContext;
   getToolTraceContext?: (toolCallId: string) => TraceContext | undefined;
+  onShellOutput?: (event: {
+    callId: string;
+    command: string;
+    stream: "stdout" | "stderr" | "status";
+    chunk: string;
+  }) => void;
+}
+
+export interface ActiveTaskSummary {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly lane: "foreground" | "plugin" | "schedule";
+  readonly state:
+    | "queued"
+    | "running"
+    | "awaiting_approval"
+    | "awaiting_input"
+    | "cancelling";
+  readonly prompt: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly stepCount: number;
+  readonly latestStep?: {
+    readonly step: number;
+    readonly phase:
+      | "thinking"
+      | "tool_start"
+      | "tool_end"
+      | "awaiting_approval"
+      | "awaiting_input"
+      | "done"
+      | "error";
+    readonly toolName?: string;
+    readonly summary: string;
+  };
 }
 
 export interface AgentRunInputOptions {

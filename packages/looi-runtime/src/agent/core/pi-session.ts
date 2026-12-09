@@ -43,6 +43,12 @@ export interface PiSessionConfig extends ModelStreamConfig {
     scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
     traceContext?: TraceContext;
     getToolTraceContext?: (toolCallId: string) => TraceContext | undefined;
+    onShellOutput?: (event: {
+      callId: string;
+      command: string;
+      stream: "stdout" | "stderr" | "status";
+      chunk: string;
+    }) => void;
   }) => { tools: AgentTool<any>[]; skillPaths?: readonly string[]; guestClis?: readonly string[] };
   customPrompt?: string;
   onShellExit?: (command: string, exitCode: number | null, stderr: string) => void;
@@ -129,6 +135,60 @@ export function configuredTaskTools(workspace: string): ToolDetails[] {
   return tools;
 }
 
+const sessionsWithExplicitToolPolicy = new WeakSet<object>();
+
+function isDefaultActiveCustomTool(tool: {
+  exposure?: string;
+  defaultActive?: boolean;
+}): boolean {
+  if (tool.defaultActive === false) return false;
+  if (
+    tool.exposure === "deferred" ||
+    tool.exposure === "codemode" ||
+    tool.exposure === "hidden"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Monotonically appends any missing baseline or newly enabled direct plugin tools without removing
+ * currently active tools (preserving tool prefix order for prompt caching and loaded deferred tools).
+ * Skips deferred/codemode/hidden tools (discovered via `tool_search`) and respects explicit
+ * `defaultTools` or `codemode.mode === "only"` from either in-memory or disk settings.
+ */
+export function ensureBaselineActiveTools(
+  session: {
+    getAllTools: () => Array<{ name: string; exposure?: string }>;
+    getActiveToolNames: () => string[];
+    setActiveToolsByName: (names: string[]) => void;
+  },
+  customTools: readonly { name: string; exposure?: string; defaultActive?: boolean }[],
+): void {
+  if (sessionsWithExplicitToolPolicy.has(session)) return;
+  const allToolsByName = new Map(session.getAllTools().map((t) => [t.name, t]));
+  const currentActive = session.getActiveToolNames();
+  const currentActiveSet = new Set(currentActive);
+  const directCustomToolNames = customTools
+    .filter((t) => {
+      const registered = allToolsByName.get(t.name);
+      return Boolean(registered) && isDefaultActiveCustomTool({
+        exposure: registered?.exposure ?? t.exposure,
+        defaultActive: t.defaultActive,
+      });
+    })
+    .map((t) => t.name);
+  const baselineTools = [
+    ...DEFAULT_ACTIVE_TOOLS.filter((name) => allToolsByName.has(name)),
+    ...directCustomToolNames,
+  ];
+  const missingBaseline = baselineTools.filter((name) => !currentActiveSet.has(name));
+  if (missingBaseline.length > 0) {
+    session.setActiveToolsByName([...currentActive, ...new Set(missingBaseline)]);
+  }
+}
+
 /** Bind the official SDK to App-owned credentials, resources, and model observations. */
 export async function createPiSession(input: {
   config: PiSessionConfig;
@@ -138,6 +198,8 @@ export async function createPiSession(input: {
   extension: ExtensionFactory;
   tools: AgentTool<any>[];
   isolatedToolSet?: boolean;
+  /** Optional strict allowlist of tool names (built-in, extension, and custom tools). */
+  allowedTools?: readonly string[];
   scheduleExecutionPolicy?: AgentScheduleExecutionPolicy;
   tracer?: LangfuseTracer;
   getTraceContext: () => TraceContext | undefined;
@@ -183,15 +245,24 @@ export async function createPiSession(input: {
     onCallRecorded: config.onCallRecorded,
   });
 
+  const hasAllowedTools = !isCheckOnly && !isolated && input.allowedTools !== undefined;
+  const allowedToolSet = hasAllowedTools ? new Set(input.allowedTools) : undefined;
   const extensionFactories = isCheckOnly || isolated
     ? [...(config.resources?.extensionFactories ?? []), input.extension]
-    : [
-        createCodemodeExtension(),
-        createToolSearchExtension(),
-        createMcpExtension({ logPath: path.join(agentDir, "mcp.log") }),
-        ...(config.resources?.extensionFactories ?? []),
-        input.extension,
-      ];
+    : hasAllowedTools
+      ? [
+          ...(allowedToolSet!.has("codemode") ? [createCodemodeExtension()] : []),
+          ...(allowedToolSet!.has("tool_search") ? [createToolSearchExtension()] : []),
+          ...(config.resources?.extensionFactories ?? []),
+          input.extension,
+        ]
+      : [
+          createCodemodeExtension(),
+          createToolSearchExtension(),
+          createMcpExtension({ logPath: path.join(agentDir, "mcp.log") }),
+          ...(config.resources?.extensionFactories ?? []),
+          input.extension,
+        ];
 
   const resources = new DefaultResourceLoader({
     ...config.resources,
@@ -217,10 +288,17 @@ export async function createPiSession(input: {
   if (settingsErrors.length) {
     throw new Error(`Pi settings load failed: ${settingsErrors.map(item => `${item.scope} ${item.path ?? ""}: ${item.error.message}`).join("; ")}`);
   }
+  const hasExplicitToolPolicy =
+    settingsManager.getDefaultTools() !== undefined ||
+    (config.settings?.codemode?.mode ??
+      settingsManager.getProjectSettings().codemode?.mode ??
+      settingsManager.getGlobalSettings().codemode?.mode) === "only";
   if (isCheckOnly) {
     settingsManager.applyOverrides({ defaultTools: ["read", "ls", "find", "grep"] });
   } else if (isolated) {
     settingsManager.applyOverrides({ defaultTools: [] });
+  } else if (hasAllowedTools) {
+    settingsManager.applyOverrides({ defaultTools: [...input.allowedTools!] });
   } else if (settingsManager.getDefaultTools() === undefined) {
     settingsManager.applyOverrides({ defaultTools: [...DEFAULT_ACTIVE_TOOLS] });
   }
@@ -246,6 +324,11 @@ export async function createPiSession(input: {
     }
   } else if (isolated) {
     sessionToolOptions = { noTools: "builtin" as const };
+  } else if (hasAllowedTools) {
+    sessionToolOptions =
+      input.allowedTools!.length === 0
+        ? { noTools: "all" as const }
+        : { tools: [...input.allowedTools!] };
   }
 
   const { session } = await createAgentSession({
@@ -259,6 +342,9 @@ export async function createPiSession(input: {
     customTools: input.tools,
     ...sessionToolOptions,
   });
+  if (hasExplicitToolPolicy) {
+    sessionsWithExplicitToolPolicy.add(session);
+  }
   // The App owns one native interaction surface and serial device command receipts.
   session.agent.toolExecution = "sequential";
   return session;

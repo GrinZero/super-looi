@@ -34,7 +34,7 @@ const params = obj({
     arr(
       str({
         description:
-          "Optional subset of tool names the subagent is permitted to call.",
+          "Optional explicit allowlist of tool names (built-in, deferred plugin tools, or host tools) for the subagent. Omit to use the default exploration & coding toolset (read, ls, find, grep, bash, write, edit, sessions, tool_search, codemode).",
       }),
     ),
   ),
@@ -47,7 +47,7 @@ export function createDelegateSubtaskTool(
     name: DELEGATE_SUBTASK_TOOL,
     label: "Delegate Subtask",
     description:
-      "Delegate an isolated subtask (lookup, material summarization, focused local analysis) to the subagent tier in an independent context window.",
+      "Delegate an isolated subtask (file/code inspection, material summarization, focused local analysis, or plugin lookup) to the subagent tier in an independent context window. Subagents inherit workspace tools and deferred plugin discovery via tool_search, respect parent approval rules, and cannot recursively delegate or prompt the user directly.",
     parameters: params,
     async execute(_toolCallId, rawParams, signal) {
       const input = rawParams as {
@@ -91,7 +91,16 @@ export function createDelegateSubtaskTool(
             ? input.allowedTools
                 .filter((name): name is string => typeof name === "string")
                 .map((name) => name.trim())
-                .filter((name) => name.length > 0 && name !== DELEGATE_SUBTASK_TOOL)
+                .filter(
+                  (name) =>
+                    name.length > 0 &&
+                    !name.startsWith("+") &&
+                    !name.startsWith("-") &&
+                    /^[A-Za-z0-9_.:-]+$/.test(name) &&
+                    name !== DELEGATE_SUBTASK_TOOL &&
+                    name !== "ask_user_question" &&
+                    name !== "powershell",
+                )
             : undefined,
           signal,
         });

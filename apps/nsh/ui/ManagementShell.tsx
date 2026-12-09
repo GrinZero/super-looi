@@ -157,8 +157,15 @@ export function ManagementShell(props: {
   });
   const scheduleHasWarning = computed(() => scheduleNavStatus() === "warning");
   const scheduleIsActive = computed(() => scheduleNavStatus() === "active");
+  const activeAgentTasks = computed(() => props.store.activeTasks());
+  const runningAgentTaskCount = computed(() => activeAgentTasks().length);
   const tasksNavStatus = computed(() => {
-    let hasActive = false;
+    for (const item of activeAgentTasks()) {
+      if (item.state === "awaiting_approval" || item.state === "awaiting_input") {
+        return "needs_user" as const;
+      }
+    }
+    let hasActive = runningAgentTaskCount() > 0;
     for (const item of props.store.workItems()) {
       if (item.state === "needs_user") return "needs_user" as const;
       if (item.state === "in_progress" || item.state === "waiting_cloud") {
@@ -195,6 +202,9 @@ export function ManagementShell(props: {
     const navAccessibilityLabel = () => {
       if (space === "tasks") {
         if (tasksNeedsUser()) return `${label()} · ${t("workItemStateNeedsUser")}`;
+        if (runningAgentTaskCount() > 0) {
+          return `${label()} · ${t("taskNavRunningA11y", { count: runningAgentTaskCount() })}`;
+        }
         if (tasksIsActive()) return `${label()} · ${t("workItemFilterActive")}`;
       } else if (space === "plugins") {
         const updates = pluginUpdateCount();
@@ -257,7 +267,17 @@ export function ManagementShell(props: {
               <If when={tasksNeedsUser()}>
                 <View testID="nav-tasks-warning-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning" />
               </If>
-              <If when={tasksIsActive()}>
+              <If when={!tasksNeedsUser() && runningAgentTaskCount() > 0}>
+                <View
+                  testID="nav-tasks-running-badge"
+                  class="absolute -top-1.5 right-0 min-w-4 h-4 px-1 rounded-full bg-verified items-center justify-center"
+                >
+                  <Text class="text-primary-foreground text-xs font-bold tabular-nums">
+                    {String(runningAgentTaskCount())}
+                  </Text>
+                </View>
+              </If>
+              <If when={!tasksNeedsUser() && runningAgentTaskCount() === 0 && tasksIsActive()}>
                 <View testID="nav-tasks-active-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
               </If>
             </>
@@ -544,7 +564,12 @@ export function ManagementShell(props: {
             <WorkItemsSpaceView store={props.store} rightInset={rightInset} />
           </RetainedPage>
           <RetainedPage active={props.store.tasksSubView() === "sessions"}>
-            <TasksSpaceView store={props.store} onRevealBar={() => taskBarOffset.set(0)} onScrollDelta={scrollTaskBar} />
+            <TasksSpaceView
+              active={activeSpace() === "tasks" && props.store.tasksSubView() === "sessions"}
+              store={props.store}
+              onRevealBar={() => taskBarOffset.set(0)}
+              onScrollDelta={scrollTaskBar}
+            />
           </RetainedPage>
         </View>
       </RetainedPage>

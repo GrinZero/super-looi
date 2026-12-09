@@ -25,3 +25,4 @@ export {
   type ScheduleExecutionContext,
 } from "./schedule-tools.js";
 export { createWorkItemTools, type WorkItemToolsHost } from "./work-item-tools.js";
+export { createProactiveTools, type ProactiveToolsHost } from "./proactive-tools.js";

@@ -323,6 +323,16 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     } catch (error) {
       if (record.cancelPromise) await record.cancelPromise;
       if (this.isCancelled(record)) return;
+      const errCode =
+        error && typeof error === "object"
+          ? ((error as { code?: unknown; failure?: { code?: unknown } }).failure?.code ??
+            (error as { code?: unknown }).code)
+          : undefined;
+      if (errCode === "ERR_AGENT_CANCELLED") {
+        record.state = "cancelled";
+        record.latestSummary = "cancelled";
+        return;
+      }
       const message = formatTaskFailureReason(error);
       record.state = "failed";
       record.error = message;

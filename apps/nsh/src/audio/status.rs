@@ -1,4 +1,59 @@
 impl VoiceAudio {
+    pub(super) fn enqueue_with_flags(
+        &mut self,
+        pcm: Vec<u8>,
+        sample_rate: u32,
+        is_cue: bool,
+        has_speech: bool,
+    ) -> Result<(), String> {
+        self.refresh_native();
+        if self.native.is_none() {
+            let state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            return Err(if state.error.is_empty() {
+                "Voice audio is not running".into()
+            } else {
+                state.error.clone()
+            });
+        }
+        if sample_rate != pcm::PLAYBACK_RATE
+            || pcm.len() % 2 != 0
+            || pcm.len() > pcm::MAX_PLAYBACK_SAMPLES * 2
+        {
+            return Err("Expected bounded 24000 Hz mono PCM16LE".into());
+        }
+        let sample_count = pcm.len() / 2;
+        {
+            let mut buffers = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            if !buffers.error.is_empty() {
+                return Err(buffers.error.clone());
+            }
+            if buffers.pending_samples + sample_count > pcm::MAX_PLAYBACK_SAMPLES {
+                return Err("Voice playback queue is full".into());
+            }
+            buffers.playback.extend(
+                pcm.chunks_exact(2)
+                    .map(|s| i16::from_le_bytes([s[0], s[1]])),
+            );
+            buffers.pending_samples += sample_count;
+            if is_cue {
+                buffers.cue_pending_samples += sample_count;
+                buffers.cue_queued_samples += sample_count;
+                if has_speech && sample_count > 0 {
+                    buffers.cue_has_speech = true;
+                }
+            }
+            buffers.sync_wake_ring_flags();
+        }
+        let result = self.native.as_mut().unwrap().flush();
+        if let Err(error) = &result {
+            if let Ok(mut state) = self.shared.lock() {
+                state.error = error.clone();
+            }
+            self.refresh_native();
+        }
+        result
+    }
+
     pub(super) fn build_status(&mut self) -> VoiceAudioStatus {
         self.refresh_native();
         let telemetry = self

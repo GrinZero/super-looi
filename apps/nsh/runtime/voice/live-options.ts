@@ -19,6 +19,8 @@ export interface LiveVoiceSessionOptions {
   setExpression?: VoiceToolHost["setExpression"];
   expressionResolver?: VoiceToolHost["expressionResolver"];
   onUserSpeechStarted?: (info: { readonly interruptedSpeaking: boolean }) => void;
+  onWakeAudioObserved?: (signal: { readonly rms?: number; readonly speechDetected?: boolean }) => void;
+  onWakeCaptureReady?: () => void;
   readonly idleSleepMs?: number;
   pluginVoiceTools?: readonly PluginVoiceTool[];
   evaluateVoiceToolCall?: (call: {
@@ -44,6 +46,7 @@ export interface LiveVoiceSessionOptions {
     url: string,
     options: { headers: Record<string, string> },
   ) => Promise<VoiceSocket>;
+  fetch?: typeof globalThis.fetch;
   takePrewarmedSocket?: (
     url: string,
     headers: Record<string, string>,

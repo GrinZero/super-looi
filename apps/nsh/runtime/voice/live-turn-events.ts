@@ -39,6 +39,7 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
     normalized.kind === "user_speech_started" ||
     normalized.kind === "user_transcription_started"
   ) {
+    this.options.onWakeAudioObserved?.({ speechDetected: true });
     const audiblePlayback =
       this.phase === "speaking" ||
       this.audioPipeline.hasPendingOutputFrames ||
@@ -187,11 +188,6 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       this.resumeWaiting();
     }
   } else if (normalized.kind === "response_done") {
-    if (this.previewPlaybackReported) {
-      await this.writeQueue;
-      if (!this.disposed) this.options.onSessionComplete();
-      return false;
-    }
     const wasToolCallTurn = Boolean(
       responseId && this.toolCallResponseIds.delete(responseId),
     );

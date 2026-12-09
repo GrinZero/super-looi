@@ -8,6 +8,15 @@ import {
 } from "./credentials.js";
 import { LiveVoiceSession } from "./live-session.js";
 import { CascadedVoiceSession } from "./cascaded/session.js";
+import { TtsBackend } from "./cascaded/tts.js";
+import {
+  WakeAckController,
+  normalizeWakeAckMode,
+  wakeAckCredentialFingerprint,
+  type WakeAckMode,
+  type WakeAckProfile,
+  type WakeAckVoiceKey,
+} from "./wake-ack/index.js";
 import {
   CascadedModelError,
   CascadedModelManager,
@@ -27,6 +36,14 @@ import {
   createVoiceProtocol,
   type RealtimeProtocolAdapter,
 } from "./protocol.js";
+import type {
+  ProactiveSpeakOutcome,
+  ProactiveSpeakRequest,
+} from "@super-looi/runtime/proactive";
+import {
+  playStandbyDirectTts,
+  resolveStandbyTtsRoute,
+} from "./standby-broadcast.js";
 import type {
   VoiceAudioPort,
   VoiceProactiveNotice,
@@ -52,6 +69,7 @@ const PERMISSION_POLL_MS = 250;
 const MODEL_PROGRESS_THROTTLE_MS = 100;
 const INTERRUPTED_BADGE_HOLD_MS = 3_000;
 const DEFAULT_BROADCAST_HOLD_MS = 20_000;
+const DEFAULT_PROACTIVE_FOLLOW_UP_MS = 8_000;
 const BROADCAST_CONNECT_DEADLINE_MS = 8_000;
 const DEFAULT_CASCADED_STAGE: CascadedStageState = {
   activity: "idle",
@@ -66,6 +84,8 @@ const DEFAULT_CASCADED_STAGE: CascadedStageState = {
  */
 export class VoiceRuntime {
   private readonly credentials: VoiceCredentialStore;
+  private readonly wakeAck: WakeAckController;
+  private readonly wakeAckTts: TtsBackend;
   private providerId: string;
   private protocol?: RealtimeProtocolAdapter;
   private state: VoiceState;
@@ -79,6 +99,9 @@ export class VoiceRuntime {
   private standbyTimer?: ReturnType<typeof setTimeout>;
   private cueStopTimer?: ReturnType<typeof setTimeout>;
   private broadcastHoldTimer?: ReturnType<typeof setTimeout>;
+  private standbyTtsAbort?: AbortController;
+  private proactiveFollowUpTimer?: ReturnType<typeof setTimeout>;
+  private proactiveFollowUpSession?: VoiceSession;
   private standbyGeneration = 0;
   private standbyPreparing?: number;
   private suppressAutoStandbyPrompt = false;
@@ -99,8 +122,6 @@ export class VoiceRuntime {
   private interruptedClearTimer?: ReturnType<typeof setTimeout>;
   private prewarmActive = false;
   private localAsrPrewarmPaused = false;
-  private cachedPreviewInput?: Uint8Array;
-  private previewInputLoad?: Promise<Uint8Array>;
   private wakeDoaTimer?: ReturnType<typeof setTimeout>;
   private closed = false;
 
@@ -129,6 +150,19 @@ export class VoiceRuntime {
     });
     this.pluginContextNote = (options.initialPluginContext?.() ?? "").trim();
     this.credentials = new VoiceCredentialStore(options.vault);
+    this.wakeAck = new WakeAckController({
+      audio: options.audio,
+      cacheDir: options.wakeAckCacheDir?.trim() || undefined,
+      observeWindowMs: options.wakeAckObserveWindowMs,
+    });
+    this.wakeAckTts = new TtsBackend({
+      audio: options.audio,
+      vault: options.vault,
+      credentials: this.credentials,
+      config: () => this.credentials.cascadedConfig,
+      fetch: options.fetch,
+      redactSecrets: options.redactSecrets,
+    });
     if (options.cascadedModelsDir?.trim()) {
       this.modelManager = new CascadedModelManager({
         baseDir: options.cascadedModelsDir.trim(),
@@ -158,6 +192,7 @@ export class VoiceRuntime {
       muted: false,
       wakeEnabled: this.credentials.wakeEnabled,
       wakeAutoTurnEnabled: this.credentials.wakeAutoTurnEnabled,
+      wakeAckMode: this.credentials.wakeAckMode,
       transcript: "",
       error: this.credentials.corruptOnLoad
         ? "@looi:runtimeVoiceCredentialsUnavailableConfigureThemAgain"
@@ -169,6 +204,7 @@ export class VoiceRuntime {
     if (this.modelManager) {
       void this.cascadedModelsStatus().catch(() => {});
     }
+    this.syncWakeAckProfile();
   }
 
   private isLocalAsrReady(): boolean {
@@ -320,6 +356,7 @@ export class VoiceRuntime {
       void this.enterStandby();
     }
     this.prewarm();
+    this.syncWakeAckProfile();
     return this.configuration();
   }
 
@@ -344,6 +381,7 @@ export class VoiceRuntime {
     ) {
       void this.enterStandby();
     }
+    this.syncWakeAckProfile();
     return configuration;
   }
 
@@ -355,6 +393,7 @@ export class VoiceRuntime {
     this.stop();
     this.options.tracer?.registerSecret(next);
     if (this.state.wakeEnabled) void this.enterStandby();
+    this.syncWakeAckProfile();
   }
 
   clearCredentials(): void {
@@ -363,6 +402,7 @@ export class VoiceRuntime {
     this.credentials.clearApiKey(this.providerId);
     this.publish({ wakeNeedsConfiguration: false });
     this.stop();
+    this.syncWakeAckProfile();
   }
 
   configureVoiceId(value: string): void {
@@ -375,6 +415,23 @@ export class VoiceRuntime {
       this.publish({ wakeNeedsConfiguration: false });
       void this.enterStandby();
     }
+    this.syncWakeAckProfile();
+  }
+
+  setWakeAckMode(mode: WakeAckMode): void {
+    if (this.closed) return;
+    const next = normalizeWakeAckMode(mode);
+    this.credentials.setWakeAckMode(next);
+    this.publish({ wakeAckMode: next });
+    if (next === "off") {
+      this.wakeAck.cancel("wake_ack_disabled");
+    }
+    this.syncWakeAckProfile();
+  }
+
+  /** Refreshes cached wake-ack profile (e.g., after app language preference changes). */
+  refreshWakeAck(): void {
+    this.syncWakeAckProfile();
   }
 
   setWakeAutoTurnEnabled(enabled: boolean): void {
@@ -623,6 +680,239 @@ export class VoiceRuntime {
   }
 
   /**
+   * Unified SOTA proactive announcement executor backing `ProactiveAnnouncer`:
+   * - Active conversation: injects cleanly into the live session (`active_session`).
+   * - Standby + `followUpExpected`: opens direct duplex Realtime/Cascaded session
+   *   and keeps a short post-announcement follow-up window (`standby_realtime`).
+   * - Standby + one-way: uses zero-WebSocket standalone TTS (`standby_tts`), falling
+   *   back to `muted_broadcast` only for realtime-only providers without HTTP TTS.
+   */
+  async announceProactive(request: ProactiveSpeakRequest): Promise<ProactiveSpeakOutcome> {
+    const text = request.spokenText.trim();
+    if (this.closed) {
+      return { completed: false, channel: "none", interruptedReason: "voice_closed" };
+    }
+    if (!text) {
+      return { completed: false, channel: "none", interruptedReason: "empty_speech" };
+    }
+
+    const ledgerEntry = request.contextNote
+      ? `[Recent Proactive Announcement]\n${text}\n${request.contextNote}`
+      : `[Recent Proactive Announcement]\n${text}`;
+    this.setContextNote(ledgerEntry, true);
+
+    if (request.respectQuietHours && this.options.isQuietHoursNow?.()) {
+      return { completed: false, channel: "none", interruptedReason: "quiet_hours_suppressed" };
+    }
+
+    // Mode 1: Active conversation session already open -> inject directly without reconnecting.
+    const existing = this.session;
+    if (existing && existing.sessionPurpose === "conversation" && !existing.isDisposed) {
+      this.clearBroadcastHoldTimer();
+      const wasFollowUpSession = this.proactiveFollowUpSession === existing;
+      if (wasFollowUpSession && this.proactiveFollowUpTimer) {
+        clearTimeout(this.proactiveFollowUpTimer);
+        this.proactiveFollowUpTimer = undefined;
+      }
+      const result = await new Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>((resolve) => {
+        existing.enqueueNotice({
+          id: request.id,
+          taskId: request.taskId,
+          traceContext: request.traceContext,
+          spokenText: text,
+          contextNote: ledgerEntry,
+          delivery: request.delivery,
+          verbatim: request.verbatim,
+          respectQuietHours: request.respectQuietHours,
+          onResult: resolve,
+        });
+      });
+      if (
+        result.completed &&
+        wasFollowUpSession &&
+        !this.closed &&
+        this.session === existing &&
+        !existing.isDisposed &&
+        this.proactiveFollowUpSession === existing
+      ) {
+        this.armProactiveFollowUpWindow(
+          existing,
+          Math.max(2_000, request.followUpWindowMs ?? DEFAULT_PROACTIVE_FOLLOW_UP_MS),
+        );
+      }
+      return {
+        completed: result.completed,
+        channel: "active_session",
+        ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
+      };
+    }
+
+    // Mode 2: Standby + followUpExpected -> open direct duplex Realtime/Cascaded session with short follow-up window.
+    if (request.followUpExpected) {
+      if (!this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })) {
+        return { completed: false, channel: "none", interruptedReason: "voice_provider_unconfigured" };
+      }
+      if (this.options.audio.status().permission !== "granted") {
+        return { completed: false, channel: "none", interruptedReason: "microphone_permission_required" };
+      }
+      if (this.session?.sessionPurpose === "preview") {
+        this.stop();
+      }
+      this.abortStandbyTts();
+      try {
+        await this.start({ initialMuted: false, openedForBroadcast: true });
+      } catch (error) {
+        const info = error && typeof error === "object" ? (error as { stage?: unknown; code?: unknown; reason?: unknown; message?: unknown }) : undefined;
+        const stage = typeof info?.stage === "string" && info.stage ? info.stage : "voice.proactive.start_realtime";
+        const code =
+          typeof info?.code === "string" || typeof info?.code === "number"
+            ? info.code
+            : "ERR_SESSION_START_FAILED";
+        const detail =
+          (typeof info?.reason === "string" && info.reason) ||
+          (error instanceof Error ? error.message : String(error));
+        return {
+          completed: false,
+          channel: "standby_realtime",
+          interruptedReason: detail ? `${stage}:${detail}` : "session_start_failed",
+          error: {
+            stage,
+            code,
+            reason: detail || "Failed to start voice session for follow-up broadcast",
+          },
+        };
+      }
+      const active = this.session;
+      if (!active || active.sessionPurpose !== "conversation" || active.isDisposed) {
+        return {
+          completed: false,
+          channel: "standby_realtime",
+          interruptedReason: this.state.error || "session_inactive",
+        };
+      }
+      let userEngaged = false;
+      this.proactiveFollowUpSession = active;
+      const result = await new Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>((resolve) => {
+        active.enqueueNotice({
+          id: request.id,
+          taskId: request.taskId,
+          traceContext: request.traceContext,
+          spokenText: text,
+          contextNote: ledgerEntry,
+          delivery: request.delivery,
+          verbatim: request.verbatim,
+          respectQuietHours: request.respectQuietHours,
+          onResult: (res) => {
+            userEngaged = this.proactiveFollowUpSession !== active;
+            resolve(res);
+          },
+        });
+      });
+      if (
+        result.completed &&
+        !userEngaged &&
+        !this.closed &&
+        this.session === active &&
+        !active.isDisposed &&
+        this.proactiveFollowUpSession === active
+      ) {
+        this.armProactiveFollowUpWindow(
+          active,
+          Math.max(2_000, request.followUpWindowMs ?? DEFAULT_PROACTIVE_FOLLOW_UP_MS),
+        );
+      }
+      return {
+        completed: result.completed,
+        channel: "standby_realtime",
+        ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
+      };
+    }
+
+    // Mode 3: Standby + one-way -> Direct zero-WebSocket standalone TTS when available.
+    const standbyCtx = {
+      providerId: this.providerId,
+      protocol: this.protocol,
+      credentials: this.credentials,
+      tts: this.wakeAckTts,
+      audio: this.options.audio,
+      language: this.options.defaultLanguage?.() ?? "zh-CN",
+      fetch: this.options.fetch,
+      redactSecrets: this.options.redactSecrets,
+      onAudioLevel: this.options.onAudioLevel,
+    } as const;
+    const directRoute = resolveStandbyTtsRoute(standbyCtx);
+    if (directRoute) {
+      if (this.session?.sessionPurpose === "preview") {
+        this.stop();
+      }
+      this.abortStandbyTts();
+      ++this.standbyGeneration;
+      this.standbyPreparing = undefined;
+      this.clearStandbyTimer();
+      this.clearCueStopTimer();
+      this.wakeAck.cancel("standby_proactive_tts");
+      this.wakeAck.pauseBackgroundSynthesis();
+
+      const controller = new AbortController();
+      this.standbyTtsAbort = controller;
+      this.sessionOpenedForBroadcast = true;
+      this.publish({
+        phase: "speaking",
+        muted: true,
+        transcript: text,
+        error: "",
+      });
+
+      const outcome = await playStandbyDirectTts({
+        ctx: standbyCtx,
+        route: directRoute,
+        spokenText: text,
+        signal: controller.signal,
+        isOwner: () => this.standbyTtsAbort === controller,
+      });
+
+      const stillOwner = this.standbyTtsAbort === controller;
+      if (stillOwner) {
+        this.standbyTtsAbort = undefined;
+      }
+      if (stillOwner && !this.closed && !this.session) {
+        this.sessionOpenedForBroadcast = false;
+        this.options.audio.stop();
+        const canResumeWake =
+          this.state.wakeEnabled &&
+          this.options.canAutoStandby?.() !== false &&
+          this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() });
+        this.publish({ phase: "idle", muted: false });
+        if (canResumeWake) {
+          void this.enterStandby();
+        }
+      }
+      return {
+        completed: outcome.completed,
+        channel: "standby_tts",
+        ...(outcome.interruptedReason ? { interruptedReason: outcome.interruptedReason } : {}),
+        ...(outcome.error ? { error: outcome.error } : {}),
+      };
+    }
+
+    // Fallback for realtime-only providers without standalone HTTP TTS (e.g. Doubao).
+    const res = await this.speak({
+      spokenText: text,
+      contextNote: ledgerEntry,
+      delivery: request.delivery,
+      capturePolicy: "muted_broadcast",
+      verbatim: request.verbatim,
+      respectQuietHours: request.respectQuietHours,
+      closeToStandbyOnComplete: true,
+    });
+    return {
+      completed: res.completed,
+      channel: "standby_muted_broadcast",
+      ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+    };
+  }
+
+  /**
    * Speaks proactive plugin text with playback-completion synchronization.
    * Resolves `{ completed: true }` only when hardware audio playback drains,
    * or `{ completed: false, interruptedReason }` if interrupted, closed, or inactive.
@@ -659,6 +949,7 @@ export class VoiceRuntime {
       return { completed: false, interruptedReason: "quiet_hours_suppressed" };
     }
     this.clearBroadcastHoldTimer();
+    this.abortStandbyTts();
 
     const mutedBroadcast = options.capturePolicy === "muted_broadcast";
     if (!this.session || this.session.sessionPurpose !== "conversation" || this.session.isDisposed) {
@@ -818,7 +1109,14 @@ export class VoiceRuntime {
     ) {
       return;
     }
-    if (this.state.phase === "standby" || this.standbyPreparing !== undefined) return;
+    if (
+      this.state.phase === "standby" ||
+      this.standbyPreparing !== undefined ||
+      this.standbyTtsAbort !== undefined ||
+      this.state.phase === "speaking"
+    ) {
+      return;
+    }
     this.prewarmLocalAsrIfNeeded();
 
     const initial = this.options.audio.status();
@@ -909,6 +1207,7 @@ export class VoiceRuntime {
       if (this.prewarmActive && !sessionError && !resumeFocus) {
         this.prewarm();
       }
+      this.syncWakeAckProfile();
       this.pollStandby(generation);
     } catch (error) {
       if (!this.isStandbyGeneration(generation)) return;
@@ -923,13 +1222,16 @@ export class VoiceRuntime {
     }
   }
 
-  async start(options: { fromWakeWord?: boolean; initialMuted?: boolean; connectDeadlineMs?: number } = {}): Promise<void> {
+  async start(options: { fromWakeWord?: boolean; initialMuted?: boolean; openedForBroadcast?: boolean; connectDeadlineMs?: number } = {}): Promise<void> {
     if (this.closed) throw new Error("@looi:runtimeVoiceClosed");
+    this.abortStandbyTts();
     this.clearBroadcastHoldTimer();
+    this.clearProactiveFollowUpTimer();
     this.suppressAutoStandbyPrompt = false;
     this.prePreviewTranscript = undefined;
     const broadcastHold = options.initialMuted === true;
-    if (!broadcastHold) {
+    const proactiveBroadcast = options.openedForBroadcast === true || broadcastHold;
+    if (!proactiveBroadcast) {
       this.sessionOpenedForBroadcast = false;
       if (!this.pluginListening?.onTranscript) this.pluginListening = undefined;
       if (
@@ -965,7 +1267,7 @@ export class VoiceRuntime {
     if (!fromStandby) this.stop(undefined, "", false, true);
     this.broadcastRequests = 0;
     this.broadcastPluginId = undefined;
-    this.sessionOpenedForBroadcast = broadcastHold;
+    this.sessionOpenedForBroadcast = proactiveBroadcast;
 
     if (this.options.audio.status().permission !== "granted") {
       const permission = this.options.audio.requestPermission();
@@ -991,6 +1293,27 @@ export class VoiceRuntime {
     const history = [...this.conversation.messages];
     const home = this.options.home?.();
     const schedule = this.options.schedule?.();
+    let wakeAckArmed = false;
+    let createdSession: VoiceSession | undefined;
+    const armWakeAckOnce = () => {
+      if (
+        wakeAckArmed ||
+        options.fromWakeWord !== true ||
+        broadcastHold ||
+        !createdSession ||
+        this.session !== createdSession
+      ) {
+        return;
+      }
+      wakeAckArmed = true;
+      this.syncWakeAckProfile(false);
+      this.wakeAck.arm({
+        mode: this.credentials.wakeAckMode,
+        quietHours: this.options.isQuietHoursNow?.() === true,
+        muted: broadcastHold,
+        language: initialLanguage,
+      });
+    };
     const sharedConversationHooks = {
       purpose: "conversation" as const,
       initialLanguage,
@@ -1002,7 +1325,14 @@ export class VoiceRuntime {
       ambientContext: this.options.ambientContext,
       setExpression: this.options.setExpression,
       expressionResolver: this.options.expressionResolver,
-      onUserSpeechStarted: this.options.onUserSpeechStarted,
+      onUserSpeechStarted: (info: { readonly interruptedSpeaking: boolean }) => {
+        this.clearProactiveFollowUpTimer();
+        this.options.onUserSpeechStarted?.(info);
+      },
+      onWakeAudioObserved: (signal: { readonly rms?: number; readonly speechDetected?: boolean }) => {
+        this.wakeAck.observeUserAudio(signal);
+      },
+      onWakeCaptureReady: armWakeAckOnce,
       idleSleepMs: this.options.idleSleepMs,
       pluginVoiceTools: this.options.pluginVoiceTools?.(),
       evaluateVoiceToolCall: this.options.evaluateVoiceToolCall,
@@ -1028,6 +1358,7 @@ export class VoiceRuntime {
       schedule,
       isQuietHoursNow: this.options.isQuietHoursNow,
       onConversationActivity: () => {
+        this.clearProactiveFollowUpTimer();
         this.conversationWindow.touch();
         this.options.onConversationActivity?.();
       },
@@ -1040,6 +1371,8 @@ export class VoiceRuntime {
     const session: VoiceSession = isCascaded
       ? new CascadedVoiceSession({
           ...sharedConversationHooks,
+          fromWakeWord: options.fromWakeWord === true,
+          onSystemTtsDone: (utteranceId) => this.wakeAck.notifySystemTtsDone(utteranceId),
           audio: this.createCascadedAudioObserver(this.options.audio),
           onConversationActivity: () => {
             this.updateCascadedStage({ activity: "thinking", ducking: false, interrupted: false });
@@ -1052,6 +1385,7 @@ export class VoiceRuntime {
           cascadedModelsDir: this.options.cascadedModelsDir,
           onStatePatch: (patch) => {
             if (this.session === session) {
+              if (patch.phase === "speaking") this.wakeAck.markAssistantSpeaking();
               const prevPhase = this.state.phase;
               this.applyCascadedStatePatchToStage(prevPhase, patch);
               this.publish(patch.phase === "listening" ? { ...patch, wakeNeedsConfiguration: false } : patch);
@@ -1072,9 +1406,11 @@ export class VoiceRuntime {
           fromWakeWord: options.fromWakeWord === true,
           protocol: protocol!,
           connect: this.options.connect,
+          fetch: this.options.fetch,
           takePrewarmedSocket: (url, headers) => this.socketPrewarmer.take(url, headers),
           onStatePatch: (patch) => {
             if (this.session === session) {
+              if (patch.phase === "speaking") this.wakeAck.markAssistantSpeaking();
               this.publish(patch.phase === "listening" ? { ...patch, wakeNeedsConfiguration: false } : patch);
             }
           },
@@ -1085,7 +1421,10 @@ export class VoiceRuntime {
             if (this.session === session) this.fail(message, failure);
           },
         });
+    createdSession = session;
     this.session = session;
+    this.wakeAck.cancel("session_start");
+    this.wakeAck.pauseBackgroundSynthesis();
     await session.open();
     if (this.session === session && !session.isDisposed) {
       for (const notice of this.pendingNotices.splice(0)) {
@@ -1137,20 +1476,6 @@ export class VoiceRuntime {
     this.stop(undefined, "", true, true);
     this.prePreviewTranscript = savedTranscript;
 
-    let previewInput = this.options.previewInput;
-    if (!isCascaded && protocol && protocol.providerId === "moss" && this.options.previewInput) {
-      const cached = this.cachedPreviewInput;
-      if (cached?.length) {
-        previewInput = () => Promise.resolve(cached);
-      } else {
-        const inputPromise = this.resolvePreviewInput();
-        inputPromise.catch(() => {});
-        previewInput = () => inputPromise;
-        // Overlap cold preview PCM loading with zero-billing naked WebSocket connect.
-        this.prewarm();
-      }
-    }
-
     const session: VoiceSession = isCascaded
       ? new CascadedVoiceSession({
           purpose: "preview",
@@ -1180,7 +1505,6 @@ export class VoiceRuntime {
           apiKey,
           voiceId: targetVoiceId,
           purpose: "preview",
-          previewInput,
           previewText: options.sampleText,
           initialLanguage,
           fromWakeWord: false,
@@ -1201,6 +1525,8 @@ export class VoiceRuntime {
           },
         });
     this.session = session;
+    this.wakeAck.cancel("preview_start");
+    this.wakeAck.pauseBackgroundSynthesis();
     await session.open();
   }
 
@@ -1211,6 +1537,7 @@ export class VoiceRuntime {
   }
 
   mute(value: boolean): void {
+    if (value) this.wakeAck.cancel("muted");
     if (this.sessionOpenedForBroadcast) {
       this.clearBroadcastHoldTimer();
       this.sessionOpenedForBroadcast = false;
@@ -1220,6 +1547,20 @@ export class VoiceRuntime {
   }
 
   interrupt(trigger: "manual" | "server_vad" = "manual"): void {
+    this.wakeAck.cancel("interrupt");
+    if (this.standbyTtsAbort) {
+      this.abortStandbyTts();
+      if (
+        !this.closed &&
+        !this.session &&
+        this.state.wakeEnabled &&
+        this.options.canAutoStandby?.() !== false &&
+        this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })
+      ) {
+        void this.enterStandby();
+      }
+      return;
+    }
     if (this.providerId === "cascaded" && this.state.phase === "speaking") {
       this.manualInterruptPending = true;
     }
@@ -1309,6 +1650,10 @@ export class VoiceRuntime {
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     this.clearBroadcastHoldTimer();
+    this.clearProactiveFollowUpTimer();
+    this.abortStandbyTts();
+    this.wakeAck.cancel("session_stopped");
+    this.wakeAck.pauseBackgroundSynthesis();
     this.finishBroadcastHandshake(
       preserveError
         ? new Error(preserveError)
@@ -1399,6 +1744,10 @@ export class VoiceRuntime {
     this.clearStandbyTimer();
     this.clearCueStopTimer();
     this.clearBroadcastHoldTimer();
+    this.clearProactiveFollowUpTimer();
+    this.abortStandbyTts();
+    this.wakeAck.cancel("session_stopped");
+    this.wakeAck.pauseBackgroundSynthesis();
     if (!preservePrewarmed) {
       this.prewarmActive = false;
       this.socketPrewarmer.invalidate();
@@ -1449,8 +1798,7 @@ export class VoiceRuntime {
   close(): void {
     this.closed = true;
     this.prewarmActive = false;
-    this.cachedPreviewInput = undefined;
-    this.previewInputLoad = undefined;
+    this.wakeAck.dispose();
     this.socketPrewarmer.close();
     this.stop();
     void this.modelManager?.cancel("sensevoice").catch(() => {});
@@ -1460,34 +1808,6 @@ export class VoiceRuntime {
     for (const pending of this.pendingNotices.splice(0)) {
       this.settleNotice(pending, "runtime_closed");
     }
-  }
-
-  private resolvePreviewInput(): Promise<Uint8Array> {
-    if (this.cachedPreviewInput?.length) {
-      return Promise.resolve(this.cachedPreviewInput);
-    }
-    if (this.previewInputLoad) {
-      return this.previewInputLoad;
-    }
-    const loader = this.options.previewInput;
-    if (!loader) {
-      return Promise.resolve(new Uint8Array(0));
-    }
-    const pending = loader().then(
-      (pcm) => {
-        if (this.previewInputLoad === pending) this.previewInputLoad = undefined;
-        if (!this.closed && pcm.length > 0) {
-          this.cachedPreviewInput = pcm;
-        }
-        return pcm;
-      },
-      (error) => {
-        if (this.previewInputLoad === pending) this.previewInputLoad = undefined;
-        throw error;
-      },
-    );
-    this.previewInputLoad = pending;
-    return pending;
   }
 
   private settleNotice(notice: VoiceProactiveNotice, reason: string): void {
@@ -1683,6 +2003,49 @@ export class VoiceRuntime {
     this.broadcastHoldTimer = undefined;
   }
 
+  private abortStandbyTts(): void {
+    if (this.standbyTtsAbort) {
+      const controller = this.standbyTtsAbort;
+      this.standbyTtsAbort = undefined;
+      controller.abort();
+      this.options.audio.clearPlayback();
+      this.wakeAckTts.stopSystemTts();
+      this.options.onAudioLevel?.(0);
+      if (!this.session && this.state.phase === "speaking") {
+        this.sessionOpenedForBroadcast = false;
+        this.publish({ phase: "idle", muted: false });
+      }
+    }
+  }
+
+  private armProactiveFollowUpWindow(active: VoiceSession, windowMs: number): void {
+    this.clearProactiveFollowUpTimer();
+    this.proactiveFollowUpSession = active;
+    active.holdIdleFor(windowMs + 500);
+    const timer = setTimeout(() => {
+      if (this.proactiveFollowUpTimer === timer) {
+        this.proactiveFollowUpTimer = undefined;
+      }
+      if (
+        !this.closed &&
+        this.session === active &&
+        !active.isDisposed &&
+        this.proactiveFollowUpSession === active
+      ) {
+        this.proactiveFollowUpSession = undefined;
+        this.endSession();
+      }
+    }, windowMs);
+    (timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+    this.proactiveFollowUpTimer = timer;
+  }
+
+  private clearProactiveFollowUpTimer(): void {
+    if (this.proactiveFollowUpTimer) clearTimeout(this.proactiveFollowUpTimer);
+    this.proactiveFollowUpTimer = undefined;
+    this.proactiveFollowUpSession = undefined;
+  }
+
   private clearStandbyTimer(): void {
     if (this.standbyTimer) clearTimeout(this.standbyTimer);
     this.standbyTimer = undefined;
@@ -1765,10 +2128,15 @@ export class VoiceRuntime {
       startWake: (ticket, resumeFocus) => base.startWake(ticket, resumeFocus),
       stop: () => base.stop(),
       enqueue: (pcm, rate) => base.enqueue(pcm, rate),
+      ...(base.enqueueCue ? { enqueueCue: (pcm: Uint8Array, rate: number) => base.enqueueCue!(pcm, rate) } : {}),
       clearPlayback: () => base.clearPlayback(),
       setMuted: (muted) => base.setMuted(muted),
       setCaptureMode: (mode) => base.setCaptureMode(mode),
       playReadyCue: () => base.playReadyCue(),
+      ...(base.playWakeSoftCue ? { playWakeSoftCue: () => base.playWakeSoftCue!() } : {}),
+      ...(base.playWakeAckPcm
+        ? { playWakeAckPcm: (pcm: Uint8Array, rate: number) => base.playWakeAckPcm!(pcm, rate) }
+        : {}),
       ...(base.playDockCue ? { playDockCue: (docked: boolean) => base.playDockCue!(docked) } : {}),
       ...(base.setCascadedConfig ? { setCascadedConfig: (cfg: string) => base.setCascadedConfig!(cfg) } : {}),
       ...(base.setPlaybackGain
@@ -1810,6 +2178,90 @@ export class VoiceRuntime {
       drainCapture: () => base.drainCapture(),
       status: () => base.status(),
     };
+  }
+
+  private resolveWakeAckProfile(): WakeAckProfile | null {
+    const language = this.options.defaultLanguage?.() ?? "zh-CN";
+    if (this.providerId === "cascaded") {
+      try {
+        const resolved = this.wakeAckTts.resolveTarget();
+        const key: WakeAckVoiceKey = {
+          providerId: "cascaded",
+          channel: resolved.channel,
+          model: resolved.model,
+          voiceId: resolved.voiceId,
+          ...(resolved.channel === "custom" ? { baseUrl: resolved.baseUrl } : {}),
+          language,
+        };
+        if (resolved.channel === "system") {
+          return { key, target: { kind: "system_tts", key } };
+        }
+        return {
+          key,
+          credentialFingerprint: wakeAckCredentialFingerprint(resolved.apiKey),
+          target: {
+            kind: "cascaded_cloud",
+            key,
+            tts: this.wakeAckTts,
+            resolved,
+            redactSecrets: this.options.redactSecrets,
+          },
+        };
+      } catch {
+        return null;
+      }
+    }
+    const protocol = this.protocol;
+    if (!protocol) return null;
+    const apiKey = this.credentials.resolveApiKey(protocol.providerId);
+    if (!apiKey) return null;
+    const voiceId = this.credentials.voiceIdFor(protocol.providerId);
+    const customBaseUrl = process.env.VOICE_BASE_URL?.trim();
+    const key: WakeAckVoiceKey = {
+      providerId: protocol.providerId,
+      channel: protocol.providerId,
+      model: protocol.model,
+      voiceId,
+      ...(customBaseUrl ? { baseUrl: customBaseUrl } : {}),
+      language,
+    };
+    const injectedProtocol = this.options.protocol;
+    const providerId = protocol.providerId;
+    const createProtocol = () =>
+      injectedProtocol && injectedProtocol.providerId === providerId && providerId !== "moss"
+        ? injectedProtocol
+        : createVoiceProtocol({
+            providerId,
+            baseUrl: process.env.VOICE_BASE_URL,
+            model: process.env.VOICE_MODEL,
+          });
+    return {
+      key,
+      credentialFingerprint: wakeAckCredentialFingerprint(apiKey),
+      target: {
+        kind: "realtime",
+        key,
+        createProtocol,
+        apiKey,
+        connect: this.options.connect,
+        fetch: this.options.fetch,
+        redactSecrets: this.options.redactSecrets,
+      },
+    };
+  }
+
+  private syncWakeAckProfile(allowBackgroundSynth = true): void {
+    if (this.closed) return;
+    const profile = this.resolveWakeAckProfile();
+    const allowSynthesize =
+      allowBackgroundSynth &&
+      Boolean(this.options.wakeAckCacheDir?.trim()) &&
+      !this.session &&
+      (this.state.phase === "idle" || this.state.phase === "standby");
+    this.wakeAck.syncProfile(profile, {
+      mode: this.credentials.wakeAckMode,
+      allowSynthesize,
+    });
   }
 
   private applyCascadedStatePatchToStage(prevPhase: VoiceState["phase"], patch: Partial<VoiceState>): void {

@@ -18,7 +18,12 @@ import {
 } from "nsh";
 import { Button, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import { t } from "../../i18n";
-import type { TierModelBinding, VoiceState } from "../../generated/looi-runtime.js";
+import type {
+  NativeActiveTaskSummary,
+  TierModelBinding,
+  VoiceState,
+} from "../../generated/looi-runtime.js";
+import { LiveTaskPill } from "../LiveTaskPill";
 import type { SelectableTierModelOption } from "../../store-models";
 import type {
   FaceStagePosture,
@@ -75,6 +80,8 @@ export interface MorphableStageProps {
   readonly onSelectTurnModelOverride?: (binding: TierModelBinding | null) => void;
   readonly activeStage: ActiveStageLeaseView | null;
   readonly resumableStage?: ResumableStageView | null;
+  readonly activeTasks?: readonly NativeActiveTaskSummary[];
+  readonly onInspectActiveTask?: (taskId: string) => void;
   readonly getPluginViewContext: (pluginId: string) => PluginViewContext<any, any>;
   readonly onToggleVoice: () => void;
   readonly onToggleCompose: () => void;
@@ -912,65 +919,76 @@ export function MorphableStage(props: MorphableStageProps) {
               )}
               else={
                 <If
-                  when={!props.activeStage && Boolean(props.resumableStage)}
+                  when={!props.activeStage && Boolean(props.activeTasks?.length)}
                   else={
-                    <View
-                      class="flex-1 min-w-0 flex-row items-center gap-2 px-2 py-1"
-                      style={{
-                        opacity: 0.85,
-                        minHeight: 38,
-                        flexShrink: 1,
-                        pointerEvents: "none",
-                      }}
+                    <If
+                      when={!props.activeStage && Boolean(props.resumableStage)}
+                      else={
+                        <View
+                          class="flex-1 min-w-0 flex-row items-center gap-2 px-2 py-1"
+                          style={{
+                            opacity: 0.85,
+                            minHeight: 38,
+                            flexShrink: 1,
+                            pointerEvents: "none",
+                          }}
+                        >
+                          <View
+                            class={
+                              voiceActive()
+                                ? "w-1.5 h-1.5 rounded-full bg-verified"
+                                : "w-1.5 h-1.5 rounded-full bg-eye-core"
+                            }
+                          />
+                          <Text
+                            class="text-stage-muted text-xs font-medium"
+                            style={{ letterSpacing: 1, flexShrink: 1, numberOfLines: 1 }}
+                          >
+                            {props.statusText}
+                          </Text>
+                        </View>
+                      }
                     >
                       <View
-                        class={
-                          voiceActive()
-                            ? "w-1.5 h-1.5 rounded-full bg-verified"
-                            : "w-1.5 h-1.5 rounded-full bg-eye-core"
-                        }
-                      />
-                      <Text
-                        class="text-stage-muted text-xs font-medium"
-                        style={{ letterSpacing: 1, flexShrink: 1, numberOfLines: 1 }}
+                        class="flex-1 min-w-0 flex-row items-center"
+                        style={{ pointerEvents: "box-none" }}
                       >
-                        {props.statusText}
-                      </Text>
-                    </View>
+                        <Button
+                          testID="stage-resumable-pill"
+                          accessibilityLabel={
+                            props.resumableStage?.subtitle
+                              ? `${props.resumableStage.title} ${props.resumableStage.subtitle}`
+                              : (props.resumableStage?.title ?? "")
+                          }
+                          onPress={() => {
+                            const target = props.resumableStage;
+                            if (target) props.onResumeStage?.(target.pluginId);
+                          }}
+                          class="min-h-11 max-w-full px-3.5 rounded-full border border-stage-pill-border bg-elevated-glass flex-row items-center gap-2 active:opacity-75 focus:border-stage-pill-fg"
+                          style={{ pointerEvents: "auto" }}
+                        >
+                          <View class="w-2 h-2 rounded-full bg-verified shrink-0" />
+                          <Text
+                            class="text-stage-pill-fg text-xs font-semibold shrink"
+                            style={{ numberOfLines: 1 }}
+                          >
+                            {props.resumableStage?.subtitle
+                              ? `${props.resumableStage.title} · ${props.resumableStage.subtitle}`
+                              : (props.resumableStage?.title ?? "")}
+                          </Text>
+                          <Text class="text-eye-core text-xs font-bold shrink-0">
+                            {props.resumableStage?.badgeText ?? t("pluginStageResumeCta")}
+                          </Text>
+                        </Button>
+                      </View>
+                    </If>
                   }
                 >
-                  <View
-                    class="flex-1 min-w-0 flex-row items-center"
-                    style={{ pointerEvents: "box-none" }}
-                  >
-                    <Button
-                      testID="stage-resumable-pill"
-                      accessibilityLabel={
-                        props.resumableStage?.subtitle
-                          ? `${props.resumableStage.title} ${props.resumableStage.subtitle}`
-                          : (props.resumableStage?.title ?? "")
-                      }
-                      onPress={() => {
-                        const target = props.resumableStage;
-                        if (target) props.onResumeStage?.(target.pluginId);
-                      }}
-                      class="min-h-11 max-w-full px-3.5 rounded-full border border-stage-pill-border bg-elevated-glass flex-row items-center gap-2 active:opacity-75 focus:border-stage-pill-fg"
-                      style={{ pointerEvents: "auto" }}
-                    >
-                      <View class="w-2 h-2 rounded-full bg-verified shrink-0" />
-                      <Text
-                        class="text-stage-pill-fg text-xs font-semibold shrink"
-                        style={{ numberOfLines: 1 }}
-                      >
-                        {props.resumableStage?.subtitle
-                          ? `${props.resumableStage.title} · ${props.resumableStage.subtitle}`
-                          : (props.resumableStage?.title ?? "")}
-                      </Text>
-                      <Text class="text-eye-core text-xs font-bold shrink-0">
-                        {props.resumableStage?.badgeText ?? t("pluginStageResumeCta")}
-                      </Text>
-                    </Button>
-                  </View>
+                  <LiveTaskPill
+                    active={props.active}
+                    tasks={props.activeTasks ?? []}
+                    onInspect={(taskId) => props.onInspectActiveTask?.(taskId)}
+                  />
                 </If>
               }
             >

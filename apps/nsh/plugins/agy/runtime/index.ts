@@ -447,6 +447,8 @@ export class AgyPlugin implements PluginRuntime<AgyPluginCommand, AgyPluginState
     }
     this.runningTools += 1;
     try {
+      const commandLabel = `agy ${input.args[0] ?? input.stage}`;
+      const streamCallId = input.toolCallId ?? input.stage;
       const receipt = await this.runner.run({
         stage: input.stage,
         args: input.args,
@@ -456,7 +458,15 @@ export class AgyPlugin implements PluginRuntime<AgyPluginCommand, AgyPluginState
         env: input.env,
         redactSecrets: input.redactSecrets,
         traceContext: (input.toolCallId ? input.context.getToolTraceContext?.(input.toolCallId) : undefined) ?? input.context.traceContext,
-        onOutput: input.onOutput,
+        onOutput: (stream, text) => {
+          input.onOutput?.(stream, text);
+          input.context.onShellOutput?.({
+            callId: streamCallId,
+            command: commandLabel,
+            stream,
+            chunk: text,
+          });
+        },
       }).promise;
       this.checkCleanup(receipt);
       return receipt;

@@ -405,11 +405,12 @@ impl Audio {
         if self.interrupted.load(Ordering::Acquire) {
             return Err("Voice audio was interrupted; explicit restart required".into());
         }
-        let (samples, generation) = {
+        let (samples, cue_count, generation) = {
             let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
             let samples = state.playback.drain(..).collect::<Vec<_>>();
-            state.cue_queued_samples = state.cue_queued_samples.saturating_sub(samples.len());
-            (samples, state.generation)
+            let cue_count = state.cue_queued_samples.min(samples.len());
+            state.cue_queued_samples = state.cue_queued_samples.saturating_sub(cue_count);
+            (samples, cue_count, state.generation)
         };
         if samples.is_empty() {
             return Ok(());
@@ -435,7 +436,12 @@ impl Audio {
                 if let Ok(mut state) = shared.lock() {
                     if state.generation == generation {
                         state.pending_samples = state.pending_samples.saturating_sub(count);
-                        state.cue_pending_samples = state.cue_pending_samples.saturating_sub(count);
+                        state.cue_pending_samples =
+                            state.cue_pending_samples.saturating_sub(cue_count);
+                        if state.cue_pending_samples == 0 {
+                            state.cue_has_speech = false;
+                        }
+                        state.sync_wake_ring_flags();
                     }
                 }
             });

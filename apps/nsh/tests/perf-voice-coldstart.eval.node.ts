@@ -90,6 +90,11 @@ function createSimConnect(opts: {
         } else {
           if (msg.action === "attach_session") { handshakeStarted = true; sched(rttMs, { action: "session_attached", data: { session_id: "m_s" } }); }
           else if (msg.action === "session.update") { mossReady = true; sched(rttMs, { action: "session.updated", data: { error: "" } }); }
+          else if (msg.action === "response.create" && mossReady && !mossPreviewSent) {
+            mossPreviewSent = true;
+            if (!stats.firstAudioAt) stats.firstAudioAt = now();
+            sched(rttMs, { action: "response.audio.started", data: { run_id: "preview-run", turn_id: "t1" } });
+          }
         }
       },
       close: async () => { closed = true; reader?.(null); reader = undefined; },
@@ -246,13 +251,10 @@ test("(b) Local zero-network session construction + handshake + open() overhead 
   }
 });
 
-test("(c) MOSS voice preview cold start (prerecorded PCM + prewarmed socket)", async () => {
-  let loads = 0;
-  const previewPcm = makePcm16(1600, 3);
+test("(c) MOSS 1.1 voice preview cold start (native response.create + prewarmed socket)", async () => {
   const stats: SimStats = { connectCalls: 0, prewarmWrites: 0, firstAudioAt: 0, speakingAt: 0, listeningAt: 0 };
   const voice = new VoiceRuntime({
     vault: createVault("moss"), audio: createAudioPort(), protocol: createMossLiveProtocol(),
-    previewInput: async () => { loads += 1; await wait(150); return previewPcm; },
     connect: createSimConnect({ provider: "moss", connectMs: 350, rttMs: 40, writeMs: 5, now: () => performance.now(), stats }),
     onState: (s) => { if (s.phase === "speaking" && !stats.speakingAt) stats.speakingAt = performance.now(); },
   });
@@ -273,7 +275,6 @@ test("(c) MOSS voice preview cold start (prerecorded PCM + prewarmed socket)", a
   assert.ok(stats.speakingAt > 0 && stats.firstAudioAt > 0 && stats.prewarmWrites === 0);
   metrics["moss_preview_2nd_speaking_ms"] = Number((stats.speakingAt - t2).toFixed(2));
   metrics["moss_preview_2nd_first_pcm_ms"] = Number((stats.firstAudioAt - t2).toFixed(2));
-  metrics["moss_preview_input_loads"] = loads;
   voice.close();
 });
 

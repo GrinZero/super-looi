@@ -47,6 +47,8 @@ export type RealtimeProactiveSpeech = {
   spokenText: string;
   instructions?: string;
   readonly verbatim?: boolean;
+  readonly interrupt?: boolean;
+  readonly eventId?: string;
 };
 
 export interface RealtimeProtocolAdapter {
@@ -54,6 +56,8 @@ export interface RealtimeProtocolAdapter {
   readonly model: string;
   readonly inputSampleRate: 16000 | 24000;
   readonly outputSampleRate: 24000;
+  /** Whether this protocol/model natively supports client-initiated proactive speech pushes. */
+  readonly supportsProactiveSpeech?: boolean;
   connectTarget(apiKey: string): { url: string; headers: Record<string, string> };
   createHandshakeMessages(tools: VoiceToolSchema[], options?: { voiceId?: string; instructions?: string; purpose?: "conversation" | "preview" }): Record<string, unknown>[];
   encodeInstructionsUpdate(instructions: string): Record<string, unknown>;
@@ -132,7 +136,7 @@ const audioIdentity = (event: Record<string, unknown>) => ({
 export function createDoubaoDuplexV3Protocol(options: { instructions?: string; model?: string; baseUrl?: string } = {}): RealtimeProtocolAdapter {
   const model = options.model || "1.2.6.1";
   return {
-    providerId: "doubao", model, inputSampleRate: 16000, outputSampleRate: 24000,
+    providerId: "doubao", model, inputSampleRate: 16000, outputSampleRate: 24000, supportsProactiveSpeech: true,
     connectTarget: (apiKey) => ({
       url: options.baseUrl || "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
       headers: { "X-Api-Key": apiKey },
@@ -291,7 +295,7 @@ const truncateUnicode = (text: string, maxChars: number): string => {
 export function createOpenAiRealtimeProtocol(options: { instructions?: string; model?: string; baseUrl?: string; providerId?: RealtimeProviderId } = {}): RealtimeProtocolAdapter {
   const model = options.model || "gpt-realtime";
   return {
-    providerId: options.providerId || "openai", model, inputSampleRate: 24000, outputSampleRate: 24000,
+    providerId: options.providerId || "openai", model, inputSampleRate: 24000, outputSampleRate: 24000, supportsProactiveSpeech: true,
     connectTarget: (apiKey) => ({
       url: `${options.baseUrl || "wss://api.openai.com/v1/realtime"}${(options.baseUrl || "").includes("?") ? "&" : "?"}model=${encodeURIComponent(model)}`,
       headers: { Authorization: `Bearer ${apiKey}` },
@@ -414,7 +418,7 @@ export function createOpenAiRealtimeProtocol(options: { instructions?: string; m
 }
 
 export function createMossLiveProtocol(options: { instructions?: string; model?: string; baseUrl?: string; personaPrompt?: string } = {}): RealtimeProtocolAdapter {
-  const model = options.model || "moss-live-1.0";
+  const model = options.model || "moss-live-1.1";
   const defaultPersonaPrompt =
     options.personaPrompt ||
     "You are LOOI, a playful, warm, and capable desktop robot companion.";
@@ -447,6 +451,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
     model,
     inputSampleRate: 16000,
     outputSampleRate: 24000,
+    supportsProactiveSpeech: true,
     connectTarget: (apiKey) => ({
       url: `${options.baseUrl || "wss://api.mosi.cn/v1/realtime"}${(options.baseUrl || "").includes("?") ? "&" : "?"}model=${encodeURIComponent(model)}`,
       headers: { Authorization: `Bearer ${apiKey.trim()}` },
@@ -471,7 +476,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
         instructions: truncateUnicode(instructions, 16000),
       },
     }),
-    encodeProactiveSpeech: ({ spokenText, instructions }) => {
+    encodeProactiveSpeech: ({ spokenText, instructions, verbatim, interrupt, eventId }) => {
       const frames: Record<string, unknown>[] = [];
       if (instructions !== undefined) {
         frames.push({
@@ -483,16 +488,38 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
       }
       const clean = spokenText.trim();
       if (clean) {
+        const responsePayload =
+          verbatim === false
+            ? {
+                instructions: truncateUnicode(clean, 4000),
+                interrupt: Boolean(interrupt),
+              }
+            : {
+                speech: truncateUnicode(clean, 2000),
+                interrupt: Boolean(interrupt),
+              };
         frames.push({
-          action: "session.commentary.append",
-          content: truncateUnicode(clean, 2000),
-          status: "completed",
+          action: "response.create",
+          ...(eventId ? { event_id: eventId } : {}),
+          response: responsePayload,
         });
       }
       return frames;
     },
-    // Preview is a real voice turn driven by the App's prerecorded greeting.
-    encodePreviewSpeech: () => [{ action: "mic_state", enabled: true }],
+    encodePreviewSpeech: (sampleText) => {
+      const clean = sampleText.trim();
+      return clean
+        ? [
+            {
+              action: "response.create",
+              response: {
+                speech: truncateUnicode(clean, 2000),
+                interrupt: false,
+              },
+            },
+          ]
+        : [];
+    },
     encodeAudioAppend: (pcm16k) => pcm16k,
     encodeMute: (muted) => ({ action: "mic_state", enabled: !muted }),
     encodeToolReply: (callId, output) => [
@@ -505,7 +532,15 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
         },
       },
     ],
-    encodeInterrupt: () => [],
+    encodeInterrupt: (context) => {
+      if (context.trigger !== "manual" || !context.responseInProgress) return [];
+      return [
+        {
+          action: "response.cancel",
+          ...(context.responseId ? { run_id: context.responseId } : {}),
+        },
+      ];
+    },
     encodePlaybackChunkCompleted: ({ responseId, turnId, chunkId }) =>
       responseId && chunkId
         ? {
@@ -533,7 +568,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
             ...(reason ? { reason } : {}),
           }
         : null,
-    encodeSessionClose: () => null,
+    encodeSessionClose: () => ({ action: "session.close" }),
     parseServerEvent(event) {
       if (event instanceof Uint8Array) {
         const ctx = pendingAudioContext;
@@ -679,6 +714,12 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
             responseId: runId || currentRunId,
             turnId: turnId || currentTurnId || undefined,
             text: string(data.text),
+          };
+        case "response.created":
+          return {
+            kind: "response_started",
+            responseId: runId || currentRunId,
+            turnId: hasExplicitTurn ? turnId : currentTurnId || undefined,
           };
         case "response.audio.started":
           return {

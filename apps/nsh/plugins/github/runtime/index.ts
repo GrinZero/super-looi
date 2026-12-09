@@ -36,7 +36,6 @@ import {
 } from "./oauth-device.js";
 import {
   buildGitHubTaskTools,
-  buildGitHubVoiceTools,
   composeWebhookUrl,
   formatGitHubContextSlice,
   GITHUB_SECRET_KEYS,
@@ -158,7 +157,6 @@ export class GitHubPlugin implements PluginRuntime<GitHubPluginCommand, GitHubPl
     if (!this.disposeAiContribution) {
       this.disposeAiContribution = this.ctx.ai.useContribution(
         {
-          voiceTools: buildGitHubVoiceTools(this.ctx, this.triggerStore),
           taskTools: () => buildGitHubTaskTools(this.ctx, this.triggerStore),
           skillPaths: [this.connectorSkillPath],
         },

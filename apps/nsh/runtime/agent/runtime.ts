@@ -10,6 +10,7 @@ import {
   completeSingleTurnLlm,
   TierResolutionError,
   type AgentInteractionAnswer,
+  type AgentShellOutput,
   type AgentStepEvent,
   type AgentStopResult,
 } from "@super-looi/runtime/agent";
@@ -28,12 +29,21 @@ import { createMemoryTool } from "./memory-tool.js";
 import { personalMemoryContext } from "./memory.js";
 import { LlmModelManager } from "./models.js";
 import type {
+  ActiveTaskSummary,
   AgentRunInputOptions,
   AgentRuntimeOptions,
   PluginBackgroundTaskOptions,
   PluginBackgroundTaskResult,
   PluginLlmCompleteRequest,
 } from "./types.js";
+
+const ACTIVE_TASK_STATES = new Set([
+  "queued",
+  "running",
+  "awaiting_approval",
+  "awaiting_input",
+  "cancelling",
+]);
 
 /**
  * First-class mobile background Agent host:
@@ -55,6 +65,7 @@ export class AgentRuntime {
   private readonly memoryTaskIds = new Set<string>();
   private textForegroundBusy = false;
   private readonly activePluginTaskIds = new Set<string>();
+  private readonly shellOutputListeners = new Set<(event: AgentShellOutput) => void>();
   private pluginBackgroundQueue: Promise<void> = Promise.resolve();
   private mutationWaiters: Array<() => void> = [];
   private readonly closeAbortController = new AbortController();
@@ -184,7 +195,7 @@ export class AgentRuntime {
       taskId: "tool_inventory",
       workspaceRoot: this.options.workspaceRoot ?? "/workspace",
       approvalMode: this.globalApprovalMode,
-      commandTimeoutMs: 300_000,
+      commandTimeoutMs: 3_600_000,
       isForegroundTask,
     });
     const tools = [...(this.options.additionalTools ?? []), ...(contribution?.tools ?? [])];
@@ -215,6 +226,44 @@ export class AgentRuntime {
 
   activePluginTaskCount(): number {
     return this.activePluginTaskIds.size;
+  }
+
+  activeTasks(): ActiveTaskSummary[] {
+    if (!this.executor) return [];
+    const results: ActiveTaskSummary[] = [];
+    for (const task of this.executor.listActiveTasks()) {
+      if (!ACTIVE_TASK_STATES.has(task.state)) continue;
+      const latest = task.steps[task.steps.length - 1];
+      results.push({
+        id: task.id,
+        sessionId: task.sessionId,
+        lane: task.lane ?? "foreground",
+        state: task.state as ActiveTaskSummary["state"],
+        prompt: task.prompt,
+        createdAt: task.createdAt,
+        updatedAt: task.updatedAt,
+        stepCount: task.steps.length,
+        ...(latest
+          ? {
+              latestStep: {
+                step: latest.step,
+                phase: latest.phase,
+                ...(latest.toolName ? { toolName: latest.toolName } : {}),
+                summary: latest.summary,
+              },
+            }
+          : {}),
+      });
+    }
+    results.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return results;
+  }
+
+  subscribeShellOutput(listener: (event: AgentShellOutput) => void): () => void {
+    this.shellOutputListeners.add(listener);
+    return () => {
+      this.shellOutputListeners.delete(listener);
+    };
   }
 
   activeForegroundTraceContext(traceName: string): TraceContext | undefined {
@@ -370,7 +419,17 @@ export class AgentRuntime {
         plugin: 1,
         schedule: 1,
       },
-      deadlineMs: 600_000,
+      commandTimeoutMs: 3_600_000,
+      interactionTimeoutMs: 1_800_000,
+      onShellOutput: (event) => {
+        for (const listener of this.shellOutputListeners) {
+          try {
+            listener(event);
+          } catch {
+            // optional observer
+          }
+        }
+      },
       ...(this.options.customPrompt !== undefined
         ? { customPrompt: this.options.customPrompt }
         : {}),
@@ -963,7 +1022,7 @@ export class AgentRuntime {
     this.executor.respond(taskId, requestId, answer);
   }
 
-  sendMessage(
+  async sendMessage(
     taskId: string,
     message: string,
     behavior: "steer" | "followUp",
@@ -971,10 +1030,10 @@ export class AgentRuntime {
   ): Promise<"queued" | "handled"> {
     this.options.assertUiAction(action);
     if (this.isClosed() || !this.executor) {
-      throw new Error("@looi:runtimeRuntimeUnavailable");
-    }
-    if (!this.activeForegroundTaskIds.has(taskId)) {
-      throw new Error("Task has no active Pi run");
+      throw new AgentExecutionError("@looi:runtimeRuntimeUnavailable", taskId, {
+        stage: "agent.message",
+        code: "ERR_AGENT_RUNTIME_UNAVAILABLE",
+      });
     }
     return this.executor.sendMessage(taskId, message, behavior);
   }
@@ -1034,6 +1093,7 @@ export class AgentRuntime {
     } finally {
       this.executor = undefined;
       this.history.clearListeners();
+      this.shellOutputListeners.clear();
     }
   }
 }

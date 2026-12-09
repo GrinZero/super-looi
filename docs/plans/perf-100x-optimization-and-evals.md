@@ -30,8 +30,8 @@
 
 ### 4. 用户意图 → 工具调用与实际行为
 
-- **确定性双语意图快速路由器**：新增深模块 [packages/looi-runtime/src/agent/core/tool-router.ts](../../packages/looi-runtime/src/agent/core/tool-router.ts)，集成于 [packages/looi-runtime/src/agent/core/tiered-runner-support.ts](../../packages/looi-runtime/src/agent/core/tiered-runner-support.ts) 与 [packages/looi-runtime/src/agent/core/tool-selector.ts](../../packages/looi-runtime/src/agent/core/tool-selector.ts)。针对家居、底座、表情、日程/勿扰、飞书/邮件/日历、GitHub/GitLab、Codex/代码/Shell/文件、网页搜索、记忆/待办、狼人杀及纯闲聊等高频明确意图，直接给出高置信度工具子集（含带界 LRU 缓存与 `alwaysIncludeTools` / `tool_search` 安全兜底），跳过串行小模型网络调用；歧义意图无缝回退至小模型筛选，保持已有 `selectToolsWithSmallModel` 契约完全兼容。
-- **任务启动并行化与懒加载**：[packages/looi-runtime/src/agent/core/pi-task-runner.ts](../../packages/looi-runtime/src/agent/core/pi-task-runner.ts) 将子任务工具集构建改为惰性按需创建（仅在真正调用 `delegate_subtask` 时实例化），并将工具选择与 `assembleTurnContext` 改为 `Promise.all` 并发执行，同时缓存工作区目录创建检查。
+- **零前置筛选的稳定工具集 + 官方延迟插件工具发现**：移除每轮前置的 `tool-router` 硬编码规则路由与 `tool-selector` 小模型工具筛选；主会话仅常驻核心与具身工具，所有可选插件的 `taskTools` 在 [apps/nsh/runtime/plugins/ai-bus.ts](../../apps/nsh/runtime/plugins/ai-bus.ts) 默认标记为 `exposure: "deferred"` 并附带插件 `namespace`，统一交由官方 `tool_search` 扩展按需 BM25 检索并单调追加激活，彻底消除每轮串行网络延迟、保护主模型 Prompt Cache 前缀命中，并防止插件生态膨胀撑爆工具上下文。
+- **任务启动懒加载与热路径缓存**：[packages/looi-runtime/src/agent/core/pi-task-runner.ts](../../packages/looi-runtime/src/agent/core/pi-task-runner.ts) 将子任务工具集构建改为惰性按需创建（仅在真正调用 `delegate_subtask` 时实例化），并缓存工作区目录创建检查。
 - **语音任务微任务派发与 Schema 缓存**：[apps/nsh/runtime/voice/task-coordinator.ts](../../apps/nsh/runtime/voice/task-coordinator.ts) 将后台任务启动由 `setTimeout(..., 0)` 改为带取消保护的 `queueMicrotask`；[apps/nsh/runtime/voice/tools/definitions.ts](../../apps/nsh/runtime/voice/tools/definitions.ts) 及各内置工具模块记忆化标准化 Schema 与脱敏器，精简提示词表达以提升首次调用准确率并保留完整错误链。
 
 ---
@@ -49,5 +49,5 @@ node scripts/run-perf-evals.mjs
 | 页面切换与 i18n | [perf-navigation.eval.node.ts](../../apps/nsh/tests/perf-navigation.eval.node.ts) | 10k 次 `t()` / `translateMessage` / `pluginTranslator`、`Intl` 缓存、100 轮全空间高频切换、SWR 冷却与手动刷新即时性、复数回退正确性 |
 | MOSS & OpenAI 冷启 | [perf-voice-coldstart.eval.node.ts](../../apps/nsh/tests/perf-voice-coldstart.eval.node.ts) | 20s 闲置与 `endSession` 后暖启耗时（模拟 350ms 建连 + 40ms RTT）、100 次本地 `open()`、MOSS 试听重叠加载与缓存复用、5k 帧二进制解析/重采样/RMS 吞吐 |
 | ASR 级联延迟 | [perf-asr-cascaded.eval.node.ts](../../apps/nsh/tests/perf-asr-cascaded.eval.node.ts) | 抢跑命中 vs 未命中 Post-ASR 延迟拆解、不匹配/Guard 拦截零工具泄露安全性、1k 句 `SpeechChunker`、10k 次文本清洗、目标解析与 WAV 构帧吞吐 |
-| 智能体意图与工具路由 | [eval-intent-tools.test.ts](../../packages/looi-runtime/test/eval-intent-tools.test.ts) | 48 条中英双语意图评估（Recall / Precision / F1 / 纯闲聊误触 / 技能 `read`+`bash` 纳入）、冷热路由延迟对比、`PiTaskRunner` 并发装配耗时 |
+| 智能体启动与工具集稳定性 | [eval-intent-tools.test.ts](../../packages/looi-runtime/test/eval-intent-tools.test.ts) | 零前置小模型调用（0 RTT）、跨多轮同会话工具列表顺序稳定（保护 Prompt Cache）、动态新增插件工具单调追加及热路径启动耗时 |
 | 语音意图到端到端行为 | [eval-voice-intent-behavior.node.ts](../../apps/nsh/tests/eval-voice-intent-behavior.node.ts) | 26 个中英语音端到端业务场景（家居选灯二次引用、底座运动、表情控制、日程/勿扰、任务委派/转向/取消、真实 `stage`/`code` 透明报错与审批拒绝防假成功）+ `queueMicrotask` 派发耗时 |

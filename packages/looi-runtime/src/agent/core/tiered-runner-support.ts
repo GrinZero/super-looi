@@ -20,16 +20,51 @@ import {
 } from "../tiered-models.js";
 import { DELEGATE_SUBTASK_TOOL, type DelegateSubtaskResult } from "../tools/delegate-subtask.js";
 import { resolvePiModelAndStream, type ModelStreamConfig } from "./model-resolver.js";
-import { createPiSession, type PiSessionConfig } from "./pi-session.js";
-import { createPiExtensionUi } from "./pi-extension-ui.js";
-import { routeToolsDeterministic } from "./tool-router.js";
 import {
-  resolveDedicatedSmallPlan,
-  selectToolsWithSmallModel,
-  startToolSelectionSpan,
-  type ToolSelectionCandidateDescriptor,
-  type ToolSelectionSkillDescriptor,
-} from "./tool-selector.js";
+  createPiSession,
+  ensureBaselineActiveTools,
+  type PiSessionConfig,
+} from "./pi-session.js";
+import { createPiExtensionUi } from "./pi-extension-ui.js";
+import { createOpenAIWebSearch, hasOpenAIWebSearch } from "./openai-web-search.js";
+
+const EXACT_TOOL_NAME = /^[A-Za-z0-9_.:-]+$/;
+
+/** Tools permanently forbidden inside subagents (prevent recursion, raw powershell, and background UI prompts). */
+export const SUBAGENT_FORBIDDEN_TOOLS = new Set<string>([
+  DELEGATE_SUBTASK_TOOL,
+  "ask_user_question",
+  "powershell",
+]);
+
+function isAllowedSubagentToolName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    !name.startsWith("+") &&
+    !name.startsWith("-") &&
+    EXACT_TOOL_NAME.test(name) &&
+    !SUBAGENT_FORBIDDEN_TOOLS.has(name)
+  );
+}
+
+/**
+ * Side-effecting host/embodied tools omitted from subagents by default.
+ * Parent tasks may still grant them explicitly via `delegate_subtask({ allowedTools })`,
+ * where parent approval and `beforeToolCall` guardrails continue to apply.
+ */
+export const SUBAGENT_DEFAULT_EXCLUDED_TOOLS = new Set<string>([
+  "control_looi_body",
+  "control_home_device",
+  "propose_announcement",
+  "manage_schedule",
+  "manage_quiet_hours",
+  "manage_work_item",
+]);
+
+type SubagentTool = AgentTool<any> & {
+  exposure?: string;
+  defaultActive?: boolean;
+};
 
 export interface TieredRunnerDeps {
   resolveTierPlan?: (
@@ -131,139 +166,15 @@ export async function runSmallModelCompactionHook(
   return { compaction: result };
 }
 
-export async function applySmallModelToolSelection(input: {
-  userPrompt: string;
-  availableTools: readonly ToolSelectionCandidateDescriptor[];
-  availableSkills?: readonly ToolSelectionSkillDescriptor[];
-  setActiveToolsByName: (toolNames: string[]) => void;
-  deps: TieredRunnerDeps;
-  alwaysIncludeTools?: readonly string[];
-  signal?: AbortSignal;
-}): Promise<boolean> {
-  if (!input.deps.resolveTierPlan || !input.deps.buildModelStreamConfig) return false;
-  const resolveSmallPlan = () => {
-    const smallPlan = input.deps.resolveTierPlan!("small");
-    if (smallPlan.candidates[0]?.routingSource === "provider-recommended") {
-      try {
-        const mainLead = input.deps.resolveTierPlan!("main").candidates[0];
-        const smallLead = smallPlan.candidates[0];
-        if (
-          mainLead &&
-          smallLead &&
-          mainLead.providerId === smallLead.providerId &&
-          mainLead.modelId === smallLead.modelId
-        ) {
-          return undefined;
-        }
-      } catch {
-        // Proceed with smallPlan if main cannot be resolved.
-      }
-    }
-    return smallPlan;
-  };
-
-  const trace = input.deps.getTraceContext();
-  const candidateToolNames = input.availableTools.map((t) => t.name);
-  const validNames = new Set(candidateToolNames);
-  const pinnedToolNames = (input.alwaysIncludeTools ?? []).filter((name) =>
-    validNames.has(name),
-  );
-  const skills = input.availableSkills ?? [];
-
-  const emitSpan = (details: Parameters<ReturnType<typeof startToolSelectionSpan>>[0]) => {
-    startToolSelectionSpan({
-      tracer: input.deps.tracer,
-      trace,
-      userPrompt: input.userPrompt,
-      candidateToolNames,
-      pinnedToolNames,
-      availableSkillNames: skills.map((s) => s.name),
-    })(details);
-  };
-
-  let resolvedPlan: ReturnType<typeof resolveDedicatedSmallPlan>;
-  try {
-    resolvedPlan = resolveDedicatedSmallPlan(resolveSmallPlan);
-  } catch (error) {
-    emitSpan({
-      selectedTools: candidateToolNames,
-      droppedTools: [],
-      reason: error instanceof Error ? error.message : String(error),
-      level: "ERROR",
-      errorMessage: error instanceof Error ? error.message : String(error),
-    });
-    throw error;
-  }
-
-  if (!resolvedPlan.ok) {
-    const detail = resolvedPlan.errorDetail;
-    emitSpan({
-      selectedTools: candidateToolNames,
-      droppedTools: [],
-      reason: detail?.reason ?? resolvedPlan.skippedReason,
-      ...(detail
-        ? {
-            level: "ERROR" as const,
-            stage: detail.stage,
-            code: detail.code,
-            errorMessage: detail.reason,
-          }
-        : {}),
-    });
-    return false;
-  }
-
-  const route = routeToolsDeterministic({
-    userPrompt: input.userPrompt,
-    tools: input.availableTools,
-    skills,
-    alwaysIncludeTools: input.alwaysIncludeTools,
+function makeSubagentAbortError(candidate: ResolvedModelCandidate): TierResolutionError {
+  return new TierResolutionError({
+    stage: "model_execution",
+    code: "SUBAGENT_ABORTED",
+    reason: "Subagent cancelled",
+    providerId: candidate.providerId,
+    modelId: candidate.modelId,
+    authType: candidate.authType,
   });
-
-  if (route.confidence === "high") {
-    if (route.reason === "below_threshold") {
-      emitSpan({
-        selectedTools: candidateToolNames,
-        droppedTools: [],
-        reason: "below_threshold",
-      });
-      return false;
-    }
-    const selectedSet = new Set(route.selectedToolNames);
-    const matchedSet = new Set(route.matchedToolNames);
-    emitSpan({
-      selectedTools: route.selectedToolNames,
-      droppedTools: candidateToolNames.filter((name) => !selectedSet.has(name)),
-      pinnedAddedTools: route.selectedToolNames.filter((name) => !matchedSet.has(name)),
-      modelSelectedTools: route.matchedToolNames,
-      reason: route.reason,
-    });
-    if (route.selectedToolNames.length > 0) {
-      input.setActiveToolsByName(route.selectedToolNames);
-      return true;
-    }
-    return false;
-  }
-
-  const result = await selectToolsWithSmallModel({
-    userPrompt: input.userPrompt,
-    tools: input.availableTools,
-    skills,
-    resolveSmallPlan,
-    preResolvedPlan: resolvedPlan.plan,
-    buildModelStreamConfig: input.deps.buildModelStreamConfig,
-    alwaysIncludeTools: input.alwaysIncludeTools,
-    signal: input.signal,
-    tracer: input.deps.tracer,
-    trace,
-    onCallRecorded: input.deps.onCallRecorded,
-  });
-
-  if (result.selectedToolNames && result.selectedToolNames.length > 0) {
-    input.setActiveToolsByName(result.selectedToolNames);
-    return true;
-  }
-  return false;
 }
 
 export function createIsolatedSubtaskRunner(input: {
@@ -271,7 +182,20 @@ export function createIsolatedSubtaskRunner(input: {
   workspaceRoot: string;
   stateDirectory: string;
   subtaskTools: AgentTool<any>[] | (() => AgentTool<any>[]);
+  skillPaths?: readonly string[];
   deps: TieredRunnerDeps;
+  evaluateToolCall?: (event: {
+    toolCallId: string;
+    toolName: string;
+    input: Record<string, unknown>;
+  }) => Promise<{ block: true; reason: string } | undefined>;
+  onFileArtifact?: (filePath: string) => void;
+  enableWebSearch?: boolean;
+  onProgress?: (event: {
+    phase: "thinking" | "tool_start" | "tool_end";
+    toolName?: string;
+    summary: string;
+  }) => void;
 }): (request: {
   objective: string;
   context: string;
@@ -279,16 +203,55 @@ export function createIsolatedSubtaskRunner(input: {
   signal?: AbortSignal;
 }) => Promise<DelegateSubtaskResult> {
   return async (request) => {
-    const allowedSet =
-      request.allowedTools && request.allowedTools.length > 0
-        ? new Set(request.allowedTools.filter((n) => n !== DELEGATE_SUBTASK_TOOL))
-        : null;
+    const requestedAllowlist =
+      request.allowedTools !== undefined
+        ? [
+            ...new Set(
+              request.allowedTools
+                .map((n) => n.trim())
+                .filter((n) => isAllowedSubagentToolName(n)),
+            ),
+          ]
+        : undefined;
+    const requestedAllowSet = requestedAllowlist ? new Set(requestedAllowlist) : undefined;
+    const allowSearchableDeferred = Boolean(requestedAllowSet?.has("tool_search"));
 
-    const resolvedSubtaskTools =
-      typeof input.subtaskTools === "function" ? input.subtaskTools() : input.subtaskTools;
-    const candidateTools = resolvedSubtaskTools.filter(
-      (tool) => tool.name !== DELEGATE_SUBTASK_TOOL && (!allowedSet || allowedSet.has(tool.name)),
-    );
+    const resolvedSubtaskTools = (
+      typeof input.subtaskTools === "function" ? input.subtaskTools() : input.subtaskTools
+    ) as SubagentTool[];
+
+    const candidateTools: SubagentTool[] = [];
+    const searchableDeferredNames: string[] = [];
+    for (const tool of resolvedSubtaskTools) {
+      if (SUBAGENT_FORBIDDEN_TOOLS.has(tool.name)) continue;
+      if (requestedAllowSet) {
+        if (requestedAllowSet.has(tool.name)) {
+          // Explicitly named tools (including deferred plugin tools and `bash`) must be active immediately.
+          candidateTools.push({
+            ...tool,
+            exposure: "direct",
+            defaultActive: true,
+          });
+        } else if (
+          allowSearchableDeferred &&
+          !SUBAGENT_DEFAULT_EXCLUDED_TOOLS.has(tool.name) &&
+          (tool.exposure === "deferred" || tool.exposure === "codemode")
+        ) {
+          candidateTools.push(tool);
+          searchableDeferredNames.push(tool.name);
+        }
+      } else {
+        if (SUBAGENT_DEFAULT_EXCLUDED_TOOLS.has(tool.name)) continue;
+        candidateTools.push(tool);
+      }
+    }
+
+    const sessionAllowedTools = requestedAllowlist
+      ? [...new Set([...requestedAllowlist, ...searchableDeferredNames])]
+      : undefined;
+    const enableWebSearch =
+      input.enableWebSearch !== false &&
+      (!requestedAllowSet || requestedAllowSet.has("web_search"));
 
     const resolveSubagentPlan = (): TierExecutionPlan => {
       if (!input.deps.resolveTierPlan) {
@@ -307,7 +270,7 @@ export function createIsolatedSubtaskRunner(input: {
       "langfuse.observation.input": {
         objective: request.objective,
         hasContext: Boolean(request.context),
-        allowedTools: candidateTools.map((t) => t.name),
+        allowedTools: sessionAllowedTools ?? candidateTools.map((t) => t.name),
       },
     });
 
@@ -320,10 +283,23 @@ export function createIsolatedSubtaskRunner(input: {
         plan,
         async (candidate) => {
           const manager = SessionManager.inMemory(input.workspaceRoot);
+          const { customTools: _ignoredParentCustomTools, ...baseWithoutCustomTools } = input.baseConfig;
           const candidateConfig = resolveCandidateStreamConfig(
             {
-              ...input.baseConfig,
-              customTools: candidateTools,
+              ...baseWithoutCustomTools,
+              resources: {
+                ...baseWithoutCustomTools.resources,
+                noContextFiles: true,
+                noPromptTemplates: true,
+                ...(input.skillPaths?.length
+                  ? {
+                      additionalSkillPaths: [
+                        ...(baseWithoutCustomTools.resources?.additionalSkillPaths ?? []),
+                        ...input.skillPaths,
+                      ],
+                    }
+                  : {}),
+              },
             },
             candidate,
             "subtask",
@@ -332,13 +308,76 @@ export function createIsolatedSubtaskRunner(input: {
 
           let lastAssistant: AssistantMessage | undefined;
           let toolCallsExecuted = 0;
+          let extensionsBound = false;
+          const subagentWebSearch = enableWebSearch
+            ? createOpenAIWebSearch((event) => {
+                if (event.phase === "start") {
+                  toolCallsExecuted++;
+                  input.onProgress?.({
+                    phase: "tool_start",
+                    toolName: "web_search",
+                    summary: "Subagent · web_search",
+                  });
+                } else {
+                  input.onProgress?.({
+                    phase: "tool_end",
+                    toolName: "web_search",
+                    summary:
+                      event.result?.status === "failed"
+                        ? "Subagent · web_search failed"
+                        : "Subagent · web_search",
+                  });
+                }
+              })
+            : undefined;
 
           const extension: ExtensionFactory = (pi) => {
-            pi.on("before_agent_start", async (event) => {
+            pi.on("before_agent_start", async (event, ctx) => {
+              const searchHint =
+                !requestedAllowSet || requestedAllowSet.has("tool_search")
+                  ? " Use `tool_search` to load deferred plugin tools when needed, and read relevant `SKILL.md` files from `<available_skills>` when applicable."
+                  : "";
+              const webHint =
+                subagentWebSearch && ctx.model && hasOpenAIWebSearch(ctx.model)
+                  ? " Native `web_search` is available for live web lookups."
+                  : "";
               event.systemPromptOptions.customPrompt =
-                "You are an isolated Super LOOI subagent. Complete only the delegated objective accurately using the provided context and tools. Do not assume hidden parent chat history.";
+                `You are an isolated Super LOOI subagent. Complete only the delegated objective accurately using the provided context and tools.${searchHint}${webHint} Do not assume hidden parent chat history, and report real tool or failure details transparently.`;
               return undefined;
             });
+            if (subagentWebSearch) {
+              pi.on("before_provider_request", (event, ctx) =>
+                ctx.model ? subagentWebSearch.onPayload(event.payload, ctx.model) : undefined,
+              );
+              pi.on("provider_stream_event", (event, ctx) => {
+                if (ctx.model) return subagentWebSearch.onProviderStreamEvent(event.data, ctx.model);
+              });
+              pi.on("message_end", (event) => {
+                if (event.message.role === "assistant") subagentWebSearch.decorateMessage(event.message);
+              });
+            }
+            if (input.evaluateToolCall) {
+              const guard = input.evaluateToolCall;
+              pi.on("tool_call", async (event) =>
+                guard({
+                  toolCallId: event.toolCallId,
+                  toolName: event.toolName,
+                  input: event.input,
+                }),
+              );
+            }
+            if (input.onFileArtifact) {
+              const recordArtifact = input.onFileArtifact;
+              pi.on("tool_result", (event) => {
+                if (
+                  ["read", "write", "edit"].includes(event.toolName) &&
+                  !event.isError &&
+                  typeof event.input.path === "string"
+                ) {
+                  recordArtifact(event.input.path);
+                }
+              });
+            }
           };
 
           const session = await createPiSession({
@@ -348,14 +387,21 @@ export function createIsolatedSubtaskRunner(input: {
             sessionManager: manager,
             extension,
             tools: candidateTools,
-            isolatedToolSet: true,
+            ...(sessionAllowedTools !== undefined ? { allowedTools: sessionAllowedTools } : {}),
             tracer: input.deps.tracer,
             getTraceContext: () => traceCtx,
             getStep: () => 0,
             onGeneration: () => {},
           });
 
+          const onAbort = () => {
+            void session.abort().catch(() => {});
+          };
+          request.signal?.addEventListener("abort", onAbort, { once: true });
           try {
+            if (request.signal?.aborted) {
+              throw makeSubagentAbortError(candidate);
+            }
             await session.bindExtensions({
               mode: "rpc",
               uiContext: createPiExtensionUi(session, {
@@ -364,19 +410,48 @@ export function createIsolatedSubtaskRunner(input: {
               }),
               onError: () => {},
             });
+            extensionsBound = true;
+
+            if (sessionAllowedTools === undefined) {
+              ensureBaselineActiveTools(session, candidateTools);
+            } else if (allowSearchableDeferred && searchableDeferredNames.length > 0 && requestedAllowSet) {
+              session.setActiveToolsByName(
+                session.getActiveToolNames().filter((name) => requestedAllowSet.has(name)),
+              );
+            }
 
             session.subscribe((event) => {
               if (event.type === "message_end" && event.message.role === "assistant") {
                 lastAssistant = event.message;
               } else if (event.type === "tool_execution_start") {
                 toolCallsExecuted++;
+                input.onProgress?.({
+                  phase: "tool_start",
+                  toolName: event.toolName,
+                  summary: `Subagent · ${event.toolName}`,
+                });
+              } else if (event.type === "tool_execution_end") {
+                input.onProgress?.({
+                  phase: "tool_end",
+                  toolName: event.toolName,
+                  summary: event.isError
+                    ? `Subagent · ${event.toolName} failed`
+                    : `Subagent · ${event.toolName}`,
+                });
               }
             });
 
+            if (request.signal?.aborted) {
+              throw makeSubagentAbortError(candidate);
+            }
             await session.prompt(isolatedPrompt);
             await session.waitForIdle();
 
-            if (lastAssistant?.stopReason === "error" || lastAssistant?.stopReason === "aborted") {
+            if (request.signal?.aborted || lastAssistant?.stopReason === "aborted") {
+              throw makeSubagentAbortError(candidate);
+            }
+
+            if (lastAssistant?.stopReason === "error") {
               throw new TierResolutionError({
                 stage: "model_execution",
                 code: "SUBAGENT_MODEL_FAILED",
@@ -393,7 +468,16 @@ export function createIsolatedSubtaskRunner(input: {
             const answer = lastAssistant ? contentText(lastAssistant.content).trim() : "";
             return { answer, toolCallsExecuted };
           } finally {
-            session.dispose();
+            request.signal?.removeEventListener("abort", onAbort);
+            try {
+              if (extensionsBound) {
+                await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+              }
+            } catch {
+              // Best-effort extension cleanup on subagent teardown.
+            } finally {
+              session.dispose();
+            }
           }
         },
         { signal: request.signal },

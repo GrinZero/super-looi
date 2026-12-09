@@ -47,6 +47,11 @@
       "import": "./dist/face/index.js",
       "default": "./dist/face/index.js"
     },
+    "./proactive": {
+      "types": "./dist/proactive/index.d.ts",
+      "import": "./dist/proactive/index.js",
+      "default": "./dist/proactive/index.js"
+    },
     "./schedule": {
       "types": "./dist/schedule/index.d.ts",
       "import": "./dist/schedule/index.js",

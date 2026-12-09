@@ -87,7 +87,7 @@ test("OpenAI GA handshake, resampling, normalized events and interruption", () =
 
 test("MOSS-Live official handshake, negotiated PCM, playback receipts and tool continuation", () => {
   const protocol = resolveRealtimeProtocol({ providerId: "moss", instructions: "hello moss" });
-  assert.equal(protocol.connectTarget("moss-key").url, "wss://api.mosi.cn/v1/realtime?model=moss-live-1.0");
+  assert.equal(protocol.connectTarget("moss-key").url, "wss://api.mosi.cn/v1/realtime?model=moss-live-1.1");
   assert.equal(protocol.connectTarget("moss-key").headers.Authorization, "Bearer moss-key");
   assert.deepEqual(protocol.createHandshakeMessages([tool], {
     voiceId: "6cc93520-3207-4f7a-bca9-2d560b9c306b", instructions: "custom instructions",
@@ -138,7 +138,20 @@ test("MOSS-Live official handshake, negotiated PCM, playback receipts and tool c
   assert.deepEqual(protocol.encodePlaybackStopped?.({ responseId: "run-1", turnId: "turn-1", playedMs: 140 }), {
     action: "playback.stopped", run_id: "run-1", turn_id: "turn-1", played_audio_ms: 140,
   });
-  assert.deepEqual(protocol.encodePreviewSpeech?.("试听文本"), [{ action: "mic_state", enabled: true }]);
+  assert.deepEqual(protocol.encodePreviewSpeech?.("试听文本"), [
+    { action: "response.create", response: { speech: "试听文本", interrupt: false } },
+  ]);
+  assert.deepEqual(protocol.parseServerEvent({ action: "response.created", data: { run_id: "run-1", turn_id: "turn-1" } }), {
+    kind: "response_started", responseId: "run-1", turnId: "turn-1",
+  });
+  assert.deepEqual(protocol.encodeInterrupt({ trigger: "manual", responseInProgress: true, responseId: "run-1" }), [
+    { action: "response.cancel", run_id: "run-1" },
+  ]);
+  assert.deepEqual(protocol.encodeInterrupt({ trigger: "manual", responseInProgress: true }), [
+    { action: "response.cancel" },
+  ]);
+  assert.deepEqual(protocol.encodeInterrupt({ trigger: "server_vad", responseInProgress: true, responseId: "run-1" }), []);
+  assert.deepEqual(protocol.encodeSessionClose(), { action: "session.close" });
   const toolDone = protocol.parseServerEvent({ action: "response.done", data: { response: {
     id: "run-1", output: [{ type: "function_call", call_id: "call-1", name: "delegate_task", arguments: '{"prompt":"开灯"}' }],
   } } });
@@ -151,9 +164,17 @@ test("MOSS-Live official handshake, negotiated PCM, playback receipts and tool c
   } } }), { kind: "tool_output_confirmed", callId: "call-1", itemId: "item-1",
     followUpMessages: [{ action: "response.create", response: { call_ids: ["call-1"] } }],
   });
+  assert.equal(protocol.supportsProactiveSpeech, true);
+  assert.equal(resolveRealtimeProtocol({ providerId: "moss", model: "moss-live-1.0" }).supportsProactiveSpeech, true);
+  assert.equal(resolveRealtimeProtocol({ providerId: "doubao" }).supportsProactiveSpeech, true);
+  assert.equal(resolveRealtimeProtocol({ providerId: "openai" }).supportsProactiveSpeech, true);
+
   assert.deepEqual(protocol.encodeProactiveSpeech({ spokenText: "任务已完成", instructions: "updated instructions" }), [
     { action: "session.update", session: { instructions: "updated instructions" } },
-    { action: "session.commentary.append", content: "任务已完成", status: "completed" },
+    { action: "response.create", response: { speech: "任务已完成", interrupt: false } },
+  ]);
+  assert.deepEqual(protocol.encodeProactiveSpeech({ spokenText: "提醒用户喝水", verbatim: false, interrupt: true, eventId: "ev-1" }), [
+    { action: "response.create", event_id: "ev-1", response: { instructions: "提醒用户喝水", interrupt: true } },
   ]);
 
   // New proactive run with empty turn_id must reset leaked turn-1 and still emit playback receipts.

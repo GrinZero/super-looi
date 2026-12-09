@@ -114,7 +114,7 @@ export class CalendarReminderScheduler {
         const locationNote = ev.location ? `，地点在${ev.location}` : "";
         const spokenText = `${minsLeft}分钟后有日程：${ev.title}${locationNote}。`;
 
-        if (this.ctx.ai?.isQuietHoursNow()) {
+        if (!this.ctx.ai?.proposeAnnouncement && this.ctx.ai?.isQuietHoursNow()) {
           this.deps.onRecord({
             eventKey: ev.key,
             title: ev.title,
@@ -126,21 +126,61 @@ export class CalendarReminderScheduler {
           continue;
         }
 
-        if (!this.ctx.ai?.speak) continue;
+        if (!this.ctx.ai?.proposeAnnouncement && !this.ctx.ai?.speak) continue;
         try {
-          const receipt = await this.ctx.ai.speak({
-            spokenText,
-            contextNote: `Upcoming calendar event (${ev.calendarTitle}): ${ev.title} at ${new Date(ev.startMs).toLocaleTimeString()}`,
-            delivery: "when_idle",
-            respectQuietHours: true,
-          });
+          const contextNote = `Upcoming calendar event (${ev.calendarTitle}): ${ev.title} at ${new Date(ev.startMs).toLocaleTimeString()}`;
+          let delivered = false;
+          let skippedReason: "quiet_hours" | "speak_interrupted" | "error" | undefined;
+          let errorReason: string | undefined;
+          if (this.ctx.ai.proposeAnnouncement) {
+            const outcome = await this.ctx.ai.proposeAnnouncement({
+              id: `calendar_${dedupeKey}`,
+              category: "reminder",
+              contract: "user_explicit",
+              dedupeKey: `calendar:${dedupeKey}`,
+              title: ev.title,
+              rawSummary: spokenText,
+              spokenCandidate: spokenText,
+              contextReceipt: contextNote,
+              urgencyHint: "high",
+              followUpExpected: false,
+              verbatim: true,
+              expiresAtMs: ev.startMs,
+            });
+            delivered =
+              outcome.spoken ||
+              (outcome.action === "os_notification" && !outcome.error);
+            if (!delivered) {
+              if (outcome.error) {
+                skippedReason = "error";
+                errorReason = `[stage=${outcome.error.stage}${outcome.error.code !== undefined ? ` code=${outcome.error.code}` : ""}] ${outcome.error.reason}`;
+              } else if (outcome.suppressedReason === "quiet_hours_suppressed") {
+                skippedReason = "quiet_hours";
+              } else {
+                skippedReason = "speak_interrupted";
+              }
+            }
+          } else {
+            const receipt = await this.ctx.ai.speak({
+              spokenText,
+              contextNote,
+              delivery: "when_idle",
+              capturePolicy: "muted_broadcast",
+              verbatim: true,
+              respectQuietHours: true,
+              closeToStandbyOnComplete: true,
+            });
+            delivered = receipt.completed;
+            if (!delivered) skippedReason = "speak_interrupted";
+          }
           this.deps.onRecord({
             eventKey: ev.key,
             title: ev.title,
             startMs: ev.startMs,
             firedAt: new Date(nowMs).toISOString(),
             spokenText,
-            ...(receipt.completed ? {} : { skippedReason: "speak_interrupted" }),
+            ...(delivered ? {} : { skippedReason }),
+            ...(errorReason ? { errorReason } : {}),
           });
         } catch (error) {
           const failure = extractPluginFailure(error, "calendar.reminder.speak", "ERR_CALENDAR_REMINDER_SPEAK");

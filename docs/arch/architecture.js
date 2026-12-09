@@ -4,7 +4,7 @@ globalThis.LOOI_ARCH = {
   height: 800,
   views: [
     { id: "all", label: "架构总览", description: "手机本地运行 Agent，直接连接模型、语音（Realtime / 级联）、具身底座与家居服务。", nodes: [] },
-    { id: "agent", label: "任务执行", description: "Pi AgentSession 按主 / 子 / 小三层文本角色槽位调度推理：主模型统筹复杂规划，delegate_subtask 通过子模型执行隔离上下文的子任务，小模型承担工具筛选、session_before_compact 压缩与后台预检/记忆整理；仅遵循显式回退并按层统计真实 Token 用量。", nodes: ["app", "store", "runtime", "agent", "models", "compat", "native", "contracts", "body"] },
+    { id: "agent", label: "任务执行", description: "Pi AgentSession 按主 / 子 / 小三层文本角色槽位调度推理：主模型常驻核心与具身工具（可选插件 taskTools 默认以 exposure: \"deferred\" 配合 namespace 由官方 tool_search 按需单调追加激活，保护 Prompt Cache），delegate_subtask 通过子模型执行隔离上下文的子任务，小模型承担 session_before_compact 压缩与后台预检/记忆整理；仅遵循显式回退并按层统计真实 Token 用量。", nodes: ["app", "store", "runtime", "agent", "models", "compat", "native", "contracts", "body"] },
     { id: "voice", label: "语音唤醒", description: "Rust 本地 KWS 待机；VoiceRuntime 通过 VoiceSession 接缝调度 Realtime（LiveVoiceSession）与级联（CascadedVoiceSession：端侧 Silero VAD v6.2 + Smart-Turn v3.2 神经门控、SenseVoiceSmall / 云端 ASR + 可选 Zipformer 流式字幕、LlmModelManager + pi-ai 对话、MiMo / OpenAI / 自定义 / 系统 TTS）并共享 VoiceTools；后台 LLM 在 15 分钟活跃窗口内复用上下文，待交付结果跨连接保留。", nodes: ["app", "store", "runtime", "agent", "models", "voice", "audio", "doubao", "native", "body"] },
     { id: "telemetry", label: "可观测性", description: "Voice Socket、Agent Loop 与模型请求共用 observation；开始和结束写入本机 SQLite，同一 trace/span ID 可导出至 Langfuse，任务页展示真实输入、工具回执与跨连接语音交付。", nodes: ["voice", "store", "runtime", "agent", "doubao"] },
     { id: "home", label: "家居控制", description: "管理界面与 Agent 家居工具共用 HomeRuntime，经网关访问 HA 或 MIoT。", nodes: ["app", "store", "runtime", "agent", "home", "gateway", "services", "contracts"] },
@@ -42,9 +42,15 @@ globalThis.LOOI_ARCH = {
     },
     {
       id: "runtime", x: 280, y: 86, title: "MobileRuntime", symbol: "layers", category: "TypeScript · 本机业务", detail: "agent / updates / home / body / plugins", path: "apps/nsh/runtime/application.ts",
-      description: "MobileRuntime 作为薄组装根协调共享 SQLite/Vault/LangfuseTracer 与领域子门面：AgentRuntime、ScheduleRuntime、HomeController、BodyRuntime、AppUpdateController（独立 GitHub Releases 拉取 App 自更新、跳过版本与 Android APK 流式下载校验）与 PluginController（PluginHost v2 原子升级与 KV/状态回滚、catalog-releases 静态 catalog.json 兼容版本与需升级 App 分级解析）及 GitHub 只读凭据。",
+      description: "MobileRuntime 作为薄组装根协调共享 SQLite/Vault/LangfuseTracer 与领域子门面：AgentRuntime、ScheduleRuntime、ProactiveRuntime（统一注意力仲裁器 ProactiveAnnouncer：Layer 0 硬门槛、Layer 1 DecisionModels/小模型语义裁决、Layer 2 爆发微聚合与全源收口）、HomeController、BodyRuntime、AppUpdateController 与 PluginController 及 GitHub 只读凭据。",
       files: [
         { path: "apps/nsh/runtime/application.ts", entry: "export class MobileRuntime", anchors: [{ label: "组装根入口", match: "export class MobileRuntime" }, { label: "前台急停", match: "async cancelForeground(" }] },
+        { path: "apps/nsh/runtime/proactive.ts", entry: "export class ProactiveRuntime", anchors: [{ label: "宿主主动播报门面", match: "export class ProactiveRuntime" }, { label: "前台桥接", match: "attachForegroundBridge(" }] },
+        { path: "packages/looi-runtime/src/proactive/announcer.ts", entry: "export class ProactiveAnnouncer", anchors: [{ label: "全局注意力仲裁器", match: "export class ProactiveAnnouncer" }, { label: "统一提交入口", match: "async submit(" }] },
+        { path: "packages/looi-runtime/src/proactive/hard-gate.ts", entry: "export function evaluateHardGate" },
+        { path: "packages/looi-runtime/src/proactive/salience-judge.ts", entry: "export async function evaluateSalience" },
+        { path: "packages/looi-runtime/src/proactive/coalescer.ts", entry: "export class ProactiveCoalescer" },
+        { path: "apps/nsh/runtime/tools/proactive-tools.ts", entry: "export function createProactiveTools" },
         { path: "apps/nsh/runtime/updates/app-update-controller.ts", entry: "export class AppUpdateController" },
         { path: "apps/nsh/runtime/updates/github-releases.ts", entry: "export function selectLatestAppRelease" },
         { path: "apps/nsh/runtime/updates/apk-download.ts", entry: "export async function downloadAppApk" },
@@ -77,6 +83,9 @@ globalThis.LOOI_ARCH = {
         { path: "packages/looi-runtime/src/agent/memory/task-store.ts", entry: "export class AgentTaskStore" },
         { path: "packages/looi-runtime/src/storage/sqlite.ts", entry: "export class SqliteRuntimeStore" },
         { path: "packages/looi-runtime/src/telemetry/langfuse.ts", entry: "export function createLangfuseTracer", anchors: [{ label: "本地记录与 OTLP 导出", match: "export function createLangfuseTracer(" }, { label: "关闭刷新", match: "async shutdown()" }] },
+        { path: "packages/looi-eval/src/runner.ts", entry: "export async function runEvalSession" },
+        { path: "packages/looi-eval/src/distill.ts", entry: "export function distillTraceBundle" },
+        { path: "apps/nsh/evals/cli.ts", entry: "async function handleRun(" },
       ],
     },
     {
@@ -89,7 +98,7 @@ globalThis.LOOI_ARCH = {
         { path: "packages/looi-runtime/src/agent/core/pi-extension-ui.ts", entry: "export function createPiExtensionUi" },
         { path: "packages/looi-runtime/src/agent/core/model-resolver.ts", entry: "export function resolvePiModelAndStream" },
         { path: "packages/looi-runtime/src/agent/tiered-models.ts", entry: "export function resolveTierExecutionPlan" },
-        { path: "packages/looi-runtime/src/agent/core/tool-selector.ts", entry: "export async function selectToolsWithSmallModel" },
+        { path: "packages/looi-runtime/src/agent/core/tiered-runner-support.ts", entry: "export async function runSmallModelCompactionHook" },
         { path: "packages/looi-runtime/src/agent/tools/delegate-subtask.ts", entry: "export function createDelegateSubtaskTool" },
         { path: "packages/looi-runtime/src/agent/prompts/task-prompts.ts", entry: "export function buildAgentTurnPrompts" },
         { path: "packages/looi-runtime/src/agent/prompts/conversation-language.ts", entry: "export function conversationLanguageInstructions" },
@@ -130,10 +139,11 @@ globalThis.LOOI_ARCH = {
     },
     {
       id: "voice", x: 280, y: 274, title: "VoiceRuntime", symbol: "wave", category: "TypeScript · 语音编排", detail: "待机唤醒 / VoiceSession 接缝 / 级联管线", path: "apps/nsh/runtime/voice/runtime.ts",
-      description: "VoiceRuntime 负责麦克风权限、本地 KWS 待机、muted_broadcast 闭麦播报（verbatim 原词朗读与完成后自动回退待机）及 error 态自愈恢复与跨连接待交付通知，并通过 VoiceSession 接缝（session.ts）统一调度 LiveVoiceSession（Realtime）与 CascadedVoiceSession（级联）。tools/definitions.ts 解耦全部内置与插件语音工具（createVoiceToolDefinitions / guardVoiceTool / toolFailure），供 Realtime SDK 与级联复用。CascadedVoiceSession 编排 BargeInController（−12 dB Ducking、1.6s 超时与流式 ≥4 字快断）、overWords 附和/停机词判定、TurnPlaybackLedger（chunkId/字符进度已听截断回写）、turn-runner（executeLlmBackedTurn / executeVerbatimTurn）、AsrBackend（端侧 SenseVoiceSmall INT8、云端 /v1/audio/transcriptions 与可选流式 Zipformer）、runCascadedLlmTurn（复用 LlmModelManager + pi-ai 并关/降 reasoning）、SpeechChunker（口播清洗、首句 ≥8 字切分与 E5/B5 思考提示音）、TtsBackend + TtsSynthesisQueue（MiMo WAV 重采样、OpenAI PCM、自定义 HTTP 与系统 TTS 兜底，并发预取 ≤2）及 CascadedModelManager + native-model-downloader（优先委托原生 Rust 流式下载、Range 断点续传与 SHA-256 原子安装）。UI 拆分为 VoiceSpaceView、VoiceStagePane、RealtimeVoiceSettings、CascadedVoiceSettings、CascadedTtsSlot 与 CascadedModelCard；VoiceTaskCoordinator 与 VoiceConversationWindow 在 15 分钟活跃窗口内协同后台任务。",
+      description: "VoiceRuntime 负责麦克风权限、本地 KWS 待机、announceProactive 三路主动播报（活跃会话注入 / 待机直连零 WS TTS / followUpExpected 直连 Realtime 8s 追问窗）、muted_broadcast 闭麦播报（verbatim 原词朗读与完成后自动回退待机）及 error 态自愈恢复与跨连接待交付通知，并通过 VoiceSession 接缝（session.ts）统一调度 LiveVoiceSession（Realtime）与 CascadedVoiceSession（级联）。tools/definitions.ts 解耦全部内置与插件语音工具（createVoiceToolDefinitions / guardVoiceTool / toolFailure），供 Realtime SDK 与级联复用。CascadedVoiceSession 编排 BargeInController（−12 dB Ducking、1.6s 超时与流式 ≥4 字快断）、overWords 附和/停机词判定、TurnPlaybackLedger（chunkId/字符进度已听截断回写）、turn-runner（executeLlmBackedTurn / executeVerbatimTurn）、AsrBackend（端侧 SenseVoiceSmall INT8、云端 /v1/audio/transcriptions 与可选流式 Zipformer）、runCascadedLlmTurn（复用 LlmModelManager + pi-ai 并关/降 reasoning）、SpeechChunker（口播清洗、首句 ≥8 字切分与 E5/B5 思考提示音）、TtsBackend + TtsSynthesisQueue（MiMo WAV 重采样、OpenAI PCM、自定义 HTTP 与系统 TTS 兜底，并发预取 ≤2）及 CascadedModelManager + native-model-downloader（优先委托原生 Rust 流式下载、Range 断点续传与 SHA-256 原子安装）。UI 拆分为 VoiceSpaceView、VoiceStagePane、RealtimeVoiceSettings、CascadedVoiceSettings、CascadedTtsSlot 与 CascadedModelCard；VoiceTaskCoordinator 与 VoiceConversationWindow 在 15 分钟活跃窗口内协同后台任务。",
       files: [
         { path: "apps/nsh/runtime/voice.ts", entry: "VoiceRuntime," },
-        { path: "apps/nsh/runtime/voice/runtime.ts", entry: "export class VoiceRuntime", anchors: [{ label: "语音监管", match: "export class VoiceRuntime" }, { label: "本地待机", match: "async enterStandby(" }, { label: "建立会话", match: "async start(" }, { label: "休眠收尾", match: "endSession()" }] },
+        { path: "apps/nsh/runtime/voice/runtime.ts", entry: "export class VoiceRuntime", anchors: [{ label: "语音监管", match: "export class VoiceRuntime" }, { label: "统一主动播报", match: "async announceProactive(" }, { label: "本地待机", match: "async enterStandby(" }, { label: "建立会话", match: "async start(" }, { label: "休眠收尾", match: "endSession()" }] },
+        { path: "apps/nsh/runtime/voice/standby-broadcast.ts", entry: "export async function playStandbyDirectTts", anchors: [{ label: "待机直连 TTS 路由", match: "export function resolveStandbyTtsRoute" }, { label: "零 WS 播报执行", match: "export async function playStandbyDirectTts" }] },
         { path: "apps/nsh/runtime/voice/session.ts", entry: "export interface VoiceSession" },
         { path: "apps/nsh/runtime/voice/live-session.ts", entry: "export const LiveVoiceSession:", anchors: [{ label: "会话对象", match: "export const LiveVoiceSession:" }, { label: "空闲播报闸门", match: "readonly flushNoticeIfIdle = flushNoticeIfIdle;" }, { label: "产品事件", match: "readonly handleEvent = handleEvent;" }] },
         { path: "apps/nsh/runtime/voice/live-notices.ts", entry: "export function flushNoticeIfIdle(" },

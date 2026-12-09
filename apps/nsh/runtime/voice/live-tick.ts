@@ -14,11 +14,16 @@ export function tick(this: SessionRuntime): void {
     if (status.state !== "running") {
       throw nativeAudioFailure(status);
     }
-    const { peakLevel, drained, completedChunks } = this.audioPipeline.step(
+    const { peakLevel, captureFrameLevels, drained, completedChunks } = this.audioPipeline.step(
       this.options.audio,
       this.purpose === "preview" ? true : this.muted,
     );
     this.options.onAudioLevel?.(peakLevel);
+    if (this.purpose === "conversation" && !this.muted && this.phase === "listening") {
+      for (const rms of captureFrameLevels) {
+        this.options.onWakeAudioObserved?.({ rms });
+      }
+    }
     for (const chunk of completedChunks) {
       const frame =
         this.options.protocol.encodePlaybackChunkCompleted?.(chunk);
@@ -29,24 +34,14 @@ export function tick(this: SessionRuntime): void {
       }
     }
 
-    if (
-      ((this.purpose !== "preview" && !this.muted) || this.previewPcm) &&
-      !this.audioWriting
-    ) {
+    if (this.purpose !== "preview" && !this.muted && !this.audioWriting) {
       this.audioWriting = true;
-      const captureFrame = this.previewPcm
-        ? this.previewOffset < this.previewPcm.length
-          ? this.previewPcm.subarray(
-              this.previewOffset,
-              (this.previewOffset += 640),
-            )
-          : new Uint8Array(640)
-        : this.audioPipeline.shiftCaptureOrSilence();
+      const captureFrame = this.audioPipeline.shiftCaptureOrSilence();
       // Catch up buffered pre-capture frames at up to 3x realtime (60 ms per 20 ms tick)
       // while honoring NativeRealtimeTransport's bounded write cadence.
       const pendingWrites = this.transport?.pendingWriteCount ?? 0;
       const maxExtra = Math.max(0, Math.min(2, 6 - pendingWrites));
-      const extra = this.previewPcm ? 0 : Math.min(maxExtra, this.audioPipeline.captureQueueLength);
+      const extra = Math.min(maxExtra, this.audioPipeline.captureQueueLength);
       const sendBatch = async () => {
         await this.sendAudio(captureFrame);
         for (let i = 0; i < extra && !this.disposed && !this.muted; i++) {
@@ -78,12 +73,6 @@ export function tick(this: SessionRuntime): void {
             this.failWithCause("playback.completed", error),
           );
         }
-      }
-      if (this.previewPcm && !this.serverResponseDone) {
-        this.previewPlaybackReported = true;
-        this.outputStreamDone = false;
-        this.scheduleTick();
-        return;
       }
       this.outputStreamDone = false;
       this.serverResponseDone = false;

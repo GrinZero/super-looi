@@ -204,7 +204,27 @@ export interface PluginTaskContext {
   scheduleExecutionPolicy?: "check_only" | "authorized_action";
   readonly traceContext?: PluginTraceContext;
   readonly getToolTraceContext?: (toolCallId: string) => PluginTraceContext | undefined;
+  readonly onShellOutput?: (event: {
+    readonly callId: string;
+    readonly command: string;
+    readonly stream: "stdout" | "stderr" | "status";
+    readonly chunk: string;
+  }) => void;
 }
+
+export type PluginTaskToolExposure = "direct" | "deferred" | "codemode" | "model-only" | "hidden";
+
+export interface PluginTaskToolNamespace {
+  readonly name: string;
+  readonly description?: string;
+  readonly instructions?: string;
+}
+
+export type PluginTaskTool = AgentTool<any> & {
+  readonly exposure?: PluginTaskToolExposure;
+  readonly defaultActive?: boolean;
+  readonly namespace?: PluginTaskToolNamespace;
+};
 
 export interface ResumableStageSessionInput {
   readonly title: string;
@@ -377,6 +397,50 @@ export interface PluginSpeakOptions {
   readonly signal?: AbortSignal;
 }
 
+export interface PluginProactiveProposal {
+  readonly id: string;
+  readonly category:
+    | "reminder"
+    | "task_result"
+    | "incoming_message"
+    | "alert"
+    | "approval_needed"
+    | "status_update";
+  readonly contract:
+    | "user_explicit"
+    | "user_delegated"
+    | "rule_watch"
+    | "external_push"
+    | "agent_inferred";
+  readonly title: string;
+  readonly rawSummary: string;
+  readonly spokenCandidate?: string;
+  readonly contextReceipt?: string;
+  readonly dedupeKey?: string;
+  readonly threadKey?: string;
+  readonly urgencyHint?: "critical" | "high" | "normal" | "low" | "silent";
+  readonly expiresAtMs?: number;
+  readonly followUpExpected?: boolean;
+  readonly followUpWindowMs?: number;
+  readonly expressionHint?: string;
+  readonly customJudgePrompt?: string;
+  readonly verbatim?: boolean;
+  readonly taskId?: string;
+  readonly sessionId?: string;
+  readonly traceContext?: PluginTraceContext;
+}
+
+export interface PluginProactiveOutcome {
+  readonly action: "speak_now" | "speak_coalesced" | "visual_only" | "os_notification" | "silent_record";
+  readonly spoken: boolean;
+  readonly channel: string;
+  readonly spokenText?: string;
+  readonly followUpExpected: boolean;
+  readonly reason: string;
+  readonly suppressedReason?: string;
+  readonly error?: { readonly stage: string; readonly code?: string | number; readonly reason: string };
+}
+
 export type PluginContextSlice = Dispose & {
   updateSummary(summary: string): void;
 };
@@ -419,13 +483,19 @@ export interface PluginAiCapability {
   ): Dispose;
   useContribution(
     contribution: {
+      /**
+       * Optional explicit opt-in for voice-channel tools. Not recommended by default:
+       * reserve for low-latency local/stage reflexes only; external queries, writes,
+       * and multi-step work belong in `taskTools` (deferred via `tool_search`) behind `delegate_task`.
+       */
       voiceTools?: readonly PluginVoiceTool[];
-      taskTools?: (context: PluginTaskContext) => readonly AgentTool<any>[];
+      taskTools?: (context: PluginTaskContext) => readonly PluginTaskTool[];
       skillPaths?: readonly string[];
     },
     scope?: EffectScope,
   ): Dispose;
   speak(options: PluginSpeakOptions): Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>;
+  proposeAnnouncement?(proposal: PluginProactiveProposal): Promise<PluginProactiveOutcome>;
   prepareBroadcast?(options?: { readonly holdAliveMs?: number }): Promise<boolean | void>;
   releaseBroadcast?(): void;
   listenUntil(deadlineMs: number, signal: AbortSignal, onTranscript?: (text: string) => boolean): Promise<void>;

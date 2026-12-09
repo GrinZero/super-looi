@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { int, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
+import { bool, int, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 import {
   AgentExecutionError,
   type AgentRunOptions,
@@ -78,6 +78,8 @@ export interface ScheduleDeliveryContext {
   rule: ScheduleRule;
   isQuietHours: boolean;
   foregroundActive: boolean;
+  spokenSummary?: string;
+  followUpExpected?: boolean;
 }
 
 export interface ScheduleActivityEvent {
@@ -166,6 +168,18 @@ const scheduleReportParams = obj({
   summary: str({
     description: "Concise plain-text summary of what was checked and observed.",
   }),
+  spokenSummary: opt(
+    str({
+      description:
+        "Optional short, natural spoken sentence (<= 55 Chinese chars or <= 24 English words, no Markdown/URLs) to read aloud when importance='notify'.",
+    }),
+  ),
+  followUpExpected: opt(
+    bool({
+      description:
+        "Set true if the user is likely to respond or act immediately by voice after hearing this announcement.",
+    }),
+  ),
   nextCheckDelaySeconds: opt(
     int({
       minimum: 1,
@@ -1985,6 +1999,12 @@ export class ScheduleEngine {
           outcome: input.outcome,
           importance: input.importance,
           summary: input.summary,
+          ...(input.spokenSummary?.trim()
+            ? { spokenSummary: input.spokenSummary.trim() }
+            : {}),
+          ...(typeof input.followUpExpected === "boolean"
+            ? { followUpExpected: input.followUpExpected }
+            : {}),
           ...(input.nextCheckDelaySeconds !== undefined
             ? { nextCheckDelaySeconds: input.nextCheckDelaySeconds }
             : {}),
@@ -2113,6 +2133,10 @@ export class ScheduleEngine {
           rule: settledRule,
           isQuietHours: isWithinQuietHours(settledAt, this.getSettings()),
           foregroundActive: this.foregroundActive,
+          ...(capturedReport?.spokenSummary ? { spokenSummary: capturedReport.spokenSummary } : {}),
+          ...(typeof capturedReport?.followUpExpected === "boolean"
+            ? { followUpExpected: capturedReport.followUpExpected }
+            : {}),
         });
       } catch {
         // do not fail settlement on delivery observer errors

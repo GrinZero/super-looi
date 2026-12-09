@@ -94,6 +94,46 @@ export function installNodeCompatGlobals() {
   } else if (typeof g.performance.timeOrigin !== "number") {
     g.performance.timeOrigin = Date.now() - g.performance.now();
   }
+  // quickjs-jit-stdlib's llrt_timers allocates IDs starting from 0, which is
+  // falsy in JS and breaks `if (id) clearTimeout(id)` patterns (e.g. MCP/SDK).
+  // Shift numeric timer IDs to positive 1-based integers per WHATWG Timers spec.
+  if (
+    !g.__nshTimerIdsNormalized &&
+    typeof g.setTimeout === "function" &&
+    typeof g.clearTimeout === "function"
+  ) {
+    g.__nshTimerIdsNormalized = true;
+    const rawSetTimeout = g.setTimeout;
+    const rawClearTimeout = g.clearTimeout;
+    const rawSetInterval = g.setInterval;
+    const rawClearInterval = g.clearInterval;
+    g.setTimeout = (fn: unknown, delay?: number, ...args: unknown[]) => {
+      const id = rawSetTimeout(fn, delay, ...args);
+      return typeof id === "number" ? id + 1 : id;
+    };
+    g.clearTimeout = (id: unknown) => {
+      if (typeof id === "number") {
+        if (!Number.isInteger(id) || id <= 0) return;
+        rawClearTimeout(id - 1);
+        return;
+      }
+      rawClearTimeout(id);
+    };
+    if (typeof rawSetInterval === "function" && typeof rawClearInterval === "function") {
+      g.setInterval = (fn: unknown, delay?: number, ...args: unknown[]) => {
+        const id = rawSetInterval(fn, delay, ...args);
+        return typeof id === "number" ? id + 1 : id;
+      };
+      g.clearInterval = (id: unknown) => {
+        if (typeof id === "number") {
+          if (!Number.isInteger(id) || id <= 0) return;
+          rawClearInterval(id - 1);
+          return;
+        }
+        rawClearInterval(id);
+      };
+    }
+  }
   g.setImmediate ??= (fn: () => void) => g.setTimeout(fn, 0);
   g.clearImmediate ??= (id: unknown) => g.clearTimeout(id);
   g.atob ??= (value: string) => Buffer.from(value, "base64").toString("binary");

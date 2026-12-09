@@ -41,9 +41,6 @@ function cachedVoiceInstructions(
  */
 class SessionRuntime implements VoiceSession {
   readonly audioPipeline = new VoiceAudioPipeline();
-  previewPcm?: Uint8Array;
-  previewOffset = 0;
-  previewPlaybackReported = false;
   readonly transport: NativeRealtimeTransport;
   readonly agent: RealtimeAgent;
   readonly session: RealtimeSession;
@@ -364,18 +361,22 @@ class SessionRuntime implements VoiceSession {
       }
       this.options.audio.setMuted(false);
       this.preCaptureActive = true;
+      this.options.onWakeCaptureReady?.();
       const pump = () => {
         if (this.disposed || this.phase !== "connecting") {
           this.stopWakePreCapture();
           return;
         }
         try {
-          const { peakLevel, bufferedFrames } = this.audioPipeline.drainPreCapture(
+          const { peakLevel, frameLevels, bufferedFrames } = this.audioPipeline.drainPreCapture(
             this.options.audio,
             this.muted,
           );
           this.preCapturedFrames = bufferedFrames;
           this.options.onAudioLevel?.(peakLevel);
+          for (const rms of frameLevels) {
+            this.options.onWakeAudioObserved?.({ rms });
+          }
         } catch (error) {
           this.preCaptureActive = false;
           this.stopWakePreCapture();
@@ -430,34 +431,20 @@ class SessionRuntime implements VoiceSession {
     }, connectDeadlineMs);
 
     try {
-      if (
-        this.purpose === "preview" &&
-        this.options.protocol.providerId === "moss"
-      ) {
-        this.connectionStage = "preview.input";
-        this.previewPcm = await this.options.previewInput?.();
-        if (this.disposed) return;
-        if (!this.previewPcm?.length)
-          throw new Error("MOSS preview requires its prerecorded 16 kHz input");
-      }
       this.pendingInstructionSync = false;
       this.instructionSyncScheduled = false;
+      const ambient = this.options.ambientContext?.().trim() ?? "";
+      const resolvedContextNote = (this.options.getContextNote?.() ?? this.contextNote).trim();
       if (
-        !(this.purpose === "preview" && this.options.protocol.providerId === "moss")
+        this.conversationLanguage !== this.renderedLanguage ||
+        this.continuingLanguage !== this.renderedContinuing ||
+        ambient !== this.renderedAmbient ||
+        this.pluginContextNote !== this.renderedPluginContext ||
+        this.turnWaterfallNote !== this.renderedWaterfall ||
+        resolvedContextNote !== this.renderedContextNote
       ) {
-        const ambient = this.options.ambientContext?.().trim() ?? "";
-        const resolvedContextNote = (this.options.getContextNote?.() ?? this.contextNote).trim();
-        if (
-          this.conversationLanguage !== this.renderedLanguage ||
-          this.continuingLanguage !== this.renderedContinuing ||
-          ambient !== this.renderedAmbient ||
-          this.pluginContextNote !== this.renderedPluginContext ||
-          this.turnWaterfallNote !== this.renderedWaterfall ||
-          resolvedContextNote !== this.renderedContextNote
-        ) {
-          this.renderedInstructions = this.renderInstructionsWith(ambient, resolvedContextNote);
-          this.agent.instructions = this.renderedInstructions;
-        }
+        this.renderedInstructions = this.renderInstructionsWith(ambient, resolvedContextNote);
+        this.agent.instructions = this.renderedInstructions;
       }
       this.lastSyncedInstructions = this.renderedInstructions;
       this.lastSyncedToolsSignature = this.cachedToolsSignature;
@@ -532,15 +519,6 @@ class SessionRuntime implements VoiceSession {
   }
 
   renderInstructions(): string {
-    if (
-      this.purpose === "preview" &&
-      this.options.protocol.providerId === "moss"
-    ) {
-      const rendered = `这是音色试听。听到问候后，只朗读下面引号内的完整文本，不增加解释或其他内容：
-${JSON.stringify(this.previewSample())}`;
-      this.renderedInstructions = rendered;
-      return rendered;
-    }
     const ambient = this.options.ambientContext?.().trim() ?? "";
     const resolvedContextNote = (this.options.getContextNote?.() ?? this.contextNote).trim();
     return this.renderInstructionsWith(ambient, resolvedContextNote);

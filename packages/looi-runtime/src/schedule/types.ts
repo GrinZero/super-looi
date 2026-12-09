@@ -275,6 +275,8 @@ export interface ScheduleReportInput {
   outcome: ScheduleReportOutcome;
   importance: ScheduleImportance;
   summary: string;
+  spokenSummary?: string;
+  followUpExpected?: boolean;
   nextCheckDelaySeconds?: number;
   nextPrompt?: string;
   error?: {

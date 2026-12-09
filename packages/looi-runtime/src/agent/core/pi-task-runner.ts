@@ -15,6 +15,7 @@ import {
   type AgentInteractionAnswer,
   type AgentRunOptions,
   type AgentRunResult,
+  type AgentShellOutput,
   type AgentStepEvent,
   type AgentStopResult,
   type AgentTask,
@@ -33,7 +34,6 @@ import {
   WorkspaceArtifactTracker,
   createWorkspaceCodingTools,
 } from "../tools/index.js";
-import { DELEGATE_SUBTASK_TOOL } from "../tools/delegate-subtask.js";
 import {
   aggregateTaskModelUsage,
   executeWithExplicitFallback,
@@ -42,13 +42,12 @@ import {
 } from "../tiered-models.js";
 import {
   createPiSession,
-  DEFAULT_ACTIVE_TOOLS,
+  ensureBaselineActiveTools,
   type PiSessionConfig,
 } from "./pi-session.js";
 import { createPiExtensionUi } from "./pi-extension-ui.js";
 import { createOpenAIWebSearch, hasOpenAIWebSearch } from "./openai-web-search.js";
 import {
-  applySmallModelToolSelection,
   createIsolatedSubtaskRunner,
   resolveCandidateStreamConfig,
   runSmallModelCompactionHook,
@@ -56,18 +55,11 @@ import {
 } from "./tiered-runner-support.js";
 import type { LangfuseTracer, Observation, TraceContext } from "../../telemetry/langfuse.js";
 
-const ALWAYS_INCLUDED_CORE_TOOLS = [
-  "read",
-  "ls",
-  "find",
-  "grep",
-  "tool_search",
-  DELEGATE_SUBTASK_TOOL,
-  "ask_user_question",
-] as const;
-
 const MAX_KNOWN_WORKSPACE_ROOTS = 256;
 const knownWorkspaceRoots = new Set<string>();
+
+export const DEFAULT_AGENT_COMMAND_TIMEOUT_MS = 3_600_000;
+export const DEFAULT_AGENT_INTERACTION_TIMEOUT_MS = 1_800_000;
 
 function ensureWorkspaceRoot(workspaceRoot: string): void {
   if (knownWorkspaceRoots.has(workspaceRoot)) return;
@@ -108,6 +100,7 @@ export interface PiTaskRunnerConfig extends PiSessionConfig {
   interactionTimeoutMs?: number;
   stopGraceMs?: number;
   commandTimeoutMs?: number;
+  onShellOutput?: (event: AgentShellOutput) => void;
   customTools?: AgentTool<any>[];
   additionalTools?: AgentTool<any>[];
 }
@@ -200,7 +193,7 @@ export class PiTaskRunner {
   ) {
     this.interactionGate = new InteractionGate({
       task: this.task,
-      timeoutMs: this.host.config.interactionTimeoutMs ?? 120_000,
+      timeoutMs: this.host.config.interactionTimeoutMs ?? DEFAULT_AGENT_INTERACTION_TIMEOUT_MS,
       replayGuard: this.host.replayGuard,
       isStopped: () => this.stopped,
       onUpdate: () => this.host.updateTask(this.task),
@@ -425,13 +418,15 @@ export class PiTaskRunner {
     };
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
-    timer = setTimeout(() => {
-      triggerFailureAbort({
-        stage: "agent.deadline",
-        code: "ERR_AGENT_DEADLINE_EXCEEDED",
-        reason: "Task deadline exceeded",
-      });
-    }, config.deadlineMs ?? 180_000);
+    if (config.deadlineMs !== undefined && config.deadlineMs > 0) {
+      timer = setTimeout(() => {
+        triggerFailureAbort({
+          stage: "agent.deadline",
+          code: "ERR_AGENT_DEADLINE_EXCEEDED",
+          reason: "Task deadline exceeded",
+        });
+      }, config.deadlineMs);
+    }
 
     try {
       if (this.stopped) {
@@ -468,7 +463,7 @@ export class PiTaskRunner {
           );
         }
         toolCallsCount++;
-        if (toolCallsCount > (config.maxToolCalls ?? 32)) {
+        if (config.maxToolCalls !== undefined && toolCallsCount > config.maxToolCalls) {
           triggerFailureAbort({
             stage: "agent.budget",
             code: "ERR_AGENT_TOOL_BUDGET_EXCEEDED",
@@ -588,6 +583,18 @@ export class PiTaskRunner {
           endTool(event.callId, "web_search", event.result, event.result?.status === "failed");
         }
       });
+      const emitShellOutput = (event: AgentShellOutput) => {
+        try {
+          options.onShellOutput?.(event);
+        } catch {
+          // optional observer
+        }
+        try {
+          config.onShellOutput?.(event);
+        } catch {
+          // optional observer
+        }
+      };
       const hasPerRunCustomTools = options.customTools !== undefined;
       const isIsolated = hasPerRunCustomTools || Boolean(config.customTools);
       const contribution = hasPerRunCustomTools
@@ -597,11 +604,16 @@ export class PiTaskRunner {
             sessionId: task.sessionId,
             workspaceRoot: task.workspaceRoot,
             approvalMode: options.approvalMode ?? "ask",
-            commandTimeoutMs: config.commandTimeoutMs ?? 300_000,
+            commandTimeoutMs: config.commandTimeoutMs ?? DEFAULT_AGENT_COMMAND_TIMEOUT_MS,
             scheduleExecutionPolicy: options.scheduleExecutionPolicy,
             traceContext: trace?.context,
             getToolTraceContext: (toolCallId) =>
               toolTraces.get(toolCallId)?.context ?? trace?.context,
+            onShellOutput: (event) =>
+              emitShellOutput({
+                taskId: task.id,
+                ...event,
+              }),
           });
       const combinedAdditionalTools = [
         ...(config.additionalTools ?? []),
@@ -625,13 +637,13 @@ export class PiTaskRunner {
         sessionId: task.sessionId,
         workspaceRoot: task.workspaceRoot,
         sessionsDirectory: host.sessionsDirectory,
-        commandTimeoutMs: config.commandTimeoutMs ?? 300_000,
+        commandTimeoutMs: config.commandTimeoutMs ?? DEFAULT_AGENT_COMMAND_TIMEOUT_MS,
         artifacts,
         executions,
         pendingShell: this.pendingShell,
         killShells: this.killShells,
         isStopped: () => this.stopped,
-        onShellOutput: options.onShellOutput,
+        onShellOutput: emitShellOutput,
         onShellExit: config.onShellExit,
         askUserQuestion: (
           requestId: string,
@@ -649,6 +661,116 @@ export class PiTaskRunner {
         getToolTraceContext: (toolCallId: string) =>
           toolTraces.get(toolCallId)?.context ?? trace?.context,
       };
+      const evaluateToolCallGuard = async (
+        event: {
+          toolCallId: string;
+          toolName: string;
+          input: Record<string, unknown>;
+        },
+        recordBlockedFailure = true,
+      ): Promise<{ block: true; reason: string } | undefined> => {
+        if (host.isExecutorClosed() || this.stopped) {
+          return { block: true, reason: "Task was stopped; no further tool execution is permitted." };
+        }
+        const approvalContext = {
+          callId: event.toolCallId,
+          toolName: event.toolName,
+          arguments: event.input,
+          sessionId: task.sessionId,
+          workspaceRoot: task.workspaceRoot,
+          approvalMode: options.approvalMode ?? "ask",
+          scheduleExecutionPolicy: options.scheduleExecutionPolicy,
+        };
+
+        const schedulePolicyDecision = options.scheduleExecutionPolicy
+          ? evaluateScheduledToolPolicy({
+              policy: options.scheduleExecutionPolicy,
+              toolName: event.toolName,
+              arguments: event.input,
+              workspaceRoot: task.workspaceRoot,
+            })
+          : undefined;
+        if (schedulePolicyDecision?.decision === "deny") {
+          if (recordBlockedFailure) {
+            blockedFailures.set(event.toolCallId, {
+              callId: event.toolCallId,
+              toolName: event.toolName,
+              stage: schedulePolicyDecision.stage,
+              code: schedulePolicyDecision.code,
+              reason: schedulePolicyDecision.reason,
+            });
+          }
+          return {
+            block: true,
+            reason: `[${schedulePolicyDecision.code}] ${schedulePolicyDecision.reason}`,
+          };
+        }
+
+        const pluginDecision = await config.beforeToolCall?.(approvalContext);
+        if (pluginDecision?.decision === "deny") {
+          if (recordBlockedFailure) {
+            blockedFailures.set(event.toolCallId, {
+              callId: event.toolCallId,
+              toolName: event.toolName,
+              stage: pluginDecision.stage ?? "plugin.policy",
+              code: pluginDecision.code,
+              reason: pluginDecision.reason,
+            });
+          }
+          return {
+            block: true,
+            reason: `[${pluginDecision.code}] ${pluginDecision.reason}`,
+          };
+        }
+
+        if (options.scheduleExecutionPolicy === "check_only") {
+          if (pluginDecision?.decision === "ask") {
+            const reason = `Tool "${event.toolName}" requires interactive approval and is denied under check_only schedule policy`;
+            if (recordBlockedFailure) {
+              blockedFailures.set(event.toolCallId, {
+                callId: event.toolCallId,
+                toolName: event.toolName,
+                stage: "schedule.policy",
+                code: "ERR_SCHEDULE_CHECK_ONLY_TOOL_DENIED",
+                reason,
+              });
+            }
+            return {
+              block: true,
+              reason: `[ERR_SCHEDULE_CHECK_ONLY_TOOL_DENIED] ${reason}`,
+            };
+          }
+        } else {
+          // Host safety policy is always authoritative and can never be bypassed or spoofed by a plugin.
+          const hostApprovalDetails = host.approvalPolicy(approvalContext);
+          if (hostApprovalDetails) {
+            const decision = await this.waitForInteraction("approval", hostApprovalDetails);
+            if (!("outcome" in decision) || decision.outcome !== "allowed-once") {
+              return { block: true, reason: "User rejected approval request. Do not retry or use alternative methods; state clearly that the operation was rejected." };
+            }
+          } else if (pluginDecision?.decision === "ask" && approvalContext.approvalMode !== "yolo") {
+            const decision = await this.waitForInteraction("approval", {
+              ...pluginDecision.promptPayload,
+              callId: event.toolCallId,
+              toolName: event.toolName,
+              sessionId: task.sessionId,
+            });
+            if (!("outcome" in decision) || decision.outcome !== "allowed-once") {
+              return { block: true, reason: "User rejected approval request. Do not retry or use alternative methods; state clearly that the operation was rejected." };
+            }
+          }
+        }
+
+        if (
+          options.onSideEffectBeforeExecute &&
+          (schedulePolicyDecision?.decision === "allow"
+            ? schedulePolicyDecision.sideEffect
+            : isSideEffectToolCall(event.toolName, event.input))
+        ) {
+          options.onSideEffectBeforeExecute();
+        }
+        return undefined;
+      };
       let cachedSubtaskTools: AgentTool<any>[] | undefined;
       const canDelegateSubtask =
         targetTier === "main" &&
@@ -661,7 +783,15 @@ export class PiTaskRunner {
             workspaceRoot: task.workspaceRoot,
             stateDirectory: path.dirname(host.sessionsDirectory),
             subtaskTools: () => (cachedSubtaskTools ??= createWorkspaceCodingTools(baseWorkspaceToolOptions)),
+            skillPaths: contribution?.skillPaths,
             deps: tieredDeps,
+            evaluateToolCall: (event) => evaluateToolCallGuard(event, false),
+            onFileArtifact: (filePath) => artifacts.record(path.resolve(task.workspaceRoot, filePath)),
+            enableWebSearch: true,
+            onProgress: (event) => {
+              if (this.stopped) return;
+              this.emit({ step, ...event });
+            },
           })
         : undefined;
       const tools = isolatedTools
@@ -733,100 +863,8 @@ export class PiTaskRunner {
           if (!isIsolated && event.message.role === "assistant") webSearch.decorateMessage(event.message);
         });
         pi.on("tool_call", async (event) => {
-          if (host.isExecutorClosed() || this.stopped) {
-            return { block: true, reason: "Task was stopped; no further tool execution is permitted." };
-          }
-          const approvalContext = {
-            callId: event.toolCallId,
-            toolName: event.toolName,
-            arguments: event.input,
-            sessionId: task.sessionId,
-            workspaceRoot: task.workspaceRoot,
-            approvalMode: options.approvalMode ?? "ask",
-            scheduleExecutionPolicy: options.scheduleExecutionPolicy,
-          };
-
-          const schedulePolicyDecision = options.scheduleExecutionPolicy
-            ? evaluateScheduledToolPolicy({
-                policy: options.scheduleExecutionPolicy,
-                toolName: event.toolName,
-                arguments: event.input,
-                workspaceRoot: task.workspaceRoot,
-              })
-            : undefined;
-          if (schedulePolicyDecision?.decision === "deny") {
-            blockedFailures.set(event.toolCallId, {
-              callId: event.toolCallId,
-              toolName: event.toolName,
-              stage: schedulePolicyDecision.stage,
-              code: schedulePolicyDecision.code,
-              reason: schedulePolicyDecision.reason,
-            });
-            return {
-              block: true,
-              reason: `[${schedulePolicyDecision.code}] ${schedulePolicyDecision.reason}`,
-            };
-          }
-
-          const pluginDecision = await config.beforeToolCall?.(approvalContext);
-          if (pluginDecision?.decision === "deny") {
-            blockedFailures.set(event.toolCallId, {
-              callId: event.toolCallId,
-              toolName: event.toolName,
-              stage: pluginDecision.stage ?? "plugin.policy",
-              code: pluginDecision.code,
-              reason: pluginDecision.reason,
-            });
-            return {
-              block: true,
-              reason: `[${pluginDecision.code}] ${pluginDecision.reason}`,
-            };
-          }
-
-          if (options.scheduleExecutionPolicy === "check_only") {
-            if (pluginDecision?.decision === "ask") {
-              const reason = `Tool "${event.toolName}" requires interactive approval and is denied under check_only schedule policy`;
-              blockedFailures.set(event.toolCallId, {
-                callId: event.toolCallId,
-                toolName: event.toolName,
-                stage: "schedule.policy",
-                code: "ERR_SCHEDULE_CHECK_ONLY_TOOL_DENIED",
-                reason,
-              });
-              return {
-                block: true,
-                reason: `[ERR_SCHEDULE_CHECK_ONLY_TOOL_DENIED] ${reason}`,
-              };
-            }
-          } else {
-            // Host safety policy is always authoritative and can never be bypassed or spoofed by a plugin.
-            const hostApprovalDetails = host.approvalPolicy(approvalContext);
-            if (hostApprovalDetails) {
-              const decision = await this.waitForInteraction("approval", hostApprovalDetails);
-              if (!("outcome" in decision) || decision.outcome !== "allowed-once") {
-                return { block: true, reason: "User rejected approval request. Do not retry or use alternative methods; state clearly that the operation was rejected." };
-              }
-            } else if (pluginDecision?.decision === "ask" && approvalContext.approvalMode !== "yolo") {
-              const decision = await this.waitForInteraction("approval", {
-                ...pluginDecision.promptPayload,
-                callId: event.toolCallId,
-                toolName: event.toolName,
-                sessionId: task.sessionId,
-              });
-              if (!("outcome" in decision) || decision.outcome !== "allowed-once") {
-                return { block: true, reason: "User rejected approval request. Do not retry or use alternative methods; state clearly that the operation was rejected." };
-              }
-            }
-          }
-
-          if (
-            options.onSideEffectBeforeExecute &&
-            (schedulePolicyDecision?.decision === "allow"
-              ? schedulePolicyDecision.sideEffect
-              : isSideEffectToolCall(event.toolName, event.input))
-          ) {
-            options.onSideEffectBeforeExecute();
-          }
+          const blocked = await evaluateToolCallGuard(event);
+          if (blocked) return blocked;
 
           if ((config.customTools || hasPerRunCustomTools) && /bash|pwsh|run_code|terminal/.test(event.toolName)) {
             this.pendingShell.add(event.toolCallId);
@@ -948,7 +986,7 @@ export class PiTaskRunner {
           }
           if (event.type === "turn_start") {
             step++;
-            if (step > (config.maxSteps ?? 12)) {
+            if (config.maxSteps !== undefined && step > config.maxSteps) {
               triggerFailureAbort({
                 stage: "agent.budget",
                 code: "ERR_AGENT_STEP_BUDGET_EXCEEDED",
@@ -979,69 +1017,20 @@ export class PiTaskRunner {
         task.state = "running";
         host.updateTask(task);
 
-        const shouldRunToolSelection =
-          targetTier === "main" && !isIsolated && options.scheduleExecutionPolicy !== "check_only";
-        const alwaysIncludeTools = shouldRunToolSelection
-          ? [
-              ...ALWAYS_INCLUDED_CORE_TOOLS,
-              ...((contribution?.guestClis?.length ?? 0) > 0 ? ["bash"] : []),
-            ]
-          : [];
-
-        const toolSelectionPromise = shouldRunToolSelection
-          ? (() => {
-              const availableSkills = session.resourceLoader
-                .getSkills()
-                .skills.filter((skill) => !skill.disableModelInvocation)
-                .map((skill) => ({ name: skill.name, description: skill.description }));
-              return applySmallModelToolSelection({
-                userPrompt: prompt,
-                availableTools: session.getAllTools().map((t) => ({ name: t.name, description: t.description })),
-                availableSkills,
-                setActiveToolsByName: (names) => session.setActiveToolsByName(names),
-                deps: tieredDeps,
-                alwaysIncludeTools,
-                signal: options.signal,
-              });
-            })()
-          : Promise.resolve(false);
-
-        const turnContextPromise = config.assembleTurnContext
-          ? Promise.resolve(
-              config.assembleTurnContext({
-                taskId: task.id,
-                sessionId: task.sessionId,
-                prompt,
-              }),
-            )
-          : Promise.resolve(undefined);
-
-        const [selectionApplied, assembledInitial] = await Promise.all([
-          toolSelectionPromise,
-          turnContextPromise,
-        ]);
-
         if (
-          shouldRunToolSelection &&
-          !selectionApplied &&
-          config.settings?.defaultTools === undefined &&
-          config.settings?.codemode?.mode !== "only"
+          targetTier === "main" &&
+          !isIsolated &&
+          options.scheduleExecutionPolicy !== "check_only"
         ) {
-          // Clear stale _restoreToolsFromTranscript deactivation when pre-turn selection did not run.
-          const allToolNames = new Set(session.getAllTools().map((t) => t.name));
-          const currentActive = session.getActiveToolNames();
-          const baselineTools = [
-            ...alwaysIncludeTools,
-            ...DEFAULT_ACTIVE_TOOLS,
-            ...tools.map((t) => t.name),
-          ].filter((name) => allToolNames.has(name));
-          if (baselineTools.some((name) => !currentActive.includes(name))) {
-            session.setActiveToolsByName([...new Set([...currentActive, ...baselineTools])]);
-          }
+          ensureBaselineActiveTools(session, tools);
         }
 
         if (config.assembleTurnContext) {
-          initialAssembled = assembledInitial;
+          initialAssembled = await config.assembleTurnContext({
+            taskId: task.id,
+            sessionId: task.sessionId,
+            prompt,
+          });
           initialAssembledReady = true;
         }
 

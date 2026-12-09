@@ -45,6 +45,10 @@ export interface CascadedVoiceSessionOptions {
   readonly setExpression?: VoiceToolHost["setExpression"];
   readonly expressionResolver?: VoiceToolHost["expressionResolver"];
   readonly onUserSpeechStarted?: (info: { readonly interruptedSpeaking: boolean }) => void;
+  readonly onWakeAudioObserved?: (signal: { readonly rms?: number; readonly speechDetected?: boolean }) => void;
+  readonly onWakeCaptureReady?: () => void;
+  readonly onSystemTtsDone?: (utteranceId: string) => void;
+  readonly fromWakeWord?: boolean;
   readonly idleSleepMs?: number;
   readonly pluginVoiceTools?: readonly PluginVoiceTool[];
   readonly evaluateVoiceToolCall?: (call: { toolName: string; arguments: Record<string, unknown> }) => Promise<(Exclude<ToolCallBailResult, undefined> & { readonly pluginId?: string }) | undefined>;

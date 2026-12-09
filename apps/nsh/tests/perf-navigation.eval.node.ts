@@ -810,7 +810,6 @@ const STUB_MAP: Record<string, string> = {
   websocket: "websocket",
 };
 const BASENAME_STUBS: Record<string, string> = {
-  "./assets/moss-preview-greeting.pcm?url": "pcmUrl",
   "./generated/looi-runtime.js": "looiRuntime",
   "../generated/looi-runtime.js": "looiRuntime",
   "../generated/looi-runtime": "looiRuntime",

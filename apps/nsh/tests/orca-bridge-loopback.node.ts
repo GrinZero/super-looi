@@ -391,6 +391,28 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
     const events = llmCall === 1
       ? [
           {
+            id: "chat_0",
+            object: "chat.completion.chunk",
+            choices: [{
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [{
+                  index: 0,
+                  id: "tc_search_1",
+                  type: "function",
+                  function: { name: "tool_search", arguments: JSON.stringify({ query: "orca_workspace_open" }) },
+                }],
+              },
+              finish_reason: null,
+            }],
+          },
+          { id: "chat_0", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+          "[DONE]",
+        ]
+      : llmCall === 2
+      ? [
+          {
             id: "chat_1",
             object: "chat.completion.chunk",
             choices: [{

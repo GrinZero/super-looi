@@ -1,6 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
-import type { PluginVoiceTool } from "../../../runtime/plugins/contracts.js";
 import { extractPluginFailure } from "../../../runtime/plugins/errors.js";
 import type { MailQuery, MailReaderService } from "../contracts.js";
 
@@ -63,7 +62,6 @@ function toQuery(params: Record<string, unknown>): MailQuery {
 }
 
 export function buildMailTools(reader: MailReaderService): {
-  readonly voiceTools: readonly PluginVoiceTool[];
   readonly taskTools: readonly AgentTool<any>[];
 } {
   const executeListAccounts = () => ({
@@ -96,63 +94,6 @@ export function buildMailTools(reader: MailReaderService): {
       mailbox: typeof params.mailbox === "string" ? params.mailbox : undefined,
     }),
   });
-
-  const voiceTools: PluginVoiceTool[] = [
-    {
-      name: "mail_list_accounts",
-      description: "List configured Gmail OAuth and custom IMAP/SMTP mail accounts with connection status.",
-      parametersJsonSchema: { type: "object", properties: {} },
-      execute: async () => executeListAccounts(),
-    },
-    {
-      name: "mail_search_messages",
-      description: "Search individual emails by sender (from), date range (after/before), unread status, or keywords.",
-      parametersJsonSchema: searchSchema as unknown as Record<string, unknown>,
-      execute: async (params) => {
-        try {
-          return await executeSearchMessages(params);
-        } catch (error) {
-          return { ok: false, error: extractPluginFailure(error, "mail.tool.search_messages") };
-        }
-      },
-    },
-    {
-      name: "mail_search_threads",
-      description: "Search email conversation threads grouped by conversation, showing message counts and unread status.",
-      parametersJsonSchema: searchSchema as unknown as Record<string, unknown>,
-      execute: async (params) => {
-        try {
-          return await executeSearchThreads(params);
-        } catch (error) {
-          return { ok: false, error: extractPluginFailure(error, "mail.tool.search_threads") };
-        }
-      },
-    },
-    {
-      name: "mail_get_message",
-      description: "Read the full headers, decoded body, attachments, and original email locator of one email message.",
-      parametersJsonSchema: getMessageSchema as unknown as Record<string, unknown>,
-      execute: async (params) => {
-        try {
-          return await executeGetMessage(params);
-        } catch (error) {
-          return { ok: false, error: extractPluginFailure(error, "mail.tool.get_message") };
-        }
-      },
-    },
-    {
-      name: "mail_get_thread",
-      description: "Read an entire email conversation thread in chronological order with original email locators.",
-      parametersJsonSchema: getThreadSchema as unknown as Record<string, unknown>,
-      execute: async (params) => {
-        try {
-          return await executeGetThread(params);
-        } catch (error) {
-          return { ok: false, error: extractPluginFailure(error, "mail.tool.get_thread") };
-        }
-      },
-    },
-  ];
 
   const taskTools: AgentTool<any>[] = [
     {
@@ -216,5 +157,5 @@ export function buildMailTools(reader: MailReaderService): {
     },
   ];
 
-  return { voiceTools, taskTools };
+  return { taskTools };
 }

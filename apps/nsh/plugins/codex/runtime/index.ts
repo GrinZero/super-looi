@@ -426,6 +426,8 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
       const traceContext =
         (toolCallId ? context.getToolTraceContext?.(toolCallId) : undefined) ??
         context.traceContext;
+      const commandLabel = `codex ${args[0] ?? stage}`;
+      const streamCallId = toolCallId ?? stage;
       const receipt = await this.runner.run({
         stage,
         args,
@@ -433,7 +435,15 @@ export class CodexPlugin implements PluginRuntime<CodexPluginCommand, CodexPlugi
         cwd: cwd ?? context.workspaceRoot,
         timeoutMs: context.commandTimeoutMs,
         traceContext,
-        onOutput,
+        onOutput: (stream, text) => {
+          onOutput?.(stream, text);
+          context.onShellOutput?.({
+            callId: streamCallId,
+            command: commandLabel,
+            stream,
+            chunk: text,
+          });
+        },
       }).promise;
       this.checkCleanup(receipt);
       return receipt;

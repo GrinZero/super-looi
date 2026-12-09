@@ -19,6 +19,8 @@ import {
 } from "../schedule/types.js";
 import type { TraceObservation } from "../telemetry/langfuse.js";
 import type { WorkItemPersistence } from "../work-items/types.js";
+import type { ProactiveAuditStore } from "../proactive/types.js";
+import { createSqliteProactiveAuditStore, initProactiveSchema } from "./proactive-sqlite.js";
 import { createSqliteWorkItemPersistence, initWorkItemsSchema } from "./work-items-sqlite.js";
 
 type Value = string | number | null;
@@ -49,7 +51,7 @@ const RECOVERY_ERROR: ScheduleFailure = {
   reason: "App exited before the scheduled run persisted its outcome",
 };
 
-type TaskSummary = Pick<AgentTask, "id" | "prompt" | "state" | "updatedAt">;
+type TaskSummary = Pick<AgentTask, "id" | "prompt" | "state" | "updatedAt" | "lane">;
 function decodeTask(row: Record<string, unknown>): AgentTask {
   const task = JSON.parse(String(row.snapshot)) as AgentTask;
   if (task.id !== row.id) throw new Error("Task snapshot identity mismatch");
@@ -153,6 +155,7 @@ export class SqliteRuntimeStore {
   private readonly now: () => Date;
   readonly tasks: TaskPersistence;
   readonly workItems: WorkItemPersistence;
+  readonly proactive: ProactiveAuditStore;
 
   constructor(
     private readonly db: RuntimeDatabase,
@@ -229,6 +232,7 @@ export class SqliteRuntimeStore {
       );`);
     this.migrateScheduleSchema();
     initWorkItemsSchema(db);
+    initProactiveSchema(db);
     // Open observations belong to the previous runtime, which is no longer running.
     const interrupted = '$.attributes."langfuse.observation.metadata.interrupted"';
     db.prepare(`
@@ -257,6 +261,10 @@ export class SqliteRuntimeStore {
       this.db,
       () => this.assertOpen(),
       (fn) => this.inTransaction(fn),
+    );
+    this.proactive = createSqliteProactiveAuditStore(
+      this.db,
+      () => this.assertOpen(),
     );
   }
 
@@ -748,19 +756,26 @@ export class SqliteRuntimeStore {
     this.assertOpen();
     const total = this.db.prepare(`SELECT
       (SELECT count(*) FROM runtime_tasks) + (SELECT count(*) ${voiceToolCalls}) AS total`).get();
-    const rows = this.db.prepare(`SELECT id, prompt, state, updatedAt, observation FROM (
+    const rows = this.db.prepare(`SELECT id, prompt, state, updatedAt, lane, observation FROM (
       SELECT id, substr(json_extract(snapshot, '$.prompt'), 1, 160) AS prompt,
         json_extract(snapshot, '$.state') AS state, json_extract(snapshot, '$.updatedAt') AS updatedAt,
+        json_extract(snapshot, '$.lane') AS lane,
         NULL AS observation FROM runtime_tasks
       UNION ALL
       SELECT span_id, NULL, NULL,
         strftime('%Y-%m-%dT%H:%M:%fZ', coalesce(json_extract(snapshot, '$.endedAt'), started_at) / 1000.0, 'unixepoch'),
+        NULL AS lane,
         snapshot ${voiceToolCalls}
     ) ORDER BY updatedAt DESC, id LIMIT ? OFFSET ?`).all(limit, offset);
     return {
       total: Number(total?.total),
-      entries: rows.map(({ observation, ...summary }): TaskSummary | TraceObservation =>
-        typeof observation === "string" ? JSON.parse(observation) as TraceObservation : summary as TaskSummary),
+      entries: rows.map(({ observation, lane, ...summary }): TaskSummary | TraceObservation =>
+        typeof observation === "string"
+          ? (JSON.parse(observation) as TraceObservation)
+          : ({
+              ...summary,
+              ...(typeof lane === "string" ? { lane } : {}),
+            } as TaskSummary)),
     };
   }
 

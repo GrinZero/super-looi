@@ -292,10 +292,18 @@ fn retire_played(
             chunks.clear();
             return;
         }
+        let mut retired = false;
         while chunks.front().is_some_and(|chunk| chunk.end_frame <= frame) {
             let chunk = chunks.pop_front().unwrap();
             state.pending_samples = state.pending_samples.saturating_sub(chunk.samples);
             state.cue_pending_samples = state.cue_pending_samples.saturating_sub(chunk.cue_samples);
+            retired = true;
+        }
+        if retired {
+            if state.cue_pending_samples == 0 {
+                state.cue_has_speech = false;
+            }
+            state.sync_wake_ring_flags();
         }
     }
 }

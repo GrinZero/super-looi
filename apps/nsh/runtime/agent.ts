@@ -3,6 +3,7 @@ export { LlmModelManager } from "./agent/models.js";
 export { LlmOAuthFlow } from "./agent/oauth.js";
 export { TaskHistoryStore } from "./agent/history.js";
 export type {
+  ActiveTaskSummary,
   AgentRunInputOptions,
   AgentRuntimeOptions,
   AgentTaskToolContext,

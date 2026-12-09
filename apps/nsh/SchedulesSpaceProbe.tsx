@@ -369,6 +369,7 @@ function SchedulesSpaceProbe() {
     updateWorkItem: () => undefined,
     deleteWorkItem: () => {},
     tasks: () => tasks(),
+    activeTasks: () => [],
     task: () => task(),
     shellOutput: () => undefined,
     refreshTasks: () => {},

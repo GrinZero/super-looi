@@ -150,6 +150,8 @@ function App() {
           onSelectTurnModelOverride={(binding) => store.setTurnModelOverride(binding)}
           activeStage={store.activeStage()}
           resumableStage={store.resumableStage()}
+          activeTasks={store.activeTasks()}
+          onInspectActiveTask={(taskId) => store.openActiveTask(taskId)}
           getPluginViewContext={(id) => store.pluginViewContext(id)}
           onToggleVoice={toggleLiveVoice}
           onToggleCompose={() => compose.set(!compose())}

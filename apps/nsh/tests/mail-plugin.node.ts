@@ -408,19 +408,27 @@ test("MailPlugin end-to-end: custom/default OAuth, loopback + refresh + invalid_
     const loc = await reader.getOriginalLocator({ messageId: "m_2" });
     assert.equal(loc.webUrl, "https://mail.google.com/mail/u/?authuser=alice%40customcorp.io#all/m_2");
 
-    // Voice & task tools + SKILL.md verified
-    const voiceRes = (await host.ai.voiceTools().find((t) => t.name === "mail_search_threads")!.execute(
-      { unreadOnly: true },
-      { sessionId: "s1", signal: new AbortController().signal },
-    )) as any;
-    assert.equal(voiceRes.ok, true);
-    assert.equal(voiceRes.items[0].id, "thr_99");
+    // Mail keeps voice channel clean and serves all read/search tools as deferred taskTools + SKILL.md
+    assert.deepEqual(
+      host.ai.voiceTools().filter((t) => t.name.startsWith("mail_")),
+      [],
+    );
     const taskContrib = host.ai.taskContribution({
       taskId: "t1",
       workspaceRoot: tempDir,
       approvalMode: "ask",
       commandTimeoutMs: 10_000,
     });
+    const searchThreadsTool = taskContrib.tools.find((t) => t.name === "mail_search_threads")!;
+    assert.ok(searchThreadsTool);
+    assert.equal(searchThreadsTool.exposure, "deferred");
+    const taskRes = (await searchThreadsTool.execute(
+      "tc_mail_1",
+      { unreadOnly: true },
+      new AbortController().signal,
+    )) as { details: { ok: boolean; items: Array<{ id: string }> } };
+    assert.equal(taskRes.details.ok, true);
+    assert.equal(taskRes.details.items[0]?.id, "thr_99");
     assert.ok(taskContrib.tools.some((t) => t.name === "mail_get_thread"));
     assert.ok(taskContrib.skillPaths.some((p) => p.endsWith("mail-connector/SKILL.md")));
 

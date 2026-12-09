@@ -64,43 +64,7 @@ impl VoiceAudio {
 
     /// Queue bounded 24 kHz mono PCM16LE. A full queue fails with backpressure.
     pub fn enqueue(&mut self, pcm: Vec<u8>, sample_rate: u32) -> Result<(), String> {
-        self.refresh_native();
-        if self.native.is_none() {
-            let state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
-            return Err(if state.error.is_empty() {
-                "Voice audio is not running".into()
-            } else {
-                state.error.clone()
-            });
-        }
-        if sample_rate != pcm::PLAYBACK_RATE
-            || pcm.len() % 2 != 0
-            || pcm.len() > pcm::MAX_PLAYBACK_SAMPLES * 2
-        {
-            return Err("Expected bounded 24000 Hz mono PCM16LE".into());
-        }
-        {
-            let mut buffers = self.shared.lock().map_err(|_| "Audio state unavailable")?;
-            if !buffers.error.is_empty() {
-                return Err(buffers.error.clone());
-            }
-            if buffers.pending_samples + pcm.len() / 2 > pcm::MAX_PLAYBACK_SAMPLES {
-                return Err("Voice playback queue is full".into());
-            }
-            buffers.playback.extend(
-                pcm.chunks_exact(2)
-                    .map(|s| i16::from_le_bytes([s[0], s[1]])),
-            );
-            buffers.pending_samples += pcm.len() / 2;
-        }
-        let result = self.native.as_mut().unwrap().flush();
-        if let Err(error) = &result {
-            if let Ok(mut state) = self.shared.lock() {
-                state.error = error.clone();
-            }
-            self.refresh_native();
-        }
-        result
+        self.enqueue_with_flags(pcm, sample_rate, false, false)
     }
 
     /// Stop queued speech immediately when the user interrupts.
@@ -401,20 +365,7 @@ impl VoiceAudio {
 
     /// Queue a non-interruptible audio cue without counting toward `queued_playback_ms` or capture suppression.
     pub fn enqueue_cue(&mut self, pcm: Vec<u8>, sample_rate: u32) -> Result<(), String> {
-        let cue_samples = pcm.len() / 2;
-        {
-            let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
-            state.cue_pending_samples += cue_samples;
-            state.cue_queued_samples += cue_samples;
-        }
-        let result = self.enqueue(pcm, sample_rate);
-        if result.is_err()
-            && let Ok(mut state) = self.shared.lock()
-        {
-            state.cue_pending_samples = state.cue_pending_samples.saturating_sub(cue_samples);
-            state.cue_queued_samples = state.cue_queued_samples.saturating_sub(cue_samples);
-        }
-        result
+        self.enqueue_with_flags(pcm, sample_rate, true, false)
     }
 
     /// A short two-note cue through the existing 24 kHz output stream.
@@ -426,7 +377,19 @@ impl VoiceAudio {
             state.capture.clear();
             state.partial.clear();
         }
-        self.enqueue_cue(pcm, 24000)
+        self.enqueue_with_flags(pcm, 24000, true, false)
+    }
+
+    /// Soft ascending chime for wake feedback without suppressing or clearing microphone capture.
+    pub fn play_wake_soft_cue(&mut self) -> Result<(), String> {
+        self.enqueue_with_flags(cues::wake_soft(), 24000, true, false)
+    }
+
+    /// Queue a short human-voice wake acknowledgement on the main 24 kHz AEC stream
+    /// without clearing capture or inflating `queued_playback_ms`, while signaling
+    /// `ai_speaking` to the cascaded neural gate until playback drains.
+    pub fn play_wake_ack_pcm(&mut self, pcm: Vec<u8>, sample_rate: u32) -> Result<(), String> {
+        self.enqueue_with_flags(pcm, sample_rate, true, true)
     }
 
     /// Tactile magnetic snap / undock cue through the 24 kHz output stream with KWS echo suppression.

@@ -348,7 +348,13 @@ export class VoiceAudioPipeline {
   step(
     audio: VoiceAudioPort,
     muted: boolean,
-  ): { peakLevel: number; drained: boolean; completedChunks: CompletedAudioChunk[] } {
+  ): {
+    peakLevel: number;
+    capturePeakLevel: number;
+    captureFrameLevels: number[];
+    drained: boolean;
+    completedChunks: CompletedAudioChunk[];
+  } {
     let queuedPlaybackMs = audio.status().queuedPlaybackMs;
     this.syncPlayback(queuedPlaybackMs);
     let enqueued = false;
@@ -380,12 +386,15 @@ export class VoiceAudioPipeline {
       this.syncPlayback(queuedPlaybackMs);
     }
     let capturePeakLevel = 0;
+    const captureFrameLevels: number[] = [];
     for (const packet of audio.drainCapture()) {
       if (packet.sampleRate !== CAPTURE_SAMPLE_RATE || packet.pcm.length !== CAPTURE_FRAME_BYTES) {
         throw new Error("Invalid capture frame");
       }
       if (!muted) {
-        capturePeakLevel = Math.max(capturePeakLevel, pcm16Rms(packet.pcm));
+        const rms = pcm16Rms(packet.pcm);
+        capturePeakLevel = Math.max(capturePeakLevel, rms);
+        captureFrameLevels.push(rms);
       }
       this.captureQueue.push(packet.pcm);
     }
@@ -393,6 +402,8 @@ export class VoiceAudioPipeline {
     const drained = this.outputQueue.length === 0 && queuedPlaybackMs <= 0;
     return {
       peakLevel: Math.max(this.activePlaybackLevel, capturePeakLevel),
+      capturePeakLevel,
+      captureFrameLevels,
       drained,
       completedChunks: this.completedChunks.splice(0),
     };
@@ -402,19 +413,26 @@ export class VoiceAudioPipeline {
    * Drains native capture packets into the bounded 3s FIFO while waiting for
    * realtime handshake readiness, without touching playback or network sockets.
    */
-  drainPreCapture(audio: VoiceAudioPort, muted: boolean): { peakLevel: number; bufferedFrames: number } {
+  drainPreCapture(
+    audio: VoiceAudioPort,
+    muted: boolean,
+  ): { peakLevel: number; frameLevels: number[]; bufferedFrames: number } {
     let capturePeakLevel = 0;
+    const frameLevels: number[] = [];
     for (const packet of audio.drainCapture()) {
       if (packet.sampleRate !== CAPTURE_SAMPLE_RATE || packet.pcm.length !== CAPTURE_FRAME_BYTES) {
         throw new Error("Invalid capture frame");
       }
       if (muted) continue;
-      capturePeakLevel = Math.max(capturePeakLevel, pcm16Rms(packet.pcm));
+      const rms = pcm16Rms(packet.pcm);
+      capturePeakLevel = Math.max(capturePeakLevel, rms);
+      frameLevels.push(rms);
       this.captureQueue.push(packet.pcm);
     }
     this.captureQueue.trimToMax(MAX_CAPTURE_FRAMES);
     return {
       peakLevel: capturePeakLevel,
+      frameLevels,
       bufferedFrames: this.captureQueue.length,
     };
   }

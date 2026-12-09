@@ -71,7 +71,7 @@ export async function evaluateFeishuVoiceAlert(options: {
     };
   }
 
-  if (options.ai.isQuietHoursNow()) {
+  if (!options.ai.proposeAnnouncement && options.ai.isQuietHoursNow()) {
     return {
       messageId: options.message.messageId,
       chatId: options.message.chatId,
@@ -91,6 +91,71 @@ export async function evaluateFeishuVoiceAlert(options: {
     `是否 @机器人: ${options.message.mentionedBot ? "是" : "否"}`,
     `消息内容: ${truncatePreview(options.message.text)}`,
   ].join("\n");
+
+  if (options.ai.proposeAnnouncement) {
+    try {
+      const outcome = await options.ai.proposeAnnouncement({
+        id: `feishu_msg_${options.message.messageId}`,
+        category: "incoming_message",
+        contract: "external_push",
+        dedupeKey: `feishu:msg:${options.message.messageId}`,
+        threadKey: `feishu:${options.message.chatId}`,
+        title: `飞书${options.message.chatType === "p2p" ? "私聊" : "群聊"}消息`,
+        rawSummary: prompt,
+        contextReceipt: `[Feishu ${options.message.chatType} ${options.message.chatId}] ${senderLabel}: ${truncatePreview(options.message.text, 240)}`,
+        urgencyHint: options.message.mentionedBot ? "high" : "normal",
+        customJudgePrompt: options.config.prompt.trim() || DEFAULT_FEISHU_VOICE_ALERT_PROMPT,
+        verbatim: true,
+        ...(options.traceContext ? { traceContext: options.traceContext } : {}),
+      });
+      if (outcome.spoken) {
+        return {
+          messageId: options.message.messageId,
+          chatId: options.message.chatId,
+          senderLabel,
+          decidedAt,
+          shouldNotify: true,
+          ...(outcome.spokenText ? { spokenText: outcome.spokenText } : {}),
+          reason: outcome.reason,
+        };
+      }
+      const errorDetail = outcome.error
+        ? `[stage=${outcome.error.stage}${outcome.error.code !== undefined ? ` code=${outcome.error.code}` : ""}] ${outcome.error.reason}`
+        : undefined;
+      const skippedReason: FeishuVoiceAlertDecision["skippedReason"] =
+        outcome.suppressedReason === "quiet_hours_suppressed"
+          ? "quiet_hours"
+          : outcome.error
+            ? "llm_error"
+            : outcome.action === "speak_now" || outcome.action === "speak_coalesced"
+              ? "speak_interrupted"
+              : undefined;
+      return {
+        messageId: options.message.messageId,
+        chatId: options.message.chatId,
+        senderLabel,
+        decidedAt,
+        shouldNotify: false,
+        reason: errorDetail ?? outcome.reason,
+        ...(skippedReason ? { skippedReason } : {}),
+      };
+    } catch (error) {
+      const failure = extractPluginFailure(
+        error,
+        "feishu.voice_alert.proactive",
+        "ERR_FEISHU_VOICE_ALERT_PROACTIVE",
+      );
+      return {
+        messageId: options.message.messageId,
+        chatId: options.message.chatId,
+        senderLabel,
+        decidedAt,
+        shouldNotify: false,
+        reason: `[stage=${failure.stage}${failure.code !== undefined ? ` code=${failure.code}` : ""}] ${failure.reason}`,
+        skippedReason: "llm_error",
+      };
+    }
+  }
 
   let rawText: string;
   try {

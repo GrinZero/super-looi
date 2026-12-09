@@ -9,7 +9,6 @@ import {
   createModels,
   fauxAssistantMessage,
   fauxProvider,
-  fauxToolCall,
   getCurrentTools,
   resolveTranscript,
   type Api,
@@ -18,15 +17,12 @@ import {
   type Model,
 } from "@earendil-works/pi-ai";
 import { PiAgentExecutor } from "../src/agent/core/pi-executor.js";
-import { selectToolsWithSmallModel } from "../src/agent/core/tool-selector.js";
 import {
   resolveTierExecutionPlan,
-  TierResolutionError,
   type AgentModelTier,
   type ResolvedModelCandidate,
   type TieredModelBindings,
 } from "../src/agent/tiered-models.js";
-import { createLangfuseTracer, type TraceObservation } from "../src/telemetry/langfuse.js";
 
 function makeAssistant(
   model: Model<Api>,
@@ -67,70 +63,7 @@ function makeModelSpec(providerId: string, modelId: string): Model<Api> {
   };
 }
 
-test("selectToolsWithSmallModel exposes skills to selector and emits agent.tool_selection trace span", async () => {
-  const observations: TraceObservation[] = [];
-  const tracer = createLangfuseTracer({ onObservation: (obs) => observations.push(obs) });
-  let capturedSelectorPrompt = "";
-
-  const result = await selectToolsWithSmallModel({
-    userPrompt: "Check my GitHub pull requests",
-    tools: [
-      { name: "read", description: "Read file" },
-      { name: "bash", description: "Run bash" },
-      { name: "ls", description: "List dir" },
-      { name: "find", description: "Find files" },
-      { name: "grep", description: "Search text" },
-      { name: "write", description: "Write file" },
-    ],
-    skills: [
-      { name: "github-connector", description: "Interact with GitHub via gh CLI in bash" },
-    ],
-    alwaysIncludeTools: ["read", "ls", "find", "grep", "tool_search"],
-    resolveSmallPlan: () =>
-      resolveTierExecutionPlan({
-        tier: "small",
-        bindings: { small: { providerId: "minimax-cn", modelId: "MiniMax-M3.1-Flash", authType: "api_key" } },
-        registry: { getProvider: (id) => (id === "minimax-cn" ? { id } : undefined) },
-        getStoredAuthType: () => "api_key",
-      }),
-    buildModelStreamConfig: (cand) => ({
-      providerId: cand.providerId,
-      model: cand.modelId,
-      apiKey: "small-key",
-      modelSpec: makeModelSpec(cand.providerId, cand.modelId),
-      streamFn: (model, ctx) => {
-        capturedSelectorPrompt = JSON.stringify(ctx.messages);
-        const stream = createAssistantMessageEventStream();
-        queueMicrotask(() => {
-          const msg = makeAssistant(model, [{ type: "text", text: JSON.stringify({ tools: ["bash"] }) }]);
-          stream.push({ type: "done", reason: "stop", message: msg });
-          stream.end(msg);
-        });
-        return stream;
-      },
-    }),
-    tracer,
-  });
-
-  await tracer.shutdown();
-
-  assert.match(capturedSelectorPrompt, /github-connector/);
-  assert.match(capturedSelectorPrompt, /Available skills/);
-  assert.ok(result.selectedToolNames?.includes("bash"));
-  assert.ok(result.selectedToolNames?.includes("read"));
-  assert.ok(result.selectedToolNames?.includes("ls"));
-  assert.ok(!result.selectedToolNames?.includes("write"));
-
-  const endedSpan = observations.find((o) => o.name === "agent.tool_selection" && o.endedAt !== undefined);
-  assert.ok(endedSpan, "Expected completed agent.tool_selection observation");
-  assert.deepEqual(endedSpan.attributes["langfuse.observation.metadata.candidateTools"], [
-    "read", "bash", "ls", "find", "grep", "write",
-  ]);
-  assert.deepEqual(endedSpan.attributes["langfuse.observation.metadata.droppedTools"], ["write"]);
-  assert.equal(endedSpan.attributes["langfuse.observation.metadata.reason"], "selected");
-});
-
-test("PiAgentExecutor retains <available_skills>, customPrompt, core exploration tools, recovers from cross-turn lockout, and reads plugin SKILL.md without ask prompt", async () => {
+test("PiAgentExecutor retains <available_skills>, customPrompt, full stable toolset across turns without small-model pre-filtering, and reads plugin SKILL.md without ask prompt", async () => {
   const root = mkdtempSync(join(tmpdir(), "looi-skills-e2e-"));
   const stateDirectory = join(root, "agent");
   const workspaceRoot = join(root, "workspace");
@@ -143,7 +76,7 @@ test("PiAgentExecutor retains <available_skills>, customPrompt, core exploration
     "---\nname: github-connector\ndescription: Collaborate on GitHub repositories using gh.\n---\nPLUGIN_SKILL_SECRET_BODY: run gh pr view.\n",
   );
 
-  let smallShouldFail = false;
+  let smallCalls = 0;
   const mainTranscripts: Array<{ system: string; toolNames: string[] }> = [];
 
   const createStream = (tier: AgentModelTier): StreamFn => {
@@ -151,15 +84,8 @@ test("PiAgentExecutor retains <available_skills>, customPrompt, core exploration
       const stream = createAssistantMessageEventStream();
       queueMicrotask(() => {
         if (tier === "small") {
-          if (smallShouldFail) {
-            const errMsg = makeAssistant(model, [{ type: "text", text: "" }], "error");
-            errMsg.errorMessage = "small model down";
-            stream.push({ type: "error", reason: "error", error: errMsg });
-            stream.end(errMsg);
-            return;
-          }
-          // Intentionally return empty tools [] to test alwaysIncludeTools pinning!
-          const msg = makeAssistant(model, [{ type: "text", text: JSON.stringify({ tools: [] }) }]);
+          smallCalls++;
+          const msg = makeAssistant(model, [{ type: "text", text: "unexpected" }]);
           stream.push({ type: "done", reason: "stop", message: msg });
           stream.end(msg);
           return;
@@ -211,22 +137,14 @@ test("PiAgentExecutor retains <available_skills>, customPrompt, core exploration
     customPrompt: "CUSTOM_SUPER_LOOI_PREAMBLE",
     requireApprovalForAllWrites: true,
     taskTools: () => ({ tools: [], skillPaths: [pluginSkillPath], guestClis: ["gh"] }),
-    resolveTierPlan: (tier, override) => {
-      if (tier === "small" && smallShouldFail) {
-        throw new TierResolutionError({
-          stage: "model_resolution",
-          code: "TIER_NOT_CONFIGURED",
-          reason: "Small tier disabled for turn 2",
-        });
-      }
-      return resolveTierExecutionPlan({
+    resolveTierPlan: (tier, override) =>
+      resolveTierExecutionPlan({
         tier,
         bindings,
         override,
         registry,
         getStoredAuthType: () => "api_key",
-      });
-    },
+      }),
     buildModelStreamConfig: (cand: ResolvedModelCandidate) => ({
       providerId: cand.providerId,
       model: cand.modelId,
@@ -238,7 +156,7 @@ test("PiAgentExecutor retains <available_skills>, customPrompt, core exploration
 
   const approvalPrompts: string[] = [];
   try {
-    // Turn 1: small selector returns [], alwaysIncludeTools keeps read/ls/find/grep/tool_search/bash,
+    // Turn 1: full baseline tools stay active without small-model pre-filtering,
     // <available_skills> stays intact, and reading plugin SKILL.md under ask mode triggers ZERO approval prompts!
     const res1 = await executor.run("Check GitHub skill", {
       sessionId: "skill_sess",
@@ -252,6 +170,7 @@ test("PiAgentExecutor retains <available_skills>, customPrompt, core exploration
     });
     assert.equal(res1.answer, "GitHub skill checked");
     assert.deepEqual(approvalPrompts, [], "Reading installed plugin SKILL.md in ask mode must not prompt");
+    assert.equal(smallCalls, 0, "Main turns must not invoke small model for pre-turn tool filtering");
 
     const t1 = mainTranscripts[0]!;
     assert.match(t1.system, /CUSTOM_SUPER_LOOI_PREAMBLE/);
@@ -260,23 +179,20 @@ test("PiAgentExecutor retains <available_skills>, customPrompt, core exploration
     assert.doesNotMatch(t1.system, /Be concise in your responses/);
     assert.match(t1.system, /<available_skills>/);
     assert.match(t1.system, /github-connector/);
-    for (const pinned of ["read", "ls", "find", "grep", "tool_search", "bash"]) {
-      assert.ok(t1.toolNames.includes(pinned), `Expected ${pinned} active in Turn 1`);
+    for (const active of ["read", "ls", "find", "grep", "tool_search", "bash", "write", "edit"]) {
+      assert.ok(t1.toolNames.includes(active), `Expected ${active} active in Turn 1`);
     }
-    assert.ok(!t1.toolNames.includes("write"), "Non-pinned write tool trimmed in Turn 1");
     assert.match(mainTranscripts[1]!.system, /github-connector/);
 
-    // Turn 2 on SAME sessionId with small tier disabled -> _restoreToolsFromTranscript must NOT keep write/edit locked out
-    smallShouldFail = true;
+    // Turn 2 on SAME sessionId keeps the exact same toolset order for prompt cache stability
     const res2 = await executor.run("Follow up on same session", {
       sessionId: "skill_sess",
       approvalMode: "ask",
     });
     assert.equal(res2.answer, "GitHub skill checked");
+    assert.equal(smallCalls, 0);
     const t2 = mainTranscripts.at(-1)!;
-    for (const restored of ["read", "ls", "find", "grep", "tool_search", "bash", "write", "edit"]) {
-      assert.ok(t2.toolNames.includes(restored), `Expected ${restored} restored in Turn 2 without cross-turn lockout`);
-    }
+    assert.deepEqual(t2.toolNames, t1.toolNames, "Tool prefix must remain identical across turns for prompt caching");
     assert.match(t2.system, /<available_skills>/);
     assert.match(t2.system, /github-connector/);
   } finally {

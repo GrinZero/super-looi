@@ -352,3 +352,56 @@ fn enqueue_cue_accounting_and_rollback_and_prewarm_local_asr() {
     assert!(audio.sense_voice.is_loaded());
     assert_eq!(loads.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[test]
+fn wake_ack_and_soft_cue_preserve_capture_and_track_speech_gate_flag() {
+    let shared = Arc::new(Mutex::new(AudioBuffers::default()));
+    let mut audio = test_audio(shared.clone(), false);
+    assert!(audio.play_wake_ack_pcm(vec![0u8; 4800], 24000).is_err());
+    {
+        let buf = shared.lock().unwrap();
+        assert!(!buf.cue_has_speech);
+        assert_eq!(buf.cue_pending_samples, 0);
+    }
+
+    audio.native = Some(platform::Audio);
+    {
+        let mut buf = shared.lock().unwrap();
+        buf.capture.push_back((vec![1u8; 640], 0));
+    }
+
+    audio.play_wake_soft_cue().unwrap();
+    assert_eq!(audio.status().queued_playback_ms, 0.0);
+    {
+        let buf = shared.lock().unwrap();
+        assert_eq!(buf.capture.len(), 1);
+        assert_eq!(buf.suppress_until_sample, 0);
+        assert!(!buf.cue_has_speech);
+        assert!(buf.cue_pending_samples > 0);
+    }
+
+    audio.play_wake_ack_pcm(vec![0u8; 4800], 24000).unwrap();
+    assert_eq!(audio.status().queued_playback_ms, 0.0);
+    {
+        let buf = shared.lock().unwrap();
+        assert_eq!(buf.capture.len(), 1);
+        assert_eq!(buf.suppress_until_sample, 0);
+        assert!(buf.cue_has_speech);
+        assert!(buf.cue_pending_samples >= 2400);
+    }
+
+    assert!(audio.play_wake_ack_pcm(vec![0u8; 4800], 16000).is_err());
+    {
+        let buf = shared.lock().unwrap();
+        assert!(buf.cue_has_speech);
+    }
+
+    audio.clear_playback();
+    {
+        let buf = shared.lock().unwrap();
+        assert!(!buf.cue_has_speech);
+        assert_eq!(buf.cue_pending_samples, 0);
+        assert_eq!(buf.pending_samples, 0);
+    }
+}

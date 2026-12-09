@@ -26,7 +26,7 @@ import {
 } from "./commands.js";
 import { GITLAB_CONNECTOR_SKILL_MARKDOWN, GLAB_VERSION, syncGitLabCli } from "./guest-cli.js";
 import {
-  buildGitLabVoiceTools,
+  buildGitLabTaskTools,
   composeWebhookUrl,
   GITLAB_SECRET_KEYS,
   GITLAB_STORAGE_KEYS,
@@ -164,7 +164,7 @@ export class GitLabPlugin implements PluginRuntime<GitLabPluginCommand, GitLabPl
 
     if (this.ctx.ai) {
       this.ctx.ai.useContribution(
-        { voiceTools: buildGitLabVoiceTools(this.ctx, this.triggerStore) },
+        { taskTools: () => buildGitLabTaskTools(this.ctx, this.triggerStore) },
         this.ctx.scope,
       );
       this.refreshAiSkills();

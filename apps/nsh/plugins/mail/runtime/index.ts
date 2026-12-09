@@ -125,7 +125,7 @@ export class MailPlugin implements PluginRuntime<MailPluginCommand, MailPluginSt
     if (this.ctx.ai) {
       const tools = buildMailTools(reader);
       this.disposeSkillContribution = this.ctx.ai.useContribution(
-        { voiceTools: tools.voiceTools, taskTools: () => tools.taskTools, skillPaths: [this.skillPath] },
+        { taskTools: () => tools.taskTools, skillPaths: [this.skillPath] },
         this.ctx.scope,
       );
     }
