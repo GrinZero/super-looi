@@ -13,7 +13,7 @@ export class LlmOAuthFlow {
     reject: (error: Error) => void;
     providerId: string;
     authorizationUrl: string;
-    validateManualCallback?: (raw: string, expectedState?: string) => boolean | undefined;
+    validateManualCallback?: (raw: string, expectedState?: string, redirectUri?: string) => boolean | undefined;
   };
 
   get isActive(): boolean {
@@ -28,6 +28,7 @@ export class LlmOAuthFlow {
       providerId: string,
       raw: string,
       expectedState?: string,
+      redirectUri?: string,
     ) => boolean | undefined;
     onEvent: (event: LlmOAuthUiEvent) => void;
     afterLogin: (signal: AbortSignal) => Promise<void>;
@@ -82,34 +83,36 @@ export class LlmOAuthFlow {
             signal?: AbortSignal;
           }) => {
             if (p.type === "manual_code") {
-              input.onEvent({
-                kind: "awaiting_callback",
-                message: p.message,
-                placeholder: p.placeholder ?? "",
-              });
               return await new Promise<string>((resolve, reject) => {
-                this.manualPrompt = {
+                const prompt: NonNullable<LlmOAuthFlow["manualPrompt"]> = {
                   resolve,
                   reject,
                   providerId: input.providerId,
                   authorizationUrl,
                   validateManualCallback: input.validateManualCallback
-                    ? (raw, expectedState) =>
+                    ? (raw, expectedState, redirectUri) =>
                         input.validateManualCallback!(
                           input.providerId,
                           raw,
                           expectedState,
+                          redirectUri,
                         )
                     : undefined,
                 };
+                this.manualPrompt = prompt;
                 const onAbort = () => {
-                  if (this.manualPrompt) {
+                  if (this.manualPrompt === prompt) {
                     this.manualPrompt = undefined;
                     reject(new Error("@looi:runtimeSigninCancelled"));
                   }
                 };
                 p.signal?.addEventListener("abort", onAbort, { once: true });
                 abort.signal.addEventListener("abort", onAbort, { once: true });
+                input.onEvent({
+                  kind: "awaiting_callback",
+                  message: p.message,
+                  placeholder: p.placeholder ?? "",
+                });
               });
             }
             throw new Error("@looi:runtimeUnsupportedInteractionType");
@@ -135,12 +138,13 @@ export class LlmOAuthFlow {
     if (!prompt) throw new Error("@looi:runtimeNoSigninIsAwaitingACallback");
     if (prompt.validateManualCallback) {
       let expectedState: string | undefined;
+      let redirectUri: string | undefined;
       try {
-        expectedState = new URL(prompt.authorizationUrl).searchParams.get("state") ?? undefined;
-      } catch {
-        expectedState = undefined;
-      }
-      const valid = prompt.validateManualCallback(callbackUrl, expectedState);
+        const params = new URL(prompt.authorizationUrl).searchParams;
+        expectedState = params.get("state") ?? undefined;
+        redirectUri = params.get("redirect_uri") ?? undefined;
+      } catch {}
+      const valid = prompt.validateManualCallback(callbackUrl, expectedState, redirectUri);
       if (valid === false) {
         throw new Error("@looi:runtimePasteFullChatgptCallbackUrl");
       }

@@ -703,6 +703,7 @@ export interface NativeLanHttpRequest {
 
 export interface NativeLanRoomPort {
   openRoom(requestedId: string, preferredPort?: number): Promise<NativeLanRoomInfo>;
+  openLoopbackRoom?(requestedId: string): Promise<NativeLanRoomInfo>;
   nextRequest(roomId: string): Promise<NativeLanHttpRequest>;
   respondRequest(
     roomId: string,

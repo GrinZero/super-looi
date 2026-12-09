@@ -1,4 +1,8 @@
-use nsh_core::{Points, geometry::size, platform::Locale};
+use nsh_core::{
+    Points,
+    geometry::size,
+    platform::{Locale, Os},
+};
 use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, MemoryStorage, compile_tsx};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -45,12 +49,16 @@ fn openai_setup_guide_walks_through_oauth_and_api_key_steps_in_landscape() -> Re
             Path::new(env!("CARGO_MANIFEST_DIR")).join("ModelsTieredProbe.tsx"),
             &sets,
         )?;
-        let mut config =
-            EngineConfig::new(bundle.with_app_id(Some("com.superlooi.openai-guide-ui-test")));
+        let mut config = EngineConfig::new(
+            bundle
+                .with_app_id(Some("com.superlooi.openai-guide-ui-test"))
+                .with_capabilities_json(Some(r#"{"openUrl":{"schemes":["https"]}}"#))?,
+        );
         config.ui_sets = sets;
         config.data_dir = Some(data.path().to_owned());
         config.storage = Some(MemoryStorage::new([]));
         config.environment.locale = Locale::parse("zh-CN").ok_or("Invalid test locale")?;
+        config.environment.os = Os::Android;
         let mut app = Headless::start(config).map_err(|error| error.to_string())?;
         app.set_viewport(size(Points(844.0), Points(390.0)))?;
         app.set_environment("reduce motion", |env| env.reduce_motion = reduced)?;
@@ -62,6 +70,17 @@ fn openai_setup_guide_walks_through_oauth_and_api_key_steps_in_landscape() -> Re
         app.wait_for("1. 登录 ChatGPT 订阅")?;
         app.wait_for("guide-oauth-start-btn")?;
         app.wait_for("openai-guide-skip-step1")?;
+
+        let authorize_url = "https://auth.openai.com/api/accounts/authorize";
+        app.fail_open_urls(authorize_url)?;
+        app.press("guide-oauth-start-btn")?;
+        app.wait_for("系统无法打开浏览器验证页")?;
+        assert_eq!(app.screen().opened_urls(), [authorize_url]);
+        app.press("guide-oauth-open-signin")?;
+        app.wait_for("系统无法打开浏览器验证页")?;
+        assert_eq!(app.screen().opened_urls(), [authorize_url, authorize_url]);
+        app.press("guide-oauth-cancel")?;
+        app.wait_for("guide-oauth-start-btn")?;
 
         app.press("openai-guide-skip-step1")?;
         app.wait_for("openai-guide-billing-link")?;

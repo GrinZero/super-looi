@@ -265,6 +265,7 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 - **弹窗开合**：`<Dialog animation={reduceMotion() ? "none" : "fade"} presentation="fullScreen" />`，验证提交期间锁定逃逸/遮罩误关，`reduceMotion()` 下 `0ms` 瞬时开合。
 - **步骤与控件反馈**：左侧两步选择器沿用整块圆角填充（`bg-card border border-border`）+ `transition-colors duration-120 motion-reduce:transition-none`，绝不使用单侧边条；步骤圆标、状态点和徽章在固定尺寸容器内就地更新（`bg-verified` / `bg-border`）。
 - **加载与校验**：Step 1 复用 `ModelsOAuthSection` 的 `<LoadingIndicator inline />`，Step 2 验证按钮在请求期间置为禁用降明度态并切换为「验证中…」，`reduceMotion()` 下跳过动画静止展示。
+- **浏览器授权**：点击登录后呈现系统浏览器界面，授权回调到达后关闭 iOS 浏览器界面并继续现有加载和步进反馈。启动失败使用授权区原有的行内告警。
 - **拖拽与连续状态**：本弹窗无自定义拖拽与连续动画，表单区仅使用原生 `<Scroll>`。
 
 ### 插件权限弹窗

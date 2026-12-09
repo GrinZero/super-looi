@@ -527,7 +527,8 @@ export class LlmModelManager {
       providerId,
       modelsRegistry: this.registry,
       getDeviceId: () => this.store.readEnvelope().deviceId,
-      validateManualCallback: (pid, raw, state) => this.catalog.validateManualOAuthCallback(pid, raw, state),
+      validateManualCallback: (pid, raw, state, redirectUri) =>
+        this.catalog.validateManualOAuthCallback(pid, raw, state, redirectUri),
       onEvent,
       afterLogin: async (signal) => {
         signal.throwIfAborted();

@@ -4,7 +4,7 @@ export const PROVIDER_OPENAI_PLUGIN_ID = "provider-openai";
 
 export const providerOpenAiManifest: PluginManifest = {
   id: PROVIDER_OPENAI_PLUGIN_ID,
-  version: "1.1.0",
+  version: "1.1.1",
   minHostApiVersion: 7,
   category: "model_providers",
   icon: "sparkles",
@@ -20,7 +20,7 @@ export const providerOpenAiManifest: PluginManifest = {
     name: "Super LOOI",
     verified: true,
   },
-  permissions: ["ai.model_provider", "network.https", "storage.secrets"],
+  permissions: ["ai.model_provider", "network.https", "network.lan_room", "storage.secrets"],
   activation: "startup",
 };
 

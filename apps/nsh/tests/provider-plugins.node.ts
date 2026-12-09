@@ -36,7 +36,7 @@ import { createProviderOpenAiDefinition } from "../plugins/provider-openai/runti
 import { createProviderXiaomiDefinition } from "../plugins/provider-xiaomi/runtime/index.js";
 import { createProviderZaiDefinition } from "../plugins/provider-zai/runtime/index.js";
 import { AgentRuntime, type LlmCatalogSnapshot } from "../runtime/agent.js";
-import type { PluginContext, PluginDefinition, PluginRuntime } from "../runtime/plugins/contracts.js";
+import type { LanHttpRequest, LanHttpResponse, PluginContext, PluginDefinition, PluginLanRoomCapability, PluginRuntime } from "../runtime/plugins/contracts.js";
 import { createEffectScope, type EffectScope } from "../runtime/plugins/effect-scope.js";
 import { HostModelProviderBroker } from "../runtime/plugins/model-provider-registry.js";
 import { VOICE_TTS_BASE_URLS } from "../runtime/voice/cascaded/tts.js";
@@ -111,13 +111,14 @@ function createHarness(
   });
 
   const activeScopes = new Map<string, { scope: EffectScope; runtime: PluginRuntime }>();
-  async function mountPlugin(def: PluginDefinition) {
+  async function mountPlugin(def: PluginDefinition, lan?: PluginLanRoomCapability) {
     const scope = createEffectScope(`test:${def.manifest.id}`, def.manifest.id);
     const runtime = def.create({
       pluginId: def.manifest.id,
       manifest: def.manifest,
       stateDirectory: tempRoot,
       modelProviders: broker.createScopedCapability(def.manifest, scope),
+      lan,
       env: async () => undefined,
       vault: { get: () => "", set: () => {}, remove: () => {} },
     } as unknown as PluginContext);
@@ -143,6 +144,78 @@ function createHarness(
     action: () => makeAction(uiSessionId),
   };
 }
+
+test("OpenAI browser callback connects the account without manual submission and closes on cancel", async (t) => {
+  const { agent, mountPlugin, action } = createHarness(t);
+  const baseUrl = "http://127.0.0.1:54321";
+  let handleRequest!: (request: LanHttpRequest) => LanHttpResponse;
+  let closedRooms = 0;
+  await mountPlugin(createProviderOpenAiDefinition(), {
+    openRoom: async () => assert.fail("OAuth should use a loopback room"),
+    async openLoopbackRoom(handler) {
+      handleRequest = handler;
+      return {
+        roomId: "oauth",
+        port: 54321,
+        baseUrl,
+        lanIpv4: null,
+        notifyRevision() {},
+        refreshAddresses: () => ({ baseUrl, lanIpv4: null }),
+        async close() { closedRooms++; },
+      };
+    },
+  });
+  let exchanges = 0;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    if (input === "https://auth.openai.com/api/accounts/oauth/token") {
+      exchanges++;
+      const form = new URLSearchParams(String(init?.body));
+      assert.equal(form.get("redirect_uri"), `${baseUrl}/auth/callback`);
+      assert.equal(form.get("client_id"), "issued-client");
+      assert.equal(form.get("code"), "authorization-code");
+      assert.ok(form.get("code_verifier"));
+      return Response.json({
+        access_token: "test-token", refresh_token: "test-refresh", id_token: "test-id",
+        expires_in: 3600, scope: "chatgpt.tokens.use.direct",
+      });
+    }
+    assert.equal(input, "https://api.openai.com/v1/models");
+    return Response.json({ data: [{ id: "gpt-5.4" }] });
+  });
+
+  let ready!: (url: URL) => void;
+  const authorization = new Promise<URL>((resolve) => { ready = resolve; });
+  const result = agent.models.startOAuth("openai", action(), (event) => {
+    if (event.kind === "auth_url") ready(new URL(event.url));
+  });
+  const url = await authorization;
+  assert.equal(url.searchParams.get("redirect_uri"), `${baseUrl}/auth/callback`);
+  const state = url.searchParams.get("state")!;
+  assert.throws(() => agent.models.submitOAuthCallback(
+    `http://127.0.0.1:1455/auth/callback?code=stale&state=${state}&client_id=issued-client`,
+  ), /runtimePasteFullChatgptCallbackUrl/);
+  const callback = (receivedState: string) => handleRequest({
+    path: "/auth/callback", method: "GET", headers: {}, bodyText: "", remoteAddr: "127.0.0.1",
+    query: { state: receivedState, code: "authorization-code", client_id: "issued-client" },
+  });
+  assert.equal(callback("wrong-state").status, 400);
+  assert.equal(exchanges, 0);
+  assert.equal(callback(state).status, 200);
+  assert.equal(callback(state).status, 409);
+  assert.equal((await result).active?.authType, "oauth");
+  assert.equal(exchanges, 1);
+  assert.equal(closedRooms, 1);
+
+  const listening = new Promise<URL>((resolve) => { ready = resolve; });
+  const retry = agent.models.startOAuth("openai", action(), (event) => {
+    if (event.kind === "auth_url") ready(new URL(event.url));
+  });
+  await listening;
+  agent.models.cancelOAuth();
+  await assert.rejects(retry, (error: Error) =>
+    error.name === "AbortError" || error.message === "@looi:runtimeSigninCancelled");
+  assert.equal(closedRooms, 2);
+});
 
 function openAiStreamResponse(content: string, usage?: { prompt_tokens: number; completion_tokens: number }) {
   const chunks: unknown[] = [

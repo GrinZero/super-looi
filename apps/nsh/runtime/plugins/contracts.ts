@@ -321,6 +321,7 @@ export interface PluginLanRoomCapability {
     preferredPort?: number;
     onRequest: (req: LanHttpRequest) => Promise<LanHttpResponse> | LanHttpResponse;
   }): Promise<LanRoomSession>;
+  openLoopbackRoom?(onRequest: (req: LanHttpRequest) => LanHttpResponse): Promise<LanRoomSession>;
 }
 
 export interface PluginVisionCapability {

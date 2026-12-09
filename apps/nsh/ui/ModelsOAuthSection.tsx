@@ -1,6 +1,7 @@
-import { Clipboard, effect, openUrl, signal, Text, View } from "nsh";
+import { Clipboard, cleanup, effect, openUrl, platform, signal, Text, View } from "nsh";
+import { OAuthSafariBrowser } from "super-looi/native";
 import type { LlmBrandId, LlmChannelStatus } from "../generated/looi-runtime.js";
-import { t } from "../i18n";
+import { t, translateMessage } from "../i18n";
 import { nativeErrorReason, uiMessage } from "../runtime/messages";
 import type { createAppStore } from "../store";
 import { ActionButton, IconButton, LoadingIndicator, TextField } from "./Controls";
@@ -14,11 +15,43 @@ export function ModelsOAuthSection(props: {
 }) {
   const tid = (id: string) => `${props.testIdPrefix ?? ""}${id}`;
   const oauthCallbackUrl = signal("");
+  const browserError = signal("");
+  let safari: OAuthSafariBrowser | undefined;
 
   effect(() => {
     props.channel().providerId;
     oauthCallbackUrl.set("");
   });
+
+  effect(() => {
+    const flow = props.store.oauth();
+    if (!flow.running || flow.providerId !== props.channel().providerId || flow.kind === "progress") {
+      safari?.close();
+    }
+  });
+  cleanup(() => safari?.close());
+
+  const openSigninPage = async (url: string) => {
+    browserError.set("");
+    try {
+      if (props.channel().providerId === "openai" && platform.os === "ios") {
+        safari ??= new OAuthSafariBrowser();
+        safari.open(url);
+      } else if (!(await openUrl(url)).opened) {
+        browserError.set(t("oauthBrowserUnavailable"));
+      }
+    } catch (error) {
+      browserError.set(translateMessage(uiMessage("oauthBrowserError", { reason: nativeErrorReason(error) })));
+    }
+  };
+
+  const startOAuth = () => {
+    const providerId = props.channel().providerId;
+    browserError.set("");
+    void props.store.startProviderOAuth(providerId, providerId === "openai"
+      ? (url) => { void openSigninPage(url); }
+      : undefined);
+  };
 
   const copyOAuthText = async (text: string, success: string) => {
     try {
@@ -81,9 +114,7 @@ export function ModelsOAuthSection(props: {
                     kind="primary"
                     compact={true}
                     disabled={!props.store.ready()}
-                    onPress={() =>
-                      void props.store.startProviderOAuth(props.channel().providerId)
-                    }
+                    onPress={startOAuth}
                   />
                 </View>
               </View>
@@ -103,9 +134,7 @@ export function ModelsOAuthSection(props: {
                 <ActionButton
                   label={t("reauthorize")}
                   compact={true}
-                  onPress={() =>
-                    props.store.startProviderOAuth(props.channel().providerId)
-                  }
+                  onPress={startOAuth}
                 />
                 <ActionButton
                   label={t("disconnect")}
@@ -153,11 +182,10 @@ export function ModelsOAuthSection(props: {
                     <View class="flex-1 min-w-0">
                       <ActionButton
                         label={t("openSigninPage")}
+                        testID={tid("oauth-open-signin")}
                         compact={true}
                         kind="primary"
-                        onPress={() =>
-                          openUrl(props.store.oauth().url).catch(() => {})
-                        }
+                        onPress={() => void openSigninPage(props.store.oauth().url)}
                       />
                     </View>
                     <IconButton
@@ -175,16 +203,17 @@ export function ModelsOAuthSection(props: {
                   testID={tid("oauth-callback-input")}
                   value={oauthCallbackUrl()}
                   onChange={(v) => oauthCallbackUrl.set(v)}
-                  placeholder="http://127.0.0.1:1455/auth/callback?code=..."
+                  placeholder={props.store.oauth().callbackPlaceholder}
                 />
-                <If when={!oauthCallbackUrl() && Boolean(props.store.oauth().error)}>
+                <If when={Boolean(browserError()) || (!oauthCallbackUrl() && Boolean(props.store.oauth().error))}>
                   <Text role="alert" class="text-destructive text-xs">
-                    {props.store.oauth().error}
+                    {browserError() || props.store.oauth().error}
                   </Text>
                 </If>
                 <View class="flex-row flex-wrap justify-between gap-2">
                   <ActionButton
                     label={t("cancelAuthorization")}
+                    testID={tid("oauth-cancel")}
                     kind="danger"
                     compact={true}
                     onPress={() => props.store.cancelProviderOAuth()}
@@ -230,6 +259,9 @@ export function ModelsOAuthSection(props: {
             </View>
           </View>
         </If>
+      </If>
+      <If when={!props.store.oauth().running && props.store.oauth().providerId === props.channel().providerId && Boolean(props.store.oauth().error)}>
+        <Text role="alert" class="text-destructive text-xs">{props.store.oauth().error}</Text>
       </If>
     </View>
   );

@@ -501,6 +501,7 @@ export function createAppStore() {
     kind: "idle" | "device_code" | "auth_url" | "awaiting_callback" | "progress";
     userCode: string;
     url: string;
+    callbackPlaceholder?: string;
     instructions: string;
     error: string;
   }>({
@@ -2717,7 +2718,7 @@ export function createAppStore() {
         fail(error);
       }
     },
-    async startProviderOAuth(providerId: string) {
+    async startProviderOAuth(providerId: string, onBrowserReady?: (url: string) => void) {
       if (!runtime) {
         fail(new Error("@looi:runtimeLocalStorageIsNotReady"));
         return;
@@ -2766,10 +2767,11 @@ export function createAppStore() {
                 running: true,
                 providerId,
                 kind: "awaiting_callback",
-                // Retain previous url from auth_url
+                callbackPlaceholder: ev.placeholder,
                 instructions: ev.message,
                 error: "",
               });
+              if (current.url) onBrowserReady?.(current.url);
             } else if (ev.kind === "progress") {
               oauthFlow.set({
                 ...current,
@@ -2798,7 +2800,8 @@ export function createAppStore() {
       } catch (error) {
         if (!alive || attempt !== oauthAttempt) return;
         const text = error instanceof Error ? error.message : String(error);
-        const isCancelled = text === "@looi:runtimeSigninCancelled" || text.includes("abort");
+        const isCancelled = text === "@looi:runtimeSigninCancelled" ||
+          (error instanceof Error && error.name === "AbortError");
         if (isCancelled) {
           oauthFlow.set({
             running: false,
@@ -2810,12 +2813,16 @@ export function createAppStore() {
             error: "",
           });
         } else {
+          const failure = error as { stage?: string; code?: string | number } | null;
+          const detail = failure?.stage && failure.code !== undefined
+            ? `[${failure.stage} · ${failure.code}] ${text}`
+            : text;
           oauthFlow.set({
             ...oauthFlow(),
             running: false,
-            error: text,
+            error: detail,
           });
-          fail(error);
+          fail(detail);
         }
       }
     },

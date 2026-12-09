@@ -20,6 +20,7 @@ mod lan_room;
 ))]
 mod linux_shell;
 mod login_browser;
+mod oauth_safari;
 mod schedule_native;
 use app_update::AppUpdateHost;
 use audio::VoiceAudio;
@@ -60,6 +61,7 @@ fn native(registry: &mut Registry) {
         .class::<VoiceAudio>()
         .class::<LooiBle>()
         .class::<MiotLoginBrowser>()
+        .class::<oauth_safari::OAuthSafariBrowser>()
         .class::<camera::XiaomiCameraHost>()
         .class::<device_camera::DeviceCameraHost>()
         .class::<device_motion::DeviceMotionHost>()

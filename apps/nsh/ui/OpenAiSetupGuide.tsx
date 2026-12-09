@@ -117,11 +117,11 @@ export function OpenAiSetupGuide(props: {
       enableVoice.set(defaults.voice);
       enableDecision.set(defaults.decision);
       activeStep.set(oauthNow ? 2 : 1);
-    } else if (isOpen && oauthRunning && activeStep() === 1) {
-      guideStartedOAuth = true;
     } else if (isOpen && !wasOAuthReady && oauthNow && activeStep() === 1) {
       guideStartedOAuth = false;
       activeStep.set(2);
+    } else if (isOpen && oauthRunning && activeStep() === 1) {
+      guideStartedOAuth = true;
     }
     wasOpen = isOpen;
     wasOAuthReady = oauthNow;

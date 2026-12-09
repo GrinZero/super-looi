@@ -1,0 +1,120 @@
+use nsh_core::prelude::*;
+
+/// Presents the system browser without sending the app to the background on iOS.
+#[class]
+pub struct OAuthSafariBrowser {
+    #[cfg(target_os = "ios")]
+    id: u64,
+}
+
+#[class]
+impl OAuthSafariBrowser {
+    /// Create a browser handle without presenting any UI.
+    pub fn new() -> Self {
+        Self {
+            #[cfg(target_os = "ios")]
+            id: ios::next_id(),
+        }
+    }
+
+    /// Present an HTTPS sign-in page in the system Safari interface.
+    pub fn open(&self, url: String) -> Result<(), String> {
+        #[cfg(target_os = "ios")]
+        return ios::open(self.id, &url);
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = url;
+            Err("System Safari is unavailable on this platform".into())
+        }
+    }
+
+    /// Dismiss the Safari interface presented by this handle.
+    pub fn close(&self) {
+        #[cfg(target_os = "ios")]
+        ios::close(self.id);
+    }
+}
+
+impl Drop for OAuthSafariBrowser {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[cfg(target_os = "ios")]
+mod ios {
+    use dispatch2::DispatchQueue;
+    use objc2::{
+        MainThreadMarker, msg_send,
+        rc::{Allocated, Retained},
+        runtime::{AnyClass, AnyObject},
+    };
+    use objc2_foundation::{NSString, NSURL};
+    use std::{
+        cell::RefCell,
+        ptr,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    #[link(name = "SafariServices", kind = "framework")]
+    unsafe extern "C" {}
+
+    thread_local! {
+        static BROWSER: RefCell<Option<(u64, Retained<AnyObject>)>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn next_id() -> u64 {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(super) fn open(id: u64, raw_url: &str) -> Result<(), String> {
+        let show = || {
+            let url = NSURL::URLWithString(&NSString::from_str(raw_url))
+                .filter(|url| {
+                    url.scheme()
+                        .is_some_and(|scheme| scheme.to_string() == "https")
+                })
+                .ok_or("Safari authentication requires an HTTPS URL")?;
+            let safari = AnyClass::get(c"SFSafariViewController").ok_or("Safari is unavailable")?;
+            let application =
+                AnyClass::get(c"UIApplication").ok_or("UIApplication is unavailable")?;
+            unsafe {
+                let app: Retained<AnyObject> = msg_send![application, sharedApplication];
+                let window: Option<Retained<AnyObject>> = msg_send![&app, keyWindow];
+                let window = window.ok_or("No active application window")?;
+                let mut presenter: Retained<AnyObject> = msg_send![&window, rootViewController];
+                while let Some(next) = msg_send![&presenter, presentedViewController] {
+                    presenter = next;
+                }
+                let controller: Allocated<AnyObject> = msg_send![safari, alloc];
+                let controller: Retained<AnyObject> = msg_send![controller, initWithURL: &*url];
+                let _: () = msg_send![&controller, setModalPresentationStyle: 0isize];
+                let _: () = msg_send![&presenter, presentViewController: &*controller, animated: true, completion: ptr::null::<AnyObject>()];
+                BROWSER.with(|slot| *slot.borrow_mut() = Some((id, controller)));
+            }
+            Ok(())
+        };
+        if MainThreadMarker::new().is_some() {
+            show()
+        } else {
+            let mut result = Ok(());
+            DispatchQueue::main().exec_sync(|| result = show());
+            result
+        }
+    }
+
+    pub(super) fn close(id: u64) {
+        DispatchQueue::main().exec_async(move || {
+            let browser = BROWSER.with(|slot| slot.borrow_mut().take_if(|(owner, _)| *owner == id));
+            if let Some((_, controller)) = browser {
+                unsafe {
+                    let presenting: Option<Retained<AnyObject>> = msg_send![&controller, presentingViewController];
+                    if presenting.is_some() {
+                        let _: () = msg_send![&controller, dismissViewControllerAnimated: true, completion: ptr::null::<AnyObject>()];
+                    }
+                }
+            }
+        });
+    }
+}

@@ -22,6 +22,7 @@ export type {
 interface ActiveRoomRecord {
   readonly roomId: string;
   readonly pluginId?: string;
+  readonly loopback: boolean;
   readonly onRequest: (req: LanHttpRequest) => Promise<LanHttpResponse> | LanHttpResponse;
   port: number;
   lanIpv4: string | null;
@@ -67,8 +68,8 @@ function isTerminalLanLoopError(error: unknown): boolean {
 }
 
 /**
- * Mediates foreground-bound local Wi-Fi HTTP companion rooms (`LanRoomHost`) for tabletop plugins.
- * Automatically tears down open sockets on `EffectScope` disposal, app backgrounding, or runtime close.
+ * Owns native HTTP rooms for Wi-Fi companions and loopback callbacks.
+ * Wi-Fi rooms suspend on backgrounding. Both kinds close on scope disposal or runtime close.
  */
 export class LanRoomBroker {
   private port: NativeLanRoomPort | null = null;
@@ -105,7 +106,7 @@ export class LanRoomBroker {
     this.foregroundActive = active;
     if (!active) {
       for (const record of this.rooms.values()) {
-        if (!record.closed) {
+        if (!record.closed && !record.loopback) {
           record.suspendedByBackground = true;
           try {
             this.port?.closeRoom(record.roomId);
@@ -114,7 +115,6 @@ export class LanRoomBroker {
       }
       try {
         this.port?.setForeground(false);
-        this.port?.stopAll();
       } catch {}
       return;
     }
@@ -134,6 +134,7 @@ export class LanRoomBroker {
     pluginId?: string;
     scope?: EffectScope;
     preferredPort?: number;
+    loopback?: boolean;
     onRequest: (req: LanHttpRequest) => Promise<LanHttpResponse> | LanHttpResponse;
   }): Promise<LanRoomSession> {
     const stage = options.pluginId
@@ -168,7 +169,19 @@ export class LanRoomBroker {
     const requestedId = `lan_${randomUUID()}`;
     let info: NativeLanRoomInfo;
     try {
-      info = await this.port.openRoom(requestedId, options.preferredPort);
+      if (options.loopback) {
+        if (!this.port.openLoopbackRoom) {
+          throw new PluginKernelError({
+            stage,
+            code: "ERR_LAN_LOOPBACK_UNAVAILABLE",
+            pluginId: options.pluginId,
+            reason: "Native LanRoomHost does not support loopback callbacks",
+          });
+        }
+        info = await this.port.openLoopbackRoom(requestedId);
+      } else {
+        info = await this.port.openRoom(requestedId, options.preferredPort);
+      }
     } catch (error) {
       const failure = extractPluginFailure(error, stage, "ERR_LAN_ROOM_OPEN_FAILED");
       throw new PluginKernelError({
@@ -196,6 +209,7 @@ export class LanRoomBroker {
     const record: ActiveRoomRecord = {
       roomId: info.roomId,
       pluginId: options.pluginId,
+      loopback: options.loopback ?? false,
       onRequest: options.onRequest,
       port: info.port,
       lanIpv4: normalizeLanIpv4(info.lanIpv4),
@@ -382,20 +396,20 @@ export class LanRoomBroker {
   }
 
   private async runRequestLoop(record: ActiveRoomRecord): Promise<void> {
-    while (!this.closed && this.foregroundActive && !record.closed && this.port) {
+    while (!this.closed && !record.suspendedByBackground && !record.closed && this.port) {
       const port = this.port;
       let rawReq;
       try {
         rawReq = await port.nextRequest(record.roomId);
       } catch (error) {
-        if (record.closed || this.closed || !this.foregroundActive || isTerminalLanLoopError(error)) {
+        if (record.closed || this.closed || record.suspendedByBackground || isTerminalLanLoopError(error)) {
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, 25));
         continue;
       }
 
-      if (record.closed || this.closed || !this.foregroundActive) {
+      if (record.closed || this.closed || record.suspendedByBackground) {
         break;
       }
 
@@ -464,5 +478,7 @@ export function createLanRoomCapability(
         preferredPort: options.preferredPort,
         onRequest: options.onRequest,
       }),
+    openLoopbackRoom: (onRequest) =>
+      broker.openRoom({ pluginId: manifest.id, scope: pluginScope, loopback: true, onRequest }),
   };
 }

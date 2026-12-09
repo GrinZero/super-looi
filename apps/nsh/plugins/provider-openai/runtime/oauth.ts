@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import type { EffectScope, LanRoomSession, PluginLanRoomCapability } from "../../../runtime/plugins/contracts.js";
+import { PluginKernelError } from "../../../runtime/plugins/errors.js";
 import type { DynamicOAuthAuthSpec } from "../../../runtime/plugins/model-provider-contracts.js";
 import { generatePkcePair } from "../../../runtime/plugins/model-provider-helpers.js";
 
@@ -10,6 +12,8 @@ const AUTHORIZE_URL = "https://auth.openai.com/api/accounts/authorize";
 const TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
 const RESOURCE = "https://api.openai.com/v1";
 const REDIRECT_URI = "http://127.0.0.1:1455/auth/callback";
+const CALLBACK_PATH = new URL(REDIRECT_URI).pathname;
+const CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const DIRECT_TOKEN_SCOPE = "chatgpt.tokens.use.direct";
 const SCOPE = `openid profile email offline_access resource.invoke ${DIRECT_TOKEN_SCOPE}`;
 const EXPIRY_MARGIN_MS = 3 * 60 * 1000;
@@ -20,39 +24,35 @@ function randomValue(): string {
 
 function parseCallbackUrl(
   rawInput: string,
-  expectedState?: string,
-): { code: string; clientId: string } {
+  expectedState: string | undefined,
+  redirectUri: string,
+): URL {
   let url: URL;
   try {
     url = new URL(rawInput.trim());
   } catch {
     throw new Error("@looi:runtimePasteFullChatgptCallbackUrl");
   }
-  const expected = new URL(REDIRECT_URI);
-  if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
+  if (url.origin !== new URL(redirectUri).origin || url.pathname !== CALLBACK_PATH) {
     throw new Error("@looi:runtimePasteFullChatgptCallbackUrl");
   }
-  const oauthError = url.searchParams.get("error");
-  if (oauthError) {
-    throw new Error(`ChatGPT authorization failed: ${oauthError}`);
-  }
-  const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
-  const clientId = url.searchParams.get("client_id")?.trim();
-  if (!code || !state || !clientId) {
+  const query = url.searchParams;
+  const state = query.get("state");
+  if (!state || (!query.get("error") && (!query.get("code") || !query.get("client_id")?.trim()))) {
     throw new Error("@looi:runtimePasteFullChatgptCallbackUrl");
   }
   if (expectedState && state !== expectedState) {
     throw new Error("@looi:runtimeChatgptCallbackDoesNotMatchSignin");
   }
-  return { code, clientId };
+  return url;
 }
 
 export function validateOpenAiManualCallback(
   raw: string,
   expectedState?: string,
+  redirectUri?: string,
 ): boolean {
-  parseCallbackUrl(raw, expectedState);
+  parseCallbackUrl(raw, expectedState, redirectUri ?? REDIRECT_URI);
   return true;
 }
 
@@ -110,7 +110,10 @@ function credentialFromTokenResponse(
   };
 }
 
-export function createOpenAiChatGptOAuth(): DynamicOAuthAuthSpec {
+export function createOpenAiChatGptOAuth(
+  lan?: PluginLanRoomCapability,
+  scope?: EffectScope,
+): DynamicOAuthAuthSpec {
   return {
     name: "OpenAI (ChatGPT subscription)",
     isSubscription: true,
@@ -128,56 +131,134 @@ export function createOpenAiChatGptOAuth(): DynamicOAuthAuthSpec {
       const state = randomValue();
       const nonce = randomValue();
 
-      const authorizationUrl = new URL(AUTHORIZE_URL);
-      authorizationUrl.search = new URLSearchParams({
-        client_id: DYNAMIC_CLIENT_ID,
-        agent_name_hint: options?.agentName ?? AGENT_NAME_HINT,
-        ext_agent_host_id: hostId,
-        response_type: "code",
-        redirect_uri: REDIRECT_URI,
-        resource: RESOURCE,
-        scope: SCOPE,
-        state,
-        code_challenge: challenge,
-        code_challenge_method: "S256",
-        nonce,
-      }).toString();
-
-      interaction.notify({
-        type: "auth_url",
-        url: authorizationUrl.toString(),
-        instructions:
-          "Complete sign-in in your browser, then paste the final redirect URL here.",
+      let room: LanRoomSession | undefined;
+      let redirectUri = REDIRECT_URI;
+      let browserReceived = false;
+      let waitingForCallback = true;
+      let acceptCallback!: (url: string) => void;
+      let stopWaiting!: (error: Error) => void;
+      const callback = new Promise<string>((resolve, reject) => {
+        acceptCallback = resolve;
+        stopWaiting = reject;
       });
-
-      const rawCallback = await interaction.prompt({
-        type: "manual_code",
-        message: "Complete login in your browser, then paste the redirect URL:",
-        placeholder: REDIRECT_URI,
-        signal: interaction.signal,
+      let callbackTimer: ReturnType<typeof setTimeout> | undefined;
+      const pluginAbort = new AbortController();
+      const signal = AbortSignal.any([interaction.signal, pluginAbort.signal]);
+      const detachScope = scope?.onDispose(() => {
+        const error = new PluginKernelError({
+          stage: "openai.oauth.callback",
+          code: "ERR_PLUGIN_SCOPE_DISPOSED",
+          reason: "The OpenAI plugin was stopped while waiting for authorization",
+        });
+        pluginAbort.abort(error);
+        stopWaiting(error);
       });
+      void callback.catch(() => {});
+      let credential: ReturnType<typeof credentialFromTokenResponse>;
+      try {
+        if (lan?.openLoopbackRoom) {
+          room = await lan.openLoopbackRoom((request) => {
+            const contentType = "text/plain; charset=utf-8";
+            if (request.method !== "GET" || request.path !== CALLBACK_PATH) {
+              return { status: 404, contentType, body: "Not found" };
+            }
+            const raw = `${redirectUri}?${new URLSearchParams(request.query)}`;
+            let parsed: URL;
+            try {
+              parsed = parseCallbackUrl(raw, state, redirectUri);
+            } catch {
+              return { status: 400, contentType, body: "Invalid ChatGPT authorization callback." };
+            }
+            if (!waitingForCallback || signal.aborted) {
+              return { status: 409, contentType, body: "This authorization attempt has finished." };
+            }
+            waitingForCallback = false;
+            browserReceived = true;
+            acceptCallback(raw);
+            return parsed.searchParams.has("error")
+              ? { status: 400, contentType, body: "ChatGPT authorization was declined. Return to Super LOOI." }
+              : { status: 200, contentType, body: "Authorization response received. Return to Super LOOI." };
+          });
+          redirectUri = `${room.baseUrl}${CALLBACK_PATH}`;
+          callbackTimer = setTimeout(() => {
+            waitingForCallback = false;
+            stopWaiting(new PluginKernelError({
+              stage: "openai.oauth.callback",
+              code: "ERR_OPENAI_OAUTH_CALLBACK_TIMEOUT",
+              reason: "ChatGPT did not return an authorization response within 5 minutes",
+            }));
+          }, CALLBACK_TIMEOUT_MS);
+        }
+        signal.throwIfAborted();
 
-      const parsed = parseCallbackUrl(rawCallback, state);
-      interaction.notify({
-        type: "progress",
-        message: "Exchanging authorization code for tokens...",
-      });
-
-      const token = await requestToken(
-        new URLSearchParams({
-          grant_type: "authorization_code",
-          client_id: parsed.clientId,
-          code: parsed.code,
-          code_verifier: verifier,
-          redirect_uri: REDIRECT_URI,
+        const authorizationUrl = new URL(AUTHORIZE_URL);
+        authorizationUrl.search = new URLSearchParams({
+          client_id: DYNAMIC_CLIENT_ID,
+          agent_name_hint: options?.agentName ?? AGENT_NAME_HINT,
+          ext_agent_host_id: hostId,
+          response_type: "code",
+          redirect_uri: redirectUri,
           resource: RESOURCE,
-        }),
-        interaction.signal,
-      );
-      if (typeof token.id_token !== "string" || !token.id_token.trim()) {
-        throw new Error("OpenAI OAuth token response did not contain an ID token");
+          scope: SCOPE,
+          state,
+          code_challenge: challenge,
+          code_challenge_method: "S256",
+          nonce,
+        }).toString();
+        interaction.notify({ type: "auth_url", url: authorizationUrl.toString() });
+
+        const rawCallback = await Promise.race([
+          callback,
+          interaction.prompt({
+            type: "manual_code",
+            message: room
+              ? "Waiting for ChatGPT to return the authorization response..."
+              : "Complete login in your browser, then paste the redirect URL:",
+            placeholder: redirectUri,
+            signal: interaction.signal,
+          }),
+        ]);
+        waitingForCallback = false;
+        if (callbackTimer !== undefined) clearTimeout(callbackTimer);
+        const fields = parseCallbackUrl(rawCallback, state, redirectUri).searchParams;
+        const oauthError = fields.get("error");
+        if (oauthError) {
+          throw new PluginKernelError({
+            stage: "openai.oauth.callback",
+            code: oauthError,
+            reason: fields.get("error_description") || "ChatGPT authorization was declined",
+          });
+        }
+        interaction.notify({
+          type: "progress",
+          message: "Exchanging authorization code for tokens...",
+        });
+        const clientId = fields.get("client_id")!.trim();
+        const token = await requestToken(new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: clientId,
+          code: fields.get("code")!,
+          code_verifier: verifier,
+          redirect_uri: redirectUri,
+          resource: RESOURCE,
+        }), signal);
+        if (typeof token.id_token !== "string" || !token.id_token.trim()) {
+          throw new Error("OpenAI OAuth token response did not contain an ID token");
+        }
+        credential = credentialFromTokenResponse(token, clientId);
+      } finally {
+        waitingForCallback = false;
+        if (callbackTimer !== undefined) clearTimeout(callbackTimer);
+        // The native room aborts active TCP connections on close. Let the browser receive its reply.
+        try {
+          if (browserReceived) await new Promise((resolve) => setTimeout(resolve, 300));
+          await room?.close();
+        } finally {
+          detachScope?.();
+        }
       }
-      return credentialFromTokenResponse(token, parsed.clientId);
+      signal.throwIfAborted();
+      return credential;
     },
     async refresh(credential, signal) {
       const clientId =
