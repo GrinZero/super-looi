@@ -65,7 +65,59 @@ export type WerewolfSheriffSubphase =
 
 export type WerewolfSurfaceMode = "on_device" | "lan_companion";
 
-export type WerewolfMotionMode = "embodied_patrol" | "stationary_gaze";
+export type WerewolfMotionMode =
+  | "embodied_patrol"
+  | "embodied_approach"
+  | "stationary_gaze";
+
+export type WerewolfSpatialFocusReason =
+  | "dealing"
+  | "speaking"
+  | "dawn_death"
+  | "leave_action"
+  | "mvp_award"
+  | "night_decoy";
+
+export type WerewolfApproachStatus =
+  | "at_center"
+  | "approaching"
+  | "docked_at_seat"
+  | "returning_center"
+  | "blocked";
+
+export interface WerewolfSeatAnchorView {
+  readonly seat: number;
+  readonly bearingDeg: number | null;
+  readonly portraitUri: string | null;
+  readonly approachMs: number | null;
+  readonly confidence: number;
+  readonly status: "confirmed" | "pending" | "empty";
+}
+
+export interface WerewolfScanCandidateView {
+  readonly id: string;
+  readonly bearingDeg: number;
+  readonly portraitUri: string | null;
+  readonly confidence: number;
+  readonly sampleCount: number;
+}
+
+export interface WerewolfSpatialState {
+  readonly imuAvailable: boolean;
+  readonly calibrated: boolean;
+  readonly scanStatus: "idle" | "calibrating" | "scanning" | "review" | "ready" | "error";
+  readonly scanProgressDeg: number;
+  readonly scanDetectedCount: number;
+  readonly mapAligned: boolean;
+  readonly mapReusable: boolean;
+  readonly activeTargetSeat: number | null;
+  readonly activeFocusReason: WerewolfSpatialFocusReason | null;
+  readonly approachStatus: WerewolfApproachStatus;
+  readonly blockedReason: string | null;
+  readonly seatAnchors: readonly WerewolfSeatAnchorView[];
+  readonly unassignedCandidates: readonly WerewolfScanCandidateView[];
+  readonly lastError: PluginFailure | null;
+}
 
 export type WerewolfWinMode = "slaughter_side" | "slaughter_all";
 
@@ -331,6 +383,7 @@ export interface WerewolfPublicState {
   readonly voiceStatus: WerewolfJudgeVoiceStatus;
   readonly hasResumableMatch: boolean;
   readonly canStepBackDeal: boolean;
+  readonly spatial?: WerewolfSpatialState;
 }
 
 export type WerewolfCommand =
@@ -348,6 +401,17 @@ export type WerewolfCommand =
   | { readonly type: "release_lan_seat"; readonly seat: number }
   | { readonly type: "start_dealing" }
   | { readonly type: "capture_seat_portrait"; readonly seat: number }
+  | { readonly type: "calibrate_base" }
+  | { readonly type: "start_tabletop_scan" }
+  | { readonly type: "cancel_tabletop_scan" }
+  | { readonly type: "align_seat_one" }
+  | { readonly type: "swap_seat_anchors"; readonly seatA: number; readonly seatB: number }
+  | { readonly type: "set_seat_one_anchor"; readonly seat: number }
+  | { readonly type: "assign_scan_candidate"; readonly candidateId: string; readonly seat: number }
+  | { readonly type: "dismiss_scan_candidate"; readonly candidateId: string }
+  | { readonly type: "clear_seat_map" }
+  | { readonly type: "resume_blocked_approach" }
+  | { readonly type: "fallback_to_center_pivot" }
   | { readonly type: "set_deal_reveal"; readonly seat: number; readonly revealing: boolean }
   | { readonly type: "confirm_seat_dealt"; readonly seat: number }
   | { readonly type: "step_back_deal" }

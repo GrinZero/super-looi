@@ -577,7 +577,23 @@ export class WerewolfChoreographer {
   async stopWheelPivot(): Promise<void> {
     const servo = this.usableServo();
     if (!servo) return;
+    if (typeof servo.stopNow === "function") {
+      await servo.stopNow();
+      return;
+    }
     await this.safePivotDrive(servo, 0);
+  }
+
+  async emergencyStop(): Promise<void> {
+    await this.stopWheelPivot();
+  }
+
+  getUsableServo(): BodyServoLease | null {
+    return this.usableServo();
+  }
+
+  setGaze(gaze: { x: number; y: number } | null): void {
+    this.activeFaceLease?.setGaze(gaze);
   }
 
   /**
@@ -666,7 +682,10 @@ export class WerewolfChoreographer {
     const plannedDelayMs = computeDeadRoleMaskDelayMs(this.randomInt);
     this.options.onTimingMaskScheduled?.({ role, plannedDelayMs });
 
-    const servo = motionMode === "embodied_patrol" ? this.usableServo() : null;
+    const servo =
+      motionMode === "embodied_patrol" || motionMode === "embodied_approach"
+        ? this.usableServo()
+        : null;
     if (servo) {
       const sign = this.randomInt(2) === 0 ? 1 : -1;
       const patrolMs = Math.min(320, Math.floor(plannedDelayMs / 4));

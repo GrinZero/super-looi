@@ -28,6 +28,9 @@ import {
   type VisionPersonTrackerState,
 } from "../contracts.js";
 import { visionPersonTrackerManifest } from "../manifest.js";
+import { executeApproachSeat, executeReturnToCenter } from "./approach-controller.js";
+import { TabletopBaseMotionController } from "./base-motion-controller.js";
+import { TabletopSeatScanner } from "./tabletop-scanner.js";
 
 export { PERSON_TRACKER_SERVICE_ID, visionPersonTrackerManifest };
 export type {
@@ -1318,7 +1321,155 @@ export function visionPersonTrackerDefinition(
             );
           }
         },
+
+        getMotionCapabilities() {
+          const motion = ctx.motion;
+          const vision = ctx.vision;
+          const body = ctx.body;
+          return {
+            imuAvailable: !stopped && Boolean(motion && motion.availability() === "available"),
+            cameraPermission: vision ? vision.permissionStatus() : "unavailable",
+            hfovDeg: vision?.cameraHfovDeg?.("front") ?? null,
+            cliffSupported: Boolean(body?.latestCliffState || body?.subscribeSensorPackets),
+            calibrated: tabletopMotionCtrl.getCalibration().source === "calibrated",
+          };
+        },
+
+        getCurrentHeadingDeg() {
+          if (stopped) return null;
+          return tabletopMotionCtrl.getCurrentHeadingDeg();
+        },
+
+        getCalibration() {
+          return tabletopMotionCtrl.getCalibration();
+        },
+
+        async calibrateBase(servo, calOptions) {
+          if (stopped) {
+            return {
+              profile: tabletopMotionCtrl.getCalibration(),
+              failure: {
+                stage: "vision.tracker.calibrate",
+                code: "ERR_TRACKER_STOPPED",
+                reason: "vision-person-tracker plugin is stopped",
+              },
+            };
+          }
+          return tabletopMotionCtrl.calibrateBase(servo, calOptions);
+        },
+
+        async turnToBearing(servo, targetBearingDeg, turnOptions) {
+          if (stopped) {
+            return {
+              status: "failed",
+              targetBearingDeg,
+              finalBearingDeg: null,
+              residualErrorDeg: null,
+              faceAligned: false,
+              durationMs: 0,
+              failure: {
+                stage: "vision.tracker.turn",
+                code: "ERR_TRACKER_STOPPED",
+                reason: "vision-person-tracker plugin is stopped",
+              },
+            };
+          }
+          return tabletopMotionCtrl.turnToBearing(servo, targetBearingDeg, turnOptions);
+        },
+
+        async scanTabletopRing(servo, scanOptions) {
+          if (stopped) {
+            return {
+              status: "failed",
+              seatMap: null,
+              sweptDeg: 0,
+              failure: {
+                stage: "vision.tracker.scan",
+                code: "ERR_TRACKER_STOPPED",
+                reason: "vision-person-tracker plugin is stopped",
+              },
+            };
+          }
+          return tabletopScanner.scanTabletopRing(servo, scanOptions);
+        },
+
+        async alignSeatOne(alignOptions) {
+          if (stopped) return null;
+          return tabletopScanner.alignSeatOne(alignOptions);
+        },
+
+        getSeatMap() {
+          return tabletopScanner.getSeatMap();
+        },
+
+        saveSeatMap(seatMap) {
+          if (stopped) return;
+          tabletopScanner.saveSeatMap(seatMap);
+        },
+
+        async captureSeatCroppedPortrait(captureOptions) {
+          if (stopped) return null;
+          return tabletopScanner.captureSeatCroppedPortrait(captureOptions);
+        },
+
+        deleteSeatPortrait(portraitIdOrUri) {
+          if (stopped) return false;
+          return tabletopScanner.deletePortrait(portraitIdOrUri);
+        },
+
+        async approachSeat(servo, approachOptions) {
+          if (stopped) {
+            return {
+              status: "failed",
+              traveledMs: 0,
+              finalHeadingDeg: null,
+              finalFaceHeight: null,
+              cliffTriggered: false,
+              failure: {
+                stage: "vision.tracker.approach",
+                code: "ERR_TRACKER_STOPPED",
+                reason: "vision-person-tracker plugin is stopped",
+              },
+            };
+          }
+          return executeApproachSeat(tabletopMotionHost, tabletopMotionCtrl, servo, approachOptions);
+        },
+
+        async returnToCenter(servo, returnOptions) {
+          if (stopped) {
+            return {
+              status: "failed",
+              returnedMs: 0,
+              cliffTriggered: false,
+              failure: {
+                stage: "vision.tracker.return",
+                code: "ERR_TRACKER_STOPPED",
+                reason: "vision-person-tracker plugin is stopped",
+              },
+            };
+          }
+          return executeReturnToCenter(tabletopMotionHost, tabletopMotionCtrl, servo, returnOptions);
+        },
       };
+
+      const tabletopMotionHost = {
+        getMotion: () => ctx.motion,
+        getBody: () => ctx.body,
+        getVision: () => ctx.vision,
+        storage: ctx.storage,
+        acquireTracking: (trackOpts: AcquirePersonTrackingOptions, listener: (frame: PersonTrackingFrame) => void) =>
+          service.acquireTracking(trackOpts, listener),
+      };
+
+      const tabletopMotionCtrl = new TabletopBaseMotionController(tabletopMotionHost);
+      const tabletopScanner = new TabletopSeatScanner(
+        {
+          ...tabletopMotionHost,
+          captureFallbackPortrait: (portraitOpts) => service.capturePortrait(portraitOpts),
+          getLatestFrame: () => latestFrameSnapshot,
+        },
+        tabletopMotionCtrl,
+      );
 
       const applySettingsUpdate = async (input: {
         smoothingAlpha?: unknown;

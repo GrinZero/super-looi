@@ -1189,3 +1189,65 @@ test("BodyRuntime & createBodyCapability parse FED9 cliff packets and coalesce s
     body.close();
   }
 });
+
+test("DualLoopAiBus.taskContribution defaults plugin taskTools to deferred exposure with plugin namespace while allowing explicit direct override", async () => {
+  const db = new DatabaseSync(":memory:");
+  let pluginCtx!: Parameters<PluginDefinition["create"]>[0];
+  const host = new PluginHost(db, [
+    {
+      manifest: makeManifest("orca-bridge", {
+        name: { "zh-CN": "Orca 桥接", "en-US": "Orca Bridge" },
+        summary: { "zh-CN": "Mac 远程工作区与终端桥接", "en-US": "Remote Mac workspace bridge" },
+        permissions: ["ai.tools"],
+      }),
+      initialState: () => ({}),
+      create: (ctx) => {
+        pluginCtx = ctx;
+        return {
+          start: async () => {
+            ctx.ai!.useContribution({
+              taskTools: () => [
+                {
+                  name: "orca_project_list",
+                  label: "Orca 项目列表",
+                  description: "列出 Mac 上 Orca 管理的项目仓库。",
+                  parameters: {} as any,
+                  execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+                },
+                {
+                  name: "orca_pinned_status",
+                  label: "Orca 常驻状态",
+                  description: "显式常驻工具示例。",
+                  exposure: "direct",
+                  parameters: {} as any,
+                  execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+                },
+              ],
+            });
+          },
+        };
+      },
+    },
+  ]);
+
+  await pluginCtx.ensureStarted();
+  const contrib = host.ai.taskContribution({
+    taskId: "t_deferred_check",
+    workspaceRoot: "/workspace",
+    approvalMode: "yolo",
+    commandTimeoutMs: 5000,
+  });
+
+  const deferredTool = contrib.tools.find((t) => t.name === "orca_project_list");
+  const directTool = contrib.tools.find((t) => t.name === "orca_pinned_status");
+  assert.ok(deferredTool);
+  assert.equal(deferredTool.exposure, "deferred");
+  assert.equal(deferredTool.namespace?.name, "orca-bridge");
+  assert.match(deferredTool.namespace?.description ?? "", /Orca Bridge/);
+  assert.match(deferredTool.namespace?.description ?? "", /Mac 远程工作区与终端桥接/);
+  assert.ok(directTool);
+  assert.equal(directTool.exposure, "direct");
+  assert.equal(directTool.namespace?.name, "orca-bridge");
+
+  await host.close();
+});

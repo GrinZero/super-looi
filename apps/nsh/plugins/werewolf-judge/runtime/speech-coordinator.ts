@@ -345,6 +345,7 @@ export class JudgeSpeechCoordinator {
     readonly text: string;
     readonly contextNote?: string;
     readonly dealing?: "seat" | "phase";
+    readonly clearDegradedOnStart?: boolean;
   }): Promise<void> {
     const clean = options.text.trim();
     if (!clean) return;
@@ -392,6 +393,9 @@ export class JudgeSpeechCoordinator {
       const activeSignal = myEpoch.signal;
       const stale = () => activeSignal.aborted;
       this.speaking = true;
+      if (options.clearDegradedOnStart) {
+        this.degradedToSubtitles = false;
+      }
       this.lastInterruptedReason = null;
       if (this.connectionState !== "ready") {
         this.connectionState = "connecting";
@@ -499,12 +503,11 @@ export class JudgeSpeechCoordinator {
       );
     }
     this.bumpEpoch();
-    this.degradedToSubtitles = false;
-    this.lastInterruptedReason = null;
     await this.speakSequential({
       text: this.lastSpokenText,
       contextNote: this.lastContextNote,
       dealing: inDealing ? "phase" : undefined,
+      clearDegradedOnStart: true,
     });
   }
 }
