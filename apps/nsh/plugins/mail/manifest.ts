@@ -6,7 +6,7 @@ export { MAIL_READER_SERVICE_ID };
 
 export const mailManifest: PluginManifest = {
   id: MAIL_PLUGIN_ID,
-  version: "1.0.0",
+  version: "1.1.0",
   minHostApiVersion: 4,
   category: "connectors",
   icon: "mail",

@@ -153,7 +153,7 @@ test("EXEC delegates a prompt, streams full answers and continues the explicit C
     assert.equal(outcome.outcome, "completed");
     assert.equal(outcome.sessionId, "session-codex-1");
     assert.equal(outcome.answer, "Prepared the environment.");
-    assert.equal(f.snapshot().version, "1.1.0");
+    assert.equal(f.snapshot().version, codexDefinition().manifest.version);
     assert.equal(f.snapshot().state.cliVersion, "0.172.0");
     const request = f.requests.find((r) => r.stage === "codex.exec")!;
     assert.equal(request.cwd, "/workspace/setup");

@@ -2,7 +2,7 @@ import type { PluginManifest } from "../../runtime/plugins/shared-types.js";
 
 export const codexManifest: PluginManifest = {
   id: "codex",
-  version: "1.1.0",
+  version: "1.1.1",
   minHostApiVersion: 2,
   category: "productivity",
   icon: "code",

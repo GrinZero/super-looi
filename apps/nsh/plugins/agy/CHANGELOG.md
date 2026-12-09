@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.2] - 2026-12-09
+
+- 将 `agy` CLI 实时输出流透传给宿主 `onShellOutput` 回调，支持任务卡片与语音交互期间的实时进度展示。
+
 ## [1.0.1] - 2026-12-07
 
 - 为内置 `AGY_SKILL` 说明文档补充 YAML frontmatter（`name` 与 `description`），修复技能元数据加载问题。

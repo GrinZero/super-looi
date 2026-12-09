@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.0] - 2026-12-09
+
+- GitHub Webhook 完成提醒接入宿主主动播报管线 `proposeAnnouncement`（兼容旧宿主 `speak` 回退），并移除冗余的语音直调触发记录工具（统一经由后台任务工具提供）。
+
 ## [1.1.0] - 2026-12-07
 
 - 新增 `ai.context` 权限与实时状态上下文注入（登录态与 `gh` CLI 就绪度），并新增 `github_connector_status` 任务工具供 Agent 查询连接器状态与近期 Webhook 触发记录。

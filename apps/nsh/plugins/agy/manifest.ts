@@ -4,7 +4,7 @@ export const AGY_PLUGIN_ID = "agy";
 
 export const agyManifest: PluginManifest = {
   id: AGY_PLUGIN_ID,
-  version: "1.0.1",
+  version: "1.0.2",
   minHostApiVersion: 4,
   category: "productivity",
   icon: "sparkles",

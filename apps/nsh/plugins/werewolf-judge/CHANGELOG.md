@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.3.0] - 2026-12-09
+
+- 新增桌面空间导演（Spatial Director）与座位图编辑面板（`SeatMapPanel`）：支持结合 `vision-person-tracker` 360° 桌面环视扫描认座、手动调整座位方位，并新增「桌中转向（Center Pivot）」「进击停靠（Approach）」「纯眼神（Gaze Only）」三种具身主持动作模式。
+- Added Tabletop Spatial Director and Seat Map Editor (`SeatMapPanel`): pairs with `vision-person-tracker` for 360-degree tabletop seat scanning, manual bearing calibration, and three embodied referee motion modes (Center Pivot, Approach, and Gaze Only).
+
 ## [1.2.1] - 2026-12-07
 
 - 新增「天黑请闭眼」直达狼人杀对局大厅能力：说出或输入「天黑请闭眼」即可直接登上首屏进入对局大厅（复用已保存规则，已有暂停对局时直接恢复），无需二次确认；同步强化 `werewolf_open_lobby` 工具引导，避免带人数/板型口令触发多余追问。
