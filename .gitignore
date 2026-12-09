@@ -38,3 +38,6 @@ data/
 
 # Generated offline architecture source snapshot (regenerate via `node docs/arch/build-sources.mjs`)
 docs/arch/sources.js
+
+# Local offline evaluation run outputs (JSON/Markdown/HTML reports)
+evals/runs/

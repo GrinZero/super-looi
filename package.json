@@ -16,7 +16,11 @@
     "prepare": "husky",
     "lint": "oxlint apps packages scripts integrations/orca-plugin/src",
     "check:guards": "node --import tsx scripts/check-repo-guards.mjs",
-    "check:arch": "node docs/arch/build-sources.mjs --check"
+    "check:arch": "node docs/arch/build-sources.mjs --check",
+    "eval": "node --import tsx apps/nsh/evals/cli.ts",
+    "eval:validate": "node --import tsx apps/nsh/evals/cli.ts validate",
+    "eval:replay": "node --import tsx apps/nsh/evals/cli.ts run --mode replay --strict-digest",
+    "eval:perf": "node scripts/run-perf-evals.mjs"
   },
   "devDependencies": {
     "husky": "9",
