@@ -216,7 +216,7 @@ importers:
         specifier: ^5.8.2
         version: 5.9.3
 
-  packages/nsh-node-compat:
+  packages/quickjs-node-compat:
     dependencies:
       '@earendil-works/chord':
         specifier: 1.8.0

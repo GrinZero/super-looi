@@ -19,7 +19,7 @@ This refactor moves the entire backend runtime (including Voice orchestration) i
    - **Runtime → UI**: Push-based `LooiRuntimeHost.onEvents(callback)` backed by NSH `Callback<String> + CallCx::start + Stop`, with **16–33ms frame-coalesced event batching** for streaming deltas (LLM steps, shell output, audio levels).
    - **Runtime → UI Modal Requests**: Dedicated reverse RPC (`onUiRequest` / `replyUiRequest`) exclusively for UI-bound operations (`openUrl`, `oauthSafari`, `miotLoginBrowser`).
 4. **Native Capabilities Direct-Attached to VM #2**:
-   - `NodeCompat` (`nsh_node_compat::Bridge` + `LinuxShell`) and `VoiceAudio` are owned directly on the VM #2 thread.
+   - `NodeCompat` (`quickjs_node_compat::Bridge` + `LinuxShell`) and `VoiceAudio` are owned directly on the VM #2 thread.
    - `CredentialVault`, `LooiBle`, `XiaomiCameraHost`, `DeviceCameraHost`, `DeviceMotionHost`, `LanRoomHost`, `ScheduleHost`, `CalendarHost`, and `AppUpdateHost` expose thread-safe Rust services directly to VM #2 (no round-trip through UI VM #1).
    - Native video views (`looi.CameraVideo`, `looi.DeviceCameraPreview`) remain decoupled via process-global `SESSIONS` registry + `sessionId`.
 5. **Dual-Entry Signed Plugin Packages (`.nshpkg`) & Native Ed25519**:
@@ -33,9 +33,9 @@ This refactor moves the entire backend runtime (including Voice orchestration) i
 
 ## 2. Module & File Layout
 
-### Rust Layer (`apps/nsh/src/` & `packages/nsh-node-compat/rust/`)
-- `packages/nsh-node-compat/rust/src/sqlite_bridge.rs`: Enable WAL + NORMAL + busy_timeout on open.
-- `packages/nsh-node-compat/rust/src/ed25519_bridge.rs`: Native RFC 8032 Ed25519 signature verification exposed via `Bridge` (`ed25519.verify`).
+### Rust Layer (`apps/nsh/src/` & `packages/quickjs-node-compat/rust/`)
+- `packages/quickjs-node-compat/rust/src/sqlite_bridge.rs`: Enable WAL + NORMAL + busy_timeout on open.
+- `packages/quickjs-node-compat/rust/src/ed25519_bridge.rs`: Native RFC 8032 Ed25519 signature verification exposed via `Bridge` (`ed25519.verify`).
 - `apps/nsh/src/runtime_host/`:
   - `mod.rs`: `#[class] pub struct LooiRuntimeHost`, process-global registry keyed by canonical `data_dir`, NSH `Callback<String> + CallCx::start + Stop` event push, RPC dispatch, UI reverse-RPC bridge, watchdog & restart support.
   - `worker.rs`: Dedicated 8 MiB OS thread hosting `rquickjs::AsyncRuntime` + single-thread `tokio` runtime, loading bundled/bytecode `looi-runtime-worker.js`, event coalescer.

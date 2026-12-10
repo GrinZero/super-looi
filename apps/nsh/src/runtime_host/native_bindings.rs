@@ -1,5 +1,5 @@
 //! Direct native bindings installed inside Runtime VM #2.
-//! Owns the VM-local `nsh_node_compat::Bridge` (plus `LinuxShell` on mobile aarch64)
+//! Owns the VM-local `quickjs_node_compat::Bridge` (plus `LinuxShell` on mobile aarch64)
 //! and attaches all 10 hardware/credential/scheduling Rust services directly without
 //! hopping through UI VM #1.
 
@@ -10,7 +10,7 @@ use std::{path::PathBuf, rc::Rc, sync::Arc};
 use super::{services_media::MediaServices, services_sys::SysServices};
 
 pub(crate) struct NativeServicesGuard {
-    pub(crate) bridge: Rc<nsh_node_compat::Bridge>,
+    pub(crate) bridge: Rc<quickjs_node_compat::Bridge>,
     pub(crate) sys: Arc<SysServices>,
     pub(crate) media: Rc<MediaServices>,
 }
@@ -44,11 +44,11 @@ pub(crate) fn install(
     let shell_runner = Some(Arc::new(
         crate::linux_shell::LinuxShell::new(&compat_dir)
             .map_err(|e| rquickjs::Error::new_from_js_message("io", "linux-shell", e))?,
-    ) as Arc<dyn nsh_node_compat::shell_runner::ShellRunner>);
+    ) as Arc<dyn quickjs_node_compat::shell_runner::ShellRunner>);
     #[cfg(not(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64")))]
-    let shell_runner: Option<Arc<dyn nsh_node_compat::shell_runner::ShellRunner>> = None;
+    let shell_runner: Option<Arc<dyn quickjs_node_compat::shell_runner::ShellRunner>> = None;
 
-    let bridge = nsh_node_compat::install_with_shell_runner(ctx, &compat_dir, shell_runner)?;
+    let bridge = quickjs_node_compat::install_with_shell_runner(ctx, &compat_dir, shell_runner)?;
 
     let sys = Arc::new(
         SysServices::new(data_dir, platform_os)

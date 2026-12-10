@@ -5,7 +5,7 @@ pub(crate) mod rootfs;
 #[cfg(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64"))]
 use self::rootfs::RootfsLayout;
 #[cfg(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64"))]
-use nsh_node_compat::shell_runner::{
+use quickjs_node_compat::shell_runner::{
     ShellOutcome, ShellOutput, ShellRequest, ShellRunner, ShellStream, ShellTimings,
 };
 #[cfg(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64"))]
@@ -187,7 +187,7 @@ pub fn read_pipe<R: std::io::Read + std::os::fd::AsRawFd + Send + 'static>(
     halt: Arc<std::sync::atomic::AtomicBool>,
 ) -> std::thread::JoinHandle<Result<(), String>> {
     std::thread::spawn(move || {
-        use nsh_node_compat::shell_runner::Utf8Output;
+        use quickjs_node_compat::shell_runner::Utf8Output;
         let fd = pipe.as_raw_fd();
         unsafe {
             libc::fcntl(

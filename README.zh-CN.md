@@ -201,7 +201,7 @@ flowchart TD
 | [`apps/nsh`](apps/nsh/README.md) | TSX 界面、应用状态、任务 / 语音 / 家居 / 底座 / 更新运行时，以及双端原生桥接与打包。 |
 | [`apps/nsh/plugins/*`](docs/plugin-releases.md) | 内置核心 `vision-person-tracker` 与 14 个可选插件（5 个 `provider-*`、`feishu`、`github`、`gitlab`、`mail`、`calendar`、`codex`、`agy`、`orca-bridge`、`werewolf-judge`）。 |
 | [`packages/looi-runtime`](packages/looi-runtime/src/index.ts) | 分层模型执行器、任务清单（Work Items）、凭据库、会话存储、语音协议及观测。 |
-| [`packages/nsh-node-compat`](packages/nsh-node-compat/README.md) | 把 Pi 所需的 Node API 接到 QuickJS / Rust 宿主。 |
+| [`packages/quickjs-node-compat`](packages/quickjs-node-compat/README.md) | 把 Pi 所需的 Node API 接到 QuickJS / Rust 宿主。 |
 | [`packages/home-devices`](packages/home-devices/src/index.ts) | 设备实体聚合、能力映射和卡片布局偏好。 |
 | [`packages/home-assistant`](packages/home-assistant/src/core/gateway.ts) | Home Assistant、米家 MIoT 与演示数据的传输、设备发现及控制。 |
 | [`packages/looi-driver`](packages/looi-driver/src/body-supervisor.ts) | LOOI BLE 协议、身体状态与动作调度。 |
@@ -227,7 +227,7 @@ pnpm build
 
 `pnpm install` 会安装 Git 提交钩子。每次提交时，Oxlint 会检查 `apps/`、`packages/`、`scripts/` 与 `integrations/orca-plugin/src/` 中已暂存的 JavaScript 和 TypeScript 文件。根据诊断修复问题并重新暂存后即可再次提交。
 
-暂存 `apps/nsh/` 或 `packages/nsh-node-compat/rust/` 下的 Rust 源码、包根目录的 `Cargo.toml` 或 `Cargo.lock` 时，提交钩子会用 rustfmt 检查暂存的 Rust 文件，再用 Clippy 检查对应包在开发机平台上的库、二进制和测试目标。格式差异和 Clippy 错误会阻止提交，警告按工具默认级别报告。使用 rustup 的开发者可运行 `rustup component add rustfmt clippy` 安装这两个组件。
+暂存 `apps/nsh/` 或 `packages/quickjs-node-compat/rust/` 下的 Rust 源码、包根目录的 `Cargo.toml` 或 `Cargo.lock` 时，提交钩子会用 rustfmt 检查暂存的 Rust 文件，再用 Clippy 检查对应包在开发机平台上的库、二进制和测试目标。格式差异和 Clippy 错误会阻止提交，警告按工具默认级别报告。使用 rustup 的开发者可运行 `rustup component add rustfmt clippy` 安装这两个组件。
 
 提交标题使用 `type(scope): English summary`，例如 `fix(camera): restore live audio`。标题最多 100 个可打印 ASCII 字符，摘要至少包含一个英文字母。范围使用小写字母、数字和连字符，可在右括号后加 `!` 标记破坏性变更。类型支持 `feat`、`fix`、`docs`、`style`、`refactor`、`perf`、`test`、`build`、`ci`、`chore`、`revert` 和 `design`。标题与正文之间留一行空行，正文可以使用中文。钩子放行常用的 Git 合并、回退和自动压缩提交标题。
 

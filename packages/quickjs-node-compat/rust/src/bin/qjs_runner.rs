@@ -36,7 +36,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             quickjs_jit_stdlib::abort::init(&ctx)?;
             quickjs_jit_stdlib::stream_web::init(&ctx)?;
             quickjs_jit_stdlib::timers::init(&ctx)?;
-            nsh_node_compat::install(&ctx, &root)?;
+            quickjs_node_compat::install(&ctx, &root)?;
             if let Ok(config_path) = std::env::var("NSH_COMPAT_LIVE_CONFIG") {
                 let raw = std::fs::read_to_string(config_path).map_err(|e| {
                     rquickjs::Error::new_from_js_message("file", "live config", e.to_string())

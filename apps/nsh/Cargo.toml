@@ -12,7 +12,7 @@ sonora = "=0.3.0"
 nsh-core = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47" }
 nsh-base = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47" }
 nsh-package = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47" }
-nsh-node-compat-rs = { path = "../../packages/nsh-node-compat/rust" }
+quickjs-node-compat-rs = { path = "../../packages/quickjs-node-compat/rust" }
 rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["std", "futures", "loader", "macro"] }
 quickjs-jit-stdlib = { version = "=0.14.2", default-features = false, features = ["buffer", "path", "crypto", "url", "zlib"] }
 url = "=2.5.8"

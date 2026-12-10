@@ -4,10 +4,10 @@ import { resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { buildRuntime } from "./build-runtime.js";
 import { build } from "esbuild";
-import { nshNodeCompatPlugin } from "../../../packages/nsh-node-compat/src/bundler.js";
-import { nshPiSdkPlugin } from "../../../packages/nsh-node-compat/src/pi-sdk-bundler.js";
-import { nshCodemodePlugin } from "../../../packages/nsh-node-compat/src/codemode-bundler.js";
-import { nshPiCodingToolsPlugin } from "../../../packages/nsh-node-compat/src/pi-coding-bundler.js";
+import { nshNodeCompatPlugin } from "../../../packages/quickjs-node-compat/src/bundler.js";
+import { nshPiSdkPlugin } from "../../../packages/quickjs-node-compat/src/pi-sdk-bundler.js";
+import { nshCodemodePlugin } from "../../../packages/quickjs-node-compat/src/codemode-bundler.js";
+import { nshPiCodingToolsPlugin } from "../../../packages/quickjs-node-compat/src/pi-coding-bundler.js";
 
 // Test-only entry: never reachable from App.tsx or the shipping runtime.
 const root = resolve(import.meta.dirname, "..");
@@ -36,10 +36,10 @@ if (sdk)
   await build({
     stdin: {
       resolveDir: root,
-      contents: `import {installNshNativeCompat} from "../../packages/nsh-node-compat/src/native-host.ts";
-  export async function verifySdk(host,config){const release=installNshNativeCompat(host);try{const {verifySdkLive}=await import("../../packages/nsh-node-compat/test/native-sdk-live.ts");await verifySdkLive(config);}finally{release();}}`,
+      contents: `import {installNshNativeCompat} from "../../packages/quickjs-node-compat/src/native-host.ts";
+  export async function verifySdk(host,config){const release=installNshNativeCompat(host);try{const {verifySdkLive}=await import("../../packages/quickjs-node-compat/test/native-sdk-live.ts");await verifySdkLive(config);}finally{release();}}`,
     },
-    tsconfig: resolve(root, "../../packages/nsh-node-compat/tsconfig.json"),
+    tsconfig: resolve(root, "../../packages/quickjs-node-compat/tsconfig.json"),
     bundle: true,
     platform: "browser",
     format: "esm",

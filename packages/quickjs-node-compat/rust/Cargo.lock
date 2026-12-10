@@ -1549,7 +1549,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nsh-node-compat-rs"
+name = "quickjs-node-compat-rs"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",

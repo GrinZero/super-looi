@@ -2,10 +2,10 @@ import { build, context, type BuildOptions, type Plugin } from "esbuild";
 import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { nshNodeCompatPlugin } from "../../../packages/nsh-node-compat/src/bundler.js";
-import { nshCodemodePlugin } from "../../../packages/nsh-node-compat/src/codemode-bundler.js";
-import { nshPiCodingToolsPlugin } from "../../../packages/nsh-node-compat/src/pi-coding-bundler.js";
-import { nshPiSdkPlugin } from "../../../packages/nsh-node-compat/src/pi-sdk-bundler.js";
+import { nshNodeCompatPlugin } from "../../../packages/quickjs-node-compat/src/bundler.js";
+import { nshCodemodePlugin } from "../../../packages/quickjs-node-compat/src/codemode-bundler.js";
+import { nshPiCodingToolsPlugin } from "../../../packages/quickjs-node-compat/src/pi-coding-bundler.js";
+import { nshPiSdkPlugin } from "../../../packages/quickjs-node-compat/src/pi-sdk-bundler.js";
 import { loadRuntimeVariables } from "./build-env.mjs";
 import { resolveAppBuildMetadata } from "./sync-app-version.js";
 import { writeGenerated } from "./write-generated.mjs";
@@ -73,7 +73,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     stdin: {
       resolveDir: root,
       contents: `
-    import {installNshNativeCompat} from "../../packages/nsh-node-compat/src/native-host.ts";
+    import {installNshNativeCompat} from "../../packages/quickjs-node-compat/src/native-host.ts";
     export const developmentHost = ${options.developmentHost === true};
     export {utf8Tail} from "@super-looi/runtime/agent/shell-output";
     export {VoiceRuntime, VoiceTaskCoordinator, VoiceContextLedger, VoiceMemoryObserver, VoiceSocketPrewarmer, buildVoiceAmbientContext} from "./runtime/voice.ts";
@@ -104,7 +104,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     }
   `,
     },
-    tsconfig: resolve(root, "../../packages/nsh-node-compat/tsconfig.json"),
+    tsconfig: resolve(root, "../../packages/quickjs-node-compat/tsconfig.json"),
     bundle: true,
     platform: "browser",
     format: "esm",
@@ -141,13 +141,13 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     stdin: {
       resolveDir: root,
       contents: `
-    import { installNodeCompatGlobals } from "../../packages/nsh-node-compat/src/polyfills.ts";
+    import { installNodeCompatGlobals } from "../../packages/quickjs-node-compat/src/polyfills.ts";
     installNodeCompatGlobals();
     const { bootRuntimeWorker } = await import("./runtime/worker/entry.ts");
     await bootRuntimeWorker();
   `,
     },
-    tsconfig: resolve(root, "../../packages/nsh-node-compat/tsconfig.json"),
+    tsconfig: resolve(root, "../../packages/quickjs-node-compat/tsconfig.json"),
     bundle: true,
     platform: "browser",
     format: "esm",
