@@ -4,7 +4,7 @@ use nsh_core::{
     platform::{ColorScheme, Locale, Os},
 };
 use nsh_engine::EngineConfig;
-use nsh_node_compat::Bridge;
+use quickjs_node_compat::Bridge;
 use nsh_testing::{Headless, MemoryStorage, compile_tsx};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};

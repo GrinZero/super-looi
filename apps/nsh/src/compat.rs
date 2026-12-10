@@ -49,7 +49,7 @@ pub(crate) fn stage_file(directory: &Path, name: &str, bytes: &[u8]) -> std::io:
 /// Node-compatible capabilities confined to this NSH surface's data directory.
 #[class]
 pub struct NodeCompat {
-    bridge: nsh_node_compat::Bridge,
+    bridge: quickjs_node_compat::Bridge,
     files: PathBuf,
 }
 
@@ -71,13 +71,13 @@ impl NodeCompat {
         #[cfg(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64"))]
         let runner = Some(
             std::sync::Arc::new(crate::linux_shell::LinuxShell::new(&data)?)
-                as std::sync::Arc<dyn nsh_node_compat::shell_runner::ShellRunner>,
+                as std::sync::Arc<dyn quickjs_node_compat::shell_runner::ShellRunner>,
         );
         #[cfg(not(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64")))]
         let runner = None;
         Ok(Self {
             files: data.join("files"),
-            bridge: nsh_node_compat::Bridge::with_shell_runner(&data, runner)?,
+            bridge: quickjs_node_compat::Bridge::with_shell_runner(&data, runner)?,
         })
     }
     pub fn has_development_plugins(&self) -> bool {

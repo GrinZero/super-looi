@@ -36,5 +36,5 @@ MCP、`tool_search` 和 `codemode` 使用官方扩展工厂。MCP 的 `exposure:
 ## 验证入口
 
 - `pnpm --filter @super-looi/runtime test`：资源、工具、原生交互适配、扩展命令、压缩恢复、重试、排队、取消及生命周期。
-- `pnpm --filter @super-looi/nsh-node-compat test looi-ecosystem`：真实 Rust QuickJS 中的规则、技能、模板、预编译扩展、codemode、压缩恢复、MCP 工具发现及 OAuth 刷新。
+- `pnpm --filter @super-looi/quickjs-node-compat test looi-ecosystem`：真实 Rust QuickJS 中的规则、技能、模板、预编译扩展、codemode、压缩恢复、MCP 工具发现及 OAuth 刷新。
 - `pnpm --filter @super-looi/nsh test:voice-runtime`：语音任务受理、执行中补充要求、状态查询与结果交付。

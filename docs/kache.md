@@ -28,7 +28,7 @@ kache --version
 Cargo 显示 `Fresh` 时直接使用当前工作树的已有产物。要测量跨树复用，在同一提交的两个新工作树中各执行一次下面的命令，让 Cargo 使用各树自己的空输出目录。第一次结束后先记录统计，再比较第二次增加的命中数。Kache 的一次统计会话可能包含多个 Cargo 命令。
 
 ```sh
-cargo build --locked --manifest-path packages/nsh-node-compat/rust/Cargo.toml \
+cargo build --locked --manifest-path packages/quickjs-node-compat/rust/Cargo.toml \
   -p libsqlite3-sys
 kache stats --since 1h
 ```

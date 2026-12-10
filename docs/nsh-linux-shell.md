@@ -19,7 +19,7 @@ npm install -g pnpm
 
 ## 模块边界
 
-- `nsh-node-compat-rs::ShellRunner` 只暴露命令、工作目录、环境覆盖、期限、取消令牌、输出接收端和退出结果；JNI、Objective-C、PRoot 与 iSH 由 App 原生宿主负责。
+- `quickjs-node-compat-rs::ShellRunner` 只暴露命令、工作目录、环境覆盖、期限、取消令牌、输出接收端和退出结果；JNI、Objective-C、PRoot 与 iSH 由 App 原生宿主负责。
 - `shell.drain` 消费带序号的输出队列；`wait` 在同一把锁下取剩余尾块再释放槽位。每个管道读取器先拼齐 UTF-8 字符，再写入队列。
 - Android 每命令启动新的 PRoot；guest 状态文件保留根命令退出码，`SIGQUIT` 清理全部 tracee，再等待 PRoot 回收与双流排空。子进程单独解除 ART 的 `SIGPIPE/SIGQUIT` 屏蔽。
 - iOS 的 PID 1 绑定常驻线程，持续回收孤儿。每命令用唯一 `fs_context` 归属标记，fork 继承，`setsid` 和重新认父不改变归属。取消与正常完成均清理该归属全部任务。
@@ -53,8 +53,8 @@ iPhone 安装运行需在 `.env` 配置 `IOS_SIGN_IDENTITY` 与 `IOS_PROVISIONIN
 ## 验证入口
 
 ```sh
-pnpm --filter @super-looi/nsh-node-compat test:rust
-pnpm --filter @super-looi/nsh-node-compat test
+pnpm --filter @super-looi/quickjs-node-compat test:rust
+pnpm --filter @super-looi/quickjs-node-compat test
 pnpm --filter @super-looi/runtime test
 pnpm --filter @super-looi/nsh test
 pnpm --filter @super-looi/nsh test:plugins

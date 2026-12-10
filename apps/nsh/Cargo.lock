@@ -2966,7 +2966,7 @@ dependencies = [
  "nsh-base",
  "nsh-core",
  "nsh-engine",
- "nsh-node-compat-rs",
+ "quickjs-node-compat-rs",
  "nsh-package",
  "nsh-platform-ios",
  "nsh-testing",
@@ -3179,7 +3179,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nsh-node-compat-rs"
+name = "quickjs-node-compat-rs"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",

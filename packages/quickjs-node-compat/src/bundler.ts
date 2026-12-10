@@ -85,7 +85,7 @@ export function getNshNodeCompatAliases(): Record<string, string> {
  * native SDK/TUI substitution: unsupported reachable imports stay reviewable. */
 export function nshNodeCompatPlugin(): Plugin {
   return {
-    name: "nsh-node-compat",
+    name: "quickjs-node-compat",
     setup(build) {
       const aliases = getNshNodeCompatAliases();
       // Only the Agents SDK needs its React Native emitter in the QuickJS host.

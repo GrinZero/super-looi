@@ -10,7 +10,7 @@
 | 可选插件发布与热更新 | [可选插件发布](plugin-releases.md) |
 | Rust 跨工作树构建缓存 | [Kache 使用指南](kache.md) |
 | Pi 会话、工具、Skills、MCP 与压缩 | [Pi 运行时](pi-runtime.md) |
-| QuickJS 的 Node API 与 SDK 适配 | [Node 兼容包](../packages/nsh-node-compat/README.md) |
+| QuickJS 的 Node API 与 SDK 适配 | [Node 兼容包](../packages/quickjs-node-compat/README.md) |
 | Linux 执行环境 | [Linux Shell](nsh-linux-shell.md) |
 | 家居能力与卡片布局 | [家居能力说明](home-device-capabilities.md) |
 | 蓝牙底座初始化 | [真机对照记录](looi-ble-live-verification.md) |

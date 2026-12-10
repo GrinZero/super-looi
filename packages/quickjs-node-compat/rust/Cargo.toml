@@ -1,12 +1,12 @@
 [package]
-name = "nsh-node-compat-rs"
+name = "quickjs-node-compat-rs"
 version = "0.1.0"
 edition = "2024"
 autobins = false
 license = "GPL-3.0-only"
 
 [lib]
-name = "nsh_node_compat"
+name = "quickjs_node_compat"
 
 [[bin]]
 name = "qjs_runner"

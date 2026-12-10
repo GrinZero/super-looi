@@ -203,7 +203,7 @@ flowchart TD
 | [`apps/nsh`](apps/nsh/README.md) | TSX UI, app state, task / voice / home / dock / update runtimes, native bridges, and packaging for both platforms. |
 | [`apps/nsh/plugins/*`](docs/plugin-releases.md) | Built-in `vision-person-tracker` core plugin plus 14 optional plugins (`provider-*`, `feishu`, `github`, `gitlab`, `mail`, `calendar`, `codex`, `agy`, `orca-bridge`, `werewolf-judge`). |
 | [`packages/looi-runtime`](packages/looi-runtime/src/index.ts) | Tiered agent execution, work items, model vault, conversation/task storage, voice protocols, and observability. |
-| [`packages/nsh-node-compat`](packages/nsh-node-compat/README.md) | Maps the Node APIs required by Pi to the QuickJS / Rust host. |
+| [`packages/quickjs-node-compat`](packages/quickjs-node-compat/README.md) | Maps the Node APIs required by Pi to the QuickJS / Rust host. |
 | [`packages/home-devices`](packages/home-devices/src/index.ts) | Device entity aggregation, capability mapping, and tile layout preferences. |
 | [`packages/home-assistant`](packages/home-assistant/src/core/gateway.ts) | Transport, discovery, and control for Home Assistant, Xiaomi MIoT, and demo data. |
 | [`packages/looi-driver`](packages/looi-driver/src/body-supervisor.ts) | LOOI BLE protocol, body state, and action scheduling. |
@@ -229,7 +229,7 @@ pnpm build
 
 `pnpm install` sets up the Git pre-commit hook. On commit, Oxlint checks staged JavaScript and TypeScript files under `apps/`, `packages/`, `scripts/`, and `integrations/orca-plugin/src/`. Fix any reported issues and stage the changes before retrying.
 
-Staging Rust source, the package manifest, or the lockfile in `apps/nsh/` or `packages/nsh-node-compat/rust/` checks the staged Rust files with rustfmt, then runs Clippy on the affected package’s host targets, including tests. Formatting differences and Clippy errors block the commit. Warnings use their default severity. With rustup, install both tools with `rustup component add rustfmt clippy`.
+Staging Rust source, the package manifest, or the lockfile in `apps/nsh/` or `packages/quickjs-node-compat/rust/` checks the staged Rust files with rustfmt, then runs Clippy on the affected package’s host targets, including tests. Formatting differences and Clippy errors block the commit. Warnings use their default severity. With rustup, install both tools with `rustup component add rustfmt clippy`.
 
 Use `type(scope): English summary` for commit titles, for example `fix(camera): restore live audio`. Use up to 100 printable ASCII characters with at least one letter in the summary. Use lowercase letters, digits and hyphens for the scope. An optional `!` after the scope marks a breaking change. Allowed types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert` and `design`. Separate the title from the body with a blank line. The body may use any language. The hook accepts common Git merge, revert and autosquash subjects.
 

@@ -1,16 +1,16 @@
 import { access } from "node:fs/promises";
-import { installNodeCompatGlobals } from "@super-looi/nsh-node-compat";
+import { installNodeCompatGlobals } from "@super-looi/quickjs-node-compat";
 import {
   getNshNodeCompatAliases,
   nshNodeCompatPlugin,
-} from "@super-looi/nsh-node-compat/bundler";
-import { nshPiCodingToolsPlugin } from "@super-looi/nsh-node-compat/pi-coding-bundler";
-import { NshExecutionEnv } from "@super-looi/nsh-node-compat/adapters/pi-durable-env";
-import { NshSqliteDatabase } from "@super-looi/nsh-node-compat/adapters/chord-sqlite";
-import { nshPiSdkPlugin } from "@super-looi/nsh-node-compat/pi-sdk-bundler";
-import { nshCodemodePlugin } from "@super-looi/nsh-node-compat/codemode-bundler";
+} from "@super-looi/quickjs-node-compat/bundler";
+import { nshPiCodingToolsPlugin } from "@super-looi/quickjs-node-compat/pi-coding-bundler";
+import { NshExecutionEnv } from "@super-looi/quickjs-node-compat/adapters/pi-durable-env";
+import { NshSqliteDatabase } from "@super-looi/quickjs-node-compat/adapters/chord-sqlite";
+import { nshPiSdkPlugin } from "@super-looi/quickjs-node-compat/pi-sdk-bundler";
+import { nshCodemodePlugin } from "@super-looi/quickjs-node-compat/codemode-bundler";
 import { build } from "esbuild";
-import { installNshNativeCompat } from "@super-looi/nsh-node-compat/native-host";
+import { installNshNativeCompat } from "@super-looi/quickjs-node-compat/native-host";
 for (const value of [
   installNodeCompatGlobals,
   nshNodeCompatPlugin,
@@ -28,7 +28,7 @@ await Promise.all(
 await build({
   stdin: {
     contents:
-      'import {createNshCodemodeSandbox} from "@super-looi/nsh-node-compat/adapters/codemode";globalThis.__sandbox=createNshCodemodeSandbox;',
+      'import {createNshCodemodeSandbox} from "@super-looi/quickjs-node-compat/adapters/codemode";globalThis.__sandbox=createNshCodemodeSandbox;',
     resolveDir: import.meta.dirname,
   },
   bundle: true,

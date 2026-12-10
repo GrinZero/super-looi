@@ -1,5 +1,5 @@
 {
-  "name": "@super-looi/nsh-node-compat",
+  "name": "@super-looi/quickjs-node-compat",
   "license": "GPL-3.0-only",
   "version": "0.1.0",
   "private": true,

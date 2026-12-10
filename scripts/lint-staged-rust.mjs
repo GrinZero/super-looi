@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import lintStaged from 'lint-staged';
 
 const config = {};
-for (const directory of ['apps/nsh', 'packages/nsh-node-compat/rust']) {
+for (const directory of ['apps/nsh', 'packages/quickjs-node-compat/rust']) {
   const manifest = directory + '/Cargo.toml';
   config[`${directory}/{**/*.rs,Cargo.toml,Cargo.lock}`] = {
     title: `rustfmt and Clippy (${directory})`,

@@ -109,7 +109,7 @@
 - [ ] 定位 GitHub Actions 的 Android 打包间歇失败：`debian-rootfs.py` 从 Docker Hub 下载固定版本的 Debian 根文件系统时，跟随重定向后收到 `HTTP 400 Bad Request`。为失败请求记录目标主机及上游响应中的错误码，定位请求被拒绝的原因。见 [12 月 2 日运行](https://github.com/GrinZero/super-looi/actions/runs/46807345812) 与 [12 月 4 日运行](https://github.com/GrinZero/super-looi/actions/runs/47252704795)。
 - [ ] 修复 Android 开发宿主重新构建的 Rust `E0308`：生成的 `android/lib.rs` 在 `nsh::ui_sets!` 中混用了两个 `nsh_core` 来源的 `Registry`。
 - [ ] 为 Android 开发宿主将 NSH 脚本重载与 `android:debuggable` 分开配置（单变量对照显示关闭调试标志后切页 P95 从 48–57 ms 降至 8 ms），并在已加载模型目录的同一配置下分别测量管理页整页透明度动画与模型列表虚拟化对慢帧的影响。
-- [ ] 修复 `packages/nsh-node-compat/scripts/check-exports.ts` 在 Node 中直接加载 `dist/shims/crypto.js` 因 `__nsh_native/crypto` 无法解析而失败的问题。
+- [ ] 修复 `packages/quickjs-node-compat/scripts/check-exports.ts` 在 Node 中直接加载 `dist/shims/crypto.js` 因 `__nsh_native/crypto` 无法解析而失败的问题。
 - [ ] NSH Linux Shell 真机验证：连接已签名 iPhone 运行 `test:ios --device <UDID>` 与 `test:linux:ios --device <UDID>`（见 [Linux Shell 说明](docs/nsh-linux-shell.md)）。
 - [ ] NSH 0.7.0 iPhone 真机验收横屏首页、首次授予麦克风权限后的语音唤醒，以及前台屏幕常亮／失活释放／再次激活恢复。
 - [ ] Linux 桌面凭据存储：在运行 Secret Service 且配置默认集合的 Linux 桌面执行 `desktop_system_store_round_trip --ignored`，核对重开、覆盖、幂等删除与锁定集合解锁交互。
