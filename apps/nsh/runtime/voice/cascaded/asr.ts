@@ -203,9 +203,10 @@ export class AsrBackend {
   async transcribe(
     wavOrPcm: Uint8Array,
     sampleRate = 16000,
-    options?: { readonly signal?: AbortSignal; readonly language?: string },
+    options?: { readonly signal?: AbortSignal; readonly language?: string; readonly utteranceId?: string },
   ): Promise<string> {
     if (options?.signal?.aborted) {
+      if (options.utteranceId) this.options.audio.cancelLocalAsr?.(options.utteranceId);
       throw new CascadedStageError(
         this.options.config().asrMode === "cloud" ? "asr.cloud" : "asr.local",
         "ASR request aborted",
@@ -217,7 +218,73 @@ export class AsrBackend {
     if (cfg.asrMode === "cloud") {
       return this.transcribeCloud(wavOrPcm, sampleRate, cfg, options);
     }
+    if (options?.utteranceId && typeof this.options.audio.awaitLocalAsr === "function") {
+      return this.transcribeLocalDirect(options.utteranceId, options.signal);
+    }
     return this.transcribeLocal(wavOrPcm, sampleRate, options?.signal);
+  }
+
+  private async transcribeLocalDirect(utteranceId: string, signal?: AbortSignal): Promise<string> {
+    const awaitLocalAsr = this.options.audio.awaitLocalAsr;
+    if (typeof awaitLocalAsr !== "function") {
+      throw new CascadedStageError(
+        "asr.local",
+        "Native local ASR (awaitLocalAsr) is unavailable on VoiceAudioPort",
+        { code: "ERR_LOCAL_ASR_UNAVAILABLE" },
+      );
+    }
+    if (signal?.aborted) {
+      this.options.audio.cancelLocalAsr?.(utteranceId);
+      throw new CascadedStageError("asr.local", "Local ASR request aborted", {
+        code: "ERR_ASR_ABORTED",
+      });
+    }
+    const timeout = composeTimeoutSignal(ASR_TIMEOUT_MS, signal);
+    let abortReject: ((err: Error) => void) | undefined;
+    const onAbort = () => {
+      this.options.audio.cancelLocalAsr?.(utteranceId);
+      if (timeout.timedOut()) {
+        abortReject?.(
+          new CascadedStageError("asr.local", `Local ASR timed out after ${ASR_TIMEOUT_MS}ms`, {
+            code: "ETIMEDOUT",
+          }),
+        );
+      } else {
+        abortReject?.(
+          new CascadedStageError("asr.local", "Local ASR request aborted", {
+            code: "ERR_ASR_ABORTED",
+          }),
+        );
+      }
+    };
+    const abortPromise = new Promise<never>((_, reject) => {
+      abortReject = reject;
+      if (timeout.signal.aborted) onAbort();
+      else timeout.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      const localPromise = awaitLocalAsr(utteranceId);
+      localPromise.catch(() => {});
+      const text = await Promise.race([localPromise, abortPromise]);
+      if (signal?.aborted) {
+        throw new CascadedStageError("asr.local", "Local ASR request aborted", {
+          code: "ERR_ASR_ABORTED",
+        });
+      }
+      return text.trim();
+    } catch (error) {
+      if (error instanceof CascadedStageError) throw error;
+      if (signal?.aborted) {
+        throw new CascadedStageError("asr.local", "Local ASR request aborted", {
+          code: "ERR_ASR_ABORTED",
+          cause: error,
+        });
+      }
+      throw parseLocalAsrError(error, (s) => this.redact(s));
+    } finally {
+      timeout.signal.removeEventListener("abort", onAbort);
+      timeout.cleanup();
+    }
   }
 
   private async transcribeLocal(

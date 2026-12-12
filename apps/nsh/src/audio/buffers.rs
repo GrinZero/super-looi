@@ -1,5 +1,6 @@
 const PARTIAL_PREALLOC_BYTES: usize = (32_768 * 2 + 1 + 160) * 2;
 const KWS_CHUNK_PREALLOC_BYTES: usize = 8_192;
+const GATE_CHUNK_PREALLOC_BYTES: usize = 4_096;
 
 #[cfg_attr(
     not(any(target_os = "ios", target_os = "android", test)),
@@ -33,6 +34,7 @@ pub(super) struct AudioBuffers {
     detected_wake_doa_seq: Option<u32>,
     suppress_until_sample: u64,
     gate_queue: VecDeque<Vec<u8>>,
+    free_gate_chunks: Vec<Vec<u8>>,
     gate_epoch: u64,
     gate_notify: Arc<Condvar>,
     cascaded_events: VecDeque<CascadedAudioEvent>,
@@ -80,6 +82,9 @@ impl Default for AudioBuffers {
             detected_wake_doa_seq: None,
             suppress_until_sample: 0,
             gate_queue: VecDeque::with_capacity(MAX_GATE_CHUNKS),
+            free_gate_chunks: (0..MAX_GATE_CHUNKS)
+                .map(|_| Vec::with_capacity(GATE_CHUNK_PREALLOC_BYTES))
+                .collect(),
             gate_epoch: 0,
             gate_notify: Arc::new(Condvar::new()),
             cascaded_events: VecDeque::with_capacity(MAX_CASCADED_EVENTS),
@@ -117,9 +122,39 @@ impl AudioBuffers {
 
     pub(super) fn push_cascaded_event(&mut self, ev: CascadedAudioEvent) {
         if self.cascaded_events.len() == MAX_CASCADED_EVENTS {
-            self.cascaded_events.pop_front();
+            if let Some(pos) = self
+                .cascaded_events
+                .iter()
+                .position(|e| e.kind == "mic_level")
+            {
+                self.cascaded_events.remove(pos);
+            } else {
+                self.cascaded_events.pop_front();
+            }
         }
         self.cascaded_events.push_back(ev);
+    }
+
+    pub(super) fn recycle_gate_chunks<I>(&mut self, chunks: I)
+    where
+        I: IntoIterator<Item = Vec<u8>>,
+    {
+        for mut buf in chunks {
+            if self.free_gate_chunks.len() >= MAX_GATE_CHUNKS {
+                break;
+            }
+            buf.clear();
+            self.free_gate_chunks.push(buf);
+        }
+    }
+
+    pub(super) fn clear_gate_queue(&mut self) {
+        while let Some(mut buf) = self.gate_queue.pop_front() {
+            if self.free_gate_chunks.len() < MAX_GATE_CHUNKS {
+                buf.clear();
+                self.free_gate_chunks.push(buf);
+            }
+        }
     }
     pub(super) fn recycle_kws_chunks<I>(&mut self, chunks: I)
     where
@@ -154,7 +189,7 @@ impl AudioBuffers {
         }
         self.partial.clear();
         self.clear_kws_queue();
-        self.gate_queue.clear();
+        self.clear_gate_queue();
         self.cascaded_events.clear();
         self.detected_wake_word = None;
         self.detected_wake_seq = None;
@@ -199,7 +234,7 @@ impl AudioBuffers {
             let had_gate = !self.gate_queue.is_empty();
             self.partial.clear();
             self.clear_kws_queue();
-            self.gate_queue.clear();
+            self.clear_gate_queue();
             self.kws_epoch = self.kws_epoch.wrapping_add(1);
             self.gate_epoch = self.gate_epoch.wrapping_add(1);
             if had_gate {
@@ -229,10 +264,20 @@ impl AudioBuffers {
         }
         if self.mode == CaptureMode::CascadedCall {
             self.captured_samples += (bytes.len() / 2) as u64;
-            if self.gate_queue.len() == MAX_GATE_CHUNKS {
-                self.gate_queue.pop_front();
+            if self.gate_queue.len() == MAX_GATE_CHUNKS
+                && let Some(mut dropped) = self.gate_queue.pop_front()
+                && self.free_gate_chunks.len() < MAX_GATE_CHUNKS
+            {
+                dropped.clear();
+                self.free_gate_chunks.push(dropped);
             }
-            self.gate_queue.push_back(bytes.to_vec());
+            let mut chunk = self
+                .free_gate_chunks
+                .pop()
+                .unwrap_or_else(|| Vec::with_capacity(bytes.len().max(GATE_CHUNK_PREALLOC_BYTES)));
+            chunk.clear();
+            chunk.extend_from_slice(bytes);
+            self.gate_queue.push_back(chunk);
             self.gate_notify.notify_one();
             return;
         }

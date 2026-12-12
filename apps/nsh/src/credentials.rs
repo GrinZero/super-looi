@@ -3,8 +3,32 @@ use nsh_core::prelude::*;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
+
+#[cfg(target_os = "android")]
+type NativeCacheKey = (PathBuf, String);
+#[cfg(not(target_os = "android"))]
+type NativeCacheKey = String;
+
+#[derive(Default)]
+struct NativeCache {
+    version: u64,
+    entries: HashMap<NativeCacheKey, String>,
+}
+
+/// Process-wide write-through read cache for native OS credential stores (Keychain / Keystore),
+/// avoiding synchronous XPC/JNI decryption on hot voice/LLM turns while staying consistent across
+/// concurrent reads, writes, and `CredentialVault` instances targeting the same backing store.
+fn native_cache() -> &'static Mutex<NativeCache> {
+    static CACHE: OnceLock<Mutex<NativeCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(NativeCache::default()))
+}
+
+fn native_write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 /// Shared by vaults of one emulated VM; never shared with another test or OS store.
 #[derive(Default)]
@@ -37,6 +61,17 @@ impl CredentialVault {
             directory,
             emulated,
         })
+    }
+
+    fn native_cache_key(&self, key: &str) -> NativeCacheKey {
+        #[cfg(target_os = "android")]
+        {
+            (self.directory.clone(), key.to_owned())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            key.to_owned()
+        }
     }
 }
 
@@ -125,7 +160,22 @@ impl CredentialVault {
                 .map(|slots| slots.get(&key).cloned().unwrap_or_default())
                 .map_err(|error| format!("Emulated credential read failed: {error}"));
         }
-        platform::get(&self.directory, &key)
+        let cache_key = self.native_cache_key(&key);
+        let snap_version = {
+            let cache = native_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = cache.entries.get(&cache_key) {
+                return Ok(hit.clone());
+            }
+            cache.version
+        };
+        let value = platform::get(&self.directory, &key)?;
+        {
+            let mut cache = native_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if cache.version == snap_version {
+                cache.entries.insert(cache_key, value.clone());
+            }
+        }
+        Ok(value)
     }
 
     /// Persist a bounded credential. It is never logged or stored in workspace.
@@ -141,7 +191,15 @@ impl CredentialVault {
                 .insert(key, value);
             return Ok(());
         }
-        platform::set(&self.directory, &key, value.as_bytes())
+        let _write_guard = native_write_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        platform::set(&self.directory, &key, value.as_bytes())?;
+        let cache_key = self.native_cache_key(&key);
+        let mut cache = native_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.version = cache.version.wrapping_add(1);
+        cache.entries.insert(cache_key, value);
+        Ok(())
     }
 
     /// Delete the stored slot; absence is idempotent.
@@ -154,7 +212,15 @@ impl CredentialVault {
                 .remove(&key);
             return Ok(());
         }
-        platform::remove(&self.directory, &key)
+        let _write_guard = native_write_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        platform::remove(&self.directory, &key)?;
+        let cache_key = self.native_cache_key(&key);
+        let mut cache = native_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.version = cache.version.wrapping_add(1);
+        cache.entries.insert(cache_key, String::new());
+        Ok(())
     }
 }
 

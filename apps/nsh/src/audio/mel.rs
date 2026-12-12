@@ -1,6 +1,14 @@
 //! Whisper-compatible 80-bin log-Mel spectrogram extractor over an 8-second 16 kHz window.
+#![cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_1_SQRT_2, PI};
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+#[path = "ort_mobile.rs"]
+pub(super) mod ort_mobile;
 
 pub const MEL_SAMPLE_RATE: usize = 16_000;
 pub const MEL_WINDOW_SECONDS: usize = 8;
@@ -11,14 +19,34 @@ pub const N_MELS: usize = 80;
 pub const N_FRAMES: usize = MEL_WINDOW_SAMPLES / HOP_LENGTH; // 800
 pub const N_BINS: usize = N_FFT / 2 + 1; // 201
 
-/// Precomputed Hann window, Slaney Mel filterbank, and FFT twiddles for 80x800 Whisper Mel features.
+// Radix-5 DFT constants: W_5 = exp(-i * 2*pi / 5)
+const C5_1: f32 = 0.309_017;
+const S5_1: f32 = -0.951_056_5;
+const C5_2: f32 = -0.809_017;
+const S5_2: f32 = -0.587_785_24;
+
+// Radix-4/16 FFT constants
+const COS_PI_8: f32 = 0.923_879_5;
+const SIN_PI_8: f32 = 0.382_683_43;
+
+#[derive(Clone, Copy)]
+struct SparseMelBand {
+    start_bin: u16,
+    offset: u16,
+    len: u16,
+}
+
+/// Precomputed Hann window, sparse CSR Slaney Mel filterbank, and 400-pt FFT twiddles.
 pub struct WhisperMel {
     hann: [f32; N_FFT],
-    mel_filters: Vec<f32>, // [N_MELS * N_BINS]
-    twiddle_25_re: [[f32; 25]; 25],
-    twiddle_25_im: [[f32; 25]; 25],
-    twiddle_400_re: [[f32; 25]; 16],
-    twiddle_400_im: [[f32; 25]; 16],
+    mel_bands: [SparseMelBand; N_MELS],
+    mel_weights: Vec<f32>,
+    tw25_k1_re: [f32; 5],
+    tw25_k1_im: [f32; 5],
+    tw25_k2_re: [f32; 5],
+    tw25_k2_im: [f32; 5],
+    tw400_re: [[f32; 25]; 16],
+    tw400_im: [[f32; 25]; 16],
 }
 
 impl Default for WhisperMel {
@@ -34,38 +62,42 @@ impl WhisperMel {
             *w = 0.5 * (1.0 - (2.0 * PI * i as f32 / N_FFT as f32).cos());
         }
 
-        let mut twiddle_25_re = [[0.0f32; 25]; 25];
-        let mut twiddle_25_im = [[0.0f32; 25]; 25];
-        for k in 0..25 {
-            for n in 0..25 {
-                let angle = -2.0 * PI * (k * n) as f32 / 25.0;
-                twiddle_25_re[k][n] = angle.cos();
-                twiddle_25_im[k][n] = angle.sin();
-            }
+        let (mut tw25_k1_re, mut tw25_k1_im) = ([0.0f32; 5], [0.0f32; 5]);
+        let (mut tw25_k2_re, mut tw25_k2_im) = ([0.0f32; 5], [0.0f32; 5]);
+        for n0 in 0..5 {
+            let a1 = -2.0 * PI * n0 as f32 / 25.0;
+            tw25_k1_re[n0] = a1.cos();
+            tw25_k1_im[n0] = a1.sin();
+            let a2 = -2.0 * PI * (2 * n0) as f32 / 25.0;
+            tw25_k2_re[n0] = a2.cos();
+            tw25_k2_im[n0] = a2.sin();
         }
 
-        let mut twiddle_400_re = [[0.0f32; 25]; 16];
-        let mut twiddle_400_im = [[0.0f32; 25]; 16];
+        let mut tw400_re = [[0.0f32; 25]; 16];
+        let mut tw400_im = [[0.0f32; 25]; 16];
         for r in 0..16 {
             for k in 0..25 {
                 let angle = -2.0 * PI * (r * k) as f32 / N_FFT as f32;
-                twiddle_400_re[r][k] = angle.cos();
-                twiddle_400_im[r][k] = angle.sin();
+                tw400_re[r][k] = angle.cos();
+                tw400_im[r][k] = angle.sin();
             }
         }
 
+        let (mel_bands, mel_weights) = build_sparse_slaney_mel_filterbank();
         Self {
             hann,
-            mel_filters: build_slaney_mel_filterbank(),
-            twiddle_25_re,
-            twiddle_25_im,
-            twiddle_400_re,
-            twiddle_400_im,
+            mel_bands,
+            mel_weights,
+            tw25_k1_re,
+            tw25_k1_im,
+            tw25_k2_re,
+            tw25_k2_im,
+            tw400_re,
+            tw400_im,
         }
     }
 
     /// Compute `[1, 80, 800]` log-Mel features from 16 kHz mono samples (`[-1.0, 1.0]`).
-    /// Shorter inputs are left-padded with zeros; longer inputs keep the trailing 8 seconds.
     pub fn compute(&self, samples: &[f32]) -> Vec<f32> {
         let mut padded = vec![0.0f32; MEL_WINDOW_SAMPLES];
         let mut mel_spec = vec![0.0f32; N_MELS * N_FRAMES];
@@ -77,91 +109,470 @@ impl WhisperMel {
     pub fn compute_into(&self, samples: &[f32], padded: &mut [f32], mel_spec: &mut [f32]) {
         assert_eq!(padded.len(), MEL_WINDOW_SAMPLES);
         assert_eq!(mel_spec.len(), N_MELS * N_FRAMES);
-        if samples.len() >= MEL_WINDOW_SAMPLES {
+
+        let offset = if samples.len() >= MEL_WINDOW_SAMPLES {
             let start = samples.len() - MEL_WINDOW_SAMPLES;
             padded.copy_from_slice(&samples[start..]);
+            0
         } else {
-            let offset = MEL_WINDOW_SAMPLES - samples.len();
-            padded[..offset].fill(0.0);
-            padded[offset..].copy_from_slice(samples);
-        }
+            let off = MEL_WINDOW_SAMPLES - samples.len();
+            let zero_from = if off <= N_FFT / 2 {
+                0
+            } else {
+                off.saturating_sub(N_FFT)
+            };
+            padded[zero_from..off].fill(0.0);
+            padded[off..].copy_from_slice(samples);
+            off
+        };
 
+        let first_active = if offset <= N_FFT / 2 {
+            0
+        } else {
+            (((offset - N_FFT / 2) / HOP_LENGTH) + 1).min(N_FRAMES)
+        };
+
+        let mut max_val = if first_active > 0 {
+            -10.0f32
+        } else {
+            f32::NEG_INFINITY
+        };
+
+        let half = N_FFT / 2;
         let mut frame = [0.0f32; N_FFT];
         let mut power = [0.0f32; N_BINS];
 
-        for t in 0..N_FRAMES {
-            let center = (t * HOP_LENGTH) as isize;
-            let half = (N_FFT / 2) as isize;
-            for n in 0..N_FFT {
-                let idx = reflect_index(center - half + n as isize, MEL_WINDOW_SAMPLES);
-                frame[n] = padded[idx] * self.hann[n];
-            }
+        // Interior range where frame window never needs boundary reflection: t in 2..=798.
+        let mut t = first_active;
+        // Handle leading reflection frame(s) (t < 2) scalar.
+        while t < 2 {
+            self.fill_frame_scalar(padded, t, &mut frame);
             self.power_spectrum_400(&frame, &mut power);
+            self.accum_mel_scalar(&power, t, mel_spec, &mut max_val);
+            t += 1;
+        }
 
+        // Main 4-frame SIMD-friendly block loop over interior frames (no reflection needed).
+        let mut frames4 = [[0.0f32; 4]; N_FFT];
+        let mut power4 = [[0.0f32; 4]; N_BINS];
+        while t + 4 < N_FRAMES {
+            let c0 = t * HOP_LENGTH - half;
+            let c1 = c0 + HOP_LENGTH;
+            let c2 = c1 + HOP_LENGTH;
+            let c3 = c2 + HOP_LENGTH;
+            let (s0, s1, s2, s3) = (
+                &padded[c0..c0 + N_FFT],
+                &padded[c1..c1 + N_FFT],
+                &padded[c2..c2 + N_FFT],
+                &padded[c3..c3 + N_FFT],
+            );
+            for n in 0..N_FFT {
+                let h = self.hann[n];
+                frames4[n] = [s0[n] * h, s1[n] * h, s2[n] * h, s3[n] * h];
+            }
+            self.power_spectrum_400_x4(&frames4, &mut power4);
             for m in 0..N_MELS {
-                let row = &self.mel_filters[m * N_BINS..(m + 1) * N_BINS];
-                let mut energy = 0.0f32;
-                for k in 0..N_BINS {
-                    energy += row[k] * power[k];
+                let band = self.mel_bands[m];
+                let start = band.start_bin as usize;
+                let len = band.len as usize;
+                let weights = &self.mel_weights[band.offset as usize..band.offset as usize + len];
+                let bins = &power4[start..start + len];
+                let mut e = [0.0f32; 4];
+                for (&w, p) in weights.iter().zip(bins.iter()) {
+                    e[0] += w * p[0];
+                    e[1] += w * p[1];
+                    e[2] += w * p[2];
+                    e[3] += w * p[3];
                 }
-                mel_spec[m * N_FRAMES + t] = energy.max(1e-10).log10();
+                let row = &mut mel_spec[m * N_FRAMES + t..m * N_FRAMES + t + 4];
+                for lane in 0..4 {
+                    let v = e[lane];
+                    let log_e = if v <= 1e-10 { -10.0 } else { fast_log10(v) };
+                    if log_e > max_val {
+                        max_val = log_e;
+                    }
+                    row[lane] = log_e;
+                }
             }
+            t += 4;
         }
 
-        let mut max_val = f32::NEG_INFINITY;
-        for &v in mel_spec.iter() {
-            if v > max_val {
-                max_val = v;
-            }
+        // Remaining tail frames (including t = 799 which uses right boundary reflection).
+        while t < N_FRAMES {
+            self.fill_frame_scalar(padded, t, &mut frame);
+            self.power_spectrum_400(&frame, &mut power);
+            self.accum_mel_scalar(&power, t, mel_spec, &mut max_val);
+            t += 1;
         }
+
         let floor = max_val - 8.0;
-        for v in mel_spec.iter_mut() {
-            *v = (v.max(floor) + 4.0) / 4.0;
+        let silence_norm = ((-10.0f32).max(floor) + 4.0) * 0.25;
+        for m in 0..N_MELS {
+            let row = &mut mel_spec[m * N_FRAMES..(m + 1) * N_FRAMES];
+            if first_active > 0 {
+                row[..first_active].fill(silence_norm);
+            }
+            for v in &mut row[first_active..] {
+                *v = (v.max(floor) + 4.0) * 0.25;
+            }
         }
     }
 
-    /// 400-point real-input power spectrum via 16x25 Cooley-Tukey decomposition.
-    fn power_spectrum_400(&self, input: &[f32; N_FFT], out_power: &mut [f32; N_BINS]) {
-        // Step 1: 16 DFTs of length 25 (x[16 * n + r])
-        let mut stage_re = [[0.0f32; 25]; 16];
-        let mut stage_im = [[0.0f32; 25]; 16];
+    #[inline]
+    fn fill_frame_scalar(&self, padded: &[f32], t: usize, frame: &mut [f32; N_FFT]) {
+        let center = t * HOP_LENGTH;
+        let half = N_FFT / 2;
+        if center >= half && center + half <= MEL_WINDOW_SAMPLES {
+            let src = &padded[center - half..center + half];
+            for ((dst, &s), &h) in frame.iter_mut().zip(src.iter()).zip(self.hann.iter()) {
+                *dst = s * h;
+            }
+        } else {
+            let center_i = center as isize;
+            let half_i = half as isize;
+            for n in 0..N_FFT {
+                let idx = reflect_index(center_i - half_i + n as isize, MEL_WINDOW_SAMPLES);
+                frame[n] = padded[idx] * self.hann[n];
+            }
+        }
+    }
+
+    #[inline]
+    fn accum_mel_scalar(
+        &self,
+        power: &[f32; N_BINS],
+        t: usize,
+        mel_spec: &mut [f32],
+        max_val: &mut f32,
+    ) {
+        for m in 0..N_MELS {
+            let band = self.mel_bands[m];
+            let start = band.start_bin as usize;
+            let len = band.len as usize;
+            let weights = &self.mel_weights[band.offset as usize..band.offset as usize + len];
+            let bins = &power[start..start + len];
+            let mut energy = 0.0f32;
+            for (&w, &p) in weights.iter().zip(bins.iter()) {
+                energy += w * p;
+            }
+            let log_e = if energy <= 1e-10 {
+                -10.0
+            } else {
+                fast_log10(energy)
+            };
+            if log_e > *max_val {
+                *max_val = log_e;
+            }
+            mel_spec[m * N_FRAMES + t] = log_e;
+        }
+    }
+
+    /// 4-frame SIMD-batched 400-point real-input power spectrum (`[N_FFT][4]` -> `[N_BINS][4]`).
+    fn power_spectrum_400_x4(&self, input: &[[f32; 4]; N_FFT], out_power: &mut [[f32; 4]; N_BINS]) {
+        let mut stage_re = [[[0.0f32; 4]; 16]; 25];
+        let mut stage_im = [[[0.0f32; 4]; 16]; 25];
 
         for r in 0..16 {
-            for k in 0..25 {
-                let mut sum_re = 0.0f32;
-                let mut sum_im = 0.0f32;
-                for n in 0..25 {
-                    let sample = input[16 * n + r];
-                    sum_re += sample * self.twiddle_25_re[k][n];
-                    sum_im += sample * self.twiddle_25_im[k][n];
+            let mut a0 = [[0.0f32; 4]; 5];
+            let mut a1_re = [[0.0f32; 4]; 5];
+            let mut a1_im = [[0.0f32; 4]; 5];
+            let mut a2_re = [[0.0f32; 4]; 5];
+            let mut a2_im = [[0.0f32; 4]; 5];
+
+            for n0 in 0..5 {
+                let x0 = input[16 * n0 + r];
+                let x1 = input[16 * (5 + n0) + r];
+                let x2 = input[16 * (10 + n0) + r];
+                let x3 = input[16 * (15 + n0) + r];
+                let x4 = input[16 * (20 + n0) + r];
+                let t1 = v4_add(x1, x4);
+                let t2 = v4_add(x2, x3);
+                let d1 = v4_sub(x1, x4);
+                let d2 = v4_sub(x2, x3);
+                a0[n0] = v4_add(x0, v4_add(t1, t2));
+                let r1 = v4_add(x0, v4_add(v4_scale(t1, C5_1), v4_scale(t2, C5_2)));
+                let i1 = v4_add(v4_scale(d1, S5_1), v4_scale(d2, S5_2));
+                let r2 = v4_add(x0, v4_add(v4_scale(t1, C5_2), v4_scale(t2, C5_1)));
+                let i2 = v4_sub(v4_scale(d1, S5_2), v4_scale(d2, S5_1));
+                if n0 == 0 {
+                    a1_re[0] = r1;
+                    a1_im[0] = i1;
+                    a2_re[0] = r2;
+                    a2_im[0] = i2;
+                } else {
+                    let (cr1, ci1) = v4_cmul_s(r1, i1, self.tw25_k1_re[n0], self.tw25_k1_im[n0]);
+                    a1_re[n0] = cr1;
+                    a1_im[n0] = ci1;
+                    let (cr2, ci2) = v4_cmul_s(r2, i2, self.tw25_k2_re[n0], self.tw25_k2_im[n0]);
+                    a2_re[n0] = cr2;
+                    a2_im[n0] = ci2;
                 }
-                // Multiply by twiddle W_400^(r * k)
-                let tw_re = self.twiddle_400_re[r][k];
-                let tw_im = self.twiddle_400_im[r][k];
-                stage_re[r][k] = sum_re * tw_re - sum_im * tw_im;
-                stage_im[r][k] = sum_re * tw_im + sum_im * tw_re;
+            }
+
+            let mut y_re = [[0.0f32; 4]; 25];
+            let mut y_im = [[0.0f32; 4]; 25];
+            {
+                let t1 = v4_add(a0[1], a0[4]);
+                let t2 = v4_add(a0[2], a0[3]);
+                let d1 = v4_sub(a0[1], a0[4]);
+                let d2 = v4_sub(a0[2], a0[3]);
+                y_re[0] = v4_add(a0[0], v4_add(t1, t2));
+                let r5 = v4_add(a0[0], v4_add(v4_scale(t1, C5_1), v4_scale(t2, C5_2)));
+                let i5 = v4_add(v4_scale(d1, S5_1), v4_scale(d2, S5_2));
+                y_re[5] = r5;
+                y_im[5] = i5;
+                y_re[20] = r5;
+                y_im[20] = v4_neg(i5);
+                let r10 = v4_add(a0[0], v4_add(v4_scale(t1, C5_2), v4_scale(t2, C5_1)));
+                let i10 = v4_sub(v4_scale(d1, S5_2), v4_scale(d2, S5_1));
+                y_re[10] = r10;
+                y_im[10] = i10;
+                y_re[15] = r10;
+                y_im[15] = v4_neg(i10);
+            }
+
+            let (z1_re, z1_im) = dft5_complex_x4(&a1_re, &a1_im);
+            for k1 in 0..5 {
+                let k = 5 * k1 + 1;
+                y_re[k] = z1_re[k1];
+                y_im[k] = z1_im[k1];
+                y_re[25 - k] = z1_re[k1];
+                y_im[25 - k] = v4_neg(z1_im[k1]);
+            }
+
+            let (z2_re, z2_im) = dft5_complex_x4(&a2_re, &a2_im);
+            for k1 in 0..5 {
+                let k = 5 * k1 + 2;
+                y_re[k] = z2_re[k1];
+                y_im[k] = z2_im[k1];
+                y_re[25 - k] = z2_re[k1];
+                y_im[25 - k] = v4_neg(z2_im[k1]);
+            }
+
+            if r == 0 {
+                for k in 0..25 {
+                    stage_re[k][0] = y_re[k];
+                    stage_im[k][0] = y_im[k];
+                }
+            } else {
+                let tw_r = &self.tw400_re[r];
+                let tw_i = &self.tw400_im[r];
+                stage_re[0][r] = y_re[0];
+                stage_im[0][r] = [0.0; 4];
+                for k in 1..25 {
+                    let (cr, ci) = v4_cmul_s(y_re[k], y_im[k], tw_r[k], tw_i[k]);
+                    stage_re[k][r] = cr;
+                    stage_im[k][r] = ci;
+                }
             }
         }
 
-        // Step 2: 25 radix-2 FFTs of length 16 across r = 0..16; output bin = 25 * q + k
-        let mut buf_re = [0.0f32; 16];
-        let mut buf_im = [0.0f32; 16];
         for k in 0..25 {
-            for r in 0..16 {
-                buf_re[r] = stage_re[r][k];
-                buf_im[r] = stage_im[r][k];
+            fft_16_radix4_low9_x4(&mut stage_re[k], &mut stage_im[k]);
+            let q_limit = if k == 0 { 9 } else { 8 };
+            for q in 0..q_limit {
+                let re = stage_re[k][q];
+                let im = stage_im[k][q];
+                out_power[25 * q + k] = [
+                    re[0] * re[0] + im[0] * im[0],
+                    re[1] * re[1] + im[1] * im[1],
+                    re[2] * re[2] + im[2] * im[2],
+                    re[3] * re[3] + im[3] * im[3],
+                ];
             }
-            fft_16(&mut buf_re, &mut buf_im);
-            for q in 0..16 {
-                let bin = 25 * q + k;
-                if bin < N_BINS {
-                    out_power[bin] = buf_re[q] * buf_re[q] + buf_im[q] * buf_im[q];
-                }
-            }
+        }
+    }
+
+    /// Single-frame 400-point real-input power spectrum (used for boundary frames & unit tests).
+    fn power_spectrum_400(&self, input: &[f32; N_FFT], out_power: &mut [f32; N_BINS]) {
+        let mut inp4 = [[0.0f32; 4]; N_FFT];
+        for n in 0..N_FFT {
+            inp4[n][0] = input[n];
+        }
+        let mut pow4 = [[0.0f32; 4]; N_BINS];
+        self.power_spectrum_400_x4(&inp4, &mut pow4);
+        for k in 0..N_BINS {
+            out_power[k] = pow4[k][0];
         }
     }
 }
 
+#[inline(always)]
+fn v4_add(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]
+}
+
+#[inline(always)]
+fn v4_sub(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]]
+}
+
+#[inline(always)]
+fn v4_neg(a: [f32; 4]) -> [f32; 4] {
+    [-a[0], -a[1], -a[2], -a[3]]
+}
+
+#[inline(always)]
+fn v4_scale(a: [f32; 4], s: f32) -> [f32; 4] {
+    [a[0] * s, a[1] * s, a[2] * s, a[3] * s]
+}
+
+#[inline(always)]
+fn v4_cmul_s(ar: [f32; 4], ai: [f32; 4], br: f32, bi: f32) -> ([f32; 4], [f32; 4]) {
+    (
+        [
+            ar[0] * br - ai[0] * bi,
+            ar[1] * br - ai[1] * bi,
+            ar[2] * br - ai[2] * bi,
+            ar[3] * br - ai[3] * bi,
+        ],
+        [
+            ar[0] * bi + ai[0] * br,
+            ar[1] * bi + ai[1] * br,
+            ar[2] * bi + ai[2] * br,
+            ar[3] * bi + ai[3] * br,
+        ],
+    )
+}
+
+#[inline(always)]
+fn dft5_complex_x4(r: &[[f32; 4]; 5], i: &[[f32; 4]; 5]) -> ([[f32; 4]; 5], [[f32; 4]; 5]) {
+    let sr1 = v4_add(r[1], r[4]);
+    let sr2 = v4_add(r[2], r[3]);
+    let dr1 = v4_sub(r[1], r[4]);
+    let dr2 = v4_sub(r[2], r[3]);
+    let si1 = v4_add(i[1], i[4]);
+    let si2 = v4_add(i[2], i[3]);
+    let di1 = v4_sub(i[1], i[4]);
+    let di2 = v4_sub(i[2], i[3]);
+
+    let ar1 = v4_add(r[0], v4_add(v4_scale(sr1, C5_1), v4_scale(sr2, C5_2)));
+    let ai1 = v4_add(i[0], v4_add(v4_scale(si1, C5_1), v4_scale(si2, C5_2)));
+    let br1 = v4_add(v4_scale(di1, S5_1), v4_scale(di2, S5_2));
+    let bi1 = v4_add(v4_scale(dr1, S5_1), v4_scale(dr2, S5_2));
+
+    let ar2 = v4_add(r[0], v4_add(v4_scale(sr1, C5_2), v4_scale(sr2, C5_1)));
+    let ai2 = v4_add(i[0], v4_add(v4_scale(si1, C5_2), v4_scale(si2, C5_1)));
+    let br2 = v4_sub(v4_scale(di1, S5_2), v4_scale(di2, S5_1));
+    let bi2 = v4_sub(v4_scale(dr1, S5_2), v4_scale(dr2, S5_1));
+
+    (
+        [
+            v4_add(r[0], v4_add(sr1, sr2)),
+            v4_sub(ar1, br1),
+            v4_sub(ar2, br2),
+            v4_add(ar2, br2),
+            v4_add(ar1, br1),
+        ],
+        [
+            v4_add(i[0], v4_add(si1, si2)),
+            v4_add(ai1, bi1),
+            v4_add(ai2, bi2),
+            v4_sub(ai2, bi2),
+            v4_sub(ai1, bi1),
+        ],
+    )
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn dft4_x4(
+    r0: [f32; 4],
+    i0: [f32; 4],
+    r1: [f32; 4],
+    i1: [f32; 4],
+    r2: [f32; 4],
+    i2: [f32; 4],
+    r3: [f32; 4],
+    i3: [f32; 4],
+) -> ([[f32; 4]; 4], [[f32; 4]; 4]) {
+    let tr0 = v4_add(r0, r2);
+    let ti0 = v4_add(i0, i2);
+    let tr1 = v4_sub(r0, r2);
+    let ti1 = v4_sub(i0, i2);
+    let tr2 = v4_add(r1, r3);
+    let ti2 = v4_add(i1, i3);
+    let tr3 = v4_sub(r1, r3);
+    let ti3 = v4_sub(i1, i3);
+    (
+        [
+            v4_add(tr0, tr2),
+            v4_add(tr1, ti3),
+            v4_sub(tr0, tr2),
+            v4_sub(tr1, ti3),
+        ],
+        [
+            v4_add(ti0, ti2),
+            v4_sub(ti1, tr3),
+            v4_sub(ti0, ti2),
+            v4_add(ti1, tr3),
+        ],
+    )
+}
+
+#[inline(always)]
+fn fft_16_radix4_low9_x4(re: &mut [[f32; 4]; 16], im: &mut [[f32; 4]; 16]) {
+    let (s0r, s0i) = dft4_x4(re[0], im[0], re[4], im[4], re[8], im[8], re[12], im[12]);
+    let (s1r, s1i) = dft4_x4(re[1], im[1], re[5], im[5], re[9], im[9], re[13], im[13]);
+    let (s2r, s2i) = dft4_x4(re[2], im[2], re[6], im[6], re[10], im[10], re[14], im[14]);
+    let (s3r, s3i) = dft4_x4(re[3], im[3], re[7], im[7], re[11], im[11], re[15], im[15]);
+
+    let (y0r, y0i) = dft4_x4(
+        s0r[0], s0i[0], s1r[0], s1i[0], s2r[0], s2i[0], s3r[0], s3i[0],
+    );
+    re[0] = y0r[0];
+    im[0] = y0i[0];
+    re[4] = y0r[1];
+    im[4] = y0i[1];
+    re[8] = y0r[2];
+    im[8] = y0i[2];
+
+    let (t11r, t11i) = v4_cmul_s(s1r[1], s1i[1], COS_PI_8, -SIN_PI_8);
+    let (t21r, t21i) = v4_cmul_s(s2r[1], s2i[1], FRAC_1_SQRT_2, -FRAC_1_SQRT_2);
+    let (t31r, t31i) = v4_cmul_s(s3r[1], s3i[1], SIN_PI_8, -COS_PI_8);
+    let (y1r, y1i) = dft4_x4(s0r[1], s0i[1], t11r, t11i, t21r, t21i, t31r, t31i);
+    re[1] = y1r[0];
+    im[1] = y1i[0];
+    re[5] = y1r[1];
+    im[5] = y1i[1];
+
+    let (t12r, t12i) = v4_cmul_s(s1r[2], s1i[2], FRAC_1_SQRT_2, -FRAC_1_SQRT_2);
+    let (t22r, t22i) = (s2i[2], v4_neg(s2r[2]));
+    let (t32r, t32i) = v4_cmul_s(s3r[2], s3i[2], -FRAC_1_SQRT_2, -FRAC_1_SQRT_2);
+    let (y2r, y2i) = dft4_x4(s0r[2], s0i[2], t12r, t12i, t22r, t22i, t32r, t32i);
+    re[2] = y2r[0];
+    im[2] = y2i[0];
+    re[6] = y2r[1];
+    im[6] = y2i[1];
+
+    let (t13r, t13i) = v4_cmul_s(s1r[3], s1i[3], SIN_PI_8, -COS_PI_8);
+    let (t23r, t23i) = v4_cmul_s(s2r[3], s2i[3], -FRAC_1_SQRT_2, -FRAC_1_SQRT_2);
+    let (t33r, t33i) = v4_cmul_s(s3r[3], s3i[3], -COS_PI_8, SIN_PI_8);
+    let (y3r, y3i) = dft4_x4(s0r[3], s0i[3], t13r, t13i, t23r, t23i, t33r, t33i);
+    re[3] = y3r[0];
+    im[3] = y3i[0];
+    re[7] = y3r[1];
+    im[7] = y3i[1];
+}
+
+#[inline(always)]
+fn fast_log10(x: f32) -> f32 {
+    const LOG10_2: f32 = std::f32::consts::LOG10_2;
+    const TWO_LOG10_E: f32 = 2.0 * std::f32::consts::LOG10_E;
+    const SQRT_2_BITS: u32 = 0x3fb5_04f3;
+    let bits = x.to_bits();
+    let exp_raw = ((bits >> 23) as i32) - 127;
+    let mant_bits = (bits & 0x007f_ffff) | 0x3f80_0000;
+    let adjust = (mant_bits >= SQRT_2_BITS) as i32;
+    let exp = (exp_raw + adjust) as f32;
+    let m = f32::from_bits(mant_bits - ((adjust as u32) << 23));
+    let u = (m - 1.0) / (m + 1.0);
+    let u2 = u * u;
+    let poly = 1.0 + u2 * (0.333_333_34 + u2 * (0.2 + u2 * 0.142_857_15));
+    exp * LOG10_2 + TWO_LOG10_E * u * poly
+}
+
+#[inline(always)]
 fn reflect_index(idx: isize, len: usize) -> usize {
     let n = len as isize;
     if idx < 0 {
@@ -173,47 +584,10 @@ fn reflect_index(idx: isize, len: usize) -> usize {
     }
 }
 
-#[inline]
-fn fft_16(re: &mut [f32; 16], im: &mut [f32; 16]) {
-    // Bit-reversal permutation for 16 elements
-    const REV: [usize; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
-    let mut r_tmp = [0.0f32; 16];
-    let mut i_tmp = [0.0f32; 16];
-    for i in 0..16 {
-        r_tmp[i] = re[REV[i]];
-        i_tmp[i] = im[REV[i]];
-    }
-    *re = r_tmp;
-    *im = i_tmp;
-
-    let mut size = 2;
-    while size <= 16 {
-        let half = size / 2;
-        let step = -2.0 * PI / size as f32;
-        for start in (0..16).step_by(size) {
-            for j in 0..half {
-                let angle = step * j as f32;
-                let w_re = angle.cos();
-                let w_im = angle.sin();
-                let u_re = re[start + j];
-                let u_im = im[start + j];
-                let t_re = w_re * re[start + j + half] - w_im * im[start + j + half];
-                let t_im = w_re * im[start + j + half] + w_im * re[start + j + half];
-                re[start + j] = u_re + t_re;
-                im[start + j] = u_im + t_im;
-                re[start + j + half] = u_re - t_re;
-                im[start + j + half] = u_im - t_im;
-            }
-        }
-        size *= 2;
-    }
-}
-
-/// Slaney Mel scale used by WhisperFeatureExtractor / librosa (`htk=False, norm="slaney"`).
 fn hz_to_mel_slaney(freq: f32) -> f32 {
     const F_SP: f32 = 200.0 / 3.0;
     const MIN_LOG_HZ: f32 = 1000.0;
-    const MIN_LOG_MEL: f32 = MIN_LOG_HZ / F_SP; // 15.0
+    const MIN_LOG_MEL: f32 = MIN_LOG_HZ / F_SP;
     let logstep = (6.4f32).ln() / 27.0;
     if freq >= MIN_LOG_HZ {
         MIN_LOG_MEL + (freq / MIN_LOG_HZ).ln() / logstep
@@ -234,7 +608,7 @@ fn mel_to_hz_slaney(mel: f32) -> f32 {
     }
 }
 
-fn build_slaney_mel_filterbank() -> Vec<f32> {
+fn build_sparse_slaney_mel_filterbank() -> ([SparseMelBand; N_MELS], Vec<f32>) {
     let min_mel = hz_to_mel_slaney(0.0);
     let max_mel = hz_to_mel_slaney(MEL_SAMPLE_RATE as f32 / 2.0);
     let mut mel_freqs = [0.0f32; N_MELS + 2];
@@ -248,211 +622,45 @@ fn build_slaney_mel_filterbank() -> Vec<f32> {
         *f = (k as f32) * (MEL_SAMPLE_RATE as f32) / (N_FFT as f32);
     }
 
-    let mut weights = vec![0.0f32; N_MELS * N_BINS];
+    let mut bands = [SparseMelBand {
+        start_bin: 0,
+        offset: 0,
+        len: 0,
+    }; N_MELS];
+    let mut weights = Vec::with_capacity(512);
+
     for m in 0..N_MELS {
         let f_left = mel_freqs[m];
         let f_center = mel_freqs[m + 1];
         let f_right = mel_freqs[m + 2];
         let enorm = 2.0 / (f_right - f_left);
+        let offset = weights.len() as u16;
+        let mut first_nz: Option<usize> = None;
+        let mut last_nz = 0usize;
+        let mut row = [0.0f32; N_BINS];
         for k in 0..N_BINS {
             let f = fft_freqs[k];
             let lower = (f - f_left) / (f_center - f_left);
             let upper = (f_right - f) / (f_right - f_center);
             let w = lower.min(upper).max(0.0) * enorm;
-            weights[m * N_BINS + k] = w;
-        }
-    }
-    weights
-}
-
-#[cfg(any(target_os = "ios", target_os = "android"))]
-pub(super) mod ort_mobile {
-    use std::{
-        ffi::{CStr, c_char, c_void},
-        ptr,
-        sync::OnceLock,
-    };
-
-    const ORT_API_VERSION: u32 = 28;
-    #[repr(C)]
-    struct OrtApiBase {
-        get_api: unsafe extern "C" fn(u32) -> *const *const c_void,
-        _v: unsafe extern "C" fn() -> *const c_char,
-    }
-    unsafe extern "C" {
-        fn OrtGetApiBase() -> *const OrtApiBase;
-    }
-    pub(crate) struct OrtCtx {
-        pub api: *const *const c_void,
-        pub env: *mut c_void,
-        pub mem: *mut c_void,
-    }
-    unsafe impl Send for OrtCtx {}
-    unsafe impl Sync for OrtCtx {}
-    static ORT: OnceLock<Result<OrtCtx, String>> = OnceLock::new();
-
-    #[inline]
-    pub(crate) unsafe fn api_fn<F>(api: *const *const c_void, idx: usize) -> F {
-        unsafe { std::mem::transmute_copy(&*api.add(idx)) }
-    }
-    pub(crate) unsafe fn check(api: *const *const c_void, st: *mut c_void) -> Result<(), String> {
-        if st.is_null() {
-            return Ok(());
-        }
-        unsafe {
-            let msg_fn: unsafe extern "C" fn(*const c_void) -> *const c_char = api_fn(api, 2);
-            let rel_fn: unsafe extern "C" fn(*mut c_void) = api_fn(api, 93);
-            let msg = CStr::from_ptr(msg_fn(st)).to_string_lossy().into_owned();
-            rel_fn(st);
-            Err(msg)
-        }
-    }
-    pub(crate) fn ort() -> Result<&'static OrtCtx, String> {
-        ORT.get_or_init(|| unsafe {
-            let base = OrtGetApiBase();
-            if base.is_null() {
-                return Err("OrtGetApiBase returned null".into());
-            }
-            let api = ((*base).get_api)(ORT_API_VERSION);
-            if api.is_null() {
-                return Err("OrtApi v28 unavailable".into());
-            }
-            let create_env: unsafe extern "C" fn(
-                i32,
-                *const c_char,
-                *mut *mut c_void,
-            ) -> *mut c_void = api_fn(api, 3);
-            let mut env = ptr::null_mut();
-            check(api, create_env(2, c"super-looi-gate".as_ptr(), &mut env))?;
-            let create_mem: unsafe extern "C" fn(i32, i32, *mut *mut c_void) -> *mut c_void =
-                api_fn(api, 69);
-            let mut mem = ptr::null_mut();
-            if let Err(e) = check(api, create_mem(1, 0, &mut mem)) {
-                let rel_env: unsafe extern "C" fn(*mut c_void) = api_fn(api, 92);
-                rel_env(env);
-                return Err(e);
-            }
-            Ok(OrtCtx { api, env, mem })
-        })
-        .as_ref()
-        .map_err(Clone::clone)
-    }
-    pub(crate) fn session_from_bytes(bytes: &[u8]) -> Result<*mut c_void, String> {
-        let ctx = ort()?;
-        unsafe {
-            let create_o: unsafe extern "C" fn(*mut *mut c_void) -> *mut c_void =
-                api_fn(ctx.api, 10);
-            let rel_o: unsafe extern "C" fn(*mut c_void) = api_fn(ctx.api, 100);
-            let mut opts = ptr::null_mut();
-            check(ctx.api, create_o(&mut opts))?;
-            let set_opt: unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void =
-                api_fn(ctx.api, 23);
-            let set_intra: unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void =
-                api_fn(ctx.api, 24);
-            let set_inter: unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void =
-                api_fn(ctx.api, 25);
-            let _ = check(ctx.api, set_opt(opts, 99));
-            let _ = check(ctx.api, set_intra(opts, 1));
-            let _ = check(ctx.api, set_inter(opts, 1));
-            let create_s: unsafe extern "C" fn(
-                *const c_void,
-                *const c_void,
-                usize,
-                *const c_void,
-                *mut *mut c_void,
-            ) -> *mut c_void = api_fn(ctx.api, 8);
-            let mut sess = ptr::null_mut();
-            let res = check(
-                ctx.api,
-                create_s(ctx.env, bytes.as_ptr().cast(), bytes.len(), opts, &mut sess),
-            );
-            rel_o(opts);
-            res?;
-            Ok(sess)
-        }
-    }
-    pub(crate) unsafe fn tensor<T>(
-        ctx: &OrtCtx,
-        data: &mut [T],
-        shape: &[i64],
-        ty: i32,
-    ) -> Result<*mut c_void, String> {
-        unsafe {
-            let create_t: unsafe extern "C" fn(
-                *const c_void,
-                *mut c_void,
-                usize,
-                *const i64,
-                usize,
-                i32,
-                *mut *mut c_void,
-            ) -> *mut c_void = api_fn(ctx.api, 49);
-            let mut val = ptr::null_mut();
-            check(
-                ctx.api,
-                create_t(
-                    ctx.mem,
-                    data.as_mut_ptr().cast(),
-                    std::mem::size_of_val(data),
-                    shape.as_ptr(),
-                    shape.len(),
-                    ty,
-                    &mut val,
-                ),
-            )?;
-            Ok(val)
-        }
-    }
-    pub(crate) unsafe fn release_value(ctx: &OrtCtx, val: *mut c_void) {
-        if !val.is_null() {
-            unsafe {
-                let rel: unsafe extern "C" fn(*mut c_void) = api_fn(ctx.api, 96);
-                rel(val);
+            if w > 0.0 {
+                row[k] = w;
+                if first_nz.is_none() {
+                    first_nz = Some(k);
+                }
+                last_nz = k;
             }
         }
-    }
-    pub(crate) unsafe fn release_session(ctx: &OrtCtx, sess: *mut c_void) {
-        if !sess.is_null() {
-            unsafe {
-                let rel: unsafe extern "C" fn(*mut c_void) = api_fn(ctx.api, 95);
-                rel(sess);
-            }
+        if let Some(start) = first_nz {
+            weights.extend_from_slice(&row[start..=last_nz]);
+            bands[m] = SparseMelBand {
+                start_bin: start as u16,
+                offset,
+                len: (last_nz - start + 1) as u16,
+            };
         }
     }
-    pub(crate) unsafe fn run_session(
-        ctx: &OrtCtx,
-        session: *mut c_void,
-        in_names: &[*const c_char],
-        ins: &[*mut c_void],
-        out_names: &[*const c_char],
-        outs: &mut [*mut c_void],
-    ) -> Result<(), String> {
-        unsafe {
-            let run: unsafe extern "C" fn(
-                *mut c_void,
-                *const c_void,
-                *const *const c_char,
-                *const *mut c_void,
-                usize,
-                *const *const c_char,
-                usize,
-                *mut *mut c_void,
-            ) -> *mut c_void = api_fn(ctx.api, 9);
-            check(
-                ctx.api,
-                run(
-                    session,
-                    ptr::null(),
-                    in_names.as_ptr(),
-                    ins.as_ptr(),
-                    ins.len(),
-                    out_names.as_ptr(),
-                    outs.len(),
-                    outs.as_mut_ptr(),
-                ),
-            )
-        }
-    }
+    (bands, weights)
 }
 
 #[cfg(test)]
@@ -463,14 +671,11 @@ mod tests {
     fn whisper_mel_silence_and_sine_numerical_sanity() {
         let mel = WhisperMel::new();
 
-        // 1. Pure silence: 80 x 800, every bin equals (-10.0 + 4.0) / 4.0 = -1.5
         let silence = vec![0.0f32; 16_000];
         let spec_silence = mel.compute(&silence);
         assert_eq!(spec_silence.len(), N_MELS * N_FRAMES);
         assert!(spec_silence.iter().all(|&v| (v - (-1.5)).abs() < 1e-5));
 
-        // 2. 1 kHz sine wave over last 2 seconds: left-padded first 6s (600 frames) must stay quiet,
-        //    trailing 2s (frames 600..800) must peak around the 1 kHz Mel bin (~bin 20..25) and stay finite.
         let mut sine = vec![0.0f32; 32_000];
         for (i, s) in sine.iter_mut().enumerate() {
             *s = 0.5 * (2.0 * PI * 1000.0 * i as f32 / 16_000.0).sin();
@@ -483,7 +688,6 @@ mod tests {
                 .all(|v| v.is_finite() && *v >= -1.5 && *v <= 1.5)
         );
 
-        // Find peak Mel bin at frame 700 (inside the 1 kHz tone)
         let mut best_bin = 0;
         let mut best_val = f32::NEG_INFINITY;
         for m in 0..N_MELS {
@@ -493,13 +697,11 @@ mod tests {
                 best_bin = m;
             }
         }
-        // Frame 100 is inside the left-padded silence region and must be quieter than active tone.
         let silent_val = spec_sine[best_bin * N_FRAMES + 100];
         assert!(
             best_val > silent_val + 0.5,
             "expected right-aligned tone peak ({best_val}) > left-padded silence ({silent_val})"
         );
-        // 1 kHz on Slaney Mel (0..8 kHz -> 80 bins) sits near mel 15 / ~47 -> bin ~24.
         assert!(
             (18..=30).contains(&best_bin),
             "expected 1 kHz peak near mel bin 24, got {best_bin}"

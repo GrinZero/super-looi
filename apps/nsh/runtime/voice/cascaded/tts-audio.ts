@@ -75,9 +75,20 @@ export function parseWavToPcm24k(wavBytes: Uint8Array, stage: TtsStage): Uint8Ar
     : resamplePcm16LeMono(monoPcm, sampleRate, TARGET_SAMPLE_RATE);
 }
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
 function downmixStereoToMono(pcmStereo: Uint8Array): Uint8Array {
-  const frames = Math.floor(pcmStereo.byteLength / 4);
+  const frames = pcmStereo.byteLength >> 2;
   const out = new Uint8Array(frames * 2);
+  if (IS_LITTLE_ENDIAN && (pcmStereo.byteOffset & 1) === 0) {
+    const inSamples = new Int16Array(pcmStereo.buffer, pcmStereo.byteOffset, frames * 2);
+    const outSamples = new Int16Array(out.buffer);
+    for (let i = 0; i < frames; i++) {
+      const j = i << 1;
+      outSamples[i] = Math.round((inSamples[j]! + inSamples[j + 1]!) * 0.5);
+    }
+    return out;
+  }
   const inView = new DataView(pcmStereo.buffer, pcmStereo.byteOffset, pcmStereo.byteLength);
   const outView = new DataView(out.buffer);
   for (let i = 0; i < frames; i++) {
@@ -90,28 +101,36 @@ function downmixStereoToMono(pcmStereo: Uint8Array): Uint8Array {
 
 /** Linearly resamples mono PCM16LE from `srcRate` to `dstRate` Hz. */
 export function resamplePcm16LeMono(pcm: Uint8Array, srcRate: number, dstRate: number): Uint8Array {
-  const srcSamples = Math.floor(pcm.byteLength / 2);
+  const srcSamples = pcm.byteLength >> 1;
   if (srcSamples === 0 || srcRate === dstRate) return pcm.subarray(0, srcSamples * 2);
   const dstSamples = Math.max(1, Math.round((srcSamples * dstRate) / srcRate));
   const out = new Uint8Array(dstSamples * 2);
-  const outView = new DataView(out.buffer);
   const ratio = srcRate / dstRate;
   const lastIdx = srcSamples - 1;
 
-  if (pcm.byteOffset % 2 === 0) {
+  if (IS_LITTLE_ENDIAN && (pcm.byteOffset & 1) === 0) {
     const inSamples = new Int16Array(pcm.buffer, pcm.byteOffset, srcSamples);
+    const outSamples = new Int16Array(out.buffer);
+    if (srcRate === 48_000 && dstRate === 24_000) {
+      for (let i = 0; i < dstSamples; i++) {
+        const idx = i << 1;
+        outSamples[i] = inSamples[idx < lastIdx ? idx : lastIdx]!;
+      }
+      return out;
+    }
     for (let i = 0; i < dstSamples; i++) {
       const srcPos = i * ratio;
-      const idx = Math.floor(srcPos);
+      const idx = srcPos | 0;
       const frac = srcPos - idx;
       const s0 = inSamples[idx < lastIdx ? idx : lastIdx]!;
       const s1 = inSamples[idx + 1 < lastIdx ? idx + 1 : lastIdx]!;
       const interpolated = Math.round(s0 + (s1 - s0) * frac);
-      outView.setInt16(i * 2, interpolated < -32768 ? -32768 : interpolated > 32767 ? 32767 : interpolated, true);
+      outSamples[i] = interpolated < -32768 ? -32768 : interpolated > 32767 ? 32767 : interpolated;
     }
     return out;
   }
 
+  const outView = new DataView(out.buffer);
   const inView = new DataView(pcm.buffer, pcm.byteOffset, srcSamples * 2);
   for (let i = 0; i < dstSamples; i++) {
     const srcPos = i * ratio;

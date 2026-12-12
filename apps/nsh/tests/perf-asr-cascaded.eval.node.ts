@@ -6,10 +6,10 @@ import { VaultCredentialStore, createLooiModelsRegistry } from "@super-looi/runt
 import type { Vault } from "../runtime/vault.js";
 import { VoiceCredentialStore } from "../runtime/voice/credentials.js";
 import { AsrBackend, ensureWavBytes } from "../runtime/voice/cascaded/asr.js";
-import { sanitizeSpeakableText, SpeechChunker } from "../runtime/voice/cascaded/chunker.js";
+import { generateThinkingTonePcm24k, sanitizeSpeakableText, SpeechChunker } from "../runtime/voice/cascaded/chunker.js";
 import { runCascadedLlmTurn } from "../runtime/voice/cascaded/llm-turn.js";
 import { CascadedVoiceSession } from "../runtime/voice/cascaded/session.js";
-import { TtsBackend } from "../runtime/voice/cascaded/tts.js";
+import { TtsBackend, resamplePcm16LeMono } from "../runtime/voice/cascaded/tts.js";
 import type { VoiceToolDefinition } from "../runtime/voice/tools/definitions.js";
 import type { CascadedAudioEvent, VoiceAudioPort } from "../runtime/voice/types.js";
 
@@ -424,4 +424,129 @@ test("(d) TtsBackend.resolveTarget (5,000), ensureWavBytes (5,000), and runCasca
   }
   const coldVaultLlmMs = performance.now() - t3;
   console.log(`[EVAL:micro] resolveTts5kMs=${resolveTtsMs.toFixed(2)} ensureWav5kMs=${wavMs.toFixed(2)} llmTurnSetup500Ms=${llmSetupMs.toFixed(2)} coldVaultLlm100Ms=${coldVaultLlmMs.toFixed(2)}`);
+});
+
+test("(e) Zero-copy local ASR direct handoff, batched pollCascadedTick, and thinking-tone / resample throughput", async (t) => {
+  const baseUrl = await withServer(t, async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    if (req.url?.endsWith("/audio/speech")) {
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(new Uint8Array(120 * 48));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(`data: ${JSON.stringify({ id: "zc", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "收到，零拷贝本地识别成功。" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+  });
+
+  const events: CascadedAudioEvent[] = [];
+  let statusCalls = 0;
+  let drainCaptureCalls = 0;
+  let pollTickCalls = 0;
+  let legacyTranscribeCalls = 0;
+  const awaitedIds: string[] = [];
+  const cancelledIds: string[] = [];
+  let queuedPlaybackMs = 0;
+  let enqueuedBytes = 0;
+  let cascadedConfigSeen = "";
+
+  const audio: VoiceAudioPort = {
+    requestPermission: () => "granted",
+    start: () => {},
+    beginWake: () => 0,
+    startWake: async () => true,
+    stop: () => { queuedPlaybackMs = 0; },
+    enqueue: (pcm) => { enqueuedBytes += pcm.byteLength; queuedPlaybackMs += pcm.byteLength / 48; },
+    clearPlayback: () => { queuedPlaybackMs = 0; },
+    setMuted: () => {},
+    setCaptureMode: () => {},
+    setCascadedConfig: (json) => { cascadedConfigSeen = json; },
+    playReadyCue: () => {},
+    setPlaybackGain: () => {},
+    drainCascadedEvents: () => events.splice(0),
+    pollCascadedTick: () => {
+      pollTickCalls++;
+      return { state: "running", error: "", errorCode: "", queuedPlaybackMs, events: events.splice(0) };
+    },
+    transcribeLocal: async () => {
+      legacyTranscribeCalls++;
+      return "should-not-run";
+    },
+    awaitLocalAsr: async (utteranceId) => {
+      awaitedIds.push(utteranceId);
+      return "打开客厅的灯";
+    },
+    cancelLocalAsr: (utteranceId) => {
+      cancelledIds.push(utteranceId);
+    },
+    drainCapture: () => {
+      drainCaptureCalls++;
+      return [];
+    },
+    status: () => {
+      statusCalls++;
+      return { state: "running", permission: "granted", error: "", queuedPlaybackMs, captureMode: "cascaded", wakeWord: "", kwsReady: true };
+    },
+  };
+
+  const vault = setupVault(`${baseUrl}/v1`, `${baseUrl}/v1`);
+  const store = new VoiceCredentialStore(vault);
+  const transcripts: string[] = [];
+  const session = new CascadedVoiceSession({
+    config: store.cascadedConfig, credentials: store, vault, initialLanguage: "zh-CN", audio,
+    onStatePatch: (p) => { if (typeof p.transcript === "string") transcripts.push(p.transcript); },
+    onSessionComplete: () => {},
+    onSessionError: (msg) => assert.fail(`unexpected error: ${msg}`),
+  });
+  t.after(() => session.dispose("immediate"));
+  await session.open();
+
+  assert.equal(JSON.parse(cascadedConfigSeen).asrMode, "local", "must forward asrMode=local to native gate");
+  const statusAfterOpen = statusCalls;
+
+  events.push({
+    kind: "utterance_wav", pcm: new Uint8Array(0), durationMs: 1200, rms: 0.25,
+    text: "", isEndpoint: false, stage: "", reason: "", utteranceId: "local_asr_1",
+    charOffset: 0, charLength: 0, cancelled: false,
+  });
+  for (let i = 0; i < 80 && enqueuedBytes === 0; i++) await sleep(5);
+  assert.ok(enqueuedBytes > 0, "zero-copy local ASR turn must produce audio");
+  assert.deepEqual(awaitedIds, ["local_asr_1"]);
+  assert.equal(legacyTranscribeCalls, 0, "zero-copy utteranceId must bypass WAV/Base64 transcribeLocal");
+  assert.equal(drainCaptureCalls, 0, "cascaded tick must skip empty drainCapture()");
+  assert.ok(pollTickCalls > 0, "cascaded tick must use batched pollCascadedTick()");
+  assert.equal(statusCalls - statusAfterOpen, 0, "steady-state tick with pollCascadedTick must make 0 status() calls");
+  assert.ok(transcripts.some((s) => s.includes("零拷贝本地识别成功")));
+
+  // Verify short barge-in noise cancels pre-dispatched native local ASR job immediately.
+  events.push({
+    kind: "speech_start", pcm: new Uint8Array(0), durationMs: 120, rms: 0.2,
+    text: "", isEndpoint: false, stage: "", reason: "", utteranceId: "",
+    charOffset: 0, charLength: 0, cancelled: false,
+  });
+  events.push({
+    kind: "utterance_wav", pcm: new Uint8Array(0), durationMs: 180, rms: 0.15,
+    text: "", isEndpoint: false, stage: "", reason: "", utteranceId: "local_asr_noise",
+    charOffset: 0, charLength: 0, cancelled: false,
+  });
+  for (let i = 0; i < 40 && !cancelledIds.includes("local_asr_noise"); i++) await sleep(5);
+  assert.ok(cancelledIds.includes("local_asr_noise"), "ignored short barge-in noise must cancel native local ASR job");
+
+  // Micro-benchmarks for cached thinking tone & Int16Array resampler.
+  generateThinkingTonePcm24k(); // warmup
+  const t0 = performance.now();
+  let toneBytes = 0;
+  for (let i = 0; i < 1_000; i++) toneBytes += generateThinkingTonePcm24k().byteLength;
+  const tone1kMs = performance.now() - t0;
+
+  const pcm16k = new Uint8Array(16_000 * 2); // 1s @ 16 kHz
+  const pcm48k = new Uint8Array(48_000 * 2); // 1s @ 48 kHz
+  const t1 = performance.now();
+  let resampledBytes = 0;
+  for (let i = 0; i < 200; i++) {
+    resampledBytes += resamplePcm16LeMono(pcm16k, 16_000, 24_000).byteLength;
+    resampledBytes += resamplePcm16LeMono(pcm48k, 48_000, 24_000).byteLength;
+  }
+  const resample400sMs = performance.now() - t1;
+  assert.ok(toneBytes > 0 && resampledBytes > 0);
+  console.log(`[EVAL:local-asr-opt] pollTickCalls=${pollTickCalls} extraStatusCalls=${statusCalls - statusAfterOpen} drainCaptureCalls=${drainCaptureCalls} thinkingTone1kMs=${tone1kMs.toFixed(2)} resample400sMs=${resample400sMs.toFixed(2)}`);
 });

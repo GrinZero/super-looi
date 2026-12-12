@@ -245,6 +245,7 @@ export async function transcribeUtteranceWithTrace(params: {
   asr: AsrBackend;
   audio: VoiceAudioPort;
   pcm: Uint8Array;
+  utteranceId?: string;
   language: ConversationLanguage;
   signal: AbortSignal;
   isSuperseded: () => boolean;
@@ -253,7 +254,7 @@ export async function transcribeUtteranceWithTrace(params: {
   | { readonly status: "cancelled" }
   | { readonly status: "error"; readonly error: unknown }
 > {
-  const { tracer, sessionTrace, seq, durationMs, asrMode, asr, audio, pcm, language, signal, isSuperseded } = params;
+  const { tracer, sessionTrace, seq, durationMs, asrMode, asr, audio, pcm, utteranceId, language, signal, isSuperseded } = params;
   const turnSpan = tracer?.start("cascaded.user_turn", "span", sessionTrace?.context, {
     "langfuse.observation.metadata.turn": seq,
     "langfuse.observation.metadata.audioDurationMs": durationMs,
@@ -262,7 +263,7 @@ export async function transcribeUtteranceWithTrace(params: {
     "langfuse.observation.metadata.asrMode": asrMode,
   });
   try {
-    const text = await asr.transcribe(pcm, 16000, { signal, language });
+    const text = await asr.transcribe(pcm, 16000, { signal, language, utteranceId });
     const asrEnded = Date.now();
     const metrics = asrMode === "local" ? recordLocalAsrSubSpans(tracer, asrSpan?.context, audio, asrEnded) : undefined;
     asrSpan?.end({
