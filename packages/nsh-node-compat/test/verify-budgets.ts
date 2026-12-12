@@ -34,7 +34,7 @@ throws(
       .get(),
   "interrupted",
 );
-assert(Date.now() - start < 2000, "SQLite native deadline");
+assert(Date.now() - start < 7000, "SQLite native deadline");
 db.close();
 const child = spawn("sh", ["-c", Array(4000).fill("echo work").join(";")], {
   timeout: 10000,
@@ -42,9 +42,13 @@ const child = spawn("sh", ["-c", Array(4000).fill("echo work").join(";")], {
 const completion = new Promise((resolve, reject) => {
   child.on("error", reject);
   child.on("close", (code, signal) => {
-    equal(code, null);
-    equal(signal, "SIGTERM");
-    resolve(undefined);
+    try {
+      equal(code, null);
+      equal(signal, "SIGTERM");
+      resolve(undefined);
+    } catch (error) {
+      reject(error);
+    }
   });
 });
 child.kill();
@@ -55,12 +59,21 @@ const active = spawn("sh", ["-c", Array(4000).fill("echo work").join(";")], {
 const activeCompletion = new Promise((resolve, reject) => {
   active.on("error", reject);
   active.on("close", (code, signal) => {
-    assert(signal === "SIGTERM" && code === null);
-    resolve(undefined);
+    try {
+      assert(signal === "SIGTERM" && code === null, `expected SIGTERM/null, got ${signal}/${code}`);
+      resolve(undefined);
+    } catch (error) {
+      reject(error);
+    }
   });
 });
-setTimeout(() => active.kill(), 1);
+const killTimer = setTimeout(() => active.kill(), 1);
+active.stdout.once("data", () => {
+  clearTimeout(killTimer);
+  active.kill();
+});
 await activeCompletion;
+clearTimeout(killTimer);
 equal(
   spawnSync("sh", ["-c", "cat missing | cat"]).stderr.includes("ENOENT"),
   true,

@@ -1,4 +1,5 @@
 import type { PluginVoiceTool } from "../../plugins/contracts.js";
+import { composeTimeoutSignal } from "../timeout.js";
 import { createControlLooiBody } from "./control-looi-body.js";
 import { createSetLooiExpression } from "./expression.js";
 import { createVoiceHomeTools } from "./home.js";
@@ -38,40 +39,10 @@ function createToolSignal(
   timeoutMs: number,
   externalSignal?: AbortSignal,
 ): { readonly signal: AbortSignal; readonly cleanup: () => void } {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  if (!externalSignal) {
-    return { signal: timeoutSignal, cleanup: () => {} };
-  }
-  if (typeof AbortSignal.any === "function") {
-    return {
-      signal: AbortSignal.any([timeoutSignal, externalSignal]),
-      cleanup: () => {},
-    };
-  }
-  const controller = new AbortController();
-  const abortFrom = (source: AbortSignal) => {
-    if (!controller.signal.aborted) {
-      controller.abort(source.reason);
-    }
-  };
-  if (externalSignal.aborted) {
-    abortFrom(externalSignal);
-    return { signal: controller.signal, cleanup: () => {} };
-  }
-  if (timeoutSignal.aborted) {
-    abortFrom(timeoutSignal);
-    return { signal: controller.signal, cleanup: () => {} };
-  }
-  const onExternalAbort = () => abortFrom(externalSignal);
-  const onTimeoutAbort = () => abortFrom(timeoutSignal);
-  externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-  timeoutSignal.addEventListener("abort", onTimeoutAbort, { once: true });
+  const composed = composeTimeoutSignal(timeoutMs, externalSignal);
   return {
-    signal: controller.signal,
-    cleanup: () => {
-      externalSignal.removeEventListener("abort", onExternalAbort);
-      timeoutSignal.removeEventListener("abort", onTimeoutAbort);
-    },
+    signal: composed.signal,
+    cleanup: composed.cleanup,
   };
 }
 

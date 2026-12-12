@@ -201,18 +201,30 @@ export async function dispatchWorkerRpc(
     case "voice.interrupt":
       await voice.interrupt();
       return voice.snapshot();
-    case "voice.selectProvider":
+    case "voice.selectProvider": {
       await voice.selectProvider(params.providerId);
-      return voice.configuration();
-    case "voice.configure":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.configure": {
       await voice.configure(params.input);
-      return voice.configuration();
-    case "voice.clearCredentials":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.clearCredentials": {
       await voice.clearCredentials();
-      return voice.configuration();
-    case "voice.configureVoiceId":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.configureVoiceId": {
       await voice.configureVoiceId(params.voiceId);
-      return voice.configuration();
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
     case "voice.setWakeEnabled":
       await voice.setWakeEnabled(Boolean(params.enabled));
       return voice.configuration();
@@ -285,7 +297,7 @@ export async function dispatchWorkerRpc(
     case "home.setSourceEnabled":
       await runtime.home.setSourceEnabled(params.sourceId, Boolean(params.enabled), action());
       await server.pushHomeSnapshot(true);
-      return runtime.home.configuration();
+      return runtime.home.connection();
     case "home.setApplianceLayout":
       runtime.home.setApplianceLayout(params.deviceId, params.layout);
       await server.pushHomeSnapshot(false);

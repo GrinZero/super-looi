@@ -190,7 +190,8 @@ export function computeFaceCenteringTurn(offsetX: number): {
   if (!Number.isFinite(offsetX) || Math.abs(offsetX) <= 0.08) {
     return { aligned: true, turn: 0 };
   }
-  const rawTurn = Math.round(-offsetX * 48);
+  // Mirrored front camera: offsetX < 0 is screen-left (robot-right -> negative turn).
+  const rawTurn = Math.round(offsetX * 48);
   const clampedTurn = Math.max(-55, Math.min(55, rawTurn));
   return { aligned: false, turn: clampedTurn };
 }
@@ -556,8 +557,8 @@ export class WerewolfChoreographer {
   ): Promise<{ readonly aligned: boolean }> {
     if (this.activeFaceLease) {
       this.activeFaceLease.setGaze({
-        x: Math.max(-1, Math.min(1, -offsetX * 0.75)),
-        y: Math.max(-1, Math.min(1, offsetY * 0.6)),
+        x: Math.max(-1, Math.min(1, offsetX * 0.75)),
+        y: Math.max(-1, Math.min(1, -offsetY * 0.6)),
       });
     }
 

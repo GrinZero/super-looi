@@ -197,6 +197,14 @@ export const agentTrajectorySuite: EvalSuiteAdapter<AgentTrajectoryInput, AgentT
       modelSpec: gateway.resolveModelSpec() as Model<Api>,
       modelsRegistry: gateway.resolveModelsRegistry(),
       streamFn: observingStreamFn,
+      // Isolate offline eval prompts from developer-machine ~/.agents/skills and global extensions
+      // so strict-digest replay is identical across local machines and clean CI runners.
+      resources: {
+        noSkills: true,
+        noPromptTemplates: true,
+        noContextFiles: true,
+        noExtensions: true,
+      },
       ...(input.approvalMode === "ask" ? { requireApprovalForAllWrites: true } : {}),
       ...(input.customPrompt ? { customPrompt: input.customPrompt } : {}),
       ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),

@@ -186,9 +186,21 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
   const env = { ...process.env, ...buildVariables, LOOI_SHERPA_CACHE_DIR: sherpaCache, LOOI_LINUX_CACHE_DIR: linuxCache, LOOI_LINUX_ROOTFS: linuxRootfs };
   if (env.JAVA_HOME)
     env.PATH = join(env.JAVA_HOME, "bin") + delimiter + env.PATH;
-  if (targets.ios) env.PATH = bin + delimiter + env.PATH;
-  if (targets.iosSimulator) {
+  if (targets.ios || targets.iosSimulator) {
     env.PATH = bin + delimiter + env.PATH;
+    // Xcode 27+ iOS SDK links CoreMedia via @rpath/libswiftCoreMedia.dylib,
+    // which requires /usr/lib/swift in LC_RPATH on iOS devices and simulators.
+    const rpathFlag = "-Clink-arg=-Wl,-rpath,/usr/lib/swift";
+    for (const key of [
+      "CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS",
+      "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS",
+    ]) {
+      if (!env[key]?.includes(rpathFlag)) {
+        env[key] = [env[key], rpathFlag].filter(Boolean).join(" ");
+      }
+    }
+  }
+  if (targets.iosSimulator) {
     if (targets.iosDevelopment) {
       // Only force re-signing when an existing development host lacks the patched rootfs or licenses.
       const needsPatch = (targetDir) => {

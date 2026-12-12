@@ -603,13 +603,16 @@ export function createAppStore() {
     }
   };
   let homeSyncInFlight: Promise<boolean> | undefined;
-  const syncHomeDashboard = async (afterCurrent = false): Promise<boolean> => {
+  const syncHomeDashboard = async (
+    afterCurrent = false,
+    options?: { silent?: boolean },
+  ): Promise<boolean> => {
     if (homeSyncInFlight) {
       const synced = await homeSyncInFlight;
-      return afterCurrent ? syncHomeDashboard(true) : synced;
+      return afterCurrent ? syncHomeDashboard(true, options) : synced;
     }
     if (!alive || !runtime) return false;
-    homeSyncInFlight = withHomeLoading(async () => {
+    const run = async (): Promise<boolean> => {
       homeConfiguration.set(runtime!.home.configuration());
       homeConnection.set(runtime!.home.connection());
       if (!homeConnection()?.connectionId) {
@@ -644,7 +647,8 @@ export function createAppStore() {
       } catch {
         return false;
       }
-    });
+    };
+    homeSyncInFlight = options?.silent ? run() : withHomeLoading(run);
     try {
       return await homeSyncInFlight;
     } finally {
@@ -1484,10 +1488,11 @@ export function createAppStore() {
       return;
     }
     const pollMs = homeConfiguration().mode === "direct_miot" ? 12000 : 4000;
-    void syncHomeDashboard();
+    const isSilent = homeConfiguration().mode === "disabled" || homeDashboard().rooms.length > 0;
+    void syncHomeDashboard(false, { silent: isSilent });
     const timer = setInterval(() => {
       if (alive && runtime && !homeLoggingIn()) {
-        void syncHomeDashboard();
+        void syncHomeDashboard(false, { silent: true });
       }
     }, pollMs);
     return () => clearInterval(timer);
@@ -1618,7 +1623,13 @@ export function createAppStore() {
           if (!alive) return;
           if (cfg) homeConfiguration.set(cfg);
           if (conn !== undefined) homeConnection.set(conn);
-          if (dash !== undefined) homeDashboard.set(dash);
+          if (dash !== undefined) {
+            homeDashboard.set(dash);
+            homePowerState.replaceDashboard(
+              dash,
+              (conn ?? homeConnection())?.connectionId ?? null,
+            );
+          }
         },
         onDecisionChanged: (snap) => {
           if (alive && snap) decisionSettings.set(snap);
@@ -1945,13 +1956,15 @@ export function createAppStore() {
       const snap = await runtime.updates.checkForUpdate({ manual: true });
       if (alive) appUpdate.set(snap);
     },
-    skipAppUpdate(version: string) {
+    async skipAppUpdate(version: string) {
       if (!runtime) return;
-      appUpdate.set(runtime.updates.skipVersion(version));
+      const snap = await Promise.resolve(runtime.updates.skipVersion(version));
+      if (alive && snap) appUpdate.set(snap);
     },
-    unskipAppUpdate() {
+    async unskipAppUpdate() {
       if (!runtime) return;
-      appUpdate.set(runtime.updates.unskipVersion());
+      const snap = await Promise.resolve(runtime.updates.unskipVersion());
+      if (alive && snap) appUpdate.set(snap);
     },
     async downloadAndInstallAppUpdate() {
       if (!runtime) return;
@@ -3023,7 +3036,7 @@ export function createAppStore() {
           homeConnection.set(await runtime!.home.connect());
           homeDevices.set(await runtime!.home.list());
         } finally {
-          await syncHomeDashboard();
+          await syncHomeDashboard(true);
         }
       });
     },
@@ -3056,7 +3069,7 @@ export function createAppStore() {
             homeDevices.set({});
           }
         } finally {
-          await syncHomeDashboard();
+          await syncHomeDashboard(true);
         }
       });
     },

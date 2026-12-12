@@ -223,6 +223,8 @@ function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
   const rawModelSlot = options.vault.get("model");
   const overrideProviderId = options.llmOverride?.providerId ?? "";
   const overrideModelId = options.llmOverride?.modelId ?? "";
+  const resolvedMain = !options.llmOverride ? manager?.resolveTierPlan("main").candidates[0] : undefined;
+  const resolvedMainKey = resolvedMain ? `${resolvedMain.providerId}:${resolvedMain.modelId}` : "";
 
   const cached = resolutionCache.get(options.vault);
   if (
@@ -232,7 +234,8 @@ function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
     cached.catalog === catalog &&
     cached.explicitRegistry === explicitRegistry &&
     cached.overrideProviderId === overrideProviderId &&
-    cached.overrideModelId === overrideModelId
+    cached.overrideModelId === overrideModelId &&
+    (!resolvedMainKey || `${cached.selectionProviderId}:${cached.selectionModelId}` === resolvedMainKey)
   ) {
     const liveModel =
       manager || explicitRegistry
@@ -247,7 +250,10 @@ function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
     manager?.registry ??
     createLooiModelsRegistry(store, { catalog });
   const envelope = store.readEnvelope();
-  const selection = options.llmOverride ?? envelope.tiers?.main;
+  const selection =
+    options.llmOverride ??
+    envelope.tiers?.main ??
+    (resolvedMain ? { providerId: resolvedMain.providerId, modelId: resolvedMain.modelId } : undefined);
 
   if (!selection?.providerId || !selection?.modelId) {
     throw new CascadedStageError("llm.stream", "No active LLM model or cascaded LLM override is configured", { code: "ERR_LLM_UNCONFIGURED" });

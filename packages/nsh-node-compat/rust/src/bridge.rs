@@ -444,7 +444,11 @@ mod tests {
         assert_eq!(terminal["tailChunks"][0]["sequence"], 3);
         assert_eq!(terminal["tailChunks"][0]["text"], "tail🌍");
         assert_eq!(terminal["value"]["timedOut"], true);
-        assert!(host.jobs.lock().unwrap().is_empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !host.jobs.lock().unwrap().is_empty() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::park_timeout(std::time::Duration::from_millis(1));
+        }
         // Explicit search builtins and synchronous shell requests bypass the host.
         assert_eq!(
             serde_json::from_str::<Value>(&host.request(r#"{"op":"shell","command":"echo sync"}"#))

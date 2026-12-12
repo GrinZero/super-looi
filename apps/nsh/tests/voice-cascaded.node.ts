@@ -7,6 +7,7 @@ import { VoiceRuntime } from "../runtime/voice/runtime.js";
 import { VoiceCredentialStore } from "../runtime/voice/credentials.js";
 import { AsrBackend, CascadedStageError } from "../runtime/voice/cascaded/asr.js";
 import { runCascadedLlmTurn } from "../runtime/voice/cascaded/llm-turn.js";
+import { emitCascadedSessionFailure } from "../runtime/voice/cascaded/trace.js";
 import { CascadedVoiceSession } from "../runtime/voice/cascaded/session.js";
 import { TtsBackend, TtsSynthesisQueue } from "../runtime/voice/cascaded/tts.js";
 import type { CascadedAudioEvent, VoiceAudioPort } from "../runtime/voice/types.js";
@@ -518,4 +519,80 @@ test("VoiceAudio class this-binding, local ASR standby gating, cross-channel voi
   assert.equal(runtime.configuration().hasKey, false);
   assert.equal(runtime.snapshot().phase, "idle");
   runtime.close();
+});
+
+test("runCascadedLlmTurn falls back to manager resolveTierPlan('main') when envelope.tiers.main is unset, and emitCascadedSessionFailure localizes unconfigured and interrupted errors", async () => {
+  await withMockServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(
+      'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Hallo!"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    );
+  }, async (baseUrl) => {
+    const vault = makeVault({
+      model: JSON.stringify({
+        version: 3,
+        deviceId: "dev1",
+        conversationId: "conv1",
+        tiers: {},
+        custom: { api: "openai-completions", baseUrl, modelId: "auto-main-model" },
+        credentials: { custom: { type: "api_key", key: "sk-auto-tier" } },
+      }),
+    });
+    const fakeManager = {
+      resolveTierPlan: () => ({
+        tier: "main",
+        candidates: [{ providerId: "custom", modelId: "auto-main-model", authType: "api_key", routingSource: "provider-recommended" }],
+        skippedDetails: [],
+      }),
+      secretValues: () => ["sk-auto-tier"],
+    } as unknown as Parameters<typeof runCascadedLlmTurn>[0]["llmModelManager"];
+
+    const res = await runCascadedLlmTurn({
+      vault,
+      llmModelManager: fakeManager,
+      language: "zh-CN",
+      history: [],
+      userText: "Hallo",
+      tools: [],
+      onTextDelta: () => {},
+      signal: new AbortController().signal,
+    });
+    assert.equal(res.text, "Hallo!");
+  });
+
+  let uiMessage = "";
+  let rawFailure: { stage: string; code?: string } | undefined;
+  const cfg = new VoiceCredentialStore(makeVault({})).cascadedConfig;
+  emitCascadedSessionFailure(
+    {
+      onSessionError: (msg, failure) => {
+        uiMessage = msg;
+        rawFailure = failure;
+      },
+    },
+    "sess_unconfigured",
+    cfg,
+    "llm.stream",
+    new CascadedStageError("llm.stream", "No active LLM model or cascaded LLM override is configured", {
+      code: "ERR_LLM_UNCONFIGURED",
+    }),
+  );
+  assert.ok(uiMessage.startsWith("@looi:runtimeCascadedLlmUnconfigured|"), uiMessage);
+  assert.equal(rawFailure?.stage, "llm.stream");
+  assert.equal(rawFailure?.code, "ERR_LLM_UNCONFIGURED");
+
+  let interruptedUiMsg = "";
+  emitCascadedSessionFailure(
+    {
+      onSessionError: (msg) => {
+        interruptedUiMsg = msg;
+      },
+    },
+    "sess_interrupted",
+    cfg,
+    "audio.pipeline",
+    new Error("iOS audio interrupted: AVAudioSessionRouteChangeNotification (reason=2)"),
+  );
+  assert.ok(interruptedUiMsg.startsWith("@looi:runtimeVoiceAudioInterrupted|"), interruptedUiMsg);
 });

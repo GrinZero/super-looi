@@ -4,6 +4,7 @@ import test from "node:test";
 import { RobotFaceController } from "@super-looi/runtime/face";
 import {
   PERSON_TRACKER_SERVICE_ID,
+  computeCompanionFollowControl,
   encodeJpegDataUri,
   visionPersonTrackerDefinition,
   type DetectedCameraFace,
@@ -1138,8 +1139,25 @@ test("WerewolfChoreographer dynamic face recipes, P-controller centering, 6-9s t
   }
 
   assert.deepEqual(computeFaceCenteringTurn(0.04), { aligned: true, turn: 0 });
-  assert.deepEqual(computeFaceCenteringTurn(0.5), { aligned: false, turn: -24 });
-  assert.deepEqual(computeFaceCenteringTurn(-2.0), { aligned: false, turn: 55 });
+  assert.deepEqual(computeFaceCenteringTurn(0.5), { aligned: false, turn: 24 });
+  assert.deepEqual(computeFaceCenteringTurn(-2.0), { aligned: false, turn: -55 });
+
+  // Front camera is mirrored: user moving to user's left (screen-left, offsetX < 0) is robot-right -> turn < 0.
+  const followUserLeft = computeCompanionFollowControl(-0.5, 0);
+  assert.equal(followUserLeft.turn < 0, true);
+  assert.equal(followUserLeft.gazeX < 0, true);
+  assert.equal(followUserLeft.trackingStatus, "turning_right");
+
+  const followUserRight = computeCompanionFollowControl(0.5, 0);
+  assert.equal(followUserRight.turn > 0, true);
+  assert.equal(followUserRight.gazeX > 0, true);
+  assert.equal(followUserRight.trackingStatus, "turning_left");
+
+  const followCentered = computeCompanionFollowControl(0.05, -0.5);
+  assert.equal(followCentered.turn, 0);
+  assert.equal(followCentered.trackingStatus, "centered");
+  assert.equal(followCentered.pitchDegrees > 58, true);
+  assert.equal(followCentered.gazeY > 0, true);
 
   for (let sample = 0; sample < 20; sample += 1) {
     const delay = computeDeadRoleMaskDelayMs();

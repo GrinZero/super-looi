@@ -260,11 +260,11 @@ export function VisionPersonTrackerSettingsView(props: {
     }
     return target.offsetX < 0
       ? zh()
-        ? "偏左 · 左转"
-        : "Left"
+        ? "偏左 · 右转"
+        : "Left · Turn R"
       : zh()
-        ? "偏右 · 右转"
-        : "Right";
+        ? "偏右 · 左转"
+        : "Right · Turn L";
   };
 
   return (

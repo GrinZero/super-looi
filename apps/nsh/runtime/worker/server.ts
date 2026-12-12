@@ -432,7 +432,9 @@ export class WorkerRuntimeServer {
 
     this.unsubs.push(
       this.runtime.workItems.subscribe((event) => {
-        const items = this.runtime.workItems.list();
+        const items = this.runtime.workItems
+          .list()
+          .map((item) => this.runtime.workItems.get(item.id) ?? item);
         const selected = this.uiContext.selectedWorkItemId
           ? this.runtime.workItems.get(this.uiContext.selectedWorkItemId)
           : undefined;
@@ -714,7 +716,9 @@ export class WorkerRuntimeServer {
       memoryDream: this.runtime.agent.memoryDreamSettings(),
       activeTasks: this.runtime.agent.activeTasks(),
       taskPage: this.runtime.agent.history.page(this.uiContext.taskPageOffset),
-      workItems: this.runtime.workItems.list(),
+      workItems: this.runtime.workItems
+        .list()
+        .map((item) => this.runtime.workItems.get(item.id) ?? item),
       schedule: this.runtime.schedule.snapshotSync(),
       scheduleExactAlarm: this.runtime.schedule.exactAlarmStatus(),
       pendingInteractions: this.runtime.schedule.pendingInteractions(),

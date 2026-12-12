@@ -19,7 +19,28 @@ impl Audio {
                 let engine = self.engine.clone();
                 let player = self.player.clone();
                 let session = self.session.clone();
-                let block = RcBlock::new(move |_notification: *mut AnyObject| {
+                let is_route_change = notification_name == "AVAudioSessionRouteChangeNotification";
+                let block = RcBlock::new(move |notification: *mut AnyObject| {
+                    let mut detail_suffix = String::new();
+                    if is_route_change && !notification.is_null() {
+                        let user_info: *mut AnyObject = msg_send![notification, userInfo];
+                        if !user_info.is_null() {
+                            let key = NSString::from_str("AVAudioSessionRouteChangeReasonKey");
+                            let reason_obj: *mut AnyObject =
+                                msg_send![user_info, objectForKey: &*key];
+                            if !reason_obj.is_null() {
+                                let reason: usize = msg_send![reason_obj, unsignedIntegerValue];
+                                // Ignore benign intra-app/system route notifications that do not
+                                // indicate hardware disconnect or another app taking audio focus:
+                                // 3 = CategoryChange, 4 = Override, 5 = WakeFromSleep,
+                                // 7 = RouteConfigurationChange.
+                                if matches!(reason, 3 | 4 | 5 | 7) {
+                                    return;
+                                }
+                                detail_suffix = format!(" (reason={reason})");
+                            }
+                        }
+                    }
                     // A one-way latch rejects resumption even when the route or
                     // application becomes active again. This is native-only:
                     // suspended JavaScript cannot keep the microphone running.
@@ -27,7 +48,8 @@ impl Audio {
                         return;
                     }
                     if let Ok(mut state) = shared.lock() {
-                        state.error = format!("iOS audio interrupted: {notification_name}");
+                        state.error =
+                            format!("iOS audio interrupted: {notification_name}{detail_suffix}");
                         state.capture.clear();
                         state.partial.clear();
                         state.clear_playback();

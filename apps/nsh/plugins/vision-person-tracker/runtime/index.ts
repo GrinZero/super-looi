@@ -74,6 +74,48 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+export interface CompanionFollowControl {
+  readonly gazeX: number;
+  readonly gazeY: number;
+  readonly turn: number;
+  readonly pitchDegrees: number;
+  readonly trackingStatus: "centered" | "turning_left" | "turning_right";
+}
+
+/**
+ * Maps front-camera mirrored landscape face offsets (`offsetX`: -1 screen-left = robot-right,
+ * +1 screen-right = robot-left; `offsetY`: -1 top, +1 bottom) to RobotFace gaze and LOOI base
+ * motor commands (`looi-driver` +turn = robot-left, -turn = robot-right).
+ */
+export function computeCompanionFollowControl(
+  offsetX: number,
+  offsetY: number,
+): CompanionFollowControl {
+  const safeX = Number.isFinite(offsetX) ? clamp(offsetX, -1, 1) : 0;
+  const safeY = Number.isFinite(offsetY) ? clamp(offsetY, -1, 1) : 0;
+  const inDeadzone = Math.abs(safeX) <= FOLLOW_DEADZONE_X;
+  const turn = inDeadzone
+    ? 0
+    : clamp(Math.round(safeX * FOLLOW_TURN_GAIN), -MAX_FOLLOW_TURN, MAX_FOLLOW_TURN);
+  const pitchDegrees = clamp(
+    Math.round(BASE_HEAD_PITCH_DEGREES - safeY * 12),
+    MIN_HEAD_PITCH_DEGREES,
+    MAX_HEAD_PITCH_DEGREES,
+  );
+  return {
+    gazeX: clamp(safeX * 0.75, -1, 1),
+    // EyeGaze.y is -1 (down) .. +1 (up), opposite to camera offsetY (-1 top .. +1 bottom).
+    gazeY: clamp(-safeY * 0.6, -1, 1),
+    turn,
+    pitchDegrees,
+    trackingStatus: inDeadzone
+      ? "centered"
+      : turn > 0
+        ? "turning_left"
+        : "turning_right",
+  };
+}
+
 function normalizeSmoothingAlpha(raw: unknown, fallback = DEFAULT_SMOOTHING_ALPHA): number {
   const parsed = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
   if (!Number.isFinite(parsed)) return clamp(fallback, MIN_SMOOTHING_ALPHA, MAX_SMOOTHING_ALPHA);
@@ -697,26 +739,16 @@ function createCompanionActuatorController(host: CompanionActuatorHost) {
       return;
     }
 
+    const control = computeCompanionFollowControl(target.offsetX, target.offsetY);
     faceLease?.setGaze({
-      x: clamp(-target.offsetX * 0.75, -1, 1),
-      y: clamp(target.offsetY * 0.6, -1, 1),
+      x: control.gazeX,
+      y: control.gazeY,
     });
 
-    const inDeadzone = Math.abs(target.offsetX) <= FOLLOW_DEADZONE_X;
-    const nextTurn = inDeadzone
-      ? 0
-      : clamp(Math.round(-target.offsetX * FOLLOW_TURN_GAIN), -MAX_FOLLOW_TURN, MAX_FOLLOW_TURN);
-    const nextPitch = clamp(
-      Math.round(BASE_HEAD_PITCH_DEGREES - target.offsetY * 12),
-      MIN_HEAD_PITCH_DEGREES,
-      MAX_HEAD_PITCH_DEGREES,
-    );
+    const nextTurn = control.turn;
+    const nextPitch = control.pitchDegrees;
 
-    trackingStatus = inDeadzone
-      ? "centered"
-      : target.offsetX < 0
-        ? "turning_left"
-        : "turning_right";
+    trackingStatus = control.trackingStatus;
     commandedTurn = nextTurn;
     commandedPitchDegrees = nextPitch;
 

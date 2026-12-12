@@ -24,6 +24,7 @@ fn overview_collapses_and_resize_handles_keep_the_touch_from_scrolling() -> Resu
     })?;
     app.press("connection-settings")?;
     app.press("nav-home")?;
+    app.wait_for("home-empty-enable-sim")?;
     app.press("home-empty-enable-sim")?;
     app.wait_for("home-room-nav-all")?;
 
@@ -103,6 +104,7 @@ fn landscape_detail_pages_render_camera_ptz_cycle_and_pet_consoles() -> Result<(
     })?;
     app.press("connection-settings")?;
     app.press("nav-home")?;
+    app.wait_for("home-empty-enable-sim")?;
     app.press("home-empty-enable-sim")?;
     app.wait_for("home-room-nav-all")?;
 

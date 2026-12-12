@@ -164,6 +164,7 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     app.wait_for("我的设备")?;
     app.wait_for("服务绑定")?;
     app.wait_for("尚未开启家居设备源")?;
+    app.wait_for("home-empty-enable-sim")?;
     app.press("home-empty-enable-sim")?;
     app.wait_for("大厅")?;
     app.wait_for("大厅监控")?;

@@ -30,7 +30,8 @@ fn seed_app_update_sqlite(data_dir: &Path, app_id: &str) -> Result<(), String> {
         "releaseNotes": "• 新增应用内自更新\n• 修复插件批量升级体验",
         "htmlUrl": "https://github.com/GrinZero/super-looi/releases/tag/v0.3.0",
         "androidApkUrl": "https://example.com/Super-LOOI-android-arm64.apk",
-        "androidApkSize": 48_200_000
+        "androidApkSize": 48_200_000,
+        "iosIpaUrl": "https://example.com/Super-LOOI-ios-unsigned.ipa"
     });
     let empty_catalog = json!({
         "entries": [],
@@ -127,7 +128,7 @@ fn app_update_card_and_skip_flow_in_landscape() -> Result<(), String> {
         app.wait_for("app-current-version-badge")?;
         app.wait_for("app-host-api-badge")?;
         app.wait_for(&format!("v{current_version} ({current_build})"))?;
-        app.wait_for("宿主 API v7")?;
+        app.wait_for("宿主 API v9")?;
         app.wait_for("app-update-available-panel")?;
         app.wait_for("app-update-version-transition")?;
         app.wait_for(&format!("v{current_version} → v0.3.0"))?;
