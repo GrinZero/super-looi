@@ -73,17 +73,25 @@ pub fn parse_wav_or_pcm16(bytes: &[u8], sample_rate: u32) -> Result<(u32, Vec<f3
 }
 
 fn pcm16_to_mono_f32(bytes: &[u8], channels: usize) -> Result<Vec<f32>, String> {
+    const INV_I16: f32 = 1.0 / 32768.0;
     let stride = channels * 2;
     if bytes.len() % stride != 0 {
         return Err(asr_error("ERR_AUDIO_FORMAT", "PCM16 buffer is misaligned"));
     }
+    if channels == 1 {
+        return Ok(bytes
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 * INV_I16)
+            .collect());
+    }
+    let inv_scale = INV_I16 / channels as f32;
     let mut out = Vec::with_capacity(bytes.len() / stride);
     for frame in bytes.chunks_exact(stride) {
         let mut sum = 0.0f32;
         for c in 0..channels {
-            sum += i16::from_le_bytes([frame[c * 2], frame[c * 2 + 1]]) as f32 / 32768.0;
+            sum += i16::from_le_bytes([frame[c * 2], frame[c * 2 + 1]]) as f32;
         }
-        out.push(sum / channels as f32);
+        out.push(sum * inv_scale);
     }
     Ok(out)
 }
@@ -111,6 +119,8 @@ pub trait SenseVoiceBackend: Send {
 type SenseVoiceLoader =
     Arc<dyn Fn(&Path) -> Result<Box<dyn SenseVoiceBackend>, String> + Send + Sync>;
 
+const MAX_PENDING_LOCAL_ASR_JOBS: usize = 8;
+
 enum SenseVoiceMsg {
     SetDir(Option<PathBuf>),
     Prewarm,
@@ -120,12 +130,59 @@ enum SenseVoiceMsg {
         sample_rate: u32,
         reply: mpsc::Sender<Result<String, String>>,
     },
+    TranscribeF32 {
+        utterance_id: String,
+        sample_rate: u32,
+        samples: Vec<f32>,
+    },
     Shutdown,
+}
+
+#[derive(Default)]
+struct PendingLocalAsrJob {
+    result: Option<Result<String, String>>,
+    metrics: Option<LocalAsrMetrics>,
+    waiters: Vec<mpsc::Sender<Result<String, String>>>,
+    cancelled: bool,
+}
+
+struct PendingLocalAsrState {
+    stopped: bool,
+    entries: VecDeque<(String, PendingLocalAsrJob)>,
 }
 
 struct SenseVoiceQueue {
     items: VecDeque<SenseVoiceMsg>,
     loaded: bool,
+    stopped: bool,
+}
+
+struct StopSenseVoiceOnDrop {
+    pair: Arc<(Mutex<SenseVoiceQueue>, Condvar)>,
+    jobs: Arc<Mutex<PendingLocalAsrState>>,
+}
+
+impl Drop for StopSenseVoiceOnDrop {
+    fn drop(&mut self) {
+        {
+            let mut q = self.pair.0.lock().unwrap_or_else(|e| e.into_inner());
+            q.loaded = false;
+            q.stopped = true;
+            q.items.clear();
+        }
+        {
+            let mut state = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            state.stopped = true;
+            for (_, mut job) in state.entries.drain(..) {
+                for waiter in job.waiters.drain(..) {
+                    let _ = waiter.send(Err(asr_error(
+                        "ERR_WORKER_STOPPED",
+                        "SenseVoice worker stopped",
+                    )));
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +194,9 @@ pub struct LocalAsrMetrics {
 
 pub struct SenseVoiceRunner {
     queue: Arc<(Mutex<SenseVoiceQueue>, Condvar)>,
+    jobs: Arc<Mutex<PendingLocalAsrState>>,
     last_metrics: Arc<Mutex<Option<LocalAsrMetrics>>>,
+    next_utterance_seq: AtomicU64,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -151,21 +210,41 @@ impl SenseVoiceRunner {
             Mutex::new(SenseVoiceQueue {
                 items: VecDeque::new(),
                 loaded: false,
+                stopped: false,
             }),
             Condvar::new(),
         ));
+        let jobs = Arc::new(Mutex::new(PendingLocalAsrState {
+            stopped: false,
+            entries: VecDeque::with_capacity(MAX_PENDING_LOCAL_ASR_JOBS),
+        }));
         let last_metrics = Arc::new(Mutex::new(None));
-        let wp = pair.clone();
-        let lm = last_metrics.clone();
+        let (wp, wj, lm) = (pair.clone(), jobs.clone(), last_metrics.clone());
         let worker = thread::Builder::new()
             .name("looi-sensevoice".into())
-            .spawn(move || Self::worker_loop(wp, lm, idle_timeout, loader))
+            .spawn(move || Self::worker_loop(wp, wj, lm, idle_timeout, loader))
             .ok();
+        if worker.is_none() {
+            if let Ok(mut q) = pair.0.lock() {
+                q.stopped = true;
+            }
+            if let Ok(mut state) = jobs.lock() {
+                state.stopped = true;
+            }
+        }
         Self {
             queue: pair,
+            jobs,
             last_metrics,
+            next_utterance_seq: AtomicU64::new(0),
             worker,
         }
+    }
+
+    fn worker_dead(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_none_or(|worker| worker.is_finished())
     }
 
     pub fn take_last_metrics_json(&self) -> String {
@@ -202,11 +281,7 @@ impl SenseVoiceRunner {
     }
 
     pub fn request_unload(&self) -> Result<mpsc::Receiver<()>, String> {
-        if self
-            .worker
-            .as_ref()
-            .is_none_or(|worker| worker.is_finished())
-        {
+        if self.worker_dead() {
             return Err(asr_error("ERR_WORKER_STOPPED", "SenseVoice worker stopped"));
         }
         let (tx, rx) = mpsc::channel();
@@ -214,6 +289,9 @@ impl SenseVoiceRunner {
         let mut queue = lock
             .lock()
             .map_err(|_| asr_error("ERR_LOCK_POISONED", "SenseVoice queue unavailable"))?;
+        if queue.stopped {
+            return Err(asr_error("ERR_WORKER_STOPPED", "SenseVoice worker stopped"));
+        }
         queue
             .items
             .retain(|msg| !matches!(msg, SenseVoiceMsg::Prewarm));
@@ -222,13 +300,178 @@ impl SenseVoiceRunner {
         Ok(rx)
     }
 
+    /// Submit a zero-copy `f32` utterance with a monotonic runner-scoped ID so
+    /// restarting `GateWorker` across sessions can never collide with prior jobs.
+    pub fn submit_utterance_f32(&self, sample_rate: u32, samples: Vec<f32>) -> String {
+        let seq = self.next_utterance_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let utterance_id = format!("local_asr_{seq}");
+        self.submit_utterance_f32_with_id(utterance_id.clone(), sample_rate, samples);
+        utterance_id
+    }
+
+    pub fn submit_utterance_f32_with_id(
+        &self,
+        utterance_id: String,
+        sample_rate: u32,
+        samples: Vec<f32>,
+    ) {
+        let mut evicted_ids = Vec::new();
+        if let Ok(mut state) = self.jobs.lock() {
+            if state.stopped || self.worker_dead() {
+                return;
+            }
+            while state.entries.len() >= MAX_PENDING_LOCAL_ASR_JOBS {
+                let evict_pos = state
+                    .entries
+                    .iter()
+                    .position(|(_, j)| j.result.is_some() || j.cancelled)
+                    .or_else(|| state.entries.iter().position(|(_, j)| j.waiters.is_empty()))
+                    .unwrap_or(0);
+                if let Some((evicted_id, mut evicted_job)) = state.entries.remove(evict_pos) {
+                    for waiter in evicted_job.waiters.drain(..) {
+                        let _ = waiter.send(Err(asr_error(
+                            "ERR_QUEUE_OVERFLOW",
+                            "Local ASR utterance queue overflow",
+                        )));
+                    }
+                    evicted_ids.push(evicted_id);
+                }
+            }
+            state
+                .entries
+                .push_back((utterance_id.clone(), PendingLocalAsrJob::default()));
+        }
+        let (lock, cv) = &*self.queue;
+        if let Ok(mut g) = lock.lock() {
+            if g.stopped {
+                return;
+            }
+            if !evicted_ids.is_empty() {
+                g.items.retain(|msg| {
+                    !matches!(
+                        msg,
+                        SenseVoiceMsg::TranscribeF32 { utterance_id: id, .. }
+                            if evicted_ids.iter().any(|e| e == id)
+                    )
+                });
+            }
+            g.items.push_back(SenseVoiceMsg::TranscribeF32 {
+                utterance_id,
+                sample_rate,
+                samples,
+            });
+            cv.notify_one();
+        }
+    }
+
+    pub fn await_utterance(&self, utterance_id: &str) -> Result<String, String> {
+        let rx = {
+            let mut state = self
+                .jobs
+                .lock()
+                .map_err(|_| asr_error("ERR_LOCK_POISONED", "SenseVoice jobs unavailable"))?;
+            let Some(pos) = state.entries.iter().position(|(id, _)| id == utterance_id) else {
+                if state.stopped || self.worker_dead() {
+                    return Err(asr_error("ERR_WORKER_STOPPED", "SenseVoice worker stopped"));
+                }
+                return Err(asr_error(
+                    "ERR_UTTERANCE_NOT_FOUND",
+                    format!("Local ASR utterance {utterance_id} not found"),
+                ));
+            };
+            if state.entries[pos].1.cancelled {
+                state.entries.remove(pos);
+                return Err(asr_error("ERR_ASR_ABORTED", "Local ASR request aborted"));
+            }
+            if state.entries[pos].1.result.is_some() {
+                let (_, job) = state.entries.remove(pos).unwrap();
+                if let Some(metrics) = job.metrics
+                    && let Ok(mut lm) = self.last_metrics.lock()
+                {
+                    *lm = Some(metrics);
+                }
+                return job.result.unwrap();
+            }
+            if state.stopped || self.worker_dead() {
+                state.entries.remove(pos);
+                return Err(asr_error("ERR_WORKER_STOPPED", "SenseVoice worker stopped"));
+            }
+            let (tx, rx) = mpsc::channel();
+            state.entries[pos].1.waiters.push(tx);
+            rx
+        };
+        let res = rx
+            .recv()
+            .map_err(|_| asr_error("ERR_WORKER_STOPPED", "SenseVoice worker stopped"))?;
+        if let Ok(mut state) = self.jobs.lock()
+            && let Some(pos) = state.entries.iter().position(|(id, _)| id == utterance_id)
+            && let Some((_, job)) = state.entries.remove(pos)
+            && let Some(metrics) = job.metrics
+            && let Ok(mut lm) = self.last_metrics.lock()
+        {
+            *lm = Some(metrics);
+        }
+        res
+    }
+
+    pub fn cancel_utterance(&self, utterance_id: &str) {
+        {
+            let (lock, _) = &*self.queue;
+            if let Ok(mut g) = lock.lock() {
+                g.items.retain(|msg| {
+                    !matches!(msg, SenseVoiceMsg::TranscribeF32 { utterance_id: id, .. } if id == utterance_id)
+                });
+            }
+        }
+        if let Ok(mut state) = self.jobs.lock()
+            && let Some(pos) = state.entries.iter().position(|(id, _)| id == utterance_id)
+        {
+            let (_, mut job) = state.entries.remove(pos).unwrap();
+            job.cancelled = true;
+            for waiter in job.waiters.drain(..) {
+                let _ = waiter.send(Err(asr_error(
+                    "ERR_ASR_ABORTED",
+                    "Local ASR request aborted",
+                )));
+            }
+        }
+    }
+
+    /// Cancel all queued and pending zero-copy local ASR utterances when a session stops or releases models.
+    pub fn cancel_all_pending(&self) {
+        {
+            let (lock, _) = &*self.queue;
+            if let Ok(mut g) = lock.lock() {
+                g.items
+                    .retain(|msg| !matches!(msg, SenseVoiceMsg::TranscribeF32 { .. }));
+            }
+        }
+        if let Ok(mut state) = self.jobs.lock() {
+            for (_, mut job) in state.entries.drain(..) {
+                job.cancelled = true;
+                for waiter in job.waiters.drain(..) {
+                    let _ = waiter.send(Err(asr_error(
+                        "ERR_ASR_ABORTED",
+                        "Local ASR request aborted",
+                    )));
+                }
+            }
+        }
+    }
+
     pub fn transcribe(&self, wav_or_pcm: Vec<u8>, sample_rate: u32) -> Result<String, String> {
+        if self.worker_dead() {
+            return Err(asr_error("ERR_WORKER_STOPPED", "SenseVoice worker stopped"));
+        }
         let (tx, rx) = mpsc::channel();
         {
             let (lock, cv) = &*self.queue;
             let mut g = lock
                 .lock()
                 .map_err(|_| asr_error("ERR_LOCK_POISONED", "SenseVoice queue unavailable"))?;
+            if g.stopped {
+                return Err(asr_error("ERR_WORKER_STOPPED", "SenseVoice worker stopped"));
+            }
             g.items.push_back(SenseVoiceMsg::Transcribe {
                 wav_or_pcm,
                 sample_rate,
@@ -240,12 +483,76 @@ impl SenseVoiceRunner {
             .map_err(|_| asr_error("ERR_WORKER_STOPPED", "SenseVoice worker stopped"))?
     }
 
+    fn decode_samples(
+        dir: Option<&Path>,
+        loaded: &mut Option<Box<dyn SenseVoiceBackend>>,
+        loader: &SenseVoiceLoader,
+        rate: u32,
+        samples: &[f32],
+    ) -> (Result<String, String>, Option<LocalAsrMetrics>) {
+        if samples.is_empty() {
+            return (
+                Err(asr_error("ERR_AUDIO_EMPTY", "Audio buffer is empty")),
+                None,
+            );
+        }
+        if rate == 0 {
+            return (
+                Err(asr_error(
+                    "ERR_AUDIO_FORMAT",
+                    "Sample rate must be positive",
+                )),
+                None,
+            );
+        }
+        let audio_ms = (samples.len() as u64).saturating_mul(1000) / (rate as u64);
+        let model_load_ms = if loaded.is_none() {
+            let Some(d) = dir else {
+                return (
+                    Err(asr_error(
+                        "ERR_MODEL_DIR_UNSET",
+                        "SenseVoice model directory is not configured",
+                    )),
+                    None,
+                );
+            };
+            let load_start = Instant::now();
+            match loader(d) {
+                Ok(b) => {
+                    *loaded = Some(b);
+                    load_start.elapsed().as_millis() as u64
+                }
+                Err(e) => return (Err(e), None),
+            }
+        } else {
+            0
+        };
+        let decode_start = Instant::now();
+        let decoded = loaded
+            .as_mut()
+            .unwrap()
+            .decode(rate, samples)
+            .map(|t| strip_sensevoice_tags(&t));
+        let decode_ms = decode_start.elapsed().as_millis() as u64;
+        let metrics = decoded.is_ok().then_some(LocalAsrMetrics {
+            model_load_ms,
+            decode_ms,
+            audio_ms,
+        });
+        (decoded, metrics)
+    }
+
     fn worker_loop(
         pair: Arc<(Mutex<SenseVoiceQueue>, Condvar)>,
+        jobs: Arc<Mutex<PendingLocalAsrState>>,
         last_metrics: Arc<Mutex<Option<LocalAsrMetrics>>>,
         idle: Duration,
         loader: SenseVoiceLoader,
     ) {
+        let _stop_guard = StopSenseVoiceOnDrop {
+            pair: pair.clone(),
+            jobs: jobs.clone(),
+        };
         let (lock, cv) = &*pair;
         let (mut dir, mut loaded): (Option<PathBuf>, Option<Box<dyn SenseVoiceBackend>>) =
             (None, None);
@@ -296,48 +603,74 @@ impl SenseVoiceRunner {
                     sample_rate,
                     reply,
                 } => {
-                    let res = (|| -> Result<String, String> {
-                        let (rate, samples) = parse_wav_or_pcm16(&wav_or_pcm, sample_rate)?;
-                        let audio_ms = if rate > 0 {
-                            (samples.len() as u64).saturating_mul(1000) / (rate as u64)
-                        } else {
-                            0
-                        };
-                        let model_load_ms = if loaded.is_none() {
-                            let d = dir.as_deref().ok_or_else(|| {
-                                asr_error(
-                                    "ERR_MODEL_DIR_UNSET",
-                                    "SenseVoice model directory is not configured",
-                                )
-                            })?;
-                            let load_start = Instant::now();
-                            loaded = Some(loader(d)?);
-                            load_start.elapsed().as_millis() as u64
-                        } else {
-                            0
-                        };
-                        let decode_start = Instant::now();
-                        let decoded = loaded
-                            .as_mut()
-                            .unwrap()
-                            .decode(rate, &samples)
-                            .map(|t| strip_sensevoice_tags(&t));
-                        let decode_ms = decode_start.elapsed().as_millis() as u64;
-                        if decoded.is_ok()
-                            && let Ok(mut m) = last_metrics.lock()
-                        {
-                            *m = Some(LocalAsrMetrics {
-                                model_load_ms,
-                                decode_ms,
-                                audio_ms,
-                            });
+                    let res = match parse_wav_or_pcm16(&wav_or_pcm, sample_rate) {
+                        Ok((rate, samples)) => {
+                            let (decoded, metrics) = Self::decode_samples(
+                                dir.as_deref(),
+                                &mut loaded,
+                                &loader,
+                                rate,
+                                &samples,
+                            );
+                            if let Some(m) = metrics
+                                && let Ok(mut lm) = last_metrics.lock()
+                            {
+                                *lm = Some(m);
+                            }
+                            decoded
                         }
-                        decoded
-                    })();
+                        Err(e) => Err(e),
+                    };
                     if let Ok(mut g) = lock.lock() {
                         g.loaded = loaded.is_some();
                     }
                     let _ = reply.send(res);
+                }
+                SenseVoiceMsg::TranscribeF32 {
+                    utterance_id,
+                    sample_rate,
+                    samples,
+                } => {
+                    let still_active = jobs
+                        .lock()
+                        .map(|state| {
+                            state
+                                .entries
+                                .iter()
+                                .any(|(id, j)| id == &utterance_id && !j.cancelled)
+                        })
+                        .unwrap_or(false);
+                    if !still_active {
+                        continue;
+                    }
+                    let (decoded, metrics) = Self::decode_samples(
+                        dir.as_deref(),
+                        &mut loaded,
+                        &loader,
+                        sample_rate,
+                        &samples,
+                    );
+                    if let Some(m) = metrics
+                        && let Ok(mut lm) = last_metrics.lock()
+                    {
+                        *lm = Some(m);
+                    }
+                    if let Ok(mut g) = lock.lock() {
+                        g.loaded = loaded.is_some();
+                    }
+                    if let Ok(mut state) = jobs.lock()
+                        && let Some((_, job)) =
+                            state.entries.iter_mut().find(|(id, _)| id == &utterance_id)
+                    {
+                        if !job.cancelled {
+                            job.metrics = metrics;
+                            let waiters: Vec<_> = job.waiters.drain(..).collect();
+                            for waiter in waiters {
+                                let _ = waiter.send(decoded.clone());
+                            }
+                            job.result = Some(decoded);
+                        }
+                    }
                 }
             }
         }
@@ -436,12 +769,7 @@ impl StreamingAsrRunner {
         let dropped_counter = Arc::new(AtomicU64::new(0));
         let reset_epoch = Arc::new(AtomicU64::new(0));
         let running = Arc::new(AtomicBool::new(true));
-        let (wp, wd, we, wr) = (
-            pair.clone(),
-            dropped_counter.clone(),
-            reset_epoch.clone(),
-            running.clone(),
-        );
+        let (wp, we, wr) = (pair.clone(), reset_epoch.clone(), running.clone());
         let worker = thread::Builder::new()
             .name("looi-streaming-asr".into())
             .spawn(move || {
@@ -465,16 +793,12 @@ impl StreamingAsrRunner {
                     if need_reset {
                         backend.reset();
                     }
-                    if let Some((frame_epoch, frame)) = item {
-                        if frame_epoch == we.load(Ordering::Acquire)
-                            && let Ok(Some(partial)) = backend.accept_and_decode(&frame)
-                            && frame_epoch == we.load(Ordering::Acquire)
-                        {
-                            on_partial(partial);
-                        }
-                        if let Ok(g) = lock.lock() {
-                            wd.store(g.dropped_newest(), Ordering::Release);
-                        }
+                    if let Some((frame_epoch, frame)) = item
+                        && frame_epoch == we.load(Ordering::Acquire)
+                        && let Ok(Some(partial)) = backend.accept_and_decode(&frame)
+                        && frame_epoch == we.load(Ordering::Acquire)
+                    {
+                        on_partial(partial);
                     }
                 }
             })
@@ -496,7 +820,8 @@ impl StreamingAsrRunner {
     }
 
     pub fn push_i16(&self, samples: &[i16]) -> bool {
-        self.push_samples(samples.iter().map(|&s| s as f32 / 32768.0).collect())
+        const INV_I16: f32 = 1.0 / 32768.0;
+        self.push_samples(samples.iter().map(|&s| s as f32 * INV_I16).collect())
     }
 
     fn push_samples(&self, samples: Vec<f32>) -> bool {
