@@ -1,6 +1,6 @@
 export const updatesZh = {
   appUpdateTitle: "应用版本与更新",
-  appUpdateDescription: "当前版本、插件宿主兼容级别与发行版升级",
+  appUpdateDescription: "查看当前版本、宿主兼容级别与可用更新",
   appVersionBadge: "v{{version}} ({{build}})",
   appHostApiBadge: "宿主 API v{{api}}",
   appCheckUpdates: "检查更新",

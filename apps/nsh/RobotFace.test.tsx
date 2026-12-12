@@ -5,11 +5,13 @@ import {
 } from "./generated/looi-ui-shared.js";
 import { FACE_EXPRESSION_IDS, FACE_EXPRESSION_RECIPES } from "./ui/face-recipes";
 import {
-  drawRobotFace,
-  drawRobotFaceTransition,
   hasAmbientMotion,
   normalizeBlinkProgress,
 } from "./ui/RobotFace";
+import {
+  drawRobotFace,
+  drawRobotFaceTransition,
+} from "./tests/face-reference";
 import { createNativeFaceMotion } from "./ui/face/native-face-motion";
 import type { CanvasRenderingContext2D } from "nsh";
 

@@ -123,11 +123,12 @@ export function WorkItemsSpaceView(props: {
       <Button
         testID={`work-item-filter-${filter}`}
         selected={active()}
+        hitSlop={{ top: 4, bottom: 4 }}
         onPress={() => props.store.setWorkItemFilter(filter)}
         class={
           active()
-            ? "min-h-11 px-2.5 rounded-full bg-primary border border-transparent flex-row items-center gap-1 shrink-0 transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:ring-2 focus-visible:ring-ring"
-            : "min-h-11 px-2.5 rounded-full bg-card border border-border flex-row items-center gap-1 shrink-0 hover:bg-muted transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:ring-2 focus-visible:ring-ring"
+            ? "min-h-9 px-2.5 rounded-xl bg-card border border-border flex-row items-center gap-1 shrink-0 transition-colors duration-150 motion-reduce:transition-none active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
+            : "min-h-9 px-2.5 rounded-xl bg-transparent border border-transparent flex-row items-center gap-1 shrink-0 hover:bg-muted transition-colors duration-150 motion-reduce:transition-none active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
         }
       >
         <If when={warn && count() > 0}>
@@ -136,8 +137,8 @@ export function WorkItemsSpaceView(props: {
         <Text
           class={
             active()
-              ? "text-primary-foreground text-xs font-semibold"
-              : "text-foreground text-xs font-medium"
+              ? "text-foreground text-xs font-semibold"
+              : "text-muted-foreground text-xs font-medium"
           }
           style={{ numberOfLines: 1 }}
         >
@@ -146,7 +147,7 @@ export function WorkItemsSpaceView(props: {
         <Text
           class={
             active()
-              ? "text-primary-foreground text-xs font-medium"
+              ? "text-foreground text-xs font-semibold"
               : "text-muted-foreground text-xs"
           }
           style={{ fontVariant: ["tabular-nums"] }}
@@ -233,7 +234,7 @@ export function WorkItemsSpaceView(props: {
             horizontal={true}
             scrollbar={false}
             class="flex-1 min-w-0 h-14"
-            contentClass="px-2.5 flex-row items-center gap-1.5 h-14"
+            contentClass="px-2.5 flex-row items-center gap-1 h-14"
           >
             {renderFilterChip("all", t("workItemFilterAll"), () => counts().total)}
             {renderFilterChip("active", t("workItemFilterActive"), () => counts().active)}

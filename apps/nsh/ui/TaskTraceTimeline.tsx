@@ -1,6 +1,7 @@
 import { Canvas, computed, signal, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../i18n";
+import { UiIcon, type UiIconName } from "./primitives/Icon";
 import { firstOutputTime, traceRole, traceState, type TraceRow, type TimeWindow } from "./task-trace-model";
 
 export const traceStyles = {
@@ -17,10 +18,22 @@ export function elapsed(ms: number) {
   return `${Math.floor(ms / 60000)} m ${Math.floor(ms % 60000 / 1000)} s`;
 }
 
-export function TraceButton(props: { label: string; text?: string; onPress: () => void; testID?: string; disabled?: boolean }) {
+export function TraceButton(props: {
+  label: string;
+  text?: string;
+  icon?: UiIconName;
+  onPress: () => void;
+  testID?: string;
+  disabled?: boolean;
+}) {
   return <Button accessibilityLabel={props.label} testID={props.testID} disabled={props.disabled} onPress={props.onPress}
-    class="min-h-11 min-w-11 items-center justify-center px-2 rounded-md hover:bg-muted active:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35 transition-colors duration-150">
-    <Text class="text-foreground text-xs font-medium">{props.text ?? props.label}</Text>
+    class="min-h-11 min-w-11 flex-row items-center justify-center gap-1 px-2 rounded-md hover:bg-muted active:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35 transition-colors duration-150">
+    <If when={Boolean(props.icon)}>
+      <UiIcon name={props.icon!} size={13} tone="foreground" />
+    </If>
+    <If when={Boolean(props.text) || !props.icon}>
+      <Text class="text-foreground text-xs font-medium">{props.text ?? props.label}</Text>
+    </If>
   </Button>;
 }
 
@@ -57,11 +70,11 @@ export function TaskTraceTimeline(props: { rows: TraceRow[]; domain: TimeWindow;
       <Text class="text-foreground text-xs font-semibold">{t("traceTimeline")}</Text>
       <View class="flex-row items-center">
         <If when={Boolean(props.window)}>
-          <TraceButton label={t("traceEarlier")} text="‹" disabled={current().start <= props.domain.start} onPress={() => move(-1)} />
+          <TraceButton label={t("traceEarlier")} icon="chevronLeft" disabled={current().start <= props.domain.start} onPress={() => move(-1)} />
           <TraceButton label={t("traceReset")} testID="trace-reset-range" onPress={() => props.onWindow()} />
-          <TraceButton label={t("traceLater")} text="›" disabled={current().end >= props.domain.end} onPress={() => move(1)} />
+          <TraceButton label={t("traceLater")} icon="chevronRight" disabled={current().end >= props.domain.end} onPress={() => move(1)} />
         </If>
-        <TraceButton label={t("traceZoom")} text="⊕" testID="trace-zoom" disabled={current().end - current().start < 2}
+        <TraceButton label={t("traceZoom")} icon="zoomIn" testID="trace-zoom" disabled={current().end - current().start < 2}
           onPress={() => { const { start, end } = current(); props.onWindow({ start, end: start + Math.ceil((end - start) / 2) }); }} />
       </View>
     </View>

@@ -61,7 +61,7 @@ export function LiveTaskPill(props: {
             const target = primary();
             if (target) props.onInspect(target.id);
           }}
-          class="min-h-11 max-w-full px-3.5 rounded-full border border-stage-pill-border bg-elevated-glass flex-row items-center gap-2 transition-opacity duration-150 motion-reduce:transition-none active:opacity-75 focus:border-stage-pill-fg focus-visible:ring-2 focus-visible:ring-ring"
+          class="min-h-11 max-w-full px-3.5 rounded-full border border-stage-pill-border bg-elevated-glass flex-row items-center gap-2 transition-opacity duration-150 motion-reduce:transition-none active:opacity-75 focus:border-stage-pill-fg focus-visible:ring-2 focus-visible:ring-stage-ring"
           style={{ pointerEvents: "auto" }}
         >
           <View

@@ -20,6 +20,7 @@ fn open_app(
     config.storage = Some(storage);
     config.environment.locale = Locale::parse(locale).ok_or("Invalid test locale")?;
     let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+    app.set_viewport(size(Points(844.0), Points(390.0)))?;
     app.wait_until("app ready", Duration::from_secs(10), |screen| {
         screen.enabled("voice-toggle") == Ok(true)
     })?;
@@ -86,7 +87,9 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     ] {
         assert!(!app.shows(hidden), "unexpected voice-page text: {hidden}");
     }
-    app.scroll("voice-configuration", Points(320.0))?;
+    if !app.shows("Hey LOOI 自动唤醒") {
+        app.scroll("voice-configuration", Points(320.0))?;
+    }
     app.press("wake-toggle")?;
     app.wait_for("Hey LOOI 自动唤醒")?;
 

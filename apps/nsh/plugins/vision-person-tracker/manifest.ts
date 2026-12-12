@@ -13,8 +13,8 @@ export const visionPersonTrackerManifest: PluginManifest = {
     "en-US": "Vision Person Tracker",
   },
   summary: {
-    "zh-CN": "硬件 ISP 零体积人脸方位检测、主目标平滑滤波与内存态座位头像抓拍服务",
-    "en-US": "Hardware ISP face tracking, EMA primary-target smoothing & in-memory seat portrait capture",
+    "zh-CN": "实时人脸方位追踪与桌面座位抓拍，支持唤醒转向与桌游伴随",
+    "en-US": "Real-time face orientation tracking and seat capture for wake-turn and tabletop play",
   },
   author: {
     name: "Super LOOI",

@@ -236,7 +236,8 @@ export function TaskTraceView(props: {
                 </AccordionHeader>
                 <If when={row().children > 0 && !query().trim() && !window()}>
                   <TraceButton label={t(collapsed().has(id()) ? "traceExpand" : "traceCollapse", { name: title() })}
-                    text={(collapsed().has(id()) ? "▸ " : "▾ ") + row().children} testID={`trace-branch-${id()}`} onPress={() => toggleChildren(id())} />
+                    icon={collapsed().has(id()) ? "caretRight" : "caretDown"}
+                    text={String(row().children)} testID={`trace-branch-${id()}`} onPress={() => toggleChildren(id())} />
                 </If>
               </View>
               <AccordionPanel accessibilityLabel={title()}>

@@ -1,4 +1,4 @@
-import { effect, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
+import { effect, safeAreaInsets, Scroll, signal, Text, View } from "nsh";
 import { t } from "../i18n";
 import {
   decisionProtocols,
@@ -25,7 +25,6 @@ export function DecisionModelSettings(props: {
   rightInset?: () => number;
 }) {
   const insets = safeAreaInsets();
-  const wide = () => windowSize().width >= 600;
   const rightPadding = () => props.rightInset?.() ?? 0;
 
   const selectedDecision = signal<DecisionProviderId | null>(null);
@@ -135,8 +134,14 @@ export function DecisionModelSettings(props: {
     </ModelSourceRail>
   );
 
+  const endpointError = () => {
+    const raw = endpoint().trim();
+    if (!raw) return undefined;
+    return /^https:\/\//i.test(raw) ? undefined : t("decisionHttpsRequired");
+  };
+
   const renderInspectorForm = () => (
-    <View class={wide() ? "gap-3.5" : "rounded-2xl border border-border bg-card p-4 gap-3.5"}>
+    <View class="gap-3.5">
       <View class="flex-row items-center justify-between gap-2 pb-2.5 border-b border-border">
         <View class="flex-1 min-w-0 gap-0.5">
           <Text class="text-foreground text-sm font-semibold" role="header">
@@ -186,18 +191,19 @@ export function DecisionModelSettings(props: {
         />
       </If>
 
-      <View class={wide() ? "flex-row gap-3" : "gap-3"}>
-        <View class={wide() ? "flex-[6] min-w-0" : ""}>
+      <View class="flex-row gap-3">
+        <View class="flex-[6] min-w-0">
           <TextField
             compact={true}
             mono={true}
             label={t("serviceEndpointHttps")}
             value={endpoint()}
+            error={endpointError()}
             onChange={(value) => endpoint.set(value)}
             placeholder="https://api.example.com/v1/decisions"
           />
         </View>
-        <View class={wide() ? "flex-[4] min-w-0" : ""}>
+        <View class="flex-[4] min-w-0">
           <TextField
             compact={true}
             mono={true}
@@ -257,39 +263,32 @@ export function DecisionModelSettings(props: {
           label={t("saveAndUseModel")}
           kind="primary"
           onPress={save}
-          disabled={!props.store.decisionSettings() || !endpoint().trim() || !model().trim()}
+          disabled={
+            !props.store.decisionSettings() ||
+            !endpoint().trim() ||
+            Boolean(endpointError()) ||
+            !model().trim()
+          }
         />
       </View>
     </View>
   );
 
   return (
-    <If
-      when={wide()}
-      else={
-        <View class="flex-1 min-h-0 min-w-0 bg-background">
-          {renderSourceRail()}
-          <Scroll class="flex-1 min-h-0" contentClass="p-3 pb-6">
-            {renderInspectorForm()}
-          </Scroll>
-        </View>
-      }
-    >
-      <View class="flex-1 flex-row min-h-0 min-w-0 bg-card">
-        {renderSourceRail()}
-        <View class="flex-1 min-w-0 min-h-0 bg-card">
-          <Scroll
-            class="flex-1 min-h-0"
-            contentClass="px-5 py-3.5"
-            contentStyle={{
-              paddingRight: rightPadding() + 20,
-              paddingBottom: Math.max(14, insets().bottom),
-            }}
-          >
-            {renderInspectorForm()}
-          </Scroll>
-        </View>
+    <View class="flex-1 flex-row min-h-0 min-w-0 bg-card">
+      {renderSourceRail()}
+      <View class="flex-1 min-w-0 min-h-0 bg-card">
+        <Scroll
+          class="flex-1 min-h-0"
+          contentClass="px-5 py-3.5"
+          contentStyle={{
+            paddingRight: rightPadding() + 20,
+            paddingBottom: Math.max(14, insets().bottom),
+          }}
+        >
+          {renderInspectorForm()}
+        </Scroll>
       </View>
-    </If>
+    </View>
   );
 }

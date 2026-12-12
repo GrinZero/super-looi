@@ -1,11 +1,22 @@
-import { effect, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
-import { Button } from "nsh/base";
-import type { CompatibleApiProtocol, LlmBrandId, LlmBrandStatus, LlmChannelStatus, LlmModelItem } from "../generated/looi-runtime.js";
+import { effect, safeAreaInsets, Scroll, signal, Text, View } from "nsh";
+import type {
+  CompatibleApiProtocol,
+  LlmBrandId,
+  LlmBrandStatus,
+  LlmChannelStatus,
+  LlmModelItem,
+} from "../generated/looi-runtime.js";
 import { t } from "../i18n";
 import { uiMessage } from "../runtime/messages";
 import type { createAppStore } from "../store";
-import { ActionButton, IconButton, TextField } from "./Controls";
-import { ModelOptionGroup, ModelSegmentedTabs, ModelStatusBadge, readClipboardSecret } from "./ModelPrimitives";
+import { ActionButton, TextField } from "./Controls";
+import {
+  ModelOptionGroup,
+  ModelSegmentedTabs,
+  ModelStatusBadge,
+  readClipboardSecret,
+} from "./ModelPrimitives";
+import { ModelProviderModelsList } from "./ModelProviderModelsList";
 import { ModelsOAuthSection } from "./ModelsOAuthSection";
 import { OpenAiSetupBanner } from "./OpenAiSetupStep2";
 
@@ -16,8 +27,8 @@ const CUSTOM_PROTOCOLS: ReadonlyArray<{ value: CompatibleApiProtocol; label: str
 ];
 
 /**
- * Provider connection form (OAuth / API Key / custom protocol) + available model picker
- * for the selected installed provider brand.
+ * Single-column focused provider connection form + available model picker,
+ * eliminating 4-column landscape crowding while keeping credentials and models accessible in one flow.
  */
 export function ModelProviderConnectionPanel(props: {
   store: ReturnType<typeof createAppStore>;
@@ -28,7 +39,6 @@ export function ModelProviderConnectionPanel(props: {
   onOpenOpenAiGuide?: () => void;
 }) {
   const insets = safeAreaInsets();
-  const wide = () => windowSize().width >= 600;
   const rightPadding = () => props.rightInset?.() ?? 0;
 
   const selectedChannelId = signal<string>("");
@@ -70,7 +80,10 @@ export function ModelProviderConnectionPanel(props: {
         models: [],
       };
     }
-    return currentBrand.channels.find((ch) => ch.providerId === selectedChannelId()) ?? currentBrand.channels[0];
+    return (
+      currentBrand.channels.find((ch) => ch.providerId === selectedChannelId()) ??
+      currentBrand.channels[0]
+    );
   };
 
   let lastChannelKey = "";
@@ -80,7 +93,9 @@ export function ModelProviderConnectionPanel(props: {
     const key = `${props.store.ready()}:${bId}:${ch.providerId}`;
     if (key === lastChannelKey) return;
     lastChannelKey = key;
-    authMode.set(ch.hasOAuth || (!ch.hasApiKey && ch.authTypes.includes("oauth")) ? "oauth" : "api_key");
+    authMode.set(
+      ch.hasOAuth || (!ch.hasApiKey && ch.authTypes.includes("oauth")) ? "oauth" : "api_key",
+    );
     if (bId === "custom") {
       const custom = props.store.llm().custom;
       customApi.set(custom.api || "openai-completions");
@@ -99,7 +114,8 @@ export function ModelProviderConnectionPanel(props: {
     }
   });
 
-  const isGloballyActiveChannel = () => props.store.llm().active?.providerId === channel().providerId;
+  const isGloballyActiveChannel = () =>
+    props.store.llm().active?.providerId === channel().providerId;
 
   const pasteApiKey = async () => {
     const providerId = channel().providerId;
@@ -135,7 +151,13 @@ export function ModelProviderConnectionPanel(props: {
       }
       apiKey.set("");
     } catch (cause) {
-      props.store.notify(cause instanceof Error ? cause.message : "@looi:couldNotSaveSettings");
+      props.store.notify(
+        cause instanceof Error
+          ? cause.message
+          : typeof cause === "string" && cause.trim()
+            ? cause
+            : String(cause || "@looi:couldNotSaveSettings"),
+      );
     } finally {
       saving.set(false);
     }
@@ -143,8 +165,9 @@ export function ModelProviderConnectionPanel(props: {
 
   const handlePickModel = async (modelItem: LlmModelItem) => {
     const ch = channel();
-    if (ch.hasApiKey || ch.hasOAuth) await props.store.selectActiveModel(ch.providerId, modelItem.id);
-    else {
+    if (ch.hasApiKey || ch.hasOAuth) {
+      await props.store.selectActiveModel(ch.providerId, modelItem.id);
+    } else {
       localModelChoice.set(modelItem.id);
       props.store.notify(uiMessage("selectPendingModel", { model: modelItem.id }));
     }
@@ -154,317 +177,212 @@ export function ModelProviderConnectionPanel(props: {
     const raw = extraModelId().trim();
     if (!raw) return;
     const ch = channel();
-    if (ch.hasApiKey || ch.hasOAuth) await props.store.selectActiveModel(ch.providerId, raw, true);
-    else {
+    if (ch.hasApiKey || ch.hasOAuth) {
+      await props.store.selectActiveModel(ch.providerId, raw, true);
+    } else {
       localModelChoice.set(raw);
       props.store.notify(uiMessage("addPendingModel", { model: raw }));
     }
     extraModelId.set("");
   };
 
-  const renderConnectionSection = () => (
-    <View class={wide() ? "gap-2.5" : "rounded-2xl border border-border bg-card p-4 gap-3"}>
-      <View class="gap-1">
-        <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-foreground text-sm font-semibold flex-1 min-w-0" role="header" style={{ numberOfLines: 1 }}>
-            {props.brand()?.label ?? t("modelService")}
+  return (
+    <Scroll
+      class="flex-1 min-h-0 bg-card"
+      contentClass="pl-4 py-3 gap-4"
+      contentStyle={{
+        paddingRight: rightPadding() + 16,
+        paddingBottom: Math.max(16, insets().bottom + 8),
+      }}
+    >
+      {/* Connection Configuration Section */}
+      <View class="gap-2.5">
+        <View class="gap-0.5 border-b border-border pb-2">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text
+              class="text-foreground text-sm font-semibold flex-1 min-w-0"
+              role="header"
+              style={{ numberOfLines: 1 }}
+            >
+              {props.brand()?.label ?? t("modelService")}
+            </Text>
+            <If when={channel().hasApiKey || channel().hasOAuth}>
+              <ModelStatusBadge tone="verified" label={t("credentialsSaved")} />
+            </If>
+          </View>
+          <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
+            {channel().baseUrl ||
+              (props.brandId() === "custom" ? t("customEndpoint") : t("officialEndpoint"))}
           </Text>
-          <If when={channel().hasApiKey || channel().hasOAuth}>
-            <ModelStatusBadge tone="verified" label={t("credentialsSaved")} />
-          </If>
         </View>
-        <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
-          {channel().baseUrl || (props.brandId() === "custom" ? t("customEndpoint") : t("officialEndpoint"))}
-        </Text>
-      </View>
 
-      <If when={props.brandId() === "openai" && Boolean(props.showOpenAiGuide?.()) && Boolean(props.onOpenOpenAiGuide)}>
-        <OpenAiSetupBanner onStart={() => props.onOpenOpenAiGuide?.()} />
-      </If>
+        <If
+          when={
+            props.brandId() === "openai" &&
+            Boolean(props.showOpenAiGuide?.()) &&
+            Boolean(props.onOpenOpenAiGuide)
+          }
+        >
+          <OpenAiSetupBanner onStart={() => props.onOpenOpenAiGuide?.()} />
+        </If>
 
-      <If when={(props.brand()?.channels.length ?? 0) > 1}>
-        <View class="gap-1.5 border-t border-border pt-2.5">
-          <Text class="text-muted-foreground text-xs font-medium">{t("connectionChannel")}</Text>
-          <ModelOptionGroup
-            layout="stack"
-            value={channel().providerId}
-            items={(props.brand()?.channels ?? []).map((ch) => ({
-              value: ch.providerId,
-              label: ch.label,
-              showDot: true,
-              ready: ch.hasApiKey || ch.hasOAuth,
-            }))}
-            onChange={(providerId) => selectedChannelId.set(providerId)}
-          />
-        </View>
-      </If>
-
-      <If when={props.brandId() === "custom"}>
-        <View class="gap-2.5 border-t border-border pt-2.5">
+        <If when={(props.brand()?.channels.length ?? 0) > 1}>
           <View class="gap-1.5">
-            <Text class="text-muted-foreground text-xs font-medium">{t("apiProtocol")}</Text>
+            <Text class="text-muted-foreground text-xs font-medium">
+              {t("connectionChannel")}
+            </Text>
             <ModelOptionGroup
-              layout="stack"
-              value={customApi()}
-              items={CUSTOM_PROTOCOLS}
-              onChange={(protocol) => customApi.set(protocol)}
+              layout="wrap"
+              value={channel().providerId}
+              items={(props.brand()?.channels ?? []).map((ch) => ({
+                value: ch.providerId,
+                label: ch.label,
+                showDot: true,
+                ready: ch.hasApiKey || ch.hasOAuth,
+              }))}
+              onChange={(providerId) => selectedChannelId.set(providerId)}
             />
           </View>
-          <TextField
-            compact={true}
-            mono={true}
-            label={t("serviceEndpointHttps")}
-            testID="custom-base-url"
-            value={customBaseUrl()}
-            onChange={(v) => customBaseUrl.set(v)}
-            placeholder="https://api.example.com/v1"
-          />
-          <TextField
-            compact={true}
-            mono={true}
-            label={t("defaultModelId")}
-            testID="custom-model-id"
-            value={customModelId()}
-            onChange={(v) => customModelId.set(v)}
-            placeholder="gpt-4.1 / deepseek-chat / claude-sonnet-4-5"
-          />
-        </View>
-      </If>
+        </If>
 
-      <If when={channel().authTypes.includes("oauth") && channel().authTypes.includes("api_key")}>
-        <View class="gap-1.5 border-t border-border pt-2.5">
-          <Text class="text-muted-foreground text-xs font-medium">{t("authentication")}</Text>
-          <ModelSegmentedTabs
-            accessibilityLabel={t("authentication")}
-            fullWidth={true}
-            value={authMode()}
-            items={[
-              { value: "oauth", label: t("authTabOauth"), showDot: channel().hasOAuth, ready: channel().hasOAuth },
-              { value: "api_key", label: t("authTabApiKey"), showDot: channel().hasApiKey, ready: channel().hasApiKey },
-            ]}
-            onChange={(mode) => authMode.set(mode)}
-          />
-        </View>
-      </If>
-
-      <If
-        when={channel().authTypes.includes("oauth") && (authMode() === "oauth" || !channel().authTypes.includes("api_key"))}
-        else={
-          <View class="gap-2.5 border-t border-border pt-2.5">
-            <View class="flex-row items-end gap-2">
+        <If when={props.brandId() === "custom"}>
+          <View class="gap-2.5">
+            <View class="gap-1.5">
+              <Text class="text-muted-foreground text-xs font-medium">{t("apiProtocol")}</Text>
+              <ModelOptionGroup
+                layout="wrap"
+                value={customApi()}
+                items={CUSTOM_PROTOCOLS}
+                onChange={(protocol) => customApi.set(protocol)}
+              />
+            </View>
+            <View class="flex-row gap-2.5">
+              <View class="flex-[1.3] min-w-0">
+                <TextField
+                  compact={true}
+                  mono={true}
+                  label={t("serviceEndpointHttps")}
+                  testID="custom-base-url"
+                  value={customBaseUrl()}
+                  onChange={(v) => customBaseUrl.set(v)}
+                  placeholder="https://api.example.com/v1"
+                />
+              </View>
               <View class="flex-1 min-w-0">
                 <TextField
                   compact={true}
-                  label="API Key"
-                  testID="model-key"
-                  value={apiKey()}
-                  onChange={(v) => apiKey.set(v)}
-                  masked={true}
-                  placeholder={channel().hasApiKey ? t("savedInTheSystemKeychainLeaveBlank") : "sk-..."}
-                  onSubmit={saveConfiguration}
+                  mono={true}
+                  label={t("defaultModelId")}
+                  testID="custom-model-id"
+                  value={customModelId()}
+                  onChange={(v) => customModelId.set(v)}
+                  placeholder="gpt-4.1 / deepseek-chat"
                 />
               </View>
-              <ActionButton label={t("voicePasteKey")} testID="paste-model-key" compact={true} onPress={pasteApiKey} />
             </View>
-            <View class="flex-row items-center justify-between gap-2 pt-0.5">
-              <If when={channel().hasApiKey || channel().hasOAuth} else={<View />}>
-                <ActionButton
-                  label={t("clearCredentials")}
-                  testID="clear-provider-btn"
-                  kind="danger"
-                  compact={true}
-                  onPress={() => props.store.removeProviderCredential(channel().providerId)}
-                />
-              </If>
-              <ActionButton
-                label={saving() ? t("saving") : t("saveAndUseModel")}
-                testID="save-provider-btn"
-                kind="primary"
-                compact={true}
-                disabled={
-                  !props.store.ready() ||
-                  saving() ||
-                  (!apiKey().trim() && !channel().hasApiKey) ||
-                  (props.brandId() === "custom" && (!customBaseUrl().trim() || !customModelId().trim()))
-                }
-                onPress={saveConfiguration}
-              />
-            </View>
-          </View>
-        }
-      >
-        <ModelsOAuthSection store={props.store} brandId={props.brandId} channel={channel} />
-      </If>
-    </View>
-  );
-
-  const renderModelsHeader = () => (
-    <View class="flex-row items-center justify-between gap-2">
-      <View class="flex-1 min-w-0 gap-0.5">
-        <Text class="text-foreground text-sm font-semibold" role="header">{t("availableModels")}</Text>
-        <If
-          when={isGloballyActiveChannel()}
-          else={
-            <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
-              {props.store.llm().active ? t("activeModel", { model: props.store.llm().active?.modelId }) : t("noModelSelected")}
-            </Text>
-          }
-        >
-          <View class="flex-row items-center gap-1.5">
-            <View class="w-1.5 h-1.5 rounded-full bg-verified shrink-0" />
-            <Text class="text-verified text-xs font-medium" style={{ numberOfLines: 1 }}>
-              {t("activeForThisConversation")}
-            </Text>
           </View>
         </If>
-      </View>
-      <If when={channel().hasApiKey || channel().hasOAuth}>
-        <IconButton
-          testID="refresh-provider-models"
-          icon="refresh"
-          kind="outline"
-          label={t("refresh")}
-          busy={props.store.isProviderModelsRefreshing(channel().providerId)}
-          disabled={!props.store.ready()}
-          onPress={() => { void props.store.refreshProviderModels(channel().providerId); }}
-        />
-      </If>
-    </View>
-  );
 
-  const renderModelsRows = () => (
-    <View class="gap-1">
-      <If when={!channel().modelsFetched}>
-        <Text class="text-muted-foreground text-xs py-3 px-1">
-          {channel().hasApiKey || channel().hasOAuth
-            ? props.store.isProviderModelsRefreshing(channel().providerId)
-              ? t("loadingOnlineModels")
-              : channel().modelsError || t("loadingOnlineModels")
-            : t("connectToLoadAvailableModels")}
-        </Text>
-      </If>
-      <If when={channel().modelsFetched && !channel().models.length}>
-        <Text class="text-muted-foreground text-xs py-3 px-1">{t("noModelsReturnedEnterAModelId")}</Text>
-      </If>
-      <Each of={channel().models} key={(m) => m.id}>
-        {(m) => {
-          const defaultModelId = channel().recommendedModels?.main?.[0] || channel().defaultModelId;
-          const isGlobalActive = () => isGloballyActiveChannel() && props.store.llm().active?.modelId === m().id;
-          const isChosen = () => localModelChoice() === m().id || (!localModelChoice() && defaultModelId === m().id);
-          const active = () => isGlobalActive() || isChosen();
+        <If when={channel().authTypes.includes("oauth") && channel().authTypes.includes("api_key")}>
+          <View class="gap-1.5">
+            <Text class="text-muted-foreground text-xs font-medium">{t("authentication")}</Text>
+            <ModelSegmentedTabs
+              accessibilityLabel={t("authentication")}
+              fullWidth={true}
+              value={authMode()}
+              items={[
+                {
+                  value: "oauth",
+                  label: t("authTabOauth"),
+                  showDot: channel().hasOAuth,
+                  ready: channel().hasOAuth,
+                },
+                {
+                  value: "api_key",
+                  label: t("authTabApiKey"),
+                  showDot: channel().hasApiKey,
+                  ready: channel().hasApiKey,
+                },
+              ]}
+              onChange={(mode) => authMode.set(mode)}
+            />
+          </View>
+        </If>
 
-          return (
-            <Button
-              selected={active()}
-              onPress={() => handlePickModel(m())}
-              class={
-                active()
-                  ? "w-full min-h-11 px-3 py-2 rounded-xl border border-border bg-muted flex-row items-center justify-between gap-2 transition-colors duration-120 motion-reduce:transition-none active:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-                  : "w-full min-h-11 px-3 py-2 rounded-xl border border-transparent hover:bg-muted active:bg-accent flex-row items-center justify-between gap-2 transition-colors duration-120 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring"
-              }
-            >
-              <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <Text
-                    class={active() ? "text-foreground font-mono text-xs font-semibold" : "text-foreground font-mono text-xs font-medium"}
-                    style={{ numberOfLines: 1 }}
-                  >
-                    {m().id}
-                  </Text>
-                  <If when={m().name !== m().id}>
-                    <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>{m().name}</Text>
-                  </If>
+        <If
+          when={
+            channel().authTypes.includes("oauth") &&
+            (authMode() === "oauth" || !channel().authTypes.includes("api_key"))
+          }
+          else={
+            <View class="gap-2.5">
+              <View class="flex-row items-end gap-2">
+                <View class="flex-1 min-w-0">
+                  <TextField
+                    compact={true}
+                    label="API Key"
+                    testID="model-key"
+                    value={apiKey()}
+                    onChange={(v) => apiKey.set(v)}
+                    masked={true}
+                    placeholder={
+                      channel().hasApiKey
+                        ? t("savedInTheSystemKeychainLeaveBlank")
+                        : "sk-..."
+                    }
+                    onSubmit={saveConfiguration}
+                  />
                 </View>
-                <If when={m().reasoning}>
-                  <View class="px-1.5 py-0.5 rounded-md bg-secondary border border-border shrink-0">
-                    <Text class="text-muted-foreground text-xs">{t("reasoning")}</Text>
-                  </View>
-                </If>
+                <ActionButton
+                  label={t("voicePasteKey")}
+                  testID="paste-model-key"
+                  compact={true}
+                  onPress={pasteApiKey}
+                />
               </View>
-              <If
-                when={isGlobalActive()}
-                else={
-                  <Text class={active() ? "text-foreground text-xs font-semibold shrink-0" : "text-muted-foreground text-xs shrink-0"}>
-                    {channel().hasApiKey || channel().hasOAuth ? t("select") : t("selectLater")}
-                  </Text>
-                }
-              >
-                <View class="flex-row items-center gap-1.5 shrink-0">
-                  <View class="w-1.5 h-1.5 rounded-full bg-verified" />
-                  <Text class="text-verified text-xs font-semibold">{t("inUse")}</Text>
-                </View>
-              </If>
-            </Button>
-          );
-        }}
-      </Each>
-    </View>
-  );
-
-  const renderAddCustomModelBar = () => (
-    <View class="flex-row items-center gap-2">
-      <View class="flex-1 min-w-0">
-        <TextField
-          compact={true}
-          mono={true}
-          accessibilityLabel={t("customModelId")}
-          testID="custom-extra-model-input"
-          value={extraModelId()}
-          onChange={(v) => extraModelId.set(v)}
-          placeholder={t("customModelInputPlaceholder")}
-          onSubmit={handleAddCustomModel}
-        />
+              <View class="flex-row items-center justify-between gap-2 pt-0.5">
+                <If when={channel().hasApiKey || channel().hasOAuth} else={<View />}>
+                  <ActionButton
+                    label={t("clearCredentials")}
+                    testID="clear-provider-btn"
+                    kind="danger"
+                    compact={true}
+                    onPress={() => props.store.removeProviderCredential(channel().providerId)}
+                  />
+                </If>
+                <ActionButton
+                  label={saving() ? t("saving") : t("saveAndUseModel")}
+                  testID="save-provider-btn"
+                  kind="primary"
+                  compact={true}
+                  disabled={
+                    !props.store.ready() ||
+                    saving() ||
+                    (!apiKey().trim() && !channel().hasApiKey) ||
+                    (props.brandId() === "custom" &&
+                      (!customBaseUrl().trim() || !customModelId().trim()))
+                  }
+                  onPress={saveConfiguration}
+                />
+              </View>
+            </View>
+          }
+        >
+          <ModelsOAuthSection store={props.store} brandId={props.brandId} channel={channel} />
+        </If>
       </View>
-      <ActionButton
-        label={t("addModelShort")}
-        testID="add-custom-model-btn"
-        compact={true}
-        kind="quiet"
-        disabled={!extraModelId().trim()}
-        onPress={handleAddCustomModel}
+
+      {/* Available Models Section */}
+      <ModelProviderModelsList
+        store={props.store}
+        channel={channel}
+        isGloballyActiveChannel={isGloballyActiveChannel}
+        localModelChoice={localModelChoice}
+        extraModelId={extraModelId}
+        onChangeExtraModelId={(v) => extraModelId.set(v)}
+        onPickModel={handlePickModel}
+        onAddCustomModel={handleAddCustomModel}
       />
-    </View>
-  );
-
-  return (
-    <If
-      when={wide()}
-      else={
-        <Scroll class="flex-1 min-h-0" contentClass="p-3 gap-3 pb-6">
-          {renderConnectionSection()}
-          <View class="rounded-2xl border border-border bg-card p-4 gap-3">
-            <View class="border-b border-border pb-2.5">{renderModelsHeader()}</View>
-            {renderModelsRows()}
-            <View class="border-t border-border pt-3">{renderAddCustomModelBar()}</View>
-          </View>
-        </Scroll>
-      }
-    >
-      <View class="flex-1 flex-row min-h-0 min-w-0 bg-card border-t border-border">
-        <View style={{ flexGrow: 5.1, flexShrink: 1, flexBasis: 0, minWidth: 0, minHeight: 0 }} class="bg-card border-r border-border">
-          <Scroll
-            class="flex-1 min-h-0"
-            contentClass="px-3.5 py-3 gap-2.5"
-            contentStyle={{ paddingBottom: Math.max(14, insets().bottom) }}
-          >
-            {renderConnectionSection()}
-          </Scroll>
-        </View>
-        <View style={{ flexGrow: 4.9, flexShrink: 1, flexBasis: rightPadding(), minWidth: 0, minHeight: 0 }} class="bg-card">
-          <View class="pl-3.5 py-2.5 border-b border-border shrink-0" style={{ paddingRight: rightPadding() + 14 }}>
-            {renderModelsHeader()}
-          </View>
-          <Scroll class="flex-1 min-h-0" contentClass="pl-2.5 py-2" contentStyle={{ paddingRight: rightPadding() + 10 }}>
-            {renderModelsRows()}
-          </Scroll>
-          <View
-            class="pl-3.5 py-2.5 border-t border-border bg-card shrink-0"
-            style={{ paddingRight: rightPadding() + 14, paddingBottom: Math.max(10, insets().bottom) }}
-          >
-            {renderAddCustomModelBar()}
-          </View>
-        </View>
-      </View>
-    </If>
+    </Scroll>
   );
 }

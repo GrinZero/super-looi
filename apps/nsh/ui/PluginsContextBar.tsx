@@ -1,11 +1,11 @@
-import { Canvas, Image, safeAreaInsets, Text, token, View, windowSize } from "nsh";
+import { Image, safeAreaInsets, Text, View, windowSize } from "nsh";
 import { AlertDialog, Button, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { PluginSnapshot } from "../generated/looi-runtime";
 import { t } from "../i18n";
 import type { PluginDependencyStatus } from "../runtime/plugins/shared-types";
 import type { createAppStore } from "../store";
 import { formatAffectedTiersText } from "../store-models";
-import { ActionButton, ToggleSwitch } from "./Controls";
+import { ActionButton, ToggleSwitch, UiIcon } from "./Controls";
 import { normalizePluginIconName, PluginVectorIcon } from "./plugins/PluginVectorIcon";
 import { getPluginUiModule } from "./plugins/registry";
 
@@ -82,7 +82,7 @@ function compactDependencyStatus(
     return t("pluginDependencyVersionMismatch");
   }
   if (dep.optional) return t("pluginDependencyOptional");
-  return locale === "en-US" ? "Enable required" : "待启用";
+  return t("pluginDependencyEnableRequired");
 }
 
 export function PluginDependencyChips(props: {
@@ -140,25 +140,6 @@ export function PluginDependencyChips(props: {
         );
       }}
     </Each>
-  );
-}
-
-function MoreDotsIcon() {
-  return (
-    <Canvas
-      style={{ width: 18, height: 18, pointerEvents: "none" }}
-      draw={(cx, size) => {
-        const w = size.width || 18;
-        const h = size.height || 18;
-        cx.clearRect(0, 0, w, h);
-        cx.fillStyle = token("foreground");
-        for (const x of [w * 0.25, w * 0.5, w * 0.75]) {
-          cx.beginPath();
-          cx.arc(x, h * 0.5, 1.5, 0, Math.PI * 2);
-          cx.fill();
-        }
-      }}
-    />
   );
 }
 
@@ -370,10 +351,10 @@ export function PluginsContextBar(props: {
                     trigger={
                       <View
                         testID="plugin-package-menu"
-                        accessibilityLabel={locale() === "en-US" ? "Plugin package actions" : "插件包操作"}
+                        accessibilityLabel={t("pluginPackageActionsMenu")}
                         class="w-11 h-11 rounded-xl border border-border bg-muted items-center justify-center hover:bg-accent active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        <MoreDotsIcon />
+                        <UiIcon name="moreHorizontal" size={18} tone="foreground" />
                       </View>
                     }
                   >

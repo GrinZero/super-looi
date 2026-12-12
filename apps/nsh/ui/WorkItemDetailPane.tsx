@@ -3,7 +3,7 @@ import { Button, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { WorkItem, WorkItemSessionRef, WorkItemState } from "../generated/looi-runtime.js";
 import { formatDate, t } from "../i18n";
 import type { createAppStore } from "../store";
-import { ActionButton, IconButton, SelectField } from "./Controls";
+import { ActionButton, CheckboxRow, IconButton, SelectField, UiIcon } from "./Controls";
 import { PluginVectorIcon } from "./plugins/PluginVectorIcon";
 import {
   allowedWorkItemStates,
@@ -123,7 +123,7 @@ export function WorkItemDetailPane(props: {
                   accessibilityLabel={t("workItemMenuLabel")}
                   class="w-11 h-11 rounded-xl border border-border bg-muted items-center justify-center hover:bg-accent active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <Text class="text-foreground text-sm font-bold">⋯</Text>
+                  <UiIcon name="moreHorizontal" size={18} tone="foreground" />
                 </View>
               }
             >
@@ -172,7 +172,11 @@ export function WorkItemDetailPane(props: {
       </View>
 
       {/* Independent Scrollable Body */}
-      <Scroll class="flex-1 min-h-0" contentClass="px-4 py-3 gap-4">
+      <Scroll
+        class="flex-1 min-h-0"
+        contentClass="px-4 py-3 gap-4"
+        contentStyle={{ paddingBottom: keyboardFrame().height > 0 ? 12 : 16 }}
+      >
         {/* 1. Acceptance Criteria */}
         <View class="gap-2">
           <View class="flex-row items-center justify-between gap-2">
@@ -195,46 +199,21 @@ export function WorkItemDetailPane(props: {
             <View class="gap-1">
               <Each of={current().acceptanceCriteria} key={(criterion) => criterion.id}>
                 {(criterion) => (
-                  <Button
+                  <CheckboxRow
                     testID={`work-item-criterion-${criterion().id}`}
                     accessibilityLabel={`${criterion().text} · ${criterion().done ? t("workItemStateDone") : t("workItemStateTodo")}`}
-                    onPress={() =>
+                    label={criterion().text}
+                    subtitle={criterion().evidence}
+                    subtitleMono={true}
+                    checked={criterion().done}
+                    onChange={(nextDone) =>
                       props.store.toggleWorkItemCriterion(
                         current().id,
                         criterion().id,
-                        !criterion().done,
+                        nextDone,
                       )
                     }
-                    class="w-full min-h-11 rounded-xl border border-border bg-background px-3 py-2 flex-row items-center gap-2.5 hover:bg-muted active:bg-accent transition-colors duration-150 motion-reduce:duration-0 focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <View
-                      class={
-                        criterion().done
-                          ? "w-5 h-5 rounded-md bg-primary border border-primary items-center justify-center shrink-0 transition-colors duration-150 motion-reduce:duration-0"
-                          : "w-5 h-5 rounded-md bg-card border border-input items-center justify-center shrink-0 transition-colors duration-150 motion-reduce:duration-0"
-                      }
-                    >
-                      <Text class="text-primary-foreground text-xs font-bold">
-                        {criterion().done ? "✓" : ""}
-                      </Text>
-                    </View>
-                    <View class="flex-1 min-w-0 gap-0.5">
-                      <Text
-                        class={
-                          criterion().done
-                            ? "text-muted-foreground text-sm"
-                            : "text-foreground text-sm font-medium"
-                        }
-                      >
-                        {criterion().text}
-                      </Text>
-                      <If when={Boolean(criterion().evidence)}>
-                        <Text class="text-muted-foreground text-xs font-mono">
-                          {criterion().evidence}
-                        </Text>
-                      </If>
-                    </View>
-                  </Button>
+                  />
                 )}
               </Each>
             </View>

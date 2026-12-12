@@ -81,31 +81,31 @@ export function traceState(node: NativeObservation): MessageKey {
   return node.endedAt === undefined ? "traceActive" : "traceEnded";
 }
 
-const directTitles: Record<string, string> = {
-  "linux_shell.install": "Linux 容器安装",
-  "linux_shell.boot": "Linux 容器启动",
-  "linux_shell.exec": "Linux 命令执行",
-  "linux_shell.cleanup": "Linux 容器清理",
-  "cascaded.asr": "语音识别 (ASR)",
-  "asr.local.model_load": "本地 SenseVoice 加载",
-  "asr.local.decode": "本地 SenseVoice 解码",
-  "cascaded.tts": "语音合成 (TTS)",
-  "voice.model_download": "语音模型下载",
-  "voice.model_download.fetch": "模型文件拉取",
-  "voice.model_download.verify": "模型 SHA-256 校验",
-  "cloud.connect": "Codex Cloud 连接",
-  "cloud.prewarm": "Codex Cloud 预热",
-  "cloud.admission": "Codex Cloud 入队",
-  "cloud.history.turns": "Codex Cloud 回合历史",
-  "cloud.history.items": "Codex Cloud 消息条目",
-  "schedule.precheck": "定时规则预检",
-  "plugin.mail.cli": "邮件 CLI 查询",
-  "plugin.gitlab.event": "GitLab 入站事件",
-  "plugin.gitlab.dispatch": "GitLab 后台派发",
-  "plugin.feishu.event": "飞书入站事件",
-  "plugin.feishu.bot_turn": "飞书机器人对话",
-  "plugin.feishu.voice_alert": "飞书语音提醒",
-  "plugin.feishu.voice_alert.llm": "飞书语音提醒判定",
+const directTitles: Record<string, MessageKey> = {
+  "linux_shell.install": "traceLinuxInstall",
+  "linux_shell.boot": "traceLinuxBoot",
+  "linux_shell.exec": "traceLinuxExec",
+  "linux_shell.cleanup": "traceLinuxCleanup",
+  "cascaded.asr": "traceCascadedAsr",
+  "asr.local.model_load": "traceLocalSenseVoiceLoad",
+  "asr.local.decode": "traceLocalSenseVoiceDecode",
+  "cascaded.tts": "traceCascadedTts",
+  "voice.model_download": "traceVoiceModelDownload",
+  "voice.model_download.fetch": "traceVoiceModelFetch",
+  "voice.model_download.verify": "traceVoiceModelVerify",
+  "cloud.connect": "traceCloudConnect",
+  "cloud.prewarm": "traceCloudPrewarm",
+  "cloud.admission": "traceCloudAdmission",
+  "cloud.history.turns": "traceCloudHistoryTurns",
+  "cloud.history.items": "traceCloudHistoryItems",
+  "schedule.precheck": "traceSchedulePrecheck",
+  "plugin.mail.cli": "tracePluginMailCli",
+  "plugin.gitlab.event": "tracePluginGitlabEvent",
+  "plugin.gitlab.dispatch": "tracePluginGitlabDispatch",
+  "plugin.feishu.event": "tracePluginFeishuEvent",
+  "plugin.feishu.bot_turn": "tracePluginFeishuBotTurn",
+  "plugin.feishu.voice_alert": "tracePluginFeishuVoiceAlert",
+  "plugin.feishu.voice_alert.llm": "tracePluginFeishuVoiceAlertLlm",
 };
 
 const titles: Record<string, MessageKey> = {
@@ -126,10 +126,10 @@ export function traceTitle(node: NativeObservation) {
   }
   if (node.name === "realtime.tool_call" && record(traceInput(node)).name) return String(record(traceInput(node)).name);
   if (titles[node.name]) return t(titles[node.name]);
-  if (directTitles[node.name]) return directTitles[node.name];
-  if (node.name.startsWith("plugin.") && node.name.endsWith(".ai_decide")) return "插件 AI 决策";
-  if (node.name.startsWith("plugin.") && node.name.endsWith(".ai_complete")) return "插件 AI 补全";
-  if (node.name.startsWith("plugin.") && node.name.endsWith(".background_task")) return "插件后台任务";
+  if (directTitles[node.name]) return t(directTitles[node.name]!);
+  if (node.name.startsWith("plugin.") && node.name.endsWith(".ai_decide")) return t("tracePluginAiDecide");
+  if (node.name.startsWith("plugin.") && node.name.endsWith(".ai_complete")) return t("tracePluginAiComplete");
+  if (node.name.startsWith("plugin.") && node.name.endsWith(".background_task")) return t("tracePluginBackgroundTask");
   return node.name.replace(/^agent\.tool\./, "");
 }
 

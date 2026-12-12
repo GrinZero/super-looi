@@ -5,6 +5,7 @@ import "@formatjs/intl-pluralrules/locale-data/zh.js";
 import i18next from "i18next";
 import { pluginsEn, pluginsZh } from "./plugins-catalog";
 import { extraEn, extraZh } from "./extra-catalog";
+import { homeAndTraceEn, homeAndTraceZh } from "./home-and-trace-catalog";
 import { en, zh } from "./catalog";
 import { runtimeEn, runtimeZh } from "./runtime-catalog";
 import { tieredModelsEn, tieredModelsZh } from "./tiered-models-catalog";
@@ -16,6 +17,7 @@ export type MessageKey =
   | keyof typeof zh
   | keyof typeof runtimeZh
   | keyof typeof extraZh
+  | keyof typeof homeAndTraceZh
   | keyof typeof pluginsZh
   | keyof typeof tieredModelsZh
   | keyof typeof updatesZh
@@ -30,6 +32,7 @@ const zhResources: Record<string, string> = {
   ...zh,
   ...runtimeZh,
   ...extraZh,
+  ...homeAndTraceZh,
   ...pluginsZh,
   ...tieredModelsZh,
   ...updatesZh,
@@ -38,6 +41,7 @@ const enResources: Record<string, string> = {
   ...en,
   ...runtimeEn,
   ...extraEn,
+  ...homeAndTraceEn,
   ...pluginsEn,
   ...tieredModelsEn,
   ...updatesEn,

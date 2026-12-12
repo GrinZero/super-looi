@@ -1,5 +1,5 @@
 import { t, type LanguagePreference } from "../i18n";
-import { Scroll, Text, View, windowSize } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type {
   AppearancePreference,
@@ -10,29 +10,27 @@ import type {
 } from "../store";
 import { ActionButton, SelectField, SwitchRow } from "./Controls";
 import { AppUpdateCard } from "./AppUpdateCard";
+import { ModelSegmentedTabs } from "./ModelPrimitives";
 
+/** Landscape two-column general settings space with restrained hierarchy (single primary focal action). */
 export function SettingsSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
 }) {
-  const appearanceOptions: Array<{
-    id: AppearancePreference;
-    testID: string;
-    label: () => string;
-  }> = [
+  const appearanceItems = () => [
     {
-      id: "system",
+      value: "system" as AppearancePreference,
       testID: "appearance-system",
-      label: () => t("systemDefault"),
+      label: t("systemDefault"),
     },
     {
-      id: "light",
+      value: "light" as AppearancePreference,
       testID: "appearance-light",
-      label: () => t("appearanceOptionLight"),
+      label: t("appearanceOptionLight"),
     },
     {
-      id: "dark",
+      value: "dark" as AppearancePreference,
       testID: "appearance-dark",
-      label: () => t("appearanceOptionDark"),
+      label: t("appearanceOptionDark"),
     },
   ];
 
@@ -48,10 +46,17 @@ export function SettingsSpaceView(props: {
   const approvalOptions: Array<{
     id: TaskApprovalMode;
     title: "taskApprovalAsk" | "taskApprovalLocalAuto" | "taskApprovalYolo";
-    description: "taskApprovalAskDescription" | "taskApprovalLocalAutoDescription" | "taskApprovalYoloDescription";
+    description:
+      | "taskApprovalAskDescription"
+      | "taskApprovalLocalAutoDescription"
+      | "taskApprovalYoloDescription";
   }> = [
     { id: "ask", title: "taskApprovalAsk", description: "taskApprovalAskDescription" },
-    { id: "local_auto", title: "taskApprovalLocalAuto", description: "taskApprovalLocalAutoDescription" },
+    {
+      id: "local_auto",
+      title: "taskApprovalLocalAuto",
+      description: "taskApprovalLocalAutoDescription",
+    },
     { id: "yolo", title: "taskApprovalYolo", description: "taskApprovalYoloDescription" },
   ];
 
@@ -64,46 +69,21 @@ export function SettingsSpaceView(props: {
     props.store.effectiveLocale() === "en-US" ? "English" : "简体中文";
 
   const renderAppearanceCard = () => (
-    <View class="rounded-2xl border border-border bg-card p-4 gap-3.5">
+    <View class="rounded-2xl border border-border bg-card p-4 gap-3">
       <View class="border-b border-border pb-2.5 gap-1">
         <Text class="text-foreground text-sm font-semibold" role="header">
           {t("appearance")}
         </Text>
-        <Text class="text-muted-foreground text-xs">
-          {t("appearanceDescription")}
-        </Text>
+        <Text class="text-muted-foreground text-xs">{t("appearanceDescription")}</Text>
       </View>
 
-      <View class="flex-row gap-2">
-        <Each of={appearanceOptions} key={(option) => option.id}>
-          {(option) => {
-            const selected = () => props.store.appearanceMode() === option().id;
-            return (
-              <Button
-                testID={option().testID}
-                selected={selected()}
-                onPress={() => props.store.setAppearance(option().id)}
-                class={
-                  selected()
-                    ? "flex-1 min-h-12 px-3 rounded-xl bg-primary border border-transparent items-center justify-center active:opacity-75 focus:border-ring"
-                    : "flex-1 min-h-12 px-3 rounded-xl border border-border bg-muted items-center justify-center active:opacity-75 focus:border-ring"
-                }
-              >
-                <Text
-                  class={
-                    selected()
-                      ? "text-primary-foreground text-sm font-semibold"
-                      : "text-foreground text-sm font-medium"
-                  }
-                  style={{ numberOfLines: 1 }}
-                >
-                  {option().label()}
-                </Text>
-              </Button>
-            );
-          }}
-        </Each>
-      </View>
+      <ModelSegmentedTabs<AppearancePreference>
+        accessibilityLabel={t("appearance")}
+        fullWidth={true}
+        value={props.store.appearanceMode()}
+        items={appearanceItems()}
+        onChange={(next) => props.store.setAppearance(next)}
+      />
 
       <Text class="text-muted-foreground text-xs">
         {t("currentlyActive", { value: effectiveAppearanceLabel() })}
@@ -112,14 +92,12 @@ export function SettingsSpaceView(props: {
   );
 
   const renderLanguageCard = () => (
-    <View class="rounded-2xl border border-border bg-card p-4 gap-3.5">
+    <View class="rounded-2xl border border-border bg-card p-4 gap-3">
       <View class="border-b border-border pb-2.5 gap-1">
         <Text class="text-foreground text-sm font-semibold" role="header">
           {t("language")}
         </Text>
-        <Text class="text-muted-foreground text-xs">
-          {t("languageDescription")}
-        </Text>
+        <Text class="text-muted-foreground text-xs">{t("languageDescription")}</Text>
       </View>
 
       <SelectField
@@ -139,14 +117,12 @@ export function SettingsSpaceView(props: {
   );
 
   const renderTaskApprovalCard = () => (
-    <View class="rounded-2xl border border-border bg-card p-4 gap-3.5">
+    <View class="rounded-2xl border border-border bg-card p-4 gap-3">
       <View class="border-b border-border pb-2.5 gap-1">
         <Text class="text-foreground text-sm font-semibold" role="header">
           {t("taskApprovalMode")}
         </Text>
-        <Text class="text-muted-foreground text-xs">
-          {t("taskApprovalModeDescription")}
-        </Text>
+        <Text class="text-muted-foreground text-xs">{t("taskApprovalModeDescription")}</Text>
       </View>
       <View class="gap-2">
         <Each of={approvalOptions} key={(option) => option.id}>
@@ -156,10 +132,13 @@ export function SettingsSpaceView(props: {
               <Button
                 testID={`task-approval-${option().id}`}
                 selected={selected()}
+                accessibilityLabel={`${t(option().title)} · ${t(option().description)}`}
                 onPress={() => props.store.setTaskApprovalMode(option().id)}
-                class={selected()
-                  ? "min-h-16 rounded-xl border border-primary bg-primary/10 p-3 gap-1 active:opacity-75 focus:border-ring"
-                  : "min-h-16 rounded-xl border border-border bg-muted p-3 gap-1 active:opacity-75 focus:border-ring"}
+                class={
+                  selected()
+                    ? "min-h-16 rounded-xl border border-ring bg-accent p-3 gap-1 transition-colors duration-150 motion-reduce:transition-none active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
+                    : "min-h-16 rounded-xl border border-border bg-muted p-3 gap-1 hover:bg-accent/60 transition-colors duration-150 motion-reduce:transition-none active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
+                }
               >
                 <Text class="text-foreground text-sm font-semibold">{t(option().title)}</Text>
                 <Text class="text-muted-foreground text-xs">{t(option().description)}</Text>
@@ -172,14 +151,12 @@ export function SettingsSpaceView(props: {
   );
 
   const renderMemoryCard = () => (
-    <View testID="settings-memory-card" class="rounded-2xl border border-border bg-card p-4 gap-3.5">
+    <View testID="settings-memory-card" class="rounded-2xl border border-border bg-card p-4 gap-3">
       <View class="border-b border-border pb-2.5 gap-1">
         <Text class="text-foreground text-sm font-semibold" role="header">
           {t("memorySettings")}
         </Text>
-        <Text class="text-muted-foreground text-xs">
-          {t("memorySettingsDescription")}
-        </Text>
+        <Text class="text-muted-foreground text-xs">{t("memorySettingsDescription")}</Text>
       </View>
 
       <SwitchRow
@@ -190,21 +167,17 @@ export function SettingsSpaceView(props: {
         onChange={(checked) => props.store.setMemoryDreamEnabled(checked)}
       />
 
-      <Text class="text-muted-foreground text-xs">
-        {t("memoryDreamToggleHint")}
-      </Text>
+      <Text class="text-muted-foreground text-xs">{t("memoryDreamToggleHint")}</Text>
     </View>
   );
 
   const renderWakeAutoTurnCard = () => (
-    <View testID="settings-wake-turn-card" class="rounded-2xl border border-border bg-card p-4 gap-3.5">
+    <View testID="settings-wake-turn-card" class="rounded-2xl border border-border bg-card p-4 gap-3">
       <View class="border-b border-border pb-2.5 gap-1">
         <Text class="text-foreground text-sm font-semibold" role="header">
           {t("voiceWakeAutoTurnSection")}
         </Text>
-        <Text class="text-muted-foreground text-xs">
-          {t("voiceWakeAutoTurnDesc")}
-        </Text>
+        <Text class="text-muted-foreground text-xs">{t("voiceWakeAutoTurnDesc")}</Text>
       </View>
 
       <SwitchRow
@@ -215,20 +188,33 @@ export function SettingsSpaceView(props: {
         onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
       />
 
-      <Text class="text-muted-foreground text-xs">
-        {t("voiceWakeAutoTurnHint")}
-      </Text>
+      <Text class="text-muted-foreground text-xs">{t("voiceWakeAutoTurnHint")}</Text>
     </View>
   );
 
   const permissionRows: Array<{
     kind: HostSystemPermissionKind;
     title: "systemPermissionCalendar" | "systemPermissionNotification" | "systemPermissionCamera";
-    description: "systemPermissionCalendarDesc" | "systemPermissionNotificationDesc" | "systemPermissionCameraDesc";
+    description:
+      | "systemPermissionCalendarDesc"
+      | "systemPermissionNotificationDesc"
+      | "systemPermissionCameraDesc";
   }> = [
-    { kind: "calendar", title: "systemPermissionCalendar", description: "systemPermissionCalendarDesc" },
-    { kind: "notification", title: "systemPermissionNotification", description: "systemPermissionNotificationDesc" },
-    { kind: "camera", title: "systemPermissionCamera", description: "systemPermissionCameraDesc" },
+    {
+      kind: "calendar",
+      title: "systemPermissionCalendar",
+      description: "systemPermissionCalendarDesc",
+    },
+    {
+      kind: "notification",
+      title: "systemPermissionNotification",
+      description: "systemPermissionNotificationDesc",
+    },
+    {
+      kind: "camera",
+      title: "systemPermissionCamera",
+      description: "systemPermissionCameraDesc",
+    },
   ];
 
   const permissionDotClass = (state: HostSystemPermissionState) => {
@@ -258,16 +244,17 @@ export function SettingsSpaceView(props: {
   };
 
   const renderSystemPermissionsCard = () => (
-    <View testID="settings-system-permissions" class="rounded-2xl border border-border bg-card p-4 gap-3.5">
+    <View
+      testID="settings-system-permissions"
+      class="rounded-2xl border border-border bg-card p-4 gap-3"
+    >
       <View class="border-b border-border pb-2.5 gap-1">
         <Text class="text-foreground text-sm font-semibold" role="header">
           {t("systemPermissions")}
         </Text>
-        <Text class="text-muted-foreground text-xs">
-          {t("systemPermissionsDescription")}
-        </Text>
+        <Text class="text-muted-foreground text-xs">{t("systemPermissionsDescription")}</Text>
       </View>
-      <View class="gap-2.5">
+      <View class="gap-2">
         <Each of={permissionRows} key={(row) => row.kind}>
           {(row) => {
             const state = () => props.store.systemPermissions()[row().kind];
@@ -287,16 +274,18 @@ export function SettingsSpaceView(props: {
                       · {permissionStatusLabel(state())}
                     </Text>
                   </View>
-                  <Text class="text-muted-foreground text-xs">
-                    {t(row().description)}
-                  </Text>
+                  <Text class="text-muted-foreground text-xs">{t(row().description)}</Text>
                 </View>
                 <If when={canTrigger()}>
                   <ActionButton
                     testID={`system-permission-action-${row().kind}`}
                     compact
-                    kind={state() === "denied" ? undefined : "primary"}
-                    label={t(state() === "denied" ? "systemPermissionSettingsBtn" : "systemPermissionGrantBtn")}
+                    kind="quiet"
+                    label={t(
+                      state() === "denied"
+                        ? "systemPermissionSettingsBtn"
+                        : "systemPermissionGrantBtn",
+                    )}
                     onPress={() => {
                       void props.store.requestSystemPermission(row().kind);
                     }}
@@ -310,40 +299,23 @@ export function SettingsSpaceView(props: {
     </View>
   );
 
-  const wide = () => windowSize().width >= 600;
-
   return (
-    <If
-      when={wide()}
-      else={
-        <Scroll class="flex-1" contentClass="gap-3.5 pb-6">
-          <AppUpdateCard store={props.store} />
+    <View class="flex-1 flex-row gap-3 min-h-0">
+      <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+        <Scroll class="flex-1" contentClass="gap-3 pb-6">
           {renderAppearanceCard()}
           {renderSystemPermissionsCard()}
           {renderWakeAutoTurnCard()}
+        </Scroll>
+      </View>
+      <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+        <Scroll class="flex-1" contentClass="gap-3 pb-6">
+          <AppUpdateCard store={props.store} />
           {renderLanguageCard()}
           {renderTaskApprovalCard()}
           {renderMemoryCard()}
         </Scroll>
-      }
-    >
-      <View class="flex-1 flex-row gap-3 min-h-0">
-        <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-          <Scroll class="flex-1" contentClass="gap-3 pb-6">
-            {renderAppearanceCard()}
-            {renderSystemPermissionsCard()}
-            {renderWakeAutoTurnCard()}
-          </Scroll>
-        </View>
-        <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-          <Scroll class="flex-1" contentClass="gap-3 pb-6">
-            <AppUpdateCard store={props.store} />
-            {renderLanguageCard()}
-            {renderTaskApprovalCard()}
-            {renderMemoryCard()}
-          </Scroll>
-        </View>
       </View>
-    </If>
+    </View>
   );
 }

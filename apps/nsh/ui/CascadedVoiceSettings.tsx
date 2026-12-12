@@ -1,7 +1,7 @@
 import { t, translateMessage } from "../i18n";
 import { nativeErrorReason, uiMessage } from "../runtime/messages";
 import { Clipboard, signal, Text, View } from "nsh";
-import { Button, Input, Switch } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import type {
   CascadedModelId,
   CascadedPausePreset,
@@ -10,7 +10,7 @@ import type {
 import type { createAppStore } from "../store";
 import { CascadedModelCard } from "./CascadedModelCard";
 import { CascadedTtsSlot } from "./CascadedTtsSlot";
-import { ActionButton, SelectField } from "./Controls";
+import { ActionButton, SelectField, ToggleSwitch } from "./Controls";
 
 const PAUSE_PRESETS: ReadonlyArray<{
   id: CascadedPausePreset;
@@ -50,13 +50,13 @@ export function CascadedVoiceSettings(props: {
     }
   };
 
-  const patchConfig = (patch: Partial<CascadedVoiceConfig>, toastKey?: string): boolean => {
+  const patchConfig = async (patch: Partial<CascadedVoiceConfig>, toastKey?: string): Promise<boolean> => {
     try {
-      props.store.updateCascadedConfig(patch);
+      await props.store.updateCascadedConfig(patch);
       if (toastKey) props.store.notify(toastKey);
       return true;
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
+      const reason = nativeErrorReason(error) || String(error);
       props.store.notify(uiMessage("cascadedSettingsInvalidToast", { reason }));
       return false;
     }
@@ -112,7 +112,7 @@ export function CascadedVoiceSettings(props: {
     return t("cascadedLlmActivePrefix", { model: `${activeSel.providerId} / ${activeSel.modelId}` });
   };
 
-  const saveCloudAsr = () => {
+  const saveCloudAsr = async () => {
     asrError.set("");
     const key = cloudAsrKeyDraft().trim();
     if (!key && !cfg().hasCloudAsrApiKey) {
@@ -120,7 +120,7 @@ export function CascadedVoiceSettings(props: {
       return;
     }
     try {
-      props.store.updateCascadedConfig({
+      await props.store.updateCascadedConfig({
         asrMode: "cloud",
         cloudAsrBaseUrl: cloudAsrUrlDraft().trim(),
         cloudAsrModel: cloudAsrModelDraft().trim(),
@@ -130,7 +130,7 @@ export function CascadedVoiceSettings(props: {
       showCloudAsrKey.set(false);
       props.store.notify("@looi:cascadedAsrSavedToast");
     } catch (error) {
-      asrError.set(error instanceof Error ? error.message : String(error));
+      asrError.set(nativeErrorReason(error) || String(error));
     }
   };
 
@@ -178,7 +178,8 @@ export function CascadedVoiceSettings(props: {
           <Button
             testID="cascaded-asr-local"
             selected={cfg().asrMode === "local"}
-            onPress={() => patchConfig({ asrMode: "local" })}
+            hitSlop={{ top: 4, bottom: 4 }}
+            onPress={() => void patchConfig({ asrMode: "local" })}
             class={segmentBtnClass(cfg().asrMode === "local")}
           >
             <Text class={cfg().asrMode === "local" ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
@@ -188,7 +189,8 @@ export function CascadedVoiceSettings(props: {
           <Button
             testID="cascaded-asr-cloud"
             selected={cfg().asrMode === "cloud"}
-            onPress={() => patchConfig({ asrMode: "cloud" })}
+            hitSlop={{ top: 4, bottom: 4 }}
+            onPress={() => void patchConfig({ asrMode: "cloud" })}
             class={segmentBtnClass(cfg().asrMode === "cloud")}
           >
             <Text class={cfg().asrMode === "cloud" ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
@@ -202,7 +204,8 @@ export function CascadedVoiceSettings(props: {
             <Text class="text-muted-foreground text-xs flex-1 min-w-0">{t("cascadedAsrNeedModelOrCloudPrompt")}</Text>
             <Button
               testID="cascaded-switch-cloud-asr"
-              onPress={() => patchConfig({ asrMode: "cloud" })}
+              hitSlop={{ top: 6, bottom: 6 }}
+              onPress={() => void patchConfig({ asrMode: "cloud" })}
               class="min-h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center active:bg-muted shrink-0"
             >
               <Text class="text-foreground text-xs font-medium">{t("cascadedAsrSwitchToCloud")}</Text>
@@ -220,24 +223,26 @@ export function CascadedVoiceSettings(props: {
                 <Text class="text-muted-foreground text-xs">{t("cascadedAsrCloudUrlLabel")}</Text>
                 <Input
                   testID="cascaded-cloud-asr-url"
+                  accessibilityLabel={t("cascadedAsrCloudUrlLabel")}
                   value={cloudAsrUrlDraft()}
                   onChange={(e) => { cloudAsrUrlDraft.set(e.value); asrError.set(""); }}
                   placeholder="https://api.openai.com/v1"
                   autoCorrect={false}
                   autoCapitalize="none"
-                  class="h-10 rounded-xl border border-input bg-card px-3 text-foreground text-xs font-mono focus:border-ring"
+                  class="min-h-11 rounded-xl border border-input bg-card px-3 text-foreground text-xs font-mono focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </View>
               <View class="w-32 gap-1">
                 <Text class="text-muted-foreground text-xs">{t("cascadedAsrCloudModelLabel")}</Text>
                 <Input
                   testID="cascaded-cloud-asr-model"
+                  accessibilityLabel={t("cascadedAsrCloudModelLabel")}
                   value={cloudAsrModelDraft()}
                   onChange={(e) => { cloudAsrModelDraft.set(e.value); asrError.set(""); }}
                   placeholder="whisper-1"
                   autoCorrect={false}
                   autoCapitalize="none"
-                  class="h-10 rounded-xl border border-input bg-card px-3 text-foreground text-xs font-mono focus:border-ring"
+                  class="min-h-11 rounded-xl border border-input bg-card px-3 text-foreground text-xs font-mono focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </View>
             </View>
@@ -245,24 +250,25 @@ export function CascadedVoiceSettings(props: {
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-muted-foreground text-xs">{t("cascadedAsrCloudKeyLabel")}</Text>
                 <View class="flex-row items-center gap-1.5">
-                  <Button onPress={() => void readClipboard().then((v) => { if (v) cloudAsrKeyDraft.set(v); })} class="min-h-8 px-2 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
+                  <Button hitSlop={{ top: 6, bottom: 6 }} onPress={() => void readClipboard().then((v) => { if (v) cloudAsrKeyDraft.set(v); })} class="min-h-8 px-2 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
                     <Text class="text-foreground text-xs">{t("voicePasteKey")}</Text>
                   </Button>
-                  <Button onPress={() => showCloudAsrKey.set(!showCloudAsrKey())} class="min-h-8 px-2 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
+                  <Button hitSlop={{ top: 6, bottom: 6 }} onPress={() => showCloudAsrKey.set(!showCloudAsrKey())} class="min-h-8 px-2 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
                     <Text class="text-muted-foreground text-xs">{showCloudAsrKey() ? t("voiceHideKey") : t("voiceShowKey")}</Text>
                   </Button>
                 </View>
               </View>
               <Input
                 testID="cascaded-cloud-asr-key"
+                accessibilityLabel={t("cascadedAsrCloudKeyLabel")}
                 value={cloudAsrKeyDraft()}
                 onChange={(e) => { cloudAsrKeyDraft.set(e.value); asrError.set(""); }}
                 masked={!showCloudAsrKey()}
                 placeholder={cfg().cloudAsrKeyHint || "sk-..."}
                 autoCorrect={false}
                 autoCapitalize="none"
-                onSubmit={saveCloudAsr}
-                class="h-10 rounded-xl border border-input bg-card px-3 text-foreground text-xs font-mono focus:border-ring"
+                onSubmit={() => void saveCloudAsr()}
+                class="min-h-11 rounded-xl border border-input bg-card px-3 text-foreground text-xs font-mono focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
               />
             </View>
             <If when={Boolean(asrError())}>
@@ -275,7 +281,7 @@ export function CascadedVoiceSettings(props: {
                   testID="cascaded-cloud-asr-clear"
                   kind="danger"
                   compact={true}
-                  onPress={() => patchConfig({ cloudAsrApiKey: "" })}
+                  onPress={() => void patchConfig({ cloudAsrApiKey: "" })}
                 />
               </If>
               <ActionButton
@@ -283,7 +289,7 @@ export function CascadedVoiceSettings(props: {
                 testID="cascaded-cloud-asr-save"
                 kind="primary"
                 compact={true}
-                onPress={saveCloudAsr}
+                onPress={() => void saveCloudAsr()}
               />
             </View>
           </View>
@@ -297,9 +303,10 @@ export function CascadedVoiceSettings(props: {
           <Button
             testID="cascaded-llm-follow-app"
             selected={!isLlmCustomSelected()}
+            hitSlop={{ top: 4, bottom: 4 }}
             onPress={() => {
               llmCustomExpanded.set(false);
-              if (cfg().llmOverride !== null) patchConfig({ llmOverride: null });
+              if (cfg().llmOverride !== null) void patchConfig({ llmOverride: null });
             }}
             class={segmentBtnClass(!isLlmCustomSelected())}
           >
@@ -310,16 +317,17 @@ export function CascadedVoiceSettings(props: {
           <Button
             testID="cascaded-llm-custom"
             selected={isLlmCustomSelected()}
+            hitSlop={{ top: 4, bottom: 4 }}
             onPress={() => {
               llmCustomExpanded.set(true);
               if (cfg().llmOverride) return;
               const first = llmModelChoices()[0];
               if (first) {
                 const idx = first.value.indexOf(":::");
-                if (idx > 0) patchConfig({ llmOverride: { providerId: first.value.slice(0, idx), modelId: first.value.slice(idx + 3) } });
+                if (idx > 0) void patchConfig({ llmOverride: { providerId: first.value.slice(0, idx), modelId: first.value.slice(idx + 3) } });
               } else {
                 const activeSel = props.store.llm().active;
-                if (activeSel) patchConfig({ llmOverride: { providerId: activeSel.providerId, modelId: activeSel.modelId } });
+                if (activeSel) void patchConfig({ llmOverride: { providerId: activeSel.providerId, modelId: activeSel.modelId } });
               }
             }}
             class={segmentBtnClass(isLlmCustomSelected())}
@@ -370,7 +378,8 @@ export function CascadedVoiceSettings(props: {
               <Button
                 testID={`cascaded-pause-${preset.id}`}
                 selected={cfg().pausePreset === preset.id}
-                onPress={() => patchConfig({ pausePreset: preset.id })}
+                hitSlop={{ top: 4, bottom: 4 }}
+                onPress={() => void patchConfig({ pausePreset: preset.id })}
                 class={segmentBtnClass(cfg().pausePreset === preset.id)}
               >
                 <Text class={cfg().pausePreset === preset.id ? "text-foreground text-xs font-bold tabular-nums" : "text-muted-foreground text-xs font-medium tabular-nums"}>
@@ -384,15 +393,11 @@ export function CascadedVoiceSettings(props: {
         <View class="pt-2 border-t border-border gap-1">
           <View class="min-h-9 flex-row items-center justify-between gap-3">
             <Text class="text-foreground text-xs font-semibold flex-1">{t("cascadedStreamingSubtitleToggle")}</Text>
-            <Switch
+            <ToggleSwitch
               testID="cascaded-streaming-subtitle-toggle"
               accessibilityLabel={t("cascadedStreamingSubtitleToggle")}
               checked={cfg().streamingSubtitleEnabled}
-              hitSlop={10}
-              onChange={(ev) => patchConfig({ streamingSubtitleEnabled: ev.checked })}
-              class="flex-row items-center justify-center"
-              trackClass="w-11 h-6 rounded-full bg-border border border-border p-0.5 justify-center checked:bg-verified checked:border-verified"
-              thumbClass="w-5 h-5 rounded-full bg-card checked:translate-x-5"
+              onChange={(checked) => void patchConfig({ streamingSubtitleEnabled: checked })}
             />
           </View>
           <Text class="text-muted-foreground text-xs">{t("cascadedStreamingSubtitleHint")}</Text>

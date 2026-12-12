@@ -4,15 +4,15 @@ import { Button, Input } from "nsh/base";
 import type { createAppStore } from "../store";
 import { ActionIcon } from "./HomeIcons";
 import { MijiaBrandIcon } from "./brand-icons";
-import { LoadingIndicator, SelectField } from "./Controls";
+import { ActionButton, LoadingIndicator, SelectField } from "./Controls";
 
-const REGION_OPTIONS: Array<{ value: string; title: string }> = [
-  { value: "cn", title: "中国大陆" },
-  { value: "us", title: "United States" },
-  { value: "de", title: "Europe (Germany)" },
-  { value: "sg", title: "Singapore" },
-  { value: "ru", title: "Russia" },
-  { value: "i2", title: "India" },
+const regionOptions = (): Array<{ value: string; title: string }> => [
+  { value: "cn", title: t("mainlandChina") },
+  { value: "us", title: t("unitedStates") },
+  { value: "de", title: t("europe") },
+  { value: "sg", title: t("singapore") },
+  { value: "ru", title: t("russia") },
+  { value: "i2", title: t("india") },
 ];
 
 export function XiaomiVideoLoginFlow(props: {
@@ -84,13 +84,13 @@ export function XiaomiVideoLoginFlow(props: {
         <Button
           testID="video-login-back"
           onPress={() => props.store.cancelXiaomiVideoLogin()}
-          class="flex-row items-center gap-1.5 min-h-10 px-3 rounded-xl border border-border bg-muted active:opacity-75"
+          class="flex-row items-center gap-1.5 min-h-11 px-3 rounded-xl border border-border bg-muted active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ActionIcon name="back" size={14} tone="foreground" />
           <Text class="text-foreground text-xs font-semibold">{t("back")}</Text>
         </Button>
 
-        <Text class="text-foreground text-sm font-semibold">连接米家视频</Text>
+        <Text class="text-foreground text-sm font-semibold" role="header">{t("videoLoginTitle")}</Text>
 
         <View class="w-16" />
       </View>
@@ -105,26 +105,30 @@ export function XiaomiVideoLoginFlow(props: {
 
               <View class="gap-1.5">
                 <If when={step() === "credentials"}>
-                  <Text class="text-foreground text-base font-bold">登录米家账号</Text>
+                  <Text class="text-foreground text-base font-bold">{t("videoLoginAccountTitle")}</Text>
                   <Text class="text-muted-foreground text-xs leading-relaxed">
-                    使用摄像头所属的米家账号登录用于连接摄像头实时画面。
+                    {t("videoLoginAccountDesc")}
                   </Text>
                 </If>
                 <If when={step() === "captcha"}>
-                  <Text class="text-foreground text-base font-bold">输入图形验证码</Text>
+                  <Text class="text-foreground text-base font-bold">{t("videoLoginCaptchaTitle")}</Text>
                   <Text class="text-muted-foreground text-xs leading-relaxed">
-                    按图片输入验证码。
+                    {t("videoLoginCaptchaDesc")}
                   </Text>
                 </If>
                 <If when={step() === "two_factor"}>
-                  <Text class="text-foreground text-base font-bold">验证你的账号</Text>
+                  <Text class="text-foreground text-base font-bold">{t("videoLoginTwoFactorTitle")}</Text>
                   <Text class="text-muted-foreground text-xs leading-relaxed">
-                    {loginState().destination ? `验证码已发送至 ${loginState().destination}。` : "验证码已发送，请查看绑定的手机或邮箱。"}
+                    {loginState().destination
+                      ? t("videoLoginTwoFactorSentTo", { destination: loginState().destination })
+                      : t("videoLoginTwoFactorSentDefault")}
                   </Text>
                 </If>
                 <If when={step() === "continuing"}>
-                  <Text class="text-foreground text-base font-bold">完成账号连接</Text>
-                  <Text class="text-muted-foreground text-xs leading-relaxed">正在读取米家摄像头。</Text>
+                  <Text class="text-foreground text-base font-bold">{t("videoLoginContinuingTitle")}</Text>
+                  <Text class="text-muted-foreground text-xs leading-relaxed">
+                    {t("videoLoginContinuingDesc")}
+                  </Text>
                 </If>
               </View>
             </View>
@@ -132,12 +136,12 @@ export function XiaomiVideoLoginFlow(props: {
             {/* Region selector for Step 1 */}
             <If when={step() === "credentials"}>
               <View class="flex-row items-center justify-between border-t border-border pt-3 gap-2">
-                <Text class="text-foreground text-xs font-medium">地区</Text>
+                <Text class="text-foreground text-xs font-medium">{t("videoLoginRegion")}</Text>
                 <View class="w-36">
                   <SelectField
                     compact={true}
-                    accessibilityLabel="地区"
-                    items={REGION_OPTIONS}
+                    accessibilityLabel={t("videoLoginRegion")}
+                    items={regionOptions()}
                     value={regionValue()}
                     onChange={(val) => regionValue.set(val)}
                   />
@@ -151,37 +155,39 @@ export function XiaomiVideoLoginFlow(props: {
             {/* Step 1: Account & Password */}
             <If when={step() === "credentials"}>
               <View class="gap-1.5">
-                <Text class="text-muted-foreground text-xs font-medium">米家账号</Text>
+                <Text class="text-muted-foreground text-xs font-medium">{t("videoLoginAccountLabel")}</Text>
                 <Input
                   testID="video-login-account-input"
+                  accessibilityLabel={t("videoLoginAccountLabel")}
                   value={accountInput()}
                   onChange={(e) => accountInput.set(e.value)}
-                  placeholder="手机号 / 邮箱 / 小米 ID"
+                  placeholder={t("videoLoginAccountPlaceholder")}
                   autoCapitalize="none"
                   autoCorrect={false}
-                  class="h-10 rounded-xl border border-border bg-background px-3.5 text-foreground text-xs focus:border-ring"
+                  class="min-h-11 rounded-xl border border-border bg-background px-3.5 text-foreground text-xs focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </View>
 
               <View class="gap-1.5">
-                <Text class="text-muted-foreground text-xs font-medium">密码</Text>
+                <Text class="text-muted-foreground text-xs font-medium">{t("videoLoginPasswordLabel")}</Text>
                 <View class="relative w-full">
                   <Input
                     testID="video-login-password-input"
+                    accessibilityLabel={t("videoLoginPasswordLabel")}
                     value={passwordInput()}
                     onChange={(e) => passwordInput.set(e.value)}
                     masked={!showPassword()}
-                    placeholder="请输入密码"
+                    placeholder={t("videoLoginPasswordPlaceholder")}
                     autoCapitalize="none"
                     autoCorrect={false}
-                    class="h-10 w-full rounded-xl border border-border bg-background pl-3.5 pr-11 text-foreground text-xs focus:border-ring"
+                    class="min-h-11 w-full rounded-xl border border-border bg-background pl-3.5 pr-11 text-foreground text-xs focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
                   />
                   <Button
                     testID="video-login-toggle-password"
-                    accessibilityLabel="显示密码"
+                    accessibilityLabel={t("videoLoginTogglePassword")}
                     onPress={() => showPassword.update((v) => !v)}
                     hitSlop={8}
-                    class="absolute right-1.5 top-1.5 h-7 w-7 items-center justify-center rounded-lg active:opacity-75"
+                    class="absolute right-1.5 top-2 h-7 w-7 items-center justify-center rounded-lg active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <ActionIcon
                       name={showPassword() ? "eye_off" : "eye"}
@@ -192,14 +198,14 @@ export function XiaomiVideoLoginFlow(props: {
                 </View>
               </View>
 
-              <Button
+              <ActionButton
                 testID="video-login-submit-credentials"
+                kind="primary"
+                compact={true}
                 disabled={loginState().busy}
                 onPress={() => handleCredentialsSubmit()}
-                class="min-h-10 w-full rounded-xl bg-primary items-center justify-center active:opacity-80 mt-1"
-              >
-                <Text class="text-primary-foreground text-xs font-semibold">{loginState().busy ? "正在登录…" : "登录"}</Text>
-              </Button>
+                label={loginState().busy ? t("videoLoginSigningIn") : t("videoLoginSignIn")}
+              />
             </If>
 
             {/* Step 2: Graphic Captcha */}
@@ -211,57 +217,59 @@ export function XiaomiVideoLoginFlow(props: {
               </View>
 
               <View class="gap-1.5">
-                <Text class="text-muted-foreground text-xs font-medium">验证码</Text>
+                <Text class="text-muted-foreground text-xs font-medium">{t("videoLoginCaptchaLabel")}</Text>
                 <View class="flex-row items-center gap-2">
                   <Input
                     testID="video-login-captcha-input"
+                    accessibilityLabel={t("videoLoginCaptchaLabel")}
                     value={captchaInput()}
                     onChange={(e) => captchaInput.set(e.value)}
-                    placeholder="输入图片中的字符"
+                    placeholder={t("videoLoginCaptchaPlaceholder")}
                     autoCapitalize="characters"
                     autoCorrect={false}
-                    class="flex-1 h-10 rounded-xl border border-border bg-background px-3 text-foreground text-xs focus:border-ring"
+                    class="flex-1 min-h-11 rounded-xl border border-border bg-background px-3 text-foreground text-xs focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
                   />
                   <Image
                     testID="video-login-captcha-image"
                     src={loginState().captchaImage}
-                    class="h-10 w-28 rounded-xl"
+                    class="h-11 w-28 rounded-xl"
                   />
                   <Button
                     testID="video-login-refresh-captcha"
-                disabled={loginState().busy}
-                    accessibilityLabel="换一张验证码"
+                    disabled={loginState().busy}
+                    accessibilityLabel={t("videoLoginRefreshCaptchaA11y")}
                     onPress={() => props.store.refreshVideoCaptcha()}
-                    class="h-10 px-2.5 rounded-xl border border-border bg-muted flex-row items-center gap-1 active:opacity-75"
+                    class="min-h-11 px-2.5 rounded-xl border border-border bg-muted flex-row items-center gap-1 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <ActionIcon name="refresh" size={13} tone="muted" />
-                    <Text class="text-foreground text-xs font-medium">换一张</Text>
+                    <Text class="text-foreground text-xs font-medium">{t("videoLoginRefreshCaptcha")}</Text>
                   </Button>
                 </View>
               </View>
 
-              <Button
+              <ActionButton
                 testID="video-login-submit-captcha"
+                kind="primary"
+                compact={true}
                 disabled={loginState().busy}
                 onPress={() => handleCaptchaSubmit()}
-                class="min-h-10 w-full rounded-xl bg-primary items-center justify-center active:opacity-80 mt-1"
-              >
-                <Text class="text-primary-foreground text-xs font-semibold">{loginState().busy ? "正在验证…" : "继续"}</Text>
-              </Button>
+                label={loginState().busy ? t("videoLoginVerifying") : t("videoLoginContinue")}
+              />
             </If>
 
             {/* Step 3: Two Factor (SMS / Email) */}
             <If when={step() === "two_factor"}>
               <View class="gap-1.5">
-                <Text class="text-muted-foreground text-xs font-medium">验证码</Text>
+                <Text class="text-muted-foreground text-xs font-medium">{t("videoLoginCaptchaLabel")}</Text>
                 <Input
                   testID="video-login-2fa-input"
+                  accessibilityLabel={t("videoLoginCaptchaLabel")}
                   value={twoFactorInput()}
                   onChange={(e) => twoFactorInput.set(e.value)}
-                  placeholder="输入验证码"
+                  placeholder={t("videoLoginCodePlaceholder")}
                   autoCapitalize="none"
                   autoCorrect={false}
-                  class="h-10 rounded-xl border border-border bg-background px-3.5 text-foreground text-xs focus:border-ring"
+                  class="min-h-11 rounded-xl border border-border bg-background px-3.5 text-foreground text-xs focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </View>
 
@@ -271,43 +279,44 @@ export function XiaomiVideoLoginFlow(props: {
                   else={
                     <Button
                       testID="video-login-resend-sms"
-                disabled={loginState().busy}
+                      hitSlop={{ top: 4, bottom: 4 }}
+                      disabled={loginState().busy}
                       onPress={() => props.store.sendVideoSms()}
-                      class="py-1 active:opacity-75"
+                      class="min-h-9 px-1 justify-center active:opacity-75 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      <Text class="text-verified text-xs font-semibold">重新发送</Text>
+                      <Text class="text-verified text-xs font-semibold">{t("videoLoginResend")}</Text>
                     </Button>
                   }
                 >
                   <Text class="text-muted-foreground text-xs">
-                    重新发送 ({loginState().smsCountdown} 秒)
+                    {t("videoLoginResendCountdown", { seconds: loginState().smsCountdown })}
                   </Text>
                 </If>
               </View>
 
-              <Button
+              <ActionButton
                 testID="video-login-submit-2fa"
+                kind="primary"
+                compact={true}
                 disabled={loginState().busy}
                 onPress={() => handleTwoFactorSubmit()}
-                class="min-h-10 w-full rounded-xl bg-primary items-center justify-center active:opacity-80 mt-1"
-              >
-                <Text class="text-primary-foreground text-xs font-semibold">{loginState().busy ? "正在验证…" : "继续"}</Text>
-              </Button>
+                label={loginState().busy ? t("videoLoginVerifying") : t("videoLoginContinue")}
+              />
             </If>
             <If when={loginState().busy}>
-              <LoadingIndicator label="正在连接小米账号" />
+              <LoadingIndicator label={t("videoLoginConnecting")} />
             </If>
             <If when={Boolean(loginState().error)}>
               <Text testID="video-login-error" class="text-destructive text-xs font-medium">{loginState().error}</Text>
               <If when={loginState().canResume}>
-              <Button
-                testID="video-login-retry"
-                disabled={loginState().busy}
-                onPress={() => props.store.resumeVideoLogin()}
-                class="min-h-10 px-3 rounded-xl border border-border bg-muted items-center justify-center active:opacity-75"
-              >
-                <Text class="text-foreground text-xs font-semibold">重试当前步骤</Text>
-              </Button>
+                <ActionButton
+                  testID="video-login-retry"
+                  kind="quiet"
+                  compact={true}
+                  disabled={loginState().busy}
+                  onPress={() => props.store.resumeVideoLogin()}
+                  label={t("videoLoginRetryStep")}
+                />
               </If>
             </If>
           </View>

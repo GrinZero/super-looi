@@ -20,7 +20,6 @@ use tokio_tungstenite::tungstenite::{
 
 struct HttpResponseState {
     response: reqwest::Response,
-    bytes: usize,
 }
 
 struct HttpRequestSlot {
@@ -30,7 +29,6 @@ struct HttpRequestSlot {
 
 const MAX_INFLIGHT_HTTP: usize = 64;
 const MAX_INFLIGHT_WS: usize = 32;
-const MAX_HTTP_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_WS_OUTBOUND_QUEUE: usize = 256;
 
 struct WsSlot {
@@ -209,10 +207,8 @@ fn install_http(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String, Htt
                                         .map(|s| (k.as_str().to_owned(), s.to_owned()))
                                 })
                                 .collect();
-                            *response_slot.lock().await = Some(HttpResponseState {
-                                response: received,
-                                bytes: 0,
-                            });
+                            *response_slot.lock().await =
+                                Some(HttpResponseState { response: received });
                             Ok(json!({
                                 "status": status,
                                 "statusText": status_text,
@@ -261,11 +257,6 @@ fn install_http(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String, Htt
                                 next = state.response.chunk() => next.map_err(|e| e.to_string())?,
                             };
                             if let Some(bytes) = chunk {
-                                state.bytes += bytes.len();
-                                if state.bytes > MAX_HTTP_BODY_BYTES {
-                                    requests.lock().unwrap().remove(&id);
-                                    return Err("HTTP response body limit exceeded".into());
-                                }
                                 let encoded =
                                     base64::engine::general_purpose::STANDARD.encode(&bytes);
                                 Ok(json!({ "base64": encoded }))

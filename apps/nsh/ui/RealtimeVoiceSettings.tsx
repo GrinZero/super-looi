@@ -77,11 +77,11 @@ export function RealtimeVoiceSettings(props: {
     return t("voiceSaveKeyBtn");
   };
 
-  const saveVoiceKey = () => {
+  const saveVoiceKey = async () => {
     const trimmed = voiceKey().trim();
     if (!props.store.ready() || !trimmed) return;
     try {
-      props.store.configureVoice(trimmed);
+      await props.store.configureVoice(trimmed);
       voiceKey.set("");
       showPlainKey.set(false);
       keyError.set("");
@@ -89,7 +89,7 @@ export function RealtimeVoiceSettings(props: {
       editingKey.set(false);
       props.store.notify("@looi:voiceKeySavedToast");
     } catch (cause) {
-      keyError.set(cause instanceof Error ? cause.message : "@looi:couldNotSaveVoiceSettings");
+      keyError.set(nativeErrorReason(cause) || "@looi:couldNotSaveVoiceSettings");
     }
   };
 
@@ -118,19 +118,19 @@ export function RealtimeVoiceSettings(props: {
     voiceError.set("");
   };
 
-  const saveVoiceId = () => {
+  const saveVoiceId = async () => {
     if (!props.store.ready()) return;
     const candidate = voiceIdDraft().trim();
     if (!candidate) return;
     const nextId = candidate === providerDefaultVoiceId() ? "" : candidate;
     try {
       if (isPreviewing() && active()) props.store.stopVoice();
-      props.store.configureVoiceId(nextId);
+      await props.store.configureVoiceId(nextId);
       voiceError.set("");
       editingVoice.set(false);
       props.store.notify("@looi:voiceSpeakerSavedToast");
     } catch (cause) {
-      voiceError.set(cause instanceof Error ? cause.message : "@looi:couldNotSaveSpeakerId");
+      voiceError.set(nativeErrorReason(cause) || "@looi:couldNotSaveSpeakerId");
     }
   };
 
@@ -157,7 +157,7 @@ export function RealtimeVoiceSettings(props: {
   return (
     <View class="gap-2.5">
       {/* Active Provider Credential Status Bar */}
-      <View class="min-h-9 rounded-xl border border-border bg-muted px-3 py-1 flex-row items-center justify-between gap-2">
+      <View class="min-h-10 border-t border-border pt-2 flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <View class={props.store.voiceConfigured() ? "w-2 h-2 rounded-full bg-verified shrink-0" : "w-2 h-2 rounded-full bg-warning shrink-0"} />
           <Text class={props.store.voiceConfigured() ? "text-verified text-xs font-semibold shrink-0" : "text-muted-foreground text-xs font-medium shrink-0"}>
@@ -184,7 +184,7 @@ export function RealtimeVoiceSettings(props: {
               replacingKey.set(!props.store.voiceConfigured());
             }
           }}
-          class="min-h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center active:bg-muted"
+          class="min-h-9 px-2.5 rounded-lg border border-border bg-muted items-center justify-center hover:bg-accent active:opacity-80 transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Text class="text-foreground text-xs font-medium">
             {keyDrawerOpen() ? t("voiceCollapseAction") : props.store.voiceConfigured() ? t("voiceChangeKey") : t("voiceConfigureAction")}
@@ -192,9 +192,9 @@ export function RealtimeVoiceSettings(props: {
         </Button>
       </View>
 
-      {/* Modern Key Management Drawer */}
+      {/* Flattened Key Management Drawer */}
       <If when={keyDrawerOpen()}>
-        <View class="rounded-xl border border-border bg-background p-3 gap-2.5">
+        <View class="pt-1 pb-1 gap-2.5">
           <If
             when={keyInputOpen()}
             else={
@@ -216,15 +216,21 @@ export function RealtimeVoiceSettings(props: {
                     kind="danger"
                     compact={true}
                     onPress={() => {
-                      props.store.clearVoiceCredentials();
-                      if (props.store.voiceConfigured()) {
-                        replacingKey.set(false);
-                        editingKey.set(false);
-                      } else {
-                        replacingKey.set(true);
-                        editingKey.set(true);
-                      }
-                      props.store.notify("@looi:voiceKeyClearedToast");
+                      void (async () => {
+                        try {
+                          await props.store.clearVoiceCredentials();
+                          if (props.store.voiceConfigured()) {
+                            replacingKey.set(false);
+                            editingKey.set(false);
+                          } else {
+                            replacingKey.set(true);
+                            editingKey.set(true);
+                          }
+                          props.store.notify("@looi:voiceKeyClearedToast");
+                        } catch (cause) {
+                          keyError.set(nativeErrorReason(cause) || "@looi:couldNotSaveVoiceSettings");
+                        }
+                      })();
                     }}
                   />
                   <ActionButton
@@ -245,16 +251,17 @@ export function RealtimeVoiceSettings(props: {
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-muted-foreground text-xs font-medium">API Key</Text>
                 <View class="flex-row items-center gap-1.5">
-                  <Button testID="paste-voice-key-btn" hitSlop={6} onPress={() => void pasteKeyFromClipboard()} class="min-h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
+                  <Button testID="paste-voice-key-btn" hitSlop={6} onPress={() => void pasteKeyFromClipboard()} class="min-h-9 px-2.5 rounded-lg border border-border bg-muted items-center justify-center hover:bg-accent active:opacity-80 transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring">
                     <Text class="text-foreground text-xs font-medium">{t("voicePasteKey")}</Text>
                   </Button>
-                  <Button testID="toggle-voice-key-mask" hitSlop={6} onPress={() => showPlainKey.set(!showPlainKey())} class="min-h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
+                  <Button testID="toggle-voice-key-mask" hitSlop={6} onPress={() => showPlainKey.set(!showPlainKey())} class="min-h-9 px-2.5 rounded-lg border border-border bg-muted items-center justify-center hover:bg-accent active:opacity-80 transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring">
                     <Text class="text-muted-foreground text-xs font-medium">{showPlainKey() ? t("voiceHideKey") : t("voiceShowKey")}</Text>
                   </Button>
                 </View>
               </View>
               <Input
                 testID="voice-key"
+                accessibilityLabel="API Key"
                 value={voiceKey()}
                 onChange={(e) => { voiceKey.set(e.value); keyError.set(""); }}
                 masked={!showPlainKey()}
@@ -263,7 +270,7 @@ export function RealtimeVoiceSettings(props: {
                 autoCapitalize="none"
                 maxLength={8192}
                 onSubmit={saveVoiceKey}
-                class="h-10 rounded-xl border border-input bg-card px-3.5 text-foreground text-xs font-mono focus:border-ring"
+                class="min-h-11 rounded-xl border border-input bg-background px-3.5 text-foreground text-xs font-mono focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
               />
               <If when={keyError()}>
                 <Text role="alert" class="text-destructive text-xs">{translateMessage(keyError())}</Text>
@@ -353,16 +360,18 @@ export function RealtimeVoiceSettings(props: {
                   return;
                 }
                 const nextId = id === providerDefaultVoiceId() ? "" : id;
-                try {
-                  if (isPreviewing() && active()) props.store.stopVoice();
-                  props.store.configureVoiceId(nextId);
-                  voiceModeTab.set("preset");
-                  voiceIdDraft.set(id);
-                  voiceError.set("");
-                  editingVoice.set(false);
-                } catch (cause) {
-                  voiceError.set(cause instanceof Error ? cause.message : "@looi:couldNotSaveSpeakerId");
-                }
+                void (async () => {
+                  try {
+                    if (isPreviewing() && active()) props.store.stopVoice();
+                    await props.store.configureVoiceId(nextId);
+                    voiceModeTab.set("preset");
+                    voiceIdDraft.set(id);
+                    voiceError.set("");
+                    editingVoice.set(false);
+                  } catch (cause) {
+                    voiceError.set(nativeErrorReason(cause) || "@looi:couldNotSaveSpeakerId");
+                  }
+                })();
               }}
             />
           </View>
@@ -399,6 +408,7 @@ export function RealtimeVoiceSettings(props: {
               </View>
               <Input
                 testID="voice-id"
+                accessibilityLabel={t("speakerId")}
                 value={voiceIdDraft()}
                 onChange={(e) => { voiceModeTab.set("custom"); voiceIdDraft.set(e.value); voiceError.set(""); }}
                 placeholder={t("enterAClonedSpeakerIdEgS")}
@@ -406,7 +416,7 @@ export function RealtimeVoiceSettings(props: {
                 autoCapitalize="none"
                 maxLength={256}
                 onSubmit={saveVoiceId}
-                class="h-10 rounded-xl border border-input bg-card px-3.5 text-foreground text-xs font-mono focus:border-ring"
+                class="min-h-11 rounded-xl border border-input bg-card px-3.5 text-foreground text-xs font-mono focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
               />
             </View>
             <If when={voiceError()}>
@@ -419,16 +429,18 @@ export function RealtimeVoiceSettings(props: {
                   testID="restore-voice-id-btn"
                   compact={true}
                   onPress={() => {
-                    try {
-                      props.store.configureVoiceId("");
-                      voiceIdDraft.set("");
-                      voiceModeTab.set("preset");
-                      voiceError.set("");
-                      editingVoice.set(false);
-                      props.store.notify("@looi:voiceSpeakerSavedToast");
-                    } catch (cause) {
-                      voiceError.set(cause instanceof Error ? cause.message : "@looi:couldNotSaveSpeakerId");
-                    }
+                    void (async () => {
+                      try {
+                        await props.store.configureVoiceId("");
+                        voiceIdDraft.set("");
+                        voiceModeTab.set("preset");
+                        voiceError.set("");
+                        editingVoice.set(false);
+                        props.store.notify("@looi:voiceSpeakerSavedToast");
+                      } catch (cause) {
+                        voiceError.set(nativeErrorReason(cause) || "@looi:couldNotSaveSpeakerId");
+                      }
+                    })();
                   }}
                 />
               </If>
@@ -441,14 +453,14 @@ export function RealtimeVoiceSettings(props: {
               <ActionButton
                 label={t("voiceSaveSelection")}
                 testID="save-voice-id-btn"
-                kind="primary"
+                kind={editingKey() || replacingKey() || !props.store.voiceConfigured() ? "quiet" : "primary"}
                 compact={true}
                 disabled={
                   !props.store.ready() ||
                   !voiceIdDraft().trim() ||
                   voiceIdDraft().trim() === (props.store.voiceId() || providerDefaultVoiceId())
                 }
-                onPress={saveVoiceId}
+                onPress={() => void saveVoiceId()}
               />
             </View>
           </View>

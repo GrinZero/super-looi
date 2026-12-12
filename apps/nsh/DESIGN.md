@@ -21,7 +21,7 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 全部精确色阶、圆角与字阶值直接以 [`theme.json`](theme.json) 为唯一事实来源，本文档不再手抄十六进制色表。双舞台的视觉分工如下：
 
 - **前台桌宠舞台（`stage-*`、`eye-*`、`face-*`）**：浅色与深色均保持深炭/纯黑 OLED 底色，仅切换暖米发光眼眸（`eye-core` / `eye-halo`）与低饱和状态点缀（`stage-sage-*` / `stage-amber-*` / `stage-mist-*` / `stage-rose-*`）；72 表情扩展色见 [`super-looi-72-expressions-design.md`](../../docs/super-looi-72-expressions-design.md)。
-- **后台管理与通用控件（`background`、`sidebar`、`card`、`popover`、`muted`、`accent`、`border`、`primary`、`verified`、`warning`、`destructive`）**：Light 采用「暖石日光（Warm Stone）」，Dark 采用「中性锌灰（Neutral Zinc）」。
+- **后台管理与通用控件（`background`、`sidebar`、`card`、`popover`、`muted`、`accent`、`border`、`primary`、`verified`、`warning`、`destructive`）**：Light 采用「暖石日光（Warm Stone）」，Dark 采用「中性锌灰（Neutral Zinc）」。文本对比度全量校准满足 WCAG AA `>= 4.5:1`，并提供成对语义浅底/描边令牌（`verified-bg`/`verified-border`、`warning-bg`/`warning-border`、`destructive-bg`/`destructive-border`、`lighting-bg`/`lighting-border`）与舞台专属交互令牌（`stage-ring`、`stage-hover-bg`、`stage-popover`、`stage-popover-border`）。
 
 ---
 
@@ -60,8 +60,8 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
       - **文本模型**：采用「角色分配（主 / 子 / 小三层与显式回退）」+「提供商连接（默认仅内置自定义 API，安装 `provider-*` 插件后扩展各厂商通道）」二级结构（详见 §10.2）。
       - **语音模型**：左 `flex-[4.2]` `bg-background` 对话舞台（状态徽章、15 柱声波条、2xl 会话大标题、双行转写与同页对话动作）+ 右 `flex-[5.8]` `bg-card` 配置检视器（`语音服务` 流式网格选择器支持 `doubao`/`moss`/`openai`/`cascaded`、官方指南链接、钥匙串凭据抽屉、`音色` 试听与 `Hey LOOI 自动唤醒` 开关）。
       - **决策模型**：左 `160pt` 暖石底服务商清单（`TypeSafe · Jev`、`OpenAI`、`Google`、`自定义`）+ 右 `flex-1` 纯白单一聚焦配置面板。
-    - **`家居`**：横向切换 `米家直连`、`Home Assistant`、`离线演示` 及停用开关。
-    - **`底座`**：左侧横向切换 `蓝牙底座` 与 `模拟体验`，右侧提供 `扫描附近底座` 胶囊按钮；前台桌宠主页不叠加任何“底座已吸合 / 急停”胶囊，保持 100% 桌宠沉浸感。
+    - **`家居`**：顶栏使用共享 `ModelSegmentedTabs` 切换 `我的设备` 与 `服务绑定`（右侧按子页按需提供刷新图标按钮或 `停用家居` 轻操作按钮）；服务绑定页内按 `米家直连`、`Home Assistant`、`离线演示` 三源切换，采用原生 `<Menu>` 与 `ToggleSwitch`。
+    - **`底座`**：顶栏使用共享 `ModelSegmentedTabs` 切换 `蓝牙底座` 与 `模拟体验`，右侧提供 `扫描附近底座` 图标按钮；忘记已保存底座须经原生 `AlertDialog` 二次确认；前台桌宠主页不叠加任何“底座已吸合 / 急停”胶囊，保持 100% 桌宠沉浸感。
     - **`任务`**：通过顶部胶囊分段器切换 **「清单（Checklist）」**（默认）与 **「会话（Sessions）」** 两个保活双栏子页（详见 §7）。
     - **`定时`**：顶栏 `SchedulesContextBar` 左侧切换 `规则 · N` 与 `勿扰时段`（实时处于勿扰中附带状态圆点），右侧放置 `自动跟进` 开关胶囊与 `+ 新建规则` / `+ 添加时段` 主按钮。规则与勿扰均采用横屏双栏独立 `<Scroll>`（详见 §9）。
     - **`插件`**：目录态在首行并排紧凑搜索框与凹槽分类选择器，下方响应式两栏（`< 960pt`）或三栏（`>= 960pt`）卡片网格；详情态在顶栏展示面包屑返回、图标/版本徽章、启用开关及 `⋯` 更新/卸载原生 `<Menu>`。
@@ -232,7 +232,7 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 | **1. 按压与悬停（Press & Hover）**：规则行、筛选胶囊、按钮、星期选择器 | `active:opacity-70 transition-colors duration-150 motion-reduce:transition-none`；列表行加深背景（`hover:bg-secondary` / `bg-muted`），`ActionButton` 与胶囊统一使用透明度按压反馈 | `motion-reduce:transition-none`，色阶与按压反馈瞬时响应 |
 | **2. 图标与标签切换（Glyph & Label Swap）**：状态点、规则数、`立即运行` 图标、下次触发时间 | 计数与时间使用 `tabular-nums` 防抖动；`立即运行` 加载态复用 `IconButton` 原生 `createMotion` 旋转动效 | 立即切换文案与静态图标，停转 |
 | **3. 选中态切换（Sliding / Selection）**：顶栏 `规则 / 勿扰时段`、来源筛选、规则列表行、触发类型与策略切换 | 整块圆角填充色在 `transition-colors duration-150 motion-reduce:transition-none` 内平滑过渡，行高与对齐轴稳定，禁止使用单侧边条 | `motion-reduce:transition-none` 瞬时切换选中填充 |
-| **4. 内容到达与离场（Arriving & Leaving Content）**：子视图、执行记录、通知交付轻提示 | 子视图用 `RetainedPage` 保持滚动位置；新执行记录与提示就地更新 | 瞬时呈现 |
+| **4. 内容到达与离场（Arriving & Leaving Content）**：子视图、执行记录、通知交付轻提示 | 规则与勿扰子视图按标签切换就地挂载，新执行记录与提示就地更新 | 瞬时呈现 |
 | **5. 浮层开合（Opening & Closing Surface）**：新建/编辑规则与勿扰 `Dialog`、删除 `AlertDialog` | `Dialog` 使用 `animation={reduceMotion() ? "none" : "fade"}` 并适配 `keyboardFrame().height`；删除走原生 `AlertDialog` | `0ms` 瞬时开合（`"none"`） |
 | **6. 布局变化（Layout Change）**：条目增删、跨午夜提示显隐、Cron 预览展开 | 在所属 `<Scroll>` 容器内稳定重排，外层无整页跳动 | 瞬时更新 |
 | **7. 拖拽与手势（Drag & Release）**：列表与表单滚动 | 仅使用原生 `<Scroll>` 滚动物理回弹，无自定义拖拽 | 原生滚动 |
@@ -282,4 +282,24 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 - **模型选择开合**：角色绑定和添加回退模型使用原生 `Sheet` 滑入、滑出，减少动态效果时由系统即时开合。「取消」固定在列表上方，关闭后保留原有配置。
 - **插件未安装提示与停用影响弹窗**：当已绑定槽位对应的提供商插件尚未安装或已停用时，槽位卡片与详情页显示「插件未安装」角标；禁用/卸载影响已绑定槽位时弹出原生 `<AlertDialog>`，`reduceMotion()` 下 `0ms` 瞬时开合。
 - **单轮手动覆盖入口与任务用量展示**：对话舞台顶栏/输入区提供单轮模型 `<Menu>` 菜单（默认「自动路由」），发送一轮后自动复位；任务详情用量卡与轨迹节点标签使用 `tabular-nums` 等宽数字展示主 / 子 / 小调用次数与 Token 数，Provider 未上报时固定显示 `未上报` 而不伪造 `0`。
+
+---
+
+## 11. 统一原语体系、三档视觉层级与作用域 Toast 规范
+
+### 11.1 基础原语与领域边界（`ui/primitives/`）
+- 基础 UI 原语统一收口于 [`ui/primitives/`](ui/primitives/)：`Button.tsx`（`ActionButton`、`IconButton`、`ExternalLink`）、`Field.tsx`（`TextField`、`ToggleSwitch`、`SwitchRow`、`CheckboxChip`、`CheckboxRow`）、`Select.tsx`（`SelectField`）、`Overlay.tsx`（`AppDialog`、`Panel`、`LightToast`、`LoadingIndicator`、`ToastDiagnosticDialog`）、`Slider.tsx`（`VerticalPitchSlider`、`HorizontalValueSlider`）、`Icon.tsx`（`UiIcon` 统一矢量 `<Canvas>` 图标）、`display-cutout.ts`（Android/iOS 横屏挖孔安全区工具）。
+- 领域专属控件归位至所属领域目录：`ui/stage/StageChrome.tsx`、`ui/body/SteplessWheel.tsx`、`ui/body/BodyDockIcons.tsx`、`ui/home/*`、`ui/schedules/*`。[`ui/Controls.tsx`](ui/Controls.tsx) 仅作轻量兼容导出桶。
+- 仓库门禁（`pnpm check:guards`）对 `apps/nsh/ui` 与 `apps/nsh/plugins/*/ui` 下所有 `.ts` / `.tsx` 强制校验：禁止硬编码色值、禁止原始 Tailwind 色板类（`bg-white`/`bg-zinc-*` 等）、禁止在列表行使用单侧高亮竖条（`w-0.5 bg-primary`）。
+
+### 11.2 三档视觉层级（Visual Hierarchy）
+- **L1 · Primary CTA**：每独立面板或弹窗至多 1 个主行动按钮（`bg-primary text-primary-foreground`），仅用于提交、保存、创建、开启等核心推进动作；系统权限授权、筛选胶囊与次级动作降级为 L3 轻按钮。
+- **L2 · Selected Surface**：左侧导航栏、顶部 `ModelSegmentedTabs`、家居房间栏、模型左轨与任务/规则列表行统一使用克制的托底选中态（`bg-card border border-border` 或 `bg-accent border border-ring`），严禁将高反差 `bg-primary` 大实心块用作导航或列表选中态。
+- **L3 · Quiet / Secondary**：常规次级按钮、辅助工具与状态标签使用 `bg-muted`/`bg-card` + `border-border` 搭配低饱和语义浅底（`verified-bg`/`warning-bg`/`destructive-bg`）。
+
+### 11.3 作用域 Toast 与错误透明诊断弹窗
+- `store` 为 Toast 附带作用域（`"face" | "management" | "global"`）：前台与后台通知互不跨舞台残留，仅硬件底座吸合等跨舞台系统事件使用 `"global"` 作用域。
+- 非诊断短提示采用 `pointerEvents: "none"` 轻浮层停靠安全区底端（插件舞台激活时停靠顶栏下方），绝不遮挡眼眸或拦截点击；含诊断信息（`stage` / `code` / `reason` / 长错误详情）的 Toast 支持轻触打开居中只读 [`ToastDiagnosticDialog`](ui/primitives/Overlay.tsx) 检视并一键复制完整原始内容，兼顾界面克制与错误透明红线。
+- 所有表单与确认类模态弹窗统一基于 `AppDialog`（固定头部 + 内部独立 `<Scroll>` + 底部粘性操作栏 + 挖孔与软键盘安全区避让），`reduceMotion()` 下弹窗切换为 `animation="none"`，全站微交互统一附带 `motion-reduce:transition-none` 与 `focus-visible:ring-2 focus-visible:ring-ring`。
+
 

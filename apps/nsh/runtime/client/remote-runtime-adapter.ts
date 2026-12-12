@@ -724,7 +724,13 @@ export function createRemoteRuntimeBridge(
       client.call("voice.setWakeAutoTurnEnabled", { enabled }),
     setWakeAckMode: (mode: string) => client.call("voice.setWakeAckMode", { mode }),
     refreshWakeAck: () => client.call("voice.refreshWakeAck", {}),
-    setCascadedConfig: (patch: any) => client.call("voice.setCascadedConfig", { patch }),
+    setCascadedConfig: (patch: any) =>
+      client.call("voice.setCascadedConfig", { patch }).then((snap: any) => {
+        if (snap && typeof snap === "object" && "asrMode" in snap) {
+          state.cascadedConfig = snap;
+        }
+        return snap;
+      }),
     downloadCascadedModel: (modelId: string) =>
       client.call("voice.downloadCascadedModel", { modelId }),
     cancelCascadedModelDownload: (modelId: string) =>

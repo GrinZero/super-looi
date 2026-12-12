@@ -1,8 +1,7 @@
-import { effect, keyboardFrame, reduceMotion, Scroll, signal, Text, View, windowSize } from "nsh";
-import { Dialog } from "nsh/base";
+import { effect, signal, Text, View } from "nsh";
 import type { WorkItem, WorkItemCriterion, WorkItemState } from "../generated/looi-runtime.js";
 import { t } from "../i18n";
-import { ActionButton, SelectField, TextField } from "./Controls";
+import { ActionButton, AppDialog, SelectField, TextField } from "./Controls";
 import { allowedWorkItemStates, workItemStateMeta } from "./work-item-view-model";
 
 const CREATE_STATES: WorkItemState[] = [
@@ -36,6 +35,7 @@ function mergeCriteriaLines(
     });
 }
 
+/** Landscape two-column work-item editor modal built on unified cutout-safe AppDialog. */
 export function WorkItemEditorDialog(props: {
   open: () => boolean;
   mode: () => "create" | "edit";
@@ -92,38 +92,39 @@ export function WorkItemEditorDialog(props: {
   };
 
   return (
-    <Dialog
+    <AppDialog
       open={props.open()}
-      animation={reduceMotion() ? "none" : "fade"}
-      presentation="fullScreen"
-      onOpenChange={(event) => {
-        if (!event.open) props.onClose();
-      }}
-      closeOnEscape={true}
-      closeOnSwipe={true}
-      closeOnBackdropPress={true}
-      class="m-auto rounded-3xl border border-border bg-popover"
-      backdropClass="bg-backdrop"
-      style={{
-        width: Math.min(540, windowSize().width - 32),
-        height: Math.max(
-          220,
-          Math.min(430, windowSize().height - keyboardFrame().height - 32),
-        ),
-        marginBottom: keyboardFrame().height,
-      }}
+      title={t(props.mode() === "edit" ? "workItemEditTitle" : "workItemCreateTitle")}
+      onClose={props.onClose}
+      maxWidth={660}
+      maxHeight={348}
+      testID="work-item-dialog-heading"
+      footer={
+        <View class="flex-row justify-end gap-2">
+          <ActionButton
+            compact
+            testID="work-item-dialog-cancel"
+            label={t("cancel")}
+            onPress={() => props.onClose()}
+          />
+          <ActionButton
+            compact
+            kind="primary"
+            testID="work-item-dialog-save"
+            label={t(props.mode() === "edit" ? "workItemSave" : "workItemCreateBtn")}
+            onPress={() => submit()}
+          />
+        </View>
+      }
     >
-      <View class="flex-1 min-h-0 p-5 gap-3">
-        <Text testID="work-item-dialog-heading" class="text-foreground text-base font-bold shrink-0" role="header">
-          {t(props.mode() === "edit" ? "workItemEditTitle" : "workItemCreateTitle")}
-        </Text>
-
-        <Scroll class="flex-1 min-h-0" contentClass="gap-3 pb-1">
+      <View class="flex-row items-start gap-4">
+        <View class="flex-1 min-w-0 gap-2.5">
           <TextField
             testID="work-item-dialog-title"
             compact
             label={t("workItemTitleLabel")}
             value={title()}
+            invalid={Boolean(errorMessage())}
             placeholder={t("workItemTitlePlaceholder")}
             onChange={(value) => {
               title.set(value);
@@ -152,7 +153,9 @@ export function WorkItemEditorDialog(props: {
             placeholder={t("workItemNextActionPlaceholder")}
             onChange={(value) => nextAction.set(value)}
           />
+        </View>
 
+        <View class="flex-1 min-w-0 gap-2.5">
           <TextField
             testID="work-item-dialog-criteria"
             compact
@@ -164,30 +167,14 @@ export function WorkItemEditorDialog(props: {
           />
 
           <If when={Boolean(errorMessage())}>
-            <View class="rounded-xl border border-destructive bg-muted px-3 py-2">
+            <View class="rounded-xl border border-destructive-border bg-destructive-bg px-3 py-2">
               <Text testID="work-item-dialog-error" class="text-destructive text-xs">
                 {errorMessage()}
               </Text>
             </View>
           </If>
-        </Scroll>
-
-        <View class="flex-row justify-end gap-2 pt-2 border-t border-border shrink-0">
-          <ActionButton
-            compact
-            testID="work-item-dialog-cancel"
-            label={t("cancel")}
-            onPress={() => props.onClose()}
-          />
-          <ActionButton
-            compact
-            kind="primary"
-            testID="work-item-dialog-save"
-            label={t(props.mode() === "edit" ? "workItemSave" : "workItemCreateBtn")}
-            onPress={() => submit()}
-          />
         </View>
       </View>
-    </Dialog>
+    </AppDialog>
   );
 }

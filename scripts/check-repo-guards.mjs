@@ -304,24 +304,43 @@ function checkLandscapeOrientation(errors) {
 }
 
 function checkNshSemanticTokens(errors) {
+  const isUiSource = (f) =>
+    /\.(tsx|ts)$/.test(f) && !f.endsWith(".d.ts") && !f.includes("/.nsh/");
   const uiFiles = [
-    ...listFilesRecursive("apps/nsh/ui", (f) => f.endsWith(".tsx")),
-    ...listFilesRecursive("apps/nsh/plugins", (f) => /\/ui\/.*\.tsx$/.test(f)),
+    "apps/nsh/App.tsx",
+    ...listFilesRecursive("apps/nsh/ui", isUiSource),
+    ...listFilesRecursive("apps/nsh/plugins", (f) => /\/ui\//.test(f) && isUiSource(f)),
   ];
   const hexLiteral = /(["'`])[^"'`]*#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b[^"'`]*\1/g;
   const funcLiteral = /(["'`])[^"'`]*\b(?:rgba?|hsla?)\s*\([^"'`]*\1/g;
+  const rawPaletteClass =
+    /\b(?:bg|text|border|ring)-(?:white|black|zinc|slate|gray|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)(?:-\d+)?\b/g;
+  const leftAccentBar = /\bw-0\.5\b[^"'`]*\bbg-primary\b|\bbg-primary\b[^"'`]*\bw-0\.5\b/;
 
   for (const rel of uiFiles) {
     const lines = fs.readFileSync(path.join(ROOT, rel), "utf8").split(/\r?\n/);
     lines.forEach((line, idx) => {
-      if (line.includes("${")) return;
-      if (hexLiteral.test(line) || funcLiteral.test(line)) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) return;
+      const codeOnly = line.replace(/\/\/.*$/, "");
+      if (!codeOnly.includes("${") && (hexLiteral.test(codeOnly) || funcLiteral.test(codeOnly))) {
         errors.push(
           `[nsh-semantic-tokens] ${rel}:${idx + 1} contains hardcoded color literal; use theme.json tokens`,
         );
       }
+      if (rawPaletteClass.test(codeOnly)) {
+        errors.push(
+          `[nsh-semantic-tokens] ${rel}:${idx + 1} uses raw Tailwind palette class; use semantic theme.json tokens`,
+        );
+      }
+      if (leftAccentBar.test(codeOnly)) {
+        errors.push(
+          `[nsh-semantic-tokens] ${rel}:${idx + 1} uses prohibited left-edge selection accent bar (w-0.5 bg-primary)`,
+        );
+      }
       hexLiteral.lastIndex = 0;
       funcLiteral.lastIndex = 0;
+      rawPaletteClass.lastIndex = 0;
     });
   }
 }

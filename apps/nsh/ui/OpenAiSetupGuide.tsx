@@ -17,7 +17,7 @@ import {
   resolveOpenAiSetupTargets,
 } from "../runtime/openai-setup";
 import type { createAppStore } from "../store";
-import { ActionButton, IconButton } from "./Controls";
+import { ActionButton, effectiveSafeInsets, IconButton, UiIcon } from "./Controls";
 import { ModelStatusBadge, readClipboardSecret } from "./ModelPrimitives";
 import { ModelsOAuthSection } from "./ModelsOAuthSection";
 import { OpenAiSetupStep2 } from "./OpenAiSetupStep2";
@@ -229,15 +229,22 @@ export function OpenAiSetupGuide(props: {
                 : "w-5 h-5 rounded-full bg-border items-center justify-center shrink-0"
           }
         >
-          <Text
-            class={
-              ready() || selected()
-                ? "text-primary-foreground text-xs font-bold"
-                : "text-muted-foreground text-xs font-semibold"
+          <If
+            when={ready()}
+            else={
+              <Text
+                class={
+                  selected()
+                    ? "text-primary-foreground text-xs font-bold"
+                    : "text-muted-foreground text-xs font-semibold"
+                }
+              >
+                {String(step)}
+              </Text>
             }
           >
-            {ready() ? "✓" : String(step)}
-          </Text>
+            <UiIcon name="check" size={12} tone="primaryFg" strokeWidth={2.6} />
+          </If>
         </View>
         <View class="flex-1 min-w-0 gap-0.5">
           <Text
@@ -271,13 +278,28 @@ export function OpenAiSetupGuide(props: {
       onOpenChange={(event) => {
         if (!event.open) handleClose();
       }}
-      class="m-auto rounded-2xl border border-border bg-card overflow-hidden"
+      class="m-auto rounded-2xl border border-border bg-popover shadow-lg overflow-hidden"
       backdropClass="bg-backdrop"
       style={{
-        width: Math.min(780, windowSize().width - 32),
+        width: Math.min(
+          740,
+          Math.max(
+            300,
+            windowSize().width -
+              Math.max(16, effectiveSafeInsets().left + 12) -
+              Math.max(16, effectiveSafeInsets().right + 12),
+          ),
+        ),
         height: Math.max(
-          100,
-          Math.min(358, windowSize().height - keyboardFrame().height - 24),
+          160,
+          Math.min(
+            356,
+            windowSize().height -
+              keyboardFrame().height -
+              Math.max(12, effectiveSafeInsets().top) -
+              Math.max(12, effectiveSafeInsets().bottom) -
+              12,
+          ),
         ),
         marginBottom: keyboardFrame().height,
       }}

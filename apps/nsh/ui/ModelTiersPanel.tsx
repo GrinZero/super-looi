@@ -1,4 +1,4 @@
-import { safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
+import { safeAreaInsets, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import type {
   AgentModelTier,
@@ -11,81 +11,30 @@ import type { createAppStore } from "../store";
 import { listSelectableTierModels } from "../store-models";
 import { ActionButton, SelectField, ToggleSwitch } from "./Controls";
 import { ModelStatusBadge } from "./ModelPrimitives";
-
-const TIER_ORDER: readonly AgentModelTier[] = ["main", "subagent", "small"];
-const AUTO_RECOMMENDED_SENTINEL = "__auto__";
-
-function tierTitle(tier: AgentModelTier): string {
-  switch (tier) {
-    case "main":
-      return t("tierMainTitle");
-    case "subagent":
-      return t("tierSubagentTitle");
-    case "small":
-      return t("tierSmallTitle");
-  }
-}
-
-function tierDescription(tier: AgentModelTier): string {
-  switch (tier) {
-    case "main":
-      return t("tierMainDesc");
-    case "subagent":
-      return t("tierSubagentDesc");
-    case "small":
-      return t("tierSmallDesc");
-  }
-}
-
-function tierTag(tier: AgentModelTier): string {
-  switch (tier) {
-    case "main":
-      return t("tierMainTag");
-    case "subagent":
-      return t("tierSubagentTag");
-    case "small":
-      return t("tierSmallTag");
-  }
-}
-
-function autoFallbackLabel(tier: AgentModelTier): string {
-  switch (tier) {
-    case "main":
-      return t("tierAutoFallbackMain");
-    case "subagent":
-      return t("tierAutoFallbackSubagent");
-    case "small":
-      return t("tierAutoFallbackSmall");
-  }
-}
-
-function normalizeAuthType(
-  authType: TierModelBinding["authType"] | undefined,
-  fallbackAuthType: "api_key" | "oauth" = "api_key",
-): "api_key" | "oauth" {
-  if (authType === "oauth") return "oauth";
-  if (authType === "api_key" || authType === "custom") return "api_key";
-  return fallbackAuthType;
-}
-
-function bindingKey(
-  b: Pick<TierModelBinding, "providerId" | "modelId" | "authType">,
-  fallbackAuthType: "api_key" | "oauth" = "api_key",
-): string {
-  return `${b.providerId}::${b.modelId}::${normalizeAuthType(b.authType, fallbackAuthType)}`;
-}
+import {
+  AUTO_RECOMMENDED_SENTINEL,
+  autoFallbackLabel,
+  bindingKey,
+  formatSlotRowSubtitle,
+  normalizeAuthType,
+  TIER_ORDER,
+  tierDescription,
+  tierTag,
+  tierTitle,
+  unavailableLabelForSlot,
+} from "./model-tier-helpers";
 
 /**
- * Three-tier agent text model assignment view (Main / Subagent / Small),
+ * Landscape three-tier text model assignment view (Main / Subagent / Small),
  * supporting dynamic provider recommendations and default-on cross-tier auto-fallback.
  */
 export function ModelTiersPanel(props: {
   store: ReturnType<typeof createAppStore>;
   rightInset?: () => number;
+  railHeader?: JSX.Element;
   onOpenConnections: () => void;
 }) {
   const insets = safeAreaInsets();
-  const wide = () => windowSize().width >= 600;
   const rightPadding = () => props.rightInset?.() ?? 0;
   const selectedTier = signal<AgentModelTier>("main");
 
@@ -136,43 +85,11 @@ export function ModelTiersPanel(props: {
     normalizeAuthType(b.authType, channelAuthByProvider().get(b.providerId) ?? "api_key") === "oauth"
       ? "OAuth"
       : "API Key";
-  const unavailableLabelForSlot = (resolved?: ResolvedTierSlot): string => {
-    const code = resolved?.unavailableDetail?.code;
-    if (code === "CREDENTIAL_MISSING" || code === "CREDENTIAL_TYPE_MISMATCH") {
-      return t("tierCredentialUnavailableTag");
-    }
-    return t("tierProviderUnavailableTag");
-  };
-  const formatBindingSummary = (binding?: TierModelBinding): string => {
-    if (!binding) return t("tierUnbound");
-    return `${binding.providerId} / ${binding.modelId}`;
-  };
-
-  const formatSlotRowSubtitle = (
+  const slotSubtitle = (
     tier: AgentModelTier,
     explicit?: TierModelBinding,
     resolved?: ResolvedTierSlot,
-  ): string => {
-    if (explicit) return formatBindingSummary(explicit);
-    if (resolved?.binding) {
-      const modelLabel = formatBindingSummary(resolved.binding);
-      if (resolved.source === "recommended") {
-        return t("tierAutoRecommendedPrefix", { model: modelLabel });
-      }
-      if (resolved.source === "fallback") {
-        return t("tierAutoInheritedPrefix", { model: modelLabel });
-      }
-      return modelLabel;
-    }
-    if (resolved?.recommendedPreview) {
-      return t("tierPreviewPendingPrefix", { model: resolved.recommendedPreview.modelId });
-    }
-    const policy = tierPolicy(tier);
-    if (tier !== "main" && policy.escalateToMain) {
-      return t("tierInheritedFallback");
-    }
-    return t("tierUnbound");
-  };
+  ): string => formatSlotRowSubtitle(tier, tierPolicy(tier), explicit, resolved);
 
   const handleBindTier = (tier: AgentModelTier, valueKey: string) => {
     if (valueKey === AUTO_RECOMMENDED_SENTINEL) {
@@ -232,33 +149,36 @@ export function ModelTiersPanel(props: {
       <Button
         testID={`tier-slot-${tier}`}
         selected={selected()}
+        accessibilityLabel={`${tierTitle(tier)} · ${slotSubtitle(tier, binding(), resolved())}`}
         onPress={() => selectedTier.set(tier)}
         class={
           selected()
-            ? "min-h-14 rounded-xl border border-border bg-card px-3 py-2.5 gap-1.5 transition-colors duration-120 motion-reduce:transition-none"
-            : "min-h-14 rounded-xl border border-transparent px-3 py-2.5 gap-1.5 hover:bg-muted active:bg-accent transition-colors duration-120 motion-reduce:transition-none"
+            ? "min-h-14 rounded-xl border border-border bg-card px-2.5 py-2 gap-1 transition-colors duration-120 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring"
+            : "min-h-14 rounded-xl border border-transparent px-2.5 py-2 gap-1 hover:bg-muted active:bg-accent transition-colors duration-120 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring"
         }
       >
-        <View class="flex-row items-center justify-between gap-2">
-          <View class="flex-row items-center gap-2 min-w-0 flex-1">
-            <View
+        <View class="flex-row items-center gap-2 min-w-0">
+          <View
+            class={
+              selected()
+                ? "px-1.5 py-0.5 rounded-md bg-accent border border-border shrink-0"
+                : "px-1.5 py-0.5 rounded-md bg-muted border border-border shrink-0"
+            }
+          >
+            <Text
               class={
                 selected()
-                  ? "px-2 py-0.5 rounded-md bg-primary shrink-0"
-                  : "px-2 py-0.5 rounded-md bg-muted border border-border shrink-0"
+                  ? "text-foreground text-xs font-semibold"
+                  : "text-muted-foreground text-xs font-medium"
               }
+              style={{ numberOfLines: 1 }}
             >
-              <Text
-                class={selected() ? "text-primary-foreground text-xs font-semibold" : "text-muted-foreground text-xs font-semibold"}
-                style={{ numberOfLines: 1 }}
-              >
-                {tierTag(tier)}
-              </Text>
-            </View>
-            <Text class="text-foreground text-xs font-semibold flex-1 min-w-0" style={{ numberOfLines: 1 }}>
-              {tierTitle(tier)}
+              {tierTag(tier)}
             </Text>
           </View>
+          <Text class="text-foreground text-xs font-semibold flex-1 min-w-0" style={{ numberOfLines: 1 }}>
+            {tierTitle(tier)}
+          </Text>
         </View>
         <View class="flex-row items-center justify-between gap-1.5">
           <Text
@@ -269,7 +189,7 @@ export function ModelTiersPanel(props: {
             }
             style={{ numberOfLines: 1 }}
           >
-            {formatSlotRowSubtitle(tier, binding(), resolved())}
+            {slotSubtitle(tier, binding(), resolved())}
           </Text>
           <If when={unavailable()}>
             <ModelStatusBadge tone="warning" label={unavailableLabelForSlot(resolved())} />
@@ -338,15 +258,15 @@ export function ModelTiersPanel(props: {
 
     const headerBadge = (): { tone: "verified" | "warning" | "muted"; label: string } | null => {
       if (binding) {
-        if (unavailable) {
-          return { tone: "warning", label: unavailableLabelForSlot(resolved) };
-        }
+        if (unavailable) return { tone: "warning", label: unavailableLabelForSlot(resolved) };
         return { tone: "verified", label: authLabelForBinding(binding) };
       }
       if (resolved.binding) {
         if (resolved.source === "recommended") {
-          const authLabel = authLabelForBinding(resolved.binding);
-          return { tone: "verified", label: `${t("tierAutoRecommendedTag")} · ${authLabel}` };
+          return {
+            tone: "verified",
+            label: `${t("tierAutoRecommendedTag")} · ${authLabelForBinding(resolved.binding)}`,
+          };
         }
         if (resolved.source === "fallback") {
           return { tone: "muted", label: t("tierAutoInheritedTag") };
@@ -360,7 +280,7 @@ export function ModelTiersPanel(props: {
     const badge = headerBadge();
 
     return (
-      <View class="gap-3.5">
+      <View class="gap-3">
         <View class="gap-1 border-b border-border pb-2.5">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-foreground text-sm font-semibold" role="header">
@@ -405,12 +325,13 @@ export function ModelTiersPanel(props: {
               <If
                 when={Boolean(resolved.recommendedPreview)}
                 else={
-                  <View class="rounded-xl border border-border bg-muted p-3 gap-2">
+                  <View class="rounded-xl border border-border bg-muted p-3 gap-2.5">
                     <Text class="text-muted-foreground text-xs">{t("tierNoCompatibleModels")}</Text>
                     <View class="flex-row flex-wrap gap-2">
                       <ActionButton
                         label={t("modelSubTabProviders")}
                         testID="tiers-open-connections-btn"
+                        kind="primary"
                         compact={true}
                         onPress={props.onOpenConnections}
                       />
@@ -425,7 +346,7 @@ export function ModelTiersPanel(props: {
                   </View>
                 }
               >
-                <View class="rounded-xl border border-border bg-muted p-3 gap-2">
+                <View class="rounded-xl border border-border bg-muted p-3 gap-2.5">
                   <Text class="text-foreground text-xs">
                     {t("tierPreviewConnectHint", {
                       brand: resolved.recommendedPreview!.brandLabel,
@@ -466,11 +387,11 @@ export function ModelTiersPanel(props: {
           </If>
         </View>
 
-        <View class="gap-2.5 border-t border-border pt-3">
+        <View class="gap-2 border-t border-border pt-2.5">
           <Text class="text-foreground text-xs font-semibold">{t("tierFallbackSection")}</Text>
           <Text class="text-muted-foreground text-xs">{t("tierFallbackBillingNote")}</Text>
 
-          <View class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-muted px-3 py-2">
+          <View class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-muted px-3 py-1.5">
             <Text class="text-foreground text-xs flex-1 min-w-0">
               {autoFallbackLabel(tier)}
             </Text>
@@ -485,13 +406,16 @@ export function ModelTiersPanel(props: {
           <If
             when={policy.candidates.length > 0}
             else={
-              <Text class="text-muted-foreground text-xs py-1">
+              <Text class="text-muted-foreground text-xs py-0.5">
                 {autoEnabled ? t("tierFallbackEmpty") : t("tierFallbackEmptyDisabled")}
               </Text>
             }
           >
             <View class="gap-1.5">
-              <Each of={policy.candidates.map((cand, index) => ({ cand, index }))} key={(item) => `${item.index}-${keyForBinding(item.cand)}`}>
+              <Each
+                of={policy.candidates.map((cand, index) => ({ cand, index }))}
+                key={(item) => `${item.index}-${keyForBinding(item.cand)}`}
+              >
                 {(item) => (
                   <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2">
                     <Text
@@ -517,6 +441,7 @@ export function ModelTiersPanel(props: {
             <SelectField
               testID={`add-fallback-${tier}`}
               accessibilityLabel={t("tierFallbackAddCandidate")}
+              placeholder={t("selectModelPlaceholder")}
               presentation="sheet"
               label={t("tierFallbackAddCandidate")}
               compact={true}
@@ -531,46 +456,32 @@ export function ModelTiersPanel(props: {
   };
 
   return (
-    <View class="flex-1 min-h-0 min-w-0 bg-card gap-2.5">
-      <If
-        when={wide()}
-        else={
-          <Scroll class="flex-1 min-h-0" contentClass="p-3 gap-3 pb-6">
-            <View class="rounded-2xl border border-border bg-muted p-1.5 gap-1">
-              <Each of={TIER_ORDER} key={(tier) => tier}>
-                {(tier) => renderTierSelectorRow(tier())}
-              </Each>
-            </View>
-            <View class="rounded-2xl border border-border bg-card p-3.5">
-              {renderTierInspector()}
-            </View>
-          </Scroll>
-        }
-      >
-        <View class="flex-1 flex-row min-h-0 min-w-0 border-t border-border">
-          <View class="w-64 shrink-0 bg-background border-r border-border min-h-0">
-            <Scroll
-              class="flex-1 min-h-0"
-              scrollbar={false}
-              contentClass="p-2.5 gap-1.5"
-              contentStyle={{ paddingBottom: Math.max(12, insets().bottom) }}
-            >
-              <Each of={TIER_ORDER} key={(tier) => tier}>
-                {(tier) => renderTierSelectorRow(tier())}
-              </Each>
-            </Scroll>
-          </View>
-          <View class="flex-1 min-w-0 min-h-0 bg-card">
-            <Scroll
-              class="flex-1 min-h-0"
-              contentClass="pl-4 py-3 gap-3"
-              contentStyle={{ paddingRight: rightPadding() + 16, paddingBottom: Math.max(14, insets().bottom) }}
-            >
-              {renderTierInspector()}
-            </Scroll>
-          </View>
-        </View>
-      </If>
+    <View class="flex-1 flex-row min-h-0 min-w-0 bg-card">
+      <View class="w-56 shrink-0 bg-background border-r border-border min-h-0">
+        {props.railHeader}
+        <Scroll
+          class="flex-1 min-h-0"
+          scrollbar={false}
+          contentClass="p-2 gap-1.5"
+          contentStyle={{ paddingBottom: Math.max(12, insets().bottom) }}
+        >
+          <Each of={TIER_ORDER} key={(tier) => tier}>
+            {(tier) => renderTierSelectorRow(tier())}
+          </Each>
+        </Scroll>
+      </View>
+      <View class="flex-1 min-w-0 min-h-0 bg-card">
+        <Scroll
+          class="flex-1 min-h-0"
+          contentClass="pl-4 py-3 gap-3"
+          contentStyle={{
+            paddingRight: rightPadding() + 16,
+            paddingBottom: Math.max(14, insets().bottom),
+          }}
+        >
+          {renderTierInspector()}
+        </Scroll>
+      </View>
     </View>
   );
 }
