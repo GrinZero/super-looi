@@ -1,8 +1,8 @@
 import { MINIMAX_TTS_VOICES } from "../runtime/voice/minimax-voices";
 import { t, translateMessage } from "../i18n";
 import { nativeErrorReason, uiMessage } from "../runtime/messages";
-import { Clipboard, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Clipboard, effect, signal, Text, View } from "nsh";
+import { AlertDialog, Button, Input } from "nsh/base";
 import type { CascadedTtsSource, CascadedVoiceConfig } from "../generated/looi-runtime.js";
 import type { createAppStore } from "../store";
 import { ActionButton, SelectField } from "./Controls";
@@ -44,10 +44,26 @@ export function CascadedTtsSlot(props: {
   const customTtsKeyDraft = signal("");
   const showCustomTtsKey = signal(false);
   const ttsError = signal("");
+  const savingCustomTts = signal(false);
 
   const editingVoice = signal(false);
   const voiceModeTab = signal<"preset" | "custom">("preset");
   const voiceIdDraft = signal("");
+  const savingVoiceId = signal(false);
+
+  let syncedTtsUrl = initial.ttsCustomBaseUrl;
+  let syncedTtsModel = initial.ttsCustomModel;
+  effect(() => {
+    const next = props.store.cascadedConfig();
+    if (next.ttsCustomBaseUrl !== syncedTtsUrl) {
+      if (customTtsUrlDraft() === syncedTtsUrl) customTtsUrlDraft.set(next.ttsCustomBaseUrl);
+      syncedTtsUrl = next.ttsCustomBaseUrl;
+    }
+    if (next.ttsCustomModel !== syncedTtsModel) {
+      if (customTtsModelDraft() === syncedTtsModel) customTtsModelDraft.set(next.ttsCustomModel);
+      syncedTtsModel = next.ttsCustomModel;
+    }
+  });
 
   const cfg = () => props.store.cascadedConfig();
   const voiceState = () => props.store.voiceState();
@@ -138,7 +154,9 @@ export function CascadedTtsSlot(props: {
   };
 
   const saveCustomTts = async () => {
+    if (savingCustomTts()) return;
     ttsError.set("");
+    savingCustomTts.set(true);
     try {
       await props.store.updateCascadedConfig({
         ttsSource: "custom",
@@ -151,6 +169,22 @@ export function CascadedTtsSlot(props: {
       props.store.notify("@looi:cascadedTtsSavedToast");
     } catch (error) {
       ttsError.set(nativeErrorReason(error) || String(error));
+    } finally {
+      savingCustomTts.set(false);
+    }
+  };
+
+  const confirmClearCustomTtsKey = async () => {
+    const result = await AlertDialog.show({
+      title: t("voiceConfirmClearKeyTitle"),
+      description: t("voiceConfirmClearKeyBody"),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        { id: "confirm", label: t("voiceClearKey"), role: "destructive" },
+      ],
+    });
+    if (result.action === "confirm") {
+      await props.onPatch({ ttsCustomApiKey: "" });
     }
   };
 
@@ -174,8 +208,8 @@ export function CascadedTtsSlot(props: {
 
   const segmentBtnClass = (selected: boolean) =>
     selected
-      ? "grow shrink-0 min-h-9 px-2.5 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-150"
-      : "grow shrink-0 min-h-9 px-2.5 rounded-lg border border-transparent items-center justify-center active:bg-card transition-colors duration-150";
+      ? "grow shrink-0 min-h-9 px-2.5 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring"
+      : "grow shrink-0 min-h-9 px-2.5 rounded-lg border border-transparent items-center justify-center active:bg-card transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
     <View class="rounded-xl border border-border bg-background p-3 gap-2">
@@ -203,13 +237,34 @@ export function CascadedTtsSlot(props: {
         <Text class="text-muted-foreground text-xs">{t("cascadedTtsSystemHint")}</Text>
       </If>
       <If when={cfg().ttsSource === "mimo" && !hasMimoKey()}>
-        <Text class="text-warning text-xs">{t("cascadedTtsMissingMimoKey")}</Text>
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class="text-warning text-xs flex-1 min-w-0">{t("cascadedTtsMissingMimoKey")}</Text>
+          <ActionButton
+            label={t("voiceOpenModelsAction")}
+            compact={true}
+            onPress={() => props.store.openModelConnections("xiaomi")}
+          />
+        </View>
       </If>
       <If when={cfg().ttsSource === "minimax" && !hasMinimaxKey()}>
-        <Text class="text-warning text-xs">{t("cascadedTtsMissingMinimaxKey")}</Text>
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class="text-warning text-xs flex-1 min-w-0">{t("cascadedTtsMissingMinimaxKey")}</Text>
+          <ActionButton
+            label={t("voiceOpenModelsAction")}
+            compact={true}
+            onPress={() => props.store.openModelConnections("minimax")}
+          />
+        </View>
       </If>
       <If when={cfg().ttsSource === "openai" && !hasOpenAiKey()}>
-        <Text class="text-warning text-xs">{t("cascadedTtsMissingOpenaiKey")}</Text>
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class="text-warning text-xs flex-1 min-w-0">{t("cascadedTtsMissingOpenaiKey")}</Text>
+          <ActionButton
+            label={t("voiceOpenModelsAction")}
+            compact={true}
+            onPress={() => props.store.openModelConnections("openai")}
+          />
+        </View>
       </If>
 
       <If when={cfg().ttsSource === "custom"}>
@@ -272,13 +327,15 @@ export function CascadedTtsSlot(props: {
           </View>
           <View class="flex-row items-center justify-end gap-2">
             <If when={cfg().hasTtsCustomApiKey}>
-              <ActionButton label={t("voiceClearKey")} kind="danger" compact={true} onPress={() => void props.onPatch({ ttsCustomApiKey: "" })} />
+              <ActionButton label={t("voiceClearKey")} kind="danger" compact={true} onPress={() => void confirmClearCustomTtsKey()} />
             </If>
             <ActionButton
               label={t("cascadedTtsSaveCustom")}
               testID="cascaded-custom-tts-save"
               kind={editingVoice() ? "quiet" : "primary"}
               compact={true}
+              busy={savingCustomTts()}
+              disabled={savingCustomTts()}
               onPress={() => void saveCustomTts()}
             />
           </View>
@@ -367,8 +424,11 @@ export function CascadedTtsSlot(props: {
             label={t("voiceSaveSelection")}
             kind="primary"
             compact={true}
-            disabled={!voiceIdDraft().trim()}
+            busy={savingVoiceId()}
+            disabled={savingVoiceId() || !voiceIdDraft().trim()}
             onPress={() => {
+              if (savingVoiceId()) return;
+              savingVoiceId.set(true);
               void (async () => {
                 try {
                   await props.store.configureVoiceId(voiceIdDraft().trim());
@@ -376,6 +436,8 @@ export function CascadedTtsSlot(props: {
                   editingVoice.set(false);
                 } catch (error) {
                   ttsError.set(nativeErrorReason(error) || String(error));
+                } finally {
+                  savingVoiceId.set(false);
                 }
               })();
             }}

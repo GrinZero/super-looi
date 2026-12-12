@@ -53,6 +53,10 @@ export interface PluginViewContext<
   exitStage: () => void;
   openStage: () => void;
   openPluginSettings: () => void;
+  /** Jump directly to Models → Provider Connections, optionally pre-selecting a brand. */
+  openModelConnections?: (brandId?: string) => void;
+  /** Open OS App Settings (e.g. when Camera/Notification permission is denied). */
+  openSystemSettings?: () => Promise<boolean>;
 }
 
 export interface PluginUiModule<

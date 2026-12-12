@@ -3,7 +3,7 @@ import { Tab, Tabs, TextView } from "nsh/base";
 import type { NativeTask } from "../generated/looi-runtime.js";
 import { formatDate, t, translateMessage } from "../i18n";
 import type { createAppStore } from "../store";
-import { ActionButton, IconButton } from "./Controls";
+import { ActionButton, IconButton, LoadingIndicator } from "./Controls";
 import { RetainedPage } from "./RetainedPage";
 import { TaskLiveBanner } from "./TaskLiveBanner";
 import { TaskReceipts } from "./TaskReceipts";
@@ -20,7 +20,14 @@ type TaskStore = Pick<
   Partial<
     Pick<
       ReturnType<typeof createAppStore>,
-      "copyTaskTrace" | "exportTaskTraceFile" | "cancelTaskById" | "steerTask"
+      | "copyTaskTrace"
+      | "exportTaskTraceFile"
+      | "cancelTaskById"
+      | "steerTask"
+      | "taskDetailLoading"
+      | "send"
+      | "backToFace"
+      | "continueScheduledSession"
     >
   >;
 
@@ -43,10 +50,19 @@ function TaskHistory(props: { store: TaskStore }) {
       <If
         when={page().items.length > 0}
         else={
-          <View class="flex-1 items-center justify-center px-5">
+          <View class="flex-1 items-center justify-center px-5 gap-3">
             <Text class="text-muted-foreground text-sm text-center">
               {t("noTaskHistoryYet")}
             </Text>
+            <If when={Boolean(props.store.backToFace)}>
+              <ActionButton
+                compact
+                kind="quiet"
+                testID="task-history-empty-start-chat"
+                label={t("taskEmptyStartChat")}
+                onPress={() => props.store.backToFace?.()}
+              />
+            </If>
           </View>
         }
       >
@@ -115,6 +131,7 @@ function TaskInspector(props: {
   onExportTraceFile?: TaskStore["exportTaskTraceFile"];
   onCancelTask?: TaskStore["cancelTaskById"];
   onSteerTask?: TaskStore["steerTask"];
+  onRetryTask?: (prompt: string) => void;
 }) {
   const insets = safeAreaInsets();
   const section = signal<TaskSection>("overview");
@@ -184,6 +201,7 @@ function TaskInspector(props: {
             compact={true}
             kind="danger"
             testID="task-stop-btn"
+            busy={isCancelling()}
             disabled={isCancelling()}
             label={t(isCancelling() ? "taskLiveStoppingAction" : "taskLiveStopAction")}
             onPress={() => void stopCurrentTask()}
@@ -231,12 +249,23 @@ function TaskInspector(props: {
           />
           <If when={Boolean(props.task.error)}>
             <View
-              class="rounded-xl border border-destructive-border bg-destructive-bg px-3 py-2.5 gap-1"
+              class="rounded-xl border border-destructive-border bg-destructive-bg px-3 py-2.5 gap-2"
               selectable={true}
             >
-              <Text class="text-destructive text-xs font-semibold" role="header">
-                {t("traceError")}
-              </Text>
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-destructive text-xs font-semibold" role="header">
+                  {t("traceError")}
+                </Text>
+                <If when={Boolean(props.task.prompt && props.onRetryTask)}>
+                  <ActionButton
+                    compact
+                    kind="quiet"
+                    testID="task-retry-btn"
+                    label={t("taskRetryAction")}
+                    onPress={() => props.onRetryTask?.(props.task.prompt)}
+                  />
+                </If>
+              </View>
               <Text class="text-foreground text-sm">
                 {translateMessage(props.task.error ?? "")}
               </Text>
@@ -281,17 +310,12 @@ function TaskInspector(props: {
               </Text>
             </View>
           </View>
-          <View class="gap-1.5 border-t border-border pt-3 min-w-0" selectable={true}>
+          <View class="flex-row items-center justify-between gap-2 border-t border-border pt-2.5 min-w-0" selectable={true}>
             <Text class="text-muted-foreground text-xs">
-              {t("taskUpdatedAt", {
-                time: formatDate(props.task.updatedAt, {
-                  dateStyle: "medium",
-                  timeStyle: "medium",
-                }),
+              {formatDate(props.task.updatedAt, {
+                dateStyle: "medium",
+                timeStyle: "short",
               })}
-            </Text>
-            <Text class="text-muted-foreground text-xs font-mono">
-              {t("taskIdentifier", { id: props.task.id })}
             </Text>
           </View>
         </Scroll>
@@ -331,6 +355,14 @@ export function TasksSpaceView(props: {
 }) {
   const wide = () => windowSize().width >= 600;
   const currentTask = () => props.store.task();
+  const retryTask = props.store.send
+    ? (prompt: string) => {
+        props.store.backToFace?.();
+        void props.store.send?.(prompt);
+      }
+    : undefined;
+  const loadingDetail = () => Boolean(props.store.taskDetailLoading?.());
+
   const selected = computed(() => {
     const task = currentTask();
     return task ? [task] : [];
@@ -343,7 +375,16 @@ export function TasksSpaceView(props: {
         <View class="flex-1 min-h-0 min-w-0 bg-background">
           <If
             when={Boolean(currentTask())}
-            else={<TaskHistory store={props.store} />}
+            else={
+              <If
+                when={loadingDetail()}
+                else={<TaskHistory store={props.store} />}
+              >
+                <View class="flex-1 items-center justify-center px-6">
+                  <LoadingIndicator testID="task-detail-loading" label={t("taskLoadingDetail")} />
+                </View>
+              </If>
+            }
           >
             <Each of={selected()} key={(task) => task.id}>
               {(task) => (
@@ -357,6 +398,7 @@ export function TasksSpaceView(props: {
                   onExportTraceFile={props.store.exportTaskTraceFile}
                   onCancelTask={props.store.cancelTaskById}
                   onSteerTask={props.store.steerTask}
+                  onRetryTask={retryTask}
                 />
               )}
             </Each>
@@ -372,11 +414,29 @@ export function TasksSpaceView(props: {
           <If
             when={Boolean(currentTask())}
             else={
-              <View class="flex-1 items-center justify-center px-6">
-                <Text class="text-muted-foreground text-sm text-center">
-                  {t(props.store.tasks().total ? "taskSelectFromHistory" : "taskEmptyDescription")}
-                </Text>
-              </View>
+              <If
+                when={loadingDetail()}
+                else={
+                  <View class="flex-1 items-center justify-center px-6 gap-3">
+                    <Text class="text-muted-foreground text-sm text-center">
+                      {t(props.store.tasks().total ? "taskSelectFromHistory" : "taskEmptyDescription")}
+                    </Text>
+                    <If when={!props.store.tasks().total && Boolean(props.store.backToFace)}>
+                      <ActionButton
+                        compact
+                        kind="quiet"
+                        testID="task-empty-start-chat"
+                        label={t("taskEmptyStartChat")}
+                        onPress={() => props.store.backToFace?.()}
+                      />
+                    </If>
+                  </View>
+                }
+              >
+                <View class="flex-1 items-center justify-center px-6">
+                  <LoadingIndicator testID="task-detail-loading" label={t("taskLoadingDetail")} />
+                </View>
+              </If>
             }
           >
             <Each of={selected()} key={(task) => task.id}>
@@ -390,6 +450,7 @@ export function TasksSpaceView(props: {
                   onExportTraceFile={props.store.exportTaskTraceFile}
                   onCancelTask={props.store.cancelTaskById}
                   onSteerTask={props.store.steerTask}
+                  onRetryTask={retryTask}
                 />
               )}
             </Each>

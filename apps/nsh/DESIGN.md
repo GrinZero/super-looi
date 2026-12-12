@@ -302,4 +302,61 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 - 非诊断短提示采用 `pointerEvents: "none"` 轻浮层停靠安全区底端（插件舞台激活时停靠顶栏下方），绝不遮挡眼眸或拦截点击；含诊断信息（`stage` / `code` / `reason` / 长错误详情）的 Toast 支持轻触打开居中只读 [`ToastDiagnosticDialog`](ui/primitives/Overlay.tsx) 检视并一键复制完整原始内容，兼顾界面克制与错误透明红线。
 - 所有表单与确认类模态弹窗统一基于 `AppDialog`（固定头部 + 内部独立 `<Scroll>` + 底部粘性操作栏 + 挖孔与软键盘安全区避让），`reduceMotion()` 下弹窗切换为 `animation="none"`，全站微交互统一附带 `motion-reduce:transition-none` 与 `focus-visible:ring-2 focus-visible:ring-ring`。
 
+---
+
+## 12. 体验打磨八项准则与增量动效清单（UX Craftsmanship）
+
+在既有设计系统与双舞台骨架之上，全端交互统一遵循八项体验准则：
+
+1. **自解释（Self-Explanatory）**：禁用非必要内部行话（如「能量门降级」「YOLO」「Zipformer 旁路」），以用户可理解的状态描述与 `<Popover>` 轻解释替代；前台待机、空态、筛选零命中与受限权限均明示原因与下一步路径。
+2. **渐进式披露（Progressive Disclosure）**：单轮模型切换显式说明「仅对本次消息生效」；模型显式回退、决策预设自定义端点、OAuth 手动回调、级联语音高级参数、视觉追踪实时坐标、定时规则技术字段与历史明细默认折叠，按需展开。
+3. **空间连续性（Spatial Continuity）**：跨空间快捷跳转维护受控 `returnStack`（以及插件依赖详情栈 `pluginInspectStack`），点击返回可精确回到来源页或上一个插件；`ModelsSpaceView` 与 `SchedulesSpaceView` 子页使用 `<RetainedPage>` 保活滚动与草稿；所有下拉 `<Menu>` / `<SelectField>` 与 `<Sheet>` 具备锚点过渡与下拉关闭手势。
+4. **乐观更新（Optimistic UI）**：高频开关、房间一键全开/全关、卡片重排/缩放、模型/语音/决策保存、任务清单与定时规则编辑全部先本地瞬时反馈，异步提交失败时自动回滚并透明透传真实 `stage` / `code` / `reason`；家居滑块在拖拽期间维护 `sliderDrafts` 本地草稿，杜绝回弹抖动。
+5. **撤销优于确认（Undo over Confirmation）**：停用插件、重置角色槽位、移除回退模型、停用家居、房间批量开关、删除工作项、删除非运行态定时规则与勿扰时段一律先即时执行并提供 5 秒可撤销 Toast（`scheduleUndoableAction`）；仅注销账号、清空凭证、卸载插件、删除 ~200MB 离线语音模型、清除已保存底座、重置硬件耗材计时器与停止运行中定时规则使用原生 `AlertDialog` 二次确认。
+6. **边缘状态的同等打磨（Equal Polish for Edge States）**：启动失败横幅与一键重试、网络/离线加载态（`<LoadingIndicator>`）、受限权限（`denied` / `read_only` / `write_only`）直跳系统设置、下载未知进度切换不定态动画、密钥输入框支持眼睛图标显隐切换、错误态回复带语义色与原地「重试」按钮。
+7. **上下文感知（Context-Aware）**：前台输入栏随能力配置动态给出示例提示、未配模型时原地给出「配置对话模型」入口、软键盘弹起时回复胶囊自动收敛为单行引用；任务进行中时发送键无缝变形为「停止 / 引导」；「定时」顶栏仅在规则子页展示「自动跟进」开关；「家居」单设备房间隐藏「编辑布局」。
+8. **意图驱动（Intent-Driven）**：空态直接提供高频意图模板（15 分钟提醒、每日 09:00 日程汇报、夜间/午休勿扰预设、语音舞台一键下载离线识别包、插件页直达对应提供商连接页、回复详情一键「继续追问」与阻塞横幅「回复并解除阻塞」）。
+
+### 12.1 增量微动效清单（Motion Inventory Additions）
+
+| 触发场景（Trigger） | 动画属性与实现（Channels & Tool） | 曲线 / 时长（Curve / Duration） | 无障碍降级（`reduceMotion()`） |
+| :--- | :--- | :--- | :--- |
+| `LightToast` 入场（含 Undo 动作按钮） | `createMotion` 驱动 `opacity: 0 → 1`、`translateY: 10 → 0` | `180ms easeOut` | 跳过动画瞬时落位 |
+| `StageComposeBar` 展开入场 | `createMotion` 驱动 `opacity: 0 → 1`、`translateY: 8 → 0` | `180ms easeOut` | 跳过动画瞬时呈现 |
+| `RetainedPage` 子页/空间重新激活 | `createMotion` 驱动 `opacity: 0.92 → 1`、`translateY: 6 → 0`（保留滚动与草稿） | `150ms easeOut` | 跳过动画直接 `opacity: 1` |
+| `ActionButton` 提交中 `busy` 态 | 内联 `14 × 14` `<Canvas>` 旋转加载弧（仅 `lifecycle() === "active"` 运转） | 持续匀速旋转 | 静止展示圆弧，不播放旋转 |
+| `SelectField` / `<Menu>` 弹层开合 | `popupStartingClass` / `popupEndingClass` 缩放淡入淡出（`opacity-0 scale-95`） | `150ms` | `motion-reduce:transition-none` 瞬时开合 |
+| 家居房间侧栏折叠与布局编辑切换 | `LayoutAnimation.configureNext(easeInOut)` | `180ms` | `reduceMotion()` 下跳过布局过渡 |
+| `Sheet` 选项面板手势关闭 | 原生 `closeOnSwipe={true}` + 顶部 `grabber` 指示条 | 系统原生弹簧 | 系统原生降级 |
+
+---
+
+## 13. C 端旗舰伴生控制甲板（Obsidian Living Deck）与极简信息密度规范
+
+为彻底消除管理后台割裂感与文字堆砌，全端 UI 统一升级为面向 C 端消费者的 **「一体化器物控制甲板」**：
+
+1. **双主题器物色阶与氛围光晕（`theme.json` + `ui/primitives/AmbientAura.tsx`）**：
+   - **深色「曜石器物（Obsidian Instrument）」**：深炭黑基底（`#0B0B0E`）与前台 OLED 桌宠无缝衔接，主行动按钮采用暖米发光色（`#EFE6D5`）呼应 LOOI 眼眸；
+   - **浅色「精密暖瓷（Precision Porcelain）」**：柔和陶石底（`#F3F1EC`）搭配纯暖瓷表面（`#FCFBF9`）与深炭墨主按钮（`#1A1917`）；
+   - 新增语义光晕与甲板令牌：`deck-surface`、`deck-elevated`、`deck-hairline`、`deck-aura-primary`、`deck-aura-live`、`deck-aura-warn`、`deck-aura-ambient`。
+2. **悬浮纯图标胶囊坞（`ManagementShell` 48pt Floating Concentric Capsule Dock）**：
+   - 取消全高实心侧边栏与竖向割裂线，让主背景与顶部贯通式 GPU `<Shader>` 氛围地平线光晕（空闲/离屏/减少动态效果下自动 `paused`）自然铺满整屏；
+   - 左上角 `44 × 44` 圆形 LOOI 双瞳回前台入口与顶栏控件、返回按钮严格同水平中线对齐，并在边缘内嵌微光运行态 LED；下方浮起 `48pt` 宽同心圆角纯图标胶囊（外圆角 `24pt` = 内选中圆 `18pt` + `6pt` 内边距），单一 `AnimatedValue.spring` 圆形选中光斑在 7 枚 `18pt` 矢量图标间顺滑滑动，分栏空间收进统一的 `14pt` 齐边悬浮圆角工作区卡片。
+3. **文字密度与渐进式披露红线**：
+   - **严禁三明治复述**：控件或选项已表达当前状态时，禁止叠加卡片副标题解释和底部「当前生效：X」复述行；
+   - **严禁工程规格文案上屏**：删除跨层代付声明、沙盒状态机描述、双麦半平面参数、钥匙串加密说明等长句；
+   - **统一 `DeckDisclosure` 折叠原语**：模型回退链、级联语音高级引擎与模型包、任务 Trace/Receipts、定时预检与去重键、全部插件的 CLI/Webhook/IMAP 高级配置与原始执行日志默认折叠，按需展开。
+
+### 13.1 控制甲板与光晕动效清单（Motion Inventory）
+
+| 触发场景（Trigger） | 动画属性与实现（Channels & Tool） | 曲线 / 时长（Curve / Duration） | 无障碍降级（`reduceMotion()`） |
+| :--- | :--- | :--- | :--- |
+| 左侧导航坞切换一级空间 | 单一选中背景胶囊 `translateY` 通过 `createAnimatedValue` 驱动 | `AnimatedValue.spring`（`stiffness: 340, damping: 32, mass: 1`） | 直接 `.set(targetY)` 瞬时落位 |
+| 控制甲板顶栏氛围光晕（活跃/告警态） | GPU WGSL `<Shader>` 水平极光波纹（`renderScale={0.5}`） | 连续平滑时间域（`nsh.time`），空闲态 `paused={true}` 静止渲染 | `paused={true}` 静止微光，不播放流转 |
+| 语音舞台实时声场光晕（聆听/说话态） | GPU WGSL `<Shader>` 径向音频响应光环，绑定 `audioLevel` 动画 uniform | 实时声强映射（`renderScale={0.5}`），待机 `paused={true}` | `paused={true}` 静止底晕 |
+| `DeckDisclosure` 高级抽屉展开与收起 | `LayoutAnimation.configureNext(easeInEaseOut)` + 箭头图标切换 | `180ms` | 跳过 `LayoutAnimation`，瞬时展开/收起 |
+| 导航按钮与主控圆钮按压反馈 | `transition duration-150 active:scale-[0.95]` + 底色微洗 | `150ms` | `motion-reduce:transition-none motion-reduce:active:scale-100` |
+
+
+
 

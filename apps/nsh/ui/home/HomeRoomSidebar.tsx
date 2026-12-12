@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { LayoutAnimation, reduceMotion, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../i18n";
 import { ActionIcon } from "./HomeActionIcons";
@@ -21,7 +21,12 @@ export function HomeRoomSidebar(props: { ctrl: HomeController }) {
             <Button
               testID="home-overview-collapse"
               accessibilityLabel={t("expandHomeOverview")}
-              onPress={() => props.ctrl.store.setHomeOverviewCollapsed(false)}
+              onPress={() => {
+                if (!reduceMotion()) {
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                }
+                props.ctrl.store.setHomeOverviewCollapsed(false);
+              }}
               class="min-h-11 rounded-2xl border border-border bg-card px-3.5 py-2 flex-row items-center justify-between gap-2 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <View class="flex-row items-center gap-2 min-w-0 flex-1">
@@ -102,7 +107,12 @@ export function HomeRoomSidebar(props: { ctrl: HomeController }) {
               testID="home-overview-collapse"
               accessibilityLabel={t("collapseHomeOverview")}
               hitSlop={4}
-              onPress={() => props.ctrl.store.setHomeOverviewCollapsed(true)}
+              onPress={() => {
+                if (!reduceMotion()) {
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                }
+                props.ctrl.store.setHomeOverviewCollapsed(true);
+              }}
               class="w-9 h-9 shrink-0 rounded-xl bg-muted border border-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ActionIcon name="sidebar_collapse" tone="foreground" size={15} />
@@ -122,7 +132,12 @@ export function HomeRoomSidebar(props: { ctrl: HomeController }) {
               testID="home-overview-collapse"
               accessibilityLabel={t("expandHomeOverview")}
               hitSlop={4}
-              onPress={() => props.ctrl.store.setHomeOverviewCollapsed(false)}
+              onPress={() => {
+                if (!reduceMotion()) {
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                }
+                props.ctrl.store.setHomeOverviewCollapsed(false);
+              }}
               class="w-10 h-9 shrink-0 rounded-xl bg-muted border border-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ActionIcon name="sidebar_expand" tone="foreground" size={15} />
@@ -204,7 +219,12 @@ export function HomeRoomSidebar(props: { ctrl: HomeController }) {
               testID="home-overview-collapse"
               accessibilityLabel={t("collapseHomeOverview")}
               hitSlop={4}
-              onPress={() => props.ctrl.store.setHomeOverviewCollapsed(true)}
+              onPress={() => {
+                if (!reduceMotion()) {
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                }
+                props.ctrl.store.setHomeOverviewCollapsed(true);
+              }}
               class="w-9 h-9 rounded-xl bg-muted border border-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ActionIcon name="sidebar_collapse" tone="foreground" size={16} />

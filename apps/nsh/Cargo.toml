@@ -9,9 +9,9 @@ license = "GPL-3.0-only"
 
 [dependencies]
 sonora = "=0.3.0"
-nsh-core = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47" }
-nsh-base = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47" }
-nsh-package = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47" }
+nsh-core = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0" }
+nsh-base = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0" }
+nsh-package = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0" }
 nsh-node-compat-rs = { path = "../../packages/nsh-node-compat/rust" }
 rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["std", "futures", "loader", "macro"] }
 quickjs-jit-stdlib = { version = "=0.14.2", default-features = false, features = ["buffer", "path", "crypto", "url", "zlib"] }
@@ -47,7 +47,7 @@ security-framework = "=3.7.0"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 rusqlite = { version = "0.38", features = ["bundled"] }
-nsh-platform-ios = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47", default-features = false }
+nsh-platform-ios = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false }
 objc2-ui-kit = { version = "=0.3.2", features = ["UIView"] }
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", features = ["NSString"] }
@@ -68,19 +68,16 @@ tar = "0.4"
 flate2 = "1"
 rusqlite = { version = "0.38", features = ["bundled"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-nsh-engine = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47", default-features = false }
-nsh-testing = { git = "https://github.com/longbridge/nsh", rev = "98b97b1cca7ee1a316e22747458d11c112b44c47", default-features = false, features = ["bundle"] }
+nsh-engine = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false }
+nsh-testing = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["bundle"] }
 tempfile = "3"
-# Match the fixed NSH checkout's Cargo.lock. Mixing Rolldown 1.2.13 with
-# newly published internal 1.3 crates breaks its preserve-modules API.
-rolldown_std_utils = "=1.2.13"
-rolldown_fs = "=1.2.13"
-rolldown_tracing = "=1.2.13"
-rolldown_devtools = "=1.2.13"
-rolldown_devtools_action = "=1.2.13"
 
 [build-dependencies]
 cc = "1"
+
+[package.metadata.nsh.ios]
+# Xcode 27+ iOS SDK links CoreMedia via @rpath/libswiftCoreMedia.dylib.
+linkerArgs = ["-Wl,-rpath,/usr/lib/swift"]
 
 [package.metadata.nsh.ios.infoPlist]
 NSMicrophoneUsageDescription = "授权 LOOI 使用麦克风进行实时语音对话与语音唤醒。"

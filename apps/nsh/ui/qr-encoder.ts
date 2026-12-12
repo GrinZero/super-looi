@@ -1,4 +1,4 @@
-import { QR_VERSION_SPECS } from "./qr-version-specs.js";
+import { QR_VERSION_SPECS } from "./qr-version-specs";
 
 function encodeUtf8Bytes(input: string): Uint8Array {
   if (typeof TextEncoder !== "undefined") {

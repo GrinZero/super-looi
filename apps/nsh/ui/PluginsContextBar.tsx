@@ -109,8 +109,8 @@ export function PluginDependencyChips(props: {
             }}
             class={
               props.compact
-                ? "max-w-72 min-h-11 px-2 rounded-full bg-muted border border-border flex-row items-center gap-1 shrink hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-100"
-                : "min-h-11 px-3 rounded-full bg-muted border border-border flex-row items-center gap-1.5 hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-100"
+                ? "max-w-72 min-h-11 px-2 rounded-full bg-muted border border-border flex-row items-center gap-1 shrink hover:bg-accent transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-100"
+                : "min-h-11 px-3 rounded-full bg-muted border border-border flex-row items-center gap-1.5 hover:bg-accent transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-100"
             }
           >
             <View
@@ -165,22 +165,31 @@ export function PluginsContextBar(props: {
     );
   };
   const locale = () => props.store.effectiveLocale();
-  const confirmIfAffectsTiers = async (id: string, isUninstall: boolean): Promise<boolean> => {
+  const prevPlugin = () => {
+    const prevId = props.store.previousInspectedPluginId?.();
+    if (!prevId) return null;
+    return props.store.plugins().find((item) => item.id === prevId) ?? null;
+  };
+  const backLabel = () => {
+    const prev = prevPlugin();
+    return prev
+      ? t("pluginBackToPrevious", { name: localizedPluginName(prev, locale()) })
+      : t("pluginBackToList");
+  };
+
+  const confirmUninstall = async (id: string): Promise<boolean> => {
     const affected = props.store.affectedTiersForPlugin?.(id) ?? [];
-    if (!affected.length) return true;
+    const name = localizedPluginName(plugin(), locale()) || id;
     const result = await AlertDialog.show({
-      title: t("pluginTierImpactTitle"),
-      description: t("pluginTierImpactBody", {
-        plugin: localizedPluginName(plugin(), locale()) || id,
-        tiers: formatAffectedTiersText(affected),
-      }),
+      title: t("pluginConfirmUninstallTitle", { name }),
+      description: affected.length
+        ? t("pluginConfirmUninstallWithTiersBody", {
+            tiers: formatAffectedTiersText(affected),
+          })
+        : t("pluginConfirmUninstallBody"),
       actions: [
         { id: "cancel", label: t("cancel"), role: "cancel" },
-        {
-          id: "confirm",
-          label: isUninstall ? t("pluginTierImpactUninstallConfirm") : t("pluginTierImpactConfirm"),
-          role: "destructive",
-        },
+        { id: "confirm", label: t("pluginConfirmUninstallConfirm"), role: "destructive" },
       ],
     });
     return result.action === "confirm";
@@ -212,6 +221,7 @@ export function PluginsContextBar(props: {
                   testID="plugins-update-all-btn"
                   compact
                   kind="primary"
+                  busy={props.store.pluginsUpdatingAll()}
                   disabled={props.store.pluginsUpdatingAll()}
                   label={
                     props.store.pluginsUpdatingAll()
@@ -226,6 +236,7 @@ export function PluginsContextBar(props: {
               <ActionButton
                 testID="plugins-check-updates-btn"
                 compact
+                busy={props.store.pluginsCheckingUpdates()}
                 disabled={props.store.pluginsCheckingUpdates() || props.store.pluginsUpdatingAll()}
                 label={
                   props.store.pluginsCheckingUpdates()
@@ -242,13 +253,19 @@ export function PluginsContextBar(props: {
         <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
           <Button
             testID="plugin-back-to-list"
-            accessibilityLabel={t("pluginBackToList")}
-            onPress={() => props.store.setInspectedPluginId(null)}
-            class="min-h-11 px-1.5 -ml-1.5 rounded-xl flex-row items-center gap-1 shrink-0 hover:bg-muted active:bg-muted transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+            accessibilityLabel={backLabel()}
+            onPress={() => {
+              if (typeof props.store.popPluginInspect === "function") {
+                props.store.popPluginInspect();
+              } else {
+                props.store.setInspectedPluginId(null);
+              }
+            }}
+            class="min-h-11 px-1.5 -ml-1.5 rounded-xl flex-row items-center gap-1 shrink-0 hover:bg-muted active:bg-muted transition-colors duration-150 motion-reduce:transition-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
           >
             <PluginVectorIcon name="chevron_left" tone="muted" size={16} />
-            <Text class="text-muted-foreground text-sm font-medium">
-              {t("pluginBackToList")}
+            <Text class="text-muted-foreground text-sm font-medium" style={{ numberOfLines: 1, maxWidth: 160 }}>
+              {backLabel()}
             </Text>
           </Button>
           <View class="w-px h-4 bg-border shrink-0" />
@@ -328,17 +345,15 @@ export function PluginsContextBar(props: {
                         void props.store.setPluginEnabled(id, true);
                         return;
                       }
-                      void (async () => {
-                        if (await confirmIfAffectsTiers(id, false)) {
-                          void props.store.setPluginEnabled(id, false);
-                        }
-                      })();
+                      props.store.disablePluginWithUndo(id);
                     }}
                   />
                   <Menu
                     offset={6}
                     backdropClass="bg-backdrop"
-                    popupClass="min-w-44 rounded-xl border border-border bg-popover p-1 shadow-lg"
+                    popupClass="min-w-44 rounded-xl border border-border bg-popover p-1 shadow-lg transition duration-150 motion-reduce:transition-none"
+                    popupStartingClass="opacity-0 scale-95 -translate-y-1"
+                    popupEndingClass="opacity-0 scale-95"
                     popupStyle={
                       wide()
                         ? undefined
@@ -377,7 +392,7 @@ export function PluginsContextBar(props: {
                         const id = inspectedId();
                         if (!id) return;
                         void (async () => {
-                          if (await confirmIfAffectsTiers(id, true)) {
+                          if (await confirmUninstall(id)) {
                             void props.store.changePluginPackage(id, "uninstall");
                           }
                         })();

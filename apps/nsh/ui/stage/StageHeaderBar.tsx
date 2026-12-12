@@ -18,9 +18,11 @@ export function StageHeaderBar(props: {
   readonly ready: boolean;
   readonly statusText: string;
   readonly voiceState: VoiceState;
+  readonly voiceConfigured?: boolean;
   readonly voiceAudioLevel: number;
   readonly voiceProviderLabel: string;
   readonly composeOpen: boolean;
+  readonly settingsHasAttention?: boolean;
   readonly activeStage: ActiveStageLeaseView | null;
   readonly activePluginIds: readonly string[];
   readonly capsulePlacement: "below_top" | "top_bar";
@@ -54,7 +56,7 @@ export function StageHeaderBar(props: {
   const hasResumable = () => Boolean(!props.activeStage && props.resumableStage);
 
   const stageCircleBtnClass =
-    "w-11 h-11 shrink-0 rounded-full border border-stage-pill-border bg-stage-pill-bg items-center justify-center hover:bg-stage-hover-bg transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-ring focus-visible:ring-offset-2 focus-visible:ring-offset-stage-bg";
+    "w-11 h-11 shrink-0 rounded-full border border-stage-pill-border bg-stage-pill-bg items-center justify-center relative hover:bg-stage-hover-bg transition duration-150 motion-reduce:transition-none active:scale-[0.95] motion-reduce:active:scale-100 active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-ring focus-visible:ring-offset-2 focus-visible:ring-offset-stage-bg";
 
   return (
     <View
@@ -202,6 +204,7 @@ export function StageHeaderBar(props: {
         <LiveVoiceButton
           phase={props.voiceState.phase}
           muted={props.voiceState.muted}
+          configured={props.voiceConfigured}
           audioLevel={props.voiceAudioLevel}
           accessibilityLabel={
             props.voiceState.phase === "speaking"
@@ -223,7 +226,7 @@ export function StageHeaderBar(props: {
           onPress={props.onToggleCompose}
           class={
             props.composeOpen
-              ? "w-11 h-11 shrink-0 rounded-full border border-eye-core bg-stage-hover-bg items-center justify-center transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-ring focus-visible:ring-offset-2 focus-visible:ring-offset-stage-bg"
+              ? "w-11 h-11 shrink-0 rounded-full border border-eye-core bg-stage-hover-bg items-center justify-center transition duration-150 motion-reduce:transition-none active:scale-[0.95] motion-reduce:active:scale-100 active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-ring focus-visible:ring-offset-2 focus-visible:ring-offset-stage-bg"
               : stageCircleBtnClass
           }
         >
@@ -242,6 +245,12 @@ export function StageHeaderBar(props: {
           class={stageCircleBtnClass}
         >
           <UiIcon name="settings" size={18} tone="stageMuted" strokeWidth={1.85} />
+          <If when={Boolean(props.settingsHasAttention)}>
+            <View
+              testID="stage-settings-attention-dot"
+              class="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-warning"
+            />
+          </If>
         </Button>
       </View>
     </View>

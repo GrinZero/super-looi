@@ -82,6 +82,8 @@ export function AgendaPreviewPanel(props: {
             <Each of={props.state().calendars} key={(cal) => cal.key}>
               {(cal) => (
                 <Button
+                  selected={cal().enabled}
+                  hitSlop={{ top: 2, bottom: 2 }}
                   disabled={!enabled() || busy()}
                   onPress={() =>
                     void props.ctx.sendCommand({
@@ -92,11 +94,18 @@ export function AgendaPreviewPanel(props: {
                   }
                   class={
                     cal().enabled
-                      ? "min-h-11 px-3 rounded-xl bg-primary items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                      : "min-h-11 px-3 rounded-xl border border-border bg-muted items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                      ? "min-h-10 px-3 rounded-xl border border-ring bg-accent flex-row items-center gap-1.5 transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                      : "min-h-10 px-3 rounded-xl border border-border bg-muted flex-row items-center gap-1.5 transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                   }
                 >
-                  <Text class={cal().enabled ? "text-primary-foreground text-xs font-medium" : "text-muted-foreground text-xs"}>
+                  <View
+                    class={
+                      cal().enabled
+                        ? "w-1.5 h-1.5 rounded-full bg-verified shrink-0"
+                        : "w-1.5 h-1.5 rounded-full bg-subtle-text shrink-0"
+                    }
+                  />
+                  <Text class={cal().enabled ? "text-foreground text-xs font-semibold" : "text-muted-foreground text-xs"}>
                     {cal().title}
                     {cal().readOnly ? textByLocale(locale(), " (只读)", " (RO)") : ""}
                   </Text>

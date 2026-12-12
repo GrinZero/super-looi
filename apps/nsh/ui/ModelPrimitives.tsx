@@ -1,23 +1,7 @@
-import { Clipboard, safeAreaInsets, Scroll, Text, View, type JSX } from "nsh";
+import { safeAreaInsets, Scroll, Text, View, type JSX } from "nsh";
 import { Button, Tab, Tabs } from "nsh/base";
 import { t } from "../i18n";
-import { nativeErrorReason, uiMessage } from "../runtime/messages";
 import { UiIcon } from "./primitives/Icon";
-
-/** Reads a trimmed non-empty secret from the clipboard and notifies on empty or native error. */
-export async function readClipboardSecret(
-  notify: (message: string) => void,
-): Promise<string | undefined> {
-  try {
-    const text = (await Clipboard.readText()).trim();
-    if (text) return text;
-    notify(uiMessage("voiceClipboardEmpty"));
-    return undefined;
-  } catch (error) {
-    notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
-    return undefined;
-  }
-}
 
 export interface ModelSegmentItem<T extends string = string> {
   value: T;
@@ -67,7 +51,7 @@ export function ModelSegmentedTabs<T extends string = string>(props: {
   const dotColorClass = (item: ModelSegmentItem<T>) => {
     if (item.dotTone === "warning") return "bg-warning";
     if (item.dotTone === "verified" || item.ready) return "bg-verified";
-    return "bg-border";
+    return "bg-subtle-text";
   };
 
   return (
@@ -76,10 +60,10 @@ export function ModelSegmentedTabs<T extends string = string>(props: {
       accessibilityLabel={props.accessibilityLabel}
       class={
         props.fullWidth
-          ? "w-full h-11 flex-row items-center rounded-xl border border-border bg-muted px-1 gap-0.5 shrink-0"
-          : "h-11 flex-row items-center rounded-xl border border-border bg-muted px-1 gap-0.5 shrink-0"
+          ? "w-full h-11 flex-row items-center rounded-xl border border-deck-hairline bg-muted px-1 gap-0.5 shrink-0"
+          : "h-11 flex-row items-center rounded-xl border border-deck-hairline bg-muted px-1 gap-0.5 shrink-0"
       }
-      indicatorClass="inset-y-1 rounded-lg bg-card border border-border"
+      indicatorClass="inset-y-1 rounded-lg bg-deck-elevated border border-border"
     >
       <Each of={props.items} key={(item) => item.value}>
         {(item) => {
@@ -182,7 +166,7 @@ export function ModelOptionGroup<T extends string = string>(props: {
   );
 }
 
-/** Landscape-only 160pt warm-stone left provider source rail. */
+/** Landscape-only compact 148pt recessed left provider source rail. */
 export function ModelSourceRail(props: {
   accessibilityLabel: string;
   children?: JSX.Element;
@@ -192,7 +176,7 @@ export function ModelSourceRail(props: {
   return (
     <View
       accessibilityLabel={props.accessibilityLabel}
-      class="w-40 shrink-0 bg-background border-r border-border min-h-0"
+      class="w-36 shrink-0 bg-background border-r border-border min-h-0"
     >
       <Scroll
         class="flex-1 min-h-0"

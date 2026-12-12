@@ -26,8 +26,6 @@ const app = resolve(import.meta.dirname, ".."),
 const config = JSON.parse(
   readFileSync(join(app, "native/plugins.json"), "utf8"),
 );
-const iosInfoPlist =
-  JSON.parse(readFileSync(join(app, "nsh.json"), "utf8")).ios?.infoPlist ?? {};
 const androidJavaDir = join(app, "native/android/com/superlooi/nsh");
 const androidLicensesDir = join(app, "native/linux/licenses");
 export const ANDROID_NATIVE_AAR_PATH = join(app, ".nsh/android/super-looi-native.aar");
@@ -188,69 +186,25 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
     env.PATH = join(env.JAVA_HOME, "bin") + delimiter + env.PATH;
   if (targets.ios || targets.iosSimulator) {
     env.PATH = bin + delimiter + env.PATH;
-    // Xcode 27+ iOS SDK links CoreMedia via @rpath/libswiftCoreMedia.dylib,
-    // which requires /usr/lib/swift in LC_RPATH on iOS devices and simulators.
-    const rpathFlag = "-Clink-arg=-Wl,-rpath,/usr/lib/swift";
-    for (const key of [
-      "CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS",
-      "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS",
-    ]) {
-      if (!env[key]?.includes(rpathFlag)) {
-        env[key] = [env[key], rpathFlag].filter(Boolean).join(" ");
-      }
-    }
   }
-  if (targets.iosSimulator) {
-    if (targets.iosDevelopment) {
-      // Only force re-signing when an existing development host lacks the patched rootfs or licenses.
-      const needsPatch = (targetDir) => {
-        if (!existsSync(targetDir)) return false;
-        const rootfs = join(targetDir, "debian-fakefs.tar.gz");
-        if (!existsSync(rootfs) || !existsSync(iosRootfs)) return true;
-        if (statSync(rootfs).size !== statSync(iosRootfs).size) return true;
-        const plistPath = join(targetDir, "Info.plist");
-        if (
-          existsSync(plistPath) &&
-          readFileSync(plistPath, "utf8").includes("The app's web pages use the")
-        ) {
-          return true;
-        }
-        return (
-          !existsSync(join(targetDir, "ThirdPartyLicenses/LinuxShell")) ||
-          !existsSync(join(targetDir, "ThirdPartyLicenses/XiaomiCamera"))
-        );
-      };
-      for (const targetDir of [".nsh/ios/NshDev.app", ".nsh/test/ios/ios/NshDev.app"]) {
-        const resolved = join(app, targetDir);
-        if (needsPatch(resolved)) {
-          rmSync(join(resolved, "_CodeSignature"), { recursive: true, force: true });
-        }
+  if (targets.iosSimulator && targets.iosDevelopment) {
+    // Only force re-signing when an existing development host lacks the patched rootfs or licenses.
+    const needsPatch = (targetDir) => {
+      if (!existsSync(targetDir)) return false;
+      const rootfs = join(targetDir, "debian-fakefs.tar.gz");
+      if (!existsSync(rootfs) || !existsSync(iosRootfs)) return true;
+      if (statSync(rootfs).size !== statSync(iosRootfs).size) return true;
+      return (
+        !existsSync(join(targetDir, "ThirdPartyLicenses/LinuxShell")) ||
+        !existsSync(join(targetDir, "ThirdPartyLicenses/XiaomiCamera"))
+      );
+    };
+    for (const targetDir of [".nsh/ios/NshDev.app", ".nsh/test/ios/ios/NshDev.app"]) {
+      const resolved = join(app, targetDir);
+      if (needsPatch(resolved)) {
+        rmSync(join(resolved, "_CodeSignature"), { recursive: true, force: true });
       }
     }
-    const applicationIdentifier = targets.iosReleaseSimulator
-      ? config.iosSimulator.releaseApplicationIdentifier
-      : config.iosSimulator.applicationIdentifier;
-    if (!applicationIdentifier)
-      throw new Error("Missing simulator application identity");
-    const content = `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>application-identifier</key><string>${applicationIdentifier}</string><key>keychain-access-groups</key><array><string>${applicationIdentifier}</string></array></dict></plist>`;
-    const digest = createHash("sha256")
-      .update(content)
-      .digest("hex")
-      .slice(0, 16);
-    const entitlements = join(
-      app,
-      `.nsh/native-simulator-${digest}.entitlements`,
-    );
-    mkdirSync(dirname(entitlements), { recursive: true });
-    if (!existsSync(entitlements)) writeFileSync(entitlements, content);
-    // Match Xcode's Simulated.xcent section. A device entitlement signature
-    // on an ad-hoc simulator host prevents launch on current simulators.
-    env.CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS = [
-      env.CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS,
-      `-Clink-arg=-Wl,-sectcreate,__TEXT,__entitlements,${entitlements}`,
-    ]
-      .filter(Boolean)
-      .join(" ");
   }
   if (!targets.android) return env;
   // MIoT's WebView intercepts the callback locally and requires Android to block its HTTP endpoint.
@@ -344,17 +298,6 @@ export function patchIosApp(target) {
   rmSync(join(target, "LinuxTools"), { recursive: true, force: true });
   cpSync(join(app,"native/linux/licenses"),join(target,"ThirdPartyLicenses/LinuxShell"),{recursive:true});
   cpSync(join(app,"native/licenses/xiaomi-camera"),join(target,"ThirdPartyLicenses/XiaomiCamera"),{recursive:true});
-  if (basename(target) === "NshDev.app") {
-    const plist = join(target, "Info.plist");
-    if (existsSync(plist)) {
-      for (const key of ["NSMicrophoneUsageDescription", "NSCameraUsageDescription"]) {
-        const value = iosInfoPlist[key];
-        if (typeof value === "string" && value.length > 0) {
-          run("plutil", ["-replace", key, "-string", value, plist]);
-        }
-      }
-    }
-  }
 }
 
 export function signIos(args) {

@@ -92,7 +92,11 @@ export function HomeServicesView(props: {
   };
 
   const haDevicesCount = () =>
-    enabledSources().external_ha ? props.ctrl.store.homeDashboard().totalAppliances : 0;
+    enabledSources().external_ha
+      ? props.ctrl.store
+          .homeDashboard()
+          .allAppliances.filter((item) => item.source === "external_ha").length
+      : 0;
 
   const serviceTabClass = (id: HomeSourceId) =>
     activeServiceTab() === id
@@ -296,6 +300,7 @@ export function HomeServicesView(props: {
                 value={token()}
                 onChange={(v) => token.set(v)}
                 masked={true}
+                revealable={true}
                 placeholder={
                   saved().hasToken
                     ? t("savedSecurelyLeaveBlankToReuseWith")
@@ -321,6 +326,7 @@ export function HomeServicesView(props: {
                   testID="home-connect"
                   kind="primary"
                   compact={true}
+                  busy={busy()}
                   disabled={busy()}
                   label={busy() ? t("connecting48") : t("connectHomeAssistant")}
                   onPress={() => void saveHa()}

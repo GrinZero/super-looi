@@ -1,7 +1,7 @@
 import { t, translateMessage } from "../i18n";
 import { nativeErrorReason, uiMessage } from "../runtime/messages";
-import { Clipboard, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Clipboard, effect, signal, Text, View } from "nsh";
+import { AlertDialog, Button, Input } from "nsh/base";
 import type {
   CascadedModelId,
   CascadedPausePreset,
@@ -31,9 +31,34 @@ export function CascadedVoiceSettings(props: {
   const cloudAsrKeyDraft = signal("");
   const showCloudAsrKey = signal(false);
   const asrError = signal("");
+  const savingCloudAsr = signal(false);
   const llmCustomExpanded = signal(initial.llmOverride !== null);
+  const advancedOpen = signal(initial.llmOverride !== null);
   const modelActionBusy = signal<CascadedModelId | null>(null);
   const releasingModels = signal(false);
+
+  let syncedAsrUrl = initial.cloudAsrBaseUrl;
+  let syncedAsrModel = initial.cloudAsrModel;
+  effect(() => {
+    const next = props.store.cascadedConfig();
+    if (next.cloudAsrBaseUrl !== syncedAsrUrl) {
+      if (cloudAsrUrlDraft() === syncedAsrUrl) cloudAsrUrlDraft.set(next.cloudAsrBaseUrl);
+      syncedAsrUrl = next.cloudAsrBaseUrl;
+    }
+    if (next.cloudAsrModel !== syncedAsrModel) {
+      if (cloudAsrModelDraft() === syncedAsrModel) cloudAsrModelDraft.set(next.cloudAsrModel);
+      syncedAsrModel = next.cloudAsrModel;
+    }
+  });
+
+  let lastZipformerDownloading = false;
+  effect(() => {
+    const downloading = props.store.cascadedModels()?.zipformer.state === "downloading";
+    if (downloading && !lastZipformerDownloading) {
+      advancedOpen.set(true);
+    }
+    lastZipformerDownloading = downloading;
+  });
 
   const cfg = () => props.store.cascadedConfig();
   const isLlmCustomSelected = () => llmCustomExpanded() || cfg().llmOverride !== null;
@@ -113,12 +138,14 @@ export function CascadedVoiceSettings(props: {
   };
 
   const saveCloudAsr = async () => {
+    if (savingCloudAsr()) return;
     asrError.set("");
     const key = cloudAsrKeyDraft().trim();
     if (!key && !cfg().hasCloudAsrApiKey) {
       asrError.set("@looi:cascadedAsrCloudMissingHint");
       return;
     }
+    savingCloudAsr.set(true);
     try {
       await props.store.updateCascadedConfig({
         asrMode: "cloud",
@@ -131,6 +158,22 @@ export function CascadedVoiceSettings(props: {
       props.store.notify("@looi:cascadedAsrSavedToast");
     } catch (error) {
       asrError.set(nativeErrorReason(error) || String(error));
+    } finally {
+      savingCloudAsr.set(false);
+    }
+  };
+
+  const confirmClearCloudAsrKey = async () => {
+    const result = await AlertDialog.show({
+      title: t("voiceConfirmClearKeyTitle"),
+      description: t("voiceConfirmClearKeyBody"),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        { id: "confirm", label: t("voiceClearKey"), role: "destructive" },
+      ],
+    });
+    if (result.action === "confirm") {
+      await patchConfig({ cloudAsrApiKey: "" });
     }
   };
 
@@ -149,23 +192,11 @@ export function CascadedVoiceSettings(props: {
 
   const segmentBtnClass = (selected: boolean) =>
     selected
-      ? "grow shrink-0 min-h-9 px-2.5 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-150"
-      : "grow shrink-0 min-h-9 px-2.5 rounded-lg border border-transparent items-center justify-center active:bg-card transition-colors duration-150";
+      ? "grow shrink-0 min-h-9 px-2.5 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring"
+      : "grow shrink-0 min-h-9 px-2.5 rounded-lg border border-transparent items-center justify-center active:bg-card transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
     <View testID="cascaded-voice-settings" class="gap-3">
-      <View class="flex-row items-center justify-between gap-2">
-        <Text class="flex-1 text-muted-foreground text-xs">{t("cascadedMemoryHint")}</Text>
-        <ActionButton
-          testID="cascaded-release-memory"
-          compact={true}
-          label={releasingModels() ? t("cascadedMemoryReleasing") : t("cascadedMemoryRelease")}
-          disabled={
-            releasingModels() || !["idle", "standby", "error"].includes(props.store.voiceState().phase)
-          }
-          onPress={() => void releaseModels()}
-        />
-      </View>
       {/* Slot 1: Recognition (Local SenseVoice vs Cloud ASR) */}
       <View class="rounded-xl border border-border bg-background p-3 gap-2">
         <View class="flex-row items-center justify-between gap-2">
@@ -281,7 +312,7 @@ export function CascadedVoiceSettings(props: {
                   testID="cascaded-cloud-asr-clear"
                   kind="danger"
                   compact={true}
-                  onPress={() => void patchConfig({ cloudAsrApiKey: "" })}
+                  onPress={() => void confirmClearCloudAsrKey()}
                 />
               </If>
               <ActionButton
@@ -289,6 +320,8 @@ export function CascadedVoiceSettings(props: {
                 testID="cascaded-cloud-asr-save"
                 kind="primary"
                 compact={true}
+                busy={savingCloudAsr()}
+                disabled={savingCloudAsr()}
                 onPress={() => void saveCloudAsr()}
               />
             </View>
@@ -296,137 +329,152 @@ export function CascadedVoiceSettings(props: {
         </If>
       </View>
 
-      {/* Slot 2: Conversation Model (Follow App Model vs Custom Override) */}
-      <View class="rounded-xl border border-border bg-background p-3 gap-2">
-        <Text role="header" class="text-foreground text-xs font-bold">{t("cascadedLlmSection")}</Text>
-        <View class="rounded-xl border border-border bg-muted p-1 flex-row items-center gap-1">
-          <Button
-            testID="cascaded-llm-follow-app"
-            selected={!isLlmCustomSelected()}
-            hitSlop={{ top: 4, bottom: 4 }}
-            onPress={() => {
-              llmCustomExpanded.set(false);
-              if (cfg().llmOverride !== null) void patchConfig({ llmOverride: null });
-            }}
-            class={segmentBtnClass(!isLlmCustomSelected())}
-          >
-            <Text class={!isLlmCustomSelected() ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
-              {t("cascadedLlmFollowApp")}
-            </Text>
-          </Button>
-          <Button
-            testID="cascaded-llm-custom"
-            selected={isLlmCustomSelected()}
-            hitSlop={{ top: 4, bottom: 4 }}
-            onPress={() => {
-              llmCustomExpanded.set(true);
-              if (cfg().llmOverride) return;
-              const first = llmModelChoices()[0];
-              if (first) {
-                const idx = first.value.indexOf(":::");
-                if (idx > 0) void patchConfig({ llmOverride: { providerId: first.value.slice(0, idx), modelId: first.value.slice(idx + 3) } });
-              } else {
-                const activeSel = props.store.llm().active;
-                if (activeSel) void patchConfig({ llmOverride: { providerId: activeSel.providerId, modelId: activeSel.modelId } });
-              }
-            }}
-            class={segmentBtnClass(isLlmCustomSelected())}
-          >
-            <Text class={isLlmCustomSelected() ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
-              {t("cascadedLlmCustomOverride")}
-            </Text>
-          </Button>
-        </View>
-        <If
-          when={isLlmCustomSelected()}
-          else={<Text class="text-muted-foreground text-xs font-mono">{activeLlmSummary()}</Text>}
-        >
-          <If
-            when={llmModelChoices().length > 0}
-            else={
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-warning text-xs flex-1 min-w-0">{t("cascadedLlmNoConfiguredModels")}</Text>
-                <ActionButton label={t("cascadedLlmOpenModelsBtn")} compact={true} onPress={() => props.store.openSpace("models")} />
-              </View>
-            }
-          >
-            <SelectField
-              accessibilityLabel={t("cascadedLlmSelectModelLabel")}
-              testID="cascaded-llm-override-select"
-              compact={true}
-              items={llmModelChoices()}
-              value={cfg().llmOverride ? `${cfg().llmOverride!.providerId}:::${cfg().llmOverride!.modelId}` : ""}
-              onChange={(val) => {
-                const idx = val.indexOf(":::");
-                if (idx <= 0) return;
-                patchConfig({ llmOverride: { providerId: val.slice(0, idx), modelId: val.slice(idx + 3) } });
-              }}
-            />
-          </If>
-        </If>
-      </View>
-
-      {/* Slot 3: Voice Synthesis */}
-      <CascadedTtsSlot store={props.store} onPatch={patchConfig} />
-
-      {/* Pause Presets & Streaming Subtitle Toggle */}
-      <View class="rounded-xl border border-border bg-background p-3 gap-2.5">
-        <View class="gap-1.5">
-          <Text role="header" class="text-foreground text-xs font-bold">{t("cascadedPauseSection")}</Text>
-          <View class="rounded-xl border border-border bg-muted p-1 flex-row items-center gap-1">
-            {PAUSE_PRESETS.map((preset) => (
-              <Button
-                testID={`cascaded-pause-${preset.id}`}
-                selected={cfg().pausePreset === preset.id}
-                hitSlop={{ top: 4, bottom: 4 }}
-                onPress={() => void patchConfig({ pausePreset: preset.id })}
-                class={segmentBtnClass(cfg().pausePreset === preset.id)}
-              >
-                <Text class={cfg().pausePreset === preset.id ? "text-foreground text-xs font-bold tabular-nums" : "text-muted-foreground text-xs font-medium tabular-nums"}>
-                  {t(preset.labelKey)}
-                </Text>
-              </Button>
-            ))}
-          </View>
-        </View>
-
-        <View class="pt-2 border-t border-border gap-1">
-          <View class="min-h-9 flex-row items-center justify-between gap-3">
-            <Text class="text-foreground text-xs font-semibold flex-1">{t("cascadedStreamingSubtitleToggle")}</Text>
-            <ToggleSwitch
-              testID="cascaded-streaming-subtitle-toggle"
-              accessibilityLabel={t("cascadedStreamingSubtitleToggle")}
-              checked={cfg().streamingSubtitleEnabled}
-              onChange={(checked) => void patchConfig({ streamingSubtitleEnabled: checked })}
-            />
-          </View>
-          <Text class="text-muted-foreground text-xs">{t("cascadedStreamingSubtitleHint")}</Text>
-        </View>
-      </View>
-
-      {/* Two Independent On-Demand Local Model Cards */}
-      <View class="gap-2">
-        <Text role="header" class="text-foreground text-xs font-bold">{t("cascadedModelsSection")}</Text>
+      {/* Required Offline ASR Pack (shown upfront when Local ASR is active) */}
+      <If when={cfg().asrMode === "local"}>
         <CascadedModelCard
           modelId="sensevoice"
           card={models()?.sensevoice}
-          requiredForLocalAsr={cfg().asrMode === "local"}
+          requiredForLocalAsr={true}
           hasCloudAsrKey={cfg().hasCloudAsrApiKey}
           busyAction={modelActionBusy() === "sensevoice"}
           onDownload={() => void runModelOp("sensevoice", "download")}
           onCancel={() => void runModelOp("sensevoice", "cancel")}
           onDelete={() => void runModelOp("sensevoice", "delete")}
         />
-        <CascadedModelCard
-          modelId="zipformer"
-          card={models()?.zipformer}
-          requiredForLocalAsr={false}
-          hasCloudAsrKey={cfg().hasCloudAsrApiKey}
-          busyAction={modelActionBusy() === "zipformer"}
-          onDownload={() => void runModelOp("zipformer", "download")}
-          onCancel={() => void runModelOp("zipformer", "cancel")}
-          onDelete={() => void runModelOp("zipformer", "delete")}
-        />
+      </If>
+
+      {/* Slot 3: Voice Synthesis */}
+      <CascadedTtsSlot store={props.store} onPatch={patchConfig} />
+
+      {/* Live Captions While Speaking (Essential User-Facing Toggle) */}
+      <View class="rounded-xl border border-border bg-background p-3 gap-1">
+        <View class="min-h-9 flex-row items-center justify-between gap-3">
+          <Text class="text-foreground text-xs font-semibold flex-1">{t("voiceCascadedStreamingTitle")}</Text>
+          <ToggleSwitch
+            testID="cascaded-streaming-subtitle-toggle"
+            accessibilityLabel={t("voiceCascadedStreamingTitle")}
+            checked={cfg().streamingSubtitleEnabled}
+            onChange={(checked) => void patchConfig({ streamingSubtitleEnabled: checked })}
+          />
+        </View>
+        <Text class="text-muted-foreground text-xs">{t("voiceCascadedStreamingHint")}</Text>
+      </View>
+
+      {/* Progressive Disclosure: Advanced Parameters */}
+      <View class="gap-2">
+        <View class="flex-row">
+          <ActionButton
+            testID="cascaded-advanced-toggle"
+            kind="quiet"
+            compact={true}
+            label={advancedOpen() ? t("voiceCascadedAdvancedHide") : t("voiceCascadedAdvancedShow")}
+            onPress={() => advancedOpen.update((v) => !v)}
+          />
+        </View>
+
+        <If when={advancedOpen()}>
+          <View class="gap-3">
+            {/* Conversation Model Override */}
+            <View class="rounded-xl border border-border bg-background p-3 gap-2">
+              <Text role="header" class="text-foreground text-xs font-bold">{t("cascadedLlmSection")}</Text>
+              <View class="rounded-xl border border-border bg-muted p-1 flex-row items-center gap-1">
+                <Button
+                  testID="cascaded-llm-follow-app"
+                  selected={!isLlmCustomSelected()}
+                  hitSlop={{ top: 4, bottom: 4 }}
+                  onPress={() => {
+                    llmCustomExpanded.set(false);
+                    if (cfg().llmOverride !== null) void patchConfig({ llmOverride: null });
+                  }}
+                  class={segmentBtnClass(!isLlmCustomSelected())}
+                >
+                  <Text class={!isLlmCustomSelected() ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
+                    {t("cascadedLlmFollowApp")}
+                  </Text>
+                </Button>
+                <Button
+                  testID="cascaded-llm-custom"
+                  selected={isLlmCustomSelected()}
+                  hitSlop={{ top: 4, bottom: 4 }}
+                  onPress={() => {
+                    llmCustomExpanded.set(true);
+                    if (cfg().llmOverride) return;
+                    const first = llmModelChoices()[0];
+                    if (first) {
+                      const idx = first.value.indexOf(":::");
+                      if (idx > 0) void patchConfig({ llmOverride: { providerId: first.value.slice(0, idx), modelId: first.value.slice(idx + 3) } });
+                    } else {
+                      const activeSel = props.store.llm().active;
+                      if (activeSel) void patchConfig({ llmOverride: { providerId: activeSel.providerId, modelId: activeSel.modelId } });
+                    }
+                  }}
+                  class={segmentBtnClass(isLlmCustomSelected())}
+                >
+                  <Text class={isLlmCustomSelected() ? "text-foreground text-xs font-bold" : "text-muted-foreground text-xs font-medium"}>
+                    {t("cascadedLlmCustomOverride")}
+                  </Text>
+                </Button>
+              </View>
+              <If
+                when={isLlmCustomSelected()}
+                else={<Text class="text-muted-foreground text-xs font-mono">{activeLlmSummary()}</Text>}
+              >
+                <If
+                  when={llmModelChoices().length > 0}
+                  else={
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-warning text-xs flex-1 min-w-0">{t("cascadedLlmNoConfiguredModels")}</Text>
+                      <ActionButton label={t("cascadedLlmOpenModelsBtn")} compact={true} onPress={() => props.store.openModelConnections()} />
+                    </View>
+                  }
+                >
+                  <SelectField
+                    accessibilityLabel={t("cascadedLlmSelectModelLabel")}
+                    testID="cascaded-llm-override-select"
+                    compact={true}
+                    items={llmModelChoices()}
+                    value={cfg().llmOverride ? `${cfg().llmOverride!.providerId}:::${cfg().llmOverride!.modelId}` : ""}
+                    onChange={(val) => {
+                      const idx = val.indexOf(":::");
+                      if (idx <= 0) return;
+                      patchConfig({ llmOverride: { providerId: val.slice(0, idx), modelId: val.slice(idx + 3) } });
+                    }}
+                  />
+                </If>
+              </If>
+            </View>
+
+            {/* Pause Presets */}
+            <View class="rounded-xl border border-border bg-background p-3 gap-1.5">
+              <Text role="header" class="text-foreground text-xs font-bold">{t("cascadedPauseSection")}</Text>
+              <View class="rounded-xl border border-border bg-muted p-1 flex-row items-center gap-1">
+                {PAUSE_PRESETS.map((preset) => (
+                  <Button
+                    testID={`cascaded-pause-${preset.id}`}
+                    selected={cfg().pausePreset === preset.id}
+                    hitSlop={{ top: 4, bottom: 4 }}
+                    onPress={() => void patchConfig({ pausePreset: preset.id })}
+                    class={segmentBtnClass(cfg().pausePreset === preset.id)}
+                  >
+                    <Text class={cfg().pausePreset === preset.id ? "text-foreground text-xs font-bold tabular-nums" : "text-muted-foreground text-xs font-medium tabular-nums"}>
+                      {t(preset.labelKey)}
+                    </Text>
+                  </Button>
+                ))}
+              </View>
+            </View>
+
+            {/* Optional Local Models & Memory Release */}
+            <If when={cfg().asrMode !== "local"}>
+              <CascadedModelCard modelId="sensevoice" card={models()?.sensevoice} requiredForLocalAsr={false} hasCloudAsrKey={cfg().hasCloudAsrApiKey} busyAction={modelActionBusy() === "sensevoice"} onDownload={() => void runModelOp("sensevoice", "download")} onCancel={() => void runModelOp("sensevoice", "cancel")} onDelete={() => void runModelOp("sensevoice", "delete")} />
+            </If>
+            <CascadedModelCard modelId="zipformer" card={models()?.zipformer} requiredForLocalAsr={false} hasCloudAsrKey={cfg().hasCloudAsrApiKey} busyAction={modelActionBusy() === "zipformer"} onDownload={() => void runModelOp("zipformer", "download")} onCancel={() => void runModelOp("zipformer", "cancel")} onDelete={() => void runModelOp("zipformer", "delete")} />
+            <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-background px-3 py-2">
+              <Text class="flex-1 text-muted-foreground text-xs">{t("cascadedMemoryHint")}</Text>
+              <ActionButton testID="cascaded-release-memory" compact={true} busy={releasingModels()} label={releasingModels() ? t("cascadedMemoryReleasing") : t("cascadedMemoryRelease")} disabled={releasingModels() || !["idle", "standby", "error"].includes(props.store.voiceState().phase)} onPress={() => void releaseModels()} />
+            </View>
+          </View>
+        </If>
       </View>
     </View>
   );

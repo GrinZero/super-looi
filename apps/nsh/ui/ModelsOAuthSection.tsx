@@ -1,7 +1,8 @@
 import { Clipboard, cleanup, effect, openUrl, platform, signal, Text, View } from "nsh";
+import { AlertDialog } from "nsh/base";
 import { OAuthSafariBrowser } from "super-looi/native";
 import type { LlmBrandId, LlmChannelStatus } from "../generated/looi-runtime.js";
-import { t, translateMessage } from "../i18n";
+import { formatDate, t, translateMessage } from "../i18n";
 import { nativeErrorReason, uiMessage } from "../runtime/messages";
 import type { createAppStore } from "../store";
 import { ActionButton, IconButton, LoadingIndicator, TextField } from "./Controls";
@@ -16,12 +17,48 @@ export function ModelsOAuthSection(props: {
   const tid = (id: string) => `${props.testIdPrefix ?? ""}${id}`;
   const oauthCallbackUrl = signal("");
   const browserError = signal("");
+  const showManualCallback = signal(false);
   let safari: OAuthSafariBrowser | undefined;
 
   effect(() => {
     props.channel().providerId;
     oauthCallbackUrl.set("");
+    showManualCallback.set(false);
   });
+
+  const confirmDisconnect = async () => {
+    const result = await AlertDialog.show({
+      title: t("modelConfirmClearCredTitle", { brand: props.channel().label }),
+      description: t("modelConfirmClearCredBody"),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        { id: "confirm", label: t("modelConfirmClearCredConfirm"), role: "destructive" },
+      ],
+    });
+    if (result.action === "confirm") {
+      void props.store.removeProviderCredential(props.channel().providerId);
+    }
+  };
+
+  const oauthExpiryStatus = () => {
+    const raw = props.channel().oauthExpiresAt;
+    if (!raw) return null;
+    const ts = typeof raw === "number" ? raw : Date.parse(String(raw));
+    if (!Number.isFinite(ts)) return null;
+    if (ts <= Date.now()) return { expired: true, label: t("modelOauthExpiredBadge") };
+    return {
+      expired: false,
+      label: t("modelOauthExpiresAt", {
+        time: formatDate(ts, { dateStyle: "short", timeStyle: "short" }),
+      }),
+    };
+  };
+
+  const manualCallbackVisible = () =>
+    showManualCallback() ||
+    Boolean(oauthCallbackUrl().trim()) ||
+    Boolean(browserError()) ||
+    Boolean(props.store.oauth().error);
 
   effect(() => {
     const flow = props.store.oauth();
@@ -99,37 +136,53 @@ export function ModelsOAuthSection(props: {
           <If
             when={props.channel().hasOAuth}
             else={
-              <View class="gap-2.5 rounded-xl border border-border bg-muted p-3.5">
-                <Text class="text-muted-foreground text-xs">
+              <View class="flex-row items-center justify-between gap-3 rounded-xl bg-muted px-3.5 py-2.5">
+                <Text class="text-muted-foreground text-xs flex-1 min-w-0">
                   {t("signInOnTheOfficialWebsiteTokens")}
                 </Text>
-                <View class="flex-row justify-end">
-                  <ActionButton
-                    label={
-                      props.brandId() === "kimi"
-                        ? t("signInWithKimiCode")
-                        : t("signInWithChatgpt")
-                    }
-                    testID={tid("oauth-start-btn")}
-                    kind="primary"
-                    compact={true}
-                    disabled={!props.store.ready()}
-                    onPress={startOAuth}
-                  />
-                </View>
+                <ActionButton
+                  label={
+                    props.brandId() === "kimi"
+                      ? t("signInWithKimiCode")
+                      : t("signInWithChatgpt")
+                  }
+                  testID={tid("oauth-start-btn")}
+                  kind="primary"
+                  compact={true}
+                  disabled={!props.store.ready()}
+                  onPress={startOAuth}
+                />
               </View>
             }
           >
             <View class="gap-3 rounded-xl border border-border bg-muted p-3.5">
-              <View class="flex-row items-center gap-2">
-                <View class="w-2 h-2 rounded-full bg-verified shrink-0" />
-                <Text class="text-verified text-xs font-semibold">
-                  {t("subscriptionAccountConnected")}
-                </Text>
+              <View class="flex-row items-center justify-between gap-2">
+                <View class="flex-row items-center gap-2">
+                  <View
+                    class={
+                      oauthExpiryStatus()?.expired
+                        ? "w-2 h-2 rounded-full bg-destructive shrink-0"
+                        : "w-2 h-2 rounded-full bg-verified shrink-0"
+                    }
+                  />
+                  <Text
+                    class={
+                      oauthExpiryStatus()?.expired
+                        ? "text-destructive text-xs font-semibold"
+                        : "text-verified text-xs font-semibold"
+                    }
+                  >
+                    {oauthExpiryStatus()?.expired
+                      ? oauthExpiryStatus()!.label
+                      : t("subscriptionAccountConnected")}
+                  </Text>
+                </View>
               </View>
-              <Text class="text-muted-foreground text-xs">
-                {t("oauthCredentialsAreActiveYouCanReauthorize")}
-              </Text>
+              <If when={Boolean(oauthExpiryStatus()) && !oauthExpiryStatus()?.expired}>
+                <Text class="text-muted-foreground text-xs">
+                  {oauthExpiryStatus()!.label}
+                </Text>
+              </If>
               <View class="flex-row flex-wrap gap-2">
                 <ActionButton
                   label={t("reauthorize")}
@@ -140,9 +193,7 @@ export function ModelsOAuthSection(props: {
                   label={t("disconnect")}
                   kind="danger"
                   compact={true}
-                  onPress={() =>
-                    props.store.removeProviderCredential(props.channel().providerId)
-                  }
+                  onPress={() => void confirmDisconnect()}
                 />
               </View>
             </View>
@@ -197,40 +248,64 @@ export function ModelsOAuthSection(props: {
                     />
                   </View>
                 </If>
-                <TextField
-                  compact={true}
-                  label={t("ifTheBrowserDidNotRedirectPaste")}
-                  testID={tid("oauth-callback-input")}
-                  value={oauthCallbackUrl()}
-                  onChange={(v) => oauthCallbackUrl.set(v)}
-                  placeholder={props.store.oauth().callbackPlaceholder}
-                />
-                <If when={Boolean(browserError()) || (!oauthCallbackUrl() && Boolean(props.store.oauth().error))}>
-                  <Text role="alert" class="text-destructive text-xs">
-                    {browserError() || props.store.oauth().error}
-                  </Text>
+                <If
+                  when={manualCallbackVisible()}
+                  else={
+                    <View class="flex-row items-center justify-between gap-2 pt-0.5">
+                      <ActionButton
+                        label={t("cancelAuthorization")}
+                        testID={tid("oauth-cancel")}
+                        kind="danger"
+                        compact={true}
+                        onPress={() => props.store.cancelProviderOAuth()}
+                      />
+                      <ActionButton
+                        label={t("modelOauthManualToggle")}
+                        testID={tid("oauth-manual-toggle")}
+                        kind="quiet"
+                        compact={true}
+                        onPress={() => showManualCallback.set(true)}
+                      />
+                    </View>
+                  }
+                >
+                  <View class="gap-2">
+                    <TextField
+                      compact={true}
+                      label={t("ifTheBrowserDidNotRedirectPaste")}
+                      testID={tid("oauth-callback-input")}
+                      value={oauthCallbackUrl()}
+                      onChange={(v) => oauthCallbackUrl.set(v)}
+                      placeholder={props.store.oauth().callbackPlaceholder}
+                    />
+                    <If when={Boolean(browserError()) || (!oauthCallbackUrl() && Boolean(props.store.oauth().error))}>
+                      <Text role="alert" class="text-destructive text-xs">
+                        {browserError() || props.store.oauth().error}
+                      </Text>
+                    </If>
+                    <View class="flex-row flex-wrap justify-between gap-2">
+                      <ActionButton
+                        label={t("cancelAuthorization")}
+                        testID={tid("oauth-cancel")}
+                        kind="danger"
+                        compact={true}
+                        onPress={() => props.store.cancelProviderOAuth()}
+                      />
+                      <ActionButton
+                        label={t("submitCallbackUrl")}
+                        kind="primary"
+                        compact={true}
+                        disabled={!oauthCallbackUrl().trim()}
+                        onPress={() => {
+                          props.store.submitProviderOAuthCallback(
+                            oauthCallbackUrl().trim(),
+                          );
+                          oauthCallbackUrl.set("");
+                        }}
+                      />
+                    </View>
+                  </View>
                 </If>
-                <View class="flex-row flex-wrap justify-between gap-2">
-                  <ActionButton
-                    label={t("cancelAuthorization")}
-                    testID={tid("oauth-cancel")}
-                    kind="danger"
-                    compact={true}
-                    onPress={() => props.store.cancelProviderOAuth()}
-                  />
-                  <ActionButton
-                    label={t("submitCallbackUrl")}
-                    kind="primary"
-                    compact={true}
-                    disabled={!oauthCallbackUrl().trim()}
-                    onPress={() => {
-                      props.store.submitProviderOAuthCallback(
-                        oauthCallbackUrl().trim(),
-                      );
-                      oauthCallbackUrl.set("");
-                    }}
-                  />
-                </View>
               </View>
             </If>
           }

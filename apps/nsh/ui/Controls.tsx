@@ -3,6 +3,8 @@
  * Prefer importing directly from `./primitives/*`, `./stage/StageChrome`, or `./body/SteplessWheel` in new modules.
  */
 export { ActionButton, ExternalLink, IconButton } from "./primitives/Button";
+export { AmbientAura, type AmbientAuraTone, type AmbientAuraVariant } from "./primitives/AmbientAura";
+export { DeckDisclosure, DeckEmptyState, DeckSection, DeckStatTile } from "./primitives/Deck";
 export { CheckboxChip, CheckboxRow, SwitchRow, TextField, ToggleSwitch } from "./primitives/Field";
 export { UiIcon, type UiIconName, type UiIconTone } from "./primitives/Icon";
 export {

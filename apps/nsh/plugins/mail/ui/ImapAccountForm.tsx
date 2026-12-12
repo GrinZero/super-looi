@@ -1,6 +1,6 @@
 import { signal, View } from "nsh";
 import { t } from "../../../i18n";
-import { ActionButton, SelectField, SwitchRow, TextField } from "../../../ui/Controls";
+import { ActionButton, DeckDisclosure, SelectField, SwitchRow, TextField } from "../../../ui/Controls";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
   IMAP_PRESETS,
@@ -32,11 +32,13 @@ export function ImapAccountForm(props: {
   const smtpPassword = signal("");
   const webmailUrlTemplate = signal(initialSpec.webmailUrlTemplate ?? "");
 
+  const advancedOpen = signal(false);
   const busy = () => props.ctx.busy();
   const enabled = () => props.ctx.enabled();
 
   const applyPreset = (nextPreset: ImapPresetKind) => {
     preset.set(nextPreset);
+    if (nextPreset === "custom") advancedOpen.set(true);
     const spec = IMAP_PRESETS[nextPreset];
     if (spec.imapHost) imapHost.set(spec.imapHost);
     imapPort.set(String(spec.imapPort));
@@ -96,14 +98,6 @@ export function ImapAccountForm(props: {
 
       <TextField
         compact
-        label={t("mailAccountLabelField")}
-        value={label()}
-        onChange={(v) => label.set(v)}
-        placeholder={t("mailAccountLabelPlaceholder")}
-      />
-
-      <TextField
-        compact
         label={t("mailEmailAddressLabel")}
         value={email()}
         onChange={(v) => email.set(v)}
@@ -113,57 +107,8 @@ export function ImapAccountForm(props: {
 
       <TextField
         compact
-        label={t("mailDisplayNameLabel")}
-        value={displayName()}
-        onChange={(v) => displayName.set(v)}
-      />
-
-      <View class="flex-row gap-2">
-        <View class="flex-1">
-          <TextField
-            compact
-            mono
-            label={t("mailImapHostLabel")}
-            value={imapHost()}
-            onChange={(v) => imapHost.set(v)}
-            placeholder="imap.example.com"
-            testID="mail-imap-host"
-          />
-        </View>
-        <View class="w-24">
-          <TextField
-            compact
-            mono
-            label={t("mailImapPortLabel")}
-            value={imapPort()}
-            onChange={(v) => imapPort.set(v)}
-            placeholder="993"
-          />
-        </View>
-      </View>
-
-      <SelectField
-        compact
-        label={t("mailImapSecurityLabel")}
-        value={imapSecurity()}
-        onChange={(v) => imapSecurity.set(v)}
-        items={[
-          { title: t("mailSecurityTls"), value: "tls" },
-          { title: t("mailSecurityStarttls"), value: "starttls" },
-        ]}
-      />
-
-      <TextField
-        compact
-        label={t("mailImapUserLabel")}
-        value={imapUsername()}
-        onChange={(v) => imapUsername.set(v)}
-        placeholder={email() || t("mailEmailAddressPlaceholder")}
-      />
-
-      <TextField
-        compact
         masked
+        revealable
         label={t("mailImapPassLabel")}
         value={imapPassword()}
         onChange={(v) => imapPassword.set(v)}
@@ -171,76 +116,137 @@ export function ImapAccountForm(props: {
         testID="mail-imap-password"
       />
 
-      <SwitchRow
-        label={t("mailSendImapIdSwitch")}
-        checked={sendImapId()}
-        onChange={(v) => sendImapId.set(v)}
-      />
-
-      <SwitchRow
-        label={t("mailSmtpEnableSwitch")}
-        checked={smtpEnabled()}
-        onChange={(v) => smtpEnabled.set(v)}
-      />
-
-      <If when={smtpEnabled()}>
-        <View class="gap-2.5">
-          <View class="flex-row gap-2">
-            <View class="flex-1">
-              <TextField
-                compact
-                mono
-                label={t("mailSmtpHostLabel")}
-                value={smtpHost()}
-                onChange={(v) => smtpHost.set(v)}
-                placeholder="smtp.example.com"
-              />
-            </View>
-            <View class="w-24">
-              <TextField
-                compact
-                mono
-                label={t("mailSmtpPortLabel")}
-                value={smtpPort()}
-                onChange={(v) => smtpPort.set(v)}
-                placeholder="465"
-              />
-            </View>
+      <DeckDisclosure
+        title={props.ctx.locale() === "zh-CN" ? "服务器与发信设置" : "Server & SMTP"}
+        summary={imapHost() || undefined}
+        open={advancedOpen()}
+        onToggle={(next) => advancedOpen.set(next)}
+      >
+        <TextField
+          compact
+          label={t("mailAccountLabelField")}
+          value={label()}
+          onChange={(v) => label.set(v)}
+          placeholder={t("mailAccountLabelPlaceholder")}
+        />
+        <TextField
+          compact
+          label={t("mailDisplayNameLabel")}
+          value={displayName()}
+          onChange={(v) => displayName.set(v)}
+        />
+        <View class="flex-row gap-2">
+          <View class="flex-1">
+            <TextField
+              compact
+              mono
+              label={t("mailImapHostLabel")}
+              value={imapHost()}
+              onChange={(v) => imapHost.set(v)}
+              placeholder="imap.example.com"
+              testID="mail-imap-host"
+            />
           </View>
-          <SelectField
-            compact
-            label={t("mailSmtpSecurityLabel")}
-            value={smtpSecurity()}
-            onChange={(v) => smtpSecurity.set(v)}
-            items={[
-              { title: t("mailSecurityTls"), value: "tls" },
-              { title: t("mailSecurityStarttls"), value: "starttls" },
-            ]}
-          />
-          <TextField
-            compact
-            label={t("mailSmtpUserLabel")}
-            value={smtpUsername()}
-            onChange={(v) => smtpUsername.set(v)}
-          />
-          <TextField
-            compact
-            masked
-            label={t("mailSmtpPassLabel")}
-            value={smtpPassword()}
-            onChange={(v) => smtpPassword.set(v)}
-          />
+          <View class="w-24">
+            <TextField
+              compact
+              mono
+              label={t("mailImapPortLabel")}
+              value={imapPort()}
+              onChange={(v) => imapPort.set(v)}
+              placeholder="993"
+            />
+          </View>
         </View>
-      </If>
-
-      <TextField
-        compact
-        mono
-        label={t("mailWebmailTemplateLabel")}
-        value={webmailUrlTemplate()}
-        onChange={(v) => webmailUrlTemplate.set(v)}
-        placeholder={t("mailWebmailTemplatePlaceholder")}
-      />
+        <SelectField
+          compact
+          label={t("mailImapSecurityLabel")}
+          value={imapSecurity()}
+          onChange={(v) => imapSecurity.set(v)}
+          items={[
+            { title: t("mailSecurityTls"), value: "tls" },
+            { title: t("mailSecurityStarttls"), value: "starttls" },
+          ]}
+        />
+        <TextField
+          compact
+          label={t("mailImapUserLabel")}
+          value={imapUsername()}
+          onChange={(v) => imapUsername.set(v)}
+          placeholder={email() || t("mailEmailAddressPlaceholder")}
+        />
+        <SwitchRow
+          variant="flat"
+          label={t("mailSendImapIdSwitch")}
+          checked={sendImapId()}
+          onChange={(v) => sendImapId.set(v)}
+        />
+        <SwitchRow
+          variant="flat"
+          showDivider={false}
+          label={t("mailSmtpEnableSwitch")}
+          checked={smtpEnabled()}
+          onChange={(v) => smtpEnabled.set(v)}
+        />
+        <If when={smtpEnabled()}>
+          <View class="gap-2.5">
+            <View class="flex-row gap-2">
+              <View class="flex-1">
+                <TextField
+                  compact
+                  mono
+                  label={t("mailSmtpHostLabel")}
+                  value={smtpHost()}
+                  onChange={(v) => smtpHost.set(v)}
+                  placeholder="smtp.example.com"
+                />
+              </View>
+              <View class="w-24">
+                <TextField
+                  compact
+                  mono
+                  label={t("mailSmtpPortLabel")}
+                  value={smtpPort()}
+                  onChange={(v) => smtpPort.set(v)}
+                  placeholder="465"
+                />
+              </View>
+            </View>
+            <SelectField
+              compact
+              label={t("mailSmtpSecurityLabel")}
+              value={smtpSecurity()}
+              onChange={(v) => smtpSecurity.set(v)}
+              items={[
+                { title: t("mailSecurityTls"), value: "tls" },
+                { title: t("mailSecurityStarttls"), value: "starttls" },
+              ]}
+            />
+            <TextField
+              compact
+              label={t("mailSmtpUserLabel")}
+              value={smtpUsername()}
+              onChange={(v) => smtpUsername.set(v)}
+            />
+            <TextField
+              compact
+              masked
+              revealable
+              label={t("mailSmtpPassLabel")}
+              value={smtpPassword()}
+              onChange={(v) => smtpPassword.set(v)}
+            />
+          </View>
+        </If>
+        <TextField
+          compact
+          mono
+          label={t("mailWebmailTemplateLabel")}
+          value={webmailUrlTemplate()}
+          onChange={(v) => webmailUrlTemplate.set(v)}
+          placeholder={t("mailWebmailTemplatePlaceholder")}
+        />
+      </DeckDisclosure>
 
       <ActionButton
         compact

@@ -3,7 +3,7 @@ import { formatDate, t } from "../i18n";
 import { compareSemVer, parseSemVer } from "../runtime/plugins/semver";
 import type { AppUpdateSnapshot } from "../runtime/updates/types";
 import type { createAppStore } from "../store";
-import { ActionButton, ExternalLink } from "./Controls";
+import { ActionButton, ExternalLink, LoadingIndicator } from "./Controls";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -77,60 +77,52 @@ export function AppUpdateCard(props: {
   return (
     <View
       testID="settings-app-update-card"
-      class="rounded-2xl border border-border bg-card p-4 gap-3"
+      class="rounded-2xl border border-border bg-card p-3.5 gap-2.5"
     >
-      <View class="border-b border-border pb-2.5 flex-row items-start justify-between gap-3">
+      <View class="flex-row items-center justify-between gap-2">
         <View class="flex-1 min-w-0 gap-1">
-          <Text class="text-foreground text-sm font-semibold" role="header">
+          <Text class="text-muted-foreground text-xs font-semibold" role="header">
             {t("appUpdateTitle")}
           </Text>
-          <Text class="text-muted-foreground text-xs">
-            {t("appUpdateDescription")}
-          </Text>
+          <View class="flex-row flex-wrap items-center gap-2">
+            <View
+              testID="app-current-version-badge"
+              class="flex-row items-center gap-1.5"
+            >
+              <View
+                class={
+                  hasNewerRelease()
+                    ? "w-1.5 h-1.5 rounded-full bg-warning shrink-0"
+                    : "w-1.5 h-1.5 rounded-full bg-verified shrink-0"
+                }
+              />
+              <Text class="text-foreground text-xs font-mono font-semibold">
+                {t("appVersionBadge", {
+                  version: snap().current.version,
+                  build: snap().current.build,
+                })}
+              </Text>
+            </View>
+            <View testID="app-host-api-badge">
+              <Text class="text-subtle-text text-xs font-mono">
+                {t("appHostApiBadge", { api: snap().current.hostPluginApiVersion })}
+              </Text>
+            </View>
+            <If when={status() === "up_to_date"}>
+              <Text testID="app-update-uptodate-text" class="text-verified text-xs font-medium">
+                {t("appUpToDateStatus")}
+              </Text>
+            </If>
+          </View>
         </View>
         <ActionButton
           testID="app-update-check-btn"
           compact
+          busy={checking()}
           disabled={checking() || downloading() || installing()}
           label={checking() ? t("appCheckingUpdates") : t("appCheckUpdates")}
           onPress={() => void props.store.checkAppUpdate()}
         />
-      </View>
-
-      <View class="flex-row flex-wrap items-center gap-2">
-        <View
-          testID="app-current-version-badge"
-          class="px-2.5 py-1 rounded-full bg-muted border border-border flex-row items-center gap-1.5"
-        >
-          <View
-            class={
-              hasNewerRelease()
-                ? "w-1.5 h-1.5 rounded-full bg-warning shrink-0"
-                : "w-1.5 h-1.5 rounded-full bg-verified shrink-0"
-            }
-          />
-          <Text class="text-foreground text-xs font-mono font-semibold">
-            {t("appVersionBadge", {
-              version: snap().current.version,
-              build: snap().current.build,
-            })}
-          </Text>
-        </View>
-
-        <View
-          testID="app-host-api-badge"
-          class="px-2.5 py-1 rounded-full bg-muted border border-border"
-        >
-          <Text class="text-muted-foreground text-xs font-mono">
-            {t("appHostApiBadge", { api: snap().current.hostPluginApiVersion })}
-          </Text>
-        </View>
-
-        <If when={status() === "up_to_date"}>
-          <Text testID="app-update-uptodate-text" class="text-verified text-xs font-medium">
-            {t("appUpToDateStatus")}
-          </Text>
-        </If>
       </View>
 
       <If when={status() === "skipped" && Boolean(snap().skippedVersion)}>
@@ -173,29 +165,34 @@ export function AppUpdateCard(props: {
           </View>
 
           <If when={Boolean(latest()?.releaseNotes)}>
-            <View class="gap-1">
-              <Text class="text-muted-foreground text-xs font-semibold">
-                {t("appReleaseNotesLabel")}
-              </Text>
-              <Text testID="app-update-release-notes" class="text-foreground text-xs">
-                {latest()?.releaseNotes ?? ""}
-              </Text>
-            </View>
+            <Text testID="app-update-release-notes" class="text-foreground text-xs">
+              {latest()?.releaseNotes ?? ""}
+            </Text>
           </If>
 
           <If when={downloading()}>
             <View testID="app-update-progress-box" class="gap-1.5">
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-muted-foreground text-xs tabular-nums">
-                  {progressText()}
-                </Text>
-              </View>
-              <View class="h-2 w-full rounded-full bg-muted overflow-hidden border border-border">
-                <View
-                  class="h-full rounded-full bg-primary"
-                  style={{ width: `${progressRatio()}%` }}
-                />
-              </View>
+              <If
+                when={snap().downloadProgress?.percent !== undefined}
+                else={
+                  <LoadingIndicator
+                    inline={true}
+                    label={progressText() || t("appUpdateIndeterminate")}
+                  />
+                }
+              >
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-muted-foreground text-xs tabular-nums">
+                    {progressText()}
+                  </Text>
+                </View>
+                <View class="h-2 w-full rounded-full bg-muted overflow-hidden border border-border">
+                  <View
+                    class="h-full rounded-full bg-primary"
+                    style={{ width: `${progressRatio()}%` }}
+                  />
+                </View>
+              </If>
             </View>
           </If>
 
@@ -257,6 +254,7 @@ export function AppUpdateCard(props: {
                   testID="app-update-open-release-btn"
                   compact
                   kind="primary"
+                  disabled={!latest()?.htmlUrl}
                   label={t("appIosGoToDownload")}
                   onPress={() => void props.store.openAppReleasePage()}
                 />
@@ -290,11 +288,21 @@ export function AppUpdateCard(props: {
       <If when={Boolean(snap().error)}>
         <View
           testID="app-update-error-banner"
-          class="rounded-xl border border-destructive bg-background px-3 py-2"
+          class="rounded-xl border border-destructive bg-background px-3 py-2 gap-2"
         >
           <Text role="alert" class="text-destructive text-xs font-mono">
             {formatFailure(snap().error)}
           </Text>
+          <View class="flex-row justify-end">
+            <ActionButton
+              testID="app-update-retry-btn"
+              compact
+              kind="quiet"
+              disabled={checking() || downloading() || installing()}
+              label={t("appUpdateRetryBtn")}
+              onPress={() => void props.store.checkAppUpdate()}
+            />
+          </View>
         </View>
       </If>
 

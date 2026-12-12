@@ -105,8 +105,8 @@ test("Schedules rules master-detail: filter, toggle, unconfirmed banner, CRUD, A
   // Daytime nowIso (14:00:00) outside 23:00-08:00 must keep header dot hidden regardless of wall clock
   expect(app.shows("quiet-active-header-dot")).toBe(false);
 
-  // Verify renamed "自动" nav label, human-readable condition card, and hidden script filename/runtime
-  expect(app.texts()).toContain("自动");
+  // Verify renamed "自动" nav accessibility label, human-readable condition card, and hidden script filename/runtime
+  expect(app.accessibility("nav-schedules")?.label).toBe("自动");
   await app.waitFor("schedule-precheck-card");
   expect(
     app.shows(
@@ -219,18 +219,14 @@ test("Schedules rules master-detail: filter, toggle, unconfirmed banner, CRUD, A
   await app.press("rule-dialog-save-btn");
   await app.waitUntil(() => app.texts().includes("闰年巡检 v2"));
 
-  // Delete rule: cancel first, confirm second via native AlertDialog
-  app.onDialog((dialog) => {
-    expect(dialog.title).toContain("闰年巡检 v2");
-    return "取消";
-  });
+  // Delete non-running rule: optimistic removal with Undo toast (no blocking dialog), then delete again
   await app.press("schedule-delete-rule-btn");
-  await app.waitUntil(() => app.dialogs().length === 1);
-  expect(app.texts()).toContain("闰年巡检 v2");
+  await app.waitUntil(() => !app.texts().includes("闰年巡检 v2"));
+  await app.waitFor("toast-action-btn");
+  await app.press("toast-action-btn");
+  await app.waitUntil(() => app.texts().includes("闰年巡检 v2"));
 
-  app.onDialog(() => "删除");
   await app.press("schedule-delete-rule-btn");
-  await app.waitUntil(() => app.dialogs().length === 2);
   await app.waitUntil(() => !app.texts().includes("闰年巡检 v2"));
 
   // View Task navigates to tasks space and selects task-sched-101
@@ -362,7 +358,7 @@ test("Multi-task pendingInteractions UI queue isolation, dark mode, reducedMotio
     },
   });
   await enApp.waitFor("nav-schedules");
-  expect(enApp.texts()).toContain("Auto");
+  expect(enApp.accessibility("nav-schedules")?.label).toBe("Auto");
   expect(enApp.texts()).toContain("Automations · 3");
   expect(enApp.texts()).toContain("Quiet hours");
   expect(enApp.texts()).toContain("Quiet windows");

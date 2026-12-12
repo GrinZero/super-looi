@@ -355,10 +355,29 @@ const nshMock = {
   openUrl: async () => ({ opened: true }),
   Storage: { getItem: async () => null, setItem: async () => {} },
   host: { available: () => false, params: {}, on: () => () => {} },
+  createAnimatedValue: (initial = 0) => {
+    let val = initial;
+    return {
+      set: (next: number) => { val = next; },
+      timing: async (next: number) => { val = next; },
+      spring: async (next: number) => { val = next; },
+      valueOf: () => val,
+    };
+  },
+  shadersAvailable: () => false,
+  Shader: "Shader",
+  LayoutAnimation: {
+    configureNext: () => {},
+    create: () => ({}),
+    Types: { easeInEaseOut: "easeInEaseOut", spring: "spring" },
+    Properties: { opacity: "opacity", scaleXY: "scaleXY", scale: "scale" },
+  },
   createMotion: () => ({
-    opacity: 1,
-    translateY: 0,
+    opacity: { set: () => {}, timing: async () => {} },
+    translateY: { set: () => {}, timing: async () => {} },
+    style: {},
     reset: () => { stats.motionReset += 1; },
+    stop: () => {},
     play: async () => { stats.motionPlay += 1; },
   }),
   mount: (AppComp: () => unknown) => {
@@ -386,6 +405,7 @@ const nshMock = {
 const nshBaseMock = {
   Button: "Button",
   Input: "Input",
+  Popover: "Popover",
   Tab: "Tab",
   Tabs: "Tabs",
   Menu: "Menu",
@@ -782,11 +802,19 @@ const mockModules: Record<string, unknown> = {
   pluginRegistry: pluginRegistryMock,
   Controls: {
     ActionButton: makeStubComp("ActionButton"),
+    AmbientAura: makeStubComp("AmbientAura"),
+    DeckDisclosure: makeStubComp("DeckDisclosure"),
+    DeckEmptyState: makeStubComp("DeckEmptyState"),
+    DeckSection: makeStubComp("DeckSection"),
+    DeckStatTile: makeStubComp("DeckStatTile"),
     IconButton: makeStubComp("IconButton"),
     LightToast: makeStubComp("LightToast"),
     Panel: makeStubComp("Panel"),
     ResponsePanel: makeStubComp("ResponsePanel"),
+    setDisplayCutoutInsets: () => {},
     TextField: makeStubComp("TextField"),
+    ToastDiagnosticDialog: makeStubComp("ToastDiagnosticDialog"),
+    UiIcon: makeStubComp("UiIcon"),
   },
   ModelPrimitives: {
     ModelSegmentedTabs: makeStubComp("ModelSegmentedTabs", "pill"),

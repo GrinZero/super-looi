@@ -101,13 +101,12 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
         "扫描后选择要连接的底座",
         "自动重连上次底座",
         "方向轮盘",
-        "拖动摇杆无极变向 · 松手即停",
         "速度 0 · 转向 0",
         "急停",
         "抬头",
         "低头",
         "55°",
-        "补光灯 · 已关闭",
+        "补光灯",
         "0%",
     ] {
         app.wait_for(label)?;
@@ -136,7 +135,9 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     app.press("nav-body")?;
     app.wait_for("方向轮盘")?;
     app.press("body-light-toggle")?;
-    app.wait_for("补光灯 · 已开启")?;
+    app.wait_until("body light on", Duration::from_secs(5), |h| {
+        h.selected("body-light-toggle").unwrap_or(false)
+    })?;
     app.wait_for("50%")?;
     app.drag(
         "body-wheel-joystick",
@@ -206,6 +207,7 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     app.press("home-miot-region")?;
     app.press("新加坡")?;
     app.wait_for("新加坡")?;
+    app.wait_for_gone("印度", Duration::from_secs(2))?;
     app.press("nav-tasks")?;
     app.wait_for("tasks-tab-checklist")?;
     app.press("tasks-tab-sessions")?;
@@ -240,11 +242,17 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     app.press("nav-settings")?;
     app.wait_for("通用设置")?;
     app.press("appearance-light")?;
-    app.wait_for("当前生效：浅色")?;
+    app.wait_until("light selected", Duration::from_secs(5), |h| {
+        h.selected("appearance-light").unwrap_or(false)
+    })?;
     app.press("appearance-dark")?;
-    app.wait_for("当前生效：深色")?;
+    app.wait_until("dark selected", Duration::from_secs(5), |h| {
+        h.selected("appearance-dark").unwrap_or(false)
+    })?;
     app.press("appearance-system")?;
-    app.wait_for("当前生效：浅色")?;
+    app.wait_until("system selected", Duration::from_secs(5), |h| {
+        h.selected("appearance-system").unwrap_or(false)
+    })?;
     app.press("back-to-face")?;
     app.press("compose")?;
     app.type_text("message-input", "查看当前目录")?;
@@ -265,10 +273,12 @@ fn language_and_appearance_preferences_survive_reopening() -> Result<(), String>
     app.press("nav-settings")?;
     app.wait_for("General settings")?;
     app.press("appearance-dark")?;
-    app.wait_for("Active: Dark")?;
+    app.wait_until("dark selected", Duration::from_secs(5), |h| {
+        h.selected("appearance-dark").unwrap_or(false)
+    })?;
     app.press("language-select")?;
     app.press("简体中文")?;
-    app.wait_for("当前生效：简体中文")?;
+    app.wait_for("通用设置")?;
     app.wait_until("preferences saved", Duration::from_secs(5), |_| {
         let entries = storage.entries();
         entries.get("language-preference").map(String::as_str) == Some("zh-CN")
@@ -281,17 +291,20 @@ fn language_and_appearance_preferences_survive_reopening() -> Result<(), String>
     restored.press("connection-settings")?;
     restored.wait_for("角色分配")?;
     restored.press("nav-settings")?;
-    restored.wait_for("当前生效：深色")?;
+    restored.wait_until("dark restored", Duration::from_secs(5), |h| {
+        h.selected("appearance-dark").unwrap_or(false)
+    })?;
     restored.press("language-select")?;
     restored.press("跟随系统")?;
     restored.wait_for("General settings")?;
+    restored.wait_for_gone("简体中文", Duration::from_secs(2))?;
     restored.press("nav-models")?;
     restored.press("model-tab-voice")?;
     restored.wait_for("Voice service")?;
     restored.press("nav-body")?;
     restored.wait_for("Directional Wheel")?;
     restored.wait_for("Speed 0 · Turn 0")?;
-    restored.wait_for("Fill Light · Off")?;
+    restored.wait_for("Fill light")?;
     restored.press("nav-home")?;
     restored.wait_for("My Devices")?;
     restored.press("home-tab-services")?;

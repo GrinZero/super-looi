@@ -89,7 +89,9 @@ export interface RemoteRuntimeBridge {
   readonly permissions: {
     status(): { calendar: string; notification: string; camera: string };
     request(kind: "calendar" | "notification" | "camera"): Promise<string>;
-    openSettings(kind: "calendar" | "exact_alarm"): Promise<boolean>;
+    openSettings(
+      kind: "app" | "calendar" | "notification" | "camera" | "bluetooth" | "microphone" | "exact_alarm",
+    ): Promise<boolean>;
   };
   applyHydration(payload: RuntimeHydrationPayload): void;
   applyDelta(event: RuntimeDeltaEvent): void;
@@ -122,6 +124,7 @@ export function createRemoteRuntimeBridge(
 ): RemoteRuntimeBridge {
   const state = createRemoteProjectionState(initial);
 
+  const inFlightTaskDetails = new Set<string>();
   const listeners = {
     updates: new Set<(snap: any) => void>(),
     plugins: new Set<(ev: any) => void>(),
@@ -313,9 +316,18 @@ export function createRemoteRuntimeBridge(
       },
       memoryDreamSettings: () => state.memoryDream,
       setMemoryDreamEnabled: (enabled: boolean, action: any) => {
+        const prev = state.memoryDream;
         state.memoryDream = { ...(state.memoryDream ?? {}), enabled };
-        void client.call("agent.setMemoryDreamEnabled", { enabled, action }).catch(() => {});
-        return state.memoryDream;
+        return client.call("agent.setMemoryDreamEnabled", { enabled, action }).then(
+          (snap) => {
+            if (snap) state.memoryDream = snap;
+            return state.memoryDream;
+          },
+          (error) => {
+            state.memoryDream = prev;
+            throw error;
+          },
+        );
       },
       taskToolInventory: (isForeground: boolean) => ({
         source: "remote" as const,
@@ -355,13 +367,23 @@ export function createRemoteRuntimeBridge(
           return state.taskPage ?? { items: [], total: 0, offset, hasMore: false };
         },
         details: (id: string) => {
-          void client.call("agent.historyDetails", { taskId: id }).then((details) => {
-            if (details) {
-              state.taskDetails.set(id, details);
-              for (const cb of listeners.history) cb(false);
-            }
-          }).catch(() => {});
-          return state.taskDetails.get(id);
+          const cached = state.taskDetails.get(id);
+          if (!cached && !inFlightTaskDetails.has(id)) {
+            inFlightTaskDetails.add(id);
+            void client
+              .call("agent.historyDetails", { taskId: id })
+              .then((details) => {
+                if (details) state.taskDetails.set(id, details);
+              })
+              .catch(() => {
+                // Listeners still fire in finally so UI clears loading state.
+              })
+              .finally(() => {
+                inFlightTaskDetails.delete(id);
+                for (const cb of listeners.history) cb(false);
+              });
+          }
+          return cached;
         },
         subscribe: (cb: (historyChanged: boolean) => void) => {
           listeners.history.add(cb);
@@ -401,17 +423,62 @@ export function createRemoteRuntimeBridge(
         cancelOAuth: () => {
           void client.call("models.cancelOAuth", {}).catch(() => {});
         },
-        getAffectedTiersForPlugin: (_pluginId: string) => [],
+        getAffectedTiersForPlugin: (pluginId: string) => {
+          const catalog = state.llmCatalog;
+          const affectedTiers: string[] = [];
+          if (catalog?.tiers) {
+            const brandIds = new Set<string>();
+            for (const brand of catalog.brands ?? []) {
+              if (brand.pluginId === pluginId) {
+                for (const ch of brand.channels ?? []) brandIds.add(ch.providerId);
+              }
+            }
+            for (const tier of ["main", "subagent", "small"] as const) {
+              const binding = catalog.tiers[tier];
+              const resolved = catalog.resolvedTiers?.[tier];
+              const providerId = binding?.providerId ?? resolved?.binding?.providerId;
+              if (providerId && brandIds.has(providerId)) {
+                affectedTiers.push(tier);
+              }
+            }
+          }
+          return { affectedTiers };
+        },
       },
     },
     decision: {
       snapshot: () => state.decision,
       save: (input: any, action?: any) => {
-        state.decision = { ...(state.decision ?? {}), ...(input ?? {}) };
-        void client.call("decision.save", { input, action }).then((snap) => {
-          state.decision = snap;
-        }).catch(() => {});
-        return state.decision;
+        const prev = state.decision;
+        if (state.decision && input && typeof input === "object") {
+          const providerId = input.provider ?? state.decision.active;
+          const profiles = Array.isArray(state.decision.profiles)
+            ? state.decision.profiles.map((p: any) =>
+                p.id === providerId
+                  ? {
+                      ...p,
+                      ...(input.protocol ? { protocol: input.protocol } : {}),
+                      ...(input.endpoint !== undefined ? { endpoint: input.endpoint } : {}),
+                      ...(input.model !== undefined ? { model: input.model } : {}),
+                      ...(typeof input.apiKey === "string" && input.apiKey.trim()
+                        ? { hasKey: true }
+                        : {}),
+                    }
+                  : p,
+              )
+            : state.decision.profiles;
+          state.decision = { ...state.decision, active: providerId, profiles };
+        }
+        return client.call("decision.save", { input, action }).then(
+          (snap) => {
+            if (snap) state.decision = snap;
+            return state.decision;
+          },
+          (error) => {
+            state.decision = prev;
+            throw error;
+          },
+        );
       },
     },
     plugins: {
@@ -534,9 +601,8 @@ export function createRemoteRuntimeBridge(
       connect: (action: any) => client.call("home.connect", { action }),
       setSourceEnabled: (sourceId: string, enabled: boolean, action: any) =>
         client.call("home.setSourceEnabled", { sourceId, enabled, action }),
-      setApplianceLayout: (deviceId: string, layout: any, action: any) => {
-        void client.call("home.setApplianceLayout", { deviceId, layout, action }).catch(() => {});
-      },
+      setApplianceLayout: (deviceId: string, layout: any, action: any) =>
+        client.call("home.setApplianceLayout", { deviceId, layout, action }),
       controlAppliance: (input: any, action: any) =>
         client.call("home.controlAppliance", { input, action }),
       startCamera: (deviceId: string) => client.call("home.startCamera", { deviceId }),
@@ -782,7 +848,9 @@ export function createRemoteRuntimeBridge(
       state.systemPermissions[kind] = res.state;
       return res.state;
     },
-    openSettings: async (kind: "calendar" | "exact_alarm") => {
+    openSettings: async (
+      kind: "app" | "calendar" | "notification" | "camera" | "bluetooth" | "microphone" | "exact_alarm",
+    ) => {
       const res = await client.call<{ opened: boolean }>("permissions.openSettings", { kind });
       return Boolean(res.opened);
     },

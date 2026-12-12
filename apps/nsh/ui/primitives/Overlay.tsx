@@ -16,8 +16,10 @@ import {
   type JSX,
 } from "nsh";
 import { Button, Dialog } from "nsh/base";
+import type { ActiveToast, ToastTone } from "../../store-toast";
 import { ActionButton, IconButton } from "./Button";
 import { effectiveSafeInsets } from "./display-cutout";
+import { UiIcon } from "./Icon";
 
 export function LoadingIndicator(props: {
   label: string;
@@ -39,6 +41,7 @@ export function LoadingIndicator(props: {
       class={props.inline ? "flex-row items-center gap-2" : "items-center gap-4"}
     >
       <Canvas
+        accessibilityElementsHidden={true}
         class={props.inline ? "w-4 h-4 shrink-0" : "w-8 h-8"}
         style={rotation.style}
         draw={(cx, size) => {
@@ -73,74 +76,132 @@ export function LoadingIndicator(props: {
   );
 }
 
-/** Detect structured diagnostic error toast payloads (e.g. `[stage code] ...`) so users can inspect/copy full trace without cluttering the screen. */
-function isDiagnosticToast(text: string): boolean {
-  return /^\[[^\]]+\]\s+/.test(text) || text.length > 48;
-}
-
-/** Floating transient toast capsule; preserves full error details via tap-to-inspect when diagnostic payload is long. */
+/** Floating transient toast capsule with explicit semantic tone, Undo action slot, and tap-to-inspect diagnostic affordance. */
 export function LightToast(props: {
-  text: string;
+  toast?: ActiveToast | null;
+  text?: string;
   stage?: boolean;
   onInspect?: () => void;
 }) {
-  const diagnostic = () => isDiagnosticToast(props.text);
-  const surfaceClass = () =>
-    props.stage
-      ? diagnostic()
-        ? "rounded-2xl border border-stage-rose-border bg-elevated-glass px-3.5 py-2 flex-row items-center gap-2 shadow-lg"
-        : "rounded-full border border-stage-pill-border bg-elevated-glass px-4 py-2 flex-row items-center gap-2 shadow-lg"
-      : diagnostic()
-        ? "rounded-2xl border border-destructive-border bg-popover px-3.5 py-2 flex-row items-center gap-2 shadow-lg"
-        : "rounded-full border border-border bg-popover px-4 py-2 flex-row items-center gap-2 shadow-lg";
+  const enterMotion = createMotion();
+  const displayText = () => props.toast?.text ?? props.text ?? "";
+  const tone = (): ToastTone => {
+    if (props.toast?.tone) return props.toast.tone;
+    return /^\[[^\]]+\]\s+/.test(displayText()) ? "error" : "info";
+  };
+  const inspectable = () =>
+    Boolean(
+      props.onInspect &&
+        (props.toast?.detail || tone() === "error"),
+    );
+  const action = () => props.toast?.action;
 
-  const dotClass = () =>
-    diagnostic()
-      ? "w-2 h-2 rounded-full bg-destructive shrink-0"
-      : props.stage
-        ? "w-2 h-2 rounded-full bg-eye-core shrink-0"
-        : "w-2 h-2 rounded-full bg-verified shrink-0";
+  effect(() => {
+    const key = `${props.toast?.id ?? 0}:${displayText()}`;
+    if (!key || !displayText()) return;
+    if (reduceMotion()) {
+      enterMotion.opacity.set(1);
+      enterMotion.translateY.set(0);
+      return;
+    }
+    enterMotion.opacity.set(0);
+    enterMotion.translateY.set(10);
+    void enterMotion.opacity.timing(1, { duration: 180, easing: "easeOut" });
+    void enterMotion.translateY.timing(0, { duration: 180, easing: "easeOut" });
+  });
 
-  const content = () => (
-    <>
+  const surfaceClass = () => {
+    const isError = tone() === "error";
+    const isWarning = tone() === "warning";
+    const rounded = isError || Boolean(action()) ? "rounded-2xl px-3.5 py-2" : "rounded-full px-4 py-2";
+    if (props.stage) {
+      const border = isError
+        ? "border-stage-rose-border"
+        : isWarning
+          ? "border-stage-amber-border"
+          : "border-stage-pill-border";
+      return `${rounded} border ${border} bg-elevated-glass flex-row items-center gap-2.5 shadow-lg`;
+    }
+    const border = isError
+      ? "border-destructive-border"
+      : isWarning
+        ? "border-warning-border"
+        : "border-border";
+    return `${rounded} border ${border} bg-popover flex-row items-center gap-2.5 shadow-lg`;
+  };
+
+  const dotClass = () => {
+    if (tone() === "error") return "w-2 h-2 rounded-full bg-destructive shrink-0";
+    if (tone() === "warning") return "w-2 h-2 rounded-full bg-warning shrink-0";
+    if (tone() === "success") return "w-2 h-2 rounded-full bg-verified shrink-0";
+    return props.stage
+      ? "w-2 h-2 rounded-full bg-eye-core shrink-0"
+      : "w-2 h-2 rounded-full bg-verified shrink-0";
+  };
+
+  const maxW = () => Math.min(500, Math.max(240, windowSize().width - 96));
+  const interactive = () => Boolean(action()) || inspectable();
+
+  return (
+    <View
+      role={tone() === "error" ? "alert" : undefined}
+      class={surfaceClass()}
+      style={{
+        ...enterMotion.style,
+        maxWidth: maxW(),
+        minHeight: 40,
+        pointerEvents: interactive() ? "auto" : "none",
+      }}
+    >
       <View class={dotClass()} />
       <Text
         class={props.stage ? "text-stage-fg text-xs font-medium" : "text-popover-foreground text-xs font-medium"}
         style={{ numberOfLines: 2, flexShrink: 1 }}
       >
-        {props.text}
+        {displayText()}
       </Text>
-    </>
-  );
-
-  return (
-    <If
-      when={Boolean(props.onInspect && diagnostic())}
-      else={
-        <View
-          role="alert"
-          class={surfaceClass()}
-          style={{
-            maxWidth: Math.min(460, Math.max(240, windowSize().width - 96)),
-            minHeight: 36,
-            pointerEvents: "none",
-          }}
+      <If when={Boolean(action())}>
+        <Button
+          testID="toast-action-btn"
+          accessibilityLabel={action()?.label ?? t("undo")}
+          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+          onPress={() => action()?.onPress()}
+          class={
+            props.stage
+              ? "min-h-8 shrink-0 rounded-full bg-eye-core px-3 items-center justify-center active:opacity-80 focus-visible:ring-2 focus-visible:ring-stage-ring transition-opacity duration-150 motion-reduce:transition-none"
+              : "min-h-8 shrink-0 rounded-full bg-primary px-3 items-center justify-center active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring transition-opacity duration-150 motion-reduce:transition-none"
+          }
         >
-          {content()}
-        </View>
-      }
-    >
-      <Button
-        testID="toast-inspect-btn"
-        accessibilityLabel={props.text}
-        hitSlop={{ top: 4, bottom: 4 }}
-        onPress={() => props.onInspect?.()}
-        class={`${surfaceClass()} active:opacity-80 focus-visible:ring-2 ${props.stage ? "focus-visible:ring-stage-ring" : "focus-visible:ring-ring"}`}
-        style={{ maxWidth: Math.min(460, Math.max(240, windowSize().width - 96)), minHeight: 36 }}
-      >
-        {content()}
-      </Button>
-    </If>
+          <Text
+            class={
+              props.stage
+                ? "text-stage-bg text-xs font-semibold"
+                : "text-primary-foreground text-xs font-semibold"
+            }
+          >
+            {action()?.label ?? t("undo")}
+          </Text>
+        </Button>
+      </If>
+      <If when={!action() && inspectable()}>
+        <Button
+          testID="toast-inspect-btn"
+          accessibilityLabel={`${displayText()} · ${t("toastInspectChip")}`}
+          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+          onPress={() => props.onInspect?.()}
+          class={
+            props.stage
+              ? "min-h-8 shrink-0 rounded-full border border-stage-pill-border bg-stage-tile px-2.5 flex-row items-center gap-1 active:opacity-80 focus-visible:ring-2 focus-visible:ring-stage-ring transition-opacity duration-150 motion-reduce:transition-none"
+              : "min-h-8 shrink-0 rounded-full border border-border bg-muted px-2.5 flex-row items-center gap-1 active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring transition-opacity duration-150 motion-reduce:transition-none"
+          }
+        >
+          <Text class={props.stage ? "text-stage-pill-fg text-xs font-medium" : "text-foreground text-xs font-medium"}>
+            {t("toastInspectChip")}
+          </Text>
+          <UiIcon name="chevronRight" size={12} tone={props.stage ? "stageFg" : "muted"} strokeWidth={2} />
+        </Button>
+      </If>
+    </View>
   );
 }
 

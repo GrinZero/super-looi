@@ -24,6 +24,7 @@ function sessionActionHint(ref: WorkItemSessionRef): string {
   if (ref.kind === "agent_run") return t("workItemOpenTrace");
   if (ref.kind === "main_chat") return t("workItemSwitchChat");
   if (ref.url) return t("workItemOpenLink");
+  if (ref.kind === "codex_cloud" || ref.kind === "agy_cloud") return t("workItemCopySessionId");
   return t("workItemOpenSession");
 }
 
@@ -58,8 +59,15 @@ export function WorkItemDetailPane(props: {
   );
   const totalCount = computed(() => current().acceptanceCriteria.length);
   const hasCloudSession = computed(() =>
-    current().sessions.some((session) => session.kind === "codex_cloud"),
+    current().sessions.some(
+      (session) => session.kind === "codex_cloud" || session.kind === "agy_cloud",
+    ),
   );
+  const uncheckedCount = computed(() =>
+    current().acceptanceCriteria.filter((criterion) => !criterion.done).length,
+  );
+  const isClosedState = () =>
+    current().state === "done" || current().state === "cancelled";
 
   const submitNewCriterion = () => {
     const text = newCriterionText().trim();
@@ -115,7 +123,9 @@ export function WorkItemDetailPane(props: {
             <Menu
               offset={6}
               backdropClass="bg-backdrop"
-              popupClass="min-w-40 rounded-xl border border-border bg-popover p-1 shadow-lg"
+              popupClass="min-w-40 rounded-xl border border-border bg-popover p-1 shadow-lg transition duration-150 motion-reduce:transition-none"
+              popupStartingClass="opacity-0 scale-95 -translate-y-1"
+              popupEndingClass="opacity-0 scale-95"
               popupStyle={props.wide() ? undefined : { marginRight: props.rightPadding() }}
               trigger={
                 <View
@@ -147,14 +157,36 @@ export function WorkItemDetailPane(props: {
         </View>
 
         <If when={Boolean(current().blocker) || current().state === "needs_user"}>
-          <View testID="work-item-blocker-banner" class="rounded-xl border border-warning bg-muted px-3 py-2 gap-0.5">
-            <Text class="text-warning text-xs font-semibold">{t("workItemBlockerLabel")}</Text>
-            <If when={Boolean(current().blocker || current().nextAction || current().summary)}>
-              <Text class="text-foreground text-xs">
-                {current().blocker || current().nextAction || current().summary}
-              </Text>
-            </If>
+          <View
+            testID="work-item-blocker-banner"
+            class="rounded-xl border border-warning-border bg-warning-bg px-3 py-2 flex-row items-center justify-between gap-2.5"
+          >
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-warning text-xs font-semibold">{t("workItemBlockerLabel")}</Text>
+              <If when={Boolean(current().blocker || current().nextAction || current().summary)}>
+                <Text class="text-foreground text-xs">
+                  {current().blocker || current().nextAction || current().summary}
+                </Text>
+              </If>
+            </View>
+            <ActionButton
+              compact
+              kind="quiet"
+              testID="work-item-resolve-blocker-btn"
+              label={t("workItemResolveBlockerBtn")}
+              onPress={() => {
+                props.store.updateWorkItem(current().id, {
+                  state: "in_progress",
+                  blocker: null,
+                });
+              }}
+            />
           </View>
+        </If>
+        <If when={current().state === "done" && uncheckedCount() > 0}>
+          <Text class="text-muted-foreground text-xs">
+            {t("workItemDoneCriteriaHint", { count: uncheckedCount() })}
+          </Text>
         </If>
         <If
           when={
@@ -257,7 +289,10 @@ export function WorkItemDetailPane(props: {
                     testID={`work-item-session-${session().kind}-${session().id}`}
                     accessibilityLabel={`${t(workItemSessionKindLabelKey(session().kind))} ${session().label ?? session().id}`}
                     onPress={() => {
-                      if (session().kind === "codex_cloud" && !session().url) {
+                      if (
+                        (session().kind === "codex_cloud" || session().kind === "agy_cloud") &&
+                        !session().url
+                      ) {
                         void Clipboard.writeText(session().id).then(() =>
                           props.store.notify(t("workItemCopiedSessionId")),
                         );
@@ -406,8 +441,15 @@ export function WorkItemDetailPane(props: {
           compact
           kind="primary"
           testID="work-item-advance-btn"
+          busy={props.store.workItemBusy()}
           disabled={props.store.busy() || props.store.workItemBusy()}
-          label={t(advanceInput().trim() ? "workItemSendAdvanceBtn" : "workItemAdvanceBtn")}
+          label={
+            advanceInput().trim()
+              ? t("workItemSendAdvanceBtn")
+              : isClosedState()
+                ? t("workItemReopenAdvance")
+                : t("workItemAdvanceBtn")
+          }
           onPress={submitAdvance}
         />
       </View>

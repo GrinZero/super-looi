@@ -3,7 +3,7 @@ import { Button } from "nsh/base";
 import type { LlmChannelStatus, LlmModelItem } from "../generated/looi-runtime.js";
 import { t } from "../i18n";
 import type { createAppStore } from "../store";
-import { ActionButton, IconButton, TextField } from "./Controls";
+import { ActionButton, IconButton, LoadingIndicator, TextField } from "./Controls";
 
 /** Available models list and custom model ID addition section inside ModelProviderConnectionPanel. */
 export function ModelProviderModelsList(props: {
@@ -58,13 +58,32 @@ export function ModelProviderModelsList(props: {
 
       <View class="gap-1">
         <If when={!props.channel().modelsFetched}>
-          <Text class="text-muted-foreground text-xs py-1">
-            {props.channel().hasApiKey || props.channel().hasOAuth
-              ? props.store.isProviderModelsRefreshing(props.channel().providerId)
-                ? t("loadingOnlineModels")
-                : props.channel().modelsError || t("loadingOnlineModels")
-              : t("connectToLoadAvailableModels")}
-          </Text>
+          <If
+            when={
+              (props.channel().hasApiKey || props.channel().hasOAuth) &&
+              props.store.isProviderModelsRefreshing(props.channel().providerId)
+            }
+            else={
+              <If
+                when={Boolean(props.channel().modelsError)}
+                else={
+                  <Text class="text-muted-foreground text-xs py-1">
+                    {props.channel().hasApiKey || props.channel().hasOAuth
+                      ? t("loadingOnlineModels")
+                      : t("connectToLoadAvailableModels")}
+                  </Text>
+                }
+              >
+                <Text role="alert" class="text-destructive text-xs py-1">
+                  {props.channel().modelsError}
+                </Text>
+              </If>
+            }
+          >
+            <View class="py-1.5">
+              <LoadingIndicator inline label={t("loadingOnlineModels")} />
+            </View>
+          </If>
         </If>
         <If when={props.channel().modelsFetched && !props.channel().models.length}>
           <Text class="text-muted-foreground text-xs py-1">
@@ -99,16 +118,16 @@ export function ModelProviderModelsList(props: {
                     <Text
                       class={
                         active()
-                          ? "text-foreground font-mono text-xs font-semibold"
-                          : "text-foreground font-mono text-xs font-medium"
+                          ? "text-foreground text-xs font-semibold"
+                          : "text-foreground text-xs font-medium"
                       }
                       style={{ numberOfLines: 1 }}
                     >
-                      {m().id}
+                      {m().name || m().id}
                     </Text>
-                    <If when={m().name !== m().id}>
-                      <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
-                        {m().name}
+                    <If when={Boolean(m().name) && m().name !== m().id}>
+                      <Text class="text-muted-foreground font-mono text-xs" style={{ numberOfLines: 1 }}>
+                        {m().id}
                       </Text>
                     </If>
                   </View>

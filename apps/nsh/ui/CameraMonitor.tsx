@@ -15,7 +15,7 @@ import { Button, Dialog } from "nsh/base";
 import { t, translateMessage } from "../i18n";
 import type { createAppStore } from "../store";
 import { CameraVideo, type CameraVideoState } from "./CameraVideo";
-import { LoadingIndicator } from "./Controls";
+import { ActionButton, LoadingIndicator } from "./Controls";
 import { ActionIcon, ApplianceIcon } from "./HomeIcons";
 
 export interface CameraMonitorProps {
@@ -584,9 +584,22 @@ export function CameraMonitor(props: CameraMonitorProps) {
               <LoadingIndicator label={t("cameraConnecting")} />
             </If>
             <If when={Boolean(playback().error)}>
-              <Text class="text-muted-foreground text-sm">
-                {translateMessage(playback().error ?? "")}
-              </Text>
+              <View class="items-center gap-2">
+                <Text class="text-muted-foreground text-sm text-center">
+                  {translateMessage(playback().error ?? "")}
+                </Text>
+                <If
+                  when={/auth|login|video_account|cookie/i.test(playback().error ?? "")}
+                >
+                  <ActionButton
+                    compact
+                    kind="primary"
+                    testID="home-camera-go-auth-btn"
+                    label={t("homeCameraGoAuth")}
+                    onPress={() => props.store.startXiaomiVideoLogin()}
+                  />
+                </If>
+              </View>
             </If>
             <If when={playback().phase !== "loading" && !playback().error}>
               <Text class="text-muted-foreground text-sm">

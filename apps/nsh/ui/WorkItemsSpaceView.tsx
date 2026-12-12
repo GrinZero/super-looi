@@ -1,5 +1,5 @@
 import { computed, effect, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
-import { AlertDialog, Button } from "nsh/base";
+import { Button } from "nsh/base";
 import type { WorkItem, WorkItemFilter, WorkItemSummary } from "../generated/looi-runtime.js";
 import { formatDate, t } from "../i18n";
 import type { createAppStore, TasksSubView } from "../store";
@@ -8,7 +8,6 @@ import { ModelSegmentedTabs } from "./ModelPrimitives";
 import {
   computeWorkItemCounts,
   filterWorkItems,
-  shortSessionId,
   workItemStateMeta,
 } from "./work-item-view-model";
 import { WorkItemDetailPane } from "./WorkItemDetailPane";
@@ -103,16 +102,10 @@ export function WorkItemsSpaceView(props: {
   const visibleItems = computed(() => filterWorkItems(allItems(), props.store.workItemFilter()));
   const selected = () => props.store.selectedWorkItem();
 
-  const confirmDelete = async (item: WorkItem) => {
-    const result = await AlertDialog.show({
-      title: t("workItemDeleteConfirmTitle", { title: item.title }),
-      description: t("workItemDeleteConfirmDesc"),
-      actions: [
-        { id: "cancel", label: t("cancel"), role: "cancel" },
-        { id: "confirm", label: t("workItemDeleteAction"), role: "destructive" },
-      ],
-    });
-    if (result.action === "confirm") {
+  const handleDelete = (item: WorkItem) => {
+    if (typeof props.store.deleteWorkItemWithUndo === "function") {
+      props.store.deleteWorkItemWithUndo(item.id);
+    } else {
       props.store.deleteWorkItem(item.id);
     }
   };
@@ -127,8 +120,8 @@ export function WorkItemsSpaceView(props: {
         onPress={() => props.store.setWorkItemFilter(filter)}
         class={
           active()
-            ? "min-h-9 px-2.5 rounded-xl bg-card border border-border flex-row items-center gap-1 shrink-0 transition-colors duration-150 motion-reduce:transition-none active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
-            : "min-h-9 px-2.5 rounded-xl bg-transparent border border-transparent flex-row items-center gap-1 shrink-0 hover:bg-muted transition-colors duration-150 motion-reduce:transition-none active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
+            ? "min-h-9 px-2 rounded-xl bg-card border border-border flex-row items-center gap-1 shrink-0 transition-colors duration-150 motion-reduce:transition-none active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
+            : "min-h-9 px-2 rounded-xl bg-transparent border border-transparent flex-row items-center gap-1 shrink-0 hover:bg-muted transition-colors duration-150 motion-reduce:transition-none active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
         }
       >
         <If when={warn && count() > 0}>
@@ -161,8 +154,6 @@ export function WorkItemsSpaceView(props: {
   const renderRow = (item: () => WorkItemSummary) => {
     const isSelected = () => selected()?.id === item().id;
     const meta = () => workItemStateMeta(item().state);
-    const cloudRef = () =>
-      item().sessions.find((s) => s.kind === "codex_cloud" || s.kind === "agy_cloud");
     return (
       <Button
         testID={`work-item-row-${item().id}`}
@@ -194,31 +185,26 @@ export function WorkItemsSpaceView(props: {
           {item().title}
         </Text>
 
-        <View class="flex-row items-center justify-between gap-2">
-          <View class="flex-row items-center gap-2 min-w-0 flex-1">
+        <If when={item().criteriaTotal > 0 || Boolean(item().blocker)}>
+          <View class="flex-row items-center justify-between gap-2">
             <If when={item().criteriaTotal > 0}>
               <Text
-                class="text-muted-foreground text-xs"
+                class="text-muted-foreground text-xs shrink-0"
                 style={{ fontVariant: ["tabular-nums"] }}
               >
-                {item().criteriaDone}/{item().criteriaTotal}
+                {t("workItemCriteriaCount", {
+                  done: item().criteriaDone,
+                  total: item().criteriaTotal,
+                })}
               </Text>
             </If>
-            <If when={Boolean(cloudRef())}>
-              <Text
-                class="text-muted-foreground text-xs font-mono"
-                style={{ numberOfLines: 1 }}
-              >
-                {cloudRef()?.environmentName ?? shortSessionId(cloudRef()?.id ?? "")}
+            <If when={Boolean(item().blocker)}>
+              <Text class="text-warning text-xs flex-1 text-right" style={{ numberOfLines: 1 }}>
+                {item().blocker}
               </Text>
             </If>
           </View>
-          <If when={Boolean(item().blocker)}>
-            <Text class="text-warning text-xs flex-1 text-right" style={{ numberOfLines: 1 }}>
-              {item().blocker}
-            </Text>
-          </If>
-        </View>
+        </If>
       </Button>
     );
   };
@@ -226,15 +212,15 @@ export function WorkItemsSpaceView(props: {
   return (
     <View class="flex-1 flex-row min-h-0 min-w-0">
       <View
-        class="flex-[3.8] min-w-0 min-h-0 flex-col bg-background border-r border-border overflow-hidden"
+        class="flex-[4.2] min-w-0 min-h-0 flex-col bg-background border-r border-border overflow-hidden"
         style={{ display: wide() || !selected() ? "flex" : "none" }}
       >
-        <View class="h-14 border-b border-border shrink-0 flex-row items-center overflow-hidden">
+        <View class="h-12 border-b border-border shrink-0 flex-row items-center overflow-hidden">
           <Scroll
             horizontal={true}
             scrollbar={false}
-            class="flex-1 min-w-0 h-14"
-            contentClass="px-2.5 flex-row items-center gap-1 h-14"
+            class="flex-1 min-w-0 h-12"
+            contentClass="px-2 flex-row items-center gap-0.5 h-12"
           >
             {renderFilterChip("all", t("workItemFilterAll"), () => counts().total)}
             {renderFilterChip("active", t("workItemFilterActive"), () => counts().active)}
@@ -246,24 +232,45 @@ export function WorkItemsSpaceView(props: {
         <If
           when={visibleItems().length > 0}
           else={
-            <View testID="work-items-empty" class="flex-1 items-center justify-center px-5 gap-3">
-              <Text class="text-foreground text-sm font-semibold text-center">
-                {t("workItemEmptyTitle")}
-              </Text>
-              <Text class="text-muted-foreground text-xs text-center">
-                {t("workItemEmptyDesc")}
-              </Text>
-              <ActionButton
-                compact
-                kind="primary"
-                testID="work-items-empty-create"
-                label={t("workItemNew")}
-                onPress={() => {
-                  dialogMode.set("create");
-                  dialogOpen.set(true);
-                }}
-              />
-            </View>
+            <If
+              when={allItems().length > 0 && props.store.workItemFilter() !== "all"}
+              else={
+                <View testID="work-items-empty" class="flex-1 items-center justify-center px-5 gap-3">
+                  <Text class="text-foreground text-sm font-semibold text-center">
+                    {t("workItemEmptyTitle")}
+                  </Text>
+                  <Text class="text-muted-foreground text-xs text-center">
+                    {t("workItemEmptyDesc")}
+                  </Text>
+                  <ActionButton
+                    compact
+                    kind="primary"
+                    testID="work-items-empty-create"
+                    label={t("workItemNew")}
+                    onPress={() => {
+                      dialogMode.set("create");
+                      dialogOpen.set(true);
+                    }}
+                  />
+                </View>
+              }
+            >
+              <View testID="work-items-empty" class="flex-1 items-center justify-center px-5 gap-3">
+                <Text class="text-foreground text-sm font-semibold text-center">
+                  {t("workItemFilterEmptyTitle")}
+                </Text>
+                <Text class="text-muted-foreground text-xs text-center">
+                  {t("workItemFilterEmptyHint")}
+                </Text>
+                <ActionButton
+                  compact
+                  kind="quiet"
+                  testID="work-items-show-all-btn"
+                  label={t("workItemShowAll")}
+                  onPress={() => props.store.setWorkItemFilter("all")}
+                />
+              </View>
+            </If>
           }
         >
           <Scroll
@@ -299,7 +306,7 @@ export function WorkItemsSpaceView(props: {
                 dialogMode.set("edit");
                 dialogOpen.set(true);
               }}
-              onDelete={(item) => void confirmDelete(item)}
+              onDelete={(item) => handleDelete(item)}
             />
           </If>
         </View>

@@ -15,13 +15,13 @@ import {
   AccordionPanel,
   AccordionTrigger,
 } from "nsh/base";
-import { formatDate, t } from "../../../i18n";
+import { t } from "../../../i18n";
 import {
   ActionButton,
+  DeckDisclosure,
   IconButton,
   LoadingIndicator,
   SelectField,
-  SwitchRow,
   TextField,
 } from "../../../ui/Controls";
 import { QrCodeCanvas } from "../../../ui/QrCodeCanvas";
@@ -33,18 +33,8 @@ import {
   type FeishuDomain,
   type FeishuPluginCommand,
   type FeishuPluginState,
-  type FeishuRecentMessage,
 } from "../contracts";
-
-function formatRecentChatLabel(item: FeishuRecentMessage): string {
-  if (item.chatType === "p2p") {
-    return t("feishuChatTypeP2p");
-  }
-  if (item.chatType === "group") {
-    return item.chatName?.trim() || t("feishuChatTypeGroup");
-  }
-  return item.chatName?.trim() || t("feishuChatTypeUnknown");
-}
+import { FeishuActivityPanel } from "./FeishuActivityPanel";
 
 export function FeishuSettingsView(props: {
   ctx: PluginViewContext<FeishuPluginState, FeishuPluginCommand>;
@@ -270,11 +260,6 @@ export function FeishuSettingsView(props: {
     });
   };
 
-  const recentFeed = () => {
-    const list = state()?.recentMessages ?? [];
-    return [...list].slice(-10).reverse();
-  };
-
   return (
     <View
       class={
@@ -411,16 +396,15 @@ export function FeishuSettingsView(props: {
               </View>
             </If>
 
-            {/* lark-cli & Guest Environment Card */}
-            <View class="rounded-xl bg-muted border border-border p-3 gap-2">
+            {/* lark-cli & Guest Environment Disclosure */}
+            <DeckDisclosure
+              title={t("feishuCliSection")}
+              summary={`${cliLabel()}${state()?.cliVersion ? ` · v${state()!.cliVersion}` : ""}`}
+              autoOpenWhen={cliStatus() === "error" || cliStatus() === "installing"}
+            >
               <View class="flex-row items-center justify-between gap-2">
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <View class="flex-row items-center gap-1.5">
-                    <View class={cliDotClass()} />
-                    <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
-                      {t("feishuCliSection")}
-                    </Text>
-                  </View>
+                <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                  <View class={cliDotClass()} />
                   <Text
                     testID="feishu-cli-status"
                     class={
@@ -466,7 +450,7 @@ export function FeishuSettingsView(props: {
                   </Text>
                 </Scroll>
               </If>
-            </View>
+            </DeckDisclosure>
           </View>
 
           <View class="h-px bg-border" />
@@ -783,217 +767,16 @@ export function FeishuSettingsView(props: {
       </View>
 
       {/* Right Column: Smart Voice Alerts + Recent Messages + Quick Send */}
-      <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
-        <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
-          {/* Smart Voice Alerts */}
-          <View class="gap-2.5">
-            <Text class="text-foreground text-sm font-bold" role="header">
-              {t("feishuVoiceAlertSection")}
-            </Text>
-
-            <SwitchRow
-              testID="feishu-voice-alert-switch"
-              label={t("feishuVoiceAlertToggle")}
-              checked={alertEnabled()}
-              disabled={busy() || !enabled()}
-              onChange={(checked) => {
-                alertEnabled.set(checked);
-                void props.ctx
-                  .sendCommand({
-                    type: "save_voice_alert",
-                    enabled: checked,
-                    prompt: alertPrompt(),
-                  })
-                  .then((res) => {
-                    if (!res || props.ctx.uiError()) {
-                      alertEnabled.set(!checked);
-                    }
-                  });
-              }}
-            />
-
-            <Text class="text-muted-foreground text-xs">
-              {t("feishuVoiceAlertQuietHoursHint")}
-            </Text>
-
-            <TextField
-              testID="feishu-voice-alert-prompt"
-              compact
-              multiline
-              label={t("feishuVoiceAlertPromptLabel")}
-              value={alertPrompt()}
-              onChange={alertPrompt.set}
-              placeholder={t("feishuVoiceAlertPromptPlaceholder")}
-            />
-
-            <View class="flex-row flex-wrap items-center justify-between gap-2">
-              <ActionButton
-                testID="feishu-reset-prompt"
-                compact
-                label={t("feishuResetPrompt")}
-                disabled={busy() || !enabled()}
-                onPress={() => {
-                  void props.ctx.sendCommand({ type: "reset_voice_alert_prompt" });
-                }}
-              />
-              <ActionButton
-                testID="feishu-save-prompt"
-                compact
-                kind="primary"
-                label={t("feishuSavePrompt")}
-                disabled={busy() || !enabled()}
-                onPress={() => {
-                  void props.ctx
-                    .sendCommand({
-                      type: "save_voice_alert",
-                      enabled: alertEnabled(),
-                      prompt: alertPrompt(),
-                    })
-                    .then((res) => {
-                      if (res && !props.ctx.uiError()) {
-                        props.ctx.notify(t("feishuPromptSaved"));
-                      }
-                    });
-                }}
-              />
-            </View>
-
-            <If when={Boolean(state()?.lastVoiceAlertDecision)}>
-              <View class="rounded-xl bg-muted border border-border p-2.5 gap-1">
-                <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-foreground text-xs font-semibold">
-                    {t("feishuLastDecisionTitle")}
-                  </Text>
-                  <Text
-                    class={
-                      state()?.lastVoiceAlertDecision?.shouldNotify
-                        ? "text-verified text-xs font-semibold"
-                        : "text-muted-foreground text-xs"
-                    }
-                  >
-                    {state()?.lastVoiceAlertDecision?.shouldNotify
-                      ? t("feishuDecisionNotify")
-                      : t("feishuDecisionSilent")}
-                  </Text>
-                </View>
-                <If when={Boolean(state()?.lastVoiceAlertDecision?.spokenText)}>
-                  <Text class="text-foreground text-xs">
-                    “{state()?.lastVoiceAlertDecision?.spokenText}”
-                  </Text>
-                </If>
-                <Text class="text-muted-foreground text-xs">
-                  {state()?.lastVoiceAlertDecision?.reason}
-                </Text>
-              </View>
-            </If>
-          </View>
-
-          <View class="h-px bg-border" />
-
-          {/* Recent Messages */}
-          <View class="gap-2">
-            <Text class="text-foreground text-sm font-bold" role="header">
-              {t("feishuRecentMessagesSection")}
-            </Text>
-
-            <If
-              when={recentFeed().length > 0}
-              else={
-                <Text class="text-muted-foreground text-xs">
-                  {t("feishuNoRecentMessages")}
-                </Text>
-              }
-            >
-              <View class="gap-1.5">
-                <Each of={recentFeed()} key={(item) => `${item.direction}_${item.messageId}`}>
-                  {(item) => (
-                    <View class="rounded-xl bg-muted border border-border px-2.5 py-2 gap-1">
-                      <View class="flex-row items-center justify-between gap-2">
-                        <Text class="text-foreground text-xs font-semibold">
-                          {item().direction === "inbound"
-                            ? t("feishuDirectionInbound")
-                            : t("feishuDirectionOutbound")}{" "}
-                          · {formatRecentChatLabel(item())}
-                        </Text>
-                        <Text class="text-muted-foreground text-xs font-mono">
-                          {formatDate(item().createdAt, { hour: "2-digit", minute: "2-digit" })}
-                        </Text>
-                      </View>
-                      <Text
-                        class="text-muted-foreground text-xs"
-                        style={{ numberOfLines: 2 }}
-                      >
-                        {item().text}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </If>
-          </View>
-
-          <View class="h-px bg-border" />
-
-          {/* Quick Test Send */}
-          <View class="gap-2">
-            <Text class="text-foreground text-sm font-bold" role="header">
-              {t("feishuTestSendSection")}
-            </Text>
-
-            <Text testID="feishu-test-send-hint" class="text-muted-foreground text-xs">
-              {!configured()
-                ? t("feishuTestSendUnconfiguredHint")
-                : state()?.testTargetSource === "bound_user"
-                  ? t("feishuTestSendSelfHint")
-                  : state()?.testTargetSource === "recent_p2p"
-                    ? t("feishuTestSendRecentHint")
-                    : t("feishuTestSendNeedDmHint")}
-            </Text>
-
-            <TextField
-              testID="feishu-test-message-text"
-              compact
-              label={t("feishuTestMessageLabel")}
-              value={testText()}
-              onChange={testText.set}
-              placeholder={t("feishuTestMessagePlaceholder")}
-            />
-
-            <View class="flex-row justify-end">
-              <ActionButton
-                testID="feishu-send-test-btn"
-                compact
-                kind="primary"
-                label={t(
-                  state()?.testTargetSource === "recent_p2p"
-                    ? "feishuSendTestToRecentButton"
-                    : "feishuSendTestToSelfButton",
-                )}
-                disabled={
-                  busy() ||
-                  !enabled() ||
-                  !configured() ||
-                  !state()?.testTargetSource
-                }
-                onPress={() => {
-                  const body = testText().trim() || t("feishuTestMessagePlaceholder");
-                  void props.ctx
-                    .sendCommand<FeishuPluginState>({
-                      type: "send_test_message",
-                      text: body,
-                    })
-                    .then((res) => {
-                      if (res?.lastTestResult?.ok && !props.ctx.uiError()) {
-                        testText.set("");
-                        props.ctx.notify(t("feishuSendSuccess"));
-                      }
-                    });
-                }}
-              />
-            </View>
-          </View>
-        </Scroll>
-      </View>
+      <FeishuActivityPanel
+        ctx={props.ctx}
+        alertEnabled={alertEnabled}
+        setAlertEnabled={alertEnabled.set}
+        alertPrompt={alertPrompt}
+        setAlertPrompt={alertPrompt.set}
+        testText={testText}
+        setTestText={testText.set}
+        configured={configured}
+      />
     </View>
   );
 }

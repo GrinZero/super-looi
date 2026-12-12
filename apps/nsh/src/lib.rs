@@ -46,11 +46,13 @@ pub(crate) fn host_monotonic_ms() -> f64 {
         }
     }
     static MONOTONIC_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    // Offset by 1ms so the very first reading is strictly > 0.0 (0.0 is the unseen sentinel).
     MONOTONIC_EPOCH
         .get_or_init(std::time::Instant::now)
         .elapsed()
         .as_secs_f64()
         * 1000.0
+        + 1.0
 }
 
 /// Private Node-compatible sandbox and OS credential vault for Super LOOI.

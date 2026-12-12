@@ -8,6 +8,7 @@ import {
   SwitchRow,
   TextField,
 } from "../../../ui/Controls";
+import { ModelSegmentedTabs } from "../../../ui/ModelPrimitives";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import type {
   MailLocator,
@@ -119,34 +120,19 @@ export function MailExplorerPanel(props: {
         />
       </If>
 
-      <View class="flex-row gap-2">
-        <View class="flex-1">
-          <ActionButton
-            compact
-            kind={viewMode() === "threads" ? "primary" : "quiet"}
-            selected={viewMode() === "threads"}
-            label={t("mailViewThreads")}
-            onPress={() => {
-              viewMode.set("threads");
-              if (accounts().length > 0) handleSearch("threads");
-            }}
-            testID="mail-view-threads"
-          />
-        </View>
-        <View class="flex-1">
-          <ActionButton
-            compact
-            kind={viewMode() === "messages" ? "primary" : "quiet"}
-            selected={viewMode() === "messages"}
-            label={t("mailViewMessages")}
-            onPress={() => {
-              viewMode.set("messages");
-              if (accounts().length > 0) handleSearch("messages");
-            }}
-            testID="mail-view-messages"
-          />
-        </View>
-      </View>
+      <ModelSegmentedTabs
+        accessibilityLabel={t("mailExplorerSection")}
+        fullWidth={true}
+        value={viewMode()}
+        items={[
+          { value: "threads", testID: "mail-view-threads", label: t("mailViewThreads") },
+          { value: "messages", testID: "mail-view-messages", label: t("mailViewMessages") },
+        ]}
+        onChange={(mode) => {
+          viewMode.set(mode);
+          if (accounts().length > 0) handleSearch(mode);
+        }}
+      />
 
       <View class="gap-2">
         <TextField

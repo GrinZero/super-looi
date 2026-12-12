@@ -33,6 +33,7 @@ import {
   type ScheduleSubView,
   type TasksSubView,
 } from "./store";
+import { createToastController } from "./store-toast";
 
 export interface SchedulesProbeProps {
   initialSpace?: AppSpace;
@@ -57,7 +58,9 @@ function SchedulesSpaceProbe() {
   const scheduleClockTick = signal(baseNowMs);
   const composeOpen = signal(false);
   const adoptedSessionId = signal("");
-  const toast = signal("");
+  const toastCtrl = createToastController(() =>
+    activeSpace() === "face" ? "face" : "management",
+  );
   const openedExactSettingsCount = signal(0);
   const cancelledTaskIds = signal<string[]>([]);
   const respondedCalls = signal<Array<{ taskId: string; id: string; answer: unknown }>>([]);
@@ -305,7 +308,17 @@ function SchedulesSpaceProbe() {
     },
     ready: () => true,
     busy: () => false,
-    toast: () => toast(),
+    toast: () => toastCtrl.toastText(),
+    stageToast: () => toastCtrl.faceToast(),
+    managementToast: () => toastCtrl.managementToast(),
+    faceToastItem: () => toastCtrl.faceToastItem(),
+    managementToastItem: () => toastCtrl.managementToastItem(),
+    activeToastDetail: () => toastCtrl.toastDetail(),
+    notify: (message: string, opts?: Parameters<typeof toastCtrl.notify>[1]) =>
+      toastCtrl.notify(message, opts),
+    dismissToast: () => toastCtrl.dismiss(),
+    scheduleLoading: () => false,
+    openSystemSettingsFor: async () => true,
     llm: () => INITIAL_LLM_SNAPSHOT,
     homeConfiguration: (): HomeConfiguration => ({
       mode: "disabled",
@@ -476,6 +489,28 @@ function SchedulesSpaceProbe() {
         selectedScheduleRuleId.set(scheduleRules()[0]?.id ?? null);
       }
     },
+    deleteScheduleRuleWithUndo: (id: string) => {
+      const target = scheduleRules().find((rule) => rule.id === id);
+      if (!target) return;
+      const prevRules = scheduleRules();
+      const prevSelected = selectedScheduleRuleId();
+      toastCtrl.scheduleUndoableAction({
+        label: t("scheduleRuleDeletedUndo", { title: target.title }),
+        undoLabel: t("undo"),
+        scope: "management",
+        applyOptimistic: () => {
+          scheduleRules.update((prev) => prev.filter((rule) => rule.id !== id));
+          if (selectedScheduleRuleId() === id) {
+            selectedScheduleRuleId.set(scheduleRules()[0]?.id ?? null);
+          }
+        },
+        rollback: () => {
+          scheduleRules.set(prevRules);
+          selectedScheduleRuleId.set(prevSelected);
+        },
+        commit: async () => {},
+      });
+    },
     runScheduleRuleNow: async (id: string) => {
       scheduleRunningRuleId.set(id);
       const target = scheduleRules().find((item) => item.id === id);
@@ -536,6 +571,26 @@ function SchedulesSpaceProbe() {
         ...prev,
         quietHours: prev.quietHours.filter((w) => w.id !== id),
       }));
+    },
+    removeQuietHoursWindowWithUndo: (id: string) => {
+      const target = scheduleSettings().quietHours.find((w) => w.id === id);
+      if (!target) return;
+      const prevSettings = scheduleSettings();
+      toastCtrl.scheduleUndoableAction({
+        label: t("scheduleQuietDeletedUndo", { label: target.label || id }),
+        undoLabel: t("undo"),
+        scope: "management",
+        applyOptimistic: () => {
+          scheduleSettings.update((prev) => ({
+            ...prev,
+            quietHours: prev.quietHours.filter((w) => w.id !== id),
+          }));
+        },
+        rollback: () => {
+          scheduleSettings.set(prevSettings);
+        },
+        commit: async () => {},
+      });
     },
     inspectScheduleTask: (taskId: string) => {
       tasksSubView.set("sessions");

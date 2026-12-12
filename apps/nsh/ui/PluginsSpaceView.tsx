@@ -4,7 +4,7 @@ import type { PluginSnapshot } from "../generated/looi-runtime";
 import { t } from "../i18n";
 import { PLUGIN_CATEGORIES, type PluginCategory } from "../runtime/plugins/shared-types";
 import type { createAppStore } from "../store";
-import { ActionButton } from "./Controls";
+import { ActionButton, LoadingIndicator } from "./Controls";
 import {
   PluginCardUpdateMeta,
   PluginDetailUpdateBanner,
@@ -397,8 +397,28 @@ export function PluginsSpaceView(props: {
           <If
             when={filteredPlugins().length > 0}
             else={
-              <View class="rounded-2xl border border-border bg-card p-6 items-center justify-center gap-2">
-                <Text class="text-muted-foreground text-sm">{t("pluginNoMatch")}</Text>
+              <View class="rounded-2xl border border-border bg-card p-6 items-center justify-center gap-2.5">
+                <If
+                  when={!props.store.ready() && props.store.plugins().length === 0}
+                  else={
+                    <>
+                      <Text class="text-muted-foreground text-sm">{t("pluginNoMatch")}</Text>
+                      <If when={Boolean(searchQuery().trim()) || selectedCategory() !== "all"}>
+                        <ActionButton
+                          testID="plugin-clear-filters-btn"
+                          compact={true}
+                          label={t("pluginClearFiltersBtn")}
+                          onPress={() => {
+                            searchQuery.set("");
+                            selectedCategory.set("all");
+                          }}
+                        />
+                      </If>
+                    </>
+                  }
+                >
+                  <LoadingIndicator inline={true} label={t("pluginLoadingCatalog")} />
+                </If>
               </View>
             }
           >
@@ -418,9 +438,9 @@ export function PluginsSpaceView(props: {
                     testID={`plugin-${item().id}`}
                     accessibilityLabel={`${localizedPluginName(item(), locale())} · ${cardStatusText(item())}`}
                     onPress={() => props.store.setInspectedPluginId(item().id)}
-                    class="min-w-0 rounded-2xl border border-border bg-card p-3.5 gap-2.5 items-stretch justify-between hover:bg-muted active:bg-accent transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                    class="min-w-0 rounded-2xl border border-border bg-card p-3.5 gap-2 items-stretch justify-between hover:bg-muted active:scale-[0.98] motion-reduce:active:scale-100 active:bg-accent transition duration-150 motion-reduce:transition-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                   >
-                    <View class="gap-2 min-w-0">
+                    <View class="gap-1.5 min-w-0">
                       <View class="flex-row items-center justify-between gap-2">
                         <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
                           <PluginLogo plugin={item()} size={36} />
@@ -436,7 +456,7 @@ export function PluginsSpaceView(props: {
                         </View>
                       </View>
 
-                      <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 2 }}>
+                      <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
                         {localizedPluginSummary(item(), locale())}
                       </Text>
                     </View>

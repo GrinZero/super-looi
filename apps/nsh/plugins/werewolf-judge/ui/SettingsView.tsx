@@ -2,6 +2,7 @@ import { Clipboard, effect, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import {
   ActionButton,
+  DeckDisclosure,
   IconButton,
   SelectField,
   SwitchRow,
@@ -308,8 +309,17 @@ export function WerewolfSettingsView(props: {
                 : `${wolfSum()} 狼 · ${godSum()} 神 · ${villagerSum()} 民`}
             </Text>
 
-            <View class="rounded-xl border border-border bg-card overflow-hidden">
-              <Each of={WEREWOLF_ROLES} key={(r) => r}>
+            <DeckDisclosure
+              title={loc() === "en-US" ? "Custom Role Deck" : "自定义角色人数"}
+              summary={
+                loc() === "en-US"
+                  ? `${wolfSum()}W · ${godSum()}G · ${villagerSum()}V`
+                  : `${wolfSum()} 狼 · ${godSum()} 神 · ${villagerSum()} 民`
+              }
+              defaultOpen={st().rules.presetId === "custom"}
+            >
+              <View class="rounded-xl border border-border bg-card overflow-hidden">
+                <Each of={WEREWOLF_ROLES} key={(r) => r}>
                 {(roleAcc) => {
                   const role = () => roleAcc();
                   const count = () => st().rules.roleCounts[role()] ?? 0;
@@ -420,7 +430,8 @@ export function WerewolfSettingsView(props: {
                   );
                 }}
               </Each>
-            </View>
+              </View>
+            </DeckDisclosure>
           </View>
         </Scroll>
       </View>

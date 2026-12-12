@@ -1,4 +1,5 @@
 import { effect, safeAreaInsets, Scroll, signal, Text, View } from "nsh";
+import { AlertDialog } from "nsh/base";
 import type {
   CompatibleApiProtocol,
   LlmBrandId,
@@ -10,11 +11,11 @@ import { t } from "../i18n";
 import { uiMessage } from "../runtime/messages";
 import type { createAppStore } from "../store";
 import { ActionButton, TextField } from "./Controls";
+import { readClipboardSecret } from "./clipboard-secret";
 import {
   ModelOptionGroup,
   ModelSegmentedTabs,
   ModelStatusBadge,
-  readClipboardSecret,
 } from "./ModelPrimitives";
 import { ModelProviderModelsList } from "./ModelProviderModelsList";
 import { ModelsOAuthSection } from "./ModelsOAuthSection";
@@ -186,6 +187,21 @@ export function ModelProviderConnectionPanel(props: {
     extraModelId.set("");
   };
 
+  const confirmClearCredentials = async () => {
+    const brandName = props.brand()?.label ?? channel().label;
+    const result = await AlertDialog.show({
+      title: t("modelConfirmClearCredTitle", { brand: brandName }),
+      description: t("modelConfirmClearCredBody"),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        { id: "confirm", label: t("modelConfirmClearCredConfirm"), role: "destructive" },
+      ],
+    });
+    if (result.action === "confirm") {
+      void props.store.removeProviderCredential(channel().providerId);
+    }
+  };
+
   return (
     <Scroll
       class="flex-1 min-h-0 bg-card"
@@ -197,10 +213,10 @@ export function ModelProviderConnectionPanel(props: {
     >
       {/* Connection Configuration Section */}
       <View class="gap-2.5">
-        <View class="gap-0.5 border-b border-border pb-2">
+        <View class="gap-0.5 pb-1">
           <View class="flex-row items-center justify-between gap-2">
             <Text
-              class="text-foreground text-sm font-semibold flex-1 min-w-0"
+              class="text-foreground text-base font-bold flex-1 min-w-0"
               role="header"
               style={{ numberOfLines: 1 }}
             >
@@ -210,10 +226,11 @@ export function ModelProviderConnectionPanel(props: {
               <ModelStatusBadge tone="verified" label={t("credentialsSaved")} />
             </If>
           </View>
-          <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
-            {channel().baseUrl ||
-              (props.brandId() === "custom" ? t("customEndpoint") : t("officialEndpoint"))}
-          </Text>
+          <If when={props.brandId() === "custom" && Boolean(channel().baseUrl)}>
+            <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
+              {channel().baseUrl}
+            </Text>
+          </If>
         </View>
 
         <If
@@ -227,22 +244,17 @@ export function ModelProviderConnectionPanel(props: {
         </If>
 
         <If when={(props.brand()?.channels.length ?? 0) > 1}>
-          <View class="gap-1.5">
-            <Text class="text-muted-foreground text-xs font-medium">
-              {t("connectionChannel")}
-            </Text>
-            <ModelOptionGroup
-              layout="wrap"
-              value={channel().providerId}
-              items={(props.brand()?.channels ?? []).map((ch) => ({
-                value: ch.providerId,
-                label: ch.label,
-                showDot: true,
-                ready: ch.hasApiKey || ch.hasOAuth,
-              }))}
-              onChange={(providerId) => selectedChannelId.set(providerId)}
-            />
-          </View>
+          <ModelOptionGroup
+            layout="wrap"
+            value={channel().providerId}
+            items={(props.brand()?.channels ?? []).map((ch) => ({
+              value: ch.providerId,
+              label: ch.label,
+              showDot: true,
+              ready: ch.hasApiKey || ch.hasOAuth,
+            }))}
+            onChange={(providerId) => selectedChannelId.set(providerId)}
+          />
         </If>
 
         <If when={props.brandId() === "custom"}>
@@ -284,29 +296,26 @@ export function ModelProviderConnectionPanel(props: {
         </If>
 
         <If when={channel().authTypes.includes("oauth") && channel().authTypes.includes("api_key")}>
-          <View class="gap-1.5">
-            <Text class="text-muted-foreground text-xs font-medium">{t("authentication")}</Text>
-            <ModelSegmentedTabs
-              accessibilityLabel={t("authentication")}
-              fullWidth={true}
-              value={authMode()}
-              items={[
-                {
-                  value: "oauth",
-                  label: t("authTabOauth"),
-                  showDot: channel().hasOAuth,
-                  ready: channel().hasOAuth,
-                },
-                {
-                  value: "api_key",
-                  label: t("authTabApiKey"),
-                  showDot: channel().hasApiKey,
-                  ready: channel().hasApiKey,
-                },
-              ]}
-              onChange={(mode) => authMode.set(mode)}
-            />
-          </View>
+          <ModelSegmentedTabs
+            accessibilityLabel={t("authentication")}
+            fullWidth={true}
+            value={authMode()}
+            items={[
+              {
+                value: "oauth",
+                label: t("authTabOauth"),
+                showDot: channel().hasOAuth,
+                ready: channel().hasOAuth,
+              },
+              {
+                value: "api_key",
+                label: t("authTabApiKey"),
+                showDot: channel().hasApiKey,
+                ready: channel().hasApiKey,
+              },
+            ]}
+            onChange={(mode) => authMode.set(mode)}
+          />
         </If>
 
         <If
@@ -325,6 +334,7 @@ export function ModelProviderConnectionPanel(props: {
                     value={apiKey()}
                     onChange={(v) => apiKey.set(v)}
                     masked={true}
+                    revealable={true}
                     placeholder={
                       channel().hasApiKey
                         ? t("savedInTheSystemKeychainLeaveBlank")
@@ -347,7 +357,7 @@ export function ModelProviderConnectionPanel(props: {
                     testID="clear-provider-btn"
                     kind="danger"
                     compact={true}
-                    onPress={() => props.store.removeProviderCredential(channel().providerId)}
+                    onPress={() => void confirmClearCredentials()}
                   />
                 </If>
                 <ActionButton
@@ -355,6 +365,7 @@ export function ModelProviderConnectionPanel(props: {
                   testID="save-provider-btn"
                   kind="primary"
                   compact={true}
+                  busy={saving()}
                   disabled={
                     !props.store.ready() ||
                     saving() ||

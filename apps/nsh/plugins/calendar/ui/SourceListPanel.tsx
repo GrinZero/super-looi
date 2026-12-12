@@ -42,32 +42,21 @@ export function SourceListPanel(props: {
   return (
     <View class="gap-3">
       {/* Stage entrance card */}
-      <View class="rounded-2xl border border-border bg-card p-3.5 gap-2.5">
-        <View class="flex-row items-center justify-between gap-2">
-          <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-foreground text-sm font-semibold" role="header">
-              {textByLocale(locale(), "全屏日历舞台", "Calendar Stage")}
-            </Text>
-            <Text class="text-muted-foreground text-xs">
-              {textByLocale(
-                locale(),
-                "桌面陪伴态同屏展示今日与未来 7 天聚合议程",
-                "Show aggregated agenda alongside LOOI on the main stage",
-              )}
-            </Text>
-          </View>
-          <ActionButton
-            testID="calendar-open-stage-btn"
-            compact
-            kind="primary"
-            disabled={!enabled() || busy()}
-            label={textByLocale(locale(), "打开舞台", "Open Stage")}
-            onPress={async () => {
-              await props.ctx.sendCommand({ type: "open_stage", viewMode: "today" });
-              props.ctx.openStage();
-            }}
-          />
-        </View>
+      <View class="rounded-2xl border border-border bg-card p-3.5 flex-row items-center justify-between gap-3">
+        <Text class="text-foreground text-sm font-semibold flex-1 min-w-0" role="header">
+          {textByLocale(locale(), "日历舞台", "Calendar Stage")}
+        </Text>
+        <ActionButton
+          testID="calendar-open-stage-btn"
+          compact
+          kind="primary"
+          disabled={!enabled() || busy()}
+          label={textByLocale(locale(), "打开舞台", "Open Stage")}
+          onPress={async () => {
+            await props.ctx.sendCommand({ type: "open_stage", viewMode: "today" });
+            props.ctx.openStage();
+          }}
+        />
       </View>
 
       {/* Sources list */}
@@ -200,62 +189,49 @@ export function SourceListPanel(props: {
       </View>
 
       {/* Pre-meeting voice reminder settings */}
-      <View class="rounded-2xl border border-border bg-card p-3.5 gap-3">
-        <Text class="text-foreground text-sm font-semibold" role="header">
-          {textByLocale(locale(), "会前语音提醒", "Pre-Meeting Voice Reminder")}
-        </Text>
-        <View class="gap-1.5">
-          <SwitchRow
-            label={textByLocale(locale(), "会前自动播报提醒", "Speak upcoming reminders")}
-            checked={props.state().reminder.enabled}
-            disabled={!enabled() || busy()}
-            onChange={(next) =>
-              void props.ctx.sendCommand({
-                type: "save_reminder",
-                reminder: { ...props.state().reminder, enabled: next },
-              })
-            }
-          />
-          <Text class="text-muted-foreground text-xs">
-            {textByLocale(
-              locale(),
-              "自动遵守全局勿扰时段设置",
-              "Automatically respects global Quiet Hours",
-            )}
-          </Text>
-        </View>
+      <View class="rounded-2xl border border-border bg-card p-3.5 gap-2.5">
+        <SwitchRow
+          variant="flat"
+          showDivider={false}
+          label={textByLocale(locale(), "会前语音提醒", "Pre-meeting voice reminder")}
+          checked={props.state().reminder.enabled}
+          disabled={!enabled() || busy()}
+          onChange={(next) =>
+            void props.ctx.sendCommand({
+              type: "save_reminder",
+              reminder: { ...props.state().reminder, enabled: next },
+            })
+          }
+        />
 
-        <View class="gap-1.5">
-          <Text class="text-muted-foreground text-xs font-medium">
-            {textByLocale(locale(), "提前提醒时间", "Lead Time")}
-          </Text>
-          <View class="flex-row gap-2">
-            <Each of={LEAD_OPTIONS} key={(mins) => String(mins)}>
-              {(mins) => {
-                const selected = () => props.state().reminder.leadMinutes === mins();
-                return (
-                  <Button
-                    disabled={!enabled() || busy()}
-                    onPress={() =>
-                      void props.ctx.sendCommand({
-                        type: "save_reminder",
-                        reminder: { ...props.state().reminder, leadMinutes: mins() },
-                      })
-                    }
-                    class={
-                      selected()
-                        ? "flex-1 min-h-11 rounded-xl bg-primary items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                        : "flex-1 min-h-11 rounded-xl border border-border bg-muted items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                    }
-                  >
-                    <Text class={selected() ? "text-primary-foreground text-xs font-semibold" : "text-foreground text-xs font-medium"}>
-                      {mins()} {textByLocale(locale(), "分", "m")}
-                    </Text>
-                  </Button>
-                );
-              }}
-            </Each>
-          </View>
+        <View class="flex-row gap-1.5">
+          <Each of={LEAD_OPTIONS} key={(mins) => String(mins)}>
+            {(mins) => {
+              const selected = () => props.state().reminder.leadMinutes === mins();
+              return (
+                <Button
+                  selected={selected()}
+                  hitSlop={{ top: 2, bottom: 2 }}
+                  disabled={!enabled() || busy()}
+                  onPress={() =>
+                    void props.ctx.sendCommand({
+                      type: "save_reminder",
+                      reminder: { ...props.state().reminder, leadMinutes: mins() },
+                    })
+                  }
+                  class={
+                    selected()
+                      ? "flex-1 min-h-10 rounded-xl border border-ring bg-accent items-center justify-center transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                      : "flex-1 min-h-10 rounded-xl border border-transparent bg-muted items-center justify-center hover:bg-accent/60 transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                  }
+                >
+                  <Text class={selected() ? "text-foreground text-xs font-semibold" : "text-muted-foreground text-xs font-medium"}>
+                    {mins()} {textByLocale(locale(), "分", "m")}
+                  </Text>
+                </Button>
+              );
+            }}
+          </Each>
         </View>
 
         <If when={Boolean(props.state().lastReminder)}>

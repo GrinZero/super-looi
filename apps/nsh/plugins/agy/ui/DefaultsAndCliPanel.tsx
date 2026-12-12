@@ -1,7 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../../i18n";
-import { ActionButton, LoadingIndicator, SelectField, TextField } from "../../../ui/Controls";
+import { ActionButton, DeckDisclosure, LoadingIndicator, SelectField, TextField } from "../../../ui/Controls";
 import { formatCliDownloadProgress } from "../../../ui/plugins/cli-progress";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
@@ -98,8 +98,18 @@ export function DefaultsAndCliPanel(props: {
 
   return (
     <View class="gap-3">
-      {/* Section 1: CLI Runtime & Version */}
-      <View class="rounded-xl bg-muted border border-border p-3 gap-2">
+      {/* Section 1: CLI Runtime & Version (progressively disclosed unless setup/error) */}
+      <DeckDisclosure
+        title={`Antigravity CLI ${state()?.cliVersion ?? ""}`.trim()}
+        summary={
+          !state()?.cliVersion
+            ? t("agyCliMissing")
+            : state()?.cliUpdateAvailable
+              ? t("pluginCliInstall")
+              : undefined
+        }
+        autoOpenWhen={Boolean(state()) && (!state()?.cliVersion || isCliInstalling() || isCliError())}
+      >
         <View class="flex-row flex-wrap items-center justify-between gap-2">
           <View class="flex-1 min-w-0 gap-0.5">
             <Text testID="agy-cli-version" class="text-foreground text-xs font-mono font-semibold">
@@ -112,9 +122,6 @@ export function DefaultsAndCliPanel(props: {
                   ? t("agyCliRemoteReady")
                   : t("agyCliLocalOnly")}
             </Text>
-            <If when={Boolean(state()?.cliVersion && state()?.latestCliVersion && !state()?.cliUpdateAvailable)}>
-              <Text class="text-muted-foreground text-xs">{t("pluginCliUpToDate")}</Text>
-            </If>
           </View>
           <ActionButton
             testID="agy-cli-update"
@@ -137,18 +144,13 @@ export function DefaultsAndCliPanel(props: {
             )}
           />
         </If>
-      </View>
-
-      <View class="h-px bg-border" />
+      </DeckDisclosure>
 
       {/* Section 2: Defaults */}
       <View class="gap-2.5">
-        <View class="gap-0.5">
-          <Text class="text-foreground text-sm font-bold" role="header">
-            {t("agyDefaultsSection")}
-          </Text>
-          <Text class="text-muted-foreground text-xs">{t("agyDefaultsHint")}</Text>
-        </View>
+        <Text class="text-muted-foreground text-xs font-semibold" role="header">
+          {t("agyDefaultsSection")}
+        </Text>
 
         <If when={Boolean(state()?.availableModels?.length)}>
           <SelectField

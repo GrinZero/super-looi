@@ -18,7 +18,8 @@ import {
 } from "../runtime/openai-setup";
 import type { createAppStore } from "../store";
 import { ActionButton, effectiveSafeInsets, IconButton, UiIcon } from "./Controls";
-import { ModelStatusBadge, readClipboardSecret } from "./ModelPrimitives";
+import { readClipboardSecret } from "./clipboard-secret";
+import { ModelStatusBadge } from "./ModelPrimitives";
 import { ModelsOAuthSection } from "./ModelsOAuthSection";
 import { OpenAiSetupStep2 } from "./OpenAiSetupStep2";
 

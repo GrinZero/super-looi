@@ -1,7 +1,7 @@
 import { t, translateMessage } from "../i18n";
 import { nativeErrorReason, uiMessage } from "../runtime/messages";
-import { Clipboard, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Clipboard, effect, signal, Text, View } from "nsh";
+import { AlertDialog, Button, Input } from "nsh/base";
 import type { createAppStore } from "../store";
 import { ActionButton, SelectField } from "./Controls";
 import { VoiceInlineIcon } from "./VoiceStagePane";
@@ -21,14 +21,16 @@ export function RealtimeVoiceSettings(props: {
   const editingKey = signal<boolean | null>(null);
   const replacingKey = signal(false);
   const keyError = signal("");
+  const savingKey = signal(false);
 
   const editingVoice = signal(false);
   const voiceModeTab = signal<"preset" | "custom">("preset");
   const voiceIdDraft = signal("");
   const voiceError = signal("");
+  const savingVoiceId = signal(false);
   let lastResetKey = props.resetKey();
 
-  const syncProviderReset = () => {
+  effect(() => {
     const current = props.resetKey();
     if (current !== lastResetKey) {
       lastResetKey = current;
@@ -42,7 +44,7 @@ export function RealtimeVoiceSettings(props: {
       voiceIdDraft.set("");
       voiceError.set("");
     }
-  };
+  });
 
   const state = () => props.store.voiceState();
   const isPreviewing = () => state().purpose === "preview";
@@ -51,7 +53,6 @@ export function RealtimeVoiceSettings(props: {
   const inConversation = () => active() && !isPreviewing();
 
   const keyDrawerOpen = () => {
-    syncProviderReset();
     const manual = editingKey();
     if (manual !== null) return manual;
     return !props.store.voiceConfigured();
@@ -79,7 +80,8 @@ export function RealtimeVoiceSettings(props: {
 
   const saveVoiceKey = async () => {
     const trimmed = voiceKey().trim();
-    if (!props.store.ready() || !trimmed) return;
+    if (!props.store.ready() || !trimmed || savingKey()) return;
+    savingKey.set(true);
     try {
       await props.store.configureVoice(trimmed);
       voiceKey.set("");
@@ -88,6 +90,33 @@ export function RealtimeVoiceSettings(props: {
       replacingKey.set(false);
       editingKey.set(false);
       props.store.notify("@looi:voiceKeySavedToast");
+    } catch (cause) {
+      keyError.set(nativeErrorReason(cause) || "@looi:couldNotSaveVoiceSettings");
+    } finally {
+      savingKey.set(false);
+    }
+  };
+
+  const confirmClearVoiceKey = async () => {
+    const result = await AlertDialog.show({
+      title: t("voiceConfirmClearKeyTitle"),
+      description: t("voiceConfirmClearKeyBody"),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        { id: "confirm", label: t("voiceClearKey"), role: "destructive" },
+      ],
+    });
+    if (result.action !== "confirm") return;
+    try {
+      await props.store.clearVoiceCredentials();
+      if (props.store.voiceConfigured()) {
+        replacingKey.set(false);
+        editingKey.set(false);
+      } else {
+        replacingKey.set(true);
+        editingKey.set(true);
+      }
+      props.store.notify("@looi:voiceKeyClearedToast");
     } catch (cause) {
       keyError.set(nativeErrorReason(cause) || "@looi:couldNotSaveVoiceSettings");
     }
@@ -119,10 +148,11 @@ export function RealtimeVoiceSettings(props: {
   };
 
   const saveVoiceId = async () => {
-    if (!props.store.ready()) return;
+    if (!props.store.ready() || savingVoiceId()) return;
     const candidate = voiceIdDraft().trim();
     if (!candidate) return;
     const nextId = candidate === providerDefaultVoiceId() ? "" : candidate;
+    savingVoiceId.set(true);
     try {
       if (isPreviewing() && active()) props.store.stopVoice();
       await props.store.configureVoiceId(nextId);
@@ -131,6 +161,8 @@ export function RealtimeVoiceSettings(props: {
       props.store.notify("@looi:voiceSpeakerSavedToast");
     } catch (cause) {
       voiceError.set(nativeErrorReason(cause) || "@looi:couldNotSaveSpeakerId");
+    } finally {
+      savingVoiceId.set(false);
     }
   };
 
@@ -147,7 +179,11 @@ export function RealtimeVoiceSettings(props: {
       candidate &&
       !/^[A-Za-z0-9_-]{1,256}$/.test(candidate)
     ) {
-      voiceError.set("@looi:runtimeEnterAValidDoubaoSpeakerId");
+      voiceError.set(
+        props.store.voiceProviderId() === "doubao"
+          ? "@looi:runtimeEnterAValidDoubaoSpeakerId"
+          : "@looi:voiceSpeakerIdInvalid",
+      );
       return;
     }
     voiceError.set("");
@@ -215,23 +251,7 @@ export function RealtimeVoiceSettings(props: {
                     testID="clear-voice-key-btn"
                     kind="danger"
                     compact={true}
-                    onPress={() => {
-                      void (async () => {
-                        try {
-                          await props.store.clearVoiceCredentials();
-                          if (props.store.voiceConfigured()) {
-                            replacingKey.set(false);
-                            editingKey.set(false);
-                          } else {
-                            replacingKey.set(true);
-                            editingKey.set(true);
-                          }
-                          props.store.notify("@looi:voiceKeyClearedToast");
-                        } catch (cause) {
-                          keyError.set(nativeErrorReason(cause) || "@looi:couldNotSaveVoiceSettings");
-                        }
-                      })();
-                    }}
+                    onPress={() => void confirmClearVoiceKey()}
                   />
                   <ActionButton
                     label={t("voiceReplaceKey")}
@@ -286,8 +306,9 @@ export function RealtimeVoiceSettings(props: {
                   testID="save-voice-btn"
                   kind="primary"
                   compact={true}
-                  disabled={!props.store.ready() || !voiceKey().trim()}
-                  onPress={saveVoiceKey}
+                  busy={savingKey()}
+                  disabled={!props.store.ready() || savingKey() || !voiceKey().trim()}
+                  onPress={() => void saveVoiceKey()}
                 />
               </View>
             </View>
@@ -455,8 +476,10 @@ export function RealtimeVoiceSettings(props: {
                 testID="save-voice-id-btn"
                 kind={editingKey() || replacingKey() || !props.store.voiceConfigured() ? "quiet" : "primary"}
                 compact={true}
+                busy={savingVoiceId()}
                 disabled={
                   !props.store.ready() ||
+                  savingVoiceId() ||
                   !voiceIdDraft().trim() ||
                   voiceIdDraft().trim() === (props.store.voiceId() || providerDefaultVoiceId())
                 }

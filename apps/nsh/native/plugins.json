@@ -1,7 +1,3 @@
 {
-  "orientation": "landscape",
-  "iosSimulator": {
-    "applicationIdentifier": "SUPERLOOI.com.longbridge.nsh.host",
-    "releaseApplicationIdentifier": "SUPERLOOI.com.superlooi.app"
-  }
+  "orientation": "landscape"
 }

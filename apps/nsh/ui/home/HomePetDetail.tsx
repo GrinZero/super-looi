@@ -1,5 +1,5 @@
 import { Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { AlertDialog, Button } from "nsh/base";
 import { t } from "../../i18n";
 import type {
   ChoiceControlPrimitive,
@@ -118,13 +118,22 @@ export function HomePetApplianceFullPage(props: {
                     hitSlop={4}
                     disabled={
                       !portionRange()?.controllable ||
-                      (portionRange()?.value ?? 1) <= (portionRange()?.min ?? 1)
+                      props.ctrl.readSlider(
+                        `pet-portion:${props.appliance().id}`,
+                        portionRange()?.value ?? 1,
+                      ) <= (portionRange()?.min ?? 1)
                     }
                     onPress={() => {
                       const pr = portionRange();
                       if (!pr) return;
                       const step = pr.step > 0 ? pr.step : 1;
-                      props.ctrl.dispatchRangePrimitive(pr, Math.max(pr.min, pr.value - step));
+                      const currentVal = props.ctrl.readSlider(
+                        `pet-portion:${props.appliance().id}`,
+                        pr.value,
+                      );
+                      const nextVal = Math.max(pr.min, currentVal - step);
+                      props.ctrl.commitSliderDraft(`pet-portion:${props.appliance().id}`, nextVal);
+                      props.ctrl.dispatchRangePrimitive(pr, nextVal);
                     }}
                     class="w-9 h-9 rounded-xl bg-card border border-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
                   >
@@ -132,8 +141,11 @@ export function HomePetApplianceFullPage(props: {
                   </Button>
 
                   <View class="min-w-12 px-2 py-1.5 rounded-xl bg-card border border-border items-center justify-center">
-                    <Text class="text-foreground text-sm font-bold">
-                      {portionRange()?.value}
+                    <Text class="text-foreground text-sm font-bold tabular-nums">
+                      {props.ctrl.readSlider(
+                        `pet-portion:${props.appliance().id}`,
+                        portionRange()?.value ?? 1,
+                      )}
                       {portionRange()?.unit ?? t("homePetPortionUnit")}
                     </Text>
                   </View>
@@ -144,13 +156,22 @@ export function HomePetApplianceFullPage(props: {
                     hitSlop={4}
                     disabled={
                       !portionRange()?.controllable ||
-                      (portionRange()?.value ?? 1) >= (portionRange()?.max ?? 30)
+                      props.ctrl.readSlider(
+                        `pet-portion:${props.appliance().id}`,
+                        portionRange()?.value ?? 1,
+                      ) >= (portionRange()?.max ?? 30)
                     }
                     onPress={() => {
                       const pr = portionRange();
                       if (!pr) return;
                       const step = pr.step > 0 ? pr.step : 1;
-                      props.ctrl.dispatchRangePrimitive(pr, Math.min(pr.max, pr.value + step));
+                      const currentVal = props.ctrl.readSlider(
+                        `pet-portion:${props.appliance().id}`,
+                        pr.value,
+                      );
+                      const nextVal = Math.min(pr.max, currentVal + step);
+                      props.ctrl.commitSliderDraft(`pet-portion:${props.appliance().id}`, nextVal);
+                      props.ctrl.dispatchRangePrimitive(pr, nextVal);
                     }}
                     class="w-9 h-9 rounded-xl bg-card border border-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
                   >
@@ -164,11 +185,17 @@ export function HomePetApplianceFullPage(props: {
                 min={portionRange()?.min ?? 1}
                 max={portionRange()?.max ?? 30}
                 step={(portionRange()?.step ?? 1) > 0 ? (portionRange()?.step ?? 1) : 1}
-                value={portionRange()?.value ?? 1}
+                value={props.ctrl.readSlider(
+                  `pet-portion:${props.appliance().id}`,
+                  portionRange()?.value ?? 1,
+                )}
                 disabled={!portionRange()?.controllable}
                 accessibilityLabel={portionRange()?.label ?? t("homePetPortionLabel")}
-                onChange={() => {}}
+                onChange={(val) =>
+                  props.ctrl.setSliderDraft(`pet-portion:${props.appliance().id}`, val)
+                }
                 onChangeEnd={(val) => {
+                  props.ctrl.commitSliderDraft(`pet-portion:${props.appliance().id}`, val);
                   const pr = portionRange();
                   if (pr) props.ctrl.dispatchRangePrimitive(pr, val);
                 }}
@@ -182,11 +209,12 @@ export function HomePetApplianceFullPage(props: {
                 {(act) => (
                   <Button
                     testID={`detail-act-${act().id}`}
+                    disabled={props.ctrl.isActionBusy(act().id)}
                     onPress={() => props.ctrl.triggerAction(act())}
                     class={
                       act().tone === "primary"
-                        ? "flex-1 min-w-28 min-h-11 px-4 rounded-xl bg-primary flex-row items-center justify-center gap-2 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                        : "flex-1 min-w-28 min-h-11 px-3.5 rounded-xl bg-muted border border-border flex-row items-center justify-center gap-2 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                        ? "flex-1 min-w-28 min-h-11 px-4 rounded-xl bg-primary flex-row items-center justify-center gap-2 active:opacity-75 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring"
+                        : "flex-1 min-w-28 min-h-11 px-3.5 rounded-xl bg-muted border border-border flex-row items-center justify-center gap-2 active:opacity-75 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring"
                     }
                   >
                     <ActionIcon
@@ -211,28 +239,38 @@ export function HomePetApplianceFullPage(props: {
         </View>
 
         <Each of={otherRanges()} key={(r) => r.id}>
-          {(rangeCtrl) => (
-            <View class="rounded-2xl border border-border bg-card p-4 gap-3">
-              <View class="flex-row items-center justify-between">
-                <Text class="text-foreground text-sm font-semibold">{rangeCtrl().label}</Text>
-                <Text class="text-foreground text-lg font-bold">
-                  {rangeCtrl().value}
-                  {rangeCtrl().unit ?? ""}
-                </Text>
+          {(rangeCtrl) => {
+            const rKey = () => `pet-range:${rangeCtrl().entityId}:${rangeCtrl().id}`;
+            const shownVal = () => props.ctrl.readSlider(rKey(), rangeCtrl().value);
+            return (
+              <View class="rounded-2xl border border-border bg-card p-4 gap-3">
+                <View class="flex-row items-center justify-between">
+                  <Text class="text-foreground text-sm font-semibold">{rangeCtrl().label}</Text>
+                  <Text
+                    class="text-foreground text-lg font-bold"
+                    style={{ fontVariant: ["tabular-nums"] }}
+                  >
+                    {shownVal()}
+                    {rangeCtrl().unit ?? ""}
+                  </Text>
+                </View>
+                <HorizontalValueSlider
+                  testID={`detail-ctrl-range-${rangeCtrl().id}`}
+                  min={rangeCtrl().min}
+                  max={rangeCtrl().max}
+                  step={rangeCtrl().step > 0 ? rangeCtrl().step : 1}
+                  value={shownVal()}
+                  disabled={!rangeCtrl().controllable}
+                  accessibilityLabel={rangeCtrl().label}
+                  onChange={(val) => props.ctrl.setSliderDraft(rKey(), val)}
+                  onChangeEnd={(val) => {
+                    props.ctrl.commitSliderDraft(rKey(), val);
+                    props.ctrl.dispatchRangePrimitive(rangeCtrl(), val);
+                  }}
+                />
               </View>
-              <HorizontalValueSlider
-                testID={`detail-ctrl-range-${rangeCtrl().id}`}
-                min={rangeCtrl().min}
-                max={rangeCtrl().max}
-                step={rangeCtrl().step > 0 ? rangeCtrl().step : 1}
-                value={rangeCtrl().value}
-                disabled={!rangeCtrl().controllable}
-                accessibilityLabel={rangeCtrl().label}
-                onChange={() => {}}
-                onChangeEnd={(val) => props.ctrl.dispatchRangePrimitive(rangeCtrl(), val)}
-              />
-            </View>
-          )}
+            );
+          }}
         </Each>
       </View>
 
@@ -301,8 +339,30 @@ export function HomePetApplianceFullPage(props: {
                   {(act) => (
                     <Button
                       testID={`detail-act-${act().id}`}
-                      onPress={() => props.ctrl.triggerAction(act())}
-                      class="min-h-10 px-3.5 rounded-xl bg-muted border border-border flex-row items-center justify-center gap-1.5 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                      hitSlop={{ top: 2, bottom: 2 }}
+                      disabled={props.ctrl.isActionBusy(act().id)}
+                      onPress={() => {
+                        const actionItem = act();
+                        void AlertDialog.show({
+                          title: t("homeConfirmResetConsumableTitle", {
+                            action: actionItem.label,
+                          }),
+                          description: t("homeConfirmResetConsumableBody"),
+                          actions: [
+                            { id: "cancel", label: t("cancel"), role: "cancel" },
+                            {
+                              id: "confirm",
+                              label: t("homeConfirmResetConsumableConfirm"),
+                              role: "destructive",
+                            },
+                          ],
+                        }).then((res) => {
+                          if (res.action === "confirm") {
+                            props.ctrl.triggerAction(actionItem);
+                          }
+                        });
+                      }}
+                      class="min-h-10 px-3.5 rounded-xl bg-muted border border-border flex-row items-center justify-center gap-1.5 active:opacity-75 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <ActionIcon name="refresh" tone="foreground" size={14} />
                       <Text class="text-foreground text-xs font-medium">{act().label}</Text>
@@ -354,6 +414,7 @@ export function HomePetApplianceFullPage(props: {
                       {(opt) => (
                         <Button
                           testID={`detail-ctrl-choice-${choiceCtrl().id}-${opt().value}`}
+                          hitSlop={{ top: 2, bottom: 2 }}
                           disabled={!choiceCtrl().controllable}
                           selected={choiceCtrl().currentValue === opt().value}
                           onPress={() => props.ctrl.dispatchChoicePrimitive(choiceCtrl(), opt().value)}

@@ -1,7 +1,7 @@
 use nsh_core::{Points, geometry::size, platform::Locale};
 use nsh_engine::EngineConfig;
 use nsh_node_compat::Bridge;
-use nsh_testing::{DialogAnswer, Headless, MemoryStorage, compile_tsx};
+use nsh_testing::{Headless, MemoryStorage, compile_tsx};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
@@ -69,19 +69,20 @@ fn work_items_checklist_crud_filters_and_state_machine_work_in_landscape() -> Re
         app.press("待确认")?;
         app.wait_for("work-item-blocker-banner")?;
         app.wait_for("任务 · 待确认")?;
+        app.wait_for_gone("云端运行中", Duration::from_secs(2))?;
 
-        app.answer_dialogs_myself();
+        // Delete uses optimistic Undo-first flow: remove immediately, Undo restores, delete again removes
         app.press("work-item-more-menu")?;
         app.wait_for("work-item-menu-delete")?;
         app.press("work-item-menu-delete")?;
-        let dialog = app
-            .pending_dialog()
-            .ok_or_else(|| "expected delete confirmation dialog".to_owned())?;
-        let dialog_text = format!("{dialog:?}");
-        if !dialog_text.contains("Ship Codex Cloud resume") {
-            return Err(format!("unexpected delete dialog: {dialog_text}"));
-        }
-        app.answer_dialog(DialogAnswer::Press("删除".into()))?;
+        app.wait_for("work-items-empty")?;
+        app.wait_for("toast-action-btn")?;
+        app.press("toast-action-btn")?;
+        app.wait_for("Ship Codex Cloud resume")?;
+
+        app.press("work-item-more-menu")?;
+        app.wait_for("work-item-menu-delete")?;
+        app.press("work-item-menu-delete")?;
         app.wait_for("work-items-empty")?;
     }
     Ok(())

@@ -169,7 +169,43 @@ export function ScheduleQuietDialog(props: {
       </If>
 
       <View class="gap-1.5">
-        <Text class="text-muted-foreground text-xs font-medium">{t("quietDaysField")}</Text>
+        <View class="flex-row items-center justify-between gap-2 flex-wrap">
+          <Text class="text-muted-foreground text-xs font-medium">{t("quietDaysField")}</Text>
+          <View class="flex-row items-center gap-1.5">
+            <Button
+              testID="quiet-days-everyday"
+              onPress={() => quietDaysDraft.set([])}
+              class={quietDaysDraft().length === 0 ? chipSelectedClass : chipIdleClass}
+            >
+              <Text class="text-foreground text-xs font-medium">{t("scheduleDaysEveryday")}</Text>
+            </Button>
+            <Button
+              testID="quiet-days-weekdays"
+              onPress={() => quietDaysDraft.set([1, 2, 3, 4, 5])}
+              class={
+                quietDaysDraft().length === 5 &&
+                [1, 2, 3, 4, 5].every((d) => quietDaysDraft().includes(d))
+                  ? chipSelectedClass
+                  : chipIdleClass
+              }
+            >
+              <Text class="text-foreground text-xs font-medium">{t("scheduleDaysWeekdays")}</Text>
+            </Button>
+            <Button
+              testID="quiet-days-weekend"
+              onPress={() => quietDaysDraft.set([0, 6])}
+              class={
+                quietDaysDraft().length === 2 &&
+                quietDaysDraft().includes(0) &&
+                quietDaysDraft().includes(6)
+                  ? chipSelectedClass
+                  : chipIdleClass
+              }
+            >
+              <Text class="text-foreground text-xs font-medium">{t("scheduleDaysWeekend")}</Text>
+            </Button>
+          </View>
+        </View>
         <View class="flex-row flex-wrap gap-1.5">
           {DAY_KEYS.map((key, dayIndex) => {
             const selected = () => quietDaysDraft().includes(dayIndex);
@@ -193,6 +229,7 @@ export function ScheduleQuietDialog(props: {
             );
           })}
         </View>
+        <Text class="text-muted-foreground text-xs">{t("scheduleQuietDaysHint")}</Text>
       </View>
 
       <If when={Boolean(quietDialogError())}>

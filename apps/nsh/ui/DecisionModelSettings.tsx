@@ -8,13 +8,13 @@ import {
   type DecisionProviderId,
 } from "../runtime/decision-catalog";
 import type { createAppStore } from "../store";
-import { ActionButton, ExternalLink, SelectField, TextField } from "./Controls";
+import { ActionButton, ExternalLink, LoadingIndicator, SelectField, TextField } from "./Controls";
+import { readClipboardSecret } from "./clipboard-secret";
 import {
   ModelSegmentedTabs,
   ModelSourceItem,
   ModelSourceRail,
   ModelStatusBadge,
-  readClipboardSecret,
 } from "./ModelPrimitives";
 
 const CUSTOM_GATEWAY_IDS = ["openrouter", "vercel", "custom"] as const;
@@ -33,6 +33,8 @@ export function DecisionModelSettings(props: {
   const model = signal("");
   const apiKey = signal("");
   const protocol = signal<DecisionProtocol>("openai");
+  const saving = signal(false);
+  const customizePreset = signal(false);
 
   const provider = (): DecisionProviderId =>
     selectedDecision() ?? props.store.decisionSettings()?.active ?? "jev";
@@ -53,6 +55,7 @@ export function DecisionModelSettings(props: {
 
   const selectProvider = (id: DecisionProviderId) => {
     if (isCustomDecision(id)) lastCustomDecision.set(id);
+    customizePreset.set(false);
     selectedDecision.set(id);
   };
 
@@ -61,9 +64,11 @@ export function DecisionModelSettings(props: {
     if (text) apiKey.set(text);
   };
 
-  const save = () => {
+  const save = async () => {
+    if (saving()) return;
+    saving.set(true);
     try {
-      props.store.saveDecisionSettings({
+      await props.store.saveDecisionSettings({
         provider: provider(),
         protocol: protocol(),
         endpoint: endpoint(),
@@ -71,8 +76,10 @@ export function DecisionModelSettings(props: {
         apiKey: apiKey(),
       });
       apiKey.set("");
-    } catch (error) {
-      props.store.notify(error instanceof Error ? error.message : String(error));
+    } catch {
+      // `store.saveDecisionSettings` already reports transparent error toast via `fail(error)`.
+    } finally {
+      saving.set(false);
     }
   };
 
@@ -142,17 +149,10 @@ export function DecisionModelSettings(props: {
 
   const renderInspectorForm = () => (
     <View class="gap-3.5">
-      <View class="flex-row items-center justify-between gap-2 pb-2.5 border-b border-border">
-        <View class="flex-1 min-w-0 gap-0.5">
-          <Text class="text-foreground text-sm font-semibold" role="header">
-            {manual() ? t("customEndpoint") : guide().label}
-          </Text>
-          <If when={!manual()}>
-            <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
-              {decisionProtocols[protocol()]}
-            </Text>
-          </If>
-        </View>
+      <View class="flex-row items-center justify-between gap-2 pb-1">
+        <Text class="text-foreground text-base font-bold flex-1 min-w-0" role="header" style={{ numberOfLines: 1 }}>
+          {manual() ? t("customEndpoint") : guide().label}
+        </Text>
         <View class="flex-row items-center gap-2 shrink-0">
           <If when={manual()}>
             <SelectField
@@ -168,6 +168,10 @@ export function DecisionModelSettings(props: {
           <ModelStatusBadge tone={statusTone()} label={statusLabel()} />
         </View>
       </View>
+
+      <If when={!props.store.decisionSettings()}>
+        <LoadingIndicator inline={true} label={t("modelLoadingList")} />
+      </If>
 
       <If when={isCustomDecision(provider())}>
         <ModelSegmentedTabs
@@ -191,43 +195,61 @@ export function DecisionModelSettings(props: {
         />
       </If>
 
-      <View class="flex-row gap-3">
-        <View class="flex-[6] min-w-0">
-          <TextField
-            compact={true}
-            mono={true}
-            label={t("serviceEndpointHttps")}
-            value={endpoint()}
-            error={endpointError()}
-            onChange={(value) => endpoint.set(value)}
-            placeholder="https://api.example.com/v1/decisions"
-          />
+      <If
+        when={manual() || customizePreset() || Boolean(endpointError())}
+        else={
+          <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2">
+            <Text class="text-muted-foreground text-xs font-mono flex-1 min-w-0" style={{ numberOfLines: 1 }}>
+              {model() || profile()?.model || "—"}
+            </Text>
+            <ActionButton
+              label={t("modelDecisionCustomizeToggle")}
+              testID="decision-customize-toggle"
+              kind="quiet"
+              compact={true}
+              onPress={() => customizePreset.set(true)}
+            />
+          </View>
+        }
+      >
+        <View class="flex-row gap-3">
+          <View class="flex-[6] min-w-0">
+            <TextField
+              compact={true}
+              mono={true}
+              label={t("serviceEndpointHttps")}
+              value={endpoint()}
+              error={endpointError()}
+              onChange={(value) => endpoint.set(value)}
+              placeholder="https://api.example.com/v1/decisions"
+            />
+          </View>
+          <View class="flex-[4] min-w-0">
+            <TextField
+              compact={true}
+              mono={true}
+              label={t("defaultModelId")}
+              value={model()}
+              onChange={(value) => model.set(value)}
+              placeholder="jev-latest"
+            />
+          </View>
         </View>
-        <View class="flex-[4] min-w-0">
-          <TextField
-            compact={true}
-            mono={true}
-            label={t("defaultModelId")}
-            value={model()}
-            onChange={(value) => model.set(value)}
-            placeholder="jev-latest"
-          />
-        </View>
-      </View>
+      </If>
 
-      <View class="gap-1.5">
         <View class="flex-row items-end gap-2">
           <View class="flex-1 min-w-0">
             <TextField
               compact={true}
               label={t("apiKey")}
               masked={true}
+              revealable={true}
               value={apiKey()}
               onChange={(value) => apiKey.set(value)}
               placeholder={
                 profile()?.hasKey ? t("savedSecurelyLeaveBlankForTheSame") : "sk-..."
               }
-              onSubmit={save}
+              onSubmit={() => void save()}
             />
           </View>
           <ActionButton
@@ -236,10 +258,6 @@ export function DecisionModelSettings(props: {
             onPress={pasteApiKey}
           />
         </View>
-        <Text class="text-muted-foreground text-xs">
-          {manual() ? t("decisionManualHint") : t("decisionSetupHint")}
-        </Text>
-      </View>
 
       <View class="flex-row flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
         <View class="flex-row flex-wrap items-center gap-1">
@@ -260,10 +278,12 @@ export function DecisionModelSettings(props: {
         </View>
         <ActionButton
           compact={true}
-          label={t("saveAndUseModel")}
+          label={saving() ? t("saving") : t("saveAndUseModel")}
           kind="primary"
-          onPress={save}
+          busy={saving()}
+          onPress={() => void save()}
           disabled={
+            saving() ||
             !props.store.decisionSettings() ||
             !endpoint().trim() ||
             Boolean(endpointError()) ||

@@ -131,9 +131,10 @@ export function TaskTraceTimeline(props: { rows: TraceRow[]; domain: TimeWindow;
           }
         }} />
     </View>
-    <View class="flex-row justify-between pb-2">
+    <View class="flex-row justify-between pb-1">
       <Text class="text-muted-foreground text-xs font-mono">{elapsed(current().start - props.domain.start)}</Text>
       <Text class="text-muted-foreground text-xs font-mono">{elapsed(current().end - props.domain.start)}</Text>
     </View>
+    <Text class="text-muted-foreground text-xs pb-1.5">{t("taskTraceLegendHint")}</Text>
   </View>;
 }

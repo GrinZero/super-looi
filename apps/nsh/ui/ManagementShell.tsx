@@ -1,11 +1,28 @@
 import { t } from "../i18n";
-import { computed, effect, safeAreaInsets, signal, Text, View, Scroll } from "nsh";
+import {
+  computed,
+  createAnimatedValue,
+  effect,
+  reduceMotion,
+  safeAreaInsets,
+  Scroll,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import { Button } from "nsh/base";
 import { isDecisionConfigured } from "../runtime/openai-setup";
-import type { createAppStore, AppSpace } from "../store";
-import { IconButton, LightToast } from "./Controls";
+import type { createAppStore } from "../store";
+import { AmbientAura, IconButton, LightToast, UiIcon, type AmbientAuraTone } from "./Controls";
 import { DecisionModelSettings } from "./DecisionModelSettings";
 import { ManagementContextBar } from "./ManagementContextBar";
+import {
+  DeckMiniEyePortal,
+  NAV_ITEM_GAP,
+  NAV_ITEM_HEIGHT,
+  NAV_ITEM_STRIDE,
+  NAV_ITEMS,
+} from "./ManagementDockParts";
 import { ModelsSpaceView } from "./ModelsSpaceView";
 import { OpenAiSetupGuide } from "./OpenAiSetupGuide";
 import { VoiceSpaceView } from "./VoiceSpaceView";
@@ -18,7 +35,7 @@ import { PluginsSpaceView } from "./PluginsSpaceView";
 import { SettingsSpaceView } from "./SettingsSpaceView";
 import { RetainedPage } from "./RetainedPage";
 
-/** Landscape-first three-zone Management Shell: 80pt left rail + 48pt context bar + active workspace. */
+/** Landscape-first Control Deck shell: 72pt icon-first spring dock + luminous horizon context bar + active workspace. */
 export function ManagementShell(props: {
   store: ReturnType<typeof createAppStore>;
   cutoutInsets?: { left: number; right: number };
@@ -49,12 +66,28 @@ export function ManagementShell(props: {
     return space === "models" || space === "voice" || space === "decisions";
   });
 
-  const edgeToEdge = computed(
-    () =>
-      inModels() ||
-      activeSpace() === "plugins" ||
-      activeSpace() === "tasks",
-  );
+  const activeNavIndex = computed(() => {
+    const space = activeSpace();
+    const effective = space === "voice" || space === "decisions" ? "models" : space;
+    const idx = NAV_ITEMS.findIndex((item) => item.space === effective);
+    return idx >= 0 ? idx : 0;
+  });
+
+  const navIndicatorY = createAnimatedValue(activeNavIndex() * NAV_ITEM_STRIDE);
+  let hasAnimatedNav = false;
+  effect(() => {
+    const target = activeNavIndex() * NAV_ITEM_STRIDE;
+    if (!hasAnimatedNav || reduceMotion()) {
+      hasAnimatedNav = true;
+      navIndicatorY.set(target);
+      return;
+    }
+    void navIndicatorY.spring(target, { stiffness: 340, damping: 32, mass: 1 });
+  });
+
+  const framedSplit = computed(() => inModels() || activeSpace() === "tasks");
+  const isPluginsSpace = computed(() => activeSpace() === "plugins");
+  const zeroInset = () => 0;
 
   const activeDecisionReady = computed(() =>
     typeof props.store.decisionSettings === "function"
@@ -132,7 +165,20 @@ export function ManagementShell(props: {
   const bodyConnected = computed(() => props.store.bodyStatus().connected);
   const homeHealthy = computed(() => Boolean(props.store.homeConnection()?.healthy));
 
-  const renderNavButton = (space: AppSpace, label: () => string, testId: string) => {
+  const voiceLive = computed(
+    () =>
+      typeof props.store.voiceState === "function" &&
+      ["connecting", "listening", "speaking"].includes(props.store.voiceState().phase),
+  );
+  const deckAuraTone = computed<AmbientAuraTone>(() => {
+    if (tasksNeedsUser() || scheduleHasWarning()) return "attention";
+    if (voiceLive() || runningAgentTaskCount() > 0 || bodyConnected()) return "live";
+    return "idle";
+  });
+
+  const renderNavButton = (item: (typeof NAV_ITEMS)[number]) => {
+    const space = item.space;
+    const label = () => t(item.labelKey);
     const isSelected = computed(() =>
       space === "models" ? inModels() : activeSpace() === space,
     );
@@ -159,67 +205,58 @@ export function ManagementShell(props: {
 
     return (
       <Button
-        testID={testId}
+        testID={item.testId}
         selected={isSelected()}
         accessibilityLabel={navAccessibilityLabel()}
-        hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
-        onPress={() => {
-          if (space !== "models" || !inModels()) props.store.openSpace(space);
-        }}
-        class={
-          isSelected()
-            ? "w-full min-h-9 py-1.5 px-1 rounded-xl bg-card border border-border items-center justify-center transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
-            : "w-full min-h-9 py-1.5 px-1 rounded-xl border border-transparent items-center justify-center hover:bg-muted transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
-        }
+        hitSlop={{ top: 4, bottom: 4, left: 6, right: 6 }}
+        onPress={() => { if (space !== "models" || !inModels()) props.store.openSpace(space); }}
+        class="w-9 h-9 rounded-full items-center justify-center transition duration-150 motion-reduce:transition-none active:scale-[0.92] motion-reduce:active:scale-100 active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card"
+        style={{ height: NAV_ITEM_HEIGHT }}
       >
-        <View class="w-full items-center justify-center relative">
-          <Text
-            class={
-              isSelected()
-                ? "text-foreground text-xs font-semibold text-center"
-                : "text-muted-foreground text-xs font-medium text-center"
-            }
-            style={{ numberOfLines: 1 }}
-          >
-            {label()}
-          </Text>
+        <View class="w-9 h-9 items-center justify-center relative">
+          <UiIcon
+            name={item.icon}
+            size={18}
+            tone={isSelected() ? "foreground" : "muted"}
+            strokeWidth={isSelected() ? 2.1 : 1.7}
+          />
           {space === "body" ? (
             <If when={bodyConnected()}>
-              <View class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
+              <View class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-verified" />
             </If>
           ) : null}
           {space === "home" ? (
             <If when={homeHealthy()}>
-              <View class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
+              <View class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-verified" />
             </If>
           ) : null}
           {space === "schedules" ? (
             <>
               <If when={scheduleHasWarning()}>
-                <View testID="nav-schedules-warning-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning" />
+                <View testID="nav-schedules-warning-dot" class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-warning" />
               </If>
               <If when={scheduleIsActive()}>
-                <View testID="nav-schedules-active-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
+                <View testID="nav-schedules-active-dot" class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-verified" />
               </If>
             </>
           ) : null}
           {space === "tasks" ? (
             <>
               <If when={tasksNeedsUser()}>
-                <View testID="nav-tasks-warning-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning" />
+                <View testID="nav-tasks-warning-dot" class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-warning" />
               </If>
               <If when={!tasksNeedsUser() && runningAgentTaskCount() > 0}>
                 <View
                   testID="nav-tasks-running-badge"
-                  class="absolute -top-1.5 right-0 min-w-4 h-4 px-1 rounded-full bg-verified items-center justify-center"
+                  class="absolute -top-0.5 -right-0.5 min-w-3.5 h-3.5 px-1 rounded-full bg-verified items-center justify-center"
                 >
-                  <Text class="text-switch-thumb text-xs font-bold tabular-nums">
+                  <Text class="text-primary-foreground font-bold tabular-nums" style={{ fontSize: 9, lineHeight: 11 }}>
                     {String(runningAgentTaskCount())}
                   </Text>
                 </View>
               </If>
               <If when={!tasksNeedsUser() && runningAgentTaskCount() === 0 && tasksIsActive()}>
-                <View testID="nav-tasks-active-dot" class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-verified" />
+                <View testID="nav-tasks-active-dot" class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-verified" />
               </If>
             </>
           ) : null}
@@ -228,9 +265,9 @@ export function ManagementShell(props: {
               <If when={pluginUpdateCount() > 0}>
                 <View
                   testID="nav-plugins-update-badge"
-                  class="absolute -top-1.5 right-0 min-w-4 h-4 px-1 rounded-full bg-warning items-center justify-center"
+                  class="absolute -top-0.5 -right-0.5 min-w-3.5 h-3.5 px-1 rounded-full bg-warning items-center justify-center"
                 >
-                  <Text class="text-switch-thumb text-xs font-bold tabular-nums">
+                  <Text class="text-primary-foreground font-bold tabular-nums" style={{ fontSize: 9, lineHeight: 11 }}>
                     {String(pluginUpdateCount())}
                   </Text>
                 </View>
@@ -238,7 +275,7 @@ export function ManagementShell(props: {
               <If when={pluginHostUpgradeOnly()}>
                 <View
                   testID="nav-plugins-host-upgrade-dot"
-                  class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning"
+                  class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-warning"
                 />
               </If>
             </>
@@ -247,7 +284,7 @@ export function ManagementShell(props: {
             <If when={settingsHasUpdate()}>
               <View
                 testID="nav-settings-update-dot"
-                class="absolute -top-1 right-0.5 w-2 h-2 rounded-full bg-warning"
+                class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-warning"
               />
             </If>
           ) : null}
@@ -261,16 +298,16 @@ export function ManagementShell(props: {
       <RetainedPage active={activeSpace() === "models"}>
         <ModelsSpaceView
           store={props.store}
-          rightInset={rightInset}
+          rightInset={zeroInset}
           showOpenAiGuide={() => openAiInstalled() && !allModelsConfigured()}
           onOpenOpenAiGuide={() => openAiGuideOpen.set(true)}
         />
       </RetainedPage>
       <RetainedPage active={activeSpace() === "decisions"}>
-        <DecisionModelSettings store={props.store} rightInset={rightInset} />
+        <DecisionModelSettings store={props.store} rightInset={zeroInset} />
       </RetainedPage>
       <RetainedPage active={activeSpace() === "voice"}>
-        <VoiceSpaceView store={props.store} rightInset={rightInset} />
+        <VoiceSpaceView store={props.store} rightInset={zeroInset} />
       </RetainedPage>
       <RetainedPage active={activeSpace() === "home"}>
         <HomeSpaceView store={props.store} modeTab={() => homeModeTab()} />
@@ -281,13 +318,13 @@ export function ManagementShell(props: {
       <RetainedPage active={activeSpace() === "tasks"}>
         <View class="flex-1 min-h-0 relative">
           <RetainedPage active={props.store.tasksSubView() === "checklist"}>
-            <WorkItemsSpaceView store={props.store} rightInset={rightInset} />
+            <WorkItemsSpaceView store={props.store} rightInset={zeroInset} />
           </RetainedPage>
           <RetainedPage active={props.store.tasksSubView() === "sessions"}>
             <TasksSpaceView
               active={activeSpace() === "tasks" && props.store.tasksSubView() === "sessions"}
               store={props.store}
-              rightInset={rightInset}
+              rightInset={zeroInset}
             />
           </RetainedPage>
         </View>
@@ -308,70 +345,81 @@ export function ManagementShell(props: {
     </View>
   );
 
+  const toastItem = () =>
+    typeof props.store.managementToastItem === "function"
+      ? props.store.managementToastItem()
+      : null;
   const toastText = () =>
-    typeof props.store.managementToast === "function"
+    toastItem()?.text ??
+    (typeof props.store.managementToast === "function"
       ? props.store.managementToast()
-      : props.store.toast?.() ?? "";
+      : props.store.toast?.() ?? "");
 
   return (
     <>
-      <View class="flex-1 flex-row bg-background">
-        {/* Left 80pt Slim Rail */}
+      <View class="flex-1 flex-row bg-background relative overflow-hidden">
+        {/* Full-span ambient GPU horizon washing softly across top edge */}
+        <AmbientAura
+          variant="horizon"
+          tone={deckAuraTone()}
+          active={activeSpace() !== "face"}
+          class="absolute inset-x-0 top-0 h-16 overflow-hidden"
+        />
+
+        {/* Left Floating Ornament Rail: 44pt OLED Eye Portal + 48pt Concentric Icon Capsule */}
         <View
-          class="w-20 bg-sidebar border-r border-border items-center justify-between"
+          class="shrink-0 items-center"
           style={{
-            width: 80 + leftInset(),
-            paddingLeft: leftInset(),
+            paddingLeft: Math.max(leftInset(), 12),
             paddingTop: insets().top + 8,
-            paddingBottom: insets().bottom + 8,
+            paddingBottom: Math.max(10, insets().bottom - 6),
           }}
         >
-          <Button
-            testID="back-to-face"
-            accessibilityLabel={t("backToLooi")}
+          <DeckMiniEyePortal
             onPress={() => props.store.backToFace()}
-            class="w-11 h-11 rounded-xl bg-stage-bg border border-border flex-row items-center justify-center gap-1.5 transition-opacity duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
-          >
-            <View class="w-2 h-2 rounded-full bg-eye-core" />
-            <View class="w-2 h-2 rounded-full bg-eye-core" />
-          </Button>
-
-          <Scroll
-            scrollbar={false}
-            class="w-full flex-1 my-1"
-            contentClass="w-full px-1.5 gap-0.5 items-center justify-center grow"
-          >
-            {renderNavButton("models", () => t("models"), "nav-models")}
-            {renderNavButton("home", () => t("home"), "nav-home")}
-            {renderNavButton("body", () => t("body"), "nav-body")}
-            {renderNavButton("tasks", () => t("tasks"), "nav-tasks")}
-            {renderNavButton("schedules", () => t("schedules"), "nav-schedules")}
-            {renderNavButton("plugins", () => t("plugins"), "nav-plugins")}
-            {renderNavButton("settings", () => t("settings"), "nav-settings")}
-          </Scroll>
-
-          <View
-            accessibilityLabel={
-              props.store.ready()
-                ? t("pluginDependencyReady")
-                : t("runtimeLocalRuntimeIsNotReady")
-            }
-            class={
-              props.store.ready()
-                ? "w-2 h-2 rounded-full bg-verified"
-                : "w-2 h-2 rounded-full bg-border"
-            }
+            ready={() => props.store.ready()}
           />
+
+          <View class="flex-1 items-center justify-center pt-1.5">
+            <View class="rounded-full bg-card border border-border shadow-md p-1.5">
+              <Scroll
+                scrollbar={false}
+                class="w-9"
+                style={{ maxHeight: NAV_ITEMS.length * NAV_ITEM_STRIDE - NAV_ITEM_GAP }}
+                contentClass="w-9 items-center"
+              >
+                <View
+                  class="w-9 relative"
+                  style={{ height: NAV_ITEMS.length * NAV_ITEM_STRIDE - NAV_ITEM_GAP }}
+                >
+                  <View
+                    class="absolute inset-x-0 rounded-full bg-accent border border-deck-hairline"
+                    style={{
+                      top: 0,
+                      height: NAV_ITEM_HEIGHT,
+                      transform: [{ translateY: navIndicatorY }],
+                      pointerEvents: "none",
+                    }}
+                  />
+                  <View class="w-9" style={{ gap: NAV_ITEM_GAP }}>
+                    {NAV_ITEMS.map((item) => renderNavButton(item))}
+                  </View>
+                </View>
+              </Scroll>
+            </View>
+          </View>
         </View>
 
         {/* Right Main Workspace */}
         <View class="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
-          {/* Top 48pt Context Bar */}
+          {/* Borderless Top Context Bar locked to the 44pt Eye Portal centerline */}
           <View
-            class="min-h-12 border-b border-border px-4 py-1.5 flex-row items-center justify-between gap-3 bg-card"
+            class="min-h-11 flex-row items-center justify-between gap-3"
             style={{
-              paddingTop: insets().top + 6,
-              paddingRight: rightInset() + 16,
+              paddingLeft: 14,
+              paddingTop: insets().top + 8,
+              paddingBottom: 6,
+              paddingRight: rightInset() + 14,
             }}
           >
             <ManagementContextBar
@@ -407,19 +455,28 @@ export function ManagementShell(props: {
           {/* Bottom Workspace Body */}
           <View
             class={
-              inModels()
-                ? "flex-1 min-h-0 relative bg-card"
-                : edgeToEdge()
-                  ? "flex-1 min-h-0 relative bg-background"
-                  : "flex-1 px-3.5 pt-2.5 min-h-0 relative"
+              framedSplit()
+                ? inModels()
+                  ? "flex-1 min-h-0 relative rounded-2xl border border-border overflow-hidden bg-card"
+                  : "flex-1 min-h-0 relative rounded-2xl border border-border overflow-hidden bg-background"
+                : "flex-1 min-h-0 relative"
             }
             style={
-              edgeToEdge()
-                ? undefined
-                : {
-                    paddingRight: rightInset() + 14,
-                    paddingBottom: Math.max(10, insets().bottom),
+              framedSplit()
+                ? {
+                    marginLeft: 14,
+                    marginRight: rightInset() + 14,
+                    marginTop: 2,
+                    marginBottom: Math.max(10, insets().bottom),
                   }
+                : isPluginsSpace()
+                  ? undefined
+                  : {
+                      paddingLeft: 14,
+                      paddingRight: rightInset() + 14,
+                      paddingTop: 2,
+                      paddingBottom: Math.max(10, insets().bottom),
+                    }
             }
           >
             {renderActiveWorkspace()}
@@ -431,7 +488,11 @@ export function ManagementShell(props: {
                   pointerEvents: "box-none",
                 }}
               >
-                <LightToast text={toastText()} onInspect={props.onInspectToast} />
+                <LightToast
+                  toast={toastItem()}
+                  text={toastText()}
+                  onInspect={props.onInspectToast}
+                />
               </View>
             </If>
           </View>

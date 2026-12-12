@@ -1,5 +1,4 @@
 import { computed, Scroll, Text, View } from "nsh";
-import { AlertDialog } from "nsh/base";
 import {
   isWithinQuietHours,
   type QuietHoursWindow,
@@ -24,19 +23,30 @@ export function ScheduleQuietPane(props: {
     return isWithinQuietHours(new Date(tick), props.store.scheduleSettings());
   });
 
-  const confirmDeleteQuiet = async (win: QuietHoursWindow) => {
-    const result = await AlertDialog.show({
-      title: t("scheduleQuietDeleteConfirmTitle", {
-        label: win.label || formatQuietRange(win),
-      }),
-      description: t("scheduleQuietDeleteConfirmDesc"),
-      actions: [
-        { id: "cancel", label: t("cancel"), role: "cancel" },
-        { id: "confirm", label: t("delete"), role: "destructive" },
-      ],
-    });
-    if (result.action === "confirm") {
+  const handleDeleteQuiet = (win: QuietHoursWindow) => {
+    if (typeof props.store.removeQuietHoursWindowWithUndo === "function") {
+      props.store.removeQuietHoursWindowWithUndo(win.id);
+    } else {
       props.store.removeQuietHoursWindow(win.id);
+    }
+  };
+
+  const addQuietPreset = (preset: "night" | "noon") => {
+    if (preset === "night") {
+      props.store.addQuietHoursWindow({
+        label: t("scheduleQuietPresetNight"),
+        startMinute: 23 * 60,
+        endMinute: 8 * 60,
+        enabled: true,
+      });
+    } else {
+      props.store.addQuietHoursWindow({
+        label: t("scheduleQuietPresetNoon"),
+        startMinute: 12 * 60 + 30,
+        endMinute: 14 * 60,
+        daysOfWeek: [1, 2, 3, 4, 5],
+        enabled: true,
+      });
     }
   };
 
@@ -82,15 +92,6 @@ export function ScheduleQuietPane(props: {
               {quietNow() ? t("quietHoursActiveNow") : t("quietHoursInactiveNow")}
             </Text>
           </View>
-
-          <View class="gap-1 pt-1 border-t border-border">
-            <Text class="text-muted-foreground text-xs font-medium">
-              {t("quietHoursVoiceHintsTitle")}
-            </Text>
-            <Text class="text-muted-foreground text-xs">
-              {t("quietHoursVoiceHintsBody")}
-            </Text>
-          </View>
         </View>
 
         <View class="rounded-2xl bg-card border border-border p-4 gap-2.5">
@@ -107,9 +108,17 @@ export function ScheduleQuietPane(props: {
               <ActionButton
                 compact
                 testID="schedule-request-permission-btn"
-                label={t("scheduleRequestPermission")}
+                label={
+                  props.store.schedulePermission().notification === "denied"
+                    ? t("scheduleOpenNotificationSettings")
+                    : t("scheduleRequestPermission")
+                }
                 onPress={() => {
-                  void props.store.requestSchedulePermission();
+                  if (props.store.schedulePermission().notification === "denied") {
+                    void props.store.openSystemSettingsFor?.("notification");
+                  } else {
+                    void props.store.requestSchedulePermission();
+                  }
                 }}
               />
             </If>
@@ -167,65 +176,99 @@ export function ScheduleQuietPane(props: {
                 class="rounded-xl bg-background border border-border p-4 gap-3 items-start"
               >
                 <Text class="text-muted-foreground text-xs">{t("quietWindowsEmpty")}</Text>
-                <ActionButton
-                  compact
-                  kind="quiet"
-                  testID="quiet-empty-add-btn"
-                  label={t("scheduleAddQuietWindow")}
-                  onPress={() => props.onAddQuietWindow()}
-                />
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <ActionButton
+                    compact
+                    kind="quiet"
+                    testID="quiet-empty-add-btn"
+                    label={t("scheduleAddQuietWindow")}
+                    onPress={() => props.onAddQuietWindow()}
+                  />
+                  <ActionButton
+                    compact
+                    kind="quiet"
+                    testID="quiet-preset-night-btn"
+                    label={t("scheduleQuietPresetNight")}
+                    onPress={() => addQuietPreset("night")}
+                  />
+                  <ActionButton
+                    compact
+                    kind="quiet"
+                    testID="quiet-preset-noon-btn"
+                    label={t("scheduleQuietPresetNoon")}
+                    onPress={() => addQuietPreset("noon")}
+                  />
+                </View>
               </View>
             }
           >
-            <Each of={props.store.scheduleSettings().quietHours} key={(win) => win.id}>
-              {(win) => (
-                <View
-                  testID={`quiet-window-card-${win().id}`}
-                  class="rounded-xl bg-background border border-border p-3 gap-2"
-                >
-                  <View class="flex-row items-center justify-between gap-2">
-                    <View class="flex-1 min-w-0 gap-0.5">
-                      <Text class="text-foreground text-sm font-semibold">
-                        {win().label || formatQuietRange(win())}
-                      </Text>
-                      <Text
-                        class="text-muted-foreground text-xs"
-                        style={{ fontVariant: ["tabular-nums"] }}
-                      >
-                        {`${formatQuietRange(win())} · ${formatDaysLabel(win().daysOfWeek)}`}
-                      </Text>
+            <If when={!props.store.scheduleSettings().quietHoursEnabled}>
+              <View
+                testID="quiet-master-off-banner"
+                class="rounded-xl border border-border bg-muted px-3 py-2"
+              >
+                <Text class="text-muted-foreground text-xs">
+                  {t("scheduleQuietMasterOffHint")}
+                </Text>
+              </View>
+            </If>
+            <View
+              class={
+                props.store.scheduleSettings().quietHoursEnabled
+                  ? "gap-3"
+                  : "gap-3 opacity-60"
+              }
+            >
+              <Each of={props.store.scheduleSettings().quietHours} key={(win) => win.id}>
+                {(win) => (
+                  <View
+                    testID={`quiet-window-card-${win().id}`}
+                    class="rounded-xl bg-background border border-border p-3 gap-2"
+                  >
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="flex-1 min-w-0 gap-0.5">
+                        <Text class="text-foreground text-sm font-semibold">
+                          {win().label || formatQuietRange(win())}
+                        </Text>
+                        <Text
+                          class="text-muted-foreground text-xs"
+                          style={{ fontVariant: ["tabular-nums"] }}
+                        >
+                          {`${formatQuietRange(win())} · ${formatDaysLabel(win().daysOfWeek)}`}
+                        </Text>
+                      </View>
+                      <ToggleSwitch
+                        testID={`quiet-window-toggle-${win().id}`}
+                        accessibilityLabel={win().label || formatQuietRange(win())}
+                        checked={win().enabled}
+                        hitSlop={10}
+                        onChange={(checked) =>
+                          props.store.updateQuietHoursWindow(win().id, {
+                            enabled: checked,
+                          })
+                        }
+                      />
                     </View>
-                    <ToggleSwitch
-                      testID={`quiet-window-toggle-${win().id}`}
-                      accessibilityLabel={win().label || formatQuietRange(win())}
-                      checked={win().enabled}
-                      hitSlop={10}
-                      onChange={(checked) =>
-                        props.store.updateQuietHoursWindow(win().id, {
-                          enabled: checked,
-                        })
-                      }
-                    />
+                    <View class="flex-row items-center justify-end gap-2">
+                      <IconButton
+                        icon="pencil"
+                        kind="outline"
+                        testID={`quiet-window-edit-${win().id}`}
+                        label={`${t("editEllipsis")} · ${win().label || formatQuietRange(win())}`}
+                        onPress={() => props.onEditQuietWindow(win())}
+                      />
+                      <IconButton
+                        icon="trash"
+                        kind="danger"
+                        testID={`quiet-window-delete-${win().id}`}
+                        label={`${t("delete")} · ${win().label || formatQuietRange(win())}`}
+                        onPress={() => handleDeleteQuiet(win())}
+                      />
+                    </View>
                   </View>
-                  <View class="flex-row items-center justify-end gap-2">
-                    <IconButton
-                      icon="pencil"
-                      kind="outline"
-                      testID={`quiet-window-edit-${win().id}`}
-                      label={`${t("editEllipsis")} · ${win().label || formatQuietRange(win())}`}
-                      onPress={() => props.onEditQuietWindow(win())}
-                    />
-                    <IconButton
-                      icon="trash"
-                      kind="danger"
-                      testID={`quiet-window-delete-${win().id}`}
-                      label={`${t("delete")} · ${win().label || formatQuietRange(win())}`}
-                      onPress={() => void confirmDeleteQuiet(win())}
-                    />
-                  </View>
-                </View>
-              )}
-            </Each>
+                )}
+              </Each>
+            </View>
           </If>
         </Scroll>
       </View>

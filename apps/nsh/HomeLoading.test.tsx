@@ -12,7 +12,7 @@ test("home shows loading before its first result and keeps rooms during refresh"
   expect(app.texts()).toContain("测试客厅");
   expect(app.texts().includes("尚未开启家居设备源")).toBe(false);
   await app.press("Finish empty");
-  await app.waitFor("尚未开启家居设备源");
+  await app.waitFor("当前家居账号下暂无设备");
   expect(app.texts().includes("正在加载家居设备…")).toBe(false);
 });
 

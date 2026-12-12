@@ -139,7 +139,10 @@ export function PluginDetailUpdateBanner(props: {
                   version: update()?.hostUpgradeTargetVersion ?? "",
                 })}
               </Text>
-              <Text class="text-muted-foreground text-xs">
+              <Text class="text-foreground text-xs">
+                {t("pluginHostUpgradeFriendly")}
+              </Text>
+              <Text class="text-muted-foreground text-xs font-mono">
                 {t("pluginHostUpgradeDetailDesc", {
                   required: update()?.requiredHostApiVersion ?? 0,
                   current: hostApiVersion(),

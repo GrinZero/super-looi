@@ -11,6 +11,12 @@ export function HomeLightDimmerCard(props: {
   appliance: () => HomeAppliance;
 }) {
   const dimmer = () => props.appliance().capabilities.dimmer;
+  const dimKey = () => `light-dim:${props.appliance().id}`;
+  const ctKey = () => `light-ct:${props.appliance().id}`;
+  const shownBrightness = () =>
+    Math.round(props.ctrl.readSlider(dimKey(), dimmer()?.brightnessPercent ?? 80));
+  const shownColorTemp = () =>
+    Math.round(props.ctrl.readSlider(ctKey(), dimmer()?.colorTempKelvin ?? 4000));
   const colorPresets = () => [
     { k: 2700, label: t("homeColorWarm") },
     { k: 4000, label: t("homeColorNatural") },
@@ -27,8 +33,11 @@ export function HomeLightDimmerCard(props: {
               <ActionIcon name="sun" tone="foreground" size={16} />
               <Text class="text-foreground text-sm font-semibold">{t("brightness")}</Text>
             </View>
-            <Text class="text-foreground text-sm font-bold">
-              {dimmer()?.brightnessPercent ?? 80}%
+            <Text
+              class="text-foreground text-sm font-bold"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {shownBrightness()}%
             </Text>
           </View>
           <HorizontalValueSlider
@@ -36,11 +45,12 @@ export function HomeLightDimmerCard(props: {
             min={1}
             max={100}
             step={1}
-            value={dimmer()?.brightnessPercent ?? 80}
+            value={shownBrightness()}
             disabled={!dimmer()?.controllable}
             accessibilityLabel={t("brightness")}
-            onChange={() => {}}
+            onChange={(val) => props.ctrl.setSliderDraft(dimKey(), val)}
             onChangeEnd={(val) => {
+              props.ctrl.commitSliderDraft(dimKey(), val);
               const dm = dimmer();
               if (dm) props.ctrl.setLightBrightness(dm.entityId, val);
             }}
@@ -51,27 +61,32 @@ export function HomeLightDimmerCard(props: {
           <View class="gap-2.5 pt-2.5 border-t border-border">
             <View class="flex-row items-center justify-between">
               <Text class="text-foreground text-sm font-semibold">{t("colorTemperature")}</Text>
-              <Text class="text-muted-foreground text-xs font-semibold">
-                {dimmer()?.colorTempKelvin ?? 4000}K
+              <Text
+                class="text-muted-foreground text-xs font-semibold"
+                style={{ fontVariant: ["tabular-nums"] }}
+              >
+                {shownColorTemp()}K
               </Text>
             </View>
             <View class="flex-row items-center gap-1.5 flex-wrap">
               {colorPresets().map((preset) => (
                 <Button
                   testID={`detail-ct-${preset.k}`}
+                  hitSlop={{ top: 2, bottom: 2 }}
                   onPress={() => {
+                    props.ctrl.commitSliderDraft(ctKey(), preset.k);
                     const dm = dimmer();
                     if (dm) props.ctrl.setLightColorTemp(dm.entityId, preset.k);
                   }}
                   class={
-                    Math.abs((dimmer()?.colorTempKelvin ?? 4000) - preset.k) < 400
+                    Math.abs(shownColorTemp() - preset.k) < 400
                       ? "flex-1 min-w-16 min-h-10 px-2 rounded-xl bg-lighting-bg border border-lighting-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                       : "flex-1 min-w-16 min-h-10 px-2 rounded-xl bg-muted border border-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                   }
                 >
                   <Text
                     class={
-                      Math.abs((dimmer()?.colorTempKelvin ?? 4000) - preset.k) < 400
+                      Math.abs(shownColorTemp() - preset.k) < 400
                         ? "text-lighting text-xs font-semibold"
                         : "text-foreground text-xs font-medium"
                     }
@@ -86,11 +101,12 @@ export function HomeLightDimmerCard(props: {
               min={dimmer()?.colorTempRange?.[0] ?? 2700}
               max={dimmer()?.colorTempRange?.[1] ?? 6500}
               step={100}
-              value={dimmer()?.colorTempKelvin ?? 4000}
+              value={shownColorTemp()}
               disabled={!dimmer()?.controllable}
               accessibilityLabel={t("colorTemperature")}
-              onChange={() => {}}
+              onChange={(val) => props.ctrl.setSliderDraft(ctKey(), val)}
               onChangeEnd={(val) => {
+                props.ctrl.commitSliderDraft(ctKey(), val);
                 const dm = dimmer();
                 if (dm) props.ctrl.setLightColorTemp(dm.entityId, val);
               }}
@@ -108,6 +124,8 @@ export function HomeThermostatCard(props: {
 }) {
   const cap = () => props.appliance().capabilities;
   const therm = () => cap().thermostat;
+  const thermKey = () => `therm:${props.appliance().id}`;
+  const shownTemp = () => props.ctrl.readSlider(thermKey(), therm()?.targetTemp ?? 26);
 
   return (
     <If when={Boolean(therm())}>
@@ -136,15 +154,17 @@ export function HomeThermostatCard(props: {
               accessibilityLabel={t("homeDecreaseTempA11y")}
               disabled={
                 !therm()?.controllable ||
-                (therm()?.targetTemp ?? 26) <= (therm()?.minTemp ?? 16)
+                shownTemp() <= (therm()?.minTemp ?? 16)
               }
               onPress={() => {
                 const th = therm();
                 if (th) {
+                  const next = Math.max(th.minTemp, shownTemp() - th.step);
+                  props.ctrl.commitSliderDraft(thermKey(), next);
                   props.ctrl.adjustThermostat(
                     th.entityId,
                     th.domain,
-                    th.targetTemp - th.step,
+                    next,
                     th.minTemp,
                     th.maxTemp,
                     th.step,
@@ -157,8 +177,11 @@ export function HomeThermostatCard(props: {
             </Button>
 
             <View class="min-w-16 px-2.5 py-2 rounded-xl bg-muted border border-border items-center justify-center">
-              <Text class="text-foreground text-lg font-bold">
-                {therm()?.targetTemp}
+              <Text
+                class="text-foreground text-lg font-bold"
+                style={{ fontVariant: ["tabular-nums"] }}
+              >
+                {shownTemp()}
                 {therm()?.unit ?? "°C"}
               </Text>
             </View>
@@ -168,15 +191,17 @@ export function HomeThermostatCard(props: {
               accessibilityLabel={t("homeIncreaseTempA11y")}
               disabled={
                 !therm()?.controllable ||
-                (therm()?.targetTemp ?? 26) >= (therm()?.maxTemp ?? 31)
+                shownTemp() >= (therm()?.maxTemp ?? 31)
               }
               onPress={() => {
                 const th = therm();
                 if (th) {
+                  const next = Math.min(th.maxTemp, shownTemp() + th.step);
+                  props.ctrl.commitSliderDraft(thermKey(), next);
                   props.ctrl.adjustThermostat(
                     th.entityId,
                     th.domain,
-                    th.targetTemp + th.step,
+                    next,
                     th.minTemp,
                     th.maxTemp,
                     th.step,
@@ -195,11 +220,12 @@ export function HomeThermostatCard(props: {
           min={therm()?.minTemp ?? 16}
           max={therm()?.maxTemp ?? 31}
           step={therm()?.step ?? 0.5}
-          value={therm()?.targetTemp ?? 26}
+          value={shownTemp()}
           disabled={!therm()?.controllable}
           accessibilityLabel={t("targetTemperature")}
-          onChange={() => {}}
+          onChange={(val) => props.ctrl.setSliderDraft(thermKey(), val)}
           onChangeEnd={(val) => {
+            props.ctrl.commitSliderDraft(thermKey(), val);
             const th = therm();
             if (th) {
               props.ctrl.adjustThermostat(

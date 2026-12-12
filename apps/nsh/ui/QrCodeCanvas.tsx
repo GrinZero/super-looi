@@ -13,7 +13,7 @@ import {
 } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { ActionButton, effectiveSafeInsets } from "./Controls";
-import { computeQrDrawRects, encodeQrMatrix, type QrDrawRect } from "../runtime/qr-encoder";
+import { computeQrDrawRects, encodeQrMatrix, type QrDrawRect } from "./qr-encoder";
 
 export { computeQrDrawRects, encodeQrMatrix, type QrDrawRect };
 

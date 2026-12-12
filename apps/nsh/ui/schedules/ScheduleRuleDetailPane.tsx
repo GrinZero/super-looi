@@ -1,8 +1,9 @@
-import { Scroll, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import type { ScheduleRule } from "../../generated/looi-ui-shared.js";
 import { formatDate, t } from "../../i18n";
 import type { createAppStore } from "../../store";
-import { ActionButton, IconButton, LoadingIndicator } from "../Controls";
+import { ActionButton, IconButton, LoadingIndicator, UiIcon } from "../Controls";
 import {
   formatFailureLine,
   formatTriggerSummary,
@@ -23,6 +24,15 @@ export function ScheduleRuleDetailPane(props: {
   onEditRule: (rule: ScheduleRule) => void;
   onDeleteRule: (rule: ScheduleRule) => void;
 }) {
+  const techOpen = signal(false);
+  const showAllRuns = signal(false);
+  effect(() => {
+    void props.selectedRule()?.id;
+    techOpen.set(false);
+    showAllRuns.set(false);
+  });
+  const visibleRuns = () =>
+    showAllRuns() ? props.selectedRuns() : props.selectedRuns().slice(0, 3);
   const isRunning = () => {
     const rule = props.selectedRule();
     return Boolean(
@@ -145,10 +155,39 @@ export function ScheduleRuleDetailPane(props: {
             <If when={props.selectedRule()?.state === "unconfirmed"}>
               <View
                 testID="schedule-unconfirmed-banner"
-                class="rounded-xl bg-warning-bg border border-warning-border p-3"
+                class="rounded-xl bg-warning-bg border border-warning-border p-3 gap-2"
               >
                 <Text class="text-warning text-xs font-medium">
                   {t("scheduleUnconfirmedBanner")}
+                </Text>
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <ActionButton
+                    compact
+                    kind="quiet"
+                    testID="schedule-unconfirmed-resume-btn"
+                    label={t("scheduleUnconfirmedResumeBtn")}
+                    onPress={() => {
+                      const rule = props.selectedRule();
+                      if (rule) props.store.setScheduleRuleEnabled(rule.id, true);
+                    }}
+                  />
+                  <ActionButton
+                    compact
+                    kind="quiet"
+                    testID="schedule-unconfirmed-complete-btn"
+                    label={t("scheduleUnconfirmedCompleteBtn")}
+                    onPress={() => {
+                      const rule = props.selectedRule();
+                      if (rule) void props.store.cancelScheduleRule(rule.id);
+                    }}
+                  />
+                </View>
+              </View>
+            </If>
+            <If when={props.store.scheduleQuietNow() && Boolean(props.selectedRule()?.enabled)}>
+              <View class="rounded-xl border border-border bg-muted px-3 py-2">
+                <Text class="text-muted-foreground text-xs">
+                  {t("scheduleQuietActiveRuleHint")}
                 </Text>
               </View>
             </If>
@@ -271,9 +310,31 @@ export function ScheduleRuleDetailPane(props: {
                   </View>
                 </If>
                 <If when={Boolean(props.selectedRule()?.dedupeKey)}>
-                  <Text class="text-muted-foreground text-xs font-mono">
-                    {`${t("scheduleDedupeKeyLabel")}: ${props.selectedRule()?.dedupeKey ?? ""}`}
-                  </Text>
+                  <View class="pt-1">
+                    <Button
+                      testID="schedule-tech-details-toggle"
+                      hitSlop={6}
+                      onPress={() => techOpen.update((v) => !v)}
+                      class="min-h-8 self-start flex-row items-center gap-1 rounded-lg px-1.5 hover:bg-muted active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <UiIcon
+                        name={techOpen() ? "chevronUp" : "chevronDown"}
+                        size={12}
+                        tone="muted"
+                        strokeWidth={1.8}
+                      />
+                      <Text class="text-muted-foreground text-xs font-medium">
+                        {techOpen() ? t("scheduleTechDetailsHide") : t("scheduleTechDetailsShow")}
+                      </Text>
+                    </Button>
+                    <If when={techOpen()}>
+                      <View selectable={true} class="pt-1">
+                        <Text class="text-muted-foreground text-xs font-mono">
+                          {`${t("scheduleDedupeKeyLabel")}: ${props.selectedRule()?.dedupeKey ?? ""}`}
+                        </Text>
+                      </View>
+                    </If>
+                  </View>
                 </If>
               </View>
             </View>
@@ -292,7 +353,7 @@ export function ScheduleRuleDetailPane(props: {
                   </View>
                 }
               >
-                <Each of={props.selectedRuns()} key={(run) => run.id}>
+                <Each of={visibleRuns()} key={(run) => run.id}>
                   {(run) => (
                     <View
                       testID={`schedule-run-item-${run().id}`}
@@ -388,6 +449,19 @@ export function ScheduleRuleDetailPane(props: {
                     </View>
                   )}
                 </Each>
+                <If when={props.selectedRuns().length > 3}>
+                  <ActionButton
+                    compact
+                    kind="quiet"
+                    testID="schedule-runs-toggle-more"
+                    label={
+                      showAllRuns()
+                        ? t("scheduleRunHistoryLess")
+                        : t("scheduleRunHistoryMore", { count: props.selectedRuns().length })
+                    }
+                    onPress={() => showAllRuns.update((v) => !v)}
+                  />
+                </If>
               </If>
             </View>
           </View>

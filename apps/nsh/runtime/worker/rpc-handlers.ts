@@ -44,8 +44,17 @@ export async function dispatchWorkerRpc(
     }
     case "permissions.openSettings": {
       const kind = String(params.kind ?? "");
-      if (kind === "calendar") return { opened: await server.calendarHost.openSettings() };
       if (kind === "exact_alarm") return { opened: server.scheduleHost.openExactAlarmSettings() };
+      if (
+        kind === "app" ||
+        kind === "calendar" ||
+        kind === "notification" ||
+        kind === "camera" ||
+        kind === "bluetooth" ||
+        kind === "microphone"
+      ) {
+        return { opened: await server.calendarHost.openSettings() };
+      }
       return { opened: false };
     }
 

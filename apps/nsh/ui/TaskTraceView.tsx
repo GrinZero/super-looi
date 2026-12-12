@@ -180,7 +180,20 @@ export function TaskTraceView(props: {
     }>
       <If when={scope().rows.length > 1}><TaskTraceTimeline rows={scope().rows} domain={domain()} window={window()} onWindow={setWindow} /></If>
       <If when={filtered().length === 0}>
-        <Text class="text-muted-foreground text-sm">{t("traceNoMatch")}</Text>
+        <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2">
+          <Text class="text-muted-foreground text-sm flex-1">{t("traceNoMatch")}</Text>
+          <ActionButton
+            compact
+            kind="quiet"
+            testID="trace-reset-filter-btn"
+            label={t("taskTraceResetFilter")}
+            onPress={() => {
+              query.set("");
+              setWindow(undefined);
+              anchor.set(undefined);
+            }}
+          />
+        </View>
       </If>
       <Accordion multiple={true} value={expanded()} onChange={event => {
         if (event.value.length && filtered().length > pageSize) anchor.set(visible()[0]?.node.spanId);

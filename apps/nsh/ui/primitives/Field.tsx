@@ -1,5 +1,6 @@
-import { Text, View } from "nsh";
-import { Checkbox, Input, Switch } from "nsh/base";
+import { t } from "../../i18n";
+import { signal, Text, View } from "nsh";
+import { Button, Checkbox, Input, Switch } from "nsh/base";
 import { UiIcon } from "./Icon";
 
 export function TextField(props: {
@@ -13,18 +14,50 @@ export function TextField(props: {
   onChange: (value: string) => void;
   placeholder?: string;
   masked?: boolean;
+  revealable?: boolean;
   multiline?: boolean;
   mono?: boolean;
   onSubmit?: () => void;
   testID?: string;
   compact?: boolean;
 }) {
+  const revealed = signal(false);
   const fontClass = () => (props.mono ? "font-mono" : "");
   const isInvalid = () => Boolean(props.invalid || props.error);
   const borderClass = () =>
     isInvalid()
       ? "border-destructive focus:border-destructive"
       : "border-input focus:border-ring";
+  const effectiveMasked = () => Boolean(props.masked && !revealed());
+  const showRevealToggle = () => Boolean(props.masked && props.revealable && !props.multiline);
+
+  const inputNode = () => (
+    <Input
+      testID={props.testID}
+      accessibilityLabel={props.accessibilityLabel ?? props.label ?? props.placeholder ?? ""}
+      value={props.value}
+      disabled={props.disabled}
+      onChange={(e) => props.onChange(e.value)}
+      masked={effectiveMasked()}
+      multiline={props.multiline}
+      placeholder={props.placeholder}
+      autoCorrect={false}
+      autoCapitalize="none"
+      maxLength={8192}
+      onSubmit={props.multiline ? undefined : () => props.onSubmit?.()}
+      class={
+        props.multiline
+          ? `min-h-20 py-2.5 rounded-xl border ${borderClass()} bg-background px-3.5 text-foreground text-sm ${fontClass()} focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`
+          : showRevealToggle()
+            ? props.compact
+              ? `flex-1 min-w-0 min-h-11 py-2 rounded-xl border ${borderClass()} bg-background pl-3.5 pr-11 text-foreground text-sm ${fontClass()} focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`
+              : `flex-1 min-w-0 min-h-12 py-2.5 rounded-xl border ${borderClass()} bg-background pl-4 pr-12 text-foreground text-sm ${fontClass()} focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`
+            : props.compact
+              ? `min-h-11 py-2 rounded-xl border ${borderClass()} bg-background px-3.5 text-foreground text-sm ${fontClass()} focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`
+              : `min-h-12 py-2.5 rounded-xl border ${borderClass()} bg-background px-4 text-foreground text-sm ${fontClass()} focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`
+      }
+    />
+  );
 
   return (
     <View class={props.label || props.description || props.error ? (props.compact ? "gap-1.5" : "gap-2") : ""}>
@@ -33,29 +66,25 @@ export function TextField(props: {
           {props.label}
         </Text>
       </If>
-      <Input
-        testID={props.testID}
-        accessibilityLabel={props.accessibilityLabel ?? props.label ?? props.placeholder ?? ""}
-        value={props.value}
-        disabled={props.disabled}
-        onChange={(e) => props.onChange(e.value)}
-        masked={props.masked}
-        multiline={props.multiline}
-        placeholder={props.placeholder}
-        autoCorrect={false}
-        autoCapitalize="none"
-        maxLength={8192}
-        onSubmit={props.multiline ? undefined : () => props.onSubmit?.()}
-        class={
-          props.multiline
-            ? `min-h-20 py-2.5 rounded-xl border ${borderClass()} bg-background px-3.5 text-foreground text-sm ${fontClass()} focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`
-            : props.compact
-              ? `min-h-11 py-2 rounded-xl border ${borderClass()} bg-background px-3.5 text-foreground text-sm ${fontClass()} focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`
-              : `min-h-12 py-2.5 rounded-xl border ${borderClass()} bg-background px-4 text-foreground text-sm ${fontClass()} focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`
-        }
-      />
+      <If when={showRevealToggle()} else={inputNode()}>
+        <View class="relative flex-row items-center">
+          {inputNode()}
+          <Button
+            testID={props.testID ? `${props.testID}-reveal` : undefined}
+            accessibilityLabel={revealed() ? t("hideSecret") : t("showSecret")}
+            hitSlop={6}
+            disabled={props.disabled}
+            onPress={() => revealed.update((v) => !v)}
+            class="absolute right-1 w-9 h-9 rounded-lg items-center justify-center hover:bg-muted active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <UiIcon name={revealed() ? "eyeOff" : "eye"} size={16} tone="muted" strokeWidth={1.8} />
+          </Button>
+        </View>
+      </If>
       <If when={Boolean(props.error)}>
-        <Text class="text-destructive text-xs">{props.error}</Text>
+        <Text role="alert" class="text-destructive text-xs">
+          {props.error}
+        </Text>
       </If>
       <If when={!props.error && Boolean(props.description)}>
         <Text class="text-muted-foreground text-xs">{props.description}</Text>

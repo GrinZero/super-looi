@@ -14,25 +14,14 @@ import type {
   TileSpan,
 } from "../../generated/looi-ui-shared.js";
 import {
-  BASE_ROW_HEIGHT,
-  formatSpanDims,
-  GRID_GAP,
-  HOME_REGIONS,
-  isCameraStreamLive,
-  parseSpanDims,
-  resolveActionIconName,
-  shortRoomLabel,
+  BASE_ROW_HEIGHT, formatSpanDims, GRID_GAP, HOME_REGIONS,
+  isCameraStreamLive, parseSpanDims, resolveActionIconName, shortRoomLabel,
 } from "./home-layout-helpers";
+import { createHomeInteractionState } from "./home-interaction-state";
 
 export {
-  BASE_ROW_HEIGHT,
-  formatSpanDims,
-  GRID_GAP,
-  HOME_REGIONS,
-  isCameraStreamLive,
-  parseSpanDims,
-  resolveActionIconName,
-  shortRoomLabel,
+  BASE_ROW_HEIGHT, formatSpanDims, GRID_GAP, HOME_REGIONS,
+  isCameraStreamLive, parseSpanDims, resolveActionIconName, shortRoomLabel,
 };
 
 export function createHomeController(store: ReturnType<typeof createAppStore>) {
@@ -70,6 +59,13 @@ export function createHomeController(store: ReturnType<typeof createAppStore>) {
   } | null = null;
 
   let lastResizeTouchEndMs = 0;
+  const {
+    busyActions,
+    readSlider,
+    setSliderDraft,
+    commitSliderDraft,
+    isActionBusy,
+  } = createHomeInteractionState();
 
   const dashboard = (): ReturnType<ReturnType<typeof createAppStore>["homeDashboard"]> =>
     typeof store.homeDashboard === "function"
@@ -126,12 +122,22 @@ export function createHomeController(store: ReturnType<typeof createAppStore>) {
   };
 
   const triggerAction = (trigger: ApplianceActionTrigger) => {
-    void store.controlHomeAppliance({
-      entity_id: trigger.entityId,
-      domain: trigger.domain,
-      service: trigger.service,
-      service_data: trigger.serviceData ?? {},
-    });
+    if (busyActions()[trigger.id]) return;
+    busyActions.update((prev) => ({ ...prev, [trigger.id]: true }));
+    void store
+      .controlHomeAppliance({
+        entity_id: trigger.entityId,
+        domain: trigger.domain,
+        service: trigger.service,
+        service_data: trigger.serviceData ?? {},
+      })
+      .finally(() => {
+        busyActions.update((prev) => {
+          const next = { ...prev };
+          delete next[trigger.id];
+          return next;
+        });
+      });
   };
 
   const selectMode = (modeCap: ModeBarCapability, nextOption: string) => {
@@ -307,11 +313,14 @@ export function createHomeController(store: ReturnType<typeof createAppStore>) {
 
   const commitApplianceOrderPreview = (roomId: string) => {
     const currentPreview = reorderPreview();
-    reorderPreview.set(null);
-    if (!currentPreview || currentPreview.roomId !== roomId) return;
+    if (!currentPreview || currentPreview.roomId !== roomId) {
+      reorderPreview.set(null);
+      return;
+    }
     void store.reorderHomeAppliances(
       currentPreview.appliances.map((item, i) => ({ id: item.id, order: (i + 1) * 10 })),
     );
+    reorderPreview.set(null);
   };
 
   const startCardDrag = (roomName: string, applianceId: string, pageX: number, pageY: number) => {
@@ -457,6 +466,10 @@ export function createHomeController(store: ReturnType<typeof createAppStore>) {
     expandedProgramsId,
     resizePreview,
     reorderPreview,
+    readSlider,
+    setSliderDraft,
+    commitSliderDraft,
+    isActionBusy,
     togglePower,
     triggerAction,
     selectMode,

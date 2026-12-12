@@ -1,5 +1,5 @@
 import { Text, View } from "nsh";
-import { Button, Menu, MenuItem, MenuSeparator } from "nsh/base";
+import { AlertDialog, Button, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import { t } from "../../i18n";
 import type { HomeConfiguration } from "../../generated/looi-ui-shared.js";
 import { SelectField, ToggleSwitch } from "../Controls";
@@ -22,6 +22,44 @@ export function HomeMiotServicePanel(props: {
   onRefreshMiot: () => void;
 }) {
   const saved = () => props.ctrl.store.homeConfiguration();
+
+  const confirmLogoutMiot = async () => {
+    const result = await AlertDialog.show({
+      title: t("homeConfirmLogoutMiotTitle"),
+      description: t("homeConfirmLogoutMiotBody"),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        { id: "confirm", label: t("homeConfirmLogoutMiotConfirm"), role: "destructive" },
+      ],
+    });
+    if (result.action === "confirm") {
+      await props.ctrl.store.logoutMiot();
+    }
+  };
+
+  const confirmDisconnectVideo = async () => {
+    const result = await AlertDialog.show({
+      title: t("homeConfirmDisconnectVideoTitle"),
+      description: t("homeConfirmDisconnectVideoBody"),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        { id: "confirm", label: t("homeConfirmDisconnectVideoConfirm"), role: "destructive" },
+      ],
+    });
+    if (result.action === "confirm") {
+      await props.ctrl.store.disconnectXiaomiVideo();
+    }
+  };
+
+  const jumpToFirstCamera = () => {
+    const cam = props.ctrl.store
+      .homeDashboard()
+      .allAppliances.find((item) => item.icon === "camera");
+    props.ctrl.store.setHomeSubView("devices");
+    if (cam) {
+      props.ctrl.store.setHomeInspectedApplianceId(cam.id);
+    }
+  };
 
   return (
     <View class="flex-1 gap-2.5">
@@ -47,10 +85,13 @@ export function HomeMiotServicePanel(props: {
           <Menu
             offset={6}
             backdropClass="bg-backdrop"
-            popupClass="min-w-44 rounded-xl border border-border bg-popover p-1 shadow-lg"
+            popupClass="min-w-44 rounded-xl border border-border bg-popover p-1 shadow-lg transition duration-150 motion-reduce:transition-none"
+            popupStartingClass="opacity-0 scale-95 -translate-y-1"
+            popupEndingClass="opacity-0 scale-95"
             trigger={
               <View
                 testID="home-miot-more-btn"
+                hitSlop={4}
                 accessibilityLabel={t("homeMoreActionsA11y")}
                 class="w-9 h-9 rounded-xl border border-border bg-card items-center justify-center hover:bg-muted active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -72,7 +113,7 @@ export function HomeMiotServicePanel(props: {
               <MenuItem
                 testID="home-miot-menu-disconnect-video"
                 class="min-h-10 rounded-lg px-3 justify-center hover:bg-muted focus-visible:bg-muted"
-                onSelect={() => props.ctrl.store.disconnectXiaomiVideo()}
+                onSelect={() => void confirmDisconnectVideo()}
               >
                 <Text class="text-destructive text-xs font-medium">
                   {t("homeMiotDisconnectVideo")}
@@ -84,7 +125,7 @@ export function HomeMiotServicePanel(props: {
               <MenuItem
                 testID="home-miot-menu-logout"
                 class="min-h-10 rounded-lg px-3 justify-center hover:bg-muted focus-visible:bg-muted"
-                onSelect={() => void props.ctrl.store.logoutMiot()}
+                onSelect={() => void confirmLogoutMiot()}
               >
                 <Text class="text-destructive text-xs font-medium">
                   {t("homeMiotLogoutAccount")}
@@ -101,12 +142,12 @@ export function HomeMiotServicePanel(props: {
             <View class={SERVICE_ICON_BOX}>
               <ActionIcon name="outlet" size={20} tone="foreground" />
             </View>
-            <View class="flex-1 min-w-0 gap-1">
+            <View class="flex-1 min-w-0">
               <View class="flex-row items-center gap-2">
                 <Text class="text-foreground text-sm font-semibold">
                   {t("homeMiotDeviceControlTitle")}
                 </Text>
-                <View class="flex-row items-center gap-1 px-2 py-0.5 rounded-full bg-muted border border-border">
+                <View class="flex-row items-center gap-1 px-2 py-0.5 rounded-full bg-muted">
                   <View
                     class={
                       props.isMiotControlConnected()
@@ -127,9 +168,6 @@ export function HomeMiotServicePanel(props: {
                   </Text>
                 </View>
               </View>
-              <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
-                {t("homeMiotDeviceControlDesc")}
-              </Text>
             </View>
           </View>
 
@@ -189,7 +227,7 @@ export function HomeMiotServicePanel(props: {
             >
               <Button
                 testID="home-miot-logout"
-                onPress={() => void props.ctrl.store.logoutMiot()}
+                onPress={() => void confirmLogoutMiot()}
                 hitSlop={8}
                 class="min-h-8 px-2.5 rounded-lg border border-border bg-muted items-center justify-center active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -228,12 +266,12 @@ export function HomeMiotServicePanel(props: {
             <View class={SERVICE_ICON_BOX}>
               <ActionIcon name="video" size={20} tone="foreground" />
             </View>
-            <View class="flex-1 min-w-0 gap-1">
+            <View class="flex-1 min-w-0 gap-0.5">
               <View class="flex-row items-center gap-2">
                 <Text class="text-foreground text-sm font-semibold">
                   {t("homeMiotCameraVideoTitle")}
                 </Text>
-                <View class="flex-row items-center gap-1 px-2 py-0.5 rounded-full bg-muted border border-border">
+                <View class="flex-row items-center gap-1 px-2 py-0.5 rounded-full bg-muted">
                   <View
                     class={
                       props.isMiotVideoAuthorized()
@@ -254,13 +292,13 @@ export function HomeMiotServicePanel(props: {
                   </Text>
                 </View>
               </View>
-              <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
-                {props.isMiotVideoAuthorized()
-                  ? t("homeMiotCameraLinkedCount", {
-                      count: props.ctrl.store.xiaomiVideoAuth().cameraCount,
-                    })
-                  : t("homeMiotCameraVideoDesc")}
-              </Text>
+              <If when={props.isMiotVideoAuthorized()}>
+                <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
+                  {t("homeMiotCameraLinkedCount", {
+                    count: props.ctrl.store.xiaomiVideoAuth().cameraCount,
+                  })}
+                </Text>
+              </If>
             </View>
           </View>
 
@@ -291,7 +329,7 @@ export function HomeMiotServicePanel(props: {
           >
             <Button
               testID="home-miot-view-cameras-btn"
-              onPress={() => props.ctrl.store.setHomeSubView("devices")}
+              onPress={jumpToFirstCamera}
               hitSlop={4}
               class="min-w-24 min-h-9 px-3.5 rounded-xl border border-border bg-muted items-center justify-center shrink-0 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
             >
@@ -302,16 +340,11 @@ export function HomeMiotServicePanel(props: {
           </If>
         </View>
 
-        <View class="h-px bg-border w-full" />
-
-        <View class="min-h-8 flex-row items-center justify-between gap-3">
-          <Text class="text-muted-foreground text-xs flex-1" style={{ numberOfLines: 1 }}>
-            {t("homeMiotCameraAccountHint")}
-          </Text>
-          <If when={props.isMiotVideoAuthorized()}>
+        <If when={props.isMiotVideoAuthorized()}>
+          <View class="border-t border-border pt-2 flex-row items-center justify-end">
             <Button
               testID="home-miot-disconnect-video-inline"
-              onPress={() => props.ctrl.store.disconnectXiaomiVideo()}
+              onPress={() => void confirmDisconnectVideo()}
               hitSlop={8}
               class="min-h-8 px-2.5 rounded-lg border border-border bg-muted items-center justify-center active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
             >
@@ -319,8 +352,8 @@ export function HomeMiotServicePanel(props: {
                 {t("homeMiotDisconnectVideoShort")}
               </Text>
             </Button>
-          </If>
-        </View>
+          </View>
+        </If>
       </View>
     </View>
   );

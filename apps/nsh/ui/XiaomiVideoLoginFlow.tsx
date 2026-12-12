@@ -202,7 +202,8 @@ export function XiaomiVideoLoginFlow(props: {
                 testID="video-login-submit-credentials"
                 kind="primary"
                 compact={true}
-                disabled={loginState().busy}
+                busy={loginState().busy}
+                disabled={loginState().busy || !accountInput().trim() || !passwordInput().trim()}
                 onPress={() => handleCredentialsSubmit()}
                 label={loginState().busy ? t("videoLoginSigningIn") : t("videoLoginSignIn")}
               />
@@ -251,7 +252,8 @@ export function XiaomiVideoLoginFlow(props: {
                 testID="video-login-submit-captcha"
                 kind="primary"
                 compact={true}
-                disabled={loginState().busy}
+                busy={loginState().busy}
+                disabled={loginState().busy || !captchaInput().trim()}
                 onPress={() => handleCaptchaSubmit()}
                 label={loginState().busy ? t("videoLoginVerifying") : t("videoLoginContinue")}
               />
@@ -298,7 +300,8 @@ export function XiaomiVideoLoginFlow(props: {
                 testID="video-login-submit-2fa"
                 kind="primary"
                 compact={true}
-                disabled={loginState().busy}
+                busy={loginState().busy}
+                disabled={loginState().busy || !twoFactorInput().trim()}
                 onPress={() => handleTwoFactorSubmit()}
                 label={loginState().busy ? t("videoLoginVerifying") : t("videoLoginContinue")}
               />
@@ -307,7 +310,7 @@ export function XiaomiVideoLoginFlow(props: {
               <LoadingIndicator label={t("videoLoginConnecting")} />
             </If>
             <If when={Boolean(loginState().error)}>
-              <Text testID="video-login-error" class="text-destructive text-xs font-medium">{loginState().error}</Text>
+              <Text role="alert" testID="video-login-error" class="text-destructive text-xs font-medium">{loginState().error}</Text>
               <If when={loginState().canResume}>
                 <ActionButton
                   testID="video-login-retry"

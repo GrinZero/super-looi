@@ -6,6 +6,7 @@ import { ActionButton } from "./Controls";
 import { ModelSegmentedTabs, ModelSourceItem } from "./ModelPrimitives";
 import { ModelProviderConnectionPanel } from "./ModelProviderConnectionPanel";
 import { ModelTiersPanel } from "./ModelTiersPanel";
+import { RetainedPage } from "./RetainedPage";
 
 type ModelsSubTab = "tiers" | "providers";
 
@@ -44,6 +45,29 @@ export function ModelsSpaceView(props: {
     }
   });
 
+  effect(() => {
+    if (typeof props.store.consumeRequestedModelsNavigation !== "function") return;
+    if (props.store.activeSpace() !== "models") return;
+    const req = props.store.consumeRequestedModelsNavigation();
+    if (req.subTab) subTab.set(req.subTab);
+    if (
+      req.brandId &&
+      props.store.llm().brands.some((b) => b.brandId === req.brandId)
+    ) {
+      selectedBrandId.set(req.brandId as LlmBrandId);
+    }
+  });
+
+  const openConnectionsFor = (targetBrandId?: string) => {
+    if (
+      targetBrandId &&
+      props.store.llm().brands.some((b) => b.brandId === targetBrandId)
+    ) {
+      selectedBrandId.set(targetBrandId as LlmBrandId);
+    }
+    subTab.set("providers");
+  };
+
   const brandId = (): LlmBrandId => selectedBrandId();
   const brand = () => props.store.llm().brands.find((item) => item.brandId === brandId());
 
@@ -63,66 +87,64 @@ export function ModelsSpaceView(props: {
   );
 
   return (
-    <View class="flex-1 min-h-0 min-w-0 bg-card">
-      <If
-        when={subTab() === "tiers"}
-        else={
-          <View class="flex-1 flex-row min-h-0 min-w-0">
-            <View class="w-56 shrink-0 bg-background border-r border-border min-h-0">
-              {subTabSwitcher()}
-              <Scroll
-                class="flex-1 min-h-0"
-                scrollbar={false}
-                contentClass="p-2 gap-1"
-                contentStyle={{ paddingBottom: Math.max(12, insets().bottom) }}
-              >
-                <Each of={props.store.llm().brands} key={(b) => b.brandId}>
-                  {(b) => {
-                    const hasCreds = () =>
-                      b().configured || b().channels.some((c) => c.hasApiKey || c.hasOAuth);
-                    return (
-                      <ModelSourceItem
-                        testID={`brand-${b().brandId}`}
-                        label={b().label}
-                        selected={selectedBrandId() === b().brandId}
-                        configured={hasCreds()}
-                        active={props.store.llm().active?.brandId === b().brandId}
-                        onPress={() => selectedBrandId.set(b().brandId)}
-                      />
-                    );
-                  }}
-                </Each>
-                <View class="pt-2 border-t border-border mt-1">
-                  <ActionButton
-                    label={`+ ${t("installProviderPlugin")}`}
-                    testID="install-provider-plugin-rail-btn"
-                    kind="quiet"
-                    compact={true}
-                    onPress={() => props.store.openPluginsCategory("model_providers")}
-                  />
-                </View>
-              </Scroll>
-            </View>
-            <View class="flex-1 min-w-0 min-h-0 bg-card">
-              <ModelProviderConnectionPanel
-                store={props.store}
-                brandId={brandId}
-                brand={brand}
-                rightInset={props.rightInset}
-                showOpenAiGuide={props.showOpenAiGuide}
-                onOpenOpenAiGuide={props.onOpenOpenAiGuide}
-              />
-            </View>
-          </View>
-        }
-      >
+    <View class="flex-1 min-h-0 min-w-0 bg-card relative">
+      <RetainedPage active={subTab() === "tiers"}>
         <ModelTiersPanel
           store={props.store}
           rightInset={props.rightInset}
           railHeader={subTabSwitcher()}
-          onOpenConnections={() => subTab.set("providers")}
+          onOpenConnections={openConnectionsFor}
         />
-      </If>
+      </RetainedPage>
+      <RetainedPage active={subTab() === "providers"}>
+        <View class="flex-1 flex-row min-h-0 min-w-0">
+          <View class="w-48 shrink-0 bg-background border-r border-border min-h-0">
+            {subTabSwitcher()}
+            <Scroll
+              class="flex-1 min-h-0"
+              scrollbar={false}
+              contentClass="p-2 gap-1"
+              contentStyle={{ paddingBottom: Math.max(12, insets().bottom) }}
+            >
+              <Each of={props.store.llm().brands} key={(b) => b.brandId}>
+                {(b) => {
+                  const hasCreds = () =>
+                    b().configured || b().channels.some((c) => c.hasApiKey || c.hasOAuth);
+                  return (
+                    <ModelSourceItem
+                      testID={`brand-${b().brandId}`}
+                      label={b().label}
+                      selected={selectedBrandId() === b().brandId}
+                      configured={hasCreds()}
+                      active={props.store.llm().active?.brandId === b().brandId}
+                      onPress={() => selectedBrandId.set(b().brandId)}
+                    />
+                  );
+                }}
+              </Each>
+              <View class="pt-2 border-t border-border mt-1">
+                <ActionButton
+                  label={`+ ${t("installProviderPlugin")}`}
+                  testID="install-provider-plugin-rail-btn"
+                  kind="quiet"
+                  compact={true}
+                  onPress={() => props.store.openPluginsCategory("model_providers")}
+                />
+              </View>
+            </Scroll>
+          </View>
+          <View class="flex-1 min-w-0 min-h-0 bg-card">
+            <ModelProviderConnectionPanel
+              store={props.store}
+              brandId={brandId}
+              brand={brand}
+              rightInset={props.rightInset}
+              showOpenAiGuide={props.showOpenAiGuide}
+              onOpenOpenAiGuide={props.onOpenOpenAiGuide}
+            />
+          </View>
+        </View>
+      </RetainedPage>
     </View>
   );
 }

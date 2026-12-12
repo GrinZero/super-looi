@@ -28,9 +28,21 @@ export function BodyControlsCard(props: {
   const wheelSize = () => Math.max(116, Math.min(136, windowSize().height - 268));
 
   return (
-    <View class="flex-1 min-h-0 rounded-2xl border border-border bg-card p-2.5 flex-row gap-2.5">
-      {/* Left Inner Sub-panel: 360° Stepless Analog Wheel (concentric rounded-xl inside rounded-2xl) */}
-      <View class="flex-1 min-w-0 rounded-xl bg-muted border border-border p-2.5 items-center justify-between gap-1">
+    <View class="flex-1 min-h-0 rounded-2xl border border-border bg-card p-2.5 gap-2">
+      <If when={!props.connected()}>
+        <View
+          testID="body-controls-disconnected-banner"
+          class="rounded-xl border border-border bg-muted px-3 py-1.5 flex-row items-center gap-2 shrink-0"
+        >
+          <View class="w-2 h-2 rounded-full bg-subtle-text shrink-0" />
+          <Text class="text-muted-foreground text-xs font-medium flex-1" style={{ numberOfLines: 1 }}>
+            {t("bodyControlsDisconnectedHint")}
+          </Text>
+        </View>
+      </If>
+      <View class="flex-1 min-h-0 flex-row gap-2.5">
+      {/* Left Inner Sub-panel: 360° Stepless Analog Wheel */}
+      <View class="flex-1 min-w-0 rounded-xl bg-background p-2.5 items-center justify-between gap-1">
         <View class="w-full flex-row items-center justify-between gap-1.5">
           <Text
             role="header"
@@ -63,26 +75,18 @@ export function BodyControlsCard(props: {
           />
         </View>
 
-        <View class="w-full items-center gap-0.5">
-          <Text
-            testID="body-wheel-vector"
-            class="w-full text-foreground text-xs font-medium text-center"
-            style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
-          >
-            {props.wheelVectorLabel()}
-          </Text>
-          <Text
-            class="w-full text-muted-foreground text-xs text-center"
-            style={{ numberOfLines: 1 }}
-          >
-            {t("wheelGestureHint")}
-          </Text>
-        </View>
+        <Text
+          testID="body-wheel-vector"
+          class="w-full text-muted-foreground text-xs font-medium text-center"
+          style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
+        >
+          {props.wheelVectorLabel()}
+        </Text>
       </View>
 
       {/* Right Inner Column: Head Pitch + Fill Light Brightness */}
       <View class="flex-1 min-w-0 justify-between gap-2">
-        <View class="flex-1 min-h-0 rounded-xl bg-muted border border-border px-2.5 py-1 flex-row items-center justify-between gap-2">
+        <View class="flex-1 min-h-0 rounded-xl bg-background px-2.5 py-1 flex-row items-center justify-between gap-2">
           <View class="flex-1 min-w-0 justify-between">
             <Button
               testID="body-head-up"
@@ -104,13 +108,13 @@ export function BodyControlsCard(props: {
             <Button
               testID="body-head-center"
               disabled={!props.canControlMotion()}
-              accessibilityLabel={t("headCenter")}
+              accessibilityLabel={`${t("headCenter")} · ${Math.round(props.headDegrees() * 10) / 10}°`}
               onPress={() => props.onHeadPreset("head_center")}
-              class="min-h-11 px-1.5 rounded-lg justify-center hover:bg-accent transition-colors duration-150 motion-reduce:transition-none active:opacity-75 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring"
+              class="min-h-12 px-2.5 py-1 rounded-xl bg-card border border-border items-center justify-center hover:bg-accent transition-colors duration-150 motion-reduce:transition-none active:opacity-75 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Text
                 testID="body-head-degrees"
-                class="text-foreground text-2xl font-bold"
+                class="text-foreground text-xl font-bold"
                 style={{ fontVariant: ["tabular-nums"] }}
               >
                 {`${Math.round(props.headDegrees() * 10) / 10}°`}
@@ -148,7 +152,7 @@ export function BodyControlsCard(props: {
           />
         </View>
 
-        <View class="rounded-xl bg-muted border border-border px-2.5 py-1.5 gap-0.5">
+        <View class="rounded-xl bg-background px-2.5 py-1.5 gap-0.5">
           <Button
             testID="body-light-toggle"
             selected={props.effectiveLightOn()}
@@ -192,18 +196,21 @@ export function BodyControlsCard(props: {
             </Text>
           </Button>
 
-          <HorizontalValueSlider
-            testID="body-light-slider"
-            accessibilityLabel={t("fillLightBrightness")}
-            min={0}
-            max={100}
-            step={1}
-            value={props.effectiveLightPercent()}
-            disabled={!props.canControlLight()}
-            onChange={props.onLightChange}
-            onChangeEnd={props.onLightChangeEnd}
-          />
+          <View class="px-1.5">
+            <HorizontalValueSlider
+              testID="body-light-slider"
+              accessibilityLabel={t("fillLightBrightness")}
+              min={0}
+              max={100}
+              step={1}
+              value={props.effectiveLightPercent()}
+              disabled={!props.canControlLight()}
+              onChange={props.onLightChange}
+              onChangeEnd={props.onLightChangeEnd}
+            />
+          </View>
         </View>
+      </View>
       </View>
     </View>
   );

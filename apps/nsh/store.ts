@@ -11,7 +11,16 @@ import { nativeErrorReason, uiMessage } from "./runtime/messages";
 import { HomePowerState } from "./runtime/home-power-state";
 import { bindLocale, resolveLocale, t, translateMessage, type LanguagePreference } from "./i18n";
 import { INITIAL_LLM_SNAPSHOT, localizeLlmSnapshot } from "./store-models";
+import {
+  createToastController,
+  type ActiveToast,
+  type NotifyOptions,
+  type ToastScope,
+  type ToastTone,
+  type UndoableActionOptions,
+} from "./store-toast";
 export { INITIAL_LLM_SNAPSHOT };
+export type { ActiveToast, ToastTone, ToastScope };
 import { voiceProviderLabel } from "./ui/doubao-voices";
 import { clearDynamicFaceRecipe, registerDynamicFaceRecipe } from "./ui/face-recipes";
 import { decisionProviders } from "./runtime/decision-catalog";
@@ -266,35 +275,61 @@ export function createAppStore() {
   const effectiveLocale = computed(() => resolveLocale(languagePreference(), locale()));
   bindLocale(effectiveLocale);
   const ready = signal(false),
+    bootState = signal<"starting" | "ready" | "failed">("starting"),
+    bootError = signal(""),
     textTaskRunning = signal(false),
     activeVoiceTaskCount = signal(0),
     busy = computed(() => textTaskRunning() || activeVoiceTaskCount() > 0),
     status = signal("@looi:runtimeStandingBy"),
     message = signal(""),
-    toast = signal(""),
-    toastScope = signal<"face" | "management" | "global">("face"),
+    messageTone = signal<"reply" | "error">("reply"),
+    lastSentPrompt = signal(""),
     wakeGuideDismissed = signal(true);
   const foregroundBusy = computed(() => textTaskRunning());
   const TOAST_DURATION_MS = 3200;
-  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  const toastCtrl = createToastController(() =>
+    activeSpace() === "face" ? "face" : "management",
+  );
   const clearToast = (force = false) => {
-    if (!force && toastScope() === "global") return;
-    if (toastTimer) {
-      clearTimeout(toastTimer);
-      toastTimer = undefined;
+    if (force) {
+      toastCtrl.dismiss();
+      return;
     }
-    toast.set("");
+    toastCtrl.dismiss("face");
+    toastCtrl.dismiss("management");
   };
-  const notify = (text: string, scope?: "face" | "management" | "global") => {
+  const notify = (text: string, scopeOrOptions?: ToastScope | NotifyOptions) => {
     if (!alive) return;
-    if (toastTimer) clearTimeout(toastTimer);
-    toastScope.set(scope ?? (activeSpace() === "face" ? "face" : "management"));
-    toast.set(text);
-    if (text) {
-      toastTimer = setTimeout(() => {
-        if (alive) toast.set("");
-      }, TOAST_DURATION_MS);
+    const translated = translateMessage(text);
+    if (!translated) {
+      toastCtrl.dismiss();
+      return;
     }
+    toastCtrl.notify(translated, scopeOrOptions);
+  };
+  const requestedModelBrandId = signal<string | null>(null);
+  const requestedModelsSubTab = signal<"tiers" | "providers" | null>(null);
+  const pluginInspectStack = signal<string[]>([]);
+  const taskDetailLoading = signal(false);
+  const scheduleLoading = signal(false);
+  const videoLoginReturnSubView = signal<HomeSubView>("services");
+  type SpaceReturnTarget = {
+    space: AppSpace;
+    tasksSubView?: TasksSubView;
+    scheduleSubView?: ScheduleSubView;
+    inspectedPluginId?: string | null;
+  };
+  const returnStack: SpaceReturnTarget[] = [];
+  const pushReturnTarget = () => {
+    const current = activeSpace();
+    if (current === "face") return;
+    returnStack.push({
+      space: current,
+      tasksSubView: current === "tasks" ? tasksSubView() : undefined,
+      scheduleSubView: current === "schedules" ? scheduleSubView() : undefined,
+      inspectedPluginId: current === "plugins" ? inspectedPluginId() : undefined,
+    });
+    if (returnStack.length > 8) returnStack.shift();
   };
   const voiceState = signal<VoiceState>({
     phase: "idle",
@@ -870,6 +905,7 @@ export function createAppStore() {
       shellOutputs.set(liveShellBuffer);
     }
   };
+  let pendingInspectTaskId: string | undefined;
   const runTaskActivityRefresh = (historyChanged: boolean) => {
     if (!alive || !runtime) return;
     try {
@@ -881,8 +917,20 @@ export function createAppStore() {
       }
       if (activeSpace() !== "tasks") return;
       const page = historyChanged ? runtime.agent.history.page(tasks().offset) : undefined;
-      const id = task()?.id ?? (windowSize().width >= 600 ? page?.items[0]?.id : undefined);
-      if (id) task.set(runtime.agent.history.details(id));
+      const id = pendingInspectTaskId ?? task()?.id ?? (windowSize().width >= 600 ? page?.items[0]?.id : undefined);
+      if (id) {
+        const resolved = runtime.agent.history.details(id);
+        if (resolved) {
+          if (pendingInspectTaskId === id) {
+            pendingInspectTaskId = undefined;
+            taskDetailLoading.set(false);
+          }
+          task.set(resolved);
+        } else if (pendingInspectTaskId === id && !historyChanged) {
+          pendingInspectTaskId = undefined;
+          taskDetailLoading.set(false);
+        }
+      }
       if (page) tasks.set(page);
     } catch (error) {
       fail(error);
@@ -1046,14 +1094,15 @@ export function createAppStore() {
   };
   const fail = (error: unknown) => {
     const text = error instanceof Error ? error.message : String(error);
+    messageTone.set("error");
     message.set(text);
-    notify(text);
+    notify(text, { tone: "error" });
     status.set("@looi:runtimeCouldNotCompleteTheRequest");
   };
   const notifyBodyError = (error: unknown) => {
     const text = error instanceof Error ? error.message : String(error);
     if (text && !text.includes("cancelled") && text !== "Pulse preempted by stop: user_stop") {
-      notify(text);
+      notify(text, { tone: "error" });
     }
   };
   const transientDockExpression = signal<"dock_snap" | "undock_float" | null>(null);
@@ -1547,7 +1596,9 @@ export function createAppStore() {
     }, pollMs);
     return () => clearInterval(timer);
   });
-  void (async () => {
+  const runBootstrap = async () => {
+    bootState.set("starting");
+    bootError.set("");
     try {
       const [savedLanguage, savedAppearance, savedWakeGuide, savedTaskApprovalMode] =
         await Promise.all([
@@ -1675,7 +1726,6 @@ export function createAppStore() {
           if (cfg) homeConfiguration.set(cfg);
           if (conn !== undefined) homeConnection.set(conn);
           if (dash !== undefined) {
-            homeDashboard.set(dash);
             homePowerState.replaceDashboard(
               dash,
               (conn ?? homeConnection())?.connectionId ?? null,
@@ -1710,7 +1760,8 @@ export function createAppStore() {
           if (login) xiaomiVideoLogin.set(login);
           if (auth) xiaomiVideoAuth.set(auth);
           if (becameAuthorized) {
-            homeSubView.set("services");
+            const targetView = videoLoginReturnSubView();
+            homeSubView.set(targetView === "video_login" ? "services" : targetView);
             cameraRetry.update((value) => value + 1);
           }
         },
@@ -1855,6 +1906,8 @@ export function createAppStore() {
         });
       }
       ready.set(true);
+      bootState.set("ready");
+      bootError.set("");
       refreshWorkItemsState();
       refreshTaskActivity(true);
       status.set("@looi:runtimeStandingBy");
@@ -1872,13 +1925,17 @@ export function createAppStore() {
     } catch (error) {
       if (alive) {
         homeLoading.set(false);
+        bootState.set("failed");
+        bootError.set(error instanceof Error ? error.message : String(error));
         status.set("@looi:runtimeLocalStorageUnavailable");
         fail(error);
       }
     }
-  })();
+  };
+  void runBootstrap();
   cleanup(() => {
     alive = false;
+    toastCtrl.flushPendingUndo();
     unsubscribeTaskActivity?.();
     unsubscribeShellOutput?.();
     unsubscribeWorkItems?.();
@@ -1891,7 +1948,7 @@ export function createAppStore() {
     unsubscribeCascadedModels?.();
     unsubscribeCascadedStage?.();
     unsubscribeLlmCatalog?.();
-    if (toastTimer) clearTimeout(toastTimer);
+    toastCtrl.dismiss();
     clearWakeErrorRecovery(true);
     if (dockExpressionTimer) clearTimeout(dockExpressionTimer);
     if (scheduleExpressionTimer) clearTimeout(scheduleExpressionTimer);
@@ -1980,8 +2037,35 @@ export function createAppStore() {
       notify(`${t("pluginStageCrashedReset")} ([${code}] ${pluginId}.${slot}: ${reason})`);
     },
     inspectedPluginId: () => inspectedPluginId(),
+    previousInspectedPluginId: () => {
+      const stack = pluginInspectStack();
+      return stack.length > 0 ? stack[stack.length - 1] ?? null : null;
+    },
     setInspectedPluginId(id: string | null) {
+      const prev = inspectedPluginId();
+      if (id === null) {
+        pluginInspectStack.set([]);
+        inspectedPluginId.set(null);
+        return;
+      }
+      if (prev && prev !== id) {
+        pluginInspectStack.update((stack) => [...stack.slice(-6), prev]);
+      }
       inspectedPluginId.set(id);
+    },
+    popPluginInspect(): boolean {
+      const stack = pluginInspectStack();
+      if (stack.length > 0) {
+        const next = stack[stack.length - 1]!;
+        pluginInspectStack.set(stack.slice(0, -1));
+        inspectedPluginId.set(next);
+        return true;
+      }
+      if (inspectedPluginId() !== null) {
+        inspectedPluginId.set(null);
+        return true;
+      }
+      return false;
     },
     pluginBusy: () => {
       const inspected = inspectedPluginId();
@@ -2050,6 +2134,9 @@ export function createAppStore() {
     },
     async checkPluginUpdates() {
       await refreshPluginCatalog(true);
+      if (alive && availablePluginUpdateCount() === 0) {
+        notify(t("pluginUpdatesUpToDate"), { tone: "success" });
+      }
     },
     async updatePlugin(id: string) {
       const targetName = plugins().find((item) => item.id === id)?.manifest?.name?.[effectiveLocale()] ?? id;
@@ -2090,10 +2177,68 @@ export function createAppStore() {
       }
     },
     openAppUpdateFromPlugins() {
+      pushReturnTarget();
       inspectedPluginId.set(null);
+      pluginInspectStack.set([]);
       api.openSpace("settings");
     },
-    setPluginEnabled: (id: string, enabled: boolean) => pluginAction(id, host => host.plugins.setEnabled(id, enabled, action())),
+    openModelConnections(brandId?: string) {
+      pushReturnTarget();
+      requestedModelsSubTab.set("providers");
+      requestedModelBrandId.set(brandId ?? null);
+      api.openSpace("models");
+    },
+    consumeRequestedModelsNavigation(): { subTab: "tiers" | "providers" | null; brandId: string | null } {
+      const subTab = requestedModelsSubTab();
+      const brandId = requestedModelBrandId();
+      if (subTab !== null) requestedModelsSubTab.set(null);
+      if (brandId !== null) requestedModelBrandId.set(null);
+      return { subTab, brandId };
+    },
+    async setPluginEnabled(id: string, enabled: boolean) {
+      const prevPlugins = plugins();
+      plugins.update((list) =>
+        list.map((item) => (item.id === id ? { ...item, enabled } : item)),
+      );
+      const res = await pluginAction(id, (host) =>
+        host.plugins.setEnabled(id, enabled, action()),
+      );
+      if (res === undefined && alive) {
+        plugins.set(prevPlugins);
+      }
+      return res;
+    },
+    disablePluginWithUndo(id: string) {
+      const target = plugins().find((item) => item.id === id);
+      if (!target || !target.enabled) return;
+      const name = target.manifest.name[effectiveLocale()] || target.id;
+      const affected = api.affectedTiersForPlugin(id);
+      const prevPlugins = plugins();
+      toastCtrl.scheduleUndoableAction({
+        label:
+          affected.length > 0
+            ? t("pluginDisabledUndoWithTiers", { name })
+            : t("pluginDisabledUndo", { name }),
+        undoLabel: t("undo"),
+        scope: "management",
+        applyOptimistic: () => {
+          plugins.update((list) =>
+            list.map((item) => (item.id === id ? { ...item, enabled: false } : item)),
+          );
+        },
+        rollback: () => {
+          plugins.set(prevPlugins);
+        },
+        commit: async () => {
+          if (!runtime) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
+          await runtime.plugins.setEnabled(id, false, action());
+          if (alive) plugins.set(runtime.plugins.snapshots());
+        },
+        onCommitError: (cause) => {
+          if (alive) fail(cause);
+        },
+      });
+    },
     sendPluginCommand: <TCommand = unknown, TResult = unknown>(id: string, command: TCommand) =>
       pluginAction<TResult>(
         id,
@@ -2160,8 +2305,10 @@ export function createAppStore() {
             if (activeSpace() !== "plugins") {
               api.openSpace("plugins");
             }
-            inspectedPluginId.set(id);
+            api.setInspectedPluginId(id);
           },
+          openModelConnections: (brandId?: string) => api.openModelConnections(brandId),
+          openSystemSettings: () => api.openSystemSettingsFor("camera"),
         };
         pluginContexts.set(id, cached);
       }
@@ -2262,6 +2409,7 @@ export function createAppStore() {
         api.cancelHomeLogin();
       }
       if (homeSubView() === "video_login") api.cancelXiaomiVideoLogin();
+      returnStack.length = 0;
       clearToast();
       activeSpace.set("face");
     },
@@ -2289,8 +2437,7 @@ export function createAppStore() {
         return false;
       }
       if (space === "plugins" && inspectedPluginId() !== null) {
-        inspectedPluginId.set(null);
-        return true;
+        return api.popPluginInspect();
       }
       if (space === "home") {
         if (homeInspectedApplianceId() !== null) {
@@ -2311,6 +2458,16 @@ export function createAppStore() {
         api.closeTask();
         return true;
       }
+      const returnTarget = returnStack.pop();
+      if (returnTarget && returnTarget.space !== space) {
+        if (returnTarget.tasksSubView) tasksSubView.set(returnTarget.tasksSubView);
+        if (returnTarget.scheduleSubView) scheduleSubView.set(returnTarget.scheduleSubView);
+        if (returnTarget.space === "plugins") {
+          inspectedPluginId.set(returnTarget.inspectedPluginId ?? null);
+        }
+        api.openSpace(returnTarget.space);
+        return true;
+      }
       api.backToFace();
       return true;
     },
@@ -2323,12 +2480,22 @@ export function createAppStore() {
     },
     async openSystemAppSettings() {
       if (!remoteBridge) return false;
-      return await remoteBridge.permissions.openSettings("calendar");
+      return await remoteBridge.permissions.openSettings("app");
+    },
+    async openSystemSettingsFor(
+      kind: HostSystemPermissionKind | "bluetooth" | "microphone" | "app",
+    ) {
+      if (!remoteBridge) return false;
+      return await remoteBridge.permissions.openSettings(kind);
     },
     async requestSystemPermission(kind: HostSystemPermissionKind) {
       const current = systemPermissions()[kind];
-      if (current === "denied") {
-        await remoteBridge?.permissions.openSettings("calendar");
+      if (
+        current === "denied" ||
+        current === "write_only" ||
+        current === "read_only"
+      ) {
+        await remoteBridge?.permissions.openSettings(kind);
         return refreshSystemPermissions(true)[kind];
       }
       if (remoteBridge) {
@@ -2351,10 +2518,29 @@ export function createAppStore() {
         fail(new Error("@looi:runtimeLocalStorageIsNotReady"));
         return;
       }
+      const prev = memoryDreamEnabled();
+      memoryDreamEnabled.set(enabled);
       try {
-        const updated = runtime.agent.setMemoryDreamEnabled(enabled, action());
-        memoryDreamEnabled.set(updated.enabled);
+        const result = runtime.agent.setMemoryDreamEnabled(enabled, action()) as unknown;
+        if (result && typeof result === "object" && "then" in result && typeof (result as Promise<unknown>).then === "function") {
+          void (result as Promise<{ enabled?: boolean }>).then(
+            (updated) => {
+              if (alive && updated && typeof updated.enabled === "boolean") {
+                memoryDreamEnabled.set(updated.enabled);
+              }
+            },
+            (error) => {
+              if (alive) {
+                memoryDreamEnabled.set(prev);
+                fail(error);
+              }
+            },
+          );
+        } else if (result && typeof result === "object" && "enabled" in result) {
+          memoryDreamEnabled.set(Boolean((result as { enabled?: boolean }).enabled));
+        }
       } catch (error) {
+        memoryDreamEnabled.set(prev);
         fail(error);
       }
     },
@@ -2367,10 +2553,42 @@ export function createAppStore() {
       });
     },
     decisionSettings: () => decisionSettings(),
-    saveDecisionSettings(input: Parameters<NativeRuntime["decision"]["save"]>[0]) {
+    async saveDecisionSettings(input: Parameters<NativeRuntime["decision"]["save"]>[0]) {
       if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
-      decisionSettings.set(runtime.decision.save(input));
-      notify("@looi:runtimeModelSettingsSavedAndApplied");
+      const prev = decisionSettings();
+      if (prev && input && typeof input === "object") {
+        const providerId = input.provider ?? prev.active;
+        decisionSettings.set({
+          ...prev,
+          active: providerId,
+          profiles: prev.profiles.map((p) =>
+            p.id === providerId
+              ? {
+                  ...p,
+                  ...(input.protocol ? { protocol: input.protocol } : {}),
+                  ...(input.endpoint !== undefined ? { endpoint: input.endpoint } : {}),
+                  ...(input.model !== undefined ? { model: input.model } : {}),
+                  ...(typeof input.apiKey === "string" && input.apiKey.trim()
+                    ? { hasKey: true }
+                    : {}),
+                }
+              : p,
+          ),
+        });
+      }
+      try {
+        const updated = await Promise.resolve(runtime.decision.save(input));
+        if (alive && updated) {
+          decisionSettings.set(updated);
+          notify("@looi:runtimeModelSettingsSavedAndApplied", { tone: "success" });
+        }
+      } catch (error) {
+        if (alive) {
+          decisionSettings.set(prev);
+          fail(error);
+        }
+        throw error;
+      }
     },
     async configureOpenAiProApiServices(input: {
       apiKey: string;
@@ -2520,15 +2738,23 @@ export function createAppStore() {
       modelId: string,
       addCustomModel?: boolean,
     ) {
+      const prevSnap = llmSnapshot();
       try {
         if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
+        if (prevSnap.active) {
+          llmSnapshot.set({
+            ...prevSnap,
+            active: { ...prevSnap.active, providerId, modelId },
+          });
+        }
         const snap = await runtime.agent.models.selectActive(
           { providerId, modelId, addCustomModel },
           action(),
         );
         llmSnapshot.set(snap);
-        notify(uiMessage("switchedModel", { model: modelId }));
+        notify(uiMessage("switchedModel", { model: modelId }), { tone: "success" });
       } catch (error) {
+        llmSnapshot.set(prevSnap);
         fail(error);
       }
     },
@@ -2538,42 +2764,144 @@ export function createAppStore() {
     },
     affectedTiersForPlugin(pluginId: string): AgentModelTier[] {
       if (!runtime) return [];
-      return runtime.agent.models.getAffectedTiersForPlugin(pluginId).affectedTiers;
+      const res = runtime.agent.models.getAffectedTiersForPlugin(pluginId) as
+        | { affectedTiers?: AgentModelTier[] }
+        | AgentModelTier[]
+        | undefined;
+      if (Array.isArray(res)) return res;
+      return res?.affectedTiers ?? [];
     },
     async setTierModel(tier: AgentModelTier, binding: TierModelBinding) {
+      const prevSnap = llmSnapshot();
       try {
         if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
+        const prevResolved = prevSnap.resolvedTiers?.[tier];
+        llmSnapshot.set({
+          ...prevSnap,
+          tiers: {
+            ...prevSnap.tiers,
+            [tier]: binding,
+          },
+          resolvedTiers: {
+            ...prevSnap.resolvedTiers,
+            [tier]: {
+              ...(prevResolved ?? { tier }),
+              tier,
+              binding,
+              source: "explicit",
+              explicitUnavailable: false,
+            },
+          },
+        });
         const snap = await runtime.agent.models.setTierModel(
           { tier, binding },
           action(),
         );
         llmSnapshot.set(snap);
-        notify(t("tierBindingSaved", { tier: t(tier === "main" ? "tierMainTitle" : tier === "subagent" ? "tierSubagentTitle" : "tierSmallTitle") }));
+        notify(
+          t("tierBindingSaved", {
+            tier: t(tier === "main" ? "tierMainTitle" : tier === "subagent" ? "tierSubagentTitle" : "tierSmallTitle"),
+          }),
+          { tone: "success" },
+        );
       } catch (error) {
+        llmSnapshot.set(prevSnap);
         fail(error);
       }
     },
     async clearTierModel(tier: AgentModelTier) {
+      const prevSnap = llmSnapshot();
+      const prevBinding = prevSnap.tiers[tier];
+      const tierLabel = t(
+        tier === "main" ? "tierMainTitle" : tier === "subagent" ? "tierSubagentTitle" : "tierSmallTitle",
+      );
       try {
         if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
+        if (prevBinding) {
+          llmSnapshot.set({
+            ...prevSnap,
+            tiers: {
+              ...prevSnap.tiers,
+              [tier]: undefined,
+            },
+          });
+        }
         const snap = await runtime.agent.models.clearTierModel(tier, action());
         llmSnapshot.set(snap);
-        notify(t("tierBindingCleared", { tier: t(tier === "main" ? "tierMainTitle" : tier === "subagent" ? "tierSubagentTitle" : "tierSmallTitle") }));
+        if (prevBinding) {
+          notify(t("modelTierResetUndo", { tier: tierLabel }), {
+            tone: "info",
+            action: {
+              label: t("undo"),
+              onPress: () => {
+                void api.setTierModel(tier, prevBinding);
+              },
+            },
+          });
+        } else {
+          notify(t("tierBindingCleared", { tier: tierLabel }));
+        }
       } catch (error) {
+        llmSnapshot.set(prevSnap);
         fail(error);
       }
     },
     async setTierFallbackPolicy(tier: AgentModelTier, policy?: TierFallbackPolicy) {
+      const prevSnap = llmSnapshot();
       try {
         if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
+        llmSnapshot.set({
+          ...prevSnap,
+          tiers: {
+            ...prevSnap.tiers,
+            fallbackPolicies: {
+              ...prevSnap.tiers.fallbackPolicies,
+              [tier]: policy,
+            },
+          },
+        });
         const snap = await runtime.agent.models.setTierFallbackPolicy(
           { tier, policy },
           action(),
         );
         llmSnapshot.set(snap);
       } catch (error) {
+        llmSnapshot.set(prevSnap);
         fail(error);
+        throw error;
       }
+    },
+    removeTierFallbackWithUndo(
+      tier: AgentModelTier,
+      index: number,
+      modelLabel?: string,
+    ) {
+      const prevPolicy = llmSnapshot().tiers.fallbackPolicies?.[tier];
+      if (!prevPolicy) return;
+      const removed = prevPolicy.candidates[index];
+      const label =
+        modelLabel || (removed ? `${removed.providerId} / ${removed.modelId}` : "");
+      const nextCandidates = prevPolicy.candidates.filter((_, idx) => idx !== index);
+      const nextPolicy: TierFallbackPolicy = {
+        candidates: nextCandidates,
+        autoFallback: prevPolicy.autoFallback,
+      };
+      void api.setTierFallbackPolicy(tier, nextPolicy).then(
+        () => {
+          notify(t("modelFallbackRemovedUndo", { model: label }), {
+            tone: "info",
+            action: {
+              label: t("undo"),
+              onPress: () => {
+                void api.setTierFallbackPolicy(tier, prevPolicy).catch(() => {});
+              },
+            },
+          });
+        },
+        () => {
+          // `setTierFallbackPolicy` already rolled back and reported the real error toast.
+        },
+      );
     },
     async removeProviderCredential(providerId: string) {
       try {
@@ -2746,16 +3074,22 @@ export function createAppStore() {
           voiceProviderLabel(voiceProviderId()),
       ),
     selectVoiceProvider(providerId: string): Promise<void> | void {
-      if (!voice) {
-        voiceProviderId.set(providerId);
-        return;
-      }
+      const prevProvider = voiceProviderId();
+      voiceProviderId.set(providerId);
+      if (!voice) return;
       const pending = syncVoiceConfig(voice.selectProvider(providerId));
       voiceState.set(voice.snapshot());
       if (pending) {
-        return pending.then(() => {
-          if (alive && voice) voiceState.set(voice.snapshot());
-        });
+        return pending
+          .then(() => {
+            if (alive && voice) voiceState.set(voice.snapshot());
+          })
+          .catch((error) => {
+            if (alive) {
+              voiceProviderId.set(prevProvider);
+              fail(error);
+            }
+          });
       }
     },
     cascadedConfig: () => cascadedConfig(),
@@ -2767,15 +3101,35 @@ export function createAppStore() {
     },
     updateCascadedConfig(patch: Partial<CascadedVoiceConfig>): Promise<void> | void {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
+      const prevConfig = cascadedConfig();
+      cascadedConfig.update((prev) => ({
+        ...prev,
+        ...(patch.asrMode !== undefined ? { asrMode: patch.asrMode } : {}),
+        ...(patch.llmOverride !== undefined ? { llmOverride: patch.llmOverride } : {}),
+        ...(patch.ttsSource !== undefined ? { ttsSource: patch.ttsSource } : {}),
+        ...(patch.pausePreset !== undefined ? { pausePreset: patch.pausePreset } : {}),
+        ...(patch.streamingSubtitleEnabled !== undefined
+          ? { streamingSubtitleEnabled: patch.streamingSubtitleEnabled }
+          : {}),
+      }));
       const next = voice.setCascadedConfig(patch) as unknown as
         | VoiceConfigurationSnapshot
         | CascadedVoiceConfigurationSnapshot
         | Promise<VoiceConfigurationSnapshot | CascadedVoiceConfigurationSnapshot>
         | undefined;
       if (next && typeof next === "object" && "then" in next && typeof next.then === "function") {
-        return Promise.resolve(next).then((resolved) => {
-          if (alive) applyCascadedOrVoiceSnapshot(resolved);
-        });
+        return Promise.resolve(next).then(
+          (resolved) => {
+            if (alive) applyCascadedOrVoiceSnapshot(resolved);
+          },
+          (error) => {
+            if (alive) {
+              cascadedConfig.set(prevConfig);
+              fail(error);
+            }
+            throw error;
+          },
+        );
       }
       applyCascadedOrVoiceSnapshot(
         next as VoiceConfigurationSnapshot | CascadedVoiceConfigurationSnapshot | undefined,
@@ -2859,41 +3213,69 @@ export function createAppStore() {
     },
     setWakeEnabled(enabled: boolean) {
       wakePreferenceTouched = true;
-      if (!voice) {
-        voiceState.update((previous) => ({ ...previous, wakeEnabled: enabled }));
-        return;
-      }
+      const prev = voiceState().wakeEnabled;
+      voiceState.update((previous) => ({ ...previous, wakeEnabled: enabled }));
+      if (!voice) return;
       try {
-        voice.setWakeEnabled(enabled, {
+        const res = voice.setWakeEnabled(enabled, {
           autoStandby: canAutoStandby(),
-        });
+        }) as unknown;
+        if (res && typeof res === "object" && "then" in res) {
+          void (res as Promise<unknown>).catch((error) => {
+            if (alive) {
+              voiceState.update((previous) => ({ ...previous, wakeEnabled: prev }));
+              fail(error);
+            }
+          });
+        }
+      } catch (error) {
+        voiceState.update((previous) => ({ ...previous, wakeEnabled: prev }));
+        fail(error);
       }
-      catch (error) { fail(error); }
     },
     setWakeAutoTurnEnabled(enabled: boolean) {
       wakeAutoTurnTouched = true;
+      const prev = voiceState().wakeAutoTurnEnabled;
+      voiceState.update((previous) => ({ ...previous, wakeAutoTurnEnabled: enabled }));
       runtime?.wakeOrientation.setEnabled(enabled);
-      if (!voice) {
-        voiceState.update((previous) => ({ ...previous, wakeAutoTurnEnabled: enabled }));
-        return;
-      }
+      if (!voice) return;
       try {
-        voice.setWakeAutoTurnEnabled(enabled);
+        const res = voice.setWakeAutoTurnEnabled(enabled) as unknown;
+        if (res && typeof res === "object" && "then" in res) {
+          void (res as Promise<unknown>).catch((error) => {
+            if (alive) {
+              voiceState.update((previous) => ({ ...previous, wakeAutoTurnEnabled: prev }));
+              fail(error);
+            }
+          });
+        }
+      } catch (error) {
+        voiceState.update((previous) => ({ ...previous, wakeAutoTurnEnabled: prev }));
+        fail(error);
       }
-      catch (error) { fail(error); }
     },
     setWakeAckMode(mode: "voice" | "chime" | "off") {
       wakeAckModeTouched = true;
-      if (!voice) {
-        voiceState.update((previous) => ({ ...previous, wakeAckMode: mode }));
-        return;
-      }
+      const prev = voiceState().wakeAckMode;
+      voiceState.update((previous) => ({ ...previous, wakeAckMode: mode }));
+      if (!voice) return;
       try {
-        voice.setWakeAckMode(mode);
+        const res = voice.setWakeAckMode(mode) as unknown;
+        if (res && typeof res === "object" && "then" in res) {
+          void (res as Promise<unknown>).catch((error) => {
+            if (alive) {
+              voiceState.update((previous) => ({ ...previous, wakeAckMode: prev }));
+              fail(error);
+            }
+          });
+        }
+      } catch (error) {
+        voiceState.update((previous) => ({ ...previous, wakeAckMode: prev }));
+        fail(error);
       }
-      catch (error) { fail(error); }
     },
     muteVoice(value: boolean) {
+      voiceState.update((previous) => ({ ...previous, muted: value }));
       voice?.mute(value);
     },
     interruptVoice() {
@@ -2918,11 +3300,22 @@ export function createAppStore() {
     },
     configureVoiceId(id: string): Promise<void> | void {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
+      const prevId = voiceId();
+      voiceId.set(id);
       const next = voice.configureVoiceId(id) as unknown as
         | VoiceConfigurationSnapshot
         | Promise<VoiceConfigurationSnapshot>
         | void;
-      return syncVoiceConfig(next ?? voice.configuration());
+      const synced = syncVoiceConfig(next ?? voice.configuration());
+      if (synced) {
+        return synced.catch((error) => {
+          if (alive) {
+            voiceId.set(prevId);
+            fail(error);
+          }
+          throw error;
+        });
+      }
     },
     agentToolInventory: () => ({
       voice: voice?.toolInventory(),
@@ -2930,19 +3323,33 @@ export function createAppStore() {
       background: runtime?.agent.taskToolInventory(false),
     }),
     ready: () => ready(),
+    bootState: () => bootState(),
+    bootError: () => bootError(),
+    retryBootstrap: () => {
+      if (bootState() !== "failed") return;
+      void runBootstrap();
+    },
+    messageTone: () => messageTone(),
+    lastSentPrompt: () => lastSentPrompt(),
+    retryLastPrompt: () => {
+      const prompt = lastSentPrompt().trim();
+      if (!prompt || foregroundBusy()) return;
+      void api.send(prompt);
+    },
     busy: () => busy(),
     foregroundBusy: () => foregroundBusy(),
-    toast: () => translateMessage(toast()),
-    stageToast: () =>
-      toastScope() === "face" || toastScope() === "global"
-        ? translateMessage(toast())
-        : "",
-    managementToast: () =>
-      toastScope() === "management" || toastScope() === "global"
-        ? translateMessage(toast())
-        : "",
+    toast: () => toastCtrl.toastText(),
+    activeToast: () => toastCtrl.activeToast(),
+    activeToastDetail: () => toastCtrl.toastDetail(),
+    faceToastItem: () => toastCtrl.faceToastItem(),
+    managementToastItem: () => toastCtrl.managementToastItem(),
+    stageToast: () => toastCtrl.faceToast(),
+    managementToast: () => toastCtrl.managementToast(),
     clearToast: () => clearToast(true),
     notify,
+    scheduleUndoableAction: <T = void>(opts: UndoableActionOptions<T>) =>
+      toastCtrl.scheduleUndoableAction(opts),
+    flushPendingUndo: () => toastCtrl.flushPendingUndo(),
     wakeGuideDismissed: () => wakeGuideDismissed(),
     dismissWakeGuide() {
       if (wakeGuideTouched && wakeGuideDismissed()) return;
@@ -2982,12 +3389,17 @@ export function createAppStore() {
     xiaomiVideoAuth: () => xiaomiVideoAuth(),
     xiaomiVideoLogin: () => xiaomiVideoLogin(),
     startXiaomiVideoLogin() {
+      const currentSub = homeSubView();
+      if (currentSub !== "video_login") {
+        videoLoginReturnSubView.set(currentSub);
+      }
       videoAccount.start(homeConfiguration().region || "cn");
       homeSubView.set("video_login");
     },
     cancelXiaomiVideoLogin() {
       videoAccount.cancel();
-      homeSubView.set("services");
+      const target = videoLoginReturnSubView();
+      homeSubView.set(target === "video_login" ? "services" : target);
     },
     submitVideoCredentials: (params: { account: string; password?: string; region?: string }) => videoAccount.credentials(params),
     refreshVideoCaptcha: () => videoAccount.refreshCaptcha(),
@@ -3130,6 +3542,41 @@ export function createAppStore() {
         }
       });
     },
+    disableHomeWithUndo() {
+      if (!runtime) return;
+      const prevConfig = homeConfiguration();
+      const prevDashboard = homeDashboard();
+      if (prevConfig.mode === "disabled") return;
+      toastCtrl.scheduleUndoableAction({
+        label: t("homeDisabledUndo"),
+        undoLabel: t("undo"),
+        scope: "management",
+        applyOptimistic: () => {
+          homeConfiguration.set({
+            ...prevConfig,
+            mode: "disabled",
+            enabledSources: {
+              direct_miot: false,
+              external_ha: false,
+              simulation: false,
+            },
+          });
+        },
+        rollback: () => {
+          homeConfiguration.set(prevConfig);
+          homePowerState.replaceDashboard(
+            prevDashboard,
+            homeConnection()?.connectionId ?? null,
+          );
+        },
+        commit: async () => {
+          await api.configureHome({ mode: "disabled" });
+        },
+        onCommitError: (cause) => {
+          if (alive) fail(cause);
+        },
+      });
+    },
     async refreshHomeDashboard() {
       if (!runtime || homeRefreshing()) return;
       homeRefreshing.set(true);
@@ -3140,7 +3587,9 @@ export function createAppStore() {
               homeConnection.set(await runtime!.home.connect());
             }
             homeDevices.set(await runtime!.home.list());
-          } catch {}
+          } catch (error) {
+            if (alive) fail(error);
+          }
           await syncHomeDashboard();
         });
       } finally {
@@ -3150,6 +3599,28 @@ export function createAppStore() {
     async setHomeSourceEnabled(source: HomeSourceId, enabled: boolean) {
       stopHomeCamera();
       if (!runtime) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
+      const prevConfig = homeConfiguration();
+      const prevSources = prevConfig.enabledSources ?? {
+        direct_miot: prevConfig.mode === "direct_miot",
+        external_ha: prevConfig.mode === "external_ha",
+        simulation: prevConfig.mode === "simulation",
+      };
+      const nextSources = {
+        ...prevSources,
+        [source]: enabled,
+      };
+      const fallbackMode = nextSources.direct_miot
+        ? "direct_miot"
+        : nextSources.external_ha
+          ? "external_ha"
+          : nextSources.simulation
+            ? "simulation"
+            : "disabled";
+      homeConfiguration.set({
+        ...prevConfig,
+        enabledSources: nextSources,
+        mode: enabled ? source : fallbackMode,
+      });
       await withHomeLoading(async () => {
         try {
           homeConnection.set(await runtime!.home.setSourceEnabled(source, enabled, action()));
@@ -3158,6 +3629,9 @@ export function createAppStore() {
           } else {
             homeDevices.set({});
           }
+        } catch (error) {
+          if (alive) homeConfiguration.set(prevConfig);
+          throw error;
         } finally {
           await syncHomeDashboard(true);
         }
@@ -3168,22 +3642,32 @@ export function createAppStore() {
       patch: { span?: TileSpan; order?: number },
     ) {
       if (!runtime) return;
+      homePowerState.patchLayout([{ id: applianceId, span: patch.span, order: patch.order }]);
       try {
-        runtime.home.setApplianceLayout(applianceId, patch);
+        await Promise.resolve(runtime.home.setApplianceLayout(applianceId, patch));
         await syncHomeDashboard();
       } catch (error) {
-        if (alive) fail(error);
+        if (alive) {
+          await syncHomeDashboard();
+          fail(error);
+        }
       }
     },
     async reorderHomeAppliances(orders: Array<{ id: string; order: number }>) {
       if (!runtime || orders.length === 0) return;
+      homePowerState.patchLayout(orders.map((item) => ({ id: item.id, order: item.order })));
       try {
-        for (const item of orders) {
-          runtime.home.setApplianceLayout(item.id, { order: item.order });
-        }
+        await Promise.all(
+          orders.map((item) =>
+            Promise.resolve(runtime!.home.setApplianceLayout(item.id, { order: item.order })),
+          ),
+        );
         await syncHomeDashboard();
       } catch (error) {
-        if (alive) fail(error);
+        if (alive) {
+          await syncHomeDashboard();
+          fail(error);
+        }
       }
     },
     async controlHomeAppliance(command: {
@@ -3220,32 +3704,78 @@ export function createAppStore() {
         return null;
       }
     },
-    async controlRoomPower(roomName: string, turnOn: boolean) {
+    async controlRoomPower(roomName: string, turnOn: boolean, skipUndo = false) {
       if (!runtime) return;
       const room = homeDashboard().rooms.find((r) => r.name === roomName);
       if (!room) return;
       const targets = turnOn
-        ? room.roomPowerEntities.turnOnIds
-        : room.roomPowerEntities.turnOffIds;
-      for (const entityId of targets) {
-        const domain = entityId.split(".")[0] || "switch";
-        try {
-          await runtime.home.controlAppliance(
+        ? [...room.roomPowerEntities.turnOnIds]
+        : [...room.roomPowerEntities.turnOffIds];
+      if (targets.length === 0) return;
+      const clearOptimistic = homePowerState.applyOptimisticBatch(targets, turnOn);
+      const executeTargets = async (entityIds: string[], desiredOn: boolean) => {
+        let failedCount = 0;
+        let firstReason = "";
+        for (const entityId of entityIds) {
+          const domain = entityId.split(".")[0] || "switch";
+          try {
+            await runtime!.home.controlAppliance(
+              {
+                entity_id: entityId,
+                domain,
+                service: desiredOn ? "turn_on" : "turn_off",
+                service_data: {},
+              },
+              action(),
+            );
+          } catch (error) {
+            failedCount += 1;
+            if (!firstReason) {
+              firstReason = error instanceof Error ? error.message : String(error);
+            }
+          }
+        }
+        if (alive) {
+          try {
+            homeDevices.set(await runtime!.home.list());
+          } catch {}
+          await syncHomeDashboard(true);
+          if (failedCount > 0) {
+            notify(
+              t("homeRoomPowerPartialFail", {
+                failed: failedCount,
+                total: entityIds.length,
+                reason: firstReason,
+              }),
+              { tone: "error", detail: firstReason },
+            );
+          }
+        }
+        return failedCount;
+      };
+      try {
+        const failed = await executeTargets(targets, turnOn);
+        if (alive && !skipUndo && failed === 0) {
+          notify(
+            t(turnOn ? "homeRoomPowerUndoOn" : "homeRoomPowerUndoOff", {
+              room: roomName,
+              count: targets.length - failed,
+            }),
             {
-              entity_id: entityId,
-              domain,
-              service: turnOn ? "turn_on" : "turn_off",
-              service_data: {},
+              tone: "info",
+              scope: "management",
+              action: {
+                label: t("undo"),
+                onPress: () => {
+                  const revertOptimistic = homePowerState.applyOptimisticBatch(targets, !turnOn);
+                  void executeTargets(targets, !turnOn).finally(revertOptimistic);
+                },
+              },
             },
-            action(),
           );
-        } catch {}
-      }
-      if (alive) {
-        try {
-          homeDevices.set(await runtime.home.list());
-        } catch {}
-        await syncHomeDashboard();
+        }
+      } finally {
+        clearOptimistic();
       }
     },
     bodyConfiguration: () => bodyConfiguration(),
@@ -3308,8 +3838,13 @@ export function createAppStore() {
         }
         return;
       }
+      const prevConfig = bodyConfiguration();
       const modeChanged =
-        next.mode !== undefined && next.mode !== bodyConfiguration().mode;
+        next.mode !== undefined && next.mode !== prevConfig.mode;
+      bodyConfiguration.set({ ...prevConfig, ...next });
+      if (next.autoConnect !== undefined) {
+        bodyStatus.update((prev) => ({ ...prev, autoConnect: next.autoConnect! }));
+      }
       try {
         const snap = await runtime.body.configure(next, action());
         if (alive) {
@@ -3317,7 +3852,11 @@ export function createAppStore() {
           syncBodyStatus(snap, { suppressFeedback: modeChanged });
         }
       } catch (error) {
-        if (alive) notifyBodyError(error);
+        if (alive) {
+          bodyConfiguration.set(prevConfig);
+          bodyStatus.update((prev) => ({ ...prev, autoConnect: prevConfig.autoConnect }));
+          notifyBodyError(error);
+        }
       }
     },
     async scanBodyDevices(durationMs = 8000) {
@@ -3750,15 +4289,29 @@ export function createAppStore() {
         fail(error);
       }
     },
+    taskDetailLoading: () => taskDetailLoading(),
     inspectTask(id: string) {
       if (!runtime) return;
       try {
-        task.set(runtime.agent.history.details(id));
+        const resolved = runtime.agent.history.details(id);
+        if (resolved) {
+          pendingInspectTaskId = undefined;
+          taskDetailLoading.set(false);
+          task.set(resolved);
+        } else {
+          pendingInspectTaskId = id;
+          taskDetailLoading.set(true);
+          task.set(undefined);
+        }
       } catch (error) {
+        pendingInspectTaskId = undefined;
+        taskDetailLoading.set(false);
         fail(error);
       }
     },
     closeTask() {
+      pendingInspectTaskId = undefined;
+      taskDetailLoading.set(false);
       task.set(undefined);
     },
     async copyTaskTrace(taskId: string): Promise<TraceExportUiFeedback> {
@@ -3889,16 +4442,51 @@ export function createAppStore() {
     createWorkItem(input: CreateWorkItemInput) {
       if (!runtime) return undefined;
       try {
-        const created = runtime.workItems.create(input, action());
-        const currentFilter = workItemFilter();
-        if (
-          (currentFilter === "done" && created.state !== "done" && created.state !== "cancelled") ||
-          (currentFilter === "needs_user" && created.state !== "needs_user") ||
-          (currentFilter === "active" && (created.state === "done" || created.state === "cancelled"))
-        ) {
-          workItemFilter.set("all");
+        const toSummary = (item: WorkItem): WorkItemSummary => ({
+          id: item.id,
+          title: item.title,
+          state: item.state,
+          criteriaDone: item.acceptanceCriteria.filter((c) => c.done).length,
+          criteriaTotal: item.acceptanceCriteria.length,
+          acceptanceCriteria: item.acceptanceCriteria,
+          sessions: item.sessions,
+          latestActivitySummary: item.activities[item.activities.length - 1]?.summary,
+          summary: item.summary,
+          nextAction: item.nextAction,
+          blocker: item.blocker,
+          createdAt: item.createdAt,
+          updatedAt: item.updatedAt,
+          completedAt: item.completedAt,
+        });
+        const raw = runtime.workItems.create(input, action()) as unknown;
+        const applyCreated = (created: WorkItem | undefined) => {
+          if (!created || !alive) return;
+          const currentFilter = workItemFilter();
+          if (
+            (currentFilter === "done" && created.state !== "done" && created.state !== "cancelled") ||
+            (currentFilter === "needs_user" && created.state !== "needs_user") ||
+            (currentFilter === "active" && (created.state === "done" || created.state === "cancelled"))
+          ) {
+            workItemFilter.set("all");
+          }
+          const summary = toSummary(created);
+          workItems.update((items) =>
+            items.some((it) => it.id === created.id)
+              ? items.map((it) => (it.id === created.id ? summary : it))
+              : [summary, ...items],
+          );
+          selectedWorkItemId.set(created.id);
+          selectedWorkItem.set(created);
+          refreshWorkItemsState(created.id);
+        };
+        if (raw && typeof raw === "object" && "then" in raw) {
+          void (raw as Promise<WorkItem>).then(applyCreated, (error) => {
+            if (alive) fail(error);
+          });
+          return raw as unknown as WorkItem;
         }
-        refreshWorkItemsState(created.id);
+        const created = raw as WorkItem;
+        applyCreated(created);
         return created;
       } catch (error) {
         fail(error);
@@ -3907,33 +4495,155 @@ export function createAppStore() {
     },
     updateWorkItem(id: string, patch: UpdateWorkItemInput) {
       if (!runtime) return undefined;
+      const prevItems = workItems();
+      const prevSelected = selectedWorkItem();
+      const applySummaryPatch = (item: WorkItemSummary): WorkItemSummary => ({
+        ...item,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.summary !== undefined ? { summary: patch.summary ?? undefined } : {}),
+        ...(patch.state !== undefined ? { state: patch.state } : {}),
+        ...(patch.nextAction !== undefined ? { nextAction: patch.nextAction ?? undefined } : {}),
+        ...(patch.blocker !== undefined ? { blocker: patch.blocker ?? undefined } : {}),
+      });
+      const applyDetailPatch = (item: WorkItem): WorkItem => ({
+        ...item,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.summary !== undefined ? { summary: patch.summary ?? undefined } : {}),
+        ...(patch.state !== undefined ? { state: patch.state } : {}),
+        ...(patch.nextAction !== undefined ? { nextAction: patch.nextAction ?? undefined } : {}),
+        ...(patch.blocker !== undefined ? { blocker: patch.blocker ?? undefined } : {}),
+      });
+      workItems.update((items) => items.map((it) => (it.id === id ? applySummaryPatch(it) : it)));
+      if (prevSelected?.id === id) {
+        selectedWorkItem.set(applyDetailPatch(prevSelected));
+      }
       try {
-        const updated = runtime.workItems.update(id, patch, action());
+        const raw = runtime.workItems.update(id, patch, action()) as unknown;
+        if (raw && typeof raw === "object" && "then" in raw) {
+          void (raw as Promise<WorkItem>).then(
+            (updated) => {
+              if (!alive) return;
+              if (updated && selectedWorkItemId() === id) selectedWorkItem.set(updated);
+              refreshWorkItemsState(id);
+            },
+            (error) => {
+              if (alive) {
+                workItems.set(prevItems);
+                selectedWorkItem.set(prevSelected);
+                fail(error);
+              }
+            },
+          );
+          return raw as unknown as WorkItem;
+        }
         refreshWorkItemsState(id);
-        return updated;
+        return raw as WorkItem;
       } catch (error) {
+        workItems.set(prevItems);
+        selectedWorkItem.set(prevSelected);
         fail(error);
         return undefined;
       }
     },
     toggleWorkItemCriterion(id: string, criterionId: string, done: boolean) {
       if (!runtime) return undefined;
+      const prevItems = workItems();
+      const prevSelected = selectedWorkItem();
+      workItems.update((items) =>
+        items.map((it) => {
+          if (it.id !== id) return it;
+          const nextCriteria = it.acceptanceCriteria.map((c) =>
+            c.id === criterionId ? { ...c, done } : c,
+          );
+          return {
+            ...it,
+            acceptanceCriteria: nextCriteria,
+            criteriaDone: nextCriteria.filter((c) => c.done).length,
+            criteriaTotal: nextCriteria.length,
+          };
+        }),
+      );
+      if (prevSelected?.id === id) {
+        selectedWorkItem.set({
+          ...prevSelected,
+          acceptanceCriteria: prevSelected.acceptanceCriteria.map((c) =>
+            c.id === criterionId ? { ...c, done } : c,
+          ),
+        });
+      }
       try {
-        const updated = runtime.workItems.toggleCriterion(id, criterionId, done, action());
+        const raw = runtime.workItems.toggleCriterion(id, criterionId, done, action()) as unknown;
+        if (raw && typeof raw === "object" && "then" in raw) {
+          void (raw as Promise<WorkItem>).then(
+            () => {
+              if (alive) refreshWorkItemsState(id);
+            },
+            (error) => {
+              if (alive) {
+                workItems.set(prevItems);
+                selectedWorkItem.set(prevSelected);
+                fail(error);
+              }
+            },
+          );
+          return raw as unknown as WorkItem;
+        }
         refreshWorkItemsState(id);
-        return updated;
+        return raw as WorkItem;
       } catch (error) {
+        workItems.set(prevItems);
+        selectedWorkItem.set(prevSelected);
         fail(error);
         return undefined;
       }
     },
     addWorkItemCriterion(id: string, text: string) {
       if (!runtime) return undefined;
+      const trimmed = text.trim();
+      if (!trimmed) return undefined;
+      const prevItems = workItems();
+      const prevSelected = selectedWorkItem();
+      const tempCriterion = { id: `optimistic_${Date.now()}`, text: trimmed, done: false };
+      workItems.update((items) =>
+        items.map((it) => {
+          if (it.id !== id) return it;
+          const nextCriteria = [...it.acceptanceCriteria, tempCriterion];
+          return {
+            ...it,
+            acceptanceCriteria: nextCriteria,
+            criteriaDone: nextCriteria.filter((c) => c.done).length,
+            criteriaTotal: nextCriteria.length,
+          };
+        }),
+      );
+      if (prevSelected?.id === id) {
+        selectedWorkItem.set({
+          ...prevSelected,
+          acceptanceCriteria: [...prevSelected.acceptanceCriteria, tempCriterion],
+        });
+      }
       try {
-        const updated = runtime.workItems.addCriterion(id, text, action());
+        const raw = runtime.workItems.addCriterion(id, trimmed, action()) as unknown;
+        if (raw && typeof raw === "object" && "then" in raw) {
+          void (raw as Promise<WorkItem>).then(
+            () => {
+              if (alive) refreshWorkItemsState(id);
+            },
+            (error) => {
+              if (alive) {
+                workItems.set(prevItems);
+                selectedWorkItem.set(prevSelected);
+                fail(error);
+              }
+            },
+          );
+          return raw as unknown as WorkItem;
+        }
         refreshWorkItemsState(id);
-        return updated;
+        return raw as WorkItem;
       } catch (error) {
+        workItems.set(prevItems);
+        selectedWorkItem.set(prevSelected);
         fail(error);
         return undefined;
       }
@@ -3960,6 +4670,41 @@ export function createAppStore() {
         return false;
       }
     },
+    deleteWorkItemWithUndo(id: string) {
+      if (!runtime) return;
+      const prevItems = workItems();
+      const target = prevItems.find((item) => item.id === id);
+      if (!target) return;
+      const prevSelectedId = selectedWorkItemId();
+      const prevSelected = selectedWorkItem();
+      toastCtrl.scheduleUndoableAction({
+        label: t("workItemDeletedUndo", { title: target.title }),
+        undoLabel: t("undo"),
+        scope: "management",
+        applyOptimistic: () => {
+          const remaining = prevItems.filter((item) => item.id !== id);
+          workItems.set(remaining);
+          if (selectedWorkItemId() === id) {
+            const next = windowSize().width >= 600 ? remaining[0] : undefined;
+            selectedWorkItemId.set(next?.id);
+            selectedWorkItem.set(next ? runtime?.workItems.get(next.id) : undefined);
+          }
+        },
+        rollback: () => {
+          workItems.set(prevItems);
+          selectedWorkItemId.set(prevSelectedId);
+          selectedWorkItem.set(prevSelected);
+        },
+        commit: async () => {
+          if (!runtime) return;
+          await Promise.resolve(runtime.workItems.delete(id, action()));
+          if (alive) refreshWorkItemsState();
+        },
+        onCommitError: (cause) => {
+          if (alive) fail(cause);
+        },
+      });
+    },
     async refreshWorkItemCloudStatus(id: string) {
       if (!runtime || workItemBusy()) return undefined;
       workItemBusy.set(true);
@@ -3977,12 +4722,14 @@ export function createAppStore() {
     openLinkedSession(ref: WorkItemSessionRef) {
       if (!runtime) return;
       if (ref.kind === "agent_run") {
+        pushReturnTarget();
         tasksSubView.set("sessions");
         api.openSpace("tasks");
         api.inspectTask(ref.id);
         return;
       }
       if (ref.kind === "schedule_rule") {
+        pushReturnTarget();
         selectedScheduleRuleId.set(ref.id);
         scheduleSubView.set("rules");
         api.openSpace("schedules");
@@ -4076,36 +4823,111 @@ export function createAppStore() {
         fail(error);
       }
     },
+    scheduleLoading: () => scheduleLoading(),
     async refreshSchedules() {
       if (!runtime) return;
       markSpaceRefreshed("schedules");
+      scheduleLoading.set(true);
       try {
         const snap = await runtime.schedule.snapshot();
         applyScheduleData(snap, snap.permissionStatus);
       } catch (error) {
         if (alive) fail(error);
+      } finally {
+        if (alive) scheduleLoading.set(false);
       }
     },
     createScheduleRule(input: CreateScheduleRuleInput) {
       if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
-      const created = runtime.schedule.createRule(input, action());
-      selectedScheduleRuleId.set(created.rule.id);
+      const raw = runtime.schedule.createRule(input, action()) as unknown;
+      if (raw && typeof raw === "object" && "then" in raw) {
+        void (raw as Promise<{ rule?: ScheduleRule }>).then(
+          (created) => {
+            if (!alive) return;
+            if (created?.rule?.id) selectedScheduleRuleId.set(created.rule.id);
+            void api.refreshSchedules();
+          },
+          (error) => {
+            if (alive) fail(error);
+          },
+        );
+        return raw as unknown as ReturnType<NativeRuntime["schedule"]["createRule"]>;
+      }
+      const created = raw as ReturnType<NativeRuntime["schedule"]["createRule"]>;
+      if (created?.rule?.id) selectedScheduleRuleId.set(created.rule.id);
       syncScheduleSync();
       return created;
     },
     updateScheduleRule(id: string, patch: UpdateScheduleRuleInput) {
       if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
-      const updated = runtime.schedule.updateRule(id, patch, action());
-      selectedScheduleRuleId.set(updated.id);
+      const prevRules = scheduleRules();
+      scheduleRules.update((rules) =>
+        rules.map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                ...(patch.title !== undefined ? { title: patch.title } : {}),
+                ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
+                ...(patch.trigger !== undefined ? { trigger: patch.trigger } : {}),
+                ...(patch.executionPolicy !== undefined ? { executionPolicy: patch.executionPolicy } : {}),
+                ...(patch.stopOnMatch !== undefined ? { stopOnMatch: patch.stopOnMatch } : {}),
+                ...(patch.dedupeKey !== undefined ? { dedupeKey: patch.dedupeKey ?? undefined } : {}),
+                ...(patch.precheck !== undefined ? { precheck: patch.precheck ?? undefined } : {}),
+              }
+            : r,
+        ),
+      );
+      const raw = runtime.schedule.updateRule(id, patch, action()) as unknown;
+      if (raw && typeof raw === "object" && "then" in raw) {
+        void (raw as Promise<ScheduleRule>).then(
+          (updated) => {
+            if (!alive) return;
+            if (updated?.id) selectedScheduleRuleId.set(updated.id);
+            void api.refreshSchedules();
+          },
+          (error) => {
+            if (alive) {
+              scheduleRules.set(prevRules);
+              fail(error);
+            }
+          },
+        );
+        return raw as unknown as ReturnType<NativeRuntime["schedule"]["updateRule"]>;
+      }
+      const updated = raw as ReturnType<NativeRuntime["schedule"]["updateRule"]>;
+      if (updated?.id) selectedScheduleRuleId.set(updated.id);
       syncScheduleSync();
       return updated;
     },
     setScheduleRuleEnabled(id: string, enabled: boolean) {
       if (!runtime) return;
+      const prevRules = scheduleRules();
+      scheduleRules.update((rules) =>
+        rules.map((r) =>
+          r.id === id
+            ? { ...r, enabled, state: enabled ? "active" : "paused" }
+            : r,
+        ),
+      );
       try {
-        runtime.schedule.setRuleEnabled(id, enabled, action());
+        const raw = runtime.schedule.setRuleEnabled(id, enabled, action()) as unknown;
+        if (raw && typeof raw === "object" && "then" in raw) {
+          void (raw as Promise<unknown>).then(
+            () => {
+              if (alive) syncScheduleSync();
+            },
+            (error) => {
+              if (alive) {
+                scheduleRules.set(prevRules);
+                fail(error);
+              }
+            },
+          );
+          return;
+        }
         syncScheduleSync();
       } catch (error) {
+        scheduleRules.set(prevRules);
         fail(error);
       }
     },
@@ -4127,6 +4949,37 @@ export function createAppStore() {
       } catch (error) {
         if (alive) fail(error);
       }
+    },
+    deleteScheduleRuleWithUndo(id: string) {
+      if (!runtime) return;
+      const prevRules = scheduleRules();
+      const target = prevRules.find((rule) => rule.id === id);
+      if (!target) return;
+      const prevSelected = selectedScheduleRuleId();
+      toastCtrl.scheduleUndoableAction({
+        label: t("scheduleRuleDeletedUndo", { title: target.title }),
+        undoLabel: t("undo"),
+        scope: "management",
+        applyOptimistic: () => {
+          const remaining = prevRules.filter((rule) => rule.id !== id);
+          scheduleRules.set(remaining);
+          if (selectedScheduleRuleId() === id) {
+            selectedScheduleRuleId.set(remaining[0]?.id ?? null);
+          }
+        },
+        rollback: () => {
+          scheduleRules.set(prevRules);
+          selectedScheduleRuleId.set(prevSelected);
+        },
+        commit: async () => {
+          if (!runtime) return;
+          await runtime.schedule.deleteRule(id, action());
+          if (alive) syncScheduleSync();
+        },
+        onCommitError: (cause) => {
+          if (alive) fail(cause);
+        },
+      });
     },
     async runScheduleRuleNow(id: string) {
       if (!runtime || scheduleRunningRuleId() === id) return;
@@ -4167,33 +5020,111 @@ export function createAppStore() {
     },
     setAutoFollowUpEnabled(enabled: boolean) {
       if (!runtime) return;
+      const prev = scheduleSettings();
+      scheduleSettings.set({ ...prev, autoFollowUpEnabled: enabled });
       try {
-        runtime.schedule.updateSettings({ autoFollowUpEnabled: enabled }, action());
+        const raw = runtime.schedule.updateSettings({ autoFollowUpEnabled: enabled }, action()) as unknown;
+        if (raw && typeof raw === "object" && "then" in raw) {
+          void (raw as Promise<unknown>).then(
+            () => {
+              if (alive) syncScheduleSync();
+            },
+            (error) => {
+              if (alive) {
+                scheduleSettings.set(prev);
+                fail(error);
+              }
+            },
+          );
+          return;
+        }
         syncScheduleSync();
       } catch (error) {
+        scheduleSettings.set(prev);
         fail(error);
       }
     },
     setQuietHoursEnabled(enabled: boolean) {
       if (!runtime) return;
+      const prev = scheduleSettings();
+      scheduleSettings.set({ ...prev, quietHoursEnabled: enabled });
       try {
-        runtime.schedule.setQuietHoursEnabled(enabled, action());
+        const raw = runtime.schedule.setQuietHoursEnabled(enabled, action()) as unknown;
+        if (raw && typeof raw === "object" && "then" in raw) {
+          void (raw as Promise<unknown>).then(
+            () => {
+              if (alive) syncScheduleSync();
+            },
+            (error) => {
+              if (alive) {
+                scheduleSettings.set(prev);
+                fail(error);
+              }
+            },
+          );
+          return;
+        }
         syncScheduleSync();
       } catch (error) {
+        scheduleSettings.set(prev);
         fail(error);
       }
     },
     addQuietHoursWindow(input: Omit<QuietHoursWindow, "id"> & { id?: string }) {
       if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
-      const next = runtime.schedule.addQuietHoursWindow(input, action());
+      const prev = scheduleSettings();
+      const tempWin: QuietHoursWindow = {
+        ...input,
+        id: input.id ?? `optimistic_q_${Date.now()}`,
+      };
+      scheduleSettings.set({
+        ...prev,
+        quietHours: [...prev.quietHours, tempWin],
+      });
+      const raw = runtime.schedule.addQuietHoursWindow(input, action()) as unknown;
+      if (raw && typeof raw === "object" && "then" in raw) {
+        void (raw as Promise<unknown>).then(
+          () => {
+            if (alive) void api.refreshSchedules();
+          },
+          (error) => {
+            if (alive) {
+              scheduleSettings.set(prev);
+              fail(error);
+            }
+          },
+        );
+        return raw as unknown as ReturnType<NativeRuntime["schedule"]["addQuietHoursWindow"]>;
+      }
       syncScheduleSync();
-      return next;
+      return raw as ReturnType<NativeRuntime["schedule"]["addQuietHoursWindow"]>;
     },
     updateQuietHoursWindow(id: string, patch: Partial<Omit<QuietHoursWindow, "id">>) {
       if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
-      const next = runtime.schedule.updateQuietHoursWindow(id, patch, action());
+      const prev = scheduleSettings();
+      scheduleSettings.set({
+        ...prev,
+        quietHours: prev.quietHours.map((w) =>
+          w.id === id ? { ...w, ...patch } : w,
+        ),
+      });
+      const raw = runtime.schedule.updateQuietHoursWindow(id, patch, action()) as unknown;
+      if (raw && typeof raw === "object" && "then" in raw) {
+        void (raw as Promise<unknown>).then(
+          () => {
+            if (alive) void api.refreshSchedules();
+          },
+          (error) => {
+            if (alive) {
+              scheduleSettings.set(prev);
+              fail(error);
+            }
+          },
+        );
+        return raw as unknown as ReturnType<NativeRuntime["schedule"]["updateQuietHoursWindow"]>;
+      }
       syncScheduleSync();
-      return next;
+      return raw as ReturnType<NativeRuntime["schedule"]["updateQuietHoursWindow"]>;
     },
     removeQuietHoursWindow(id: string) {
       if (!runtime) return;
@@ -4204,8 +5135,41 @@ export function createAppStore() {
         fail(error);
       }
     },
+    removeQuietHoursWindowWithUndo(id: string) {
+      if (!runtime) return;
+      const prev = scheduleSettings();
+      const target = prev.quietHours.find((w) => w.id === id);
+      if (!target) return;
+      const fmtMin = (m: number) =>
+        `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+      toastCtrl.scheduleUndoableAction({
+        label: t("scheduleQuietDeletedUndo", {
+          label: target.label || `${fmtMin(target.startMinute)}–${fmtMin(target.endMinute)}`,
+        }),
+        undoLabel: t("undo"),
+        scope: "management",
+        applyOptimistic: () => {
+          scheduleSettings.set({
+            ...prev,
+            quietHours: prev.quietHours.filter((w) => w.id !== id),
+          });
+        },
+        rollback: () => {
+          scheduleSettings.set(prev);
+        },
+        commit: async () => {
+          if (!runtime) return;
+          await Promise.resolve(runtime.schedule.removeQuietHoursWindow(id, action()));
+          if (alive) void api.refreshSchedules();
+        },
+        onCommitError: (cause) => {
+          if (alive) fail(cause);
+        },
+      });
+    },
     inspectScheduleTask(taskId: string) {
       if (!runtime || !taskId) return;
+      pushReturnTarget();
       tasksSubView.set("sessions");
       api.openSpace("tasks");
       api.inspectTask(taskId);
@@ -4228,6 +5192,8 @@ export function createAppStore() {
       if (textTaskRunning() || !runtime || !prompt.trim()) return false;
       api.dismissWakeGuide();
       textTaskRunning.set(true);
+      lastSentPrompt.set(prompt.trim());
+      messageTone.set("reply");
       message.set("");
       status.set("@looi:runtimeAgentIsThinking");
       let activeSendTaskId: string | undefined;

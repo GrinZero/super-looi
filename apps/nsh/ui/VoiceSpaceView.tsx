@@ -45,15 +45,15 @@ export function VoiceSpaceView(props: {
         <Scroll
           testID="voice-configuration"
           class="flex-1 min-h-0"
-          contentClass="px-5 py-3.5"
+          contentClass="px-4 py-2.5"
           contentStyle={{
-            paddingRight: rightPadding() + 20,
-            paddingBottom: Math.max(14, insets().bottom),
+            paddingRight: rightPadding() + 16,
+            paddingBottom: 14,
           }}
         >
-          <View class="gap-3 bg-card">
+          <View class="gap-2 bg-card">
             {/* Section 1: Voice Services */}
-            <View class="gap-2">
+            <View class="gap-1.5">
               <View class="flex-row items-center justify-between gap-2">
                 <Text role="header" class="text-foreground text-sm font-bold">
                   {t("voiceServiceSection")}
@@ -124,50 +124,48 @@ export function VoiceSpaceView(props: {
                 checked={state().wakeEnabled}
                 onChange={(checked) => props.store.setWakeEnabled(checked)}
               />
-              <View class="gap-1.5">
-                <Text class="text-foreground text-xs font-semibold">
-                  {t("voiceWakeAckLabel")}
-                </Text>
-                <ModelOptionGroup
-                  value={state().wakeAckMode ?? "voice"}
-                  items={[
-                    {
-                      value: "voice",
-                      testID: "wake-ack-mode-voice",
-                      label: t("voiceWakeAckVoice"),
-                    },
-                    {
-                      value: "chime",
-                      testID: "wake-ack-mode-chime",
-                      label: t("voiceWakeAckChime"),
-                    },
-                    {
-                      value: "off",
-                      testID: "wake-ack-mode-off",
-                      label: t("voiceWakeAckOff"),
-                    },
-                  ]}
-                  onChange={(value) => {
-                    if (value === "voice" || value === "chime" || value === "off") {
-                      props.store.setWakeAckMode(value);
-                    }
-                  }}
-                />
-                <Text class="text-muted-foreground text-xs">
-                  {t("voiceWakeAckHint")}
-                </Text>
-              </View>
-              <SwitchRow
-                variant="flat"
-                showDivider={false}
-                testID="wake-auto-turn-toggle"
-                label={t("voiceWakeAutoTurn")}
-                checked={state().wakeAutoTurnEnabled !== false}
-                onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
-              />
-              <Text class="text-muted-foreground text-xs">
-                {t("voiceWakeAutoTurnHint")}
-              </Text>
+              <If when={state().wakeEnabled}>
+                <View class="gap-2 pt-1">
+                  <View class="gap-1.5">
+                    <Text class="text-muted-foreground text-xs font-medium">
+                      {t("voiceWakeAckLabel")}
+                    </Text>
+                    <ModelOptionGroup
+                      value={state().wakeAckMode ?? "voice"}
+                      items={[
+                        {
+                          value: "voice",
+                          testID: "wake-ack-mode-voice",
+                          label: t("voiceWakeAckVoice"),
+                        },
+                        {
+                          value: "chime",
+                          testID: "wake-ack-mode-chime",
+                          label: t("voiceWakeAckChime"),
+                        },
+                        {
+                          value: "off",
+                          testID: "wake-ack-mode-off",
+                          label: t("voiceWakeAckOff"),
+                        },
+                      ]}
+                      onChange={(value) => {
+                        if (value === "voice" || value === "chime" || value === "off") {
+                          props.store.setWakeAckMode(value);
+                        }
+                      }}
+                    />
+                  </View>
+                  <SwitchRow
+                    variant="flat"
+                    showDivider={false}
+                    testID="wake-auto-turn-toggle"
+                    label={t("voiceWakeAutoTurn")}
+                    checked={state().wakeAutoTurnEnabled !== false}
+                    onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
+                  />
+                </View>
+              </If>
             </View>
           </View>
         </Scroll>

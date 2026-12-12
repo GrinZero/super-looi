@@ -1,8 +1,7 @@
 diff --git a/crates/nsh-cli/src/rust_app.rs b/crates/nsh-cli/src/rust_app.rs
-index aa6adf3..0136913 100644
 --- a/crates/nsh-cli/src/rust_app.rs
 +++ b/crates/nsh-cli/src/rust_app.rs
-@@ -742,7 +742,11 @@ impl Nsh {
+@@ -1010,7 +1010,11 @@
      /// resolution alone, for tests that use fixture checkouts). Mixed
      /// sources stop the command before a build fails on two `nsh-core`s.
      fn of(crates: &[AppCrate]) -> anyhow::Result<Nsh> {
@@ -16,10 +15,9 @@ index aa6adf3..0136913 100644
  
      /// [`Nsh::of`] with the revision this `nsh` was built from, for tests.
 diff --git a/crates/nsh-engine/src/lib.rs b/crates/nsh-engine/src/lib.rs
-index 33f804e..3b19072 100644
 --- a/crates/nsh-engine/src/lib.rs
 +++ b/crates/nsh-engine/src/lib.rs
-@@ -2613,7 +2613,8 @@ impl<M: TextEngine + 'static> Driver<M> {
+@@ -2953,7 +2953,8 @@
              transport: None,
          });
          core.set_storage(app_storage(&config));
@@ -29,26 +27,26 @@ index 33f804e..3b19072 100644
          // What a Rust app's `prompt_for_update` checks with; a JS app's VM
          // gets its own below.
          core.set_updater(match &config.app {
-@@ -2734,6 +2735,8 @@ impl<M: TextEngine + 'static> Driver<M> {
+@@ -3092,6 +3093,8 @@
          }
          let js_tokens = core.tokens().clone();
          let state = State {
 +            #[cfg(all(feature = "js-core", not(target_arch = "wasm32")))]
 +            package_data,
              core,
+             late_fonts,
              published_content_height: None,
-             js_tokens,
-@@ -3372,6 +3375,8 @@ struct ScrollEvent {
+@@ -3870,6 +3873,8 @@
  }
  
  struct State<M: TextEngine> {
 +    #[cfg(all(feature = "js-core", not(target_arch = "wasm32")))]
 +    package_data: Option<std::path::PathBuf>,
      core: Core<M>,
-     published_content_height: Option<Points>,
-     /// The design tokens JS has (`token()`): the core's when they were
-@@ -3466,6 +3471,44 @@ enum Requester {
-     Task(u32),
+     /// Fonts registered for the app that waited for the WOFF decoder and
+     /// then failed, to report ([`State::report_late_fonts`]).
+@@ -3980,6 +3985,44 @@
+     read: Result<Vec<u8>, String>,
  }
  
 +#[cfg(all(feature = "js-core", not(target_arch = "wasm32")))]
@@ -92,7 +90,7 @@ index 33f804e..3b19072 100644
  /// Requests between the app (JS and Rust components' tasks) and the
  /// platform's network stack.
  struct Net {
-@@ -4020,6 +4063,17 @@ impl<M: TextEngine> State<M> {
+@@ -4596,6 +4639,20 @@
          let mut ids = Vec::new();
          script.take_chunk_requests(&mut ids);
          for id in ids {
@@ -100,13 +98,16 @@ index 33f804e..3b19072 100644
 +            if id.starts_with("looi-plugin-") {
 +                let directory = self.package_data.clone();
 +                let tx = self.net.tx.clone();
-+                self.net.runtime.spawn_blocking(move || {
++                let notify = self.net.notify.clone();
++                let runtime = self.net.runtime.get_or_insert_with(shared_runtime);
++                drop(runtime.spawn_blocking(move || {
 +                    let chunk = signed_plugin_chunk(directory.as_deref(), &id)
 +                        .map_err(|error| (id, error));
-+                    let _ = tx.send(Message::Chunk(chunk));
-+                });
++                    let _ = tx.send(Message::Chunk(Box::new(chunk)));
++                    notify.wake();
++                }));
 +                continue;
 +            }
              if !sink.load_chunk(&id) {
                  let message = "this host does not load chunks (the app was built split)".to_owned();
-                 let _ = self.net.tx.send(Message::Chunk(Err((id, message))));
+                 let _ = self

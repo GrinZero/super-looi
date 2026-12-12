@@ -1,5 +1,5 @@
 import { Clipboard, effect, signal, Text, View } from "nsh";
-import { ActionButton, Panel } from "./Controls";
+import { ActionButton, DeckDisclosure, Panel } from "./Controls";
 import { QrCodeCanvas } from "./QrCodeCanvas";
 import type { PendingPluginPermission } from "../runtime/plugins/permission-prompts";
 
@@ -43,7 +43,9 @@ export function PluginPermissionPanel(props: {
           <View class="flex-1 min-w-0 gap-2">
             <Text class="text-foreground text-sm">{props.request?.description[props.locale]}</Text>
             <If when={Boolean(props.request?.scopes.length)}>
-              <Text class="text-muted-foreground text-xs font-mono">{props.request?.scopes.join(" · ")}</Text>
+              <DeckDisclosure title={english() ? "Requested scopes" : "所需权限"} summary={String(props.request?.scopes.length ?? 0)}>
+                <Text class="text-muted-foreground text-xs font-mono">{props.request?.scopes.join(" · ")}</Text>
+              </DeckDisclosure>
             </If>
             <ActionButton compact kind="primary" testID="plugin-permission-copy"
               label={copied() ? (english() ? "Copied" : "已复制") : admin()

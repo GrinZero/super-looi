@@ -1,4 +1,5 @@
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import type {
   AgentModelTier,
   ModelRoutingSource,
@@ -7,6 +8,7 @@ import type {
   TierUsageSubtotal,
 } from "../generated/looi-runtime.js";
 import { formatNumber, t } from "../i18n";
+import { UiIcon } from "./primitives/Icon";
 
 const TIER_ORDER: readonly AgentModelTier[] = ["main", "subagent", "small"];
 
@@ -70,6 +72,7 @@ function formatTierTokenText(row: TierUsageSubtotal): string {
  * and reported token usage on Task details without fabricating zero counts.
  */
 export function TaskModelUsageCard(props: { usage?: TaskModelUsageSummary }) {
+  const callsExpanded = signal(false);
   const usage = () => props.usage;
   const activeTiers = (): TierUsageSubtotal[] => {
     const u = usage();
@@ -141,26 +144,51 @@ export function TaskModelUsageCard(props: { usage?: TaskModelUsageSummary }) {
         </View>
 
         <If when={recentCalls().length > 1}>
-          <View class="gap-1 pt-0.5">
-            <Each of={recentCalls()} key={(call) => call.id}>
-              {(call) => (
-                <View class="flex-row items-center justify-between gap-2 px-1">
-                  <Text
-                    class="text-muted-foreground text-xs font-mono flex-1 min-w-0"
-                    style={{ numberOfLines: 1 }}
-                  >
-                    {`[${tierBadgeLabel(call().tier)}] ${call().providerId}/${call().modelId}${call().label ? ` · ${call().label}` : ""}`}
-                  </Text>
-                  <Text
-                    class="text-muted-foreground text-xs shrink-0"
-                    style={{ fontVariant: ["tabular-nums"] }}
-                  >
-                    {`${routingSourceLabel(call().routingSource)} · ${call().usageReported && call().usage?.totalTokens !== undefined ? formatNumber(call().usage!.totalTokens!) : t("taskUsageNotReported")}`}
-                  </Text>
-                </View>
-              )}
-            </Each>
-          </View>
+          <Button
+            testID="task-usage-calls-toggle"
+            hitSlop={{ top: 4, bottom: 4 }}
+            accessibilityLabel={
+              callsExpanded()
+                ? t("taskCallsHideDetail")
+                : t("taskCallsShowDetail", { count: recentCalls().length })
+            }
+            onPress={() => callsExpanded.update((open) => !open)}
+            class="min-h-9 self-start px-2 rounded-lg flex-row items-center gap-1 hover:bg-muted active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <UiIcon
+              name={callsExpanded() ? "chevronUp" : "chevronDown"}
+              size={13}
+              tone="muted"
+              strokeWidth={1.8}
+            />
+            <Text class="text-muted-foreground text-xs font-medium">
+              {callsExpanded()
+                ? t("taskCallsHideDetail")
+                : t("taskCallsShowDetail", { count: recentCalls().length })}
+            </Text>
+          </Button>
+          <If when={callsExpanded()}>
+            <View class="gap-1 pt-0.5">
+              <Each of={recentCalls()} key={(call) => call.id}>
+                {(call) => (
+                  <View class="flex-row items-center justify-between gap-2 px-1">
+                    <Text
+                      class="text-muted-foreground text-xs font-mono flex-1 min-w-0"
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {`[${tierBadgeLabel(call().tier)}] ${call().providerId}/${call().modelId}${call().label ? ` · ${call().label}` : ""}`}
+                    </Text>
+                    <Text
+                      class="text-muted-foreground text-xs shrink-0"
+                      style={{ fontVariant: ["tabular-nums"] }}
+                    >
+                      {`${routingSourceLabel(call().routingSource)} · ${call().usageReported && call().usage?.totalTokens !== undefined ? formatNumber(call().usage!.totalTokens!) : t("taskUsageNotReported")}`}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
         </If>
       </View>
     </If>

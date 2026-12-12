@@ -1,6 +1,6 @@
 {
-  "nshVersion": "0.8.1",
-  "nshCommit": "98b97b1cca7ee1a316e22747458d11c112b44c47",
+  "nshVersion": "0.9.0",
+  "nshCommit": "24aaed6cad66d4456cbaae5145694dd9c1aafae0",
   "quickjsVersion": "0.14.2",
   "piVersion": "1.8.0",
   "target": "pi-coding-agent createAgentSession root entry (transparent aliases only)",

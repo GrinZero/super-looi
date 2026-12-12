@@ -1,6 +1,6 @@
 import { Scroll, signal, Text, View, windowSize } from "nsh";
 import { t } from "../../../i18n";
-import { ActionButton, SwitchRow, TextField } from "../../../ui/Controls";
+import { ActionButton, DeckDisclosure, SwitchRow, TextField } from "../../../ui/Controls";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import type { OrcaBridgePluginCommand, OrcaBridgePluginState } from "../contracts";
@@ -141,29 +141,30 @@ export function OrcaBridgeSettingsView(props: {
           </View>
 
           <If when={Boolean(state()?.paired)}>
-            <View class="gap-2">
-              <TextField
-                testID="orca-bridge-target-address"
-                compact
-                mono
-                label={t("orcaBridgeTargetAddressLabel")}
-                value={targetAddressValue()}
-                onChange={(val) => {
-                  targetAddressDraft.set(val);
-                  if (localError()) localError.set("");
-                }}
-                placeholder={t("orcaBridgeTargetAddressPlaceholder")}
-              />
-              <View class="flex-row items-center gap-2">
-                <ActionButton
-                  testID="orca-bridge-update-target-btn"
+            <DeckDisclosure title={t("orcaBridgeTargetAddressLabel")} summary={currentTargetAddress() || undefined}>
+              <View class="gap-2">
+                <TextField
+                  testID="orca-bridge-target-address"
                   compact
-                  label={t("orcaBridgeTargetAddressUpdateButton")}
-                  disabled={busy() || !enabled() || !targetAddressValue().trim()}
-                  onPress={handleUpdateTarget}
+                  mono
+                  value={targetAddressValue()}
+                  onChange={(val) => {
+                    targetAddressDraft.set(val);
+                    if (localError()) localError.set("");
+                  }}
+                  placeholder={t("orcaBridgeTargetAddressPlaceholder")}
                 />
+                <View class="flex-row items-center gap-2">
+                  <ActionButton
+                    testID="orca-bridge-update-target-btn"
+                    compact
+                    label={t("orcaBridgeTargetAddressUpdateButton")}
+                    disabled={busy() || !enabled() || !targetAddressValue().trim()}
+                    onPress={handleUpdateTarget}
+                  />
+                </View>
               </View>
-            </View>
+            </DeckDisclosure>
           </If>
 
           <TextField
@@ -230,6 +231,8 @@ export function OrcaBridgeSettingsView(props: {
           </Text>
 
           <SwitchRow
+            variant="flat"
+            showDivider={false}
             testID="orca-bridge-trust-l2-switch"
             label={t("orcaBridgeTrustL2Switch")}
             checked={Boolean(state()?.trustPairedMacL2)}
@@ -238,40 +241,43 @@ export function OrcaBridgeSettingsView(props: {
               void props.ctx.sendCommand({ type: "set_trust_l2", trust: checked });
             }}
           />
-          <Text class="text-muted-foreground text-xs">{t("orcaBridgeTrustL2Desc")}</Text>
 
-          <View class="rounded-xl bg-muted p-3 gap-1">
-            <Text class="text-foreground text-xs font-semibold">{t("orcaBridgeContextTitle")}</Text>
+          <View class="rounded-xl bg-background p-3 gap-1">
+            <Text class="text-muted-foreground text-xs font-semibold">{t("orcaBridgeContextTitle")}</Text>
             <If
               when={Boolean(snap()?.focusedWorkspace)}
               else={<Text class="text-muted-foreground text-xs">{t("orcaBridgeContextEmpty")}</Text>}
             >
               <Text class="text-foreground text-xs font-mono">
-                {`${snap()!.focusedWorkspace!.displayName} (${snap()!.focusedWorkspace!.branch}) · terminals=${snap()!.focusedWorkspace!.terminals.length} · agents=${snap()!.agents.length}`}
+                {`${snap()!.focusedWorkspace!.displayName} (${snap()!.focusedWorkspace!.branch}) · ${snap()!.focusedWorkspace!.terminals.length} / ${snap()!.agents.length}`}
               </Text>
             </If>
           </View>
 
-          <Text class="text-foreground text-xs font-semibold">{t("orcaBridgeAuditTitle")}</Text>
-          <If
-            when={(state()?.auditLogs ?? []).length > 0}
-            else={<Text class="text-muted-foreground text-xs">{t("orcaBridgeAuditEmpty")}</Text>}
+          <DeckDisclosure
+            title={t("orcaBridgeAuditTitle")}
+            summary={String((state()?.auditLogs ?? []).length)}
           >
-            <View class="gap-1.5">
-              <Each of={(state()?.auditLogs ?? []).slice(0, 10)} key={(item) => item.id}>
-                {(entry) => (
-                  <View class="rounded-lg border border-border px-2.5 py-1.5 gap-0.5">
-                    <Text class="text-foreground text-xs font-mono">
-                      {`${entry().direction === "mobile_to_mac" ? "M→D" : "D→M"} · ${entry().method} · ${entry().ok ? "OK" : entry().code ?? "ERR"}`}
-                    </Text>
-                    <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
-                      {entry().summary}
-                    </Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </If>
+            <If
+              when={(state()?.auditLogs ?? []).length > 0}
+              else={<Text class="text-muted-foreground text-xs">{t("orcaBridgeAuditEmpty")}</Text>}
+            >
+              <View class="gap-1.5">
+                <Each of={(state()?.auditLogs ?? []).slice(0, 10)} key={(item) => item.id}>
+                  {(entry) => (
+                    <View class="rounded-lg border border-border bg-card px-2.5 py-1.5 gap-0.5">
+                      <Text class="text-foreground text-xs font-mono">
+                        {`${entry().direction === "mobile_to_mac" ? "M→D" : "D→M"} · ${entry().method} · ${entry().ok ? "OK" : entry().code ?? "ERR"}`}
+                      </Text>
+                      <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
+                        {entry().summary}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </If>
+          </DeckDisclosure>
         </Scroll>
       </View>
     </View>

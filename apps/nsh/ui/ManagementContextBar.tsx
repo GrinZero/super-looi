@@ -155,13 +155,13 @@ export function ManagementContextBar(props: {
                 kind="quiet"
                 testID="home-disable"
                 label={t("disableHome95")}
-                onPress={() => void props.store.configureHome({ mode: "disabled" })}
+                onPress={() => props.store.disableHomeWithUndo()}
               />
             </If>
             <If
               when={
                 props.store.homeSubView() === "devices" &&
-                props.store.homeDashboard().totalAppliances > 0
+                props.store.homeConfiguration().mode !== "disabled"
               }
             >
               <IconButton
@@ -180,21 +180,23 @@ export function ManagementContextBar(props: {
         <View class="flex-1 min-w-0 h-11 flex-row items-center justify-between gap-2">
           <ModelSegmentedTabs
             accessibilityLabel={t("body")}
-            value={props.store.bodyStatus().mode === "simulation" ? "simulation" : "real_ble"}
+            value={props.store.bodyConfiguration().mode === "simulation" ? "simulation" : "real_ble"}
             items={bodyTabsItems()}
             onChange={(mode) => void props.store.configureBody({ mode })}
           />
-          <IconButton
-            testID="body-scan-btn"
-            icon="scan"
-            label={
-              props.store.bodyStatus().scanning
-                ? t("scanningNearbyDocks")
-                : t("scanNearbyDocks")
-            }
-            busy={props.store.bodyStatus().scanning}
-            onPress={() => void props.store.scanBodyDevices()}
-          />
+          <If when={props.store.bodyConfiguration().mode !== "simulation"}>
+            <IconButton
+              testID="body-scan-btn"
+              icon="scan"
+              label={
+                props.store.bodyStatus().scanning
+                  ? t("scanningNearbyDocks")
+                  : t("scanNearbyDocks")
+              }
+              busy={props.store.bodyStatus().scanning}
+              onPress={() => void props.store.scanBodyDevices()}
+            />
+          </If>
         </View>
       </RetainedContextSlot>
 

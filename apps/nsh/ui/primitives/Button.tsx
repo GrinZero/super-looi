@@ -1,5 +1,5 @@
 import { t } from "../../i18n";
-import { createMotion, effect, lifecycle, openUrl, reduceMotion, Text, View } from "nsh";
+import { Canvas, createMotion, effect, lifecycle, openUrl, reduceMotion, Text, token, View } from "nsh";
 import { Button, Link, Tooltip } from "nsh/base";
 import { ActionIcon, type ActionIconName } from "../HomeIcons";
 import { UiIcon } from "./Icon";
@@ -139,12 +139,23 @@ export function ActionButton(props: {
   testID?: string;
   compact?: boolean;
 }) {
+  const spinMotion = createMotion();
+  effect(() => {
+    if (props.busy && lifecycle() === "active" && !reduceMotion()) {
+      void spinMotion.play("spin");
+    } else {
+      spinMotion.reset();
+    }
+    return () => spinMotion.stop();
+  });
+
   const containerClass = () => {
     const base = props.compact
       ? "min-h-11 rounded-xl px-3.5"
       : "min-h-12 rounded-(--radius) px-5";
+    const disabledOpacity = props.busy ? "disabled:opacity-75" : "disabled:opacity-35";
     const interaction =
-      "flex-row items-center justify-center gap-1.5 transition duration-150 motion-reduce:transition-none active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-35";
+      `flex-row items-center justify-center gap-1.5 transition duration-150 motion-reduce:transition-none active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card ${disabledOpacity}`;
 
     if (props.kind === "primary") {
       return `${base} bg-primary border border-transparent active:opacity-80 ${interaction}`;
@@ -171,6 +182,13 @@ export function ActionButton(props: {
       : `text-foreground ${size} font-medium`;
   };
 
+  const spinnerStroke = () =>
+    props.kind === "primary"
+      ? "primary-foreground"
+      : props.kind === "danger"
+        ? "destructive"
+        : "foreground";
+
   return (
     <Button
       testID={props.testID}
@@ -179,6 +197,26 @@ export function ActionButton(props: {
       onPress={() => props.onPress()}
       class={containerClass()}
     >
+      <If when={Boolean(props.busy)}>
+        <Canvas
+          class="w-3.5 h-3.5 shrink-0"
+          style={spinMotion.style}
+          accessibilityElementsHidden={true}
+          draw={(cx, size) => {
+            const radius = Math.min(size.width, size.height) / 2 - 1.5;
+            cx.lineWidth = 1.8;
+            cx.strokeStyle = token("border");
+            cx.beginPath();
+            cx.arc(size.width / 2, size.height / 2, radius, 0, Math.PI * 2);
+            cx.stroke();
+            cx.strokeStyle = token(spinnerStroke());
+            cx.lineCap = "round";
+            cx.beginPath();
+            cx.arc(size.width / 2, size.height / 2, radius, -Math.PI / 2, Math.PI / 4);
+            cx.stroke();
+          }}
+        />
+      </If>
       <Text class={textClass()} style={{ numberOfLines: 1 }}>
         {props.label}
       </Text>

@@ -8,7 +8,13 @@ function projectAppliance(appliance: HomeAppliance, updates: Map<string, PowerUp
   const powerUpdate = caps.power && updates.get(caps.power.entityId);
   const channelUpdate = caps.multiGang?.channels.some((channel) => updates.has(channel.entityId));
   const auxiliaryUpdate = caps.auxiliaryToggles?.some((toggle) => updates.has(toggle.entityId));
-  if (!powerUpdate && !channelUpdate && !auxiliaryUpdate) return appliance;
+  const featureToggleUpdate = caps.visionStream?.featureToggles?.some((toggle) => updates.has(toggle.entityId));
+  const customToggleUpdate = caps.controls?.some(
+    (ctrl) => ctrl.kind === "toggle" && updates.has(ctrl.entityId),
+  );
+  if (!powerUpdate && !channelUpdate && !auxiliaryUpdate && !featureToggleUpdate && !customToggleUpdate) {
+    return appliance;
+  }
 
   const capabilities = { ...caps };
   let { isActive, statusBadge, conciseSubtitle } = appliance;
@@ -44,6 +50,15 @@ function projectAppliance(appliance: HomeAppliance, updates: Map<string, PowerUp
       const update = updates.get(toggle.entityId);
       return update ? { ...toggle, isOn: update.isOn } : toggle;
     });
+  }
+  if (featureToggleUpdate && caps.visionStream?.featureToggles) {
+    capabilities.visionStream = {
+      ...caps.visionStream,
+      featureToggles: caps.visionStream.featureToggles.map((toggle) => {
+        const update = updates.get(toggle.entityId);
+        return update ? { ...toggle, isOn: update.isOn } : toggle;
+      }),
+    };
   }
   if (caps.controls) {
     capabilities.controls = caps.controls.map((ctrl) => {
@@ -104,8 +119,22 @@ export class HomePowerState {
     const isPowerCommand = command.service === "turn_on" || command.service === "turn_off";
     const controllable = this.dashboard.allAppliances.some((appliance) => {
       const caps = appliance.capabilities;
-      return [caps.power, ...(caps.multiGang?.channels ?? []), ...(caps.auxiliaryToggles ?? [])]
-        .some((power) => power?.entityId === command.entity_id && power.domain === command.domain && power.controllable);
+      const directControls = [
+        caps.power,
+        ...(caps.multiGang?.channels ?? []),
+        ...(caps.auxiliaryToggles ?? []),
+        ...(caps.visionStream?.featureToggles ?? []),
+      ];
+      if (
+        directControls.some(
+          (power) => power?.entityId === command.entity_id && power.domain === command.domain && power.controllable,
+        )
+      ) {
+        return true;
+      }
+      return (caps.controls ?? []).some(
+        (ctrl) => ctrl.kind === "toggle" && ctrl.entityId === command.entity_id && ctrl.domain === command.domain && ctrl.controllable,
+      );
     });
     const update = isPowerCommand && controllable ? { isOn: command.service === "turn_on" } : undefined;
     if (update) {
@@ -135,5 +164,52 @@ export class HomePowerState {
       }
       clear();
     }
+  }
+
+  /** Optimistically project a room-wide batch of power toggles, returning a rollback handle. */
+  applyOptimisticBatch(entityIds: readonly string[], isOn: boolean): () => void {
+    const tokens = new Map<string, PowerUpdate>();
+    for (const entityId of entityIds) {
+      const update: PowerUpdate = { isOn };
+      tokens.set(entityId, update);
+      this.pending.set(entityId, update);
+    }
+    this.emit();
+    return () => {
+      let changed = false;
+      for (const [entityId, token] of tokens) {
+        if (this.pending.get(entityId) === token) {
+          this.pending.delete(entityId);
+          changed = true;
+        }
+      }
+      if (changed) this.emit();
+    };
+  }
+
+  /** Optimistically patch tile span/order in the cached dashboard to eliminate snap-back on resize/reorder. */
+  patchLayout(
+    patches: ReadonlyArray<{ id: string; span?: HomeAppliance["span"]; order?: number }>,
+  ): void {
+    if (patches.length === 0) return;
+    const byId = new Map(patches.map((p) => [p.id, p]));
+    const rooms = this.dashboard.rooms.map((room) => {
+      let touched = false;
+      const indexed = room.appliances.map((app, index) => {
+        const patch = byId.get(app.id);
+        if (!patch) return { app, sortKey: index };
+        touched = true;
+        return {
+          app: patch.span ? { ...app, span: patch.span } : app,
+          sortKey: patch.order !== undefined ? patch.order : index,
+        };
+      });
+      if (!touched) return room;
+      indexed.sort((a, b) => a.sortKey - b.sortKey);
+      return { ...room, appliances: indexed.map((entry) => entry.app) };
+    });
+    const allAppliances = rooms.flatMap((room) => room.appliances);
+    this.dashboard = { ...this.dashboard, rooms, allAppliances };
+    this.emit();
   }
 }

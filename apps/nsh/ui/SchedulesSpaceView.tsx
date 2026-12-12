@@ -1,6 +1,7 @@
 import { effect, signal, View } from "nsh";
 import type { QuietHoursWindow, ScheduleRule } from "../generated/looi-ui-shared.js";
 import type { createAppStore } from "../store";
+import { RetainedPage } from "./RetainedPage";
 import { ScheduleQuietDialog, ScheduleRuleDialog } from "./schedules/ScheduleDialogs";
 import { ScheduleQuietPane } from "./schedules/ScheduleQuietPane";
 import { ScheduleRulesPane } from "./schedules/ScheduleRulesPane";
@@ -55,22 +56,20 @@ export function SchedulesSpaceView(props: {
 
   return (
     <View class="flex-1 min-h-0">
-      <If
-        when={props.store.scheduleSubView() === "rules"}
-        else={
-          <ScheduleQuietPane
-            store={props.store}
-            onAddQuietWindow={openCreateQuiet}
-            onEditQuietWindow={openEditQuiet}
-          />
-        }
-      >
+      <RetainedPage active={props.store.scheduleSubView() === "rules"}>
         <ScheduleRulesPane
           store={props.store}
           onCreateRule={openCreateRule}
           onEditRule={openEditRule}
         />
-      </If>
+      </RetainedPage>
+      <RetainedPage active={props.store.scheduleSubView() === "quiet"}>
+        <ScheduleQuietPane
+          store={props.store}
+          onAddQuietWindow={openCreateQuiet}
+          onEditQuietWindow={openEditQuiet}
+        />
+      </RetainedPage>
 
       <ScheduleRuleDialog
         store={props.store}

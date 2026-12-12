@@ -1,4 +1,5 @@
 import { computed, Text, View } from "nsh";
+import { Popover } from "nsh/base";
 import { isWithinQuietHours } from "../../generated/looi-ui-shared.js";
 import { t } from "../../i18n";
 import type { createAppStore } from "../../store";
@@ -42,18 +43,35 @@ export function SchedulesContextBar(props: {
       />
 
       <View class="flex-row items-center gap-2 shrink-0">
-        <View class="min-h-11 px-3 rounded-xl border border-border bg-muted flex-row items-center gap-2">
-          <Text class="text-foreground text-xs font-medium">
-            {t("scheduleAutoFollowUp")}
-          </Text>
-          <ToggleSwitch
-            testID="schedule-auto-followup-toggle"
-            accessibilityLabel={t("scheduleAutoFollowUp")}
-            checked={props.store.scheduleSettings().autoFollowUpEnabled}
-            hitSlop={8}
-            onChange={(value) => props.store.setAutoFollowUpEnabled(value)}
-          />
-        </View>
+        <If when={props.store.scheduleSubView() === "rules"}>
+          <View class="min-h-11 px-3 rounded-xl border border-border bg-muted flex-row items-center gap-2">
+            <Popover
+              placement="bottom"
+              offset={6}
+              popupClass="max-w-60 rounded-xl border border-border bg-popover p-3 shadow-lg transition duration-150 motion-reduce:transition-none"
+              popupStartingClass="opacity-0 scale-95 -translate-y-1"
+              popupEndingClass="opacity-0 scale-95"
+              trigger={
+                <View class="min-h-8 justify-center rounded-md px-0.5 hover:opacity-80">
+                  <Text class="text-foreground text-xs font-medium">
+                    {t("scheduleAutoFollowUp")}
+                  </Text>
+                </View>
+              }
+            >
+              <Text class="text-muted-foreground text-xs">
+                {t("scheduleAutoFollowUpPopover")}
+              </Text>
+            </Popover>
+            <ToggleSwitch
+              testID="schedule-auto-followup-toggle"
+              accessibilityLabel={t("scheduleAutoFollowUp")}
+              checked={props.store.scheduleSettings().autoFollowUpEnabled}
+              hitSlop={8}
+              onChange={(value) => props.store.setAutoFollowUpEnabled(value)}
+            />
+          </View>
+        </If>
 
         <If
           when={props.store.scheduleSubView() === "rules"}

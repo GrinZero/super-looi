@@ -103,7 +103,11 @@ export function HomeCameraFullPage(props: {
                     ptzBusy() ? "text-verified text-xs font-semibold" : "text-muted-foreground text-xs"
                   }
                 >
-                  {ptzBusy() ? t("homePtzTurning") : t("homePtzTapHint")}
+                  {props.appliance().capabilities.power?.isOn === false
+                    ? t("homeCameraOffPtzHint")
+                    : ptzBusy()
+                      ? t("homePtzTurning")
+                      : t("homePtzTapHint")}
                 </Text>
               </View>
             </View>

@@ -16,12 +16,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.DisplayCutout;
-import android.view.View;
-import android.view.ViewTreeObserver;
-import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.widget.FrameLayout;
 import java.lang.ref.WeakReference;
 
 /** App-owned lifecycle, Linux archive/library lookup, and voice audio/permission host helpers. */
@@ -46,8 +41,6 @@ public final class SuperLooiHost {
     private static AcousticEchoCanceler voiceAec;
     private static volatile boolean permissionPending;
     private static volatile boolean permissionCancelled;
-    private static View cutoutView;
-    private static ViewTreeObserver.OnGlobalLayoutListener cutoutListener;
 
     private SuperLooiHost() {}
 
@@ -68,7 +61,6 @@ public final class SuperLooiHost {
                     ScheduleBridge.captureIntent(value.getIntent());
                     value.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     activity = new WeakReference<>(value);
-                    observeDisplayCutout(value);
                 }
 
                 public void onActivityPaused(Activity value) {
@@ -76,7 +68,6 @@ public final class SuperLooiHost {
                     DeviceCameraBridge.foreground(false);
                     ScheduleBridge.foreground(false);
                     value.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                    stopObservingDisplayCutout();
                     MiotLoginDialog.background(value);
                     LooiBleBridge.background();
                     if (activity.get() == value) {
@@ -90,7 +81,6 @@ public final class SuperLooiHost {
                 }
 
                 public void onActivityDestroyed(Activity value) {
-                    stopObservingDisplayCutout();
                     MiotLoginDialog.background(value);
                     LooiBleBridge.background();
                     if (activity.get() == value) activity.clear();
@@ -134,58 +124,6 @@ public final class SuperLooiHost {
             int count;
             while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
         }
-    }
-
-    // Keep until super-looi upgrades NSH past #4634 (09b048f0) display cutout safe-inset fix.
-    private static void observeDisplayCutout(Activity owner) {
-        stopObservingDisplayCutout();
-        FrameLayout content = owner.findViewById(android.R.id.content);
-        if (content == null || content.getChildCount() == 0) return;
-        View view = content.getChildAt(0);
-        if (!"com.longbridge.nsh.NshView".equals(view.getClass().getName())) return;
-        cutoutView = view;
-        cutoutListener = () -> {
-            WindowInsets insets = view.getRootWindowInsets();
-            if (insets == null) return;
-            DisplayCutout cutout = insets.getDisplayCutout();
-            float left = 0, right = 0;
-            if (cutout != null) {
-                // NSH v0.8.1 uses getInsets(), which reports zero on some phones with system bars hidden.
-                int reportedLeft, reportedRight;
-                if (Build.VERSION.SDK_INT >= 30) {
-                    android.graphics.Insets reported = insets.getInsets(
-                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                    reportedLeft = reported.left;
-                    reportedRight = reported.right;
-                } else {
-                    reportedLeft = insets.getSystemWindowInsetLeft();
-                    reportedRight = insets.getSystemWindowInsetRight();
-                }
-                float density = view.getResources().getDisplayMetrics().density;
-                left = Math.max(0, cutout.getSafeInsetLeft() - reportedLeft) / density;
-                right = Math.max(0, cutout.getSafeInsetRight() - reportedRight) / density;
-            }
-            java.util.HashMap<String, Float> payload = new java.util.HashMap<>();
-            payload.put("left", left);
-            payload.put("right", right);
-            try {
-                view.getClass().getMethod("send", String.class, Object.class)
-                        .invoke(view, "super-looi/display-cutout", payload);
-            } catch (ReflectiveOperationException error) {
-                throw new IllegalStateException("Cannot send display cutout insets", error);
-            }
-        };
-        view.getViewTreeObserver().addOnGlobalLayoutListener(cutoutListener);
-        view.post(cutoutListener::onGlobalLayout);
-    }
-
-    private static void stopObservingDisplayCutout() {
-        if (cutoutView != null && cutoutListener != null) {
-            ViewTreeObserver observer = cutoutView.getViewTreeObserver();
-            if (observer.isAlive()) observer.removeOnGlobalLayoutListener(cutoutListener);
-        }
-        cutoutView = null;
-        cutoutListener = null;
     }
 
     static Context appContext() { return appContext; }

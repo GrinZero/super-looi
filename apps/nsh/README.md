@@ -1,6 +1,6 @@
 # Super LOOI NSH app
 
-固定 NSH 0.8.1 / `98b97b1cca7ee1a316e22747458d11c112b44c47`，Rust typed class + TSX。桌宠主页提供圆眼表情、文字对话、LIVE 语音、任务停止与连接入口；管理空间分为模型、家居、底座、任务、定时、插件与设置。Pi Agent Loop 提供文件读写、Shell、用户问答与家居工具；模型由手机直连，模型与语音凭证存系统安全存储。任务与会话保存在本机，支持重开恢复。
+固定 NSH 0.9.0 / `24aaed6cad66d4456cbaae5145694dd9c1aafae0`，Rust typed class + TSX。桌宠主页提供圆眼表情、文字对话、LIVE 语音、任务停止与连接入口；管理空间分为模型、家居、底座、任务、定时、插件与设置。Pi Agent Loop 提供文件读写、Shell、用户问答与家居工具；模型由手机直连，模型与语音凭证存系统安全存储。任务与会话保存在本机，支持重开恢复。
 
 应用图标使用 [`assets/brand/super-looi-app-icon.png`](../../assets/brand/super-looi-app-icon.png)；`nsh.json` 的 `icon` 字段供 NSH 打包时生成 iOS `AppIcon` asset catalog 和 Android launcher 图标。[iOS 模拟器桌面截图](../../docs/artifacts/app-icon/ios-home.png)展示安装后的图标。
 
@@ -75,13 +75,13 @@ pnpm --filter @super-looi/nsh ios --device "<IPHONE_UDID>"
 
 普通 build/run/check/test/package 自动生成业务 bundle，干净 checkout 直接 ios 不依赖预生成缓存。业务与十组兼容验收 bundle 分开，验收 fixtures 和独立 Android UI 测试 APK 不进入产品入口。生成物在 `generated/` / `.nsh/`，不提交；平台专用生成测试放隐藏 `.nsh/`，避免被普通 headless 测试发现。
 
-脚本从 `.env` 读取 `NSH_CLI_PATH` 并核验版本/revision；没有匹配 CLI 则构建固定源码。仅白名单 Android SDK/NDK/JAVA_HOME 传到构建工具，不把模型/语音 Key 导出或打进 bundle。需要 Rust 1.97+、macOS/Xcode（iOS）或 Android SDK/NDK/JDK。Rolldown 内部 crate 固定 1.2.13，避免和 1.3 混装。
+脚本从 `.env` 读取 `NSH_CLI_PATH` 并核验版本/revision；没有匹配 CLI 则构建固定源码。仅白名单 Android SDK/NDK/JAVA_HOME 传到构建工具，不把模型/语音 Key 导出或打进 bundle。需要 Rust 1.97+、macOS/Xcode（iOS）或 Android SDK/NDK/JDK。
 
 `NodeCompat` 构造从宿主 System 取得私有目录并校验 grant；JS 不传宿主路径。request/begin 同步入场，wait 单次消费；Shell/codemode 原生线程不依赖 NSH executor 提供 Tokio。`CredentialVault` 保持统一的 `get/set/remove` 槽位接口：iOS 使用 Keychain WhenUnlockedThisDeviceOnly；macOS 使用登录钥匙串；Android 使用不可导出的 Keystore AES-GCM 密钥、槽位 AAD、700/600 私有文件和进程锁；Linux 通过会话 D-Bus 连接系统 Secret Service（如 GNOME Keyring、支持该协议的 KWallet），使用 DH 加密会话和默认持久集合，以 `service/account` 属性识别槽位并替换已有值。Linux 需运行 Secret Service 提供程序并配置默认集合；锁定时由系统提供解锁交互。连接、解锁、读写失败保留具体阶段和底层错误。凭据目录不属于 Agent 文件命名空间。
 
 `CredentialVault.backend()` 在真实平台分别返回 `ios-keychain`、`macos-keychain`、`android-keystore`、`linux-secret-service`。宿主声明的 OS 与编译平台不同时（例如 macOS 上的移动 UI 无头测试），返回 `emulated-memory`：凭据由当前 VM 的 locals 持有，同 VM 重开可读，不同 VM 相互隔离，VM 结束后释放，不访问宿主系统凭据库。桌面实际存储回归使用专用 `probe` 槽位，运行 `cargo test --manifest-path apps/nsh/Cargo.toml desktop_system_store_round_trip -- --ignored`，覆盖缺失、Unicode、重开、覆盖更新和幂等删除。
 
-权限、`allowBackup`、`Info.plist`、Android 组件（含初始化 `SuperLooiInitProvider`）与本地构建的 Android AAR 库（`.nsh/android/super-looi-native.aar`，含 Java 字节码、`jni/<abi>/*.so` 与 Linux assets）均由 `nsh.json` 及 `Cargo.toml` 的 `[package.metadata.nsh]` 原生配置承载，Rust JNI 桥接统一经 NSH 初始化的 `ndk-context` 获取 `JavaVM` 与 `ClassLoader`，无需自定义 `Application` 子类或 `registerVm` 钩子；`native/plugins.json` 仅保留横屏守卫与模拟器 Keychain entitlements 配置（模拟器用 Xcode 的 `__TEXT,__entitlements` 提供测试 Keychain 身份）。app 局部 SDK overlay 仅在签名前增量修补 NSH `v0.8.1` 尚未原生提供的横屏 `screenOrientation` 与开发包 `extractNativeLibs="true"`（发行包已由 NSH `#3800` 原生开启），发行包签名校验在 `nsh package` 完成后直接调用真实 `apksigner verify --print-certs` 完成。真机签名仍使用真实 provisioning profile，模拟器身份不能用于发行。
+权限、`allowBackup`、`Info.plist`、iOS `linkerArgs`、Android 组件（含初始化 `SuperLooiInitProvider`）与本地构建的 Android AAR 库（`.nsh/android/super-looi-native.aar`，含 Java 字节码、`jni/<abi>/*.so` 与 Linux assets）均由 `nsh.json` 及 `Cargo.toml` 的 `[package.metadata.nsh]` 原生配置承载，iOS 模拟器测试 Keychain 身份（`simulator.xcent`）与开发宿主 `ios.infoPlist` 亦由 NSH `v0.9.0` 原生提供，Rust JNI 桥接统一经 NSH 初始化的 `ndk-context` 获取 `JavaVM` 与 `ClassLoader`，无需自定义 `Application` 子类或 `registerVm` 钩子；`native/plugins.json` 仅保留横屏守卫配置。app 局部 SDK overlay 仅在签名前增量修补 NSH `v0.9.0` 尚未原生提供的横屏 `screenOrientation` 与开发包 `extractNativeLibs="true"`（发行包已由 NSH `#3800` 原生开启），发行包签名校验在 `nsh package` 完成后直接调用真实 `apksigner verify --print-certs` 完成。真机签名仍使用真实 provisioning profile，模拟器身份不能用于发行。
 
 `App.tsx` 整页测试在 `tests/app_ui.rs` 中通过 Rust `Headless` 配置私有临时目录；普通 TSX headless `open()` 不提供数据目录，`App.test.tsx` 仅测试不依赖原生存储的国际化格式化。Android UI 验证采用独立系统 UiAutomation instrumentation（`scripts/verify-android-ui.mjs`）。
 

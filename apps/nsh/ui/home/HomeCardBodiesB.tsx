@@ -27,6 +27,7 @@ export function HomeClimateCardBody(props: {
           <View class="flex-row items-center justify-between gap-2 rounded-xl bg-muted border border-border px-2.5 py-1.5">
             <Button
               testID={`home-therm-minus-${props.app().id}`}
+              hitSlop={6}
               disabled={!therm()?.controllable}
               accessibilityLabel={t("homeDecreaseTempA11y")}
               onPress={() => {
@@ -55,6 +56,7 @@ export function HomeClimateCardBody(props: {
 
             <Button
               testID={`home-therm-plus-${props.app().id}`}
+              hitSlop={6}
               disabled={!therm()?.controllable}
               accessibilityLabel={t("homeIncreaseTempA11y")}
               onPress={() => {
@@ -83,6 +85,7 @@ export function HomeClimateCardBody(props: {
               {(opt) => (
                 <Button
                   testID={`home-mode-${props.app().id}-${opt().value}`}
+                  hitSlop={{ top: 8, bottom: 8 }}
                   disabled={!modeBar()?.controllable}
                   selected={modeBar()?.currentMode === opt().value}
                   onPress={() => {
@@ -116,6 +119,7 @@ export function HomeClimateCardBody(props: {
               {(opt) => (
                 <Button
                   testID={`home-fan-${props.app().id}-${opt().value}`}
+                  hitSlop={{ top: 8, bottom: 8 }}
                   disabled={!fanCtrl()?.controllable}
                   selected={fanCtrl()?.currentValue === opt().value}
                   onPress={() => {
@@ -143,6 +147,7 @@ export function HomeClimateCardBody(props: {
             <If when={Boolean(clim()?.showSwingToggle && swingToggle())}>
               <Button
                 testID={`home-swing-${props.app().id}`}
+                hitSlop={{ top: 8, bottom: 8 }}
                 disabled={!swingToggle()?.controllable}
                 selected={Boolean(swingToggle()?.isOn)}
                 onPress={() => {
@@ -179,6 +184,20 @@ export function HomeLightCardBody(props: {
   cardView: () => ResolvedApplianceCardView;
 }) {
   const light = () => props.cardView().lightBody;
+  const dimKey = () => `light-dim:${props.app().id}`;
+  const ctKey = () => `light-ct:${props.app().id}`;
+  const shownBrightness = () =>
+    Math.round(props.ctrl.readSlider(dimKey(), light()?.brightnessPercent ?? 80));
+  const shownColorTemp = () =>
+    Math.round(props.ctrl.readSlider(ctKey(), light()?.activeColorTempKelvin ?? 4000));
+  const presetLabel = (k: number) =>
+    k <= 3000
+      ? t("homeColorWarm")
+      : k <= 4500
+        ? t("homeColorNeutral")
+        : k <= 5500
+          ? t("homeColorDaylight")
+          : t("homeColorCool");
 
   return (
     <If when={Boolean(light())}>
@@ -186,8 +205,11 @@ export function HomeLightCardBody(props: {
         <View class="gap-1">
           <View class="flex-row items-center justify-between">
             <Text class="text-muted-foreground text-xs">{t("brightness")}</Text>
-            <Text class="text-foreground text-xs font-semibold">
-              {light()?.brightnessPercent ?? 80}%
+            <Text
+              class="text-foreground text-xs font-semibold"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {shownBrightness()}%
             </Text>
           </View>
           <HorizontalValueSlider
@@ -195,11 +217,12 @@ export function HomeLightCardBody(props: {
             min={1}
             max={100}
             step={1}
-            value={light()?.brightnessPercent ?? 80}
+            value={shownBrightness()}
             disabled={!light()?.controllable}
             accessibilityLabel={t("brightness")}
-            onChange={() => {}}
+            onChange={(val) => props.ctrl.setSliderDraft(dimKey(), val)}
             onChangeEnd={(val) => {
+              props.ctrl.commitSliderDraft(dimKey(), val);
               const lb = light();
               if (lb) props.ctrl.setLightBrightness(lb.entityId, val);
             }}
@@ -208,32 +231,36 @@ export function HomeLightCardBody(props: {
 
         <If when={(light()?.colorTempPresets.length ?? 0) > 0}>
           <View class="flex-row items-center gap-1.5 flex-wrap">
-            {(light()?.colorTempPresets ?? []).map((k) => (
-              <Button
-                testID={`home-light-ct-${props.app().id}-${k}`}
-                disabled={!light()?.controllable}
-                selected={Math.abs((light()?.activeColorTempKelvin ?? 4000) - k) < 400}
-                onPress={() => {
-                  const lb = light();
-                  if (lb) props.ctrl.setLightColorTemp(lb.entityId, k);
-                }}
-                class={
-                  Math.abs((light()?.activeColorTempKelvin ?? 4000) - k) < 400
-                    ? "min-h-7 px-2 rounded-lg bg-lighting-bg border border-lighting-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
-                    : "min-h-7 px-2 rounded-lg bg-muted border border-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
-                }
-              >
-                <Text
+            <Each of={light()?.colorTempPresets ?? []} key={(k) => String(k)}>
+              {(k) => (
+                <Button
+                  testID={`home-light-ct-${props.app().id}-${k()}`}
+                  hitSlop={{ top: 8, bottom: 8 }}
+                  disabled={!light()?.controllable}
+                  selected={Math.abs(shownColorTemp() - k()) < 400}
+                  onPress={() => {
+                    props.ctrl.commitSliderDraft(ctKey(), k());
+                    const lb = light();
+                    if (lb) props.ctrl.setLightColorTemp(lb.entityId, k());
+                  }}
                   class={
-                    Math.abs((light()?.activeColorTempKelvin ?? 4000) - k) < 400
-                      ? "text-lighting text-xs font-semibold"
-                      : "text-foreground text-xs font-medium"
+                    Math.abs(shownColorTemp() - k()) < 400
+                      ? "min-h-7 px-2 rounded-lg bg-lighting-bg border border-lighting-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+                      : "min-h-7 px-2 rounded-lg bg-muted border border-border items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
                   }
                 >
-                  {k}K
-                </Text>
-              </Button>
-            ))}
+                  <Text
+                    class={
+                      Math.abs(shownColorTemp() - k()) < 400
+                        ? "text-lighting text-xs font-semibold"
+                        : "text-foreground text-xs font-medium"
+                    }
+                  >
+                    {presetLabel(k())}
+                  </Text>
+                </Button>
+              )}
+            </Each>
           </View>
         </If>
       </View>
@@ -254,6 +281,7 @@ export function HomeMultiGangCardBody(props: {
           {(ch) => (
             <Button
               testID={`home-gang-${ch().id}`}
+              hitSlop={{ top: 4, bottom: 4 }}
               disabled={!ch().controllable}
               selected={ch().isOn}
               onPress={() => props.ctrl.togglePower(ch().entityId, ch().domain, ch().isOn)}

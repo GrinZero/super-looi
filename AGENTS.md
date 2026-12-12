@@ -16,4 +16,4 @@
 ## 3. 沟通与文档约定
 
 - **表达风格**：使用简体中文回应，技术术语保留英文并在旁附中文解释，表述以方便计算机专业大学生理解为准。
-- **文档落位**：实施计划放 `docs/plans/`；重大架构更新同步更新 `docs/arch/index.html` 与 `docs/arch/architecture.js`（可用 `pnpm check:arch` 与 `pnpm check:guards` 校验）。
+- **文档落位**：用户如有要求制定计划，则计划放 `docs/plans/`；重大架构更新同步更新 `docs/arch/index.html` 与 `docs/arch/architecture.js`（可用 `pnpm check:arch` 与 `pnpm check:guards` 校验）。

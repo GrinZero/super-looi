@@ -10,6 +10,7 @@ import type {
   StageDrawerDetent,
 } from "../../runtime/plugins/shared-types";
 import type { SelectableTierModelOption } from "../../store-models";
+import type { ActiveToast } from "../../store-toast";
 import { getPluginUiModule } from "../plugins/registry";
 import type { PluginViewContext } from "../plugins/ui-contracts";
 import type { FaceVisualState } from "../RobotFace";
@@ -31,14 +32,27 @@ export interface MorphableStageProps {
   readonly faceState: FaceVisualState;
   readonly statusText: string;
   readonly toastText: string;
+  readonly toastItem?: ActiveToast | null;
   readonly onInspectToast?: () => void;
   readonly voiceState: VoiceState;
+  readonly voiceConfigured?: boolean;
   readonly voiceAudioLevel: number;
   readonly voiceProviderLabel: string;
   readonly wakeGuideDismissed: boolean;
   readonly responseText: string;
+  readonly messageTone?: "reply" | "error";
+  readonly onRetryResponse?: () => void;
   readonly composeOpen: boolean;
   readonly composeDraft: string;
+  readonly composePlaceholder?: string;
+  readonly llmConfigured?: boolean;
+  readonly onOpenConfigureModel?: () => void;
+  readonly onStopOrSteer?: (guidance?: string) => void;
+  readonly onCloseCompose?: () => void;
+  readonly settingsHasAttention?: boolean;
+  readonly bootFailed?: boolean;
+  readonly bootError?: string;
+  readonly onRetryBootstrap?: () => void;
   readonly modelOverrideOptions?: readonly SelectableTierModelOption[];
   readonly turnModelOverride?: TierModelBinding | null;
   readonly onSelectTurnModelOverride?: (binding: TierModelBinding | null) => void;

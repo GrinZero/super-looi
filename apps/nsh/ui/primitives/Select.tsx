@@ -8,7 +8,7 @@ export function SelectField<T extends string = string>(props: {
   label?: string;
   placeholder?: string;
   accessibilityLabel?: string;
-  items: Array<Omit<SelectItem, "value"> & { value: T }>;
+  items: Array<Omit<SelectItem, "value"> & { value: T; subtitle?: string }>;
   value: T;
   onChange: (value: T) => void;
   disabled?: boolean;
@@ -59,20 +59,27 @@ export function SelectField<T extends string = string>(props: {
   );
 
   const itemClass =
-    "group my-0.5 w-full min-h-11 flex-row items-center justify-between gap-3 rounded-xl px-4 focus:bg-muted active:bg-muted selected:bg-muted disabled:opacity-40 transition-colors duration-120 motion-reduce:transition-none";
+    "group my-0.5 w-full min-h-11 py-2 flex-row items-center justify-between gap-3 rounded-xl px-4 focus:bg-muted active:bg-muted selected:bg-muted disabled:opacity-40 transition-colors duration-120 motion-reduce:transition-none";
 
-  const renderOption = (title: () => string) => (
+  const renderOption = (title: () => string, subtitle?: () => string | undefined) => (
     <View class="w-full flex-1 flex-row items-center justify-between gap-3">
-      <Text
-        class={
-          props.compact
-            ? "flex-1 text-sm text-foreground group-selected:font-semibold"
-            : "flex-1 text-base text-foreground group-selected:font-semibold"
-        }
-        style={{ numberOfLines: 1 }}
-      >
-        {title()}
-      </Text>
+      <View class="flex-1 min-w-0 gap-0.5">
+        <Text
+          class={
+            props.compact
+              ? "text-sm text-foreground group-selected:font-semibold"
+              : "text-base text-foreground group-selected:font-semibold"
+          }
+          style={{ numberOfLines: 1 }}
+        >
+          {title()}
+        </Text>
+        <If when={Boolean(subtitle?.())}>
+          <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
+            {subtitle?.() ?? ""}
+          </Text>
+        </If>
+      </View>
       <View class="w-4 h-4 items-center justify-center shrink-0 opacity-0 group-selected:opacity-100">
         <UiIcon name="check" size={14} tone="foreground" strokeWidth={2.2} />
       </View>
@@ -102,6 +109,9 @@ export function SelectField<T extends string = string>(props: {
           onOpenChange={(event) => open.set(event.open)}
           accessibilityLabel={title()}
           detents={[{ fraction: 0.85 }]}
+          closeOnSwipe={true}
+          grabber={true}
+          grabberClass="w-10 h-1 rounded-full bg-border mx-auto mt-2 mb-1"
           backdropClass="bg-backdrop"
           popupClass="rounded-t-2xl border border-border bg-popover"
           popupStyle={{
@@ -123,28 +133,39 @@ export function SelectField<T extends string = string>(props: {
                 onPress={close}
               />
             </View>
-            <List
-              each={props.items}
-              keyExtractor={(item) => item.value}
-              class="flex-1 min-h-0"
-              contentClass="py-1"
+            <If
+              when={props.items.length > 0}
+              else={
+                <View class="flex-1 items-center justify-center py-8 px-4">
+                  <Text class="text-muted-foreground text-sm">{t("selectEmptyHint")}</Text>
+                </View>
+              }
             >
-              {(item) => (
-                <Button
-                  accessibilityLabel={item().title}
-                  disabled={item().disabled}
-                  selected={item().value === props.value}
-                  class={itemClass}
-                  onPress={() => {
-                    const value = item().value;
-                    close();
-                    if (value !== props.value) props.onChange(value);
-                  }}
-                >
-                  {renderOption(() => item().title)}
-                </Button>
-              )}
-            </List>
+              <List
+                each={props.items}
+                keyExtractor={(item) => item.value}
+                class="flex-1 min-h-0"
+                contentClass="py-1"
+              >
+                {(item) => (
+                  <Button
+                    accessibilityLabel={
+                      item().subtitle ? `${item().title} · ${item().subtitle}` : item().title
+                    }
+                    disabled={item().disabled}
+                    selected={item().value === props.value}
+                    class={itemClass}
+                    onPress={() => {
+                      const value = item().value;
+                      close();
+                      if (value !== props.value) props.onChange(value);
+                    }}
+                  >
+                    {renderOption(() => item().title, () => item().subtitle)}
+                  </Button>
+                )}
+              </List>
+            </If>
           </View>
         </Sheet>
       </View>
@@ -172,7 +193,9 @@ export function SelectField<T extends string = string>(props: {
           }
         }}
         backdropClass="bg-backdrop"
-        popupClass="rounded-t-2xl border border-border bg-popover shadow-lg"
+        popupClass="rounded-t-2xl border border-border bg-popover shadow-lg transition duration-150 motion-reduce:transition-none"
+        popupStartingClass="opacity-0 scale-95 translate-y-2"
+        popupEndingClass="opacity-0 scale-95 translate-y-2"
         popupStyle={{
           paddingTop: 8,
           paddingBottom: "calc(env(safe-area-inset-bottom) + 12px)",
@@ -184,7 +207,9 @@ export function SelectField<T extends string = string>(props: {
         renderGroup={(group) => (
           <Text class="text-muted-foreground text-xs font-medium">{group.title}</Text>
         )}
-        renderItem={(entry) => renderOption(() => entry.title)}
+        renderItem={(entry) =>
+          renderOption(() => entry.title, () => (entry as { subtitle?: string }).subtitle)
+        }
         trigger={
           <View testID={props.testID} hitSlop={props.compact ? 4 : undefined} class={triggerClass()}>
             {renderTrigger()}

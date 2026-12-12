@@ -1,7 +1,8 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../../i18n";
-import { ActionButton, LoadingIndicator } from "../../../ui/Controls";
+import { ActionButton, DeckDisclosure, LoadingIndicator } from "../../../ui/Controls";
+import { ModelSegmentedTabs } from "../../../ui/ModelPrimitives";
 import { formatCliDownloadProgress } from "../../../ui/plugins/cli-progress";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import type { MailAccountView, MailPluginCommand, MailPluginState } from "../contracts";
@@ -106,8 +107,8 @@ export function AccountPanel(props: {
                           </Text>
                         </View>
                         <If when={acc().isDefault}>
-                          <View class="rounded-full bg-primary px-2 py-0.5">
-                            <Text class="text-primary-foreground text-xs font-medium">
+                          <View class="rounded-full bg-verified-bg border border-verified-border px-2 py-0.5">
+                            <Text class="text-verified text-xs font-medium">
                               {t("mailDefaultBadge")}
                             </Text>
                           </View>
@@ -191,49 +192,35 @@ export function AccountPanel(props: {
       </View>
 
       {/* Add Account Card */}
-      <View class="rounded-2xl border border-border bg-card p-3.5 gap-3">
-        <Text role="header" class="text-foreground text-sm font-semibold">
-          {t("mailAddAccountSection")}
-        </Text>
-
-        <View class="flex-row gap-2">
-          <View class="flex-1">
-            <ActionButton
-              compact
-              kind={addMode() === "gmail" ? "primary" : "quiet"}
-              selected={addMode() === "gmail"}
-              label={t("mailModeGmailOAuth")}
-              onPress={() => addMode.set("gmail")}
-              testID="mail-tab-gmail"
-            />
-          </View>
-          <View class="flex-1">
-            <ActionButton
-              compact
-              kind={addMode() === "imap" ? "primary" : "quiet"}
-              selected={addMode() === "imap"}
-              label={t("mailModeCustomImap")}
-              onPress={() => addMode.set("imap")}
-              testID="mail-tab-imap"
-            />
-          </View>
-        </View>
+      <DeckDisclosure
+        title={t("mailAddAccountSection")}
+        autoOpenWhen={Boolean(state()) && accounts().length === 0}
+      >
+        <ModelSegmentedTabs
+          accessibilityLabel={t("mailAddAccountSection")}
+          fullWidth={true}
+          value={addMode()}
+          items={[
+            { value: "gmail", testID: "mail-tab-gmail", label: t("mailModeGmailOAuth") },
+            { value: "imap", testID: "mail-tab-imap", label: t("mailModeCustomImap") },
+          ]}
+          onChange={(v) => addMode.set(v)}
+        />
 
         <If when={addMode() === "gmail"} else={<ImapAccountForm ctx={props.ctx} />}>
           <GmailOAuthCard ctx={props.ctx} />
         </If>
-      </View>
+      </DeckDisclosure>
 
-      {/* Guest CLI & Skills Card */}
-      <View class="rounded-2xl border border-border bg-card p-3 gap-2.5">
-        <View class="flex-row items-center justify-between gap-1.5">
-          <View class="flex-1 min-w-0 gap-0.5">
-            <View class="flex-row items-center gap-1.5 min-w-0">
-              <View class={`${cliDotClass()} shrink-0`} />
-              <Text class="text-foreground text-xs font-semibold flex-1 min-w-0">
-                {t("mailCliSection")}
-              </Text>
-            </View>
+      {/* Guest CLI & Skills Disclosure */}
+      <DeckDisclosure
+        title={t("mailCliSection")}
+        summary={cliLabel()}
+        autoOpenWhen={cliStatus() === "error" || cliStatus() === "installing"}
+      >
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+            <View class={`${cliDotClass()} shrink-0`} />
             <Text
               class={
                 cliStatus() === "ready"
@@ -249,21 +236,12 @@ export function AccountPanel(props: {
           </View>
           <Button
             testID="mail-reinstall-cli"
+            hitSlop={{ top: 2, bottom: 2 }}
             disabled={busy() || !enabled() || cliStatus() === "installing"}
             onPress={() => void props.ctx.sendCommand({ type: "reinstall_cli" })}
-            class={
-              cliStatus() === "error"
-                ? "min-h-11 shrink-0 rounded-xl bg-primary px-2.5 items-center justify-center active:opacity-70 transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-35"
-                : "min-h-11 shrink-0 rounded-xl border border-border bg-card px-2.5 items-center justify-center hover:bg-muted active:bg-muted transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-35"
-            }
+            class="min-h-10 shrink-0 rounded-xl border border-border bg-card px-2.5 items-center justify-center hover:bg-muted active:opacity-75 transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35"
           >
-            <Text
-              class={
-                cliStatus() === "error"
-                  ? "text-primary-foreground text-xs font-semibold"
-                  : "text-foreground text-xs font-medium"
-              }
-            >
+            <Text class="text-foreground text-xs font-medium">
               {t(cliStatus() === "error" ? "pluginRetryInstall" : "mailReinstallCli")}
             </Text>
           </Button>
@@ -293,7 +271,7 @@ export function AccountPanel(props: {
             </Text>
           </Scroll>
         </If>
-      </View>
+      </DeckDisclosure>
     </View>
   );
 }

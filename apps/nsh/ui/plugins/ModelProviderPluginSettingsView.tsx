@@ -1,5 +1,6 @@
-import { computed, Scroll, Text, View, windowSize } from "nsh";
+import { computed, Scroll, Text, View } from "nsh";
 import { t } from "../../i18n";
+import { ActionButton, DeckDisclosure } from "../Controls";
 import type { PluginViewContext } from "./ui-contracts";
 
 export interface ProviderPluginChannelSummary {
@@ -60,120 +61,60 @@ function formatContextTokens(tokens: number): string {
 }
 
 /**
- * Shared read-only summary pane shown inside each Model Provider plugin's detail page.
+ * Clean C-end summary pane for Model Provider plugins: hero connect action upfront, technical specs tucked in disclosure.
  */
 export function ModelProviderPluginSettingsView(
   props: ModelProviderPluginSettingsProps,
 ) {
-  const wide = () => windowSize().width >= 600;
   const enabled = () => props.ctx.enabled();
   const allModels = computed(() => collectUniqueChannelModels(props.channels, props.models));
-  const hasPresetModels = () => allModels().length > 0;
-  const renderSetupHint = () => (
-    <View class="p-2.5 rounded-xl border border-border bg-muted gap-0.5">
-      <Text class="text-xs font-medium text-foreground">
-        {t("providerConfigureInModelsPage")}
-      </Text>
-      <Text class="text-xs text-muted-foreground">
-        {t("providerConfigureInModelsHint")}
-      </Text>
-    </View>
-  );
+  const inferredBrandId = () =>
+    props.ctx.pluginId.replace(/^(?:model-provider-|provider-)/, "");
 
   return (
-    <View class={hasPresetModels() && wide() ? "flex-1 min-h-0 flex-row gap-3.5" : "flex-1 min-h-0 gap-3"}>
-      <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
-        <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
-          <View class="gap-1">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-sm font-semibold text-foreground">{props.brandLabel}</Text>
-              <View class="px-2 py-0.5 rounded-full border border-border bg-secondary">
-                <Text class="text-xs text-secondary-foreground">
+    <View class="flex-1 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
+      <Scroll class="flex-1 min-h-0" contentClass="p-4 gap-3.5">
+        <View class="flex-row items-center justify-between gap-3">
+          <View class="flex-1 min-w-0 gap-1">
+            <View class="flex-row items-center gap-2">
+              <Text class="text-base font-bold text-foreground" role="header">
+                {props.brandLabel}
+              </Text>
+              <View class="px-2 py-0.5 rounded-full bg-muted">
+                <Text class={enabled() ? "text-xs font-medium text-verified" : "text-xs text-muted-foreground"}>
                   {enabled() ? t("pluginEnabledLabel") : t("pluginDisabledLabel")}
                 </Text>
               </View>
             </View>
-            <Text class="text-xs text-muted-foreground">{props.description}</Text>
-          </View>
-
-          <View class="gap-2">
-            <Text class="text-xs font-medium text-muted-foreground">
-              {t("providerChannelsHeading")}
+            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
+              {props.description}
             </Text>
-            <Each of={props.channels} key={(ch) => ch.providerId}>
-              {(ch) => (
-                <View class="p-2.5 rounded-xl border border-border bg-background gap-1">
-                  <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-medium text-foreground">{ch().label}</Text>
-                    <Text class="text-xs text-muted-foreground">{ch().protocolLabel}</Text>
-                  </View>
-                  <Text class="text-xs text-muted-foreground font-mono">{ch().baseUrl}</Text>
-                  <View class="flex-row flex-wrap gap-1.5 pt-0.5">
-                    <Each of={ch().authTypes} key={(auth) => auth}>
-                      {(auth) => (
-                        <View class="px-2 py-0.5 rounded-md border border-border bg-secondary">
-                          <Text class="text-xs text-secondary-foreground">
-                            {auth() === "oauth" ? "OAuth" : "API Key"}
-                          </Text>
-                        </View>
-                      )}
-                    </Each>
-                    <If when={Boolean(ch().recommendedModels?.main || ch().defaultModelId)}>
-                      <View class="px-2 py-0.5 rounded-md border border-border bg-secondary">
-                        <Text class="text-xs text-secondary-foreground font-mono">
-                          {`${t("tierMainTag")}: ${ch().recommendedModels?.main ?? ch().defaultModelId}`}
-                        </Text>
-                      </View>
-                    </If>
-                    <If when={Boolean(ch().recommendedModels?.subagent)}>
-                      <View class="px-2 py-0.5 rounded-md border border-border bg-secondary">
-                        <Text class="text-xs text-secondary-foreground font-mono">
-                          {`${t("tierSubagentTag")}: ${ch().recommendedModels!.subagent}`}
-                        </Text>
-                      </View>
-                    </If>
-                    <If when={Boolean(ch().recommendedModels?.small)}>
-                      <View class="px-2 py-0.5 rounded-md border border-border bg-secondary">
-                        <Text class="text-xs text-secondary-foreground font-mono">
-                          {`${t("tierSmallTag")}: ${ch().recommendedModels!.small}`}
-                        </Text>
-                      </View>
-                    </If>
-                  </View>
-                </View>
-              )}
-            </Each>
           </View>
-          <If when={!hasPresetModels()}>{renderSetupHint()}</If>
-        </Scroll>
-      </View>
+          <If when={Boolean(props.ctx.openModelConnections)}>
+            <ActionButton
+              testID="provider-plugin-open-models-btn"
+              kind="primary"
+              compact={true}
+              label={t("pluginConfigureInModelsCta")}
+              onPress={() => props.ctx.openModelConnections?.(inferredBrandId())}
+            />
+          </If>
+        </View>
 
-      <If when={hasPresetModels()}>
-        <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
-          <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs font-medium text-muted-foreground">
-                {t("providerPresetModelsHeading")}
-              </Text>
-              <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
-                {String(allModels().length)}
-              </Text>
-            </View>
-
-            <View class="gap-1.5">
+        <If when={allModels().length > 0}>
+          <View class="gap-2">
+            <Text class="text-xs font-semibold text-muted-foreground">
+              {t("providerPresetModelsHeading")}
+            </Text>
+            <View class="flex-row flex-wrap gap-1.5">
               <Each of={allModels()} key={(model) => model.id}>
                 {(model) => (
-                  <View class="p-2 rounded-lg border border-border bg-background flex-row items-center justify-between gap-2">
-                    <View class="flex-1 min-w-0">
-                      <Text class="text-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>
-                        {model().name || model().id}
-                      </Text>
-                      <Text class="text-xs text-muted-foreground font-mono" style={{ numberOfLines: 1 }}>
-                        {model().id}
-                      </Text>
-                    </View>
+                  <View class="px-2.5 py-1 rounded-lg bg-background border border-border flex-row items-center gap-1.5">
+                    <Text class="text-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                      {model().name || model().id}
+                    </Text>
                     <Text
-                      class="text-xs text-muted-foreground"
+                      class="text-xs text-subtle-text"
                       style={{ fontVariant: ["tabular-nums"] }}
                     >
                       {formatContextTokens(model().contextWindow)}
@@ -182,10 +123,30 @@ export function ModelProviderPluginSettingsView(
                 )}
               </Each>
             </View>
-            {renderSetupHint()}
-          </Scroll>
-        </View>
-      </If>
+          </View>
+        </If>
+
+        <DeckDisclosure
+          title={t("providerChannelsHeading")}
+          summary={String(props.channels.length)}
+        >
+          <View class="gap-2">
+            <Each of={props.channels} key={(ch) => ch.providerId}>
+              {(ch) => (
+                <View class="p-2.5 rounded-xl bg-card border border-border gap-1">
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="text-xs font-semibold text-foreground">{ch().label}</Text>
+                    <Text class="text-xs text-muted-foreground">{ch().protocolLabel}</Text>
+                  </View>
+                  <Text class="text-xs text-muted-foreground font-mono" style={{ numberOfLines: 1 }}>
+                    {ch().baseUrl}
+                  </Text>
+                </View>
+              )}
+            </Each>
+          </View>
+        </DeckDisclosure>
+      </Scroll>
     </View>
   );
 }

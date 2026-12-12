@@ -1,4 +1,4 @@
-import { safeAreaInsets, Scroll, signal, Text, View, type JSX } from "nsh";
+import { computed, safeAreaInsets, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import type {
   AgentModelTier,
@@ -9,7 +9,7 @@ import type {
 import { t } from "../i18n";
 import type { createAppStore } from "../store";
 import { listSelectableTierModels } from "../store-models";
-import { ActionButton, SelectField, ToggleSwitch } from "./Controls";
+import { ActionButton, LoadingIndicator, SelectField, ToggleSwitch } from "./Controls";
 import { ModelStatusBadge } from "./ModelPrimitives";
 import {
   AUTO_RECOMMENDED_SENTINEL,
@@ -18,7 +18,6 @@ import {
   formatSlotRowSubtitle,
   normalizeAuthType,
   TIER_ORDER,
-  tierDescription,
   tierTag,
   tierTitle,
   unavailableLabelForSlot,
@@ -32,11 +31,16 @@ export function ModelTiersPanel(props: {
   store: ReturnType<typeof createAppStore>;
   rightInset?: () => number;
   railHeader?: JSX.Element;
-  onOpenConnections: () => void;
+  onOpenConnections: (brandId?: string) => void;
 }) {
   const insets = safeAreaInsets();
   const rightPadding = () => props.rightInset?.() ?? 0;
   const selectedTier = signal<AgentModelTier>("main");
+  const fallbackExpanded = signal<Record<AgentModelTier, boolean>>({
+    main: false,
+    subagent: false,
+    small: false,
+  });
 
   const llm = () => props.store.llm();
   const selectableModels = () => listSelectableTierModels(llm());
@@ -132,12 +136,7 @@ export function ModelTiersPanel(props: {
   };
 
   const handleRemoveFallbackCandidate = (index: number) => {
-    const tier = currentTier();
-    const policy = tierPolicy(tier);
-    void props.store.setTierFallbackPolicy(tier, {
-      ...policy,
-      candidates: policy.candidates.filter((_, idx) => idx !== index),
-    });
+    props.store.removeTierFallbackWithUndo(currentTier(), index);
   };
 
   const renderTierSelectorRow = (tier: AgentModelTier) => {
@@ -199,7 +198,7 @@ export function ModelTiersPanel(props: {
     );
   };
 
-  const renderTierInspector = () => {
+  const inspectorState = computed(() => {
     const tier = currentTier();
     const binding = activeBinding();
     const resolved = activeResolved();
@@ -210,7 +209,6 @@ export function ModelTiersPanel(props: {
       title: `${opt.brandLabel} · ${opt.modelName}`,
       subtitle: `${opt.providerId} · ${opt.authType === "oauth" ? "OAuth" : "API Key"}`,
     }));
-
     const autoModelSummary =
       !binding && resolved.binding ? `${resolved.binding.providerId} / ${resolved.binding.modelId}` : "";
     const autoOption = {
@@ -220,7 +218,6 @@ export function ModelTiersPanel(props: {
         : t("tierAutoSelectOptionTitleEmpty"),
       subtitle: t("tierAutoSelectOptionSubtitle"),
     };
-
     const selectedValue = binding ? keyForBinding(binding) : AUTO_RECOMMENDED_SENTINEL;
     const hasSelectedItem = binding
       ? modelItems.some((item) => item.value === selectedValue)
@@ -242,7 +239,6 @@ export function ModelTiersPanel(props: {
               : []),
           ]
         : [];
-
     const policy = activePolicy();
     const currentKey = binding
       ? keyForBinding(binding)
@@ -255,209 +251,40 @@ export function ModelTiersPanel(props: {
         !policy.candidates.some((c) => keyForBinding(c) === opt.value),
     );
     const autoEnabled = policy.autoFallback !== false;
-
-    const headerBadge = (): { tone: "verified" | "warning" | "muted"; label: string } | null => {
-      if (binding) {
-        if (unavailable) return { tone: "warning", label: unavailableLabelForSlot(resolved) };
-        return { tone: "verified", label: authLabelForBinding(binding) };
+    let badge: { tone: "verified" | "warning" | "muted"; label: string } | null = null;
+    if (binding) {
+      badge = unavailable
+        ? { tone: "warning", label: unavailableLabelForSlot(resolved) }
+        : { tone: "verified", label: authLabelForBinding(binding) };
+    } else if (resolved.binding) {
+      if (resolved.source === "recommended") {
+        badge = {
+          tone: "verified",
+          label: `${t("tierAutoRecommendedTag")} · ${authLabelForBinding(resolved.binding)}`,
+        };
+      } else if (resolved.source === "fallback") {
+        badge = { tone: "muted", label: t("tierAutoInheritedTag") };
       }
-      if (resolved.binding) {
-        if (resolved.source === "recommended") {
-          return {
-            tone: "verified",
-            label: `${t("tierAutoRecommendedTag")} · ${authLabelForBinding(resolved.binding)}`,
-          };
-        }
-        if (resolved.source === "fallback") {
-          return { tone: "muted", label: t("tierAutoInheritedTag") };
-        }
-      }
-      if (resolved.recommendedPreview) {
-        return { tone: "muted", label: t("tierPendingConnectTag") };
-      }
-      return null;
+    } else if (resolved.recommendedPreview) {
+      badge = { tone: "muted", label: t("tierPendingConnectTag") };
+    }
+    return {
+      tier,
+      binding,
+      resolved,
+      unavailable,
+      selectItems,
+      selectedValue,
+      policy,
+      candidateItems,
+      autoEnabled,
+      badge,
     };
-    const badge = headerBadge();
-
-    return (
-      <View class="gap-3">
-        <View class="gap-1 border-b border-border pb-2.5">
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-foreground text-sm font-semibold" role="header">
-              {tierTitle(tier)}
-            </Text>
-            <If when={Boolean(badge)}>
-              <ModelStatusBadge tone={badge!.tone} label={badge!.label} />
-            </If>
-          </View>
-          <Text class="text-muted-foreground text-xs">{tierDescription(tier)}</Text>
-        </View>
-
-        <View class="gap-2">
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-muted-foreground text-xs font-medium">{t("tierBoundPrefix")}</Text>
-            <If when={Boolean(binding)}>
-              <ActionButton
-                label={t("tierResetToAuto")}
-                testID={`clear-tier-${tier}-btn`}
-                kind="quiet"
-                compact={true}
-                onPress={() => {
-                  void props.store.clearTierModel(tier);
-                }}
-              />
-            </If>
-          </View>
-
-          <If when={unavailable && resolved.source === "fallback" && Boolean(resolved.binding)}>
-            <View class="rounded-xl border border-border bg-muted px-3 py-2">
-              <Text class="text-muted-foreground text-xs">
-                {t("tierFallbackActiveNotice", {
-                  model: `${resolved.binding!.providerId} / ${resolved.binding!.modelId}`,
-                })}
-              </Text>
-            </View>
-          </If>
-
-          <If
-            when={selectItems.length > 0}
-            else={
-              <If
-                when={Boolean(resolved.recommendedPreview)}
-                else={
-                  <View class="rounded-xl border border-border bg-muted p-3 gap-2.5">
-                    <Text class="text-muted-foreground text-xs">{t("tierNoCompatibleModels")}</Text>
-                    <View class="flex-row flex-wrap gap-2">
-                      <ActionButton
-                        label={t("modelSubTabProviders")}
-                        testID="tiers-open-connections-btn"
-                        kind="primary"
-                        compact={true}
-                        onPress={props.onOpenConnections}
-                      />
-                      <ActionButton
-                        label={t("installProviderPlugin")}
-                        testID="tiers-install-plugin-btn"
-                        kind="quiet"
-                        compact={true}
-                        onPress={() => props.store.openPluginsCategory("model_providers")}
-                      />
-                    </View>
-                  </View>
-                }
-              >
-                <View class="rounded-xl border border-border bg-muted p-3 gap-2.5">
-                  <Text class="text-foreground text-xs">
-                    {t("tierPreviewConnectHint", {
-                      brand: resolved.recommendedPreview!.brandLabel,
-                      model: resolved.recommendedPreview!.modelId,
-                    })}
-                  </Text>
-                  <View class="flex-row flex-wrap gap-2">
-                    <ActionButton
-                      label={t("tierConnectProviderBtn", {
-                        brand: resolved.recommendedPreview!.brandLabel,
-                      })}
-                      testID="tiers-open-connections-btn"
-                      kind="primary"
-                      compact={true}
-                      onPress={props.onOpenConnections}
-                    />
-                    <ActionButton
-                      label={t("installProviderPlugin")}
-                      testID="tiers-install-plugin-btn"
-                      kind="quiet"
-                      compact={true}
-                      onPress={() => props.store.openPluginsCategory("model_providers")}
-                    />
-                  </View>
-                </View>
-              </If>
-            }
-          >
-            <SelectField
-              testID={`select-tier-model-${tier}`}
-              accessibilityLabel={t("tierSelectModel")}
-              presentation="sheet"
-              compact={true}
-              items={selectItems}
-              value={selectedValue}
-              onChange={(val) => handleBindTier(tier, val)}
-            />
-          </If>
-        </View>
-
-        <View class="gap-2 border-t border-border pt-2.5">
-          <Text class="text-foreground text-xs font-semibold">{t("tierFallbackSection")}</Text>
-          <Text class="text-muted-foreground text-xs">{t("tierFallbackBillingNote")}</Text>
-
-          <View class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-muted px-3 py-1.5">
-            <Text class="text-foreground text-xs flex-1 min-w-0">
-              {autoFallbackLabel(tier)}
-            </Text>
-            <ToggleSwitch
-              testID={`toggle-escalate-${tier}`}
-              accessibilityLabel={autoFallbackLabel(tier)}
-              checked={autoEnabled}
-              onChange={handleToggleAutoFallback}
-            />
-          </View>
-
-          <If
-            when={policy.candidates.length > 0}
-            else={
-              <Text class="text-muted-foreground text-xs py-0.5">
-                {autoEnabled ? t("tierFallbackEmpty") : t("tierFallbackEmptyDisabled")}
-              </Text>
-            }
-          >
-            <View class="gap-1.5">
-              <Each
-                of={policy.candidates.map((cand, index) => ({ cand, index }))}
-                key={(item) => `${item.index}-${keyForBinding(item.cand)}`}
-              >
-                {(item) => (
-                  <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2">
-                    <Text
-                      class="text-foreground text-xs font-mono flex-1 min-w-0"
-                      style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
-                    >
-                      {`${item().index + 1}. ${item().cand.providerId} / ${item().cand.modelId}`}
-                    </Text>
-                    <ActionButton
-                      label={t("tierFallbackRemove")}
-                      testID={`remove-fallback-${tier}-${item().index}`}
-                      kind="quiet"
-                      compact={true}
-                      onPress={() => handleRemoveFallbackCandidate(item().index)}
-                    />
-                  </View>
-                )}
-              </Each>
-            </View>
-          </If>
-
-          <If when={candidateItems.length > 0}>
-            <SelectField
-              testID={`add-fallback-${tier}`}
-              accessibilityLabel={t("tierFallbackAddCandidate")}
-              placeholder={t("selectModelPlaceholder")}
-              presentation="sheet"
-              label={t("tierFallbackAddCandidate")}
-              compact={true}
-              items={candidateItems}
-              value=""
-              onChange={handleAddFallbackCandidate}
-            />
-          </If>
-        </View>
-      </View>
-    );
-  };
+  });
 
   return (
     <View class="flex-1 flex-row min-h-0 min-w-0 bg-card">
-      <View class="w-56 shrink-0 bg-background border-r border-border min-h-0">
+      <View class="w-48 shrink-0 bg-background border-r border-border min-h-0">
         {props.railHeader}
         <Scroll
           class="flex-1 min-h-0"
@@ -479,7 +306,206 @@ export function ModelTiersPanel(props: {
             paddingBottom: Math.max(14, insets().bottom),
           }}
         >
-          {renderTierInspector()}
+          <View class="gap-3">
+            <View class="flex-row items-center justify-between gap-2 pb-1">
+              <Text class="text-foreground text-base font-bold" role="header">
+                {tierTitle(inspectorState().tier)}
+              </Text>
+              <If when={Boolean(inspectorState().badge)}>
+                <ModelStatusBadge
+                  tone={inspectorState().badge!.tone}
+                  label={inspectorState().badge!.label}
+                />
+              </If>
+            </View>
+
+            <View class="gap-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-muted-foreground text-xs font-medium">{t("tierBoundPrefix")}</Text>
+                <If when={Boolean(inspectorState().binding)}>
+                  <ActionButton
+                    label={t("tierResetToAuto")}
+                    testID={`clear-tier-${inspectorState().tier}-btn`}
+                    kind="quiet"
+                    compact={true}
+                    onPress={() => {
+                      void props.store.clearTierModel(inspectorState().tier);
+                    }}
+                  />
+                </If>
+              </View>
+
+              <If
+                when={
+                  inspectorState().unavailable &&
+                  inspectorState().resolved.source === "fallback" &&
+                  Boolean(inspectorState().resolved.binding)
+                }
+              >
+                <View class="rounded-xl border border-border bg-muted px-3 py-2">
+                  <Text class="text-muted-foreground text-xs">
+                    {t("tierFallbackActiveNotice", {
+                      model: `${inspectorState().resolved.binding!.providerId} / ${inspectorState().resolved.binding!.modelId}`,
+                    })}
+                  </Text>
+                </View>
+              </If>
+
+              <If
+                when={inspectorState().selectItems.length > 0}
+                else={
+                  <If
+                    when={!props.store.ready() && !inspectorState().resolved.recommendedPreview}
+                    else={
+                      <If
+                        when={Boolean(inspectorState().resolved.recommendedPreview)}
+                        else={
+                          <View class="rounded-xl border border-border bg-muted p-3 gap-2.5">
+                            <Text class="text-muted-foreground text-xs">{t("tierNoCompatibleModels")}</Text>
+                            <View class="flex-row flex-wrap gap-2">
+                              <ActionButton label={t("modelSubTabProviders")} testID="tiers-open-connections-btn" kind="primary" compact={true} onPress={() => props.onOpenConnections()} />
+                              <ActionButton label={t("installProviderPlugin")} testID="tiers-install-plugin-btn" kind="quiet" compact={true} onPress={() => props.store.openPluginsCategory("model_providers")} />
+                            </View>
+                          </View>
+                        }
+                      >
+                        <View class="rounded-xl border border-border bg-muted p-3 gap-2.5">
+                          <Text class="text-foreground text-xs">
+                            {t("tierPreviewConnectHint", {
+                              brand: inspectorState().resolved.recommendedPreview!.brandLabel,
+                              model: inspectorState().resolved.recommendedPreview!.modelId,
+                            })}
+                          </Text>
+                          <View class="flex-row flex-wrap gap-2">
+                            <ActionButton
+                              label={t("tierConnectProviderBtn", {
+                                brand: inspectorState().resolved.recommendedPreview!.brandLabel,
+                              })}
+                              testID="tiers-open-connections-btn"
+                              kind="primary"
+                              compact={true}
+                              onPress={() => {
+                                const previewBrand = inspectorState().resolved.recommendedPreview?.brandLabel;
+                                const matched = llm().brands.find((b) => b.label === previewBrand);
+                                props.onOpenConnections(matched?.brandId);
+                              }}
+                            />
+                            <ActionButton label={t("installProviderPlugin")} testID="tiers-install-plugin-btn" kind="quiet" compact={true} onPress={() => props.store.openPluginsCategory("model_providers")} />
+                          </View>
+                        </View>
+                      </If>
+                    }
+                  >
+                    <View class="rounded-xl border border-border bg-muted p-3">
+                      <LoadingIndicator inline={true} label={t("modelLoadingList")} />
+                    </View>
+                  </If>
+                }
+              >
+                <SelectField
+                  testID={`select-tier-model-${inspectorState().tier}`}
+                  accessibilityLabel={t("tierSelectModel")}
+                  presentation="sheet"
+                  compact={true}
+                  items={inspectorState().selectItems}
+                  value={inspectorState().selectedValue}
+                  onChange={(val) => handleBindTier(inspectorState().tier, val)}
+                />
+              </If>
+            </View>
+
+            <View class="gap-2 border-t border-border pt-3">
+              <Text class="text-muted-foreground text-xs font-semibold">{t("tierFallbackSection")}</Text>
+
+              <View class="flex-row items-center justify-between gap-3 rounded-xl bg-muted px-3 py-1.5">
+                <Text class="text-foreground text-xs flex-1 min-w-0">
+                  {autoFallbackLabel(inspectorState().tier)}
+                </Text>
+                <ToggleSwitch
+                  testID={`toggle-escalate-${inspectorState().tier}`}
+                  accessibilityLabel={autoFallbackLabel(inspectorState().tier)}
+                  checked={inspectorState().autoEnabled}
+                  onChange={handleToggleAutoFallback}
+                />
+              </View>
+
+              <If
+                when={
+                  inspectorState().policy.candidates.length > 0 ||
+                  fallbackExpanded()[inspectorState().tier]
+                }
+                else={
+                  <If when={inspectorState().candidateItems.length > 0}>
+                    <View class="flex-row">
+                      <ActionButton
+                        label={t("modelFallbackShowMore")}
+                        testID={`toggle-fallback-advanced-${inspectorState().tier}`}
+                        kind="quiet"
+                        compact={true}
+                        onPress={() => {
+                          const tier = inspectorState().tier;
+                          fallbackExpanded.update((prev) => ({ ...prev, [tier]: true }));
+                        }}
+                      />
+                    </View>
+                  </If>
+                }
+              >
+                <View class="gap-2">
+                  <If when={inspectorState().policy.candidates.length > 0}>
+                    <View class="gap-1.5">
+                      <Each
+                        of={inspectorState().policy.candidates.map((cand, index) => ({ cand, index }))}
+                        key={(item) => `${item.index}-${keyForBinding(item.cand)}`}
+                      >
+                        {(item) => (
+                          <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2">
+                            <Text class="text-foreground text-xs font-mono flex-1 min-w-0" style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}>
+                              {`${item().index + 1}. ${item().cand.providerId} / ${item().cand.modelId}`}
+                            </Text>
+                            <ActionButton
+                              label={t("tierFallbackRemove")}
+                              testID={`remove-fallback-${inspectorState().tier}-${item().index}`}
+                              kind="quiet"
+                              compact={true}
+                              onPress={() => handleRemoveFallbackCandidate(item().index)}
+                            />
+                          </View>
+                        )}
+                      </Each>
+                    </View>
+                  </If>
+                  <If when={inspectorState().candidateItems.length > 0}>
+                    <SelectField
+                      testID={`add-fallback-${inspectorState().tier}`}
+                      accessibilityLabel={t("tierFallbackAddCandidate")}
+                      placeholder={t("selectModelPlaceholder")}
+                      presentation="sheet"
+                      label={t("tierFallbackAddCandidate")}
+                      compact={true}
+                      items={inspectorState().candidateItems}
+                      value=""
+                      onChange={handleAddFallbackCandidate}
+                    />
+                  </If>
+                  <If when={inspectorState().policy.candidates.length === 0}>
+                    <View class="flex-row">
+                      <ActionButton
+                        label={t("modelFallbackHideMore")}
+                        testID={`toggle-fallback-advanced-${inspectorState().tier}`}
+                        kind="quiet"
+                        compact={true}
+                        onPress={() => {
+                          const tier = inspectorState().tier;
+                          fallbackExpanded.update((prev) => ({ ...prev, [tier]: false }));
+                        }}
+                      />
+                    </View>
+                  </If>
+                </View>
+              </If>
+            </View>
+          </View>
         </Scroll>
       </View>
     </View>

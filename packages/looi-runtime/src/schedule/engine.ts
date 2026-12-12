@@ -1228,7 +1228,7 @@ export class ScheduleEngine {
 
       if (!enabled) {
         if (current.state === "active") nextState = "paused";
-      } else if (current.state === "paused") {
+      } else if (current.state === "paused" || current.state === "unconfirmed") {
         if (current.dedupeKey) {
           const conflict = this.store.findActiveDedupeRule(
             current.origin,

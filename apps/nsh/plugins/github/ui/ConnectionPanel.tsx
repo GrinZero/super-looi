@@ -1,7 +1,7 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../../i18n";
-import { ActionButton, LoadingIndicator, SwitchRow, TextField } from "../../../ui/Controls";
+import { ActionButton, DeckDisclosure, LoadingIndicator, SwitchRow, TextField } from "../../../ui/Controls";
 import { formatCliDownloadProgress } from "../../../ui/plugins/cli-progress";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
@@ -212,23 +212,24 @@ export function ConnectionPanel(props: {
       </View>
 
       {/* gh CLI & SKILL Runtime Status */}
-      <View class="rounded-xl bg-muted p-3 gap-2">
-        <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-foreground text-xs font-semibold">{t("githubCliLabel")}</Text>
-          <Text
-            testID="github-cli-status"
-            class={
-              cliStatus() === "ready"
-                ? "text-verified text-xs font-semibold"
-                : cliStatus() === "error"
-                  ? "text-destructive text-xs font-semibold"
-                  : "text-muted-foreground text-xs"
-            }
-          >
-            {cliLabel()}
-            {state()?.cliVersion ? ` · v${state()!.cliVersion}` : ""}
-          </Text>
-        </View>
+      <DeckDisclosure
+        title={t("githubCliLabel")}
+        summary={`${cliLabel()}${state()?.cliVersion ? ` · v${state()!.cliVersion}` : ""}`}
+        autoOpenWhen={cliStatus() === "error" || cliStatus() === "installing"}
+      >
+        <Text
+          testID="github-cli-status"
+          class={
+            cliStatus() === "ready"
+              ? "text-verified text-xs font-semibold"
+              : cliStatus() === "error"
+                ? "text-destructive text-xs font-semibold"
+                : "text-muted-foreground text-xs"
+          }
+        >
+          {cliLabel()}
+          {state()?.cliVersion ? ` · v${state()!.cliVersion}` : ""}
+        </Text>
         <If when={cliStatus() === "installing"}>
           <LoadingIndicator
             inline
@@ -254,6 +255,18 @@ export function ConnectionPanel(props: {
               void props.ctx.sendCommand({ type: "reinstall_cli" });
             }}
           />
+        </View>
+        <If when={Boolean(state()?.cliError)}>
+          <Scroll class="max-h-28 rounded-lg border border-destructive bg-card p-2">
+            <Text testID="github-cli-error" class="text-destructive text-xs font-mono">
+              {`[stage=${state()?.cliError?.stage}${state()?.cliError?.code === undefined ? "" : ` code=${state()?.cliError?.code}`}] ${state()?.cliError?.reason}`}
+            </Text>
+          </Scroll>
+        </If>
+      </DeckDisclosure>
+
+      <If when={hasToken()}>
+        <View class="flex-row flex-wrap items-center gap-2">
           <ActionButton
             testID="github-test-connection"
             compact
@@ -263,32 +276,23 @@ export function ConnectionPanel(props: {
               void props.ctx.sendCommand({ type: "test_connection" });
             }}
           />
-          <If when={hasToken()}>
-            <ActionButton
-              testID="github-clear-credentials"
-              compact
-              kind="danger"
-              label={t("githubClearCredentials")}
-              disabled={busy() || !enabled()}
-              onPress={() => {
-                void props.ctx.sendCommand({ type: "clear_credentials" }).then((res) => {
-                  if (res && !props.ctx.uiError()) {
-                    token.set("");
-                    props.ctx.notify(t("githubCredentialsCleared"));
-                  }
-                });
-              }}
-            />
-          </If>
+          <ActionButton
+            testID="github-clear-credentials"
+            compact
+            kind="danger"
+            label={t("githubClearCredentials")}
+            disabled={busy() || !enabled()}
+            onPress={() => {
+              void props.ctx.sendCommand({ type: "clear_credentials" }).then((res) => {
+                if (res && !props.ctx.uiError()) {
+                  token.set("");
+                  props.ctx.notify(t("githubCredentialsCleared"));
+                }
+              });
+            }}
+          />
         </View>
-        <If when={Boolean(state()?.cliError)}>
-          <Scroll class="max-h-28 rounded-lg border border-destructive bg-card p-2">
-            <Text testID="github-cli-error" class="text-destructive text-xs font-mono">
-              {`[stage=${state()?.cliError?.stage}${state()?.cliError?.code === undefined ? "" : ` code=${state()?.cliError?.code}`}] ${state()?.cliError?.reason}`}
-            </Text>
-          </Scroll>
-        </If>
-      </View>
+      </If>
 
       <View class="h-px bg-border" />
 

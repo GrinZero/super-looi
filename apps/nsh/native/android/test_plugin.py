@@ -195,8 +195,7 @@ class AndroidPluginTest(unittest.TestCase):
         )
 
         plugins_config = json.loads((app_dir / "native/plugins.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugins_config["orientation"], "landscape")
-        self.assertNotIn("android", plugins_config)
+        self.assertEqual(plugins_config, {"orientation": "landscape"})
 
         ios_plist = nsh_config["ios"]["infoPlist"]
         expected_orientations = [
@@ -209,6 +208,7 @@ class AndroidPluginTest(unittest.TestCase):
 
         cargo = tomllib.loads((app_dir / "Cargo.toml").read_text(encoding="utf-8"))
         meta = cargo["package"]["metadata"]["nsh"]
+        self.assertEqual(meta["ios"]["linkerArgs"], ["-Wl,-rpath,/usr/lib/swift"])
         self.assertEqual(meta["ios"]["infoPlist"], ios_plist)
 
         meta_android = meta["android"]

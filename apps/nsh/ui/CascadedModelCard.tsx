@@ -1,7 +1,8 @@
 import { t } from "../i18n";
 import { Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { AlertDialog, Button } from "nsh/base";
 import type { CascadedModelCardSnapshot, CascadedModelId } from "../generated/looi-runtime.js";
+import { LoadingIndicator } from "./Controls";
 
 function formatDecimalMB(bytes: number): string {
   return `${(bytes / 1_000_000).toFixed(1)} MB`;
@@ -20,13 +21,30 @@ export function CascadedModelCard(props: {
 }) {
   const defaultTotal = () => (props.modelId === "sensevoice" ? 241_357_257 : 198_270_793);
   const title = () =>
-    props.modelId === "sensevoice" ? "SenseVoiceSmall INT8" : "Streaming Zipformer Bilingual";
+    props.modelId === "sensevoice" ? t("voiceCascadedAsrTitle") : t("voiceCascadedCaptionsTitle");
+  const techName = () =>
+    props.modelId === "sensevoice" ? "SenseVoiceSmall INT8" : "Streaming Zipformer";
   const description = () =>
     props.modelId === "sensevoice" ? t("cascadedModelSensevoiceDesc") : t("cascadedModelZipformerDesc");
 
+  const isLoading = () => props.card === undefined;
   const state = () => props.card?.state ?? "not_installed";
   const installedBytes = () => props.card?.installedBytes ?? 0;
   const totalBytes = () => props.card?.totalBytes ?? defaultTotal();
+
+  const confirmDelete = async () => {
+    const result = await AlertDialog.show({
+      title: t("voiceConfirmDeleteModelTitle", { name: title() }),
+      description: t("voiceConfirmDeleteModelBody", { size: formatDecimalMB(totalBytes()) }),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        { id: "confirm", label: t("voiceConfirmDeleteModelConfirm"), role: "destructive" },
+      ],
+    });
+    if (result.action === "confirm") {
+      props.onDelete();
+    }
+  };
   const percent = () => {
     const p = props.card?.progress?.percent;
     if (typeof p === "number") return Math.max(0, Math.min(100, p));
@@ -76,6 +94,7 @@ export function CascadedModelCard(props: {
 
   const lastError = () => props.card?.lastError;
   const showNeedsSensevoicePrompt = () =>
+    !isLoading() &&
     props.modelId === "sensevoice" &&
     props.requiredForLocalAsr &&
     state() !== "ready" &&
@@ -101,11 +120,16 @@ export function CascadedModelCard(props: {
           </View>
           <Text class="text-muted-foreground text-xs">{description()}</Text>
         </View>
-        <View class={statusBadgeClass()}>
-          <Text testID={`cascaded-model-status-${props.modelId}`} class={statusTextClass()}>
-            {statusText()}
-          </Text>
-        </View>
+        <If
+          when={!isLoading()}
+          else={<LoadingIndicator inline={true} label={t("modelLoadingList")} />}
+        >
+          <View class={statusBadgeClass()}>
+            <Text testID={`cascaded-model-status-${props.modelId}`} class={statusTextClass()}>
+              {statusText()}
+            </Text>
+          </View>
+        </If>
       </View>
 
       {/* Guidance Prompt for Local ASR SenseVoice */}
@@ -165,45 +189,47 @@ export function CascadedModelCard(props: {
 
       {/* Footer Metadata + Independent Actions */}
       <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border">
-        <Text class="text-muted-foreground text-xs font-mono tabular-nums">
-          {`~${formatDecimalMB(totalBytes())}`}
+        <Text class="text-muted-foreground text-xs font-mono tabular-nums" style={{ numberOfLines: 1 }}>
+          {`${techName()} · ~${formatDecimalMB(totalBytes())}`}
         </Text>
-        <View class="flex-row items-center gap-2">
-          <If when={state() === "ready" || state() === "partial"}>
-            <Button
-              testID={`cascaded-model-delete-${props.modelId}`}
-              hitSlop={4}
-              disabled={props.busyAction}
-              onPress={props.onDelete}
-              class="min-h-9 px-3 rounded-lg border border-destructive/40 bg-card items-center justify-center active:opacity-70 disabled:opacity-40"
-            >
-              <Text class="text-destructive text-xs font-medium">{t("cascadedModelDeleteBtn")}</Text>
-            </Button>
-          </If>
-          <If when={state() === "downloading" || state() === "verifying"}>
-            <Button
-              testID={`cascaded-model-cancel-${props.modelId}`}
-              hitSlop={4}
-              onPress={props.onCancel}
-              class="min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center active:bg-muted"
-            >
-              <Text class="text-foreground text-xs font-medium">{t("cascadedModelCancelBtn")}</Text>
-            </Button>
-          </If>
-          <If when={state() === "not_installed" || state() === "partial"}>
-            <Button
-              testID={`cascaded-model-download-${props.modelId}`}
-              hitSlop={4}
-              disabled={props.busyAction}
-              onPress={props.onDownload}
-              class="min-h-9 px-3 rounded-lg bg-primary items-center justify-center active:opacity-80 disabled:opacity-40"
-            >
-              <Text class="text-primary-foreground text-xs font-semibold">
-                {state() === "partial" ? t("cascadedModelResumeBtn") : t("cascadedModelDownloadBtn")}
-              </Text>
-            </Button>
-          </If>
-        </View>
+        <If when={!isLoading()}>
+          <View class="flex-row items-center gap-2 shrink-0">
+            <If when={state() === "ready" || state() === "partial"}>
+              <Button
+                testID={`cascaded-model-delete-${props.modelId}`}
+                hitSlop={4}
+                disabled={props.busyAction}
+                onPress={() => void confirmDelete()}
+                class="min-h-9 px-3 rounded-lg border border-destructive/40 bg-card items-center justify-center active:opacity-70 disabled:opacity-40"
+              >
+                <Text class="text-destructive text-xs font-medium">{t("cascadedModelDeleteBtn")}</Text>
+              </Button>
+            </If>
+            <If when={state() === "downloading" || state() === "verifying"}>
+              <Button
+                testID={`cascaded-model-cancel-${props.modelId}`}
+                hitSlop={4}
+                onPress={props.onCancel}
+                class="min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center active:bg-muted"
+              >
+                <Text class="text-foreground text-xs font-medium">{t("cascadedModelCancelBtn")}</Text>
+              </Button>
+            </If>
+            <If when={state() === "not_installed" || state() === "partial"}>
+              <Button
+                testID={`cascaded-model-download-${props.modelId}`}
+                hitSlop={4}
+                disabled={props.busyAction}
+                onPress={props.onDownload}
+                class="min-h-9 px-3 rounded-lg bg-primary items-center justify-center active:opacity-80 disabled:opacity-40"
+              >
+                <Text class="text-primary-foreground text-xs font-semibold">
+                  {state() === "partial" ? t("cascadedModelResumeBtn") : t("cascadedModelDownloadBtn")}
+                </Text>
+              </Button>
+            </If>
+          </View>
+        </If>
       </View>
     </View>
   );

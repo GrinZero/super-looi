@@ -1,90 +1,11 @@
 import { t } from "../i18n";
-import { Canvas, reduceMotion, safeAreaInsets, Scroll, Text, token, View } from "nsh";
-import { Button } from "nsh/base";
+import { reduceMotion, safeAreaInsets, Scroll, Text, View } from "nsh";
+import { Button, Popover } from "nsh/base";
 import type { createAppStore } from "../store";
+import { AmbientAura, type AmbientAuraTone } from "./primitives/AmbientAura";
+import { VoiceInlineIcon } from "./VoiceInlineIcon";
 
-export function VoiceInlineIcon(props: {
-  kind: "mic" | "mic_off" | "stop" | "play" | "check";
-  tone?: "foreground" | "primaryFg" | "muted";
-  size?: number;
-}) {
-  const box = () => props.size ?? 16;
-  const resolveColor = () => {
-    if (props.tone === "primaryFg") return token("primary-foreground");
-    if (props.tone === "muted") return token("muted-foreground");
-    return token("foreground");
-  };
-
-  return (
-    <Canvas
-      style={{ width: box(), height: box() }}
-      draw={(cx, size) => {
-        cx.clearRect(0, 0, size.width, size.height);
-        cx.save();
-        cx.scale(size.width / 24, size.height / 24);
-        const color = resolveColor();
-        cx.strokeStyle = color;
-        cx.fillStyle = color;
-        cx.lineWidth = 2;
-        cx.lineCap = "round";
-        cx.lineJoin = "round";
-
-        if (props.kind === "mic" || props.kind === "mic_off") {
-          cx.beginPath();
-          cx.moveTo(9, 6);
-          cx.arc(12, 6, 3, Math.PI, 0, false);
-          cx.lineTo(15, 11);
-          cx.arc(12, 11, 3, 0, Math.PI, false);
-          cx.closePath();
-          cx.stroke();
-          cx.beginPath();
-          cx.arc(12, 11, 6.5, 0, Math.PI, false);
-          cx.stroke();
-          cx.beginPath();
-          cx.moveTo(12, 17.5);
-          cx.lineTo(12, 21);
-          cx.moveTo(8.5, 21);
-          cx.lineTo(15.5, 21);
-          cx.stroke();
-          if (props.kind === "mic_off") {
-            cx.beginPath();
-            cx.moveTo(4, 4);
-            cx.lineTo(20, 20);
-            cx.stroke();
-          }
-        } else if (props.kind === "stop") {
-          cx.beginPath();
-          cx.moveTo(8, 6.5);
-          cx.lineTo(16, 6.5);
-          cx.quadraticCurveTo(17.5, 6.5, 17.5, 8);
-          cx.lineTo(17.5, 16);
-          cx.quadraticCurveTo(17.5, 17.5, 16, 17.5);
-          cx.lineTo(8, 17.5);
-          cx.quadraticCurveTo(6.5, 17.5, 6.5, 16);
-          cx.lineTo(6.5, 8);
-          cx.quadraticCurveTo(6.5, 6.5, 8, 6.5);
-          cx.closePath();
-          cx.stroke();
-        } else if (props.kind === "play") {
-          cx.beginPath();
-          cx.moveTo(8, 6);
-          cx.lineTo(18, 12);
-          cx.lineTo(8, 18);
-          cx.closePath();
-          cx.fill();
-        } else if (props.kind === "check") {
-          cx.lineWidth = 2.6;
-          cx.beginPath();
-          cx.moveTo(6, 12.5);
-          cx.lineTo(10.2, 16.5);
-          cx.lineTo(18, 8);
-          cx.stroke();
-        }
-        cx.restore();
-      }}
-    />
-  );
-}
+export { VoiceInlineIcon };
 
 const STAGE_WAVE_RATIOS = [
   0.14, 0.14, 0.24, 0.52, 0.34, 0.82, 0.56, 1, 0.56, 0.82, 0.34, 0.52, 0.24,
@@ -212,13 +133,25 @@ export function VoiceStagePane(props: {
     state().phase === "listening" &&
     !state().muted;
 
+  const stageVisible = () =>
+    typeof props.store.activeSpace !== "function" || props.store.activeSpace() === "voice";
+
+  const voiceAuraTone = (): AmbientAuraTone => {
+    const current = state();
+    if (current.phase === "error" || current.phase === "permission" || current.phase === "connecting") {
+      return "attention";
+    }
+    if (connected() || isPreviewing()) return "live";
+    return "idle";
+  };
+
   return (
     <View
       testID="voice-session"
       class={
         props.compact
-          ? "rounded-2xl border border-border bg-card px-4 py-3 items-center justify-between gap-2"
-          : "flex-1 px-4 py-4 items-center justify-between gap-3 bg-background"
+          ? "rounded-2xl border border-border bg-card px-4 py-3 items-center justify-between gap-2 relative overflow-hidden"
+          : "flex-1 px-4 py-4 items-center justify-between gap-3 bg-background relative overflow-hidden"
       }
       style={
         props.compact
@@ -226,6 +159,14 @@ export function VoiceStagePane(props: {
           : { paddingBottom: Math.max(16, insets().bottom) }
       }
     >
+      <If when={!props.compact}>
+        <AmbientAura
+          variant="voice_orb"
+          tone={voiceAuraTone()}
+          active={stageVisible() && (connected() || isPreviewing() || state().phase === "connecting")}
+          level={stageVisible() && audioActive() ? Math.max(0.22, props.store.voiceAudioLevel()) : 0}
+        />
+      </If>
       {/* Top Status Capsule + Cascaded Stage Indicators */}
       <View class="items-center gap-1.5">
         <View
@@ -272,9 +213,25 @@ export function VoiceStagePane(props: {
               </View>
             </If>
             <If when={Boolean(cascadedStage().gateDegradedReason)}>
-              <View testID="cascaded-gate-degraded-pill" class="px-2.5 py-0.5 rounded-full border border-warning/40 bg-warning/15">
-                <Text class="text-warning text-xs font-medium">{t("voiceStageGateDegradedBadge")}</Text>
-              </View>
+              <Popover
+                offset={6}
+                popupClass="max-w-64 rounded-xl border border-border bg-popover p-2.5 shadow-md transition duration-150 motion-reduce:transition-none"
+                popupStartingClass="opacity-0 scale-95 -translate-y-1"
+                popupEndingClass="opacity-0 scale-95"
+                trigger={
+                  <View
+                    testID="cascaded-gate-degraded-pill"
+                    hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                    class="px-2.5 py-0.5 rounded-full border border-warning/40 bg-warning/15 active:opacity-75"
+                  >
+                    <Text class="text-warning text-xs font-medium">{t("voiceGateDegradedLabel")}</Text>
+                  </View>
+                }
+              >
+                <Text class="text-muted-foreground text-xs leading-4">
+                  {t("voiceGateDegradedHint")}
+                </Text>
+              </Popover>
             </If>
           </View>
         </If>
@@ -289,12 +246,12 @@ export function VoiceStagePane(props: {
           <Each of={STAGE_WAVE_RATIOS} key="index">
             {(ratio) => (
               <View
-                class={audioActive() ? "w-1 rounded-full bg-foreground" : connected() ? "w-1 rounded-full bg-muted-foreground" : "w-1 rounded-full bg-border"}
+                class={audioActive() ? "w-1 rounded-full bg-verified" : connected() ? "w-1 rounded-full bg-primary" : "w-1 rounded-full bg-border"}
                 style={{
                   height:
                     audioActive() && !reduceMotion()
-                      ? Math.round(4 + ratio() * (22 + props.store.voiceAudioLevel() * 22))
-                      : Math.round(4 + ratio() * 34),
+                      ? Math.round(6 + ratio() * (24 + props.store.voiceAudioLevel() * 22))
+                      : Math.round(5 + ratio() * 30),
                 }}
               />
             )}
@@ -404,24 +361,77 @@ export function VoiceStagePane(props: {
           </Button>
         </If>
 
-        <Button
-          testID="voice-space-toggle"
-          disabled={!props.store.ready() || (!cascadedCanStart() && !active())}
-          onPress={() => {
-            if (active()) props.store.stopVoice();
-            else void props.store.startVoice();
-          }}
-          class="min-h-12 px-7 rounded-full bg-primary flex-row items-center justify-center gap-2.5 active:opacity-80 focus:border-ring disabled:opacity-35"
+        <If when={state().phase === "permission"}>
+          <Button
+            testID="voice-open-mic-settings"
+            onPress={() => void props.store.openSystemSettingsFor("microphone")}
+            class="min-h-12 px-5 rounded-full border border-foreground bg-card items-center justify-center active:bg-muted"
+          >
+            <Text class="text-foreground text-sm font-medium">{t("voiceMicPermissionAction")}</Text>
+          </Button>
+        </If>
+
+        <If
+          when={
+            !cascadedCanStart() &&
+            !active() &&
+            isCascaded() &&
+            cascadedCfg()?.asrMode === "local" &&
+            cascadedModels()?.sensevoice.state !== "ready"
+          }
+          else={
+            <If
+              when={!props.store.voiceConfigured() && !active() && Boolean(props.compact)}
+              else={
+                <Button
+                  testID="voice-space-toggle"
+                  disabled={!props.store.ready() || (!cascadedCanStart() && !active())}
+                  onPress={() => {
+                    if (active()) props.store.stopVoice();
+                    else void props.store.startVoice();
+                  }}
+                  class="min-h-12 px-7 rounded-full bg-primary flex-row items-center justify-center gap-2.5 active:opacity-80 focus:border-ring disabled:opacity-35"
+                >
+                  <VoiceInlineIcon kind={active() ? "stop" : "mic"} tone="primaryFg" size={16} />
+                  <Text class="text-primary-foreground text-sm font-semibold">
+                    {active()
+                      ? isPreviewing()
+                        ? t("voiceStopPreview")
+                        : t("voiceEndConversation")
+                      : t("voiceStartConversation")}
+                  </Text>
+                </Button>
+              }
+            >
+              <Button
+                testID="voice-stage-configure"
+                onPress={() => props.store.openSpace("voice")}
+                class="min-h-12 px-7 rounded-full bg-primary flex-row items-center justify-center gap-2 active:opacity-80"
+              >
+                <Text class="text-primary-foreground text-sm font-semibold">
+                  {t("voiceStageConfigureAction")}
+                </Text>
+              </Button>
+            </If>
+          }
         >
-          <VoiceInlineIcon kind={active() ? "stop" : "mic"} tone="primaryFg" size={16} />
-          <Text class="text-primary-foreground text-sm font-semibold">
-            {active()
-              ? isPreviewing()
-                ? t("voiceStopPreview")
-                : t("voiceEndConversation")
-              : t("voiceStartConversation")}
-          </Text>
-        </Button>
+          <Button
+            testID="voice-stage-download-asr"
+            disabled={
+              !props.store.ready() ||
+              cascadedModels()?.sensevoice.state === "downloading" ||
+              cascadedModels()?.sensevoice.state === "verifying"
+            }
+            onPress={() => void props.store.downloadCascadedModel("sensevoice")}
+            class="min-h-12 px-6 rounded-full bg-primary flex-row items-center justify-center gap-2 active:opacity-80 disabled:opacity-35"
+          >
+            <Text class="text-primary-foreground text-sm font-semibold">
+              {cascadedModels()?.sensevoice.state === "downloading"
+                ? t("cascadedModelStateDownloading")
+                : t("voiceStageDownloadModelAction")}
+            </Text>
+          </Button>
+        </If>
       </View>
     </View>
   );

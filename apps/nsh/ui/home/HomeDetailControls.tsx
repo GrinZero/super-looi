@@ -152,28 +152,38 @@ export function HomeExtraControlsSection(props: {
         </Each>
 
         <Each of={extraRanges()} key={(r) => r.id}>
-          {(rangeCtrl) => (
-            <View class="rounded-2xl border border-border bg-card p-4 gap-3">
-              <View class="flex-row items-center justify-between">
-                <Text class="text-foreground text-sm font-semibold">{rangeCtrl().label}</Text>
-                <Text class="text-foreground text-lg font-bold">
-                  {rangeCtrl().value}
-                  {rangeCtrl().unit ?? ""}
-                </Text>
+          {(rangeCtrl) => {
+            const rangeKey = () => `range:${rangeCtrl().entityId}:${rangeCtrl().id}`;
+            const shownVal = () => props.ctrl.readSlider(rangeKey(), rangeCtrl().value);
+            return (
+              <View class="rounded-2xl border border-border bg-card p-4 gap-3">
+                <View class="flex-row items-center justify-between">
+                  <Text class="text-foreground text-sm font-semibold">{rangeCtrl().label}</Text>
+                  <Text
+                    class="text-foreground text-lg font-bold"
+                    style={{ fontVariant: ["tabular-nums"] }}
+                  >
+                    {shownVal()}
+                    {rangeCtrl().unit ?? ""}
+                  </Text>
+                </View>
+                <HorizontalValueSlider
+                  testID={`detail-ctrl-range-${rangeCtrl().id}`}
+                  min={rangeCtrl().min}
+                  max={rangeCtrl().max}
+                  step={rangeCtrl().step > 0 ? rangeCtrl().step : 1}
+                  value={shownVal()}
+                  disabled={!rangeCtrl().controllable}
+                  accessibilityLabel={rangeCtrl().label}
+                  onChange={(val) => props.ctrl.setSliderDraft(rangeKey(), val)}
+                  onChangeEnd={(val) => {
+                    props.ctrl.commitSliderDraft(rangeKey(), val);
+                    props.ctrl.dispatchRangePrimitive(rangeCtrl(), val);
+                  }}
+                />
               </View>
-              <HorizontalValueSlider
-                testID={`detail-ctrl-range-${rangeCtrl().id}`}
-                min={rangeCtrl().min}
-                max={rangeCtrl().max}
-                step={rangeCtrl().step > 0 ? rangeCtrl().step : 1}
-                value={rangeCtrl().value}
-                disabled={!rangeCtrl().controllable}
-                accessibilityLabel={rangeCtrl().label}
-                onChange={() => {}}
-                onChangeEnd={(val) => props.ctrl.dispatchRangePrimitive(rangeCtrl(), val)}
-              />
-            </View>
-          )}
+            );
+          }}
         </Each>
       </View>
     </If>

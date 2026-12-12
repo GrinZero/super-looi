@@ -1,8 +1,8 @@
-import { computed, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { Button, Input } from "nsh/base";
 import { t } from "../i18n";
 import type { createAppStore } from "../store";
-import { IconButton } from "./Controls";
+import { ActionButton, IconButton } from "./Controls";
 
 const channels = [
   { id: "voice", title: "debugVoice" },
@@ -21,12 +21,40 @@ export function ToolRegistryView(props: {
 }) {
   const inventory = signal(props.store.agentToolInventory());
   const channel = signal<(typeof channels)[number]["id"]>("voice");
+  const searchQuery = signal("");
   const selectedName = signal("");
   const raw = signal(false);
+
+  effect(() => {
+    // Re-snapshot tool inventory whenever runtime readiness, plugins, or voice state changes.
+    props.store.ready();
+    props.store.plugins();
+    props.store.voiceState().phase;
+    inventory.set(props.store.agentToolInventory());
+  });
+
   const group = computed(() => inventory()[channel()]);
-  const tools = computed(() => [...(group()?.tools ?? [])].sort((a, b) => a.name.localeCompare(b.name)));
+  const tools = computed(() => {
+    const q = searchQuery().trim().toLowerCase();
+    const list = [...(group()?.tools ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+    if (!q) return list;
+    return list.filter(
+      (tool) =>
+        tool.name.toLowerCase().includes(q) ||
+        (tool.description ?? "").toLowerCase().includes(q),
+    );
+  });
   const selected = computed(() => tools().find(tool => tool.name === selectedName()) ?? tools()[0]);
-  const schema = computed<InputSchema>(() => JSON.parse(selected()?.inputSchema ?? "{}"));
+  const schema = computed<InputSchema>(() => {
+    const rawSchema = selected()?.inputSchema;
+    if (!rawSchema) return {};
+    try {
+      const parsed = JSON.parse(rawSchema);
+      return parsed && typeof parsed === "object" ? (parsed as InputSchema) : {};
+    } catch {
+      return {};
+    }
+  });
   const fields = computed(() => Object.entries(schema().properties ?? {}));
   const rawDefinition = computed(() => JSON.stringify({
     name: selected()?.name, description: selected()?.description, parameters: schema(),
@@ -48,18 +76,30 @@ export function ToolRegistryView(props: {
                 <Button testID={`debug-channel-${item().id}`} selected={channel() === item().id}
                   onPress={() => { channel.set(item().id); selectedName.set(""); raw.set(false); }}
                   class={channel() === item().id
-                    ? "flex-1 min-h-11 items-center justify-center rounded-xl bg-primary"
-                    : "flex-1 min-h-11 items-center justify-center rounded-xl active:bg-muted focus:border-ring"}>
-                  <Text class={channel() === item().id ? "text-xs text-primary-foreground font-semibold" : "text-xs text-muted-foreground"}>
+                    ? "flex-1 min-h-11 items-center justify-center rounded-xl bg-accent border border-ring transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring"
+                    : "flex-1 min-h-11 items-center justify-center rounded-xl border border-transparent hover:bg-muted active:bg-muted transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring"}>
+                  <Text class={channel() === item().id ? "text-xs text-foreground font-semibold" : "text-xs text-muted-foreground"}>
                     {t(item().title)}
                   </Text>
                 </Button>
               )}
             </Each>
           </View>
-          <View class="flex-row items-center justify-between px-3 py-2">
+          <View class="px-2 pt-1.5">
+            <Input
+              testID="debug-tool-search"
+              accessibilityLabel={t("debugSearchToolsPlaceholder")}
+              value={searchQuery()}
+              onChange={(e) => searchQuery.set(e.value)}
+              placeholder={t("debugSearchToolsPlaceholder")}
+              autoCorrect={false}
+              autoCapitalize="none"
+              class="min-h-9 rounded-lg border border-input bg-background px-2.5 text-foreground text-xs focus:border-ring"
+            />
+          </View>
+          <View class="flex-row items-center justify-between px-3 py-1.5">
             <Text class="text-muted-foreground text-xs">{t(group()?.source === "session" ? "debugSession" : "debugConfigured")}</Text>
-            <Text class="text-muted-foreground text-xs">{tools().length}</Text>
+            <Text class="text-muted-foreground text-xs tabular-nums">{tools().length}</Text>
           </View>
           <Scroll class="flex-1 min-h-0" contentClass="px-2 pb-2 gap-1">
             <Each of={tools()} key={tool => tool.name}>
@@ -76,7 +116,25 @@ export function ToolRegistryView(props: {
           </Scroll>
         </View>
         <View class="flex-1 min-w-0 min-h-0 bg-background">
-          <If when={Boolean(selected())} else={<Text class="p-4 text-muted-foreground">{t(group() ? "debugEmpty" : "debugUnavailable")}</Text>}>
+          <If
+            when={Boolean(selected())}
+            else={
+              <View class="p-4 gap-2.5 items-start">
+                <Text class="text-muted-foreground text-sm">
+                  {t(group() ? "debugEmpty" : "debugUnavailable")}
+                </Text>
+                <ActionButton
+                  testID="debug-tools-empty-refresh"
+                  compact
+                  label={t("debugNoToolsAction")}
+                  onPress={() => {
+                    searchQuery.set("");
+                    inventory.set(props.store.agentToolInventory());
+                  }}
+                />
+              </View>
+            }
+          >
             <Each of={selected() ? [selected()!] : []} key={tool => tool.name}>
               {tool => (
                 <Scroll class="flex-1 min-h-0" contentClass="p-4 gap-3">

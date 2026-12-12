@@ -1,6 +1,6 @@
-import { Scroll, Text, View } from "nsh";
+import { LayoutAnimation, reduceMotion, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { t } from "../../i18n";
+import { t, translateMessage } from "../../i18n";
 import {
   packBentoTiles,
   type HomeRoomSection,
@@ -15,6 +15,14 @@ import { BASE_ROW_HEIGHT, GRID_GAP, type HomeController } from "./home-actions";
 
 export function HomeDevicesView(props: { ctrl: HomeController }) {
   const dash = () => props.ctrl.dashboard();
+  const hasEnabledSource = () => {
+    const cfg = props.ctrl.store.homeConfiguration();
+    if (cfg.mode !== "disabled") return true;
+    const src = cfg.enabledSources;
+    return Boolean(src?.direct_miot || src?.external_ha || src?.simulation);
+  };
+  const connectionError = () =>
+    translateMessage(props.ctrl.store.homeConnection()?.error || "");
   const visibleRooms = (): HomeRoomSection[] => {
     const all = dash().rooms;
     const sel = props.ctrl.selectedRoomName();
@@ -29,30 +37,74 @@ export function HomeDevicesView(props: { ctrl: HomeController }) {
         <If
           when={props.ctrl.store.homeLoading()}
           else={
-            <Scroll class="flex-1" contentClass="grow justify-center p-6">
-              <View class="max-w-lg mx-auto rounded-3xl border border-border bg-card p-6 items-center gap-4">
-                <ApplianceIcon kind="light" active={true} size="lg" />
-                <Text class="text-foreground text-xl font-bold text-center">
-                  {t("noHomeSourceEnabledTitle")}
-                </Text>
-                <Text class="text-muted-foreground text-sm text-center">
-                  {t("noHomeSourceEnabledDesc")}
-                </Text>
-                <View class="flex-row items-center gap-3 flex-wrap justify-center mt-1">
-                  <ActionButton
-                    testID="home-empty-open-services"
-                    kind="primary"
-                    label={t("openServiceBinding")}
-                    onPress={() => props.ctrl.store.setHomeSubView("services")}
-                  />
-                  <ActionButton
-                    testID="home-empty-enable-sim"
-                    label={t("enableFullHouseDemo")}
-                    onPress={() => void props.ctrl.store.setHomeSourceEnabled("simulation", true)}
-                  />
+            <If
+              when={hasEnabledSource()}
+              else={
+                <Scroll class="flex-1" contentClass="grow justify-center p-6">
+                  <View class="max-w-lg mx-auto rounded-3xl border border-border bg-card p-6 items-center gap-4">
+                    <ApplianceIcon kind="light" active={true} size="lg" />
+                    <Text class="text-foreground text-xl font-bold text-center">
+                      {t("noHomeSourceEnabledTitle")}
+                    </Text>
+                    <Text class="text-muted-foreground text-sm text-center">
+                      {t("noHomeSourceEnabledDesc")}
+                    </Text>
+                    <View class="flex-row items-center gap-3 flex-wrap justify-center mt-1">
+                      <ActionButton
+                        testID="home-empty-open-services"
+                        kind="primary"
+                        label={t("openServiceBinding")}
+                        onPress={() => props.ctrl.store.setHomeSubView("services")}
+                      />
+                      <ActionButton
+                        testID="home-empty-enable-sim"
+                        label={t("enableFullHouseDemo")}
+                        onPress={() => void props.ctrl.store.setHomeSourceEnabled("simulation", true)}
+                      />
+                    </View>
+                  </View>
+                </Scroll>
+              }
+            >
+              <Scroll class="flex-1" contentClass="grow justify-center p-6">
+                <View
+                  testID={connectionError() ? "home-devices-error-state" : "home-devices-zero-state"}
+                  class="max-w-lg mx-auto rounded-3xl border border-border bg-card p-6 items-center gap-3.5"
+                >
+                  <ApplianceIcon kind="light" active={false} size="lg" />
+                  <Text class="text-foreground text-lg font-bold text-center">
+                    {connectionError() ? t("homeConnectionErrorTitle") : t("homeZeroDevicesTitle")}
+                  </Text>
+                  <Text class="text-muted-foreground text-sm text-center">
+                    {connectionError() ? t("homeConnectionErrorHint") : t("homeZeroDevicesHint")}
+                  </Text>
+                  <If when={Boolean(connectionError())}>
+                    <View class="w-full rounded-xl border border-destructive-border bg-destructive-bg px-3 py-2">
+                      <Text role="alert" class="text-destructive text-xs text-center">
+                        {connectionError()}
+                      </Text>
+                    </View>
+                  </If>
+                  <View class="flex-row items-center gap-2.5 flex-wrap justify-center mt-1">
+                    <ActionButton
+                      compact
+                      kind="primary"
+                      testID="home-error-retry-sync"
+                      busy={Boolean(props.ctrl.store.homeRefreshing?.())}
+                      label={t("homeRetrySync")}
+                      onPress={() => void props.ctrl.store.refreshHomeDashboard?.()}
+                    />
+                    <ActionButton
+                      compact
+                      kind="quiet"
+                      testID="home-error-open-services"
+                      label={t("openServiceBinding")}
+                      onPress={() => props.ctrl.store.setHomeSubView("services")}
+                    />
+                  </View>
                 </View>
-              </View>
-            </Scroll>
+              </Scroll>
+            </If>
           }
         >
           <View class="flex-1 items-center justify-center p-6">
@@ -113,32 +165,39 @@ export function HomeDevicesView(props: { ctrl: HomeController }) {
                             })}
                           </Text>
 
-                          <Button
-                            testID={`home-room-edit-${room().name}`}
-                            accessibilityLabel={editing() ? t("doneLayout") : t("editLayout")}
-                            selected={editing()}
-                            onPress={() => props.ctrl.toggleRoomEdit(room().name)}
-                            class={
-                              editing()
-                                ? "min-h-11 px-3.5 rounded-full bg-primary flex-row items-center justify-center gap-1.5 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                                : "min-h-11 px-3.5 rounded-full bg-card border border-border flex-row items-center justify-center gap-1.5 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                            }
-                          >
-                            <ActionIcon
-                              name={editing() ? "check" : "edit"}
-                              tone={editing() ? "primaryFg" : "muted"}
-                              size={13}
-                            />
-                            <Text
+                          <If when={roomAppliances().length > 1 || editing()}>
+                            <Button
+                              testID={`home-room-edit-${room().name}`}
+                              accessibilityLabel={editing() ? t("doneLayout") : t("editLayout")}
+                              selected={editing()}
+                              onPress={() => {
+                                if (!reduceMotion()) {
+                                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                                }
+                                props.ctrl.toggleRoomEdit(room().name);
+                              }}
                               class={
                                 editing()
-                                  ? "text-primary-foreground text-xs font-semibold"
-                                  : "text-foreground text-xs font-medium"
+                                  ? "min-h-11 px-3.5 rounded-full bg-primary flex-row items-center justify-center gap-1.5 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                                  : "min-h-11 px-3.5 rounded-full bg-card border border-border flex-row items-center justify-center gap-1.5 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                               }
                             >
-                              {editing() ? t("doneLayout") : t("editLayout")}
-                            </Text>
-                          </Button>
+                              <ActionIcon
+                                name={editing() ? "check" : "edit"}
+                                tone={editing() ? "primaryFg" : "muted"}
+                                size={13}
+                              />
+                              <Text
+                                class={
+                                  editing()
+                                    ? "text-primary-foreground text-xs font-semibold"
+                                    : "text-foreground text-xs font-medium"
+                                }
+                              >
+                                {editing() ? t("doneLayout") : t("editLayout")}
+                              </Text>
+                            </Button>
+                          </If>
 
                           <If
                             when={
@@ -153,11 +212,14 @@ export function HomeDevicesView(props: { ctrl: HomeController }) {
                                 room: room().name,
                               })}
                               selected={props.ctrl.openRoomMenu() === room().name}
-                              onPress={() =>
+                              onPress={() => {
+                                if (!reduceMotion()) {
+                                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                                }
                                 props.ctrl.openRoomMenu.set(
                                   props.ctrl.openRoomMenu() === room().name ? null : room().name,
-                                )
-                              }
+                                );
+                              }}
                               class={
                                 props.ctrl.openRoomMenu() === room().name
                                   ? "w-11 h-11 rounded-full bg-accent border border-ring items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
@@ -204,6 +266,17 @@ export function HomeDevicesView(props: { ctrl: HomeController }) {
                       </If>
                     </View>
 
+                    <If when={editing()}>
+                      <View
+                        testID="home-edit-layout-guide"
+                        class="rounded-xl border border-border bg-card px-3 py-2"
+                      >
+                        <Text class="text-muted-foreground text-xs">
+                          {t("homeEditLayoutGuide")}
+                        </Text>
+                      </View>
+                    </If>
+
                     <If when={!editing() && props.ctrl.openRoomMenu() === room().name}>
                       <View class="rounded-2xl bg-card border border-border p-2.5 flex-row items-center justify-between gap-2 flex-wrap">
                         <Text class="text-muted-foreground text-xs px-1">
@@ -213,6 +286,7 @@ export function HomeDevicesView(props: { ctrl: HomeController }) {
                           <If when={room().roomPowerEntities.turnOnIds.length > 0}>
                             <Button
                               testID={`home-room-on-${room().name}`}
+                              hitSlop={{ top: 4, bottom: 4 }}
                               onPress={() => {
                                 props.ctrl.openRoomMenu.set(null);
                                 void props.ctrl.store.controlRoomPower(room().name, true);
@@ -228,6 +302,7 @@ export function HomeDevicesView(props: { ctrl: HomeController }) {
                           <If when={room().roomPowerEntities.turnOffIds.length > 0}>
                             <Button
                               testID={`home-room-off-${room().name}`}
+                              hitSlop={{ top: 4, bottom: 4 }}
                               onPress={() => {
                                 props.ctrl.openRoomMenu.set(null);
                                 void props.ctrl.store.controlRoomPower(room().name, false);

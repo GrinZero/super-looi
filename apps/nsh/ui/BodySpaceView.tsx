@@ -4,7 +4,8 @@ import { AlertDialog, Button } from "nsh/base";
 import type { createAppStore } from "../store";
 import { ActionButton, SwitchRow } from "./Controls";
 import { BodyControlsCard } from "./body/BodyControlsCard";
-import { BatteryIcon, DockMiniIcon, DockStatusPill, SignalBars } from "./body/BodyDockIcons";
+import { BodyNearbyDocksSection } from "./body/BodyNearbyDocksSection";
+import { BatteryIcon, DockMiniIcon, DockStatusPill } from "./body/BodyDockIcons";
 
 /** Landscape LOOI motorized dock connection and hardware control workspace. */
 export function BodySpaceView(props: {
@@ -206,6 +207,15 @@ export function BodySpaceView(props: {
     const currentId = status().deviceId;
     return status().candidates.filter((c) => !status().connected || c.id !== currentId);
   };
+  const nearbyExpanded = signal(false);
+  const connectingDeviceId = signal<string | null>(null);
+  const disconnectBusy = signal(false);
+  const permissionDenied = () => !isSimulation() && status().permission === "denied";
+  const showNearbySection = () =>
+    !(status().connected && status().isDocked) ||
+    nearbyExpanded() ||
+    status().scanning ||
+    (status().scanCompleted && otherCandidates().length > 0);
 
   return (
     <View class="flex-1 flex-row gap-3 min-h-0">
@@ -270,6 +280,7 @@ export function BodySpaceView(props: {
                 <Button
                   testID="body-power-refresh"
                   accessibilityLabel={t("refreshPower")}
+                  hitSlop={{ top: 4, bottom: 4 }}
                   disabled={status().powerReading}
                   onPress={() => void props.store.refreshBodyPower()}
                   class="min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center hover:bg-accent transition-colors duration-150 motion-reduce:transition-none active:opacity-75 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring"
@@ -284,12 +295,19 @@ export function BodySpaceView(props: {
             <If
               when={isSimulation()}
               else={
-                <SwitchRow
-                  label={t("connectSavedOnLaunch")}
-                  testID="body-auto-reconnect-switch"
-                  checked={config().autoConnect}
-                  onChange={(next) => void props.store.configureBody({ autoConnect: next })}
-                />
+                <View class="gap-1">
+                  <SwitchRow
+                    label={t("connectSavedOnLaunch")}
+                    testID="body-auto-reconnect-switch"
+                    checked={config().autoConnect}
+                    onChange={(next) => void props.store.configureBody({ autoConnect: next })}
+                  />
+                  <If when={!config().savedDeviceId}>
+                    <Text class="text-muted-foreground text-xs px-1">
+                      {t("bodyNoSavedDockHint")}
+                    </Text>
+                  </If>
+                </View>
               }
             >
               <SwitchRow
@@ -301,63 +319,66 @@ export function BodySpaceView(props: {
               />
             </If>
 
-            <If when={!isSimulation() && !connectionBusy() && status().error}>
+            <If when={permissionDenied()}>
+              <View
+                testID="body-permission-denied-card"
+                class="rounded-xl border border-warning-border bg-warning-bg p-3 gap-2"
+              >
+                <Text class="text-warning text-xs font-semibold">
+                  {t("bodyPermissionDeniedTitle")}
+                </Text>
+                <Text class="text-foreground text-xs">
+                  {t("bodyPermissionDeniedHint")}
+                </Text>
+                <View class="items-start">
+                  <ActionButton
+                    compact
+                    kind="quiet"
+                    testID="body-open-bt-settings"
+                    label={t("bodyOpenSystemSettings")}
+                    onPress={() => void props.store.openSystemSettingsFor?.("bluetooth")}
+                  />
+                </View>
+              </View>
+            </If>
+
+            <If when={status().connected && !status().isDocked}>
+              <View class="rounded-xl border border-warning-border bg-warning-bg px-3 py-2">
+                <Text class="text-warning text-xs">{t("bodyUndockedControlHint")}</Text>
+              </View>
+            </If>
+
+            <If when={!isSimulation() && !connectionBusy() && !permissionDenied() && status().error}>
               <Text testID="body-connection-error" class="text-warning text-xs">
                 {status().error}
               </Text>
             </If>
 
-            <View class="border-t border-border pt-2 gap-1.5">
-              <Text class="text-muted-foreground text-xs font-medium">
-                {status().connected ? t("otherAvailableDocks") : t("nearbyDocks")}
-              </Text>
-              <If
-                when={otherCandidates().length > 0}
-                else={
-                  <View class="py-1">
-                    <Text class="text-muted-foreground text-xs">
-                      {status().scanning
-                        ? t("scanningNearbyDocks")
-                        : status().scanCompleted
-                          ? t(status().connected ? "noOtherDocksFound" : "noNearbyDocksFound")
-                          : status().error
-                            ? t("retryScanDock")
-                            : t("scanToChooseDock")}
-                    </Text>
-                  </View>
-                }
-              >
-                <View class="gap-1">
-                  <Each of={otherCandidates()} key={(c) => c.id}>
-                    {(c) => (
-                      <View class="min-h-11 flex-row items-center justify-between gap-2">
-                        <Text
-                          class="text-foreground text-sm font-medium flex-1"
-                          style={{ numberOfLines: 1 }}
-                        >
-                          {c().name}
-                        </Text>
-                        <View class="flex-row items-center gap-2.5">
-                          <SignalBars rssi={c().rssi} />
-                          <ActionButton
-                            compact
-                            kind="quiet"
-                            testID={`body-connect-${c().id}`}
-                            label={t("connectDockBtn")}
-                            onPress={() =>
-                              void props.store.connectBodyDevice({
-                                deviceId: c().id,
-                                deviceName: c().name,
-                              })
-                            }
-                          />
-                        </View>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              </If>
-            </View>
+            <BodyNearbyDocksSection
+              connected={() => status().connected}
+              isDocked={() => status().isDocked}
+              scanning={() => status().scanning}
+              scanCompleted={() => status().scanCompleted}
+              connecting={() => status().connecting}
+              error={() => status().error}
+              isSimulation={isSimulation}
+              permissionDenied={permissionDenied}
+              nearbyExpanded={() => nearbyExpanded()}
+              showNearbySection={showNearbySection}
+              candidates={otherCandidates}
+              connectingDeviceId={() => connectingDeviceId()}
+              onToggleNearby={() => nearbyExpanded.update((v) => !v)}
+              onScan={() => void props.store.scanBodyDevices()}
+              onTrySimulation={() => void props.store.configureBody({ mode: "simulation" })}
+              onConnectCandidate={(candidate) => {
+                connectingDeviceId.set(candidate.id);
+                void props.store
+                  .connectBodyDevice({ deviceId: candidate.id, deviceName: candidate.name })
+                  .finally(() => {
+                    if (connectingDeviceId() === candidate.id) connectingDeviceId.set(null);
+                  });
+              }}
+            />
 
             <If when={status().connected || status().connecting || config().savedDeviceId}>
               <View class="border-t border-border pt-2 gap-2">
@@ -368,6 +389,7 @@ export function BodySpaceView(props: {
                       compact
                       kind="primary"
                       testID="body-connect-primary-btn"
+                      busy={status().connecting}
                       disabled={status().connecting}
                       label={status().connecting ? t("connectingDock") : t("connectSavedDock")}
                       onPress={() => void props.store.connectBodyDevice()}
@@ -378,8 +400,12 @@ export function BodySpaceView(props: {
                     compact
                     kind="quiet"
                     testID="body-disconnect-btn"
+                    busy={disconnectBusy()}
                     label={t("disconnectDockBtn")}
-                    onPress={() => void props.store.disconnectBody()}
+                    onPress={() => {
+                      disconnectBusy.set(true);
+                      void props.store.disconnectBody().finally(() => disconnectBusy.set(false));
+                    }}
                   />
                 </If>
                 <If when={!isSimulation() && Boolean(config().savedDeviceId)}>

@@ -10,6 +10,7 @@ import { en, zh } from "./catalog";
 import { runtimeEn, runtimeZh } from "./runtime-catalog";
 import { tieredModelsEn, tieredModelsZh } from "./tiered-models-catalog";
 import { updatesEn, updatesZh } from "./updates-catalog";
+import { uxCraftEn, uxCraftZh } from "./ux-craft-catalog";
 
 export type AppLocale = "zh-CN" | "en-US";
 export type LanguagePreference = "system" | AppLocale;
@@ -21,6 +22,7 @@ export type MessageKey =
   | keyof typeof pluginsZh
   | keyof typeof tieredModelsZh
   | keyof typeof updatesZh
+  | keyof typeof uxCraftZh
   | "taskCount";
 
 export function resolveLocale(preference: LanguagePreference, systemLocale: string): AppLocale {
@@ -36,6 +38,7 @@ const zhResources: Record<string, string> = {
   ...pluginsZh,
   ...tieredModelsZh,
   ...updatesZh,
+  ...uxCraftZh,
 };
 const enResources: Record<string, string> = {
   ...en,
@@ -45,6 +48,7 @@ const enResources: Record<string, string> = {
   ...pluginsEn,
   ...tieredModelsEn,
   ...updatesEn,
+  ...uxCraftEn,
 };
 const zhDict = new Map<string, string>(Object.entries(zhResources));
 const enDict = new Map<string, string>(Object.entries(enResources));

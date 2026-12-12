@@ -1,8 +1,7 @@
 diff --git a/crates/nsh-bundler/src/bundle.rs b/crates/nsh-bundler/src/bundle.rs
-index 2d756a2..4623988 100644
 --- a/crates/nsh-bundler/src/bundle.rs
 +++ b/crates/nsh-bundler/src/bundle.rs
-@@ -317,18 +317,27 @@ struct ResolveSetup {
+@@ -321,18 +321,27 @@
  
  impl ResolveSetup {
      fn read(dir: &std::path::Path) -> Result<Self, BundleError> {
@@ -33,87 +32,10 @@ index 2d756a2..4623988 100644
          let Some(resolve) = resolve.as_object() else {
              warn_ignored("resolve", &["expected an object".to_owned()]);
              return Ok(setup);
-diff --git a/crates/nsh-cli/src/dev.rs b/crates/nsh-cli/src/dev.rs
-index 453fedd..06dbb09 100644
---- a/crates/nsh-cli/src/dev.rs
-+++ b/crates/nsh-cli/src/dev.rs
-@@ -42,6 +42,7 @@ pub(crate) struct DevSession {
-     watch_files: std::cell::RefCell<Vec<PathBuf>>,
-     /// Good builds so far: the first one is "built", the next "rebuilt".
-     builds: Cell<u32>,
-+    build_failed: Cell<bool>,
-     /// A Rust app (`nsh.json` `"root"`): nothing to bundle, the hosts run
-     /// its root; the session serves its assets, its web page and its logs.
-     rust_root: bool,
-@@ -130,6 +131,7 @@ impl DevSession {
-             hot: Default::default(),
-             watch_files: Default::default(),
-             builds: Cell::new(0),
-+            build_failed: Cell::new(false),
-             rust_root,
-             _attach: attach,
-         };
-@@ -257,7 +259,15 @@ impl DevSession {
-             {
-                 return Err(crate::rust_app::Restart.into());
-             }
--            if !is_source(&event, &self.src_dir, &self.watch_ignored) {
-+            let inputs = self.watch_files.borrow();
-+            let rebuilding_inputs_only = !self.build_failed.get() && !inputs.is_empty();
-+            let relevant = !rebuilding_inputs_only
-+                || event.paths.iter().any(|path| {
-+                    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
-+                    path == self.src_dir.join("nsh.json") || inputs.contains(&path)
-+                });
-+            drop(inputs);
-+            if !relevant || !is_source(&event, &self.src_dir, &self.watch_ignored) {
-                 continue;
-             }
-             // A Rust change saved with this one (a checkout, a formatter)
-@@ -415,6 +425,7 @@ impl DevSession {
- 
-     /// `✓ built App.tsx (...)`, then `✓ rebuilt App.tsx (18ms), 2 devices`.
-     fn published(&self, summary: String) {
-+        self.build_failed.set(false);
-         let entry = ui::path(&self.entry);
-         let builds = self.builds.get();
-         self.builds.set(builds + 1);
-@@ -430,6 +441,7 @@ impl DevSession {
-     }
- 
-     fn failed(&self, err: build::BuildError) {
-+        self.build_failed.set(true);
-         let plain = err.plain.clone();
-         ui::report(&err.into_error(&self.entry));
-         self.server.publish_error(plain);
-diff --git a/crates/nsh-cli/src/rust_app.rs b/crates/nsh-cli/src/rust_app.rs
-index 69e5b12..6f1f42d 100644
---- a/crates/nsh-cli/src/rust_app.rs
-+++ b/crates/nsh-cli/src/rust_app.rs
-@@ -2634,6 +2634,9 @@ impl RustApp {
-                 return false;
-             };
-             !rest.starts_with("target")
-+                && !rest.starts_with("tests")
-+                && !rest.starts_with("examples")
-+                && !rest.starts_with("benches")
-                 && !rest.starts_with(".nsh")
-                 && !rest.starts_with(".git")
-                 && !crate::dev::in_nested_checkout(dir, path)
-@@ -5711,6 +5714,9 @@ mod tests {
-             ("/app/native/assets/logo@2x.png", true),
-             ("/app/native/assets/fonts/Script.ttf", true),
-             ("/app/native/target/debug/build.rs", false),
-+            ("/app/native/tests/integration.rs", false),
-+            ("/app/native/examples/demo.rs", false),
-+            ("/app/native/benches/throughput.rs", false),
-             ("/app/native/.nsh/rust/test/main.rs", false),
-             ("/app/native/.git/hooks/build.rs", false),
-             ("/app/native/README.md", false),
 diff --git a/crates/nsh-cli/src/run.rs b/crates/nsh-cli/src/run.rs
 --- a/crates/nsh-cli/src/run.rs
 +++ b/crates/nsh-cli/src/run.rs
-@@ -979,6 +979,10 @@
+@@ -990,6 +990,10 @@
          crate::module_meta::Platform::Android,
      );
      let mut version = runtime_version(runtime, abis)?;
@@ -121,10 +43,10 @@ diff --git a/crates/nsh-cli/src/run.rs b/crates/nsh-cli/src/run.rs
 +    if loopback_cleartext {
 +        version.push_str("\nloopback-only cleartext v1");
 +    }
-     for line in meta
-         .android_permissions
-         .iter()
-@@ -1030,7 +1034,7 @@
+     if package != BUNDLE_ID {
+         version.push_str(&format!("\npackage {package}"));
+     }
+@@ -1044,7 +1048,7 @@
                  target_sdk,
                  activity: "com.longbridge.nsh.DevActivity",
                  dev: true,
@@ -136,10 +58,10 @@ diff --git a/crates/nsh-cli/src/run.rs b/crates/nsh-cli/src/run.rs
 diff --git a/crates/nsh-cli/src/android.rs b/crates/nsh-cli/src/android.rs
 --- a/crates/nsh-cli/src/android.rs
 +++ b/crates/nsh-cli/src/android.rs
-@@ -629,6 +629,29 @@
+@@ -692,6 +692,29 @@
          )?);
      }
-
+ 
 +    // A restricted development host still needs to reach its adb reverse port.
 +    if dev_host_loopback_only(apk) {
 +        let dir = work.join("res").join("xml");
@@ -166,10 +88,10 @@ diff --git a/crates/nsh-cli/src/android.rs b/crates/nsh-cli/src/android.rs
      // Notification sounds: raw resources, which a channel's sound names.
      if !apk.sounds.is_empty() {
          let raw = work.join("res").join("raw");
-@@ -1032,6 +1055,10 @@
+@@ -1095,6 +1118,10 @@
      permissions
  }
-
+ 
 +fn dev_host_loopback_only(apk: &Apk<'_>) -> bool {
 +    apk.activity == "com.longbridge.nsh.DevActivity" && !apk.cleartext
 +}
@@ -177,7 +99,7 @@ diff --git a/crates/nsh-cli/src/android.rs b/crates/nsh-cli/src/android.rs
  /// The manifest of `apk`, with what its crates and libraries add
  /// (`additions`, [`library_manifest::additions`]).
  fn manifest_xml(
-@@ -1048,6 +1075,8 @@
+@@ -1111,6 +1138,8 @@
      };
      let cleartext = if apk.cleartext {
          r#" android:usesCleartextTraffic="true""#

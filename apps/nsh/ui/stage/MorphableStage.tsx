@@ -35,7 +35,7 @@ import {
   type MorphableStageProps,
   type StageSlotName,
 } from "./stage-contracts";
-import { ResponsePreview, WakeGuideBar } from "./StageChrome";
+import { ResponsePreview, StageBootErrorBanner, WakeGuideBar } from "./StageChrome";
 import { StageComposeBar } from "./StageComposeBar";
 import { StageDrawerLayer } from "./StageDrawerLayer";
 import { StageHeaderBar } from "./StageHeaderBar";
@@ -218,7 +218,6 @@ export function MorphableStage(props: MorphableStageProps) {
 
   const showResponsePreview = () => {
     if (!props.responseText) return false;
-    if (props.composeOpen && keyboardFrame().height > 0) return false;
     const stage = props.activeStage;
     if (stage && stage.presentation.active) {
       if (stage.presentation.hideDefaultDock) return false;
@@ -226,6 +225,8 @@ export function MorphableStage(props: MorphableStageProps) {
     }
     return true;
   };
+  const compactQuoteMode = () => props.composeOpen && keyboardFrame().height > 0;
+  const hasToast = () => Boolean(props.toastItem?.text || props.toastText);
 
   const showWakeGuide = () => {
     if (props.composeOpen || props.wakeGuideDismissed || voiceActive()) {
@@ -258,6 +259,7 @@ export function MorphableStage(props: MorphableStageProps) {
       {/* Layer 0: Full-screen static OLED dot matrix & horizon glow */}
       <Canvas
         testID="stage-backdrop"
+        accessibilityElementsHidden={true}
         class="absolute inset-0"
         style={{ zIndex: 0, pointerEvents: "none" }}
         draw={(cx, size) => {
@@ -399,9 +401,11 @@ export function MorphableStage(props: MorphableStageProps) {
             ready={props.ready}
             statusText={props.statusText}
             voiceState={props.voiceState}
+            voiceConfigured={props.voiceConfigured}
             voiceAudioLevel={props.voiceAudioLevel}
             voiceProviderLabel={props.voiceProviderLabel}
             composeOpen={props.composeOpen}
+            settingsHasAttention={props.settingsHasAttention}
             activeStage={props.activeStage}
             activePluginIds={activePluginIds()}
             capsulePlacement={capsulePlacement()}
@@ -419,13 +423,9 @@ export function MorphableStage(props: MorphableStageProps) {
             onExitStage={props.onExitStage}
             onResumeStage={props.onResumeStage}
           />
-          <If when={Boolean(props.toastText) && Boolean(props.activeStage?.presentation.active)}>
+          <If when={hasToast() && Boolean(props.activeStage?.presentation.active)}>
             <View class="items-center" style={{ pointerEvents: "box-none" }}>
-              <LightToast
-                text={props.toastText}
-                stage={true}
-                onInspect={props.onInspectToast}
-              />
+              <LightToast toast={props.toastItem} text={props.toastText} stage={true} onInspect={props.onInspectToast} />
             </View>
           </If>
         </View>
@@ -437,13 +437,13 @@ export function MorphableStage(props: MorphableStageProps) {
             pointerEvents: "box-none",
           }}
         >
-          <If when={Boolean(props.toastText) && !props.activeStage?.presentation.active}>
+          <If when={Boolean(props.bootFailed)}>
+            <StageBootErrorBanner error={props.bootError} onRetry={props.onRetryBootstrap} />
+          </If>
+
+          <If when={hasToast() && !props.activeStage?.presentation.active}>
             <View class="items-center" style={{ pointerEvents: "box-none" }}>
-              <LightToast
-                text={props.toastText}
-                stage={true}
-                onInspect={props.onInspectToast}
-              />
+              <LightToast toast={props.toastItem} text={props.toastText} stage={true} onInspect={props.onInspectToast} />
             </View>
           </If>
 
@@ -454,6 +454,7 @@ export function MorphableStage(props: MorphableStageProps) {
                 <View style={{ pointerEvents: "auto" }}>
                   <WakeGuideBar
                     active={props.voiceState.phase === "standby"}
+                    configured={props.voiceConfigured}
                     onPress={props.onToggleVoice}
                   />
                 </View>
@@ -463,7 +464,10 @@ export function MorphableStage(props: MorphableStageProps) {
             <View style={{ pointerEvents: "auto" }}>
               <ResponsePreview
                 text={props.responseText}
+                tone={props.messageTone}
+                compactQuote={compactQuoteMode()}
                 onOpen={props.onOpenResponse}
+                onRetry={props.onRetryResponse}
               />
             </View>
           </If>
@@ -474,11 +478,16 @@ export function MorphableStage(props: MorphableStageProps) {
               ready={props.ready}
               busy={props.busy}
               draft={props.composeDraft}
+              placeholder={props.composePlaceholder}
+              llmConfigured={props.llmConfigured}
               modelOverrideOptions={props.modelOverrideOptions}
               turnModelOverride={props.turnModelOverride}
               onSelectTurnModelOverride={props.onSelectTurnModelOverride}
               onChangeDraft={props.onChangeDraft}
               onSubmitDraft={props.onSubmitDraft}
+              onStopOrSteer={props.onStopOrSteer}
+              onOpenConfigureModel={props.onOpenConfigureModel}
+              onClose={props.onCloseCompose}
             />
           </If>
         </View>
