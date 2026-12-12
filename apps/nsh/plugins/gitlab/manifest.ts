@@ -5,7 +5,7 @@ export const GITLAB_CONNECTOR_SERVICE_ID = "connector.gitlab" as const;
 
 export const gitlabManifest: PluginManifest = {
   id: GITLAB_PLUGIN_ID,
-  version: "1.1.1",
+  version: "1.1.2",
   minHostApiVersion: 9,
   category: "connectors",
   icon: "code",

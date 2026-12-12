@@ -32,12 +32,12 @@ Connect a LOOI dock to give your companion a body that can turn, tilt its head, 
 
 ## Quick start
 
-### Download beta (v0.2.9)
+### Download beta (v0.2.10)
 
-Try Super-LOOI without building from source using the prebuilt packages on the [`v0.2.9` release page](https://github.com/GrinZero/super-looi/releases/tag/v0.2.9):
+Try Super-LOOI without building from source using the prebuilt packages on the [`v0.2.10` release page](https://github.com/GrinZero/super-looi/releases/tag/v0.2.10):
 
-- **Android (arm64):** [`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.9/Super-LOOI-android-arm64.apk) — direct sideload on Android arm64 devices.
-- **iOS:** [`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.9/Super-LOOI-ios-unsigned.ipa) — unsigned beta build; sign and sideload with AltStore / SideStore / Sideloadly / Xcode.
+- **Android (arm64):** [`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.10/Super-LOOI-android-arm64.apk) — direct sideload on Android arm64 devices.
+- **iOS:** [`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.10/Super-LOOI-ios-unsigned.ipa) — unsigned beta build; sign and sideload with AltStore / SideStore / Sideloadly / Xcode.
 
 **No LOOI dock is required** — Super-LOOI runs standalone on any spare phone with an offline smart-home demo built in, and optional plugins install in-app from [`plugins-catalog`](https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog). Once installed, jump straight to [step 3](#3-connect-your-accounts-and-start-using-it) to connect your model and voice accounts.
 
@@ -56,7 +56,7 @@ To build from source, you need:
 | Android | Android SDK / NDK, a JDK, and an Android phone with USB debugging enabled |
 | Linux guest build | On macOS, install Go 1.24+, `meson`, `ninja`, `llvm`, `lld`, and `libarchive`. See the [Linux Shell build guide](docs/nsh-linux-shell.md#构建). |
 
-The build scripts pin **NSH 0.8.1** and build the locked source revision if a matching CLI is unavailable. The first build also downloads the wake word model and Linux dependencies.
+The build scripts pin **NSH 0.9.0** and build the locked source revision if a matching CLI is unavailable. The first build also downloads the wake word model and Linux dependencies.
 
 ### 2. Clone and install
 

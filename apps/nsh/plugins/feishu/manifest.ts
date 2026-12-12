@@ -7,7 +7,7 @@ export const FEISHU_CONNECTOR_SERVICE_ID = "connector.feishu" as const;
 
 export const feishuManifest: PluginManifest = {
   id: FEISHU_PLUGIN_ID,
-  version: "1.2.1",
+  version: "1.2.2",
   minHostApiVersion: 9,
   category: "connectors",
   icon: "message",

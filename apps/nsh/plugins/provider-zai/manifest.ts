@@ -4,7 +4,7 @@ export const PROVIDER_ZAI_PLUGIN_ID = "provider-zai";
 
 export const providerZaiManifest: PluginManifest = {
   id: PROVIDER_ZAI_PLUGIN_ID,
-  version: "1.1.1",
+  version: "1.1.2",
   minHostApiVersion: 9,
   category: "model_providers",
   icon: "cloud",

@@ -4,7 +4,7 @@ export const PROVIDER_KIMI_PLUGIN_ID = "provider-kimi";
 
 export const providerKimiManifest: PluginManifest = {
   id: PROVIDER_KIMI_PLUGIN_ID,
-  version: "1.1.1",
+  version: "1.1.2",
   minHostApiVersion: 9,
   category: "model_providers",
   icon: "cloud",
