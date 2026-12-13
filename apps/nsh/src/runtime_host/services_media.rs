@@ -97,7 +97,20 @@ impl MediaServices {
                     let text =
                         tokio::task::spawn_blocking(move || runner.transcribe(bytes, sample_rate))
                             .await
-                            .map_err(|_| "Local ASR task cancelled".to_owned())??;
+                            .map_err(|_| {
+                                "asr.local:ERR_THREAD_CANCELLED:Local ASR task cancelled".to_owned()
+                            })??;
+                    Ok(json!(text))
+                }
+                "awaitLocalAsr" => {
+                    let utterance_id = str_arg(&args, "utteranceId")?;
+                    let runner = audio.borrow().sense_voice_runner();
+                    let text =
+                        tokio::task::spawn_blocking(move || runner.await_utterance(&utterance_id))
+                            .await
+                            .map_err(|_| {
+                                "asr.local:ERR_THREAD_CANCELLED:Local ASR task cancelled".to_owned()
+                            })??;
                     Ok(json!(text))
                 }
                 "releaseCascadedModelMemory" => {
@@ -303,6 +316,13 @@ impl MediaServices {
             }
             "drainCascadedEvents" => {
                 serde_json::to_value(audio.drain_cascaded_events()).map_err(|e| e.to_string())
+            }
+            "pollCascadedTick" => {
+                serde_json::to_value(audio.poll_cascaded_tick()).map_err(|e| e.to_string())
+            }
+            "cancelLocalAsr" => {
+                audio.cancel_local_asr(str_arg(args, "utteranceId")?);
+                Ok(Value::Null)
             }
             "prewarmLocalAsr" => {
                 audio.prewarm_local_asr();

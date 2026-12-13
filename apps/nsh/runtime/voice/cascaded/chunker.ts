@@ -17,9 +17,44 @@ const BOLD_UNDER_RE = /(?<![\p{L}\p{N}_])__([^_\n]+)__(?![\p{L}\p{N}_])/gu;
 const ITALIC_UNDER_RE = /(?<![\p{L}\p{N}_])_([^_\n]+)_(?![\p{L}\p{N}_])/gu;
 const INLINE_CODE_RE = /`([^`\n]*)`/g;
 
-const SENTENCE_TERMINATORS = new Set(["。", "！", "？", ".", "!", "?", ";", "；", "\n"]);
-const CLAUSE_SEPARATORS = new Set(["，", ",", "、", "：", ":"]);
-const CLOSING_PUNCT = new Set(["”", "’", '"', "'", ")", "）", "】", "」", "』", "》"]);
+function isSentenceTerminatorCode(c: number): boolean {
+  return (
+    c === 0x3002 || // 。
+    c === 0xff01 || // ！
+    c === 0xff1f || // ？
+    c === 46 || // .
+    c === 33 || // !
+    c === 63 || // ?
+    c === 59 || // ;
+    c === 0xff1b || // ；
+    c === 10 // \n
+  );
+}
+
+function isClauseSeparatorCode(c: number): boolean {
+  return (
+    c === 0xff0c || // ，
+    c === 44 || // ,
+    c === 0x3001 || // 、
+    c === 0xff1a || // ：
+    c === 58 // :
+  );
+}
+
+function isClosingPunctCode(c: number): boolean {
+  return (
+    c === 0x201d || // ”
+    c === 0x2019 || // ’
+    c === 34 || // "
+    c === 39 || // '
+    c === 41 || // )
+    c === 0xff09 || // ）
+    c === 0x3011 || // 】
+    c === 0x300d || // 」
+    c === 0x300f || // 』
+    c === 0x300b // 》
+  );
+}
 
 const DEFAULT_FIRST_MIN_NON_WS = 8;
 const DEFAULT_MIN_CHUNK_CHARS = 120;
@@ -142,46 +177,58 @@ export function sanitizeSpeakableText(text: string): string {
   const fast = trySanitizePlainText(text);
   if (fast !== null) return fast;
 
-  let out = text.replace(/\r\n?/g, "\n");
-  out = out.replace(FENCE_LINE_RE, "");
-  out = out.replace(HR_LINE_RE, "");
-  out = out.replace(REF_DEF_RE, "");
-  out = out.replace(IMAGE_RE, "$1");
-  out = out.replace(LINK_RE, "$1");
-  out = out.replace(REF_LINK_RE, "$1");
-  out = out.replace(HEADING_RE, "");
-  out = out.replace(BLOCKQUOTE_RE, "");
-  out = out.replace(UNORDERED_LIST_RE, "");
-  out = out.replace(ORDERED_LIST_RE, "");
-  out = out.replace(INLINE_CODE_RE, "$1");
-  out = out.replace(STRIKE_RE, "$1");
-  out = out.replace(BOLD_ITALIC_STAR_RE, "$1");
-  out = out.replace(BOLD_STAR_RE, "$1");
-  out = out.replace(ITALIC_STAR_RE, "$1");
-  out = out.replace(BOLD_ITALIC_UNDER_RE, "$1");
-  out = out.replace(BOLD_UNDER_RE, "$1");
-  out = out.replace(ITALIC_UNDER_RE, "$1");
-  out = out.replace(/`+/g, "");
-  out = out
-    .split("\n")
-    .map((line) => line.replace(/[ \t]{2,}/g, " ").trim())
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  let out = text.indexOf("\r") >= 0 ? text.replace(/\r\n?/g, "\n") : text;
+  const hasBacktick = out.indexOf("`") >= 0;
+  const hasTilde = out.indexOf("~") >= 0;
+  const hasStar = out.indexOf("*") >= 0;
+  const hasUnder = out.indexOf("_") >= 0;
+  const hasDash = out.indexOf("-") >= 0;
+  const hasBracket = out.indexOf("[") >= 0;
+
+  if (hasBacktick || hasTilde) out = out.replace(FENCE_LINE_RE, "");
+  if (hasDash || hasStar || hasUnder) out = out.replace(HR_LINE_RE, "");
+  if (hasBracket) {
+    out = out.replace(REF_DEF_RE, "");
+    if (out.indexOf("!") >= 0) out = out.replace(IMAGE_RE, "$1");
+    if (out.indexOf("(") >= 0) out = out.replace(LINK_RE, "$1");
+    out = out.replace(REF_LINK_RE, "$1");
+  }
+  if (out.indexOf("#") >= 0) out = out.replace(HEADING_RE, "");
+  if (out.indexOf(">") >= 0) out = out.replace(BLOCKQUOTE_RE, "");
+  if (hasDash || hasStar || out.indexOf("+") >= 0) out = out.replace(UNORDERED_LIST_RE, "");
+  if (out.indexOf(".") >= 0) out = out.replace(ORDERED_LIST_RE, "");
+  if (hasBacktick) out = out.replace(INLINE_CODE_RE, "$1");
+  if (hasTilde) out = out.replace(STRIKE_RE, "$1");
+  if (hasStar) {
+    out = out.replace(BOLD_ITALIC_STAR_RE, "$1");
+    out = out.replace(BOLD_STAR_RE, "$1");
+    out = out.replace(ITALIC_STAR_RE, "$1");
+  }
+  if (hasUnder) {
+    out = out.replace(BOLD_ITALIC_UNDER_RE, "$1");
+    out = out.replace(BOLD_UNDER_RE, "$1");
+    out = out.replace(ITALIC_UNDER_RE, "$1");
+  }
+  if (hasBacktick) out = out.replace(/`+/g, "");
+  if (out.indexOf("\n") >= 0) {
+    out = out
+      .split("\n")
+      .map((line) => line.replace(/[ \t]{2,}/g, " ").trim())
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  } else {
+    out = out.replace(/[ \t]{2,}/g, " ").trim();
+  }
   return out;
 }
 
-function isDigit(ch: string | undefined): boolean {
-  return ch !== undefined && ch >= "0" && ch <= "9";
+function isDigitCode(c: number): boolean {
+  return c >= 48 && c <= 57;
 }
 
-function isAsciiAlphaNum(ch: string | undefined): boolean {
-  if (ch === undefined) return false;
-  return (
-    (ch >= "0" && ch <= "9") ||
-    (ch >= "a" && ch <= "z") ||
-    (ch >= "A" && ch <= "Z")
-  );
+function isAsciiAlphaNumCode(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
 }
 
 function countNonWhitespace(text: string): number {
@@ -204,46 +251,50 @@ interface BoundaryMatch {
 function findBoundaries(raw: string, allowPendingAsciiTrailing: boolean): BoundaryMatch[] {
   const matches: BoundaryMatch[] = [];
   let inLinkUrl = false;
+  const len = raw.length;
 
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
+  for (let i = 0; i < len; i++) {
+    const code = raw.charCodeAt(i);
     if (inLinkUrl) {
-      if (ch === ")" || ch === "\n") inLinkUrl = false;
+      if (code === 41 || code === 10) inLinkUrl = false; // ) or \n
       continue;
     }
-    if (ch === "]" && raw[i + 1] === "(") {
+    if (code === 93 && i + 1 < len && raw.charCodeAt(i + 1) === 40) {
       inLinkUrl = true;
       i++;
       continue;
     }
 
-    const isSentence = SENTENCE_TERMINATORS.has(ch);
-    const isClause = !isSentence && CLAUSE_SEPARATORS.has(ch);
+    const isSentence = isSentenceTerminatorCode(code);
+    const isClause = !isSentence && isClauseSeparatorCode(code);
     if (!isSentence && !isClause) continue;
 
-    const prev = raw[i - 1];
-    const next = raw[i + 1];
+    const prev = i > 0 ? raw.charCodeAt(i - 1) : -1;
+    const next = i + 1 < len ? raw.charCodeAt(i + 1) : -1;
 
-    if (ch === ",") {
-      if (isDigit(prev) && isDigit(next)) continue;
-      if (!allowPendingAsciiTrailing && next === undefined && isDigit(prev)) continue;
-    } else if (ch === ":") {
-      if (isDigit(prev) && isDigit(next)) continue;
-      if (next === "/" && raw[i + 2] === "/") continue;
-      if (!allowPendingAsciiTrailing && next === undefined && (isDigit(prev) || prev === "s" || prev === "p")) {
+    if (code === 44) {
+      // ','
+      if (isDigitCode(prev) && isDigitCode(next)) continue;
+      if (!allowPendingAsciiTrailing && next < 0 && isDigitCode(prev)) continue;
+    } else if (code === 58) {
+      // ':'
+      if (isDigitCode(prev) && isDigitCode(next)) continue;
+      if (next === 47 && i + 2 < len && raw.charCodeAt(i + 2) === 47) continue; // ://
+      if (!allowPendingAsciiTrailing && next < 0 && (isDigitCode(prev) || prev === 115 || prev === 112)) {
         continue;
       }
-    } else if (ch === ".") {
-      if (isAsciiAlphaNum(next)) continue;
-      if (prev === "." || next === ".") {
-        if (next === ".") continue;
-        if (!allowPendingAsciiTrailing && next === undefined) continue;
+    } else if (code === 46) {
+      // '.'
+      if (isAsciiAlphaNumCode(next)) continue;
+      if (prev === 46 || next === 46) {
+        if (next === 46) continue;
+        if (!allowPendingAsciiTrailing && next < 0) continue;
       }
-      if (!allowPendingAsciiTrailing && next === undefined && isAsciiAlphaNum(prev)) continue;
+      if (!allowPendingAsciiTrailing && next < 0 && isAsciiAlphaNumCode(prev)) continue;
     }
 
     let end = i + 1;
-    while (end < raw.length && CLOSING_PUNCT.has(raw[end]!)) {
+    while (end < len && isClosingPunctCode(raw.charCodeAt(end))) {
       end++;
     }
     matches.push({ rawEnd: end, kind: isSentence ? "sentence" : "clause" });
@@ -261,13 +312,13 @@ function findWhitespaceFallback(raw: string, maxChars: number): number {
   return limit;
 }
 
-function hasTokenBoundaryTrigger(token: string, prevLastChar: string, sentenceOnly: boolean): boolean {
-  if (prevLastChar === ".") return true;
-  if (!sentenceOnly && (prevLastChar === "," || prevLastChar === ":")) return true;
+function hasTokenBoundaryTrigger(token: string, prevLastCode: number, sentenceOnly: boolean): boolean {
+  if (prevLastCode === 46) return true;
+  if (!sentenceOnly && (prevLastCode === 44 || prevLastCode === 58)) return true;
   for (let i = 0; i < token.length; i++) {
-    const ch = token[i]!;
-    if (SENTENCE_TERMINATORS.has(ch) || CLOSING_PUNCT.has(ch)) return true;
-    if (!sentenceOnly && CLAUSE_SEPARATORS.has(ch)) return true;
+    const code = token.charCodeAt(i);
+    if (isSentenceTerminatorCode(code) || isClosingPunctCode(code)) return true;
+    if (!sentenceOnly && isClauseSeparatorCode(code)) return true;
   }
   return false;
 }
@@ -309,14 +360,14 @@ export class SpeechChunker {
   push(token: string): string[] {
     if (!token) return [];
     const prevLen = this.buffer.length;
-    const prevLast = prevLen > 0 ? this.buffer[prevLen - 1]! : "";
+    const prevLastCode = prevLen > 0 ? this.buffer.charCodeAt(prevLen - 1) : -1;
     this.buffer += token;
 
     const minNeeded = this.emittedFirst
       ? Math.min(this.minChunkChars, this.maxChunkChars)
       : this.firstMinChars;
     if (this.buffer.length < minNeeded) return [];
-    if (this.buffer.length <= this.maxChunkChars && !hasTokenBoundaryTrigger(token, prevLast, this.emittedFirst)) {
+    if (this.buffer.length <= this.maxChunkChars && !hasTokenBoundaryTrigger(token, prevLastCode, this.emittedFirst)) {
       return [];
     }
 
@@ -454,29 +505,33 @@ function renderSineNote(
   }
 }
 
+let cachedThinkingTonePcm24k: Uint8Array | undefined;
+
 /**
  * Generates a soft 24 kHz mono PCM16LE two-note sine chime (E5 659.25 Hz -> B5 987.77 Hz)
  * at -20 dBFS with raised-cosine attack/release envelopes for the 1.2 s waiting cue.
  */
 export function generateThinkingTonePcm24k(): Uint8Array {
-  const e5Samples = Math.round(PCM_SAMPLE_RATE * 0.14); // 140 ms
-  const gapSamples = Math.round(PCM_SAMPLE_RATE * 0.02); // 20 ms
-  const b5Samples = Math.round(PCM_SAMPLE_RATE * 0.2); // 200 ms
-  const totalSamples = e5Samples + gapSamples + b5Samples;
+  if (!cachedThinkingTonePcm24k) {
+    const e5Samples = Math.round(PCM_SAMPLE_RATE * 0.14); // 140 ms
+    const gapSamples = Math.round(PCM_SAMPLE_RATE * 0.02); // 20 ms
+    const b5Samples = Math.round(PCM_SAMPLE_RATE * 0.2); // 200 ms
+    const totalSamples = e5Samples + gapSamples + b5Samples;
 
-  const bytes = new Uint8Array(totalSamples * 2);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const bytes = new Uint8Array(totalSamples * 2);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-  const attackSamples = Math.round(PCM_SAMPLE_RATE * 0.015); // 15 ms
-  renderSineNote(view, 0, e5Samples, 659.25, attackSamples, Math.round(PCM_SAMPLE_RATE * 0.045));
-  renderSineNote(
-    view,
-    e5Samples + gapSamples,
-    b5Samples,
-    987.77,
-    attackSamples,
-    Math.round(PCM_SAMPLE_RATE * 0.07),
-  );
-
-  return bytes;
+    const attackSamples = Math.round(PCM_SAMPLE_RATE * 0.015); // 15 ms
+    renderSineNote(view, 0, e5Samples, 659.25, attackSamples, Math.round(PCM_SAMPLE_RATE * 0.045));
+    renderSineNote(
+      view,
+      e5Samples + gapSamples,
+      b5Samples,
+      987.77,
+      attackSamples,
+      Math.round(PCM_SAMPLE_RATE * 0.07),
+    );
+    cachedThinkingTonePcm24k = bytes;
+  }
+  return new Uint8Array(cachedThinkingTonePcm24k);
 }

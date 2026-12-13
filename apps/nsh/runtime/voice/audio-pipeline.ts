@@ -348,6 +348,7 @@ export class VoiceAudioPipeline {
   step(
     audio: VoiceAudioPort,
     muted: boolean,
+    options?: { readonly queuedPlaybackMs?: number; readonly skipCapture?: boolean },
   ): {
     peakLevel: number;
     capturePeakLevel: number;
@@ -355,7 +356,7 @@ export class VoiceAudioPipeline {
     drained: boolean;
     completedChunks: CompletedAudioChunk[];
   } {
-    let queuedPlaybackMs = audio.status().queuedPlaybackMs;
+    let queuedPlaybackMs = options?.queuedPlaybackMs ?? audio.status().queuedPlaybackMs;
     this.syncPlayback(queuedPlaybackMs);
     let enqueued = false;
     for (let count = 0; count < MAX_ENQUEUE_PER_TICK && this.outputQueue.length > 0; count++) {
@@ -380,25 +381,27 @@ export class VoiceAudioPipeline {
         completesChunks: frame.completesChunks,
       });
       enqueued = true;
-      queuedPlaybackMs = audio.status().queuedPlaybackMs;
+      queuedPlaybackMs += durationMs;
     }
     if (enqueued) {
       this.syncPlayback(queuedPlaybackMs);
     }
     let capturePeakLevel = 0;
     const captureFrameLevels: number[] = [];
-    for (const packet of audio.drainCapture()) {
-      if (packet.sampleRate !== CAPTURE_SAMPLE_RATE || packet.pcm.length !== CAPTURE_FRAME_BYTES) {
-        throw new Error("Invalid capture frame");
+    if (!options?.skipCapture) {
+      for (const packet of audio.drainCapture()) {
+        if (packet.sampleRate !== CAPTURE_SAMPLE_RATE || packet.pcm.length !== CAPTURE_FRAME_BYTES) {
+          throw new Error("Invalid capture frame");
+        }
+        if (!muted) {
+          const rms = pcm16Rms(packet.pcm);
+          capturePeakLevel = Math.max(capturePeakLevel, rms);
+          captureFrameLevels.push(rms);
+        }
+        this.captureQueue.push(packet.pcm);
       }
-      if (!muted) {
-        const rms = pcm16Rms(packet.pcm);
-        capturePeakLevel = Math.max(capturePeakLevel, rms);
-        captureFrameLevels.push(rms);
-      }
-      this.captureQueue.push(packet.pcm);
+      this.captureQueue.trimToMax(MAX_CAPTURE_FRAMES);
     }
-    this.captureQueue.trimToMax(MAX_CAPTURE_FRAMES);
     const drained = this.outputQueue.length === 0 && queuedPlaybackMs <= 0;
     return {
       peakLevel: Math.max(this.activePlaybackLevel, capturePeakLevel),

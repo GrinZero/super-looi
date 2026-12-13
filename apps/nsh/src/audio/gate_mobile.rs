@@ -9,7 +9,8 @@ mod imp {
     use crate::audio::mel::{
         MEL_WINDOW_SAMPLES, N_FRAMES, N_MELS, WhisperMel,
         ort_mobile::{
-            ort, release_session, release_value, run_session, session_from_bytes, tensor,
+            ort, release_session, release_value, run_session, session_from_bytes,
+            session_from_bytes_with_threads, tensor,
         },
     };
     use std::{ffi::c_void, path::Path, ptr};
@@ -120,7 +121,14 @@ mod imp {
 
     impl OrtSmartTurn {
         fn new() -> Result<Box<Self>, String> {
-            let session = session_from_bytes(include_bytes!(env!("LOOI_SMART_TURN_PATH")))?;
+            let cores = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4);
+            let turn_threads = (cores / 2).clamp(2, 4) as i32;
+            let session = session_from_bytes_with_threads(
+                include_bytes!(env!("LOOI_SMART_TURN_PATH")),
+                turn_threads,
+            )?;
             let ctx = ort()?;
             let mut turn = Box::new(Self {
                 session,

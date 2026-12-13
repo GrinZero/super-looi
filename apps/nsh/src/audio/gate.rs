@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     thread::{self, JoinHandle},
 };
 
@@ -19,6 +19,12 @@ const IDLE_ONSET_MS: u32 = 120;
 const SPEAKING_ONSET_MS: u32 = 200;
 const SMART_TURN_PROBE_MS: u32 = 200;
 const MAX_UTTERANCE_SAMPLES: usize = 16_000 * 30;
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+const SMART_TURN_MAX_SAMPLES: usize = 16_000 * 8;
+const INV_I16: f32 = 1.0 / 32768.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PausePreset {
@@ -64,6 +70,9 @@ pub struct GateConfig {
     pub vad_threshold_speaking: f32,
     pub settle_ms: u32,
     pub pre_roll_ms: u32,
+    /// When false (native local-ASR zero-copy mode), emits `GateOutput::UtteranceF32`
+    /// instead of encoding a RIFF/WAV byte buffer.
+    pub emit_wav: bool,
 }
 impl Default for GateConfig {
     fn default() -> Self {
@@ -73,6 +82,7 @@ impl Default for GateConfig {
             vad_threshold_speaking: 0.72,
             settle_ms: SETTLE_MS,
             pre_roll_ms: PRE_ROLL_MS,
+            emit_wav: true,
         }
     }
 }
@@ -85,6 +95,11 @@ pub enum GateOutput {
     },
     UtteranceWav {
         wav: Vec<u8>,
+        duration_ms: u32,
+        rms: f64,
+    },
+    UtteranceF32 {
+        samples: Vec<f32>,
         duration_ms: u32,
         rms: f64,
     },
@@ -239,7 +254,12 @@ impl TurnProbe for AsyncTurnProbe {
         if let Ok(mut g) = self.shared.0.lock() {
             g.current_id = self.probe_id;
             g.result = None;
-            g.pending = (!g.stopped).then(|| (self.probe_id, samples_16k.to_vec()));
+            let tail = if samples_16k.len() > SMART_TURN_MAX_SAMPLES {
+                &samples_16k[samples_16k.len() - SMART_TURN_MAX_SAMPLES..]
+            } else {
+                samples_16k
+            };
+            g.pending = (!g.stopped).then(|| (self.probe_id, tail.to_vec()));
             if g.stopped {
                 g.result = Some((self.probe_id, Err("Smart-Turn worker stopped".into())));
             }
@@ -328,6 +348,11 @@ impl EnergyGate {
     }
 }
 
+fn native_trial_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 /// Circuit breaker tracking first-inference crash safety for native ORT models.
 pub struct NativeTrial {
     marker_path: Option<PathBuf>,
@@ -342,6 +367,11 @@ impl NativeTrial {
         &self,
         init_and_probe: impl FnOnce() -> Result<T, (String, String)>,
     ) -> Result<T, (String, String)> {
+        let _trial_guard = self.marker_path.as_ref().map(|_| {
+            native_trial_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        });
         if let Some(path) = &self.marker_path {
             if let Ok(prior) = fs::read_to_string(path) {
                 let stage = if prior.trim() == "gate.infer" {
@@ -389,10 +419,12 @@ pub struct NeuralGate {
     turn_unavailable: bool,
     turn_probe_failed: bool,
     pending_i16: Vec<i16>,
+    pending_head: usize,
     pre_roll_i16: VecDeque<i16>,
     onset_i16: Vec<i16>,
     utterance_i16: Vec<i16>,
     utterance_f32: Vec<f32>,
+    utterance_sum_sq: f64,
     in_speech: bool,
     silence_samples: usize,
     smart_turn_submitted: bool,
@@ -427,10 +459,12 @@ impl NeuralGate {
             turn,
             energy: EnergyGate::default(),
             pending_i16: Vec::with_capacity(VAD_FRAME_SAMPLES * 2),
+            pending_head: 0,
             pre_roll_i16: VecDeque::new(),
             onset_i16: Vec::new(),
             utterance_i16: Vec::new(),
             utterance_f32: Vec::new(),
+            utterance_sum_sq: 0.0,
             in_speech: false,
             silence_samples: 0,
             smart_turn_submitted: false,
@@ -455,10 +489,12 @@ impl NeuralGate {
     }
     pub fn reset(&mut self) {
         self.pending_i16.clear();
+        self.pending_head = 0;
         self.pre_roll_i16.clear();
         self.onset_i16.clear();
         self.utterance_i16.clear();
         self.utterance_f32.clear();
+        self.utterance_sum_sq = 0.0;
         self.in_speech = false;
         self.silence_samples = 0;
         self.settle_remaining_samples = 0;
@@ -481,18 +517,21 @@ impl NeuralGate {
             self.settle_remaining_samples = (self.config.settle_ms as usize) * 16;
         }
         self.prev_ai_speaking = ai_speaking;
+        let incoming_samples = bytes.len() / 2;
+        self.pending_i16.reserve(incoming_samples);
         for pair in bytes.as_chunks::<2>().0 {
             self.pending_i16.push(i16::from_le_bytes(*pair));
         }
         let mut outputs = Vec::new();
-        let (mut frame_f32, mut frame_i16, mut offset) =
-            ([0.0f32; VAD_FRAME_SAMPLES], [0i16; VAD_FRAME_SAMPLES], 0);
-        while self.pending_i16.len() - offset >= VAD_FRAME_SAMPLES {
-            frame_i16.copy_from_slice(&self.pending_i16[offset..offset + VAD_FRAME_SAMPLES]);
+        let (mut frame_f32, mut frame_i16) =
+            ([0.0f32; VAD_FRAME_SAMPLES], [0i16; VAD_FRAME_SAMPLES]);
+        while self.pending_i16.len() - self.pending_head >= VAD_FRAME_SAMPLES {
+            let start = self.pending_head;
+            frame_i16.copy_from_slice(&self.pending_i16[start..start + VAD_FRAME_SAMPLES]);
             for (dst, &s) in frame_f32.iter_mut().zip(frame_i16.iter()) {
-                *dst = s as f32 / 32768.0;
+                *dst = s as f32 * INV_I16;
             }
-            offset += VAD_FRAME_SAMPLES;
+            self.pending_head += VAD_FRAME_SAMPLES;
             self.step_frame(
                 &frame_f32,
                 &frame_i16,
@@ -501,8 +540,12 @@ impl NeuralGate {
                 &mut on_stream,
             );
         }
-        if offset > 0 {
-            self.pending_i16.drain(..offset);
+        if self.pending_head == self.pending_i16.len() {
+            self.pending_i16.clear();
+            self.pending_head = 0;
+        } else if self.pending_head >= 4096 {
+            self.pending_i16.drain(..self.pending_head);
+            self.pending_head = 0;
         }
         outputs
     }
@@ -515,7 +558,8 @@ impl NeuralGate {
         outputs: &mut Vec<GateOutput>,
         on_stream: &mut impl FnMut(GateStreamEvent<'_>),
     ) {
-        let rms = frame_rms(frame_f32);
+        let frame_sq = frame_sum_sq(frame_f32);
+        let rms = (frame_sq / VAD_FRAME_SAMPLES as f32).sqrt();
         let active = self.eval_vad_frame(frame_f32, ai_speaking, outputs);
         if !self.in_speech {
             if self.settle_remaining_samples > 0 {
@@ -540,7 +584,7 @@ impl NeuralGate {
                         .onset_i16
                         .iter()
                         .map(|&s| {
-                            let f = s as f32 / 32768.0;
+                            let f = s as f32 * INV_I16;
                             f * f
                         })
                         .sum::<f32>()
@@ -548,8 +592,14 @@ impl NeuralGate {
                         .sqrt() as f64;
                     self.utterance_i16.extend(self.pre_roll_i16.drain(..));
                     self.utterance_i16.append(&mut self.onset_i16);
-                    self.utterance_f32
-                        .extend(self.utterance_i16.iter().map(|&s| s as f32 / 32768.0));
+                    self.utterance_f32.reserve(self.utterance_i16.len());
+                    let mut init_sq = 0.0f64;
+                    for &s in &self.utterance_i16 {
+                        let f = s as f32 * INV_I16;
+                        init_sq += f64::from(f) * f64::from(f);
+                        self.utterance_f32.push(f);
+                    }
+                    self.utterance_sum_sq = init_sq;
                     self.in_speech = true;
                     self.silence_samples = 0;
                     self.smart_turn_submitted = false;
@@ -569,7 +619,10 @@ impl NeuralGate {
             return;
         }
         self.utterance_f32.extend_from_slice(frame_f32);
-        self.utterance_i16.extend_from_slice(frame_i16);
+        self.utterance_sum_sq += f64::from(frame_sq);
+        if self.config.emit_wav {
+            self.utterance_i16.extend_from_slice(frame_i16);
+        }
         if active {
             self.silence_samples = 0;
             self.reset_pause_probe();
@@ -609,25 +662,50 @@ impl NeuralGate {
         let hangover_samples = (self.config.pause_preset.energy_hangover_ms() as usize) * 16;
         let cap_samples = (self.config.pause_preset.cap_ms() as usize) * 16;
         let use_hangover = self.degraded || self.turn_unavailable || self.turn_probe_failed;
-        let should_commit = self.utterance_i16.len() >= MAX_UTTERANCE_SAMPLES
+        let sample_count = self.utterance_f32.len();
+        let should_commit = sample_count >= MAX_UTTERANCE_SAMPLES
             || self.silence_samples >= cap_samples
             || (self.smart_turn_complete == Some(true) && self.silence_samples >= pause_samples)
             || (use_hangover && self.silence_samples >= hangover_samples);
         if should_commit {
-            let total_rms = frame_rms(&self.utterance_f32).max(rms) as f64;
-            let duration_ms = (self.utterance_i16.len() as u32) / 16;
-            let wav = encode_wav_16k(&self.utterance_i16);
-            self.utterance_i16.clear();
-            self.utterance_f32.clear();
+            let total_rms = (self.utterance_sum_sq / sample_count.max(1) as f64)
+                .sqrt()
+                .max(f64::from(rms));
+            let duration_ms = (sample_count as u32) / 16;
             self.in_speech = false;
             self.silence_samples = 0;
+            self.utterance_sum_sq = 0.0;
             self.reset_pause_probe();
             on_stream(GateStreamEvent::Reset);
-            outputs.push(GateOutput::UtteranceWav {
-                wav,
-                duration_ms,
-                rms: total_rms,
-            });
+            if self.config.emit_wav {
+                let wav = if self.utterance_i16.len() == self.utterance_f32.len() {
+                    encode_wav_16k(&self.utterance_i16)
+                } else {
+                    let quantized: Vec<i16> = self
+                        .utterance_f32
+                        .iter()
+                        .map(|&s| {
+                            (s * 32768.0).clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+                        })
+                        .collect();
+                    encode_wav_16k(&quantized)
+                };
+                self.utterance_i16.clear();
+                self.utterance_f32.clear();
+                outputs.push(GateOutput::UtteranceWav {
+                    wav,
+                    duration_ms,
+                    rms: total_rms,
+                });
+            } else {
+                self.utterance_i16.clear();
+                let samples = std::mem::take(&mut self.utterance_f32);
+                outputs.push(GateOutput::UtteranceF32 {
+                    samples,
+                    duration_ms,
+                    rms: total_rms,
+                });
+            }
         } else {
             on_stream(GateStreamEvent::Pcm16(frame_i16));
         }
@@ -671,11 +749,14 @@ impl NeuralGate {
             return;
         }
         let max_len = (self.config.pre_roll_ms as usize) * 16;
-        for i in self.onset_i16.drain(..) {
-            self.pre_roll_i16.push_back(i);
-            while self.pre_roll_i16.len() > max_len {
-                self.pre_roll_i16.pop_front();
-            }
+        if max_len == 0 {
+            self.onset_i16.clear();
+            return;
+        }
+        self.pre_roll_i16.extend(self.onset_i16.drain(..));
+        if self.pre_roll_i16.len() > max_len {
+            let excess = self.pre_roll_i16.len() - max_len;
+            self.pre_roll_i16.drain(..excess);
         }
     }
 
@@ -685,40 +766,47 @@ impl NeuralGate {
             return;
         }
         self.pre_roll_i16.extend(frame_i16);
-        while self.pre_roll_i16.len() > max_len {
-            self.pre_roll_i16.pop_front();
+        if self.pre_roll_i16.len() > max_len {
+            let excess = self.pre_roll_i16.len() - max_len;
+            self.pre_roll_i16.drain(..excess);
         }
     }
+}
+
+#[inline]
+fn frame_sum_sq(samples: &[f32]) -> f32 {
+    samples.iter().map(|&s| s * s).sum::<f32>()
 }
 
 fn frame_rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
-    (samples.iter().map(|&s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+    (frame_sum_sq(samples) / samples.len() as f32).sqrt()
 }
 
 pub fn encode_wav_16k(samples: &[i16]) -> Vec<u8> {
     let data_bytes = (samples.len() * 2) as u32;
-    let mut out = Vec::with_capacity(44 + data_bytes as usize);
-    for b in [
-        &b"RIFF"[..],
-        &(36 + data_bytes).to_le_bytes(),
-        b"WAVEfmt ",
-        &16u32.to_le_bytes(),
-        &1u16.to_le_bytes(),
-        &1u16.to_le_bytes(),
-        &GATE_SAMPLE_RATE.to_le_bytes(),
-        &(GATE_SAMPLE_RATE * 2).to_le_bytes(),
-        &2u16.to_le_bytes(),
-        &16u16.to_le_bytes(),
-        b"data",
-        &data_bytes.to_le_bytes(),
-    ] {
-        out.extend_from_slice(b);
-    }
-    for &s in samples {
-        out.extend_from_slice(&s.to_le_bytes());
+    let mut out = vec![0u8; 44 + data_bytes as usize];
+    out[0..4].copy_from_slice(b"RIFF");
+    out[4..8].copy_from_slice(&(36 + data_bytes).to_le_bytes());
+    out[8..16].copy_from_slice(b"WAVEfmt ");
+    out[16..20].copy_from_slice(&16u32.to_le_bytes());
+    out[20..22].copy_from_slice(&1u16.to_le_bytes());
+    out[22..24].copy_from_slice(&1u16.to_le_bytes());
+    out[24..28].copy_from_slice(&GATE_SAMPLE_RATE.to_le_bytes());
+    out[28..32].copy_from_slice(&(GATE_SAMPLE_RATE * 2).to_le_bytes());
+    out[32..34].copy_from_slice(&2u16.to_le_bytes());
+    out[34..36].copy_from_slice(&16u16.to_le_bytes());
+    out[36..40].copy_from_slice(b"data");
+    out[40..44].copy_from_slice(&data_bytes.to_le_bytes());
+    for (dst, &s) in out[44..]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(samples.iter())
+    {
+        *dst = s.to_le_bytes();
     }
     out
 }

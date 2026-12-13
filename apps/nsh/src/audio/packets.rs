@@ -76,22 +76,58 @@ pub struct VoiceAudioStatus {
     pub wake_doa_seq: u32,
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Clone, Default, serde::Serialize, JsObject)]
 #[serde(rename_all = "camelCase")]
 pub struct CascadedAudioEvent {
     pub kind: String,
-    #[serde(serialize_with = "serialize_bytes_b64")]
+    #[serde(
+        serialize_with = "serialize_bytes_b64",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub pcm: Vec<u8>,
+    #[serde(skip_serializing_if = "is_zero_u32")]
     pub duration_ms: u32,
+    #[serde(skip_serializing_if = "is_zero_f64")]
     pub rms: f64,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub text: String,
+    #[serde(skip_serializing_if = "is_false")]
     pub is_endpoint: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub stage: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub utterance_id: String,
+    #[serde(skip_serializing_if = "is_zero_u32")]
     pub char_offset: u32,
+    #[serde(skip_serializing_if = "is_zero_u32")]
     pub char_length: u32,
+    #[serde(skip_serializing_if = "is_false")]
     pub cancelled: bool,
+}
+
+/// Lightweight batched tick snapshot for cascaded sessions (avoids per-tick JNI/ObjC queries).
+#[derive(Clone, Default, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
+pub struct CascadedTickSnapshot {
+    pub state: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error_code: String,
+    pub queued_playback_ms: f64,
+    pub events: Vec<CascadedAudioEvent>,
 }
 
 impl CascadedAudioEvent {
@@ -114,6 +150,15 @@ impl CascadedAudioEvent {
         Self {
             kind: "utterance_wav".into(),
             pcm,
+            duration_ms,
+            rms,
+            ..Default::default()
+        }
+    }
+    fn utterance_local(utterance_id: String, duration_ms: u32, rms: f64) -> Self {
+        Self {
+            kind: "utterance_wav".into(),
+            utterance_id,
             duration_ms,
             rms,
             ..Default::default()

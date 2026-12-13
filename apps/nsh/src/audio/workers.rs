@@ -9,17 +9,19 @@ struct GateWorker {
 }
 
 type StreamingFactory =
-    Box<dyn FnMut(&Path, Arc<Mutex<SharedAudio>>) -> Option<asr::StreamingAsrRunner> + Send>;
+    Arc<dyn Fn(&Path, Arc<Mutex<SharedAudio>>) -> Option<asr::StreamingAsrRunner> + Send + Sync>;
+
+type GateBuilder =
+    Box<dyn FnOnce(gate::GateConfig) -> (gate::NeuralGate, Option<(String, String)>) + Send>;
 
 impl GateWorker {
     fn start(
         active_shared: Arc<Mutex<SharedAudio>>,
         trial_dir: PathBuf,
         initial: CascadedSettings,
+        sense_voice: Arc<asr::SenseVoiceRunner>,
     ) -> Result<Self, String> {
-        let (neural_gate, init_degraded) =
-            gate::mobile::build_gate(initial.gate.clone(), Some(&trial_dir));
-        let streaming_factory: StreamingFactory = Box::new(|dir, sink| {
+        let streaming_factory: StreamingFactory = Arc::new(|dir, sink| {
             asr::StreamingAsrRunner::start(dir, move |p| {
                 if let Ok(sh) = sink.lock()
                     && let Ok(mut b) = sh.lock()
@@ -32,21 +34,39 @@ impl GateWorker {
             })
             .ok()
         });
-        Self::with_runner(
+        Self::start_with_builder(
             active_shared,
             initial,
-            neural_gate,
-            init_degraded,
+            Box::new(move |cfg| gate::mobile::build_gate(cfg, Some(&trial_dir))),
             streaming_factory,
+            sense_voice,
         )
     }
 
+    #[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
     fn with_runner(
         active_shared: Arc<Mutex<SharedAudio>>,
         initial: CascadedSettings,
-        mut neural_gate: gate::NeuralGate,
+        neural_gate: gate::NeuralGate,
         init_degraded: Option<(String, String)>,
-        mut streaming_factory: StreamingFactory,
+        streaming_factory: StreamingFactory,
+        sense_voice: Arc<asr::SenseVoiceRunner>,
+    ) -> Result<Self, String> {
+        Self::start_with_builder(
+            active_shared,
+            initial,
+            Box::new(move |_| (neural_gate, init_degraded)),
+            streaming_factory,
+            sense_voice,
+        )
+    }
+
+    fn start_with_builder(
+        active_shared: Arc<Mutex<SharedAudio>>,
+        initial: CascadedSettings,
+        gate_builder: GateBuilder,
+        streaming_factory: StreamingFactory,
+        sense_voice: Arc<asr::SenseVoiceRunner>,
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let cfg_ver = Arc::new(AtomicU64::new(1));
@@ -62,9 +82,19 @@ impl GateWorker {
             settings.clone(),
             active_shared.clone(),
         );
+        let init_gate_cfg = initial.gate.clone();
         let thread = std::thread::Builder::new()
             .name("looi-gate".into())
             .spawn(move || {
+                // Build neural VAD + Smart-Turn on the background gate thread so
+                // `setCaptureMode("cascaded")` never blocks Runtime VM #2.
+                if stopping.load(Ordering::Acquire) {
+                    return;
+                }
+                let (mut neural_gate, init_degraded) = gate_builder(init_gate_cfg);
+                if stopping.load(Ordering::Acquire) {
+                    return;
+                }
                 if let Some((stage, reason)) = init_degraded
                     && let Ok(shared) = worker_active_shared.lock()
                     && let Ok(mut buf) = shared.lock()
@@ -79,8 +109,25 @@ impl GateWorker {
                 let mut seen_cfg_ver = 0u64;
                 let mut seen_streaming_cfg: (bool, Option<PathBuf>) = (false, None);
                 let mut streaming: Option<asr::StreamingAsrRunner> = None;
+                let streaming_gen = Arc::new(AtomicU64::new(0));
+                let streaming_ready: Arc<Mutex<Option<(u64, asr::StreamingAsrRunner)>>> =
+                    Arc::new(Mutex::new(None));
+                let streaming_ready_flag = Arc::new(AtomicBool::new(false));
+                let mut zipformer_inits: Vec<std::thread::JoinHandle<()>> = Vec::new();
                 let (mut mic_sum_sq, mut mic_count, mut mic_zero_emitted) = (0.0f64, 0usize, false);
+                let mut local_chunks: Vec<Vec<u8>> = Vec::with_capacity(MAX_GATE_CHUNKS);
+                let mut batch_events: Vec<CascadedAudioEvent> = Vec::with_capacity(16);
                 while !stopping.load(Ordering::Acquire) {
+                    if streaming_ready_flag.load(Ordering::Acquire)
+                        && let Ok(mut slot) = streaming_ready.lock()
+                    {
+                        streaming_ready_flag.store(false, Ordering::Release);
+                        if let Some((ready_gen, runner)) = slot.take()
+                            && ready_gen == streaming_gen.load(Ordering::Acquire)
+                        {
+                            streaming = Some(runner);
+                        }
+                    }
                     if let Ok(g) = cfg_ref.lock()
                         && g.3 != seen_cfg_ver
                     {
@@ -89,24 +136,69 @@ impl GateWorker {
                         let next_streaming = (g.1, g.2.clone());
                         if next_streaming != seen_streaming_cfg {
                             seen_streaming_cfg = next_streaming;
-                            streaming = if g.1 {
-                                g.2.as_deref().and_then(|dir| {
-                                    streaming_factory(dir, worker_active_shared.clone())
-                                })
-                            } else {
-                                None
-                            };
+                            let load_gen = streaming_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                            streaming = None;
+                            if let Ok(mut slot) = streaming_ready.lock() {
+                                *slot = None;
+                                streaming_ready_flag.store(false, Ordering::Release);
+                            }
+                            zipformer_inits.retain(|h| !h.is_finished());
+                            if g.1
+                                && let Some(dir) = g.2.clone()
+                            {
+                                let factory = streaming_factory.clone();
+                                let sink = worker_active_shared.clone();
+                                let ready = streaming_ready.clone();
+                                let ready_flag = streaming_ready_flag.clone();
+                                let gen_ref = streaming_gen.clone();
+                                let stop_ref = stopping.clone();
+                                if let Ok(handle) = std::thread::Builder::new()
+                                    .name("looi-zipformer-init".into())
+                                    .spawn(move || {
+                                        if stop_ref.load(Ordering::Acquire)
+                                            || gen_ref.load(Ordering::Acquire) != load_gen
+                                        {
+                                            return;
+                                        }
+                                        if let Some(runner) = factory(&dir, sink.clone()) {
+                                            let stored = if let Ok(mut slot) = ready.lock() {
+                                                if !stop_ref.load(Ordering::Acquire)
+                                                    && gen_ref.load(Ordering::Acquire) == load_gen
+                                                {
+                                                    *slot = Some((load_gen, runner));
+                                                    ready_flag.store(true, Ordering::Release);
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            } else {
+                                                false
+                                            };
+                                            if stored
+                                                && let Ok(sh) = sink.lock()
+                                                && let Ok(st) = sh.lock()
+                                            {
+                                                st.gate_notify.notify_one();
+                                            }
+                                        }
+                                    })
+                                {
+                                    zipformer_inits.push(handle);
+                                }
+                            }
                         }
                     }
                     let shared = match worker_active_shared.lock() {
                         Ok(s) => s.clone(),
                         Err(_) => break,
                     };
-                    let (retired, epoch, chunks, ai_speaking) = {
+                    local_chunks.clear();
+                    let (retired, epoch, ai_speaking) = {
                         let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                         while state.gate_queue.is_empty()
                             && state.gate_epoch == seen_epoch
                             && ver_ref.load(Ordering::Acquire) == seen_cfg_ver
+                            && !streaming_ready_flag.load(Ordering::Acquire)
                             && !state.retired
                             && !stopping.load(Ordering::Acquire)
                         {
@@ -114,7 +206,7 @@ impl GateWorker {
                             state = sig.wait(state).unwrap_or_else(|e| e.into_inner());
                         }
                         if state.retired {
-                            (true, state.gate_epoch, Vec::new(), false)
+                            (true, state.gate_epoch, false)
                         } else {
                             if state.cue_pending_samples == 0 {
                                 state.cue_has_speech = false;
@@ -122,12 +214,8 @@ impl GateWorker {
                             let ai = state.pending_samples > state.cue_pending_samples
                                 || (state.cue_has_speech && state.cue_pending_samples > 0)
                                 || state.system_tts_speaking;
-                            (
-                                false,
-                                state.gate_epoch,
-                                state.gate_queue.drain(..).collect::<Vec<_>>(),
-                                ai,
-                            )
+                            local_chunks.extend(state.gate_queue.drain(..));
+                            (false, state.gate_epoch, ai)
                         }
                     };
                     if stopping.load(Ordering::Acquire) {
@@ -136,6 +224,17 @@ impl GateWorker {
                     if retired {
                         continue;
                     }
+                    if streaming_ready_flag.load(Ordering::Acquire)
+                        && let Ok(mut slot) = streaming_ready.lock()
+                    {
+                        streaming_ready_flag.store(false, Ordering::Release);
+                        if let Some((ready_gen, runner)) = slot.take()
+                            && ready_gen == streaming_gen.load(Ordering::Acquire)
+                        {
+                            streaming = Some(runner);
+                        }
+                    }
+                    batch_events.clear();
                     if epoch != seen_epoch {
                         neural_gate.reset();
                         if let Some(runner) = &streaming {
@@ -144,31 +243,27 @@ impl GateWorker {
                         mic_sum_sq = 0.0;
                         mic_count = 0;
                         if !mic_zero_emitted {
-                            if let Ok(mut state) = shared.lock() {
-                                state.push_cascaded_event(CascadedAudioEvent::mic_level(0.0));
-                            }
+                            batch_events.push(CascadedAudioEvent::mic_level(0.0));
                             mic_zero_emitted = true;
                         }
                         seen_epoch = epoch;
                     }
-                    for chunk in chunks {
+                    const INV_I16_F64: f64 = 1.0 / 32768.0;
+                    for chunk in &local_chunks {
                         mic_zero_emitted = false;
                         for pair in chunk.as_chunks::<2>().0 {
-                            let s = i16::from_le_bytes(*pair);
-                            let f = f64::from(s) / 32768.0;
+                            let f = f64::from(i16::from_le_bytes(*pair)) * INV_I16_F64;
                             mic_sum_sq += f * f;
                             mic_count += 1;
                             if mic_count >= 320 {
                                 let level = ((mic_sum_sq / mic_count as f64).sqrt() * 3.2).min(1.0);
                                 mic_sum_sq = 0.0;
                                 mic_count = 0;
-                                if let Ok(mut state) = shared.lock() {
-                                    state.push_cascaded_event(CascadedAudioEvent::mic_level(level));
-                                }
+                                batch_events.push(CascadedAudioEvent::mic_level(level));
                             }
                         }
                         let outputs = neural_gate.step_chunk_with_streaming(
-                            &chunk,
+                            chunk,
                             ai_speaking,
                             |stream_ev| {
                                 if let Some(runner) = &streaming {
@@ -191,15 +286,39 @@ impl GateWorker {
                                     duration_ms,
                                     rms,
                                 } => CascadedAudioEvent::utterance_wav(wav, duration_ms, rms),
+                                gate::GateOutput::UtteranceF32 {
+                                    samples,
+                                    duration_ms,
+                                    rms,
+                                } => {
+                                    let utt_id = sense_voice
+                                        .submit_utterance_f32(gate::GATE_SAMPLE_RATE, samples);
+                                    CascadedAudioEvent::utterance_local(utt_id, duration_ms, rms)
+                                }
                                 gate::GateOutput::Degraded { stage, reason } => {
                                     CascadedAudioEvent::gate_degraded(stage, reason)
                                 }
                             };
-                            if let Ok(mut state) = shared.lock() {
-                                state.push_cascaded_event(mapped);
-                            }
+                            batch_events.push(mapped);
                         }
                     }
+                    if (!batch_events.is_empty() || !local_chunks.is_empty())
+                        && let Ok(mut state) = shared.lock()
+                    {
+                        for ev in batch_events.drain(..) {
+                            state.push_cascaded_event(ev);
+                        }
+                        state.recycle_gate_chunks(local_chunks.drain(..));
+                    }
+                }
+                streaming_gen.fetch_add(1, Ordering::AcqRel);
+                streaming_ready_flag.store(false, Ordering::Release);
+                if let Ok(mut slot) = streaming_ready.lock() {
+                    *slot = None;
+                }
+                drop(streaming);
+                for handle in zipformer_inits {
+                    let _ = handle.join();
                 }
             })
             .map_err(|_| "gate.init:ERR_THREAD_SPAWN:Cannot start neural gate worker")?;

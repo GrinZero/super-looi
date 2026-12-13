@@ -90,6 +90,7 @@ struct CascadedSettings {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CascadedConfigInput {
+    asr_mode: Option<String>,
     pause_preset: Option<String>,
     vad_threshold_idle: Option<f32>,
     vad_threshold_speaking: Option<f32>,
@@ -185,6 +186,9 @@ mod bridge_tests;
 #[cfg(test)]
 #[path = "audio/gate_worker_tests.rs"]
 mod gate_worker_tests;
+#[cfg(test)]
+#[path = "audio/perf_local_asr_bench_tests.rs"]
+mod perf_local_asr_bench_tests;
 #[cfg(test)]
 #[path = "audio/wake_audio_round2_tests.rs"]
 mod wake_audio_round2_tests;

@@ -15,12 +15,33 @@ declare const __looi_bundled_dev_catalog: string | null | undefined;
 declare const __looi_fetch_dev_catalog: () => Promise<string>;
 declare const __looi_stage_dev_plugin: (digest: string, tool: boolean) => Promise<string>;
 
+const EMPTY_U8 = new Uint8Array(0);
+
 function decodeB64(b64: string): Uint8Array {
-  return b64 ? new Uint8Array(Buffer.from(b64, "base64")) : new Uint8Array(0);
+  if (!b64) return EMPTY_U8;
+  const buf = Buffer.from(b64, "base64");
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
 function encodeB64(bytes: Uint8Array): string {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+}
+
+function normalizeCascadedEvent(ev: Record<string, any>): any {
+  return {
+    kind: ev.kind ?? "",
+    pcm: typeof ev.pcm === "string" && ev.pcm.length > 0 ? decodeB64(ev.pcm) : EMPTY_U8,
+    durationMs: typeof ev.durationMs === "number" ? ev.durationMs : 0,
+    rms: typeof ev.rms === "number" ? ev.rms : 0,
+    text: typeof ev.text === "string" ? ev.text : "",
+    isEndpoint: ev.isEndpoint === true,
+    stage: typeof ev.stage === "string" ? ev.stage : "",
+    reason: typeof ev.reason === "string" ? ev.reason : "",
+    utteranceId: typeof ev.utteranceId === "string" ? ev.utteranceId : "",
+    charOffset: typeof ev.charOffset === "number" ? ev.charOffset : 0,
+    charLength: typeof ev.charLength === "number" ? ev.charLength : 0,
+    cancelled: ev.cancelled === true,
+  };
 }
 
 function makeStructuredNativeError(service: string, method: string, rawError: string): Error {
@@ -82,10 +103,27 @@ export function createWorkerDevelopmentPackages(): DevelopmentPackages | undefin
 }
 
 export function createWorkerVault(): Vault {
+  // JS-owned slots (all except "camera", which native XiaomiCameraHost also writes) are cached
+  // write-through in VM #2 to avoid crossing QuickJS->Rust JSON on every LLM/TTS turn.
+  const cache = new Map<string, string>();
   return {
-    get: (key: string) => callSync<string>("vault", "get", { key }),
-    set: (key: string, value: string) => callSync<void>("vault", "set", { key, value }),
-    remove: (key: string) => callSync<void>("vault", "remove", { key }),
+    get: (key: string) => {
+      if (key !== "camera") {
+        const hit = cache.get(key);
+        if (hit !== undefined) return hit;
+      }
+      const value = callSync<string>("vault", "get", { key });
+      if (key !== "camera") cache.set(key, value);
+      return value;
+    },
+    set: (key: string, value: string) => {
+      callSync<void>("vault", "set", { key, value });
+      if (key !== "camera") cache.set(key, value);
+    },
+    remove: (key: string) => {
+      callSync<void>("vault", "remove", { key });
+      if (key !== "camera") cache.set(key, "");
+    },
   };
 }
 
@@ -119,10 +157,18 @@ export function createWorkerVoiceAudio(): VoiceAudioPort {
       callSync<void>("audio", "setPlaybackGain", { gainLinear, rampMs }),
     drainCascadedEvents: () => {
       const items = callSync<Array<Record<string, any>>>("audio", "drainCascadedEvents");
-      return items.map((ev) => ({
-        ...ev,
-        pcm: typeof ev.pcm === "string" ? decodeB64(ev.pcm) : new Uint8Array(0),
-      })) as any;
+      return items.map(normalizeCascadedEvent);
+    },
+    pollCascadedTick: () => {
+      const snap = callSync<Record<string, any>>("audio", "pollCascadedTick");
+      const rawEvents = Array.isArray(snap.events) ? snap.events : [];
+      return {
+        state: typeof snap.state === "string" ? snap.state : "idle",
+        error: typeof snap.error === "string" ? snap.error : "",
+        errorCode: typeof snap.errorCode === "string" ? snap.errorCode : "",
+        queuedPlaybackMs: typeof snap.queuedPlaybackMs === "number" ? snap.queuedPlaybackMs : 0,
+        events: rawEvents.length > 0 ? rawEvents.map(normalizeCascadedEvent) : [],
+      };
     },
     prewarmLocalAsr: () => callSync<void>("audio", "prewarmLocalAsr"),
     releaseCascadedModelMemory: () => callAsync<void>("audio", "releaseCascadedModelMemory"),
@@ -131,6 +177,10 @@ export function createWorkerVoiceAudio(): VoiceAudioPort {
         pcmBase64: encodeB64(wavOrPcm),
         sampleRate,
       }),
+    awaitLocalAsr: (utteranceId: string) =>
+      callAsync<string>("audio", "awaitLocalAsr", { utteranceId }),
+    cancelLocalAsr: (utteranceId: string) =>
+      callSync<void>("audio", "cancelLocalAsr", { utteranceId }),
     takeLocalAsrMetrics: () => callSync<string>("audio", "takeLocalAsrMetrics"),
     speakSystemTts: (utteranceId: string, text: string, lang: string) =>
       callSync<void>("audio", "speakSystemTts", { utteranceId, text, lang }),

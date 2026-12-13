@@ -105,6 +105,7 @@ impl VoiceAudio {
                 "voice.models.release:ERR_VOICE_ACTIVE:Cascaded capture is active".to_owned(),
             );
         }
+        self.sense_voice.cancel_all_pending();
         let unloaded = self.sense_voice.request_unload()?;
         let gate = self.gate_worker.take().map(|mut worker| {
             worker.stop(&self.shared);
@@ -301,6 +302,7 @@ impl VoiceAudio {
                 self.active_shared.clone(),
                 self.kws_directory.clone(),
                 self.cascaded.clone(),
+                self.sense_voice.clone(),
             )?);
         }
         Ok(())
@@ -320,6 +322,9 @@ impl VoiceAudio {
             .as_deref()
             .map(|dir| self.resolve_model_dir(dir))
             .transpose()?;
+        if let Some(mode) = input.asr_mode.as_deref() {
+            self.cascaded.gate.emit_wav = mode != "local";
+        }
         if let Some(preset) = input.pause_preset.as_deref() {
             self.cascaded.gate.pause_preset = gate::PausePreset::from_str(preset);
         }
@@ -378,6 +383,31 @@ impl VoiceAudio {
             .unwrap_or_default()
     }
 
+    /// Batched cascaded tick poll: returns lightweight playback state and drains cascaded events
+    /// in one lock acquisition without per-tick JNI/ObjC permission/route/AEC queries.
+    pub fn poll_cascaded_tick(&mut self) -> CascadedTickSnapshot {
+        self.refresh_native();
+        let mut buffers = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let state = if !buffers.error.is_empty() {
+            "error"
+        } else if self.native.is_some() {
+            "running"
+        } else {
+            "idle"
+        }
+        .into();
+        CascadedTickSnapshot {
+            state,
+            error: buffers.error.clone(),
+            error_code: buffers.error_code.clone(),
+            queued_playback_ms: buffers
+                .pending_samples
+                .saturating_sub(buffers.cue_pending_samples) as f64
+                / 24.0,
+            events: buffers.cascaded_events.drain(..).collect(),
+        }
+    }
+
     /// Run offline SenseVoice ASR on a WAV or mono PCM16LE buffer on a blocking worker thread.
     pub async fn transcribe_local(
         this: Instance<Self>,
@@ -388,6 +418,22 @@ impl VoiceAudio {
         blocking(move || runner.transcribe(wav_or_pcm, sample_rate))
             .await
             .map_err(|_| asr::asr_error("ERR_THREAD_CANCELLED", "Local ASR task cancelled"))?
+    }
+
+    /// Await a zero-copy native local ASR job pre-dispatched by `GateWorker` under `utterance_id`.
+    pub async fn await_local_asr(
+        this: Instance<Self>,
+        utterance_id: String,
+    ) -> Result<String, String> {
+        let runner = this.with(|audio| audio.sense_voice.clone());
+        blocking(move || runner.await_utterance(&utterance_id))
+            .await
+            .map_err(|_| asr::asr_error("ERR_THREAD_CANCELLED", "Local ASR task cancelled"))?
+    }
+
+    /// Cancel a queued or abandoned native local ASR utterance to eliminate head-of-line blocking.
+    pub fn cancel_local_asr(&self, utterance_id: String) {
+        self.sense_voice.cancel_utterance(&utterance_id);
     }
 
     /// Preload the local SenseVoice recognizer in the background if a model directory is set.
@@ -410,6 +456,7 @@ impl VoiceAudio {
                     "voice.models.release:ERR_VOICE_ACTIVE:Cascaded capture is active".to_owned(),
                 );
             }
+            audio.sense_voice.cancel_all_pending();
             let unloaded = audio.sense_voice.request_unload()?;
             let gate = audio.gate_worker.take().map(|mut worker| {
                 worker.stop(&audio.shared);
@@ -541,8 +588,8 @@ impl VoiceAudio {
             buffers.captured_samples += (buffers.partial.len() / 2) as u64;
             buffers.partial.clear();
             if muted {
-                buffers.kws_queue.clear();
-                buffers.gate_queue.clear();
+                buffers.clear_kws_queue();
+                buffers.clear_gate_queue();
                 buffers.kws_epoch = buffers.kws_epoch.wrapping_add(1);
                 buffers.gate_epoch = buffers.gate_epoch.wrapping_add(1);
                 buffers.kws_notify.notify_one();

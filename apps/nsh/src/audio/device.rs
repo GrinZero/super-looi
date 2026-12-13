@@ -31,6 +31,7 @@ impl VoiceAudio {
         if let Some(mut worker) = self.gate_worker.take() {
             worker.stop(&self.shared);
         }
+        self.sense_voice.cancel_all_pending();
         self.native.take();
         self.capture = false;
         if let Ok(mut buffers) = self.shared.lock() {
@@ -196,6 +197,7 @@ impl VoiceAudio {
             if let Some(mut worker) = self.gate_worker.take() {
                 worker.stop(&self.shared);
             }
+            self.sense_voice.cancel_all_pending();
         }
         if self.native.is_none() && self.owns_session && self.wake_focus().is_empty() {
             #[cfg(target_os = "android")]
