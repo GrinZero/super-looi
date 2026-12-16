@@ -62,8 +62,13 @@ jobs:
       - name: Install Devin CLI
         shell: bash
         run: |
-          curl -fsSL https://cli.devin.ai/install.sh | bash
+          INSTALLER="$(mktemp)"
+          curl -fsSL https://cli.devin.ai/install.sh -o "$INSTALLER"
+          sed -i '/setup$/d' "$INSTALLER"
+          bash "$INSTALLER"
+          rm -f "$INSTALLER"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/devin" version
 
       - name: Configure Devin CLI credentials
         env:
@@ -75,6 +80,7 @@ jobs:
           chmod 700 "$CRED_DIR"
           printf '%s\n' "$DEVIN_CREDENTIALS_TOML" > "$CRED_DIR/credentials.toml"
           chmod 600 "$CRED_DIR/credentials.toml"
+          "$HOME/.local/bin/devin" auth status
 
       - name: Triage external issue with Devin CLI
         env:
