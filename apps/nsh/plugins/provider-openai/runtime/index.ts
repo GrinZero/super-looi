@@ -47,7 +47,11 @@ export function createProviderOpenAiDefinition(): PluginDefinition {
                   name: "OpenAI API key",
                   envNames: ["OPENAI_API_KEY"],
                 }),
-                oauth: createOpenAiChatGptOAuth(context.lan, context.scope),
+                oauth: createOpenAiChatGptOAuth(
+                  context.lan,
+                  context.scope,
+                  context.secrets,
+                ),
               },
               models: OPENAI_MODELS,
             }),

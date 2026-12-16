@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.4] - 2026-12-16
+
+- 修复 ChatGPT 订阅 OAuth 令牌交换出现 `400 invalid_grant` 时的问题：按 OpenAI SIWC 规范持久化并复用签发的 `client_id`（绑定当前安装 `ext_agent_host_id`），在首次动态注册 `invalid_grant` 后自动执行一次有界重试（不携带 `agent_name_hint`），支持重授权回调省略 `client_id`，在 `invalid_client` / 重试失败后清理失效 `client_id` 防状态投毒，并透传脱敏后的错误阶段、错误码与 `request_id`。
+
 ## [1.1.3] - 2026-12-13
 
 - 适配 NSH 0.9.0 与新版共享 UI 原语及主题令牌，重新打包插件界面。

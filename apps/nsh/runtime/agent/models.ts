@@ -526,9 +526,15 @@ export class LlmModelManager {
     await this.oauth.run({
       providerId,
       modelsRegistry: this.registry,
-      getDeviceId: () => this.store.readEnvelope().deviceId,
-      validateManualCallback: (pid, raw, state, redirectUri) =>
-        this.catalog.validateManualOAuthCallback(pid, raw, state, redirectUri),
+      getDeviceId: () => this.store.ensureDeviceId(),
+      validateManualCallback: (pid, raw, state, redirectUri, expectedClientId) =>
+        this.catalog.validateManualOAuthCallback(
+          pid,
+          raw,
+          state,
+          redirectUri,
+          expectedClientId,
+        ),
       onEvent,
       afterLogin: async (signal) => {
         signal.throwIfAborted();
