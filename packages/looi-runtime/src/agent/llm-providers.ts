@@ -100,6 +100,34 @@ export class VaultCredentialStore implements CredentialStore {
     return parseModelVaultEnvelope(raw, this.createIds);
   }
 
+  /**
+   * Returns a stable installation device ID, persisting the v3 envelope on first
+   * generation so OAuth `ext_agent_host_id` stays constant before any credential is saved.
+   */
+  ensureDeviceId(): string {
+    const raw = this.vault.get("model");
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { version?: unknown; deviceId?: unknown } | null;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          parsed.version === 3 &&
+          typeof parsed.deviceId === "string" &&
+          parsed.deviceId.trim().length > 0
+        ) {
+          return parsed.deviceId;
+        }
+      } catch {
+        // Fall through to parseModelVaultEnvelope + persist clean v3 envelope.
+      }
+    }
+    const envelope = parseModelVaultEnvelope(raw, this.createIds);
+    this.vault.set("model", serializeModelVaultEnvelope(envelope));
+    return envelope.deviceId;
+  }
+
   updateEnvelope(
     mutator: (draft: ModelVaultEnvelope) => ModelVaultEnvelope,
   ): ModelVaultEnvelope {

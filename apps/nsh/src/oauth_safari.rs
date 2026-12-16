@@ -84,7 +84,22 @@ mod ios {
                 let window: Option<Retained<AnyObject>> = msg_send![&app, keyWindow];
                 let window = window.ok_or("No active application window")?;
                 let mut presenter: Retained<AnyObject> = msg_send![&window, rootViewController];
+                // Dismiss any existing OAuth Safari controller first so automatic retry re-presentation
+                // is never dropped by UIKit while a previous sheet is still presented or dismissing.
+                if let Some((_, previous)) = BROWSER.with(|slot| slot.borrow_mut().take()) {
+                    let presenting: Option<Retained<AnyObject>> =
+                        msg_send![&previous, presentingViewController];
+                    if presenting.is_some() {
+                        let _: () = msg_send![&previous, dismissViewControllerAnimated: false, completion: ptr::null::<AnyObject>()];
+                    }
+                }
                 while let Some(next) = msg_send![&presenter, presentedViewController] {
+                    let is_safari: bool = msg_send![&next, isKindOfClass: safari];
+                    let is_dismissing: bool = msg_send![&next, isBeingDismissed];
+                    if is_safari || is_dismissing {
+                        let _: () = msg_send![&presenter, dismissViewControllerAnimated: false, completion: ptr::null::<AnyObject>()];
+                        break;
+                    }
                     presenter = next;
                 }
                 let controller: Allocated<AnyObject> = msg_send![safari, alloc];

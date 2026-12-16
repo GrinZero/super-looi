@@ -88,7 +88,12 @@ export interface DynamicProviderModelSpec {
 }
 
 export type DynamicOAuthAuthSpec = OAuthAuth & {
-  validateManualCallback?: (raw: string, expectedState?: string, redirectUri?: string) => boolean;
+  validateManualCallback?: (
+    raw: string,
+    expectedState?: string,
+    redirectUri?: string,
+    expectedClientId?: string,
+  ) => boolean;
 };
 
 export interface DynamicProviderAuthSpec {
@@ -292,10 +297,11 @@ export class ModelProviderCatalogRegistry {
     raw: string,
     expectedState?: string,
     redirectUri?: string,
+    expectedClientId?: string,
   ): boolean | undefined {
     const validator =
       this.specs.get(providerId)?.auth.oauth?.validateManualCallback;
-    return validator?.(raw, expectedState, redirectUri);
+    return validator?.(raw, expectedState, redirectUri, expectedClientId);
   }
 
   buildPiProvider(providerId: string): Provider<Api> | undefined {

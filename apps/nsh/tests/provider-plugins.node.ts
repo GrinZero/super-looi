@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,10 +33,11 @@ import {
 import { createProviderKimiDefinition } from "../plugins/provider-kimi/runtime/index.js";
 import { createProviderMinimaxDefinition } from "../plugins/provider-minimax/runtime/index.js";
 import { createProviderOpenAiDefinition } from "../plugins/provider-openai/runtime/index.js";
+import { ISSUED_CLIENT_ID_KEY, ISSUED_HOST_ID_KEY } from "../plugins/provider-openai/runtime/oauth.js";
 import { createProviderXiaomiDefinition } from "../plugins/provider-xiaomi/runtime/index.js";
 import { createProviderZaiDefinition } from "../plugins/provider-zai/runtime/index.js";
 import { AgentRuntime, type LlmCatalogSnapshot } from "../runtime/agent.js";
-import type { LanHttpRequest, LanHttpResponse, PluginContext, PluginDefinition, PluginLanRoomCapability, PluginRuntime } from "../runtime/plugins/contracts.js";
+import type { LanHttpRequest, LanHttpResponse, PluginContext, PluginDefinition, PluginLanRoomCapability, PluginRuntime, PluginSecretCapability } from "../runtime/plugins/contracts.js";
 import { createEffectScope, type EffectScope } from "../runtime/plugins/effect-scope.js";
 import { HostModelProviderBroker } from "../runtime/plugins/model-provider-registry.js";
 import { VOICE_TTS_BASE_URLS } from "../runtime/voice/cascaded/tts.js";
@@ -111,6 +112,20 @@ function createHarness(
   });
 
   const activeScopes = new Map<string, { scope: EffectScope; runtime: PluginRuntime }>();
+  const pluginSecrets = new Map<string, Map<string, string>>();
+  function createSecretsForPlugin(pluginId: string): PluginSecretCapability {
+    let store = pluginSecrets.get(pluginId);
+    if (!store) {
+      store = new Map<string, string>();
+      pluginSecrets.set(pluginId, store);
+    }
+    return {
+      get: (key: string) => store.get(key),
+      set: (key: string, value: string) => { store.set(key, value); },
+      delete: (key: string) => { store.delete(key); },
+      keys: () => [...store.keys()],
+    };
+  }
   async function mountPlugin(def: PluginDefinition, lan?: PluginLanRoomCapability) {
     const scope = createEffectScope(`test:${def.manifest.id}`, def.manifest.id);
     const runtime = def.create({
@@ -119,6 +134,9 @@ function createHarness(
       stateDirectory: tempRoot,
       modelProviders: broker.createScopedCapability(def.manifest, scope),
       lan,
+      secrets: def.manifest.permissions.includes("storage.secrets")
+        ? createSecretsForPlugin(def.manifest.id)
+        : undefined,
       env: async () => undefined,
       vault: { get: () => "", set: () => {}, remove: () => {} },
     } as unknown as PluginContext);
@@ -139,6 +157,7 @@ function createHarness(
     storage,
     catalog,
     slots,
+    pluginSecrets,
     mountPlugin,
     unmountPlugin,
     action: () => makeAction(uiSessionId),
@@ -577,4 +596,389 @@ test("tiered runtime run persists per-tier modelUsage (including unreported tele
   // Reopen task from SQLite to confirm persistence
   const reopenedTask = storage.task(result.taskId);
   assert.equal(reopenedTask?.modelUsage?.byTier.main.totalTokens, 25);
+});
+
+test("Issue #71: OpenAI OAuth persists stable ext_agent_host_id, verifies PKCE wire payload, and recovers from initial invalid_grant with issued client_id", async (t) => {
+  const { agent, mountPlugin, pluginSecrets, action } = createHarness(t);
+  const baseUrl = "http://127.0.0.1:54322";
+  let handleRequest!: (request: LanHttpRequest) => LanHttpResponse;
+  let closedRooms = 0;
+
+  await mountPlugin(createProviderOpenAiDefinition(), {
+    openRoom: async () => assert.fail("OAuth should use a loopback room"),
+    async openLoopbackRoom(handler) {
+      handleRequest = handler;
+      return {
+        roomId: "oauth-recovery",
+        port: 54322,
+        baseUrl,
+        lanIpv4: null,
+        notifyRevision() {},
+        refreshAddresses: () => ({ baseUrl, lanIpv4: null }),
+        async close() { closedRooms++; },
+      };
+    },
+  });
+
+  const authUrls: URL[] = [];
+  const tokenPayloads: Array<{ body: string; form: URLSearchParams; contentType: string | null }> = [];
+  let tokenAttempt = 0;
+
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    if (input === "https://auth.openai.com/api/accounts/oauth/token") {
+      tokenAttempt++;
+      assert.equal(typeof init?.body, "string", "Token request body must be an explicit urlencoded string");
+      const rawBody = init!.body as string;
+      const form = new URLSearchParams(rawBody);
+      const headers = new Headers(init?.headers);
+      tokenPayloads.push({ body: rawBody, form, contentType: headers.get("content-type") });
+
+      const correspondingAuth = authUrls[tokenAttempt - 1]!;
+      const expectedChallenge = createHash("sha256")
+        .update(form.get("code_verifier")!)
+        .digest("base64url");
+      assert.equal(expectedChallenge, correspondingAuth.searchParams.get("code_challenge"));
+      assert.equal(form.get("grant_type"), "authorization_code");
+      assert.equal(form.get("redirect_uri"), `${baseUrl}/auth/callback`);
+      assert.equal(form.get("resource"), "https://api.openai.com/v1");
+
+      if (tokenAttempt === 1) {
+        return new Response(JSON.stringify({ error: "invalid_grant" }), {
+          status: 400,
+          headers: {
+            "content-type": "application/json",
+            "x-request-id": "req_attempt_1_invalid_grant",
+          },
+        });
+      }
+      return Response.json({
+        access_token: "chatgpt-recovered-access",
+        refresh_token: "chatgpt-recovered-refresh",
+        id_token: "chatgpt-recovered-id",
+        expires_in: 3600,
+        scope: "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+      });
+    }
+    assert.equal(input, "https://api.openai.com/v1/models");
+    return Response.json({ data: [{ id: "gpt-5.4" }] });
+  });
+
+  let attemptCount = 0;
+  let attempt1State = "";
+  const events: string[] = [];
+  const result = await agent.models.startOAuth("openai", action(), (event) => {
+    events.push(event.kind);
+    if (event.kind === "auth_url") {
+      const parsed = new URL(event.url);
+      authUrls.push(parsed);
+      attemptCount++;
+      const state = parsed.searchParams.get("state")!;
+      if (attemptCount === 1) {
+        attempt1State = state;
+        queueMicrotask(() => {
+          const resp = handleRequest({
+            path: "/auth/callback",
+            method: "GET",
+            headers: {},
+            bodyText: "",
+            remoteAddr: "127.0.0.1",
+            query: {
+              state,
+              code: "ac_initial_code_1",
+              client_id: "oaiapp_issued_71",
+            },
+          });
+          assert.equal(resp.status, 200);
+        });
+      } else if (attemptCount === 2) {
+        queueMicrotask(() => {
+          // Stale attempt-1 state must be rejected with 400 without consuming attempt 2.
+          const staleResp = handleRequest({
+            path: "/auth/callback",
+            method: "GET",
+            headers: {},
+            bodyText: "",
+            remoteAddr: "127.0.0.1",
+            query: {
+              state: attempt1State,
+              code: "ac_stale",
+              client_id: "oaiapp_issued_71",
+            },
+          });
+          assert.equal(staleResp.status, 400);
+
+          // Mismatched client_id on returning authorization must be rejected with 400.
+          const mismatchResp = handleRequest({
+            path: "/auth/callback",
+            method: "GET",
+            headers: {},
+            bodyText: "",
+            remoteAddr: "127.0.0.1",
+            query: {
+              state,
+              code: "ac_wrong_client",
+              client_id: "oaiapp_other_client",
+            },
+          });
+          assert.equal(mismatchResp.status, 400);
+
+          // Returning authorization callback may omit client_id per OpenAI SIWC spec.
+          const okResp = handleRequest({
+            path: "/auth/callback",
+            method: "GET",
+            headers: {},
+            bodyText: "",
+            remoteAddr: "127.0.0.1",
+            query: {
+              state,
+              code: "ac_retry_code_2",
+            },
+          });
+          assert.equal(okResp.status, 200);
+
+          // Duplicate callback after acceptance returns 409.
+          const dupResp = handleRequest({
+            path: "/auth/callback",
+            method: "GET",
+            headers: {},
+            bodyText: "",
+            remoteAddr: "127.0.0.1",
+            query: {
+              state,
+              code: "ac_retry_code_2",
+            },
+          });
+          assert.equal(dupResp.status, 409);
+        });
+      }
+    }
+  });
+
+  assert.equal(result.active?.providerId, "openai");
+  assert.equal(result.active?.authType, "oauth");
+  assert.equal(authUrls.length, 2);
+  assert.equal(tokenPayloads.length, 2);
+  assert.equal(closedRooms, 1, "Both attempts should reuse one loopback room session");
+
+  // Attempt 1: dynamic_agent_client with agent_name_hint
+  assert.equal(authUrls[0]!.searchParams.get("client_id"), "dynamic_agent_client");
+  assert.equal(authUrls[0]!.searchParams.get("agent_name_hint"), "Super LOOI");
+  // Attempt 2: retained issued client_id WITHOUT agent_name_hint, fresh state/nonce/PKCE, same hostId
+  assert.equal(authUrls[1]!.searchParams.get("client_id"), "oaiapp_issued_71");
+  assert.equal(authUrls[1]!.searchParams.has("agent_name_hint"), false);
+  assert.notEqual(authUrls[1]!.searchParams.get("state"), authUrls[0]!.searchParams.get("state"));
+  assert.notEqual(authUrls[1]!.searchParams.get("nonce"), authUrls[0]!.searchParams.get("nonce"));
+  assert.notEqual(
+    authUrls[1]!.searchParams.get("code_challenge"),
+    authUrls[0]!.searchParams.get("code_challenge"),
+  );
+  assert.equal(
+    authUrls[1]!.searchParams.get("ext_agent_host_id"),
+    authUrls[0]!.searchParams.get("ext_agent_host_id"),
+  );
+  assert.equal(tokenPayloads[0]!.form.get("client_id"), "oaiapp_issued_71");
+  assert.equal(tokenPayloads[0]!.form.get("code"), "ac_initial_code_1");
+  assert.equal(tokenPayloads[1]!.form.get("client_id"), "oaiapp_issued_71");
+  assert.equal(tokenPayloads[1]!.form.get("code"), "ac_retry_code_2");
+  assert.notEqual(
+    tokenPayloads[1]!.form.get("code_verifier"),
+    tokenPayloads[0]!.form.get("code_verifier"),
+  );
+  assert.equal(pluginSecrets.get("provider-openai")?.get(ISSUED_CLIENT_ID_KEY), "oaiapp_issued_71");
+  assert.equal(
+    pluginSecrets.get("provider-openai")?.get(ISSUED_HOST_ID_KEY),
+    authUrls[0]!.searchParams.get("ext_agent_host_id"),
+  );
+});
+
+test("Issue #71: exhausted invalid_grant clears persisted client_id, preserves diagnostics/redaction, and keeps next sign-in unpoisoned", async (t) => {
+  const { agent, mountPlugin, pluginSecrets, action } = createHarness(t);
+  const baseUrl = "http://127.0.0.1:54323";
+  let handleRequest!: (request: LanHttpRequest) => LanHttpResponse;
+
+  await mountPlugin(createProviderOpenAiDefinition(), {
+    openRoom: async () => assert.fail("OAuth should use a loopback room"),
+    async openLoopbackRoom(handler) {
+      handleRequest = handler;
+      return {
+        roomId: "oauth-exhausted",
+        port: 54323,
+        baseUrl,
+        lanIpv4: null,
+        notifyRevision() {},
+        refreshAddresses: () => ({ baseUrl, lanIpv4: null }),
+        async close() {},
+      };
+    },
+  });
+
+  const seenAuthUrls: URL[] = [];
+  let mode: "fail_all" | "succeed" = "fail_all";
+
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    if (input === "https://auth.openai.com/api/accounts/oauth/token") {
+      const form = new URLSearchParams(String(init?.body ?? ""));
+      const verifier = form.get("code_verifier") ?? "";
+      const code = form.get("code") ?? "";
+      if (mode === "fail_all") {
+        return new Response(
+          JSON.stringify({
+            error: "invalid_grant",
+            error_description: `rejected code=${code} verifier=${verifier}`,
+          }),
+          {
+            status: 400,
+            headers: {
+              "content-type": "application/json",
+              "x-request-id": "req_trace_71_exhausted",
+            },
+          },
+        );
+      }
+      return Response.json({
+        access_token: "fresh-token",
+        refresh_token: "fresh-refresh",
+        id_token: "fresh-id",
+        expires_in: 3600,
+        scope: "chatgpt.tokens.use.direct",
+      });
+    }
+    return Response.json({ data: [{ id: "gpt-5.4" }] });
+  });
+
+  await assert.rejects(
+    agent.models.startOAuth("openai", action(), (event) => {
+      if (event.kind !== "auth_url") return;
+      const url = new URL(event.url);
+      seenAuthUrls.push(url);
+      const state = url.searchParams.get("state")!;
+      const isDynamic = url.searchParams.get("client_id") === "dynamic_agent_client";
+      queueMicrotask(() => {
+        handleRequest({
+          path: "/auth/callback",
+          method: "GET",
+          headers: {},
+          bodyText: "",
+          remoteAddr: "127.0.0.1",
+          query: isDynamic
+            ? { state, code: "secret_code_1", client_id: "oaiapp_bad_1" }
+            : { state, code: "secret_code_2" },
+        });
+      });
+    }),
+    (err: Error & { stage?: string; code?: string }) => {
+      assert.equal(err.stage, "openai.oauth.token");
+      assert.equal(err.code, "invalid_grant");
+      assert.match(err.message, /request_id=req_trace_71_exhausted/);
+      assert.equal(err.message.includes("secret_code_2"), false, "Authorization code must be scrubbed");
+      assert.match(err.message, /\[REDACTED\]/);
+      return true;
+    },
+  );
+
+  assert.equal(seenAuthUrls.length, 2, "Retry must be bounded to one retry attempt");
+  assert.equal(
+    pluginSecrets.get("provider-openai")?.get(ISSUED_CLIENT_ID_KEY),
+    undefined,
+    "Persisted issued client_id must be cleared after exhausted invalid_grant",
+  );
+
+  // Subsequent user-initiated sign-in starts clean with dynamic_agent_client AND preserves the same persisted hostId.
+  mode = "succeed";
+  const nextSnap = await agent.models.startOAuth("openai", action(), (event) => {
+    if (event.kind !== "auth_url") return;
+    const url = new URL(event.url);
+    seenAuthUrls.push(url);
+    const state = url.searchParams.get("state")!;
+    queueMicrotask(() => {
+      handleRequest({
+        path: "/auth/callback",
+        method: "GET",
+        headers: {},
+        bodyText: "",
+        remoteAddr: "127.0.0.1",
+        query: { state, code: "ac_clean_3", client_id: "oaiapp_clean_3" },
+      });
+    });
+  });
+
+  assert.equal(nextSnap.active?.authType, "oauth");
+  assert.equal(seenAuthUrls[2]!.searchParams.get("client_id"), "dynamic_agent_client");
+  assert.equal(seenAuthUrls[2]!.searchParams.get("agent_name_hint"), "Super LOOI");
+  assert.equal(
+    seenAuthUrls[2]!.searchParams.get("ext_agent_host_id"),
+    seenAuthUrls[0]!.searchParams.get("ext_agent_host_id"),
+    "ext_agent_host_id must remain stable across sign-in attempts even on a fresh vault",
+  );
+  assert.equal(pluginSecrets.get("provider-openai")?.get(ISSUED_CLIENT_ID_KEY), "oaiapp_clean_3");
+});
+
+test("Issue #71: revoked saved client_id (invalid_client) falls back to dynamic registration and manual paste supports retry", async (t) => {
+  const { agent, mountPlugin, pluginSecrets, action } = createHarness(t);
+  await mountPlugin(createProviderOpenAiDefinition());
+
+  // Seed a stale/revoked saved client ID without loopback room (manual callback paste path).
+  const store = pluginSecrets.get("provider-openai")!;
+  store.set(ISSUED_CLIENT_ID_KEY, "oaiapp_revoked_old");
+
+  const authUrls: URL[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    if (input === "https://auth.openai.com/api/accounts/oauth/token") {
+      const form = new URLSearchParams(String(init?.body ?? ""));
+      if (form.get("client_id") === "oaiapp_revoked_old") {
+        return new Response(JSON.stringify({ error: "invalid_client" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return Response.json({
+        access_token: "manual-ok-access",
+        refresh_token: "manual-ok-refresh",
+        id_token: "manual-ok-id",
+        expires_in: 3600,
+        scope: "chatgpt.tokens.use.direct",
+      });
+    }
+    return Response.json({ data: [{ id: "gpt-5.4" }] });
+  });
+
+  let latestAuth: URL | undefined;
+  const snap = await agent.models.startOAuth("openai", action(), (event) => {
+    if (event.kind === "auth_url") {
+      latestAuth = new URL(event.url);
+      authUrls.push(latestAuth);
+    }
+    if (event.kind === "awaiting_callback" && latestAuth) {
+      const state = latestAuth.searchParams.get("state")!;
+      const isDynamic = latestAuth.searchParams.get("client_id") === "dynamic_agent_client";
+      queueMicrotask(() => {
+        if (!isDynamic) {
+          // Returning-client manual paste without client_id parameter must be accepted.
+          agent.models.submitOAuthCallback(
+            `http://127.0.0.1:1455/auth/callback?code=manual_revoked_code&state=${state}`,
+          );
+        } else {
+          // Dynamic-registration manual paste without client_id must be rejected before submission.
+          assert.throws(
+            () =>
+              agent.models.submitOAuthCallback(
+                `http://127.0.0.1:1455/auth/callback?code=manual_missing_cid&state=${state}`,
+              ),
+            /@looi:runtimePasteFullChatgptCallbackUrl/,
+          );
+          agent.models.submitOAuthCallback(
+            `http://127.0.0.1:1455/auth/callback?code=manual_fresh_code&state=${state}&client_id=oaiapp_fresh_99`,
+          );
+        }
+      });
+    }
+  });
+
+  assert.equal(snap.active?.authType, "oauth");
+  assert.equal(authUrls.length, 2);
+  assert.equal(authUrls[0]!.searchParams.get("client_id"), "oaiapp_revoked_old");
+  assert.equal(authUrls[0]!.searchParams.has("agent_name_hint"), false);
+  assert.equal(authUrls[1]!.searchParams.get("client_id"), "dynamic_agent_client");
+  assert.equal(authUrls[1]!.searchParams.get("agent_name_hint"), "Super LOOI");
+  assert.equal(store.get(ISSUED_CLIENT_ID_KEY), "oaiapp_fresh_99");
 });
