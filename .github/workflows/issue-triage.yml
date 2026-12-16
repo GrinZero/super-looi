@@ -1,0 +1,112 @@
+name: External issue triage (Devin CLI)
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Issue number to triage
+        required: true
+        type: string
+      force:
+        description: Run even if author is maintainer or issue was already triaged
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: Analyze only without mutating GitHub
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    if: >-
+      github.event_name == 'workflow_dispatch' || (
+        github.event.issue.user.type != 'Bot' &&
+        !endsWith(github.event.issue.user.login, '[bot]') &&
+        github.event.issue.author_association != 'OWNER' &&
+        github.event.issue.author_association != 'MEMBER' &&
+        github.event.issue.author_association != 'COLLABORATOR'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify Devin credentials secret
+        env:
+          DEVIN_CREDENTIALS_TOML: ${{ secrets.DEVIN_CREDENTIALS_TOML }}
+        shell: bash
+        run: |
+          if [ -z "$DEVIN_CREDENTIALS_TOML" ]; then
+            echo '{"ok":false,"stage":"devin.auth_check","code":"MISSING_SECRET","reason":"Repository secret DEVIN_CREDENTIALS_TOML is not configured. Upload ~/.local/share/devin/credentials.toml via: gh secret set DEVIN_CREDENTIALS_TOML < ~/.local/share/devin/credentials.toml"}' >&2
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Devin CLI
+        shell: bash
+        run: |
+          curl -fsSL https://cli.devin.ai/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Configure Devin CLI credentials
+        env:
+          DEVIN_CREDENTIALS_TOML: ${{ secrets.DEVIN_CREDENTIALS_TOML }}
+        shell: bash
+        run: |
+          CRED_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/devin"
+          mkdir -p "$CRED_DIR"
+          chmod 700 "$CRED_DIR"
+          printf '%s\n' "$DEVIN_CREDENTIALS_TOML" > "$CRED_DIR/credentials.toml"
+          chmod 600 "$CRED_DIR/credentials.toml"
+
+      - name: Triage external issue with Devin CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ASSIGNEE: ${{ vars.ISSUE_TRIAGE_ASSIGNEE || 'GrinZero' }}
+          DEVIN_MODEL: ${{ vars.DEVIN_MODEL || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          INPUT_FORCE: ${{ inputs.force }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            ISSUE_NUMBER="$INPUT_ISSUE_NUMBER"
+          else
+            ISSUE_NUMBER="$EVENT_ISSUE_NUMBER"
+          fi
+
+          ARGS=(--issue "$ISSUE_NUMBER" --repo "$REPO" --assignee "$ASSIGNEE")
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_FORCE" = "true" ]; then
+            ARGS+=(--force)
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+
+          node scripts/issue-triage.mjs "${ARGS[@]}"
+
+      - name: Remove temporary Devin credentials
+        if: always()
+        shell: bash
+        run: |
+          rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/devin/credentials.toml"

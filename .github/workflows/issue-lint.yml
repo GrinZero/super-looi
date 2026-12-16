@@ -28,7 +28,8 @@ jobs:
           const endpoint = `repos/${REPO}/issues/${ISSUE_NUMBER}`;
           const api = (...args) => execFileSync('gh', ['api', ...args], { encoding: 'utf8' });
           // Read the current title rather than a potentially stale event payload.
-          const { title } = JSON.parse(api(endpoint));
+          const { title, author_association: authorAssociation } = JSON.parse(api(endpoint));
+          const isMaintainer = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(authorAssociation);
           const pattern = /^(feat|bug|enhance|refactor|perf|research|test|docs|chore|security|question|discussion)\([a-z][a-z0-9-]*\): \S.*$/u;
           const valid = pattern.test(title) && !/^[^(]+\(scope\):/.test(title);
           const marker = '<!-- super-looi:issue-title-lint -->';
@@ -37,8 +38,15 @@ jobs:
             comment.user?.login === 'github-actions[bot]' && comment.body?.includes(marker)
           );
           if (valid) {
-            if (previous) api('--method', 'DELETE', `repos/${REPO}/issues/comments/${previous.id}`);
-          } else if (!previous) {
+            if (previous) {
+              try {
+                api('--method', 'DELETE', `repos/${REPO}/issues/comments/${previous.id}`);
+              } catch (err) {
+                const msg = `${err.stderr || ''}${err.stdout || ''}${err.message || ''}`;
+                if (!msg.includes('404') && !msg.includes('Not Found')) throw err;
+              }
+            }
+          } else if (isMaintainer && !previous) {
             const body = [
               marker,
               'Please update the title to `type(scope): description` / 请将标题调整为该格式。',

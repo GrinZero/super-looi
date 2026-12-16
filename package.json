@@ -20,7 +20,8 @@
     "eval": "node --import tsx apps/nsh/evals/cli.ts",
     "eval:validate": "node --import tsx apps/nsh/evals/cli.ts validate",
     "eval:replay": "node --import tsx apps/nsh/evals/cli.ts run --mode replay --strict-digest",
-    "eval:perf": "node scripts/run-perf-evals.mjs"
+    "eval:perf": "node scripts/run-perf-evals.mjs",
+    "triage:issue": "node scripts/issue-triage.mjs"
   },
   "devDependencies": {
     "husky": "9",
