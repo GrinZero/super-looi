@@ -32,12 +32,12 @@ Connect a LOOI dock to give your companion a body that can turn, tilt its head, 
 
 ## Quick start
 
-### 1. Download beta (v0.2.11)
+### 1. Download beta (v0.2.12)
 
-Try Super-LOOI on any spare phone without building from source using the prebuilt packages on the [`v0.2.11` release page](https://github.com/GrinZero/super-looi/releases/tag/v0.2.11):
+Try Super-LOOI on any spare phone without building from source using the prebuilt packages on the [`v0.2.12` release page](https://github.com/GrinZero/super-looi/releases/tag/v0.2.12):
 
-- **Android (arm64):** [`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.11/Super-LOOI-android-arm64.apk) — direct sideload on Android arm64 devices.
-- **iOS:** [`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.11/Super-LOOI-ios-unsigned.ipa) — unsigned beta build; sign and sideload with AltStore / SideStore / Sideloadly / Xcode.
+- **Android (arm64):** [`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.12/Super-LOOI-android-arm64.apk) — direct sideload on Android arm64 devices.
+- **iOS:** [`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.12/Super-LOOI-ios-unsigned.ipa) — unsigned beta build; sign and sideload with AltStore / SideStore / Sideloadly / Xcode.
 
 **No LOOI dock is required.** The app runs in landscape mode on any spare phone, the agent and embedded Debian Linux shell run locally on the phone, and optional plugins install in-app from [`plugins-catalog`](https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog).
 
