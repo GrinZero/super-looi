@@ -694,6 +694,7 @@ export class WorkerRuntimeServer {
       this.runtime.plugins.setForegroundActive(active);
       this.runtime.schedule.setForegroundActive(active);
       if (active) {
+        this.pushBodySnapshot();
         void this.runtime.updates.onForegroundResumed().catch(() => {});
       } else {
         // Layer 1 stops immediately on background; Layer 2/3 tasks keep running under native keep-alive!

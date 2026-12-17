@@ -18,6 +18,7 @@ import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
@@ -45,7 +46,12 @@ public final class LooiBleBridge {
     private static final UUID DOCK_NOTIFY_CHAR = UUID.fromString("0000fed9-0000-1000-8000-00805f9b34fb");
     private static final UUID CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
 
+    private static final String PREFS_NAME = "com.superlooi.nsh.ble";
+    private static final String PREF_PERMISSION_ASKED = "permission_asked";
+    private static final int PERMISSION_REQUEST_CODE = 7405;
+
     private static volatile boolean permissionPending;
+    private static volatile boolean permissionCancelled;
     private static BluetoothLeScanner activeScanner;
     private static BluetoothGatt activeGatt;
     private static long activeGeneration;
@@ -61,7 +67,10 @@ public final class LooiBleBridge {
             final BluetoothDevice device = result.getDevice();
             final String id = device.getAddress();
             if (id == null || id.isEmpty()) return;
-            String name = device.getName();
+            String name = null;
+            try {
+                name = device.getName();
+            } catch (SecurityException ignored) {}
             final ScanRecord record = result.getScanRecord();
             if ((name == null || name.isEmpty()) && record != null) {
                 name = record.getDeviceName();
@@ -82,65 +91,106 @@ public final class LooiBleBridge {
         }
     };
 
+    private static SharedPreferences prefs(Context context) {
+        return context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
     private static String[] requiredPermissions() {
         if (Build.VERSION.SDK_INT >= 31) {
             return new String[]{
                 "android.permission.BLUETOOTH_SCAN",
-                "android.permission.BLUETOOTH_CONNECT",
-                Manifest.permission.ACCESS_FINE_LOCATION
+                "android.permission.BLUETOOTH_CONNECT"
             };
         }
-        return new String[]{Manifest.permission.ACCESS_FINE_LOCATION};
+        return new String[]{
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        };
+    }
+
+    private static boolean hasRequiredPermissions(Context app) {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        for (String perm : requiredPermissions()) {
+            if (app.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static String permission() {
-        final Activity owner = SuperLooiHost.foregroundActivity();
-        if (owner == null) return "unavailable";
-        if (Build.VERSION.SDK_INT < 23) return "granted";
-        for (String perm : requiredPermissions()) {
-            if (owner.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
-                return permissionPending ? "undetermined" : "denied";
-            }
+        final Context app = SuperLooiHost.appContext();
+        if (app == null) return "unavailable";
+        final PackageManager pm = app.getPackageManager();
+        if (pm != null && !pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) {
+            return "unavailable";
         }
-        return "granted";
+        if (adapter() == null) return "unavailable";
+        if (hasRequiredPermissions(app)) return "granted";
+        if (permissionPending) return "undetermined";
+        if (permissionCancelled) return "denied";
+        return prefs(app).getBoolean(PREF_PERMISSION_ASKED, false) ? "denied" : "undetermined";
     }
 
     public static String requestPermission() {
+        final Context app = SuperLooiHost.appContext();
+        if (app == null) return "unavailable";
         final String current = permission();
-        if ("granted".equals(current)) return current;
+        if ("granted".equals(current) || "unavailable".equals(current) || Build.VERSION.SDK_INT < 23) {
+            return current;
+        }
         final Activity owner = SuperLooiHost.foregroundActivity();
-        if (owner == null || Build.VERSION.SDK_INT < 23 || permissionPending) return current;
-        permissionPending = true;
-        new Handler(Looper.getMainLooper()).post(() -> {
-            if (owner.isFinishing()) { permissionPending = false; return; }
-            try {
-                owner.getFragmentManager().beginTransaction().add(new BlePermissionFragment(), "looi-ble-perm").commit();
-            } catch (RuntimeException ignored) { permissionPending = false; }
-        });
+        if (owner == null) return "unavailable";
+        if (!permissionPending) {
+            permissionCancelled = false;
+            permissionPending = true;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (SuperLooiHost.foregroundActivity() != owner || owner.isFinishing() || owner.isDestroyed()) {
+                    permissionPending = false;
+                    return;
+                }
+                try {
+                    owner.getFragmentManager()
+                            .beginTransaction()
+                            .add(new BlePermissionFragment(), "looi-ble-perm")
+                            .commit();
+                } catch (RuntimeException ignored) {
+                    permissionPending = false;
+                }
+            });
+        }
         return "undetermined";
     }
 
+    @SuppressWarnings("deprecation")
     public static final class BlePermissionFragment extends Fragment {
         private boolean requested;
         @Override public void onResume() {
             super.onResume();
-            if (!requested) {
+            if (!requested && Build.VERSION.SDK_INT >= 23) {
                 requested = true;
-                requestPermissions(requiredPermissions(), 7402);
+                requestPermissions(requiredPermissions(), PERMISSION_REQUEST_CODE);
             }
         }
         @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
-            if (code == 7402) {
+            if (code == PERMISSION_REQUEST_CODE) {
+                final Context app = SuperLooiHost.appContext();
+                permissionCancelled = results.length == 0;
+                if (!permissionCancelled && app != null) {
+                    prefs(app).edit().putBoolean(PREF_PERMISSION_ASKED, true).apply();
+                }
                 permissionPending = false;
-                getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
+                if (getFragmentManager() != null) {
+                    getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
+                }
             }
         }
     }
 
     private static BluetoothAdapter adapter() {
-        final Activity owner = SuperLooiHost.foregroundActivity();
-        if (owner == null) return null;
-        final BluetoothManager mgr = (BluetoothManager) owner.getSystemService(Context.BLUETOOTH_SERVICE);
+        final Context app = SuperLooiHost.appContext();
+        if (app == null) return null;
+        final BluetoothManager mgr = (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
         return mgr != null ? mgr.getAdapter() : null;
     }
 
@@ -175,9 +225,9 @@ public final class LooiBleBridge {
 
     public static synchronized boolean connect(final long generation, final String deviceId) {
         disconnect();
-        final Activity owner = SuperLooiHost.foregroundActivity();
+        final Context app = SuperLooiHost.appContext();
         final BluetoothAdapter bt = adapter();
-        if (owner == null || bt == null || !bt.isEnabled()) return false;
+        if (app == null || bt == null || !bt.isEnabled()) return false;
         try {
             final BluetoothDevice device = bt.getRemoteDevice(deviceId);
             activeGeneration = generation;
@@ -256,8 +306,8 @@ public final class LooiBleBridge {
                 }
             };
             activeGatt = Build.VERSION.SDK_INT >= 23
-                ? device.connectGatt(owner, false, callback, BluetoothDevice.TRANSPORT_LE)
-                : device.connectGatt(owner, false, callback);
+                ? device.connectGatt(app, false, callback, BluetoothDevice.TRANSPORT_LE)
+                : device.connectGatt(app, false, callback);
             return activeGatt != null;
         } catch (RuntimeException error) {
             return false;

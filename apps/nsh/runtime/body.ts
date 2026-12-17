@@ -1042,6 +1042,7 @@ export class BodyRuntime {
     } else {
       this.autoReconnectAttempt = 0;
       this.scheduleAutoReconnect(true);
+      this.notifyStatusListeners();
     }
     return this.status();
   }

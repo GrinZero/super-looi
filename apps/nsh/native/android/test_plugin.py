@@ -165,6 +165,31 @@ class AndroidPluginTest(unittest.TestCase):
                 self.assertIn("classes.jar", names)
                 manifest = ET.fromstring(aar.read("AndroidManifest.xml"))
                 self.assertEqual(manifest.attrib.get("package"), "com.superlooi.nsh")
+                ble_perms = {
+                    el.attrib.get(f"{ANDROID_NS}name"): el.attrib
+                    for el in manifest.findall("uses-permission")
+                }
+                self.assertEqual(
+                    ble_perms["android.permission.BLUETOOTH"].get(f"{ANDROID_NS}maxSdkVersion"),
+                    "30",
+                )
+                self.assertEqual(
+                    ble_perms["android.permission.BLUETOOTH_ADMIN"].get(f"{ANDROID_NS}maxSdkVersion"),
+                    "30",
+                )
+                self.assertEqual(
+                    ble_perms["android.permission.BLUETOOTH_SCAN"].get(f"{ANDROID_NS}usesPermissionFlags"),
+                    "neverForLocation",
+                )
+                self.assertIn("android.permission.BLUETOOTH_CONNECT", ble_perms)
+                self.assertEqual(
+                    ble_perms["android.permission.ACCESS_FINE_LOCATION"].get(f"{ANDROID_NS}maxSdkVersion"),
+                    "30",
+                )
+                self.assertEqual(
+                    ble_perms["android.permission.ACCESS_COARSE_LOCATION"].get(f"{ANDROID_NS}maxSdkVersion"),
+                    "30",
+                )
                 self.assertIn("jni/arm64-v8a/libonnxruntime.so", names)
                 self.assertIn("jni/arm64-v8a/libsherpa-onnx-c-api.so", names)
                 self.assertIn("jni/arm64-v8a/libproot.so", names)
@@ -220,11 +245,6 @@ class AndroidPluginTest(unittest.TestCase):
             "android.permission.CAMERA",
             "android.permission.RECORD_AUDIO",
             "android.permission.MODIFY_AUDIO_SETTINGS",
-            "android.permission.BLUETOOTH",
-            "android.permission.BLUETOOTH_ADMIN",
-            "android.permission.BLUETOOTH_SCAN",
-            "android.permission.BLUETOOTH_CONNECT",
-            "android.permission.ACCESS_FINE_LOCATION",
             "android.permission.POST_NOTIFICATIONS",
             "android.permission.FOREGROUND_SERVICE",
             "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
