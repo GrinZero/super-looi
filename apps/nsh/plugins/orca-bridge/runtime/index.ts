@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   extractBridgeError,
+  isMobileEmbodiedMethod,
   type MacControlMethod,
   type MacHostSnapshot,
 } from "@super-looi/orca-bridge-protocol";
@@ -17,6 +18,7 @@ import type {
 } from "../contracts.js";
 import { orcaBridgeManifest } from "../manifest.js";
 import { OrcaBridgeConnection, type PairedMacTarget } from "./connection.js";
+import { EmbodiedBridgeController } from "./embodied-controller.js";
 import { routeManagementRequest } from "./management-router.js";
 import { createOrcaTaskTools, createOrcaToolCallGuard } from "./tools.js";
 
@@ -49,6 +51,11 @@ function readInitialState(storage: PluginStorage): OrcaBridgePluginState {
     mobileDeviceId,
     rttMs: null,
     trustPairedMacL2,
+    embodiedModeActive: false,
+    embodiedStreaming: false,
+    embodiedFacing: "front",
+    embodiedFramesSent: 0,
+    embodiedServoActive: false,
     auditLogs: Array.isArray(auditLogs) ? auditLogs.slice(0, MAX_AUDIT) : [],
   };
 }
@@ -85,10 +92,48 @@ export default orcaBridgeDefinition;
 
 export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, OrcaBridgePluginState> {
   private readonly conn: OrcaBridgeConnection;
+  private readonly embodied: EmbodiedBridgeController;
   private contextSlice?: ReturnType<NonNullable<PluginContext["ai"]>["useContextSlice"]>;
 
   constructor(private readonly ctx: PluginContext<OrcaBridgePluginState>) {
     const initial = ctx.getState();
+    this.embodied = new EmbodiedBridgeController({
+      scope: ctx.scope,
+      vision: ctx.vision,
+      body: ctx.body,
+      motion: ctx.motion,
+      onFrameEvent: async (frame) => {
+        await this.conn.pushEvent(
+          "mobile.camera.frame",
+          frame as unknown as Record<string, unknown>,
+        );
+        const ui = this.embodied.getUiSnapshot();
+        ctx.setState((prev) => ({
+          ...prev,
+          embodiedModeActive: ui.modeActive,
+          embodiedStreaming: ui.streaming,
+          embodiedFacing: ui.facing,
+          embodiedFramesSent: ui.framesSent,
+          embodiedServoActive: ui.servoActive,
+          embodiedLastAction: ui.lastAction,
+        }));
+      },
+      onStateChanged: (ui, event) => {
+        ctx.setState((prev) => ({
+          ...prev,
+          embodiedModeActive: ui.modeActive,
+          embodiedStreaming: ui.streaming,
+          embodiedFacing: ui.facing,
+          embodiedFramesSent: ui.framesSent,
+          embodiedServoActive: ui.servoActive,
+          embodiedLastAction: ui.lastAction,
+        }));
+        void this.conn.pushEvent(
+          "mobile.embodied.changed",
+          event as unknown as Record<string, unknown>,
+        );
+      },
+    });
     this.conn = new OrcaBridgeConnection({
       scope: ctx.scope,
       mobileDeviceId: initial.mobileDeviceId,
@@ -126,6 +171,9 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
           ctx.setLastError(undefined);
         }
         this.contextSlice?.updateSummary(buildContextSummary(updated));
+        if (nextState !== "connected") {
+          void this.embodied.onConnectionLost(meta?.disconnectReason ?? nextState);
+        }
       },
       onMacEvent: (event, payload) => {
         if (event === "mac.host.snapshot") {
@@ -153,13 +201,15 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
       onInboundRequest: async (method, params, sessionId) => {
         const actorId = ctx.getState().macId ?? "paired_mac";
         try {
-          const result = await routeManagementRequest({
-            management: ctx.management,
-            method,
-            rawParams: params,
-            actorId,
-            sessionId,
-          });
+          const result = isMobileEmbodiedMethod(method)
+            ? await this.embodied.handleRequest(method, params)
+            : await routeManagementRequest({
+                management: ctx.management,
+                method,
+                rawParams: params,
+                actorId,
+                sessionId,
+              });
           this.appendAudit({
             id: randomUUID(),
             direction: "mac_to_mobile",
@@ -252,6 +302,7 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
     );
 
     this.ctx.onAppForegroundChange((active) => {
+      void this.embodied.onForegroundChange(active);
       void this.conn.onForegroundChange(active);
     }, this.ctx.scope);
 
@@ -259,6 +310,7 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
   }
 
   async stop(): Promise<void> {
+    await this.embodied.onConnectionLost("plugin_stopped");
     await this.conn.disconnect();
   }
 
@@ -274,14 +326,22 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
         await this.conn.reconnect();
         return this.ctx.getState();
       case "disconnect":
+        await this.embodied.onConnectionLost("user_disconnect");
         await this.conn.disconnect();
         return this.ctx.getState();
       case "unpair":
+        await this.embodied.setModeActive(false);
         await this.conn.unpair();
         return this.ctx.getState();
       case "set_trust_l2":
         this.ctx.storage.set(STORAGE_TRUST_L2, command.trust);
         this.ctx.setState((prev) => ({ ...prev, trustPairedMacL2: command.trust }));
+        return this.ctx.getState();
+      case "set_embodied_mode":
+        await this.embodied.setModeActive(command.active);
+        return this.ctx.getState();
+      case "embodied_emergency_stop":
+        await this.embodied.emergencyStop("user_emergency_stop");
         return this.ctx.getState();
     }
   }

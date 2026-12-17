@@ -1,3 +1,4 @@
+import type { MobileEmbodiedMethod } from "./embodied-messages.js";
 import type { BridgeError, DisconnectReason } from "./errors.js";
 import type { MobileSchedulesOverviewStats } from "./schedule-messages.js";
 
@@ -108,7 +109,7 @@ export const MOBILE_MANAGEMENT_METHODS: ReadonlySet<string> = new Set<MobileMana
   "mobile.schedules.sync",
 ]);
 
-export type BridgeMethod = MacControlMethod | MobileManagementMethod;
+export type BridgeMethod = MacControlMethod | MobileManagementMethod | MobileEmbodiedMethod;
 
 export interface PairHelloPayload {
   readonly kind: "pair_hello";
@@ -176,7 +177,9 @@ export type BridgeEventName =
   | "mac.agent.status.changed"
   | "mobile.tasks.changed"
   | "mobile.overview.changed"
-  | "mobile.schedules.changed";
+  | "mobile.schedules.changed"
+  | "mobile.camera.frame"
+  | "mobile.embodied.changed";
 
 export interface BridgeEventEnvelope {
   readonly kind: "event";

@@ -23,13 +23,22 @@ const PROJECTIONS = [
     keepImports: ["./crypto.js", "./errors.js"],
   },
   {
+    out: "embodied-messages.ts",
+    sources: ["embodied-messages.ts"],
+  },
+  {
     out: "schedule-messages.ts",
     sources: ["schedule-messages.ts"],
   },
   {
     out: "messages.ts",
     sources: ["messages.ts"],
-    keepImports: ["./errors.js", "./schedule-messages.js"],
+    keepImports: ["./embodied-messages.js", "./errors.js", "./schedule-messages.js"],
+  },
+  {
+    out: "embodied-validators.ts",
+    sources: ["embodied-validators.ts"],
+    keepImports: ["./embodied-messages.js", "./errors.js"],
   },
   {
     out: "schedule-validators.ts",
@@ -49,8 +58,10 @@ const PROJECTIONS = [
       'export * from "./errors.js";',
       'export * from "./crypto.js";',
       'export * from "./pairing.js";',
+      'export * from "./embodied-messages.js";',
       'export * from "./schedule-messages.js";',
       'export * from "./messages.js";',
+      'export * from "./embodied-validators.js";',
       'export * from "./schedule-validators.js";',
       'export * from "./validators.js";',
       "",

@@ -49,6 +49,11 @@
         "when": "global"
       },
       {
+        "id": "super-looi.openEmbodied",
+        "title": "Super LOOI: Open Embodied Live Control",
+        "when": "global"
+      },
+      {
         "id": "super-looi.showPairing",
         "title": "Super LOOI: Generate Pairing Code",
         "when": "global"

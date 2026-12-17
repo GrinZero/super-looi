@@ -1,11 +1,26 @@
 import type {
   BridgeError,
   DisconnectReason,
+  EmbodiedCameraDimension,
+  EmbodiedCameraFacing,
   MacAuditEntry,
+  MobileBodyPulseParams,
+  MobileBodyPulseResult,
+  MobileBodyServoDriveParams,
+  MobileBodyServoDriveResult,
+  MobileBodyStopResult,
+  MobileCameraCaptureParams,
+  MobileCameraFrameResult,
+  MobileCameraStreamStartParams,
+  MobileCameraStreamState,
   MobileCancelTaskResult,
+  MobileEmbodiedChangedEvent,
+  MobileEmbodiedStatus,
   MobileMemoryListResult,
   MobileMemoryReadResult,
   MobileMemorySearchResult,
+  MobileMotionHeadingParams,
+  MobileMotionHeadingResult,
   MobileOverviewSnapshot,
   MobileScheduleCreateInput,
   MobileScheduleCreateResult,
@@ -76,7 +91,7 @@ export interface BridgePanelSnapshot {
   readonly auditLogs: readonly MacAuditEntry[];
 }
 
-export type WorkbenchPanelTab = "overview" | "tasks" | "schedules" | "memory" | "workspace";
+export type WorkbenchPanelTab = "overview" | "embodied" | "tasks" | "schedules" | "memory" | "workspace";
 
 export interface WorkbenchOpenResult {
   readonly opened: true;
@@ -88,6 +103,9 @@ export interface WorkbenchOpenResult {
 export interface WorkbenchServerInfo {
   readonly url: string;
   readonly authUrl: string;
+  readonly cameraStreamUrl?: string;
+  readonly cameraLatestUrl?: string;
+  readonly cliEntryPath?: string;
 }
 
 declare module "orca" {
@@ -189,12 +207,53 @@ declare module "orca" {
     "mobile.schedules.sync": {
       output: MobileScheduleSyncResult;
     };
+    "mobile.embodied.status": {
+      output: MobileEmbodiedStatus;
+    };
+    "mobile.camera.capture": {
+      input: MobileCameraCaptureParams | undefined;
+      output: MobileCameraFrameResult;
+    };
+    "mobile.camera.latest": {
+      input:
+        | {
+            facing?: EmbodiedCameraFacing;
+            maxDimension?: EmbodiedCameraDimension;
+            maxAgeMs?: number;
+            fresh?: boolean;
+          }
+        | undefined;
+      output: MobileCameraFrameResult & { readonly fromCache: boolean };
+    };
+    "mobile.camera.stream.start": {
+      input: MobileCameraStreamStartParams | undefined;
+      output: MobileCameraStreamState;
+    };
+    "mobile.camera.stream.stop": {
+      output: MobileCameraStreamState;
+    };
+    "mobile.body.pulse": {
+      input: MobileBodyPulseParams;
+      output: MobileBodyPulseResult;
+    };
+    "mobile.body.servo.drive": {
+      input: MobileBodyServoDriveParams;
+      output: MobileBodyServoDriveResult;
+    };
+    "mobile.body.stop": {
+      output: MobileBodyStopResult;
+    };
+    "mobile.motion.heading": {
+      input: MobileMotionHeadingParams | undefined;
+      output: MobileMotionHeadingResult;
+    };
   }
 
   interface PluginPanelEvents {
     "bridge.state.changed": BridgePanelSnapshot;
     "mobile.tasks.changed": { updatedAt: number; historyChanged?: boolean };
     "mobile.schedules.changed": { kind?: string; ruleId?: string; runId?: string; updatedAt: number };
+    "mobile.embodied.changed": MobileEmbodiedChangedEvent;
     "workbench.navigate": { tab: WorkbenchPanelTab };
   }
 }

@@ -32,18 +32,35 @@ Connect a LOOI dock to give your companion a body that can turn, tilt its head, 
 
 ## Quick start
 
-### Download beta (v0.2.10)
+### 1. Download beta (v0.2.10)
 
-Try Super-LOOI without building from source using the prebuilt packages on the [`v0.2.10` release page](https://github.com/GrinZero/super-looi/releases/tag/v0.2.10):
+Try Super-LOOI on any spare phone without building from source using the prebuilt packages on the [`v0.2.10` release page](https://github.com/GrinZero/super-looi/releases/tag/v0.2.10):
 
 - **Android (arm64):** [`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.10/Super-LOOI-android-arm64.apk) — direct sideload on Android arm64 devices.
 - **iOS:** [`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.10/Super-LOOI-ios-unsigned.ipa) — unsigned beta build; sign and sideload with AltStore / SideStore / Sideloadly / Xcode.
 
-**No LOOI dock is required** — Super-LOOI runs standalone on any spare phone with an offline smart-home demo built in, and optional plugins install in-app from [`plugins-catalog`](https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog). Once installed, jump straight to [step 3](#3-connect-your-accounts-and-start-using-it) to connect your model and voice accounts.
+**No LOOI dock is required.** The app runs in landscape mode on any spare phone, the agent and embedded Debian Linux shell run locally on the phone, and optional plugins install in-app from [`plugins-catalog`](https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog).
 
-Or build from source:
+### 2. Run your first task (or try the offline demo)
 
-### 1. Prepare your environment
+1. **Connect a text model:** open the management space from the top-right corner of the companion screen. In **Models**, configure a custom OpenAI-compatible API key or install a provider plugin (`OpenAI / ChatGPT`, `Kimi`, `MiniMax`, `Xiaomi MiMo`, or `Zhipu / Z.AI`), then select a model. Model inference and live voice use your own provider accounts; text tasks do not require voice setup.
+2. **Try your first task:** return to the companion screen, open text chat, and paste:
+
+   ```text
+   Run a system check inside the app’s Linux environment. Show me the Debian version and the Python version in two lines.
+   ```
+
+   Open **Tasks** to inspect the live terminal output and both version lines.
+3. **No model account handy yet?** Open **Home** and tap **Enable Full-House Demo** to explore multi-room smart-home controls offline without connecting any API key or hardware.
+4. **Optional next steps:**
+   - **Live voice:** switch among **Doubao Duplex V3**, **MOSS-Live**, **OpenAI Realtime**, and **Cascaded Local Voice** inside **Models → Voice** (say “Hey LOOI” while the app is in the foreground, or tap the voice button). Text task models (`main`/`subagent`/`small`) and live voice are configured independently.
+   - **Smart home:** link Xiaomi Home or Home Assistant in **Home**. See [home connections](apps/nsh/README.md#家居连接).
+   - **LOOI dock:** scan and connect over Bluetooth in **Dock** to drive the direction pad, head tilt, and light.
+
+<details>
+<summary>Build from source (Android / iOS)</summary>
+
+#### 1. Prepare your environment
 
 To build from source, you need:
 
@@ -58,7 +75,7 @@ To build from source, you need:
 
 The build scripts pin **NSH 0.9.0** and build the locked source revision if a matching CLI is unavailable. The first build also downloads the wake word model and Linux dependencies.
 
-### 2. Clone and install
+#### 2. Clone and install
 
 ```sh
 git clone https://github.com/GrinZero/super-looi.git
@@ -69,7 +86,7 @@ pnpm build
 
 Put platform toolchain and signing settings in the root `.env` file. Connect model accounts and configure live voice credentials inside the app.
 
-**Android phone:** find its serial number with `adb devices`, then start the development host:
+**Android phone:** find its serial number with `adb devices`, then start the NSH development host (connects back to the local dev server and dev plugin feed over `adb reverse`; if a signed release build of `com.superlooi.app` is already installed, uninstall it first because the dev host shares `com.superlooi.app` with `versionCode=1`; `com.longbridge.nsh.host` is NSH's separate shared test host, and `package --target android` builds a standalone APK—see [NSH app guide](apps/nsh/README.md#真机运行与打包)):
 
 ```sh
 pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts run --target android --device "<ADB_SERIAL>"
@@ -107,15 +124,7 @@ point me to the exact setting or step I need to complete.
 
 </details>
 
-### 3. Connect your accounts and start using it
-
-1. **Choose a model:** open the management space from the top-right corner of the companion screen. In **Models**, choose a provider and connection type, enter an API key or sign in with OAuth, then select a model.
-2. **Start a task:** return to the companion screen, open text chat, and enter a task. In **Tasks**, view progress, terminal output, and results, continue the conversation, or stop the task.
-3. **Enable voice:** save your live voice credentials in **Voice**. Wake word detection is enabled by default. Say “Hey LOOI” while the app is in the foreground, wait for LOOI to enter listening mode, and start speaking. You can also tap the voice button. It keeps listening after a reply and returns to standby after 12 seconds of silence.
-4. **Connect your home:** link Xiaomi Home or Home Assistant in **Home**, or choose the offline demo to try it out. See [home connections](apps/nsh/README.md#家居连接).
-5. **Connect the dock:** if you have a LOOI dock, scan for it in **Dock** and connect over Bluetooth. Try the direction pad, head tilt, and light controls.
-
-Switch among **Doubao Duplex V3**, **MOSS-Live**, **OpenAI Realtime**, and **Cascaded Local Voice** directly inside **Models → Voice** without editing `.env` or rebuilding. Text task models (by `main`/`subagent`/`small` tier) and the live voice provider are configured separately.
+</details>
 
 ## Use cases
 
@@ -128,6 +137,7 @@ Once the relevant services or devices are connected, try these requests in text 
 | Run code | “Use Python to count missing values in each column of this CSV and write a report.” |
 | Control lights | “Find the desk lamp in the study, turn it on, and set the brightness to half.” |
 | Move the dock | “Tilt your head up a little, then set the light to half brightness.” |
+| Embodied sharing (Orca / CLI) | Enable **Remote Embodied Mode** in **Orca Desktop Bridge** on the phone to share live MJPEG camera streams, JPEG snapshots, and LOOI base controls with Orca Workbench or local Agents (e.g. Codex) via [`super-looi-bridge`](integrations/orca-plugin/SKILL.md). |
 | Delegate by voice | “Help me organize the files in my workspace.” Later, ask “Has that task finished?” |
 
 ### Model connections

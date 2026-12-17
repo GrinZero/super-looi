@@ -4,10 +4,12 @@ import type { PluginRequestInput, PluginRequestOutput, PluginRequests } from "or
 import type { OrcaWorkerApi } from "orca/worker";
 import { removeBridgeDiscoveryFile, writeBridgeDiscoveryFile } from "./bridge-discovery.js";
 import { BridgeSessionManager } from "./bridge-session.js";
+import { EmbodiedStreamHub } from "./embodied-stream.js";
 import {
   BridgeProtocolError,
   extractBridgeError,
   type MacHostSnapshot,
+  type MobileEmbodiedChangedEvent,
 } from "./generated/protocol.js";
 import { MacControlExecutor, defaultCliRunner, type OrcaCliRunner } from "./mac-executor.js";
 import type { WorkbenchOpenResult, WorkbenchPanelTab } from "./panel-contract.js";
@@ -22,6 +24,7 @@ export interface WorkerTestHooks {
 
 let activeManager: BridgeSessionManager | undefined;
 let activeWorkbenchServer: WorkbenchWebServer | undefined;
+let activeCameraStream: EmbodiedStreamHub | undefined;
 let testHooks: WorkerTestHooks = {};
 
 export function __setWorkerTestHooks(hooks: WorkerTestHooks): void {
@@ -193,6 +196,8 @@ async function buildMacHostSnapshot(orca: OrcaWorkerApi): Promise<MacHostSnapsho
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let manager!: BridgeSessionManager;
+  const cameraStream = new EmbodiedStreamHub();
+  activeCameraStream = cameraStream;
 
   const macExecutor = new MacControlExecutor(orca, testHooks.cliRunner, () => {
     manager?.emitSnapshot();
@@ -203,6 +208,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca,
     macExecutor,
     (snapshot) => {
+      if (snapshot.status !== "connected") {
+        cameraStream.closeAllClients();
+      }
       try {
         orca.panels.post("bridge.state.changed", snapshot);
       } catch {
@@ -211,7 +219,27 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       activeWorkbenchServer?.broadcast("bridge.state.changed", snapshot);
     },
     (event, payload) => {
-      if (event === "mobile.tasks.changed" || event === "mobile.overview.changed") {
+      if (event === "mobile.camera.frame") {
+        cameraStream.ingestFrame(payload);
+      } else if (event === "mobile.embodied.changed") {
+        const eventPayload: MobileEmbodiedChangedEvent = {
+          modeActive: Boolean(payload.modeActive),
+          streaming: Boolean(payload.streaming),
+          facing: payload.facing === "back" ? "back" : "front",
+          servoActive: Boolean(payload.servoActive),
+          ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
+          updatedAtMs: typeof payload.updatedAtMs === "number" ? payload.updatedAtMs : Date.now(),
+        };
+        if (!eventPayload.modeActive) {
+          cameraStream.closeAllClients();
+        }
+        try {
+          orca.panels.post("mobile.embodied.changed", eventPayload);
+        } catch {
+          // Ignore if no panel is open.
+        }
+        activeWorkbenchServer?.broadcast("mobile.embodied.changed", eventPayload);
+      } else if (event === "mobile.tasks.changed" || event === "mobile.overview.changed") {
         const eventPayload = {
           updatedAt: typeof payload.updatedAt === "number" ? payload.updatedAt : Date.now(),
           historyChanged: Boolean(payload.historyChanged),
@@ -256,6 +284,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   };
 
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const cliEntryPath = path.resolve(currentDir, "../bin/super-looi-bridge.mjs");
   let workbenchServer!: WorkbenchWebServer;
 
   registerRpc("workbench.open", async (input) => {
@@ -268,6 +297,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   registerRpc("workbench.info", () => ({
     url: workbenchServer.baseUrl,
     authUrl: workbenchServer.authUrl,
+    cameraStreamUrl: `${workbenchServer.baseUrl}/api/camera/stream?token=${encodeURIComponent(workbenchServer.cameraToken)}`,
+    cameraLatestUrl: `${workbenchServer.baseUrl}/api/camera/latest.jpg?token=${encodeURIComponent(workbenchServer.cameraToken)}`,
+    cliEntryPath,
   }));
   registerRpc("bridge.state", async () => manager.snapshot());
   registerRpc("bridge.startPairing", async (input) => {
@@ -295,11 +327,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   };
 
-  registerMobileManagementRpcs(registerRpc, callMobile);
+  registerMobileManagementRpcs(registerRpc, callMobile, cameraStream);
 
   workbenchServer = await startWorkbenchWebServer({
     workbenchDir: path.resolve(currentDir, "workbench"),
     iconPath: path.resolve(currentDir, "../assets/icon.png"),
+    cameraStream,
     handleRpc: async (name, input, context) => {
       const fn = rpcHandlers.get(name);
       if (!fn) {
@@ -318,6 +351,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     pid: process.pid,
     baseUrl: workbenchServer.baseUrl,
     rpcUrl: `${workbenchServer.baseUrl}/api/rpc`,
+    cameraStreamUrl: `${workbenchServer.baseUrl}/api/camera/stream`,
+    cameraLatestUrl: `${workbenchServer.baseUrl}/api/camera/latest.jpg`,
+    cameraToken: workbenchServer.cameraToken,
     token: workbenchServer.authToken,
     startedAt: Date.now(),
   }).catch(() => {});
@@ -334,6 +370,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.commands.register("super-looi.openSchedules", async () => {
     const res = await openWorkbenchInOrca(orca, "schedules");
     return res.reused ? "已切换到 Super LOOI 自动化视图" : "已在中间栏打开 Super LOOI 自动化视图";
+  });
+
+  orca.commands.register("super-looi.openEmbodied", async () => {
+    const res = await openWorkbenchInOrca(orca, "embodied");
+    return res.reused ? "已切换到 Super LOOI 具身遥控视图" : "已在中间栏打开 Super LOOI 具身遥控视图";
   });
 
   orca.commands.register("super-looi.showPairing", async () => {
@@ -364,6 +405,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 }
 
 export async function deactivate(): Promise<void> {
+  if (activeCameraStream) {
+    activeCameraStream.closeAllClients();
+    activeCameraStream = undefined;
+  }
   if (activeWorkbenchServer) {
     const server = activeWorkbenchServer;
     activeWorkbenchServer = undefined;

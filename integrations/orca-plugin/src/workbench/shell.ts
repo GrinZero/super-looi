@@ -15,10 +15,11 @@ export interface NavItemDef {
 
 export const WORKBENCH_NAV_ITEMS: readonly NavItemDef[] = [
   { id: "overview", label: "总览", icon: "overview", kbd: "⌘1" },
-  { id: "tasks", label: "任务", icon: "tasks", kbd: "⌘2" },
-  { id: "schedules", label: "自动化", icon: "clock", kbd: "⌘3" },
-  { id: "memory", label: "记忆", icon: "memory", kbd: "⌘4" },
-  { id: "workspace", label: "工作区", icon: "workspace", kbd: "⌘5" },
+  { id: "embodied", label: "具身", icon: "eye", kbd: "⌘2" },
+  { id: "tasks", label: "任务", icon: "tasks", kbd: "⌘3" },
+  { id: "schedules", label: "自动化", icon: "clock", kbd: "⌘4" },
+  { id: "memory", label: "记忆", icon: "memory", kbd: "⌘5" },
+  { id: "workspace", label: "工作区", icon: "workspace", kbd: "⌘6" },
 ];
 
 export interface MountedShell {

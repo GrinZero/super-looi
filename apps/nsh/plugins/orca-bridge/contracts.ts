@@ -30,6 +30,12 @@ export interface OrcaBridgePluginState {
   readonly mobileDeviceId: string;
   readonly rttMs: number | null;
   readonly trustPairedMacL2: boolean;
+  readonly embodiedModeActive: boolean;
+  readonly embodiedStreaming: boolean;
+  readonly embodiedFacing: "front" | "back";
+  readonly embodiedFramesSent: number;
+  readonly embodiedServoActive: boolean;
+  readonly embodiedLastAction?: string;
   readonly disconnectReason?: DisconnectReason;
   readonly lastHostSnapshot?: MacHostSnapshot;
   readonly auditLogs: readonly OrcaBridgeAuditEntry[];
@@ -41,4 +47,6 @@ export type OrcaBridgePluginCommand =
   | { readonly type: "reconnect" }
   | { readonly type: "disconnect" }
   | { readonly type: "unpair" }
-  | { readonly type: "set_trust_l2"; readonly trust: boolean };
+  | { readonly type: "set_trust_l2"; readonly trust: boolean }
+  | { readonly type: "set_embodied_mode"; readonly active: boolean }
+  | { readonly type: "embodied_emergency_stop" };

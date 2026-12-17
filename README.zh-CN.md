@@ -69,7 +69,7 @@ pnpm build
 
 平台工具链与签名配置写在根目录 `.env`。模型账号与实时语音凭证在应用内连接。
 
-**Android 真机**：用 `adb devices` 查看设备序列号，再启动开发宿主：
+**Android 真机**：用 `adb devices` 查看设备序列号，再启动 NSH 开发宿主（通过 `adb reverse` 连接本机开发服务与本地插件源；若手机已安装正式版 `com.superlooi.app`，因包名相同且开发宿主 `versionCode=1`，需先卸载正式版再装开发宿主；另见 [NSH 应用说明](apps/nsh/README.md#真机运行与打包) 中关于 `com.longbridge.nsh.host` 共享测试宿主及独立打包 `package --target android` 的说明）：
 
 ```sh
 pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts run --target android --device "<ADB_SERIAL>"
@@ -126,6 +126,7 @@ pnpm ios --device "<IPHONE_UDID>"
 | 运行代码 | 「用 Python 统计这份 CSV 每列的缺失值，把结果写成报告。」 |
 | 控制灯光 | 「找到书房台灯，打开并把亮度调到一半。」 |
 | 控制底座 | 「把头抬高一点，再把补光灯调到一半。」 |
+| 具身共享（Orca / 本地 CLI） | 在手机「Orca 桌面联动」开启远程具身托管模式后，桌面端 Orca 工作台或 Codex 等本地 Agent 可通过 [`super-looi-bridge`](integrations/orca-plugin/SKILL.md) CLI 读取前置/后置摄像头快照与 MJPEG 实时流并控制 LOOI 底座。 |
 | 语音委派任务 | 「帮我整理工作区里的文件。」之后继续问「刚才的任务做完了吗？」 |
 
 ### 模型接入

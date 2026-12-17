@@ -21,7 +21,12 @@ pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts run --target
 pnpm ios --device "<IPHONE_UDID>"
 ```
 
-iPhone 在根目录 `.env` 配置 `IOS_SIGN_IDENTITY` 与 `IOS_PROVISIONING_PROFILE`。脚本会打包签名，再通过 `devicectl` 安装和运行；无设备参数的 `pnpm ios` / `pnpm mobile` 会提示指定真机。Android 运行使用 NSH 开发宿主。
+iPhone 在根目录 `.env` 配置 `IOS_SIGN_IDENTITY` 与 `IOS_PROVISIONING_PROFILE`。脚本会打包签名，再通过 `devicectl` 安装和运行；无设备参数的 `pnpm ios` / `pnpm mobile` 会提示指定真机。
+
+Android 真机开发运行使用 NSH 开发宿主（`NshDev.apk` / `com.longbridge.nsh.DevActivity`），通过 `adb reverse` 连接本机开发服务与本地插件源（`38371` 端口），因此需要保持终端进程和 USB 连接运行：
+- 因为 `nsh.json` 的 `id` 为 `com.superlooi.app`，`run --target android` 会按 `com.superlooi.app`（`versionCode=1`、debug 签名）安装开发宿主；如果手机已装正式版 `com.superlooi.app`，Android 会因版本降级/签名不同拒绝覆盖，需先导出数据并 `adb uninstall com.superlooi.app` 再安装开发宿主。
+- 手机上若同时看到 `com.longbridge.nsh.host`，它是 NSH 官方运行 `nsh test --target android` 等测试时使用的共享测试宿主，无需手动卸载。
+- 如需拔掉数据线独立运行的安装包，请使用下方的 `package --target android` 命令。
 
 生成带项目图标的应用包：
 
@@ -32,7 +37,24 @@ pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts package --ta
 
 Android 正式打包默认读取 `~/.config/super-looi/android-release/release.p12`（密钥别名 `super-looi`）和同目录的 `password` 文件。迁移构建机时，从安全备份恢复这两个文件，并限制为仅当前用户可读。也可以通过 `ANDROID_RELEASE_KEYSTORE` 指定密钥库绝对路径，通过 `NSH_KEYSTORE_PASSWORD` 提供口令。打包脚本会校验 APK 签名及正式证书的 SHA-256 指纹。
 
-旧调试包切换到正式签名时，Android 会因证书不同拒绝覆盖安装。请先导出需要保留的数据，再卸载旧包并安装正式包；卸载会清除应用私有数据。此后相同包名、相同发布证书且构建号递增的 APK 可通过应用内更新入口交给系统覆盖安装。
+旧调试包与正式签名包之间互相切换时，Android 会因证书不同或 `versionCode` 降级拒绝覆盖安装。请先导出需要保留的数据，再卸载旧包并重新安装；卸载会清除应用私有数据。此后相同包名、相同发布证书且构建号递增的 APK 可通过应用内更新入口交给系统覆盖安装。
+
+## Orca 桌面联动与远程具身共享模式
+
+配对桌面端 Orca 插件（[`integrations/orca-plugin`](../../integrations/orca-plugin)）后，可在手机端 **插件 → Orca 桌面联动** 中开启 **「远程具身托管模式」**，将手机摄像头（前置/后置）与 LOOI 底座控制共享给上游桌面端或本地 Agent（如 Codex、机械臂脚本）：
+
+- 非托管模式或 App 切后台时，手机端自动锁定摄像头与底座运动指令（仅放行只读状态查询与急停）；断连、切后台或连续伺服超时（Watchdog）自动停止推流并急停底座。
+- 桌面端本地服务额外暴露受独立只读 `cameraToken` 鉴权的 `GET /api/camera/stream`（MJPEG 实时视频流，可直接供浏览器或 OpenCV `cv2.VideoCapture` 读取）与 `GET /api/camera/latest.jpg`。
+- 本地 Agent 可直接调用 [`integrations/orca-plugin/bin/super-looi-bridge.mjs`](../../integrations/orca-plugin/bin/super-looi-bridge.mjs) CLI（完整命令与 OpenCV 示例见 [`integrations/orca-plugin/SKILL.md`](../../integrations/orca-plugin/SKILL.md)）：
+
+```sh
+node integrations/orca-plugin/bin/super-looi-bridge.mjs embodied status
+node integrations/orca-plugin/bin/super-looi-bridge.mjs camera snap --facing front --out /tmp/looi.jpg
+node integrations/orca-plugin/bin/super-looi-bridge.mjs camera stream start --fps 10
+node integrations/orca-plugin/bin/super-looi-bridge.mjs body move forward --ms 450
+node integrations/orca-plugin/bin/super-looi-bridge.mjs body head 35
+node integrations/orca-plugin/bin/super-looi-bridge.mjs body stop
+```
 
 Linux Shell 的构建依赖和平台实现见 [Linux Shell 说明](../../docs/nsh-linux-shell.md)。
 

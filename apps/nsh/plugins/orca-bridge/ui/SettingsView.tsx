@@ -104,6 +104,24 @@ export function OrcaBridgeSettingsView(props: {
   };
 
   const snap = () => state()?.lastHostSnapshot;
+  const embodiedActive = () => Boolean(state()?.embodiedModeActive);
+  const embodiedStreaming = () => Boolean(state()?.embodiedStreaming);
+  const embodiedServoActive = () => Boolean(state()?.embodiedServoActive);
+
+  const embodiedStatusSummary = () => {
+    if (!embodiedActive()) return t("orcaBridgeEmbodiedIdle");
+    const parts: string[] = [];
+    if (embodiedStreaming()) {
+      parts.push(
+        `${t("orcaBridgeEmbodiedStreaming")} (${state()?.embodiedFacing ?? "front"} · #${state()?.embodiedFramesSent ?? 0})`,
+      );
+    }
+    if (embodiedServoActive()) {
+      parts.push(t("orcaBridgeEmbodiedServoActive"));
+    }
+    if (parts.length === 0) return t("orcaBridgeEmbodiedReady");
+    return parts.join(" · ");
+  };
 
   return (
     <View class={wide() ? "flex-1 min-h-0 flex-row gap-3.5" : "flex-1 min-h-0 gap-3"}>
@@ -226,6 +244,60 @@ export function OrcaBridgeSettingsView(props: {
 
       <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
         <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
+          <Text class="text-foreground text-sm font-bold" role="header">
+            {t("orcaBridgeEmbodiedSection")}
+          </Text>
+
+          <View class="rounded-xl bg-background p-3 gap-2">
+            <SwitchRow
+              variant="flat"
+              showDivider={false}
+              testID="orca-bridge-embodied-mode-switch"
+              label={t("orcaBridgeEmbodiedSwitch")}
+              checked={embodiedActive()}
+              disabled={busy() || !enabled()}
+              onChange={(checked) => {
+                void props.ctx.sendCommand({ type: "set_embodied_mode", active: checked });
+              }}
+            />
+            <View class="flex-row items-center justify-between gap-2">
+              <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                <View
+                  class={
+                    embodiedActive()
+                      ? embodiedStreaming() || embodiedServoActive()
+                        ? "w-2 h-2 rounded-full bg-verified shrink-0"
+                        : "w-2 h-2 rounded-full bg-warning shrink-0"
+                      : "w-2 h-2 rounded-full bg-subtle-text shrink-0"
+                  }
+                />
+                <Text
+                  testID="orca-bridge-embodied-status"
+                  class="text-muted-foreground text-xs"
+                  style={{ numberOfLines: 2 }}
+                >
+                  {embodiedStatusSummary()}
+                </Text>
+              </View>
+              <If when={embodiedActive() || embodiedStreaming() || embodiedServoActive()}>
+                <ActionButton
+                  testID="orca-bridge-embodied-stop-btn"
+                  compact
+                  kind="danger"
+                  label={t("orcaBridgeEmbodiedStopButton")}
+                  disabled={busy() || !enabled()}
+                  onPress={() => {
+                    void props.ctx.sendCommand({ type: "embodied_emergency_stop" }).then((res) => {
+                      if (res && !props.ctx.uiError()) {
+                        props.ctx.notify(t("orcaBridgeEmbodiedStoppedToast"));
+                      }
+                    });
+                  }}
+                />
+              </If>
+            </View>
+          </View>
+
           <Text class="text-foreground text-sm font-bold" role="header">
             {t("orcaBridgeSecuritySection")}
           </Text>

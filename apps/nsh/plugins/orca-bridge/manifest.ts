@@ -31,6 +31,10 @@ export const orcaBridgeManifest: PluginManifest = {
     "ai.context",
     "ai.intercept",
     "host.management",
+    "camera.front",
+    "camera.back",
+    "body.motion",
+    "sensor.motion",
   ],
   activation: "startup",
 };

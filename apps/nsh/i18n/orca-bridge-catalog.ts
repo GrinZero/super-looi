@@ -27,6 +27,14 @@ export const orcaBridgeZh = {
   orcaBridgeContextEmpty: "连接 Mac 后将在此同步聚焦工作区与运行中 Agent",
   orcaBridgeAuditTitle: "最近远程调用记录",
   orcaBridgeAuditEmpty: "暂无手机与 Mac 间的远程调用记录",
+  orcaBridgeEmbodiedSection: "远程具身托管模式",
+  orcaBridgeEmbodiedSwitch: "允许上游 Agent 读取摄像头并控制底座",
+  orcaBridgeEmbodiedIdle: "已关闭 · 上游视觉与底座控制已锁定",
+  orcaBridgeEmbodiedReady: "已开启 · 等待上游 Agent（Orca / CLI）连接指令",
+  orcaBridgeEmbodiedStreaming: "推流中",
+  orcaBridgeEmbodiedServoActive: "底座伺服运行中",
+  orcaBridgeEmbodiedStopButton: "急停底座并停流",
+  orcaBridgeEmbodiedStoppedToast: "已发送底座急停并停止视频推流",
 } as const;
 
 export const orcaBridgeEn: Record<keyof typeof orcaBridgeZh, string> = {
@@ -58,4 +66,12 @@ export const orcaBridgeEn: Record<keyof typeof orcaBridgeZh, string> = {
   orcaBridgeContextEmpty: "Focused workspace and active agents sync here once connected",
   orcaBridgeAuditTitle: "Recent Remote Calls",
   orcaBridgeAuditEmpty: "No remote bridge calls recorded yet",
+  orcaBridgeEmbodiedSection: "Remote Embodied Mode",
+  orcaBridgeEmbodiedSwitch: "Allow upstream Agents to stream camera & control base",
+  orcaBridgeEmbodiedIdle: "Off · Camera and LOOI base remote control locked",
+  orcaBridgeEmbodiedReady: "Active · Ready for upstream Agents (Orca / CLI)",
+  orcaBridgeEmbodiedStreaming: "Streaming",
+  orcaBridgeEmbodiedServoActive: "Base servo active",
+  orcaBridgeEmbodiedStopButton: "Emergency Stop",
+  orcaBridgeEmbodiedStoppedToast: "Base stopped and camera stream halted",
 };

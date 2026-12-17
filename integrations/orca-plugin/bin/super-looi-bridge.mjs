@@ -6,11 +6,22 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const USAGE = `Super LOOI Orca Bridge CLI
 
 Usage:
   super-looi-bridge status
+  super-looi-bridge embodied status
+  super-looi-bridge camera snap [--facing front|back] [--dim 320|640|1280] [--fresh] [--out <file.jpg>]
+  super-looi-bridge camera stream start [--facing front|back] [--dim 320|640|1280] [--fps <1-15>]
+  super-looi-bridge camera stream stop
+  super-looi-bridge body move <forward|backward|turn_left|turn_right|move> [--ms <50-5000>] [--speed <-127..127>] [--turn <-127..127>]
+  super-looi-bridge body head (<degrees> | up | center | down)
+  super-looi-bridge body light (on [--brightness <0-100>] | off)
+  super-looi-bridge body drive --speed <-127..127> --turn <-127..127> [--ttl <100-2000>]
+  super-looi-bridge body stop
+  super-looi-bridge motion heading [--reset <deg>]
   super-looi-bridge schedules list
   super-looi-bridge schedules runs [--rule <ruleId>] [--limit <n>]
   super-looi-bridge schedules create [--file <spec.json>] [--id <id>] --title <title>
@@ -76,10 +87,12 @@ async function callRpc(name, input) {
         Authorization: `Bearer ${info.token}`,
       },
       body: JSON.stringify({ name, ...(input !== undefined ? { input } : {}) }),
+      signal: AbortSignal.timeout(35_000),
     });
   } catch (error) {
+    const isTimeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
     throw new Error(
-      `[stage=bridge.cli.fetch code=ERR_BRIDGE_UNREACHABLE] Failed to reach ${info.rpcUrl}: ${error instanceof Error ? error.message : String(error)}`,
+      `[stage=bridge.cli.fetch code=${isTimeout ? "ERR_BRIDGE_TIMEOUT" : "ERR_BRIDGE_UNREACHABLE"}] Failed to reach ${info.rpcUrl}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
   const text = await res.text();
@@ -103,6 +116,7 @@ const BOOLEAN_FLAGS = new Set([
   "enable",
   "stop-on-match",
   "clear-precheck",
+  "fresh",
 ]);
 
 function parseFlags(argv) {
@@ -255,6 +269,114 @@ async function main() {
       }
     }
     result = await callRpc(sub, params);
+  } else if (group === "embodied") {
+    if (sub === "status" || !sub) {
+      const info = readDiscovery();
+      const status = await callRpc("mobile.embodied.status");
+      const tokenQ = info.cameraToken ? `?token=${encodeURIComponent(info.cameraToken)}` : "";
+      result = {
+        ...status,
+        localEndpoints: {
+          cameraStreamUrl: `${info.cameraStreamUrl ?? `${info.baseUrl}/api/camera/stream`}${tokenQ}`,
+          cameraLatestUrl: `${info.cameraLatestUrl ?? `${info.baseUrl}/api/camera/latest.jpg`}${tokenQ}`,
+        },
+      };
+    } else {
+      throw new Error(`[stage=bridge.cli.args code=ERR_UNKNOWN_SUBCOMMAND] Unknown embodied command: ${String(sub)}`);
+    }
+  } else if (group === "camera") {
+    if (sub === "snap") {
+      const frame = await callRpc("mobile.camera.latest", {
+        ...(typeof flags.facing === "string" ? { facing: flags.facing } : {}),
+        ...(flags.dim !== undefined ? { maxDimension: Number(flags.dim) } : {}),
+        ...(flags.fresh === true ? { fresh: true } : {}),
+      });
+      let savedTo;
+      if (typeof flags.out === "string" && flags.out.trim()) {
+        const targetPath = path.resolve(flags.out.trim());
+        try {
+          fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+          fs.writeFileSync(targetPath, Buffer.from(frame.jpegBase64, "base64"));
+          savedTo = targetPath;
+        } catch (error) {
+          const code = error && typeof error === "object" && "code" in error ? String(error.code) : "ERR_FILE_WRITE";
+          throw new Error(
+            `[stage=bridge.cli.save code=${code}] Failed to write snapshot to ${targetPath}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+      const { jpegBase64, ...meta } = frame;
+      result = savedTo ? { ...meta, savedTo } : { ...meta, jpegBase64Length: jpegBase64.length };
+    } else if (sub === "stream") {
+      if (arg3 === "start") {
+        const info = readDiscovery();
+        const stream = await callRpc("mobile.camera.stream.start", {
+          ...(typeof flags.facing === "string" ? { facing: flags.facing } : {}),
+          ...(flags.dim !== undefined ? { maxDimension: Number(flags.dim) } : {}),
+          ...(flags.fps !== undefined ? { maxFps: Number(flags.fps) } : {}),
+        });
+        const tokenQ = info.cameraToken ? `?token=${encodeURIComponent(info.cameraToken)}` : "";
+        result = {
+          stream,
+          streamUrl: `${info.cameraStreamUrl ?? `${info.baseUrl}/api/camera/stream`}${tokenQ}`,
+          latestUrl: `${info.cameraLatestUrl ?? `${info.baseUrl}/api/camera/latest.jpg`}${tokenQ}`,
+        };
+      } else if (arg3 === "stop") {
+        result = await callRpc("mobile.camera.stream.stop");
+      } else {
+        throw new Error("[stage=bridge.cli.args code=ERR_INVALID_PARAMS] Usage: camera stream <start|stop>");
+      }
+    } else {
+      throw new Error(`[stage=bridge.cli.args code=ERR_UNKNOWN_SUBCOMMAND] Unknown camera command: ${String(sub ?? "")}`);
+    }
+  } else if (group === "body") {
+    if (sub === "move") {
+      if (!arg3) throw new Error("[stage=bridge.cli.args code=ERR_INVALID_PARAMS] Usage: body move <forward|backward|turn_left|turn_right|move>");
+      result = await callRpc("mobile.body.pulse", {
+        action: arg3,
+        ...(flags.ms !== undefined ? { durationMs: Number(flags.ms) } : {}),
+        ...(flags.speed !== undefined ? { speed: Number(flags.speed) } : {}),
+        ...(flags.turn !== undefined ? { turn: Number(flags.turn) } : {}),
+      });
+    } else if (sub === "head") {
+      if (!arg3) throw new Error("[stage=bridge.cli.args code=ERR_INVALID_PARAMS] Usage: body head (<degrees>|up|center|down)");
+      const payload =
+        arg3 === "up"
+          ? { action: "head_up" }
+          : arg3 === "center"
+            ? { action: "head_center" }
+            : arg3 === "down"
+              ? { action: "head_down" }
+              : { action: "head_set", headDegrees: Number(arg3) };
+      result = await callRpc("mobile.body.pulse", payload);
+    } else if (sub === "light") {
+      if (arg3 !== "on" && arg3 !== "off") {
+        throw new Error("[stage=bridge.cli.args code=ERR_INVALID_PARAMS] Usage: body light <on|off> [--brightness <0-100>]");
+      }
+      const payload =
+        arg3 === "on" && flags.brightness !== undefined
+          ? { action: "light_set", brightness: Number(flags.brightness) }
+          : { action: arg3 === "on" ? "light_on" : "light_off" };
+      result = await callRpc("mobile.body.pulse", payload);
+    } else if (sub === "drive") {
+      result = await callRpc("mobile.body.servo.drive", {
+        speed: Number(flags.speed),
+        turn: Number(flags.turn),
+        ...(flags.ttl !== undefined ? { ttlMs: Number(flags.ttl) } : {}),
+      });
+    } else if (sub === "stop") {
+      result = await callRpc("mobile.body.stop");
+    } else {
+      throw new Error(`[stage=bridge.cli.args code=ERR_UNKNOWN_SUBCOMMAND] Unknown body command: ${String(sub ?? "")}`);
+    }
+  } else if (group === "motion") {
+    if (sub === "heading" || !sub) {
+      result = await callRpc("mobile.motion.heading", {
+        ...(flags.reset !== undefined ? { resetHeadingDeg: Number(flags.reset) } : {}),
+      });
+    } else {
+      throw new Error(`[stage=bridge.cli.args code=ERR_UNKNOWN_SUBCOMMAND] Unknown motion command: ${String(sub)}`);
+    }
   } else if (group === "schedules") {
     if (sub === "list") {
       result = await callRpc("mobile.schedules.snapshot");
