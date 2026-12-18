@@ -1,34 +1,33 @@
-import type { EmbodiedCameraDimension } from "../generated/protocol.js";
+import type { EmbodiedCameraDimension, EmbodiedWebRtcConnectionState } from "../generated/protocol.js";
 import { copyTextToClipboard, el } from "./dom.ts";
 import { createIcon } from "./icons.ts";
 import type { WorkbenchController, WorkbenchState } from "./sync.ts";
 import { makeBtn, makeSegmented } from "./ui-helpers.ts";
 
-let retainedStreamSrc: string | null = null;
-let retainedStreamImg: HTMLImageElement | null = null;
+let retainedVideoEl: HTMLVideoElement | null = null;
 
-export function releaseEmbodiedStreamImg(): void {
-  if (retainedStreamImg) {
-    retainedStreamImg.src = "";
-    retainedStreamImg = null;
+export function releaseEmbodiedVideo(): void {
+  if (retainedVideoEl) {
+    retainedVideoEl.srcObject = null;
+    retainedVideoEl = null;
   }
-  retainedStreamSrc = null;
 }
 
-function getOrCreateStreamImg(src: string): HTMLImageElement {
-  if (retainedStreamImg && retainedStreamSrc === src) {
-    return retainedStreamImg;
+function getOrCreateEmbodiedVideo(ctrl: WorkbenchController, muted: boolean): HTMLVideoElement {
+  if (!retainedVideoEl) {
+    const video = el("video", {
+      autoplay: "",
+      playsinline: "",
+      style:
+        "width:100%;max-height:420px;object-fit:contain;border-radius:10px;background:#0a0a0c;display:block;",
+    }) as HTMLVideoElement;
+    video.autoplay = true;
+    video.playsInline = true;
+    retainedVideoEl = video;
   }
-  releaseEmbodiedStreamImg();
-  const img = el("img", {
-    src,
-    alt: "Super LOOI Live Camera Stream",
-    style:
-      "width:100%;max-height:380px;object-fit:contain;border-radius:10px;background:#0a0a0c;display:block;",
-  }) as HTMLImageElement;
-  retainedStreamImg = img;
-  retainedStreamSrc = src;
-  return img;
+  retainedVideoEl.muted = muted;
+  ctrl.attachEmbodiedVideoElement(retainedVideoEl);
+  return retainedVideoEl;
 }
 
 function makeDrivePadBtn(options: {
@@ -85,6 +84,49 @@ function makeDrivePadBtn(options: {
   return btn;
 }
 
+function makePushToTalkBtn(options: {
+  disabled: boolean;
+  active: boolean;
+  onHoldStart: () => void;
+  onHoldEnd: () => void;
+}): HTMLButtonElement {
+  const btn = el(
+    "button",
+    {
+      type: "button",
+      class: `wb-btn wb-btn-sm${options.active ? " wb-btn-danger-soft is-active" : ""}`,
+      disabled: options.disabled,
+      style: "gap:5px;user-select:none;touch-action:none;",
+      title: "按住麦克风说话（或按住键盘 V 键），松手即停止发射",
+    },
+    createIcon(options.active ? "mic" : "mic-off", 13),
+    el("span", null, options.active ? "对讲中… 松手停止" : "按住对讲"),
+    el("span", { class: "wb-muted wb-mono", style: "font-size:10px;opacity:0.75;" }, "V"),
+  ) as HTMLButtonElement;
+
+  let holding = false;
+  const stop = () => {
+    if (!holding) return;
+    holding = false;
+    options.onHoldEnd();
+  };
+  btn.addEventListener("pointerdown", (ev) => {
+    if (options.disabled || ev.button !== 0) return;
+    ev.preventDefault();
+    holding = true;
+    try {
+      btn.setPointerCapture(ev.pointerId);
+    } catch {
+      // Ignore environments without pointer capture.
+    }
+    options.onHoldStart();
+  });
+  btn.addEventListener("pointerup", stop);
+  btn.addEventListener("pointercancel", stop);
+  btn.addEventListener("lostpointercapture", stop);
+  return btn;
+}
+
 function makeSliderRow(options: {
   label: string;
   min: number;
@@ -96,7 +138,11 @@ function makeSliderRow(options: {
   onCommit: (value: number) => void;
   onLive?: (value: number) => void;
 }): HTMLElement {
-  const readout = el("span", { class: "wb-mono wb-num", style: "font-size:11.5px;min-width:44px;text-align:right;" }, `${options.value}${options.unit}`);
+  const readout = el(
+    "span",
+    { class: "wb-mono wb-num", style: "font-size:11.5px;min-width:44px;text-align:right;" },
+    `${options.value}${options.unit}`,
+  );
   const slider = el("input", {
     type: "range",
     min: String(options.min),
@@ -141,53 +187,149 @@ function formatPowerText(powerStatus: Record<string, unknown> | null | undefined
   return `电量 ${Math.round(pct)}%${charging ? " ⚡" : ""}`;
 }
 
+function formatWebRtcBadge(state: EmbodiedWebRtcConnectionState, modeActive: boolean): { text: string; cls: string } {
+  switch (state) {
+    case "connected":
+      return { text: "WebRTC 实时连接", cls: "wb-pill-success" };
+    case "connecting":
+      return { text: "WebRTC 握手中…", cls: "wb-pill-accent" };
+    case "failed":
+      return { text: "WebRTC 连接失败", cls: "wb-pill-danger" };
+    default:
+      return modeActive ? { text: "模式已开启", cls: "wb-pill-accent" } : { text: "模式未开启", cls: "" };
+  }
+}
+
 export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchController): HTMLElement {
   const snap = state.snapshot;
   if (!snap || snap.status !== "connected") {
-    releaseEmbodiedStreamImg();
+    releaseEmbodiedVideo();
     return el(
       "div",
       { class: "wb-empty-center" },
-      createIcon("eye", 24),
+      createIcon("video", 24),
       el("strong", { style: "font-size:14px;" }, "等待手机端连接"),
       el(
         "p",
         { class: "wb-muted", style: "font-size:12px;max-width:380px;line-height:1.5;margin:0;" },
-        "配对并连接 Super LOOI 后，可在此实时预览手机摄像头、按住或用 WASD 遥控 LOOI 底座，并通过 CLI 接入 Codex 或机械臂脚本。",
+        "配对并连接 Super LOOI 后，可通过原生 WebRTC 实时观看 H.264 画面、双向 Opus 语音对讲，并用低延迟 DataChannel 或 WASD 遥控 LOOI 底座。",
       ),
     );
   }
 
   const embodied = state.embodiedStatus;
   const modeActive = Boolean(embodied?.modeActive);
-  const streaming = Boolean(embodied?.camera.active);
+  const webrtcState = state.embodiedWebRtcState;
+  const isLive = webrtcState === "connected" || webrtcState === "connecting";
+  const isConnected = webrtcState === "connected";
+  const stats = state.embodiedWebRtcStats;
+  const dcOpen = state.embodiedWebRtcDataChannelOpen;
+  const dcTelemetry = state.embodiedWebRtcTelemetry;
   const body = embodied?.body;
   const motion = embodied?.motion;
   const info = state.embodiedServerInfo;
   const busy = state.embodiedLoading;
   const activeDrive = state.embodiedActiveDrive;
 
-  const streamBase = info?.cameraStreamUrl;
-  const streamSrc =
-    streaming && streamBase
-      ? `${streamBase}${streamBase.includes("?") ? "&" : "?"}n=${state.embodiedStreamNonce}`
-      : null;
-
-  if (!streamSrc) {
-    releaseEmbodiedStreamImg();
+  if (!isLive) {
+    releaseEmbodiedVideo();
   }
 
   const cliPath = info?.cliEntryPath ?? "integrations/orca-plugin/bin/super-looi-bridge.mjs";
   const cliSnapCmd = `node "${cliPath}" camera snap --out /tmp/looi.jpg`;
 
-  const videoFrame = streamSrc
-    ? getOrCreateStreamImg(streamSrc)
+  const videoEl = isLive ? getOrCreateEmbodiedVideo(ctrl, state.embodiedSpeakerMuted) : null;
+
+  const hudChips: HTMLElement[] = [];
+  if (isLive) {
+    const codecText = [stats?.videoCodec ?? embodied?.webrtc.videoCodec ?? "H.264", stats?.audioCodec ?? embodied?.webrtc.audioCodec ?? "Opus"]
+      .filter(Boolean)
+      .join(" / ");
+    hudChips.push(el("span", { class: "wb-pill wb-mono", style: "font-size:10.5px;" }, codecText));
+    if (stats?.width && stats?.height) {
+      hudChips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `${stats.width}×${stats.height}`));
+    }
+    if (stats?.fps !== null && stats?.fps !== undefined) {
+      hudChips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `${stats.fps} fps`));
+    }
+    if (stats?.videoBitrateKbps !== null && stats?.videoBitrateKbps !== undefined) {
+      const totalKbps = stats.videoBitrateKbps + (stats.audioBitrateKbps ?? 0);
+      hudChips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `${totalKbps} kbps`));
+    }
+    if (stats?.rttMs !== null && stats?.rttMs !== undefined) {
+      hudChips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `RTT ${stats.rttMs}ms`));
+    }
+    if (stats?.packetsLost && stats.packetsLost > 0) {
+      hudChips.push(el("span", { class: "wb-pill wb-pill-danger wb-mono wb-num", style: "font-size:10.5px;" }, `丢包 ${stats.packetsLost}`));
+    }
+  }
+  hudChips.push(
+    el(
+      "span",
+      {
+        class: `wb-pill wb-mono ${dcOpen ? "wb-pill-success" : ""}`,
+        style: "font-size:10.5px;",
+        title: dcOpen ? "遥操指令正通过无序不可靠 WebRTC DataChannel 传输" : "DataChannel 未就绪，遥操指令自动回退到加密 WebSocket RPC",
+      },
+      dcOpen ? "DC" : "WS",
+    ),
+  );
+
+  const videoViewport = videoEl
+    ? el(
+        "div",
+        { style: "position:relative;border-radius:10px;overflow:hidden;background:#0a0a0c;" },
+        videoEl,
+        el(
+          "div",
+          {
+            class: "wb-row",
+            style:
+              "position:absolute;left:8px;top:8px;right:8px;justify-content:space-between;pointer-events:none;gap:6px;flex-wrap:wrap;",
+          },
+          el(
+            "div",
+            { class: "wb-row", style: "gap:5px;flex-wrap:wrap;" },
+            el(
+              "span",
+              {
+                class: "wb-mono",
+                style:
+                  "font-size:10.5px;padding:2px 7px;border-radius:999px;background:rgba(10,12,16,0.74);color:#f3f4f6;backdrop-filter:blur(6px);",
+              },
+              isConnected ? "● LIVE WebRTC" : "◌ 握手中…",
+            ),
+            ...(state.embodiedTalkbackActive
+              ? [
+                  el(
+                    "span",
+                    {
+                      class: "wb-mono",
+                      style:
+                        "font-size:10.5px;padding:2px 7px;border-radius:999px;background:rgba(220,38,38,0.85);color:#fff;",
+                    },
+                    "● 对讲发射中",
+                  ),
+                ]
+              : []),
+          ),
+          el(
+            "span",
+            {
+              class: "wb-mono",
+              style:
+                "font-size:10.5px;padding:2px 7px;border-radius:999px;background:rgba(10,12,16,0.74);color:#e5e7eb;backdrop-filter:blur(6px);",
+            },
+            `${state.embodiedFacing === "back" ? "后置" : "前置"} · ${stats?.width ? `${stats.width}×${stats.height}` : `${state.embodiedDimension}p`} · ${stats?.fps ?? state.embodiedFps}fps`,
+          ),
+        ),
+      )
     : state.embodiedSnapshotDataUrl
       ? el("img", {
           src: state.embodiedSnapshotDataUrl,
           alt: "Super LOOI Camera Snapshot",
           style:
-            "width:100%;max-height:380px;object-fit:contain;border-radius:10px;background:#0a0a0c;display:block;",
+            "width:100%;max-height:420px;object-fit:contain;border-radius:10px;background:#0a0a0c;display:block;",
         })
       : el(
           "div",
@@ -196,22 +338,26 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
             style:
               "height:250px;border-radius:10px;border:1px dashed var(--wb-border);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font-size:12px;text-align:center;padding:16px;",
           },
-          createIcon("eye", 22),
+          createIcon("video", 22),
           el(
             "div",
             null,
             modeActive
-              ? "远程具身模式已就绪，点击「开启直播流」或「拍一帧」查看实时画面"
+              ? "远程具身模式已就绪，点击「开启 WebRTC 音视频」或「拍一帧」查看实时画面"
               : "请先在手机端「Orca 桌面联动」设置中开启「远程具身托管模式」",
           ),
+          ...(webrtcState === "failed" && state.embodiedWebRtcReason
+            ? [el("div", { style: "color:var(--wb-red-fg);font-size:11px;" }, state.embodiedWebRtcReason)]
+            : []),
         );
 
   const facingSelect = el(
     "select",
     {
       class: "wb-btn wb-btn-sm",
-      disabled: busy || streaming,
+      disabled: busy,
       "aria-label": "选择摄像头",
+      title: "支持推流中热切换前后摄像头",
     },
     el("option", { value: "front", ...(state.embodiedFacing === "front" ? { selected: "" } : {}) }, "前置"),
     el("option", { value: "back", ...(state.embodiedFacing === "back" ? { selected: "" } : {}) }, "后置"),
@@ -224,8 +370,9 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
     "select",
     {
       class: "wb-btn wb-btn-sm",
-      disabled: busy || streaming,
+      disabled: busy,
       "aria-label": "选择分辨率",
+      title: "支持推流中热切换分辨率",
     },
     ...([320, 640, 1280] as readonly EmbodiedCameraDimension[]).map((dim) =>
       el(
@@ -237,22 +384,23 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
   ) as HTMLSelectElement;
   dimSelect.addEventListener("change", () => {
     const val = Number(dimSelect.value);
-    ctrl.setEmbodiedDimension(val === 320 || val === 1280 ? val : 640);
+    ctrl.setEmbodiedDimension(val === 320 || val === 640 ? val : 1280);
   });
 
   const fpsSelect = el(
     "select",
     {
       class: "wb-btn wb-btn-sm",
-      disabled: busy || streaming,
+      disabled: busy,
       "aria-label": "选择帧率",
+      title: "支持推流中热切换目标帧率",
     },
-    ...[2, 5, 10, 15].map((fps) =>
+    ...[15, 30, 60].map((fps) =>
       el("option", { value: String(fps), ...(state.embodiedFps === fps ? { selected: "" } : {}) }, `${fps} FPS`),
     ),
   ) as HTMLSelectElement;
   fpsSelect.addEventListener("change", () => {
-    ctrl.setEmbodiedFps(Number(fpsSelect.value) || 5);
+    ctrl.setEmbodiedFps(Number(fpsSelect.value) || 30);
   });
 
   const downloadSnapBtn = state.embodiedSnapshotDataUrl
@@ -269,20 +417,67 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
       })
     : null;
 
-  const camMetaParts: string[] = [];
-  if (streaming) {
-    camMetaParts.push(
-      `${embodied?.camera.facing === "back" ? "后置" : "前置"} ${embodied?.camera.maxDimension ?? state.embodiedDimension}p @ ${embodied?.camera.maxFps ?? state.embodiedFps}fps`,
-    );
-  } else if (state.embodiedSnapshotMeta) {
-    camMetaParts.push(
-      `快照 #${state.embodiedSnapshotMeta.seq} · ${state.embodiedSnapshotMeta.width}×${state.embodiedSnapshotMeta.height}`,
-    );
-  }
+  const badge = formatWebRtcBadge(webrtcState, modeActive);
+
   const hfov = embodied?.camera.hfovDeg ?? state.embodiedSnapshotMeta?.hfovDeg;
-  if (typeof hfov === "number" && Number.isFinite(hfov)) {
-    camMetaParts.push(`HFOV ${hfov.toFixed(1)}°`);
-  }
+  const hfovText = typeof hfov === "number" && Number.isFinite(hfov) ? `HFOV ${hfov.toFixed(1)}°` : null;
+
+  const audioBar = el(
+    "div",
+    {
+      class: "wb-row",
+      style:
+        "justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid var(--wb-border);",
+    },
+    el(
+      "div",
+      { class: "wb-row", style: "gap:6px;flex-wrap:wrap;" },
+      makeBtn({
+        label: state.embodiedSpeakerMuted ? "现场声音：静音" : "听 LOOI 声音",
+        icon: state.embodiedSpeakerMuted ? "volume-x" : "volume",
+        variant: state.embodiedSpeakerMuted ? "ghost" : "subtle",
+        size: "sm",
+        active: isConnected && !state.embodiedSpeakerMuted,
+        disabled: !isLive,
+        title: "切换播放手机麦克风采集的 LOOI 现场声音",
+        onClick: () => ctrl.toggleSpeakerMuted(),
+      }),
+      makePushToTalkBtn({
+        disabled: !isConnected || state.embodiedTalkbackMode === "toggle",
+        active: state.embodiedTalkbackMode === "ptt" && state.embodiedTalkbackActive,
+        onHoldStart: () => void ctrl.startPushToTalk(),
+        onHoldEnd: () => void ctrl.stopPushToTalk(),
+      }),
+      makeBtn({
+        label: state.embodiedTalkbackMode === "toggle" && state.embodiedTalkbackActive ? "持续对讲：开" : "持续对讲",
+        icon: state.embodiedTalkbackMode === "toggle" && state.embodiedTalkbackActive ? "mic" : "mic-off",
+        variant: state.embodiedTalkbackMode === "toggle" && state.embodiedTalkbackActive ? "danger-soft" : "default",
+        size: "sm",
+        active: state.embodiedTalkbackMode === "toggle" && state.embodiedTalkbackActive,
+        disabled: !isConnected,
+        title: "开启或关闭持续双向语音对讲（无需重新协商 SDP）",
+        onClick: () => void ctrl.toggleContinuousTalkback(),
+      }),
+    ),
+    el(
+      "div",
+      { class: "wb-row", style: "gap:5px;flex-wrap:wrap;" },
+      ...hudChips,
+      ...(hfovText ? [el("span", { class: "wb-muted wb-mono", style: "font-size:10.5px;" }, hfovText)] : []),
+    ),
+  );
+
+  const audioErrorBanner = state.embodiedAudioError
+    ? el(
+        "div",
+        {
+          class: "wb-empty-inline",
+          style:
+            "padding:8px 10px;color:var(--wb-red-fg);background:var(--wb-red-bg);border-color:color-mix(in srgb,var(--wb-red) 30%,transparent);font-size:11.5px;",
+        },
+        el("span", null, state.embodiedAudioError),
+      )
+    : null;
 
   const cameraCard = el(
     "section",
@@ -293,15 +488,8 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
       el(
         "div",
         { class: "wb-row", style: "gap:8px;flex-wrap:wrap;" },
-        el("strong", { style: "font-size:13px;" }, "实时视觉观测"),
-        el(
-          "span",
-          { class: `wb-pill ${streaming ? "wb-pill-success" : modeActive ? "wb-pill-accent" : ""}` },
-          streaming ? "推流中" : modeActive ? "模式已开启" : "模式未开启",
-        ),
-        ...(camMetaParts.length > 0
-          ? [el("span", { class: "wb-muted wb-mono", style: "font-size:11px;" }, camMetaParts.join(" · "))]
-          : []),
+        el("strong", { style: "font-size:13px;" }, "WebRTC 实时视听"),
+        el("span", { class: `wb-pill ${badge.cls}` }, badge.text),
       ),
       el(
         "div",
@@ -309,21 +497,21 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
         facingSelect,
         dimSelect,
         fpsSelect,
-        streaming
+        isLive
           ? makeBtn({
-              label: "停止推流",
+              label: "断开音视频",
               icon: "pause",
               size: "sm",
               disabled: busy,
-              onClick: () => void ctrl.stopCameraStream(),
+              onClick: () => void ctrl.stopWebRtcStream(),
             })
           : makeBtn({
-              label: "开启直播流",
+              label: "开启 WebRTC",
               icon: "play",
               variant: "primary",
               size: "sm",
               disabled: busy || !modeActive,
-              onClick: () => void ctrl.startCameraStream(),
+              onClick: () => void ctrl.startWebRtcStream(),
             }),
         makeBtn({
           label: "拍一帧",
@@ -335,7 +523,9 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
         downloadSnapBtn,
       ),
     ),
-    videoFrame,
+    videoViewport,
+    audioBar,
+    audioErrorBanner,
   );
 
   const controlsDisabled = !modeActive;
@@ -526,8 +716,9 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
   );
 
   const cliff = body?.cliffState;
-  const cliffLabel = cliff
-    ? cliff.anyTriggered
+  const cliffTriggered = dcTelemetry ? dcTelemetry.cliffAny : Boolean(cliff?.anyTriggered);
+  const cliffLabel = cliffTriggered
+    ? cliff?.anyTriggered
       ? `悬崖告警 (${[
           cliff.flTriggered ? "FL" : "",
           cliff.frTriggered ? "FR" : "",
@@ -536,9 +727,12 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
         ]
           .filter(Boolean)
           .join("/")})`
-      : "桌面安全"
-    : "悬崖未知";
+      : "悬崖告警"
+    : cliff || dcTelemetry
+      ? "桌面安全"
+      : "悬崖未知";
   const powerLabel = formatPowerText(body?.powerStatus);
+  const headingDeg = dcTelemetry?.headingDeg ?? motion?.headingDeg ?? null;
 
   const telemetryLine = el(
     "div",
@@ -551,22 +745,20 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
     ...(powerLabel ? [el("span", { class: "wb-pill wb-num" }, powerLabel)] : []),
     el(
       "span",
-      { class: `wb-pill ${cliff?.anyTriggered ? "wb-pill-danger" : ""}` },
+      { class: `wb-pill ${cliffTriggered ? "wb-pill-danger" : ""}` },
       cliffLabel,
     ),
     el(
       "span",
       { class: "wb-pill wb-num" },
-      motion?.headingDeg !== null && motion?.headingDeg !== undefined
-        ? `航向 ${Math.round(motion.headingDeg)}°`
-        : "IMU 待机",
+      headingDeg !== null && headingDeg !== undefined ? `航向 ${Math.round(headingDeg)}°` : "IMU 待机",
     ),
     ...(activeDrive
       ? [
           el(
             "span",
             { class: "wb-pill wb-pill-accent wb-mono" },
-            `伺服 ${activeDrive.speed},${activeDrive.turn}`,
+            `${dcOpen ? "DC" : "WS"} 伺服 ${activeDrive.speed},${activeDrive.turn}`,
           ),
         ]
       : []),
@@ -619,7 +811,7 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
       "div",
       { class: "wb-muted", style: "font-size:11px;" },
       mode === "hold"
-        ? "按住按钮或键盘 WASD / 方向键连续驱动（支持斜向组合键，松手或失焦自动刹停，Space 急停）。"
+        ? "按住按钮或键盘 WASD / 方向键连续驱动（WebRTC 就绪时走无序 DataChannel，否则自动回退 WS；Space 急停，V 按住对讲）。"
         : "每次点击执行固定时长微步并自动刹车，适合精细微调机位。",
     ),
     speedSliders,
@@ -639,7 +831,7 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
     el(
       "div",
       { class: "wb-muted", style: "font-size:12px;line-height:1.5;" },
-      "通过本地 CLI 直接抓取摄像头画面、开启 MJPEG 实时流（供 OpenCV / 机械臂脚本读取）并控制 LOOI 底座：",
+      "通过本地 CLI 直接抓拍高清快照（JPEG）、查看具身与 WebRTC 状态并驱动 LOOI 底座：",
     ),
     el(
       "div",
@@ -663,20 +855,6 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
           });
         },
       }),
-      ...(streamBase
-        ? [
-            makeBtn({
-              label: state.copiedKey === "mjpeg-url" ? "已复制 MJPEG 流地址" : "复制 MJPEG 流 URL",
-              icon: state.copiedKey === "mjpeg-url" ? "check" : "copy",
-              size: "sm",
-              onClick: () => {
-                void copyTextToClipboard(streamBase).then((ok) => {
-                  if (ok) ctrl.markCopiedKey("mjpeg-url");
-                });
-              },
-            }),
-          ]
-        : []),
     ),
   );
 

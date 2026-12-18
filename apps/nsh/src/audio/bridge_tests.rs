@@ -61,6 +61,10 @@ fn kws_mode_keeps_pcm_out_of_js_and_switch_resets_mute() {
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub(super) fn test_audio(shared: SharedAudio, capture: bool) -> VoiceAudio {
     let active_shared = Arc::new(Mutex::new(shared.clone()));
+    let webrtc_tap = Arc::new(WebRtcAudioTap::new(active_shared.clone()));
+    if let Ok(mut b) = shared.lock() {
+        b.bind_webrtc_tap(&webrtc_tap);
+    }
     VoiceAudio {
         shared,
         active_shared: active_shared.clone(),
@@ -79,6 +83,8 @@ pub(super) fn test_audio(shared: SharedAudio, capture: bool) -> VoiceAudio {
         sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
         system_tts: platform::SystemTts::new(active_shared),
         downloader: model_download::ModelDownloadManager::new(PathBuf::new()),
+        webrtc_tap,
+        webrtc_started_audio: false,
     }
 }
 

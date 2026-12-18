@@ -27,7 +27,7 @@ impl Drop for ViewHandle {
 fn active_platform_handle(session: Option<&Session>) -> *mut c_void {
     match session {
         Some(s) if !s.closed.load(Ordering::Acquire) => match &s.backend {
-            SessionBackend::Platform(p) => p.0,
+            SessionBackend::Platform(p) => p.handle,
             SessionBackend::Sample(_) => std::ptr::null_mut(),
         },
         _ => std::ptr::null_mut(),

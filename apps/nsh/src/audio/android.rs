@@ -478,6 +478,10 @@ impl Audio {
     pub fn route(&self) -> String {
         format!("android-device-{}", self.device.load(Ordering::Acquire))
     }
+    pub fn playback_flusher(&self) -> Option<super::webrtc_tap::PlaybackFlusher> {
+        // Android's AAudio output worker continuously drains `AudioBuffers::playback`.
+        None
+    }
 }
 
 fn fail(shared: &SharedAudio, code: &str, error: &str) {

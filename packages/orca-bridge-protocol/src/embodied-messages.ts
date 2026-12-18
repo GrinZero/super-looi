@@ -1,6 +1,7 @@
 export type EmbodiedCameraFacing = "front" | "back";
 export type EmbodiedCameraDimension = 320 | 640 | 1280;
 export type EmbodiedCameraPermission = "granted" | "denied" | "undetermined" | "unavailable";
+export type EmbodiedWebRtcConnectionState = "idle" | "connecting" | "connected" | "failed" | "closed";
 
 export type EmbodiedBodyPulseAction =
   | "head_up"
@@ -21,8 +22,10 @@ export type EmbodiedBodyPulseAction =
 export type MobileEmbodiedMethod =
   | "mobile.embodied.status"
   | "mobile.camera.capture"
-  | "mobile.camera.stream.start"
-  | "mobile.camera.stream.stop"
+  | "mobile.webrtc.offer"
+  | "mobile.webrtc.ice"
+  | "mobile.webrtc.reconfigure"
+  | "mobile.webrtc.close"
   | "mobile.body.pulse"
   | "mobile.body.servo.drive"
   | "mobile.body.stop"
@@ -31,8 +34,10 @@ export type MobileEmbodiedMethod =
 export const MOBILE_EMBODIED_METHODS: ReadonlySet<string> = new Set<MobileEmbodiedMethod>([
   "mobile.embodied.status",
   "mobile.camera.capture",
-  "mobile.camera.stream.start",
-  "mobile.camera.stream.stop",
+  "mobile.webrtc.offer",
+  "mobile.webrtc.ice",
+  "mobile.webrtc.reconfigure",
+  "mobile.webrtc.close",
   "mobile.body.pulse",
   "mobile.body.servo.drive",
   "mobile.body.stop",
@@ -53,12 +58,6 @@ export interface MobileCameraCaptureParams {
   readonly maxDimension?: EmbodiedCameraDimension;
 }
 
-export interface MobileCameraStreamStartParams {
-  readonly facing?: EmbodiedCameraFacing;
-  readonly maxDimension?: EmbodiedCameraDimension;
-  readonly maxFps?: number;
-}
-
 export interface MobileCameraFrameResult {
   readonly seq: number;
   readonly facing: EmbodiedCameraFacing;
@@ -71,16 +70,120 @@ export interface MobileCameraFrameResult {
   readonly faces: readonly EmbodiedCameraFace[];
 }
 
-export interface MobileCameraStreamState {
-  readonly active: boolean;
+export interface MobileCameraHardwareState {
+  readonly facing: EmbodiedCameraFacing;
+  readonly permission: EmbodiedCameraPermission;
+  readonly hfovDeg: number | null;
+  readonly latestCapturedAtMs: number | null;
+}
+
+export interface MobileWebRtcIceCandidate {
+  readonly candidate: string;
+  readonly sdpMid?: string | null;
+  readonly sdpMLineIndex?: number | null;
+}
+
+export interface MobileWebRtcOfferParams {
+  readonly sessionId: string;
+  readonly sdp: string;
+  readonly facing?: EmbodiedCameraFacing;
+  readonly maxDimension?: EmbodiedCameraDimension;
+  readonly maxFps?: number;
+  readonly audioReceive?: boolean;
+  readonly audioSend?: boolean;
+}
+
+export interface MobileWebRtcAnswerResult {
+  readonly sessionId: string;
+  readonly sdp: string;
+  readonly candidates: readonly MobileWebRtcIceCandidate[];
   readonly facing: EmbodiedCameraFacing;
   readonly maxDimension: EmbodiedCameraDimension;
   readonly maxFps: number;
-  readonly permission: EmbodiedCameraPermission;
-  readonly hfovDeg: number | null;
-  readonly framesSent: number;
-  readonly latestSeq: number;
-  readonly latestCapturedAtMs: number | null;
+  readonly audioReceive: boolean;
+  readonly audioSend: boolean;
+  readonly videoCodec: string;
+  readonly audioCodec: string;
+}
+
+export interface MobileWebRtcIceParams {
+  readonly sessionId: string;
+  readonly candidate: string;
+  readonly sdpMid?: string | null;
+  readonly sdpMLineIndex?: number | null;
+}
+
+export interface MobileWebRtcIceResult {
+  readonly accepted: boolean;
+}
+
+export interface MobileWebRtcReconfigureParams {
+  readonly sessionId: string;
+  readonly facing?: EmbodiedCameraFacing;
+  readonly maxDimension?: EmbodiedCameraDimension;
+  readonly maxFps?: number;
+  readonly audioReceive?: boolean;
+  readonly audioSend?: boolean;
+  readonly requestKeyframe?: boolean;
+}
+
+export interface MobileWebRtcCloseParams {
+  readonly sessionId?: string;
+  readonly reason?: string;
+}
+
+export interface MobileWebRtcState {
+  readonly active: boolean;
+  readonly sessionId: string | null;
+  readonly state: EmbodiedWebRtcConnectionState;
+  readonly facing: EmbodiedCameraFacing;
+  readonly maxDimension: EmbodiedCameraDimension;
+  readonly maxFps: number;
+  readonly audioReceive: boolean;
+  readonly audioSend: boolean;
+  readonly videoCodec: string | null;
+  readonly audioCodec: string | null;
+  readonly dataChannelOpen: boolean;
+  readonly videoFramesSent: number;
+  readonly audioFramesSent: number;
+  readonly audioFramesReceived: number;
+  readonly updatedAtMs: number;
+}
+
+export interface MobileWebRtcIceEvent {
+  readonly sessionId: string;
+  readonly candidate: string;
+  readonly sdpMid?: string | null;
+  readonly sdpMLineIndex?: number | null;
+}
+
+export interface MobileWebRtcStateEvent {
+  readonly sessionId: string | null;
+  readonly state: EmbodiedWebRtcConnectionState;
+  readonly dataChannelOpen: boolean;
+  readonly reason?: string;
+  readonly updatedAtMs: number;
+}
+
+export type EmbodiedTeleopInboundMessage =
+  | {
+      readonly type: "servo.drive";
+      readonly seq: number;
+      readonly speed: number;
+      readonly turn: number;
+      readonly ttlMs?: number;
+    }
+  | {
+      readonly type: "body.stop";
+      readonly seq: number;
+    };
+
+export interface EmbodiedTeleopTelemetryMessage {
+  readonly type: "telemetry";
+  readonly headingDeg: number | null;
+  readonly servoActive: boolean;
+  readonly cliffAny: boolean;
+  readonly ts: number;
 }
 
 export interface MobileBodyPulseParams {
@@ -168,7 +271,8 @@ export interface MobileEmbodiedBodySnapshot {
 export interface MobileEmbodiedStatus {
   readonly modeActive: boolean;
   readonly foregroundActive: boolean;
-  readonly camera: MobileCameraStreamState;
+  readonly camera: MobileCameraHardwareState;
+  readonly webrtc: MobileWebRtcState;
   readonly body: MobileEmbodiedBodySnapshot;
   readonly motion: MobileMotionHeadingResult;
   readonly updatedAtMs: number;
@@ -177,7 +281,10 @@ export interface MobileEmbodiedStatus {
 export interface MobileEmbodiedChangedEvent {
   readonly modeActive: boolean;
   readonly streaming: boolean;
+  readonly webrtcState: EmbodiedWebRtcConnectionState;
   readonly facing: EmbodiedCameraFacing;
+  readonly audioReceive: boolean;
+  readonly audioSend: boolean;
   readonly servoActive: boolean;
   readonly reason?: string;
   readonly updatedAtMs: number;

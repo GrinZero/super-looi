@@ -11,12 +11,14 @@ import {
 import type { BodyRuntime } from "../body.js";
 import type { MotionBroker } from "../device-motion.js";
 import type { VisionBroker } from "../device-camera.js";
+import type { EmbodiedWebRtcBroker } from "../embodied-webrtc.js";
 import type {
   BodyServoLease,
   EffectScope,
   FaceLease,
   FacePriorityLayer,
   PluginBodyCapability,
+  PluginEmbodiedWebRtcCapability,
   PluginFaceCapability,
   PluginManifest,
   PluginMotionCapability,
@@ -568,6 +570,64 @@ export function createMotionCapability(
           unregisterDispose();
         },
       };
+    },
+  };
+}
+
+export function createEmbodiedWebRtcCapability(
+  manifest: PluginManifest,
+  pluginScope: EffectScope,
+  broker: EmbodiedWebRtcBroker,
+): PluginEmbodiedWebRtcCapability | undefined {
+  const canFront = manifest.permissions.includes("camera.front");
+  const canBack = manifest.permissions.includes("camera.back");
+  if (!canFront && !canBack) {
+    return undefined;
+  }
+  const assertFacing = (facing: "front" | "back" | undefined, stage: string) => {
+    const resolved = facing ?? "front";
+    assertCameraFacingPermission(manifest, resolved, stage);
+  };
+  const assertScope = (stage: string) => {
+    if (!pluginScope.active) {
+      throw new PluginKernelError({
+        stage,
+        code: "ERR_PLUGIN_SCOPE_DISPOSED",
+        pluginId: manifest.id,
+        reason: `Plugin "${manifest.id}" scope is already disposed`,
+      });
+    }
+  };
+  pluginScope.onDispose(() => {
+    void broker.close({ reason: `plugin_${manifest.id}_disposed` }).catch(() => {});
+  });
+  return {
+    isAvailable: () => broker.isAvailable(),
+    status: () => broker.status(),
+    acceptOffer: async (params) => {
+      assertScope("webrtc.acceptOffer");
+      assertFacing(params.facing, "webrtc.acceptOffer");
+      return broker.acceptOffer(params);
+    },
+    addIceCandidate: async (params) => {
+      assertScope("webrtc.addIceCandidate");
+      return broker.addIceCandidate(params);
+    },
+    reconfigure: async (params) => {
+      assertScope("webrtc.reconfigure");
+      if (params.facing !== undefined) {
+        assertFacing(params.facing, "webrtc.reconfigure");
+      }
+      return broker.reconfigure(params);
+    },
+    close: async (params) => broker.close(params),
+    sendTelemetry: (sessionId, payloadJson) => {
+      if (!pluginScope.active) return false;
+      return broker.sendTelemetry(sessionId, payloadJson);
+    },
+    nextEvent: async (sessionId, timeoutMs) => {
+      if (!pluginScope.active) return null;
+      return broker.nextEvent(sessionId, timeoutMs);
     },
   };
 }

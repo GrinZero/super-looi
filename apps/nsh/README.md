@@ -43,14 +43,14 @@ Android 正式打包默认读取 `~/.config/super-looi/android-release/release.p
 
 配对桌面端 Orca 插件（[`integrations/orca-plugin`](../../integrations/orca-plugin)）后，可在手机端 **插件 → Orca 桌面联动** 中开启 **「远程具身托管模式」**，将手机摄像头（前置/后置）与 LOOI 底座控制共享给上游桌面端或本地 Agent（如 Codex、机械臂脚本）：
 
-- 非托管模式或 App 切后台时，手机端自动锁定摄像头与底座运动指令（仅放行只读状态查询与急停）；断连、切后台或连续伺服超时（Watchdog）自动停止推流并急停底座。
-- 桌面端本地服务额外暴露受独立只读 `cameraToken` 鉴权的 `GET /api/camera/stream`（MJPEG 实时视频流，可直接供浏览器或 OpenCV `cv2.VideoCapture` 读取）与 `GET /api/camera/latest.jpg`。
-- 本地 Agent 可直接调用 [`integrations/orca-plugin/bin/super-looi-bridge.mjs`](../../integrations/orca-plugin/bin/super-looi-bridge.mjs) CLI（完整命令与 OpenCV 示例见 [`integrations/orca-plugin/SKILL.md`](../../integrations/orca-plugin/SKILL.md)）：
+- 非托管模式或 App 切后台时，手机端自动锁定摄像头与底座运动指令（仅放行只读状态查询、急停与关闭流）；断连、切后台或连续伺服超时（Watchdog）自动关闭 WebRTC 会话并急停底座。
+- 桌面端 Orca 工作台通过现有加密 WebSocket 交换 SDP/ICE 信令后，直连手机端原生 Rust `str0m` WebRTC（iOS VideoToolbox / Android MediaCodec 硬编 H.264 15~60fps + 双向 Opus/AEC3 音频 + 无序 `"teleop"` DataChannel 遥控）；单帧抓拍继续保留给 Agent/CLI 按需调用。
+- 本地 Agent 可直接调用 [`integrations/orca-plugin/bin/super-looi-bridge.mjs`](../../integrations/orca-plugin/bin/super-looi-bridge.mjs) CLI（完整命令见 [`integrations/orca-plugin/SKILL.md`](../../integrations/orca-plugin/SKILL.md)）：
 
 ```sh
 node integrations/orca-plugin/bin/super-looi-bridge.mjs embodied status
 node integrations/orca-plugin/bin/super-looi-bridge.mjs camera snap --facing front --out /tmp/looi.jpg
-node integrations/orca-plugin/bin/super-looi-bridge.mjs camera stream start --fps 10
+node integrations/orca-plugin/bin/super-looi-bridge.mjs webrtc status
 node integrations/orca-plugin/bin/super-looi-bridge.mjs body move forward --ms 450
 node integrations/orca-plugin/bin/super-looi-bridge.mjs body head 35
 node integrations/orca-plugin/bin/super-looi-bridge.mjs body stop

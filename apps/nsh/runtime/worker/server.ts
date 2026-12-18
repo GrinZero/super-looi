@@ -22,6 +22,7 @@ import {
   createWorkerDevelopmentPackages,
   createWorkerDeviceCameraHost,
   createWorkerDeviceMotionHost,
+  createWorkerEmbodiedWebRtcHost,
   createWorkerLanRoomHost,
   createWorkerScheduleHost,
   createWorkerVault,
@@ -68,6 +69,7 @@ export class WorkerRuntimeServer {
   readonly scheduleHost = createWorkerScheduleHost();
   readonly calendarHost = createWorkerCalendarHost();
   readonly deviceCameraHost = createWorkerDeviceCameraHost();
+  readonly embodiedWebRtcHost = createWorkerEmbodiedWebRtcHost();
   readonly deviceMotionHost = createWorkerDeviceMotionHost();
   readonly lanRoomHost = createWorkerLanRoomHost();
   readonly xiaomiCameraHost = createWorkerXiaomiCameraHost();
@@ -162,6 +164,7 @@ export class WorkerRuntimeServer {
 
     // Attach all direct Rust hardware services inside VM #2 (zero UI round-trip).
     this.runtime.plugins.attachNativeDeviceCamera(this.deviceCameraHost as any);
+    this.runtime.plugins.attachNativeEmbodiedWebRtc(this.embodiedWebRtcHost as any);
     this.runtime.plugins.attachNativeDeviceMotion(this.deviceMotionHost as any);
     this.runtime.plugins.attachNativeLanRoom(this.lanRoomHost as any);
     this.runtime.plugins.attachNativeSystemCalendarHost(this.calendarHost as any);

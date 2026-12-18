@@ -2,6 +2,10 @@ impl VoiceAudio {
     pub(crate) fn from_data_dir(data: &std::path::Path) -> Result<Self, String> {
         let shared = Arc::new(Mutex::new(AudioBuffers::default()));
         let active_shared = Arc::new(Mutex::new(shared.clone()));
+        let webrtc_tap = Arc::new(WebRtcAudioTap::new(active_shared.clone()));
+        if let Ok(mut b) = shared.lock() {
+            b.bind_webrtc_tap(&webrtc_tap);
+        }
         let node_compat_files_dir = data.join("node-compat/files");
         Ok(Self {
             shared,
@@ -21,7 +25,30 @@ impl VoiceAudio {
             sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
             system_tts: platform::SystemTts::new(active_shared),
             downloader: model_download::ModelDownloadManager::new(node_compat_files_dir),
+            webrtc_tap,
+            webrtc_started_audio: false,
         })
+    }
+
+    pub(crate) fn webrtc_tap(&self) -> Arc<WebRtcAudioTap> {
+        self.webrtc_tap.clone()
+    }
+
+    pub(crate) fn ensure_webrtc_audio_started(&mut self) -> Result<(), String> {
+        self.refresh_native();
+        if self.native.is_some() && self.capture {
+            return Ok(());
+        }
+        self.start(true)?;
+        self.webrtc_started_audio = true;
+        Ok(())
+    }
+
+    pub(crate) fn release_webrtc_audio_if_owned(&mut self) {
+        if self.webrtc_started_audio {
+            self.webrtc_started_audio = false;
+            self.stop();
+        }
     }
 
     pub(crate) fn prepare_wake_direct(
@@ -136,6 +163,10 @@ impl VoiceAudio {
         }
         let shared = Arc::new(Mutex::new(AudioBuffers::default()));
         let active_shared = Arc::new(Mutex::new(shared.clone()));
+        let webrtc_tap = Arc::new(WebRtcAudioTap::new(active_shared.clone()));
+        if let Ok(mut b) = shared.lock() {
+            b.bind_webrtc_tap(&webrtc_tap);
+        }
         let node_compat_files_dir = data.join("node-compat/files");
         Ok(Self {
             shared,
@@ -155,6 +186,8 @@ impl VoiceAudio {
             sense_voice: Arc::new(asr::SenseVoiceRunner::new()),
             system_tts: platform::SystemTts::new(active_shared),
             downloader: model_download::ModelDownloadManager::new(node_compat_files_dir),
+            webrtc_tap,
+            webrtc_started_audio: false,
         })
     }
 

@@ -71,8 +71,11 @@ impl Audio {
 
 impl Drop for Audio {
     fn drop(&mut self) {
+        self.interrupted.store(true, Ordering::Release);
+        if let Ok(mut guard) = self.flusher_guard.lock() {
+            *guard = None;
+        }
         unsafe {
-            self.interrupted.store(true, Ordering::Release);
             if let Ok(center_class) = class(c"NSNotificationCenter") {
                 let center: Retained<AnyObject> = msg_send![center_class, defaultCenter];
                 for observer in self.observers.drain(..) {

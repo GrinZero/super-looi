@@ -41,7 +41,12 @@ export type IconId =
   | "play"
   | "pause"
   | "edit"
-  | "zap";
+  | "zap"
+  | "volume"
+  | "volume-x"
+  | "mic"
+  | "mic-off"
+  | "video";
 
 const ICON_PATHS: Record<IconId, readonly string[]> = {
   looi: [
@@ -201,6 +206,33 @@ const ICON_PATHS: Record<IconId, readonly string[]> = {
     "M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z",
   ],
   zap: ["M13 2 3 14h9l-1 8 10-12h-9l1-8Z"],
+  volume: [
+    "M11 5 6 9H2v6h4l5 4V5Z",
+    "M15.54 8.46a5 5 0 0 1 0 7.07",
+    "M19.07 4.93a10 10 0 0 1 0 14.14",
+  ],
+  "volume-x": [
+    "M11 5 6 9H2v6h4l5 4V5Z",
+    "m22 9-6 6",
+    "m16 9 6 6",
+  ],
+  mic: [
+    "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z",
+    "M19 10v2a7 7 0 0 1-14 0v-2",
+    "M12 19v3",
+  ],
+  "mic-off": [
+    "m2 2 20 20",
+    "M18.89 13.23A7.12 7.12 0 0 0 19 12v-2",
+    "M5 10v2a7 7 0 0 0 12 5",
+    "M15 9.34V5a3 3 0 0 0-5.68-1.33",
+    "M9 9v3a3 3 0 0 0 5.12 2.12",
+    "M12 19v3",
+  ],
+  video: [
+    "m22 8-6 4 6 4V8Z",
+    "M14 6H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2Z",
+  ],
 };
 
 export function createIcon(name: IconId, size = 15, extraClass = ""): SVGSVGElement {

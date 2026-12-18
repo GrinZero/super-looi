@@ -180,7 +180,8 @@ export type BridgeEventName =
   | "mobile.tasks.changed"
   | "mobile.overview.changed"
   | "mobile.schedules.changed"
-  | "mobile.camera.frame"
+  | "mobile.webrtc.ice"
+  | "mobile.webrtc.state"
   | "mobile.embodied.changed";
 
 export interface BridgeEventEnvelope {

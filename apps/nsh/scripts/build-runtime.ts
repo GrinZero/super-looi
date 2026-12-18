@@ -603,6 +603,8 @@ export interface NativePluginController {
  attachFaceController(controller:RobotFaceController|undefined):void;
  attachNativeDeviceCamera(port:NativeDeviceCameraPort|null,options?:VisionBrokerAttachOptions):void;
  setDeviceCameraForegroundActive(active:boolean):void;
+ attachNativeEmbodiedWebRtc(port:import("../runtime/embodied-webrtc.js").NativeEmbodiedWebRtcPort|null):void;
+ setEmbodiedWebRtcForegroundActive(active:boolean):void;
  attachNativeDeviceMotion(port:NativeDeviceMotionPort|null,options?:MotionBrokerAttachOptions):void;
  setDeviceMotionForegroundActive(active:boolean):void;
  attachNativeLanRoom(port:NativeLanRoomPort|null):void;

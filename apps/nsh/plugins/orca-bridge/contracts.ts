@@ -1,4 +1,8 @@
-import type { DisconnectReason, MacHostSnapshot } from "@super-looi/orca-bridge-protocol";
+import type {
+  DisconnectReason,
+  EmbodiedWebRtcConnectionState,
+  MacHostSnapshot,
+} from "@super-looi/orca-bridge-protocol";
 
 export type OrcaBridgeConnectionState =
   | "unpaired"
@@ -32,8 +36,11 @@ export interface OrcaBridgePluginState {
   readonly trustPairedMacL2: boolean;
   readonly embodiedModeActive: boolean;
   readonly embodiedStreaming: boolean;
+  readonly embodiedWebRtcState: EmbodiedWebRtcConnectionState;
   readonly embodiedFacing: "front" | "back";
-  readonly embodiedFramesSent: number;
+  readonly embodiedAudioReceive: boolean;
+  readonly embodiedAudioSend: boolean;
+  readonly embodiedDataChannelOpen: boolean;
   readonly embodiedServoActive: boolean;
   readonly embodiedLastAction?: string;
   readonly disconnectReason?: DisconnectReason;

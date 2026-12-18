@@ -7,9 +7,6 @@ export interface LocalBridgeDiscoveryInfo {
   readonly pid: number;
   readonly baseUrl: string;
   readonly rpcUrl: string;
-  readonly cameraStreamUrl?: string;
-  readonly cameraLatestUrl?: string;
-  readonly cameraToken?: string;
   readonly token: string;
   readonly startedAt: number;
 }

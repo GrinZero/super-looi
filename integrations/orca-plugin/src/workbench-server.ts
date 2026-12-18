@@ -5,8 +5,6 @@ import * as nodeModule from "node:module";
 import type { Socket } from "node:net";
 import path from "node:path";
 
-import type { EmbodiedStreamHub } from "./embodied-stream.js";
-
 function transpileWorkbenchTs(rawTs: string): string {
   const bunGlobal = (globalThis as unknown as {
     Bun?: {
@@ -45,7 +43,6 @@ export interface WorkbenchWebServerOptions {
   readonly workbenchDir: string;
   readonly iconPath?: string;
   readonly handleRpc: WorkbenchRpcHandler;
-  readonly cameraStream?: EmbodiedStreamHub;
   readonly host?: string;
   readonly port?: number;
 }
@@ -55,7 +52,6 @@ export interface WorkbenchWebServer {
   readonly baseUrl: string;
   readonly authUrl: string;
   readonly authToken: string;
-  readonly cameraToken: string;
   buildAuthUrl(tab?: string): string;
   broadcast(event: string, payload: unknown): void;
   close(): Promise<void>;
@@ -156,7 +152,6 @@ export async function startWorkbenchWebServer(
 
   const workbenchRoot = path.resolve(options.workbenchDir);
   const authToken = randomBytes(32).toString("hex");
-  const cameraToken = randomBytes(32).toString("hex");
   const sessionCookie = randomBytes(32).toString("hex");
   const tsCache = new Map<string, { mtimeMs: number; code: string }>();
   const sseClients = new Set<ServerResponse>();
@@ -171,18 +166,6 @@ export async function startWorkbenchWebServer(
       const token = authHeader.slice("Bearer ".length).trim();
       if (token && safeEqual(token, authToken)) return true;
     }
-    return false;
-  };
-
-  const isCameraAuthorized = (req: IncomingMessage, parsedUrl: URL): boolean => {
-    if (isAuthorized(req)) return true;
-    const authHeader = req.headers.authorization;
-    if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-      const token = authHeader.slice("Bearer ".length).trim();
-      if (token && safeEqual(token, cameraToken)) return true;
-    }
-    const queryToken = parsedUrl.searchParams.get("token") ?? "";
-    if (queryToken && safeEqual(queryToken, cameraToken)) return true;
     return false;
   };
 
@@ -276,9 +259,7 @@ export async function startWorkbenchWebServer(
         return;
       }
 
-      const isCameraPath = pathname === "/api/camera/stream" || pathname === "/api/camera/latest.jpg";
-      const authed = isCameraPath ? isCameraAuthorized(req, parsedUrl) : isAuthorized(req);
-      if (!authed) {
+      if (!isAuthorized(req)) {
         if (pathname.startsWith("/api/")) {
           sendJson(res, 401, {
             ok: false,
@@ -312,88 +293,6 @@ export async function startWorkbenchWebServer(
         } catch {
           sendText(res, 404, "Not found");
         }
-        return;
-      }
-
-      if (method === "GET" && pathname === "/api/camera/stream") {
-        if (!options.cameraStream) {
-          sendText(res, 503, "[stage=workbench.camera.stream code=ERR_CAMERA_STREAM_UNAVAILABLE] Camera stream hub is unavailable");
-          return;
-        }
-        options.cameraStream.attachMjpegClient(req, res);
-        return;
-      }
-
-      if (method === "GET" && pathname === "/api/camera/latest.jpg") {
-        const rawFacing = parsedUrl.searchParams.get("facing");
-        if (rawFacing !== null && rawFacing !== "front" && rawFacing !== "back") {
-          sendText(
-            res,
-            400,
-            `[stage=workbench.camera.latest code=ERR_INVALID_PARAMS] Invalid facing "${rawFacing}"; expected "front" or "back"`,
-          );
-          return;
-        }
-        const rawDimParam = parsedUrl.searchParams.get("maxDimension");
-        let requestedDim: 320 | 640 | 1280 | undefined;
-        if (rawDimParam !== null) {
-          const parsedDim = Number(rawDimParam);
-          if (parsedDim !== 320 && parsedDim !== 640 && parsedDim !== 1280) {
-            sendText(
-              res,
-              400,
-              `[stage=workbench.camera.latest code=ERR_INVALID_PARAMS] Invalid maxDimension "${rawDimParam}"; expected 320, 640, or 1280`,
-            );
-            return;
-          }
-          requestedDim = parsedDim;
-        }
-
-        const forceCapture = parsedUrl.searchParams.get("capture") === "1";
-        let frame = forceCapture ? null : (options.cameraStream?.getLatestFrame() ?? null);
-        if (
-          frame &&
-          ((rawFacing !== null && frame.facing !== rawFacing) ||
-            (requestedDim !== undefined && Math.max(frame.width, frame.height) !== requestedDim))
-        ) {
-          frame = null;
-        }
-
-        if (forceCapture) {
-          try {
-            await options.handleRpc(
-              "mobile.camera.capture",
-              {
-                ...(rawFacing !== null ? { facing: rawFacing } : {}),
-                ...(requestedDim !== undefined ? { maxDimension: requestedDim } : {}),
-              },
-              { surface: "editor" },
-            );
-            frame = options.cameraStream?.getLatestFrame() ?? null;
-          } catch (error) {
-            sendText(
-              res,
-              502,
-              error instanceof Error ? error.message : String(error),
-            );
-            return;
-          }
-        }
-        if (!frame) {
-          sendText(res, 404, "[stage=workbench.camera.latest code=ERR_NO_CAMERA_FRAME] No matching camera frame buffered yet");
-          return;
-        }
-        res.writeHead(200, {
-          "Content-Type": "image/jpeg",
-          "Cache-Control": "no-store",
-          "Content-Length": frame.jpeg.byteLength,
-          "X-Frame-Seq": String(frame.seq),
-          "X-Frame-Facing": frame.facing,
-          "X-Frame-Width": String(frame.width),
-          "X-Frame-Height": String(frame.height),
-          "X-Frame-Captured-At": String(frame.capturedAtMs),
-        });
-        res.end(frame.jpeg);
         return;
       }
 
@@ -543,7 +442,6 @@ export async function startWorkbenchWebServer(
     baseUrl,
     authUrl: buildAuthUrl(),
     authToken,
-    cameraToken,
     buildAuthUrl,
     broadcast(event: string, payload: unknown) {
       const frame = `event: ${event}\ndata: ${JSON.stringify(payload ?? null)}\n\n`;
@@ -569,7 +467,6 @@ export async function startWorkbenchWebServer(
         }
       }
       sseClients.clear();
-      options.cameraStream?.closeAllClients();
       for (const socket of sockets) {
         try {
           socket.destroy();

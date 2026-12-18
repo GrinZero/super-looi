@@ -112,9 +112,14 @@ export function OrcaBridgeSettingsView(props: {
     if (!embodiedActive()) return t("orcaBridgeEmbodiedIdle");
     const parts: string[] = [];
     if (embodiedStreaming()) {
-      parts.push(
-        `${t("orcaBridgeEmbodiedStreaming")} (${state()?.embodiedFacing ?? "front"} · #${state()?.embodiedFramesSent ?? 0})`,
-      );
+      const s = state();
+      const flags = [
+        s?.embodiedFacing ?? "front",
+        s?.embodiedWebRtcState === "connected" ? "WebRTC" : "WebRTC…",
+        ...(s?.embodiedAudioReceive || s?.embodiedAudioSend ? ["Audio"] : []),
+        ...(s?.embodiedDataChannelOpen ? ["DC"] : []),
+      ];
+      parts.push(`${t("orcaBridgeEmbodiedStreaming")} (${flags.join(" · ")})`);
     }
     if (embodiedServoActive()) {
       parts.push(t("orcaBridgeEmbodiedServoActive"));

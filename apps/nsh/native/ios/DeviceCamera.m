@@ -31,6 +31,13 @@ typedef struct {
     float confidence;
 } LCDetectedFace;
 
+typedef void (*LCH264FrameCallback)(
+    void *ctx,
+    const uint8_t *annex_b,
+    size_t length,
+    int64_t pts_us,
+    int32_t is_keyframe);
+
 static char *LCDupError(NSString *message) {
     const char *utf8 = message ? message.UTF8String : "ERR_DEVICE_CAMERA_UNKNOWN";
     size_t len = strlen(utf8);
@@ -92,7 +99,9 @@ static void LCReadActiveSceneContext(CALayer * __strong *layerOut, UIInterfaceOr
     dispatch_queue_t _sessionQueue;
     dispatch_queue_t _sampleQueue;
     dispatch_queue_t _metadataQueue;
+    dispatch_queue_t _h264Queue;
     NSLock *_lock;
+    NSLock *_h264CbLock;
     AVCaptureSession *_session;
     AVCaptureDevice *_device;
     AVCaptureDeviceInput *_input;
@@ -123,12 +132,32 @@ static void LCReadActiveSceneContext(CALayer * __strong *layerOut, UIInterfaceOr
     BOOL _displayScheduled;
     BOOL _displayed;
     __weak AVSampleBufferDisplayLayer *_display;
+    VTCompressionSessionRef _h264Session;
+    LCH264FrameCallback _h264Callback;
+    void *_h264Ctx;
+    int32_t _h264Width;
+    int32_t _h264Height;
+    int32_t _h264MaxDimension;
+    int32_t _h264MaxFps;
+    int32_t _h264BitrateKbps;
+    BOOL _h264Active;
+    BOOL _h264ForceKeyframe;
+    BOOL _h264NeedsReconfigure;
+    _Atomic(int32_t) _h264InFlight;
 }
 - (BOOL)configureWithFacing:(int32_t)facing
                maxDimension:(int32_t)maxDimension
                      maxFps:(int32_t)maxFps
                       error:(NSString **)errorOut;
 - (void)reconfigureMaxDimension:(int32_t)maxDimension maxFps:(int32_t)maxFps;
+- (BOOL)startH264WithMaxDimension:(int32_t)maxDimension
+                           maxFps:(int32_t)maxFps
+                      bitrateKbps:(int32_t)bitrateKbps
+                         callback:(LCH264FrameCallback)cb
+                              ctx:(void *)ctx
+                            error:(NSString **)errorOut;
+- (void)requestH264Keyframe;
+- (void)stopH264;
 - (void)refreshVideoOrientationFromMain;
 - (void)close;
 @end
@@ -152,7 +181,7 @@ static void LCFlushDisplayLayer(AVSampleBufferDisplayLayer *display, BOOL remove
 
 static void LCApplyFrameRate(AVCaptureDevice *device, int32_t maxFps) {
     if (!device) return;
-    int32_t targetFps = MAX(1, MIN(30, maxFps));
+    int32_t targetFps = MAX(1, MIN(60, maxFps));
     AVFrameRateRange *matched = nil;
     double bestMin = 1000.0;
     for (AVFrameRateRange *range in device.activeFormat.videoSupportedFrameRateRanges) {
@@ -208,6 +237,128 @@ static void LCApplyLandscapeConnection(AVCaptureConnection *connection,
     }
 }
 
+static void LCH264ComputeEvenDimensions(int32_t srcW, int32_t srcH, int32_t maxDim, int32_t *outW, int32_t *outH) {
+    int32_t w = MAX(16, srcW);
+    int32_t h = MAX(16, srcH);
+    int32_t longest = MAX(w, h);
+    int32_t cap = MAX(160, MIN(1920, maxDim));
+    if (longest > cap) {
+        double scale = (double)cap / (double)longest;
+        w = (int32_t)llround((double)w * scale);
+        h = (int32_t)llround((double)h * scale);
+    }
+    w = MAX(16, w & ~1);
+    h = MAX(16, h & ~1);
+    if (outW) *outW = w;
+    if (outH) *outH = h;
+}
+
+static void LCH264CompressionOutputCallback(
+    void *outputCallbackRefCon,
+    void *sourceFrameRefCon,
+    OSStatus status,
+    VTEncodeInfoFlags infoFlags,
+    CMSampleBufferRef sampleBuffer
+) {
+    (void)sourceFrameRefCon;
+    (void)infoFlags;
+    if (status != noErr || !sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
+        return;
+    }
+    LCDeviceCameraSession *session = (__bridge LCDeviceCameraSession *)outputCallbackRefCon;
+    if (!session) return;
+
+    @autoreleasepool {
+        BOOL isKeyframe = YES;
+        CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+        if (attachments && CFArrayGetCount(attachments) > 0) {
+            CFDictionaryRef dict = (CFDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
+            if (dict) {
+                CFBooleanRef notSync = (CFBooleanRef)CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
+                isKeyframe = (notSync == NULL || !CFBooleanGetValue(notSync));
+            }
+        }
+
+        static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
+        NSMutableData *annexB = [NSMutableData dataWithCapacity:8192];
+
+        if (isKeyframe) {
+            CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
+            if (fmt) {
+                size_t paramCount = 0;
+                int nalHeaderLen = 4;
+                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                        fmt, 0, NULL, NULL, &paramCount, &nalHeaderLen) == noErr) {
+                    for (size_t i = 0; i < paramCount; i++) {
+                        const uint8_t *psPtr = NULL;
+                        size_t psLen = 0;
+                        if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                                fmt, i, &psPtr, &psLen, NULL, NULL) == noErr &&
+                            psPtr && psLen > 0) {
+                            [annexB appendBytes:kAnnexBStartCode length:4];
+                            [annexB appendBytes:psPtr length:psLen];
+                        }
+                    }
+                }
+            }
+        }
+
+        CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sampleBuffer);
+        if (!block) return;
+
+        size_t lengthAtOffset = 0;
+        size_t totalLength = 0;
+        char *dataPtr = NULL;
+        NSMutableData *contiguousCopy = nil;
+        const uint8_t *bytes = NULL;
+
+        if (CMBlockBufferIsRangeContiguous(block, 0, 0) &&
+            CMBlockBufferGetDataPointer(block, 0, &lengthAtOffset, &totalLength, &dataPtr) == kCMBlockBufferNoErr &&
+            dataPtr && totalLength > 0) {
+            bytes = (const uint8_t *)dataPtr;
+        } else {
+            totalLength = CMBlockBufferGetDataLength(block);
+            if (totalLength == 0) return;
+            contiguousCopy = [NSMutableData dataWithLength:totalLength];
+            if (CMBlockBufferCopyDataBytes(block, 0, totalLength, contiguousCopy.mutableBytes) != kCMBlockBufferNoErr) {
+                return;
+            }
+            bytes = (const uint8_t *)contiguousCopy.bytes;
+        }
+
+        size_t offset = 0;
+        while (offset + 4 <= totalLength) {
+            uint32_t nalLen = ((uint32_t)bytes[offset] << 24) |
+                              ((uint32_t)bytes[offset + 1] << 16) |
+                              ((uint32_t)bytes[offset + 2] << 8) |
+                              ((uint32_t)bytes[offset + 3]);
+            offset += 4;
+            if (nalLen == 0 || offset + nalLen > totalLength) {
+                break;
+            }
+            [annexB appendBytes:kAnnexBStartCode length:4];
+            [annexB appendBytes:bytes + offset length:nalLen];
+            offset += nalLen;
+        }
+
+        if (annexB.length == 0) return;
+
+        CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+        int64_t ptsUs = CMTIME_IS_VALID(pts)
+            ? (int64_t)llround(CMTimeGetSeconds(pts) * 1e6)
+            : (int64_t)llround(LCMonotonicMs() * 1000.0);
+
+        [session->_h264CbLock lock];
+        LCH264FrameCallback cb = session->_h264Callback;
+        void *ctx = session->_h264Ctx;
+        BOOL active = session->_h264Active && !session->_closed;
+        if (active && cb) {
+            cb(ctx, (const uint8_t *)annexB.bytes, annexB.length, ptsUs, isKeyframe ? 1 : 0);
+        }
+        [session->_h264CbLock unlock];
+    }
+}
+
 @implementation LCDeviceCameraSession
 
 - (instancetype)init {
@@ -215,7 +366,10 @@ static void LCApplyLandscapeConnection(AVCaptureConnection *connection,
         _sessionQueue = dispatch_queue_create("com.superlooi.device_camera.session", DISPATCH_QUEUE_SERIAL);
         _sampleQueue = dispatch_queue_create("com.superlooi.device_camera.sample", DISPATCH_QUEUE_SERIAL);
         _metadataQueue = dispatch_queue_create("com.superlooi.device_camera.metadata", DISPATCH_QUEUE_SERIAL);
+        _h264Queue = dispatch_queue_create("com.superlooi.device_camera.h264", DISPATCH_QUEUE_SERIAL);
         _lock = [NSLock new];
+        _h264CbLock = [NSLock new];
+        atomic_init(&_h264InFlight, 0);
     }
     return self;
 }
@@ -379,7 +533,7 @@ static void LCApplyLandscapeConnection(AVCaptureConnection *connection,
             [self->_lock lock];
             self->_facing = facing;
             self->_maxDimension = MAX(160, MIN(1920, maxDimension));
-            self->_maxFps = MAX(1, MIN(30, maxFps));
+            self->_maxFps = MAX(1, MIN(60, maxFps));
             double hfov = (double)device.activeFormat.videoFieldOfView;
             self->_hfovDeg = (isfinite(hfov) && hfov > 0.0) ? hfov : 0.0;
             [self->_lock unlock];
@@ -440,7 +594,7 @@ static void LCApplyLandscapeConnection(AVCaptureConnection *connection,
 
 - (void)reconfigureMaxDimension:(int32_t)maxDimension maxFps:(int32_t)maxFps {
     int32_t clampedDim = MAX(160, MIN(1920, maxDimension));
-    int32_t clampedFps = MAX(1, MIN(30, maxFps));
+    int32_t clampedFps = MAX(1, MIN(60, maxFps));
     [_lock lock];
     if (_closed) {
         [_lock unlock];
@@ -449,6 +603,11 @@ static void LCApplyLandscapeConnection(AVCaptureConnection *connection,
     BOOL dimChanged = (_maxDimension > 640) != (clampedDim > 640);
     _maxDimension = clampedDim;
     _maxFps = clampedFps;
+    if (_h264Active) {
+        _h264MaxDimension = clampedDim;
+        _h264MaxFps = clampedFps;
+        _h264NeedsReconfigure = YES;
+    }
     int32_t facing = _facing;
     [_lock unlock];
 
@@ -520,7 +679,28 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 
         BOOL schedule = (_display != nil) && !_displayScheduled;
         if (schedule) _displayScheduled = YES;
+        BOOL encodeH264 = _h264Active && !_closed;
         [_lock unlock];
+
+        if (encodeH264) {
+            int32_t inFlight = atomic_fetch_add_explicit(&_h264InFlight, 1, memory_order_acq_rel);
+            if (inFlight < 2) {
+                CVPixelBufferRetain(image);
+                CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+                if (!CMTIME_IS_VALID(pts)) {
+                    pts = CMTimeMake((int64_t)llround(monoMs * 90.0), 90000);
+                }
+                dispatch_async(_h264Queue, ^{
+                    @autoreleasepool {
+                        [self encodeH264PixelBufferOnQueue:image pts:pts];
+                    }
+                    CVPixelBufferRelease(image);
+                    atomic_fetch_sub_explicit(&self->_h264InFlight, 1, memory_order_acq_rel);
+                });
+            } else {
+                atomic_fetch_sub_explicit(&_h264InFlight, 1, memory_order_acq_rel);
+            }
+        }
 
         if (!schedule) return;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -665,6 +845,191 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
     }
 }
 
+- (void)teardownH264SessionOnQueue {
+    if (_h264Session) {
+        VTCompressionSessionInvalidate(_h264Session);
+        CFRelease(_h264Session);
+        _h264Session = NULL;
+        _h264Width = 0;
+        _h264Height = 0;
+    }
+}
+
+- (BOOL)ensureH264SessionOnQueueForWidth:(int32_t)encW
+                                  height:(int32_t)encH
+                                     fps:(int32_t)fps
+                             bitrateKbps:(int32_t)bitrateKbps
+                                   error:(NSString **)errorOut {
+    if (_h264Session && _h264Width == encW && _h264Height == encH && !_h264NeedsReconfigure) {
+        return YES;
+    }
+    [self teardownH264SessionOnQueue];
+
+    VTCompressionSessionRef vt = NULL;
+    OSStatus status = VTCompressionSessionCreate(
+        kCFAllocatorDefault,
+        encW,
+        encH,
+        kCMVideoCodecType_H264,
+        NULL,
+        NULL,
+        kCFAllocatorDefault,
+        LCH264CompressionOutputCallback,
+        (__bridge void *)self,
+        &vt);
+    if (status != noErr || !vt) {
+        if (errorOut) {
+            *errorOut = [NSString stringWithFormat:@"ERR_H264_ENCODER_CREATE: OSStatus=%d", (int)status];
+        }
+        return NO;
+    }
+
+    VTSessionSetProperty(vt, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    VTSessionSetProperty(vt, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+    OSStatus profileStatus = VTSessionSetProperty(
+        vt,
+        kVTCompressionPropertyKey_ProfileLevel,
+        kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel);
+    if (profileStatus != noErr) {
+        VTSessionSetProperty(
+            vt,
+            kVTCompressionPropertyKey_ProfileLevel,
+            kVTProfileLevel_H264_Baseline_AutoLevel);
+    }
+
+    int32_t safeFps = MAX(1, MIN(60, fps));
+    int32_t bitrateBps = MAX(200000, bitrateKbps * 1000);
+    int32_t maxKeyInterval = MAX(safeFps, safeFps * 2);
+    CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &safeFps);
+    CFNumberRef bitrateNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &bitrateBps);
+    CFNumberRef keyIntervalNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &maxKeyInterval);
+    double keyDurationSec = 2.0;
+    CFNumberRef keyDurationNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &keyDurationSec);
+
+    if (fpsNum) {
+        VTSessionSetProperty(vt, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
+        CFRelease(fpsNum);
+    }
+    if (bitrateNum) {
+        VTSessionSetProperty(vt, kVTCompressionPropertyKey_AverageBitRate, bitrateNum);
+        CFRelease(bitrateNum);
+    }
+    if (keyIntervalNum) {
+        VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxKeyFrameInterval, keyIntervalNum);
+        CFRelease(keyIntervalNum);
+    }
+    if (keyDurationNum) {
+        VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, keyDurationNum);
+        CFRelease(keyDurationNum);
+    }
+
+    VTCompressionSessionPrepareToEncodeFrames(vt);
+    _h264Session = vt;
+    _h264Width = encW;
+    _h264Height = encH;
+    _h264NeedsReconfigure = NO;
+    return YES;
+}
+
+- (void)encodeH264PixelBufferOnQueue:(CVPixelBufferRef)pixel pts:(CMTime)pts {
+    [_lock lock];
+    if (_closed || !_h264Active) {
+        [_lock unlock];
+        return;
+    }
+    int32_t maxDim = _h264MaxDimension > 0 ? _h264MaxDimension : _maxDimension;
+    int32_t fps = _h264MaxFps > 0 ? _h264MaxFps : _maxFps;
+    int32_t bitrateKbps = _h264BitrateKbps > 0 ? _h264BitrateKbps : 1200;
+    BOOL forceKey = _h264ForceKeyframe;
+    if (forceKey) _h264ForceKeyframe = NO;
+    [_lock unlock];
+
+    int32_t srcW = (int32_t)CVPixelBufferGetWidth(pixel);
+    int32_t srcH = (int32_t)CVPixelBufferGetHeight(pixel);
+    if (srcW < 16 || srcH < 16) return;
+
+    int32_t encW = 0;
+    int32_t encH = 0;
+    LCH264ComputeEvenDimensions(srcW, srcH, maxDim, &encW, &encH);
+    NSString *err = nil;
+    if (![self ensureH264SessionOnQueueForWidth:encW height:encH fps:fps bitrateKbps:bitrateKbps error:&err]) {
+        return;
+    }
+
+    CFDictionaryRef frameProps = NULL;
+    if (forceKey) {
+        const void *keys[1] = { kVTEncodeFrameOptionKey_ForceKeyFrame };
+        const void *vals[1] = { kCFBooleanTrue };
+        frameProps = CFDictionaryCreate(
+            kCFAllocatorDefault,
+            keys,
+            vals,
+            1,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks);
+    }
+    CMTime duration = CMTimeMake(1, MAX(1, fps));
+    VTEncodeInfoFlags flags = 0;
+    VTCompressionSessionEncodeFrame(_h264Session, pixel, pts, duration, frameProps, NULL, &flags);
+    if (frameProps) CFRelease(frameProps);
+}
+
+- (BOOL)startH264WithMaxDimension:(int32_t)maxDimension
+                           maxFps:(int32_t)maxFps
+                      bitrateKbps:(int32_t)bitrateKbps
+                         callback:(LCH264FrameCallback)cb
+                              ctx:(void *)ctx
+                            error:(NSString **)errorOut {
+    int32_t clampedDim = MAX(160, MIN(1920, maxDimension));
+    int32_t clampedFps = MAX(1, MIN(60, maxFps));
+    int32_t clampedBitrate = MAX(200, MIN(8000, bitrateKbps > 0 ? bitrateKbps : 1200));
+
+    [_lock lock];
+    if (_closed) {
+        [_lock unlock];
+        if (errorOut) *errorOut = @"ERR_DEVICE_CAMERA_CLOSED: Camera session is closed";
+        return NO;
+    }
+    [_h264CbLock lock];
+    _h264Callback = cb;
+    _h264Ctx = ctx;
+    _h264MaxDimension = clampedDim;
+    _h264MaxFps = clampedFps;
+    _h264BitrateKbps = clampedBitrate;
+    _h264ForceKeyframe = YES;
+    _h264NeedsReconfigure = YES;
+    _h264Active = YES;
+    [_h264CbLock unlock];
+    [_lock unlock];
+
+    [self reconfigureMaxDimension:clampedDim maxFps:clampedFps];
+    return YES;
+}
+
+- (void)requestH264Keyframe {
+    [_lock lock];
+    if (!_closed && _h264Active) {
+        _h264ForceKeyframe = YES;
+    }
+    [_lock unlock];
+}
+
+- (void)stopH264 {
+    [_lock lock];
+    [_h264CbLock lock];
+    _h264Active = NO;
+    _h264Callback = NULL;
+    _h264Ctx = NULL;
+    [_h264CbLock unlock];
+    [_lock unlock];
+
+    dispatch_sync(_h264Queue, ^{
+        @autoreleasepool {
+            [self teardownH264SessionOnQueue];
+        }
+    });
+}
+
 - (void)close {
     [_lock lock];
     if (_closed) {
@@ -672,9 +1037,20 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
         return;
     }
     _closed = YES;
+    [_h264CbLock lock];
+    _h264Active = NO;
+    _h264Callback = NULL;
+    _h264Ctx = NULL;
+    [_h264CbLock unlock];
     AVSampleBufferDisplayLayer *display = _display;
     _display = nil;
     [_lock unlock];
+
+    dispatch_async(_h264Queue, ^{
+        @autoreleasepool {
+            [self teardownH264SessionOnQueue];
+        }
+    });
 
     if (display) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -736,6 +1112,11 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
     }
     if (_activeSceneObserver) {
         [NSNotificationCenter.defaultCenter removeObserver:_activeSceneObserver];
+    }
+    if (_h264Session) {
+        VTCompressionSessionInvalidate(_h264Session);
+        CFRelease(_h264Session);
+        _h264Session = NULL;
     }
     if (_latest) {
         CVPixelBufferRelease(_latest);
@@ -857,6 +1238,51 @@ void looi_device_camera_reconfigure(void *handle, int32_t max_dimension, int32_t
     @autoreleasepool {
         LCDeviceCameraSession *session = (__bridge LCDeviceCameraSession *)handle;
         [session reconfigureMaxDimension:max_dimension maxFps:max_fps];
+    }
+}
+
+int32_t looi_device_camera_start_h264(
+    void *handle,
+    int32_t max_dimension,
+    int32_t max_fps,
+    int32_t bitrate_kbps,
+    LCH264FrameCallback cb,
+    void *ctx,
+    char **err_out
+) {
+    if (!handle || !cb) {
+        if (err_out) *err_out = LCDupError(@"ERR_H264_INVALID_ARG: Missing camera handle or callback");
+        return 0;
+    }
+    @autoreleasepool {
+        LCDeviceCameraSession *session = (__bridge LCDeviceCameraSession *)handle;
+        NSString *err = nil;
+        BOOL ok = [session startH264WithMaxDimension:max_dimension
+                                              maxFps:max_fps
+                                         bitrateKbps:bitrate_kbps
+                                            callback:cb
+                                                 ctx:ctx
+                                               error:&err];
+        if (!ok && err_out) {
+            *err_out = LCDupError(err ?: @"ERR_H264_START_FAILED");
+        }
+        return ok ? 1 : 0;
+    }
+}
+
+void looi_device_camera_request_h264_keyframe(void *handle) {
+    if (!handle) return;
+    @autoreleasepool {
+        LCDeviceCameraSession *session = (__bridge LCDeviceCameraSession *)handle;
+        [session requestH264Keyframe];
+    }
+}
+
+void looi_device_camera_stop_h264(void *handle) {
+    if (!handle) return;
+    @autoreleasepool {
+        LCDeviceCameraSession *session = (__bridge LCDeviceCameraSession *)handle;
+        [session stopH264];
     }
 }
 

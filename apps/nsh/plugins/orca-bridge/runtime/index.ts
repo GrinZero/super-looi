@@ -53,8 +53,11 @@ function readInitialState(storage: PluginStorage): OrcaBridgePluginState {
     trustPairedMacL2,
     embodiedModeActive: false,
     embodiedStreaming: false,
+    embodiedWebRtcState: "idle",
     embodiedFacing: "front",
-    embodiedFramesSent: 0,
+    embodiedAudioReceive: true,
+    embodiedAudioSend: true,
+    embodiedDataChannelOpen: false,
     embodiedServoActive: false,
     auditLogs: Array.isArray(auditLogs) ? auditLogs.slice(0, MAX_AUDIT) : [],
   };
@@ -100,31 +103,31 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
     this.embodied = new EmbodiedBridgeController({
       scope: ctx.scope,
       vision: ctx.vision,
+      webrtc: ctx.webrtc,
       body: ctx.body,
       motion: ctx.motion,
-      onFrameEvent: async (frame) => {
+      onWebRtcIceEvent: async (event) => {
         await this.conn.pushEvent(
-          "mobile.camera.frame",
-          frame as unknown as Record<string, unknown>,
+          "mobile.webrtc.ice",
+          event as unknown as Record<string, unknown>,
         );
-        const ui = this.embodied.getUiSnapshot();
-        ctx.setState((prev) => ({
-          ...prev,
-          embodiedModeActive: ui.modeActive,
-          embodiedStreaming: ui.streaming,
-          embodiedFacing: ui.facing,
-          embodiedFramesSent: ui.framesSent,
-          embodiedServoActive: ui.servoActive,
-          embodiedLastAction: ui.lastAction,
-        }));
+      },
+      onWebRtcStateEvent: async (event) => {
+        await this.conn.pushEvent(
+          "mobile.webrtc.state",
+          event as unknown as Record<string, unknown>,
+        );
       },
       onStateChanged: (ui, event) => {
         ctx.setState((prev) => ({
           ...prev,
           embodiedModeActive: ui.modeActive,
           embodiedStreaming: ui.streaming,
+          embodiedWebRtcState: ui.webrtcState,
           embodiedFacing: ui.facing,
-          embodiedFramesSent: ui.framesSent,
+          embodiedAudioReceive: ui.audioReceive,
+          embodiedAudioSend: ui.audioSend,
+          embodiedDataChannelOpen: ui.dataChannelOpen,
           embodiedServoActive: ui.servoActive,
           embodiedLastAction: ui.lastAction,
         }));

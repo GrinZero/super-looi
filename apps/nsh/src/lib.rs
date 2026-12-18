@@ -23,6 +23,7 @@ mod login_browser;
 mod oauth_safari;
 mod runtime_host;
 mod schedule_native;
+mod webrtc;
 use app_update::AppUpdateHost;
 use audio::VoiceAudio;
 use ble::LooiBle;

@@ -46,6 +46,8 @@ pub(super) struct AudioBuffers {
     pub(super) mic_geometry: doa::MicArrayGeometry,
     pub(super) wake_ring: Arc<wake_ring::SharedWakeRing>,
     pub(super) kws_stream_start_16k: u64,
+    webrtc_capture_tx: Arc<Mutex<Option<std::sync::mpsc::SyncSender<Vec<i16>>>>>,
+    webrtc_capture_active: Arc<AtomicBool>,
 }
 
 impl Default for AudioBuffers {
@@ -96,6 +98,8 @@ impl Default for AudioBuffers {
             mic_geometry: doa::MicArrayGeometry::default(),
             wake_ring: Arc::new(wake_ring::SharedWakeRing::default()),
             kws_stream_start_16k: 0,
+            webrtc_capture_tx: Arc::new(Mutex::new(None)),
+            webrtc_capture_active: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -105,6 +109,11 @@ impl Default for AudioBuffers {
     allow(dead_code)
 )]
 impl AudioBuffers {
+    pub(super) fn bind_webrtc_tap(&mut self, tap: &WebRtcAudioTap) {
+        self.webrtc_capture_tx = tap.capture_tx_slot();
+        self.webrtc_capture_active = tap.capture_active_flag();
+    }
+
     pub(super) fn sync_wake_ring_flags(&self) {
         let rec = self.wake_doa_enabled
             && self.doa_available
@@ -229,6 +238,19 @@ impl AudioBuffers {
     fn captured(&mut self, bytes: &[u8]) {
         if bytes.is_empty() || !self.error.is_empty() {
             return;
+        }
+        if !self.muted && self.webrtc_capture_active.load(Ordering::Acquire) {
+            if let Ok(guard) = self.webrtc_capture_tx.try_lock()
+                && let Some(tx) = guard.as_ref()
+            {
+                let mut samples = Vec::with_capacity(bytes.len() / 2);
+                for chunk in bytes.chunks_exact(2) {
+                    samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+                }
+                if !samples.is_empty() {
+                    let _ = tx.try_send(samples);
+                }
+            }
         }
         if self.muted || self.captured_samples < self.suppress_until_sample {
             let had_gate = !self.gate_queue.is_empty();

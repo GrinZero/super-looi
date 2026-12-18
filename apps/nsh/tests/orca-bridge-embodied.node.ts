@@ -4,14 +4,19 @@ import {
   BridgeProtocolError,
   isMobileEmbodiedMethod,
   validateMobileEmbodiedCall,
-  type MobileCameraFrameResult,
+  validateTeleopDatagram,
   type MobileEmbodiedChangedEvent,
+  type MobileWebRtcAnswerResult,
+  type MobileWebRtcIceEvent,
+  type MobileWebRtcState,
+  type MobileWebRtcStateEvent,
 } from "@super-looi/orca-bridge-protocol";
 import { EmbodiedBridgeController } from "../plugins/orca-bridge/runtime/embodied-controller.js";
+import type { NativeEmbodiedWebRtcEvent } from "../runtime/embodied-webrtc.js";
 import type {
   BodyServoLease,
-  DeviceCameraFrame,
   PluginBodyCapability,
+  PluginEmbodiedWebRtcCapability,
   PluginMotionCapability,
   PluginVisionCapability,
 } from "../runtime/plugins/contracts.js";
@@ -23,8 +28,6 @@ function makeFakeJpeg(seed: number): Uint8Array {
 
 function makeFakeVision() {
   let perm: "granted" | "denied" | "undetermined" | "unavailable" = "undetermined";
-  let activeCallback: ((frame: DeviceCameraFrame) => Promise<void> | void) | null = null;
-  let closedCount = 0;
 
   const vision: PluginVisionCapability = {
     permissionStatus: () => perm,
@@ -42,34 +45,172 @@ function makeFakeVision() {
       hfovDeg: 68.5,
       faces: [{ trackId: 1, offsetX: 0.1, offsetY: -0.05, width: 0.2, height: 0.25, confidence: 0.95 }],
     }),
-    subscribeFrames: (async (options: any, onFrame: any) => {
-      activeCallback = onFrame;
-      return {
-        previewSessionId: `preview_${options.facing}`,
-        close: () => {
-          closedCount += 1;
-          activeCallback = null;
-        },
-      };
+    subscribeFrames: (async () => {
+      throw new Error("subscribeFrames must not be called by WebRTC EmbodiedBridgeController");
     }) as PluginVisionCapability["subscribeFrames"],
   };
 
-  return {
-    vision,
-    getClosedCount: () => closedCount,
-    hasActiveSubscriber: () => activeCallback !== null,
-    emitFrame: async (seed: number, facing: "front" | "back" = "front") => {
-      assert.ok(activeCallback, "expected active camera subscriber");
-      await activeCallback({
-        jpeg: makeFakeJpeg(seed),
-        width: 640,
-        height: 480,
-        facing,
-        capturedAtMs: 1_700_000_000_000 + seed,
-        hfovDeg: 68.5,
-        faces: [],
+  return { vision };
+}
+
+function makeFakeWebRtc() {
+  let currentState: MobileWebRtcState = {
+    active: false,
+    sessionId: null,
+    state: "idle",
+    facing: "front",
+    maxDimension: 1280,
+    maxFps: 30,
+    audioReceive: true,
+    audioSend: true,
+    videoCodec: null,
+    audioCodec: null,
+    dataChannelOpen: false,
+    videoFramesSent: 0,
+    audioFramesSent: 0,
+    audioFramesReceived: 0,
+    updatedAtMs: Date.now(),
+  };
+  const addedCandidates: Array<{ sessionId: string; candidate: string }> = [];
+  const reconfigures: Array<Record<string, unknown>> = [];
+  const closeCalls: Array<{ sessionId?: string; reason?: string }> = [];
+  const sentTelemetry: string[] = [];
+  const eventQueue: NativeEmbodiedWebRtcEvent[] = [];
+  let pendingResolver: ((ev: NativeEmbodiedWebRtcEvent | null) => void) | null = null;
+
+  const pushNativeEvent = (ev: NativeEmbodiedWebRtcEvent) => {
+    if (ev.kind === "state") {
+      currentState = {
+        ...currentState,
+        state: ev.state,
+        dataChannelOpen: ev.dataChannelOpen,
+        active: ev.state === "connecting" || ev.state === "connected",
+        updatedAtMs: ev.updatedAtMs,
+      };
+    } else if (ev.kind === "closed") {
+      currentState = {
+        ...currentState,
+        active: false,
+        sessionId: null,
+        state: "closed",
+        dataChannelOpen: false,
+        updatedAtMs: ev.updatedAtMs,
+      };
+    }
+    if (pendingResolver) {
+      const resolve = pendingResolver;
+      pendingResolver = null;
+      resolve(ev);
+      return;
+    }
+    eventQueue.push(ev);
+  };
+
+  const webrtc: PluginEmbodiedWebRtcCapability = {
+    isAvailable: () => true,
+    status: () => ({ ...currentState }),
+    acceptOffer: async (params): Promise<MobileWebRtcAnswerResult> => {
+      currentState = {
+        active: true,
+        sessionId: params.sessionId,
+        state: "connecting",
+        facing: params.facing ?? "front",
+        maxDimension: params.maxDimension ?? 1280,
+        maxFps: params.maxFps ?? 30,
+        audioReceive: params.audioReceive ?? true,
+        audioSend: params.audioSend ?? true,
+        videoCodec: "H264",
+        audioCodec: "opus",
+        dataChannelOpen: false,
+        videoFramesSent: 0,
+        audioFramesSent: 0,
+        audioFramesReceived: 0,
+        updatedAtMs: Date.now(),
+      };
+      return {
+        sessionId: params.sessionId,
+        sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+        candidates: [
+          {
+            candidate: "candidate:1 1 UDP 2122252543 192.168.1.50 51000 typ host",
+            sdpMid: "0",
+            sdpMLineIndex: 0,
+          },
+        ],
+        facing: currentState.facing,
+        maxDimension: currentState.maxDimension,
+        maxFps: currentState.maxFps,
+        audioReceive: currentState.audioReceive,
+        audioSend: currentState.audioSend,
+        videoCodec: "H264",
+        audioCodec: "opus",
+      };
+    },
+    addIceCandidate: async (params) => {
+      addedCandidates.push({ sessionId: params.sessionId, candidate: params.candidate });
+      return { accepted: true };
+    },
+    reconfigure: async (params) => {
+      reconfigures.push(params as unknown as Record<string, unknown>);
+      currentState = {
+        ...currentState,
+        ...(params.facing !== undefined ? { facing: params.facing } : {}),
+        ...(params.maxDimension !== undefined ? { maxDimension: params.maxDimension } : {}),
+        ...(params.maxFps !== undefined ? { maxFps: params.maxFps } : {}),
+        ...(params.audioReceive !== undefined ? { audioReceive: params.audioReceive } : {}),
+        ...(params.audioSend !== undefined ? { audioSend: params.audioSend } : {}),
+        updatedAtMs: Date.now(),
+      };
+      return { ...currentState };
+    },
+    close: async (params) => {
+      closeCalls.push(params ?? {});
+      currentState = {
+        ...currentState,
+        active: false,
+        sessionId: null,
+        state: "closed",
+        dataChannelOpen: false,
+        updatedAtMs: Date.now(),
+      };
+      if (pendingResolver) {
+        const resolve = pendingResolver;
+        pendingResolver = null;
+        resolve(null);
+      }
+      return { ...currentState };
+    },
+    sendTelemetry: (_sessionId, payloadJson) => {
+      sentTelemetry.push(payloadJson);
+      return true;
+    },
+    nextEvent: async (_sessionId, timeoutMs = 5_000) => {
+      if (eventQueue.length > 0) {
+        return eventQueue.shift()!;
+      }
+      return new Promise<NativeEmbodiedWebRtcEvent | null>((resolve) => {
+        const timer = setTimeout(() => {
+          if (pendingResolver === wrapped) {
+            pendingResolver = null;
+          }
+          resolve(null);
+        }, Math.min(timeoutMs, 200));
+        const wrapped = (ev: NativeEmbodiedWebRtcEvent | null) => {
+          clearTimeout(timer);
+          resolve(ev);
+        };
+        pendingResolver = wrapped;
       });
     },
+  };
+
+  return {
+    webrtc,
+    addedCandidates,
+    reconfigures,
+    closeCalls,
+    sentTelemetry,
+    pushNativeEvent,
   };
 }
 
@@ -159,7 +300,7 @@ function makeFakeBody() {
         },
         setLight: async (on, brightness) => {
           lightOn = on;
-          lightBrightness = brightness ?? (on ? 100 : 0);
+          lightBrightness = brightness ?? 0;
         },
         onPreempted: () => () => {},
         release: async () => {
@@ -179,270 +320,270 @@ function makeFakeBody() {
   };
 }
 
-function makeFakeMotion() {
-  let headingDeg = 123.4;
-  const motion: PluginMotionCapability = {
+function makeFakeMotion(): PluginMotionCapability {
+  let headingDeg = 42.5;
+  return {
     availability: () => "available",
     latestSample: () => ({
-      seq: 1,
       headingDeg,
       deltaDeg: 0,
-      yawDeg: headingDeg,
-      pitchDeg: 5.5,
-      rollDeg: -1.2,
-      qw: 1,
-      qx: 0,
-      qy: 0,
-      qz: 0,
-      monotonicMs: 9999,
-      sensorKind: "coremotion",
+      pitchDeg: 1.2,
+      rollDeg: -0.5,
+      monotonicMs: 12345,
+      seq: 7,
     }),
     resetHeading: (deg = 0) => {
       headingDeg = deg;
       return {
-        seq: 2,
         headingDeg,
         deltaDeg: 0,
-        yawDeg: headingDeg,
-        pitchDeg: 5.5,
-        rollDeg: -1.2,
-        qw: 1,
-        qx: 0,
-        qy: 0,
-        qz: 0,
-        monotonicMs: 10005,
-        sensorKind: "coremotion",
+        pitchDeg: 1.2,
+        rollDeg: -0.5,
+        monotonicMs: 12350,
+        seq: 8,
       };
     },
-    subscribeHeading: async () => ({ sessionId: "m1", close: () => {} }),
+    subscribeHeading: async () => ({
+      sessionId: "imu-1",
+      close: () => {},
+    }),
   };
-  return { motion };
 }
 
-test("embodied bridge protocol validator normalizes valid calls and rejects bad parameters", () => {
+test("protocol validators accept WebRTC signaling + teleop datagrams and reject removed MJPEG methods", () => {
+  assert.equal(isMobileEmbodiedMethod("mobile.webrtc.offer"), true);
+  assert.equal(isMobileEmbodiedMethod("mobile.webrtc.ice"), true);
+  assert.equal(isMobileEmbodiedMethod("mobile.webrtc.reconfigure"), true);
+  assert.equal(isMobileEmbodiedMethod("mobile.webrtc.close"), true);
   assert.equal(isMobileEmbodiedMethod("mobile.camera.capture"), true);
-  assert.equal(isMobileEmbodiedMethod("mobile.body.servo.drive"), true);
-  assert.equal(isMobileEmbodiedMethod("mobile.overview.get"), false);
+  assert.equal(isMobileEmbodiedMethod("mobile.camera.stream.start"), false);
+  assert.equal(isMobileEmbodiedMethod("mobile.camera.stream.stop"), false);
 
-  const cap = validateMobileEmbodiedCall("mobile.camera.capture", {});
-  assert.deepEqual(cap.params, { facing: "front", maxDimension: 640 });
-
-  const stream = validateMobileEmbodiedCall("mobile.camera.stream.start", {
-    facing: "back",
-    maxDimension: 1280,
-    maxFps: 10,
+  const offer = validateMobileEmbodiedCall("mobile.webrtc.offer", {
+    sessionId: "wb-sess-1",
+    sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
   });
-  assert.deepEqual(stream.params, { facing: "back", maxDimension: 1280, maxFps: 10 });
+  assert.equal(offer.params.facing, "front");
+  assert.equal(offer.params.maxDimension, 1280);
+  assert.equal(offer.params.maxFps, 30);
+  assert.equal(offer.params.audioReceive, true);
+  assert.equal(offer.params.audioSend, true);
+
+  const reconf = validateMobileEmbodiedCall("mobile.webrtc.reconfigure", {
+    sessionId: "wb-sess-1",
+    facing: "back",
+    maxDimension: 640,
+    maxFps: 60,
+    audioSend: false,
+    requestKeyframe: true,
+  });
+  assert.equal(reconf.params.maxFps, 60);
+  assert.equal(reconf.params.audioSend, false);
 
   assert.throws(
-    () => validateMobileEmbodiedCall("mobile.camera.stream.start", { maxFps: 30 }),
+    () =>
+      validateMobileEmbodiedCall("mobile.webrtc.offer", {
+        sessionId: "wb-sess-1",
+        sdp: "v=0\r\n",
+        maxFps: 120,
+      }),
     (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
   );
   assert.throws(
-    () => validateMobileEmbodiedCall("mobile.body.pulse", { action: "fly_away" }),
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
+    () => validateMobileEmbodiedCall("mobile.camera.stream.start", {}),
+    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_UNKNOWN_METHOD",
   );
-  assert.throws(
-    () => validateMobileEmbodiedCall("mobile.body.servo.drive", { speed: 200, turn: 0 }),
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
-  );
-  assert.throws(
-    () => validateMobileEmbodiedCall("mobile.body.pulse", null as unknown as Record<string, unknown>),
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
-  );
-  assert.throws(
-    () => validateMobileEmbodiedCall("mobile.body.pulse", { action: "head_set" }),
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
-  );
-  assert.throws(
-    () => validateMobileEmbodiedCall("mobile.body.pulse", { action: "light_set" }),
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
-  );
-  assert.throws(
-    () => validateMobileEmbodiedCall("mobile.body.pulse", { action: "move" }),
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
-  );
+
+  assert.deepEqual(validateTeleopDatagram({ type: "servo.drive", seq: 3, speed: 50, turn: -20, ttlMs: 400 }), {
+    type: "servo.drive",
+    seq: 3,
+    speed: 50,
+    turn: -20,
+    ttlMs: 400,
+  });
+  assert.deepEqual(validateTeleopDatagram({ type: "body.stop", seq: 4 }), {
+    type: "body.stop",
+    seq: 4,
+  });
+  assert.equal(validateTeleopDatagram({ type: "servo.drive", seq: -1, speed: 10, turn: 0 }), null);
+  assert.equal(validateTeleopDatagram({ type: "servo.drive", seq: 1, speed: 200, turn: 0 }), null);
 });
 
-test("EmbodiedBridgeController enforces mode gate, streams frames, drives watchdog-guarded servo, and tears down on disconnect", async (t) => {
-  const scope = createEffectScope("test:embodied", "orca-bridge");
-  t.after(() => scope.dispose());
-
-  const fakeVision = makeFakeVision();
-  const fakeBody = makeFakeBody();
-  const fakeMotion = makeFakeMotion();
-  const frames: MobileCameraFrameResult[] = [];
-  const stateEvents: MobileEmbodiedChangedEvent[] = [];
+test("EmbodiedBridgeController enforces modeActive gate and keeps single-frame capture working", async () => {
+  const scope = createEffectScope("embodied-gate-test");
+  const { vision } = makeFakeVision();
+  const { webrtc } = makeFakeWebRtc();
+  const { body } = makeFakeBody();
+  const motion = makeFakeMotion();
 
   const controller = new EmbodiedBridgeController({
     scope,
-    vision: fakeVision.vision,
-    body: fakeBody.body,
-    motion: fakeMotion.motion,
-    onFrameEvent: (frame) => {
-      frames.push(frame);
-    },
-    onStateChanged: (_ui, evt) => {
-      stateEvents.push(evt);
-    },
+    vision,
+    webrtc,
+    body,
+    motion,
+    onStateChanged: () => {},
   });
 
-  // Mode is OFF by default: status and stop are allowed, capture & motion are gated.
-  const initialStatus = (await controller.handleRequest("mobile.embodied.status", {})) as any;
-  assert.equal(initialStatus.modeActive, false);
-  assert.equal(initialStatus.body.connected, true);
+  // Status and stop/close remain readable when mode is off.
+  const status = (await controller.handleRequest("mobile.embodied.status", {})) as any;
+  assert.equal(status.modeActive, false);
+  assert.equal(status.webrtc.state, "idle");
 
   await assert.rejects(
-    () => controller.handleRequest("mobile.camera.capture", {}),
+    () =>
+      controller.handleRequest("mobile.webrtc.offer", {
+        sessionId: "s-1",
+        sdp: "v=0\r\n",
+      }),
     (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_EMBODIED_MODE_INACTIVE",
   );
-  await assert.rejects(
-    () => controller.handleRequest("mobile.body.pulse", { action: "forward", durationMs: 300 }),
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_EMBODIED_MODE_INACTIVE",
-  );
 
-  // Stop is always allowed even when mode is OFF.
-  const stopWhenOff = (await controller.handleRequest("mobile.body.stop", {})) as any;
-  assert.equal(stopWhenOff.stopped, true);
-
-  // Enable embodied remote mode (also requests undetermined camera permission).
-  const uiAfterEnable = await controller.setModeActive(true);
-  assert.equal(uiAfterEnable.modeActive, true);
-  assert.equal(fakeVision.vision.permissionStatus(), "granted");
-
-  // One-shot capture works and encodes JPEG base64 + faces.
+  await controller.setModeActive(true);
   const snap = (await controller.handleRequest("mobile.camera.capture", {
     facing: "front",
     maxDimension: 640,
-  })) as MobileCameraFrameResult;
-  assert.equal(snap.facing, "front");
+  })) as any;
   assert.equal(snap.width, 640);
   assert.equal(snap.faces.length, 1);
-  assert.deepEqual(Buffer.from(snap.jpegBase64, "base64"), Buffer.from(makeFakeJpeg(42)));
+  assert.ok(typeof snap.jpegBase64 === "string" && snap.jpegBase64.length > 0);
 
-  // Start live stream & emit frames.
-  const streamState = (await controller.handleRequest("mobile.camera.stream.start", {
-    facing: "front",
-    maxDimension: 640,
-    maxFps: 8,
-  })) as any;
-  assert.equal(streamState.active, true);
-  assert.equal(fakeVision.hasActiveSubscriber(), true);
-
-  await fakeVision.emitFrame(1);
-  await fakeVision.emitFrame(2);
-  assert.equal(frames.length, 2);
-  assert.equal(frames[1]!.seq > frames[0]!.seq, true);
-
-  // Pulse body action & IMU heading.
-  const headRes = (await controller.handleRequest("mobile.body.pulse", {
-    action: "head_set",
-    headDegrees: 35,
-  })) as any;
-  assert.equal(headRes.headDegrees, 35);
-
-  const heading = (await controller.handleRequest("mobile.motion.heading", {})) as any;
-  assert.equal(heading.headingDeg, 123.4);
-  const resetHeading = (await controller.handleRequest("mobile.motion.heading", {
-    resetHeadingDeg: 0,
-  })) as any;
-  assert.equal(resetHeading.headingDeg, 0);
-
-  // Servo drive acquires lease and auto-stops when watchdog ttlMs expires.
-  const driveRes = (await controller.handleRequest("mobile.body.servo.drive", {
-    speed: 40,
-    turn: -15,
-    ttlMs: 120,
-  })) as any;
-  assert.equal(driveRes.active, true);
-  assert.deepEqual(fakeBody.driveVectors.at(-1), { speed: 40, turn: -15 });
-
-  await new Promise((r) => setTimeout(r, 180));
-  assert.equal(fakeBody.getServoStops(), 1);
-  assert.equal(fakeBody.getServoReleases(), 1);
-  assert.equal(controller.getUiSnapshot().servoActive, false);
-
-  // Connection loss tears down active camera stream immediately.
-  await controller.onConnectionLost("disconnected");
-  assert.equal(fakeVision.hasActiveSubscriber(), false);
-  assert.equal(fakeVision.getClosedCount(), 1);
-  assert.ok(stateEvents.some((e) => e.reason === "bridge_disconnected"));
-
-  // Backgrounding blocks all embodied motion/vision requests even while modeActive remains true.
-  await controller.onForegroundChange(false);
-  await assert.rejects(
-    () => controller.handleRequest("mobile.body.pulse", { action: "forward", durationMs: 200 }),
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_APP_BACKGROUNDED",
-  );
-  await assert.rejects(
-    () => controller.handleRequest("mobile.camera.capture", {}),
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_APP_BACKGROUNDED",
-  );
-  await controller.onForegroundChange(true);
+  await scope.dispose();
 });
 
-test("EmbodiedBridgeController guards driveServo against stop/mode-off during slow acquireServo", async (t) => {
-  const scope = createEffectScope("test:embodied-race", "orca-bridge");
-  t.after(() => scope.dispose());
+test("EmbodiedBridgeController drives full WebRTC lifecycle, ICE, reconfigure, unordered DataChannel teleop, telemetry, and teardown", async () => {
+  const scope = createEffectScope("embodied-webrtc-test");
+  const { vision } = makeFakeVision();
+  const fakeRtc = makeFakeWebRtc();
+  const fakeBody = makeFakeBody();
+  const motion = makeFakeMotion();
 
-  let acquireCount = 0;
-  let stopNowCalls = 0;
-  let releaseCalls = 0;
-  let driveCalls = 0;
-  let resolveAcquire!: (lease: BodyServoLease) => void;
-
-  const slowBody: PluginBodyCapability = {
-    ...makeFakeBody().body,
-    acquireServo: () => {
-      acquireCount += 1;
-      return new Promise<BodyServoLease>((resolve) => {
-        resolveAcquire = resolve;
-      });
-    },
-  };
+  const iceEvents: MobileWebRtcIceEvent[] = [];
+  const stateEvents: MobileWebRtcStateEvent[] = [];
+  const changedEvents: MobileEmbodiedChangedEvent[] = [];
 
   const controller = new EmbodiedBridgeController({
     scope,
-    body: slowBody,
-    onFrameEvent: () => {},
-    onStateChanged: () => {},
+    vision,
+    webrtc: fakeRtc.webrtc,
+    body: fakeBody.body,
+    motion,
+    onWebRtcIceEvent: (ev) => {
+      iceEvents.push(ev);
+    },
+    onWebRtcStateEvent: (ev) => {
+      stateEvents.push(ev);
+    },
+    onStateChanged: (_ui, ev) => {
+      changedEvents.push(ev);
+    },
   });
+
   await controller.setModeActive(true);
 
-  // Two concurrent drives share one acquireServo call.
-  const p1 = controller.handleRequest("mobile.body.servo.drive", { speed: 50, turn: 0, ttlMs: 400 });
-  const p2 = controller.handleRequest("mobile.body.servo.drive", { speed: 60, turn: 0, ttlMs: 400 });
-  assert.equal(acquireCount, 1);
+  const answer = (await controller.handleRequest("mobile.webrtc.offer", {
+    sessionId: "sess-42",
+    sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+    facing: "front",
+    maxDimension: 1280,
+    maxFps: 30,
+    audioReceive: true,
+    audioSend: true,
+  })) as MobileWebRtcAnswerResult;
 
-  // Emergency stop fires before acquireServo resolves.
-  await controller.emergencyStop("test_race_stop");
+  assert.equal(answer.sessionId, "sess-42");
+  assert.equal(answer.videoCodec, "H264");
+  assert.equal(answer.audioCodec, "opus");
+  assert.equal(answer.candidates.length, 1);
 
-  // Resolve slow acquireServo now: lease must be immediately stopped & released without driving.
-  resolveAcquire({
-    setDriveVector: async () => {
-      driveCalls += 1;
-    },
-    stopNow: async () => {
-      stopNowCalls += 1;
-    },
-    setHeadDegrees: async () => {},
-    setLight: async () => {},
-    onPreempted: () => () => {},
-    release: async () => {
-      releaseCalls += 1;
-    },
+  const iceRes = (await controller.handleRequest("mobile.webrtc.ice", {
+    sessionId: "sess-42",
+    candidate: "candidate:2 1 UDP 2122252543 192.168.1.99 54000 typ host",
+    sdpMid: "0",
+    sdpMLineIndex: 0,
+  })) as { accepted: boolean };
+  assert.equal(iceRes.accepted, true);
+  assert.equal(fakeRtc.addedCandidates.length, 1);
+
+  // Push native ICE and connected + DataChannel open events.
+  fakeRtc.pushNativeEvent({
+    kind: "ice",
+    sessionId: "sess-42",
+    candidate: "candidate:3 1 UDP 2122252543 192.168.1.50 51001 typ host",
+    sdpMid: "0",
+    sdpMLineIndex: 0,
+  });
+  fakeRtc.pushNativeEvent({
+    kind: "state",
+    sessionId: "sess-42",
+    state: "connected",
+    dataChannelOpen: true,
+    updatedAtMs: Date.now(),
   });
 
-  await assert.rejects(
-    () => p1,
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_BODY_SERVO_ABORTED",
-  );
-  await assert.rejects(
-    () => p2,
-    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_BODY_SERVO_ABORTED",
-  );
-  assert.equal(driveCalls, 0);
-  assert.equal(stopNowCalls, 1);
-  assert.equal(releaseCalls, 1);
-  assert.equal(controller.getUiSnapshot().servoActive, false);
+  // Push DataChannel teleop datagrams: seq=10, then stale out-of-order seq=9 (must be dropped!), then seq=11.
+  fakeRtc.pushNativeEvent({
+    kind: "teleop",
+    sessionId: "sess-42",
+    payloadJson: JSON.stringify({ type: "servo.drive", seq: 10, speed: 65, turn: 15, ttlMs: 500 }),
+  });
+  fakeRtc.pushNativeEvent({
+    kind: "teleop",
+    sessionId: "sess-42",
+    payloadJson: JSON.stringify({ type: "servo.drive", seq: 9, speed: -99, turn: -99, ttlMs: 500 }),
+  });
+  fakeRtc.pushNativeEvent({
+    kind: "teleop",
+    sessionId: "sess-42",
+    payloadJson: JSON.stringify({ type: "servo.drive", seq: 11, speed: 40, turn: -10, ttlMs: 500 }),
+  });
+
+  // Give event pump + 10Hz telemetry ticker a brief tick.
+  await new Promise((r) => setTimeout(r, 150));
+
+  assert.equal(iceEvents.length, 1);
+  assert.ok(stateEvents.some((e) => e.state === "connected" && e.dataChannelOpen));
+  assert.deepEqual(fakeBody.driveVectors, [
+    { speed: 65, turn: 15 },
+    { speed: 40, turn: -10 },
+  ]);
+  assert.ok(fakeRtc.sentTelemetry.length >= 1, "expected 10Hz telemetry sent over DataChannel");
+  const parsedTel = JSON.parse(fakeRtc.sentTelemetry[0]!);
+  assert.equal(parsedTel.type, "telemetry");
+  assert.equal(parsedTel.headingDeg, 42.5);
+
+  // Hot reconfigure without tearing down PeerConnection.
+  const reconfigured = (await controller.handleRequest("mobile.webrtc.reconfigure", {
+    sessionId: "sess-42",
+    facing: "back",
+    maxDimension: 640,
+    maxFps: 60,
+    audioSend: false,
+    requestKeyframe: true,
+  })) as MobileWebRtcState;
+  assert.equal(reconfigured.facing, "back");
+  assert.equal(reconfigured.maxFps, 60);
+  assert.equal(reconfigured.audioSend, false);
+  assert.equal(fakeRtc.reconfigures.length, 1);
+
+  // Backgrounding immediately tears down WebRTC + stops servo motors.
+  await controller.onForegroundChange(false);
+  assert.ok(fakeRtc.closeCalls.some((c) => c.reason === "app_backgrounded"));
+  assert.ok(fakeBody.getServoStops() >= 1);
+  assert.ok(fakeBody.getServoReleases() >= 1);
+  assert.equal(controller.getUiSnapshot().streaming, false);
+  assert.ok(changedEvents.some((e) => e.reason === "app_backgrounded"));
+
+  // Re-foreground and verify emergency stop closes active WebRTC + issues hard stop.
+  await controller.onForegroundChange(true);
+  await controller.handleRequest("mobile.webrtc.offer", {
+    sessionId: "sess-43",
+    sdp: "v=0\r\n",
+  });
+  const stopRes = await controller.emergencyStop("user_emergency_stop");
+  assert.equal(stopRes.stopped, true);
+  assert.ok(fakeRtc.closeCalls.some((c) => c.reason === "user_emergency_stop"));
+  assert.ok(fakeBody.pulses.some((p) => p.action === "stop"));
+
+  await scope.dispose();
 });

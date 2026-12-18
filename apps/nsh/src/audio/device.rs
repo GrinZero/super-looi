@@ -24,6 +24,8 @@ impl VoiceAudio {
     }
 
     fn clear_streams(&mut self) {
+        self.webrtc_started_audio = false;
+        self.webrtc_tap.set_playback_flusher(None);
         self.system_tts.stop();
         if let Some(mut worker) = self.kws_worker.take() {
             worker.stop(&self.shared);
@@ -37,6 +39,7 @@ impl VoiceAudio {
         if let Ok(mut buffers) = self.shared.lock() {
             let mut next = AudioBuffers::default();
             next.wake_doa_enabled = self.wake_doa_enabled;
+            next.bind_webrtc_tap(&self.webrtc_tap);
             *buffers = next;
         }
     }
@@ -62,6 +65,7 @@ impl VoiceAudio {
         // they can never decrement a subsequent session's playback counters.
         let mut init_buffers = AudioBuffers::default();
         init_buffers.wake_doa_enabled = self.wake_doa_enabled;
+        init_buffers.bind_webrtc_tap(&self.webrtc_tap);
         self.shared = Arc::new(Mutex::new(init_buffers));
         if let Ok(mut active) = self.active_shared.lock() {
             *active = self.shared.clone();
@@ -73,6 +77,8 @@ impl VoiceAudio {
         let started = platform::Audio::start(self.shared.clone(), self.aec_mode, capture);
         match started {
             Ok(native) => {
+                self.webrtc_tap
+                    .set_playback_flusher(native.playback_flusher());
                 self.native = Some(native);
                 self.capture = capture;
                 self.device_wake_doa_enabled = self.wake_doa_enabled;
@@ -141,6 +147,7 @@ impl VoiceAudio {
         self.native.take();
         let mut init_buffers = AudioBuffers::default();
         init_buffers.wake_doa_enabled = self.wake_doa_enabled;
+        init_buffers.bind_webrtc_tap(&self.webrtc_tap);
         init_buffers.switch_mode(CaptureMode::KwsStandby);
         self.shared = Arc::new(Mutex::new(init_buffers));
         if let Ok(mut active) = self.active_shared.lock() {
@@ -157,6 +164,8 @@ impl VoiceAudio {
         let started = platform::Audio::start(self.shared.clone(), self.aec_mode, true);
         match started {
             Ok(native) => {
+                self.webrtc_tap
+                    .set_playback_flusher(native.playback_flusher());
                 self.native = Some(native);
                 self.capture = true;
                 self.device_wake_doa_enabled = self.wake_doa_enabled;

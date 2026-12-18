@@ -4,7 +4,7 @@ import { createWorkbenchController, type SurfaceMode, type WorkbenchController, 
 import { createWorkbenchShell, type MountedShell } from "./shell.ts";
 import { createSidebarShell } from "./sidebar-shell.ts";
 import { formatCountdown } from "./view-model.ts";
-import { releaseEmbodiedStreamImg, renderEmbodiedView } from "./views-embodied.ts";
+import { releaseEmbodiedVideo, renderEmbodiedView } from "./views-embodied.ts";
 import { renderMemoryView } from "./views-memory.ts";
 import { renderOverviewView } from "./views-overview.ts";
 import { renderSchedulesView } from "./views-schedules.ts";
@@ -27,7 +27,7 @@ function applyEditorTypography(state: WorkbenchState): void {
 
 function renderActiveStage(state: WorkbenchState, ctrl: WorkbenchController): HTMLElement {
   if (state.activeTab !== "embodied") {
-    releaseEmbodiedStreamImg();
+    releaseEmbodiedVideo();
   }
   switch (state.activeTab) {
     case "embodied":
@@ -81,10 +81,18 @@ function computeStageKey(state: WorkbenchState): unknown[] {
         state.embodiedServerInfo,
         state.embodiedSnapshotDataUrl,
         state.embodiedSnapshotMeta,
-        state.embodiedStreamNonce,
         state.embodiedFacing,
         state.embodiedDimension,
         state.embodiedFps,
+        state.embodiedWebRtcState,
+        state.embodiedWebRtcReason,
+        state.embodiedWebRtcStats,
+        state.embodiedWebRtcDataChannelOpen,
+        state.embodiedWebRtcTelemetry,
+        state.embodiedSpeakerMuted,
+        state.embodiedTalkbackMode,
+        state.embodiedTalkbackActive,
+        state.embodiedAudioError,
         state.embodiedControlMode,
         state.embodiedDriveSpeed,
         state.embodiedTurnSpeed,
@@ -265,38 +273,47 @@ function bindKeyboardShortcuts(ctrl: WorkbenchController): () => void {
 
     if (inInput || state.pairingModalOpen || state.scheduleFormDraft) return;
 
-    if (state.activeTab === "embodied" && state.embodiedKeyboardEnabled && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+    if (state.activeTab === "embodied" && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
       const lower = ev.key.toLowerCase();
-      if (ev.code === "Space" || ev.key === " ") {
+      if (lower === "v" && state.embodiedWebRtcState === "connected") {
         ev.preventDefault();
-        pressedDriveKeys.clear();
-        void ctrl.stopBody();
-        return;
-      }
-      if (isDriveKey(lower)) {
-        ev.preventDefault();
-        if (!pressedDriveKeys.has(lower)) {
-          pressedDriveKeys.add(lower);
-          computeDriveFromKeys();
+        if (!ev.repeat) {
+          void ctrl.startPushToTalk();
         }
         return;
       }
-      if (!ev.repeat && state.embodiedStatus?.modeActive) {
-        const curHead = Math.round(state.embodiedStatus.body.headDegrees ?? 45);
-        if (lower === "q") {
+      if (state.embodiedKeyboardEnabled) {
+        if (ev.code === "Space" || ev.key === " ") {
           ev.preventDefault();
-          void ctrl.sendBodyPulse({ action: "head_set", headDegrees: Math.min(90, curHead + 5) });
+          pressedDriveKeys.clear();
+          void ctrl.stopBody();
           return;
         }
-        if (lower === "e") {
+        if (isDriveKey(lower)) {
           ev.preventDefault();
-          void ctrl.sendBodyPulse({ action: "head_set", headDegrees: Math.max(0, curHead - 5) });
+          if (!pressedDriveKeys.has(lower)) {
+            pressedDriveKeys.add(lower);
+            computeDriveFromKeys();
+          }
           return;
         }
-        if (lower === "l") {
-          ev.preventDefault();
-          void ctrl.sendBodyPulse({ action: state.embodiedStatus.body.lightOn ? "light_off" : "light_on" });
-          return;
+        if (!ev.repeat && state.embodiedStatus?.modeActive) {
+          const curHead = Math.round(state.embodiedStatus.body.headDegrees ?? 45);
+          if (lower === "q") {
+            ev.preventDefault();
+            void ctrl.sendBodyPulse({ action: "head_set", headDegrees: Math.min(90, curHead + 5) });
+            return;
+          }
+          if (lower === "e") {
+            ev.preventDefault();
+            void ctrl.sendBodyPulse({ action: "head_set", headDegrees: Math.max(0, curHead - 5) });
+            return;
+          }
+          if (lower === "l") {
+            ev.preventDefault();
+            void ctrl.sendBodyPulse({ action: state.embodiedStatus.body.lightOn ? "light_off" : "light_on" });
+            return;
+          }
         }
       }
     }
@@ -325,12 +342,16 @@ function bindKeyboardShortcuts(ctrl: WorkbenchController): () => void {
 
   const keyupHandler = (ev: KeyboardEvent) => {
     const lower = ev.key.toLowerCase();
+    if (lower === "v") {
+      void ctrl.stopPushToTalk();
+    }
     if (pressedDriveKeys.delete(lower)) {
       computeDriveFromKeys();
     }
   };
 
   const blurHandler = () => {
+    void ctrl.stopPushToTalk();
     if (pressedDriveKeys.size > 0) {
       pressedDriveKeys.clear();
       void ctrl.stopHoldDrive();
@@ -417,7 +438,7 @@ function boot(): void {
 
   window.addEventListener("pagehide", () => {
     window.clearInterval(countdownTimer);
-    releaseEmbodiedStreamImg();
+    releaseEmbodiedVideo();
     unbindKeys();
     unsubscribe();
     shell.dispose();

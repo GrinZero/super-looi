@@ -1,6 +1,8 @@
 import type {
   EmbodiedCameraDimension,
   EmbodiedCameraFacing,
+  EmbodiedTeleopTelemetryMessage,
+  EmbodiedWebRtcConnectionState,
   MobileEmbodiedStatus,
   MobileMemoryEntry,
   MobileMemoryReadResult,
@@ -21,6 +23,7 @@ import type {
   ScheduleViewMode,
 } from "./schedule-helpers.ts";
 import type { AuditFilterId, TaskFilterId } from "./view-model.ts";
+import type { WebRtcClientStats } from "./webrtc-client.ts";
 
 export type SurfaceMode = "workbench" | "sidebar";
 export type WorkbenchTabId = "overview" | "embodied" | "tasks" | "schedules" | "memory" | "workspace";
@@ -57,10 +60,18 @@ export interface WorkbenchState {
   readonly embodiedServerInfo: WorkbenchServerInfo | null;
   readonly embodiedSnapshotDataUrl: string | null;
   readonly embodiedSnapshotMeta: { readonly width: number; readonly height: number; readonly seq: number; readonly hfovDeg?: number } | null;
-  readonly embodiedStreamNonce: number;
   readonly embodiedFacing: EmbodiedCameraFacing;
   readonly embodiedDimension: EmbodiedCameraDimension;
   readonly embodiedFps: number;
+  readonly embodiedWebRtcState: EmbodiedWebRtcConnectionState;
+  readonly embodiedWebRtcReason: string | null;
+  readonly embodiedWebRtcStats: WebRtcClientStats | null;
+  readonly embodiedWebRtcDataChannelOpen: boolean;
+  readonly embodiedWebRtcTelemetry: EmbodiedTeleopTelemetryMessage | null;
+  readonly embodiedSpeakerMuted: boolean;
+  readonly embodiedTalkbackMode: "off" | "ptt" | "toggle";
+  readonly embodiedTalkbackActive: boolean;
+  readonly embodiedAudioError: string | null;
   readonly embodiedControlMode: "hold" | "step";
   readonly embodiedDriveSpeed: number;
   readonly embodiedTurnSpeed: number;
@@ -151,10 +162,18 @@ export function createInitialWorkbenchState(options?: {
     embodiedServerInfo: null,
     embodiedSnapshotDataUrl: null,
     embodiedSnapshotMeta: null,
-    embodiedStreamNonce: 0,
     embodiedFacing: "front",
-    embodiedDimension: 640,
-    embodiedFps: 5,
+    embodiedDimension: 1280,
+    embodiedFps: 30,
+    embodiedWebRtcState: "idle",
+    embodiedWebRtcReason: null,
+    embodiedWebRtcStats: null,
+    embodiedWebRtcDataChannelOpen: false,
+    embodiedWebRtcTelemetry: null,
+    embodiedSpeakerMuted: false,
+    embodiedTalkbackMode: "off",
+    embodiedTalkbackActive: false,
+    embodiedAudioError: null,
     embodiedControlMode: "hold",
     embodiedDriveSpeed: 42,
     embodiedTurnSpeed: 42,

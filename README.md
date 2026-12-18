@@ -137,7 +137,7 @@ Once the relevant services or devices are connected, try these requests in text 
 | Run code | “Use Python to count missing values in each column of this CSV and write a report.” |
 | Control lights | “Find the desk lamp in the study, turn it on, and set the brightness to half.” |
 | Move the dock | “Tilt your head up a little, then set the light to half brightness.” |
-| Embodied sharing (Orca / CLI) | Enable **Remote Embodied Mode** in **Orca Desktop Bridge** on the phone to share live MJPEG camera streams, JPEG snapshots, and LOOI base controls with Orca Workbench or local Agents (e.g. Codex) via [`super-looi-bridge`](integrations/orca-plugin/SKILL.md). |
+| Embodied sharing (Orca / CLI) | Enable **Remote Embodied Mode** in **Orca Desktop Bridge** on the phone to stream native LAN WebRTC H.264 video (up to 60fps), bidirectional Opus audio, and DataChannel base teleop to Orca Workbench, plus on-demand JPEG snapshots and base control for local Agents (e.g. Codex) via [`super-looi-bridge`](integrations/orca-plugin/SKILL.md). |
 | Delegate by voice | “Help me organize the files in my workspace.” Later, ask “Has that task finished?” |
 
 ### Model connections

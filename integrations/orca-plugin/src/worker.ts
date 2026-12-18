@@ -4,12 +4,14 @@ import type { PluginRequestInput, PluginRequestOutput, PluginRequests } from "or
 import type { OrcaWorkerApi } from "orca/worker";
 import { removeBridgeDiscoveryFile, writeBridgeDiscoveryFile } from "./bridge-discovery.js";
 import { BridgeSessionManager } from "./bridge-session.js";
-import { EmbodiedStreamHub } from "./embodied-stream.js";
 import {
   BridgeProtocolError,
   extractBridgeError,
+  type EmbodiedWebRtcConnectionState,
   type MacHostSnapshot,
   type MobileEmbodiedChangedEvent,
+  type MobileWebRtcIceEvent,
+  type MobileWebRtcStateEvent,
 } from "./generated/protocol.js";
 import { MacControlExecutor, defaultCliRunner, type OrcaCliRunner } from "./mac-executor.js";
 import type { WorkbenchOpenResult, WorkbenchPanelTab } from "./panel-contract.js";
@@ -24,7 +26,6 @@ export interface WorkerTestHooks {
 
 let activeManager: BridgeSessionManager | undefined;
 let activeWorkbenchServer: WorkbenchWebServer | undefined;
-let activeCameraStream: EmbodiedStreamHub | undefined;
 let testHooks: WorkerTestHooks = {};
 
 export function __setWorkerTestHooks(hooks: WorkerTestHooks): void {
@@ -194,10 +195,15 @@ async function buildMacHostSnapshot(orca: OrcaWorkerApi): Promise<MacHostSnapsho
   };
 }
 
+function normalizeWebRtcState(raw: unknown): EmbodiedWebRtcConnectionState {
+  if (raw === "connecting" || raw === "connected" || raw === "failed" || raw === "closed") {
+    return raw;
+  }
+  return "idle";
+}
+
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let manager!: BridgeSessionManager;
-  const cameraStream = new EmbodiedStreamHub();
-  activeCameraStream = cameraStream;
 
   const macExecutor = new MacControlExecutor(orca, testHooks.cliRunner, () => {
     manager?.emitSnapshot();
@@ -208,9 +214,6 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca,
     macExecutor,
     (snapshot) => {
-      if (snapshot.status !== "connected") {
-        cameraStream.closeAllClients();
-      }
       try {
         orca.panels.post("bridge.state.changed", snapshot);
       } catch {
@@ -219,20 +222,48 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       activeWorkbenchServer?.broadcast("bridge.state.changed", snapshot);
     },
     (event, payload) => {
-      if (event === "mobile.camera.frame") {
-        cameraStream.ingestFrame(payload);
+      if (event === "mobile.webrtc.ice") {
+        if (typeof payload.sessionId !== "string" || typeof payload.candidate !== "string") return;
+        const eventPayload: MobileWebRtcIceEvent = {
+          sessionId: payload.sessionId,
+          candidate: payload.candidate,
+          ...(typeof payload.sdpMid === "string" || payload.sdpMid === null ? { sdpMid: payload.sdpMid } : {}),
+          ...(typeof payload.sdpMLineIndex === "number" || payload.sdpMLineIndex === null
+            ? { sdpMLineIndex: payload.sdpMLineIndex }
+            : {}),
+        };
+        try {
+          orca.panels.post("mobile.webrtc.ice", eventPayload);
+        } catch {
+          // Ignore if no panel is open.
+        }
+        activeWorkbenchServer?.broadcast("mobile.webrtc.ice", eventPayload);
+      } else if (event === "mobile.webrtc.state") {
+        const eventPayload: MobileWebRtcStateEvent = {
+          sessionId: typeof payload.sessionId === "string" ? payload.sessionId : null,
+          state: normalizeWebRtcState(payload.state),
+          dataChannelOpen: Boolean(payload.dataChannelOpen),
+          ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
+          updatedAtMs: typeof payload.updatedAtMs === "number" ? payload.updatedAtMs : Date.now(),
+        };
+        try {
+          orca.panels.post("mobile.webrtc.state", eventPayload);
+        } catch {
+          // Ignore if no panel is open.
+        }
+        activeWorkbenchServer?.broadcast("mobile.webrtc.state", eventPayload);
       } else if (event === "mobile.embodied.changed") {
         const eventPayload: MobileEmbodiedChangedEvent = {
           modeActive: Boolean(payload.modeActive),
           streaming: Boolean(payload.streaming),
+          webrtcState: normalizeWebRtcState(payload.webrtcState),
           facing: payload.facing === "back" ? "back" : "front",
+          audioReceive: Boolean(payload.audioReceive),
+          audioSend: Boolean(payload.audioSend),
           servoActive: Boolean(payload.servoActive),
           ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
           updatedAtMs: typeof payload.updatedAtMs === "number" ? payload.updatedAtMs : Date.now(),
         };
-        if (!eventPayload.modeActive) {
-          cameraStream.closeAllClients();
-        }
         try {
           orca.panels.post("mobile.embodied.changed", eventPayload);
         } catch {
@@ -297,8 +328,6 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   registerRpc("workbench.info", () => ({
     url: workbenchServer.baseUrl,
     authUrl: workbenchServer.authUrl,
-    cameraStreamUrl: `${workbenchServer.baseUrl}/api/camera/stream?token=${encodeURIComponent(workbenchServer.cameraToken)}`,
-    cameraLatestUrl: `${workbenchServer.baseUrl}/api/camera/latest.jpg?token=${encodeURIComponent(workbenchServer.cameraToken)}`,
     cliEntryPath,
   }));
   registerRpc("bridge.state", async () => manager.snapshot());
@@ -327,12 +356,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   };
 
-  registerMobileManagementRpcs(registerRpc, callMobile, cameraStream);
+  registerMobileManagementRpcs(registerRpc, callMobile);
 
   workbenchServer = await startWorkbenchWebServer({
     workbenchDir: path.resolve(currentDir, "workbench"),
     iconPath: path.resolve(currentDir, "../assets/icon.png"),
-    cameraStream,
     handleRpc: async (name, input, context) => {
       const fn = rpcHandlers.get(name);
       if (!fn) {
@@ -351,9 +379,6 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     pid: process.pid,
     baseUrl: workbenchServer.baseUrl,
     rpcUrl: `${workbenchServer.baseUrl}/api/rpc`,
-    cameraStreamUrl: `${workbenchServer.baseUrl}/api/camera/stream`,
-    cameraLatestUrl: `${workbenchServer.baseUrl}/api/camera/latest.jpg`,
-    cameraToken: workbenchServer.cameraToken,
     token: workbenchServer.authToken,
     startedAt: Date.now(),
   }).catch(() => {});
@@ -405,10 +430,6 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 }
 
 export async function deactivate(): Promise<void> {
-  if (activeCameraStream) {
-    activeCameraStream.closeAllClients();
-    activeCameraStream = undefined;
-  }
   if (activeWorkbenchServer) {
     const server = activeWorkbenchServer;
     activeWorkbenchServer = undefined;

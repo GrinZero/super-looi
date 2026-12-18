@@ -18,6 +18,10 @@ import {
   type VisionBrokerAttachOptions,
 } from "../device-camera.js";
 import {
+  EmbodiedWebRtcBroker,
+  type NativeEmbodiedWebRtcPort,
+} from "../embodied-webrtc.js";
+import {
   MotionBroker,
   type MotionBrokerAttachOptions,
   type NativeDeviceMotionPort,
@@ -53,6 +57,7 @@ import type {
 import {
   FaceDriverHub,
   createBodyCapability,
+  createEmbodiedWebRtcCapability,
   createMotionCapability,
   createVisionCapability,
 } from "./embodied-drivers.js";
@@ -74,6 +79,7 @@ export class PluginController {
   private packageQueue: Promise<unknown> = Promise.resolve();
   private readonly faceHub = new FaceDriverHub();
   private readonly visionBroker = new VisionBroker();
+  private readonly embodiedWebRtcBroker = new EmbodiedWebRtcBroker();
   private readonly motionBroker = new MotionBroker();
   private readonly calendarBroker = new SystemCalendarBroker();
   private readonly lanRoomBroker = new LanRoomBroker();
@@ -127,6 +133,8 @@ export class PluginController {
           createBodyCapability(manifest, scope, options.body),
         createVisionCapability: (manifest, scope) =>
           createVisionCapability(manifest, scope, this.visionBroker),
+        createWebRtcCapability: (manifest, scope) =>
+          createEmbodiedWebRtcCapability(manifest, scope, this.embodiedWebRtcBroker),
         createMotionCapability: (manifest, scope) =>
           createMotionCapability(manifest, scope, this.motionBroker),
         createSystemCalendarCapability: (manifest, scope) =>
@@ -382,6 +390,15 @@ export class PluginController {
 
   setDeviceCameraForegroundActive(active: boolean) {
     this.visionBroker.setForegroundActive(active);
+    this.embodiedWebRtcBroker.setForegroundActive(active);
+  }
+
+  attachNativeEmbodiedWebRtc(port: NativeEmbodiedWebRtcPort | null) {
+    this.embodiedWebRtcBroker.attachNativePort(port);
+  }
+
+  setEmbodiedWebRtcForegroundActive(active: boolean) {
+    this.embodiedWebRtcBroker.setForegroundActive(active);
   }
 
   attachNativeDeviceMotion(
@@ -508,6 +525,7 @@ export class PluginController {
   deactivateBrokers(): void {
     this.faceHub.attachController(undefined);
     this.visionBroker.setForegroundActive(false);
+    this.embodiedWebRtcBroker.setForegroundActive(false);
     this.motionBroker.setForegroundActive(false);
     this.lanRoomBroker.setForegroundActive(false);
   }
@@ -520,6 +538,7 @@ export class PluginController {
       this.lanRoomBroker.close();
       this.calendarBroker.close();
       this.visionBroker.close();
+      this.embodiedWebRtcBroker.dispose();
       this.motionBroker.close();
     }
   }

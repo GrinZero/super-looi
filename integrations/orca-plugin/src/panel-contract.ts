@@ -1,8 +1,6 @@
 import type {
   BridgeError,
   DisconnectReason,
-  EmbodiedCameraDimension,
-  EmbodiedCameraFacing,
   MacAuditEntry,
   MobileBodyPulseParams,
   MobileBodyPulseResult,
@@ -11,8 +9,6 @@ import type {
   MobileBodyStopResult,
   MobileCameraCaptureParams,
   MobileCameraFrameResult,
-  MobileCameraStreamStartParams,
-  MobileCameraStreamState,
   MobileCancelTaskResult,
   MobileEmbodiedChangedEvent,
   MobileEmbodiedStatus,
@@ -35,6 +31,15 @@ import type {
   MobileTaskDetail,
   MobileTasksPage,
   MobileTaskTraceExport,
+  MobileWebRtcAnswerResult,
+  MobileWebRtcCloseParams,
+  MobileWebRtcIceEvent,
+  MobileWebRtcIceParams,
+  MobileWebRtcIceResult,
+  MobileWebRtcOfferParams,
+  MobileWebRtcReconfigureParams,
+  MobileWebRtcState,
+  MobileWebRtcStateEvent,
   MobileWorkspaceChunkResult,
   MobileWorkspaceListResult,
   MobileWorkspaceReadResult,
@@ -103,8 +108,6 @@ export interface WorkbenchOpenResult {
 export interface WorkbenchServerInfo {
   readonly url: string;
   readonly authUrl: string;
-  readonly cameraStreamUrl?: string;
-  readonly cameraLatestUrl?: string;
   readonly cliEntryPath?: string;
 }
 
@@ -214,23 +217,21 @@ declare module "orca" {
       input: MobileCameraCaptureParams | undefined;
       output: MobileCameraFrameResult;
     };
-    "mobile.camera.latest": {
-      input:
-        | {
-            facing?: EmbodiedCameraFacing;
-            maxDimension?: EmbodiedCameraDimension;
-            maxAgeMs?: number;
-            fresh?: boolean;
-          }
-        | undefined;
-      output: MobileCameraFrameResult & { readonly fromCache: boolean };
+    "mobile.webrtc.offer": {
+      input: MobileWebRtcOfferParams;
+      output: MobileWebRtcAnswerResult;
     };
-    "mobile.camera.stream.start": {
-      input: MobileCameraStreamStartParams | undefined;
-      output: MobileCameraStreamState;
+    "mobile.webrtc.ice": {
+      input: MobileWebRtcIceParams;
+      output: MobileWebRtcIceResult;
     };
-    "mobile.camera.stream.stop": {
-      output: MobileCameraStreamState;
+    "mobile.webrtc.reconfigure": {
+      input: MobileWebRtcReconfigureParams;
+      output: MobileWebRtcState;
+    };
+    "mobile.webrtc.close": {
+      input: MobileWebRtcCloseParams | undefined;
+      output: MobileWebRtcState;
     };
     "mobile.body.pulse": {
       input: MobileBodyPulseParams;
@@ -254,6 +255,8 @@ declare module "orca" {
     "mobile.tasks.changed": { updatedAt: number; historyChanged?: boolean };
     "mobile.schedules.changed": { kind?: string; ruleId?: string; runId?: string; updatedAt: number };
     "mobile.embodied.changed": MobileEmbodiedChangedEvent;
+    "mobile.webrtc.ice": MobileWebRtcIceEvent;
+    "mobile.webrtc.state": MobileWebRtcStateEvent;
     "workbench.navigate": { tab: WorkbenchPanelTab };
   }
 }

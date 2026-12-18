@@ -126,7 +126,7 @@ pnpm ios --device "<IPHONE_UDID>"
 | 运行代码 | 「用 Python 统计这份 CSV 每列的缺失值，把结果写成报告。」 |
 | 控制灯光 | 「找到书房台灯，打开并把亮度调到一半。」 |
 | 控制底座 | 「把头抬高一点，再把补光灯调到一半。」 |
-| 具身共享（Orca / 本地 CLI） | 在手机「Orca 桌面联动」开启远程具身托管模式后，桌面端 Orca 工作台或 Codex 等本地 Agent 可通过 [`super-looi-bridge`](integrations/orca-plugin/SKILL.md) CLI 读取前置/后置摄像头快照与 MJPEG 实时流并控制 LOOI 底座。 |
+| 具身共享（Orca / 本地 CLI） | 在手机「Orca 桌面联动」开启远程具身托管模式后，桌面端 Orca 工作台可通过局域网 WebRTC 直连高帧率 H.264 视频、双向 Opus 音频与 DataChannel 遥控，Codex 等本地 Agent 也可通过 [`super-looi-bridge`](integrations/orca-plugin/SKILL.md) CLI 按需抓拍并控制 LOOI 底座。 |
 | 语音委派任务 | 「帮我整理工作区里的文件。」之后继续问「刚才的任务做完了吗？」 |
 
 ### 模型接入

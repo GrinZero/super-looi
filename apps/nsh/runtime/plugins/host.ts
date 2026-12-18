@@ -26,6 +26,7 @@ import type {
   PluginSystemCalendarCapability,
   PluginTaskContext,
   PluginVisionCapability,
+  PluginEmbodiedWebRtcCapability,
   PluginMotionCapability,
   PluginWebSocketConnection,
   ResumableStageView,
@@ -56,6 +57,7 @@ export interface PluginHostHardwareDrivers {
   createFaceCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginFaceCapability | undefined;
   createBodyCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginBodyCapability | undefined;
   createVisionCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginVisionCapability | undefined;
+  createWebRtcCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginEmbodiedWebRtcCapability | undefined;
   createMotionCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginMotionCapability | undefined;
   createSystemCalendarCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginSystemCalendarCapability | undefined;
   createLanCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginLanRoomCapability | undefined;
@@ -664,6 +666,7 @@ export class PluginHost {
       face: this.drivers.createFaceCapability?.(manifest, scope),
       body: this.drivers.createBodyCapability?.(manifest, scope),
       vision: this.drivers.createVisionCapability?.(manifest, scope),
+      webrtc: this.drivers.createWebRtcCapability?.(manifest, scope),
       motion: this.drivers.createMotionCapability?.(manifest, scope),
       calendar: this.drivers.createSystemCalendarCapability?.(manifest, scope),
       lan: this.drivers.createLanCapability?.(manifest, scope),

@@ -362,6 +362,29 @@ export interface PluginVisionCapability {
   cameraHfovDeg?(facing: "front" | "back"): number | null;
 }
 
+export interface PluginEmbodiedWebRtcCapability {
+  isAvailable(): boolean;
+  status(): import("@super-looi/orca-bridge-protocol").MobileWebRtcState;
+  acceptOffer(
+    params: import("@super-looi/orca-bridge-protocol").MobileWebRtcOfferParams,
+  ): Promise<import("@super-looi/orca-bridge-protocol").MobileWebRtcAnswerResult>;
+  addIceCandidate(
+    params: import("@super-looi/orca-bridge-protocol").MobileWebRtcIceParams,
+  ): Promise<{ readonly accepted: boolean }>;
+  reconfigure(
+    params: import("@super-looi/orca-bridge-protocol").MobileWebRtcReconfigureParams,
+  ): Promise<import("@super-looi/orca-bridge-protocol").MobileWebRtcState>;
+  close(params?: {
+    readonly sessionId?: string;
+    readonly reason?: string;
+  }): Promise<import("@super-looi/orca-bridge-protocol").MobileWebRtcState>;
+  sendTelemetry(sessionId: string, payloadJson: string): boolean;
+  nextEvent(
+    sessionId: string,
+    timeoutMs?: number,
+  ): Promise<import("../embodied-webrtc.js").NativeEmbodiedWebRtcEvent | null>;
+}
+
 export type DeviceMotionSample = NativeDeviceMotionSample;
 
 export interface PluginMotionCapability {
@@ -533,6 +556,7 @@ export interface PluginContext<TState = Record<string, unknown>> {
   readonly face?: PluginFaceCapability;
   readonly body?: PluginBodyCapability;
   readonly vision?: PluginVisionCapability;
+  readonly webrtc?: PluginEmbodiedWebRtcCapability;
   readonly motion?: PluginMotionCapability;
   readonly calendar?: PluginSystemCalendarCapability;
   readonly lan?: PluginLanRoomCapability;

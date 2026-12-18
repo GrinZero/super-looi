@@ -6,8 +6,15 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
 
 use crate::{
-    audio::VoiceAudio, camera::XiaomiCameraHost, credentials::CredentialVault,
-    device_camera::DeviceCameraHost, device_motion::DeviceMotionHost,
+    audio::VoiceAudio,
+    camera::XiaomiCameraHost,
+    credentials::CredentialVault,
+    device_camera::DeviceCameraHost,
+    device_motion::DeviceMotionHost,
+    webrtc::{
+        EmbodiedWebRtcHost, MobileWebRtcCloseParams, MobileWebRtcIceParams,
+        MobileWebRtcOfferParams, MobileWebRtcReconfigureParams,
+    },
 };
 
 use super::services_sys::str_arg;
@@ -17,6 +24,7 @@ pub(crate) struct MediaServices {
     pub(crate) xiaomi_camera: Arc<XiaomiCameraHost>,
     pub(crate) device_camera: Arc<DeviceCameraHost>,
     pub(crate) device_motion: Arc<DeviceMotionHost>,
+    pub(crate) embodied_webrtc: Arc<EmbodiedWebRtcHost>,
 }
 
 impl MediaServices {
@@ -26,15 +34,19 @@ impl MediaServices {
         let xiaomi_camera = Arc::new(XiaomiCameraHost::from_vault(cam_vault));
         let device_camera = Arc::new(DeviceCameraHost::from_data_dir(Some(data_dir)));
         let device_motion = Arc::new(DeviceMotionHost::new());
+        let audio_tap = audio.borrow().webrtc_tap();
+        let embodied_webrtc = EmbodiedWebRtcHost::new(device_camera.clone(), audio_tap);
         Ok(Self {
             audio,
             xiaomi_camera,
             device_camera,
             device_motion,
+            embodied_webrtc,
         })
     }
 
     pub(crate) fn close(&self) {
+        self.embodied_webrtc.close_nonblocking("runtime_close");
         self.audio.borrow_mut().stop();
         self.xiaomi_camera.stop_all();
         self.device_camera.stop_all();
@@ -52,6 +64,7 @@ impl MediaServices {
             "xiaomi_camera" => self.call_xiaomi_camera_sync(method, args),
             "device_camera" => self.call_device_camera_sync(method, args),
             "device_motion" => self.call_device_motion_sync(method, args),
+            "embodied_webrtc" => self.call_embodied_webrtc_sync(method, args),
             _ => Err(format!("ERR_UNKNOWN_SERVICE: {service}")),
         }
     }
@@ -61,6 +74,7 @@ impl MediaServices {
         xiaomi_camera: Arc<XiaomiCameraHost>,
         device_camera: Arc<DeviceCameraHost>,
         device_motion: Arc<DeviceMotionHost>,
+        embodied_webrtc: Arc<EmbodiedWebRtcHost>,
         service: String,
         method: String,
         args: Value,
@@ -264,6 +278,64 @@ impl MediaServices {
                     serde_json::to_value(sample).map_err(|e| e.to_string())
                 }
                 _ => Err(format!("ERR_UNKNOWN_METHOD: device_motion.{method}")),
+            },
+            "embodied_webrtc" => match method.as_str() {
+                "acceptOffer" => {
+                    let params: MobileWebRtcOfferParams = serde_json::from_value(args)
+                        .map_err(|e| format!("[stage=webrtc.offer code=ERR_INVALID_ARGS] {e}"))?;
+                    let want_audio =
+                        params.audio_receive.unwrap_or(true) || params.audio_send.unwrap_or(true);
+                    if want_audio {
+                        let _ = audio.borrow_mut().ensure_webrtc_audio_started();
+                    }
+                    let answer = embodied_webrtc.accept_offer(params).await?;
+                    serde_json::to_value(answer).map_err(|e| e.to_string())
+                }
+                "addIceCandidate" => {
+                    let params: MobileWebRtcIceParams = serde_json::from_value(args)
+                        .map_err(|e| format!("[stage=webrtc.ice code=ERR_INVALID_ARGS] {e}"))?;
+                    let res = embodied_webrtc.add_ice_candidate(params).await?;
+                    serde_json::to_value(res).map_err(|e| e.to_string())
+                }
+                "reconfigure" => {
+                    let params: MobileWebRtcReconfigureParams = serde_json::from_value(args)
+                        .map_err(|e| {
+                            format!("[stage=webrtc.reconfigure code=ERR_INVALID_ARGS] {e}")
+                        })?;
+                    if params.audio_receive == Some(true) || params.audio_send == Some(true) {
+                        let _ = audio.borrow_mut().ensure_webrtc_audio_started();
+                    }
+                    let state = embodied_webrtc.reconfigure(params).await?;
+                    serde_json::to_value(state).map_err(|e| e.to_string())
+                }
+                "close" => {
+                    let params: MobileWebRtcCloseParams = if args.is_null() {
+                        MobileWebRtcCloseParams {
+                            session_id: None,
+                            reason: None,
+                        }
+                    } else {
+                        serde_json::from_value(args).map_err(|e| {
+                            format!("[stage=webrtc.close code=ERR_INVALID_ARGS] {e}")
+                        })?
+                    };
+                    let state = embodied_webrtc
+                        .close(params.session_id, params.reason)
+                        .await;
+                    if !state.active {
+                        audio.borrow_mut().release_webrtc_audio_if_owned();
+                    }
+                    serde_json::to_value(state).map_err(|e| e.to_string())
+                }
+                "nextEvent" => {
+                    let session_id = args["sessionId"].as_str().map(ToOwned::to_owned);
+                    let timeout_ms = args["timeoutMs"].as_u64().unwrap_or(250);
+                    match embodied_webrtc.next_event(session_id, timeout_ms).await {
+                        Some(ev) => serde_json::to_value(ev).map_err(|e| e.to_string()),
+                        None => Ok(Value::Null),
+                    }
+                }
+                _ => Err(format!("ERR_UNKNOWN_METHOD: embodied_webrtc.{method}")),
             },
             _ => Err(format!("ERR_UNKNOWN_ASYNC_SERVICE: {service}.{method}")),
         }
@@ -526,6 +598,32 @@ impl MediaServices {
                 Ok(Value::Null)
             }
             _ => Err(format!("ERR_UNKNOWN_METHOD: device_motion.{method}")),
+        }
+    }
+
+    fn call_embodied_webrtc_sync(&self, method: &str, args: &Value) -> Result<Value, String> {
+        match method {
+            "status" => {
+                serde_json::to_value(self.embodied_webrtc.status()).map_err(|e| e.to_string())
+            }
+            "sendTelemetry" => {
+                let session_id = args["sessionId"].as_str();
+                let payload_json = if let Some(s) = args["payloadJson"].as_str() {
+                    s.to_owned()
+                } else if !args["payload"].is_null() {
+                    args["payload"].to_string()
+                } else {
+                    return Err(
+                        "[stage=webrtc.telemetry code=ERR_MISSING_PAYLOAD] Expected payloadJson or payload"
+                            .to_owned(),
+                    );
+                };
+                let sent = self
+                    .embodied_webrtc
+                    .send_telemetry(session_id, payload_json);
+                Ok(json!(sent))
+            }
+            _ => Err(format!("ERR_UNKNOWN_METHOD: embodied_webrtc.{method}")),
         }
     }
 }

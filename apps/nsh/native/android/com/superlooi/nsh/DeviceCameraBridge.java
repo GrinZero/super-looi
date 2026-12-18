@@ -27,7 +27,11 @@ import android.hardware.camera2.params.Face;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -39,11 +43,14 @@ import android.view.TextureView;
 import android.view.View;
 import android.widget.FrameLayout;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -129,6 +136,7 @@ public final class DeviceCameraBridge {
     }
 
     private static native void foregroundChanged(boolean active);
+    private static native void nativeOnH264Frame(String sessionId, byte[] annexB, long ptsUs, boolean isKeyframe);
 
     private static final ConcurrentHashMap<String, WeakReference<DeviceCameraBridge>> sessions =
             new ConcurrentHashMap<>();
@@ -178,6 +186,13 @@ public final class DeviceCameraBridge {
 
     private Preview boundPreview;
     private boolean previewDisplayed;
+
+    private final Object h264Lock = new Object();
+    private MediaCodec h264Encoder;
+    private Surface h264Surface;
+    private Thread h264DrainThread;
+    private volatile boolean h264Active;
+    private byte[] h264CodecConfig;
 
     static void foreground(boolean active) {
         foregroundChanged(active);
@@ -286,7 +301,7 @@ public final class DeviceCameraBridge {
         this.id = id;
         this.facing = facing;
         this.maxDimension = Math.max(160, Math.min(1920, maxDimension));
-        this.maxFps = Math.max(1, Math.min(30, maxFps));
+        this.maxFps = Math.max(1, Math.min(60, maxFps));
         this.thread = new HandlerThread("looi-device-camera-" + id);
         this.thread.start();
         this.handler = new Handler(this.thread.getLooper());
@@ -646,7 +661,7 @@ public final class DeviceCameraBridge {
 
     public void reconfigure(int nextMaxDimension, int nextMaxFps) {
         final int clampedDim = Math.max(160, Math.min(1920, nextMaxDimension));
-        final int clampedFps = Math.max(1, Math.min(30, nextMaxFps));
+        final int clampedFps = Math.max(1, Math.min(60, nextMaxFps));
         final boolean fpsChanged = (this.maxFps != clampedFps);
         this.maxDimension = clampedDim;
         this.maxFps = clampedFps;
@@ -662,6 +677,286 @@ public final class DeviceCameraBridge {
                 }
             }
         });
+    }
+
+    private static int align16(int value) {
+        int aligned = (value / 16) * 16;
+        return Math.max(160, aligned);
+    }
+
+    private static boolean hasSpsNalu(byte[] annexB) {
+        if (annexB == null || annexB.length < 5) return false;
+        for (int i = 0; i + 4 < annexB.length; i++) {
+            if (annexB[i] == 0 && annexB[i + 1] == 0) {
+                int naluIdx = -1;
+                if (annexB[i + 2] == 1) {
+                    naluIdx = i + 3;
+                } else if (annexB[i + 2] == 0 && annexB[i + 3] == 1) {
+                    naluIdx = i + 4;
+                }
+                if (naluIdx > 0 && naluIdx < annexB.length) {
+                    int naluType = annexB[naluIdx] & 0x1F;
+                    if (naluType == 7) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void rebuildCaptureSessionOnHandler(Surface extraSurface, CountDownLatch done, String[] errOut) {
+        if (closed || cameraDevice == null || imageReader == null) {
+            if (errOut != null) errOut[0] = "ERR_DEVICE_CAMERA_CLOSED";
+            if (done != null) done.countDown();
+            return;
+        }
+        try {
+            if (captureSession != null) {
+                try { captureSession.stopRepeating(); } catch (CameraAccessException | RuntimeException ignored) {}
+                try { captureSession.close(); } catch (RuntimeException ignored) {}
+                captureSession = null;
+            }
+            List<Surface> targets = new ArrayList<>();
+            targets.add(imageReader.getSurface());
+            if (extraSurface != null) {
+                targets.add(extraSurface);
+            }
+            CaptureRequest.Builder req = cameraDevice.createCaptureRequest(
+                    extraSurface != null ? CameraDevice.TEMPLATE_RECORD : CameraDevice.TEMPLATE_PREVIEW);
+            req.addTarget(imageReader.getSurface());
+            if (extraSurface != null) {
+                req.addTarget(extraSurface);
+            }
+            req.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+            Range<Integer> currentRange = chooseFpsRange(availableFpsRanges, maxFps);
+            if (currentRange != null) {
+                req.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, currentRange);
+            }
+            if (faceDetectMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF) {
+                req.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, faceDetectMode);
+            }
+            previewRequestBuilder = req;
+            cameraDevice.createCaptureSession(targets, new CameraCaptureSession.StateCallback() {
+                @Override public void onConfigured(CameraCaptureSession session) {
+                    if (closed) {
+                        session.close();
+                        if (errOut != null) errOut[0] = "ERR_DEVICE_CAMERA_CLOSED";
+                        if (done != null) done.countDown();
+                        return;
+                    }
+                    captureSession = session;
+                    try {
+                        session.setRepeatingRequest(req.build(), captureCallback, handler);
+                    } catch (CameraAccessException | RuntimeException err) {
+                        if (errOut != null) errOut[0] = "ERR_H264_REPEATING_REQUEST: " + err.getMessage();
+                    } finally {
+                        if (done != null) done.countDown();
+                    }
+                }
+
+                @Override public void onConfigureFailed(CameraCaptureSession session) {
+                    if (errOut != null) errOut[0] = "ERR_H264_SESSION_CONFIGURE_FAILED";
+                    if (done != null) done.countDown();
+                }
+            }, handler);
+        } catch (CameraAccessException | RuntimeException err) {
+            if (errOut != null) errOut[0] = "ERR_H264_SESSION_REBUILD: " + err.getMessage();
+            if (done != null) done.countDown();
+        }
+    }
+
+    public void startH264(int reqMaxDimension, int reqMaxFps, int bitrateKbps) {
+        if (closed) {
+            throw new IllegalStateException("ERR_DEVICE_CAMERA_CLOSED: Camera session is closed");
+        }
+        stopH264();
+
+        int clampedDim = Math.max(160, Math.min(1920, reqMaxDimension));
+        int clampedFps = Math.max(1, Math.min(60, reqMaxFps));
+        int clampedBitrate = Math.max(200_000, Math.min(8_000_000, (bitrateKbps > 0 ? bitrateKbps : 1200) * 1000));
+        this.maxDimension = clampedDim;
+        this.maxFps = clampedFps;
+
+        int srcW = imageReader != null ? imageReader.getWidth() : 1280;
+        int srcH = imageReader != null ? imageReader.getHeight() : 720;
+        if (srcW <= 0 || srcH <= 0) {
+            srcW = 1280;
+            srcH = 720;
+        }
+        int longest = Math.max(srcW, srcH);
+        double scale = longest > clampedDim ? ((double) clampedDim / (double) longest) : 1.0;
+        int encW = align16((int) Math.round(srcW * scale));
+        int encH = align16((int) Math.round(srcH * scale));
+
+        MediaCodec encoder = null;
+        Surface surface = null;
+        try {
+            encoder = MediaCodec.createEncoderByType("video/avc");
+            MediaFormat format = MediaFormat.createVideoFormat("video/avc", encW, encH);
+            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            format.setInteger(MediaFormat.KEY_BIT_RATE, clampedBitrate);
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, clampedFps);
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+            format.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31);
+            if (Build.VERSION.SDK_INT >= 30) {
+                format.setInteger(MediaFormat.KEY_LATENCY, 1);
+            }
+            try {
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            } catch (IllegalArgumentException | MediaCodec.CodecException profileFallback) {
+                MediaFormat fallback = MediaFormat.createVideoFormat("video/avc", encW, encH);
+                fallback.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                fallback.setInteger(MediaFormat.KEY_BIT_RATE, clampedBitrate);
+                fallback.setInteger(MediaFormat.KEY_FRAME_RATE, clampedFps);
+                fallback.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+                encoder.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            }
+            surface = encoder.createInputSurface();
+            encoder.start();
+        } catch (IOException | RuntimeException err) {
+            if (surface != null) {
+                try { surface.release(); } catch (RuntimeException ignored) {}
+            }
+            if (encoder != null) {
+                try { encoder.release(); } catch (RuntimeException ignored) {}
+            }
+            throw new IllegalStateException("ERR_H264_ENCODER_INIT: " + err.getMessage(), err);
+        }
+
+        final MediaCodec startedEncoder = encoder;
+        final Surface startedSurface = surface;
+        synchronized (h264Lock) {
+            h264Encoder = startedEncoder;
+            h264Surface = startedSurface;
+            h264CodecConfig = null;
+            h264Active = true;
+        }
+
+        CountDownLatch latch = new CountDownLatch(1);
+        String[] rebuildError = new String[1];
+        handler.post(() -> rebuildCaptureSessionOnHandler(startedSurface, latch, rebuildError));
+        try {
+            if (!latch.await(5, TimeUnit.SECONDS)) {
+                stopH264();
+                throw new IllegalStateException("ERR_H264_SESSION_TIMEOUT");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            stopH264();
+            throw new IllegalStateException("ERR_H264_SESSION_INTERRUPTED");
+        }
+        if (rebuildError[0] != null) {
+            stopH264();
+            throw new IllegalStateException(rebuildError[0]);
+        }
+
+        Thread drain = new Thread(() -> {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            while (h264Active && !closed) {
+                try {
+                    int idx = startedEncoder.dequeueOutputBuffer(info, 20_000);
+                    if (idx < 0) continue;
+                    try {
+                        ByteBuffer out = startedEncoder.getOutputBuffer(idx);
+                        if (out != null && info.size > 0) {
+                            out.position(info.offset);
+                            out.limit(info.offset + info.size);
+                            byte[] chunk = new byte[info.size];
+                            out.get(chunk);
+                            if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                synchronized (h264Lock) {
+                                    h264CodecConfig = chunk;
+                                }
+                            } else {
+                                boolean isKey = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                                byte[] payload = chunk;
+                                if (isKey) {
+                                    byte[] csd;
+                                    synchronized (h264Lock) {
+                                        csd = h264CodecConfig;
+                                    }
+                                    if (csd != null && csd.length > 0 && !hasSpsNalu(chunk)) {
+                                        payload = new byte[csd.length + chunk.length];
+                                        System.arraycopy(csd, 0, payload, 0, csd.length);
+                                        System.arraycopy(chunk, 0, payload, csd.length, chunk.length);
+                                    }
+                                }
+                                if (h264Active && !closed) {
+                                    nativeOnH264Frame(id, payload, info.presentationTimeUs, isKey);
+                                }
+                            }
+                        }
+                    } finally {
+                        startedEncoder.releaseOutputBuffer(idx, false);
+                    }
+                } catch (IllegalStateException stopped) {
+                    break;
+                } catch (RuntimeException ignored) {
+                    if (!h264Active || closed) break;
+                }
+            }
+        }, "looi-h264-drain-" + id);
+        drain.setDaemon(true);
+        synchronized (h264Lock) {
+            h264DrainThread = drain;
+        }
+        drain.start();
+    }
+
+    public void requestH264Keyframe() {
+        synchronized (h264Lock) {
+            if (!h264Active || h264Encoder == null) return;
+            try {
+                Bundle params = new Bundle();
+                params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+                h264Encoder.setParameters(params);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    public void stopH264() {
+        final MediaCodec encoder;
+        final Surface surface;
+        final Thread drain;
+        synchronized (h264Lock) {
+            if (!h264Active && h264Encoder == null && h264Surface == null) {
+                return;
+            }
+            h264Active = false;
+            encoder = h264Encoder;
+            surface = h264Surface;
+            drain = h264DrainThread;
+            h264Encoder = null;
+            h264Surface = null;
+            h264DrainThread = null;
+            h264CodecConfig = null;
+        }
+        if (!closed && cameraDevice != null && imageReader != null) {
+            CountDownLatch latch = new CountDownLatch(1);
+            handler.post(() -> rebuildCaptureSessionOnHandler(null, latch, null));
+            try {
+                latch.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (encoder != null) {
+            try { encoder.signalEndOfInputStream(); } catch (RuntimeException ignored) {}
+            try { encoder.stop(); } catch (RuntimeException ignored) {}
+        }
+        if (drain != null && drain != Thread.currentThread()) {
+            drain.interrupt();
+            try { drain.join(500); } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (encoder != null) {
+            try { encoder.release(); } catch (RuntimeException ignored) {}
+        }
+        if (surface != null) {
+            try { surface.release(); } catch (RuntimeException ignored) {}
+        }
     }
 
     private void onImageAvailable(ImageReader reader) {
@@ -1050,6 +1345,7 @@ public final class DeviceCameraBridge {
                 sessions.remove(id, currentRef);
             }
         }
+        stopH264();
         handler.post(() -> {
             try {
                 previewRequestBuilder = null;

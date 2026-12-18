@@ -1,17 +1,26 @@
 //! Android Camera2 JNI bindings for `DeviceCameraHost`.
 use super::{
-    CroppedPortraitBytes, DetectedCameraNativeFace, EncodedFrame, FacesOnlyFrame,
-    NativeSessionStatus, format_backend_error,
+    CroppedPortraitBytes, DetectedCameraNativeFace, EncodedFrame, FacesOnlyFrame, H264EncodedFrame,
+    H264FrameCallback, NativeSessionStatus, format_backend_error,
 };
 use crate::android_jni::{self, CachedClass};
 use jni::{
     JNIEnv,
     objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JString, JValue},
-    sys::jboolean,
+    sys::{jboolean, jlong},
 };
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 static CAMERA_CLASS: CachedClass = CachedClass::new("com.superlooi.nsh.DeviceCameraBridge");
+static H264_SINKS: OnceLock<Mutex<HashMap<String, H264FrameCallback>>> = OnceLock::new();
+
+fn h264_sinks() -> &'static Mutex<HashMap<String, H264FrameCallback>> {
+    H264_SINKS.get_or_init(Default::default)
+}
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_superlooi_nsh_DeviceCameraBridge_foregroundChanged(
@@ -20,6 +29,38 @@ pub extern "system" fn Java_com_superlooi_nsh_DeviceCameraBridge_foregroundChang
     active: jboolean,
 ) {
     super::handle_platform_foreground_change(active != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_superlooi_nsh_DeviceCameraBridge_nativeOnH264Frame(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    session_id: JString<'_>,
+    annex_b: JByteArray<'_>,
+    pts_us: jlong,
+    is_keyframe: jboolean,
+) {
+    let Ok(id) = env.get_string(&session_id).map(String::from) else {
+        return;
+    };
+    let sink = h264_sinks()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).cloned());
+    let Some(sink) = sink else {
+        return;
+    };
+    let Ok(bytes) = env.convert_byte_array(annex_b) else {
+        return;
+    };
+    if bytes.is_empty() {
+        return;
+    }
+    sink(H264EncodedFrame {
+        annex_b: bytes,
+        pts_us,
+        is_keyframe: is_keyframe != 0,
+    });
 }
 
 fn java<T>(
@@ -117,6 +158,7 @@ pub fn request_permission_blocking() -> String {
 }
 
 pub struct PlatformSession {
+    id: String,
     object: GlobalRef,
 }
 
@@ -140,7 +182,10 @@ impl PlatformSession {
                 .l()?;
             env.new_global_ref(obj)
         })?;
-        Ok(Self { object })
+        Ok(Self {
+            id: id.to_owned(),
+            object,
+        })
     }
 
     pub fn reconfigure(&self, max_dimension: i32, max_fps: i32) -> Result<(), String> {
@@ -153,6 +198,57 @@ impl PlatformSession {
             )?;
             Ok(())
         })
+    }
+
+    pub fn start_h264(
+        &self,
+        max_dimension: i32,
+        max_fps: i32,
+        bitrate_kbps: i32,
+        on_frame: H264FrameCallback,
+    ) -> Result<(), String> {
+        h264_sinks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.id.clone(), on_frame);
+        let res = java("native.android.startH264", |env, _| {
+            env.call_method(
+                self.object.as_obj(),
+                "startH264",
+                "(III)V",
+                &[
+                    JValue::Int(max_dimension),
+                    JValue::Int(max_fps),
+                    JValue::Int(bitrate_kbps),
+                ],
+            )?;
+            Ok(())
+        });
+        if res.is_err() {
+            h264_sinks()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.id);
+        }
+        res
+    }
+
+    pub fn request_h264_keyframe(&self) {
+        let _ = java("native.android.requestH264Keyframe", |env, _| {
+            env.call_method(self.object.as_obj(), "requestH264Keyframe", "()V", &[])?;
+            Ok(())
+        });
+    }
+
+    pub fn stop_h264(&self) {
+        h264_sinks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+        let _ = java("native.android.stopH264", |env, _| {
+            env.call_method(self.object.as_obj(), "stopH264", "()V", &[])?;
+            Ok(())
+        });
     }
 
     pub fn status(&self) -> NativeSessionStatus {
@@ -335,6 +431,10 @@ impl PlatformSession {
     }
 
     pub fn close(&self) {
+        h264_sinks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
         let _ = java("native.android.close", |env, _| {
             env.call_method(self.object.as_obj(), "close", "()V", &[])?;
             Ok(())

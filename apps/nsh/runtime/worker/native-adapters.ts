@@ -334,6 +334,24 @@ export function createWorkerDeviceCameraHost() {
   };
 }
 
+export function createWorkerEmbodiedWebRtcHost() {
+  return {
+    acceptOffer: (params: Record<string, unknown>) =>
+      callAsync<any>("embodied_webrtc", "acceptOffer", params),
+    addIceCandidate: (params: Record<string, unknown>) =>
+      callAsync<{ readonly accepted: boolean }>("embodied_webrtc", "addIceCandidate", params),
+    reconfigure: (params: Record<string, unknown>) =>
+      callAsync<any>("embodied_webrtc", "reconfigure", params),
+    close: (params?: Record<string, unknown>) =>
+      callAsync<any>("embodied_webrtc", "close", params ?? {}),
+    status: () => callSync<any>("embodied_webrtc", "status"),
+    sendTelemetry: (sessionId: string, payloadJson: string) =>
+      callSync<boolean>("embodied_webrtc", "sendTelemetry", { sessionId, payloadJson }),
+    nextEvent: (sessionId: string, timeoutMs = 5_000) =>
+      callAsync<any>("embodied_webrtc", "nextEvent", { sessionId, timeoutMs }),
+  };
+}
+
 export function createWorkerDeviceMotionHost() {
   return {
     availability: () => callSync<string>("device_motion", "availability"),

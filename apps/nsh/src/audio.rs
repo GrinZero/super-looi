@@ -67,6 +67,9 @@ use android as platform;
 
 #[path = "audio/cues.rs"]
 mod cues;
+#[path = "audio/webrtc_tap.rs"]
+mod webrtc_tap;
+pub(crate) use webrtc_tap::WebRtcAudioTap;
 
 static AUDIO_OWNER: AtomicBool = AtomicBool::new(false);
 type SharedAudio = Arc<Mutex<AudioBuffers>>;
@@ -127,6 +130,8 @@ pub struct VoiceAudio {
     sense_voice: Arc<asr::SenseVoiceRunner>,
     system_tts: platform::SystemTts,
     downloader: model_download::ModelDownloadManager,
+    webrtc_tap: Arc<WebRtcAudioTap>,
+    webrtc_started_audio: bool,
 }
 
 include!("audio/bridge.rs");
@@ -176,6 +181,9 @@ mod platform {
         pub fn refresh(&mut self) {}
         pub fn route(&self) -> String {
             "unavailable".into()
+        }
+        pub fn playback_flusher(&self) -> Option<super::webrtc_tap::PlaybackFlusher> {
+            None
         }
     }
 }

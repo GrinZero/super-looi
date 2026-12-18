@@ -1,11 +1,13 @@
 ---
 name: super-looi-embodied
-description: Observe the physical workspace through a paired Super LOOI phone camera (snapshots or live MJPEG stream) and control the LOOI robotic base (move, turn, head pitch, fill light, continuous servo drive, emergency stop, IMU heading) via the local super-looi-bridge CLI.
+description: Observe the physical workspace through a paired Super LOOI phone camera (on-demand JPEG snapshots) and control the LOOI robotic base (move, turn, head pitch, fill light, continuous servo drive, emergency stop, IMU heading) or inspect/close active WebRTC live sessions via the local super-looi-bridge CLI.
 ---
 
 # Super LOOI Embodied CLI
 
-Use `node integrations/orca-plugin/bin/super-looi-bridge.mjs` (or add an alias `super-looi-bridge`) to inspect the phone camera and drive the LOOI robotic base through the active Orca plugin (`~/.super-looi/orca-bridge.json`).
+Use `node integrations/orca-plugin/bin/super-looi-bridge.mjs` (or add an alias `super-looi-bridge`) to capture phone camera snapshots, inspect WebRTC session state, and drive the LOOI robotic base through the active Orca plugin (`~/.super-looi/orca-bridge.json`).
+
+For real-time live H.264 video, bidirectional Opus audio talkback, and unordered WebRTC DataChannel teleop, open the **Super LOOI Workbench -> Embodied** tab inside Orca.
 
 ## Prerequisites
 
@@ -17,15 +19,15 @@ Use `node integrations/orca-plugin/bin/super-looi-bridge.mjs` (or add an alias `
 All commands print JSON to stdout and preserve real `[stage=... code=...] reason` errors on stderr.
 
 ```bash
-# 1. Check bridge, embodied mode, camera stream, base telemetry, and local MJPEG URLs
+# 1. Check embodied mode, camera hardware, WebRTC session state, base telemetry, and IMU heading
 node integrations/orca-plugin/bin/super-looi-bridge.mjs embodied status
 
-# 2. Capture a JPEG frame (uses live stream buffer if streaming; add --fresh to force new capture)
+# 2. Capture a single JPEG frame on demand (front|back, 320|640|1280)
 node integrations/orca-plugin/bin/super-looi-bridge.mjs camera snap --facing front --dim 640 --out /tmp/looi-frame.jpg
 
-# 3. Start / stop live MJPEG streaming (returns authenticated local streamUrl for OpenCV / scripts)
-node integrations/orca-plugin/bin/super-looi-bridge.mjs camera stream start --facing front --dim 640 --fps 10
-node integrations/orca-plugin/bin/super-looi-bridge.mjs camera stream stop
+# 3. Inspect or close an active WebRTC live session
+node integrations/orca-plugin/bin/super-looi-bridge.mjs webrtc status
+node integrations/orca-plugin/bin/super-looi-bridge.mjs webrtc close --reason cli_cleanup
 
 # 4. Bounded discrete base motions (auto-brake after --ms, 50..5000ms)
 node integrations/orca-plugin/bin/super-looi-bridge.mjs body move forward --ms 450
@@ -49,22 +51,8 @@ node integrations/orca-plugin/bin/super-looi-bridge.mjs motion heading
 node integrations/orca-plugin/bin/super-looi-bridge.mjs motion heading --reset 0
 ```
 
-## Live Video in Python / OpenCV (e.g. Robotic Arm Closed-Loop)
-
-```python
-import json, subprocess, cv2
-
-out = subprocess.check_output(
-    ["node", "integrations/orca-plugin/bin/super-looi-bridge.mjs", "camera", "stream", "start", "--fps", "10"],
-    text=True,
-)
-stream_url = json.loads(out)["streamUrl"]
-cap = cv2.VideoCapture(stream_url)
-ok, frame = cap.read()
-```
-
 ## Safety Rules
 
 - Always check `embodied status` before issuing base motions; inspect `body.cliffState.anyTriggered` to avoid driving near table edges.
 - Prefer short discrete `body move --ms ...` pulses for LLM observation loops; call `body stop` immediately if anything looks unexpected.
-- Stop the stream (`camera stream stop`) when done to save phone battery and release the camera hardware.
+- Close unused WebRTC sessions (`webrtc close` or in the Workbench UI) when done to save phone battery and release the camera/audio hardware.

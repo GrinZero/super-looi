@@ -1,9 +1,37 @@
 //! iOS AVCaptureSession native FFI bindings for `DeviceCameraHost`.
 use super::{
-    CroppedPortraitBytes, DetectedCameraNativeFace, EncodedFrame, FacesOnlyFrame,
-    NativeSessionStatus, format_backend_error,
+    CroppedPortraitBytes, DetectedCameraNativeFace, EncodedFrame, FacesOnlyFrame, H264EncodedFrame,
+    H264FrameCallback, NativeSessionStatus, format_backend_error,
 };
-use std::ffi::{CStr, c_char, c_void};
+use std::{
+    ffi::{CStr, c_char, c_void},
+    sync::Mutex,
+};
+
+type LCH264FrameCallback = unsafe extern "C" fn(*mut c_void, *const u8, usize, i64, i32);
+
+struct H264CallbackBox {
+    on_frame: H264FrameCallback,
+}
+
+unsafe extern "C" fn ios_h264_frame_trampoline(
+    ctx: *mut c_void,
+    annex_b: *const u8,
+    length: usize,
+    pts_us: i64,
+    is_keyframe: i32,
+) {
+    if ctx.is_null() || annex_b.is_null() || length == 0 {
+        return;
+    }
+    let holder = unsafe { &*(ctx as *const H264CallbackBox) };
+    let data = unsafe { std::slice::from_raw_parts(annex_b, length).to_vec() };
+    (holder.on_frame)(H264EncodedFrame {
+        annex_b: data,
+        pts_us,
+        is_keyframe: is_keyframe != 0,
+    });
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -26,6 +54,17 @@ unsafe extern "C" {
         error_out: *mut *mut c_char,
     ) -> *mut c_void;
     fn looi_device_camera_reconfigure(handle: *mut c_void, max_dimension: i32, max_fps: i32);
+    fn looi_device_camera_start_h264(
+        handle: *mut c_void,
+        max_dimension: i32,
+        max_fps: i32,
+        bitrate_kbps: i32,
+        cb: LCH264FrameCallback,
+        ctx: *mut c_void,
+        err_out: *mut *mut c_char,
+    ) -> i32;
+    fn looi_device_camera_request_h264_keyframe(handle: *mut c_void);
+    fn looi_device_camera_stop_h264(handle: *mut c_void);
     fn looi_device_camera_close(handle: *mut c_void);
     fn looi_device_camera_release(handle: *mut c_void);
     fn looi_device_camera_status(
@@ -135,7 +174,10 @@ pub fn request_permission_blocking() -> String {
     map_permission(unsafe { looi_device_camera_request_permission() }).into()
 }
 
-pub struct PlatformSession(pub *mut c_void);
+pub struct PlatformSession {
+    pub handle: *mut c_void,
+    h264_ctx: Mutex<Option<*mut H264CallbackBox>>,
+}
 
 // ObjC serializes session operations on dedicated dispatch queues and guards shared buffers via NSLock.
 unsafe impl Send for PlatformSession {}
@@ -157,14 +199,76 @@ impl PlatformSession {
                 &reason,
             ));
         }
-        Ok(Self(handle))
+        Ok(Self {
+            handle,
+            h264_ctx: Mutex::new(None),
+        })
     }
 
     pub fn reconfigure(&self, max_dimension: i32, max_fps: i32) -> Result<(), String> {
         unsafe {
-            looi_device_camera_reconfigure(self.0, max_dimension, max_fps);
+            looi_device_camera_reconfigure(self.handle, max_dimension, max_fps);
         }
         Ok(())
+    }
+
+    pub fn start_h264(
+        &self,
+        max_dimension: i32,
+        max_fps: i32,
+        bitrate_kbps: i32,
+        on_frame: H264FrameCallback,
+    ) -> Result<(), String> {
+        self.stop_h264();
+        let ptr = Box::into_raw(Box::new(H264CallbackBox { on_frame }));
+        let mut err_ptr: *mut c_char = std::ptr::null_mut();
+        let ok = unsafe {
+            looi_device_camera_start_h264(
+                self.handle,
+                max_dimension,
+                max_fps,
+                bitrate_kbps,
+                ios_h264_frame_trampoline,
+                ptr.cast(),
+                &mut err_ptr,
+            )
+        };
+        if ok == 0 {
+            unsafe {
+                drop(Box::from_raw(ptr));
+            }
+            let reason =
+                unsafe { take_c_string(err_ptr) }.unwrap_or_else(|| "ERR_H264_START_FAILED".into());
+            return Err(format_backend_error(
+                "native.ios.h264",
+                "ERR_H264_START_FAILED",
+                &reason,
+            ));
+        }
+        *self.h264_ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ptr);
+        Ok(())
+    }
+
+    pub fn request_h264_keyframe(&self) {
+        unsafe {
+            looi_device_camera_request_h264_keyframe(self.handle);
+        }
+    }
+
+    pub fn stop_h264(&self) {
+        unsafe {
+            looi_device_camera_stop_h264(self.handle);
+        }
+        let prev = self
+            .h264_ctx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(ptr) = prev {
+            unsafe {
+                drop(Box::from_raw(ptr));
+            }
+        }
     }
 
     pub fn status(&self) -> NativeSessionStatus {
@@ -177,7 +281,7 @@ impl PlatformSession {
         let mut failure_ptr: *mut c_char = std::ptr::null_mut();
         unsafe {
             looi_device_camera_status(
-                self.0,
+                self.handle,
                 &mut frames,
                 &mut width,
                 &mut height,
@@ -207,7 +311,7 @@ impl PlatformSession {
         let mut seq = 0u64;
         let bytes = unsafe {
             looi_device_camera_jpeg(
-                self.0,
+                self.handle,
                 max_dimension,
                 &mut length,
                 &mut width,
@@ -228,7 +332,7 @@ impl PlatformSession {
         let mut hfov_deg = 0.0f64;
         unsafe {
             looi_device_camera_frame_meta(
-                self.0,
+                self.handle,
                 &mut captured_monotonic_ms,
                 &mut faces_monotonic_ms,
                 &mut hfov_deg,
@@ -236,7 +340,7 @@ impl PlatformSession {
         }
         let mut raw_faces = [LCDetectedFace::default(); 8];
         let face_count = unsafe {
-            looi_device_camera_faces(self.0, raw_faces.as_mut_ptr(), raw_faces.len() as i32)
+            looi_device_camera_faces(self.handle, raw_faces.as_mut_ptr(), raw_faces.len() as i32)
         }
         .clamp(0, raw_faces.len() as i32) as usize;
         let faces = raw_faces[..face_count]
@@ -288,7 +392,7 @@ impl PlatformSession {
         let mut seq = 0u64;
         let count = unsafe {
             looi_device_camera_faces_snapshot(
-                self.0,
+                self.handle,
                 raw_faces.as_mut_ptr(),
                 raw_faces.len() as i32,
                 &mut width,
@@ -356,7 +460,7 @@ impl PlatformSession {
         let mut captured_monotonic_ms = 0.0f64;
         let bytes = unsafe {
             looi_device_camera_crop_jpeg(
-                self.0,
+                self.handle,
                 x as f32,
                 y as f32,
                 width as f32,
@@ -391,16 +495,18 @@ impl PlatformSession {
     }
 
     pub fn close(&self) {
+        self.stop_h264();
         unsafe {
-            looi_device_camera_close(self.0);
+            looi_device_camera_close(self.handle);
         }
     }
 }
 
 impl Drop for PlatformSession {
     fn drop(&mut self) {
+        self.stop_h264();
         unsafe {
-            looi_device_camera_release(self.0);
+            looi_device_camera_release(self.handle);
         }
     }
 }

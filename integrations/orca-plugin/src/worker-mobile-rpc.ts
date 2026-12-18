@@ -1,11 +1,9 @@
 import type { PluginRequestInput, PluginRequestOutput, PluginRequests } from "orca/host";
-import type { EmbodiedStreamHub } from "./embodied-stream.js";
 import type {
   MobileBodyPulseResult,
   MobileBodyServoDriveResult,
   MobileBodyStopResult,
   MobileCameraFrameResult,
-  MobileCameraStreamState,
   MobileCancelTaskResult,
   MobileEmbodiedStatus,
   MobileMemoryListResult,
@@ -24,6 +22,9 @@ import type {
   MobileTaskDetail,
   MobileTasksPage,
   MobileTaskTraceExport,
+  MobileWebRtcAnswerResult,
+  MobileWebRtcIceResult,
+  MobileWebRtcState,
   MobileWorkspaceChunkResult,
   MobileWorkspaceListResult,
   MobileWorkspaceReadResult,
@@ -64,7 +65,6 @@ function asRecord(input: unknown): Record<string, unknown> {
 export function registerMobileManagementRpcs(
   registerRpc: RegisterRpcFn,
   callMobile: CallMobileFn,
-  streamHub?: EmbodiedStreamHub,
 ): void {
   registerRpc("mobile.overview.get", () =>
     callMobile<MobileOverviewSnapshot>("mobile.overview.get"),
@@ -188,9 +188,9 @@ export function registerMobileManagementRpcs(
   registerRpc("mobile.embodied.status", () =>
     callMobile<MobileEmbodiedStatus>("mobile.embodied.status"),
   );
-  registerRpc("mobile.camera.capture", async (input) => {
+  registerRpc("mobile.camera.capture", (input) => {
     const rec = asRecord(input);
-    const frame = await callMobile<MobileCameraFrameResult>(
+    return callMobile<MobileCameraFrameResult>(
       "mobile.camera.capture",
       {
         ...(rec.facing !== undefined ? { facing: rec.facing } : {}),
@@ -198,83 +198,63 @@ export function registerMobileManagementRpcs(
       },
       20_000,
     );
-    streamHub?.ingestFrame(frame);
-    return frame;
   });
-  registerRpc("mobile.camera.latest", async (input) => {
+  registerRpc("mobile.webrtc.offer", (input) => {
     const rec = asRecord(input);
-    if (rec.facing !== undefined && rec.facing !== "front" && rec.facing !== "back") {
-      const err = new Error(
-        `[stage=mobile.camera.latest code=ERR_INVALID_PARAMS] Parameter "facing" must be "front" or "back", got ${String(rec.facing)}`,
-      );
-      (err as unknown as { code: string }).code = "invalid_params";
-      throw err;
-    }
-    if (
-      rec.maxDimension !== undefined &&
-      rec.maxDimension !== 320 &&
-      rec.maxDimension !== 640 &&
-      rec.maxDimension !== 1280
-    ) {
-      const err = new Error(
-        `[stage=mobile.camera.latest code=ERR_INVALID_PARAMS] Parameter "maxDimension" must be 320, 640, or 1280, got ${String(rec.maxDimension)}`,
-      );
-      (err as unknown as { code: string }).code = "invalid_params";
-      throw err;
-    }
-    const fresh = rec.fresh === true;
-    const requestedFacing = rec.facing as "front" | "back" | undefined;
-    const requestedDim = rec.maxDimension as 320 | 640 | 1280 | undefined;
-    const maxAgeMs =
-      typeof rec.maxAgeMs === "number" && Number.isFinite(rec.maxAgeMs)
-        ? Math.max(50, rec.maxAgeMs)
-        : 2_500;
-    const cached = !fresh ? (streamHub?.getLatestFrame() ?? null) : null;
-    if (
-      cached &&
-      Date.now() - cached.receivedAtMs <= maxAgeMs &&
-      (!requestedFacing || cached.facing === requestedFacing) &&
-      (requestedDim === undefined || Math.max(cached.width, cached.height) === requestedDim)
-    ) {
-      return {
-        seq: cached.seq,
-        facing: cached.facing,
-        width: cached.width,
-        height: cached.height,
-        capturedAtMs: cached.capturedAtMs,
-        ...(cached.hfovDeg !== undefined ? { hfovDeg: cached.hfovDeg } : {}),
-        jpegBase64: cached.jpegBase64,
-        byteLength: cached.byteLength,
-        faces: cached.faces,
-        fromCache: true,
-      };
-    }
-    const frame = await callMobile<MobileCameraFrameResult>(
-      "mobile.camera.capture",
+    return callMobile<MobileWebRtcAnswerResult>(
+      "mobile.webrtc.offer",
       {
-        ...(requestedFacing !== undefined ? { facing: requestedFacing } : {}),
-        ...(requestedDim !== undefined ? { maxDimension: requestedDim } : {}),
-      },
-      20_000,
-    );
-    streamHub?.ingestFrame(frame);
-    return { ...frame, fromCache: false };
-  });
-  registerRpc("mobile.camera.stream.start", (input) => {
-    const rec = asRecord(input);
-    return callMobile<MobileCameraStreamState>(
-      "mobile.camera.stream.start",
-      {
+        sessionId: rec.sessionId,
+        sdp: rec.sdp,
         ...(rec.facing !== undefined ? { facing: rec.facing } : {}),
         ...(rec.maxDimension !== undefined ? { maxDimension: rec.maxDimension } : {}),
         ...(rec.maxFps !== undefined ? { maxFps: rec.maxFps } : {}),
+        ...(rec.audioReceive !== undefined ? { audioReceive: rec.audioReceive } : {}),
+        ...(rec.audioSend !== undefined ? { audioSend: rec.audioSend } : {}),
       },
-      20_000,
+      25_000,
     );
   });
-  registerRpc("mobile.camera.stream.stop", () =>
-    callMobile<MobileCameraStreamState>("mobile.camera.stream.stop"),
-  );
+  registerRpc("mobile.webrtc.ice", (input) => {
+    const rec = asRecord(input);
+    return callMobile<MobileWebRtcIceResult>(
+      "mobile.webrtc.ice",
+      {
+        sessionId: rec.sessionId,
+        candidate: rec.candidate,
+        ...(rec.sdpMid !== undefined ? { sdpMid: rec.sdpMid } : {}),
+        ...(rec.sdpMLineIndex !== undefined ? { sdpMLineIndex: rec.sdpMLineIndex } : {}),
+      },
+      10_000,
+    );
+  });
+  registerRpc("mobile.webrtc.reconfigure", (input) => {
+    const rec = asRecord(input);
+    return callMobile<MobileWebRtcState>(
+      "mobile.webrtc.reconfigure",
+      {
+        sessionId: rec.sessionId,
+        ...(rec.facing !== undefined ? { facing: rec.facing } : {}),
+        ...(rec.maxDimension !== undefined ? { maxDimension: rec.maxDimension } : {}),
+        ...(rec.maxFps !== undefined ? { maxFps: rec.maxFps } : {}),
+        ...(rec.audioReceive !== undefined ? { audioReceive: rec.audioReceive } : {}),
+        ...(rec.audioSend !== undefined ? { audioSend: rec.audioSend } : {}),
+        ...(rec.requestKeyframe !== undefined ? { requestKeyframe: rec.requestKeyframe } : {}),
+      },
+      15_000,
+    );
+  });
+  registerRpc("mobile.webrtc.close", (input) => {
+    const rec = asRecord(input);
+    return callMobile<MobileWebRtcState>(
+      "mobile.webrtc.close",
+      {
+        ...(rec.sessionId !== undefined ? { sessionId: rec.sessionId } : {}),
+        ...(rec.reason !== undefined ? { reason: rec.reason } : {}),
+      },
+      10_000,
+    );
+  });
   registerRpc("mobile.body.pulse", (input) => {
     const rec = asRecord(input);
     return callMobile<MobileBodyPulseResult>("mobile.body.pulse", rec, 20_000);

@@ -13,9 +13,10 @@ const USAGE = `Super LOOI Orca Bridge CLI
 Usage:
   super-looi-bridge status
   super-looi-bridge embodied status
-  super-looi-bridge camera snap [--facing front|back] [--dim 320|640|1280] [--fresh] [--out <file.jpg>]
-  super-looi-bridge camera stream start [--facing front|back] [--dim 320|640|1280] [--fps <1-15>]
-  super-looi-bridge camera stream stop
+  super-looi-bridge camera snap [--facing front|back] [--dim 320|640|1280] [--out <file.jpg>]
+  super-looi-bridge camera capture [--facing front|back] [--dim 320|640|1280] [--out <file.jpg>]
+  super-looi-bridge webrtc status
+  super-looi-bridge webrtc close [--session <sessionId>] [--reason <text>]
   super-looi-bridge body move <forward|backward|turn_left|turn_right|move> [--ms <50-5000>] [--speed <-127..127>] [--turn <-127..127>]
   super-looi-bridge body head (<degrees> | up | center | down)
   super-looi-bridge body light (on [--brightness <0-100>] | off)
@@ -116,7 +117,6 @@ const BOOLEAN_FLAGS = new Set([
   "enable",
   "stop-on-match",
   "clear-precheck",
-  "fresh",
 ]);
 
 function parseFlags(argv) {
@@ -271,25 +271,15 @@ async function main() {
     result = await callRpc(sub, params);
   } else if (group === "embodied") {
     if (sub === "status" || !sub) {
-      const info = readDiscovery();
-      const status = await callRpc("mobile.embodied.status");
-      const tokenQ = info.cameraToken ? `?token=${encodeURIComponent(info.cameraToken)}` : "";
-      result = {
-        ...status,
-        localEndpoints: {
-          cameraStreamUrl: `${info.cameraStreamUrl ?? `${info.baseUrl}/api/camera/stream`}${tokenQ}`,
-          cameraLatestUrl: `${info.cameraLatestUrl ?? `${info.baseUrl}/api/camera/latest.jpg`}${tokenQ}`,
-        },
-      };
+      result = await callRpc("mobile.embodied.status");
     } else {
       throw new Error(`[stage=bridge.cli.args code=ERR_UNKNOWN_SUBCOMMAND] Unknown embodied command: ${String(sub)}`);
     }
   } else if (group === "camera") {
-    if (sub === "snap") {
-      const frame = await callRpc("mobile.camera.latest", {
+    if (sub === "snap" || sub === "capture") {
+      const frame = await callRpc("mobile.camera.capture", {
         ...(typeof flags.facing === "string" ? { facing: flags.facing } : {}),
         ...(flags.dim !== undefined ? { maxDimension: Number(flags.dim) } : {}),
-        ...(flags.fresh === true ? { fresh: true } : {}),
       });
       let savedTo;
       if (typeof flags.out === "string" && flags.out.trim()) {
@@ -307,27 +297,20 @@ async function main() {
       }
       const { jpegBase64, ...meta } = frame;
       result = savedTo ? { ...meta, savedTo } : { ...meta, jpegBase64Length: jpegBase64.length };
-    } else if (sub === "stream") {
-      if (arg3 === "start") {
-        const info = readDiscovery();
-        const stream = await callRpc("mobile.camera.stream.start", {
-          ...(typeof flags.facing === "string" ? { facing: flags.facing } : {}),
-          ...(flags.dim !== undefined ? { maxDimension: Number(flags.dim) } : {}),
-          ...(flags.fps !== undefined ? { maxFps: Number(flags.fps) } : {}),
-        });
-        const tokenQ = info.cameraToken ? `?token=${encodeURIComponent(info.cameraToken)}` : "";
-        result = {
-          stream,
-          streamUrl: `${info.cameraStreamUrl ?? `${info.baseUrl}/api/camera/stream`}${tokenQ}`,
-          latestUrl: `${info.cameraLatestUrl ?? `${info.baseUrl}/api/camera/latest.jpg`}${tokenQ}`,
-        };
-      } else if (arg3 === "stop") {
-        result = await callRpc("mobile.camera.stream.stop");
-      } else {
-        throw new Error("[stage=bridge.cli.args code=ERR_INVALID_PARAMS] Usage: camera stream <start|stop>");
-      }
     } else {
       throw new Error(`[stage=bridge.cli.args code=ERR_UNKNOWN_SUBCOMMAND] Unknown camera command: ${String(sub ?? "")}`);
+    }
+  } else if (group === "webrtc") {
+    if (sub === "status" || !sub) {
+      const status = await callRpc("mobile.embodied.status");
+      result = status?.webrtc ?? null;
+    } else if (sub === "close") {
+      result = await callRpc("mobile.webrtc.close", {
+        ...(typeof flags.session === "string" ? { sessionId: flags.session } : {}),
+        ...(typeof flags.reason === "string" ? { reason: flags.reason } : {}),
+      });
+    } else {
+      throw new Error(`[stage=bridge.cli.args code=ERR_UNKNOWN_SUBCOMMAND] Unknown webrtc command: ${String(sub)}`);
     }
   } else if (group === "body") {
     if (sub === "move") {
