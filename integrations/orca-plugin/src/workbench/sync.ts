@@ -75,15 +75,44 @@ export class WorkbenchController {
           });
         },
         onStats: (stats) => {
+          const prev = this.state.embodiedWebRtcStats;
+          if (
+            prev &&
+            prev.fps === stats.fps &&
+            prev.width === stats.width &&
+            prev.height === stats.height &&
+            prev.videoBitrateKbps === stats.videoBitrateKbps &&
+            prev.audioBitrateKbps === stats.audioBitrateKbps &&
+            prev.rttMs === stats.rttMs &&
+            prev.packetsLost === stats.packetsLost &&
+            prev.videoCodec === stats.videoCodec &&
+            prev.audioCodec === stats.audioCodec &&
+            prev.dataChannelOpen === stats.dataChannelOpen &&
+            this.state.embodiedWebRtcDataChannelOpen === stats.dataChannelOpen
+          ) {
+            return;
+          }
           this.patch({
             embodiedWebRtcStats: stats,
             embodiedWebRtcDataChannelOpen: stats.dataChannelOpen,
           });
         },
         onDataChannelChange: (open) => {
+          if (this.state.embodiedWebRtcDataChannelOpen === open) return;
           this.patch({ embodiedWebRtcDataChannelOpen: open });
         },
         onTelemetry: (telemetry) => {
+          const prev = this.state.embodiedWebRtcTelemetry;
+          const prevHeading = prev?.headingDeg === null || prev?.headingDeg === undefined ? null : Math.round(prev.headingDeg);
+          const nextHeading = telemetry.headingDeg === null ? null : Math.round(telemetry.headingDeg);
+          if (
+            prev &&
+            prevHeading === nextHeading &&
+            prev.servoActive === telemetry.servoActive &&
+            prev.cliffAny === telemetry.cliffAny
+          ) {
+            return;
+          }
           this.patch({ embodiedWebRtcTelemetry: telemetry });
         },
         onTalkbackChange: (active) => {

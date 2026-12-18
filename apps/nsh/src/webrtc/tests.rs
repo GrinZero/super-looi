@@ -539,3 +539,49 @@ enum OffererObs {
     VideoFrame { bytes: Vec<u8>, is_keyframe: bool },
     AudioPcm48k(Vec<i16>),
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accept_offer_reports_empty_video_codec_when_offer_lacks_h264() {
+    let device_camera = Arc::new(DeviceCameraHost::from_data_dir(None));
+    let audio_tap = Arc::new(WebRtcAudioTap::standalone_for_test());
+    let answerer = EmbodiedWebRtcHost::new_with_options(device_camera, audio_tap, true);
+
+    let mut offer_cfg = RtcConfig::new()
+        .clear_codecs()
+        .enable_vp8(true)
+        .enable_opus(true, false);
+    let _ = offer_cfg.codec_config();
+    let mut offer_rtc = offer_cfg.build(Instant::now());
+    let offer_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 51234);
+    offer_rtc.add_local_candidate(Candidate::host(offer_addr, "udp").expect("host cand"));
+
+    let (sdp_offer, _pending) = {
+        let mut sdp = offer_rtc.sdp_api();
+        sdp.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        sdp.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+        sdp.apply().expect("vp8-only offer")
+    };
+
+    let answer_res = answerer
+        .accept_offer(MobileWebRtcOfferParams {
+            session_id: "sess-no-h264".to_owned(),
+            sdp: sdp_offer.to_sdp_string(),
+            facing: Some("front".to_owned()),
+            max_dimension: Some(640),
+            max_fps: Some(30),
+            audio_receive: Some(true),
+            audio_send: Some(true),
+        })
+        .await
+        .expect("accept_offer should succeed for audio even if H.264 is absent");
+
+    assert_eq!(answer_res.video_codec, "");
+    assert_eq!(answer_res.audio_codec, "opus");
+    assert_eq!(answerer.status().video_codec, None);
+    let _ = answerer
+        .close(
+            Some("sess-no-h264".to_owned()),
+            Some("test_done".to_owned()),
+        )
+        .await;
+}

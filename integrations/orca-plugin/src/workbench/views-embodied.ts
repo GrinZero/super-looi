@@ -19,7 +19,7 @@ function getOrCreateEmbodiedVideo(ctrl: WorkbenchController, muted: boolean): HT
       autoplay: "",
       playsinline: "",
       style:
-        "width:100%;max-height:420px;object-fit:contain;border-radius:10px;background:#0a0a0c;display:block;",
+        "width:100%;aspect-ratio:16/9;max-height:420px;object-fit:contain;border-radius:10px;background:#0a0a0c;display:block;",
     }) as HTMLVideoElement;
     video.autoplay = true;
     video.playsInline = true;
@@ -200,6 +200,110 @@ function formatWebRtcBadge(state: EmbodiedWebRtcConnectionState, modeActive: boo
   }
 }
 
+function buildEmbodiedHudNodes(state: WorkbenchState): HTMLElement[] {
+  const embodied = state.embodiedStatus;
+  const webrtcState = state.embodiedWebRtcState;
+  const isLive = webrtcState === "connected" || webrtcState === "connecting";
+  const stats = state.embodiedWebRtcStats;
+  const dcOpen = state.embodiedWebRtcDataChannelOpen;
+  const hfov = embodied?.camera.hfovDeg ?? state.embodiedSnapshotMeta?.hfovDeg;
+  const hfovText = typeof hfov === "number" && Number.isFinite(hfov) ? `HFOV ${hfov.toFixed(1)}°` : null;
+
+  const chips: HTMLElement[] = [];
+  if (isLive) {
+    const videoLabel = stats?.videoCodec ?? embodied?.webrtc.videoCodec ?? null;
+    const audioLabel = stats?.audioCodec ?? embodied?.webrtc.audioCodec ?? "Opus";
+    const codecText = [videoLabel ?? "无视频", audioLabel].filter(Boolean).join(" / ");
+    chips.push(el("span", { class: "wb-pill wb-mono", style: "font-size:10.5px;" }, codecText));
+    if (stats?.width && stats?.height) {
+      chips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `${stats.width}×${stats.height}`));
+    }
+    if (stats?.fps !== null && stats?.fps !== undefined) {
+      chips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `${stats.fps} fps`));
+    }
+    if (
+      (stats?.videoBitrateKbps !== null && stats?.videoBitrateKbps !== undefined) ||
+      (stats?.audioBitrateKbps !== null && stats?.audioBitrateKbps !== undefined)
+    ) {
+      const totalKbps = (stats?.videoBitrateKbps ?? 0) + (stats?.audioBitrateKbps ?? 0);
+      chips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `${totalKbps} kbps`));
+    }
+    if (stats?.rttMs !== null && stats?.rttMs !== undefined) {
+      chips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `RTT ${stats.rttMs}ms`));
+    }
+    if (stats?.packetsLost && stats.packetsLost > 0) {
+      chips.push(el("span", { class: "wb-pill wb-pill-danger wb-mono wb-num", style: "font-size:10.5px;" }, `丢包 ${stats.packetsLost}`));
+    }
+  }
+  chips.push(
+    el(
+      "span",
+      {
+        class: `wb-pill wb-mono ${dcOpen ? "wb-pill-success" : ""}`,
+        style: "font-size:10.5px;",
+        title: dcOpen ? "遥操指令正通过无序不可靠 WebRTC DataChannel 传输" : "DataChannel 未就绪，遥操指令自动回退到加密 WebSocket RPC",
+      },
+      dcOpen ? "DC" : "WS",
+    ),
+  );
+  if (hfovText) {
+    chips.push(el("span", { class: "wb-muted wb-mono", style: "font-size:10.5px;" }, hfovText));
+  }
+  return chips;
+}
+
+function formatOverlayMetaText(state: WorkbenchState): string {
+  const stats = state.embodiedWebRtcStats;
+  return `${state.embodiedFacing === "back" ? "后置" : "前置"} · ${stats?.width ? `${stats.width}×${stats.height}` : `${state.embodiedDimension}p`} · ${stats?.fps ?? state.embodiedFps}fps`;
+}
+
+function resolveCliffBadge(state: WorkbenchState): { readonly triggered: boolean; readonly label: string } {
+  const cliff = state.embodiedStatus?.body.cliffState;
+  const dcTelemetry = state.embodiedWebRtcTelemetry;
+  const triggered = dcTelemetry ? dcTelemetry.cliffAny : Boolean(cliff?.anyTriggered);
+  const label = triggered
+    ? cliff?.anyTriggered
+      ? `悬崖告警 (${[
+          cliff.flTriggered ? "FL" : "",
+          cliff.frTriggered ? "FR" : "",
+          cliff.rlTriggered ? "RL" : "",
+          cliff.rrTriggered ? "RR" : "",
+        ]
+          .filter(Boolean)
+          .join("/")})`
+      : "悬崖告警"
+    : cliff || dcTelemetry
+      ? "桌面安全"
+      : "悬崖未知";
+  return { triggered, label };
+}
+
+function formatHeadingBadgeText(state: WorkbenchState): string {
+  const headingDeg = state.embodiedWebRtcTelemetry?.headingDeg ?? state.embodiedStatus?.motion.headingDeg ?? null;
+  return headingDeg !== null && headingDeg !== undefined ? `航向 ${Math.round(headingDeg)}°` : "IMU 待机";
+}
+
+export function updateEmbodiedLiveNodes(stage: HTMLElement, state: WorkbenchState): void {
+  const hudHost = stage.querySelector<HTMLElement>('[data-embodied-live="hud"]');
+  if (hudHost) {
+    hudHost.replaceChildren(...buildEmbodiedHudNodes(state));
+  }
+  const overlayMeta = stage.querySelector<HTMLElement>('[data-embodied-live="overlay-meta"]');
+  if (overlayMeta) {
+    overlayMeta.textContent = formatOverlayMetaText(state);
+  }
+  const cliffPill = stage.querySelector<HTMLElement>('[data-embodied-live="cliff"]');
+  if (cliffPill) {
+    const cliff = resolveCliffBadge(state);
+    cliffPill.className = `wb-pill ${cliff.triggered ? "wb-pill-danger" : ""}`;
+    cliffPill.textContent = cliff.label;
+  }
+  const headingPill = stage.querySelector<HTMLElement>('[data-embodied-live="heading"]');
+  if (headingPill) {
+    headingPill.textContent = formatHeadingBadgeText(state);
+  }
+}
+
 export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchController): HTMLElement {
   const snap = state.snapshot;
   if (!snap || snap.status !== "connected") {
@@ -222,11 +326,8 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
   const webrtcState = state.embodiedWebRtcState;
   const isLive = webrtcState === "connected" || webrtcState === "connecting";
   const isConnected = webrtcState === "connected";
-  const stats = state.embodiedWebRtcStats;
   const dcOpen = state.embodiedWebRtcDataChannelOpen;
-  const dcTelemetry = state.embodiedWebRtcTelemetry;
   const body = embodied?.body;
-  const motion = embodied?.motion;
   const info = state.embodiedServerInfo;
   const busy = state.embodiedLoading;
   const activeDrive = state.embodiedActiveDrive;
@@ -239,41 +340,7 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
   const cliSnapCmd = `node "${cliPath}" camera snap --out /tmp/looi.jpg`;
 
   const videoEl = isLive ? getOrCreateEmbodiedVideo(ctrl, state.embodiedSpeakerMuted) : null;
-
-  const hudChips: HTMLElement[] = [];
-  if (isLive) {
-    const codecText = [stats?.videoCodec ?? embodied?.webrtc.videoCodec ?? "H.264", stats?.audioCodec ?? embodied?.webrtc.audioCodec ?? "Opus"]
-      .filter(Boolean)
-      .join(" / ");
-    hudChips.push(el("span", { class: "wb-pill wb-mono", style: "font-size:10.5px;" }, codecText));
-    if (stats?.width && stats?.height) {
-      hudChips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `${stats.width}×${stats.height}`));
-    }
-    if (stats?.fps !== null && stats?.fps !== undefined) {
-      hudChips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `${stats.fps} fps`));
-    }
-    if (stats?.videoBitrateKbps !== null && stats?.videoBitrateKbps !== undefined) {
-      const totalKbps = stats.videoBitrateKbps + (stats.audioBitrateKbps ?? 0);
-      hudChips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `${totalKbps} kbps`));
-    }
-    if (stats?.rttMs !== null && stats?.rttMs !== undefined) {
-      hudChips.push(el("span", { class: "wb-pill wb-mono wb-num", style: "font-size:10.5px;" }, `RTT ${stats.rttMs}ms`));
-    }
-    if (stats?.packetsLost && stats.packetsLost > 0) {
-      hudChips.push(el("span", { class: "wb-pill wb-pill-danger wb-mono wb-num", style: "font-size:10.5px;" }, `丢包 ${stats.packetsLost}`));
-    }
-  }
-  hudChips.push(
-    el(
-      "span",
-      {
-        class: `wb-pill wb-mono ${dcOpen ? "wb-pill-success" : ""}`,
-        style: "font-size:10.5px;",
-        title: dcOpen ? "遥操指令正通过无序不可靠 WebRTC DataChannel 传输" : "DataChannel 未就绪，遥操指令自动回退到加密 WebSocket RPC",
-      },
-      dcOpen ? "DC" : "WS",
-    ),
-  );
+  const hudChips = buildEmbodiedHudNodes(state);
 
   const videoViewport = videoEl
     ? el(
@@ -317,10 +384,11 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
             "span",
             {
               class: "wb-mono",
+              "data-embodied-live": "overlay-meta",
               style:
                 "font-size:10.5px;padding:2px 7px;border-radius:999px;background:rgba(10,12,16,0.74);color:#e5e7eb;backdrop-filter:blur(6px);",
             },
-            `${state.embodiedFacing === "back" ? "后置" : "前置"} · ${stats?.width ? `${stats.width}×${stats.height}` : `${state.embodiedDimension}p`} · ${stats?.fps ?? state.embodiedFps}fps`,
+            formatOverlayMetaText(state),
           ),
         ),
       )
@@ -419,9 +487,6 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
 
   const badge = formatWebRtcBadge(webrtcState, modeActive);
 
-  const hfov = embodied?.camera.hfovDeg ?? state.embodiedSnapshotMeta?.hfovDeg;
-  const hfovText = typeof hfov === "number" && Number.isFinite(hfov) ? `HFOV ${hfov.toFixed(1)}°` : null;
-
   const audioBar = el(
     "div",
     {
@@ -461,9 +526,8 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
     ),
     el(
       "div",
-      { class: "wb-row", style: "gap:5px;flex-wrap:wrap;" },
+      { class: "wb-row", "data-embodied-live": "hud", style: "gap:5px;flex-wrap:wrap;" },
       ...hudChips,
-      ...(hfovText ? [el("span", { class: "wb-muted wb-mono", style: "font-size:10.5px;" }, hfovText)] : []),
     ),
   );
 
@@ -715,24 +779,8 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
       : []),
   );
 
-  const cliff = body?.cliffState;
-  const cliffTriggered = dcTelemetry ? dcTelemetry.cliffAny : Boolean(cliff?.anyTriggered);
-  const cliffLabel = cliffTriggered
-    ? cliff?.anyTriggered
-      ? `悬崖告警 (${[
-          cliff.flTriggered ? "FL" : "",
-          cliff.frTriggered ? "FR" : "",
-          cliff.rlTriggered ? "RL" : "",
-          cliff.rrTriggered ? "RR" : "",
-        ]
-          .filter(Boolean)
-          .join("/")})`
-      : "悬崖告警"
-    : cliff || dcTelemetry
-      ? "桌面安全"
-      : "悬崖未知";
+  const cliffBadge = resolveCliffBadge(state);
   const powerLabel = formatPowerText(body?.powerStatus);
-  const headingDeg = dcTelemetry?.headingDeg ?? motion?.headingDeg ?? null;
 
   const telemetryLine = el(
     "div",
@@ -745,13 +793,13 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
     ...(powerLabel ? [el("span", { class: "wb-pill wb-num" }, powerLabel)] : []),
     el(
       "span",
-      { class: `wb-pill ${cliffTriggered ? "wb-pill-danger" : ""}` },
-      cliffLabel,
+      { class: `wb-pill ${cliffBadge.triggered ? "wb-pill-danger" : ""}`, "data-embodied-live": "cliff" },
+      cliffBadge.label,
     ),
     el(
       "span",
-      { class: "wb-pill wb-num" },
-      headingDeg !== null && headingDeg !== undefined ? `航向 ${Math.round(headingDeg)}°` : "IMU 待机",
+      { class: "wb-pill wb-num", "data-embodied-live": "heading" },
+      formatHeadingBadgeText(state),
     ),
     ...(activeDrive
       ? [
@@ -869,11 +917,9 @@ export function renderEmbodiedView(state: WorkbenchState, ctrl: WorkbenchControl
     el(
       "div",
       {
-        style: isSidebar
-          ? "display:flex;flex-direction:column;gap:12px;"
-          : "display:grid;grid-template-columns:minmax(0,1.25fr) minmax(330px,0.95fr);gap:12px;align-items:start;",
+        class: isSidebar ? "wb-embodied-stack" : "wb-embodied-grid",
       },
-      el("div", { style: "display:flex;flex-direction:column;gap:12px;" }, cameraCard, cliCard),
+      el("div", { class: "wb-embodied-col" }, cameraCard, cliCard),
       controlCard,
     ),
   );

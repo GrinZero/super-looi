@@ -857,6 +857,7 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
 
 - (BOOL)ensureH264SessionOnQueueForWidth:(int32_t)encW
                                   height:(int32_t)encH
+                             pixelFormat:(OSType)pixelFormat
                                      fps:(int32_t)fps
                              bitrateKbps:(int32_t)bitrateKbps
                                    error:(NSString **)errorOut {
@@ -865,6 +866,10 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
     }
     [self teardownH264SessionOnQueue];
 
+    NSDictionary *sourceAttrs = pixelFormat != 0
+        ? @{ (id)kCVPixelBufferPixelFormatTypeKey : @(pixelFormat) }
+        : nil;
+
     VTCompressionSessionRef vt = NULL;
     OSStatus status = VTCompressionSessionCreate(
         kCFAllocatorDefault,
@@ -872,15 +877,17 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
         encH,
         kCMVideoCodecType_H264,
         NULL,
-        NULL,
+        (__bridge CFDictionaryRef)sourceAttrs,
         kCFAllocatorDefault,
         LCH264CompressionOutputCallback,
         (__bridge void *)self,
         &vt);
     if (status != noErr || !vt) {
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"ERR_H264_ENCODER_CREATE: OSStatus=%d", (int)status];
-        }
+        NSString *msg = [NSString stringWithFormat:@"ERR_H264_ENCODER_CREATE: OSStatus=%d", (int)status];
+        [_lock lock];
+        _failureMessage = msg;
+        [_lock unlock];
+        if (errorOut) *errorOut = msg;
         return NO;
     }
 
@@ -951,8 +958,14 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
     int32_t encW = 0;
     int32_t encH = 0;
     LCH264ComputeEvenDimensions(srcW, srcH, maxDim, &encW, &encH);
+    OSType pixelFormat = CVPixelBufferGetPixelFormatType(pixel);
     NSString *err = nil;
-    if (![self ensureH264SessionOnQueueForWidth:encW height:encH fps:fps bitrateKbps:bitrateKbps error:&err]) {
+    if (![self ensureH264SessionOnQueueForWidth:encW
+                                         height:encH
+                                    pixelFormat:pixelFormat
+                                            fps:fps
+                                    bitrateKbps:bitrateKbps
+                                          error:&err]) {
         return;
     }
 
@@ -970,7 +983,36 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
     }
     CMTime duration = CMTimeMake(1, MAX(1, fps));
     VTEncodeInfoFlags flags = 0;
-    VTCompressionSessionEncodeFrame(_h264Session, pixel, pts, duration, frameProps, NULL, &flags);
+    OSStatus encStatus = VTCompressionSessionEncodeFrame(_h264Session, pixel, pts, duration, frameProps, NULL, &flags);
+    if (encStatus == kVTInvalidSessionErr) {
+        // Recover immediately after iOS background/interruption invalidates the VTCompressionSession.
+        [self teardownH264SessionOnQueue];
+        if ([self ensureH264SessionOnQueueForWidth:encW
+                                            height:encH
+                                       pixelFormat:pixelFormat
+                                               fps:fps
+                                       bitrateKbps:bitrateKbps
+                                             error:&err]) {
+            if (!frameProps) {
+                const void *keys[1] = { kVTEncodeFrameOptionKey_ForceKeyFrame };
+                const void *vals[1] = { kCFBooleanTrue };
+                frameProps = CFDictionaryCreate(
+                    kCFAllocatorDefault,
+                    keys,
+                    vals,
+                    1,
+                    &kCFTypeDictionaryKeyCallBacks,
+                    &kCFTypeDictionaryValueCallBacks);
+            }
+            flags = 0;
+            encStatus = VTCompressionSessionEncodeFrame(_h264Session, pixel, pts, duration, frameProps, NULL, &flags);
+        }
+    }
+    if (encStatus != noErr) {
+        [_lock lock];
+        _failureMessage = [NSString stringWithFormat:@"ERR_H264_ENCODE: OSStatus=%d", (int)encStatus];
+        [_lock unlock];
+    }
     if (frameProps) CFRelease(frameProps);
 }
 

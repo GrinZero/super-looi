@@ -97,6 +97,39 @@ fn normalize_fps(fps: Option<i32>) -> i32 {
     fps.unwrap_or(30).clamp(1, 60)
 }
 
+fn answer_sdp_negotiated_h264(sdp: &str) -> bool {
+    let mut in_video = false;
+    let mut port_nonzero = false;
+    let mut inactive = false;
+    let mut has_h264 = false;
+
+    for raw_line in sdp.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("m=") {
+            if in_video {
+                break;
+            }
+            if let Some(video_rest) = rest.strip_prefix("video ") {
+                in_video = true;
+                let port = video_rest.split_whitespace().next().unwrap_or("0");
+                port_nonzero = port != "0";
+            }
+            continue;
+        }
+        if !in_video {
+            continue;
+        }
+        if line == "a=inactive" {
+            inactive = true;
+        } else if line.starts_with("a=rtpmap:") && line.to_ascii_lowercase().contains("h264/90000")
+        {
+            has_h264 = true;
+        }
+    }
+
+    in_video && port_nonzero && !inactive && has_h264
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MobileWebRtcIceCandidate {
@@ -570,10 +603,11 @@ impl EmbodiedWebRtcHost {
             format!("[stage=webrtc.offer code=ERR_ACCEPT_OFFER] Failed to accept SDP offer: {e}")
         })?;
         let answer_sdp = answer.to_sdp_string();
+        let h264_negotiated = answer_sdp_negotiated_h264(&answer_sdp);
 
-        // Prepare bounded drop-oldest H.264 queue + open native hardware H.264 stream.
+        // Prepare bounded drop-oldest H.264 queue + open native hardware H.264 stream only when H.264 was negotiated.
         let video_queue = DropOldestVideoQueue::new();
-        let camera_stream: Option<Arc<H264CameraStream>> = {
+        let camera_stream: Option<Arc<H264CameraStream>> = if h264_negotiated {
             let vq = video_queue.clone();
             let cb = Arc::new(move |frame: H264EncodedFrame| {
                 vq.push(frame);
@@ -599,6 +633,8 @@ impl EmbodiedWebRtcHost {
                     }
                 }
             }
+        } else {
+            None
         };
 
         // Initialize pure-Rust Opus encoder & decoder.
@@ -639,7 +675,7 @@ impl EmbodiedWebRtcHost {
                 max_fps,
                 audio_receive,
                 audio_send,
-                video_codec: Some("H264".to_owned()),
+                video_codec: h264_negotiated.then(|| "H264".to_owned()),
                 audio_codec: Some("opus".to_owned()),
                 data_channel_open: false,
                 video_frames_sent: 0,
@@ -709,7 +745,11 @@ impl EmbodiedWebRtcHost {
             max_fps,
             audio_receive,
             audio_send,
-            video_codec: "H264".to_owned(),
+            video_codec: if h264_negotiated {
+                "H264".to_owned()
+            } else {
+                String::new()
+            },
             audio_codec: "opus".to_owned(),
         })
     }

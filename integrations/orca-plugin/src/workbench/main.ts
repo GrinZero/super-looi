@@ -4,7 +4,7 @@ import { createWorkbenchController, type SurfaceMode, type WorkbenchController, 
 import { createWorkbenchShell, type MountedShell } from "./shell.ts";
 import { createSidebarShell } from "./sidebar-shell.ts";
 import { formatCountdown } from "./view-model.ts";
-import { releaseEmbodiedVideo, renderEmbodiedView } from "./views-embodied.ts";
+import { releaseEmbodiedVideo, renderEmbodiedView, updateEmbodiedLiveNodes } from "./views-embodied.ts";
 import { renderMemoryView } from "./views-memory.ts";
 import { renderOverviewView } from "./views-overview.ts";
 import { renderSchedulesView } from "./views-schedules.ts";
@@ -86,9 +86,7 @@ function computeStageKey(state: WorkbenchState): unknown[] {
         state.embodiedFps,
         state.embodiedWebRtcState,
         state.embodiedWebRtcReason,
-        state.embodiedWebRtcStats,
         state.embodiedWebRtcDataChannelOpen,
-        state.embodiedWebRtcTelemetry,
         state.embodiedSpeakerMuted,
         state.embodiedTalkbackMode,
         state.embodiedTalkbackActive,
@@ -417,6 +415,8 @@ function boot(): void {
     if (!keysEqual(prevStageKey, nextKey)) {
       prevStageKey = nextKey;
       renderStageWithScroll(shell.stage, state, ctrl);
+    } else if (state.activeTab === "embodied") {
+      updateEmbodiedLiveNodes(shell.stage, state);
     }
   });
 

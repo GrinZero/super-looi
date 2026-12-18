@@ -31,7 +31,7 @@ export interface MountedShell {
 
 export function createWorkbenchShell(root: HTMLElement, ctrl: WorkbenchController): MountedShell {
   const statusDot = el("span", { class: "wb-dot" });
-  const statusLabel = el("span", null, "初始化");
+  const statusLabel = el("span", { class: "wb-truncate" }, "初始化");
   const statusPill = el("span", { class: "wb-pill wb-num" }, statusDot, statusLabel);
 
   const navBtns = new Map<WorkbenchTabId, { btn: HTMLButtonElement; badge: HTMLSpanElement }>();

@@ -440,3 +440,101 @@ test("EmbodiedWebRtcClient negotiates H.264 recvonly video, sendrecv audio, unor
   assert.equal(mock.calls.some((c) => c.name === "mobile.webrtc.close"), true);
   client.dispose();
 });
+
+test("EmbodiedWebRtcClient merges video and audio tracks arriving in separate remote MediaStreams", async () => {
+  let activePc!: FakePeerConnection;
+  const mock = createMockFrameApi({
+    "mobile.webrtc.offer": (input) => {
+      const req = input as { sessionId: string };
+      return {
+        sessionId: req.sessionId,
+        sdp: "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 108\r\na=rtpmap:108 H264/90000\r\na=sendonly\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=sendrecv\r\n",
+        candidates: [],
+        facing: "front",
+        maxDimension: 1280,
+        maxFps: 30,
+        audioReceive: true,
+        audioSend: true,
+        videoCodec: "H264",
+        audioCodec: "opus",
+      };
+    },
+    "mobile.webrtc.close": () => ({ active: false, state: "closed" }),
+  });
+
+  const client = new EmbodiedWebRtcClient(mock.api, {
+    statsIntervalMs: 60_000,
+    createPeerConnection: () => {
+      activePc = new FakePeerConnection();
+      return activePc as unknown as RTCPeerConnection;
+    },
+  });
+
+  const fakeVideo = { muted: false, srcObject: null as FakeMediaStream | null, play: () => Promise.resolve() };
+  client.attachVideoElement(fakeVideo as unknown as HTMLVideoElement);
+  await client.connect({ facing: "front", maxDimension: 1280, maxFps: 30 });
+
+  // Simulate str0m assigning separate random msids to video (stream A) and audio (stream B).
+  const videoTrack = new FakeMediaStreamTrack("video");
+  const audioTrack = new FakeMediaStreamTrack("audio");
+  const streamA = new FakeMediaStream([videoTrack]);
+  const streamB = new FakeMediaStream([audioTrack]);
+
+  activePc.ontrack?.({
+    track: videoTrack as unknown as MediaStreamTrack,
+    streams: [streamA as unknown as MediaStream],
+  } as unknown as RTCTrackEvent);
+  activePc.ontrack?.({
+    track: audioTrack as unknown as MediaStreamTrack,
+    streams: [streamB as unknown as MediaStream],
+  } as unknown as RTCTrackEvent);
+
+  const attached = fakeVideo.srcObject;
+  assert.ok(attached, "video element must keep an attached MediaStream");
+  const kinds = attached.getTracks().map((t) => t.kind).sort();
+  assert.deepEqual(kinds, ["audio", "video"]);
+  client.dispose();
+});
+
+test("EmbodiedWebRtcClient surfaces explicit error when browser SDP offer lacks H.264", async () => {
+  const errors: string[] = [];
+  const mock = createMockFrameApi({
+    "mobile.webrtc.offer": (input) => {
+      const req = input as { sessionId: string };
+      return {
+        sessionId: req.sessionId,
+        sdp: "v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 96\r\na=inactive\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=sendrecv\r\n",
+        candidates: [],
+        facing: "front",
+        maxDimension: 1280,
+        maxFps: 30,
+        audioReceive: true,
+        audioSend: true,
+        videoCodec: "",
+        audioCodec: "opus",
+      };
+    },
+    "mobile.webrtc.close": () => ({ active: false, state: "closed" }),
+  });
+
+  const client = new EmbodiedWebRtcClient(mock.api, {
+    statsIntervalMs: 60_000,
+    callbacks: {
+      onError: (msg) => errors.push(msg),
+    },
+    createPeerConnection: () => {
+      const pc = new FakePeerConnection();
+      pc.createOffer = async () => ({
+        type: "offer",
+        sdp: "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 VP8/90000\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n",
+      });
+      return pc as unknown as RTCPeerConnection;
+    },
+  });
+
+  await client.connect({ facing: "front", maxDimension: 1280, maxFps: 30 });
+  assert.ok(errors.some((e) => e.includes("ERR_H264_UNSUPPORTED")));
+  const stats = await client.pollStatsOnce();
+  assert.equal(stats?.videoCodec, null);
+  client.dispose();
+});

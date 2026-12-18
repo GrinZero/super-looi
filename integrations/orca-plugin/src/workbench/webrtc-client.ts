@@ -83,6 +83,27 @@ function formatCodecLabel(rawMime: string | null | undefined): string | null {
   return name;
 }
 
+function inspectVideoSdpSection(sdp: string): {
+  readonly hasVideoLine: boolean;
+  readonly portZero: boolean;
+  readonly inactive: boolean;
+  readonly hasRtpmap: boolean;
+  readonly hasH264: boolean;
+} {
+  const sections = sdp.split(/\r?\n(?=m=)/);
+  const videoSection = sections.find((sec) => sec.startsWith("m=video "));
+  if (!videoSection) {
+    return { hasVideoLine: false, portZero: false, inactive: false, hasRtpmap: false, hasH264: false };
+  }
+  const lines = videoSection.split(/\r?\n/);
+  const mParts = (lines[0] ?? "").trim().split(/\s+/);
+  const portZero = mParts[1] === "0";
+  const inactive = lines.some((line) => line.trim() === "a=inactive");
+  const hasRtpmap = lines.some((line) => line.startsWith("a=rtpmap:"));
+  const hasH264 = lines.some((line) => /^a=rtpmap:\d+\s+h264\/90000\b/i.test(line.trim()));
+  return { hasVideoLine: true, portZero, inactive, hasRtpmap, hasH264 };
+}
+
 function formatMicError(error: unknown): string {
   const errName = error && typeof error === "object" && "name" in error ? String((error as { name: unknown }).name) : "";
   const errMsg = error instanceof Error ? error.message : String(error);
@@ -331,19 +352,46 @@ export class EmbodiedWebRtcClient {
     };
 
     // 4. Remote media tracks.
+    // Merge all remote tracks into a single MediaStream: str0m assigns distinct random msids
+    // per m-line, so overwriting remoteStream with ev.streams[0] on the second (audio) ontrack
+    // event would evict the video track from <video>.srcObject.
     pc.ontrack = (ev: RTCTrackEvent) => {
       if (this.sessionId !== sessionId) return;
-      let stream: MediaStream | null = ev.streams?.[0] ?? null;
+      const incomingTrack = ev.track ?? null;
+      const incomingStream = ev.streams?.[0] ?? null;
+
+      let stream = this.remoteStream;
       if (!stream) {
-        if (!this.remoteStream && typeof MediaStream !== "undefined") {
-          this.remoteStream = new MediaStream();
-        }
-        stream = this.remoteStream;
-        if (stream && ev.track && typeof stream.addTrack === "function") {
-          stream.addTrack(ev.track);
+        if (typeof MediaStream !== "undefined") {
+          stream = new MediaStream();
+        } else if (incomingStream) {
+          stream = incomingStream;
         }
       }
+
       if (stream) {
+        const tracksToMerge: MediaStreamTrack[] = [];
+        if (incomingTrack) {
+          tracksToMerge.push(incomingTrack);
+        } else if (incomingStream && incomingStream !== stream && typeof incomingStream.getTracks === "function") {
+          tracksToMerge.push(...incomingStream.getTracks());
+        }
+
+        if (typeof stream.addTrack === "function") {
+          const existing = typeof stream.getTracks === "function" ? stream.getTracks() : [];
+          for (const track of tracksToMerge) {
+            if (existing.includes(track)) continue;
+            if (typeof stream.removeTrack === "function") {
+              for (const old of existing) {
+                if (old !== track && old.kind === track.kind) {
+                  stream.removeTrack(old);
+                }
+              }
+            }
+            stream.addTrack(track);
+          }
+        }
+
         this.remoteStream = stream;
         if (this.videoElement) {
           this.videoElement.muted = this.speakerMuted;
@@ -353,6 +401,13 @@ export class EmbodiedWebRtcClient {
           if (typeof this.videoElement.play === "function") {
             void this.videoElement.play().catch(() => {});
           }
+        }
+        if (incomingTrack && "onunmute" in incomingTrack) {
+          incomingTrack.onunmute = () => {
+            if (this.sessionId === sessionId && this.videoElement && typeof this.videoElement.play === "function") {
+              void this.videoElement.play().catch(() => {});
+            }
+          };
         }
         this.callbacks.onRemoteStream?.(stream);
       }
@@ -414,10 +469,27 @@ export class EmbodiedWebRtcClient {
         return;
       }
 
-      this.negotiatedVideoCodec = formatCodecLabel(answer.videoCodec);
+      const offerVideo = inspectVideoSdpSection(localSdp);
+      const answerVideo = inspectVideoSdpSection(answer.sdp);
+      const videoRejected =
+        answerVideo.portZero ||
+        answerVideo.inactive ||
+        (answerVideo.hasRtpmap && !answerVideo.hasH264);
+
+      this.negotiatedVideoCodec = videoRejected ? null : formatCodecLabel(answer.videoCodec);
       this.negotiatedAudioCodec = formatCodecLabel(answer.audioCodec);
       await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
       if (this.sessionId !== sessionId || this.pc !== pc) return;
+
+      if (offerVideo.hasRtpmap && !offerVideo.hasH264) {
+        this.callbacks.onError?.(
+          "[stage=workbench.webrtc.video code=ERR_H264_UNSUPPORTED] 当前浏览器/运行环境未提供 H.264 WebRTC 视频解码能力，语音对讲与底座遥控可用；如需观看实时画面，请在 Chrome 或 Safari 中打开工作台。",
+        );
+      } else if (videoRejected) {
+        this.callbacks.onError?.(
+          "[stage=workbench.webrtc.video code=ERR_VIDEO_NEGOTIATION_REJECTED] 视频轨未协商成功（SDP video m-line 被拒绝或未匹配 H.264），仅语音与底座遥控可用。",
+        );
+      }
 
       this.remoteDescriptionSet = true;
       this.offerAccepted = true;
