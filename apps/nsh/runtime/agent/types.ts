@@ -43,6 +43,7 @@ export interface LlmChannelStatus {
   hasApiKey: boolean;
   hasOAuth: boolean;
   oauthExpiresAt: number | null;
+  oauthAutoRefresh?: boolean;
   models: LlmModelItem[];
   modelsFetched?: boolean;
   modelsError?: string;

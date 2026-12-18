@@ -50,6 +50,11 @@ test("Landscape Dual-Theme Models Tiers, Connections, Unavailable Plugin Tag, an
       await tiersApp.waitFor("brand-minimax");
       await tiersApp.waitFor("brand-custom");
       await tiersApp.waitFor("install-provider-plugin-rail-btn");
+      await tiersApp.press("brand-openai");
+      expect(tiersApp.texts().some((line) => line.includes("已连接订阅账号"))).toBe(true);
+      expect(tiersApp.texts().some((line) => line.includes("访问令牌将自动续期"))).toBe(true);
+      expect(tiersApp.texts().some((line) => line.includes("授权已过期"))).toBe(false);
+      expect(tiersApp.texts().some((line) => line.includes("授权有效期至"))).toBe(false);
 
       await tiersApp.press("install-provider-plugin-rail-btn");
       await tiersApp.waitFor("probe-opened-plugin-category");

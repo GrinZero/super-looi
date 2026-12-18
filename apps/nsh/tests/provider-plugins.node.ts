@@ -975,10 +975,60 @@ test("Issue #71: revoked saved client_id (invalid_client) falls back to dynamic 
   });
 
   assert.equal(snap.active?.authType, "oauth");
+  const openAiChannel = snap.brands
+    .flatMap((brand) => brand.channels)
+    .find((channel) => channel.providerId === "openai");
+  assert.equal(openAiChannel?.hasOAuth, true);
+  assert.equal(openAiChannel?.oauthAutoRefresh, true);
+  assert.equal(typeof openAiChannel?.oauthExpiresAt, "number");
   assert.equal(authUrls.length, 2);
   assert.equal(authUrls[0]!.searchParams.get("client_id"), "oaiapp_revoked_old");
   assert.equal(authUrls[0]!.searchParams.has("agent_name_hint"), false);
   assert.equal(authUrls[1]!.searchParams.get("client_id"), "dynamic_agent_client");
   assert.equal(authUrls[1]!.searchParams.get("agent_name_hint"), "Super LOOI");
   assert.equal(store.get(ISSUED_CLIENT_ID_KEY), "oaiapp_fresh_99");
+});
+
+test("model snapshot sets oauthAutoRefresh only when OAuth credential carries a refresh token", async (t) => {
+  const { agent, mountPlugin } = createHarness(t);
+  await mountPlugin(createProviderOpenAiDefinition());
+
+  const pastExpiry = Date.now() - 60_000;
+  agent.models.store.updateEnvelope((draft) => ({
+    ...draft,
+    credentials: {
+      ...draft.credentials,
+      openai: {
+        type: "oauth",
+        access: "expired-access-token",
+        refresh: "valid-refresh-token",
+        expires: pastExpiry,
+      },
+    },
+  }));
+  const withRefresh = agent.models.snapshot().brands
+    .flatMap((brand) => brand.channels)
+    .find((channel) => channel.providerId === "openai");
+  assert.equal(withRefresh?.hasOAuth, true);
+  assert.equal(withRefresh?.oauthAutoRefresh, true);
+  assert.equal(withRefresh?.oauthExpiresAt, pastExpiry);
+
+  agent.models.store.updateEnvelope((draft) => ({
+    ...draft,
+    credentials: {
+      ...draft.credentials,
+      openai: {
+        type: "oauth",
+        access: "one-shot-access-token",
+        refresh: "",
+        expires: pastExpiry,
+      },
+    },
+  }));
+  const withoutRefresh = agent.models.snapshot().brands
+    .flatMap((brand) => brand.channels)
+    .find((channel) => channel.providerId === "openai");
+  assert.equal(withoutRefresh?.hasOAuth, true);
+  assert.equal(withoutRefresh?.oauthAutoRefresh, undefined);
+  assert.equal(withoutRefresh?.oauthExpiresAt, pastExpiry);
 });

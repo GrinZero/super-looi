@@ -120,6 +120,7 @@ function createProbeSnapshot(scenario: ModelsTieredScenario): LlmCatalogSnapshot
               hasApiKey: false,
               hasOAuth: true,
               oauthExpiresAt: Date.now() + 3_600_000,
+              oauthAutoRefresh: true,
               modelsFetched: true,
               models: [
                 { id: "gpt-5.4", name: "GPT-5.4", reasoning: true, contextWindow: 272000, isCustom: false },
@@ -190,7 +191,8 @@ function createProbeSnapshot(scenario: ModelsTieredScenario): LlmCatalogSnapshot
             defaultModelId: "gpt-5.4",
             hasApiKey: false,
             hasOAuth: true,
-            oauthExpiresAt: Date.now() + 3_600_000,
+            oauthExpiresAt: Date.now() - 60_000,
+            oauthAutoRefresh: true,
             modelsFetched: true,
             models: [
               { id: "gpt-5.4", name: "GPT-5.4", reasoning: true, contextWindow: 272000, isCustom: false },

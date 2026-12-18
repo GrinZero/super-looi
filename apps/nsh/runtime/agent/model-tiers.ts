@@ -540,6 +540,10 @@ export function buildLlmCatalogSnapshot(input: {
         cred?.type === "oauth" && typeof cred.expires === "number"
           ? cred.expires
           : null;
+      const oauthAutoRefresh =
+        cred?.type === "oauth" &&
+        typeof cred.refresh === "string" &&
+        cred.refresh.trim().length > 0;
 
       const customIds = new Set(customModelsMap[ch.providerId] ?? []);
       const activeIdOnChannel =
@@ -612,6 +616,7 @@ export function buildLlmCatalogSnapshot(input: {
         hasApiKey,
         hasOAuth,
         oauthExpiresAt,
+        ...(oauthAutoRefresh ? { oauthAutoRefresh: true } : {}),
         models,
         modelsFetched: fetchedModels.has(ch.providerId),
         modelsError: modelFetchErrors.get(ch.providerId),

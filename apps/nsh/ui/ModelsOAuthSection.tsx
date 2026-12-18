@@ -41,6 +41,12 @@ export function ModelsOAuthSection(props: {
   };
 
   const oauthExpiryStatus = () => {
+    if (props.channel().oauthAutoRefresh) {
+      return {
+        expired: false,
+        label: t("modelOauthAutoRefresh"),
+      };
+    }
     const raw = props.channel().oauthExpiresAt;
     if (!raw) return null;
     const ts = typeof raw === "number" ? raw : Date.parse(String(raw));
