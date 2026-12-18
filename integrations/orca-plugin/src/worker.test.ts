@@ -264,6 +264,182 @@ test("worker workbench.open creates a browser tab once and reuses it on subseque
   ]);
 });
 
+test("worker workbench.open passes --environment for remote runtime workspaces and disambiguates same-name hosts", async () => {
+  const cliCalls: string[][] = [];
+  let createdUrl = "";
+
+  __setWorkerTestHooks({
+    cliRunner: async (args) => {
+      cliCalls.push([...args]);
+      if (args[0] === "tab" && args[1] === "list") {
+        const tabs = createdUrl
+          ? [{ index: 0, browserPageId: "page-remote-1", title: "Super LOOI 工作台", url: createdUrl, active: false }]
+          : [];
+        return { stdout: JSON.stringify({ ok: true, result: { tabs } }), stderr: "" };
+      }
+      if (args[0] === "tab" && args[1] === "create") {
+        const urlIdx = args.indexOf("--url");
+        const authUrl = urlIdx >= 0 ? args[urlIdx + 1]! : "";
+        createdUrl = new URL(authUrl).origin + "/?tab=embodied";
+        return { stdout: JSON.stringify({ ok: true, result: { browserPageId: "page-remote-1" } }), stderr: "" };
+      }
+      if (args[0] === "tab" && args[1] === "switch") {
+        return { stdout: JSON.stringify({ ok: true, result: { switched: true } }), stderr: "" };
+      }
+      return { stdout: JSON.stringify({ ok: true, result: {} }), stderr: "" };
+    },
+  });
+
+  // Same displayName + branch exists on local first, but exact workspaceId points to the paired remote env.
+  const host = mockHost({
+    settings: { port: 0, bindHost: "127.0.0.1", allowRemoteControl: true, pairingTtlSeconds: 300 },
+    results: {
+      "workspace.readContext": {
+        workspaceId: "folder:remote-folder-9",
+        branch: "",
+        displayName: "super-looi",
+        terminals: [],
+      },
+      "workspace.list": {
+        workspaces: [
+          {
+            id: "folder:local-folder-1",
+            kind: "folder",
+            name: "super-looi",
+            path: "/Users/dev/super-looi",
+            branch: null,
+            hostId: "local",
+          },
+          {
+            id: "folder:remote-folder-9",
+            kind: "folder",
+            name: "super-looi",
+            path: "/srv/super-looi",
+            branch: null,
+            hostId: "runtime:env-prod-42",
+          },
+        ],
+        truncated: false,
+      },
+    },
+  });
+  worker = await mountWorker(main, { host });
+
+  const firstOpen = await worker.request("workbench.open", { tab: "embodied" });
+  assert.equal(firstOpen.opened, true);
+  assert.equal(firstOpen.reused, false);
+  assert.deepEqual(cliCalls[0], [
+    "tab",
+    "list",
+    "--environment",
+    "env-prod-42",
+    "--worktree",
+    "folder:remote-folder-9",
+    "--json",
+  ]);
+  assert.equal(cliCalls[1]?.[0], "tab");
+  assert.equal(cliCalls[1]?.[1], "create");
+  assert.deepEqual(cliCalls[1]?.slice(2, 4), ["--environment", "env-prod-42"]);
+  assert.ok(cliCalls[1]?.includes("folder:remote-folder-9"));
+
+  const secondOpen = await worker.request("workbench.open", { tab: "schedules" });
+  assert.equal(secondOpen.opened, true);
+  assert.equal(secondOpen.reused, true);
+  assert.deepEqual(cliCalls[2], [
+    "tab",
+    "list",
+    "--environment",
+    "env-prod-42",
+    "--worktree",
+    "folder:remote-folder-9",
+    "--json",
+  ]);
+  assert.deepEqual(cliCalls[3], [
+    "tab",
+    "switch",
+    "--environment",
+    "env-prod-42",
+    "--page",
+    "page-remote-1",
+    "--worktree",
+    "folder:remote-folder-9",
+    "--focus",
+    "--json",
+  ]);
+});
+
+test("worker workbench.open prefers local host on name fallback and avoids double folder: prefix in worktree ps fallback", async () => {
+  const cliCalls: string[][] = [];
+  __setWorkerTestHooks({
+    cliRunner: async (args) => {
+      cliCalls.push([...args]);
+      if (args[0] === "worktree" && args[1] === "ps") {
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: { worktrees: [{ worktreeId: "folder:abc-123", isActive: true }] },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "tab" && args[1] === "list") {
+        return { stdout: JSON.stringify({ ok: true, result: { tabs: [] } }), stderr: "" };
+      }
+      if (args[0] === "tab" && args[1] === "create") {
+        return { stdout: JSON.stringify({ ok: true, result: { browserPageId: "page-1" } }), stderr: "" };
+      }
+      return { stdout: JSON.stringify({ ok: true, result: {} }), stderr: "" };
+    },
+  });
+
+  // 1) No workspaceId: remote appears before local with identical name+branch -> local wins.
+  const host = mockHost({
+    settings: { port: 0, bindHost: "127.0.0.1", allowRemoteControl: true, pairingTtlSeconds: 300 },
+    results: {
+      "workspace.readContext": {
+        branch: "main",
+        displayName: "super-looi",
+        terminals: [],
+      },
+      "workspace.list": {
+        workspaces: [
+          {
+            id: "repo-r::/srv/super-looi",
+            kind: "worktree",
+            name: "super-looi",
+            path: "/srv/super-looi",
+            branch: "main",
+            hostId: "runtime:env-remote",
+          },
+          {
+            id: "repo-l::/Users/dev/super-looi",
+            kind: "worktree",
+            name: "super-looi",
+            path: "/Users/dev/super-looi",
+            branch: "main",
+            hostId: "local",
+          },
+        ],
+        truncated: false,
+      },
+    },
+  });
+  worker = await mountWorker(main, { host });
+
+  await worker.request("workbench.open", {});
+  assert.deepEqual(cliCalls[0], ["tab", "list", "--worktree", "id:repo-l::/Users/dev/super-looi", "--json"]);
+  assert.equal(cliCalls[0]?.includes("--environment"), false);
+
+  // 2) No workspace match -> worktree ps returns folder:abc-123 -> must not emit id:folder:abc-123.
+  cliCalls.length = 0;
+  await host.respond("workspace.readContext", null);
+  await host.respond("workspace.list", { workspaces: [], truncated: false });
+
+  await worker.request("workbench.open", {});
+  assert.deepEqual(cliCalls[0], ["worktree", "ps", "--json"]);
+  assert.deepEqual(cliCalls[1], ["tab", "list", "--worktree", "folder:abc-123", "--json"]);
+});
+
 test("listAdvertisableHosts prioritizes physical LAN over Tailscale and filters fake-IP/link-local", () => {
   const ifaces = {
     lo0: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4" as const, mac: "00:00:00:00:00:00", internal: true, cidr: "127.0.0.1/8" }],

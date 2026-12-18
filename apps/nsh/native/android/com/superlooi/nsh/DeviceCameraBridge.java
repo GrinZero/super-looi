@@ -35,6 +35,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.util.Log;
 import android.util.Range;
 import android.util.Size;
 import android.util.SizeF;
@@ -135,8 +136,14 @@ public final class DeviceCameraBridge {
         }
     }
 
+    private static final String TAG = "DeviceCameraBridge";
+    private static final int H264_MAX_RECOVERY_ATTEMPTS = 2;
+    private static final int H264_STABLE_FRAMES_TO_RESET_ERRORS = 30;
+    private static final int H264_MAX_CONSECUTIVE_RUNTIME_ERRORS = 3;
+
     private static native void foregroundChanged(boolean active);
     private static native void nativeOnH264Frame(String sessionId, byte[] annexB, long ptsUs, boolean isKeyframe);
+    private static native void nativeOnH264Error(String sessionId, String code, String message);
 
     private static final ConcurrentHashMap<String, WeakReference<DeviceCameraBridge>> sessions =
             new ConcurrentHashMap<>();
@@ -192,6 +199,11 @@ public final class DeviceCameraBridge {
     private Surface h264Surface;
     private Thread h264DrainThread;
     private volatile boolean h264Active;
+    private long h264Generation;
+    private int h264ReqMaxDimension;
+    private int h264ReqMaxFps;
+    private int h264ReqBitrateKbps;
+    private int h264ConsecutiveErrors;
     private byte[] h264CodecConfig;
 
     static void foreground(boolean active) {
@@ -764,7 +776,151 @@ public final class DeviceCameraBridge {
         }
     }
 
+    private static int selectRequiredH264Level(int width, int height, int fps) {
+        int mbW = (width + 15) / 16;
+        int mbH = (height + 15) / 16;
+        int mbFrame = mbW * mbH;
+        long mbPerSec = (long) mbFrame * Math.max(1, fps);
+        if (mbFrame <= 3600 && mbPerSec <= 108_000L) {
+            return MediaCodecInfo.CodecProfileLevel.AVCLevel31;
+        }
+        if (mbFrame <= 5120 && mbPerSec <= 216_000L) {
+            return MediaCodecInfo.CodecProfileLevel.AVCLevel32;
+        }
+        if (mbFrame <= 8192 && mbPerSec <= 245_760L) {
+            return MediaCodecInfo.CodecProfileLevel.AVCLevel4;
+        }
+        return MediaCodecInfo.CodecProfileLevel.AVCLevel42;
+    }
+
+    private static Integer findSupportedBaselineLevel(MediaCodec encoder, int requiredLevel) {
+        try {
+            MediaCodecInfo.CodecCapabilities caps =
+                    encoder.getCodecInfo().getCapabilitiesForType("video/avc");
+            if (caps == null || caps.profileLevels == null) return null;
+            int best = Integer.MAX_VALUE;
+            for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
+                if (pl.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+                        && pl.level >= requiredLevel
+                        && pl.level < best) {
+                    best = pl.level;
+                }
+            }
+            return best == Integer.MAX_VALUE ? null : best;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static MediaFormat buildH264Format(
+            int encW,
+            int encH,
+            int bitrate,
+            int fps,
+            Integer baselineLevel,
+            boolean includeRealtimeHint) {
+        MediaFormat format = MediaFormat.createVideoFormat("video/avc", encW, encH);
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+        if (baselineLevel != null) {
+            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+            format.setInteger(MediaFormat.KEY_LEVEL, baselineLevel);
+        }
+        if (includeRealtimeHint && Build.VERSION.SDK_INT >= 23) {
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+        }
+        return format;
+    }
+
+    private static byte[] extractCsdFromFormat(MediaFormat format) {
+        if (format == null) return null;
+        ByteBuffer sps = format.getByteBuffer("csd-0");
+        ByteBuffer pps = format.getByteBuffer("csd-1");
+        int spsLen = sps != null ? sps.remaining() : 0;
+        int ppsLen = pps != null ? pps.remaining() : 0;
+        if (spsLen + ppsLen <= 0) return null;
+        byte[] combined = new byte[spsLen + ppsLen];
+        int pos = 0;
+        if (sps != null && spsLen > 0) {
+            sps.duplicate().get(combined, pos, spsLen);
+            pos += spsLen;
+        }
+        if (pps != null && ppsLen > 0) {
+            pps.duplicate().get(combined, pos, ppsLen);
+        }
+        return combined;
+    }
+
+    private boolean isCurrentH264Generation(long generation) {
+        synchronized (h264Lock) {
+            return h264Active && !closed && h264Generation == generation;
+        }
+    }
+
+    private void safeNotifyH264Error(String code, String message) {
+        try {
+            nativeOnH264Error(id, code, message != null ? message : code);
+        } catch (RuntimeException | UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private void scheduleH264Recovery(long failedGeneration, String reason) {
+        final int attempt;
+        final int reqDim;
+        final int reqFps;
+        final int reqBitrate;
+        synchronized (h264Lock) {
+            if (closed || !h264Active || h264Generation != failedGeneration) {
+                return;
+            }
+            h264ConsecutiveErrors += 1;
+            attempt = h264ConsecutiveErrors;
+            reqDim = h264ReqMaxDimension;
+            reqFps = h264ReqMaxFps;
+            reqBitrate = h264ReqBitrateKbps;
+        }
+        if (attempt > H264_MAX_RECOVERY_ATTEMPTS) {
+            String msg = "H.264 recovery exhausted after " + H264_MAX_RECOVERY_ATTEMPTS + " attempts: " + reason;
+            Log.e(TAG, "[" + id + "] " + msg);
+            safeNotifyH264Error("ERR_H264_RECOVERY_EXHAUSTED", msg);
+            return;
+        }
+        Log.w(TAG, "[" + id + "] Scheduling H.264 recovery attempt " + attempt + "/" + H264_MAX_RECOVERY_ATTEMPTS + ": " + reason);
+        Thread recover = new Thread(() -> {
+            try {
+                Thread.sleep(150L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (!isCurrentH264Generation(failedGeneration)) {
+                return;
+            }
+            try {
+                startH264Internal(reqDim, reqFps, reqBitrate, true, true);
+                Log.i(TAG, "[" + id + "] H.264 encoder recovered on attempt " + attempt);
+            } catch (RuntimeException err) {
+                String msg = "H.264 recovery attempt " + attempt + " failed: " + err.getMessage();
+                Log.e(TAG, "[" + id + "] " + msg, err);
+                safeNotifyH264Error("ERR_H264_RECOVERY_FAILED", msg);
+            }
+        }, "looi-h264-recover-" + id);
+        recover.setDaemon(true);
+        recover.start();
+    }
+
     public void startH264(int reqMaxDimension, int reqMaxFps, int bitrateKbps) {
+        startH264Internal(reqMaxDimension, reqMaxFps, bitrateKbps, false, false);
+    }
+
+    private void startH264Internal(
+            int reqMaxDimension,
+            int reqMaxFps,
+            int bitrateKbps,
+            boolean useMinimalConfig,
+            boolean preserveErrorCount) {
         if (closed) {
             throw new IllegalStateException("ERR_DEVICE_CAMERA_CLOSED: Camera session is closed");
         }
@@ -772,7 +928,8 @@ public final class DeviceCameraBridge {
 
         int clampedDim = Math.max(160, Math.min(1920, reqMaxDimension));
         int clampedFps = Math.max(1, Math.min(60, reqMaxFps));
-        int clampedBitrate = Math.max(200_000, Math.min(8_000_000, (bitrateKbps > 0 ? bitrateKbps : 1200) * 1000));
+        int clampedBitrateKbps = bitrateKbps > 0 ? bitrateKbps : 1200;
+        int clampedBitrate = Math.max(200_000, Math.min(8_000_000, clampedBitrateKbps * 1000));
         this.maxDimension = clampedDim;
         this.maxFps = clampedFps;
 
@@ -786,30 +943,35 @@ public final class DeviceCameraBridge {
         double scale = longest > clampedDim ? ((double) clampedDim / (double) longest) : 1.0;
         int encW = align16((int) Math.round(srcW * scale));
         int encH = align16((int) Math.round(srcH * scale));
+        int requiredLevel = selectRequiredH264Level(encW, encH, clampedFps);
 
         MediaCodec encoder = null;
         Surface surface = null;
         try {
             encoder = MediaCodec.createEncoderByType("video/avc");
-            MediaFormat format = MediaFormat.createVideoFormat("video/avc", encW, encH);
-            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            format.setInteger(MediaFormat.KEY_BIT_RATE, clampedBitrate);
-            format.setInteger(MediaFormat.KEY_FRAME_RATE, clampedFps);
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
-            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
-            format.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31);
-            if (Build.VERSION.SDK_INT >= 30) {
-                format.setInteger(MediaFormat.KEY_LATENCY, 1);
-            }
-            try {
-                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            } catch (IllegalArgumentException | MediaCodec.CodecException profileFallback) {
-                MediaFormat fallback = MediaFormat.createVideoFormat("video/avc", encW, encH);
-                fallback.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-                fallback.setInteger(MediaFormat.KEY_BIT_RATE, clampedBitrate);
-                fallback.setInteger(MediaFormat.KEY_FRAME_RATE, clampedFps);
-                fallback.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
-                encoder.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            if (useMinimalConfig) {
+                MediaFormat minimal = buildH264Format(encW, encH, clampedBitrate, clampedFps, null, false);
+                encoder.configure(minimal, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                Log.i(TAG, "[" + id + "] Configured H.264 encoder (minimal) " + encW + "x" + encH + "@" + clampedFps + "fps " + clampedBitrate + "bps");
+            } else {
+                Integer supportedLevel = findSupportedBaselineLevel(encoder, requiredLevel);
+                MediaFormat primary = buildH264Format(encW, encH, clampedBitrate, clampedFps, supportedLevel, true);
+                try {
+                    encoder.configure(primary, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    Log.i(TAG, "[" + id + "] Configured H.264 encoder " + encW + "x" + encH + "@" + clampedFps
+                            + "fps level=" + (supportedLevel != null ? supportedLevel : "auto")
+                            + " (required=" + requiredLevel + ")");
+                } catch (IllegalArgumentException | MediaCodec.CodecException profileFallback) {
+                    Log.w(TAG, "[" + id + "] Primary H.264 configure failed, falling back to minimal format: " + profileFallback.getMessage());
+                    try {
+                        encoder.reset();
+                    } catch (RuntimeException resetErr) {
+                        try { encoder.release(); } catch (RuntimeException ignored) {}
+                        encoder = MediaCodec.createEncoderByType("video/avc");
+                    }
+                    MediaFormat fallback = buildH264Format(encW, encH, clampedBitrate, clampedFps, null, false);
+                    encoder.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                }
             }
             surface = encoder.createInputSurface();
             encoder.start();
@@ -825,12 +987,125 @@ public final class DeviceCameraBridge {
 
         final MediaCodec startedEncoder = encoder;
         final Surface startedSurface = surface;
+        final long generation;
         synchronized (h264Lock) {
+            h264Generation += 1;
+            generation = h264Generation;
             h264Encoder = startedEncoder;
             h264Surface = startedSurface;
             h264CodecConfig = null;
+            h264ReqMaxDimension = clampedDim;
+            h264ReqMaxFps = clampedFps;
+            h264ReqBitrateKbps = clampedBitrateKbps;
+            if (!preserveErrorCount) {
+                h264ConsecutiveErrors = 0;
+            }
             h264Active = true;
         }
+
+        // Start the drain loop BEFORE attaching startedSurface to CameraCaptureSession so
+        // MediaCodec output buffers are actively consumed from the very first captured frame.
+        Thread drain = new Thread(() -> {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            long framesProduced = 0;
+            int runtimeErrors = 0;
+            while (isCurrentH264Generation(generation)) {
+                try {
+                    int idx = startedEncoder.dequeueOutputBuffer(info, 20_000);
+                    if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        byte[] csd = extractCsdFromFormat(startedEncoder.getOutputFormat());
+                        if (csd != null && csd.length > 0) {
+                            synchronized (h264Lock) {
+                                if (h264Generation == generation && (h264CodecConfig == null || h264CodecConfig.length == 0)) {
+                                    h264CodecConfig = csd;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if (idx < 0) continue;
+                    runtimeErrors = 0;
+                    try {
+                        ByteBuffer out = startedEncoder.getOutputBuffer(idx);
+                        if (out != null && info.size > 0) {
+                            out.position(info.offset);
+                            out.limit(info.offset + info.size);
+                            byte[] chunk = new byte[info.size];
+                            out.get(chunk);
+                            if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                synchronized (h264Lock) {
+                                    if (h264Generation == generation) {
+                                        h264CodecConfig = chunk;
+                                    }
+                                }
+                            } else {
+                                boolean isKey = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                                byte[] payload = chunk;
+                                if (isKey) {
+                                    byte[] csd;
+                                    synchronized (h264Lock) {
+                                        csd = h264CodecConfig;
+                                    }
+                                    if (csd != null && csd.length > 0 && !hasSpsNalu(chunk)) {
+                                        payload = new byte[csd.length + chunk.length];
+                                        System.arraycopy(csd, 0, payload, 0, csd.length);
+                                        System.arraycopy(chunk, 0, payload, csd.length, chunk.length);
+                                    }
+                                }
+                                if (isCurrentH264Generation(generation)) {
+                                    framesProduced += 1;
+                                    if (framesProduced == H264_STABLE_FRAMES_TO_RESET_ERRORS) {
+                                        synchronized (h264Lock) {
+                                            if (h264Generation == generation) {
+                                                h264ConsecutiveErrors = 0;
+                                            }
+                                        }
+                                    }
+                                    nativeOnH264Frame(id, payload, info.presentationTimeUs, isKey);
+                                }
+                            }
+                        }
+                    } finally {
+                        startedEncoder.releaseOutputBuffer(idx, false);
+                    }
+                } catch (MediaCodec.CodecException codecErr) {
+                    if (!isCurrentH264Generation(generation)) break;
+                    String detail = "MediaCodec.CodecException errorCode=" + codecErr.getErrorCode()
+                            + " recoverable=" + codecErr.isRecoverable()
+                            + " transient=" + codecErr.isTransient()
+                            + " framesProduced=" + framesProduced
+                            + " diag=" + codecErr.getDiagnosticInfo();
+                    Log.e(TAG, "[" + id + "] " + detail, codecErr);
+                    safeNotifyH264Error("ERR_H264_CODEC_EXCEPTION", detail);
+                    scheduleH264Recovery(generation, detail);
+                    break;
+                } catch (IllegalStateException stopped) {
+                    if (!isCurrentH264Generation(generation)) break;
+                    String detail = "H.264 drain IllegalStateException after " + framesProduced
+                            + " frames: " + stopped.getMessage();
+                    Log.e(TAG, "[" + id + "] " + detail, stopped);
+                    safeNotifyH264Error("ERR_H264_ILLEGAL_STATE", detail);
+                    scheduleH264Recovery(generation, detail);
+                    break;
+                } catch (RuntimeException err) {
+                    if (!isCurrentH264Generation(generation)) break;
+                    runtimeErrors += 1;
+                    String detail = "H.264 drain RuntimeException (#" + runtimeErrors
+                            + ", framesProduced=" + framesProduced + "): " + err.getMessage();
+                    Log.e(TAG, "[" + id + "] " + detail, err);
+                    safeNotifyH264Error("ERR_H264_DRAIN_RUNTIME", detail);
+                    if (runtimeErrors >= H264_MAX_CONSECUTIVE_RUNTIME_ERRORS) {
+                        scheduleH264Recovery(generation, detail);
+                        break;
+                    }
+                }
+            }
+        }, "looi-h264-drain-" + id + "-" + generation);
+        drain.setDaemon(true);
+        synchronized (h264Lock) {
+            h264DrainThread = drain;
+        }
+        drain.start();
 
         CountDownLatch latch = new CountDownLatch(1);
         String[] rebuildError = new String[1];
@@ -849,58 +1124,6 @@ public final class DeviceCameraBridge {
             stopH264();
             throw new IllegalStateException(rebuildError[0]);
         }
-
-        Thread drain = new Thread(() -> {
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            while (h264Active && !closed) {
-                try {
-                    int idx = startedEncoder.dequeueOutputBuffer(info, 20_000);
-                    if (idx < 0) continue;
-                    try {
-                        ByteBuffer out = startedEncoder.getOutputBuffer(idx);
-                        if (out != null && info.size > 0) {
-                            out.position(info.offset);
-                            out.limit(info.offset + info.size);
-                            byte[] chunk = new byte[info.size];
-                            out.get(chunk);
-                            if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                                synchronized (h264Lock) {
-                                    h264CodecConfig = chunk;
-                                }
-                            } else {
-                                boolean isKey = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
-                                byte[] payload = chunk;
-                                if (isKey) {
-                                    byte[] csd;
-                                    synchronized (h264Lock) {
-                                        csd = h264CodecConfig;
-                                    }
-                                    if (csd != null && csd.length > 0 && !hasSpsNalu(chunk)) {
-                                        payload = new byte[csd.length + chunk.length];
-                                        System.arraycopy(csd, 0, payload, 0, csd.length);
-                                        System.arraycopy(chunk, 0, payload, csd.length, chunk.length);
-                                    }
-                                }
-                                if (h264Active && !closed) {
-                                    nativeOnH264Frame(id, payload, info.presentationTimeUs, isKey);
-                                }
-                            }
-                        }
-                    } finally {
-                        startedEncoder.releaseOutputBuffer(idx, false);
-                    }
-                } catch (IllegalStateException stopped) {
-                    break;
-                } catch (RuntimeException ignored) {
-                    if (!h264Active || closed) break;
-                }
-            }
-        }, "looi-h264-drain-" + id);
-        drain.setDaemon(true);
-        synchronized (h264Lock) {
-            h264DrainThread = drain;
-        }
-        drain.start();
     }
 
     public void requestH264Keyframe() {
@@ -924,6 +1147,7 @@ public final class DeviceCameraBridge {
                 return;
             }
             h264Active = false;
+            h264Generation += 1;
             encoder = h264Encoder;
             surface = h264Surface;
             drain = h264DrainThread;

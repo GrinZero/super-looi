@@ -145,6 +145,9 @@ export interface MobileWebRtcState {
   readonly audioCodec: string | null;
   readonly dataChannelOpen: boolean;
   readonly videoFramesSent: number;
+  readonly videoWriteErrors?: number;
+  readonly videoEncoderErrors?: number;
+  readonly lastVideoError?: string | null;
   readonly audioFramesSent: number;
   readonly audioFramesReceived: number;
   readonly updatedAtMs: number;

@@ -1,7 +1,7 @@
 //! iOS AVCaptureSession native FFI bindings for `DeviceCameraHost`.
 use super::{
     CroppedPortraitBytes, DetectedCameraNativeFace, EncodedFrame, FacesOnlyFrame, H264EncodedFrame,
-    H264FrameCallback, NativeSessionStatus, format_backend_error,
+    H264ErrorCallback, H264FrameCallback, NativeSessionStatus, format_backend_error,
 };
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -218,6 +218,7 @@ impl PlatformSession {
         max_fps: i32,
         bitrate_kbps: i32,
         on_frame: H264FrameCallback,
+        _on_error: H264ErrorCallback,
     ) -> Result<(), String> {
         self.stop_h264();
         let ptr = Box::into_raw(Box::new(H264CallbackBox { on_frame }));

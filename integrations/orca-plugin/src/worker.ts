@@ -88,29 +88,58 @@ function isSameOriginUrl(rawUrl: unknown, expectedOrigin: string): boolean {
   }
 }
 
+interface ActiveWorktreeTarget {
+  readonly worktreeSelector: string;
+  readonly environment?: string;
+}
+
+function extractEnvironmentFromHostId(hostId: string | null | undefined): string | undefined {
+  if (typeof hostId !== "string" || !hostId.startsWith("runtime:")) {
+    return undefined;
+  }
+  const envId = hostId.slice("runtime:".length).trim();
+  return envId ? envId : undefined;
+}
+
+function formatWorktreeSelectorFromId(worktreeId: string): string {
+  return worktreeId.startsWith("folder:") ? worktreeId : `id:${worktreeId}`;
+}
+
 async function resolveActiveWorktreeSelector(
   orca: OrcaWorkerApi,
   runner: OrcaCliRunner,
-): Promise<string> {
+): Promise<ActiveWorktreeTarget> {
   const [ctx, wsList] = await Promise.all([
     orca.host.call("workspace.readContext").catch(() => null),
     orca.host.call("workspace.list").catch(() => null),
   ]);
   const workspaces = wsList?.workspaces ?? [];
   if (ctx) {
-    const matched = workspaces.find((ws) => {
-      if (ctx.workspaceId) {
-        if (ws.id === ctx.workspaceId || ws.path === ctx.workspaceId) return true;
-        if (ws.id.endsWith(`::${ctx.workspaceId}`)) return true;
-      }
-      return Boolean(ctx.displayName && ws.name === ctx.displayName && (ws.branch ?? "") === ctx.branch);
-    });
+    const byId = ctx.workspaceId
+      ? workspaces.find(
+          (ws) =>
+            ws.id === ctx.workspaceId ||
+            ws.path === ctx.workspaceId ||
+            ws.id.endsWith(`::${ctx.workspaceId}`),
+        )
+      : undefined;
+    const byNameMatches =
+      !byId && ctx.displayName
+        ? workspaces.filter((ws) => ws.name === ctx.displayName && (ws.branch ?? "") === ctx.branch)
+        : [];
+    const matched =
+      byId ??
+      byNameMatches.find((ws) => !ws.hostId || ws.hostId === "local") ??
+      byNameMatches[0];
     if (matched) {
+      const environment = extractEnvironmentFromHostId(matched.hostId);
+      const withEnv = (worktreeSelector: string): ActiveWorktreeTarget =>
+        environment ? { worktreeSelector, environment } : { worktreeSelector };
       if (matched.kind === "folder") {
-        return matched.id.startsWith("folder:") ? matched.id : `folder:${matched.id}`;
+        return withEnv(matched.id.startsWith("folder:") ? matched.id : `folder:${matched.id}`);
       }
-      if (matched.id.includes("::")) return `id:${matched.id}`;
-      if (matched.path) return `path:${matched.path}`;
+      if (matched.id.includes("::")) return withEnv(`id:${matched.id}`);
+      if (matched.path) return withEnv(`path:${matched.path}`);
     }
   }
 
@@ -125,16 +154,22 @@ async function resolveActiveWorktreeSelector(
         worktrees[0]
       ) as { worktreeId?: unknown; path?: unknown; identity?: { key?: unknown } } | undefined;
       if (target) {
-        if (typeof target.worktreeId === "string" && target.worktreeId) return `id:${target.worktreeId}`;
-        if (typeof target.identity?.key === "string" && target.identity.key) return `identity:${target.identity.key}`;
-        if (typeof target.path === "string" && target.path) return `path:${target.path}`;
+        if (typeof target.worktreeId === "string" && target.worktreeId) {
+          return { worktreeSelector: formatWorktreeSelectorFromId(target.worktreeId) };
+        }
+        if (typeof target.identity?.key === "string" && target.identity.key) {
+          return { worktreeSelector: `identity:${target.identity.key}` };
+        }
+        if (typeof target.path === "string" && target.path) {
+          return { worktreeSelector: `path:${target.path}` };
+        }
       }
     }
   } catch {
     // Fallback to active selector if worktree ps is unavailable.
   }
 
-  return "active";
+  return { worktreeSelector: "active" };
 }
 
 async function openWorkbenchInOrca(orca: OrcaWorkerApi, tab?: WorkbenchPanelTab): Promise<WorkbenchOpenResult> {
@@ -149,9 +184,10 @@ async function openWorkbenchInOrca(orca: OrcaWorkerApi, tab?: WorkbenchPanelTab)
   const runner = testHooks.cliRunner ?? defaultCliRunner;
   const authUrl = server.buildAuthUrl(tab);
   const origin = server.baseUrl;
-  const worktreeSelector = await resolveActiveWorktreeSelector(orca, runner);
+  const target = await resolveActiveWorktreeSelector(orca, runner);
+  const envArgs = target.environment ? (["--environment", target.environment] as const) : ([] as const);
 
-  const listArgs = ["tab", "list", "--worktree", worktreeSelector, "--json"] as const;
+  const listArgs = ["tab", "list", ...envArgs, "--worktree", target.worktreeSelector, "--json"] as const;
   const listOut = await runner(listArgs, { timeoutMs: 10_000 });
   const listJson = parseCliJson(listArgs, listOut.stdout);
   const rawTabs = (listJson.result as { tabs?: unknown } | undefined)?.tabs;
@@ -164,14 +200,34 @@ async function openWorkbenchInOrca(orca: OrcaWorkerApi, tab?: WorkbenchPanelTab)
   }) as { browserPageId: string } | undefined;
 
   if (existing) {
-    const switchArgs = ["tab", "switch", "--page", existing.browserPageId, "--worktree", worktreeSelector, "--focus", "--json"] as const;
+    const switchArgs = [
+      "tab",
+      "switch",
+      ...envArgs,
+      "--page",
+      existing.browserPageId,
+      "--worktree",
+      target.worktreeSelector,
+      "--focus",
+      "--json",
+    ] as const;
     const switchOut = await runner(switchArgs, { timeoutMs: 10_000 });
     parseCliJson(switchArgs, switchOut.stdout);
     if (tab) server.broadcast("workbench.navigate", { tab });
     return { opened: true, reused: true, url: origin, authUrl };
   }
 
-  const createArgs = ["tab", "create", "--url", authUrl, "--worktree", worktreeSelector, "--focus", "--json"] as const;
+  const createArgs = [
+    "tab",
+    "create",
+    ...envArgs,
+    "--url",
+    authUrl,
+    "--worktree",
+    target.worktreeSelector,
+    "--focus",
+    "--json",
+  ] as const;
   const createOut = await runner(createArgs, { timeoutMs: 15_000 });
   parseCliJson(createArgs, createOut.stdout);
   return { opened: true, reused: false, url: origin, authUrl };

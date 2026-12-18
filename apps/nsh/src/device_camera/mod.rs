@@ -29,7 +29,8 @@ use ios as platform;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod platform {
     use super::{
-        CroppedPortraitBytes, EncodedFrame, FacesOnlyFrame, H264FrameCallback, NativeSessionStatus,
+        CroppedPortraitBytes, EncodedFrame, FacesOnlyFrame, H264ErrorCallback, H264FrameCallback,
+        NativeSessionStatus,
     };
 
     pub fn permission() -> String {
@@ -68,6 +69,7 @@ mod platform {
             _max_fps: i32,
             _bitrate_kbps: i32,
             _on_frame: H264FrameCallback,
+            _on_error: H264ErrorCallback,
         ) -> Result<(), String> {
             Err("[stage=native.desktop.h264 code=ERR_DEVICE_CAMERA_UNAVAILABLE] Native phone camera H.264 requires iOS or Android".into())
         }
@@ -180,6 +182,7 @@ pub(crate) struct H264EncodedFrame {
 }
 
 pub(crate) type H264FrameCallback = Arc<dyn Fn(H264EncodedFrame) + Send + Sync>;
+pub(crate) type H264ErrorCallback = Arc<dyn Fn(String, String) + Send + Sync>;
 
 pub(crate) fn recommended_h264_bitrate_kbps(max_dimension: i32, max_fps: i32) -> i32 {
     let base = if max_dimension <= 320 {
@@ -534,6 +537,7 @@ impl Session {
         max_fps: i32,
         bitrate_kbps: i32,
         on_frame: H264FrameCallback,
+        on_error: H264ErrorCallback,
     ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err(
@@ -543,7 +547,7 @@ impl Session {
         }
         match &self.backend {
             SessionBackend::Platform(p) => {
-                p.start_h264(max_dimension, max_fps, bitrate_kbps, on_frame)
+                p.start_h264(max_dimension, max_fps, bitrate_kbps, on_frame, on_error)
             }
             SessionBackend::Sample(_) => Err(
                 "[stage=device_camera.h264 code=ERR_DEVICE_CAMERA_UNAVAILABLE] H.264 requires platform camera".into(),
@@ -982,6 +986,7 @@ pub(crate) struct H264CameraStream {
     max_dimension: AtomicI32,
     max_fps: AtomicI32,
     on_frame: H264FrameCallback,
+    on_error: H264ErrorCallback,
 }
 
 impl DeviceCameraHost {
@@ -1058,6 +1063,7 @@ impl H264CameraStream {
                     clamped_fps,
                     bitrate_kbps,
                     self.on_frame.clone(),
+                    self.on_error.clone(),
                 )?;
                 existing.h264_attached.store(true, Ordering::Release);
                 (existing, true)
@@ -1081,6 +1087,7 @@ impl H264CameraStream {
                     clamped_fps,
                     bitrate_kbps,
                     self.on_frame.clone(),
+                    self.on_error.clone(),
                 ) {
                     created.h264_attached.store(false, Ordering::Release);
                     created.close();
@@ -1117,6 +1124,7 @@ impl H264CameraStream {
                     clamped_fps,
                     bitrate_kbps,
                     self.on_frame.clone(),
+                    self.on_error.clone(),
                 )?;
             }
         }
@@ -1159,6 +1167,7 @@ impl DeviceCameraHost {
         max_dimension: i32,
         max_fps: i32,
         on_frame: H264FrameCallback,
+        on_error: H264ErrorCallback,
     ) -> Result<Arc<H264CameraStream>, String> {
         let epoch_before = APP_EPOCH.load(Ordering::Acquire);
         let host_epoch = self.inner.host_epoch.load(Ordering::Acquire);
@@ -1175,6 +1184,7 @@ impl DeviceCameraHost {
         let runtime = tokio::runtime::Handle::current();
         remember_tokio_handle(&runtime);
         let cb_for_start = on_frame.clone();
+        let err_cb_for_start = on_error.clone();
         let facing_for_open = normalized_facing.clone();
 
         // Reuse an already-open platform camera on the same lens (e.g. vision-person-tracker)
@@ -1185,7 +1195,13 @@ impl DeviceCameraHost {
             let sess_clone = existing.clone();
             tokio::task::spawn_blocking(move || -> Result<(), String> {
                 sess_clone.reconfigure_with_fps_cap(clamped_dim, clamped_fps, 60)?;
-                sess_clone.start_h264(clamped_dim, clamped_fps, bitrate_kbps, cb_for_start)?;
+                sess_clone.start_h264(
+                    clamped_dim,
+                    clamped_fps,
+                    bitrate_kbps,
+                    cb_for_start,
+                    err_cb_for_start,
+                )?;
                 sess_clone.h264_attached.store(true, Ordering::Release);
                 Ok(())
             })
@@ -1206,9 +1222,13 @@ impl DeviceCameraHost {
                 )?;
                 sess.js_owned.store(false, Ordering::Release);
                 sess.h264_attached.store(true, Ordering::Release);
-                if let Err(err) =
-                    sess.start_h264(clamped_dim, clamped_fps, bitrate_kbps, cb_for_start)
-                {
+                if let Err(err) = sess.start_h264(
+                    clamped_dim,
+                    clamped_fps,
+                    bitrate_kbps,
+                    cb_for_start,
+                    err_cb_for_start,
+                ) {
                     sess.h264_attached.store(false, Ordering::Release);
                     sess.close();
                     return Err(err);
@@ -1251,6 +1271,7 @@ impl DeviceCameraHost {
             max_dimension: AtomicI32::new(clamped_dim),
             max_fps: AtomicI32::new(clamped_fps),
             on_frame,
+            on_error,
         }))
     }
 

@@ -1,7 +1,7 @@
 //! Android Camera2 JNI bindings for `DeviceCameraHost`.
 use super::{
     CroppedPortraitBytes, DetectedCameraNativeFace, EncodedFrame, FacesOnlyFrame, H264EncodedFrame,
-    H264FrameCallback, NativeSessionStatus, format_backend_error,
+    H264ErrorCallback, H264FrameCallback, NativeSessionStatus, format_backend_error,
 };
 use crate::android_jni::{self, CachedClass};
 use jni::{
@@ -17,9 +17,14 @@ use std::{
 
 static CAMERA_CLASS: CachedClass = CachedClass::new("com.superlooi.nsh.DeviceCameraBridge");
 static H264_SINKS: OnceLock<Mutex<HashMap<String, H264FrameCallback>>> = OnceLock::new();
+static H264_ERROR_SINKS: OnceLock<Mutex<HashMap<String, H264ErrorCallback>>> = OnceLock::new();
 
 fn h264_sinks() -> &'static Mutex<HashMap<String, H264FrameCallback>> {
     H264_SINKS.get_or_init(Default::default)
+}
+
+fn h264_error_sinks() -> &'static Mutex<HashMap<String, H264ErrorCallback>> {
+    H264_ERROR_SINKS.get_or_init(Default::default)
 }
 
 #[unsafe(no_mangle)]
@@ -61,6 +66,35 @@ pub extern "system" fn Java_com_superlooi_nsh_DeviceCameraBridge_nativeOnH264Fra
         pts_us,
         is_keyframe: is_keyframe != 0,
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_superlooi_nsh_DeviceCameraBridge_nativeOnH264Error(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    session_id: JString<'_>,
+    code: JString<'_>,
+    message: JString<'_>,
+) {
+    let Ok(id) = env.get_string(&session_id).map(String::from) else {
+        return;
+    };
+    let sink = h264_error_sinks()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).cloned());
+    let Some(sink) = sink else {
+        return;
+    };
+    let code_str = env
+        .get_string(&code)
+        .map(String::from)
+        .unwrap_or_else(|_| "ERR_H264_ENCODER".to_owned());
+    let msg_str = env
+        .get_string(&message)
+        .map(String::from)
+        .unwrap_or_else(|_| code_str.clone());
+    sink(code_str, msg_str);
 }
 
 fn java<T>(
@@ -206,11 +240,16 @@ impl PlatformSession {
         max_fps: i32,
         bitrate_kbps: i32,
         on_frame: H264FrameCallback,
+        on_error: H264ErrorCallback,
     ) -> Result<(), String> {
         h264_sinks()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(self.id.clone(), on_frame);
+        h264_error_sinks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.id.clone(), on_error);
         let res = java("native.android.startH264", |env, _| {
             env.call_method(
                 self.object.as_obj(),
@@ -229,6 +268,10 @@ impl PlatformSession {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&self.id);
+            h264_error_sinks()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.id);
         }
         res
     }
@@ -242,6 +285,10 @@ impl PlatformSession {
 
     pub fn stop_h264(&self) {
         h264_sinks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+        h264_error_sinks()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.id);
@@ -432,6 +479,10 @@ impl PlatformSession {
 
     pub fn close(&self) {
         h264_sinks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+        h264_error_sinks()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.id);

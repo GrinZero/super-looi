@@ -29,7 +29,7 @@ use tokio::{
 
 use crate::{
     audio::WebRtcAudioTap,
-    device_camera::{DeviceCameraHost, H264CameraStream, H264EncodedFrame},
+    device_camera::{DeviceCameraHost, H264CameraStream, H264EncodedFrame, H264ErrorCallback},
 };
 
 use super::{
@@ -232,6 +232,12 @@ pub(crate) struct MobileWebRtcState {
     pub audio_codec: Option<String>,
     pub data_channel_open: bool,
     pub video_frames_sent: u64,
+    #[serde(default)]
+    pub video_write_errors: u64,
+    #[serde(default)]
+    pub video_encoder_errors: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_video_error: Option<String>,
     pub audio_frames_sent: u64,
     pub audio_frames_received: u64,
     pub updated_at_ms: u64,
@@ -252,6 +258,9 @@ impl Default for MobileWebRtcState {
             audio_codec: None,
             data_channel_open: false,
             video_frames_sent: 0,
+            video_write_errors: 0,
+            video_encoder_errors: 0,
+            last_video_error: None,
             audio_frames_sent: 0,
             audio_frames_received: 0,
             updated_at_ms: now_unix_ms(),
@@ -390,6 +399,22 @@ struct ActiveSessionHandle {
 }
 
 /// Thread-safe native WebRTC media engine host managing at most one active session.
+fn record_video_encoder_error(
+    state: &Mutex<MobileWebRtcState>,
+    expected_session_id: &str,
+    code: &str,
+    reason: &str,
+) {
+    let formatted = format!("[stage=webrtc.video.encoder code={code}] {reason}");
+    eprintln!("[webrtc][{expected_session_id}] {formatted}");
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    if st.session_id.as_deref() == Some(expected_session_id) {
+        st.video_encoder_errors = st.video_encoder_errors.saturating_add(1);
+        st.last_video_error = Some(formatted);
+        st.updated_at_ms = now_unix_ms();
+    }
+}
+
 pub(crate) struct EmbodiedWebRtcHost {
     device_camera: Arc<DeviceCameraHost>,
     audio_tap: Arc<WebRtcAudioTap>,
@@ -425,6 +450,16 @@ impl EmbodiedWebRtcHost {
             .unwrap_or_else(|e| e.into_inner())
             .push(Arc::downgrade(&host));
         host
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_test_video_encoder_error(
+        &self,
+        session_id: &str,
+        code: &str,
+        reason: &str,
+    ) {
+        record_video_encoder_error(&self.state, session_id, code, reason);
     }
 
     pub(crate) fn status(&self) -> MobileWebRtcState {
@@ -612,9 +647,14 @@ impl EmbodiedWebRtcHost {
             let cb = Arc::new(move |frame: H264EncodedFrame| {
                 vq.push(frame);
             });
+            let state_for_enc_err = self.state.clone();
+            let enc_session_id = session_id.clone();
+            let err_cb: H264ErrorCallback = Arc::new(move |code: String, reason: String| {
+                record_video_encoder_error(&state_for_enc_err, &enc_session_id, &code, &reason);
+            });
             match self
                 .device_camera
-                .open_h264_stream(facing.clone(), max_dimension, max_fps, cb)
+                .open_h264_stream(facing.clone(), max_dimension, max_fps, cb, err_cb)
                 .await
             {
                 Ok(stream) => Some(stream),
@@ -679,6 +719,9 @@ impl EmbodiedWebRtcHost {
                 audio_codec: Some("opus".to_owned()),
                 data_channel_open: false,
                 video_frames_sent: 0,
+                video_write_errors: 0,
+                video_encoder_errors: 0,
+                last_video_error: None,
                 audio_frames_sent: 0,
                 audio_frames_received: 0,
                 updated_at_ms: now,
@@ -1216,13 +1259,27 @@ async fn run_session_loop(mut ctx: SessionLoopContext) {
                             ts_90k = rt.last_video_ts_90k + 1;
                         }
                         rt.last_video_ts_90k = ts_90k;
-                        if writer
-                            .write(pt, Instant::now(), MediaTime::from_90khz(ts_90k), frame.annex_b)
-                            .is_ok()
-                        {
-                            let mut st = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                            st.video_frames_sent = st.video_frames_sent.saturating_add(1);
-                            st.updated_at_ms = now_unix_ms();
+                        match writer.write(
+                            pt,
+                            Instant::now(),
+                            MediaTime::from_90khz(ts_90k),
+                            frame.annex_b,
+                        ) {
+                            Ok(()) => {
+                                let mut st = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                                st.video_frames_sent = st.video_frames_sent.saturating_add(1);
+                                st.updated_at_ms = now_unix_ms();
+                            }
+                            Err(err) => {
+                                let detail = format!(
+                                    "[stage=webrtc.video.write code=ERR_RTP_VIDEO_WRITE] Failed to write H.264 RTP frame: {err}"
+                                );
+                                eprintln!("[webrtc][{}] {detail}", ctx.session_id);
+                                let mut st = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                                st.video_write_errors = st.video_write_errors.saturating_add(1);
+                                st.last_video_error = Some(detail);
+                                st.updated_at_ms = now_unix_ms();
+                            }
                         }
                         match drain_rtc(&mut ctx, &mut rt).await {
                             Ok(t) => next_timeout = t,

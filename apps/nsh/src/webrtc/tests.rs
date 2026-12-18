@@ -475,8 +475,40 @@ async fn end_to_end_two_peer_str0m_video_audio_datachannel_reconfigure_close() {
 
     let stats = answerer.status();
     assert!(stats.video_frames_sent >= 2);
+    assert_eq!(stats.video_write_errors, 0);
+    assert_eq!(stats.video_encoder_errors, 0);
+    assert_eq!(stats.last_video_error, None);
     assert!(stats.audio_frames_sent >= 4);
     assert!(stats.audio_frames_received >= 4);
+
+    // Verify encoder errors are tracked per active session and exposed via camelCase JSON.
+    answerer.record_test_video_encoder_error(
+        "sess-other",
+        "ERR_H264_CODEC_EXCEPTION",
+        "stale session should be ignored",
+    );
+    assert_eq!(answerer.status().video_encoder_errors, 0);
+
+    answerer.record_test_video_encoder_error(
+        "sess-e2e",
+        "ERR_H264_CODEC_EXCEPTION",
+        "simulated codec stall after 8 frames",
+    );
+    let err_stats = answerer.status();
+    assert_eq!(err_stats.video_encoder_errors, 1);
+    assert_eq!(
+        err_stats.last_video_error.as_deref(),
+        Some(
+            "[stage=webrtc.video.encoder code=ERR_H264_CODEC_EXCEPTION] simulated codec stall after 8 frames"
+        )
+    );
+    let err_json = serde_json::to_value(&err_stats).expect("serialize MobileWebRtcState");
+    assert_eq!(err_json["videoEncoderErrors"], 1);
+    assert_eq!(err_json["videoWriteErrors"], 0);
+    assert_eq!(
+        err_json["lastVideoError"],
+        "[stage=webrtc.video.encoder code=ERR_H264_CODEC_EXCEPTION] simulated codec stall after 8 frames"
+    );
 
     // 7. Verify hot reconfigure updates parameters and triggers keyframe request without closing PC.
     let reconf = answerer
