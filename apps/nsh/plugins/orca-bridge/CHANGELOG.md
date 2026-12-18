@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0] - 2026-12-18
+
+- 彻底重构远程具身音视频流传输架构：移除旧版 Base64-over-WS / MJPEG 推流，改为局域网原生 WebRTC 直连（Rust `str0m` + iOS VideoToolbox / Android MediaCodec 硬件 H.264 最高 60fps），并保留按需单帧抓拍 `mobile.camera.capture` 供 Agent/CLI 调用。
+- 新增双向 Opus 音频（桌面端实时收听 LOOI 现场声音 + 按住/开关对讲并复用端侧 AEC3 回声消除）与无序低延迟 `"teleop"` DataChannel 遥控及 10Hz 遥测回传。
+- 支持免断链热切换前后置镜头、分辨率（320/640/1280p）、帧率（15/30/60fps）与音频开关，切后台/断连/急停自动释放 WebRTC 会话与硬件租约。
+
 ## [0.4.0] - 2026-12-17
 
 - 新增「远程具身托管模式」：在手机端显式开启后，允许上游 Orca 桌面端与本地 Agent CLI 读取前置/后置摄像头单帧与 MJPEG 实时流，并控制 LOOI 底座移动、连续伺服（带 Watchdog 死人开关）、抬头角度、补光灯、急停与 IMU 航向角。
