@@ -5,7 +5,6 @@ import { parseEnv } from "node:util";
 const names = [
   "ANDROID_HOME",
   "ANDROID_SDK_ROOT",
-  "NSH_REAL_ANDROID_SDK",
   "ANDROID_NDK_HOME",
   "JAVA_HOME",
 ];

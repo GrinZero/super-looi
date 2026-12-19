@@ -44,6 +44,7 @@ struct CoordinatorState {
     generation: u64,
     handle: Option<WorkerHandle>,
     last_source: Option<String>,
+    explicit_source: bool,
     last_boot_options: String,
     status: &'static str,
     last_error: Option<String>,
@@ -55,14 +56,33 @@ fn registry() -> &'static Mutex<HashMap<PathBuf, Weak<RuntimeCoordinator>>> {
     RUNTIMES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn resolve_default_worker_source() -> Result<String, String> {
-    #[cfg(debug_assertions)]
-    if let Ok(path) = std::env::var("LOOI_RUNTIME_WORKER_PATH") {
-        let p = PathBuf::from(&path);
-        if p.is_file() {
-            return std::fs::read_to_string(&p)
-                .map_err(|e| format!("runtime_host.worker_path {}: {e}", p.display()));
+fn resolve_dev_worker_disk_source() -> Option<Result<String, String>> {
+    let path = {
+        #[cfg(debug_assertions)]
+        {
+            std::env::var("LOOI_RUNTIME_WORKER_PATH")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .or_else(|| bundled_dev_worker_path().map(str::to_owned))
         }
+        #[cfg(not(debug_assertions))]
+        {
+            bundled_dev_worker_path().map(str::to_owned)
+        }
+    }?;
+    let p = PathBuf::from(&path);
+    if !p.is_file() {
+        return None;
+    }
+    Some(
+        std::fs::read_to_string(&p)
+            .map_err(|e| format!("runtime_host.worker_path {}: {e}", p.display())),
+    )
+}
+
+fn resolve_default_worker_source() -> Result<String, String> {
+    if let Some(res) = resolve_dev_worker_disk_source() {
+        return res;
     }
     if let Some(bundled) = bundled_runtime_worker_source() {
         return Ok(bundled.to_owned());
@@ -89,6 +109,7 @@ impl RuntimeCoordinator {
                 generation: 0,
                 handle: None,
                 last_source: None,
+                explicit_source: false,
                 last_boot_options: "{}".into(),
                 status: "idle",
                 last_error: None,
@@ -114,6 +135,38 @@ impl RuntimeCoordinator {
         source_override: Option<String>,
         boot_options_json: Option<String>,
     ) -> Result<(), String> {
+        // When built for `dev` (or debug tests), detect updated worker bundles on disk so
+        // UI hot reloads automatically pick up runtime/worker changes without rebuilding host.
+        let hot_reloaded_source: Option<String> = {
+            let (is_running_default, current_source) = {
+                let guard = self.state.lock().unwrap();
+                let alive = guard.status == "running"
+                    && guard
+                        .handle
+                        .as_ref()
+                        .is_some_and(|h| h.alive.load(Ordering::Acquire));
+                (
+                    alive && source_override.is_none() && !guard.explicit_source,
+                    guard.last_source.clone(),
+                )
+            };
+            if is_running_default {
+                match resolve_dev_worker_disk_source() {
+                    Some(Ok(fresh)) if current_source.as_deref() != Some(fresh.as_str()) => {
+                        eprintln!(
+                            "[looi-runtime-vm] detected updated dev worker bundle; reloading VM #2"
+                        );
+                        self.shutdown_worker();
+                        Some(fresh)
+                    }
+                    Some(Err(err)) => return Err(err),
+                    _ => return Ok(()),
+                }
+            } else {
+                None
+            }
+        };
+
         let (spawn_gen, ready_rx) = {
             let mut guard = self.state.lock().unwrap();
             if guard.status == "running" {
@@ -123,14 +176,25 @@ impl RuntimeCoordinator {
                     }
                 }
             }
-            let source = match source_override.or_else(|| guard.last_source.clone()) {
-                Some(src) => src,
-                None => resolve_default_worker_source()?,
+            let explicit = source_override.is_some()
+                || (hot_reloaded_source.is_none() && guard.explicit_source);
+            let source = if let Some(src) = source_override {
+                src
+            } else if let Some(fresh) = hot_reloaded_source {
+                fresh
+            } else if guard.explicit_source {
+                match guard.last_source.clone() {
+                    Some(src) => src,
+                    None => resolve_default_worker_source()?,
+                }
+            } else {
+                resolve_default_worker_source()?
             };
             let boot_options = boot_options_json.unwrap_or_else(|| guard.last_boot_options.clone());
             guard.generation = guard.generation.wrapping_add(1);
             let spawn_gen = guard.generation;
             guard.last_source = Some(source.clone());
+            guard.explicit_source = explicit;
             guard.last_boot_options = boot_options.clone();
             guard.status = "starting";
             guard.last_error = None;
@@ -642,5 +706,53 @@ mod tests {
         assert_eq!(health["alive"], true);
 
         coord.shutdown_worker();
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn dev_worker_hot_reloads_when_disk_bundle_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle_path = dir.path().join("looi-runtime-worker.dev.js");
+        let make_worker = |tag: &str| {
+            format!(
+                r#"
+                globalThis.__looi_rpc_dispatch = (id, method) => {{
+                    if (method === "version") {{
+                        __looi_rpc_reply(id, true, JSON.stringify({{ tag: "{tag}" }}));
+                        return;
+                    }}
+                    __looi_rpc_reply(id, false, "unknown");
+                }};
+                "#
+            )
+        };
+        std::fs::write(&bundle_path, make_worker("v1")).unwrap();
+        // SAFETY: unit test runs in isolation for this env key and restores it before exit.
+        let prev = std::env::var_os("LOOI_RUNTIME_WORKER_PATH");
+        unsafe { std::env::set_var("LOOI_RUNTIME_WORKER_PATH", &bundle_path) };
+
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let coord = RuntimeCoordinator::get_or_create(data_dir, "ios".into());
+
+        coord.ensure_started(None, None).await.unwrap();
+        let first: serde_json::Value =
+            serde_json::from_str(&coord.call("version".into(), "{}".into()).await.unwrap())
+                .unwrap();
+        assert_eq!(first["tag"], "v1");
+
+        // Update the worker file on disk and simulate a UI hot reload calling start().
+        std::fs::write(&bundle_path, make_worker("v2")).unwrap();
+        coord.ensure_started(None, None).await.unwrap();
+        let second: serde_json::Value =
+            serde_json::from_str(&coord.call("version".into(), "{}".into()).await.unwrap())
+                .unwrap();
+        assert_eq!(second["tag"], "v2");
+
+        coord.shutdown_worker();
+        match prev {
+            Some(v) => unsafe { std::env::set_var("LOOI_RUNTIME_WORKER_PATH", v) },
+            None => unsafe { std::env::remove_var("LOOI_RUNTIME_WORKER_PATH") },
+        }
     }
 }

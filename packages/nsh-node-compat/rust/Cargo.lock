@@ -1840,9 +1840,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit"
-version = "0.14.2"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5f4423709e8709eb3ee02d23b30fba4cc6f3ab0ee90c3fc08edfb968b3c8b73"
+checksum = "8785d02f2ad7be9e60ce9173f3c2cc2cafc0701ec1e1b6e163c162a6ac017d8f"
 dependencies = [
  "quickjs-jit-core",
  "quickjs-jit-macro",
@@ -1850,9 +1850,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-core"
-version = "0.14.2"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3dbd3a4da98e06d0bbc0f65a4719155b7923461194c3b26860b87e1568aff09"
+checksum = "4eb3bc0c08791bfd723850497123eba0e35e5a1b02a7898e142f79ec81a27844"
 dependencies = [
  "async-lock",
  "half",
@@ -1863,9 +1863,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-macro"
-version = "0.14.2"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e8f4ad21cdeaceb5e65e5b8ae8a3695a4a1b4e368a5dc65709da27d03110bbb"
+checksum = "5f058958b28e5fe93519166ccc79034dfbfd03e7738410986ede2883d5d5261c"
 dependencies = [
  "convert_case",
  "indexmap",
@@ -1878,9 +1878,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-stdlib"
-version = "0.14.2"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3ad9800d6824112e3d1032078c8e8bcabc47870bbedc858ef6b6fae12de3070"
+checksum = "6ec90d0a44033a52b2a39407815640ec878d05cfd4e8685cdd0686a3324490a4"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1936,9 +1936,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-sys"
-version = "0.14.2"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44983d24261238e3db9f543729c1ec806dc199f7dd360560699498608ff7cfb8"
+checksum = "31081cf82deb04073a9655bbc60e062e51adf7b1e3d737fab14119e0694d1687"
 dependencies = [
  "bindgen",
  "cc",

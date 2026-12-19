@@ -20,6 +20,7 @@ fn main() {
     .expect("Generate development plugin bindings");
 
     println!("cargo:rerun-if-env-changed=LOOI_RUNTIME_WORKER_BUNDLE");
+    println!("cargo:rerun-if-env-changed=LOOI_RUNTIME_WORKER_PATH");
     println!("cargo:rerun-if-changed=generated/looi-runtime-worker.js");
     println!("cargo:rerun-if-changed=generated/looi-runtime-worker.dev.js");
     let worker_bundle_path = env::var_os("LOOI_RUNTIME_WORKER_BUNDLE")
@@ -29,7 +30,23 @@ fn main() {
             let prod = PathBuf::from("generated/looi-runtime-worker.js");
             prod.is_file().then_some(prod)
         });
-    let worker_rs = match worker_bundle_path {
+    let dev_worker_path_rs = match env::var_os("LOOI_RUNTIME_WORKER_PATH") {
+        Some(path) if !path.is_empty() => {
+            let p = PathBuf::from(path);
+            let canonical = fs::canonicalize(&p).unwrap_or(p);
+            let escaped = canonical
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            format!(
+                "pub(crate) fn bundled_dev_worker_path() -> Option<&'static str> {{ Some(\"{escaped}\") }}\n"
+            )
+        }
+        _ => String::from(
+            "pub(crate) fn bundled_dev_worker_path() -> Option<&'static str> { None }\n",
+        ),
+    };
+    let mut worker_rs = match worker_bundle_path {
         Some(path) => {
             let canonical = fs::canonicalize(&path).unwrap_or(path);
             let escaped = canonical
@@ -44,11 +61,32 @@ fn main() {
             "pub(crate) fn bundled_runtime_worker_source() -> Option<&'static str> { None }\n",
         ),
     };
+    worker_rs.push_str(&dev_worker_path_rs);
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("runtime-worker-bundle.rs"),
         worker_rs,
     )
     .expect("Generate runtime worker bundle binding");
+
+    println!("cargo:rerun-if-changed=assets/fastpath/model.slfp");
+    let fastpath_model_path = PathBuf::from("assets/fastpath/model.slfp");
+    let fastpath_rs = if fastpath_model_path.is_file() {
+        let canonical = fs::canonicalize(&fastpath_model_path).unwrap_or(fastpath_model_path);
+        let escaped = canonical
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        format!(
+            "pub(crate) fn bundled_fastpath_model() -> Option<&'static [u8]> {{ Some(include_bytes!(\"{escaped}\")) }}\n"
+        )
+    } else {
+        String::from("pub(crate) fn bundled_fastpath_model() -> Option<&'static [u8]> { None }\n")
+    };
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("fastpath-model-bundle.rs"),
+        fastpath_rs,
+    )
+    .expect("Generate fastpath model bundle binding");
 
     println!("cargo:rerun-if-env-changed=LOOI_SHERPA_CACHE_DIR");
     let target = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();

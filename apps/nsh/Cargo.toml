@@ -9,12 +9,12 @@ license = "GPL-3.0-only"
 
 [dependencies]
 sonora = "=0.3.0"
-nsh-core = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0" }
-nsh-base = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0" }
-nsh-package = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0" }
+nsh-core = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74" }
+nsh-base = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74" }
+nsh-package = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74" }
 nsh-node-compat-rs = { path = "../../packages/nsh-node-compat/rust" }
-rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["std", "futures", "loader", "macro"] }
-quickjs-jit-stdlib = { version = "=0.14.2", default-features = false, features = ["buffer", "path", "crypto", "url", "zlib"] }
+rquickjs = { package = "quickjs-jit", version = "=0.15.1", default-features = false, features = ["std", "futures", "loader", "macro"] }
+quickjs-jit-stdlib = { version = "=0.15.1", default-features = false, features = ["buffer", "path", "crypto", "url", "zlib"] }
 url = "=2.5.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -43,14 +43,14 @@ libc = "0.2"
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 tar = "0.4"
 flate2 = "1"
-rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["bindgen"] }
+rquickjs = { package = "quickjs-jit", version = "=0.15.1", default-features = false, features = ["bindgen"] }
 
 [target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
 security-framework = "=3.7.0"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 rusqlite = { version = "0.38", features = ["bundled"] }
-nsh-platform-ios = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false }
+nsh-platform-ios = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74", default-features = false }
 objc2-ui-kit = { version = "=0.3.2", features = ["UIView"] }
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", features = ["NSString"] }
@@ -71,8 +71,8 @@ tar = "0.4"
 flate2 = "1"
 rusqlite = { version = "0.38", features = ["bundled"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-nsh-engine = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false }
-nsh-testing = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["bundle"] }
+nsh-engine = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74", default-features = false }
+nsh-testing = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74", default-features = false, features = ["bundle"] }
 tempfile = "3"
 
 [build-dependencies]

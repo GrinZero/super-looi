@@ -4,13 +4,9 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  symlinkSync,
   writeFileSync,
   mkdtempSync,
   rmSync,
-  lstatSync,
-  readlinkSync,
-  unlinkSync,
   copyFileSync,
   cpSync,
   statSync,
@@ -23,9 +19,6 @@ import { cache as sherpaCache } from "./prepare-sherpa-kws.mjs";
 
 const app = resolve(import.meta.dirname, ".."),
   bin = join(app, "scripts/native-bin");
-const config = JSON.parse(
-  readFileSync(join(app, "native/plugins.json"), "utf8"),
-);
 const androidJavaDir = join(app, "native/android/com/superlooi/nsh");
 const androidLicensesDir = join(app, "native/linux/licenses");
 export const ANDROID_NATIVE_AAR_PATH = join(app, ".nsh/android/super-looi-native.aar");
@@ -41,7 +34,6 @@ function run(command, args, options = {}) {
 
 export function resolveAndroidSdk(env = process.env) {
   const sdk =
-    env.NSH_REAL_ANDROID_SDK ??
     env.ANDROID_HOME ??
     env.ANDROID_SDK_ROOT ??
     join(homedir(), "Library/Android/sdk");
@@ -178,8 +170,7 @@ export function prepareAndroidNativeLibrary(env = process.env) {
   }
 }
 
-/** App-local SDK overlay registers irreducible pre-sign hooks without editing NSH
- * or the installed SDK. */
+/** Prepare target-specific native build inputs (Android AAR and iOS pre-sign asset hook). */
 export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
   const env = { ...process.env, ...buildVariables, LOOI_SHERPA_CACHE_DIR: sherpaCache, LOOI_LINUX_CACHE_DIR: linuxCache, LOOI_LINUX_ROOTFS: linuxRootfs };
   if (env.JAVA_HOME)
@@ -187,7 +178,7 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
   if (targets.ios || targets.iosSimulator) {
     env.PATH = bin + delimiter + env.PATH;
   }
-  if (targets.iosSimulator && targets.iosDevelopment) {
+  if ((targets.ios || targets.iosSimulator) && targets.iosDevelopment) {
     // Only force re-signing when an existing development host lacks the patched rootfs or licenses.
     const needsPatch = (targetDir) => {
       if (!existsSync(targetDir)) return false;
@@ -199,7 +190,7 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
         !existsSync(join(targetDir, "ThirdPartyLicenses/XiaomiCamera"))
       );
     };
-    for (const targetDir of [".nsh/ios/NshDev.app", ".nsh/test/ios/ios/NshDev.app"]) {
+    for (const targetDir of [".nsh/ios/NshDev.app", ".nsh/ios-device/NshDev.app", ".nsh/test/ios/ios/NshDev.app"]) {
       const resolved = join(app, targetDir);
       if (needsPatch(resolved)) {
         rmSync(join(resolved, "_CodeSignature"), { recursive: true, force: true });
@@ -207,90 +198,13 @@ export function nativePluginEnvironment(buildVariables = {}, targets = {}) {
     }
   }
   if (!targets.android) return env;
-  // MIoT's WebView intercepts the callback locally and requires Android to block its HTTP endpoint.
-  env.NSH_DEV_ANDROID_LOOPBACK_CLEARTEXT = "1";
   // Build the deterministic AAR before invoking `nsh` so `android.libraries`
   // supplies Java bytecode, JNI libs, and Linux assets natively.
   prepareAndroidNativeLibrary(env);
-
-  const pluginHash = createHash("sha256").update(JSON.stringify(config));
-  for (const source of [
-    "scripts/native-plugins.mjs",
-    "native/android/merge_apk.py",
-    "native/android/patch_manifest.py",
-  ]) {
-    pluginHash.update(readFileSync(join(app, source)));
-  }
-  const pluginStamp = join(app, ".nsh/android-plugin.stamp"),
-    digest = pluginHash.digest("hex");
-  if (!existsSync(pluginStamp) || readFileSync(pluginStamp, "utf8") !== digest) {
-    for (const stamp of [".nsh/android/runtime.stamp", ".nsh/test/android/runtime.stamp"])
-      rmSync(join(app, stamp), { force: true });
-    mkdirSync(dirname(pluginStamp), { recursive: true });
-    writeFileSync(pluginStamp, digest);
-  }
-  const { sdk, versions } = resolveAndroidSdk(env);
-  const overlay = join(app, ".nsh/native-sdk");
-  mkdirSync(overlay, { recursive: true });
-  const link = (source, target) => {
-    try {
-      if (!lstatSync(target).isSymbolicLink())
-        throw new Error("SDK overlay path is not a symlink");
-      if (readlinkSync(target) === source) return;
-      unlinkSync(target);
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-    symlinkSync(source, target);
-  };
-  const platformTools = join(overlay, "platform-tools");
-  try {
-    if (!lstatSync(platformTools).isSymbolicLink()) {
-      rmSync(platformTools, { recursive: true, force: true });
-    }
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  for (const name of [
-    "platforms",
-    "ndk",
-    "cmake",
-    "cmdline-tools",
-    "licenses",
-    "emulator",
-    "platform-tools",
-  ])
-    if (existsSync(join(sdk, name))) link(join(sdk, name), join(overlay, name));
-  mkdirSync(join(overlay, "build-tools"), { recursive: true });
-  for (const old of readdirSync(join(overlay, "build-tools"), {
-    withFileTypes: true,
-  }).filter((entry) => !versions.includes(entry.name)))
-    rmSync(join(overlay, "build-tools", old.name), {
-      recursive: true,
-      force: true,
-    });
-  for (const version of versions) {
-    const tools = join(overlay, "build-tools", version);
-    mkdirSync(tools, { recursive: true });
-    for (const name of readdirSync(join(sdk, "build-tools", version)))
-      link(
-        name === "apksigner"
-          ? join(bin, "apksigner")
-          : join(sdk, "build-tools", version, name),
-        join(tools, name),
-      );
-  }
-  return {
-    ...env,
-    ANDROID_HOME: overlay,
-    ANDROID_SDK_ROOT: overlay,
-    NSH_REAL_ANDROID_SDK: sdk,
-  };
+  return env;
 }
 
 export function patchIosApp(target) {
-  if (config.orientation !== "landscape")
-    throw new Error("Unsupported app orientation");
   const archive = iosRootfs;
   if (!existsSync(archive)) throw new Error("Prepare iSH rootfs before packaging iOS");
   rmSync(join(target, "alpine-fakefs.tar.gz"), { force: true });
@@ -346,40 +260,4 @@ export function verifyAndroidReleaseApk(
     { env },
   );
   return verifyAndroidReleaseSignerReport(report, expected);
-}
-
-export function signAndroid(args) {
-  const sdk = process.env.NSH_REAL_ANDROID_SDK;
-  if (!sdk) throw new Error("Native plugin requires the original Android SDK");
-  const { tools } = resolveAndroidSdk({ NSH_REAL_ANDROID_SDK: sdk });
-  const target = args.at(-1);
-  if (args[0] === "sign" && target?.endsWith(".apk") && existsSync(target))
-    patchAndroidManifest(resolve(target), tools);
-  const result = spawnSync(join(tools, "apksigner"), args, {
-    stdio: "inherit",
-  });
-  process.exitCode = result.status ?? 1;
-}
-
-function patchAndroidManifest(apk, tools) {
-  const work = mkdtempSync(join(dirname(apk), "looi-manifest-"));
-  try {
-    const badging = run(join(tools, "aapt2"), ["dump", "badging", apk]);
-    const packageId = badging.match(/^package: name='([^']+)'/m)?.[1];
-    if (!packageId) throw new Error("Unsupported Android package metadata");
-    if (!["com.superlooi.app", "com.longbridge.nsh.host"].includes(packageId))
-      throw new Error("Native plugin received an unrelated app");
-    const merged = join(work, "merged.apk");
-    // Stream large native debug libraries; never hold an APK in JS memory.
-    run("python3", [
-      "-B",
-      join(app, "native/android/merge_apk.py"),
-      apk,
-      merged,
-      config.orientation,
-    ]);
-    run(join(tools, "zipalign"), ["-P", "16", "-f", "4", merged, apk]);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
 }

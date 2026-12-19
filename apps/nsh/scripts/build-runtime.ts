@@ -1,4 +1,5 @@
 import { build, context, type BuildOptions, type Plugin } from "esbuild";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -77,6 +78,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     export const developmentHost = ${options.developmentHost === true};
     export {utf8Tail} from "@super-looi/runtime/agent/shell-output";
     export {VoiceRuntime, VoiceTaskCoordinator, VoiceContextLedger, VoiceMemoryObserver, VoiceSocketPrewarmer, buildVoiceAmbientContext} from "./runtime/voice.ts";
+    export {IntentRouter} from "./runtime/voice/intent-router.ts";
     export {MiotLoginFlow} from "./runtime/miot-login.ts";
     export {verifyOpenAiApiKey} from "./runtime/openai-setup.ts";
     export {resolveApplianceCardView, packBentoTiles} from "@super-looi/home-devices";
@@ -172,7 +174,16 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
         name: "write-worker-output",
         setup(builder) {
           builder.onEnd(async result => {
-            for (const output of result.outputFiles || []) await writeGenerated(output.path, output.contents);
+            for (const output of result.outputFiles || []) {
+              await writeGenerated(output.path, output.contents);
+              if (options.development) {
+                const digest = createHash("sha256").update(output.contents).digest("hex").slice(0, 12);
+                await writeGenerated(
+                  resolve(root, "generated/looi-worker-rev.dev.js"),
+                  `export const workerRevision = ${JSON.stringify(digest)};\n`,
+                );
+              }
+            }
           });
         },
       },
@@ -205,6 +216,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     export {MiotLoginFlow} from "./runtime/miot-login.ts";
     export {RuntimeClient, connectRuntimeClient} from "./runtime/client/runtime-client.ts";
     export {createRemoteRuntimeBridge} from "./runtime/client/remote-runtime-adapter.ts";
+    ${options.development ? 'export {workerRevision} from "./generated/looi-worker-rev.dev.js";' : ""}
   `,
     },
     tsconfig: resolve(root, "tsconfig.runtime.json"),
@@ -235,7 +247,9 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
   const workerCompiler = options.development ? await context(workerSettings) : undefined;
   const uiSharedCompiler = options.development ? await context(uiSharedSettings) : undefined;
   if (compiler && workerCompiler && uiSharedCompiler) {
-    await Promise.all([compiler.rebuild(), workerCompiler.rebuild(), uiSharedCompiler.rebuild()]);
+    // Build worker first so `generated/looi-worker-rev.dev.js` exists before `uiSharedCompiler` resolves it.
+    await workerCompiler.rebuild();
+    await Promise.all([compiler.rebuild(), uiSharedCompiler.rebuild()]);
   } else {
     await Promise.all([build(settings), build(workerSettings), build(uiSharedSettings)]);
   }
@@ -259,6 +273,8 @@ export interface ModelCardStatus {readonly modelId:CascadedModelId;readonly labe
 export interface CascadedModelCardSnapshot extends ModelCardStatus {readonly progress?:ModelDownloadProgress}
 export type CascadedModelsSnapshot = Record<CascadedModelId, CascadedModelCardSnapshot>;
 export interface CascadedStageState {readonly activity:"idle"|"listening"|"thinking"|"speaking";readonly ducking:boolean;readonly interrupted:boolean;readonly gateDegradedReason?:string}
+export type FastPathAudioEventKind = "fastpath_hit" | "fastpath_enrich" | "fastpath_miss" | "emergency_stop";
+export interface FastPathAudioEvent {kind:FastPathAudioEventKind|string;utteranceId:string;actionKind:string;entityId:string;controlId:string;valueJson:string;topKJson:string;confidence:number;earlyExit:boolean;rewindFromSample16k:number;generation:number;reason:string}
 export interface VoiceProactiveNotice {id:string;taskId?:string;traceContext?:TraceContext;spokenText:string;contextNote?:string;delivery?:"when_idle"|"interrupt";verbatim?:boolean;respectQuietHours?:boolean;onResult?:(result:{readonly completed:boolean;readonly interruptedReason?:string})=>void}
 export type VoiceTaskSubmissionResult = {status:"completed";taskId:string;answer:string}|{status:"running_in_background";taskId:string;latestSummary:string}|{status:"queued";taskId:string;position:number;latestSummary:string}|{status:"waiting_user_confirmation";taskId:string;interactionKind:"approval"|"question";latestSummary:string}|{status:"busy";taskId:string;latestSummary:string}|{status:"failed";taskId?:string;error:string};
 export interface VoiceTaskStatusSnapshot {taskId:string;prompt:string;state:"running"|"queued"|"waiting_user"|"completed"|"failed"|"cancelled";latestSummary:string;queuePosition?:number;answer?:string;error?:string}
@@ -294,10 +310,41 @@ export class VoiceMemoryObserver {
  flush():Promise<void>;
  close():void;
 }
-interface VoiceHome {
+export type SemanticTier = "L1" | "L2" | "L3";
+export type RiskTier = "safe_fast" | "guard_cloud" | "forbidden";
+export interface IndexedControlEntry {readonly applianceId:string;readonly controlId:string;readonly entityId:string;readonly domain:string;readonly kind:ApplianceControlPrimitive["kind"];readonly label:string;readonly tier:SemanticTier;readonly riskTier:RiskTier;readonly riskReasons:readonly string[];readonly primitive:ApplianceControlPrimitive}
+export interface IndexedApplianceEntry {readonly applianceId:string;readonly name:string;readonly coreName:string;readonly assignedRoom:string;readonly inferredRoom?:string;readonly roomAliases:readonly string[];readonly aliases:readonly string[];readonly phonemeKeys:readonly string[];readonly semanticCategory:string;readonly riskTier:RiskTier;readonly riskReasons:readonly string[];readonly online:boolean;readonly controls:readonly IndexedControlEntry[]}
+export interface HomeSemanticIndex {readonly version:1;readonly builtAt:number;readonly entries:readonly IndexedApplianceEntry[];readonly byApplianceId:ReadonlyMap<string,IndexedApplianceEntry>;readonly byEntityId:ReadonlyMap<string,IndexedApplianceEntry>;readonly byRoomAlias:ReadonlyMap<string,readonly IndexedApplianceEntry[]>;readonly roomGroups:readonly string[]}
+export interface HomeAction {requestId:string;connectionId:string;signal?:AbortSignal;canDispatch?:()=>boolean;confirmGuarded?:boolean}
+export interface HomeControlResult {receipt:import("@super-looi/contracts").ActionReceipt;simulation:boolean;connectionId:string;instruction:string}
+export interface HomeApplianceControlSummary {readonly id:string;readonly entityId:string;readonly domain:string;readonly kind:ApplianceControlPrimitive["kind"];readonly label:string;readonly tier:SemanticTier;readonly riskTier:RiskTier;readonly controllable:boolean;readonly value?:boolean|number|string;readonly unit?:string;readonly min?:number;readonly max?:number;readonly step?:number;readonly options?:readonly ModeOption[]}
+export interface HomeApplianceSummary {readonly applianceId:string;readonly name:string;readonly room:string;readonly inferredRoom?:string;readonly roomAliases:readonly string[];readonly source:HomeSourceId;readonly online:boolean;readonly riskTier:RiskTier;readonly semanticCategory:string;readonly controls:readonly HomeApplianceControlSummary[]}
+export interface HomeAppliancesPage {readonly appliances:readonly HomeApplianceSummary[];readonly total:number;readonly offset:number;readonly limit:number;readonly next_offset:number|null;readonly connectionId:string|null;readonly simulation:boolean;readonly instruction:string}
+export interface HomeControlPrimitiveResult extends HomeControlResult {readonly actualTargetValue:boolean|number|string|null;readonly applianceId:string;readonly controlId:string}
+export interface RoomBatchControlOptions {readonly category?:"light"|"switch"|"all";readonly value?:boolean}
+export interface RoomBatchDeviceReceipt {readonly applianceId:string;readonly applianceName:string;readonly entityId:string;readonly status:"applied"|"noop"|"failed"|"skipped_high_risk";readonly receipt?:import("@super-looi/contracts").ActionReceipt;readonly reason?:string;readonly stage?:string;readonly code?:string;readonly riskReasons?:readonly string[]}
+export interface RoomBatchControlResult {readonly room:string;readonly value:boolean;readonly totalMatched:number;readonly executedCount:number;readonly skippedCount:number;readonly results:readonly RoomBatchDeviceReceipt[]}
+export interface VoiceHome {
  list(query?:string,offset?:number):Promise<unknown>;
- control(command:import("@super-looi/contracts").HomeControlCommand,action:{connectionId:string;requestId:string}):Promise<unknown>;
- controlByName(target:{name:string;room?:string},operation:Pick<import("@super-looi/contracts").HomeControlCommand,"service"|"service_data">,requestId:string):Promise<unknown>;
+ control(command:import("@super-looi/contracts").HomeControlCommand,action:HomeAction):Promise<HomeControlResult>;
+ controlByName(target:{name:string;room?:string},operation:Pick<import("@super-looi/contracts").HomeControlCommand,"service"|"service_data">,requestId:string,actionOptions?:Pick<HomeAction,"canDispatch"|"confirmGuarded">):Promise<unknown>;
+ listAppliances?(query?:string,offset?:number):Promise<HomeAppliancesPage>;
+ controlPrimitive?(target:string,controlId:string,value:unknown,action:HomeAction):Promise<HomeControlPrimitiveResult>;
+ controlRoomBatch?(room:string,options:RoomBatchControlOptions,actionFactory:(entityId:string,index:number)=>HomeAction):Promise<RoomBatchControlResult>;
+ getSemanticIndex?():HomeSemanticIndex;
+}
+export interface HomeRuntime extends Required<VoiceHome> {
+ configuration():HomeConfiguration;
+ connection():HomeConnection;
+ cachedDashboard(lang?:"zh-CN"|"en-US"):HomeDashboardModel|null;
+ dashboard(lang?:"zh-CN"|"en-US"):Promise<HomeDashboardModel>;
+ warmUp():Promise<void>;
+ connect():Promise<HomeConnection>;
+ configure(input:{mode:HomeConfiguration["mode"];haUrl?:string;haToken?:string;region?:HomeConfiguration["region"];enabledSources?:Partial<Record<HomeSourceId,boolean>>}):Promise<HomeConfiguration>;
+ setSourceEnabled(source:HomeSourceId,enabled:boolean):Promise<HomeConnection>;
+ setApplianceLayout(applianceId:string,patch:{span?:TileSpan;order?:number}):HomeLayoutPreferences;
+ suspend():void;
+ close():void;
 }
 export interface VoiceSchedule {
  createRule(input:CreateScheduleRuleInput):{rule:ScheduleRule;merged:boolean};
@@ -316,7 +363,7 @@ export interface ToolDetails { name:string; description:string; inputSchema:stri
 export interface ToolInventory { source:"session"|"configured"; tools:ToolDetails[] }
 export class VoiceRuntime {
  toolInventory():ToolInventory;
- constructor(options:{home?:()=>VoiceHome|undefined;schedule?:()=>VoiceSchedule|undefined;isQuietHoursNow?:()=>boolean;ambientContext?:()=>string;setExpression?:VoiceExpressionHandler;expressionResolver?:VoiceExpressionResolver;onUserSpeechStarted?:(info:{readonly interruptedSpeaking:boolean})=>void;onWakeDetected?:(event:{readonly wakeWord:string;readonly wakeDoa?:{readonly status:string;readonly azimuthDeg:number;readonly confidence:number;readonly snrDb:number;readonly psr:number;readonly inlierRatio:number;readonly computeMs:number;readonly micGeometrySource:string;readonly degradeCode:string;readonly degradeReason:string}|null;readonly detectedAtMs?:number})=>void;onConversationUpdated?:(conversationId:string,messages:ReadonlyArray<{role:"user"|"assistant";content:string}>)=>void;idleSleepMs?:number;previewInput?:()=>Promise<Uint8Array>;canAutoStandby?:()=>boolean;conversationId?:()=>string;defaultLanguage?:()=>"zh-CN"|"en-US";vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void};audio:{requestPermission():string;start(capture:boolean):void;beginWake():number;startWake(ticket:number,resumeFocus?:boolean):Promise<boolean>;stop():void;setCaptureMode(mode:string):void;playReadyCue():void;playWakeSoftCue?():void;playWakeAckPcm?(pcm:Uint8Array,rate:number):void;playDockCue?(docked:boolean):void;setCascadedConfig?(configJson:string):void;setWakeDoaEnabled?(enabled:boolean):void;setPlaybackGain?(gainLinear:number,rampMs?:number):void;drainCascadedEvents?():Array<{kind:string;pcm:Uint8Array;durationMs:number;rms:number;text:string;isEndpoint:boolean;stage:string;reason:string;utteranceId:string;charOffset:number;charLength:number;cancelled:boolean}>;prewarmLocalAsr?():void;releaseCascadedModelMemory?():Promise<void>;transcribeLocal?(wavOrPcm:Uint8Array,sampleRate:number):Promise<string>;takeLocalAsrMetrics?():string;speakSystemTts?(utteranceId:string,text:string,lang:string):void;stopSystemTts?():void;startModelDownload?(requestJson:string):void;pollModelDownload?(modelId:string):string;cancelModelDownload?(modelId:string):void;inspectModelDir?(requestJson:string):string;deleteModelDir?(virtualDir:string):void;enqueue(pcm:Uint8Array,rate:number):void;clearPlayback():void;setMuted(muted:boolean):void;drainCapture():Array<{pcm:Uint8Array;timestampMs:number;sampleRate:number}>;status():{state:string;permission:string;error:string;queuedPlaybackMs:number;captureMode:string;wakeWord:string;kwsReady:boolean;wakeDoa?:{status:string;azimuthDeg:number;confidence:number;snrDb:number;psr:number;inlierRatio:number;computeMs:number;micGeometrySource:string;degradeCode:string;degradeReason:string}|null}};connect:(url:string,options:{headers:Record<string,string>})=>Promise<{read():Promise<string|Uint8Array|null>;write(value:string|Uint8Array):Promise<void>;close():Promise<void>}>;onState:(state:VoiceState)=>void;onAudioLevel?:(level:number)=>void;onConversationActivity?:()=>void;requestTask?:(prompt:string,traceContext?:TraceContext)=>Promise<string>;taskBridge?:VoiceTaskBridge;controlBody?:(action:string,durationMs?:number,options?:{headDegrees?:number;brightness?:number;speed?:number;turn?:number})=>Promise<unknown>;stopVoiceMotion?:()=>Promise<unknown>;redactSecrets?:(text:string)=>string;onSessionEnd?:()=>void;cancelTask?:()=>void;tracer?:unknown;llmModelManager?:()=>NativeAgentModels|undefined;cascadedModelsDir?:string;wakeAckCacheDir?:string;wakeAckObserveWindowMs?:number;initialPluginContext?:()=>string;pluginVoiceTools?:()=>readonly PluginVoiceTool[];evaluateVoiceToolCall?:(call:{toolName:string;arguments:Record<string,unknown>})=>Promise<(Exclude<ToolCallBailResult,undefined>&{readonly pluginId?:string})|undefined>;evaluateVoiceUserTurn?:(text:string)=>Promise<(Exclude<UserTurnBailResult,undefined>&{readonly pluginId?:string})|undefined>;assembleVoiceTurn?:(text:string)=>Promise<AiTurnDraft>});
+ constructor(options:{home?:()=>VoiceHome|undefined;schedule?:()=>VoiceSchedule|undefined;isQuietHoursNow?:()=>boolean;ambientContext?:()=>string;setExpression?:VoiceExpressionHandler;expressionResolver?:VoiceExpressionResolver;onUserSpeechStarted?:(info:{readonly interruptedSpeaking:boolean})=>void;onWakeDetected?:(event:{readonly wakeWord:string;readonly wakeDoa?:{readonly status:string;readonly azimuthDeg:number;readonly confidence:number;readonly snrDb:number;readonly psr:number;readonly inlierRatio:number;readonly computeMs:number;readonly micGeometrySource:string;readonly degradeCode:string;readonly degradeReason:string}|null;readonly detectedAtMs?:number})=>void;onConversationUpdated?:(conversationId:string,messages:ReadonlyArray<{role:"user"|"assistant";content:string}>)=>void;idleSleepMs?:number;previewInput?:()=>Promise<Uint8Array>;canAutoStandby?:()=>boolean;conversationId?:()=>string;defaultLanguage?:()=>"zh-CN"|"en-US";vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void};audio:{requestPermission():string;start(capture:boolean):void;beginWake():number;startWake(ticket:number,resumeFocus?:boolean):Promise<boolean>;stop():void;setCaptureMode(mode:string):void;playReadyCue():void;playWakeSoftCue?():void;playWakeAckPcm?(pcm:Uint8Array,rate:number):void;playDockCue?(docked:boolean):void;setCascadedConfig?(configJson:string):void;setWakeDoaEnabled?(enabled:boolean):void;setPlaybackGain?(gainLinear:number,rampMs?:number):void;drainCascadedEvents?():Array<{kind:string;pcm:Uint8Array;durationMs:number;rms:number;text:string;isEndpoint:boolean;stage:string;reason:string;utteranceId:string;charOffset:number;charLength:number;cancelled:boolean}>;prewarmLocalAsr?():void;releaseCascadedModelMemory?():Promise<void>;transcribeLocal?(wavOrPcm:Uint8Array,sampleRate:number):Promise<string>;takeLocalAsrMetrics?():string;speakSystemTts?(utteranceId:string,text:string,lang:string):void;stopSystemTts?():void;startModelDownload?(requestJson:string):void;pollModelDownload?(modelId:string):string;cancelModelDownload?(modelId:string):void;inspectModelDir?(requestJson:string):string;deleteModelDir?(virtualDir:string):void;setFastpathModel?(bytesOrBase64:Uint8Array|string):{ok:boolean;reason?:string}|void;pushFastpathIndex?(indexJson:string):{ok:boolean;reason?:string}|void;setFastpathHold?(enabled:boolean):void;drainFastpathEvents?():FastPathAudioEvent[];takeWakeRewindPackets?(fromSample16k:number):Array<{pcm:Uint8Array;timestampMs:number;sampleRate:number}>;enqueue(pcm:Uint8Array,rate:number):void;clearPlayback():void;setMuted(muted:boolean):void;drainCapture():Array<{pcm:Uint8Array;timestampMs:number;sampleRate:number}>;status():{state:string;permission:string;error:string;queuedPlaybackMs:number;captureMode:string;wakeWord:string;kwsReady:boolean;wakeDoa?:{status:string;azimuthDeg:number;confidence:number;snrDb:number;psr:number;inlierRatio:number;computeMs:number;micGeometrySource:string;degradeCode:string;degradeReason:string}|null}};connect:(url:string,options:{headers:Record<string,string>})=>Promise<{read():Promise<string|Uint8Array|null>;write(value:string|Uint8Array):Promise<void>;close():Promise<void>}>;onState:(state:VoiceState)=>void;onAudioLevel?:(level:number)=>void;onConversationActivity?:()=>void;requestTask?:(prompt:string,traceContext?:TraceContext)=>Promise<string>;taskBridge?:VoiceTaskBridge;controlBody?:(action:string,durationMs?:number,options?:{headDegrees?:number;brightness?:number;speed?:number;turn?:number})=>Promise<unknown>;stopVoiceMotion?:()=>Promise<unknown>;emergencyStopBody?:()=>Promise<void>|void;redactSecrets?:(text:string)=>string;onSessionEnd?:()=>void;cancelTask?:()=>void;tracer?:unknown;llmModelManager?:()=>NativeAgentModels|undefined;cascadedModelsDir?:string;wakeAckCacheDir?:string;wakeAckObserveWindowMs?:number;initialPluginContext?:()=>string;pluginVoiceTools?:()=>readonly PluginVoiceTool[];evaluateVoiceToolCall?:(call:{toolName:string;arguments:Record<string,unknown>})=>Promise<(Exclude<ToolCallBailResult,undefined>&{readonly pluginId?:string})|undefined>;evaluateVoiceUserTurn?:(text:string)=>Promise<(Exclude<UserTurnBailResult,undefined>&{readonly pluginId?:string})|undefined>;assembleVoiceTurn?:(text:string)=>Promise<AiTurnDraft>;intentRouter?:import("../runtime/voice/intent-router.js").IntentRouter});
  configuration():VoiceConfigurationSnapshot;selectProvider(providerId:string):VoiceConfigurationSnapshot;refreshCredentials(autoStandby?:boolean,modelProviderId?:string):VoiceConfigurationSnapshot;cascadedConfig():CascadedVoiceConfig;cascadedConfigSnapshot():CascadedVoiceConfigurationSnapshot;setCascadedConfig(patch:Partial<CascadedVoiceConfig>):VoiceConfigurationSnapshot;cascadedModelsStatus():Promise<CascadedModelsSnapshot>;downloadCascadedModel(id:CascadedModelId):Promise<CascadedModelsSnapshot>;cancelCascadedModelDownload(id:CascadedModelId):Promise<CascadedModelsSnapshot>;deleteCascadedModel(id:CascadedModelId):Promise<CascadedModelsSnapshot>;releaseCascadedModelMemory():Promise<void>;subscribeCascadedModels(listener:(snapshot:CascadedModelsSnapshot)=>void):()=>void;cascadedStageState():CascadedStageState;subscribeCascadedStageState(listener:(state:CascadedStageState)=>void):()=>void;configure(value:string):void;configureVoiceId(value:string):void;clearCredentials():void;preview(options?:{voiceId?:string;sampleText?:string}):Promise<void>;restartSession():Promise<void>;setWakeEnabled(enabled:boolean,options?:{autoStandby?:boolean}):void;setWakeAutoTurnEnabled(enabled:boolean):void;setWakeAckMode(mode:"voice"|"chime"|"off"):void;refreshWakeAck():void;snapshot():VoiceState;enqueueNotice(notice:VoiceProactiveNotice):void;setContextNote(note:string,syncActiveSession?:boolean):void;prewarm():void;refreshAmbientContext(syncActiveSession?:boolean):void;setPluginContext(note:string,syncActiveSession?:boolean):void;refreshPluginVoiceTools():void;prepareBroadcast(pluginId:string,options?:{readonly holdAliveMs?:number}):Promise<boolean>;releaseBroadcast(pluginId:string):void;listenUntil(deadlineMs:number,signal:AbortSignal,onTranscript?:(text:string)=>boolean,pluginId?:string):Promise<void>;speak(options:{pluginId?:string;spokenText:string;contextNote?:string;delivery?:"when_idle"|"interrupt";capturePolicy?:"inherit"|"duplex"|"muted_broadcast";verbatim?:boolean;respectQuietHours?:boolean;holdAliveMs?:number;closeToStandbyOnComplete?:boolean;signal?:AbortSignal}):Promise<{readonly completed:boolean;readonly interruptedReason?:string}>;announceProactive(request:import("@super-looi/runtime/proactive").ProactiveSpeakRequest):Promise<import("@super-looi/runtime/proactive").ProactiveSpeakOutcome>;enterStandby():Promise<void>;start(options?:{fromWakeWord?:boolean}):Promise<void>;endSession():void;mute(value:boolean):void;interrupt():void;playDockCue(docked:boolean):void;stopIdleCue():void;stopStandby():void;stop():void;close():void;
 }
 export type TraceContext = {traceId:string;parentSpanId?:string;traceName:string;sessionId?:string};
@@ -332,10 +379,10 @@ export type HomeSourceId = "direct_miot" | "external_ha" | "simulation";
 export type TileSpan = "1x1" | "2x1" | "1x2" | "2x2";
 export type ApplianceArchetype = "vision_security" | "cycle_appliance" | "climate" | "lighting_power" | "media" | "sensor_pet";
 export type ApplianceIconKind = "camera" | "lock" | "bell" | "cooker" | "washer" | "dishwasher" | "microwave" | "vacuum" | "kettle" | "ac" | "fan" | "purifier" | "dehumidifier" | "blanket" | "light" | "desk_lamp" | "switch_gang" | "plug" | "tv" | "speaker" | "feeder" | "waterer" | "sensor" | "router";
-export interface HomeSourceStatus {enabled:boolean;configured:boolean;healthy:boolean;entityCount:number;error:string|null}
+export interface HomeSourceStatus {enabled:boolean;configured:boolean;healthy:boolean;entityCount:number;error:string|null;diagnostics?:import("@super-looi/contracts").JsonObject}
 export interface HomeLayoutPreferences {version:1;appliances:Record<string,{span?:TileSpan;order?:number}>}
 export interface HomeConfiguration {mode:"disabled"|"simulation"|"external_ha"|"direct_miot";haUrl:string;region:"cn"|"de"|"i2"|"ru"|"sg"|"us";hasToken:boolean;hasMiotAccount:boolean;enabledSources?:Record<HomeSourceId,boolean>;layout?:HomeLayoutPreferences}
-export interface HomeConnection {mode:HomeConfiguration["mode"];simulation:boolean;configured:boolean;healthy:boolean;connectionId:string|null;lastVerifiedAt:string|null;error:string|null;entityCount:number;sources?:Record<HomeSourceId,HomeSourceStatus>}
+export interface HomeConnection {mode:HomeConfiguration["mode"];simulation:boolean;configured:boolean;healthy:boolean;connectionId:string|null;lastVerifiedAt:string|null;error:string|null;diagnostics?:import("@super-looi/contracts").JsonObject;entityCount:number;sources?:Record<HomeSourceId,HomeSourceStatus>}
 export interface MultiGangChannel {id:string;label:string;entityId:string;domain:string;isOn:boolean;controllable:boolean}
 export interface ModeOption {value:string;label:string}
 export interface ModeBarCapability {entityId:string;domain:string;service:string;parameterKey:string;currentMode:string;currentLabel:string;options:ModeOption[];controllable:boolean}
@@ -451,8 +498,10 @@ export interface ParsedCron {readonly expr:string;readonly minute:ParsedCronFiel
 export function parseCron(expr:string):ParsedCron;
 export function previewCronOccurrences(expr:string,count?:number,after?:Date,options?:{maxYears?:number}):Date[];
 export function isWithinQuietHours(now:Date,settings:Pick<ScheduleSettings,"quietHoursEnabled"|"quietHours">):boolean;
-import type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort,PluginUpdateStatus,PluginUpdateInfo,PluginBatchUpdateResult,PluginBatchUpdateFailure} from "../runtime/plugins/shared-types.js";
-export type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort,PluginUpdateStatus,PluginUpdateInfo,PluginBatchUpdateResult,PluginBatchUpdateFailure} from "../runtime/plugins/shared-types.js";
+import type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,PluginTurnContextBlock,FastPathControlOption,FastPathControlSpec,FastPathActionKind,FastPathEntitySpec,FastPathIntentRule,FastPathExecutionMatch,FastPathExecutionResult,FastPathDomainPack,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort,PluginUpdateStatus,PluginUpdateInfo,PluginBatchUpdateResult,PluginBatchUpdateFailure} from "../runtime/plugins/shared-types.js";
+export type {PluginSnapshot,PluginFailure,PluginEvent,PluginCategory,PluginManifest,PluginDependencyStatus,PluginStagePresentation,ResumableStageView,FaceStagePosture,StageDrawerDetent,PluginVoiceTool,PluginWebSocketConnection,ToolCallBailResult,UserTurnBailResult,AiTurnDraft,PluginTurnContextBlock,FastPathControlOption,FastPathControlSpec,FastPathActionKind,FastPathEntitySpec,FastPathIntentRule,FastPathExecutionMatch,FastPathExecutionResult,FastPathDomainPack,DetectedCameraFace,NativeDeviceCameraFrame,NativeDeviceCameraFacesFrame,NativeCroppedPortrait,NativeDeviceCameraPort,VisionBrokerAttachOptions,NativeDeviceMotionSample,NativeDeviceMotionPort,MotionBrokerAttachOptions,BodyCliffState,BodySensorPacket,LanHttpRequest,LanHttpResponse,LanRoomSession,NativeLanRoomInfo,NativeLanHttpRequest,NativeLanRoomPort,PluginUpdateStatus,PluginUpdateInfo,PluginBatchUpdateResult,PluginBatchUpdateFailure} from "../runtime/plugins/shared-types.js";
+export type {FastPathDomainPackHandle,PluginAiCapability} from "../runtime/plugins/contracts.js";
+export {IntentRouter, type IntentRouterRouteInput, type NativeFastPathMatch, type NativeEnrichCandidateInput, type EnrichCandidateSummary, type IntentRouterDecision, type FastPathNativeIndexControl, type FastPathNativeIndexEntity, type FastPathNativeIndexDocument} from "../runtime/voice/intent-router.js";
 export declare const HOST_PLUGIN_API_VERSION: number;
 export interface NativeAgentModels {
  snapshot():LlmCatalogSnapshot;
@@ -611,9 +660,10 @@ export interface NativePluginController {
  setLanRoomForegroundActive(active:boolean):void;
  attachNativeSystemCalendar(port:import("../runtime/plugins/shared-types.js").NativeSystemCalendarPort|null):void;
  attachNativeSystemCalendarHost(host:import("../runtime/system-calendar.js").NativeSystemCalendarHost|null):void;
- setAiBridge(bridge:{speak?:(options:{pluginId:string;spokenText:string;contextNote?:string;delivery:"when_idle"|"interrupt";capturePolicy?:"inherit"|"duplex"|"muted_broadcast";verbatim?:boolean;respectQuietHours?:boolean;holdAliveMs?:number;closeToStandbyOnComplete?:boolean;signal?:AbortSignal})=>Promise<{readonly completed:boolean;readonly interruptedReason?:string}>;prepareBroadcast?:(pluginId:string,options?:{readonly holdAliveMs?:number})=>Promise<boolean|void>;releaseBroadcast?:(pluginId:string)=>void;listenUntil?:(deadlineMs:number,signal:AbortSignal,onTranscript?:(text:string)=>boolean,pluginId?:string)=>Promise<void>;isQuietHoursNow?:()=>boolean;runBackgroundTask?:(options:{pluginId:string;prompt:string})=>Promise<{readonly taskId?:string;readonly sessionId?:string;readonly answer:string}>;onVoiceContextUpdated?:(summaryPrompt:string)=>void;onVoiceToolsUpdated?:()=>void}):void;
+ setAiBridge(bridge:{speak?:(options:{pluginId:string;spokenText:string;contextNote?:string;delivery:"when_idle"|"interrupt";capturePolicy?:"inherit"|"duplex"|"muted_broadcast";verbatim?:boolean;respectQuietHours?:boolean;holdAliveMs?:number;closeToStandbyOnComplete?:boolean;signal?:AbortSignal})=>Promise<{readonly completed:boolean;readonly interruptedReason?:string}>;prepareBroadcast?:(pluginId:string,options?:{readonly holdAliveMs?:number})=>Promise<boolean|void>;releaseBroadcast?:(pluginId:string)=>void;listenUntil?:(deadlineMs:number,signal:AbortSignal,onTranscript?:(text:string)=>boolean,pluginId?:string)=>Promise<void>;isQuietHoursNow?:()=>boolean;runBackgroundTask?:(options:{pluginId:string;prompt:string})=>Promise<{readonly taskId?:string;readonly sessionId?:string;readonly answer:string}>;onVoiceContextUpdated?:(summaryPrompt:string)=>void;onVoiceToolsUpdated?:()=>void;onFastPathPacksChanged?:()=>void}):void;
  ambientVoiceContext():string;
  voiceTools():readonly PluginVoiceTool[];
+ fastPathDomainPacks():readonly{readonly pluginId:string;readonly pack:FastPathDomainPack;readonly revision:number}[];
  evaluateVoiceToolCall(call:{toolName:string;arguments:Record<string,unknown>}):Promise<(Exclude<ToolCallBailResult,undefined>&{readonly pluginId:string})|undefined>;
  evaluateVoiceUserTurn(text:string):Promise<(Exclude<UserTurnBailResult,undefined>&{readonly pluginId:string})|undefined>;
  assembleVoiceTurn(text:string):Promise<AiTurnDraft>;
@@ -730,6 +780,7 @@ export interface NativeRuntime {
  completeSidecarSmallLlm(request:{readonly systemPrompt:string;readonly prompt:string;readonly maxTokens?:number;readonly signal?:AbortSignal}):Promise<string>;
  checkAllUpdates(options?:{readonly manual?:boolean}):Promise<{readonly app:AppUpdateSnapshot;readonly pluginError?:PluginFailure}>;
  redactSecrets(text:string):string;
+ emergencyStop(reason?:"user_stop"|"undocked"|"lease_expired"):Promise<void>;
  cancelForeground(taskId?:string,reason?:string):Promise<{state:string;runtimeExited:boolean;confirmed:boolean}>;
  close():Promise<void>;
 }

@@ -247,15 +247,18 @@ function parseCargoIosInfoPlist(tomlText) {
 }
 
 function checkLandscapeOrientation(errors) {
-  const file = path.join(ROOT, "apps/nsh/native/plugins.json");
-  const config = JSON.parse(fs.readFileSync(file, "utf8"));
-  if (config.orientation !== "landscape") {
-    errors.push(
-      `[landscape-orientation] apps/nsh/native/plugins.json orientation must be "landscape", got ${JSON.stringify(config.orientation)}`,
-    );
-  }
   const nshFile = path.join(ROOT, "apps/nsh/nsh.json");
   const nshConfig = JSON.parse(fs.readFileSync(nshFile, "utf8"));
+  if (nshConfig.android?.screenOrientation !== "landscape") {
+    errors.push(
+      `[landscape-orientation] apps/nsh/nsh.json android.screenOrientation must be "landscape", got ${JSON.stringify(nshConfig.android?.screenOrientation)}`,
+    );
+  }
+  if (nshConfig.android?.extractNativeLibs !== true) {
+    errors.push(
+      `[landscape-orientation] apps/nsh/nsh.json android.extractNativeLibs must be true, got ${JSON.stringify(nshConfig.android?.extractNativeLibs)}`,
+    );
+  }
   const infoPlist = nshConfig.ios?.infoPlist ?? {};
   const allowed = new Set([
     "UIInterfaceOrientationLandscapeLeft",

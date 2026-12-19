@@ -1,7 +1,5 @@
 import hashlib
 import json
-import os
-import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -10,121 +8,11 @@ import zipfile
 from pathlib import Path
 
 from build_aar import build_aar
-from merge_apk import merge
 
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 
 
-def latest_build_tools(sdk: Path) -> Path:
-    candidates = [
-        entry
-        for entry in (sdk / "build-tools").iterdir()
-        if entry.is_dir() and (entry / "aapt2").is_file()
-    ]
-    if not candidates:
-        raise FileNotFoundError(f"No Android build-tools with aapt2 under {sdk / 'build-tools'}")
-    return max(
-        candidates,
-        key=lambda entry: tuple(int(part) if part.isdigit() else 0 for part in entry.name.split(".")),
-    )
-
-
 class AndroidPluginTest(unittest.TestCase):
-    def _link_apk(self, tools: Path, jar: Path, root: Path, name: str, extract_native_libs: str) -> Path:
-        res_dir = root / f"res-{name}"
-        (res_dir / "values").mkdir(parents=True)
-        (res_dir / "values/strings.xml").write_text('<resources><string name="label">Original label</string></resources>')
-        manifest = root / f"AndroidManifest-{name}.xml"
-        manifest.write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.superlooi.app">
-          <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-          <application android:label="@string/label" android:allowBackup="false" android:extractNativeLibs="{extract_native_libs}" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-            <meta-data android:name="original.metadata" android:value="retained"/>
-            <activity android:name="com.longbridge.nsh.AppActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
-            <provider android:name="com.superlooi.nsh.SuperLooiInitProvider" android:authorities="com.superlooi.app.superlooi-init" android:exported="false"/>
-            <service android:name="com.superlooi.nsh.ScheduleKeepAliveService" android:exported="false" android:foregroundServiceType="dataSync"/>
-            <receiver android:name="com.superlooi.nsh.ScheduleAlarmReceiver" android:exported="false"/>
-            <provider android:name="com.superlooi.nsh.UpdateApkProvider" android:authorities="com.superlooi.app.update-apk" android:exported="false" android:grantUriPermissions="true"/>
-          </application></manifest>''')
-        compiled = root / f"resources-{name}.zip"
-        subprocess.run([str(tools / "aapt2"), "compile", "--dir", str(res_dir), "-o", str(compiled)], check=True, capture_output=True)
-        apk = root / f"{name}.apk"
-        subprocess.run([str(tools / "aapt2"), "link", "-o", str(apk), "-I", str(jar), "--manifest", str(manifest), str(compiled)], check=True, capture_output=True)
-        return apk
-
-    def test_manifest_patch_handles_dev_and_release_apks_without_application_override(self):
-        sdk = Path(os.environ.get("NSH_REAL_ANDROID_SDK", Path.home() / "Library/Android/sdk"))
-        tools = latest_build_tools(sdk)
-        jar = sdk / "platforms/android-35/android.jar"
-        self.assertTrue(jar.exists(), "Android plugin verification requires SDK 35")
-        with tempfile.TemporaryDirectory(prefix="looi-plugin-test-") as directory:
-            root = Path(directory)
-
-            def tree(path: Path) -> str:
-                return subprocess.check_output(
-                    [str(tools / "aapt2"), "dump", "xmltree", "--file", "AndroidManifest.xml", str(path)],
-                    text=True,
-                )
-
-            # 1) Dev APK: extractNativeLibs="false", stored native libraries
-            dev_orig = self._link_apk(tools, jar, root, "dev", "false")
-            with zipfile.ZipFile(dev_orig, "a") as archive:
-                archive.writestr("classes.dex", b"runtime dex", compress_type=zipfile.ZIP_DEFLATED)
-                archive.writestr("classes2.dex", b"library dex", compress_type=zipfile.ZIP_DEFLATED)
-                archive.writestr("assets/debian-13.8-arm64.tar.gz", b"rootfs", compress_type=zipfile.ZIP_STORED)
-                archive.writestr("lib/arm64-v8a/libnsh.so", b"native host", compress_type=zipfile.ZIP_STORED)
-                archive.writestr("lib/arm64-v8a/libproot.so", b"proot", compress_type=zipfile.ZIP_STORED)
-
-            dev_first, dev_second = root / "dev-first.apk", root / "dev-second.apk"
-            merge(dev_orig, dev_first, "landscape")
-            merge(dev_first, dev_second, "landscape")
-
-            dev_tree = tree(dev_second)
-            self.assertEqual(tree(dev_first), dev_tree)
-            self.assertIn("screenOrientation(0x0101001e)=0", dev_tree)
-            extracted = next(line for line in dev_tree.splitlines() if "extractNativeLibs" in line)
-            self.assertRegex(extracted, r"(?:true|0xffffffff)(?:\s|$)")
-            self.assertNotIn("SuperLooiApplication", dev_tree)
-            self.assertIn('"com.superlooi.nsh.SuperLooiInitProvider"', dev_tree)
-            self.assertIn('"com.superlooi.nsh.ScheduleKeepAliveService"', dev_tree)
-            self.assertIn('"com.superlooi.nsh.ScheduleAlarmReceiver"', dev_tree)
-            self.assertIn('"com.superlooi.nsh.UpdateApkProvider"', dev_tree)
-
-            with zipfile.ZipFile(dev_orig) as src, zipfile.ZipFile(dev_second) as result:
-                self.assertEqual(len(result.namelist()), len(set(result.namelist())))
-                self.assertNotIn("assets/super-looi-native-plugin.json", result.namelist())
-                for info in src.infolist():
-                    if info.filename == "AndroidManifest.xml":
-                        continue
-                    self.assertEqual(src.read(info.filename), result.read(info.filename), info.filename)
-                    self.assertEqual(info.compress_type, result.getinfo(info.filename).compress_type, info.filename)
-
-            # 2) Release APK: extractNativeLibs="true" already set by NSH #3800, deflated native libs
-            rel_orig = self._link_apk(tools, jar, root, "release", "true")
-            with zipfile.ZipFile(rel_orig, "a") as archive:
-                archive.writestr("classes.dex", b"runtime dex", compress_type=zipfile.ZIP_DEFLATED)
-                archive.writestr("classes2.dex", b"library dex", compress_type=zipfile.ZIP_DEFLATED)
-                archive.writestr("lib/arm64-v8a/libnsh.so", b"native host", compress_type=zipfile.ZIP_DEFLATED)
-                archive.writestr("lib/arm64-v8a/libonnxruntime.so", b"ort", compress_type=zipfile.ZIP_DEFLATED)
-
-            rel_patched = root / "release-patched.apk"
-            merge(rel_orig, rel_patched, "landscape")
-            rel_orig_tree = tree(rel_orig)
-            rel_patched_tree = tree(rel_patched)
-
-            def without_orientation(text: str) -> str:
-                return "\n".join(line for line in text.splitlines() if "screenOrientation" not in line)
-
-            self.assertEqual(without_orientation(rel_orig_tree), without_orientation(rel_patched_tree))
-            self.assertIn("screenOrientation(0x0101001e)=0", rel_patched_tree)
-            self.assertNotIn("SuperLooiApplication", rel_patched_tree)
-
-            with zipfile.ZipFile(rel_orig) as src, zipfile.ZipFile(rel_patched) as result:
-                for info in src.infolist():
-                    if info.filename == "AndroidManifest.xml":
-                        continue
-                    self.assertEqual(src.read(info.filename), result.read(info.filename), info.filename)
-                    self.assertEqual(info.compress_type, result.getinfo(info.filename).compress_type, info.filename)
-
     def test_build_aar_is_deterministic_and_packages_java_jni_and_assets(self):
         with tempfile.TemporaryDirectory(prefix="looi-aar-test-") as directory:
             root = Path(directory)
@@ -213,14 +101,17 @@ class AndroidPluginTest(unittest.TestCase):
     def test_native_nsh_config_declares_permissions_components_libraries_and_landscape(self):
         app_dir = Path(__file__).parents[2]
         nsh_config = json.loads((app_dir / "nsh.json").read_text(encoding="utf-8"))
+        self.assertEqual(nsh_config["android"]["screenOrientation"], "landscape")
         self.assertIs(nsh_config["android"]["allowBackup"], False)
+        self.assertIs(nsh_config["android"]["extractNativeLibs"], True)
         self.assertEqual(
             nsh_config["android"]["libraries"],
             [".nsh/android/super-looi-native.aar"],
         )
-
-        plugins_config = json.loads((app_dir / "native/plugins.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugins_config, {"orientation": "landscape"})
+        self.assertFalse((app_dir / "native/plugins.json").exists())
+        self.assertFalse((app_dir / "native/android/patch_manifest.py").exists())
+        self.assertFalse((app_dir / "native/android/merge_apk.py").exists())
+        self.assertFalse((app_dir / "scripts/native-bin/apksigner").exists())
 
         ios_plist = nsh_config["ios"]["infoPlist"]
         expected_orientations = [

@@ -10,7 +10,6 @@ import {
   patchIosApp,
   verifyAndroidReleaseApk,
 } from "./native-plugins.mjs";
-import { runIosDevice } from "./ios-device.mjs";
 import { buildRuntime } from "./build-runtime.js";
 import { isIosSimulatorBuild, isLangfuseRunning, pickBuildVariables } from "./build-env.mjs";
 import { prepareLinuxShell } from "./prepare-linux-shell.mjs";
@@ -83,7 +82,8 @@ if (androidRelease) {
 }
 const devToolchain = args.includes("--help") ? undefined : prepareDevCli(binary, revision);
 if (devToolchain) binary = devToolchain.binary;
-// Keep mobile host bundles compact during development and on-device tests.
+// Keep mobile host bundles compact during development and on-device tests;
+// `dev` still hot-reloads the worker bundle via `bundled_dev_worker_path()` injected by `build.rs`.
 if ((command === "dev" || command === "run" ||
     ((command === "test" || command.startsWith("ui-")) && (isIos || isAndroid))) &&
     !args.includes("--release")) {
@@ -137,7 +137,9 @@ if (command === "dev" || command === "run") {
     "./generated/looi-ui-shared.js": uiShared,
     "../generated/looi-ui-shared.js": uiShared,
   });
-  nativeEnvironment.LOOI_RUNTIME_WORKER_PATH = workerBundle;
+  if (command === "dev") {
+    nativeEnvironment.LOOI_RUNTIME_WORKER_PATH = workerBundle;
+  }
   nativeEnvironment.LOOI_RUNTIME_WORKER_BUNDLE = workerBundle;
 } else {
   nativeEnvironment.LOOI_RUNTIME_WORKER_BUNDLE = resolve(app, "generated/looi-runtime-worker.js");
@@ -150,7 +152,8 @@ if (isAndroid && option("--device")) {
   } else {
     const requested = option("--device")!;
     const sdk =
-      nativeEnvironment.NSH_REAL_ANDROID_SDK ??
+      nativeEnvironment.ANDROID_HOME ??
+      nativeEnvironment.ANDROID_SDK_ROOT ??
       process.env.ANDROID_HOME ??
       process.env.ANDROID_SDK_ROOT;
     const sdkAdb = sdk ? resolve(sdk, "platform-tools/adb") : undefined;
@@ -165,15 +168,27 @@ if (isAndroid && option("--device")) {
     if (!connected) throw new Error(`Android device is not connected: ${requested}`);
   }
 }
-if (isIos && (command === "run" || command.startsWith("probe-") || command.startsWith("linux-"))) {
-  const device = option("--device");
-  if (!device) throw new Error("Specify --device <iPhone UDID> for physical iOS runs; use package --target ios-simulator for compilation checks");
-  const probe = command.startsWith("probe-") ? {success:"Native bridge verified",timeout:60_000}
-    : command.startsWith("linux-") ? {success:"Linux Shell verified",timeout:600_000} : undefined;
-  const entry = probe ? resolve(app, command.startsWith("linux-") ? "LinuxProbe.tsx" : "CompatProbe.tsx")
-    : args.find(arg=>arg.endsWith(".tsx"));
-  await runIosDevice({binary,app,entry,device,env:nativeEnvironment,config,probe});
-  process.exit(0);
+// NSH v0.10+ natively runs and tests on paired physical iOS devices with --sign and --profile.
+if (
+  isIos &&
+  !iosSimulator &&
+  command !== "package" &&
+  option("--device") &&
+  !args.includes("--help")
+) {
+  const identity =
+    option("--sign") ?? config.IOS_SIGN_IDENTITY ?? process.env.IOS_SIGN_IDENTITY;
+  const profile =
+    option("--profile") ??
+    config.IOS_PROVISIONING_PROFILE ??
+    process.env.IOS_PROVISIONING_PROFILE;
+  if (!identity || !profile) {
+    throw new Error(
+      "Set IOS_SIGN_IDENTITY and IOS_PROVISIONING_PROFILE in .env (or pass --sign and --profile) for physical iOS device runs",
+    );
+  }
+  if (!option("--sign")) args.push("--sign", identity);
+  if (!option("--profile")) args.push("--profile", resolve(profile));
 }
 const uiTarget = command.endsWith("-android") ? "android" : "ios";
 const standardUiSteps =
@@ -355,6 +370,8 @@ const optionFlags = new Set([
   "--target",
   "--port",
   "--device",
+  "--sign",
+  "--profile",
   "--limits",
   "--name",
   "--window-size",

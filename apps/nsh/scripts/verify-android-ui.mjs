@@ -6,7 +6,6 @@ import { loadBuildVariables } from "./build-env.mjs";
 const app = resolve(import.meta.dirname, ".."),
   env = { ...process.env, ...loadBuildVariables() };
 const sdk =
-  env.NSH_REAL_ANDROID_SDK ??
   env.ANDROID_HOME ??
   env.ANDROID_SDK_ROOT ??
   join(homedir(), "Library/Android/sdk");

@@ -1,10 +1,10 @@
-diff --git a/crates/nsh-cli/src/rust_app.rs b/crates/nsh-cli/src/rust_app.rs
---- a/crates/nsh-cli/src/rust_app.rs
-+++ b/crates/nsh-cli/src/rust_app.rs
-@@ -1010,7 +1010,11 @@
+diff --git a/crates/nsh-cli/src/rust_app/crates.rs b/crates/nsh-cli/src/rust_app/crates.rs
+--- a/crates/nsh-cli/src/rust_app/crates.rs
++++ b/crates/nsh-cli/src/rust_app/crates.rs
+@@ -289,7 +289,11 @@
      /// resolution alone, for tests that use fixture checkouts). Mixed
      /// sources stop the command before a build fails on two `nsh-core`s.
-     fn of(crates: &[AppCrate]) -> anyhow::Result<Nsh> {
+     pub(super) fn of(crates: &[AppCrate]) -> anyhow::Result<Nsh> {
 -        Self::of_with(crates, env!("NSH_GIT_SHA_FULL"))
 +        let mut nsh = Self::of_with(crates, env!("NSH_GIT_SHA_FULL"))?;
 +        if let Nsh::Git { checkout, .. } = &mut nsh {
@@ -17,7 +17,7 @@ diff --git a/crates/nsh-cli/src/rust_app.rs b/crates/nsh-cli/src/rust_app.rs
 diff --git a/crates/nsh-engine/src/lib.rs b/crates/nsh-engine/src/lib.rs
 --- a/crates/nsh-engine/src/lib.rs
 +++ b/crates/nsh-engine/src/lib.rs
-@@ -2953,7 +2953,8 @@
+@@ -3354,7 +3354,8 @@
              transport: None,
          });
          core.set_storage(app_storage(&config));
@@ -27,7 +27,7 @@ diff --git a/crates/nsh-engine/src/lib.rs b/crates/nsh-engine/src/lib.rs
          // What a Rust app's `prompt_for_update` checks with; a JS app's VM
          // gets its own below.
          core.set_updater(match &config.app {
-@@ -3092,6 +3093,8 @@
+@@ -3499,6 +3500,8 @@
          }
          let js_tokens = core.tokens().clone();
          let state = State {
@@ -36,7 +36,7 @@ diff --git a/crates/nsh-engine/src/lib.rs b/crates/nsh-engine/src/lib.rs
              core,
              late_fonts,
              published_content_height: None,
-@@ -3870,6 +3873,8 @@
+@@ -4415,6 +4418,8 @@
  }
  
  struct State<M: TextEngine> {
@@ -45,7 +45,7 @@ diff --git a/crates/nsh-engine/src/lib.rs b/crates/nsh-engine/src/lib.rs
      core: Core<M>,
      /// Fonts registered for the app that waited for the WOFF decoder and
      /// then failed, to report ([`State::report_late_fonts`]).
-@@ -3980,6 +3985,44 @@
+@@ -4536,6 +4541,44 @@
      read: Result<Vec<u8>, String>,
  }
  
@@ -90,7 +90,7 @@ diff --git a/crates/nsh-engine/src/lib.rs b/crates/nsh-engine/src/lib.rs
  /// Requests between the app (JS and Rust components' tasks) and the
  /// platform's network stack.
  struct Net {
-@@ -4596,6 +4639,20 @@
+@@ -5141,6 +5184,20 @@
          let mut ids = Vec::new();
          script.take_chunk_requests(&mut ids);
          for id in ids {

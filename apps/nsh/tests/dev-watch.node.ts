@@ -34,7 +34,7 @@ test("dev ignores unrelated outputs, reloads imported code, and recovers new imp
     check();
   });
   try {
-    await waitFor(/built .*App\.tsx/);
+    await waitFor(/built .*App\.tsx/i);
     let offset = log.length;
     for (const path of ["tests/unused.ts", "scripts/build.ts", "generated/compat-probe.js", "target/info.json"]) {
       const [folder] = path.split("/");
@@ -43,18 +43,18 @@ test("dev ignores unrelated outputs, reloads imported code, and recovers new imp
     }
     await writeFile(join(dir, "label.ts"), 'export const label = "ordinary output changed";');
     await new Promise(resolve => setTimeout(resolve, 1000));
-    assert.doesNotMatch(log.slice(offset), /rebuilt|error/);
+    assert.doesNotMatch(log.slice(offset), /rebuilt|error/i);
     await writeFile(join(dir, "active-label.ts"), 'export const label = "second";');
-    await waitFor(/rebuilt .*App\.tsx/, offset);
+    await waitFor(/rebuilt .*App\.tsx/i, offset);
     offset = log.length;
     await writeFile(join(dir, "App.tsx"), entry.replace('"./label"', '"./new-label"'));
-    await waitFor(/error/, offset);
+    await waitFor(/error/i, offset);
     offset = log.length;
     await writeFile(join(dir, "new-label.ts"), 'export const label = "recovered";');
-    await waitFor(/rebuilt .*App\.tsx/, offset);
+    await waitFor(/rebuilt .*App\.tsx/i, offset);
     offset = log.length;
     await writeFile(join(dir, "nsh.json"), '{"name":"Watch regression","appearance":"dark"}');
-    await waitFor(/rebuilt .*App\.tsx/, offset);
+    await waitFor(/rebuilt .*App\.tsx/i, offset);
   } finally {
     child.kill("SIGINT");
     await closed;

@@ -8,7 +8,6 @@ const env = { ...process.env, ...loadBuildVariables() };
 if (env.JAVA_HOME) env.PATH = join(env.JAVA_HOME, "bin") + ":" + env.PATH;
 const app = resolve(import.meta.dirname, ".."),
   sdk =
-    env.NSH_REAL_ANDROID_SDK ??
     env.ANDROID_HOME ??
     env.ANDROID_SDK_ROOT ??
     join(homedir(), "Library/Android/sdk");
