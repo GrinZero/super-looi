@@ -7,7 +7,14 @@ import type {
   VoiceConversationMessage,
 } from "@super-looi/runtime/telemetry";
 import type { LlmModelManager } from "../../agent/models.js";
-import type { AiTurnDraft, PluginVoiceTool, ToolCallBailResult, UserTurnBailResult } from "../../plugins/contracts.js";
+import type {
+  AiTurnDraft,
+  PluginTurnContextBlock,
+  PluginVoiceTool,
+  ToolCallBailResult,
+  UserTurnBailResult,
+} from "../../plugins/contracts.js";
+import type { IntentRouter } from "../intent-router.js";
 import type { Vault } from "../../vault.js";
 import type { VoiceAudioPipeline } from "../audio-pipeline.js";
 import type { CascadedVoiceConfig, VoiceCredentialStore } from "../credentials.js";
@@ -75,6 +82,11 @@ export interface CascadedVoiceSessionOptions {
   readonly onAudioLevel?: (level: number) => void;
   readonly onSessionComplete: () => void;
   readonly onSessionError: (errorMessage: string, failure?: ReturnType<typeof describeVoiceFailure>) => void;
+  readonly intentRouter?: IntentRouter;
+  readonly initialTurnWaterfallNote?: string;
+  readonly getAudioGeneration?: () => number;
+  readonly acceptAudioGeneration?: (generation: number) => void;
+  readonly onEmergencyStop?: (generation: number, reason: string) => void;
 }
 
 export function buildCascadedToolDefinitions(
@@ -151,6 +163,9 @@ export interface TurnExecutionHost {
     text: string,
   ) => Promise<(Exclude<UserTurnBailResult, undefined> & { readonly pluginId?: string }) | undefined>;
   readonly assembleVoiceTurn?: (text: string) => Promise<AiTurnDraft>;
+  readonly intentRouter?: IntentRouter;
+  readonly getAudioGeneration?: () => number;
+  readonly markUtteranceHandled?: (utteranceId: string) => void;
   readonly redactSecrets?: (text: string) => string;
   readonly isDisposed: () => boolean;
   readonly getActiveTurn: () => ActiveTurnState | undefined;
@@ -437,7 +452,14 @@ export function resolveSpeculativeUserTurn(
 export async function executeLlmBackedTurn(
   host: TurnExecutionHost,
   input:
-    | { readonly kind: "user"; readonly text: string; readonly labelSeed: string; readonly userTurnTrace?: Observation }
+    | {
+        readonly kind: "user";
+        readonly text: string;
+        readonly labelSeed: string;
+        readonly utteranceId?: string;
+        readonly fastPathEnrichBlocks?: readonly PluginTurnContextBlock[];
+        readonly userTurnTrace?: Observation;
+      }
     | { readonly kind: "notice"; readonly notice: VoiceProactiveNotice },
 ): Promise<void> {
   const notice = input.kind === "notice" ? input.notice : undefined;
@@ -507,6 +529,42 @@ export async function executeLlmBackedTurn(
           return;
         }
       }
+      let fpEnrichBlocks: readonly PluginTurnContextBlock[] = [];
+      if (host.intentRouter) {
+        const fpDecision = await host.intentRouter.routeTurn({
+          utterance: input.text,
+          channel: "voice",
+          generation: host.getAudioGeneration?.() ?? 0,
+          signal: controller.signal,
+        });
+        if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) {
+          host.cancelPreemptiveTurn?.();
+          turn.userTurnTrace?.end({ "langfuse.observation.metadata.cancelled": true });
+          turn.userTurnTrace = undefined;
+          return;
+        }
+        if (fpDecision.mode === "handled") {
+          host.cancelPreemptiveTurn?.();
+          clearTurnThinkingCue(turn);
+          if (input.utteranceId) {
+            host.markUtteranceHandled?.(input.utteranceId);
+          }
+          turn.userTurnTrace?.end({
+            "langfuse.observation.output": fpDecision.spokenReply?.trim() ?? "",
+            "langfuse.observation.metadata.fastPathHandled": true,
+          });
+          turn.userTurnTrace = undefined;
+          host.setActiveTurn(undefined);
+          host.onGuardSkipped(fpDecision.spokenReply?.trim());
+          return;
+        }
+        if (fpDecision.mode === "enrich") {
+          fpEnrichBlocks = fpDecision.contextBlocks;
+        }
+      }
+      const effectiveEnrichBlocks =
+        fpEnrichBlocks.length > 0 ? fpEnrichBlocks : (input.fastPathEnrichBlocks ?? []);
+      let draftBlocks: string[] = [];
       if (host.assembleVoiceTurn) {
         const draft = await host.assembleVoiceTurn(input.text);
         if (host.isDisposed() || host.getActiveTurn() !== turn || controller.signal.aborted) {
@@ -515,8 +573,14 @@ export async function executeLlmBackedTurn(
           turn.userTurnTrace = undefined;
           return;
         }
-        turnWaterfallNote = draft.contextBlocks.map((b) => b.text.trim()).filter(Boolean).join("\n");
+        draftBlocks = draft.contextBlocks.map((b) => b.text.trim()).filter(Boolean);
       }
+      turnWaterfallNote = [
+        ...effectiveEnrichBlocks.map((b) => b.text.trim()),
+        ...draftBlocks,
+      ]
+        .filter(Boolean)
+        .join("\n");
       truncatedTurnNote = host.takeTruncatedTurnNote();
     }
 

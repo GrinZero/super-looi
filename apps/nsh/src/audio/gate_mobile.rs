@@ -175,6 +175,20 @@ mod imp {
         }
     }
 
+    pub fn create_silero_vad(trial_dir: Option<&Path>) -> Result<Box<dyn VadBackend>, String> {
+        let trial = NativeTrial::new(trial_dir);
+        trial
+            .run(|| {
+                let mut vad = SileroVad::new().map_err(|e| ("fastpath.vad_init".into(), e))?;
+                trial.mark_infer();
+                vad.speech_prob(&[0.0; VAD_FRAME_SAMPLES])
+                    .map_err(|e| ("fastpath.vad_infer".into(), e))?;
+                vad.reset();
+                Ok(vad as Box<dyn VadBackend>)
+            })
+            .map_err(|(stage, reason)| format!("{stage}:ERR_VAD_INIT:{reason}"))
+    }
+
     pub fn build_gate(
         config: GateConfig,
         trial_dir: Option<&Path>,
@@ -211,6 +225,10 @@ mod imp {
     use std::path::Path;
 
     type GateBackends = (Box<dyn VadBackend>, Box<dyn TurnBackend>);
+
+    pub fn create_silero_vad(_trial_dir: Option<&Path>) -> Result<Box<dyn VadBackend>, String> {
+        Err("Neural VAD requires iOS or Android".into())
+    }
 
     pub fn build_gate(
         config: GateConfig,

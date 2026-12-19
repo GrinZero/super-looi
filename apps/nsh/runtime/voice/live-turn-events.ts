@@ -56,6 +56,15 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       }
       this.currentUtteranceTranscript = "";
       this.pendingAutoResponseCancel = false;
+      this.fastPathTurnResolved = false;
+      if (this.purpose === "conversation" && !this.muted && this.options.fastPathEnabled) {
+        this.fastPathHoldActive = true;
+        try {
+          this.options.audio.setFastpathHold?.(true);
+        } catch {
+          this.fastPathHoldActive = false;
+        }
+      }
       if (this.turnWaterfallNote) {
         this.turnWaterfallNote = "";
         void this.syncInstructions().catch((error) => {
@@ -85,6 +94,12 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       this.startUserSpeakingWatchdog();
     }
   } else if (normalized.kind === "user_speech_stopped") {
+    if (this.fastPathHoldActive && !this.fastPathHitPending) {
+      this.fastPathHoldActive = false;
+      try {
+        this.options.audio.setFastpathHold?.(false);
+      } catch {}
+    }
     if (normalized.itemId && !normalized.transcriptionFinal && !this.transcriptReceivers.has(normalized.itemId)) {
       this.transcriptReceivers.set(normalized.itemId, this.utteranceReceiver);
     }
@@ -109,6 +124,11 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
           ++this.utteranceSeq;
         }
         const utterance = this.currentUtteranceTranscript;
+        if (this.fastPathTurnResolved) {
+          this.fastPathTurnResolved = false;
+          if (normalized.itemId) this.transcriptReceivers.delete(normalized.itemId);
+          return false;
+        }
         if (utterance && this.evaluatedUtteranceSeq !== this.utteranceSeq) {
           const seq = this.utteranceSeq;
           this.evaluatedUtteranceSeq = seq;
@@ -153,11 +173,85 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
               return false;
             }
           }
-          if (this.options.assembleVoiceTurn) {
-            const draft = await this.options.assembleVoiceTurn(utterance);
+          let fastPathEnrichBlocks: string[] = [];
+          if (!receiver && this.options.intentRouter) {
+            const fpDecision = await this.options.intentRouter.routeTurn({
+              utterance,
+              channel: "voice",
+              generation: this.options.getAudioGeneration?.() ?? 0,
+              signal: this.sessionAbortController.signal,
+            });
             if (this.disposed || seq !== this.utteranceSeq) return false;
-            const nextWaterfall = draft.contextBlocks
-              .map((block) => block.text.trim())
+            if (fpDecision.mode === "handled") {
+              if (this.turnWaterfallNote) {
+                this.turnWaterfallNote = "";
+                void this.syncInstructions().catch((error) => {
+                  this.failWithCause("context.update", error);
+                });
+              }
+              const hadActiveResponse =
+                this.responseInProgress ||
+                this.phase === "speaking" ||
+                this.audioPipeline.bufferedOutputBytes > 0 ||
+                this.options.audio.status().queuedPlaybackMs > 0;
+              this.silenceSince = Date.now();
+              this.turnActivity = "waiting_user";
+              this.applyInterrupt("manual", { preservePluginServo: true });
+              const spokenReply = fpDecision.spokenReply?.trim();
+              if (!hadActiveResponse) {
+                this.pendingAutoResponseCancel = true;
+              }
+              if (spokenReply) {
+                if (this.options.audio.speakSystemTts) {
+                  try {
+                    this.options.audio.speakSystemTts(
+                      `fp_${randomUUID()}`,
+                      spokenReply,
+                      this.conversationLanguage,
+                    );
+                  } catch {
+                    this.enqueueNotice({
+                      id: `fastpath_${randomUUID()}`,
+                      spokenText: spokenReply,
+                      delivery: "interrupt",
+                      verbatim: true,
+                    });
+                  }
+                } else {
+                  this.enqueueNotice({
+                    id: `fastpath_${randomUUID()}`,
+                    spokenText: spokenReply,
+                    delivery: "interrupt",
+                    verbatim: true,
+                  });
+                }
+              }
+              if (!this.discardOutput && this.toolsRunning === 0) {
+                this.resumeWaiting();
+              }
+              return false;
+            }
+            if (fpDecision.mode === "enrich") {
+              fastPathEnrichBlocks = fpDecision.contextBlocks
+                .map((block) => block.text.trim())
+                .filter(Boolean);
+            }
+          }
+          if (this.options.assembleVoiceTurn || fastPathEnrichBlocks.length > 0) {
+            const draft = this.options.assembleVoiceTurn
+              ? await this.options.assembleVoiceTurn(utterance)
+              : { contextBlocks: [], ephemeralImages: [] };
+            if (this.disposed || seq !== this.utteranceSeq) return false;
+            const baseNotes =
+              fastPathEnrichBlocks.length > 0
+                ? fastPathEnrichBlocks
+                : this.turnWaterfallNote
+                  ? [this.turnWaterfallNote]
+                  : [];
+            const nextWaterfall = [
+              ...baseNotes,
+              ...draft.contextBlocks.map((block) => block.text.trim()),
+            ]
               .filter(Boolean)
               .join("\n");
             if (nextWaterfall !== this.turnWaterfallNote) {

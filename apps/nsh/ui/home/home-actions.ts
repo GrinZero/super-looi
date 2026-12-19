@@ -1,10 +1,13 @@
 import { signal, windowSize } from "nsh";
 import { t } from "../../i18n";
 import type { createAppStore } from "../../store";
-import type {
-  ChoiceControlPrimitive,
-  RangeControlPrimitive,
-  ToggleControlPrimitive,
+import {
+  primitiveToHomeCommand,
+  type ActionControlPrimitive,
+  type ApplianceControlPrimitive,
+  type ChoiceControlPrimitive,
+  type RangeControlPrimitive,
+  type ToggleControlPrimitive,
 } from "@super-looi/home-devices";
 import type {
   ApplianceActionTrigger,
@@ -112,45 +115,78 @@ export function createHomeController(store: ReturnType<typeof createAppStore>) {
     return Math.max(160, (usableCanvasWidth() - (cols - 1) * GRID_GAP) / cols);
   };
 
+  const dispatchPrimitive = (
+    primitive: ApplianceControlPrimitive,
+    targetValue?: unknown,
+  ) => {
+    try {
+      const { command } = primitiveToHomeCommand(primitive, targetValue, { mode: "clamp" });
+      return store.controlHomeAppliance(command);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      store.notify(msg, { tone: "error" });
+      return Promise.resolve(null);
+    }
+  };
+
+  const dispatchTogglePrimitive = (ctrl: ToggleControlPrimitive) => {
+    void dispatchPrimitive(ctrl, !ctrl.isOn);
+  };
+
+  const dispatchChoicePrimitive = (ctrl: ChoiceControlPrimitive, nextOption: string) => {
+    void dispatchPrimitive(ctrl, nextOption);
+  };
+
+  const dispatchRangePrimitive = (ctrl: RangeControlPrimitive, rawValue: number) => {
+    void dispatchPrimitive(ctrl, rawValue);
+  };
+
+  const dispatchActionPrimitive = (ctrl: ActionControlPrimitive) => {
+    if (busyActions()[ctrl.id]) return;
+    busyActions.update((prev) => ({ ...prev, [ctrl.id]: true }));
+    void dispatchPrimitive(ctrl).finally(() => {
+      busyActions.update((prev) => {
+        const next = { ...prev };
+        delete next[ctrl.id];
+        return next;
+      });
+    });
+  };
+
   const togglePower = (entityId: string, domain: string, currentOn: boolean) => {
-    void store.controlHomeAppliance({
-      entity_id: entityId,
+    dispatchTogglePrimitive({
+      kind: "toggle",
+      id: "power",
+      label: "电源",
+      entityId,
       domain,
-      service: currentOn ? "turn_off" : "turn_on",
-      service_data: {},
+      isOn: currentOn,
+      controllable: true,
+      role: "primary_power",
     });
   };
 
   const triggerAction = (trigger: ApplianceActionTrigger) => {
-    if (busyActions()[trigger.id]) return;
-    busyActions.update((prev) => ({ ...prev, [trigger.id]: true }));
-    void store
-      .controlHomeAppliance({
-        entity_id: trigger.entityId,
-        domain: trigger.domain,
-        service: trigger.service,
-        service_data: trigger.serviceData ?? {},
-      })
-      .finally(() => {
-        busyActions.update((prev) => {
-          const next = { ...prev };
-          delete next[trigger.id];
-          return next;
-        });
-      });
+    dispatchActionPrimitive({ ...trigger, kind: "action" });
   };
 
   const selectMode = (modeCap: ModeBarCapability, nextOption: string) => {
-    const payloadValue =
-      modeCap.parameterKey === "percentage" || modeCap.service === "set_percentage"
-        ? Number(nextOption)
-        : nextOption;
-    void store.controlHomeAppliance({
-      entity_id: modeCap.entityId,
-      domain: modeCap.domain,
-      service: modeCap.service,
-      service_data: { [modeCap.parameterKey]: payloadValue },
-    });
+    dispatchChoicePrimitive(
+      {
+        kind: "choice",
+        id: "mode",
+        label: modeCap.currentLabel || modeCap.parameterKey,
+        entityId: modeCap.entityId,
+        domain: modeCap.domain,
+        service: modeCap.service,
+        parameterKey: modeCap.parameterKey,
+        currentValue: modeCap.currentMode,
+        currentLabel: modeCap.currentLabel,
+        options: modeCap.options,
+        controllable: modeCap.controllable,
+      },
+      nextOption,
+    );
   };
 
   const adjustThermostat = (
@@ -161,102 +197,70 @@ export function createHomeController(store: ReturnType<typeof createAppStore>) {
     max: number,
     step: number,
   ) => {
-    const clamped = Math.max(min, Math.min(max, Math.round(nextTemp / step) * step));
-    if (domain === "climate") {
-      void store.controlHomeAppliance({
-        entity_id: entityId,
-        domain: "climate",
-        service: "set_temperature",
-        service_data: { temperature: clamped },
-      });
-    } else if (domain === "number") {
-      void store.controlHomeAppliance({
-        entity_id: entityId,
-        domain: "number",
-        service: "set_value",
-        service_data: { value: clamped },
-      });
-    }
+    if (domain !== "climate" && domain !== "number") return;
+    dispatchRangePrimitive(
+      {
+        kind: "range",
+        id: "thermostat",
+        label: "温度",
+        entityId,
+        domain,
+        service: domain === "climate" ? "set_temperature" : "set_value",
+        parameterKey: domain === "climate" ? "temperature" : "value",
+        value: nextTemp,
+        min,
+        max,
+        step,
+        controllable: true,
+      },
+      nextTemp,
+    );
   };
 
   const setLightBrightness = (entityId: string, percent: number) => {
-    const clampedPct = Math.max(1, Math.min(100, Math.round(percent)));
-    const brightnessByte = Math.max(1, Math.min(255, Math.round((clampedPct / 100) * 255)));
-    void store.controlHomeAppliance({
-      entity_id: entityId,
-      domain: "light",
-      service: "turn_on",
-      service_data: { brightness: brightnessByte },
-    });
+    dispatchRangePrimitive(
+      {
+        kind: "range",
+        id: "brightness",
+        label: "亮度",
+        entityId,
+        domain: "light",
+        service: "turn_on",
+        parameterKey: "brightness_pct",
+        value: percent,
+        min: 1,
+        max: 100,
+        step: 1,
+        unit: "%",
+        controllable: true,
+      },
+      percent,
+    );
   };
 
   const setLightColorTemp = (entityId: string, kelvin: number) => {
-    void store.controlHomeAppliance({
-      entity_id: entityId,
-      domain: "light",
-      service: "turn_on",
-      service_data: { color_temp_kelvin: Math.round(kelvin) },
-    });
+    dispatchRangePrimitive(
+      {
+        kind: "range",
+        id: "color_temp",
+        label: "色温",
+        entityId,
+        domain: "light",
+        service: "turn_on",
+        parameterKey: "color_temp_kelvin",
+        value: kelvin,
+        min: 1000,
+        max: 10000,
+        step: 1,
+        unit: "K",
+        controllable: true,
+      },
+      kelvin,
+    );
   };
 
   const setApplianceSpan = (appliance: HomeAppliance, nextSpan: TileSpan) => {
     void store.setHomeApplianceLayout(appliance.id, { span: nextSpan });
-  };
-
-  const dispatchTogglePrimitive = (ctrl: ToggleControlPrimitive) => {
-    const service = ctrl.isOn ? (ctrl.serviceOff ?? "turn_off") : (ctrl.serviceOn ?? "turn_on");
-    const serviceData = (ctrl.isOn ? ctrl.serviceDataOff : ctrl.serviceDataOn) ?? {};
-    if (
-      (service === "turn_on" || service === "turn_off") &&
-      Object.keys(serviceData).length === 0
-    ) {
-      togglePower(ctrl.entityId, ctrl.domain, ctrl.isOn);
-      return;
-    }
-    void store.controlHomeAppliance({
-      entity_id: ctrl.entityId,
-      domain: ctrl.domain,
-      service,
-      service_data: serviceData,
-    });
-  };
-
-  const dispatchChoicePrimitive = (ctrl: ChoiceControlPrimitive, nextOption: string) => {
-    const payloadValue =
-      ctrl.parameterKey === "percentage" || ctrl.service === "set_percentage"
-        ? Number(nextOption)
-        : nextOption;
-    void store.controlHomeAppliance({
-      entity_id: ctrl.entityId,
-      domain: ctrl.domain,
-      service: ctrl.service,
-      service_data: { [ctrl.parameterKey]: payloadValue },
-    });
-  };
-
-  const dispatchRangePrimitive = (ctrl: RangeControlPrimitive, rawValue: number) => {
-    const step = ctrl.step > 0 ? ctrl.step : 1;
-    const clamped = Math.max(ctrl.min, Math.min(ctrl.max, Math.round(rawValue / step) * step));
-    if (
-      (ctrl.id === "brightness" || ctrl.parameterKey === "brightness_pct") &&
-      ctrl.domain === "light"
-    ) {
-      setLightBrightness(ctrl.entityId, clamped);
-      return;
-    }
-    if (
-      (ctrl.id === "color_temp" || ctrl.parameterKey === "color_temp_kelvin") &&
-      ctrl.domain === "light"
-    ) {
-      setLightColorTemp(ctrl.entityId, clamped);
-      return;
-    }
-    void store.controlHomeAppliance({
-      entity_id: ctrl.entityId,
-      domain: ctrl.domain,
-      service: ctrl.service,
-      service_data: { [ctrl.parameterKey]: clamped },
-    });
   };
 
   const enterLayoutEditWithCard = (roomName: string, applianceId: string) => {
@@ -479,6 +483,7 @@ export function createHomeController(store: ReturnType<typeof createAppStore>) {
     dispatchTogglePrimitive,
     dispatchChoicePrimitive,
     dispatchRangePrimitive,
+    dispatchActionPrimitive,
     enterLayoutEditWithCard,
     handleCardPressInEditMode,
     startCardDrag,

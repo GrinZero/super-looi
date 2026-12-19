@@ -5,11 +5,15 @@
  * in-thread and streaming coalesced delta events to UI VM #1.
  */
 
+import { randomUUID } from "node:crypto";
+import type { HomeSemanticIndex } from "@super-looi/home-devices";
 import { RobotFaceController } from "@super-looi/runtime/face";
 import { isWithinQuietHours } from "@super-looi/runtime/schedule";
 import type { UserActionRef } from "@super-looi/contracts";
 import { MobileRuntime } from "../application.js";
+import type { FastPathDomainPack, FastPathEntitySpec } from "../plugins/contracts.js";
 import { VideoAccount, type XiaomiVideoAuthState, type XiaomiVideoLoginState } from "../video-account.js";
+import { IntentRouter } from "../voice/intent-router.js";
 import { VoiceRuntime } from "../voice/runtime.js";
 import { VoiceTaskCoordinator } from "../voice/task-coordinator.js";
 import { VoiceMemoryObserver } from "../voice/memory-observer.js";
@@ -76,6 +80,7 @@ export class WorkerRuntimeServer {
   readonly updateHost = createWorkerAppUpdateHost();
 
   readonly runtime: MobileRuntime;
+  readonly intentRouter: IntentRouter;
   readonly voice: VoiceRuntime;
   readonly voiceTaskCoordinator: VoiceTaskCoordinator;
   readonly voiceMemoryObserver: VoiceMemoryObserver;
@@ -274,11 +279,39 @@ export class WorkerRuntimeServer {
       onTasksChanged: () => this.voice.refreshAmbientContext(true),
     });
 
+    this.intentRouter = new IntentRouter({
+      homeSemanticIndex: this.runtime.home.raw.getSemanticIndex(),
+    });
+    this.unsubs.push(this.intentRouter.registerCorePack(this.createCoreHomeFastPathPack()));
+    this.intentRouter.syncPluginPacks(this.runtime.plugins.fastPathDomainPacks());
+
+    const rawHome = this.runtime.home.raw;
+    const origDashboard = rawHome.dashboard.bind(rawHome);
+    rawHome.dashboard = async (lang) => {
+      const result = await origDashboard(lang);
+      this.syncFastPathIndex();
+      return result;
+    };
+    const origConnect = rawHome.connect.bind(rawHome);
+    rawHome.connect = async () => {
+      const result = await origConnect();
+      this.syncFastPathIndex();
+      return result;
+    };
+    const origSetSourceEnabled = rawHome.setSourceEnabled.bind(rawHome);
+    rawHome.setSourceEnabled = async (source, enabled) => {
+      const result = await origSetSourceEnabled(source, enabled);
+      this.syncFastPathIndex();
+      return result;
+    };
+
     this.voice = new VoiceRuntime({
       vault: this.vault,
       audio: this.audio,
       connect: connectWorkerWebSocket as any,
       tracer: this.runtime.tracer,
+      intentRouter: this.intentRouter,
+      emergencyStopBody: () => this.runtime.emergencyStop("user_stop"),
       cascadedModelsDir: "/home/voice-models",
       wakeAckCacheDir: "/home/voice-wake-ack",
       conversationId: () => this.runtime.agent.voiceConversationId(),
@@ -376,6 +409,7 @@ export class WorkerRuntimeServer {
   async initialize(): Promise<void> {
     await this.runtime.plugins.restorePackages();
     await this.runtime.plugins.startStartupPlugins();
+    this.syncFastPathPacksAndIndex();
     void this.videoAccount.initialize().catch(() => {});
     this.startBackgroundWatchers();
     emitEvent(
@@ -588,7 +622,250 @@ export class WorkerRuntimeServer {
       onVoiceContextUpdated: (summaryPrompt) =>
         this.voice.setPluginContext(summaryPrompt, true),
       onVoiceToolsUpdated: () => this.voice.refreshPluginVoiceTools(),
+      onFastPathPacksChanged: () => this.syncFastPathPacksAndIndex(),
     });
+  }
+
+  private syncFastPathIndex(): void {
+    if (this.closed) return;
+    const homeIndex = this.runtime.home.raw.getSemanticIndex();
+    this.intentRouter.setHomeSemanticIndex(homeIndex);
+  }
+
+  private syncFastPathPacksAndIndex(): void {
+    if (this.closed) return;
+    this.intentRouter.syncPluginPacks(this.runtime.plugins.fastPathDomainPacks());
+    this.syncFastPathIndex();
+  }
+
+  private createCoreHomeFastPathPack(): FastPathDomainPack {
+    const projectEntities = (homeIndex: HomeSemanticIndex): FastPathEntitySpec[] =>
+      homeIndex.entries.map((entry) => ({
+        entityId: entry.controls[0]?.entityId ?? entry.applianceId,
+        applianceId: entry.applianceId,
+        name: entry.name,
+        aliases: entry.aliases,
+        room: entry.inferredRoom ?? entry.assignedRoom,
+        roomAliases: entry.roomAliases,
+        domain: entry.controls[0]?.domain ?? entry.semanticCategory,
+        semanticCategory: entry.semanticCategory,
+        riskTier: entry.riskTier,
+        controls: entry.controls.map((c) => {
+          const p = c.primitive;
+          return {
+            id: c.controlId,
+            kind: c.kind,
+            tier: c.tier,
+            label: c.label,
+            ...(p.kind === "range"
+              ? { min: p.min, max: p.max, step: p.step, ...(p.unit ? { unit: p.unit } : {}) }
+              : {}),
+            ...(p.kind === "choice"
+              ? { options: p.options.map((o) => ({ value: o.value, label: o.label })) }
+              : {}),
+          };
+        }),
+      }));
+
+    return {
+      packId: "home",
+      version: "1.0.0",
+      domain: "home",
+      entities: () => projectEntities(this.runtime.home.raw.getSemanticIndex()),
+      executeFastPath: async (match) => {
+        const rawHome = this.runtime.home.raw;
+        if (rawHome.configuration().mode === "disabled" || this.runtime.home.isLoginPending) {
+          return {
+            attemptedWrite: false,
+            handled: false,
+            stage: "home.fastpath",
+            code: "ERR_HOME_UNAVAILABLE",
+            reason: "Home runtime is disabled or login is pending",
+          };
+        }
+        let conn = rawHome.connection();
+        if (!conn.connectionId) {
+          conn = await rawHome.connect();
+        }
+        if (!conn.connectionId) {
+          return {
+            attemptedWrite: false,
+            handled: false,
+            stage: "home.fastpath",
+            code: "ERR_HOME_NOT_CONNECTED",
+            reason: "Home connection unavailable",
+          };
+        }
+        const canDispatch = () =>
+          !match.signal.aborted &&
+          !this.closed &&
+          this.voice.isFastPathGenerationCurrent(match.generation);
+        if (!canDispatch()) {
+          return {
+            attemptedWrite: false,
+            handled: false,
+            stage: "home.fastpath",
+            code: "ERR_FASTPATH_STALE_GENERATION",
+            reason: "Voice audio generation invalidated before dispatch",
+          };
+        }
+
+        const requestId = `fp_${match.generation}_${Date.now()}_${randomUUID().slice(0, 8)}`;
+        if (match.intentId === "room_batch") {
+          const idx = rawHome.getSemanticIndex();
+          const targetEntry =
+            idx.byEntityId.get(match.entityId) ?? idx.byApplianceId.get(match.entityId);
+          const room = targetEntry?.inferredRoom ?? targetEntry?.assignedRoom ?? "";
+          if (!room) {
+            return {
+              attemptedWrite: false,
+              handled: false,
+              stage: "home.fastpath.room_batch",
+              code: "ERR_ROOM_UNKNOWN",
+              reason: "Cannot determine target room for room_batch",
+            };
+          }
+          const batchVal = typeof match.value === "boolean" ? match.value : false;
+          const batchRes = await rawHome.controlRoomBatch(
+            room,
+            { value: batchVal, category: "all" },
+            (entityId, i) => ({
+              connectionId: conn.connectionId!,
+              requestId: `${requestId}_${i}_${entityId}`.slice(0, 150),
+              canDispatch,
+            }),
+          );
+          const anyApplied = batchRes.results.some(
+            (r) => r.status === "applied" || r.status === "noop",
+          );
+          const anyFailed = batchRes.results.some((r) => r.status === "failed");
+          return {
+            attemptedWrite: batchRes.executedCount > 0,
+            handled: !anyFailed && anyApplied,
+            spokenReply: anyFailed
+              ? `${room}部分设备执行失败`
+              : `好的，已${batchVal ? "打开" : "关闭"}${room}设备`,
+            receipt: batchRes,
+          };
+        }
+
+        const controlId = match.controlId ?? "power";
+        let targetValue = match.value;
+        if (
+          (match.intentId === "step_up" || match.intentId === "step_down") &&
+          targetValue === null
+        ) {
+          const idx = rawHome.getSemanticIndex();
+          const entry =
+            idx.byEntityId.get(match.entityId) ?? idx.byApplianceId.get(match.entityId);
+          const ctrlEntry = entry?.controls.find((c) => c.controlId === controlId);
+          const prim = ctrlEntry?.primitive;
+          const dir = match.intentId === "step_up" ? 1 : -1;
+          if (prim?.kind === "range" && typeof prim.value === "number" && Number.isFinite(prim.value)) {
+            const min = prim.min ?? -Infinity;
+            const max = prim.max ?? Infinity;
+            const step = prim.step && prim.step > 0 ? prim.step : 1;
+            const span = Number.isFinite(min) && Number.isFinite(max) ? max - min : 0;
+            const delta =
+              span > 20 ? Math.max(step, Math.round((span * 0.15) / step) * step) : step;
+            const nextVal = Math.min(max, Math.max(min, prim.value + dir * delta));
+            targetValue = Math.round(nextVal * 1_000) / 1_000;
+          } else if (
+            prim?.kind === "choice" &&
+            Array.isArray(prim.options) &&
+            prim.options.length >= 2 &&
+            prim.currentValue !== null &&
+            prim.currentValue !== undefined
+          ) {
+            const curStr = String(prim.currentValue);
+            const curIdx = prim.options.findIndex(
+              (o) => String(o.value) === curStr || o.label === curStr,
+            );
+            if (curIdx >= 0) {
+              const nextIdx = Math.min(prim.options.length - 1, Math.max(0, curIdx + dir));
+              targetValue = prim.options[nextIdx]!.value;
+            }
+          }
+          if (targetValue === null) {
+            return {
+              attemptedWrite: false,
+              handled: false,
+              stage: "home.fastpath.step",
+              code: "ERR_CURRENT_VALUE_UNKNOWN",
+              reason: `Cannot compute relative ${match.intentId} without current state for ${match.entityId}:${controlId}`,
+            };
+          }
+        }
+        try {
+          const res = await rawHome.controlPrimitive(
+            match.entityId,
+            controlId,
+            targetValue,
+            {
+              connectionId: conn.connectionId,
+              requestId,
+              canDispatch,
+            },
+          );
+          const verified = res.receipt.status === "verified";
+          const diagError = (
+            res.receipt.diagnostics as
+              | { error?: { stage?: string; code?: string; reason?: string } }
+              | undefined
+          )?.error;
+          const idx = rawHome.getSemanticIndex();
+          const entry =
+            idx.byEntityId.get(match.entityId) ?? idx.byApplianceId.get(match.entityId);
+          const label = entry?.name ?? "设备";
+          const spokenReply = verified
+            ? typeof res.actualTargetValue === "boolean"
+              ? `好的，已${res.actualTargetValue ? "打开" : "关闭"}${label}`
+              : res.actualTargetValue !== null
+                ? `好的，已将${label}调到${res.actualTargetValue}`
+                : `好的，已执行${label}`
+            : `操作未确认，${diagError?.reason ?? res.receipt.reason_code ?? "请检查设备状态"}`;
+          return {
+            attemptedWrite: true,
+            handled: verified,
+            spokenReply,
+            receipt: res.receipt,
+            ...(diagError?.stage ? { stage: diagError.stage } : {}),
+            ...(diagError?.code ? { code: diagError.code } : {}),
+            ...(diagError?.reason ? { reason: diagError.reason } : {}),
+          };
+        } catch (error) {
+          const errObj = error as {
+            stage?: string;
+            code?: string;
+            reason?: string;
+            message?: string;
+          };
+          const stage = errObj?.stage ?? "home.control_primitive";
+          const code = errObj?.code ?? errObj?.message ?? "ERR_HOME_CONTROL_FAILED";
+          const reason = errObj?.reason ?? errObj?.message ?? String(error);
+          const preWrite =
+            stage === "home.command_conversion" ||
+            stage === "home.risk_guard" ||
+            stage === "home.dispatch" ||
+            code === "home_target_not_found" ||
+            code === "home_target_ambiguous" ||
+            code === "home_control_not_found" ||
+            code === "home_control_forbidden" ||
+            code === "home_control_requires_confirmation" ||
+            code === "home_connection_changed" ||
+            code === "home_action_cancelled";
+          return {
+            attemptedWrite: !preWrite,
+            handled: false,
+            ...(preWrite ? {} : { spokenReply: `设备控制失败：${reason}` }),
+            receipt: { stage, code, reason },
+            stage,
+            code,
+            reason,
+          };
+        }
+      },
+    };
   }
 
   private startBackgroundWatchers(): void {
@@ -699,6 +976,12 @@ export class WorkerRuntimeServer {
       if (active) {
         this.pushBodySnapshot();
         void this.runtime.updates.onForegroundResumed().catch(() => {});
+        if (!this.runtime.home.isLoginPending && !this.uiContext.homeLoggingIn) {
+          void this.runtime.home.raw
+            .warmUp()
+            .then(() => this.syncFastPathIndex())
+            .catch(() => {});
+        }
       } else {
         // Layer 1 stops immediately on background; Layer 2/3 tasks keep running under native keep-alive!
         void Promise.resolve(this.voice.stop()).catch(() => {});

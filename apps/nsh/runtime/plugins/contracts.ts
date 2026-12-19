@@ -63,6 +63,14 @@ import {
   type CliReceipt,
   type DetectedCameraFace,
   type FaceStagePosture,
+  type FastPathActionKind,
+  type FastPathControlOption,
+  type FastPathControlSpec,
+  type FastPathDomainPack,
+  type FastPathEntitySpec,
+  type FastPathExecutionMatch,
+  type FastPathExecutionResult,
+  type FastPathIntentRule,
   type LanHttpRequest,
   type LanHttpResponse,
   type LanRoomSession,
@@ -84,6 +92,7 @@ import {
   type PluginServiceId,
   type PluginSnapshot,
   type PluginStagePresentation,
+  type PluginTurnContextBlock,
   type PluginVoiceTool,
   type PluginWebSocketConnection,
   type RemoteManagementOrigin,
@@ -108,6 +117,14 @@ export {
   type CliReceipt,
   type DetectedCameraFace,
   type FaceStagePosture,
+  type FastPathActionKind,
+  type FastPathControlOption,
+  type FastPathControlSpec,
+  type FastPathDomainPack,
+  type FastPathEntitySpec,
+  type FastPathExecutionMatch,
+  type FastPathExecutionResult,
+  type FastPathIntentRule,
   type LanHttpRequest,
   type LanHttpResponse,
   type LanRoomSession,
@@ -129,6 +146,7 @@ export {
   type PluginServiceId,
   type PluginSnapshot,
   type PluginStagePresentation,
+  type PluginTurnContextBlock,
   type PluginVoiceTool,
   type PluginWebSocketConnection,
   type RemoteManagementOrigin,
@@ -468,6 +486,11 @@ export type PluginContextSlice = Dispose & {
   updateSummary(summary: string): void;
 };
 
+export type FastPathDomainPackHandle = Dispose & {
+  invalidateEntities(): void;
+  updateEntities(entities: readonly FastPathEntitySpec[]): void;
+};
+
 export type { DecisionAnswer, DecisionQuestion, DecisionRequest, DecisionResult } from "../decision.js";
 import type { DecisionRequest, DecisionResult } from "../decision.js";
 
@@ -517,6 +540,7 @@ export interface PluginAiCapability {
     },
     scope?: EffectScope,
   ): Dispose;
+  useFastPathDomainPack?(pack: FastPathDomainPack, scope?: EffectScope): FastPathDomainPackHandle;
   speak(options: PluginSpeakOptions): Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>;
   proposeAnnouncement?(proposal: PluginProactiveProposal): Promise<PluginProactiveOutcome>;
   prepareBroadcast?(options?: { readonly holdAliveMs?: number }): Promise<boolean | void>;

@@ -10,6 +10,7 @@ export interface HaTransportAdapter {
   /** Quantize supported numeric targets before sending and comparing the physical readback. */
   normalizeServiceData?(entityId: string, data: Record<string, unknown>): Record<string, unknown>;
   listStates?(): Promise<HomeStateSnapshot[]>;
+  fetchStates?(entityIds: readonly string[]): Promise<HomeStateSnapshot[]>;
   callService(domain: string, service: string, serviceData: Record<string, unknown>): Promise<HomeServiceResult>;
   /** Null means the entity is absent. Transport/read failures throw HomeTransportError. */
   fetchState(entityId: string, requiredAttributes?: readonly string[]): Promise<HomeStateSnapshot | null>;

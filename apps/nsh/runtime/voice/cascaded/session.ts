@@ -8,13 +8,13 @@ import {
   settleTurnTraces,
   transcribeUtteranceWithTrace,
 } from "./trace.js";
-import type { PluginVoiceTool } from "../../plugins/contracts.js";
+import type { PluginTurnContextBlock, PluginVoiceTool } from "../../plugins/contracts.js";
 import { VoiceAudioPipeline } from "../audio-pipeline.js";
 import type { CascadedVoiceConfig } from "../credentials.js";
 import { nativeAudioFailure } from "../failure.js";
 import type { VoiceSession, VoiceSessionStatePatch } from "../session.js";
 import type { VoiceToolDefinition } from "../tools/definitions.js";
-import type { CascadedAudioEvent, VoiceProactiveNotice } from "../types.js";
+import type { CascadedAudioEvent, FastPathAudioEvent, VoiceProactiveNotice } from "../types.js";
 import { AsrBackend, CascadedStageError, isAbortError } from "./asr.js";
 import { BargeInController } from "./barge-in.js";
 import { prewarmCascadedLlm } from "./llm-turn.js";
@@ -76,6 +76,10 @@ export class CascadedVoiceSession implements VoiceSession {
   private activeAsrController?: AbortController;
   private activeAsrUtteranceId?: string;
   private activeTurn?: ActiveTurnState;
+  private readonly handledFastPathUtteranceIds = new Set<string>();
+  private readonly fastPathEnrichByUtteranceId = new Map<string, readonly PluginTurnContextBlock[]>();
+  private readonly pendingNativeHitByUtteranceId = new Map<string, Promise<void>>();
+  private pendingFastPathEnrichBlocks: readonly PluginTurnContextBlock[] = [];
   private readonly traceTracker = new CascadedSessionTraceTracker();
   private tickTimer?: ReturnType<typeof setTimeout>;
   private idleTimer?: ReturnType<typeof setTimeout>;
@@ -121,6 +125,15 @@ export class CascadedVoiceSession implements VoiceSession {
       onDuckError: (error) => this.failWithCause("audio.duck", error),
     });
     this.toolDefinitions = buildCascadedToolDefinitions(options, this.sessionId, this.config, options.pluginVoiceTools, (callId) => this.traceTracker.getToolContext(callId));
+    if (options.initialTurnWaterfallNote?.trim()) {
+      this.pendingFastPathEnrichBlocks = [
+        {
+          pluginId: "intent-router",
+          priority: 1500,
+          text: options.initialTurnWaterfallNote.trim(),
+        },
+      ];
+    }
   }
 
   registeredTools() { return this.toolDefinitions.map((tool) => describeTool(tool.schema)); }
@@ -144,7 +157,11 @@ export class CascadedVoiceSession implements VoiceSession {
       getContextNote: () => (this.options.getContextNote?.() ?? this.contextNote).trim(),
       peekTruncatedTurnNote: () => this.truncatedTurnNote,
       takeTruncatedTurnNote: () => { const note = this.truncatedTurnNote; this.truncatedTurnNote = ""; return note; },
-      evaluateVoiceUserTurn: this.options.evaluateVoiceUserTurn, assembleVoiceTurn: this.options.assembleVoiceTurn, redactSecrets: this.options.redactSecrets,
+      evaluateVoiceUserTurn: this.options.evaluateVoiceUserTurn, assembleVoiceTurn: this.options.assembleVoiceTurn,
+      intentRouter: this.options.intentRouter,
+      getAudioGeneration: this.options.getAudioGeneration,
+      markUtteranceHandled: (utteranceId) => this.markFastPathUtteranceHandled(utteranceId),
+      redactSecrets: this.options.redactSecrets,
       isDisposed: () => this.disposed, getActiveTurn: () => this.activeTurn, setActiveTurn: (turn) => { this.activeTurn = turn; },
       nextTurnIds: (prefix) => ({ turnId: `turn_${++this.turnSeq}`, responseId: `resp_${prefix}_${this.turnSeq}` }),
       setPhaseSpeaking: () => { if (this.phase !== "speaking") { this.phase = "speaking"; this.publish({ phase: "speaking" }); } },
@@ -262,6 +279,10 @@ export class CascadedVoiceSession implements VoiceSession {
       this.silenceSince = Date.now();
       this.resumeWaiting();
     }
+  }
+
+  applyInterrupt(trigger: "manual" | "server_vad" = "manual"): void {
+    this.interrupt(trigger);
   }
 
   interrupt(trigger: "manual" | "server_vad" = "manual"): void {
@@ -393,6 +414,13 @@ export class CascadedVoiceSession implements VoiceSession {
 
   private tick(): void {
     if (this.disposed) return;
+    if (this.purpose === "conversation" && this.options.audio.drainFastpathEvents) {
+      const fpEvents = this.options.audio.drainFastpathEvents();
+      if (fpEvents.length > 0) {
+        this.handleFastpathEvents(fpEvents);
+        if (this.disposed) return;
+      }
+    }
     const polled = this.pollCascadedTickStep();
     if (!polled || this.disposed) return;
     const { drained, events } = polled;
@@ -519,10 +547,172 @@ export class CascadedVoiceSession implements VoiceSession {
     launchSpeculativeUserTurn(this.turnHost(), this.preemptive, hypothesis);
   }
 
+  private markFastPathUtteranceHandled(utteranceId: string): void {
+    if (!utteranceId) return;
+    if (this.handledFastPathUtteranceIds.size >= 128) {
+      const oldest = this.handledFastPathUtteranceIds.values().next().value;
+      if (oldest !== undefined) this.handledFastPathUtteranceIds.delete(oldest);
+    }
+    this.handledFastPathUtteranceIds.add(utteranceId);
+    this.fastPathEnrichByUtteranceId.delete(utteranceId);
+  }
+
+  private bindFastPathEnrichBlocks(
+    utteranceId: string,
+    blocks: readonly PluginTurnContextBlock[],
+  ): void {
+    if (blocks.length === 0) return;
+    if (utteranceId) {
+      if (this.fastPathEnrichByUtteranceId.size >= 64) {
+        const oldest = this.fastPathEnrichByUtteranceId.keys().next().value;
+        if (oldest !== undefined) this.fastPathEnrichByUtteranceId.delete(oldest);
+      }
+      this.fastPathEnrichByUtteranceId.set(utteranceId, blocks);
+    }
+    this.pendingFastPathEnrichBlocks = blocks;
+  }
+
+  private handleFastpathEvents(events: readonly FastPathAudioEvent[]): void {
+    if (this.disposed || events.length === 0) return;
+
+    // 1. Scan ALL emergency_stop events FIRST before processing any fastpath_hit in the same batch.
+    const estopEvents = events.filter((ev) => ev.kind === "emergency_stop");
+    if (estopEvents.length > 0) {
+      this.activeAsrController?.abort();
+      if (this.activeAsrUtteranceId) {
+        this.options.audio.cancelLocalAsr?.(this.activeAsrUtteranceId);
+      }
+      this.preemptive.cancel();
+      const latest = estopEvents.reduce((best, cur) =>
+        cur.generation >= best.generation ? cur : best,
+      );
+      if (this.options.onEmergencyStop) {
+        this.options.onEmergencyStop(latest.generation, latest.reason || "estop");
+      } else {
+        this.interrupt("manual");
+      }
+      return;
+    }
+
+    for (const ev of events) {
+      if (this.disposed) return;
+      this.options.acceptAudioGeneration?.(ev.generation);
+
+      if (ev.kind === "fastpath_hit") {
+        const curGen = this.options.getAudioGeneration?.();
+        if (curGen !== undefined && ev.generation !== curGen) {
+          continue;
+        }
+        const runHit = this.executeCascadedFastpathHit(ev);
+        if (ev.utteranceId) {
+          this.pendingNativeHitByUtteranceId.set(ev.utteranceId, runHit);
+          void runHit.finally(() => {
+            if (this.pendingNativeHitByUtteranceId.get(ev.utteranceId) === runHit) {
+              this.pendingNativeHitByUtteranceId.delete(ev.utteranceId);
+            }
+          });
+        }
+      } else if (ev.kind === "fastpath_enrich") {
+        const blocks =
+          this.options.intentRouter?.buildNativeEnrichBlocks(ev.topKJson, {
+            reason: ev.reason,
+          }) ?? [];
+        if (blocks.length > 0) {
+          this.bindFastPathEnrichBlocks(ev.utteranceId, blocks);
+          this.preemptive.cancel();
+        }
+      }
+    }
+  }
+
+  private async executeCascadedFastpathHit(ev: FastPathAudioEvent): Promise<void> {
+    const router = this.options.intentRouter;
+    if (!router || this.disposed) return;
+
+    const decision = await router.executeNativeMatch({
+      utterance: ev.reason || ev.entityId,
+      actionKind: ev.actionKind || undefined,
+      entityId: ev.entityId,
+      controlId: ev.controlId || undefined,
+      valueJson: ev.valueJson || undefined,
+      confidence: ev.confidence,
+      generation: ev.generation,
+    });
+    if (this.disposed) return;
+
+    if (decision.mode === "handled") {
+      if (ev.utteranceId) {
+        this.markFastPathUtteranceHandled(ev.utteranceId);
+        this.options.audio.cancelLocalAsr?.(ev.utteranceId);
+      }
+      if (!ev.utteranceId || this.activeAsrUtteranceId === ev.utteranceId) {
+        this.activeAsrController?.abort();
+      }
+      this.preemptive.cancel();
+      const reply = decision.spokenReply?.trim();
+      if (reply && !this.muted) {
+        let canUseVerbatim = false;
+        if (!this.activeTurn) {
+          try {
+            this.tts.resolveTarget();
+            canUseVerbatim = true;
+          } catch {
+            canUseVerbatim = false;
+          }
+        }
+        if (canUseVerbatim) {
+          void executeVerbatimTurn(this.turnHost(), reply);
+        } else if (this.options.audio.speakSystemTts) {
+          try {
+            this.options.audio.speakSystemTts(
+              `fp_${randomUUID()}`,
+              reply,
+              this.conversationLanguage,
+            );
+          } catch {
+            try {
+              this.options.audio.playReadyCue();
+            } catch {}
+          }
+        } else {
+          try {
+            this.options.audio.playReadyCue();
+          } catch {}
+        }
+      }
+      if (!this.activeTurn && !this.isPlaybackActive() && this.turnActivity === "user_speaking") {
+        this.silenceSince = Date.now();
+        this.resumeWaiting();
+      }
+      return;
+    }
+
+    if (decision.mode === "enrich") {
+      this.bindFastPathEnrichBlocks(ev.utteranceId, decision.contextBlocks);
+      this.preemptive.cancel();
+    }
+  }
+
   private async onUtteranceWav(event: CascadedAudioEvent, receiver?: (text: string) => boolean): Promise<void> {
     if (this.disposed) {
       if (event.utteranceId) this.options.audio.cancelLocalAsr?.(event.utteranceId);
       return;
+    }
+    if (event.utteranceId) {
+      const pendingHit = this.pendingNativeHitByUtteranceId.get(event.utteranceId);
+      if (pendingHit) {
+        await pendingHit.catch(() => {});
+        if (this.disposed) return;
+      }
+      if (this.handledFastPathUtteranceIds.has(event.utteranceId)) {
+        this.options.audio.cancelLocalAsr?.(event.utteranceId);
+        this.preemptive.cancel();
+        if (!this.activeTurn && !this.isPlaybackActive() && this.turnActivity === "user_speaking") {
+          this.silenceSince = Date.now();
+          this.resumeWaiting();
+        }
+        return;
+      }
     }
     this.clearUserSpeakingWatchdog();
     const { snapshot, ignoreShortNoise } = this.bargeIn.takeUtteranceSnapshot(event.durationMs);
@@ -568,6 +758,15 @@ export class CascadedVoiceSession implements VoiceSession {
     const { text, turnSpan } = res;
     if (this.disposed || seq !== this.utteranceSeq) {
       turnSpan?.end({ "langfuse.observation.metadata.cancelled": true });
+      return;
+    }
+    if (event.utteranceId && this.handledFastPathUtteranceIds.has(event.utteranceId)) {
+      this.preemptive.cancel();
+      turnSpan?.end({ "langfuse.observation.metadata.fastPathHandled": true });
+      if (!this.activeTurn && !this.isPlaybackActive() && this.turnActivity === "user_speaking") {
+        this.silenceSince = Date.now();
+        this.resumeWaiting();
+      }
       return;
     }
     if (!text) {
@@ -619,11 +818,28 @@ export class CascadedVoiceSession implements VoiceSession {
     this.options.onConversationActivity?.();
     this.pauseIdleTimer();
     this.turnActivity = "awaiting_reply";
+    const boundEnrich =
+      (event.utteranceId
+        ? this.fastPathEnrichByUtteranceId.get(event.utteranceId)
+        : undefined) ??
+      (this.pendingFastPathEnrichBlocks.length > 0
+        ? this.pendingFastPathEnrichBlocks
+        : undefined);
+    if (event.utteranceId) this.fastPathEnrichByUtteranceId.delete(event.utteranceId);
+    this.pendingFastPathEnrichBlocks = [];
+    const turnInput = {
+      kind: "user" as const,
+      text,
+      labelSeed: `asr_${seq}`,
+      ...(event.utteranceId ? { utteranceId: event.utteranceId } : {}),
+      ...(boundEnrich && boundEnrich.length > 0 ? { fastPathEnrichBlocks: boundEnrich } : {}),
+      userTurnTrace: turnSpan,
+    };
     if (receiver) {
       // Do not head-of-line block subsequent plugin-monitored utterances behind an entire LLM+TTS turn.
-      void executeLlmBackedTurn(this.turnHost(), { kind: "user", text, labelSeed: `asr_${seq}`, userTurnTrace: turnSpan });
+      void executeLlmBackedTurn(this.turnHost(), turnInput);
     } else {
-      await executeLlmBackedTurn(this.turnHost(), { kind: "user", text, labelSeed: `asr_${seq}`, userTurnTrace: turnSpan });
+      await executeLlmBackedTurn(this.turnHost(), turnInput);
     }
   }
 

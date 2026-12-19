@@ -4,7 +4,7 @@
  */
 
 import type { Vault } from "../vault.js";
-import type { VoiceAudioPort } from "../voice/types.js";
+import type { FastPathAudioEvent, VoiceAudioPort } from "../voice/types.js";
 import type { DevelopmentPackages } from "../plugins/distribution.js";
 
 declare const __looi_native_sync: (service: string, method: string, argsJson?: string) => string;
@@ -41,6 +41,23 @@ function normalizeCascadedEvent(ev: Record<string, any>): any {
     charOffset: typeof ev.charOffset === "number" ? ev.charOffset : 0,
     charLength: typeof ev.charLength === "number" ? ev.charLength : 0,
     cancelled: ev.cancelled === true,
+  };
+}
+
+function normalizeFastpathEvent(ev: Record<string, any>): FastPathAudioEvent {
+  return {
+    kind: typeof ev.kind === "string" ? ev.kind : "",
+    utteranceId: typeof ev.utteranceId === "string" ? ev.utteranceId : "",
+    actionKind: typeof ev.actionKind === "string" ? ev.actionKind : "",
+    entityId: typeof ev.entityId === "string" ? ev.entityId : "",
+    controlId: typeof ev.controlId === "string" ? ev.controlId : "",
+    valueJson: typeof ev.valueJson === "string" ? ev.valueJson : "",
+    topKJson: typeof ev.topKJson === "string" ? ev.topKJson : "",
+    confidence: typeof ev.confidence === "number" ? ev.confidence : 0,
+    earlyExit: ev.earlyExit === true,
+    rewindFromSample16k: typeof ev.rewindFromSample16k === "number" ? ev.rewindFromSample16k : 0,
+    generation: typeof ev.generation === "number" ? ev.generation : 0,
+    reason: typeof ev.reason === "string" ? ev.reason : "",
   };
 }
 
@@ -195,6 +212,29 @@ export function createWorkerVoiceAudio(): VoiceAudioPort {
       callSync<string>("audio", "inspectModelDir", { requestJson }),
     deleteModelDir: (virtualDir: string) =>
       callSync<void>("audio", "deleteModelDir", { virtualDir }),
+    setFastpathModel: (bytesOrBase64: Uint8Array | string) => {
+      const bytesBase64 =
+        typeof bytesOrBase64 === "string" ? bytesOrBase64 : encodeB64(bytesOrBase64);
+      callSync<void>("audio", "setFastpathModel", { bytesBase64 });
+    },
+    pushFastpathIndex: (indexJson: string) =>
+      callSync<void>("audio", "pushFastpathIndex", { indexJson }),
+    setFastpathHold: (enabled: boolean) =>
+      callSync<void>("audio", "setFastpathHold", { enabled }),
+    drainFastpathEvents: () => {
+      const items = callSync<Array<Record<string, any>>>("audio", "drainFastpathEvents");
+      return items.map(normalizeFastpathEvent);
+    },
+    takeWakeRewindPackets: (fromSample16k: number) => {
+      const packets = callSync<Array<Record<string, any>>>("audio", "takeWakeRewindPackets", {
+        fromSample16k,
+      });
+      return packets.map((p) => ({
+        pcm: typeof p.pcm === "string" ? decodeB64(p.pcm) : EMPTY_U8,
+        timestampMs: typeof p.timestampMs === "number" ? p.timestampMs : 0,
+        sampleRate: typeof p.sampleRate === "number" ? p.sampleRate : 16_000,
+      }));
+    },
     drainCapture: () => {
       const packets = callSync<Array<Record<string, any>>>("audio", "drainCapture");
       return packets.map((p) => ({

@@ -98,6 +98,18 @@ export function HomeServicesView(props: {
           .allAppliances.filter((item) => item.source === "external_ha").length
       : 0;
 
+  const visibleConnectionError = () => {
+    const rawError = props.ctrl.store.homeConnection()?.error || "";
+    if (!rawError) return "";
+    if (
+      rawError === "miot_auth_required" &&
+      (activeServiceTab() !== "direct_miot" || props.ctrl.store.homeLoggingIn())
+    ) {
+      return "";
+    }
+    return translateMessage(rawError);
+  };
+
   const serviceTabClass = (id: HomeSourceId) =>
     activeServiceTab() === id
       ? "w-full flex-1 min-h-16 rounded-2xl border border-ring bg-accent/50 px-3 py-2.5 flex-row items-center gap-3 active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
@@ -251,15 +263,9 @@ export function HomeServicesView(props: {
       <Scroll
         class="flex-1"
         style={{ minWidth: 0, minHeight: 0 }}
-        contentClass={props.ctrl.isWide() ? "flex-1 gap-2.5" : "gap-2.5"}
+        contentClass="gap-2.5 pb-2"
       >
-        <View
-          class={
-            props.ctrl.isWide()
-              ? "w-full flex-1 gap-2.5 flex-col"
-              : "w-full gap-2.5 flex-col"
-          }
-        >
+        <View class="w-full gap-2.5 flex-col">
           <If when={activeServiceTab() === "direct_miot"}>
             <HomeMiotServicePanel
               ctrl={props.ctrl}
@@ -375,10 +381,10 @@ export function HomeServicesView(props: {
             </View>
           </If>
 
-          <If when={translateMessage(props.ctrl.store.homeConnection()?.error || "")}>
-            <View class="rounded-xl border border-destructive bg-muted p-3">
+          <If when={Boolean(visibleConnectionError())}>
+            <View class="rounded-xl border border-destructive-border bg-destructive-bg px-3.5 py-2.5">
               <Text role="alert" class="text-destructive text-xs font-medium">
-                {translateMessage(props.ctrl.store.homeConnection()?.error || "")}
+                {visibleConnectionError()}
               </Text>
             </View>
           </If>

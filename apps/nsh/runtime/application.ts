@@ -642,6 +642,16 @@ export class MobileRuntime {
     return res.text;
   }
 
+  async emergencyStop(
+    reason: "user_stop" | "undocked" | "lease_expired" = "user_stop",
+  ): Promise<void> {
+    if (this.closed) return;
+    await Promise.all([
+      this.wakeOrientation.preempt("voice_stop").catch(() => {}),
+      this.body.stop(reason).catch(() => {}),
+    ]);
+  }
+
   async cancelForeground(taskId?: string, reason?: string): Promise<AgentStopResult> {
     if (taskId) {
       return this.agent.cancelForeground(taskId, reason);

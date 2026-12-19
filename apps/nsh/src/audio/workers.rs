@@ -306,6 +306,9 @@ impl GateWorker {
                         && let Ok(mut state) = shared.lock()
                     {
                         for ev in batch_events.drain(..) {
+                            if !ev.utterance_id.is_empty() {
+                                state.active_cascaded_utterance_id = ev.utterance_id.clone();
+                            }
                             state.push_cascaded_event(ev);
                         }
                         state.recycle_gate_chunks(local_chunks.drain(..));
@@ -499,7 +502,22 @@ impl KwsWorker {
                                     state.kws_epoch = state.kws_epoch.wrapping_add(1);
                                     seen_epoch = state.kws_epoch;
                                     let captured_16k = state.captured_samples;
+                                    let prev_stream_start = state.kws_stream_start_16k;
+                                    let kws_end_16k = hit
+                                        .end_time_sec
+                                        .filter(|e| e.is_finite() && *e >= 0.0)
+                                        .map(|e| {
+                                            prev_stream_start
+                                                .saturating_add(
+                                                    (f64::from(e) * 16_000.0).round() as u64
+                                                )
+                                                .min(captured_16k)
+                                        })
+                                        .unwrap_or(captured_16k);
                                     state.kws_stream_start_16k = captured_16k;
+                                    state.fastpath_wake_signal = Some((next_seq, kws_end_16k));
+                                    state.fastpath_standby_eval_active = true;
+                                    state.fastpath_notify.notify_one();
 
                                     // Freeze the immutable wake window BEFORE publishing `detected_wake_word`
                                     // and BEFORE advancing wake_ring's model origin to `captured_16k`.
@@ -604,5 +622,626 @@ impl KwsWorker {
         }
         // The worker owns its old session buffers and frees its model there.
         // A route change never waits for inference or model destruction.
+    }
+}
+
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+struct FastPathWorker {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+const FP_VAD_FRAME_SAMPLES: usize = gate::VAD_FRAME_SAMPLES; // 512 samples = 32ms @ 16 kHz
+const FP_PREROLL_FRAMES: usize = 3; // 96ms pre-roll (< 160ms chunk-16 so bilingual Zipformer starts on speech, never pure-zero English prior)
+const FP_POST_WAKE_NO_SPEECH_MAX_SAMPLES: usize = 10_240; // 640ms fast bailout when user only said wake word
+const FP_SILENCE_END_SAMPLES: usize = 4_096; // 256ms silence after speech -> finalize & flush
+const FP_MAX_POST_WAKE_SPEECH_SAMPLES: usize = 44_800; // 2.8s max post-wake speech (Fail-Closed Miss if exceeded)
+const FP_MAX_OPEN_SPEECH_SAMPLES: usize = 57_600; // 3.6s max open-session speech (Fail-Closed Miss if exceeded)
+
+impl FastPathWorker {
+    fn start(
+        active_shared: Arc<Mutex<SharedAudio>>,
+        engine: Arc<fastpath::FastPathEngine>,
+        kws_dir: PathBuf,
+    ) -> Result<Self, String> {
+        let trial_dir = kws_dir.clone();
+        Self::start_inner(
+            active_shared,
+            engine,
+            Some(trial_dir),
+            Box::new(move || fastpath::frontend::create_default_phoneme_frontend(&kws_dir).ok()),
+        )
+    }
+
+    #[cfg(test)]
+    fn start_with_frontend(
+        active_shared: Arc<Mutex<SharedAudio>>,
+        engine: Arc<fastpath::FastPathEngine>,
+        frontend: Option<Box<dyn fastpath::frontend::PhonemeFrontend>>,
+    ) -> Result<Self, String> {
+        Self::start_inner(active_shared, engine, None, Box::new(move || frontend))
+    }
+
+    fn start_inner(
+        active_shared: Arc<Mutex<SharedAudio>>,
+        engine: Arc<fastpath::FastPathEngine>,
+        vad_trial_dir: Option<PathBuf>,
+        frontend_builder: Box<
+            dyn FnOnce() -> Option<Box<dyn fastpath::frontend::PhonemeFrontend>> + Send,
+        >,
+    ) -> Result<Self, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("looi-fastpath".into())
+            .spawn(move || {
+                // Lazily initialize bundled Silero VAD v6.2 (protected by NativeTrial crash fuse)
+                // + bundled 3M Zipformer phoneme frontend off the main/runtime threads.
+                let mut silero_vad: Option<Box<dyn gate::VadBackend>> =
+                    gate::mobile::create_silero_vad(vad_trial_dir.as_deref()).ok();
+                let mut energy_vad = gate::EnergyGate::default();
+                let mut frontend: Option<Box<dyn fastpath::frontend::PhonemeFrontend>> =
+                    frontend_builder();
+
+                let mut seen_shared_ptr: usize = 0;
+                let mut seen_epoch = u64::MAX;
+                let mut local_chunks: Vec<(Vec<u8>, u64)> = Vec::with_capacity(MAX_FASTPATH_CHUNKS);
+                let mut slfp_state = fastpath::model::SlfpStreamingState::new();
+                let mut token_steps: Vec<fastpath::model::TokenStepOutput> = Vec::with_capacity(64);
+                let mut token_ids: Vec<u16> = Vec::with_capacity(64);
+
+                let mut pending_i16: Vec<i16> = Vec::with_capacity(FP_VAD_FRAME_SAMPLES * 4);
+                let mut pending_start_16k: u64 = 0;
+                let mut preroll_frames: VecDeque<[i16; FP_VAD_FRAME_SAMPLES]> =
+                    VecDeque::with_capacity(FP_PREROLL_FRAMES + 1);
+                let mut in_speech = false;
+                let mut drain_until_silence = false;
+                let mut speech_samples = 0usize;
+                let mut silence_samples = 0usize;
+                let mut post_wake_wait_samples = 0usize;
+                let mut segment_start_16k = 0u64;
+                // (wake_seq, kws_end_16k, rewind_from_16k, ingested_until_16k)
+                let mut post_wake_eval: Option<(u32, u64, u64, u64)> = None;
+                let mut utt_seq: u64 = 0;
+
+                let reset_segment =
+                    |silero: &mut Option<Box<dyn gate::VadBackend>>,
+                     energy: &mut gate::EnergyGate,
+                     fe: &mut Option<Box<dyn fastpath::frontend::PhonemeFrontend>>,
+                     st: &mut fastpath::model::SlfpStreamingState,
+                     steps: &mut Vec<fastpath::model::TokenStepOutput>,
+                     toks: &mut Vec<u16>,
+                     pending: &mut Vec<i16>,
+                     preroll: &mut VecDeque<[i16; FP_VAD_FRAME_SAMPLES]>,
+                     in_speech: &mut bool,
+                     speech_samples: &mut usize,
+                     silence_samples: &mut usize,
+                     post_wake_wait: &mut usize| {
+                        if let Some(v) = silero.as_mut() {
+                            v.reset();
+                        }
+                        energy.reset();
+                        if let Some(f) = fe.as_mut() {
+                            f.reset();
+                        }
+                        st.reset();
+                        steps.clear();
+                        toks.clear();
+                        pending.clear();
+                        preroll.clear();
+                        *in_speech = false;
+                        *speech_samples = 0;
+                        *silence_samples = 0;
+                        *post_wake_wait = 0;
+                    };
+
+                let eval_vad_frame = |silero: &mut Option<Box<dyn gate::VadBackend>>,
+                                      energy: &mut gate::EnergyGate,
+                                      frame_i16: &[i16; FP_VAD_FRAME_SAMPLES],
+                                      currently_in_speech: bool|
+                 -> bool {
+                    let mut frame_f32 = [0.0f32; FP_VAD_FRAME_SAMPLES];
+                    for (dst, &s) in frame_f32.iter_mut().zip(frame_i16.iter()) {
+                        *dst = f32::from(s) / 32768.0;
+                    }
+                    if let Some(v) = silero.as_mut() {
+                        match v.speech_prob(&frame_f32) {
+                            Ok(prob) => {
+                                let thresh = if currently_in_speech { 0.35 } else { 0.50 };
+                                return prob >= thresh;
+                            }
+                            Err(_) => {
+                                *silero = None;
+                            }
+                        }
+                    }
+                    energy.is_speech(&frame_f32, false).0
+                };
+
+                while !stopping.load(Ordering::Acquire) {
+                    let shared = match active_shared.lock() {
+                        Ok(s) => s.clone(),
+                        Err(_) => break,
+                    };
+                    let shared_ptr = Arc::as_ptr(&shared) as usize;
+                    local_chunks.clear();
+                    let (
+                        retired,
+                        epoch,
+                        mode,
+                        wake_signal,
+                        wake_ring,
+                        generation,
+                        casc_utt_id,
+                        hold_timed_out,
+                    ) = {
+                        let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        while state.fastpath_queue.is_empty()
+                            && state.fastpath_wake_signal.is_none()
+                            && !state.retired
+                            && !stopping.load(Ordering::Acquire)
+                        {
+                            let sig = state.fastpath_notify.clone();
+                            state = sig.wait(state).unwrap_or_else(|e| e.into_inner());
+                        }
+                        local_chunks.extend(state.fastpath_queue.drain(..));
+                        (
+                            state.retired,
+                            state.fastpath_epoch,
+                            state.mode,
+                            state.fastpath_wake_signal.take(),
+                            state.wake_ring.clone(),
+                            state.generation,
+                            state.active_cascaded_utterance_id.clone(),
+                            state.fastpath_hold_timed_out,
+                        )
+                    };
+                    if stopping.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if retired {
+                        continue;
+                    }
+
+                    if shared_ptr != seen_shared_ptr || epoch != seen_epoch {
+                        seen_shared_ptr = shared_ptr;
+                        seen_epoch = epoch;
+                        post_wake_eval = None;
+                        drain_until_silence = false;
+                        reset_segment(
+                            &mut silero_vad,
+                            &mut energy_vad,
+                            &mut frontend,
+                            &mut slfp_state,
+                            &mut token_steps,
+                            &mut token_ids,
+                            &mut pending_i16,
+                            &mut preroll_frames,
+                            &mut in_speech,
+                            &mut speech_samples,
+                            &mut silence_samples,
+                            &mut post_wake_wait_samples,
+                        );
+                    }
+
+                    let model_opt = engine.model_snapshot();
+                    let index_snap = engine.index_snapshot();
+                    let mut emitted_event: Option<(FastPathAudioEvent, Option<bool>)> = None;
+
+                    // Handle fresh wake detection handoff signal
+                    let mut clear_standby_eval = false;
+                    if let Some((wake_seq, kws_end_16k)) = wake_signal {
+                        let rewind_from_16k =
+                            kws_end_16k.saturating_sub(WAKE_REWIND_PRE_ROLL_SAMPLES);
+                        drain_until_silence = false;
+                        reset_segment(
+                            &mut silero_vad,
+                            &mut energy_vad,
+                            &mut frontend,
+                            &mut slfp_state,
+                            &mut token_steps,
+                            &mut token_ids,
+                            &mut pending_i16,
+                            &mut preroll_frames,
+                            &mut in_speech,
+                            &mut speech_samples,
+                            &mut silence_samples,
+                            &mut post_wake_wait_samples,
+                        );
+                        if model_opt.is_none() || frontend.is_none() {
+                            utt_seq += 1;
+                            let reason = if model_opt.is_none() {
+                                engine
+                                    .last_model_error()
+                                    .unwrap_or_else(|| "fastpath_model_not_loaded".into())
+                            } else {
+                                "fastpath_phoneme_frontend_unavailable".into()
+                            };
+                            emitted_event = Some((
+                                FastPathAudioEvent {
+                                    kind: "fastpath_miss".into(),
+                                    utterance_id: format!("wake-{wake_seq}-{utt_seq}"),
+                                    top_k_json: "[]".into(),
+                                    rewind_from_sample_16k: rewind_from_16k,
+                                    generation,
+                                    reason,
+                                    ..Default::default()
+                                },
+                                Some(false),
+                            ));
+                            post_wake_eval = None;
+                            clear_standby_eval = true;
+                        } else {
+                            let cur_total = wake_ring.mono_total_samples_16k();
+                            let (actual_start, pre_samples) =
+                                wake_ring.read_mono_16k_range(kws_end_16k, cur_total);
+                            segment_start_16k = actual_start;
+                            pending_start_16k = actual_start;
+                            let ingested_until = actual_start + pre_samples.len() as u64;
+                            post_wake_eval =
+                                Some((wake_seq, kws_end_16k, rewind_from_16k, ingested_until));
+                            pending_i16.extend_from_slice(&pre_samples);
+                        }
+                    }
+
+                    // Process incoming 16k PCM16 chunks in exact 32ms (512-sample) Silero VAD frames
+                    let should_eval = emitted_event.is_none()
+                        && (mode != CaptureMode::KwsStandby || post_wake_eval.is_some())
+                        && model_opt.is_some()
+                        && frontend.is_some();
+
+                    let mut settled_open_turn = false;
+                    if should_eval {
+                        for (chunk_bytes, chunk_start_16k) in &local_chunks {
+                            let chunk_samples = (chunk_bytes.len() / 2) as u64;
+                            let chunk_end_16k = chunk_start_16k + chunk_samples;
+                            let mut skip_samples = 0usize;
+                            if let Some((_, _, _, ref mut ingested_until)) = post_wake_eval {
+                                if chunk_end_16k <= *ingested_until {
+                                    continue;
+                                }
+                                if *chunk_start_16k < *ingested_until {
+                                    skip_samples = (*ingested_until - *chunk_start_16k) as usize;
+                                }
+                                *ingested_until = chunk_end_16k;
+                            }
+                            let eff_start_16k = *chunk_start_16k + skip_samples as u64;
+                            if pending_i16.is_empty() {
+                                pending_start_16k = eff_start_16k;
+                            }
+                            let byte_off = skip_samples * 2;
+                            if byte_off < chunk_bytes.len() {
+                                for pair in chunk_bytes[byte_off..].chunks_exact(2) {
+                                    pending_i16.push(i16::from_le_bytes([pair[0], pair[1]]));
+                                }
+                            }
+                        }
+
+                        let mut offset = 0usize;
+                        while offset + FP_VAD_FRAME_SAMPLES <= pending_i16.len() {
+                            let mut frame = [0i16; FP_VAD_FRAME_SAMPLES];
+                            frame.copy_from_slice(
+                                &pending_i16[offset..offset + FP_VAD_FRAME_SAMPLES],
+                            );
+                            let frame_pos_16k = pending_start_16k + offset as u64;
+                            offset += FP_VAD_FRAME_SAMPLES;
+
+                            let active = eval_vad_frame(
+                                &mut silero_vad,
+                                &mut energy_vad,
+                                &frame,
+                                in_speech || drain_until_silence,
+                            );
+
+                            // After mid-speech early_exit or window overflow, suppress the remainder
+                            // of the same long/chitchat utterance until continuous silence resets it,
+                            // preventing the unguarded tail from matching as a brand-new command.
+                            if drain_until_silence {
+                                if active {
+                                    silence_samples = 0;
+                                } else {
+                                    silence_samples += FP_VAD_FRAME_SAMPLES;
+                                    if silence_samples >= FP_SILENCE_END_SAMPLES {
+                                        drain_until_silence = false;
+                                        silence_samples = 0;
+                                        preroll_frames.clear();
+                                    }
+                                }
+                                continue;
+                            }
+
+                            let mut early_exit_reason: Option<&'static str> = None;
+                            let mut finalize_now = false;
+                            let mut fail_closed_miss_reason: Option<&'static str> = None;
+
+                            if !in_speech {
+                                if active {
+                                    in_speech = true;
+                                    silence_samples = 0;
+                                    speech_samples = 0;
+                                    if post_wake_eval.is_none() {
+                                        let pre_len =
+                                            (preroll_frames.len() * FP_VAD_FRAME_SAMPLES) as u64;
+                                        segment_start_16k = frame_pos_16k.saturating_sub(pre_len);
+                                    }
+                                    // Flush pre-roll frames into Zipformer so initial consonant is never clipped
+                                    if let (Some(fe), Some(m)) =
+                                        (frontend.as_mut(), model_opt.as_ref())
+                                    {
+                                        while let Some(pre_f) = preroll_frames.pop_front() {
+                                            for tok in fe.accept_pcm16(&pre_f) {
+                                                token_ids.push(tok);
+                                                token_steps
+                                                    .push(m.step_token(&mut slfp_state, tok));
+                                            }
+                                        }
+                                        for tok in fe.accept_pcm16(&frame) {
+                                            token_ids.push(tok);
+                                            token_steps.push(m.step_token(&mut slfp_state, tok));
+                                        }
+                                    }
+                                    speech_samples += FP_VAD_FRAME_SAMPLES;
+                                } else {
+                                    if preroll_frames.len() >= FP_PREROLL_FRAMES {
+                                        preroll_frames.pop_front();
+                                    }
+                                    preroll_frames.push_back(frame);
+                                    if post_wake_eval.is_some() {
+                                        post_wake_wait_samples += FP_VAD_FRAME_SAMPLES;
+                                        if post_wake_wait_samples
+                                            >= FP_POST_WAKE_NO_SPEECH_MAX_SAMPLES
+                                        {
+                                            fail_closed_miss_reason = Some("no_post_wake_speech");
+                                        }
+                                    }
+                                }
+                            } else {
+                                speech_samples += FP_VAD_FRAME_SAMPLES;
+                                if active {
+                                    silence_samples = 0;
+                                } else {
+                                    silence_samples += FP_VAD_FRAME_SAMPLES;
+                                }
+
+                                if let (Some(fe), Some(m)) = (frontend.as_mut(), model_opt.as_ref())
+                                {
+                                    for tok in fe.accept_pcm16(&frame) {
+                                        token_ids.push(tok);
+                                        token_steps.push(m.step_token(&mut slfp_state, tok));
+                                    }
+                                }
+
+                                if slfp_state.early_exit_triggered() {
+                                    early_exit_reason = Some("streaming_early_exit");
+                                } else if token_ids.len() > 48 {
+                                    early_exit_reason = Some("streaming_early_exit_length");
+                                } else if let Some(rej) =
+                                    fastpath::guards::check_phoneme_guardrails(&token_ids)
+                                    && matches!(
+                                        rej.category,
+                                        fastpath::guards::GuardCategory::ChitchatCrossApp
+                                            | fastpath::guards::GuardCategory::MediaOsDomain
+                                            | fastpath::guards::GuardCategory::AdvancedMixedLong
+                                    )
+                                {
+                                    early_exit_reason = Some("streaming_early_exit_guard");
+                                }
+
+                                let max_speech = if post_wake_eval.is_some() {
+                                    FP_MAX_POST_WAKE_SPEECH_SAMPLES
+                                } else {
+                                    FP_MAX_OPEN_SPEECH_SAMPLES
+                                };
+                                if early_exit_reason.is_none() {
+                                    if silence_samples >= FP_SILENCE_END_SAMPLES {
+                                        finalize_now = true;
+                                    } else if speech_samples >= max_speech {
+                                        // NEVER truncate mid-speech and guess a FastPathHit!
+                                        fail_closed_miss_reason =
+                                            Some("utterance_exceeded_fastpath_window");
+                                    }
+                                }
+                            }
+
+                            if early_exit_reason.is_some()
+                                || finalize_now
+                                || fail_closed_miss_reason.is_some()
+                            {
+                                utt_seq += 1;
+                                let rewind_16k = post_wake_eval
+                                    .map(|(_, _, rw, _)| rw)
+                                    .unwrap_or(segment_start_16k);
+                                let utt_id = if mode == CaptureMode::CascadedCall
+                                    && !casc_utt_id.is_empty()
+                                {
+                                    casc_utt_id.clone()
+                                } else if let Some((wseq, _, _, _)) = post_wake_eval {
+                                    format!("wake-{wseq}-{utt_seq}")
+                                } else {
+                                    format!("fp-{utt_seq}")
+                                };
+
+                                if let Some(reason) = early_exit_reason {
+                                    emitted_event = Some((
+                                        FastPathAudioEvent {
+                                            kind: "fastpath_miss".into(),
+                                            utterance_id: utt_id,
+                                            top_k_json: "[]".into(),
+                                            early_exit: true,
+                                            rewind_from_sample_16k: rewind_16k,
+                                            generation,
+                                            reason: reason.into(),
+                                            ..Default::default()
+                                        },
+                                        Some(false),
+                                    ));
+                                } else if let Some(reason) = fail_closed_miss_reason {
+                                    emitted_event = Some((
+                                        FastPathAudioEvent {
+                                            kind: "fastpath_miss".into(),
+                                            utterance_id: utt_id,
+                                            top_k_json: "[]".into(),
+                                            early_exit: false,
+                                            rewind_from_sample_16k: rewind_16k,
+                                            generation,
+                                            reason: reason.into(),
+                                            ..Default::default()
+                                        },
+                                        Some(false),
+                                    ));
+                                } else if let (Some(fe), Some(m)) =
+                                    (frontend.as_mut(), model_opt.as_ref())
+                                {
+                                    for tok in fe.flush_and_reset() {
+                                        token_ids.push(tok);
+                                        token_steps.push(m.step_token(&mut slfp_state, tok));
+                                    }
+                                    let drained = std::mem::take(&mut token_steps);
+                                    let utt_out = m.finalize_utterance(drained);
+                                    let mut dec = fastpath::evaluate_utterance_output(
+                                        &utt_out,
+                                        &index_snap,
+                                        &utt_id,
+                                        rewind_16k,
+                                        generation,
+                                        None,
+                                    );
+                                    // Open-session double-execution guard: if FastPathHold already
+                                    // released audio to Doubao cloud, never fire a duplicate Hit
+                                    // (EmergencyStop still executes immediately!).
+                                    if mode == CaptureMode::RealtimeCapture
+                                        && post_wake_eval.is_none()
+                                        && hold_timed_out
+                                        && dec.kind == fastpath::FastPathDecisionKind::Hit
+                                    {
+                                        dec.kind = fastpath::FastPathDecisionKind::Miss;
+                                        dec.reason =
+                                            "fastpath_hold_already_flushed_to_cloud".to_owned();
+                                    }
+                                    let drop_hold = match dec.kind {
+                                        fastpath::FastPathDecisionKind::Hit
+                                        | fastpath::FastPathDecisionKind::EmergencyStop => {
+                                            Some(true)
+                                        }
+                                        fastpath::FastPathDecisionKind::Enrich
+                                        | fastpath::FastPathDecisionKind::Miss => Some(false),
+                                    };
+                                    emitted_event = Some((
+                                        FastPathAudioEvent {
+                                            kind: dec.kind.as_str().to_owned(),
+                                            utterance_id: dec.utterance_id,
+                                            action_kind: dec.action_kind,
+                                            entity_id: dec.entity_id,
+                                            control_id: dec.control_id,
+                                            value_json: dec.value_json,
+                                            top_k_json: dec.top_k_json,
+                                            confidence: dec.confidence,
+                                            early_exit: dec.early_exit,
+                                            rewind_from_sample_16k: dec.rewind_from_sample_16k,
+                                            generation: dec.generation,
+                                            reason: dec.reason,
+                                        },
+                                        drop_hold,
+                                    ));
+                                }
+
+                                let was_mid_speech_abort = early_exit_reason.is_some()
+                                    || matches!(
+                                        fail_closed_miss_reason,
+                                        Some("utterance_exceeded_fastpath_window")
+                                    );
+                                let was_post_wake = post_wake_eval.is_some();
+                                if was_post_wake {
+                                    clear_standby_eval = true;
+                                } else if mode == CaptureMode::RealtimeCapture {
+                                    settled_open_turn = true;
+                                }
+                                post_wake_eval = None;
+                                reset_segment(
+                                    &mut silero_vad,
+                                    &mut energy_vad,
+                                    &mut frontend,
+                                    &mut slfp_state,
+                                    &mut token_steps,
+                                    &mut token_ids,
+                                    &mut pending_i16,
+                                    &mut preroll_frames,
+                                    &mut in_speech,
+                                    &mut speech_samples,
+                                    &mut silence_samples,
+                                    &mut post_wake_wait_samples,
+                                );
+                                if was_mid_speech_abort && !was_post_wake {
+                                    drain_until_silence = true;
+                                }
+                                break;
+                            }
+                        }
+
+                        if offset > 0 && emitted_event.is_none() {
+                            pending_i16.drain(..offset);
+                            pending_start_16k += offset as u64;
+                        }
+                    }
+
+                    if (emitted_event.is_some()
+                        || !local_chunks.is_empty()
+                        || clear_standby_eval
+                        || settled_open_turn)
+                        && let Ok(mut state) = shared.lock()
+                    {
+                        if clear_standby_eval {
+                            state.fastpath_standby_eval_active = false;
+                        }
+                        if let Some((mut ev, drop_hold)) = emitted_event {
+                            // Lock-time TOCTOU re-check: if the audio thread flushed FastPathHold
+                            // to Doubao cloud while we were decoding, downgrade Hit -> Miss so
+                            // cloud and local NEVER double-execute the same turn!
+                            if mode == CaptureMode::RealtimeCapture
+                                && ev.kind == "fastpath_hit"
+                                && state.fastpath_hold_timed_out
+                            {
+                                ev.kind = "fastpath_miss".to_owned();
+                                ev.reason = "fastpath_hold_already_flushed_to_cloud".to_owned();
+                            }
+                            if state.fastpath_hold
+                                && let Some(drop) = drop_hold
+                            {
+                                state.clear_fastpath_hold(drop);
+                            }
+                            state.push_fastpath_event(ev);
+                        }
+                        if settled_open_turn {
+                            state.fastpath_hold_timed_out = false;
+                        }
+                        state.recycle_fastpath_chunks(local_chunks.drain(..).map(|(b, _)| b));
+                    }
+                }
+            })
+            .map_err(|_| "fastpath.init:ERR_THREAD_SPAWN:Cannot start FastPath worker")?;
+
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    fn stop(&mut self, shared: &SharedAudio, active_shared: &Arc<Mutex<SharedAudio>>) {
+        self.stop.store(true, Ordering::Release);
+        if let Ok(state) = shared.lock() {
+            state.fastpath_notify.notify_all();
+        }
+        if let Ok(active) = active_shared.lock()
+            && !Arc::ptr_eq(&*active, shared)
+            && let Ok(state) = active.lock()
+        {
+            state.fastpath_notify.notify_all();
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
     }
 }

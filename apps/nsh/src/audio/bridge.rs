@@ -16,6 +16,8 @@ impl VoiceAudio {
             owns_session: false,
             kws_worker: None,
             gate_worker: None,
+            fastpath_worker: None,
+            fastpath_engine: Arc::new(fastpath::FastPathEngine::new()),
             kws_directory: data.join("kws"),
             node_compat_files_dir: node_compat_files_dir.clone(),
             wake_generation: 0,
@@ -100,11 +102,23 @@ impl VoiceAudio {
             self.active_shared.clone(),
             spotter,
         )?);
+        self.ensure_fastpath_worker()?;
         self.shared
             .lock()
             .map_err(|_| "Audio state unavailable")?
             .switch_mode(CaptureMode::KwsStandby);
         Ok(true)
+    }
+
+    pub(crate) fn ensure_fastpath_worker(&mut self) -> Result<(), String> {
+        if self.fastpath_worker.is_none() {
+            self.fastpath_worker = Some(FastPathWorker::start(
+                self.active_shared.clone(),
+                self.fastpath_engine.clone(),
+                self.kws_directory.clone(),
+            )?);
+        }
+        Ok(())
     }
 
     pub(crate) fn sense_voice_runner(&self) -> Arc<asr::SenseVoiceRunner> {
@@ -177,6 +191,8 @@ impl VoiceAudio {
             owns_session: false,
             kws_worker: None,
             gate_worker: None,
+            fastpath_worker: None,
+            fastpath_engine: Arc::new(fastpath::FastPathEngine::new()),
             kws_directory: data.join("kws"),
             node_compat_files_dir: node_compat_files_dir.clone(),
             wake_generation: 0,
@@ -215,7 +231,11 @@ impl VoiceAudio {
     /// Start output and optionally microphone capture after explicit user action.
     pub fn start(&mut self, capture: bool) -> Result<(), String> {
         self.stop();
-        self.start_device(capture, false)
+        self.start_device(capture, false)?;
+        if capture {
+            self.ensure_fastpath_worker()?;
+        }
+        Ok(())
     }
 
     /// Queue bounded 24 kHz mono PCM16LE. A full queue fails with backpressure.
@@ -294,6 +314,7 @@ impl VoiceAudio {
                 audio.active_shared.clone(),
                 spotter,
             )?);
+            audio.ensure_fastpath_worker()?;
             audio
                 .shared
                 .lock()
@@ -338,6 +359,7 @@ impl VoiceAudio {
                 self.sense_voice.clone(),
             )?);
         }
+        self.ensure_fastpath_worker()?;
         Ok(())
     }
 
@@ -575,6 +597,7 @@ impl VoiceAudio {
         let pcm = cues::ready();
         {
             let mut state = self.shared.lock().map_err(|_| "Audio state unavailable")?;
+            state.captured_samples += (state.partial.len() / 2) as u64;
             state.suppress_until_sample = state.captured_samples + 3200;
             state.capture.clear();
             state.partial.clear();
@@ -618,17 +641,65 @@ impl VoiceAudio {
         if let Ok(mut buffers) = self.shared.lock() {
             buffers.muted = muted;
             buffers.capture.clear();
+            buffers.clear_fastpath_hold(true);
             buffers.captured_samples += (buffers.partial.len() / 2) as u64;
             buffers.partial.clear();
             if muted {
                 buffers.clear_kws_queue();
                 buffers.clear_gate_queue();
+                buffers.clear_fastpath_queue();
                 buffers.kws_epoch = buffers.kws_epoch.wrapping_add(1);
                 buffers.gate_epoch = buffers.gate_epoch.wrapping_add(1);
+                buffers.fastpath_epoch = buffers.fastpath_epoch.wrapping_add(1);
                 buffers.kws_notify.notify_one();
                 buffers.gate_notify.notify_one();
+                buffers.fastpath_notify.notify_one();
             }
         }
+    }
+
+    /// Hot-load a binary `.slfp` Fast-Path model (CRC32 + version validated Fail-Closed).
+    pub fn set_fastpath_model(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        self.fastpath_engine.set_model_bytes(&bytes)
+    }
+
+    /// Hot-compile dynamic entity/phoneme index off-audio-thread and swap atomically.
+    pub fn push_fastpath_index(&mut self, index_json: String) -> Result<(), String> {
+        self.fastpath_engine.push_index_json(&index_json)?;
+        Ok(())
+    }
+
+    /// Enable or release the bounded (`<= 1000ms`) `FastPathHold` capture gate in `RealtimeCapture`.
+    pub fn set_fastpath_hold(&mut self, enabled: bool) {
+        if let Ok(mut buffers) = self.shared.lock() {
+            buffers.set_fastpath_hold(enabled);
+        }
+    }
+
+    /// Drain pending on-device Fast-Path decisions and `emergency_stop` events.
+    pub fn drain_fastpath_events(&mut self) -> Vec<FastPathAudioEvent> {
+        self.refresh_native();
+        self.shared
+            .lock()
+            .map(|mut b| b.fastpath_events.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Slice 20ms mono 16kHz rewind packets starting from `from_sample_16k` out of the 16s `SharedWakeRing`.
+    pub fn take_wake_rewind_packets(&mut self, from_sample_16k: u64) -> Vec<VoiceCapturePacket> {
+        self.refresh_native();
+        let wake_ring = self.shared.lock().map(|b| b.wake_ring.clone()).ok();
+        let Some(ring) = wake_ring else {
+            return Vec::new();
+        };
+        ring.take_mono_rewind_packets_20ms(from_sample_16k)
+            .into_iter()
+            .map(|(pcm, sample_16k)| VoiceCapturePacket {
+                pcm,
+                timestamp_ms: sample_16k as f64 / 16.0,
+                sample_rate: pcm::CAPTURE_RATE,
+            })
+            .collect()
     }
 
     /// Drain at most 500 ms of captured data on the JS/engine thread.
@@ -657,6 +728,9 @@ impl VoiceAudio {
     /// Idempotently stop devices, release audio focus, and discard all audio.
     pub fn stop(&mut self) {
         self.wake_generation = self.wake_generation.wrapping_add(1);
+        if let Some(mut worker) = self.fastpath_worker.take() {
+            worker.stop(&self.shared, &self.active_shared);
+        }
         self.clear_streams();
         self.release_owner();
     }

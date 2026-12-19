@@ -33,12 +33,18 @@ export interface BatchExecutionResult {
   failedEntities: Array<{ entityId: string; reason: string }>;
 }
 
+export interface ExecuteCommandOptions {
+  readonly skipPreRead?: boolean;
+  readonly pollIntervalsMs?: readonly number[];
+}
+
 export interface HomeGateway {
   listEntities(): Promise<HomeEntityDefinition[]>;
   getState(entityId: string): Promise<HomeStateSnapshot | null>;
+  getStates(entityIds?: readonly string[]): Promise<Array<HomeEntityDefinition & { snapshot: HomeStateSnapshot | null; read_error?: JsonObject }>>;
   resolveTargets(query: string, roomHint?: string): Promise<TargetDisambiguationResult>;
-  executeCommand(command: HomeControlCommand): Promise<ActionReceipt>;
-  executeBatch(commands: HomeControlCommand[]): Promise<BatchExecutionResult>;
+  executeCommand(command: HomeControlCommand, options?: ExecuteCommandOptions): Promise<ActionReceipt>;
+  executeBatch(commands: HomeControlCommand[], options?: ExecuteCommandOptions): Promise<BatchExecutionResult>;
   readEnvironmentalMetric(metric: "temperature" | "humidity" | "co2" | "pm25"): Promise<{
     source: "sensor";
     entityId: string;
@@ -145,16 +151,38 @@ export class HomeAssistantGateway implements HomeGateway {
     return this.transport.fetchState(entityId);
   }
 
-  public async getStates(): Promise<Array<HomeEntityDefinition & { snapshot: HomeStateSnapshot | null; read_error?: JsonObject }>> {
-    const entities = await this.listEntities();
+  public async getStates(
+    entityIds?: readonly string[],
+  ): Promise<Array<HomeEntityDefinition & { snapshot: HomeStateSnapshot | null; read_error?: JsonObject }>> {
+    const allEntities = await this.listEntities();
+    const entities = entityIds
+      ? (() => {
+          const seen = new Set<string>();
+          const byId = new Map(allEntities.map((entity) => [entity.entity_id, entity]));
+          const selected: HomeEntityDefinition[] = [];
+          for (const id of entityIds) {
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const entity = byId.get(id);
+            if (entity) selected.push(entity);
+          }
+          return selected;
+        })()
+      : allEntities;
     if (!entities.length) return [];
-    if (this.transport.listStates) {
+    const batchFetcher =
+      entityIds !== undefined && this.transport.fetchStates
+        ? () => this.transport.fetchStates!(entities.map((entity) => entity.entity_id))
+        : this.transport.listStates
+          ? () => this.transport.listStates!()
+          : null;
+    if (batchFetcher) {
       try {
-        const states = new Map((await this.transport.listStates()).map((state) => [state.entity_id, state]));
+        const states = new Map((await batchFetcher()).map((state) => [state.entity_id, state]));
         return entities.map((entity) => {
           const snapshot = states.get(entity.entity_id) ?? null;
-          const error = snapshot?.attributes.read_error;
-          return { ...entity, snapshot, ...(error && typeof error === "object" && !Array.isArray(error) ? { read_error: error } : {}) };
+          const readError = extractSnapshotReadError(snapshot);
+          return { ...entity, snapshot, ...(readError ? { read_error: readError } : {}) };
         });
       } catch (error) {
         const read_error = transportErrorDetails(error, "home_state_read_failed");
@@ -162,8 +190,13 @@ export class HomeAssistantGateway implements HomeGateway {
       }
     }
     return Promise.all(entities.map(async (entity) => {
-      try { return { ...entity, snapshot: await this.getState(entity.entity_id) }; }
-      catch (error) { return { ...entity, snapshot: null, read_error: transportErrorDetails(error, "home_state_read_failed") }; }
+      try {
+        const snapshot = await this.getState(entity.entity_id);
+        const readError = extractSnapshotReadError(snapshot);
+        return { ...entity, snapshot, ...(readError ? { read_error: readError } : {}) };
+      } catch (error) {
+        return { ...entity, snapshot: null, read_error: transportErrorDetails(error, "home_state_read_failed") };
+      }
     }));
   }
 
@@ -227,7 +260,7 @@ export class HomeAssistantGateway implements HomeGateway {
    * Executes a control command with explicit target state, whitelist checks,
    * fresh noop detection, and readback verification.
    */
-  public async executeCommand(command: HomeControlCommand): Promise<ActionReceipt> {
+  public async executeCommand(command: HomeControlCommand, options?: ExecuteCommandOptions): Promise<ActionReceipt> {
     const nowIso = new Date().toISOString();
     const actionId = `act_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const receiptId = `rec_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
@@ -317,11 +350,13 @@ export class HomeAssistantGateway implements HomeGateway {
       || !allowedServices.has(command.service)
       || !definition.supported_features.includes(command.service)
       || !command.service_data || typeof command.service_data !== "object" || Array.isArray(command.service_data)
-      || (!isExtendedService && Object.entries(command.service_data).some(([key, value]) =>
-        !["brightness", "color_temp_kelvin"].includes(key)
-        || domain !== "light" || command.service !== "turn_on"
-        || !definition.supported_features.includes(key === "color_temp_kelvin" ? "color_temp" : key)
-        || typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value)))) {
+      || (isExtendedService
+        ? !isValidExtendedServiceData(command.service, command.service_data)
+        : Object.entries(command.service_data).some(([key, value]) =>
+          !["brightness", "color_temp_kelvin"].includes(key)
+          || domain !== "light" || command.service !== "turn_on"
+          || !definition.supported_features.includes(key === "color_temp_kelvin" ? "color_temp" : key)
+          || typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value)))) {
       return { schema_version: "0.2", receipt_id: receiptId, action_id: actionId, task_id: null,
         receipt_seq: 1, executor_id: "home_assistant_gateway", recorded_at: nowIso,
         status: "rejected", reason_code: "unsupported_home_command", readbacks: [] };
@@ -364,11 +399,15 @@ export class HomeAssistantGateway implements HomeGateway {
         status: "rejected", reason_code: "unsupported_home_command", readbacks: [] };
     }
     // State and requested attributes must both match, including on-to-on adjustments.
+    const canSkipPreRead = options?.skipPreRead === true
+      && (command.service === "press" || command.service === "send_message");
     let current: HomeStateSnapshot | null = null;
     let preReadError: JsonObject | undefined;
     const fetchState = () => this.transport.fetchState(command.entity_id, Object.keys(targetData));
-    try { current = await fetchState(); }
-    catch (error) { preReadError = transportErrorDetails(error, "home_state_read_failed"); }
+    if (!canSkipPreRead) {
+      try { current = await fetchState(); }
+      catch (error) { preReadError = transportErrorDetails(error, "home_state_read_failed"); }
+    }
     const failureReceipt = (error: JsonObject, stage: "write" | "readback", acknowledged: boolean): ActionReceipt => ({
       schema_version: "0.2", receipt_id: receiptId, action_id: actionId, task_id: null,
       receipt_seq: 1, executor_id: "home_assistant_gateway", recorded_at: new Date().toISOString(),
@@ -381,25 +420,27 @@ export class HomeAssistantGateway implements HomeGateway {
         ? "on"
         : command.service === "turn_off"
           ? "off"
-          : command.service === "set_hvac_mode" && typeof targetData.hvac_mode === "string"
-            ? targetData.hvac_mode
-            : command.service === "select_option" && typeof targetData.option === "string"
-              ? targetData.option
-              : command.service === "set_value" && targetData.value !== undefined
-                ? String(targetData.value)
-                : command.service === "set_percentage" && typeof targetData.percentage === "number"
-                  ? (targetData.percentage > 0 ? "on" : "off")
-                  : command.service === "set_preset_mode" && typeof targetData.preset_mode === "string"
-                    ? targetData.preset_mode
-                    : command.service === "oscillate" && typeof targetData.oscillating === "boolean"
-                      ? String(targetData.oscillating)
-                      : command.service === "set_direction" && typeof targetData.direction === "string"
-                        ? targetData.direction
-                        : command.service === "set_fan_mode" && typeof targetData.fan_mode === "string"
-                          ? targetData.fan_mode
-                          : command.service === "set_swing_mode" && typeof targetData.swing_mode === "string"
-                            ? targetData.swing_mode
-                            : undefined;
+          : command.service === "set_temperature" && typeof targetData.temperature === "number"
+            ? String(targetData.temperature)
+            : command.service === "set_hvac_mode" && typeof targetData.hvac_mode === "string"
+              ? targetData.hvac_mode
+              : command.service === "select_option" && (typeof targetData.option === "string" || typeof targetData.option === "number")
+                ? String(targetData.option)
+                : command.service === "set_value" && targetData.value !== undefined
+                  ? String(targetData.value)
+                  : command.service === "set_percentage" && typeof targetData.percentage === "number"
+                    ? (targetData.percentage > 0 ? "on" : "off")
+                    : command.service === "set_preset_mode" && typeof targetData.preset_mode === "string"
+                      ? targetData.preset_mode
+                      : command.service === "oscillate" && typeof targetData.oscillating === "boolean"
+                        ? String(targetData.oscillating)
+                        : command.service === "set_direction" && typeof targetData.direction === "string"
+                          ? targetData.direction
+                          : command.service === "set_fan_mode" && typeof targetData.fan_mode === "string"
+                            ? targetData.fan_mode
+                            : command.service === "set_swing_mode" && typeof targetData.swing_mode === "string"
+                              ? targetData.swing_mode
+                              : undefined;
     const matchesTarget = (snapshot: HomeStateSnapshot): boolean => {
       if (command.service === "press" || command.service === "send_message") {
         if (snapshot.attributes.has_status_criterion === false) {
@@ -413,8 +454,14 @@ export class HomeAssistantGateway implements HomeGateway {
           if (expectedList.length > 0) {
             return expectedList.includes(relatedStatus);
           }
+          if (canSkipPreRead) {
+            return false;
+          }
           const prevRelated = String(current?.attributes.related_status ?? "");
           return relatedStatus !== "unavailable" && relatedStatus !== prevRelated;
+        }
+        if (canSkipPreRead) {
+          return false;
         }
         return !current || snapshot.state !== current.state || snapshot.last_updated !== current.last_updated;
       }
@@ -514,44 +561,72 @@ export class HomeAssistantGateway implements HomeGateway {
       ...(callResult.diagnostics ? { write: callResult.diagnostics } : {}),
       ...(preReadError ? { before_write_error: preReadError } : {}) };
     try {
-      if ((command.service === "press" || command.service === "send_message") && current?.attributes.has_status_criterion === false) {
-        const after = await fetchState();
-        return {
-          schema_version: "0.2",
-          receipt_id: receiptId,
-          action_id: actionId,
-          task_id: null,
-          receipt_seq: 1,
-          executor_id: "home_assistant_gateway",
-          recorded_at: nowIso,
-          status: "unverified",
-          reason_code: "action_accepted_no_state_criterion",
-          diagnostics,
-          readbacks: after
-            ? [
-                {
-                  kind: "device_state",
-                  evidence_ids: [`readback_accepted_${Date.now()}`],
-                  observed_at: after.last_updated,
-                  received_at: nowIso,
-                  state_version: "accepted_without_state_criterion",
-                  value: { state: after.state, attributes: after.attributes },
-                },
-              ]
-            : [],
-        };
+      const acceptedNoCriterionReceipt = (after: HomeStateSnapshot | null): ActionReceipt => ({
+        schema_version: "0.2",
+        receipt_id: receiptId,
+        action_id: actionId,
+        task_id: null,
+        receipt_seq: 1,
+        executor_id: "home_assistant_gateway",
+        recorded_at: nowIso,
+        status: "unverified",
+        reason_code: "action_accepted_no_state_criterion",
+        diagnostics,
+        readbacks: after
+          ? [
+              {
+                kind: "device_state",
+                evidence_ids: [`readback_accepted_${Date.now()}`],
+                observed_at: after.last_updated,
+                received_at: nowIso,
+                state_version: "accepted_without_state_criterion",
+                value: { state: after.state, attributes: after.attributes },
+              },
+            ]
+          : [],
+      });
+      let preEvaluatedAfter: HomeStateSnapshot | null | undefined;
+      if (command.service === "press" || command.service === "send_message") {
+        if (current?.attributes.has_status_criterion === false) {
+          return acceptedNoCriterionReceipt(await fetchState());
+        }
+        if (canSkipPreRead) {
+          const after = await fetchState();
+          if (after?.attributes.has_status_criterion !== true) {
+            return acceptedNoCriterionReceipt(after);
+          }
+          preEvaluatedAfter = after;
+        }
       }
+      const rawIntervals = options?.pollIntervalsMs && options.pollIntervalsMs.length > 0
+        ? options.pollIntervalsMs
+        : [0, 200];
+      const pollIntervals = rawIntervals.map((ms) => (typeof ms === "number" && Number.isFinite(ms) ? Math.max(0, ms) : 0));
       const deadline = Date.now() + Math.max(0, Math.min(command.timeout_ms ?? 2000, 5000));
-      let after = await fetchState();
       const verified = (snapshot: HomeStateSnapshot | null): boolean => {
         if (!snapshot || !matchesTarget(snapshot)) return false;
         const age = Date.now() - Date.parse(snapshot.last_updated);
         return age >= -5000 && age <= (definition.max_state_age_ms ?? 15000)
-          && (!current || snapshot.last_updated !== current.last_updated || snapshot.state !== current.state
+          && (canSkipPreRead || !current || snapshot.last_updated !== current.last_updated || snapshot.state !== current.state
             || !jsonValuesEqual(snapshot.attributes, current.attributes));
       };
+      let after: HomeStateSnapshot | null;
+      if (preEvaluatedAfter !== undefined) {
+        after = preEvaluatedAfter;
+      } else {
+        const firstDelayMs = Math.min(pollIntervals[0] ?? 0, Math.max(0, deadline - Date.now()));
+        if (firstDelayMs > 0 && this.transport.isHealthy()) {
+          await delay(firstDelayMs);
+        }
+        after = await fetchState();
+      }
+      let pollIndex = 0;
       while (!verified(after) && this.transport.isHealthy() && Date.now() < deadline) {
-        await delay(Math.min(200, deadline - Date.now()));
+        pollIndex += 1;
+        const interval = pollIntervals[Math.min(pollIndex, pollIntervals.length - 1)] ?? 200;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await delay(Math.min(interval, remaining));
         after = await fetchState();
       }
       if (after && verified(after)) {
@@ -580,7 +655,9 @@ export class HomeAssistantGateway implements HomeGateway {
       }
 
       const reason = after
-        ? (command.service === "press" && after.attributes.has_status_criterion === true ? "action_accepted_state_unverified" : "readback_mismatch")
+        ? ((command.service === "press" || command.service === "send_message") && after.attributes.has_status_criterion === true
+            ? "action_accepted_state_unverified"
+            : "readback_mismatch")
         : Date.now() >= deadline ? "readback_timeout" : "readback_unavailable";
       return {
         schema_version: "0.2",
@@ -606,12 +683,12 @@ export class HomeAssistantGateway implements HomeGateway {
    * Batch execution for scenes or multi-device actions.
    * If some succeed and some fail, returns outcome: "partial" with detailed failed entities!
    */
-  public async executeBatch(commands: HomeControlCommand[]): Promise<BatchExecutionResult> {
+  public async executeBatch(commands: HomeControlCommand[], options?: ExecuteCommandOptions): Promise<BatchExecutionResult> {
     const receipts: ActionReceipt[] = [];
     const failedEntities: Array<{ entityId: string; reason: string }> = [];
 
     for (const cmd of commands) {
-      const receipt = await this.executeCommand(cmd);
+      const receipt = await this.executeCommand(cmd, options);
       receipts.push(receipt);
       if (receipt.status === "rejected" || receipt.status === "failed" || receipt.status === "unverified") {
         failedEntities.push({
@@ -727,5 +804,62 @@ export class HomeAssistantGateway implements HomeGateway {
       isConsistent,
       explanation,
     };
+  }
+}
+
+function extractSnapshotReadError(snapshot: HomeStateSnapshot | null): JsonObject | undefined {
+  if (!snapshot) return undefined;
+  const attrError = snapshot.attributes.read_error;
+  const hasAttrError = Boolean(attrError && typeof attrError === "object" && !Array.isArray(attrError));
+  const miotErrors = snapshot.attributes.miot_read_errors;
+  const hasMiotErrors = Array.isArray(miotErrors) && miotErrors.length > 0;
+  if (hasAttrError && hasMiotErrors) {
+    const record = attrError as JsonObject;
+    return record.miot_read_errors === undefined
+      ? { ...record, miot_read_errors: miotErrors }
+      : record;
+  }
+  if (hasAttrError) return attrError as JsonObject;
+  if (hasMiotErrors) {
+    return {
+      stage: "read",
+      code: "miot_property_read_failed",
+      miot_read_errors: miotErrors,
+    };
+  }
+  return undefined;
+}
+
+function isValidExtendedServiceData(service: string, data: JsonObject): boolean {
+  const keys = Object.keys(data);
+  switch (service) {
+    case "set_temperature":
+      return keys.every((key) => key === "temperature") && typeof data.temperature === "number" && Number.isFinite(data.temperature);
+    case "set_hvac_mode":
+      return keys.every((key) => key === "hvac_mode") && typeof data.hvac_mode === "string" && data.hvac_mode.trim().length > 0;
+    case "set_fan_mode":
+      return keys.every((key) => key === "fan_mode") && typeof data.fan_mode === "string" && data.fan_mode.trim().length > 0;
+    case "set_swing_mode":
+      return keys.every((key) => key === "swing_mode") && typeof data.swing_mode === "string" && data.swing_mode.trim().length > 0;
+    case "set_preset_mode":
+      return keys.every((key) => key === "preset_mode") && typeof data.preset_mode === "string" && data.preset_mode.trim().length > 0;
+    case "set_percentage":
+      return keys.every((key) => key === "percentage") && typeof data.percentage === "number" && Number.isFinite(data.percentage);
+    case "oscillate":
+      return keys.every((key) => key === "oscillating") && typeof data.oscillating === "boolean";
+    case "set_direction":
+      return keys.every((key) => key === "direction") && typeof data.direction === "string" && data.direction.trim().length > 0;
+    case "select_option":
+      return keys.every((key) => key === "option")
+        && (typeof data.option === "string" || (typeof data.option === "number" && Number.isFinite(data.option)))
+        && String(data.option).trim().length > 0;
+    case "set_value":
+      return keys.every((key) => key === "value") && typeof data.value === "number" && Number.isFinite(data.value);
+    case "press":
+      return keys.every((key) => key === "in") && (data.in === undefined || Array.isArray(data.in));
+    case "send_message":
+      return keys.every((key) => key === "message") && (data.message === undefined || typeof data.message === "string");
+    default:
+      return false;
   }
 }

@@ -18,6 +18,13 @@ export function tick(this: SessionRuntime): void {
     if (status.state !== "running") {
       throw nativeAudioFailure(status);
     }
+    if (this.purpose === "conversation" && this.options.audio.drainFastpathEvents) {
+      const fpEvents = this.options.audio.drainFastpathEvents();
+      if (fpEvents.length > 0) {
+        this.handleFastpathEvents(fpEvents);
+        if (this.disposed) return;
+      }
+    }
     const { peakLevel, captureFrameLevels, drained, completedChunks } = this.audioPipeline.step(
       this.options.audio,
       this.purpose === "preview" ? true : this.muted,
@@ -38,29 +45,50 @@ export function tick(this: SessionRuntime): void {
       }
     }
 
-    if (this.purpose !== "preview" && !this.muted && !this.audioWriting) {
-      this.audioWriting = true;
-      const captureFrame = this.audioPipeline.shiftCaptureOrSilence();
-      // Catch up buffered pre-capture frames at up to 3x realtime (60 ms per 20 ms tick)
-      // while honoring NativeRealtimeTransport's bounded write cadence.
+    if (this.purpose !== "preview" && !this.muted && !this.audioWriting && !this.fastPathHoldActive) {
+      // Catch up rewind packets (<= 4 frames/tick) and regular capture frames (<= 3 frames/tick)
+      // while strictly keeping NativeRealtimeTransport pendingWrites < 6 (cap is 8).
       const pendingWrites = this.transport?.pendingWriteCount ?? 0;
-      const maxExtra = Math.max(0, Math.min(2, 6 - pendingWrites));
-      const extra = Math.min(maxExtra, this.audioPipeline.captureQueueLength);
-      const sendBatch = async () => {
-        await this.sendAudio(captureFrame);
-        for (let i = 0; i < extra && !this.disposed && !this.muted; i++) {
-          const frame = this.audioPipeline.shiftCapture();
-          if (!frame) break;
-          await this.sendAudio(frame);
+      if (pendingWrites < 6) {
+        this.audioWriting = true;
+        const rewindQueue = this.fastPathRewindQueue;
+        const hasRewind = Boolean(rewindQueue && rewindQueue.length > 0);
+        const maxRewindBatch = Math.max(0, Math.min(4, 6 - pendingWrites));
+        const maxCaptureBatch = Math.max(0, Math.min(3, 6 - pendingWrites));
+        const batch: Uint8Array[] = [];
+        if (hasRewind && rewindQueue) {
+          while (batch.length < maxRewindBatch && rewindQueue.length > 0) {
+            batch.push(rewindQueue.shift()!);
+          }
+          while (batch.length < maxRewindBatch && this.audioPipeline.captureQueueLength > 0) {
+            const frame = this.audioPipeline.shiftCapture();
+            if (!frame) break;
+            batch.push(frame);
+          }
+        } else {
+          while (batch.length < maxCaptureBatch && this.audioPipeline.captureQueueLength > 0) {
+            const frame = this.audioPipeline.shiftCapture();
+            if (!frame) break;
+            batch.push(frame);
+          }
         }
-      };
-      void sendBatch()
-        .catch((error) => {
-          this.failWithCause("audio.append", error);
-        })
-        .finally(() => {
-          if (!this.disposed) this.audioWriting = false;
-        });
+        if (batch.length === 0) {
+          batch.push(this.audioPipeline.shiftCaptureOrSilence());
+        }
+        const sendBatch = async () => {
+          for (const frame of batch) {
+            if (this.disposed || this.muted) break;
+            await this.sendAudio(frame);
+          }
+        };
+        void sendBatch()
+          .catch((error) => {
+            this.failWithCause("audio.append", error);
+          })
+          .finally(() => {
+            if (!this.disposed) this.audioWriting = false;
+          });
+      }
     }
 
     let forcedDrain = false;

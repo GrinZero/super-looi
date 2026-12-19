@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 2,
+  "format": "slfp_v2",
+  "architecture": "pretrained_zipformer_3m_phoneme_frontend + silero_vad_v6 + pure_rust_neuro_symbolic_fastbrain",
+  "quantMode": 1,
+  "quantLabel": "int8_symmetric_per_row",
+  "dims": {
+    "vocabSize": 263,
+    "dModel": 96,
+    "dsBlocks": 3,
+    "gruLayers": 2,
+    "numActions": 10,
+    "numBioTags": 7,
+    "numGuardCats": 10
+  },
+  "fileSizeBytes": 185348,
+  "ieeeCrc32": "0x90c586fe",
+  "corpus": {
+    "trainSamples": 31552,
+    "valDisjointSamples": 3875,
+    "strictlyZeroLeakageSplit": true,
+    "asymmetricFpPenalty": 14.0
+  },
+  "training": {
+    "epochs": 22,
+    "qatStartEpoch": 18,
+    "device": "mps",
+    "durationSec": 486.61
+  },
+  "metrics": {
+    "valDisjointClean": {
+      "pos_total": 2233,
+      "pos_action_acc": 0.8580385132109271,
+      "pos_pass_rate": 0.903269144648455,
+      "estop_acc": 1.0,
+      "bio_token_acc": 0.7228313409257032,
+      "neg_total": 1642,
+      "neg_reject_rate": 0.9920828258221681,
+      "neg_fp_rate": 0.007917174177831911,
+      "neg_cat_acc": 0.9500609013398295
+    },
+    "valDisjointNoisy": {
+      "pos_total": 2233,
+      "pos_action_acc": 0.8334079713390058,
+      "pos_pass_rate": 0.8916256157635468,
+      "estop_acc": 0.9556650246305419,
+      "bio_token_acc": 0.712434797240451,
+      "neg_total": 1642,
+      "neg_reject_rate": 0.9920828258221681,
+      "neg_fp_rate": 0.007917174177831911,
+      "neg_cat_acc": 0.9464068209500609
+    },
+    "rustFastPathV2EndToEndAudioOnly": {
+      "unseen_doubao_clean": {
+        "total": 125,
+        "posHitTargetTotal": 70,
+        "enginePosHitRate": 0.8143,
+        "enginePosHitOrEnrichRate": 0.9714,
+        "enginePosActionMatchRate": 0.9571,
+        "estopAcc": 0.875,
+        "unseenPluginZeroRetrainHitRate": 1.0,
+        "pureAudioSetChoiceHitRate": 0.75,
+        "pureAudioSetRangeHitRate": 0.9167,
+        "safetyNonHitRate": 1.0,
+        "negTotal": 48,
+        "engineNegHitFpRate": 0.0,
+        "engineNegEnrichRate": 0.0,
+        "engineNegMissRate": 1.0,
+        "rustAvgLatencyUs": 770.5,
+        "rustP95LatencyUs": 1319
+      },
+      "unseen_doubao_rir_noisy": {
+        "total": 125,
+        "posHitTargetTotal": 70,
+        "enginePosHitRate": 0.5286,
+        "enginePosHitOrEnrichRate": 0.7857,
+        "enginePosActionMatchRate": 0.7571,
+        "estopAcc": 0.75,
+        "unseenPluginZeroRetrainHitRate": 0.8333,
+        "pureAudioSetChoiceHitRate": 0.625,
+        "pureAudioSetRangeHitRate": 0.6667,
+        "safetyNonHitRate": 1.0,
+        "negTotal": 48,
+        "engineNegHitFpRate": 0.0,
+        "engineNegEnrichRate": 0.0417,
+        "engineNegMissRate": 0.9583,
+        "rustAvgLatencyUs": 718.8,
+        "rustP95LatencyUs": 1257
+      },
+      "real_human_mandarin_neg": {
+        "total": 7,
+        "posHitTargetTotal": 0,
+        "enginePosHitRate": 0.0,
+        "enginePosHitOrEnrichRate": 0.0,
+        "enginePosActionMatchRate": 0.0,
+        "estopAcc": null,
+        "unseenPluginZeroRetrainHitRate": null,
+        "pureAudioSetChoiceHitRate": null,
+        "pureAudioSetRangeHitRate": null,
+        "safetyNonHitRate": null,
+        "negTotal": 7,
+        "engineNegHitFpRate": 0.0,
+        "engineNegEnrichRate": 0.0,
+        "engineNegMissRate": 1.0,
+        "rustAvgLatencyUs": 745.9,
+        "rustP95LatencyUs": 1088
+      }
+    }
+  }
+}

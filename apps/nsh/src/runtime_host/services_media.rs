@@ -457,6 +457,30 @@ impl MediaServices {
                 audio.set_muted(args["muted"].as_bool().unwrap_or(false));
                 Ok(Value::Null)
             }
+            "setFastpathModel" => {
+                let bytes = decode_b64_arg(args, "bytesBase64")?;
+                audio.set_fastpath_model(bytes)?;
+                Ok(Value::Null)
+            }
+            "pushFastpathIndex" => {
+                audio.push_fastpath_index(str_arg(args, "indexJson")?)?;
+                Ok(Value::Null)
+            }
+            "setFastpathHold" => {
+                audio.set_fastpath_hold(args["enabled"].as_bool().unwrap_or(false));
+                Ok(Value::Null)
+            }
+            "drainFastpathEvents" => {
+                serde_json::to_value(audio.drain_fastpath_events()).map_err(|e| e.to_string())
+            }
+            "takeWakeRewindPackets" => {
+                let from_sample = args["fromSample16k"]
+                    .as_u64()
+                    .or_else(|| args["fromSample16k"].as_f64().map(|v| v.max(0.0) as u64))
+                    .unwrap_or(0);
+                serde_json::to_value(audio.take_wake_rewind_packets(from_sample))
+                    .map_err(|e| e.to_string())
+            }
             "drainCapture" => {
                 serde_json::to_value(audio.drain_capture()).map_err(|e| e.to_string())
             }

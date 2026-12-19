@@ -1,4 +1,4 @@
-import type { HomeAppliance, HomeDashboardModel } from "@super-looi/home-devices";
+import { isSafeForRoomBatchPower, type HomeAppliance, type HomeDashboardModel } from "@super-looi/home-devices";
 
 type PowerCommand = { entity_id: string; domain: string; service: string };
 type PowerUpdate = { isOn: boolean };
@@ -77,7 +77,7 @@ function projectDashboard(dashboard: HomeDashboardModel, updates: Map<string, Po
     const activeCount = appliances.filter((appliance) => appliance.isActive).length;
     const roomPowerEntities = { turnOnIds: [] as string[], turnOffIds: [] as string[] };
     for (const appliance of appliances) {
-      if (appliance.archetype !== "lighting_power") continue;
+      if (appliance.archetype !== "lighting_power" || !isSafeForRoomBatchPower(appliance)) continue;
       const switches = appliance.capabilities.multiGang?.channels ?? [appliance.capabilities.power];
       for (const power of switches) {
         if (power?.controllable) roomPowerEntities[power.isOn ? "turnOffIds" : "turnOnIds"].push(power.entityId);

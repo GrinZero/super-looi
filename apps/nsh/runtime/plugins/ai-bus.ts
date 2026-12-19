@@ -2,6 +2,9 @@ import type {
   AiTurnDraft,
   Dispose,
   EffectScope,
+  FastPathDomainPack,
+  FastPathDomainPackHandle,
+  FastPathEntitySpec,
   PluginAiCapability,
   PluginBackgroundTaskOptions,
   PluginBackgroundTaskResult,
@@ -90,6 +93,7 @@ export interface DualLoopAiBusBridge {
   }) => Promise<PluginBackgroundTaskResult>;
   onVoiceContextUpdated?: (summaryPrompt: string) => void;
   onVoiceToolsUpdated?: () => void;
+  onFastPathPacksChanged?: () => void;
 }
 
 interface RegisteredSlice {
@@ -133,6 +137,16 @@ interface RegisteredContribution {
   readonly skillPaths?: readonly string[];
 }
 
+export interface RegisteredFastPathDomainPack {
+  readonly pluginId: string;
+  readonly pack: FastPathDomainPack;
+  readonly revision: number;
+}
+
+interface MutableRegisteredFastPathDomainPack extends RegisteredFastPathDomainPack {
+  revision: number;
+}
+
 function assertPermission(manifest: PluginManifest, required: PluginPermission, stage: string): void {
   if (!manifest.permissions.includes(required)) {
     throw new PluginKernelError({
@@ -144,6 +158,25 @@ function assertPermission(manifest: PluginManifest, required: PluginPermission, 
   }
 }
 
+function hasAnyPermission(manifest: PluginManifest, required: readonly PluginPermission[]): boolean {
+  return required.some((perm) => manifest.permissions.includes(perm));
+}
+
+function assertAnyPermission(
+  manifest: PluginManifest,
+  required: readonly PluginPermission[],
+  stage: string,
+): void {
+  if (!hasAnyPermission(manifest, required)) {
+    throw new PluginKernelError({
+      stage,
+      code: "ERR_PLUGIN_PERMISSION_DENIED",
+      pluginId: manifest.id,
+      reason: `Plugin "${manifest.id}" must declare at least one required permission of [${required.join(", ")}]`,
+    });
+  }
+}
+
 export class DualLoopAiBus {
   private readonly slices = new Set<RegisteredSlice>();
   private readonly personas = new Set<RegisteredPersona>();
@@ -151,6 +184,7 @@ export class DualLoopAiBus {
   private readonly userGuards = new Set<RegisteredUserGuard>();
   private readonly toolGuards = new Set<RegisteredToolGuard>();
   private readonly contributions = new Set<RegisteredContribution>();
+  private readonly fastPathPacks = new Set<MutableRegisteredFastPathDomainPack>();
   private bridge: DualLoopAiBusBridge;
 
   constructor(
@@ -175,6 +209,18 @@ export class DualLoopAiBus {
 
   private notifyAmbientChanged(): void {
     this.bridge.onVoiceContextUpdated?.(this.renderAmbientInstructions());
+  }
+
+  private notifyFastPathPacksChanged(): void {
+    this.bridge.onFastPathPacksChanged?.();
+  }
+
+  fastPathDomainPacks(): readonly RegisteredFastPathDomainPack[] {
+    return [...this.fastPathPacks].map((entry) => ({
+      pluginId: entry.pluginId,
+      pack: entry.pack,
+      revision: entry.revision,
+    }));
   }
 
   /** Called by PluginHost when foreground stage ownership changes so active voice sessions sync persona overlays. */
@@ -619,6 +665,65 @@ export class DualLoopAiBus {
           detach();
           remove();
         };
+      },
+
+      useFastPathDomainPack: (pack, scope = defaultScope): FastPathDomainPackHandle => {
+        const stage = "plugin.ai.useFastPathDomainPack";
+        assertAnyPermission(manifest, ["ai.tools", "ai.context"], stage);
+        if (!pack || !pack.packId?.trim() || !pack.domain?.trim()) {
+          throw new PluginKernelError({
+            stage,
+            code: "ERR_INVALID_FASTPATH_PACK",
+            pluginId: manifest.id,
+            reason: `Plugin "${manifest.id}" provided an invalid FastPathDomainPack (missing packId or domain)`,
+          });
+        }
+
+        let overrideEntities: readonly FastPathEntitySpec[] | undefined;
+        let removed = false;
+        const effectivePack: FastPathDomainPack = {
+          packId: pack.packId,
+          version: pack.version,
+          domain: pack.domain,
+          entities: () => (overrideEntities ? [...overrideEntities] : pack.entities()),
+          ...(pack.intents ? { intents: pack.intents } : {}),
+          ...(pack.executeFastPath ? { executeFastPath: (match) => pack.executeFastPath!(match) } : {}),
+        };
+        const record: MutableRegisteredFastPathDomainPack = {
+          pluginId: manifest.id,
+          pack: effectivePack,
+          revision: 1,
+        };
+        const remove = () => {
+          if (removed) return;
+          removed = true;
+          const deleted = this.fastPathPacks.delete(record);
+          if (deleted) {
+            this.notifyFastPathPacksChanged();
+          }
+        };
+        const detach = scope.onDispose(remove);
+        this.fastPathPacks.add(record);
+        this.notifyFastPathPacksChanged();
+
+        const dispose = () => {
+          detach();
+          remove();
+        };
+        return Object.assign(dispose, {
+          invalidateEntities: () => {
+            if (!scope.active || removed) return;
+            overrideEntities = undefined;
+            record.revision += 1;
+            this.notifyFastPathPacksChanged();
+          },
+          updateEntities: (entities: readonly FastPathEntitySpec[]) => {
+            if (!scope.active || removed) return;
+            overrideEntities = [...entities];
+            record.revision += 1;
+            this.notifyFastPathPacksChanged();
+          },
+        });
       },
 
       speak: async (options) => {

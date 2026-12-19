@@ -24,6 +24,7 @@ import {
   transportErrorDetails,
   upgradeMiotEntityId,
   type CredentialStore,
+  type ExecuteCommandOptions,
   type HaTransportAdapter,
   type HomeEntityMetadata,
   type HomeRegistryOptions,
@@ -35,15 +36,28 @@ import {
 } from "@super-looi/home-assistant";
 import {
   buildHomeDashboardModel,
+  classifyControlRisk,
+  compileHomeSemanticIndex,
   createEmptyLayoutPreferences,
   createRichSimulationCatalog,
+  extractInferredRoom,
+  getRoomSynonyms,
+  isSafeForRoomBatchPower,
   normalizeRoomName,
+  primitiveToHomeCommand,
+  resolveHomeSemanticQuery,
   updateApplianceOrder,
   updateApplianceSpan,
+  type ApplianceControlPrimitive,
+  type HomeAppliance,
   type HomeDashboardModel,
   type HomeLayoutPreferences,
+  type HomeSemanticIndex,
   type HomeSourceId,
+  type ModeOption,
   type RawHomeEntityRecord,
+  type RiskTier,
+  type SemanticTier,
   type TileSpan,
 } from "@super-looi/home-devices";
 import type { NativeCamera } from "./camera.js";
@@ -105,6 +119,74 @@ export interface HomeAction {
   requestId: string;
   connectionId: string;
   signal?: AbortSignal;
+  canDispatch?: () => boolean;
+  confirmGuarded?: boolean;
+}
+export interface HomeApplianceControlSummary {
+  readonly id: string;
+  readonly entityId: string;
+  readonly domain: string;
+  readonly kind: ApplianceControlPrimitive["kind"];
+  readonly label: string;
+  readonly tier: SemanticTier;
+  readonly riskTier: RiskTier;
+  readonly controllable: boolean;
+  readonly value?: boolean | number | string;
+  readonly unit?: string;
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  readonly options?: readonly ModeOption[];
+}
+export interface HomeApplianceSummary {
+  readonly applianceId: string;
+  readonly name: string;
+  readonly room: string;
+  readonly inferredRoom?: string;
+  readonly roomAliases: readonly string[];
+  readonly source: HomeSourceId;
+  readonly online: boolean;
+  readonly riskTier: RiskTier;
+  readonly semanticCategory: string;
+  readonly controls: readonly HomeApplianceControlSummary[];
+}
+export interface HomeAppliancesPage {
+  readonly appliances: readonly HomeApplianceSummary[];
+  readonly total: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly next_offset: number | null;
+  readonly connectionId: string | null;
+  readonly simulation: boolean;
+  readonly instruction: string;
+}
+export interface HomeControlPrimitiveResult extends HomeControlResult {
+  readonly actualTargetValue: boolean | number | string | null;
+  readonly applianceId: string;
+  readonly controlId: string;
+}
+export interface RoomBatchControlOptions {
+  readonly category?: "light" | "switch" | "all";
+  readonly value?: boolean;
+}
+export interface RoomBatchDeviceReceipt {
+  readonly applianceId: string;
+  readonly applianceName: string;
+  readonly entityId: string;
+  readonly status: "applied" | "noop" | "failed" | "skipped_high_risk";
+  readonly receipt?: ActionReceipt;
+  readonly reason?: string;
+  readonly stage?: string;
+  readonly code?: string;
+  readonly riskReasons?: readonly string[];
+}
+export interface RoomBatchControlResult {
+  readonly room: string;
+  readonly value: boolean;
+  readonly totalMatched: number;
+  readonly executedCount: number;
+  readonly skippedCount: number;
+  readonly results: readonly RoomBatchDeviceReceipt[];
 }
 export interface HomeTargetName {
   name: string;
@@ -117,6 +199,45 @@ interface HomeTargetChoices {
   total: number;
   simulation: boolean;
   connectionId: string;
+}
+
+function coercePrimitiveTargetValue(
+  kind: ApplianceControlPrimitive["kind"],
+  raw: unknown,
+): unknown {
+  if (kind === "action") {
+    return undefined;
+  }
+  if (kind === "toggle") {
+    if (typeof raw === "boolean") return raw;
+    if (typeof raw === "string") {
+      const normalized = raw.trim().toLowerCase();
+      if (normalized === "on" || normalized === "true" || normalized === "1" || normalized === "开" || normalized === "打开") {
+        return true;
+      }
+      if (normalized === "off" || normalized === "false" || normalized === "0" || normalized === "关" || normalized === "关闭") {
+        return false;
+      }
+    }
+    return raw;
+  }
+  if (kind === "range") {
+    if (typeof raw === "number") return raw;
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (trimmed !== "") {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed)) return parsed;
+      }
+    }
+    return raw;
+  }
+  if (kind === "choice") {
+    if (typeof raw === "string") return raw;
+    if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+    return raw;
+  }
+  return raw;
 }
 
 const normalizeHomeName = (name = "") =>
@@ -175,6 +296,11 @@ interface CachedHomeDashboard {
   cameraDeviceIds: string[];
 }
 const dashboardCacheKey = "dashboard-v1";
+const MAX_DEDUP_ACTIONS = 2048;
+const APPLIANCE_PAGE_LIMIT = 30;
+const WARMUP_STALE_AGE_MS = 30_000;
+const SIMULATION_POLL_INTERVALS_MS = [0, 200] as const;
+const NETWORK_POLL_INTERVALS_MS = [100, 180, 300, 450] as const;
 const modes: HomeMode[] = [
   "disabled",
   "simulation",
@@ -248,7 +374,14 @@ export class HomeRuntime {
   private controllers = new Set<AbortController>();
   private sockets = new Set<HomeRegistrySocket>();
   private actions = new Set<string>();
-  private commandQueue: Promise<unknown> = Promise.resolve();
+  private deviceQueues = new Map<string, Promise<unknown>>();
+  private semanticIndex: HomeSemanticIndex = compileHomeSemanticIndex([]);
+  private warmingUp: Promise<void> | null = null;
+  private dashboarding?: {
+    generation: number;
+    lang: "zh-CN" | "en-US";
+    promise: Promise<HomeDashboardModel>;
+  };
   private cameraGeneration = 0;
   private cameraSession?: string;
   private camera?: NativeCamera;
@@ -308,6 +441,12 @@ export class HomeRuntime {
             };
           }),
         };
+        const cachedModel = this.buildDashboard(
+          this.dashboardSnapshot.records,
+          this.dashboardSnapshot.cameraDeviceIds,
+          "zh-CN",
+        );
+        this.semanticIndex = compileHomeSemanticIndex(cachedModel.allAppliances);
       }
     } catch { /* A missing cache does not prevent a fresh connection. */ }
   }
@@ -420,6 +559,7 @@ export class HomeRuntime {
     this.saved = next;
     if (previousScope !== this.cacheScope()) {
       this.dashboardSnapshot = undefined;
+      this.semanticIndex = compileHomeSemanticIndex([]);
       try { this.options.cache?.remove(dashboardCacheKey); } catch { /* Cache writes are optional. */ }
     }
   }
@@ -450,8 +590,10 @@ export class HomeRuntime {
       external_ha: { enabled: false, configured: false, healthy: false, entityCount: 0, error: null },
       simulation: { enabled: false, configured: true, healthy: false, entityCount: 0, error: null },
     };
-    // An old queue is allowed to settle as unknown, never to hold new commands.
-    this.commandQueue = Promise.resolve();
+    // Old device queues are allowed to settle as unknown, never to hold new commands.
+    this.deviceQueues.clear();
+    this.warmingUp = null;
+    this.dashboarding = undefined;
   }
 
   async configure(input: HomeSettings): Promise<HomeConfiguration> {
@@ -821,6 +963,9 @@ export class HomeRuntime {
       ...(transport.listStates
         ? { listStates: () => run(() => transport.listStates!()) }
         : {}),
+      ...(transport.fetchStates
+        ? { fetchStates: (entityIds) => run(() => transport.fetchStates!(entityIds)) }
+        : {}),
       ...(transport.normalizeServiceData
         ? {
             normalizeServiceData: (
@@ -1003,35 +1148,34 @@ export class HomeRuntime {
             : {}),
         };
         this.entityCount = definitions.length;
+        this.rebuildSemanticIndexFromOwner(this.owner);
         return this.connection();
       }
 
       // Multi-source concurrent aggregation path
-      const subTransports = new Map<HomeSourceId, HaTransportAdapter>();
-      const entityOwnerMap = new Map<string, HomeSourceId>();
-      const allDefinitions: HomeEntityDefinition[] = [];
-      const allDashboardEntities: Array<HomeEntityDefinition & { source: HomeSourceId; device_model?: string; original_name?: string }> = [];
+      type ConnectedSourceResult = {
+        source: HomeSourceId;
+        transport: HaTransportAdapter;
+        definitions: HomeEntityDefinition[];
+      };
 
-      const connectSource = async (src: HomeSourceId) => {
+      const connectSource = async (src: HomeSourceId): Promise<ConnectedSourceResult | null> => {
         try {
           if (src === "simulation") {
             const now = new Date().toISOString();
             const rich = createRichSimulationCatalog(now);
             const simTransport = new InMemoryHaTransportAdapter(rich.states);
-            subTransports.set("simulation", simTransport);
-            for (const ent of rich.entities) {
-              if (!entityOwnerMap.has(ent.entity_id)) {
-                entityOwnerMap.set(ent.entity_id, "simulation");
-                allDefinitions.push(ent);
-              }
-              allDashboardEntities.push({ ...ent, source: "simulation" });
-            }
             this.sourceStatuses.simulation = {
               enabled: true,
               configured: true,
               healthy: true,
               entityCount: rich.entities.length,
               error: null,
+            };
+            return {
+              source: "simulation",
+              transport: simTransport,
+              definitions: rich.entities,
             };
           } else if (src === "external_ha") {
             const token = this.saved.credentials[credentialKey(haUrl)];
@@ -1056,12 +1200,6 @@ export class HomeRuntime {
             }
             this.assertCurrent(generation);
             const defs = states.map((state) => defineHaEntity(state, metadata.get(state.entity_id)));
-            subTransports.set("external_ha", rest);
-            for (const d of defs) {
-              entityOwnerMap.set(d.entity_id, "external_ha");
-              allDefinitions.push(d);
-              allDashboardEntities.push({ ...d, source: "external_ha" });
-            }
             this.sourceStatuses.external_ha = {
               enabled: true,
               configured: true,
@@ -1069,7 +1207,12 @@ export class HomeRuntime {
               entityCount: defs.length,
               error: null,
             };
-          } else if (src === "direct_miot") {
+            return {
+              source: "external_ha",
+              transport: rest,
+              definitions: defs,
+            };
+          } else {
             const auth = this.auth(true);
             await auth.tokens.getAccessToken();
             this.assertCurrent(generation);
@@ -1083,18 +1226,17 @@ export class HomeRuntime {
               allowedEntities: ["*"],
             });
             const defs = await direct.discover();
-            subTransports.set("direct_miot", direct);
-            for (const d of defs) {
-              entityOwnerMap.set(d.entity_id, "direct_miot");
-              allDefinitions.push(d);
-              allDashboardEntities.push({ ...d, source: "direct_miot" });
-            }
             this.sourceStatuses.direct_miot = {
               enabled: true,
               configured: true,
               healthy: true,
               entityCount: defs.length,
               error: null,
+            };
+            return {
+              source: "direct_miot",
+              transport: direct,
+              definitions: defs,
             };
           }
         } catch (err) {
@@ -1109,21 +1251,89 @@ export class HomeRuntime {
             error: normErr,
             diagnostics,
           };
-          if (!this.lastError) { this.lastError = normErr; this.connectionError = diagnostics; }
+          return null;
         }
       };
 
-      for (const src of activeSources) {
-        await connectSource(src);
-      }
+      const connectedSources = await Promise.all(activeSources.map(connectSource));
       this.assertCurrent(generation);
 
+      const subTransports = new Map<HomeSourceId, HaTransportAdapter>();
+      const entityOwnerMap = new Map<string, HomeSourceId>();
+      const allDefinitions: HomeEntityDefinition[] = [];
+      const allDashboardEntities: Array<HomeEntityDefinition & { source: HomeSourceId; device_model?: string; original_name?: string }> = [];
+
+      for (const connected of connectedSources) {
+        if (!connected) continue;
+        subTransports.set(connected.source, connected.transport);
+        for (const d of connected.definitions) {
+          if (!entityOwnerMap.has(d.entity_id)) {
+            entityOwnerMap.set(d.entity_id, connected.source);
+            allDefinitions.push(d);
+          }
+          allDashboardEntities.push({ ...d, source: connected.source });
+        }
+      }
+
       if (subTransports.size === 0) {
+        for (const src of activeSources) {
+          const status = this.sourceStatuses[src];
+          if (status.error) {
+            this.lastError = status.error;
+            this.connectionError = status.diagnostics;
+            break;
+          }
+        }
         if (!this.lastError) this.lastError = "home_connection_failed";
         this.owner = undefined;
         this.entityCount = 0;
         return this.connection();
       }
+
+      const fetchSourceStates = async (
+        source: HomeSourceId,
+        t: HaTransportAdapter,
+        targetIds: readonly string[],
+      ): Promise<HomeStateSnapshot[]> => {
+        if (!targetIds.length) return [];
+        try {
+          let states: HomeStateSnapshot[];
+          if (t.fetchStates) {
+            states = await t.fetchStates(targetIds);
+          } else if (t.listStates) {
+            const targetSet = new Set(targetIds);
+            states = (await t.listStates()).filter((s) => targetSet.has(s.entity_id));
+          } else {
+            const fetched = await Promise.all(targetIds.map((id) => t.fetchState(id)));
+            states = fetched.filter((s): s is HomeStateSnapshot => s !== null);
+          }
+          this.assertCurrent(generation);
+          this.sourceStatuses[source] = {
+            ...this.sourceStatuses[source],
+            healthy: t.isHealthy(),
+            error: null,
+            diagnostics: undefined,
+          };
+          return states;
+        } catch (error) {
+          this.assertCurrent(generation);
+          const diagnostics = transportErrorDetails(error, "home_state_read_failed");
+          this.sourceStatuses[source] = {
+            ...this.sourceStatuses[source],
+            healthy: false,
+            error: String(diagnostics.code),
+            diagnostics,
+          };
+          const now = new Date().toISOString();
+          return targetIds.map((entity_id) => ({
+            entity_id,
+            state: "unavailable",
+            attributes: { read_error: diagnostics },
+            last_changed: now,
+            last_updated: now,
+          }));
+        }
+      };
 
       const compositeTransport: HaTransportAdapter = {
         fetchState: async (entityId, requiredAttributes) => {
@@ -1138,27 +1348,89 @@ export class HomeRuntime {
           if (!t) return { success: false, error: "No transport for entity" };
           return t.callService(domain, service, serviceData);
         },
+        fetchStates: async (entityIds) => {
+          if (!entityIds.length) return [];
+          const partitioned = new Map<HomeSourceId, string[]>();
+          const unknownIds: string[] = [];
+          const seen = new Set<string>();
+          for (const entityId of entityIds) {
+            if (seen.has(entityId)) continue;
+            seen.add(entityId);
+            const ownerSrc = entityOwnerMap.get(entityId);
+            if (ownerSrc && subTransports.has(ownerSrc)) {
+              const bucket = partitioned.get(ownerSrc) ?? [];
+              bucket.push(entityId);
+              partitioned.set(ownerSrc, bucket);
+            } else {
+              unknownIds.push(entityId);
+            }
+          }
+          const tasks: Array<Promise<HomeStateSnapshot[]>> = [];
+          for (const [source, ids] of partitioned) {
+            const t = subTransports.get(source);
+            if (t) tasks.push(fetchSourceStates(source, t, ids));
+          }
+          if (unknownIds.length > 0) {
+            for (const [source, t] of subTransports) {
+              tasks.push(
+                (async () => {
+                  try {
+                    if (t.fetchStates) return await t.fetchStates(unknownIds);
+                    if (t.listStates) {
+                      const unknownSet = new Set(unknownIds);
+                      return (await t.listStates()).filter((s) => unknownSet.has(s.entity_id));
+                    }
+                    const fetched = await Promise.all(unknownIds.map((id) => t.fetchState(id)));
+                    return fetched.filter((s): s is HomeStateSnapshot => s !== null);
+                  } catch {
+                    return [];
+                  }
+                })(),
+              );
+            }
+          }
+          const batches = await Promise.all(tasks);
+          this.assertCurrent(generation);
+          return batches.flat();
+        },
         listStates: async () => {
-          const out: HomeStateSnapshot[] = [];
-          for (const [source, t] of subTransports) {
-            if (t.listStates) {
+          const entries = Array.from(subTransports.entries());
+          const batches = await Promise.all(
+            entries.map(async ([source, t]) => {
+              if (!t.listStates) return [];
               try {
                 const states = await t.listStates();
                 this.assertCurrent(generation);
-                out.push(...states);
-                this.sourceStatuses[source] = { ...this.sourceStatuses[source], healthy: t.isHealthy(), error: null, diagnostics: undefined };
+                this.sourceStatuses[source] = {
+                  ...this.sourceStatuses[source],
+                  healthy: t.isHealthy(),
+                  error: null,
+                  diagnostics: undefined,
+                };
+                return states;
               } catch (error) {
                 this.assertCurrent(generation);
                 const diagnostics = transportErrorDetails(error, "home_state_read_failed");
-                this.sourceStatuses[source] = { ...this.sourceStatuses[source], healthy: false, error: String(diagnostics.code), diagnostics };
+                this.sourceStatuses[source] = {
+                  ...this.sourceStatuses[source],
+                  healthy: false,
+                  error: String(diagnostics.code),
+                  diagnostics,
+                };
                 const now = new Date().toISOString();
-                for (const entity of allDefinitions.filter(entity => entityOwnerMap.get(entity.entity_id) === source)) {
-                  out.push({ entity_id: entity.entity_id, state: "unavailable", attributes: { read_error: diagnostics }, last_changed: now, last_updated: now });
-                }
+                return allDefinitions
+                  .filter((entity) => entityOwnerMap.get(entity.entity_id) === source)
+                  .map((entity) => ({
+                    entity_id: entity.entity_id,
+                    state: "unavailable",
+                    attributes: { read_error: diagnostics },
+                    last_changed: now,
+                    last_updated: now,
+                  }));
               }
-            }
-          }
-          return out;
+            }),
+          );
+          return batches.flat();
         },
         normalizeServiceData: (entityId, data) => {
           const ownerSrc = entityOwnerMap.get(entityId);
@@ -1196,6 +1468,7 @@ export class HomeRuntime {
       };
       this.entityCount = allDashboardEntities.length;
       if (subTransports.size > 0) { this.lastError = null; this.connectionError = undefined; }
+      this.rebuildSemanticIndexFromOwner(this.owner);
       return this.connection();
     } catch (error) {
       this.assertCurrent(generation);
@@ -1207,6 +1480,67 @@ export class HomeRuntime {
     }
   }
 
+  private rebuildSemanticIndexFromOwner(owner: ConnectionOwner): void {
+    const rawRecords: RawHomeEntityRecord[] = owner.dashboardEntities.map((ent) => ({
+      ...ent,
+      snapshot: owner.lastKnownSnapshots.get(ent.entity_id) ?? null,
+    }));
+    const seen = new Set(rawRecords.map((r) => r.entity_id));
+    if (this.dashboardSnapshot) {
+      for (const record of this.dashboardSnapshot.records) {
+        const status = record.source && this.sourceStatuses[record.source];
+        if (status && status.enabled && !status.healthy && !seen.has(record.entity_id)) {
+          rawRecords.push(record);
+        }
+      }
+    }
+    const cameraDeviceIds = owner.directMiot?.listCameraCapabilities().map((c) => c.did)
+      ?? this.dashboardSnapshot?.cameraDeviceIds
+      ?? [];
+    const model = this.buildDashboard(rawRecords, cameraDeviceIds, "zh-CN");
+    this.semanticIndex = compileHomeSemanticIndex(model.allAppliances);
+  }
+
+  getSemanticIndex(): HomeSemanticIndex {
+    this.assertOpen();
+    return this.semanticIndex;
+  }
+
+  warmUp(): Promise<void> {
+    if (this.closed || this.saved.config.mode === "disabled") {
+      return Promise.resolve();
+    }
+    if (this.warmingUp) return this.warmingUp;
+    const promise = (async () => {
+      try {
+        if (!this.owner) {
+          await (this.connecting ?? this.connect());
+        }
+        if (this.closed || !this.owner) return;
+        const lastVerified = this.owner.transport.getLastVerifiedAt();
+        const lastVerifiedMs = lastVerified ? Date.parse(lastVerified) : NaN;
+        const isStale = !Number.isFinite(lastVerifiedMs) || Date.now() - lastVerifiedMs >= WARMUP_STALE_AGE_MS;
+        if (!this.owner.transport.isHealthy() || isStale || !this.dashboardSnapshot) {
+          await this.dashboard("zh-CN");
+        } else {
+          this.rebuildSemanticIndexFromOwner(this.owner);
+        }
+      } catch (error) {
+        if (!this.closed && !(error instanceof Error && error.message === "home_connection_changed")) {
+          const diagnostics = transportErrorDetails(error, "home_warmup_failed");
+          this.connectionError = diagnostics;
+          this.lastError = String(diagnostics.code);
+        }
+      }
+    })().finally(() => {
+      if (this.warmingUp === promise) {
+        this.warmingUp = null;
+      }
+    });
+    this.warmingUp = promise;
+    return promise;
+  }
+
   async dashboard(
     lang: "zh-CN" | "en-US" = "zh-CN",
   ): Promise<HomeDashboardModel> {
@@ -1216,52 +1550,73 @@ export class HomeRuntime {
     }
     const owner = this.owner;
     if (!owner) {
-      return this.cachedDashboard(lang) ?? buildHomeDashboardModel([], this.saved.config.layout, lang);
+      const cached = this.cachedDashboard(lang) ?? buildHomeDashboardModel([], this.saved.config.layout, lang);
+      this.semanticIndex = compileHomeSemanticIndex(cached.allAppliances);
+      return cached;
     }
-    const states = await owner.uiGateway.getStates();
-    this.assertCurrent(owner.generation);
-    const sourceErrors = new Map<HomeSourceId, JsonObject>();
-    const entitySources = new Map(owner.dashboardEntities.map(entity => [entity.entity_id, entity.source]));
-    for (const s of states) {
-      const source = entitySources.get(s.entity_id);
-      if (s.read_error && source) sourceErrors.set(source, s.read_error);
-      if (s.snapshot && !s.read_error) {
-        owner.lastKnownSnapshots.set(s.entity_id, s.snapshot);
+    if (
+      this.dashboarding &&
+      this.dashboarding.generation === owner.generation &&
+      this.dashboarding.lang === lang
+    ) {
+      return this.dashboarding.promise;
+    }
+    const promise = (async () => {
+      const states = await owner.uiGateway.getStates();
+      this.assertCurrent(owner.generation);
+      const sourceErrors = new Map<HomeSourceId, JsonObject>();
+      const entitySources = new Map(owner.dashboardEntities.map(entity => [entity.entity_id, entity.source]));
+      for (const s of states) {
+        const source = entitySources.get(s.entity_id);
+        if (s.read_error && source) sourceErrors.set(source, s.read_error);
+        if (s.snapshot && !s.read_error) {
+          owner.lastKnownSnapshots.set(s.entity_id, s.snapshot);
+        }
+      }
+      for (const source of new Set(entitySources.values())) {
+        const error = sourceErrors.get(source);
+        if (error) this.sourceStatuses[source] = { ...this.sourceStatuses[source], healthy: false, error: String(error.code), diagnostics: error };
+        else if (this.sourceStatuses[source].diagnostics) this.sourceStatuses[source] = { ...this.sourceStatuses[source], healthy: true, error: null, diagnostics: undefined };
+      }
+      const snapshotMap = new Map(
+        states.map((s) => {
+          const snapshot = s.read_error
+            ? owner.lastKnownSnapshots.get(s.entity_id) ?? s.snapshot
+            : s.snapshot ?? owner.lastKnownSnapshots.get(s.entity_id) ?? null;
+          return [s.entity_id, snapshot && s.read_error
+            ? { ...snapshot, attributes: { ...snapshot.attributes, read_error: s.read_error } }
+            : snapshot] as const;
+        }),
+      );
+      const rawRecords: RawHomeEntityRecord[] = owner.dashboardEntities.map((ent) => ({
+        ...ent,
+        snapshot: snapshotMap.get(ent.entity_id) ?? null,
+      }));
+      // An unavailable source has no fresh directory; keep its previous cards.
+      // These display records never become gateway entities or control bindings.
+      rawRecords.push(...(this.dashboardSnapshot?.records.filter((record) => {
+        const status = record.source && this.sourceStatuses[record.source];
+        return status && status.enabled && !status.healthy && !snapshotMap.has(record.entity_id);
+      }) ?? []));
+      const cameraDeviceIds = this.sourceStatuses.direct_miot.enabled && !this.sourceStatuses.direct_miot.healthy
+        ? this.dashboardSnapshot?.cameraDeviceIds ?? []
+        : owner.directMiot?.listCameraCapabilities().map((camera) => camera.did) ?? [];
+      this.dashboardSnapshot = { scope: this.cacheScope(), records: rawRecords, cameraDeviceIds };
+      try {
+        this.options.cache?.set(dashboardCacheKey, JSON.stringify(this.dashboardSnapshot));
+      } catch { /* Keep the live dashboard when the cache cannot be written. */ }
+      const model = this.buildDashboard(rawRecords, cameraDeviceIds, lang);
+      this.semanticIndex = compileHomeSemanticIndex(model.allAppliances);
+      return model;
+    })();
+    this.dashboarding = { generation: owner.generation, lang, promise };
+    try {
+      return await promise;
+    } finally {
+      if (this.dashboarding?.promise === promise) {
+        this.dashboarding = undefined;
       }
     }
-    for (const source of new Set(entitySources.values())) {
-      const error = sourceErrors.get(source);
-      if (error) this.sourceStatuses[source] = { ...this.sourceStatuses[source], healthy: false, error: String(error.code), diagnostics: error };
-      else if (this.sourceStatuses[source].diagnostics) this.sourceStatuses[source] = { ...this.sourceStatuses[source], healthy: true, error: null, diagnostics: undefined };
-    }
-    const snapshotMap = new Map(
-      states.map((s) => {
-        const snapshot = s.read_error
-          ? owner.lastKnownSnapshots.get(s.entity_id) ?? s.snapshot
-          : s.snapshot ?? owner.lastKnownSnapshots.get(s.entity_id) ?? null;
-        return [s.entity_id, snapshot && s.read_error
-          ? { ...snapshot, attributes: { ...snapshot.attributes, read_error: s.read_error } }
-          : snapshot] as const;
-      }),
-    );
-    const rawRecords: RawHomeEntityRecord[] = owner.dashboardEntities.map((ent) => ({
-      ...ent,
-      snapshot: snapshotMap.get(ent.entity_id) ?? null,
-    }));
-    // An unavailable source has no fresh directory; keep its previous cards.
-    // These display records never become gateway entities or control bindings.
-    rawRecords.push(...(this.dashboardSnapshot?.records.filter((record) => {
-      const status = record.source && this.sourceStatuses[record.source];
-      return status && status.enabled && !status.healthy && !snapshotMap.has(record.entity_id);
-    }) ?? []));
-    const cameraDeviceIds = this.sourceStatuses.direct_miot.enabled && !this.sourceStatuses.direct_miot.healthy
-      ? this.dashboardSnapshot?.cameraDeviceIds ?? []
-      : owner.directMiot?.listCameraCapabilities().map((camera) => camera.did) ?? [];
-    this.dashboardSnapshot = { scope: this.cacheScope(), records: rawRecords, cameraDeviceIds };
-    try {
-      this.options.cache?.set(dashboardCacheKey, JSON.stringify(this.dashboardSnapshot));
-    } catch { /* Keep the live dashboard when the cache cannot be written. */ }
-    return this.buildDashboard(rawRecords, cameraDeviceIds, lang);
   }
 
   private buildDashboard(
@@ -1302,6 +1657,495 @@ export class HomeRuntime {
     return dashboard;
   }
 
+  private toApplianceControlSummary(
+    ctrl: HomeSemanticIndex["entries"][number]["controls"][number],
+  ): HomeApplianceControlSummary {
+    const p = ctrl.primitive;
+    if (p.kind === "toggle") {
+      return {
+        id: ctrl.controlId,
+        entityId: ctrl.entityId,
+        domain: ctrl.domain,
+        kind: ctrl.kind,
+        label: ctrl.label,
+        tier: ctrl.tier,
+        riskTier: ctrl.riskTier,
+        controllable: p.controllable,
+        value: p.isOn,
+      };
+    }
+    if (p.kind === "range") {
+      return {
+        id: ctrl.controlId,
+        entityId: ctrl.entityId,
+        domain: ctrl.domain,
+        kind: ctrl.kind,
+        label: ctrl.label,
+        tier: ctrl.tier,
+        riskTier: ctrl.riskTier,
+        controllable: p.controllable,
+        value: p.value,
+        ...(p.unit ? { unit: p.unit } : {}),
+        min: p.min,
+        max: p.max,
+        step: p.step,
+      };
+    }
+    if (p.kind === "choice") {
+      return {
+        id: ctrl.controlId,
+        entityId: ctrl.entityId,
+        domain: ctrl.domain,
+        kind: ctrl.kind,
+        label: ctrl.label,
+        tier: ctrl.tier,
+        riskTier: ctrl.riskTier,
+        controllable: p.controllable,
+        value: p.currentValue,
+        options: p.options,
+      };
+    }
+    if (p.kind === "action") {
+      return {
+        id: ctrl.controlId,
+        entityId: ctrl.entityId,
+        domain: ctrl.domain,
+        kind: ctrl.kind,
+        label: ctrl.label,
+        tier: ctrl.tier,
+        riskTier: ctrl.riskTier,
+        controllable: true,
+      };
+    }
+    return {
+      id: ctrl.controlId,
+      entityId: ctrl.entityId,
+      domain: ctrl.domain,
+      kind: ctrl.kind,
+      label: ctrl.label,
+      tier: ctrl.tier,
+      riskTier: ctrl.riskTier,
+      controllable: false,
+      value: p.numericValue ?? p.value,
+      ...(p.unit ? { unit: p.unit } : {}),
+    };
+  }
+
+  private getCurrentAppliancesSnapshot(): HomeAppliance[] {
+    const cached = this.cachedDashboard("zh-CN");
+    if (cached && cached.allAppliances.length > 0) {
+      return cached.allAppliances;
+    }
+    if (this.owner) {
+      const rawRecords: RawHomeEntityRecord[] = this.owner.dashboardEntities.map((ent) => ({
+        ...ent,
+        snapshot: this.owner!.lastKnownSnapshots.get(ent.entity_id) ?? null,
+      }));
+      const cameraDeviceIds = this.owner.directMiot?.listCameraCapabilities().map((c) => c.did) ?? [];
+      return this.buildDashboard(rawRecords, cameraDeviceIds, "zh-CN").allAppliances;
+    }
+    return [];
+  }
+
+  async listAppliances(query = "", offset = 0): Promise<HomeAppliancesPage> {
+    this.assertOpen();
+    if (!this.owner && this.saved.config.mode !== "disabled") {
+      await (this.connecting ?? this.connect());
+    }
+    const owner = this.owner;
+    if (!owner) {
+      return {
+        appliances: [],
+        total: 0,
+        offset: 0,
+        limit: APPLIANCE_PAGE_LIMIT,
+        next_offset: null,
+        connectionId: null,
+        simulation: false,
+        instruction: "家居未连接，不能声称读取或控制了真实设备。",
+      };
+    }
+    const dashboard = await this.dashboard("zh-CN");
+    this.assertCurrent(owner.generation);
+    const index = this.semanticIndex;
+    const byId = new Map(dashboard.allAppliances.map((app) => [app.id, app]));
+    const trimmedQuery = query.trim();
+
+    let orderedEntries: readonly HomeSemanticIndex["entries"][number][];
+    if (!trimmedQuery) {
+      orderedEntries = index.entries;
+    } else {
+      const qLower = normalizeHomeName(trimmedQuery);
+      const qSyns = new Set(getRoomSynonyms(trimmedQuery).map((r) => r.toLowerCase()));
+      const semanticRes = resolveHomeSemanticQuery(index, trimmedQuery, {
+        maxCandidates: index.entries.length,
+      });
+      const scoreMap = new Map<string, number>();
+      for (const candidate of semanticRes.candidates) {
+        scoreMap.set(candidate.entry.applianceId, candidate.score);
+      }
+      for (const entry of index.entries) {
+        let bonus = 0;
+        const roomMatched = entry.roomAliases.some((ra) => {
+          const rl = ra.toLowerCase();
+          return rl === qLower || qSyns.has(rl) || qLower.includes(rl);
+        });
+        if (roomMatched) bonus += 80;
+        if (entry.aliases.some((a) => a.toLowerCase().includes(qLower))) bonus += 60;
+        if (entry.semanticCategory.toLowerCase().includes(qLower)) bonus += 40;
+        if (entry.applianceId.toLowerCase().includes(qLower)) bonus += 40;
+        const app = byId.get(entry.applianceId);
+        if (app?.entityIds.some((eid) => eid.toLowerCase().includes(qLower))) bonus += 50;
+        if (bonus > 0) {
+          scoreMap.set(entry.applianceId, Math.max(scoreMap.get(entry.applianceId) ?? 0, bonus));
+        }
+      }
+      orderedEntries = index.entries
+        .filter((e) => scoreMap.has(e.applianceId))
+        .sort((a, b) => (scoreMap.get(b.applianceId) ?? 0) - (scoreMap.get(a.applianceId) ?? 0));
+    }
+
+    const safeOffset = Math.max(0, Number.isInteger(offset) ? offset : 0);
+    const pageEntries = orderedEntries.slice(safeOffset, safeOffset + APPLIANCE_PAGE_LIMIT);
+    const summaries: HomeApplianceSummary[] = pageEntries.map((entry) => {
+      const app = byId.get(entry.applianceId);
+      return {
+        applianceId: entry.applianceId,
+        name: entry.name,
+        room: entry.assignedRoom,
+        ...(entry.inferredRoom ? { inferredRoom: entry.inferredRoom } : {}),
+        roomAliases: entry.roomAliases,
+        source: app?.source ?? "simulation",
+        online: entry.online,
+        riskTier: entry.riskTier,
+        semanticCategory: entry.semanticCategory,
+        controls: entry.controls.map((c) => this.toApplianceControlSummary(c)),
+      };
+    });
+    const next_offset =
+      safeOffset + summaries.length < orderedEntries.length
+        ? safeOffset + summaries.length
+        : null;
+    const { simulation } = this.connection();
+    return {
+      appliances: summaries,
+      total: orderedEntries.length,
+      offset: safeOffset,
+      limit: APPLIANCE_PAGE_LIMIT,
+      next_offset,
+      connectionId: owner.id,
+      simulation,
+      instruction: simulation
+        ? "离线演示数据，未读取或控制真实设备。"
+        : "已返回全部匹配设备能力摘要与实时状态。",
+    };
+  }
+
+  async controlPrimitive(
+    target: string,
+    controlId: string,
+    value: unknown,
+    action: HomeAction,
+  ): Promise<HomeControlPrimitiveResult> {
+    this.assertOpen();
+    const owner = this.owner;
+    if (!owner || action.connectionId !== owner.id) {
+      throw homeTargetError("home_connection_changed", "home_connection_changed");
+    }
+    if (this.semanticIndex.entries.length === 0 && owner.dashboardEntities.length > 0) {
+      this.rebuildSemanticIndexFromOwner(owner);
+    }
+    const index = this.semanticIndex;
+    const trimmedTarget = target.trim();
+    if (!trimmedTarget) {
+      throw homeTargetError("home_target_name_required", "请提供设备名称或标识");
+    }
+
+    let entry =
+      index.byApplianceId.get(trimmedTarget) ??
+      index.byEntityId.get(trimmedTarget);
+
+    if (!entry) {
+      const resolved = resolveHomeSemanticQuery(index, trimmedTarget, {
+        controlId: controlId || undefined,
+        validationMode: "strict",
+      });
+      if (resolved.status === "ambiguous") {
+        throw homeTargetError(
+          "home_target_ambiguous",
+          resolved.clarificationPrompt ?? "找到多个匹配设备，请进一步说明",
+          {
+            candidates: resolved.candidates.map((c) => ({
+              applianceId: c.entry.applianceId,
+              name: c.entry.name,
+              room: c.entry.inferredRoom ?? c.entry.assignedRoom,
+            })),
+          },
+        );
+      }
+      if (resolved.status === "none" || !resolved.appliance) {
+        throw homeTargetError("home_target_not_found", `未找到设备 ${trimmedTarget}`);
+      }
+      entry = resolved.appliance;
+    }
+
+    if (entry.riskTier === "forbidden") {
+      throw Object.assign(new Error("home_control_forbidden"), {
+        code: "home_control_forbidden",
+        stage: "home.risk_guard",
+        riskTier: entry.riskTier,
+        riskReasons: entry.riskReasons,
+      });
+    }
+
+    const control =
+      entry.controls.find((c) => c.controlId === controlId) ??
+      entry.controls.find((c) => c.entityId === controlId) ??
+      entry.controls.find((c) => c.label === controlId) ??
+      (controlId === "power"
+        ? entry.controls.find(
+            (c) => c.kind === "toggle" && c.primitive.kind === "toggle" && c.primitive.role === "primary_power",
+          )
+        : undefined) ??
+      entry.controls.find((c) => c.controlId.endsWith(`:${controlId}`));
+
+    if (!control) {
+      throw homeTargetError(
+        "home_control_not_found",
+        `设备 ${entry.name} 不包含控制项 ${controlId}`,
+      );
+    }
+
+    const coercedValue = coercePrimitiveTargetValue(control.primitive.kind, value);
+    const appliance = this.getCurrentAppliancesSnapshot().find((a) => a.id === entry.applianceId);
+    const risk = appliance
+      ? classifyControlRisk(appliance, control.primitive, coercedValue)
+      : { riskTier: control.riskTier, reasons: control.riskReasons };
+
+    if (risk.riskTier === "forbidden") {
+      throw Object.assign(new Error("home_control_forbidden"), {
+        code: "home_control_forbidden",
+        stage: "home.risk_guard",
+        riskTier: risk.riskTier,
+        riskReasons: risk.reasons,
+      });
+    }
+    if (risk.riskTier === "guard_cloud" && action.confirmGuarded !== true) {
+      throw Object.assign(new Error("home_control_requires_confirmation"), {
+        code: "home_control_requires_confirmation",
+        stage: "home.risk_guard",
+        riskTier: risk.riskTier,
+        riskReasons: risk.reasons,
+      });
+    }
+
+    const converted = primitiveToHomeCommand(control.primitive, coercedValue, { mode: "strict" });
+    const result = await this.control(converted.command, action);
+    return {
+      ...result,
+      actualTargetValue: converted.actualTargetValue,
+      applianceId: entry.applianceId,
+      controlId: control.controlId,
+    };
+  }
+
+  async controlRoomBatch(
+    room: string,
+    options: RoomBatchControlOptions,
+    actionFactory: (entityId: string, index: number) => HomeAction,
+  ): Promise<RoomBatchControlResult> {
+    this.assertOpen();
+    if (!this.owner && this.saved.config.mode !== "disabled") {
+      await (this.connecting ?? this.connect());
+    }
+    const owner = this.owner;
+    if (!owner) {
+      throw homeTargetError("home_not_connected", "当前没有可用的家居连接");
+    }
+    if (!this.dashboardSnapshot && this.semanticIndex.entries.length === 0) {
+      await this.dashboard("zh-CN");
+      this.assertCurrent(owner.generation);
+    } else if (this.semanticIndex.entries.length === 0 && owner.dashboardEntities.length > 0) {
+      this.rebuildSemanticIndexFromOwner(owner);
+    }
+
+    const targetRoom = room.trim();
+    if (!targetRoom) {
+      throw homeTargetError("home_room_required", "请提供房间名称");
+    }
+    const category = options.category ?? "all";
+    const targetValue = options.value ?? false;
+    const service = targetValue ? "turn_on" : "turn_off";
+    const targetSynonyms = new Set(getRoomSynonyms(targetRoom).map((r) => normalizeHomeName(r)));
+    targetSynonyms.add(controlRoomName(targetRoom));
+
+    const appliances = this.getCurrentAppliancesSnapshot();
+    const index = this.semanticIndex;
+
+    const results: RoomBatchDeviceReceipt[] = [];
+    const dispatchTargets: Array<{
+      applianceId: string;
+      applianceName: string;
+      entityId: string;
+      domain: string;
+    }> = [];
+
+    for (const appliance of appliances) {
+      const entry = index.byApplianceId.get(appliance.id);
+      const assignedRoom = entry?.assignedRoom ?? appliance.room;
+      const inferredRoom = entry?.inferredRoom ?? extractInferredRoom(appliance.name, assignedRoom);
+      const roomMatches =
+        getRoomSynonyms(assignedRoom).some((r) => targetSynonyms.has(normalizeHomeName(r))) ||
+        targetSynonyms.has(controlRoomName(assignedRoom)) ||
+        (inferredRoom !== undefined &&
+          (getRoomSynonyms(inferredRoom).some((r) => targetSynonyms.has(normalizeHomeName(r))) ||
+            targetSynonyms.has(controlRoomName(inferredRoom))));
+      if (!roomMatches) continue;
+
+      const semanticCategory = entry?.semanticCategory ?? appliance.icon;
+      const isLight =
+        semanticCategory === "light" ||
+        appliance.icon === "light" ||
+        appliance.icon === "desk_lamp";
+      const isHighRiskCategory =
+        semanticCategory === "fridge" ||
+        semanticCategory === "router" ||
+        semanticCategory === "computer" ||
+        semanticCategory === "valve" ||
+        semanticCategory === "lock";
+      const isSwitch =
+        (appliance.archetype === "lighting_power" && !isLight) ||
+        isHighRiskCategory ||
+        appliance.icon === "switch_gang" ||
+        appliance.icon === "plug";
+
+      if (category === "light" && !isLight) continue;
+      if (category === "switch" && !isSwitch) continue;
+      if (
+        category === "all" &&
+        appliance.archetype !== "lighting_power" &&
+        !isHighRiskCategory &&
+        entry?.riskTier !== "forbidden" &&
+        entry?.riskTier !== "guard_cloud"
+      ) {
+        continue;
+      }
+
+      const risk = entry
+        ? { riskTier: entry.riskTier, reasons: entry.riskReasons }
+        : classifyControlRisk(appliance);
+
+      if (!isSafeForRoomBatchPower(appliance)) {
+        if (
+          risk.riskTier !== "safe_fast" ||
+          appliance.archetype === "lighting_power" ||
+          isHighRiskCategory
+        ) {
+          const fallbackEntityId =
+            appliance.capabilities.power?.entityId ??
+            appliance.capabilities.multiGang?.channels[0]?.entityId ??
+            appliance.entityIds[0] ??
+            appliance.id;
+          results.push({
+            applianceId: appliance.id,
+            applianceName: appliance.name,
+            entityId: fallbackEntityId,
+            status: "skipped_high_risk",
+            reason: risk.reasons.join(",") || "unsafe_for_room_batch_power",
+            riskReasons: risk.reasons,
+          });
+        }
+        continue;
+      }
+
+      const powerTargets = appliance.capabilities.multiGang
+        ? appliance.capabilities.multiGang.channels.filter((ch) => ch.controllable)
+        : appliance.capabilities.power?.controllable
+          ? [appliance.capabilities.power]
+          : [];
+
+      for (const targetPower of powerTargets) {
+        dispatchTargets.push({
+          applianceId: appliance.id,
+          applianceName: appliance.name,
+          entityId: targetPower.entityId,
+          domain: targetPower.domain,
+        });
+      }
+    }
+
+    const executedReceipts = await Promise.all(
+      dispatchTargets.map(async (target, idx): Promise<RoomBatchDeviceReceipt> => {
+        try {
+          const outcome = await this.control(
+            {
+              entity_id: target.entityId,
+              domain: target.domain,
+              service,
+              service_data: {},
+            },
+            actionFactory(target.entityId, idx),
+          );
+          if (outcome.receipt.status === "verified") {
+            return {
+              applianceId: target.applianceId,
+              applianceName: target.applianceName,
+              entityId: target.entityId,
+              status: outcome.receipt.outcome === "noop" ? "noop" : "applied",
+              receipt: outcome.receipt,
+            };
+          }
+          const diag = outcome.receipt.diagnostics as
+            | { stage?: unknown; error?: { code?: unknown } }
+            | undefined;
+          const receiptStage = typeof diag?.stage === "string" ? diag.stage : undefined;
+          const receiptCode =
+            outcome.receipt.reason_code ??
+            (typeof diag?.error?.code === "string" ? diag.error.code : undefined);
+          return {
+            applianceId: target.applianceId,
+            applianceName: target.applianceName,
+            entityId: target.entityId,
+            status: "failed",
+            receipt: outcome.receipt,
+            reason: outcome.receipt.reason_code ?? outcome.receipt.status,
+            ...(receiptStage ? { stage: receiptStage } : {}),
+            ...(receiptCode ? { code: receiptCode } : {}),
+          };
+        } catch (error) {
+          const details = transportErrorDetails(error, "home_execution_failed");
+          const errObj = error instanceof Error ? (error as { code?: unknown; stage?: unknown }) : undefined;
+          const code = typeof errObj?.code === "string" ? errObj.code : String(details.code);
+          const stage =
+            typeof errObj?.stage === "string"
+              ? errObj.stage
+              : typeof details.stage === "string"
+                ? details.stage
+                : "home.execution";
+          return {
+            applianceId: target.applianceId,
+            applianceName: target.applianceName,
+            entityId: target.entityId,
+            status: "failed",
+            reason: code,
+            stage,
+            code,
+          };
+        }
+      }),
+    );
+
+    const allResults = [...results, ...executedReceipts];
+    return {
+      room: targetRoom,
+      value: targetValue,
+      totalMatched: allResults.length,
+      executedCount: executedReceipts.length,
+      skippedCount: results.length,
+      results: allResults,
+    };
+  }
+
   async list(query = "", offset = 0) {
     this.assertOpen();
     if (!this.owner) await (this.connecting ?? this.connect());
@@ -1332,10 +2176,88 @@ export class HomeRuntime {
     };
   }
 
+  private checkNamedControlRisk(
+    owner: ConnectionOwner,
+    entity: HomeEntityDefinition,
+    operation: HomeOperation,
+    confirmGuarded?: boolean,
+  ): void {
+    if (this.semanticIndex.entries.length === 0 && owner.dashboardEntities.length > 0) {
+      this.rebuildSemanticIndexFromOwner(owner);
+    }
+    const indexEntry = this.semanticIndex.byEntityId.get(entity.entity_id);
+    const appliance = indexEntry
+      ? this.getCurrentAppliancesSnapshot().find((a) => a.id === indexEntry.applianceId)
+      : undefined;
+    const matchedControl = indexEntry?.controls.find(
+      (c) => c.entityId === entity.entity_id && c.kind !== "metric",
+    );
+    const targetValue =
+      operation.service === "turn_on"
+        ? true
+        : operation.service === "turn_off"
+          ? false
+          : undefined;
+    const primitive: ApplianceControlPrimitive | undefined =
+      matchedControl?.primitive ??
+      (operation.service === "turn_on" || operation.service === "turn_off"
+        ? {
+            kind: "toggle",
+            id: `${entity.entity_id}:power`,
+            label: entity.friendly_name || entity.device_name || entity.entity_id,
+            entityId: entity.entity_id,
+            domain: entity.domain,
+            serviceOn: "turn_on",
+            serviceOff: "turn_off",
+            isOn: false,
+            controllable: true,
+            role: "primary_power",
+          }
+        : undefined);
+    const syntheticAppliance: HomeAppliance = appliance ?? {
+      id: entity.entity_id,
+      deviceId: entity.device_id ?? entity.entity_id,
+      source: this.isSimulatedEntity(owner, entity.entity_id) ? "simulation" : "external_ha",
+      sourceLabel: "",
+      name: entity.device_name || entity.friendly_name || entity.entity_id,
+      displayName: entity.friendly_name,
+      room: entity.room ?? "",
+      archetype: entity.domain === "lock" ? "vision_security" : "lighting_power",
+      icon: entity.domain === "lock" ? "lock" : entity.domain === "camera" ? "camera" : "plug",
+      defaultSpan: "1x1",
+      span: "1x1",
+      order: 0,
+      online: true,
+      isActive: false,
+      statusBadge: "",
+      conciseSubtitle: "",
+      capabilities: { telemetry: [] },
+      entityIds: [entity.entity_id],
+    };
+    const risk = classifyControlRisk(syntheticAppliance, primitive, targetValue);
+    if (risk.riskTier === "forbidden") {
+      throw Object.assign(new Error("home_control_forbidden"), {
+        code: "home_control_forbidden",
+        stage: "home.risk_guard",
+        riskTier: risk.riskTier,
+        riskReasons: risk.reasons,
+      });
+    }
+    if (risk.riskTier === "guard_cloud" && confirmGuarded !== true) {
+      throw Object.assign(new Error("home_control_requires_confirmation"), {
+        code: "home_control_requires_confirmation",
+        stage: "home.risk_guard",
+        riskTier: risk.riskTier,
+        riskReasons: risk.reasons,
+      });
+    }
+  }
+
   async controlByName(
     target: HomeTargetName,
     operation: HomeOperation,
     requestId: string,
+    actionOptions?: Pick<HomeAction, "canDispatch" | "confirmGuarded">,
   ): Promise<HomeControlResult | HomeTargetChoices> {
     this.assertOpen();
     if (!this.owner) await (this.connecting ?? this.connect());
@@ -1377,10 +2299,14 @@ export class HomeRuntime {
     const matches = exact.filter(supportsOperation);
     if (matches.length === 1) {
       const entity = matches[0]!;
+      this.checkNamedControlRisk(owner, entity, operation, actionOptions?.confirmGuarded);
       return this.control(
         { ...operation, entity_id: entity.entity_id, domain: entity.domain },
-        { connectionId: owner.id, requestId },
+        { connectionId: owner.id, requestId, ...actionOptions },
       );
+    }
+    if (exact.length === 1) {
+      this.checkNamedControlRisk(owner, exact[0]!, operation, actionOptions?.confirmGuarded);
     }
     if (exact.length && !matches.length)
       throw homeTargetError("unsupported_home_command", `设备不支持请求的动作 ${operation.service}`);
@@ -1399,6 +2325,16 @@ export class HomeRuntime {
       simulation: this.connection().simulation,
       connectionId: owner.id,
     };
+  }
+
+  private isCameraPowerEntity(owner: ConnectionOwner, entityId: string): boolean {
+    const entry = owner.dashboardEntities.find((e) => e.entity_id === entityId);
+    if (!entry || entry.source !== "direct_miot") return false;
+    const cameraDids = owner.directMiot?.listCameraCapabilities().map((c) => c.did);
+    if (cameraDids?.length && entry.device_id && cameraDids.includes(entry.device_id)) {
+      return true;
+    }
+    return entry.domain === "camera" || this.semanticIndex.byEntityId.get(entityId)?.semanticCategory === "camera";
   }
 
   private isSimulatedEntity(owner: ConnectionOwner, entityId: string): boolean {
@@ -1421,26 +2357,73 @@ export class HomeRuntime {
       return Promise.reject(new Error("home_invalid_request_id"));
     if (this.actions.has(action.requestId))
       return Promise.reject(new Error("home_action_already_consumed"));
-    if (this.actions.size >= 256)
-      return Promise.reject(new Error("home_action_capacity_exceeded"));
     this.actions.add(action.requestId);
+    while (this.actions.size > MAX_DEDUP_ACTIONS) {
+      const oldest = this.actions.values().next().value;
+      if (oldest === undefined) break;
+      this.actions.delete(oldest);
+    }
     const requestId = action.requestId;
     const captured = copy(command);
     const simulation = this.isSimulatedEntity(owner, captured.entity_id);
+    const queueKey =
+      owner.dashboardEntities.find((e) => e.entity_id === captured.entity_id)?.device_id ||
+      captured.entity_id;
     const abort = () => {
       if (owner.generation === this.generation) this.invalidate();
     };
     action.signal?.addEventListener("abort", abort, { once: true });
-    const pending = this.commandQueue.then(
+    const prev = this.deviceQueues.get(queueKey) ?? Promise.resolve();
+    const pending = prev.then(
       async (): Promise<HomeControlResult> => {
         try {
           if (action.signal?.aborted) throw new Error("home_action_cancelled");
           this.assertCurrent(owner.generation);
+          if (action.canDispatch && !action.canDispatch()) {
+            throw Object.assign(new Error("home_action_cancelled"), {
+              code: "home_action_cancelled",
+              stage: "home.dispatch",
+            });
+          }
+          if (captured.service === "turn_off" && this.isCameraPowerEntity(owner, captured.entity_id)) {
+            void this.stopCamera().catch(() => {});
+          }
           const targetGateway = owner.dashboardEntities.some((e) => e.entity_id === captured.entity_id)
             ? owner.uiGateway
             : owner.gateway;
-          const receipt = await targetGateway.executeCommand(captured);
+          const cachedSnapshot = owner.lastKnownSnapshots.get(captured.entity_id);
+          const skipPreRead =
+            (captured.service === "press" || captured.service === "send_message") &&
+            cachedSnapshot?.attributes?.has_status_criterion === false;
+          const executeOptions: ExecuteCommandOptions = {
+            pollIntervalsMs: simulation ? SIMULATION_POLL_INTERVALS_MS : NETWORK_POLL_INTERVALS_MS,
+            ...(skipPreRead ? { skipPreRead: true } : {}),
+          };
+          const receipt = await targetGateway.executeCommand(captured, executeOptions);
           this.assertCurrent(owner.generation);
+          if (
+            receipt.status === "verified" &&
+            (receipt.outcome === "applied" || receipt.outcome === "noop") &&
+            receipt.readbacks[0]?.value &&
+            typeof receipt.readbacks[0].value === "object" &&
+            !Array.isArray(receipt.readbacks[0].value)
+          ) {
+            const rb = receipt.readbacks[0];
+            const val = rb.value as { state?: unknown; attributes?: unknown };
+            if (typeof val.state === "string") {
+              const prevSnap = owner.lastKnownSnapshots.get(captured.entity_id);
+              owner.lastKnownSnapshots.set(captured.entity_id, {
+                entity_id: captured.entity_id,
+                state: val.state,
+                attributes:
+                  val.attributes && typeof val.attributes === "object" && !Array.isArray(val.attributes)
+                    ? (val.attributes as HomeStateSnapshot["attributes"])
+                    : {},
+                last_changed: prevSnap?.last_changed ?? rb.observed_at,
+                last_updated: rb.observed_at,
+              });
+            }
+          }
           return {
             receipt,
             simulation,
@@ -1450,6 +2433,13 @@ export class HomeRuntime {
               : homeControlInstruction(receipt),
           };
         } catch (error) {
+          if (
+            error instanceof Error &&
+            (error as { code?: unknown; stage?: unknown }).code === "home_action_cancelled" &&
+            (error as { stage?: unknown }).stage === "home.dispatch"
+          ) {
+            throw error;
+          }
           const diagnostics = transportErrorDetails(error, "home_execution_failed");
           return {
             simulation,
@@ -1478,7 +2468,12 @@ export class HomeRuntime {
         }
       },
     );
-    this.commandQueue = pending.catch(() => {});
+    const tail = pending.catch(() => {}).finally(() => {
+      if (this.deviceQueues.get(queueKey) === tail) {
+        this.deviceQueues.delete(queueKey);
+      }
+    });
+    this.deviceQueues.set(queueKey, tail);
     return pending;
   }
   suspend(): void {

@@ -3,6 +3,7 @@
 #[cfg(any(target_os = "ios", target_os = "android"))]
 mod imp {
     use super::super::{SenseVoiceBackend, StreamingBackend, StreamingPartial, asr_error};
+    use crate::audio::fastpath::frontend::SherpaOnlineResult;
     use std::{
         ffi::{CStr, CString, c_char, c_void},
         path::Path,
@@ -237,8 +238,11 @@ mod imp {
         );
         fn SherpaOnnxIsOnlineStreamReady(r: *const c_void, s: *const c_void) -> i32;
         fn SherpaOnnxDecodeOnlineStream(r: *const c_void, s: *const c_void);
-        fn SherpaOnnxGetOnlineStreamResult(r: *const c_void, s: *const c_void) -> *const AsrResult;
-        fn SherpaOnnxDestroyOnlineRecognizerResult(r: *const AsrResult);
+        fn SherpaOnnxGetOnlineStreamResult(
+            r: *const c_void,
+            s: *const c_void,
+        ) -> *const SherpaOnlineResult;
+        fn SherpaOnnxDestroyOnlineRecognizerResult(r: *const SherpaOnlineResult);
         fn SherpaOnnxOnlineStreamIsEndpoint(r: *const c_void, s: *const c_void) -> i32;
         fn SherpaOnnxOnlineStreamReset(r: *const c_void, s: *const c_void);
     }

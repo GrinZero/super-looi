@@ -1,6 +1,11 @@
 const PARTIAL_PREALLOC_BYTES: usize = (32_768 * 2 + 1 + 160) * 2;
 const KWS_CHUNK_PREALLOC_BYTES: usize = 8_192;
 const GATE_CHUNK_PREALLOC_BYTES: usize = 4_096;
+const FASTPATH_CHUNK_PREALLOC_BYTES: usize = 4_096;
+pub(super) const MAX_FASTPATH_CHUNKS: usize = 100;
+pub(super) const MAX_FASTPATH_EVENTS: usize = 128;
+pub(super) const MAX_FASTPATH_HOLD_SAMPLES: u64 = 16_000; // <= 1000ms @ 16 kHz
+pub(super) const WAKE_REWIND_PRE_ROLL_SAMPLES: u64 = 4_800; // 300ms @ 16 kHz
 
 #[cfg_attr(
     not(any(target_os = "ios", target_os = "android", test)),
@@ -38,6 +43,18 @@ pub(super) struct AudioBuffers {
     gate_epoch: u64,
     gate_notify: Arc<Condvar>,
     cascaded_events: VecDeque<CascadedAudioEvent>,
+    pub(super) fastpath_queue: VecDeque<(Vec<u8>, u64)>,
+    pub(super) free_fastpath_chunks: Vec<Vec<u8>>,
+    pub(super) fastpath_epoch: u64,
+    pub(super) fastpath_notify: Arc<Condvar>,
+    pub(super) fastpath_events: VecDeque<FastPathAudioEvent>,
+    pub(super) fastpath_hold: bool,
+    pub(super) fastpath_hold_timed_out: bool,
+    pub(super) fastpath_hold_start_sample: u64,
+    pub(super) fastpath_held_capture: VecDeque<(Vec<u8>, u64)>,
+    pub(super) fastpath_wake_signal: Option<(u32, u64)>,
+    pub(super) fastpath_standby_eval_active: bool,
+    pub(super) active_cascaded_utterance_id: String,
     pub(super) system_tts_speaking: bool,
     pub(super) wake_doa_enabled: bool,
     pub(super) doa_available: bool,
@@ -65,7 +82,7 @@ impl Default for AudioBuffers {
             cue_pending_samples: 0,
             cue_queued_samples: 0,
             cue_has_speech: false,
-            generation: 0,
+            generation: 1,
             muted: false,
             error: String::new(),
             error_code: String::new(),
@@ -90,6 +107,20 @@ impl Default for AudioBuffers {
             gate_epoch: 0,
             gate_notify: Arc::new(Condvar::new()),
             cascaded_events: VecDeque::with_capacity(MAX_CASCADED_EVENTS),
+            fastpath_queue: VecDeque::with_capacity(MAX_FASTPATH_CHUNKS),
+            free_fastpath_chunks: (0..MAX_FASTPATH_CHUNKS)
+                .map(|_| Vec::with_capacity(FASTPATH_CHUNK_PREALLOC_BYTES))
+                .collect(),
+            fastpath_epoch: 0,
+            fastpath_notify: Arc::new(Condvar::new()),
+            fastpath_events: VecDeque::with_capacity(MAX_FASTPATH_EVENTS),
+            fastpath_hold: false,
+            fastpath_hold_timed_out: false,
+            fastpath_hold_start_sample: 0,
+            fastpath_held_capture: VecDeque::with_capacity(56),
+            fastpath_wake_signal: None,
+            fastpath_standby_eval_active: false,
+            active_cascaded_utterance_id: String::new(),
             system_tts_speaking: false,
             wake_doa_enabled: true,
             doa_available: false,
@@ -144,6 +175,107 @@ impl AudioBuffers {
         self.cascaded_events.push_back(ev);
     }
 
+    pub(super) fn push_fastpath_event(&mut self, mut ev: FastPathAudioEvent) {
+        if ev.kind == "emergency_stop" {
+            self.clear_playback();
+            self.clear_fastpath_hold(true);
+            self.fastpath_hold_timed_out = false;
+            ev.generation = self.generation;
+        } else if ev.generation == 0 {
+            ev.generation = self.generation;
+        }
+        if self.fastpath_events.len() == MAX_FASTPATH_EVENTS {
+            if let Some(pos) = self
+                .fastpath_events
+                .iter()
+                .position(|e| e.kind != "emergency_stop")
+            {
+                self.fastpath_events.remove(pos);
+            } else {
+                self.fastpath_events.pop_front();
+            }
+        }
+        self.fastpath_events.push_back(ev);
+    }
+
+    pub(super) fn set_fastpath_hold(&mut self, enabled: bool) {
+        if enabled {
+            if !self.fastpath_hold {
+                self.fastpath_hold = true;
+                self.fastpath_hold_timed_out = false;
+                self.fastpath_hold_start_sample = self.captured_samples;
+            }
+        } else {
+            self.clear_fastpath_hold(false);
+        }
+    }
+
+    pub(super) fn clear_fastpath_hold(&mut self, drop_held: bool) {
+        self.fastpath_hold = false;
+        self.fastpath_hold_start_sample = 0;
+        if drop_held {
+            while let Some((mut pkt, _)) = self.fastpath_held_capture.pop_front() {
+                if self.free_capture_packets.len() < pcm::MAX_CAPTURE_PACKETS {
+                    pkt.clear();
+                    self.free_capture_packets.push(pkt);
+                }
+            }
+        } else {
+            while let Some((pkt, ts)) = self.fastpath_held_capture.pop_front() {
+                if self.capture.len() == pcm::MAX_CAPTURE_PACKETS
+                    && let Some((mut dropped, _)) = self.capture.pop_front()
+                {
+                    if self.free_capture_packets.len() < pcm::MAX_CAPTURE_PACKETS {
+                        dropped.clear();
+                        self.free_capture_packets.push(dropped);
+                    }
+                    self.dropped_packets += 1;
+                }
+                self.capture.push_back((pkt, ts));
+            }
+        }
+    }
+
+    pub(super) fn recycle_fastpath_chunks<I>(&mut self, chunks: I)
+    where
+        I: IntoIterator<Item = Vec<u8>>,
+    {
+        for mut buf in chunks {
+            if self.free_fastpath_chunks.len() >= MAX_FASTPATH_CHUNKS {
+                break;
+            }
+            buf.clear();
+            self.free_fastpath_chunks.push(buf);
+        }
+    }
+
+    pub(super) fn clear_fastpath_queue(&mut self) {
+        while let Some((mut buf, _)) = self.fastpath_queue.pop_front() {
+            if self.free_fastpath_chunks.len() < MAX_FASTPATH_CHUNKS {
+                buf.clear();
+                self.free_fastpath_chunks.push(buf);
+            }
+        }
+    }
+
+    fn enqueue_fastpath_chunk(&mut self, bytes: &[u8], chunk_start_16k: u64) {
+        if self.fastpath_queue.len() == MAX_FASTPATH_CHUNKS
+            && let Some((mut dropped, _)) = self.fastpath_queue.pop_front()
+            && self.free_fastpath_chunks.len() < MAX_FASTPATH_CHUNKS
+        {
+            dropped.clear();
+            self.free_fastpath_chunks.push(dropped);
+        }
+        let mut chunk = self
+            .free_fastpath_chunks
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(bytes.len().max(FASTPATH_CHUNK_PREALLOC_BYTES)));
+        chunk.clear();
+        chunk.extend_from_slice(bytes);
+        self.fastpath_queue.push_back((chunk, chunk_start_16k));
+        self.fastpath_notify.notify_one();
+    }
+
     pub(super) fn recycle_gate_chunks<I>(&mut self, chunks: I)
     where
         I: IntoIterator<Item = Vec<u8>>,
@@ -188,6 +320,7 @@ impl AudioBuffers {
     }
 
     fn switch_mode(&mut self, next: CaptureMode) {
+        let prev_mode = self.mode;
         self.mode = next;
         self.muted = false;
         while let Some((mut pkt, _)) = self.capture.pop_front() {
@@ -196,10 +329,18 @@ impl AudioBuffers {
                 self.free_capture_packets.push(pkt);
             }
         }
+        self.captured_samples += (self.partial.len() / 2) as u64;
         self.partial.clear();
+        self.clear_fastpath_hold(true);
+        self.fastpath_hold_timed_out = false;
         self.clear_kws_queue();
         self.clear_gate_queue();
+        self.clear_fastpath_queue();
         self.cascaded_events.clear();
+        self.fastpath_events.clear();
+        self.fastpath_wake_signal = None;
+        self.fastpath_standby_eval_active = false;
+        self.active_cascaded_utterance_id.clear();
         self.detected_wake_word = None;
         self.detected_wake_seq = None;
         if next == CaptureMode::KwsStandby {
@@ -208,14 +349,25 @@ impl AudioBuffers {
         }
         self.kws_epoch = self.kws_epoch.wrapping_add(1);
         self.gate_epoch = self.gate_epoch.wrapping_add(1);
-        self.suppress_until_sample = self.captured_samples + 2400;
-        self.kws_stream_start_16k = self.suppress_until_sample;
+        self.fastpath_epoch = self.fastpath_epoch.wrapping_add(1);
+        if next == CaptureMode::KwsStandby {
+            self.suppress_until_sample = self.captured_samples + 2400;
+            self.kws_stream_start_16k = self.suppress_until_sample;
+        } else if prev_mode == CaptureMode::KwsStandby {
+            // Wake handoff: never apply 2400-sample (150ms) suppression gate.
+            self.suppress_until_sample = self.captured_samples;
+            self.kws_stream_start_16k = self.captured_samples;
+        } else {
+            self.suppress_until_sample = self.captured_samples;
+        }
+        // Clears ONLY the 2.0s stereo DoA ring; 16s mono rewind ring is preserved across switch_mode.
         self.wake_ring.clear();
         self.wake_ring
             .set_kws_stream_start(self.kws_stream_start_16k);
         self.sync_wake_ring_flags();
         self.kws_notify.notify_one();
         self.gate_notify.notify_one();
+        self.fastpath_notify.notify_one();
     }
     pub(super) fn configure_stereo_doa(
         &mut self,
@@ -254,20 +406,40 @@ impl AudioBuffers {
         }
         if self.muted || self.captured_samples < self.suppress_until_sample {
             let had_gate = !self.gate_queue.is_empty();
+            self.captured_samples += (self.partial.len() / 2) as u64;
             self.partial.clear();
+            self.clear_fastpath_hold(true);
+            self.fastpath_hold_timed_out = false;
             self.clear_kws_queue();
             self.clear_gate_queue();
+            self.clear_fastpath_queue();
             self.kws_epoch = self.kws_epoch.wrapping_add(1);
             self.gate_epoch = self.gate_epoch.wrapping_add(1);
+            self.fastpath_epoch = self.fastpath_epoch.wrapping_add(1);
             if had_gate {
                 self.gate_notify.notify_one();
             }
-            self.captured_samples += (bytes.len() / 2) as u64;
+            let sample_count = bytes.len() / 2;
+            self.wake_ring.push_mono_16k_silence(sample_count);
+            self.captured_samples += sample_count as u64;
             self.sync_wake_ring_flags();
             return;
         }
+
+        // Feed the 16s (512 KiB @ 16kHz mono) rewind ring unconditionally across all active capture modes
+        // (1-mic, stereo, iOS Simulator, KwsStandby, RealtimeCapture, CascadedCall).
+        let chunk_start_16k = self.wake_ring.mono_total_samples_16k();
+        self.wake_ring.push_mono_16k_le(bytes);
+        // Avoid waking looi-fastpath at 50 Hz during idle KwsStandby when no post-wake eval is active.
+        if self.mode != CaptureMode::KwsStandby
+            || self.fastpath_standby_eval_active
+            || self.fastpath_wake_signal.is_some()
+        {
+            self.enqueue_fastpath_chunk(bytes, chunk_start_16k);
+        }
+
         if self.mode == CaptureMode::KwsStandby {
-            let chunk_start_16k = self.captured_samples;
+            let kws_start_16k = self.captured_samples;
             self.captured_samples += (bytes.len() / 2) as u64;
             if self.kws_queue.len() == MAX_KWS_CHUNKS {
                 self.clear_kws_queue();
@@ -279,7 +451,7 @@ impl AudioBuffers {
                 .unwrap_or_else(|| Vec::with_capacity(bytes.len().max(KWS_CHUNK_PREALLOC_BYTES)));
             chunk.clear();
             chunk.extend_from_slice(bytes);
-            self.kws_queue.push_back((chunk, chunk_start_16k));
+            self.kws_queue.push_back((chunk, kws_start_16k));
             self.sync_wake_ring_flags();
             self.kws_notify.notify_one();
             return;
@@ -313,17 +485,44 @@ impl AudioBuffers {
             packet.clear();
             packet.extend_from_slice(&self.partial[..packet_bytes]);
             self.partial.drain(..packet_bytes);
-            if self.capture.len() == pcm::MAX_CAPTURE_PACKETS
-                && let Some((mut dropped, _)) = self.capture.pop_front()
-            {
-                if self.free_capture_packets.len() < pcm::MAX_CAPTURE_PACKETS {
+            let pkt_ts = self.captured_samples;
+            self.captured_samples += pcm::PACKET_SAMPLES as u64;
+            if self.fastpath_hold {
+                if self.fastpath_held_capture.len() >= pcm::MAX_CAPTURE_PACKETS
+                    && let Some((mut dropped, _)) = self.fastpath_held_capture.pop_front()
+                    && self.free_capture_packets.len() < pcm::MAX_CAPTURE_PACKETS
+                {
                     dropped.clear();
                     self.free_capture_packets.push(dropped);
                 }
-                self.dropped_packets += 1;
+                self.fastpath_held_capture.push_back((packet, pkt_ts));
+                if self
+                    .captured_samples
+                    .saturating_sub(self.fastpath_hold_start_sample)
+                    >= MAX_FASTPATH_HOLD_SAMPLES
+                {
+                    self.clear_fastpath_hold(false);
+                    self.fastpath_hold_timed_out = true;
+                    let cur_gen = self.generation;
+                    self.push_fastpath_event(FastPathAudioEvent {
+                        kind: "fastpath_miss".into(),
+                        generation: cur_gen,
+                        reason: "fastpath_hold_timeout_1000ms".into(),
+                        ..Default::default()
+                    });
+                }
+            } else {
+                if self.capture.len() == pcm::MAX_CAPTURE_PACKETS
+                    && let Some((mut dropped, _)) = self.capture.pop_front()
+                {
+                    if self.free_capture_packets.len() < pcm::MAX_CAPTURE_PACKETS {
+                        dropped.clear();
+                        self.free_capture_packets.push(dropped);
+                    }
+                    self.dropped_packets += 1;
+                }
+                self.capture.push_back((packet, pkt_ts));
             }
-            self.capture.push_back((packet, self.captured_samples));
-            self.captured_samples += pcm::PACKET_SAMPLES as u64;
         }
     }
     #[cfg(any(target_os = "ios", target_os = "android", test))]
@@ -340,7 +539,8 @@ impl AudioBuffers {
     }
 
     fn clear_playback(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
+        let next_gen = self.generation.wrapping_add(1);
+        self.generation = if next_gen == 0 { 1 } else { next_gen };
         self.playback.clear();
         self.pending_samples = 0;
         self.cue_pending_samples = 0;

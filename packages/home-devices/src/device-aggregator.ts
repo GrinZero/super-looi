@@ -7,6 +7,7 @@ import {
   getArchetypeDefaultOrder,
   resolveDefaultTileSpan,
 } from "./layout-store.js";
+import { isSafeForRoomBatchPower } from "./semantic-index.js";
 import type {
   ApplianceActionTrigger,
   ApplianceArchetype,
@@ -514,7 +515,7 @@ function classifyAppliance(
       !/indicator|指示灯/i.test(entityLabelText(r)),
   );
   if (hasPrimaryLight || /light|lamp|吸顶灯|台灯|夜灯|射灯|灯带|灯$/.test(deviceName.toLowerCase())) {
-    if (/台灯|夜灯|desk_lamp|\.light\.lite|lamp\d+/i.test(combined)) {
+    if (/(?:^|[^阳])台灯|夜灯|desk_lamp|\.light\.lite|lamp\d+/i.test(combined)) {
       return { archetype: "lighting_power", icon: "desk_lamp" };
     }
     return { archetype: "lighting_power", icon: "light" };
@@ -2918,11 +2919,11 @@ export function buildHomeDashboardModel(
       addRoomEnv("power", "功率", `${Math.round(totalPowerWatts)}W`, totalPowerWatts);
     }
 
-    // Room-level batch power entities (lights, desk lamps, plugs, and multi-gang switches)
+    // Room-level batch power entities (lights, desk lamps, safe plugs, and multi-gang switches)
     const turnOnIds: string[] = [];
     const turnOffIds: string[] = [];
     for (const app of roomAppliances) {
-      if (app.archetype === "lighting_power") {
+      if (isSafeForRoomBatchPower(app)) {
         if (app.capabilities.multiGang) {
           for (const ch of app.capabilities.multiGang.channels) {
             if (!ch.controllable) continue;

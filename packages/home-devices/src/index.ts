@@ -4,3 +4,6 @@ export * from "./layout-store.js";
 export * from "./device-aggregator.js";
 export * from "./simulation-catalog.js";
 export * from "./card-presentation.js";
+export * from "./control-converter.js";
+export * from "./pinyin-lexicon.js";
+export * from "./semantic-index.js";

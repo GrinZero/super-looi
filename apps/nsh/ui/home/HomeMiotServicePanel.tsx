@@ -62,7 +62,7 @@ export function HomeMiotServicePanel(props: {
   };
 
   return (
-    <View class="flex-1 gap-2.5">
+    <View class="w-full gap-2.5">
       <View class="px-1 h-9 flex-row items-center justify-between gap-2 shrink-0">
         <Text role="header" class="text-foreground text-sm font-semibold" style={{ numberOfLines: 1 }}>
           {t("xiaomiHome92")}
@@ -136,35 +136,47 @@ export function HomeMiotServicePanel(props: {
         </View>
       </View>
 
-      <View class="flex-1 justify-between rounded-2xl border border-border bg-card px-3.5 py-2.5 gap-2">
+      <View class="rounded-2xl border border-border bg-card px-3.5 pt-3 pb-2 gap-2">
         <View class="flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-3 flex-1 min-w-0">
             <View class={SERVICE_ICON_BOX}>
               <ActionIcon name="outlet" size={20} tone="foreground" />
             </View>
             <View class="flex-1 min-w-0">
-              <View class="flex-row items-center gap-2">
+              <View class="flex-row items-center flex-wrap gap-2">
                 <Text class="text-foreground text-sm font-semibold">
                   {t("homeMiotDeviceControlTitle")}
                 </Text>
-                <View class="flex-row items-center gap-1 px-2 py-0.5 rounded-full bg-muted">
+                <View
+                  class={
+                    props.ctrl.store.homeLoggingIn()
+                      ? "flex-row items-center gap-1 px-2 py-0.5 rounded-full border border-warning-border bg-warning-bg"
+                      : "flex-row items-center gap-1 px-2 py-0.5 rounded-full bg-muted"
+                  }
+                >
                   <View
                     class={
-                      props.isMiotControlConnected()
-                        ? "w-1.5 h-1.5 rounded-full bg-verified"
-                        : "w-1.5 h-1.5 rounded-full bg-subtle-text"
+                      props.ctrl.store.homeLoggingIn()
+                        ? "w-1.5 h-1.5 rounded-full bg-warning"
+                        : props.isMiotControlConnected()
+                          ? "w-1.5 h-1.5 rounded-full bg-verified"
+                          : "w-1.5 h-1.5 rounded-full bg-subtle-text"
                     }
                   />
                   <Text
                     class={
-                      props.isMiotControlConnected()
-                        ? "text-verified text-xs font-medium"
-                        : "text-muted-foreground text-xs"
+                      props.ctrl.store.homeLoggingIn()
+                        ? "text-warning text-xs font-medium"
+                        : props.isMiotControlConnected()
+                          ? "text-verified text-xs font-medium"
+                          : "text-muted-foreground text-xs"
                     }
                   >
-                    {props.isMiotControlConnected()
-                      ? t("homeConnectedShort")
-                      : t("homeDisconnectedShort")}
+                    {props.ctrl.store.homeLoggingIn()
+                      ? t("waitingForXiaomiAuthorization")
+                      : props.isMiotControlConnected()
+                        ? t("homeConnectedShort")
+                        : t("homeDisconnectedShort")}
                   </Text>
                 </View>
               </View>
@@ -172,39 +184,52 @@ export function HomeMiotServicePanel(props: {
           </View>
 
           <If
-            when={props.savedMiotSelected()}
+            when={props.ctrl.store.homeLoggingIn()}
             else={
-              <Button
-                testID="home-miot-login"
-                disabled={props.ctrl.store.homeLoggingIn()}
-                onPress={props.onLoginXiaomi}
-                hitSlop={4}
-                class="min-w-24 min-h-9 px-3.5 rounded-xl bg-primary items-center justify-center shrink-0 active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+              <If
+                when={props.savedMiotSelected()}
+                else={
+                  <Button
+                    testID="home-miot-login"
+                    onPress={props.onLoginXiaomi}
+                    hitSlop={4}
+                    class="min-w-24 min-h-9 px-3.5 rounded-xl bg-primary items-center justify-center shrink-0 active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+                  >
+                    <Text class="text-primary-foreground text-xs font-semibold">
+                      {t("signInToXiaomiHome")}
+                    </Text>
+                  </Button>
+                }
               >
-                <Text class="text-primary-foreground text-xs font-semibold">
-                  {props.ctrl.store.homeLoggingIn()
-                    ? t("waitingForXiaomiAuthorization")
-                    : t("signInToXiaomiHome")}
-                </Text>
-              </Button>
+                <Button
+                  testID="home-miot-refresh"
+                  accessibilityLabel={
+                    saved().mode === "direct_miot"
+                      ? t("refreshXiaomiDevices")
+                      : t("connectSavedXiaomiAccount")
+                  }
+                  disabled={props.busy()}
+                  onPress={props.onRefreshMiot}
+                  hitSlop={4}
+                  class="min-w-24 min-h-9 px-3.5 rounded-xl border border-border bg-muted items-center justify-center shrink-0 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+                >
+                  <Text class="text-foreground text-xs font-semibold">
+                    {saved().mode === "direct_miot"
+                      ? t("homeMiotSyncDevices")
+                      : t("connectSavedXiaomiAccount")}
+                  </Text>
+                </Button>
+              </If>
             }
           >
             <Button
-              testID="home-miot-refresh"
-              accessibilityLabel={
-                saved().mode === "direct_miot"
-                  ? t("refreshXiaomiDevices")
-                  : t("connectSavedXiaomiAccount")
-              }
-              disabled={props.busy() || props.ctrl.store.homeLoggingIn()}
-              onPress={props.onRefreshMiot}
+              testID="home-miot-cancel"
+              onPress={() => props.ctrl.store.cancelHomeLogin()}
               hitSlop={4}
-              class="min-w-24 min-h-9 px-3.5 rounded-xl border border-border bg-muted items-center justify-center shrink-0 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+              class="min-w-24 min-h-9 px-3.5 rounded-xl border border-border bg-muted items-center justify-center shrink-0 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Text class="text-foreground text-xs font-semibold">
-                {saved().mode === "direct_miot"
-                  ? t("homeMiotSyncDevices")
-                  : t("connectSavedXiaomiAccount")}
+                {t("cancelXiaomiSignin")}
               </Text>
             </Button>
           </If>
@@ -212,7 +237,7 @@ export function HomeMiotServicePanel(props: {
 
         <View class="h-px bg-border w-full" />
 
-        <View class="min-h-8 flex-row items-center justify-between gap-3">
+        <View class="flex-row items-center justify-between gap-3">
           <Text class="text-muted-foreground text-xs font-medium">
             {t("homeMiotEnableControl")}
           </Text>
@@ -236,18 +261,6 @@ export function HomeMiotServicePanel(props: {
                 </Text>
               </Button>
             </If>
-            <If when={props.ctrl.store.homeLoggingIn()}>
-              <Button
-                testID="home-miot-cancel"
-                onPress={() => props.ctrl.store.cancelHomeLogin()}
-                hitSlop={8}
-                class="min-h-8 px-2.5 rounded-lg border border-border bg-muted items-center justify-center active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <Text class="text-foreground text-xs font-medium">
-                  {t("cancelXiaomiSignin")}
-                </Text>
-              </Button>
-            </If>
             <ToggleSwitch
               testID="home-miot-control-toggle"
               accessibilityLabel={t("homeMiotEnableControl")}
@@ -260,7 +273,7 @@ export function HomeMiotServicePanel(props: {
         </View>
       </View>
 
-      <View class="flex-1 justify-between rounded-2xl border border-border bg-card px-3.5 py-2.5 gap-2">
+      <View class="rounded-2xl border border-border bg-card px-3.5 py-3 gap-2.5">
         <View class="flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-3 flex-1 min-w-0">
             <View class={SERVICE_ICON_BOX}>

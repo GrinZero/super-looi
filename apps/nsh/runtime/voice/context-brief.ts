@@ -9,8 +9,7 @@ const MEMORY_EXCERPT_MAX_LINES = 30;
 const MEMORY_EXCERPT_MAX_CHARS = 1_000;
 const MAX_SCHEDULE_ITEMS = 5;
 const MAX_TASK_ITEMS = 5;
-const MAX_HOME_DEVICES = 18;
-const MAX_AMBIENT_CHARS = 2_200;
+const MAX_AMBIENT_CHARS = 4_000;
 
 const TASK_RECEIPT_KEY_RE = /^\[Background Task Receipt \(([^,\)]+),/;
 const SCHEDULE_RECEIPT_KEY_RE = /^\[Scheduled Task:\s*([^\]]+)\]/;
@@ -174,22 +173,27 @@ function formatTaskLine(task: VoiceTaskStatusSnapshot): string {
   return `- [${stateLabel[task.state]}] ${prompt}${detail ? ` -> ${detail}` : ""}`;
 }
 
+function compactDeviceLabel(name: string): string {
+  return name.replace(/\s+/g, " ").trim();
+}
+
 function formatHomeOverview(devices: readonly AmbientHomeDeviceItem[]): string {
   const realDevices = devices.filter((d) => !d.simulation);
-  const sample = (realDevices.length > 0 ? realDevices : devices).slice(0, MAX_HOME_DEVICES);
-  if (sample.length === 0) return "";
+  const activeDevices = realDevices.length > 0 ? realDevices : devices;
+  if (activeDevices.length === 0) return "";
   const byRoom = new Map<string, string[]>();
-  for (const device of sample) {
+  for (const device of activeDevices) {
     const room = device.room?.trim() || "未分房间";
+    const label = compactDeviceLabel(device.name);
+    if (!label) continue;
     const list = byRoom.get(room) ?? [];
-    if (!list.includes(device.name)) list.push(device.name);
+    if (!list.includes(label)) list.push(label);
     byRoom.set(room, list);
   }
-  const suffix = devices.length > sample.length ? `（共 ${devices.length} 台设备，控制前仍按工具回执确认）` : "";
   const summary = Array.from(byRoom.entries())
     .map(([room, names]) => `${room}：${names.join("、")}`)
     .join("；");
-  return `${summary}${suffix}`;
+  return `${summary}（共 ${activeDevices.length} 台设备，控制前仍按工具回执确认）`;
 }
 
 /**

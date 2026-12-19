@@ -11,6 +11,10 @@ const MIN_SPEECH_WIN_SEC: f64 = 0.35;
 const MAX_SPEECH_WIN_SEC: f64 = 1.40;
 const FALLBACK_BACKTRACK_START_SEC: f64 = 1.25;
 const FALLBACK_BACKTRACK_END_SEC: f64 = 0.10;
+pub const MONO_REWIND_SAMPLE_RATE: usize = 16_000;
+pub const MONO_REWIND_DURATION_SEC: usize = 16;
+pub const MONO_REWIND_CAPACITY_SAMPLES: usize = MONO_REWIND_SAMPLE_RATE * MONO_REWIND_DURATION_SEC; // 256_000 = 512 KiB
+pub const MONO_PACKET_SAMPLES_16K: usize = 320; // 20 ms @ 16 kHz
 
 /// Extracted stereo speech window and leading ambient-noise reference window at wake detection.
 #[derive(Clone, Debug)]
@@ -352,9 +356,127 @@ impl WakeAudioRingBuffer {
     }
 }
 
-/// Lock-separated stereo ring handle so audio tap callbacks never contend with `SharedAudio`.
+/// Pre-allocated 16s (512 KiB @ 16 kHz mono) single-writer multi-reader rewind ring.
+///
+/// Fed unconditionally from `AudioBuffers::captured()` across 1-mic, stereo, iOS Simulator,
+/// `KwsStandby`, `RealtimeCapture`, and `CascadedCall` modes. Never cleared on `switch_mode`.
+pub struct MonoRewindRing16k {
+    capacity: usize,
+    samples: Vec<i16>,
+    write_pos: usize,
+    len: usize,
+    total_samples_16k: u64,
+}
+
+impl Default for MonoRewindRing16k {
+    fn default() -> Self {
+        Self::new(MONO_REWIND_CAPACITY_SAMPLES)
+    }
+}
+
+impl MonoRewindRing16k {
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(MONO_PACKET_SAMPLES_16K);
+        Self {
+            capacity: cap,
+            samples: vec![0i16; cap],
+            write_pos: 0,
+            len: 0,
+            total_samples_16k: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.samples.fill(0);
+        self.write_pos = 0;
+        self.len = 0;
+        self.total_samples_16k = 0;
+    }
+
+    #[inline]
+    pub fn total_samples_16k(&self) -> u64 {
+        self.total_samples_16k
+    }
+
+    #[inline]
+    pub fn oldest_sample_16k(&self) -> u64 {
+        self.total_samples_16k.saturating_sub(self.len as u64)
+    }
+
+    #[inline]
+    pub fn push_sample(&mut self, s: i16) {
+        self.samples[self.write_pos] = s;
+        self.write_pos += 1;
+        if self.write_pos == self.capacity {
+            self.write_pos = 0;
+        }
+        if self.len < self.capacity {
+            self.len += 1;
+        }
+        self.total_samples_16k = self.total_samples_16k.wrapping_add(1);
+    }
+
+    pub fn push_pcm16_le(&mut self, bytes: &[u8]) {
+        for pair in bytes.chunks_exact(2) {
+            self.push_sample(i16::from_le_bytes([pair[0], pair[1]]));
+        }
+    }
+
+    pub fn push_silence(&mut self, count: usize) {
+        for _ in 0..count {
+            self.push_sample(0);
+        }
+    }
+
+    pub fn read_samples_range(&self, from_sample_16k: u64, to_sample_16k: u64) -> (u64, Vec<i16>) {
+        let oldest = self.oldest_sample_16k();
+        let clamped_start = from_sample_16k.max(oldest).min(self.total_samples_16k);
+        let clamped_end = to_sample_16k.max(clamped_start).min(self.total_samples_16k);
+        let count = (clamped_end - clamped_start) as usize;
+        if count == 0 || self.capacity == 0 {
+            return (clamped_start, Vec::new());
+        }
+        let mut out = Vec::with_capacity(count);
+        let offset_from_oldest = (clamped_start - oldest) as usize;
+        let oldest_idx = if self.len < self.capacity {
+            0
+        } else {
+            self.write_pos
+        };
+        let start_idx = (oldest_idx + offset_from_oldest) % self.capacity;
+        let first_len = count.min(self.capacity - start_idx);
+        let second_len = count - first_len;
+        out.extend_from_slice(&self.samples[start_idx..start_idx + first_len]);
+        if second_len > 0 {
+            out.extend_from_slice(&self.samples[..second_len]);
+        }
+        (clamped_start, out)
+    }
+
+    /// Slices complete 20ms (320-sample / 640-byte) mono PCM16LE packets starting at `from_sample_16k`.
+    pub fn slice_packets_20ms(&self, from_sample_16k: u64) -> Vec<(Vec<u8>, u64)> {
+        let (actual_start, samples) =
+            self.read_samples_range(from_sample_16k, self.total_samples_16k);
+        let mut packets = Vec::with_capacity(samples.len() / MONO_PACKET_SAMPLES_16K);
+        let mut offset_samples = 0u64;
+        for chunk in samples.chunks_exact(MONO_PACKET_SAMPLES_16K) {
+            let mut bytes = Vec::with_capacity(MONO_PACKET_SAMPLES_16K * 2);
+            for &s in chunk {
+                bytes.extend_from_slice(&s.to_le_bytes());
+            }
+            packets.push((bytes, actual_start + offset_samples));
+            offset_samples += MONO_PACKET_SAMPLES_16K as u64;
+        }
+        packets
+    }
+}
+
+/// Lock-separated dual-view ring handle:
+/// - 2.0s stereo DoA window (`ring`), cleared on standby resets/disable;
+/// - 16s mono 16kHz rewind ring (`mono_rewind`), preserved across `switch_mode` wake handoffs.
 pub struct SharedWakeRing {
     ring: Mutex<WakeAudioRingBuffer>,
+    mono_rewind: Mutex<MonoRewindRing16k>,
     sample_rate: AtomicU32,
     record_enabled: AtomicBool,
     suppressed: AtomicBool,
@@ -365,6 +487,7 @@ impl Default for SharedWakeRing {
     fn default() -> Self {
         Self {
             ring: Mutex::new(WakeAudioRingBuffer::default()),
+            mono_rewind: Mutex::new(MonoRewindRing16k::default()),
             sample_rate: AtomicU32::new(DEFAULT_SAMPLE_RATE),
             record_enabled: AtomicBool::new(false),
             suppressed: AtomicBool::new(false),
@@ -401,6 +524,41 @@ impl SharedWakeRing {
         }
     }
 
+    /// Feed 16 kHz mono PCM16LE into the 16s rewind ring (called from `AudioBuffers::captured`).
+    pub fn push_mono_16k_le(&self, bytes: &[u8]) {
+        if let Ok(mut mono) = self.mono_rewind.lock() {
+            mono.push_pcm16_le(bytes);
+        }
+    }
+
+    /// Advance 16s rewind timeline with silence during muted/suppressed windows so sample indices stay aligned.
+    pub fn push_mono_16k_silence(&self, sample_count: usize) {
+        if let Ok(mut mono) = self.mono_rewind.lock() {
+            mono.push_silence(sample_count);
+        }
+    }
+
+    pub fn mono_total_samples_16k(&self) -> u64 {
+        self.mono_rewind
+            .lock()
+            .map(|m| m.total_samples_16k())
+            .unwrap_or(0)
+    }
+
+    pub fn read_mono_16k_range(&self, from_sample_16k: u64, to_sample_16k: u64) -> (u64, Vec<i16>) {
+        self.mono_rewind
+            .lock()
+            .map(|m| m.read_samples_range(from_sample_16k, to_sample_16k))
+            .unwrap_or((from_sample_16k, Vec::new()))
+    }
+
+    pub fn take_mono_rewind_packets_20ms(&self, from_sample_16k: u64) -> Vec<(Vec<u8>, u64)> {
+        self.mono_rewind
+            .lock()
+            .map(|m| m.slice_packets_20ms(from_sample_16k))
+            .unwrap_or_default()
+    }
+
     pub fn configure(&self, sample_rate: u32, channels: u32) {
         let rate = sample_rate.max(8_000);
         self.sample_rate.store(rate, Ordering::Release);
@@ -409,9 +567,18 @@ impl SharedWakeRing {
         }
     }
 
+    /// Clears ONLY the 2.0s stereo DoA window; preserves the 16s mono rewind ring across wake transitions.
     pub fn clear(&self) {
         if let Ok(mut ring) = self.ring.lock() {
             ring.clear();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_all(&self) {
+        self.clear();
+        if let Ok(mut mono) = self.mono_rewind.lock() {
+            mono.clear();
         }
     }
 

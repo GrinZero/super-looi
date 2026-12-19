@@ -615,6 +615,17 @@ export function createAppStore() {
   });
   const homeConnection = signal<HomeConnection | undefined>(undefined);
   const homeDevices = signal<Record<string, unknown>>({});
+  const dashboardToHomeDevices = (dashboard: HomeDashboardModel): Record<string, unknown> => ({
+    devices: dashboard.allAppliances.map((appliance) => ({
+      entity_id: appliance.capabilities.power?.entityId ?? appliance.entityIds[0] ?? appliance.id,
+      friendly_name: appliance.displayName ?? appliance.name,
+      snapshot: {
+        state: appliance.capabilities.power
+          ? (appliance.capabilities.power.isOn ? "on" : "off")
+          : appliance.statusBadge,
+      },
+    })),
+  });
   const homeDashboard = signal<HomeDashboardModel>({
     homeName: "我的家",
     totalAppliances: 0,
@@ -711,8 +722,14 @@ export function createAppStore() {
       try {
         const nextDashboard = await runtime!.home.dashboard(effectiveLocale());
         if (!alive) return false;
-        homeConnection.set(runtime!.home.connection());
-        homePowerState.replaceDashboard(nextDashboard, runtime!.home.connection()?.connectionId ?? null);
+        const nextConn = runtime!.home.connection();
+        homeConnection.set(nextConn);
+        homePowerState.replaceDashboard(nextDashboard, nextConn?.connectionId ?? null);
+        homeDevices.set(
+          nextConn?.connectionId && nextConn.healthy
+            ? dashboardToHomeDevices(nextDashboard)
+            : {},
+        );
         const currentRoom = homeSelectedRoom();
         if (
           currentRoom !== "all" &&
@@ -1726,9 +1743,17 @@ export function createAppStore() {
           if (cfg) homeConfiguration.set(cfg);
           if (conn !== undefined) homeConnection.set(conn);
           if (dash !== undefined) {
-            homePowerState.replaceDashboard(
-              dash,
-              (conn ?? homeConnection())?.connectionId ?? null,
+            const effectiveConn = conn ?? homeConnection();
+            if (dash) {
+              homePowerState.replaceDashboard(
+                dash,
+                effectiveConn?.connectionId ?? null,
+              );
+            }
+            homeDevices.set(
+              dash && effectiveConn?.connectionId && effectiveConn.healthy
+                ? dashboardToHomeDevices(dash)
+                : {},
             );
           }
         },
@@ -1899,9 +1924,6 @@ export function createAppStore() {
         void withHomeLoading(async () => {
           try {
             await syncHomeDashboard();
-            if (alive) {
-              homeDevices.set(await opened.home.list());
-            }
           } catch {}
         });
       }
@@ -3499,7 +3521,6 @@ export function createAppStore() {
         const connection = await homeLogin.start(region, action());
         homeConnection.set(connection);
         if (connection.configured && connection.connectionId) {
-          homeDevices.set(await runtime.home.list());
           homeSubView.set("devices");
         }
       } finally {
@@ -3536,7 +3557,6 @@ export function createAppStore() {
         homeDevices.set({});
         try {
           homeConnection.set(await runtime!.home.connect());
-          homeDevices.set(await runtime!.home.list());
         } finally {
           await syncHomeDashboard(true);
         }
@@ -3586,7 +3606,6 @@ export function createAppStore() {
             if (!runtime!.home.connection()?.healthy && runtime!.home.configuration().mode !== "disabled") {
               homeConnection.set(await runtime!.home.connect());
             }
-            homeDevices.set(await runtime!.home.list());
           } catch (error) {
             if (alive) fail(error);
           }
@@ -3623,10 +3642,9 @@ export function createAppStore() {
       });
       await withHomeLoading(async () => {
         try {
-          homeConnection.set(await runtime!.home.setSourceEnabled(source, enabled, action()));
-          if (runtime!.home.connection()?.healthy) {
-            homeDevices.set(await runtime!.home.list());
-          } else {
+          const conn = await runtime!.home.setSourceEnabled(source, enabled, action());
+          homeConnection.set(conn);
+          if (!conn?.healthy) {
             homeDevices.set({});
           }
         } catch (error) {
@@ -3736,9 +3754,6 @@ export function createAppStore() {
           }
         }
         if (alive) {
-          try {
-            homeDevices.set(await runtime!.home.list());
-          } catch {}
           await syncHomeDashboard(true);
           if (failedCount > 0) {
             notify(

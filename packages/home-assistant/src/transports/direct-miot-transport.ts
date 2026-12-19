@@ -4,7 +4,9 @@ import type { HaTransportAdapter, HomeServiceResult } from "../types.js";
 import { HomeTransportError, transportErrorDetails } from "../transport-error.js";
 import { bindingProperties, brightnessFromMiot, brightnessToMiot, mapMiotDevice, miotSnapshot, quantizeMiot, type MiotEntityBinding } from "../miot/miot-entity-mapper.js";
 import { MiotHttpClient, miotPropertyKey, type MiotPropertyResult, type MiotPropertyWrite } from "../miot/miot-http-client.js";
-import { MiotSpecResolver } from "../miot/miot-spec-resolver.js";
+import { MiotSpecResolver, type MiotSpec } from "../miot/miot-spec-resolver.js";
+
+const MAX_SPEC_CONCURRENCY = 8;
 
 /** HTTPS cloud transport. A set acknowledgement never changes a cached device state. */
 export class DirectMiotTransportAdapter implements HaTransportAdapter {
@@ -39,10 +41,30 @@ export class DirectMiotTransportAdapter implements HaTransportAdapter {
         const bindings = new Map<string, MiotEntityBinding>();
         const failures: string[] = [];
         const cameras: MiotCameraCapability[] = [];
-        // Resolve schemas sequentially to bound requests; the resolver coalesces identical URNs.
+        // Deduplicate unique URNs and resolve schemas with bounded concurrency.
+        const uniqueUrns = Array.from(new Set(devices.map((device) => device.urn)));
+        const resolvedSpecs = new Map<string, MiotSpec | null>();
+        let cursor = 0;
+        const workerCount = Math.min(MAX_SPEC_CONCURRENCY, uniqueUrns.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (cursor < uniqueUrns.length) {
+              const urn = uniqueUrns[cursor++];
+              try {
+                resolvedSpecs.set(urn, await this.options.specs.resolve(urn));
+              } catch {
+                resolvedSpecs.set(urn, null);
+              }
+            }
+          }),
+        );
         for (const device of devices) {
+          const spec = resolvedSpecs.get(device.urn);
+          if (!spec) {
+            failures.push(device.did);
+            continue;
+          }
           try {
-            const spec = await this.options.specs.resolve(device.urn);
             const camera = discoverMiotCamera(device, spec);
             if (camera) cameras.push(camera);
             for (const binding of mapMiotDevice(device, spec, this.allowed)) bindings.set(binding.definition.entity_id, binding);
@@ -118,6 +140,19 @@ export class DirectMiotTransportAdapter implements HaTransportAdapter {
   async listStates(): Promise<HomeStateSnapshot[]> {
     if (!this.bindings.size) return [];
     return this.read([...this.bindings.values()]);
+  }
+  async fetchStates(entityIds: readonly string[]): Promise<HomeStateSnapshot[]> {
+    if (!entityIds.length) return [];
+    const seen = new Set<string>();
+    const selected: MiotEntityBinding[] = [];
+    for (const entityId of entityIds) {
+      if (seen.has(entityId)) continue;
+      seen.add(entityId);
+      const binding = this.bindings.get(entityId);
+      if (binding) selected.push(binding);
+    }
+    if (!selected.length) return [];
+    return this.read(selected);
   }
   async fetchState(entityId: string, requiredAttributes: readonly string[] = []): Promise<HomeStateSnapshot | null> {
     const binding = this.bindings.get(entityId);

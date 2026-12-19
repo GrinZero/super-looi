@@ -396,18 +396,18 @@ export function createRemoteRuntimeBridge(
           listeners.llmCatalog.add(cb);
           return () => listeners.llmCatalog.delete(cb);
         },
-        refreshModels: (providerId: string, action: any) =>
-          client.call("models.refreshModels", { providerId, action }),
+        refreshModels: (providerId: string) =>
+          client.call("models.refreshModels", { providerId }),
         saveApiKey: (input: any, action: any) =>
           client.call("models.saveApiKey", { input, action }),
         selectActive: (input: any, action: any) =>
           client.call("models.selectActive", { input, action }),
-        setTierModel: (tier: string, binding: any, action: any) =>
-          client.call("models.setTierModel", { tier, binding, action }),
+        setTierModel: (input: any, action: any) =>
+          client.call("models.setTierModel", { input, action }),
         clearTierModel: (tier: string, action: any) =>
           client.call("models.clearTierModel", { tier, action }),
-        setTierFallbackPolicy: (policy: string, action: any) =>
-          client.call("models.setTierFallbackPolicy", { policy, action }),
+        setTierFallbackPolicy: (input: any, action: any) =>
+          client.call("models.setTierFallbackPolicy", { input, action }),
         removeCredential: (providerId: string, action: any) =>
           client.call("models.removeCredential", { providerId, action }),
         startOAuth: async (input: any, action: any, onEvent: (ev: any) => void) => {

@@ -1,6 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
-import { DualLoopAiBus, type DualLoopAiBusBridge } from "./ai-bus.js";
+import {
+  DualLoopAiBus,
+  type DualLoopAiBusBridge,
+  type RegisteredFastPathDomainPack,
+} from "./ai-bus.js";
 import type { ModelProviderCatalogRegistry } from "@super-looi/runtime/agent/llm-providers";
 import { HostModelProviderBroker } from "./model-provider-registry.js";
 import type {
@@ -1321,6 +1325,10 @@ export class PluginHost {
 
   contribution(context: PluginTaskContext) {
     return this.ai.taskContribution(context);
+  }
+
+  fastPathDomainPacks(): readonly RegisteredFastPathDomainPack[] {
+    return this.ai.fastPathDomainPacks();
   }
 
   /**

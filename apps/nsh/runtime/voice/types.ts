@@ -44,6 +44,27 @@ export interface CascadedTickSnapshot {
   events: CascadedAudioEvent[];
 }
 
+export type FastPathAudioEventKind =
+  | "fastpath_hit"
+  | "fastpath_enrich"
+  | "fastpath_miss"
+  | "emergency_stop";
+
+export interface FastPathAudioEvent {
+  kind: FastPathAudioEventKind | string;
+  utteranceId: string;
+  actionKind: string;
+  entityId: string;
+  controlId: string;
+  valueJson: string;
+  topKJson: string;
+  confidence: number;
+  earlyExit: boolean;
+  rewindFromSample16k: number;
+  generation: number;
+  reason: string;
+}
+
 export interface VoiceAudioPort {
   requestPermission(): string;
   start(capture: boolean): void;
@@ -79,6 +100,15 @@ export interface VoiceAudioPort {
   cancelModelDownload?(modelId: string): void;
   inspectModelDir?(requestJson: string): string;
   deleteModelDir?(virtualDir: string): void;
+  setFastpathModel?(bytesOrBase64: Uint8Array | string): { ok: boolean; reason?: string } | void;
+  pushFastpathIndex?(indexJson: string): { ok: boolean; reason?: string } | void;
+  setFastpathHold?(enabled: boolean): void;
+  drainFastpathEvents?(): FastPathAudioEvent[];
+  takeWakeRewindPackets?(fromSample16k: number): Array<{
+    pcm: Uint8Array;
+    timestampMs: number;
+    sampleRate: number;
+  }>;
   drainCapture(): Array<{
     pcm: Uint8Array;
     timestampMs: number;
@@ -277,4 +307,6 @@ export interface VoiceRuntimeOptions {
     text: string,
   ) => Promise<(Exclude<UserTurnBailResult, undefined> & { readonly pluginId?: string }) | undefined>;
   assembleVoiceTurn?: (text: string) => Promise<AiTurnDraft>;
+  intentRouter?: import("./intent-router.js").IntentRouter;
+  emergencyStopBody?: () => void | Promise<unknown>;
 }

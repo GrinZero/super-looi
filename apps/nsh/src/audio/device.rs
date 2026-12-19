@@ -33,6 +33,9 @@ impl VoiceAudio {
         if let Some(mut worker) = self.gate_worker.take() {
             worker.stop(&self.shared);
         }
+        if let Some(mut worker) = self.fastpath_worker.take() {
+            worker.stop(&self.shared, &self.active_shared);
+        }
         self.sense_voice.cancel_all_pending();
         self.native.take();
         self.capture = false;
@@ -63,12 +66,19 @@ impl VoiceAudio {
         self.owns_session = true;
         // Completion handlers from a stopped session retain its old buffers;
         // they can never decrement a subsequent session's playback counters.
+        let old_shared = self.shared.clone();
         let mut init_buffers = AudioBuffers::default();
         init_buffers.wake_doa_enabled = self.wake_doa_enabled;
         init_buffers.bind_webrtc_tap(&self.webrtc_tap);
         self.shared = Arc::new(Mutex::new(init_buffers));
         if let Ok(mut active) = self.active_shared.lock() {
             *active = self.shared.clone();
+        }
+        if let Ok(mut prev) = old_shared.lock() {
+            prev.retired = true;
+            prev.kws_notify.notify_all();
+            prev.gate_notify.notify_all();
+            prev.fastpath_notify.notify_all();
         }
         #[cfg(target_os = "android")]
         let started =
@@ -157,6 +167,7 @@ impl VoiceAudio {
             prev.retired = true;
             prev.kws_notify.notify_all();
             prev.gate_notify.notify_all();
+            prev.fastpath_notify.notify_all();
         }
         #[cfg(target_os = "android")]
         let started = platform::Audio::start(self.shared.clone(), self.aec_mode, true, false);
@@ -205,6 +216,9 @@ impl VoiceAudio {
             }
             if let Some(mut worker) = self.gate_worker.take() {
                 worker.stop(&self.shared);
+            }
+            if let Some(mut worker) = self.fastpath_worker.take() {
+                worker.stop(&self.shared, &self.active_shared);
             }
             self.sense_voice.cancel_all_pending();
         }

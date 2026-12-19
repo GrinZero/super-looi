@@ -301,11 +301,99 @@ export type ToolCallBailResult =
       readonly cause?: unknown;
     };
 
+export interface PluginTurnContextBlock {
+  pluginId: string;
+  priority: number;
+  text: string;
+}
+
 export interface AiTurnDraft {
   readonly channel: "voice" | "task";
   readonly userText: string;
-  readonly contextBlocks: Array<{ pluginId: string; priority: number; text: string }>;
+  readonly contextBlocks: PluginTurnContextBlock[];
   readonly ephemeralImages: Array<{ pluginId: string; mimeType: "image/jpeg"; bytes: Uint8Array }>;
+}
+
+export interface FastPathControlOption {
+  readonly value: string;
+  readonly label: string;
+  readonly aliases?: readonly string[];
+}
+
+export interface FastPathControlSpec {
+  readonly id: string;
+  readonly kind: "toggle" | "range" | "choice" | "action" | "metric";
+  readonly tier: "L1" | "L2" | "L3";
+  readonly label: string;
+  readonly aliases?: readonly string[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  readonly unit?: string;
+  readonly options?: readonly FastPathControlOption[];
+}
+
+export type FastPathActionKind =
+  | "turn_on"
+  | "turn_off"
+  | "set_range"
+  | "step_up"
+  | "step_down"
+  | "set_choice"
+  | "trigger_action"
+  | "room_batch"
+  | "estop";
+
+export interface FastPathEntitySpec {
+  readonly entityId: string;
+  readonly applianceId?: string;
+  readonly name: string;
+  readonly aliases?: readonly string[];
+  readonly room?: string;
+  readonly roomAliases?: readonly string[];
+  readonly domain: string;
+  readonly semanticCategory?: string;
+  readonly riskTier: "safe_fast" | "guard_cloud" | "forbidden";
+  readonly controls?: readonly FastPathControlSpec[];
+}
+
+export interface FastPathIntentRule {
+  readonly intentId: string;
+  readonly actionKind?: FastPathActionKind;
+  readonly phrases: readonly string[];
+  readonly controlId?: string;
+  readonly targetValue?: boolean | number | string | null;
+  readonly negativePhrases?: readonly string[];
+  readonly minConfidence?: number;
+}
+
+export interface FastPathExecutionMatch {
+  readonly intentId: string;
+  readonly entityId: string;
+  readonly controlId?: string;
+  readonly value?: boolean | number | string | null;
+  readonly utterance: string;
+  readonly generation: number;
+  readonly signal: AbortSignal;
+}
+
+export interface FastPathExecutionResult {
+  readonly attemptedWrite: boolean;
+  readonly handled: boolean;
+  readonly spokenReply?: string;
+  readonly receipt?: unknown;
+  readonly stage?: string;
+  readonly code?: string;
+  readonly reason?: string;
+}
+
+export interface FastPathDomainPack {
+  readonly packId: string;
+  readonly version: string;
+  readonly domain: string;
+  readonly entities: () => readonly FastPathEntitySpec[];
+  readonly intents?: readonly FastPathIntentRule[];
+  readonly executeFastPath?: (match: FastPathExecutionMatch) => Promise<FastPathExecutionResult>;
 }
 
 export interface PluginVoiceTool<TParams = Record<string, unknown>> {

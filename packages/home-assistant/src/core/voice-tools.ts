@@ -1,7 +1,6 @@
 import type { ActionReceipt, JsonObject } from "@super-looi/contracts";
 import type { HomeVoiceToolDefinition } from "../types.js";
 import type { HomeGateway } from "./gateway.js";
-import { transportErrorDetails } from "../transport-error.js";
 import { searchHomeEntities } from "./entity-search.js";
 
 export const HOME_VOICE_TOOLS: HomeVoiceToolDefinition[] = [
@@ -27,11 +26,11 @@ export function homeControlInstruction(receipt: ActionReceipt): string {
 export async function listHomeDevices(query: string, offset: number, gateway: HomeGateway) {
   const entities = searchHomeEntities(query, await gateway.listEntities());
   const page = entities.slice(offset, offset + 30);
+  const devices = page.length > 0
+    ? await gateway.getStates(page.map((entity) => entity.entity_id))
+    : [];
   return { total: entities.length, next_offset: offset + page.length < entities.length ? offset + page.length : null,
-    devices: await Promise.all(page.map(async (entity) => {
-      try { return { ...entity, snapshot: await gateway.getState(entity.entity_id) }; }
-      catch (error) { return { ...entity, snapshot: null, read_error: transportErrorDetails(error, "home_state_read_failed") }; }
-    })),
+    devices,
     instruction: "只根据实际回读回答。无设备表示尚未连接或未找到；多个匹配必须澄清，离线/未知值不可猜测。" };
 }
 

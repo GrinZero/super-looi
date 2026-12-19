@@ -144,17 +144,17 @@ export async function dispatchWorkerRpc(
     case "models.snapshot":
       return runtime.agent.models.snapshot();
     case "models.refreshModels":
-      return await runtime.agent.models.refreshModels(String(params.providerId), action());
+      return await runtime.agent.models.refreshModels(String(params.providerId));
     case "models.saveApiKey":
       return await runtime.agent.models.saveApiKey(params.input, action());
     case "models.selectActive":
       return await runtime.agent.models.selectActive(params.input, action());
     case "models.setTierModel":
-      return await runtime.agent.models.setTierModel(params.tier, params.binding);
+      return await runtime.agent.models.setTierModel(params.input, action());
     case "models.clearTierModel":
       return await runtime.agent.models.clearTierModel(params.tier, action());
     case "models.setTierFallbackPolicy":
-      return await runtime.agent.models.setTierFallbackPolicy(params.policy, action());
+      return await runtime.agent.models.setTierFallbackPolicy(params.input, action());
     case "models.removeCredential":
       return await runtime.agent.models.removeCredential(String(params.providerId), action());
     case "models.startOAuth":

@@ -28,6 +28,12 @@ mod doa;
     not(any(target_os = "ios", target_os = "android", test)),
     allow(dead_code)
 )]
+#[path = "audio/fastpath/mod.rs"]
+mod fastpath;
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
 #[path = "audio/fft.rs"]
 mod fft;
 #[path = "audio/gate.rs"]
@@ -121,6 +127,8 @@ pub struct VoiceAudio {
     owns_session: bool,
     kws_worker: Option<KwsWorker>,
     gate_worker: Option<GateWorker>,
+    fastpath_worker: Option<FastPathWorker>,
+    fastpath_engine: Arc<fastpath::FastPathEngine>,
     kws_directory: PathBuf,
     node_compat_files_dir: PathBuf,
     wake_generation: u32,
@@ -191,6 +199,9 @@ mod platform {
 #[cfg(test)]
 #[path = "audio/bridge_tests.rs"]
 mod bridge_tests;
+#[cfg(test)]
+#[path = "audio/fastpath_tests.rs"]
+mod fastpath_tests;
 #[cfg(test)]
 #[path = "audio/gate_worker_tests.rs"]
 mod gate_worker_tests;

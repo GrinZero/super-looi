@@ -16,8 +16,21 @@ import { RealtimeAgent, RealtimeSession } from "@openai/agents-realtime";
 import { NativeRealtimeTransport } from "./sdk-transport.js";
 import { describeVoiceFailure } from "./failure.js";
 import type { PluginVoiceTool } from "../plugins/contracts.js";
+import type { IntentRouter } from "./intent-router.js";
 import type { VoiceSession } from "./session.js";
-import type { VoiceProactiveNotice, VoiceSocket, VoiceState } from "./types.js";
+import type { FastPathAudioEvent, VoiceProactiveNotice, VoiceSocket, VoiceState } from "./types.js";
+
+export interface LiveSessionFastPathOptions {
+  readonly intentRouter?: IntentRouter;
+  readonly fastPathEnabled?: boolean;
+  readonly wakeEvalRewindFromSample16k?: number;
+  readonly initialTurnWaterfallNote?: string;
+  readonly getAudioGeneration?: () => number;
+  readonly acceptAudioGeneration?: (generation: number) => void;
+  readonly onEmergencyStop?: (generation: number, reason: string) => void;
+}
+
+export type LiveVoiceSessionOptionsWithFastPath = LiveVoiceSessionOptions & LiveSessionFastPathOptions;
 
 const CONNECT_DEADLINE_MS = 15_000;
 const VOICE_INSTRUCTIONS_CACHE = new Map<string, string>();
@@ -111,6 +124,13 @@ class SessionRuntime implements VoiceSession {
   readonly sessionAbortController = new AbortController();
   private resolveOpenCancel?: () => void;
 
+  readonly fastPathRewindQueue: Uint8Array[] = [];
+  private fastPathRewindLoaded = false;
+  fastPathHoldActive = false;
+  fastPathHitPending = false;
+  fastPathTurnResolved = false;
+  private fastPathExecSeq = 0;
+
   audioWriting = false;
   dispatchingNotice = false;
   preCaptureActive = false;
@@ -138,8 +158,11 @@ class SessionRuntime implements VoiceSession {
   usedPrewarmedSocket = false;
   connectionStage = "websocket.connect";
 
-  constructor(readonly options: LiveVoiceSessionOptions) {
+  constructor(readonly options: LiveVoiceSessionOptionsWithFastPath) {
     this.sessionId = options.sessionId ?? randomUUID();
+    if (options.initialTurnWaterfallNote?.trim()) {
+      this.turnWaterfallNote = options.initialTurnWaterfallNote.trim();
+    }
     const homeChoices = options.home?.references.lastPresented();
     this.previousHomeChoices = homeChoices?.length
       ? `重连前最后一组家居候选数据，按当时的返回顺序排列。用户继续选择时可参考这些引用，后续工具返回的候选优先。\n${JSON.stringify(homeChoices)}`
@@ -351,6 +374,31 @@ class SessionRuntime implements VoiceSession {
     }
   }
 
+  private enqueueWakeRewindPacketsIfNeeded(): void {
+    if (
+      this.fastPathRewindLoaded ||
+      this.options.wakeEvalRewindFromSample16k === undefined ||
+      !this.options.audio.takeWakeRewindPackets
+    ) {
+      return;
+    }
+    this.fastPathRewindLoaded = true;
+    try {
+      const packets = this.options.audio.takeWakeRewindPackets(
+        this.options.wakeEvalRewindFromSample16k,
+      );
+      for (const pkt of packets) {
+        if (pkt.sampleRate !== 16_000 || pkt.pcm.byteLength !== 640) continue;
+        if (this.fastPathRewindQueue.length >= 250) {
+          this.fastPathRewindQueue.shift();
+        }
+        this.fastPathRewindQueue.push(pkt.pcm);
+      }
+    } catch {
+      // Ignore transient rewind read failures; live capture continues.
+    }
+  }
+
   private startPreCapture(): void {
     if (
       this.disposed ||
@@ -363,6 +411,7 @@ class SessionRuntime implements VoiceSession {
       const status = this.options.audio.status();
       if (status.state !== "running" || status.errorCode) return;
       if (!this.options.fromWakeWord && status.captureMode === "idle") return;
+      this.enqueueWakeRewindPacketsIfNeeded();
       if (status.captureMode !== "conversation") {
         this.options.audio.setCaptureMode("conversation");
       }
@@ -472,6 +521,14 @@ class SessionRuntime implements VoiceSession {
   }
 
   mute(value: boolean): void {
+    if (value && (this.fastPathHoldActive || this.fastPathHitPending)) {
+      ++this.fastPathExecSeq;
+      this.fastPathHitPending = false;
+      this.fastPathHoldActive = false;
+      try {
+        this.options.audio.setFastpathHold?.(false);
+      } catch {}
+    }
     this.session.mute(value);
   }
 
@@ -486,8 +543,19 @@ class SessionRuntime implements VoiceSession {
   readonly applyMute = applyMute;
 
   interrupt(trigger: "manual" | "server_vad" = "manual"): void {
-    if (trigger === "server_vad") this.applyInterrupt(trigger);
-    else this.session.interrupt();
+    if (trigger === "manual") {
+      if (this.fastPathHoldActive || this.fastPathHitPending) {
+        ++this.fastPathExecSeq;
+        this.fastPathHitPending = false;
+        this.fastPathHoldActive = false;
+        try {
+          this.options.audio.setFastpathHold?.(false);
+        } catch {}
+      }
+      this.session.interrupt();
+    } else {
+      this.applyInterrupt(trigger);
+    }
   }
 
   readonly applyInterrupt = applyInterrupt;
@@ -518,6 +586,15 @@ class SessionRuntime implements VoiceSession {
 
     this.clearTimers();
     this.instructionSyncScheduled = false;
+    ++this.fastPathExecSeq;
+    this.fastPathHitPending = false;
+    this.fastPathRewindQueue.length = 0;
+    if (this.fastPathHoldActive) {
+      this.fastPathHoldActive = false;
+      try {
+        this.options.audio.setFastpathHold?.(false);
+      } catch {}
+    }
     this.noticeQueue.length = 0;
     this.seenNoticeIds.clear();
     this.toolCallResponseIds.clear();
@@ -693,6 +770,191 @@ class SessionRuntime implements VoiceSession {
     }
   }
 
+  handleFastpathEvents(events: readonly FastPathAudioEvent[]): void {
+    if (this.disposed || events.length === 0) return;
+
+    // 1. Scan ALL emergency_stop events FIRST before evaluating any fastpath_hit in the same batch.
+    const estopEvents = events.filter((ev) => ev.kind === "emergency_stop");
+    if (estopEvents.length > 0) {
+      ++this.fastPathExecSeq;
+      this.fastPathHitPending = false;
+      this.fastPathHoldActive = false;
+      this.fastPathRewindQueue.length = 0;
+      try {
+        this.options.audio.setFastpathHold?.(false);
+      } catch {}
+      const latest = estopEvents.reduce((best, cur) =>
+        cur.generation >= best.generation ? cur : best,
+      );
+      if (this.options.onEmergencyStop) {
+        this.options.onEmergencyStop(latest.generation, latest.reason || "estop");
+      } else {
+        this.applyInterrupt("manual");
+      }
+      return;
+    }
+
+    for (const ev of events) {
+      if (this.disposed) return;
+      this.options.acceptAudioGeneration?.(ev.generation);
+
+      if (ev.kind === "fastpath_hit") {
+        const currentGen = this.options.getAudioGeneration?.();
+        if (currentGen !== undefined && ev.generation !== currentGen) {
+          continue;
+        }
+        if (!this.options.intentRouter) {
+          this.fastPathHitPending = false;
+          this.fastPathHoldActive = false;
+          try {
+            this.options.audio.setFastpathHold?.(false);
+          } catch {}
+          continue;
+        }
+        // Keep fastPathHoldActive = true while executeOpenSessionFastpathHit awaits
+        // IntentRouter.executeNativeMatch so held frames are not flushed prematurely.
+        this.fastPathHitPending = true;
+        this.fastPathHoldActive = true;
+        void this.executeOpenSessionFastpathHit(ev);
+      } else if (ev.kind === "fastpath_enrich") {
+        ++this.fastPathExecSeq;
+        this.fastPathHitPending = false;
+        this.fastPathHoldActive = false;
+        try {
+          this.options.audio.setFastpathHold?.(false);
+        } catch {}
+        const blocks =
+          this.options.intentRouter?.buildNativeEnrichBlocks(ev.topKJson, {
+            reason: ev.reason,
+          }) ?? [];
+        if (blocks.length > 0) {
+          const nextWaterfall = blocks.map((b) => b.text.trim()).filter(Boolean).join("\n");
+          if (nextWaterfall && nextWaterfall !== this.turnWaterfallNote) {
+            this.turnWaterfallNote = nextWaterfall;
+            this.requestInstructionSync("context.update");
+          }
+        }
+      } else if (ev.kind === "fastpath_miss") {
+        ++this.fastPathExecSeq;
+        this.fastPathHitPending = false;
+        this.fastPathHoldActive = false;
+        try {
+          this.options.audio.setFastpathHold?.(false);
+        } catch {}
+      }
+    }
+  }
+
+  private async executeOpenSessionFastpathHit(ev: FastPathAudioEvent): Promise<void> {
+    const router = this.options.intentRouter;
+    if (!router || this.disposed) {
+      this.fastPathHitPending = false;
+      this.fastPathHoldActive = false;
+      try {
+        this.options.audio.setFastpathHold?.(false);
+      } catch {}
+      return;
+    }
+    const seq = ++this.fastPathExecSeq;
+    this.fastPathHitPending = true;
+    this.fastPathHoldActive = true;
+    try {
+      const decision = await router.executeNativeMatch({
+        utterance: ev.reason || ev.entityId,
+        actionKind: ev.actionKind || undefined,
+        entityId: ev.entityId,
+        controlId: ev.controlId || undefined,
+        valueJson: ev.valueJson || undefined,
+        confidence: ev.confidence,
+        generation: ev.generation,
+        signal: this.sessionAbortController.signal,
+      });
+      if (this.disposed || seq !== this.fastPathExecSeq) return;
+
+      if (decision.mode === "handled") {
+        // Drop held capture frames FIRST before releasing native FastPathHold so zero
+        // held frames leak to Doubao input_audio_buffer.append.
+        this.audioPipeline.clearCapture();
+        this.fastPathRewindQueue.length = 0;
+        try {
+          this.options.audio.setFastpathHold?.(false);
+        } catch {}
+        this.fastPathHoldActive = false;
+        this.fastPathHitPending = false;
+        this.fastPathTurnResolved = true;
+        if (this.turnWaterfallNote) {
+          this.turnWaterfallNote = "";
+          this.requestInstructionSync("context.update");
+        }
+        const hadActiveResponse =
+          this.responseInProgress ||
+          this.phase === "speaking" ||
+          this.audioPipeline.bufferedOutputBytes > 0 ||
+          this.options.audio.status().queuedPlaybackMs > 0;
+        this.silenceSince = Date.now();
+        this.turnActivity = "waiting_user";
+        this.applyInterrupt("manual", { preservePluginServo: true });
+        if (!hadActiveResponse) {
+          this.pendingAutoResponseCancel = true;
+        }
+        const reply = decision.spokenReply?.trim();
+        if (reply) {
+          if (this.options.audio.speakSystemTts) {
+            try {
+              this.options.audio.speakSystemTts(
+                `fp_${randomUUID()}`,
+                reply,
+                this.conversationLanguage,
+              );
+            } catch {
+              try {
+                this.options.audio.playReadyCue();
+              } catch {}
+            }
+          } else {
+            try {
+              this.options.audio.playReadyCue();
+            } catch {}
+          }
+        }
+        if (!this.discardOutput && this.toolsRunning === 0) {
+          this.resumeWaiting();
+        }
+        return;
+      }
+
+      try {
+        this.options.audio.setFastpathHold?.(false);
+      } catch {}
+      this.fastPathHoldActive = false;
+      this.fastPathHitPending = false;
+      if (decision.mode === "enrich") {
+        const nextWaterfall = decision.contextBlocks
+          .map((b) => b.text.trim())
+          .filter(Boolean)
+          .join("\n");
+        if (nextWaterfall && nextWaterfall !== this.turnWaterfallNote) {
+          this.turnWaterfallNote = nextWaterfall;
+          this.requestInstructionSync("context.update");
+        }
+      }
+    } catch {
+      if (!this.disposed && seq === this.fastPathExecSeq) {
+        try {
+          this.options.audio.setFastpathHold?.(false);
+        } catch {}
+        this.fastPathHoldActive = false;
+      }
+    } finally {
+      if (seq === this.fastPathExecSeq) {
+        this.fastPathHitPending = false;
+        if (this.disposed && this.fastPathHoldActive) {
+          this.fastPathHoldActive = false;
+        }
+      }
+    }
+  }
+
   readonly handleEvent = handleEvent;
   readonly handleTurnEvent = handleTurnEvent;
   readonly sendAudio = sendAudio;
@@ -711,5 +973,5 @@ class SessionRuntime implements VoiceSession {
 }
 
 export type LiveVoiceSession = VoiceSession;
-export const LiveVoiceSession: new (options: LiveVoiceSessionOptions) => LiveVoiceSession = SessionRuntime;
+export const LiveVoiceSession: new (options: LiveVoiceSessionOptionsWithFastPath) => LiveVoiceSession = SessionRuntime;
 export type { SessionRuntime };

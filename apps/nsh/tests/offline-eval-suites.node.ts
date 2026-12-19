@@ -19,18 +19,20 @@ import { TaskTraceExporter } from "../runtime/trace-export.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 
-test("All 5 golden datasets (80 cases) validate with 0 schema errors and 0 PII warnings", () => {
+const DETERMINISTIC_NON_LLM_SUITES = new Set(["home-semantic", "fastpath-voice"]);
+
+test("All 7 golden datasets (>=171 cases) validate with 0 schema errors and 0 PII warnings", () => {
   const results = validateSuitesDatasets(ALL_EVAL_SUITES, (p) => resolveRepoPath(REPO_ROOT, p));
   const total = results.reduce((acc, r) => acc + r.count, 0);
-  assert.equal(results.length, 5);
-  assert.equal(total, 80);
+  assert.equal(results.length, 7);
+  assert.ok(total >= 171, `Expected >= 171 total cases, got ${total}`);
   for (const r of results) {
     assert.deepEqual(r.errors, [], `Validation errors in ${r.suite}`);
     assert.deepEqual(r.privacyWarnings, [], `Privacy warnings in ${r.suite}`);
   }
 });
 
-test("Full 80-case strict-digest replay across all 5 production suites passes 100% with non-zero tokens", async () => {
+test("Full strict-digest replay across all 7 production suites passes 100%", async () => {
   const report = await runEvalSession({
     suites: ALL_EVAL_SUITES,
     resolveDatasetPath: (adapter) => resolveRepoPath(REPO_ROOT, adapter.defaultDatasetPath),
@@ -41,9 +43,9 @@ test("Full 80-case strict-digest replay across all 5 production suites passes 10
     concurrency: 4,
   });
 
-  assert.equal(report.overall.cases, 80);
-  assert.equal(report.overall.totalTrials, 80);
-  assert.equal(report.overall.totalPasses, 80);
+  assert.ok(report.overall.cases >= 171, `Expected >= 171 cases, got ${report.overall.cases}`);
+  assert.equal(report.overall.totalTrials, report.overall.cases);
+  assert.equal(report.overall.totalPasses, report.overall.cases);
   assert.equal(report.overall.criticalFailures, 0);
   assert.equal(report.overall.passRate, 1);
   assert.equal(report.overall.meanScore, 1);
@@ -52,7 +54,11 @@ test("Full 80-case strict-digest replay across all 5 production suites passes 10
   for (const s of report.suites) {
     assert.equal(s.passRate, 1, `Suite ${s.suite} failed`);
     assert.equal(s.criticalFailures, 0, `Suite ${s.suite} had critical failure`);
-    assert.ok(s.usage.totalTokens > 0, `Suite ${s.suite} reported 0 tokens`);
+    if (DETERMINISTIC_NON_LLM_SUITES.has(s.suite)) {
+      assert.equal(s.usage.totalTokens, 0, `Deterministic suite ${s.suite} should incur 0 tokens`);
+    } else {
+      assert.ok(s.usage.totalTokens > 0, `Suite ${s.suite} reported 0 tokens`);
+    }
   }
 
   const vm = report.suites.find((s) => s.suite === "voice-memory")!;

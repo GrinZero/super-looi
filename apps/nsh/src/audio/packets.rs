@@ -206,3 +206,22 @@ impl CascadedAudioEvent {
         }
     }
 }
+
+/// Flat on-device Fast-Path decision and emergency-stop event emitted by `FastPathWorker`.
+#[derive(Clone, Default, serde::Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
+pub struct FastPathAudioEvent {
+    /// `"fastpath_hit" | "fastpath_enrich" | "fastpath_miss" | "emergency_stop"`
+    pub kind: String,
+    pub utterance_id: String,
+    pub action_kind: String,
+    pub entity_id: String,
+    pub control_id: String,
+    pub value_json: String,
+    pub top_k_json: String,
+    pub confidence: f64,
+    pub early_exit: bool,
+    pub rewind_from_sample_16k: u64,
+    pub generation: u64,
+    pub reason: String,
+}

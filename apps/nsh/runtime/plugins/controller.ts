@@ -42,7 +42,7 @@ import type {
   PluginBatchUpdateResult,
   NativeSystemCalendarPort,
 } from "./shared-types.js";
-import type { DualLoopAiBusBridge } from "./ai-bus.js";
+import type { DualLoopAiBusBridge, RegisteredFastPathDomainPack } from "./ai-bus.js";
 import type {
   EffectScope,
   PluginBackgroundTaskOptions,
@@ -447,6 +447,10 @@ export class PluginController {
 
   voiceTools() {
     return this.host.ai.voiceTools();
+  }
+
+  fastPathDomainPacks(): readonly RegisteredFastPathDomainPack[] {
+    return this.host.fastPathDomainPacks();
   }
 
   evaluateVoiceToolCall(call: {

@@ -4,6 +4,8 @@ import {
   postTurnFollowupSuite,
   type EvalSuiteAdapter,
 } from "@super-looi/eval";
+import { fastpathVoiceSuite } from "./suites/fastpath-voice.js";
+import { homeSemanticSuite } from "./suites/home-semantic.js";
 import { memoryDreamSuite } from "./suites/memory-dream.js";
 import { voiceIntentSuite } from "./suites/voice-intent.js";
 import { voiceMemorySuite } from "./suites/voice-memory.js";
@@ -14,6 +16,8 @@ export const ALL_EVAL_SUITES: readonly EvalSuiteAdapter<any, any>[] = [
   memoryDreamSuite,
   agentTrajectorySuite,
   voiceIntentSuite,
+  homeSemanticSuite,
+  fastpathVoiceSuite,
 ];
 
 export function resolveSuites(requested?: readonly string[]): EvalSuiteAdapter<any, any>[] {

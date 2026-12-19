@@ -114,6 +114,55 @@ mod mobile {
         fs::rename(&temporary, &path).map_err(|_| "Cannot install local wake model")?;
         Ok(path)
     }
+    pub struct BundledZipformerFiles {
+        pub encoder: PathBuf,
+        pub decoder: PathBuf,
+        pub joiner: PathBuf,
+        pub tokens: PathBuf,
+    }
+
+    pub fn ensure_bundled_zipformer_files(
+        directory: &Path,
+    ) -> Result<BundledZipformerFiles, String> {
+        let base = directory.join(MODEL);
+        fs::create_dir_all(&base).map_err(|_| "Cannot create local wake model directory")?;
+        let encoder = install(
+            &base,
+            ENCODER,
+            include_bytes!(concat!(
+                env!("LOOI_KWS_MODEL_DIR"),
+                "/encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx"
+            )),
+        )?;
+        let decoder = install(
+            &base,
+            DECODER,
+            include_bytes!(concat!(
+                env!("LOOI_KWS_MODEL_DIR"),
+                "/decoder-epoch-13-avg-2-chunk-16-left-64.onnx"
+            )),
+        )?;
+        let joiner = install(
+            &base,
+            JOINER,
+            include_bytes!(concat!(
+                env!("LOOI_KWS_MODEL_DIR"),
+                "/joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx"
+            )),
+        )?;
+        let tokens = install(
+            &base,
+            "tokens.txt",
+            include_bytes!(concat!(env!("LOOI_KWS_MODEL_DIR"), "/tokens.txt")),
+        )?;
+        Ok(BundledZipformerFiles {
+            encoder,
+            decoder,
+            joiner,
+            tokens,
+        })
+    }
+
     pub struct KeywordSpotter {
         spotter: *const c_void,
         stream: *const c_void,
@@ -121,45 +170,22 @@ mod mobile {
     unsafe impl Send for KeywordSpotter {}
     impl KeywordSpotter {
         pub fn new(directory: &Path) -> Result<Self, String> {
+            let files = ensure_bundled_zipformer_files(directory)?;
             let base = directory.join(MODEL);
-            fs::create_dir_all(&base).map_err(|_| "Cannot create local wake model directory")?;
-            let encoder = install(
-                &base,
-                ENCODER,
-                include_bytes!(concat!(
-                    env!("LOOI_KWS_MODEL_DIR"),
-                    "/encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx"
-                )),
-            )?;
-            let decoder = install(
-                &base,
-                DECODER,
-                include_bytes!(concat!(
-                    env!("LOOI_KWS_MODEL_DIR"),
-                    "/decoder-epoch-13-avg-2-chunk-16-left-64.onnx"
-                )),
-            )?;
-            let joiner = install(
-                &base,
-                JOINER,
-                include_bytes!(concat!(
-                    env!("LOOI_KWS_MODEL_DIR"),
-                    "/joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx"
-                )),
-            )?;
-            let tokens = install(
-                &base,
-                "tokens.txt",
-                include_bytes!(concat!(env!("LOOI_KWS_MODEL_DIR"), "/tokens.txt")),
-            )?;
             let keywords = install(&base, "keywords.txt", KEYWORDS.as_bytes())?;
-            let strings = [encoder, decoder, joiner, tokens, keywords]
-                .into_iter()
-                .map(|p| {
-                    CString::new(p.to_string_lossy().as_bytes())
-                        .map_err(|_| "Invalid model path".to_string())
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let strings = [
+                files.encoder,
+                files.decoder,
+                files.joiner,
+                files.tokens,
+                keywords,
+            ]
+            .into_iter()
+            .map(|p| {
+                CString::new(p.to_string_lossy().as_bytes())
+                    .map_err(|_| "Invalid model path".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
             let config = SpotterConfig {
                 feat_config: FeatureConfig {
                     sample_rate: 16000,
@@ -294,7 +320,9 @@ mod mobile {
     }
 }
 #[cfg(any(target_os = "ios", target_os = "android"))]
-pub use mobile::{KeywordSpotter, KwsDetection};
+pub use mobile::{
+    BundledZipformerFiles, KeywordSpotter, KwsDetection, ensure_bundled_zipformer_files,
+};
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[derive(Clone, Debug)]

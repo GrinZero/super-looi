@@ -20,9 +20,10 @@ fn mute_discards_packets_and_clear_invalidates_completions() {
     assert_eq!(audio.captured_samples, 320);
     audio.playback.push_back(2);
     audio.pending_samples = 1;
+    let gen_before = audio.generation;
     audio.clear_playback();
     assert_eq!(audio.pending_samples, 0);
-    assert_eq!(audio.generation, 1);
+    assert_eq!(audio.generation, gen_before + 1);
 }
 
 #[test]
@@ -38,6 +39,7 @@ fn interrupted_sessions_cannot_repopulate_capture() {
 fn kws_mode_keeps_pcm_out_of_js_and_switch_resets_mute() {
     let mut audio = AudioBuffers::default();
     audio.switch_mode(CaptureMode::KwsStandby);
+    assert_eq!(audio.suppress_until_sample, audio.captured_samples + 2400);
     for _ in 0..58 {
         audio.captured(&[0; 640]);
     }
@@ -49,13 +51,20 @@ fn kws_mode_keeps_pcm_out_of_js_and_switch_resets_mute() {
     assert_eq!(audio.kws_epoch, epoch_before_overflow + 1);
     assert!(audio.capture.is_empty());
     assert_eq!(audio.captured_samples, 70 * 320);
+    let rewind_before_switch = audio.wake_ring.mono_total_samples_16k();
+    assert_eq!(rewind_before_switch, 70 * 320);
     audio.muted = true;
     let epoch = audio.kws_epoch;
     audio.switch_mode(CaptureMode::RealtimeCapture);
     assert!(!audio.muted);
     assert!(audio.kws_queue.is_empty());
     assert_eq!(audio.kws_epoch, epoch + 1);
-    assert_eq!(audio.suppress_until_sample, audio.captured_samples + 2400);
+    // Wake handoff must NOT apply a 2400-sample (150ms) suppression gate or clear the 16s mono rewind ring.
+    assert_eq!(audio.suppress_until_sample, audio.captured_samples);
+    assert_eq!(
+        audio.wake_ring.mono_total_samples_16k(),
+        rewind_before_switch
+    );
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -74,6 +83,8 @@ pub(super) fn test_audio(shared: SharedAudio, capture: bool) -> VoiceAudio {
         owns_session: false,
         kws_worker: None,
         gate_worker: None,
+        fastpath_worker: None,
+        fastpath_engine: Arc::new(fastpath::FastPathEngine::new()),
         kws_directory: PathBuf::new(),
         node_compat_files_dir: PathBuf::new(),
         wake_generation: 0,
