@@ -41,3 +41,13 @@ docs/arch/sources.js
 
 # Local offline evaluation run outputs (JSON/Markdown/HTML reports)
 evals/runs/
+
+# Offline Fast-Path training workstation artifacts (never bundled into App)
+tools/fastpath-train/.venv/
+tools/fastpath-train/data/
+tools/fastpath-train/checkpoints/
+tools/fastpath-train/**/*.wav
+tools/fastpath-train/**/*.aiff
+tools/fastpath-train/**/*.m4a
+tools/fastpath-train/**/*.pt
+tools/fastpath-train/**/__pycache__/
