@@ -207,6 +207,41 @@ fn build_tmp_ui_node(raw: &Value, next: &mut u64) -> Result<UiNode, UiFailure> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct DeclFingerprint {
+    key_expr_sig: Option<u64>,
+    min_decl: DeclaredBound,
+    max_decl: DeclaredBound,
+    step_decl: DeclaredBound,
+    options_decl: DeclaredOptions,
+    guard_sig: u64,
+    deps_sig: u64,
+}
+
+impl DeclFingerprint {
+    fn from_decl(d: &DeclaredInput) -> Self {
+        Self {
+            key_expr_sig: d.key_expr_sig,
+            min_decl: d.min.clone(),
+            max_decl: d.max.clone(),
+            step_decl: d.step.clone(),
+            options_decl: d.options.clone(),
+            guard_sig: d.guard_sig,
+            deps_sig: d.deps_sig,
+        }
+    }
+
+    fn matches_exact(&self, d: &DeclaredInput) -> bool {
+        self.key_expr_sig == d.key_expr_sig
+            && self.min_decl == d.min
+            && self.max_decl == d.max
+            && self.step_decl == d.step
+            && self.options_decl == d.options
+            && self.guard_sig == d.guard_sig
+            && self.deps_sig == d.deps_sig
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct EditedInputMeta {
     path: String,
     comp_path: String,
@@ -220,6 +255,7 @@ struct EditedInputMeta {
     step: Option<f64>,
     options: Option<Vec<String>>,
     last_value: Option<Value>,
+    decl_fp: Option<DeclFingerprint>,
 }
 
 fn json_values_equal(expected: &Value, actual: &Value) -> bool {
@@ -311,6 +347,7 @@ impl EditedInputMeta {
             step,
             options,
             last_value: Self::current_value_from_node(node),
+            decl_fp: None,
         }
     }
 
@@ -346,16 +383,30 @@ impl EditedInputMeta {
         if decl.parent_path.as_deref() != Some(self.parent_path.as_str()) {
             return false;
         }
-        if decl.key.as_deref() != Some(self.key.as_str()) {
+        let key_ok = decl.key.as_deref() == Some(self.key.as_str())
+            || (decl.key.is_none()
+                && self.decl_fp.as_ref().is_some_and(|fp| {
+                    fp.key_expr_sig.is_some() && fp.key_expr_sig == decl.key_expr_sig
+                }));
+        if !key_ok {
             return false;
         }
         if self.binding_name.as_deref() != decl.state_binding.as_deref() {
             return false;
         }
+        // P0-2 & P1-1 (Round 6): If the canonical declaration fingerprint (key expr, domain exprs,
+        // enclosing guard condition, and referenced const deps) is COMPLETELY UNCHANGED, accept
+        // immediately (handles `max={min(10,20)}`, `max={round(10)}`, `key={"s"+1}` on empty EOF).
+        if let Some(fp) = &self.decl_fp
+            && fp.matches_exact(decl)
+        {
+            return true;
+        }
+        // Otherwise something in the declaration changed: prove strict IEEE-754 literal equivalence.
         if self.node_type == "Slider" {
             let bound_eq = |expected: Option<f64>, actual: &DeclaredBound| match (expected, actual)
             {
-                (Some(e), DeclaredBound::Literal(a)) => (e - a).abs() <= 1e-9,
+                (Some(e), DeclaredBound::Literal(a)) => e == *a,
                 (None, DeclaredBound::Missing) => true,
                 _ => false,
             };
@@ -371,6 +422,10 @@ impl EditedInputMeta {
                 (Some(e), DeclaredOptions::Literal(a)) if e == a => {}
                 _ => return false,
             }
+        }
+        // If `key` was unresolved dynamically, only an exact fingerprint match above may preserve it.
+        if decl.key.as_deref() != Some(self.key.as_str()) {
+            return false;
         }
         true
     }
@@ -1388,6 +1443,8 @@ impl IntelligentUiSandbox {
         let tree = self.build_ui_node(
             raw_tree,
             &cp,
+            declared_inputs,
+            kind == TxKind::Source,
             &mut next_path_to_id,
             &mut next_id_to_path,
             &mut next_input_meta,
@@ -1507,14 +1564,21 @@ impl IntelligentUiSandbox {
                         Some(_) => {}
                         None => {
                             // Control is currently hidden: must match reachable declarations
-                            // from App at the exact (comp_path, parent_path, key).
+                            // from App at the exact (comp_path, parent_path, key_or_expr_sig).
                             let matches: Vec<&DeclaredInput> = declared_inputs
                                 .iter()
                                 .filter(|d| {
                                     d.comp_path.as_deref() == Some(expected_meta.comp_path.as_str())
                                         && d.parent_path.as_deref()
                                             == Some(expected_meta.parent_path.as_str())
-                                        && d.key.as_deref() == Some(expected_meta.key.as_str())
+                                        && (d.key.as_deref() == Some(expected_meta.key.as_str())
+                                            || (d.key.is_none()
+                                                && expected_meta.decl_fp.as_ref().is_some_and(
+                                                    |fp| {
+                                                        fp.key_expr_sig.is_some()
+                                                            && fp.key_expr_sig == d.key_expr_sig
+                                                    },
+                                                )))
                                 })
                                 .collect();
                             if matches.is_empty() {
@@ -1635,10 +1699,13 @@ impl IntelligentUiSandbox {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_ui_node(
         &mut self,
         raw: &Value,
         checkpoint: &Value,
+        declared_inputs: &[DeclaredInput],
+        is_source_tx: bool,
         path_to_id: &mut HashMap<String, String>,
         id_to_path: &mut HashMap<String, String>,
         input_meta: &mut HashMap<String, EditedInputMeta>,
@@ -1683,8 +1750,15 @@ impl IntelligentUiSandbox {
         let mut children = Vec::new();
         if let Some(raw_children) = obj.get("children").and_then(Value::as_array) {
             for ch in raw_children {
-                children
-                    .push(self.build_ui_node(ch, checkpoint, path_to_id, id_to_path, input_meta)?);
+                children.push(self.build_ui_node(
+                    ch,
+                    checkpoint,
+                    declared_inputs,
+                    is_source_tx,
+                    path_to_id,
+                    id_to_path,
+                    input_meta,
+                )?);
             }
         }
 
@@ -1711,10 +1785,33 @@ impl IntelligentUiSandbox {
             let slot_index =
                 find_checkpoint_slot(checkpoint, comp_path, None, binding_name.as_deref())
                     .map(|(idx, _, _)| idx);
-            input_meta.insert(
-                path.to_owned(),
-                EditedInputMeta::from_node(&node, path, comp_path, binding_name, slot_index),
-            );
+            let mut meta =
+                EditedInputMeta::from_node(&node, path, comp_path, binding_name, slot_index);
+            if is_source_tx {
+                let raw_site_id = obj.get("siteId").and_then(Value::as_u64).map(|n| n as u32);
+                let matched_decl = raw_site_id
+                    .and_then(|sid| declared_inputs.iter().find(|d| d.site_id == sid))
+                    .or_else(|| {
+                        declared_inputs.iter().find(|d| {
+                            d.comp_path.as_deref() == Some(comp_path)
+                                && d.parent_path.as_deref() == Some(meta.parent_path.as_str())
+                                && d.key.as_deref() == Some(meta.key.as_str())
+                                && d.node_type == meta.node_type
+                        })
+                    });
+                meta.decl_fp = matched_decl.map(DeclFingerprint::from_decl);
+            } else {
+                meta.decl_fp = self
+                    .input_meta_by_key
+                    .get(path)
+                    .and_then(|prev| prev.decl_fp.clone())
+                    .or_else(|| {
+                        self.edited_inputs
+                            .get(path)
+                            .and_then(|prev| prev.decl_fp.clone())
+                    });
+            }
+            input_meta.insert(path.to_owned(), meta);
         }
 
         Ok(node)

@@ -21,27 +21,31 @@ use super::protocol::{
 pub enum DeclaredBound {
     Missing,
     Literal(f64),
-    Dynamic,
+    Dynamic(u64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeclaredOptions {
     Missing,
     Literal(Vec<String>),
-    Dynamic,
+    Dynamic(u64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeclaredInput {
+    pub site_id: u32,
     pub comp_path: Option<String>,
     pub parent_path: Option<String>,
     pub key: Option<String>,
+    pub key_expr_sig: Option<u64>,
     pub node_type: String,
     pub state_binding: Option<String>,
     pub min: DeclaredBound,
     pub max: DeclaredBound,
     pub step: DeclaredBound,
     pub options: DeclaredOptions,
+    pub guard_sig: u64,
+    pub deps_sig: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -68,7 +72,7 @@ enum ScanFrame {
     Code,
     TagOpen,
     TagClose,
-    JsxText,
+    JsxText { is_leaf: bool },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -77,13 +81,18 @@ struct ScanState {
     in_string: bool,
     string_escaped: bool,
     pending_lt: bool,
+    pending_slash: bool,
     prev_byte: u8,
     panel_tail: [u8; 6],
     panel_tail_len: usize,
+    tag_name_buf: [u8; 16],
+    tag_name_len: usize,
+    current_tag_is_leaf: bool,
     last_significant_close: bool,
     expr_brace_depth: usize,
     expr_paren_depth: usize,
     expr_bracket_depth: usize,
+    open_leaf_depth: usize,
 }
 
 impl ScanState {
@@ -104,6 +113,42 @@ impl ScanState {
 
     fn reset_panel_probe(&mut self) {
         self.panel_tail_len = 0;
+    }
+
+    fn start_tag_name(&mut self, first: u8) {
+        self.tag_name_buf[0] = first;
+        self.tag_name_len = 1;
+        self.current_tag_is_leaf = false;
+    }
+
+    fn feed_tag_name(&mut self, b: u8) {
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            if self.tag_name_len < self.tag_name_buf.len() {
+                self.tag_name_buf[self.tag_name_len] = b;
+                self.tag_name_len += 1;
+            }
+        } else if self.tag_name_len > 0 {
+            self.finalize_tag_name();
+        }
+    }
+
+    fn finalize_tag_name(&mut self) {
+        if self.tag_name_len > 0 {
+            if let Ok(name) = std::str::from_utf8(&self.tag_name_buf[..self.tag_name_len]) {
+                self.current_tag_is_leaf = matches!(
+                    name,
+                    "Text"
+                        | "Metric"
+                        | "Progress"
+                        | "Bars"
+                        | "Button"
+                        | "Slider"
+                        | "Switch"
+                        | "Segments"
+                );
+            }
+            self.tag_name_len = 0;
+        }
     }
 }
 
@@ -251,7 +296,8 @@ impl StreamingCompiler {
                 self.parsed_bytes_total += self.source.len();
                 self.parse_calls += 1;
             }
-            let outcome = parse_program_with_budget(&self.source, false, deadline, cancelled)?;
+            let outcome =
+                parse_program_with_budget(&self.source, false, deadline, cancelled.clone())?;
             let ParseOutcome::Complete(program) = outcome else {
                 return Err(UiFailure::new(
                     "ui.compiler",
@@ -267,7 +313,8 @@ impl StreamingCompiler {
                 ));
             }
             let emitted = emit_program(&program);
-            let declared_inputs = collect_declared_inputs_from_program(&program);
+            let declared_inputs =
+                collect_declared_inputs_from_program(&program, deadline, cancelled.as_deref());
             let bundle = Bundle {
                 js: emitted.js.clone(),
                 source_end: self.source.len() as u32,
@@ -292,31 +339,36 @@ impl StreamingCompiler {
 
         // Incremental O(ΔN) scan over newly appended bytes only.
         let prev_in_string = self.scan.in_string;
-        let saw_structural_boundary = self.scan_incremental(chunk);
+        let (saw_structural_boundary, immediate_error) = self.scan_incremental(chunk);
 
-        // Avoid O(N^2) re-parsing while accumulating characters inside a long string literal,
-        // inter-tag whitespace (including after `<Panel>` before the first visible leaf),
-        // or before any structural boundary (`<Tag`, `</`, `>`, `}`, `]`, `)`) has been seen.
-        if prev_in_string && self.scan.in_string && !saw_structural_boundary {
-            return Ok(if self.last_emitted_js.is_some() {
-                CompileStep::Unchanged
-            } else {
-                CompileStep::NeedMore
-            });
-        }
-        if chunk.trim().is_empty() {
-            return Ok(if self.last_emitted_js.is_some() {
-                CompileStep::Unchanged
-            } else {
-                CompileStep::NeedMore
-            });
-        }
-        if !saw_structural_boundary {
-            return Ok(if self.last_emitted_js.is_some() {
-                CompileStep::Unchanged
-            } else {
-                CompileStep::NeedMore
-            });
+        // P1-3 (Round 6): Definite forbidden syntax (single quote, backtick, `//`, `/*`)
+        // MUST immediately invoke the parser regardless of brace/leaf nesting so diagnostics
+        // match one-shot compilation without waiting for chunk boundaries.
+        if !immediate_error {
+            // Avoid O(N^2) re-parsing while accumulating characters inside a long string literal,
+            // inter-tag whitespace (including after `<Panel>` before the first visible leaf),
+            // unclosed `{...}` interpolations, or unclosed non-container leaves (`<Text>...</Text>`).
+            if prev_in_string && self.scan.in_string && !saw_structural_boundary {
+                return Ok(if self.last_emitted_js.is_some() {
+                    CompileStep::Unchanged
+                } else {
+                    CompileStep::NeedMore
+                });
+            }
+            if chunk.trim().is_empty() {
+                return Ok(if self.last_emitted_js.is_some() {
+                    CompileStep::Unchanged
+                } else {
+                    CompileStep::NeedMore
+                });
+            }
+            if !saw_structural_boundary {
+                return Ok(if self.last_emitted_js.is_some() {
+                    CompileStep::Unchanged
+                } else {
+                    CompileStep::NeedMore
+                });
+            }
         }
 
         // Parse read-only prefix candidate with provisional container auto-closure.
@@ -325,7 +377,7 @@ impl StreamingCompiler {
             self.parsed_bytes_total += self.source.len();
             self.parse_calls += 1;
         }
-        match parse_program_with_budget(&self.source, true, deadline, cancelled)? {
+        match parse_program_with_budget(&self.source, true, deadline, cancelled.clone())? {
             ParseOutcome::NeedMore => Ok(CompileStep::NeedMore),
             ParseOutcome::Complete(program) => {
                 // Only emit provisional frames that have at least one visible leaf element.
@@ -333,7 +385,8 @@ impl StreamingCompiler {
                     return Ok(CompileStep::NeedMore);
                 }
                 let emitted = emit_program(&program);
-                let declared_inputs = collect_declared_inputs_from_program(&program);
+                let declared_inputs =
+                    collect_declared_inputs_from_program(&program, deadline, cancelled.as_deref());
                 // P0-1: Every non-EOF candidate is strictly provisional.
                 let is_prov = true;
                 if self.last_emitted_js.as_deref() == Some(emitted.js.as_str())
@@ -357,8 +410,9 @@ impl StreamingCompiler {
         }
     }
 
-    fn scan_incremental(&mut self, chunk: &str) -> bool {
+    fn scan_incremental(&mut self, chunk: &str) -> (bool, bool) {
         let mut boundary = false;
+        let mut immediate_error = false;
         let bytes = chunk.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
@@ -372,12 +426,11 @@ impl StreamingCompiler {
                 } else if b == b'"' {
                     self.scan.in_string = false;
                     self.scan.reset_panel_probe();
-                    // P1-3 (Round 5): Quotes inside an unclosed `{...}` interpolation must NOT
-                    // trigger a full prefix re-parse.
                     if self.has_seen_panel_open
                         && self.scan.expr_brace_depth == 0
                         && self.scan.expr_paren_depth == 0
                         && self.scan.expr_bracket_depth == 0
+                        && self.scan.open_leaf_depth == 0
                     {
                         boundary = true;
                     }
@@ -387,11 +440,20 @@ impl StreamingCompiler {
                 continue;
             }
 
+            if self.scan.pending_slash {
+                self.scan.pending_slash = false;
+                if b == b'/' || b == b'*' {
+                    // Definite forbidden comment (`//` or `/*`) across chunks.
+                    immediate_error = true;
+                    boundary = true;
+                }
+            }
+
             if self.scan.pending_lt {
                 self.scan.pending_lt = false;
                 if b == b'/' {
                     self.scan.stack.push(ScanFrame::TagClose);
-                    if self.has_seen_panel_open {
+                    if self.has_seen_panel_open && self.scan.open_leaf_depth == 0 {
                         boundary = true;
                     }
                     self.scan.reset_panel_probe();
@@ -400,7 +462,8 @@ impl StreamingCompiler {
                     continue;
                 } else if b.is_ascii_uppercase() {
                     self.scan.stack.push(ScanFrame::TagOpen);
-                    if self.has_seen_panel_open {
+                    self.scan.start_tag_name(b);
+                    if self.has_seen_panel_open && self.scan.open_leaf_depth == 0 {
                         boundary = true;
                     }
                     if !self.has_seen_panel_open {
@@ -418,7 +481,7 @@ impl StreamingCompiler {
             }
 
             match self.scan.top() {
-                ScanFrame::JsxText => match b {
+                ScanFrame::JsxText { .. } => match b {
                     b'<' => self.scan.pending_lt = true,
                     b'{' => {
                         self.scan.stack.push(ScanFrame::Code);
@@ -428,27 +491,44 @@ impl StreamingCompiler {
                 },
                 ScanFrame::TagOpen => match b {
                     b'"' => {
+                        self.scan.finalize_tag_name();
                         self.scan.in_string = true;
                         self.scan.string_escaped = false;
                         self.scan.reset_panel_probe();
                     }
+                    b'\'' | b'`' => {
+                        immediate_error = true;
+                        boundary = true;
+                        self.scan.reset_panel_probe();
+                    }
                     b'{' => {
+                        self.scan.finalize_tag_name();
                         // Entering JSX attribute expression (`onPress={()=>...}`); arrow `>` stays in Code frame.
                         self.scan.stack.push(ScanFrame::Code);
                         self.scan.expr_brace_depth += 1;
                         self.scan.reset_panel_probe();
                     }
                     b'>' => {
+                        self.scan.finalize_tag_name();
+                        let is_leaf = self.scan.current_tag_is_leaf;
+                        self.scan.current_tag_is_leaf = false;
                         self.scan.stack.pop();
                         if self.scan.prev_byte != b'/' {
-                            self.scan.stack.push(ScanFrame::JsxText);
+                            self.scan.stack.push(ScanFrame::JsxText { is_leaf });
+                            if is_leaf {
+                                self.scan.open_leaf_depth += 1;
+                            }
                         }
                         self.scan.last_significant_close = true;
-                        if self.has_seen_panel_open && self.scan.expr_brace_depth == 0 {
+                        if self.has_seen_panel_open
+                            && self.scan.expr_brace_depth == 0
+                            && self.scan.open_leaf_depth == 0
+                        {
                             boundary = true;
                         }
                     }
                     _ => {
+                        self.scan.feed_tag_name(b);
                         if !self.has_seen_panel_open && self.scan.feed_panel_probe(b) {
                             self.has_seen_panel_open = true;
                         }
@@ -457,11 +537,17 @@ impl StreamingCompiler {
                 ScanFrame::TagClose => {
                     if b == b'>' {
                         self.scan.stack.pop(); // pop TagClose
-                        if matches!(self.scan.top(), ScanFrame::JsxText) {
+                        if let ScanFrame::JsxText { is_leaf } = self.scan.top() {
                             self.scan.stack.pop(); // pop matching JsxText
+                            if is_leaf && self.scan.open_leaf_depth > 0 {
+                                self.scan.open_leaf_depth -= 1;
+                            }
                         }
                         self.scan.last_significant_close = true;
-                        if self.has_seen_panel_open && self.scan.expr_brace_depth == 0 {
+                        if self.has_seen_panel_open
+                            && self.scan.expr_brace_depth == 0
+                            && self.scan.open_leaf_depth == 0
+                        {
                             boundary = true;
                         }
                     }
@@ -483,10 +569,15 @@ impl StreamingCompiler {
                         let _ = self.scan.stack.pop();
                         if self.scan.expr_brace_depth > 0 {
                             self.scan.expr_brace_depth -= 1;
-                            if self.has_seen_panel_open && self.scan.expr_brace_depth == 0 {
+                            if self.has_seen_panel_open
+                                && self.scan.expr_brace_depth == 0
+                                && self.scan.open_leaf_depth == 0
+                            {
                                 boundary = true;
                             }
-                        } else if self.has_seen_panel_open || self.scan.stack.is_empty() {
+                        } else if (self.has_seen_panel_open && self.scan.open_leaf_depth == 0)
+                            || self.scan.stack.is_empty()
+                        {
                             boundary = true;
                         }
                         self.scan.reset_panel_probe();
@@ -505,6 +596,7 @@ impl StreamingCompiler {
                             && self.scan.expr_brace_depth == 0
                             && self.scan.expr_paren_depth == 0
                             && self.scan.expr_bracket_depth == 0
+                            && self.scan.open_leaf_depth == 0
                         {
                             boundary = true;
                         }
@@ -524,6 +616,7 @@ impl StreamingCompiler {
                             && self.scan.expr_brace_depth == 0
                             && self.scan.expr_paren_depth == 0
                             && self.scan.expr_bracket_depth == 0
+                            && self.scan.open_leaf_depth == 0
                         {
                             boundary = true;
                         }
@@ -533,15 +626,13 @@ impl StreamingCompiler {
                         self.scan.pending_lt = true;
                     }
                     b'\'' | b'`' => {
-                        if self.scan.expr_brace_depth == 0 {
-                            boundary = true;
-                        }
+                        // P1-3 (Round 6): Always report definite forbidden syntax immediately.
+                        immediate_error = true;
+                        boundary = true;
                         self.scan.reset_panel_probe();
                     }
-                    b'/' if bytes.get(i + 1).is_some_and(|n| *n == b'/' || *n == b'*') => {
-                        if self.scan.expr_brace_depth == 0 {
-                            boundary = true;
-                        }
+                    b'/' => {
+                        self.scan.pending_slash = true;
                         self.scan.reset_panel_probe();
                     }
                     _ => {
@@ -553,7 +644,7 @@ impl StreamingCompiler {
             i += 1;
         }
         self.scanned_bytes += chunk.len();
-        boundary
+        (boundary, immediate_error)
     }
 
     /// Helper used by tests to confirm lexer sees no forbidden characters.
@@ -586,181 +677,543 @@ impl StreamingCompiler {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-struct ConstEnv {
-    strs: HashMap<String, String>,
-    nums: HashMap<String, f64>,
-    bools: HashMap<String, bool>,
+const MAX_CONST_STR_UTF16: usize = 512;
+const MAX_CONST_TOTAL_BYTES: usize = 4096;
+const MAX_CONST_STEPS: usize = 256;
+
+#[derive(Debug, Clone)]
+enum ConstVal {
+    Str(String),
+    Num(f64),
+    Bool(bool),
 }
 
-fn eval_const_bool(expr: &Expr, env: &ConstEnv) -> Option<bool> {
-    match &expr.kind {
-        ExprKind::Bool(b) => Some(*b),
-        ExprKind::Ident(name) => env.bools.get(name).copied(),
-        ExprKind::Unary { op: UnOp::Not, arg } => eval_const_bool(arg, env).map(|b| !b),
-        ExprKind::Binary { op, left, right } => match op {
-            BinOp::And => match eval_const_bool(left, env) {
-                Some(false) => Some(false),
-                Some(true) => eval_const_bool(right, env),
-                None => None,
-            },
-            BinOp::Or => match eval_const_bool(left, env) {
-                Some(true) => Some(true),
-                Some(false) => eval_const_bool(right, env),
-                None => None,
-            },
-            BinOp::Eq | BinOp::Ne => {
-                let eq = if let (Some(a), Some(b)) =
-                    (eval_const_num(left, env), eval_const_num(right, env))
-                {
-                    (a - b).abs() <= 1e-9
-                } else if let (Some(a), Some(b)) =
-                    (eval_const_bool(left, env), eval_const_bool(right, env))
-                {
-                    a == b
-                } else if let (Some(a), Some(b)) = (
-                    eval_const_str(left, env, None, &HashMap::new()),
-                    eval_const_str(right, env, None, &HashMap::new()),
-                ) {
-                    a == b
-                } else {
-                    return None;
-                };
-                Some(if matches!(op, BinOp::Eq) { eq } else { !eq })
-            }
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let a = eval_const_num(left, env)?;
-                let b = eval_const_num(right, env)?;
-                Some(match op {
-                    BinOp::Lt => a < b,
-                    BinOp::Le => a <= b,
-                    BinOp::Gt => a > b,
-                    BinOp::Ge => a >= b,
-                    _ => unreachable!(),
-                })
-            }
-            _ => None,
-        },
-        _ => None,
+fn fnv_write(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= b as u64;
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
 }
 
-fn eval_const_num(expr: &Expr, env: &ConstEnv) -> Option<f64> {
+fn fnv_tag_len(hash: &mut u64, tag: u8, bytes: &[u8]) {
+    fnv_write(hash, &[tag]);
+    fnv_write(hash, &(bytes.len() as u64).to_le_bytes());
+    fnv_write(hash, bytes);
+}
+
+fn fnv_tag_count(hash: &mut u64, tag: u8, count: usize) {
+    fnv_write(hash, &[tag]);
+    fnv_write(hash, &(count as u64).to_le_bytes());
+}
+
+fn hash_expr_canonical(expr: &Expr, hash: &mut u64, depth: usize) {
+    if depth > super::protocol::MAX_AST_DEPTH {
+        fnv_write(hash, &[0xfe]);
+        return;
+    }
     match &expr.kind {
-        ExprKind::Number(n) if n.is_finite() => Some(*n),
-        ExprKind::Ident(name) => env.nums.get(name).copied(),
-        ExprKind::Unary { op: UnOp::Neg, arg } => eval_const_num(arg, env).map(|n| -n),
+        ExprKind::Null => fnv_write(hash, &[0x01]),
+        ExprKind::Bool(b) => fnv_write(hash, &[if *b { 0x02 } else { 0x03 }]),
+        ExprKind::Number(n) => fnv_tag_len(hash, 0x04, &n.to_bits().to_le_bytes()),
+        ExprKind::Str(s) => fnv_tag_len(hash, 0x05, s.as_bytes()),
+        ExprKind::Ident(id) => fnv_tag_len(hash, 0x06, id.as_bytes()),
+        ExprKind::Array(items) => {
+            fnv_tag_count(hash, 0x07, items.len());
+            for it in items {
+                hash_expr_canonical(it, hash, depth + 1);
+            }
+        }
+        ExprKind::Object(entries) => {
+            fnv_tag_count(hash, 0x08, entries.len());
+            for (k, v) in entries {
+                fnv_tag_len(hash, 0x09, k.as_bytes());
+                hash_expr_canonical(v, hash, depth + 1);
+            }
+        }
+        ExprKind::Member { object, field } => {
+            fnv_write(hash, &[0x0a]);
+            hash_expr_canonical(object, hash, depth + 1);
+            fnv_tag_len(hash, 0x0b, field.as_bytes());
+        }
+        ExprKind::Index { object, index } => {
+            fnv_write(hash, &[0x0c]);
+            hash_expr_canonical(object, hash, depth + 1);
+            hash_expr_canonical(index, hash, depth + 1);
+        }
+        ExprKind::Unary { op, arg } => {
+            fnv_write(hash, &[0x0d, if matches!(op, UnOp::Not) { 1 } else { 2 }]);
+            hash_expr_canonical(arg, hash, depth + 1);
+        }
         ExprKind::Binary { op, left, right } => {
-            let a = eval_const_num(left, env)?;
-            let b = eval_const_num(right, env)?;
-            let r = match op {
-                BinOp::Add => a + b,
-                BinOp::Sub => a - b,
-                BinOp::Mul => a * b,
-                BinOp::Div if b != 0.0 => a / b,
-                BinOp::Mod if b != 0.0 => a % b,
-                _ => return None,
+            let tag: u8 = match op {
+                BinOp::Mul => 1,
+                BinOp::Div => 2,
+                BinOp::Mod => 3,
+                BinOp::Add => 4,
+                BinOp::Sub => 5,
+                BinOp::Lt => 6,
+                BinOp::Le => 7,
+                BinOp::Gt => 8,
+                BinOp::Ge => 9,
+                BinOp::Eq => 10,
+                BinOp::Ne => 11,
+                BinOp::And => 12,
+                BinOp::Or => 13,
             };
-            r.is_finite().then_some(r)
+            fnv_write(hash, &[0x0e, tag]);
+            hash_expr_canonical(left, hash, depth + 1);
+            hash_expr_canonical(right, hash, depth + 1);
         }
         ExprKind::Cond {
             test,
             consequent,
             alternate,
-        } => match eval_const_bool(test, env) {
-            Some(true) => eval_const_num(consequent, env),
-            Some(false) => eval_const_num(alternate, env),
-            None => {
-                let a = eval_const_num(consequent, env)?;
-                let b = eval_const_num(alternate, env)?;
-                ((a - b).abs() <= 1e-9).then_some(a)
+        } => {
+            fnv_write(hash, &[0x0f]);
+            hash_expr_canonical(test, hash, depth + 1);
+            hash_expr_canonical(consequent, hash, depth + 1);
+            hash_expr_canonical(alternate, hash, depth + 1);
+        }
+        ExprKind::MathCall { name, args } => {
+            fnv_tag_len(hash, 0x10, name.as_bytes());
+            fnv_tag_count(hash, 0x11, args.len());
+            for a in args {
+                hash_expr_canonical(a, hash, depth + 1);
             }
-        },
-        _ => None,
+        }
+        ExprKind::Jsx(n) => {
+            fnv_tag_len(hash, 0x12, n.tag.as_bytes());
+            fnv_tag_count(hash, 0x13, n.attrs.len());
+            for a in &n.attrs {
+                fnv_tag_len(hash, 0x14, a.name.as_bytes());
+            }
+        }
     }
 }
 
-fn eval_const_str(
+fn expr_sig(expr: &Expr) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    hash_expr_canonical(expr, &mut h, 0);
+    h
+}
+
+fn collect_referenced_consts(
     expr: &Expr,
-    env: &ConstEnv,
-    props_param: Option<&str>,
-    prop_env: &HashMap<String, String>,
-) -> Option<String> {
+    const_decls: &HashMap<&str, &Expr>,
+    visited: &mut HashSet<String>,
+    out: &mut Vec<(String, u64)>,
+    depth: usize,
+) {
+    if depth > super::protocol::MAX_AST_DEPTH {
+        return;
+    }
     match &expr.kind {
-        ExprKind::Str(s) => Some(s.clone()),
-        ExprKind::Ident(name) => env.strs.get(name).cloned(),
-        ExprKind::Member { object, field } => {
-            if let Some(pp) = props_param
-                && let ExprKind::Ident(id) = &object.kind
-                && id == pp
+        ExprKind::Ident(name) => {
+            if let Some(&rhs) = const_decls.get(name.as_str())
+                && visited.insert(name.clone())
             {
-                return prop_env.get(field).cloned();
+                out.push((name.clone(), expr_sig(rhs)));
+                collect_referenced_consts(rhs, const_decls, visited, out, depth + 1);
             }
-            None
         }
-        ExprKind::Binary {
-            op: BinOp::Add,
+        ExprKind::Array(items) => {
+            for it in items {
+                collect_referenced_consts(it, const_decls, visited, out, depth + 1);
+            }
+        }
+        ExprKind::Object(entries) => {
+            for (_, v) in entries {
+                collect_referenced_consts(v, const_decls, visited, out, depth + 1);
+            }
+        }
+        ExprKind::Member { object, .. } => {
+            collect_referenced_consts(object, const_decls, visited, out, depth + 1);
+        }
+        ExprKind::Index { object, index } => {
+            collect_referenced_consts(object, const_decls, visited, out, depth + 1);
+            collect_referenced_consts(index, const_decls, visited, out, depth + 1);
+        }
+        ExprKind::Unary { arg, .. } => {
+            collect_referenced_consts(arg, const_decls, visited, out, depth + 1);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_referenced_consts(left, const_decls, visited, out, depth + 1);
+            collect_referenced_consts(right, const_decls, visited, out, depth + 1);
+        }
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => {
+            collect_referenced_consts(test, const_decls, visited, out, depth + 1);
+            collect_referenced_consts(consequent, const_decls, visited, out, depth + 1);
+            collect_referenced_consts(alternate, const_decls, visited, out, depth + 1);
+        }
+        ExprKind::MathCall { args, .. } => {
+            for a in args {
+                collect_referenced_consts(a, const_decls, visited, out, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn hash_const_deps(exprs: &[&Expr], const_decls: &HashMap<&str, &Expr>) -> u64 {
+    let mut visited = HashSet::new();
+    let mut deps = Vec::new();
+    for e in exprs {
+        collect_referenced_consts(e, const_decls, &mut visited, &mut deps, 0);
+    }
+    deps.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv_tag_count(&mut h, 0x30, deps.len());
+    for (name, sig) in deps {
+        fnv_tag_len(&mut h, 0x31, name.as_bytes());
+        fnv_write(&mut h, &sig.to_le_bytes());
+    }
+    h
+}
+
+/// On-demand, budgeted constant evaluator aligned strictly with IEEE-754 JS semantics.
+/// Never eagerly expands unrelated `const` declarations; checks UTF-16 length (512),
+/// cumulative byte budget (4096), step limit (256), cancellation flag, and deadline
+/// BEFORE allocating any concatenated string.
+struct ConstEval<'a> {
+    decls: HashMap<&'a str, &'a Expr>,
+    cache: HashMap<String, Option<ConstVal>>,
+    resolving: HashSet<String>,
+    props_param: Option<&'a str>,
+    prop_env: HashMap<String, String>,
+    bytes_used: usize,
+    steps: usize,
+    deadline: Option<Instant>,
+    cancelled: Option<&'a AtomicBool>,
+}
+
+impl<'a> ConstEval<'a> {
+    fn new(
+        decls: &'a [Decl],
+        props_param: Option<&'a str>,
+        prop_env: HashMap<String, String>,
+        deadline: Option<Instant>,
+        cancelled: Option<&'a AtomicBool>,
+    ) -> Self {
+        let mut map = HashMap::new();
+        for d in decls {
+            if let Decl::Const { name, expr, .. } = d {
+                map.insert(name.as_str(), expr);
+            }
+        }
+        Self {
+            decls: map,
+            cache: HashMap::new(),
+            resolving: HashSet::new(),
+            props_param,
+            prop_env,
+            bytes_used: 0,
+            steps: 0,
+            deadline,
+            cancelled,
+        }
+    }
+
+    fn tick(&mut self) -> bool {
+        self.steps += 1;
+        if self.steps > MAX_CONST_STEPS {
+            return false;
+        }
+        if let Some(c) = self.cancelled
+            && c.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return false;
+        }
+        if let Some(dl) = self.deadline
+            && Instant::now() > dl
+        {
+            return false;
+        }
+        true
+    }
+
+    fn check_and_concat(&mut self, a: &str, b: &str) -> Option<String> {
+        let utf16_len = a
+            .encode_utf16()
+            .count()
+            .saturating_add(b.encode_utf16().count());
+        if utf16_len > MAX_CONST_STR_UTF16 {
+            return None;
+        }
+        let byte_len = a.len().saturating_add(b.len());
+        let next_total = self.bytes_used.saturating_add(byte_len);
+        if next_total > MAX_CONST_TOTAL_BYTES {
+            return None;
+        }
+        self.bytes_used = next_total;
+        let mut out = String::with_capacity(byte_len);
+        out.push_str(a);
+        out.push_str(b);
+        Some(out)
+    }
+
+    fn charge_str(&mut self, s: &str) -> Option<String> {
+        if s.encode_utf16().count() > MAX_CONST_STR_UTF16 {
+            return None;
+        }
+        let next_total = self.bytes_used.saturating_add(s.len());
+        if next_total > MAX_CONST_TOTAL_BYTES {
+            return None;
+        }
+        self.bytes_used = next_total;
+        Some(s.to_owned())
+    }
+
+    fn resolve_ident(&mut self, name: &str) -> Option<ConstVal> {
+        if let Some(cached) = self.cache.get(name) {
+            return cached.clone();
+        }
+        let &rhs = self.decls.get(name)?;
+        if !self.resolving.insert(name.to_owned()) {
+            return None;
+        }
+        let val = self.eval_val(rhs, 0);
+        self.resolving.remove(name);
+        self.cache.insert(name.to_owned(), val.clone());
+        val
+    }
+
+    fn eval_val(&mut self, expr: &Expr, depth: usize) -> Option<ConstVal> {
+        if depth > super::protocol::MAX_AST_DEPTH || !self.tick() {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Bool(b) => Some(ConstVal::Bool(*b)),
+            ExprKind::Number(n) if n.is_finite() => Some(ConstVal::Num(*n)),
+            ExprKind::Str(s) => self.charge_str(s).map(ConstVal::Str),
+            ExprKind::Ident(name) => self.resolve_ident(name),
+            ExprKind::Member { object, field } => {
+                if let Some(pp) = self.props_param
+                    && let ExprKind::Ident(id) = &object.kind
+                    && id == pp
+                    && let Some(val) = self.prop_env.get(field).cloned()
+                {
+                    return self.charge_str(&val).map(ConstVal::Str);
+                }
+                None
+            }
+            ExprKind::Unary { op, arg } => match (op, self.eval_val(arg, depth + 1)?) {
+                (UnOp::Not, ConstVal::Bool(b)) => Some(ConstVal::Bool(!b)),
+                (UnOp::Neg, ConstVal::Num(n)) => Some(ConstVal::Num(-n)),
+                _ => None,
+            },
+            ExprKind::Binary { op, left, right } => match op {
+                BinOp::And => self
+                    .eval_bool_and(left, right, depth + 1)
+                    .map(ConstVal::Bool),
+                BinOp::Or => self
+                    .eval_bool_or(left, right, depth + 1)
+                    .map(ConstVal::Bool),
+                BinOp::Eq | BinOp::Ne => {
+                    let a = self.eval_val(left, depth + 1)?;
+                    let b = self.eval_val(right, depth + 1)?;
+                    // P0-2 (Round 6): Strict IEEE-754 JS equality (NO 1e-9 epsilon!).
+                    let eq = match (a, b) {
+                        (ConstVal::Num(x), ConstVal::Num(y)) => x == y,
+                        (ConstVal::Bool(x), ConstVal::Bool(y)) => x == y,
+                        (ConstVal::Str(x), ConstVal::Str(y)) => x == y,
+                        _ => false,
+                    };
+                    Some(ConstVal::Bool(if matches!(op, BinOp::Eq) {
+                        eq
+                    } else {
+                        !eq
+                    }))
+                }
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    let (ConstVal::Num(a), ConstVal::Num(b)) = (
+                        self.eval_val(left, depth + 1)?,
+                        self.eval_val(right, depth + 1)?,
+                    ) else {
+                        return None;
+                    };
+                    Some(ConstVal::Bool(match op {
+                        BinOp::Lt => a < b,
+                        BinOp::Le => a <= b,
+                        BinOp::Gt => a > b,
+                        BinOp::Ge => a >= b,
+                        _ => unreachable!(),
+                    }))
+                }
+                BinOp::Add => {
+                    let a = self.eval_val(left, depth + 1)?;
+                    let b = self.eval_val(right, depth + 1)?;
+                    match (a, b) {
+                        (ConstVal::Num(x), ConstVal::Num(y)) => {
+                            let r = x + y;
+                            r.is_finite().then_some(ConstVal::Num(r))
+                        }
+                        (ConstVal::Str(x), ConstVal::Str(y)) => {
+                            self.check_and_concat(&x, &y).map(ConstVal::Str)
+                        }
+                        _ => None,
+                    }
+                }
+                BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+                    let (ConstVal::Num(x), ConstVal::Num(y)) = (
+                        self.eval_val(left, depth + 1)?,
+                        self.eval_val(right, depth + 1)?,
+                    ) else {
+                        return None;
+                    };
+                    let r = match op {
+                        BinOp::Sub => x - y,
+                        BinOp::Mul => x * y,
+                        BinOp::Div if y != 0.0 => x / y,
+                        BinOp::Mod if y != 0.0 => x % y,
+                        _ => return None,
+                    };
+                    r.is_finite().then_some(ConstVal::Num(r))
+                }
+            },
+            ExprKind::Cond {
+                test,
+                consequent,
+                alternate,
+            } => match self.eval_bool(test, depth + 1) {
+                Some(true) => self.eval_val(consequent, depth + 1),
+                Some(false) => self.eval_val(alternate, depth + 1),
+                None => {
+                    let a = self.eval_val(consequent, depth + 1)?;
+                    let b = self.eval_val(alternate, depth + 1)?;
+                    match (&a, &b) {
+                        (ConstVal::Num(x), ConstVal::Num(y)) if x == y => Some(a),
+                        (ConstVal::Bool(x), ConstVal::Bool(y)) if x == y => Some(a),
+                        (ConstVal::Str(x), ConstVal::Str(y)) if x == y => Some(a),
+                        _ => None,
+                    }
+                }
+            },
+            _ => None,
+        }
+    }
+
+    fn collect_logic_terms<'b>(expr: &'b Expr, op: BinOp, out: &mut Vec<&'b Expr>, depth: usize) {
+        if depth > super::protocol::MAX_AST_DEPTH {
+            return;
+        }
+        if let ExprKind::Binary {
+            op: bop,
             left,
             right,
-        } => {
-            let a = eval_const_str(left, env, props_param, prop_env)?;
-            let b = eval_const_str(right, env, props_param, prop_env)?;
-            Some(format!("{a}{b}"))
+        } = &expr.kind
+            && *bop == op
+        {
+            Self::collect_logic_terms(left, op, out, depth + 1);
+            Self::collect_logic_terms(right, op, out, depth + 1);
+            return;
         }
-        ExprKind::Cond {
-            test,
-            consequent,
-            alternate,
-        } => match eval_const_bool(test, env) {
-            Some(true) => eval_const_str(consequent, env, props_param, prop_env),
-            Some(false) => eval_const_str(alternate, env, props_param, prop_env),
-            None => {
-                let a = eval_const_str(consequent, env, props_param, prop_env)?;
-                let b = eval_const_str(alternate, env, props_param, prop_env)?;
-                (a == b).then_some(a)
-            }
-        },
-        _ => None,
+        out.push(expr);
     }
-}
 
-fn resolve_attr_str(
-    value: &AttrValue,
-    env: &ConstEnv,
-    props_param: Option<&str>,
-    prop_env: &HashMap<String, String>,
-) -> Option<String> {
-    match value {
-        AttrValue::Str(s) => Some(s.clone()),
-        AttrValue::Expr(e) => eval_const_str(e, env, props_param, prop_env),
-        AttrValue::Handler(_) => None,
-    }
-}
-
-fn build_const_env(
-    decls: &[Decl],
-    props_param: Option<&str>,
-    prop_env: &HashMap<String, String>,
-) -> ConstEnv {
-    let mut env = ConstEnv::default();
-    for d in decls {
-        if let Decl::Const { name, expr, .. } = d {
-            if let Some(s) = eval_const_str(expr, &env, props_param, prop_env) {
-                env.strs.insert(name.clone(), s);
-            } else if let Some(n) = eval_const_num(expr, &env) {
-                env.nums.insert(name.clone(), n);
-            } else if let Some(b) = eval_const_bool(expr, &env) {
-                env.bools.insert(name.clone(), b);
+    fn eval_bool_and(&mut self, left: &Expr, right: &Expr, depth: usize) -> Option<bool> {
+        let mut terms = Vec::new();
+        Self::collect_logic_terms(left, BinOp::And, &mut terms, depth);
+        Self::collect_logic_terms(right, BinOp::And, &mut terms, depth);
+        let mut pos = HashSet::new();
+        let mut neg = HashSet::new();
+        let mut all_true = true;
+        for term in terms {
+            if let Some(b) = self.eval_bool(term, depth + 1) {
+                if !b {
+                    return Some(false);
+                }
+            } else {
+                all_true = false;
+                if let ExprKind::Unary { op: UnOp::Not, arg } = &term.kind {
+                    let s = expr_sig(arg);
+                    if pos.contains(&s) {
+                        return Some(false); // contradiction: x && !x
+                    }
+                    neg.insert(s);
+                } else {
+                    let s = expr_sig(term);
+                    if neg.contains(&s) {
+                        return Some(false); // contradiction: !x && x
+                    }
+                    pos.insert(s);
+                }
             }
         }
+        all_true.then_some(true)
     }
-    env
+
+    fn eval_bool_or(&mut self, left: &Expr, right: &Expr, depth: usize) -> Option<bool> {
+        let mut terms = Vec::new();
+        Self::collect_logic_terms(left, BinOp::Or, &mut terms, depth);
+        Self::collect_logic_terms(right, BinOp::Or, &mut terms, depth);
+        let mut pos = HashSet::new();
+        let mut neg = HashSet::new();
+        let mut all_false = true;
+        for term in terms {
+            if let Some(b) = self.eval_bool(term, depth + 1) {
+                if b {
+                    return Some(true);
+                }
+            } else {
+                all_false = false;
+                if let ExprKind::Unary { op: UnOp::Not, arg } = &term.kind {
+                    let s = expr_sig(arg);
+                    if pos.contains(&s) {
+                        return Some(true); // tautology: x || !x
+                    }
+                    neg.insert(s);
+                } else {
+                    let s = expr_sig(term);
+                    if neg.contains(&s) {
+                        return Some(true); // tautology: !x || x
+                    }
+                    pos.insert(s);
+                }
+            }
+        }
+        all_false.then_some(false)
+    }
+
+    fn eval_bool(&mut self, expr: &Expr, depth: usize) -> Option<bool> {
+        match self.eval_val(expr, depth)? {
+            ConstVal::Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    fn eval_num(&mut self, expr: &Expr) -> Option<f64> {
+        match self.eval_val(expr, 0)? {
+            ConstVal::Num(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    fn eval_str(&mut self, expr: &Expr) -> Option<String> {
+        match self.eval_val(expr, 0)? {
+            ConstVal::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn resolve_attr_str(&mut self, value: &AttrValue) -> Option<String> {
+        match value {
+            AttrValue::Str(s) => self.charge_str(s),
+            AttrValue::Expr(e) => self.eval_str(e),
+            AttrValue::Handler(_) => None,
+        }
+    }
 }
 
 struct DeclCollector<'a> {
     comp_map: HashMap<&'a str, &'a ComponentDef>,
     out: Vec<DeclaredInput>,
     call_stack: HashSet<String>,
+    deadline: Option<Instant>,
+    cancelled: Option<&'a AtomicBool>,
 }
 
 impl<'a> DeclCollector<'a> {
@@ -772,9 +1225,8 @@ impl<'a> DeclCollector<'a> {
         parent_path: Option<&str>,
         depth: usize,
         call_depth: usize,
-        const_env: &ConstEnv,
-        props_param: Option<&str>,
-        prop_env: &HashMap<String, String>,
+        eval: &mut ConstEval<'a>,
+        guards: &mut Vec<(bool, &'a Expr)>,
     ) {
         if depth > super::protocol::MAX_AST_DEPTH {
             return;
@@ -786,61 +1238,57 @@ impl<'a> DeclCollector<'a> {
                 parent_path,
                 depth,
                 call_depth,
-                const_env,
-                props_param,
-                prop_env,
+                eval,
+                guards,
             ),
             ExprKind::Cond {
                 test,
                 consequent,
                 alternate,
-            } => {
-                // P0-1 (Round 5): Skip statically unreachable branches (e.g. `false ? <Switch/> : null`).
-                match eval_const_bool(test, const_env) {
-                    Some(true) => self.collect_expr(
+            } => match eval.eval_bool(test, 0) {
+                Some(true) => self.collect_expr(
+                    consequent,
+                    comp_path,
+                    parent_path,
+                    depth + 1,
+                    call_depth,
+                    eval,
+                    guards,
+                ),
+                Some(false) => self.collect_expr(
+                    alternate,
+                    comp_path,
+                    parent_path,
+                    depth + 1,
+                    call_depth,
+                    eval,
+                    guards,
+                ),
+                None => {
+                    guards.push((true, test));
+                    self.collect_expr(
                         consequent,
                         comp_path,
                         parent_path,
                         depth + 1,
                         call_depth,
-                        const_env,
-                        props_param,
-                        prop_env,
-                    ),
-                    Some(false) => self.collect_expr(
+                        eval,
+                        guards,
+                    );
+                    guards.pop();
+                    guards.push((false, test));
+                    self.collect_expr(
                         alternate,
                         comp_path,
                         parent_path,
                         depth + 1,
                         call_depth,
-                        const_env,
-                        props_param,
-                        prop_env,
-                    ),
-                    None => {
-                        self.collect_expr(
-                            consequent,
-                            comp_path,
-                            parent_path,
-                            depth + 1,
-                            call_depth,
-                            const_env,
-                            props_param,
-                            prop_env,
-                        );
-                        self.collect_expr(
-                            alternate,
-                            comp_path,
-                            parent_path,
-                            depth + 1,
-                            call_depth,
-                            const_env,
-                            props_param,
-                            prop_env,
-                        );
-                    }
+                        eval,
+                        guards,
+                    );
+                    guards.pop();
                 }
-            }
+            },
             ExprKind::Array(items) => {
                 for it in items {
                     self.collect_expr(
@@ -849,23 +1297,21 @@ impl<'a> DeclCollector<'a> {
                         parent_path,
                         depth + 1,
                         call_depth,
-                        const_env,
-                        props_param,
-                        prop_env,
+                        eval,
+                        guards,
                     );
                 }
             }
             ExprKind::Binary { op, left, right } => {
-                let left_bool = eval_const_bool(left, const_env);
+                let left_bool = eval.eval_bool(left, 0);
                 self.collect_expr(
                     left,
                     comp_path,
                     parent_path,
                     depth + 1,
                     call_depth,
-                    const_env,
-                    props_param,
-                    prop_env,
+                    eval,
+                    guards,
                 );
                 let skip_right = matches!(op, BinOp::And) && left_bool == Some(false)
                     || matches!(op, BinOp::Or) && left_bool == Some(true);
@@ -876,9 +1322,8 @@ impl<'a> DeclCollector<'a> {
                         parent_path,
                         depth + 1,
                         call_depth,
-                        const_env,
-                        props_param,
-                        prop_env,
+                        eval,
+                        guards,
                     );
                 }
             }
@@ -888,9 +1333,8 @@ impl<'a> DeclCollector<'a> {
                 parent_path,
                 depth + 1,
                 call_depth,
-                const_env,
-                props_param,
-                prop_env,
+                eval,
+                guards,
             ),
             _ => {}
         }
@@ -904,24 +1348,27 @@ impl<'a> DeclCollector<'a> {
         parent_path: Option<&str>,
         depth: usize,
         call_depth: usize,
-        const_env: &ConstEnv,
-        props_param: Option<&str>,
-        prop_env: &HashMap<String, String>,
+        eval: &mut ConstEval<'a>,
+        guards: &mut Vec<(bool, &'a Expr)>,
     ) {
         if depth > super::protocol::MAX_AST_DEPTH {
             return;
         }
+        let key_attr = node.attrs.iter().find(|a| a.name == "key");
         let resolved_key = if depth == 1 && node.tag == "Panel" {
             Some("root".to_owned())
         } else {
-            node.attrs.iter().find_map(|a| {
-                if a.name == "key" {
-                    resolve_attr_str(&a.value, const_env, props_param, prop_env)
-                } else {
-                    None
-                }
-            })
+            key_attr.and_then(|a| eval.resolve_attr_str(&a.value))
         };
+        let key_expr_sig = key_attr.map(|a| match &a.value {
+            AttrValue::Str(s) => {
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                fnv_tag_len(&mut h, 0x05, s.as_bytes());
+                h
+            }
+            AttrValue::Expr(e) => expr_sig(e),
+            AttrValue::Handler(_) => 0,
+        });
 
         // Follow reachable custom component call graph from `App`; never scan unused components.
         if !node.is_primitive {
@@ -940,14 +1387,16 @@ impl<'a> DeclCollector<'a> {
                 if attr.name == "key" {
                     continue;
                 }
-                if let Some(s) = resolve_attr_str(&attr.value, const_env, props_param, prop_env) {
+                if let Some(s) = eval.resolve_attr_str(&attr.value) {
                     next_prop_env.insert(attr.name.clone(), s);
                 }
             }
-            let next_const_env = build_const_env(
+            let mut child_eval = ConstEval::new(
                 &target_comp.decls,
                 target_comp.props_param.as_deref(),
-                &next_prop_env,
+                next_prop_env,
+                self.deadline,
+                self.cancelled,
             );
             self.call_stack.insert(target_comp.name.clone());
             self.collect_jsx(
@@ -956,84 +1405,107 @@ impl<'a> DeclCollector<'a> {
                 next_comp_path.as_deref(),
                 depth,
                 call_depth + 1,
-                &next_const_env,
-                target_comp.props_param.as_deref(),
-                &next_prop_env,
+                &mut child_eval,
+                guards,
             );
             self.call_stack.remove(&target_comp.name);
             return;
         }
 
         if is_input_primitive(&node.tag) {
-            let find_bound = |name: &str| -> DeclaredBound {
+            let mut dep_exprs: Vec<&Expr> = guards.iter().map(|(_, e)| *e).collect();
+            if let Some(ka) = key_attr
+                && let AttrValue::Expr(e) = &ka.value
+            {
+                dep_exprs.push(e);
+            }
+            let mut find_bound = |name: &str| -> DeclaredBound {
                 match node.attrs.iter().find(|a| a.name == name) {
                     None => DeclaredBound::Missing,
                     Some(attr) => match &attr.value {
-                        AttrValue::Expr(e) => match eval_const_num(e, const_env) {
-                            Some(n) => DeclaredBound::Literal(n),
-                            None => DeclaredBound::Dynamic,
-                        },
-                        _ => DeclaredBound::Dynamic,
+                        AttrValue::Expr(e) => {
+                            dep_exprs.push(e);
+                            match eval.eval_num(e) {
+                                Some(n) => DeclaredBound::Literal(n),
+                                None => DeclaredBound::Dynamic(expr_sig(e)),
+                            }
+                        }
+                        _ => DeclaredBound::Dynamic(0),
                     },
                 }
+            };
+            let min_b = if node.tag == "Slider" {
+                find_bound("min")
+            } else {
+                DeclaredBound::Missing
+            };
+            let max_b = if node.tag == "Slider" {
+                find_bound("max")
+            } else {
+                DeclaredBound::Missing
+            };
+            let step_b = if node.tag == "Slider" {
+                find_bound("step")
+            } else {
+                DeclaredBound::Missing
             };
             let options = if node.tag == "Segments" {
                 match node.attrs.iter().find(|a| a.name == "options") {
                     None => DeclaredOptions::Missing,
                     Some(attr) => match &attr.value {
-                        AttrValue::Expr(Expr {
-                            kind: ExprKind::Array(items),
-                            ..
-                        }) => {
-                            let mut vals = Vec::with_capacity(items.len());
-                            let mut all_literal = !items.is_empty();
-                            for it in items {
-                                if let ExprKind::Object(entries) = &it.kind
-                                    && let Some((_, ve)) =
-                                        entries.iter().find(|(ek, _)| ek == "value")
-                                    && let Some(vs) =
-                                        eval_const_str(ve, const_env, props_param, prop_env)
-                                {
-                                    vals.push(vs);
-                                } else {
-                                    all_literal = false;
-                                    break;
+                        AttrValue::Expr(e) => {
+                            dep_exprs.push(e);
+                            if let ExprKind::Array(items) = &e.kind {
+                                let mut vals = Vec::with_capacity(items.len());
+                                let mut all_literal = !items.is_empty();
+                                for it in items {
+                                    if let ExprKind::Object(entries) = &it.kind
+                                        && let Some((_, ve)) =
+                                            entries.iter().find(|(ek, _)| ek == "value")
+                                        && let Some(vs) = eval.eval_str(ve)
+                                    {
+                                        vals.push(vs);
+                                    } else {
+                                        all_literal = false;
+                                        break;
+                                    }
                                 }
-                            }
-                            if all_literal {
-                                DeclaredOptions::Literal(vals)
+                                if all_literal {
+                                    DeclaredOptions::Literal(vals)
+                                } else {
+                                    DeclaredOptions::Dynamic(expr_sig(e))
+                                }
                             } else {
-                                DeclaredOptions::Dynamic
+                                DeclaredOptions::Dynamic(expr_sig(e))
                             }
                         }
-                        _ => DeclaredOptions::Dynamic,
+                        _ => DeclaredOptions::Dynamic(0),
                     },
                 }
             } else {
                 DeclaredOptions::Missing
             };
+            let mut guard_sig: u64 = 0xcbf2_9ce4_8422_2325;
+            fnv_tag_count(&mut guard_sig, 0x40, guards.len());
+            for &(polarity, ge) in guards.iter() {
+                fnv_write(&mut guard_sig, &[u8::from(polarity)]);
+                hash_expr_canonical(ge, &mut guard_sig, 0);
+            }
+            let deps_sig = hash_const_deps(&dep_exprs, &eval.decls);
             self.out.push(DeclaredInput {
+                site_id: node.site_id,
                 comp_path: comp_path.map(str::to_owned),
                 parent_path: parent_path.map(str::to_owned),
                 key: resolved_key.clone(),
+                key_expr_sig,
                 node_type: node.tag.clone(),
                 state_binding: node.state_binding.as_ref().map(|(name, _)| name.clone()),
-                min: if node.tag == "Slider" {
-                    find_bound("min")
-                } else {
-                    DeclaredBound::Missing
-                },
-                max: if node.tag == "Slider" {
-                    find_bound("max")
-                } else {
-                    DeclaredBound::Missing
-                },
-                step: if node.tag == "Slider" {
-                    find_bound("step")
-                } else {
-                    DeclaredBound::Missing
-                },
+                min: min_b,
+                max: max_b,
+                step: step_b,
                 options,
+                guard_sig,
+                deps_sig,
             });
         }
 
@@ -1050,9 +1522,8 @@ impl<'a> DeclCollector<'a> {
                     next_parent_path.as_deref(),
                     depth + 1,
                     call_depth,
-                    const_env,
-                    props_param,
-                    prop_env,
+                    eval,
+                    guards,
                 ),
                 JsxChild::Expr(e) => self.collect_expr(
                     e,
@@ -1060,9 +1531,8 @@ impl<'a> DeclCollector<'a> {
                     next_parent_path.as_deref(),
                     depth + 1,
                     call_depth,
-                    const_env,
-                    props_param,
-                    prop_env,
+                    eval,
+                    guards,
                 ),
                 JsxChild::KeyedMap { body, .. } => self.collect_jsx(
                     body,
@@ -1070,9 +1540,8 @@ impl<'a> DeclCollector<'a> {
                     next_parent_path.as_deref(),
                     depth + 1,
                     call_depth,
-                    const_env,
-                    props_param,
-                    prop_env,
+                    eval,
+                    guards,
                 ),
                 JsxChild::Text(..) => {}
             }
@@ -1080,18 +1549,30 @@ impl<'a> DeclCollector<'a> {
     }
 }
 
-fn collect_declared_inputs_from_program(program: &Program) -> Vec<DeclaredInput> {
+fn collect_declared_inputs_from_program(
+    program: &Program,
+    deadline: Option<Instant>,
+    cancelled: Option<&AtomicBool>,
+) -> Vec<DeclaredInput> {
     let mut comp_map = HashMap::new();
     for comp in &program.components {
         comp_map.insert(comp.name.as_str(), comp);
     }
-    let empty_props = HashMap::new();
-    let const_env = build_const_env(&program.app.decls, None, &empty_props);
+    let mut eval = ConstEval::new(
+        &program.app.decls,
+        None,
+        HashMap::new(),
+        deadline,
+        cancelled,
+    );
     let mut collector = DeclCollector {
         comp_map,
         out: Vec::new(),
         call_stack: HashSet::new(),
+        deadline,
+        cancelled,
     };
+    let mut guards = Vec::new();
     collector.call_stack.insert("App".to_owned());
     collector.collect_jsx(
         &program.app.body,
@@ -1099,9 +1580,8 @@ fn collect_declared_inputs_from_program(program: &Program) -> Vec<DeclaredInput>
         Some(""),
         1,
         1,
-        &const_env,
-        None,
-        &empty_props,
+        &mut eval,
+        &mut guards,
     );
     collector.out
 }

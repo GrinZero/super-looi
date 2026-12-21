@@ -1275,6 +1275,7 @@
       children: children,
       binding: raw.stateBinding || null,
       compPath: ownerCompPath,
+      siteId: raw.siteId,
     };
   }
 

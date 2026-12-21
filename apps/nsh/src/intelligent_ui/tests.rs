@@ -4244,7 +4244,18 @@ fn review_round5_all_findings() {
             let f: Frame = serde_json::from_value(res["frame"].clone()).unwrap();
             let t = apply_frame_tree(None, &f);
             assert_eq!(t.children.len(), 2);
-            assert_ne!(t.children[0].key, t.children[1].key);
+            let explicit = t
+                .children
+                .iter()
+                .find(|c| c.props.get("text") == Some(&json!("Text_0")))
+                .unwrap();
+            let auto = t
+                .children
+                .iter()
+                .find(|c| c.props.get("text") == Some(&json!("hello")))
+                .unwrap();
+            assert_eq!(explicit.key, "Text_0");
+            assert_eq!(auto.key, "Text_0_1");
             drop(vm);
         }
     }
@@ -4361,6 +4372,408 @@ fn review_round5_all_findings() {
                 .unwrap();
         }
         test_wait_idle();
+    }
+
+    let (live, peak) = vm_metrics();
+    assert_eq!(live, 0);
+    assert!(peak <= 1);
+}
+
+#[test]
+fn review_round6_all_findings() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+
+    // P0-1: 14-layer exponential const string concatenation MUST NOT allocate unbounded strings
+    // in host constant folding; unreferenced or overflowing consts stay safely bounded.
+    {
+        let mut src = String::from(r#"function App(){const s0="a";"#);
+        for i in 1..=14 {
+            src.push_str(&format!("const s{i}=s{}+s{};", i - 1, i - 1));
+        }
+        src.push_str(r#"return <Panel title="P"><Text>ok</Text></Panel>;}"#);
+        let mut comp = StreamingCompiler::new();
+        let step = comp.push(0, &src, true).unwrap();
+        let CompileStep::Candidate(bundle) = step else {
+            panic!("expected candidate bundle");
+        };
+        assert!(!bundle.provisional);
+
+        // Even when referenced as a key, overflowing concat stays safely `None` without crashing.
+        let mut src_ref =
+            String::from(r#"function App(){const [x,setX]=useState(true);const s0="a";"#);
+        for i in 1..=12 {
+            src_ref.push_str(&format!("const s{i}=s{}+s{};", i - 1, i - 1));
+        }
+        src_ref.push_str(r#"return <Panel title="P"><Switch key={s12} label="S" checked={x} onChange={setX}/></Panel>;}"#);
+        let mut comp_ref = StreamingCompiler::new();
+        let step_ref = comp_ref.push(0, &src_ref, true).unwrap();
+        let CompileStep::Candidate(b_ref) = step_ref else {
+            panic!("expected candidate bundle");
+        };
+        assert!(
+            b_ref.declared_inputs.iter().all(|d| d.key.is_none()),
+            "exponentially concatenated key (>512 UTF-16) must stop before allocation and yield Unknown"
+        );
+    }
+
+    // P0-2: `never2` (`x&&!x`), `neverB` (`x&&false`), `near` (`0.1+0.2===0.3`), `changed`
+    // (`0.1+0.2===0.3?10:20`) ALL rejected at repair with snapshot preserved at rev=2;
+    // `stable` (`0.1+0.2===0.3?20:10`) accepted and submits 0.
+    {
+        let sw_base = r#"function App(){const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);return <Panel title="P">{x||z?<Switch key="s" label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        for (sid, cond) in [
+            ("sid-r6-never2", "x&&!x"),
+            ("sid-r6-neverb", "x&&false"),
+            ("sid-r6-near", "0.1+0.2===0.3"),
+        ] {
+            let bad = sw_base.replace("x||z", cond);
+            let mut vm = IntelligentUiSandbox::new(
+                sid.into(),
+                "e".into(),
+                vec![],
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+            let o0 = vm
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: sw_base.to_owned(),
+                    eof: true,
+                })
+                .unwrap();
+            let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+            let t0 = apply_frame_tree(None, &f0);
+            vm.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+            let sw = find_node(&t0, "s").unwrap().clone();
+            let o1 = vm
+                .handle_step(StepBody::Event {
+                    rev: f0.rev,
+                    event_seq: 1,
+                    id: sw.id,
+                    binding: sw.events["change"].as_str().unwrap().to_owned(),
+                    name: EventName::Change,
+                    value: Some(ScalarValue::Bool(false)),
+                })
+                .unwrap();
+            let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+            vm.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+            assert_code(
+                &vm.handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: bad,
+                    eof: true,
+                })
+                .unwrap_err(),
+                "E_EDIT_CONFLICT",
+            );
+            assert_eq!(
+                vm.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+                json!(f1.rev)
+            );
+            drop(vm);
+        }
+
+        let sl_base = r#"function App(){const [n,setN]=useState(1);const [z,setZ]=useState(false);return <Panel title="P">{n>0||z?<Slider key="s" label="S" value={n} min={0} max={10} step={1} onChange={setN}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        let sl_changed = sl_base.replace("max={10}", "max={0.1+0.2===0.3?10:20}");
+        let sl_stable = sl_base.replace("max={10}", "max={0.1+0.2===0.3?20:10}");
+
+        let mut vm_ch = IntelligentUiSandbox::new(
+            "sid-r6-changed".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let o0 = vm_ch
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: sl_base.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+        let t0 = apply_frame_tree(None, &f0);
+        vm_ch.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+        let sl = find_node(&t0, "s").unwrap().clone();
+        let o1 = vm_ch
+            .handle_step(StepBody::Event {
+                rev: f0.rev,
+                event_seq: 1,
+                id: sl.id,
+                binding: sl.events["change"].as_str().unwrap().to_owned(),
+                name: EventName::Change,
+                value: Some(ScalarValue::Number(0.0)),
+            })
+            .unwrap();
+        let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+        vm_ch.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+        assert_code(
+            &vm_ch
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: sl_changed,
+                    eof: true,
+                })
+                .unwrap_err(),
+            "E_EDIT_CONFLICT",
+        );
+        assert_eq!(
+            vm_ch.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+            json!(f1.rev)
+        );
+        drop(vm_ch);
+
+        let mut vm_st = IntelligentUiSandbox::new(
+            "sid-r6-stable".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let o0 = vm_st
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: sl_base.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+        let t0 = apply_frame_tree(None, &f0);
+        vm_st.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+        let sl = find_node(&t0, "s").unwrap().clone();
+        let o1 = vm_st
+            .handle_step(StepBody::Event {
+                rev: f0.rev,
+                event_seq: 1,
+                id: sl.id,
+                binding: sl.events["change"].as_str().unwrap().to_owned(),
+                name: EventName::Change,
+                value: Some(ScalarValue::Number(0.0)),
+            })
+            .unwrap();
+        let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+        let t1 = apply_frame_tree(Some(&t0), &f1);
+        vm_st.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+        let o2 = vm_st
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: sl_stable,
+                eof: true,
+            })
+            .unwrap();
+        let f2: Frame = serde_json::from_value(o2["frame"].clone()).unwrap();
+        let t2 = apply_frame_tree(Some(&t1), &f2);
+        vm_st.handle_step(StepBody::Accept { rev: f2.rev }).unwrap();
+        let show = find_node(&t2, "show").unwrap().clone();
+        let o3 = vm_st
+            .handle_step(StepBody::Event {
+                rev: f2.rev,
+                event_seq: 2,
+                id: show.id,
+                binding: show.events["press"].as_str().unwrap().to_owned(),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let f3: Frame = serde_json::from_value(o3["frame"].clone()).unwrap();
+        let t3 = apply_frame_tree(Some(&t2), &f3);
+        vm_st.handle_step(StepBody::Accept { rev: f3.rev }).unwrap();
+        let go = find_node(&t3, "submit").unwrap().clone();
+        let o4 = vm_st
+            .handle_step(StepBody::Event {
+                rev: f3.rev,
+                event_seq: 3,
+                id: go.id,
+                binding: go.events["press"].as_str().unwrap().to_owned(),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let f4: Frame = serde_json::from_value(o4["frame"].clone()).unwrap();
+        let acc = vm_st.handle_step(StepBody::Accept { rev: f4.rev }).unwrap();
+        let acts: Vec<Action> = serde_json::from_value(acc["actions"].clone()).unwrap();
+        assert!(
+            matches!(&acts[0], Action::Submit { values } if values.get("s") == Some(&json!(0)))
+        );
+        drop(vm_st);
+    }
+
+    // P1-1: `func` (`max={min(10,20)}`), `memo` (`max={round(10)}`), and `sameKey` (`key={"s"+1}`)
+    // succeed cleanly on empty EOF via canonical declaration fingerprinting.
+    {
+        for (sid, src) in [
+            (
+                "sid-r6-func",
+                r#"function App(){const [n,setN]=useState(1);const [z,setZ]=useState(false);const ten=10;return <Panel title="P">{n>0||z?<Slider key="s" label="S" value={n} min={0} max={min(10,20)} step={1} onChange={setN}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#,
+            ),
+            (
+                "sid-r6-memo",
+                r#"function App(){const [n,setN]=useState(1);const [z,setZ]=useState(false);const ten=10;return <Panel title="P">{n>0||z?<Slider key="s" label="S" value={n} min={0} max={round(10)} step={1} onChange={setN}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#,
+            ),
+        ] {
+            let mut vm = IntelligentUiSandbox::new(
+                sid.into(),
+                "e".into(),
+                vec![],
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+            let o0 = vm
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: src.to_owned(),
+                    eof: false,
+                })
+                .unwrap();
+            let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+            let t0 = apply_frame_tree(None, &f0);
+            vm.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+            let sl = find_node(&t0, "s").unwrap().clone();
+            let o1 = vm
+                .handle_step(StepBody::Event {
+                    rev: f0.rev,
+                    event_seq: 1,
+                    id: sl.id,
+                    binding: sl.events["change"].as_str().unwrap().to_owned(),
+                    name: EventName::Change,
+                    value: Some(ScalarValue::Number(0.0)),
+                })
+                .unwrap();
+            let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+            vm.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+            let o2 = vm
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: src.len() as u32,
+                    chunk: String::new(),
+                    eof: true,
+                })
+                .unwrap();
+            let f2: Frame = serde_json::from_value(o2["frame"].clone()).unwrap();
+            assert!(f2.is_final, "{sid} empty EOF must succeed");
+            vm.handle_step(StepBody::Accept { rev: f2.rev }).unwrap();
+            drop(vm);
+        }
+
+        let same_key_src = r#"function App(){const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);return <Panel title="P">{x||z?<Switch key={"s"+1} label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        let mut vm_sk = IntelligentUiSandbox::new(
+            "sid-r6-samekey".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let o0 = vm_sk
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: same_key_src.to_owned(),
+                eof: false,
+            })
+            .unwrap();
+        let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+        let t0 = apply_frame_tree(None, &f0);
+        vm_sk.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+        let sw = find_node(&t0, "s1").unwrap().clone();
+        let o1 = vm_sk
+            .handle_step(StepBody::Event {
+                rev: f0.rev,
+                event_seq: 1,
+                id: sw.id,
+                binding: sw.events["change"].as_str().unwrap().to_owned(),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+        let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+        vm_sk.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+        let o2 = vm_sk
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: same_key_src.len() as u32,
+                chunk: String::new(),
+                eof: true,
+            })
+            .unwrap();
+        let f2: Frame = serde_json::from_value(o2["frame"].clone()).unwrap();
+        assert!(f2.is_final, "sameKey empty EOF must succeed");
+        drop(vm_sk);
+    }
+
+    // P1-2: Adjacent interpolations inside unclosed `<Text>{"x"}{""}...</Text>` (250..2000)
+    // MUST stay constant parse calls / linear parsed_bytes_total.
+    {
+        let mut baseline_calls: Option<usize> = None;
+        for n in [250usize, 500, 1000, 2000] {
+            let mut parts = String::from(r#"{"x"}"#);
+            for _ in 0..n {
+                parts.push_str(r#"{""}"#);
+            }
+            let src = format!(
+                r#"function App(){{return <Panel title="P"><Text>{parts}</Text></Panel>;}}"#
+            );
+            let mut comp = StreamingCompiler::new();
+            let mut off = 0u32;
+            for (i, _) in src.char_indices() {
+                let end = src[i..].chars().next().unwrap().len_utf8() + i;
+                let _ = comp.push(off, &src[i..end], false).unwrap();
+                off = end as u32;
+            }
+            let final_step = comp.push(off, "", true).unwrap();
+            assert!(matches!(final_step, CompileStep::Candidate(_)));
+            assert!(
+                comp.parse_calls() <= 12,
+                "parts={n}: expected <= 12 constant parse calls, got {}",
+                comp.parse_calls()
+            );
+            if let Some(expected) = baseline_calls {
+                assert_eq!(comp.parse_calls(), expected);
+            } else {
+                baseline_calls = Some(comp.parse_calls());
+            }
+            assert!(
+                comp.parsed_bytes_total() <= src.len() * 12,
+                "parts={n}: parsed_bytes_total={} must stay linear relative to len={}",
+                comp.parsed_bytes_total(),
+                src.len()
+            );
+        }
+    }
+
+    // P1-3: Definite forbidden syntax inside `{...}` MUST fail immediately across chunk splits
+    // with exact same error code and (line, col) as one-shot compilation.
+    {
+        let head = r#"function App(){return <Panel title="P"><Text>ok</Text>"#;
+        for tail in ["{'bad'", "{`bad`", "{/*bad*/"] {
+            let full = format!("{head}{tail}");
+            let mut c_one = StreamingCompiler::new();
+            let e_one = c_one.push(0, &full, false).unwrap_err();
+            assert_code(&e_one, "E_FORBIDDEN_SYNTAX");
+
+            let mut c_two = StreamingCompiler::new();
+            let _ = c_two.push(0, head, false).unwrap();
+            let e_two = c_two.push(head.len() as u32, tail, false).unwrap_err();
+            assert_eq!(e_two.code, e_one.code);
+            assert_eq!(e_two.line, e_one.line);
+            assert_eq!(e_two.column, e_one.column);
+        }
+
+        // Cross-chunk split right between `/` and `*`.
+        let mut c_slash = StreamingCompiler::new();
+        let _ = c_slash.push(0, head, false).unwrap();
+        let _ = c_slash.push(head.len() as u32, "{/", false).unwrap();
+        let e_slash = c_slash
+            .push((head.len() + 2) as u32, "*bad*/", false)
+            .unwrap_err();
+        assert_code(&e_slash, "E_FORBIDDEN_SYNTAX");
     }
 
     let (live, peak) = vm_metrics();
