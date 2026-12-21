@@ -318,7 +318,8 @@ test("P0-1 failure guard: rejected slider end blocks submitting stale value 4", 
   expect(submitted).toBe(false);
   expect(ctrl.submitting()).toBe(false);
   expect(sentEvents.some((e) => e.name === "press")).toBe(false);
-  expect(ctrl.error()?.code).toBe("E_SLIDER_END_FAILED");
+  expect(ctrl.getSliderValue("n2", 4)).toBe(4);
+  expect(ctrl.error()?.code).toBe("E_END_REJECTED");
   ctrl.dispose();
 });
 
@@ -607,18 +608,36 @@ test("P1-3 + P1-4: invokeTool exception settles result frame without E_TX_PENDIN
     close: () => {},
   };
 
-  // P1-4: Close before first frame arrives drops late frame cleanly.
+  // P1-4: Close while first-frame request is genuinely in-flight drops late frame cleanly.
+  let slowStarted = false;
+  let slowResolved = false;
+  const origStep = mockHost.step;
+  mockHost.step = async (raw) => {
+    const msg = JSON.parse(raw) as Record<string, unknown>;
+    if (msg.kind === "source" && msg.chunk === "slow") {
+      slowStarted = true;
+      const out = await origStep(raw);
+      slowResolved = true;
+      return out;
+    }
+    return origStep(raw);
+  };
   const preCtrl = createIntelligentUiController({ host: mockHost });
   preCtrl.openSession({ sid: "s1" });
   expect(preCtrl.hasActiveSession()).toBe(true);
   expect(preCtrl.visible()).toBe(false);
   const late = preCtrl.pushSource(0, 0, "slow", true);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(slowStarted).toBe(true);
+  expect(slowResolved).toBe(false);
   preCtrl.close("plugin_preempt");
   expect(preCtrl.hasActiveSession()).toBe(false);
   resolveLateFrame?.();
   await late;
+  expect(slowResolved).toBe(true);
   expect(preCtrl.visible()).toBe(false);
   preCtrl.dispose();
+  mockHost.step = origStep;
 
   // P1-3: invokeTool exception still sends result + accepts next frame + allows subsequent event.
   seenKinds.length = 0;
@@ -698,9 +717,8 @@ test("IntelligentUiProbe runs real Rust IntelligentUiHost end-to-end streaming, 
   expect(app.texts().some((t) => t.includes("全原语预览"))).toBe(true);
   expect(app.count("id:looi-face")).toBe(1);
   const segBox = app.layout("id:iui-seg-mode-carpool");
-  if (segBox) {
-    expect(segBox.height >= 48).toBe(true);
-  }
+  expect(Boolean(segBox)).toBe(true);
+  expect(segBox!.height >= 48).toBe(true);
 
   // 7. System back press dismisses host panel cleanly
   await app.press("id:probe-iui-back");
@@ -727,6 +745,426 @@ test("P2-1: narrow landscape floating_top preserves inline companion summary and
   expect(app.shows("id:stage-iui-companion")).toBe(false);
   expect(app.shows("id:iui-panel-inline-summary")).toBe(true);
   expect(app.texts().some((t) => t.includes("我把人数和费用放到屏幕上"))).toBe(true);
+  // Confirm the Row actually stacked vertically (second metric card sits below first).
+  const totalBox = app.layout("text:总额");
+  const perBox = app.layout("text:每人");
+  expect(Boolean(totalBox) && Boolean(perBox)).toBe(true);
+  expect(perBox!.y > totalBox!.y + 10).toBe(true);
   expect(app.count("id:looi-face")).toBe(1);
   app.dispose();
+});
+
+test("Round 2 P0-1: stale change(5) receipt does not clear end(6) draft, and rejected end(6) cancels submit", async () => {
+  let rev = 1;
+  let sliderVal = 4;
+  let submitted = false;
+  let releaseSource: (() => void) | null = null;
+  const sentEvents: Array<Record<string, unknown>> = [];
+
+  const mockHost: IntelligentUiHostLike = {
+    open: () => JSON.stringify({ v: 1, sid: "s1", epoch: "e1" }),
+    step: async (raw) => {
+      const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.kind === "source") {
+        if (msg.chunk === "gate") {
+          await new Promise<void>((r) => {
+            releaseSource = r;
+          });
+          return JSON.stringify({
+            ok: true,
+            result: { consumedTo: 8, frame: makeBaseTreeFrame(1, 0, 0) },
+          });
+        }
+        return JSON.stringify({
+          ok: true,
+          result: { consumedTo: 4, frame: makeBaseTreeFrame(1, 0, 0) },
+        });
+      }
+      if (msg.kind === "event") {
+        sentEvents.push(msg);
+        if (msg.name === "change") {
+          rev += 1;
+          sliderVal = Number(msg.value);
+          return JSON.stringify({
+            ok: true,
+            result: {
+              frame: {
+                v: 1,
+                sid: "s1",
+                epoch: "e1",
+                rev,
+                baseRev: rev - 1,
+                throughEvent: msg.eventSeq,
+                attempt: 0,
+                final: true,
+                kind: "patch",
+                ops: [
+                  {
+                    op: "props",
+                    id: "n2",
+                    props: { label: "People", min: 2, max: 10, step: 1, value: sliderVal, unit: "ppl" },
+                    events: { change: "tok_n2_change", end: "tok_n2_end" },
+                  },
+                ],
+              },
+            },
+          });
+        }
+        if (msg.name === "end") {
+          return JSON.stringify({
+            ok: false,
+            error: { stage: "ui.runtime", code: "E_END_REJECTED", reason: "rejected end(6)" },
+          });
+        }
+      }
+      if (msg.kind === "accept") {
+        const lastEv = [...sentEvents].reverse()[0];
+        return JSON.stringify({
+          ok: true,
+          result: {
+            actions: lastEv?.name === "press" ? [{ kind: "submit", values: { people: sliderVal } }] : [],
+          },
+        });
+      }
+      return JSON.stringify({ ok: true, result: {} });
+    },
+    close: () => {},
+  };
+
+  const ctrl = createIntelligentUiController({
+    host: mockHost,
+    sliderCoalesceMs: 10,
+    ports: {
+      action: async () => {
+        submitted = true;
+        return { status: "completed" };
+      },
+    },
+  });
+
+  ctrl.openSession({ sid: "s1" });
+  await ctrl.pushSource(0, 0, "init", false);
+
+  // Block source so change(5) fires after 10ms while end(6) + submit queue behind it.
+  const gateTask = ctrl.pushSource(0, 4, "gate", true);
+  ctrl.onSliderChange("n2", 5);
+  await new Promise((r) => setTimeout(r, 25));
+  ctrl.onSliderEnd("n2", 6);
+  ctrl.onButtonPress("n3");
+  releaseSource?.();
+  await gateTask;
+  await new Promise((r) => setTimeout(r, 80));
+
+  expect(submitted).toBe(false);
+  expect(ctrl.submitting()).toBe(false);
+  expect(sentEvents.some((e) => e.name === "press")).toBe(false);
+  expect(ctrl.error()?.code).toBe("E_END_REJECTED");
+  ctrl.dispose();
+});
+
+test("Round 2 P0-2: button press captures visible slot semantics during deferred visual swap and drops mismatch", async () => {
+  const sentEvents: Array<Record<string, unknown>> = [];
+  let submitted = false;
+
+  const mockHost: IntelligentUiHostLike = {
+    open: () => JSON.stringify({ v: 1, sid: "s1", epoch: "e1" }),
+    step: async (raw) => {
+      const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.kind === "source") {
+        if (msg.chunk === "head") {
+          return JSON.stringify({
+            ok: true,
+            result: { consumedTo: 4, frame: makeBaseTreeFrame(1, 0, 0) },
+          });
+        }
+        // Children patch turns n4 (Help) into the sole Submit button while n2 is dragged (visual deferred!).
+        return JSON.stringify({
+          ok: true,
+          result: {
+            consumedTo: 8,
+            frame: {
+              v: 1,
+              sid: "s1",
+              epoch: "e1",
+              rev: 2,
+              baseRev: 1,
+              throughEvent: 0,
+              attempt: 0,
+              final: true,
+              kind: "patch",
+              ops: [
+                {
+                  op: "children",
+                  id: "n1",
+                  children: [
+                    {
+                      id: "n2",
+                      type: "Slider",
+                      key: "people",
+                      props: { label: "People", min: 2, max: 10, step: 1, value: 4, unit: "ppl" },
+                      events: { change: "tok_n2_change", end: "tok_n2_end" },
+                      children: [],
+                    },
+                    {
+                      id: "n4",
+                      type: "Button",
+                      key: "help",
+                      props: { label: "Submit", actionKind: "submit", variant: "primary" },
+                      events: { press: "tok_n4_now_submit" },
+                      children: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        });
+      }
+      if (msg.kind === "event") {
+        sentEvents.push(msg);
+      }
+      return JSON.stringify({ ok: true, result: { actions: [{ kind: "submit", values: {} }] } });
+    },
+    close: () => {},
+  };
+
+  const ctrl = createIntelligentUiController({
+    host: mockHost,
+    sliderCoalesceMs: 100,
+    ports: {
+      action: async () => {
+        submitted = true;
+        return { status: "completed" };
+      },
+    },
+  });
+
+  ctrl.openSession({ sid: "s1" });
+  await ctrl.pushSource(0, 0, "head", false);
+  ctrl.onSliderChange("n2", 5);
+  await ctrl.pushSource(0, 4, "swap", true);
+
+  // Visible slot n4 still shows "Help" while committedTree mutated n4 into "Submit".
+  expect(ctrl.projection.hasDeferredVisual()).toBe(true);
+  expect((ctrl.projection.getSlot("n4")?.props() as { label?: string }).label).toBe("Help");
+  expect((ctrl.projection.getCommittedNode("n4")?.props as { actionKind?: string }).actionKind).toBe("submit");
+
+  // User taps visible "Help" -> must NOT lock submit and must be dropped!
+  ctrl.onButtonPress("n4");
+  expect(ctrl.submitting()).toBe(false);
+  await new Promise((r) => setTimeout(r, 60));
+  expect(submitted).toBe(false);
+  expect(sentEvents.length).toBe(0);
+  ctrl.dispose();
+});
+
+test("Round 2 P0-3: dropped Segments change rolls back stale local draft and cancels queued submit", async () => {
+  let submitted = false;
+  let releaseRepair: (() => void) | null = null;
+  const sentEvents: Array<Record<string, unknown>> = [];
+
+  const segTree = (rev: number, baseRev: number, optBLabel: string): Frame => ({
+    v: 1,
+    sid: "s1",
+    epoch: "e1",
+    rev,
+    baseRev,
+    throughEvent: 0,
+    attempt: 0,
+    final: true,
+    kind: "tree",
+    root: {
+      id: "n1",
+      type: "Panel",
+      key: "root",
+      props: { title: "Seg Test" },
+      events: {},
+      children: [
+        {
+          id: "seg1",
+          type: "Segments",
+          key: "mode",
+          props: {
+            label: "Mode",
+            value: "a",
+            options: [
+              { value: "a", label: "Opt A" },
+              { value: "b", label: optBLabel },
+            ],
+          },
+          events: { change: "tok_seg_change" },
+          children: [],
+        },
+        {
+          id: "btn_sub",
+          type: "Button",
+          key: "send",
+          props: { label: "Submit", actionKind: "submit", variant: "primary" },
+          events: { press: "tok_sub" },
+          children: [],
+        },
+      ],
+    },
+  });
+
+  const mockHost: IntelligentUiHostLike = {
+    open: () => JSON.stringify({ v: 1, sid: "s1", epoch: "e1" }),
+    step: async (raw) => {
+      const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.kind === "source") {
+        if (msg.chunk === "repair") {
+          await new Promise<void>((r) => {
+            releaseRepair = r;
+          });
+          return JSON.stringify({
+            ok: true,
+            result: { consumedTo: 8, frame: segTree(2, 1, "Opt B Renamed") },
+          });
+        }
+        return JSON.stringify({
+          ok: true,
+          result: { consumedTo: 4, frame: segTree(1, 0, "Opt B") },
+        });
+      }
+      if (msg.kind === "event") {
+        sentEvents.push(msg);
+      }
+      return JSON.stringify({ ok: true, result: { actions: [{ kind: "submit", values: { mode: "a" } }] } });
+    },
+    close: () => {},
+  };
+
+  const ctrl = createIntelligentUiController({
+    host: mockHost,
+    ports: {
+      action: async () => {
+        submitted = true;
+        return { status: "completed" };
+      },
+    },
+  });
+
+  ctrl.openSession({ sid: "s1" });
+  await ctrl.pushSource(0, 0, "init", true);
+  const repairTask = ctrl.pushSource(0, 4, "repair", true);
+  await new Promise((r) => setTimeout(r, 10));
+  ctrl.onSegmentChange("seg1", "b");
+  ctrl.onButtonPress("btn_sub");
+  expect(ctrl.getSegmentValue("seg1", "a")).toBe("b");
+  expect(typeof releaseRepair).toBe("function");
+  releaseRepair?.();
+  await repairTask;
+  await new Promise((r) => setTimeout(r, 60));
+
+  expect(ctrl.getSegmentValue("seg1", "a")).toBe("a");
+  expect(submitted).toBe(false);
+  expect(ctrl.submitting()).toBe(false);
+  expect(sentEvents.length).toBe(0);
+  expect(ctrl.error()?.code).toBe("E_DOMAIN_CHANGED");
+  ctrl.dispose();
+});
+
+test("Round 2 P1-1 + P1-2: removed dragging slider unfreezes on end, and button props patch refreshes selectionSummary", async () => {
+  let rev = 1;
+  const mockHost: IntelligentUiHostLike = {
+    open: () => JSON.stringify({ v: 1, sid: "s1", epoch: "e1" }),
+    step: async (raw) => {
+      const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.kind === "source") {
+        if (msg.chunk === "init") {
+          return JSON.stringify({
+            ok: true,
+            result: { consumedTo: 4, frame: makeBaseTreeFrame(1, 0, 0) },
+          });
+        }
+        // Remove dragged slider n2 in a full tree frame (deferred visually while dragging).
+        rev = 3;
+        return JSON.stringify({
+          ok: true,
+          result: {
+            consumedTo: 8,
+            frame: {
+              v: 1,
+              sid: "s1",
+              epoch: "e1",
+              rev: 3,
+              baseRev: 2,
+              throughEvent: 0,
+              attempt: 0,
+              final: true,
+              kind: "tree",
+              root: {
+                id: "n1",
+                type: "Panel",
+                key: "root",
+                props: { title: "No Slider" },
+                events: {},
+                children: [
+                  {
+                    id: "n_txt",
+                    type: "Text",
+                    key: "done",
+                    props: { text: "Slider removed", tone: "muted", lines: 1 },
+                    events: {},
+                    children: [],
+                  },
+                ],
+              },
+            },
+          },
+        });
+      }
+      if (msg.kind === "event" && msg.id === "n4") {
+        rev = 2;
+        return JSON.stringify({
+          ok: true,
+          result: {
+            frame: {
+              v: 1,
+              sid: "s1",
+              epoch: "e1",
+              rev: 2,
+              baseRev: 1,
+              throughEvent: msg.eventSeq,
+              attempt: 0,
+              final: true,
+              kind: "patch",
+              ops: [
+                {
+                  op: "props",
+                  id: "n2",
+                  props: { label: "People", min: 2, max: 10, step: 1, value: 9, unit: "ppl" },
+                  events: { change: "tok_n2_change", end: "tok_n2_end" },
+                },
+              ],
+            },
+          },
+        });
+      }
+      return JSON.stringify({ ok: true, result: {} });
+    },
+    close: () => {},
+  };
+
+  const ctrl = createIntelligentUiController({ host: mockHost, sliderCoalesceMs: 100 });
+  ctrl.openSession({ sid: "s1" });
+  await ctrl.pushSource(0, 0, "init", true);
+  expect(ctrl.selectionSummary().includes("4ppl")).toBe(true);
+
+  // P1-2: Normal button mutates slider state 4 -> 9; summary updates immediately.
+  ctrl.onButtonPress("n4");
+  await new Promise((r) => setTimeout(r, 60));
+  expect(ctrl.selectionSummary().includes("9ppl")).toBe(true);
+
+  // P1-1: Drag slider n2, then new tree removes n2 (visually deferred); onSliderEnd unfreezes & flushes.
+  ctrl.onSliderChange("n2", 7);
+  await ctrl.pushSource(0, 4, "remove", true);
+  expect(ctrl.projection.hasDeferredVisual()).toBe(true);
+  ctrl.onSliderEnd("n2", 7);
+  await new Promise((r) => setTimeout(r, 60));
+  expect(ctrl.isDragging("n2")).toBe(false);
+  expect(ctrl.projection.hasDeferredVisual()).toBe(false);
+  expect(Boolean(ctrl.projection.getSlot("n2"))).toBe(false);
+  expect(Boolean(ctrl.projection.getSlot("n_txt"))).toBe(true);
+  ctrl.dispose();
 });

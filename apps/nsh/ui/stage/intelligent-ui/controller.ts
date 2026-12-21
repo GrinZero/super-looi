@@ -111,8 +111,11 @@ export interface IntelligentUiController extends IntelligentUiStagePort {
 interface DraftState {
   readonly id: string;
   readonly nodeType: "Slider" | "Switch" | "Segments";
+  readonly draftGen: number;
   value: ScalarValue;
   eventSeq: number | null;
+  eventDraftGen: number | null;
+  eventKind: EventName | null;
   dragging: boolean;
   endFailed: boolean;
 }
@@ -134,6 +137,7 @@ interface QueuedEvent {
   readonly kind: EventName;
   readonly id: string;
   readonly value?: ScalarValue;
+  readonly draftGen?: number;
   readonly sourceRev: number;
   readonly nodeType: Primitive;
   readonly buttonSemantics?: ButtonSemantics;
@@ -165,8 +169,8 @@ function asFailure(stage: string, code: string | number, err: unknown): UiFailur
   };
 }
 
-function readButtonSemantics(node: UiNode): ButtonSemantics {
-  const p = node.props as ButtonProps;
+function readButtonSemanticsFromProps(props: unknown): ButtonSemantics {
+  const p = (props ?? {}) as ButtonProps;
   const actionKind =
     p.actionKind === "submit" || p.actionKind === "close" || p.actionKind === "invokeTool"
       ? p.actionKind
@@ -174,19 +178,21 @@ function readButtonSemantics(node: UiNode): ButtonSemantics {
   return { actionKind, label: String(p.label ?? "") };
 }
 
-function readInputDomain(node: UiNode): InputDomain | undefined {
-  if (node.type === "Slider") {
-    const p = node.props as SliderProps;
+function readInputDomainFromTypeProps(type: Primitive, props: unknown): InputDomain | undefined {
+  if (type === "Slider") {
+    const p = (props ?? {}) as SliderProps;
     return { kind: "slider", min: p.min, max: p.max, step: p.step };
   }
-  if (node.type === "Switch") {
+  if (type === "Switch") {
     return { kind: "switch" };
   }
-  if (node.type === "Segments") {
-    const p = node.props as SegmentsProps;
+  if (type === "Segments") {
+    const p = (props ?? {}) as SegmentsProps;
     return {
       kind: "segments",
-      options: p.options.map((o) => ({ value: o.value, label: o.label })),
+      options: Array.isArray(p.options)
+        ? p.options.map((o) => ({ value: o.value, label: o.label }))
+        : [],
     };
   }
   return undefined;
@@ -260,6 +266,7 @@ export function createIntelligentUiController(options?: {
   let currentAttempt: 0 | 1 = 0;
   let sessionGen = 0;
   let nextEventSeq = 1;
+  let nextDraftGen = 1;
   let lastAcceptedRev = 0;
   let lastThroughEvent = 0;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -339,6 +346,7 @@ export function createIntelligentUiController(options?: {
     activeSessionSig.set(false);
     currentAttempt = 0;
     nextEventSeq = 1;
+    nextDraftGen = 1;
     lastAcceptedRev = 0;
     lastThroughEvent = 0;
     pendingWaterline = null;
@@ -398,10 +406,14 @@ export function createIntelligentUiController(options?: {
   const clearConfirmedDrafts = (throughEvent: number) => {
     let changed = false;
     for (const [id, d] of drafts.entries()) {
-      if (!d.dragging && !d.endFailed && d.eventSeq !== null && d.eventSeq <= throughEvent) {
-        drafts.delete(id);
-        changed = true;
-      }
+      if (d.dragging || d.endFailed) continue;
+      if (d.eventSeq === null || d.eventSeq > throughEvent) continue;
+      // Only clear when the confirmed receipt belongs to this exact draft generation,
+      // and for Slider drafts only when confirmed by the corresponding `end` event.
+      if (d.eventDraftGen !== d.draftGen) continue;
+      if (d.nodeType === "Slider" && d.eventKind !== "end") continue;
+      drafts.delete(id);
+      changed = true;
     }
     if (changed) bumpDrafts();
   };
@@ -743,18 +755,59 @@ export function createIntelligentUiController(options?: {
     return pumpChain;
   };
 
-  const markEndFailed = (id: string, err?: UiFailure) => {
-    const existing = drafts.get(id);
-    if (existing) {
-      existing.dragging = false;
-      existing.eventSeq = null;
-      existing.endFailed = true;
-      bumpDrafts();
+  const cancelQueuedSubmits = () => {
+    let removed = false;
+    for (let i = eventQueue.length - 1; i >= 0; i -= 1) {
+      const queued = eventQueue[i]!;
+      if (queued.kind === "press" && queued.buttonSemantics?.actionKind === "submit") {
+        eventQueue.splice(i, 1);
+        removed = true;
+      }
     }
+    if (removed) unlockSubmitIfIdle();
+  };
+
+  const releaseDragIfActive = (id: string) => {
     if (draggingIdSig() === id) {
       draggingIdSig.set(null);
       projection.flushDeferred();
       scheduleIdleTimer();
+    }
+  };
+
+  const rollbackInputDraft = (
+    id: string,
+    expectedDraftGen: number | undefined,
+    err?: UiFailure,
+    abortSubmits = true,
+  ) => {
+    const existing = drafts.get(id);
+    const shouldClear =
+      Boolean(existing) &&
+      (expectedDraftGen === undefined || existing!.draftGen === expectedDraftGen);
+    if (shouldClear) {
+      drafts.delete(id);
+      bumpDrafts();
+      const pendingTimer = sliderTimers.get(id);
+      if (pendingTimer) {
+        const pendingEv = pendingSliderEvents.get(id);
+        if (
+          !pendingEv ||
+          expectedDraftGen === undefined ||
+          pendingEv.draftGen === expectedDraftGen
+        ) {
+          clearTimeout(pendingTimer);
+          sliderTimers.delete(id);
+          pendingSliderEvents.delete(id);
+        }
+      }
+      releaseDragIfActive(id);
+    } else if (expectedDraftGen === undefined) {
+      releaseDragIfActive(id);
+    }
+    if (abortSubmits) {
+      cancelQueuedSubmits();
+      unlockSubmitIfIdle();
     }
     if (err) {
       errorSig.set(err);
@@ -768,31 +821,35 @@ export function createIntelligentUiController(options?: {
     }
   };
 
+  // Capture interaction semantics & input domain strictly from the VISIBLE projected slot
+  // currently rendered on screen (not from a newer committed tree hidden behind a deferred swap).
   const captureQueuedEvent = (
     id: string,
     kind: EventName,
     value?: ScalarValue,
+    draftGen?: number,
   ): QueuedEvent | null => {
-    const node = projection.getCommittedNode(id);
-    if (!node) return null;
+    const slot = projection.getSlot(id);
+    if (!slot) return null;
     if (kind === "press") {
-      if (node.type !== "Button") return null;
+      if (slot.type !== "Button") return null;
       return {
         kind,
         id,
         sourceRev: lastAcceptedRev,
-        nodeType: node.type,
-        buttonSemantics: readButtonSemantics(node),
+        nodeType: slot.type,
+        buttonSemantics: readButtonSemanticsFromProps(slot.props()),
       };
     }
-    const domain = readInputDomain(node);
+    const domain = readInputDomainFromTypeProps(slot.type, slot.props());
     if (!domain) return null;
     return {
       kind,
       id,
       ...(value !== undefined ? { value } : {}),
+      ...(draftGen !== undefined ? { draftGen } : {}),
       sourceRev: lastAcceptedRev,
-      nodeType: node.type,
+      nodeType: slot.type,
       inputDomain: domain,
     };
   };
@@ -804,19 +861,25 @@ export function createIntelligentUiController(options?: {
 
       const currentNode = projection.getCommittedNode(ev.id);
       if (!currentNode || currentNode.type !== ev.nodeType) {
-        if (ev.kind === "end") {
-          markEndFailed(ev.id, {
-            stage: "ui.event",
-            code: "E_NODE_CHANGED",
-            reason: `control "${ev.id}" disappeared or changed type before end event`,
-          });
+        if (ev.kind === "press") {
+          if (isSubmitPress) unlockSubmitIfIdle();
+        } else {
+          rollbackInputDraft(
+            ev.id,
+            ev.draftGen,
+            {
+              stage: "ui.event",
+              code: "E_NODE_CHANGED",
+              reason: `control "${ev.id}" disappeared or changed type before ${ev.kind} event`,
+            },
+            true,
+          );
         }
-        if (isSubmitPress) unlockSubmitIfIdle();
         continue;
       }
 
       if (ev.kind === "press") {
-        const curSem = readButtonSemantics(currentNode);
+        const curSem = readButtonSemanticsFromProps(currentNode.props);
         const origSem = ev.buttonSemantics;
         if (
           !origSem ||
@@ -829,13 +892,16 @@ export function createIntelligentUiController(options?: {
           continue;
         }
       } else if (!domainsMatch(ev.inputDomain, currentNode)) {
-        if (ev.kind === "end") {
-          markEndFailed(ev.id, {
+        rollbackInputDraft(
+          ev.id,
+          ev.draftGen,
+          {
             stage: "ui.event",
             code: "E_DOMAIN_CHANGED",
-            reason: `control "${ev.id}" range or options changed before end event`,
-          });
-        }
+            reason: `control "${ev.id}" range or options changed before ${ev.kind} event`,
+          },
+          true,
+        );
         continue;
       }
 
@@ -854,21 +920,29 @@ export function createIntelligentUiController(options?: {
 
       const binding = (currentNode.events as Partial<Record<EventName, string>>)[ev.kind];
       if (!binding) {
-        if (ev.kind === "end") {
-          markEndFailed(ev.id, {
-            stage: "ui.event",
-            code: "E_BINDING_MISSING",
-            reason: `event binding "${ev.kind}" missing for "${ev.id}"`,
-          });
+        if (ev.kind === "press") {
+          if (isSubmitPress) unlockSubmitIfIdle();
+        } else {
+          rollbackInputDraft(
+            ev.id,
+            ev.draftGen,
+            {
+              stage: "ui.event",
+              code: "E_BINDING_MISSING",
+              reason: `event binding "${ev.kind}" missing for "${ev.id}"`,
+            },
+            true,
+          );
         }
-        if (isSubmitPress) unlockSubmitIfIdle();
         continue;
       }
 
       const eventSeq = nextEventSeq++;
       const draft = drafts.get(ev.id);
-      if (draft) {
+      if (draft && draft.draftGen === ev.draftGen) {
         draft.eventSeq = eventSeq;
+        draft.eventDraftGen = ev.draftGen ?? null;
+        draft.eventKind = ev.kind;
         if (ev.kind === "end") {
           draft.dragging = false;
           draft.endFailed = false;
@@ -888,8 +962,8 @@ export function createIntelligentUiController(options?: {
       );
       if (!stepRes) return;
       if (!stepRes.ok) {
-        if (ev.kind === "end") {
-          markEndFailed(ev.id, stepRes.error);
+        if (ev.kind !== "press") {
+          rollbackInputDraft(ev.id, ev.draftGen, stepRes.error, true);
         } else {
           errorSig.set(stepRes.error);
         }
@@ -905,8 +979,8 @@ export function createIntelligentUiController(options?: {
       if (frame) {
         const applied = await handleFrame(frame, gen);
         if (!applied.ok) {
-          if (ev.kind === "end") {
-            markEndFailed(ev.id);
+          if (ev.kind !== "press") {
+            rollbackInputDraft(ev.id, ev.draftGen, undefined, true);
           }
           if (isSubmitPress) unlockSubmitIfIdle();
           continue;
@@ -920,18 +994,26 @@ export function createIntelligentUiController(options?: {
         unlockSubmitIfIdle();
       }
       if (ev.kind === "end") {
-        // Verify host actually acknowledged this end eventSeq; otherwise keep endFailed locked.
+        // Verify host actually acknowledged this exact end draftGen; otherwise rollback & cancel submit.
         const stillDraft = drafts.get(ev.id);
-        if (stillDraft && stillDraft.eventSeq !== null && stillDraft.eventSeq > lastThroughEvent) {
-          markEndFailed(ev.id, {
-            stage: "ui.event",
-            code: "E_UNCONFIRMED_DRAFT",
-            reason: `host did not confirm end event ${stillDraft.eventSeq} for "${ev.id}"`,
-          });
+        if (
+          stillDraft &&
+          stillDraft.draftGen === ev.draftGen &&
+          stillDraft.eventSeq !== null &&
+          stillDraft.eventSeq > lastThroughEvent
+        ) {
+          rollbackInputDraft(
+            ev.id,
+            ev.draftGen,
+            {
+              stage: "ui.event",
+              code: "E_UNCONFIRMED_DRAFT",
+              reason: `host did not confirm end event ${stillDraft.eventSeq} for "${ev.id}"`,
+            },
+            true,
+          );
         } else if (draggingIdSig() === ev.id) {
-          draggingIdSig.set(null);
-          projection.flushDeferred();
-          scheduleIdleTimer();
+          releaseDragIfActive(ev.id);
         }
       }
     }
@@ -973,6 +1055,7 @@ export function createIntelligentUiController(options?: {
     activeSessionSig.set(true);
     currentAttempt = 0;
     nextEventSeq = 1;
+    nextDraftGen = 1;
     lastAcceptedRev = 0;
     lastThroughEvent = 0;
     readOffset = 0;
@@ -1101,10 +1184,13 @@ export function createIntelligentUiController(options?: {
 
   const selectionSummary = (): string => {
     void draftVersionSig();
+    void projection.rev();
     const inputs = projection.getVisibleInputs();
     if (inputs.length === 0) return t("iuiNoSelections");
     const parts: string[] = [];
     for (const inp of inputs) {
+      // Touch per-node slot props signal so button-driven state changes refresh summary immediately.
+      void projection.getSlot(inp.id)?.props();
       const d = drafts.get(inp.id);
       if (inp.type === "Slider") {
         const p = inp.props as SliderProps;
@@ -1163,7 +1249,8 @@ export function createIntelligentUiController(options?: {
     isDragging: (id) => draggingIdSig() === id,
     onSliderChange(id, value) {
       if (!sid) return;
-      const ev = captureQueuedEvent(id, "change", value);
+      const draftGen = nextDraftGen++;
+      const ev = captureQueuedEvent(id, "change", value, draftGen);
       if (!ev) return;
       draggingIdSig.set(id);
       if (idleTimer) {
@@ -1173,8 +1260,11 @@ export function createIntelligentUiController(options?: {
       drafts.set(id, {
         id,
         nodeType: "Slider",
+        draftGen,
         value,
         eventSeq: null,
+        eventDraftGen: null,
+        eventKind: null,
         dragging: true,
         endFailed: false,
       });
@@ -1200,13 +1290,22 @@ export function createIntelligentUiController(options?: {
         sliderTimers.delete(id);
       }
       pendingSliderEvents.delete(id);
-      const ev = captureQueuedEvent(id, "end", value);
-      if (!ev) return;
+      const draftGen = nextDraftGen++;
+      const ev = captureQueuedEvent(id, "end", value, draftGen);
+      if (!ev) {
+        // Even if the dragged control vanished before release, always unfreeze & flush deferred DOM.
+        rollbackInputDraft(id, undefined, undefined, true);
+        releaseDragIfActive(id);
+        return;
+      }
       drafts.set(id, {
         id,
         nodeType: "Slider",
+        draftGen,
         value,
         eventSeq: null,
+        eventDraftGen: null,
+        eventKind: null,
         dragging: false,
         endFailed: false,
       });
@@ -1216,13 +1315,17 @@ export function createIntelligentUiController(options?: {
     },
     onSwitchChange(id, checked) {
       if (!sid) return;
-      const ev = captureQueuedEvent(id, "change", checked);
+      const draftGen = nextDraftGen++;
+      const ev = captureQueuedEvent(id, "change", checked, draftGen);
       if (!ev) return;
       drafts.set(id, {
         id,
         nodeType: "Switch",
+        draftGen,
         value: checked,
         eventSeq: null,
+        eventDraftGen: null,
+        eventKind: null,
         dragging: false,
         endFailed: false,
       });
@@ -1232,13 +1335,17 @@ export function createIntelligentUiController(options?: {
     },
     onSegmentChange(id, value) {
       if (!sid) return;
-      const ev = captureQueuedEvent(id, "change", value);
+      const draftGen = nextDraftGen++;
+      const ev = captureQueuedEvent(id, "change", value, draftGen);
       if (!ev) return;
       drafts.set(id, {
         id,
         nodeType: "Segments",
+        draftGen,
         value,
         eventSeq: null,
+        eventDraftGen: null,
+        eventKind: null,
         dragging: false,
         endFailed: false,
       });
@@ -1248,10 +1355,12 @@ export function createIntelligentUiController(options?: {
     },
     onButtonPress(id) {
       if (!sid) return;
+      const slot = projection.getSlot(id);
+      if (!slot || slot.type !== "Button" || Boolean((slot.props() as ButtonProps).disabled)) {
+        return;
+      }
       const ev = captureQueuedEvent(id, "press");
       if (!ev) return;
-      const node = projection.getCommittedNode(id);
-      if (!node || Boolean((node.props as ButtonProps).disabled)) return;
       if (ev.buttonSemantics?.actionKind === "submit") {
         if (!isFinalSig() || submittingSig()) return;
         const failedDraft = [...drafts.values()].find((d) => d.nodeType === "Slider" && d.endFailed);

@@ -1658,6 +1658,7 @@ export function createAppStore() {
       }
       const host = new LooiRuntimeHost();
       let liveBridge: RemoteRuntimeBridge | undefined;
+      let lastHydratedUiSessionId: string | undefined;
       const { client, initial } = await connectRuntimeClient(
         host,
         {
@@ -1670,8 +1671,16 @@ export function createAppStore() {
           },
           onRehydrated: (snap) => {
             if (!alive) return;
-            if (intelligentUi.hasActiveSession()) {
+            if (
+              lastHydratedUiSessionId &&
+              snap.uiSessionId &&
+              lastHydratedUiSessionId !== snap.uiSessionId &&
+              intelligentUi.hasActiveSession()
+            ) {
               intelligentUi.close("runtime_rehydrated");
+            }
+            if (snap.uiSessionId) {
+              lastHydratedUiSessionId = snap.uiSessionId;
             }
             liveBridge?.applyHydration(snap);
             void syncInstalledPluginUis(snap.installedPluginUis);
@@ -1684,6 +1693,7 @@ export function createAppStore() {
         },
         { approvalMode: taskApprovalMode() },
       );
+      lastHydratedUiSessionId = initial.uiSessionId;
       if (!alive) {
         client.detach();
         return;
