@@ -24,6 +24,7 @@ export function StageHeaderBar(props: {
   readonly composeOpen: boolean;
   readonly settingsHasAttention?: boolean;
   readonly activeStage: ActiveStageLeaseView | null;
+  readonly intelligentUiVisible?: boolean;
   readonly activePluginIds: readonly string[];
   readonly capsulePlacement: "below_top" | "top_bar";
   readonly hasStageCapsule: boolean;
@@ -42,6 +43,7 @@ export function StageHeaderBar(props: {
   readonly onOpenAgentTools?: () => void;
   readonly onOpenSettings: () => void;
   readonly onExitStage: (pluginId?: string) => void;
+  readonly onCloseIntelligentUi?: () => void;
   readonly onResumeStage?: (pluginId: string) => void;
 }) {
   const voiceActive = () =>
@@ -52,8 +54,10 @@ export function StageHeaderBar(props: {
         props.capsulePlacement === "top_bar" &&
         props.hasStageCapsule,
     );
-  const hasActiveTasks = () => Boolean(!props.activeStage && props.activeTasks?.length);
-  const hasResumable = () => Boolean(!props.activeStage && props.resumableStage);
+  const hasActiveTasks = () =>
+    Boolean(!props.activeStage && !props.intelligentUiVisible && props.activeTasks?.length);
+  const hasResumable = () =>
+    Boolean(!props.activeStage && !props.intelligentUiVisible && props.resumableStage);
 
   const stageCircleBtnClass =
     "w-11 h-11 shrink-0 rounded-full border border-stage-pill-border bg-stage-pill-bg items-center justify-center relative hover:bg-stage-hover-bg transition duration-150 motion-reduce:transition-none active:scale-[0.95] motion-reduce:active:scale-100 active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-ring focus-visible:ring-offset-2 focus-visible:ring-offset-stage-bg";
@@ -185,6 +189,21 @@ export function StageHeaderBar(props: {
             class={`${stageCircleBtnClass} disabled:opacity-40`}
           >
             <UiIcon name="terminal" size={18} tone="stageMuted" strokeWidth={1.85} />
+          </Button>
+        </If>
+        <If when={Boolean(props.intelligentUiVisible && !props.activeStage?.presentation.active)}>
+          <Button
+            testID="exit-intelligent-ui"
+            accessibilityLabel={t("iuiClosePanel")}
+            accessibilityHint={t("iuiClosePanelHint")}
+            onPress={() => props.onCloseIntelligentUi?.()}
+            class="min-h-12 min-w-12 px-3.5 rounded-full border border-stage-pill-border bg-elevated-glass flex-row items-center gap-1.5 hover:bg-stage-hover-bg transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-ring focus-visible:ring-offset-2 focus-visible:ring-offset-stage-bg"
+            style={{ minHeight: 48, minWidth: 48 }}
+          >
+            <UiIcon name="close" size={16} tone="stageFg" strokeWidth={2} />
+            <Text class="text-stage-pill-fg text-xs font-semibold">
+              {t("iuiClosePanel")}
+            </Text>
           </Button>
         </If>
         <If when={Boolean(props.activeStage && props.activeStage.presentation.active)}>

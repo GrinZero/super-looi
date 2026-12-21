@@ -26,6 +26,7 @@ import { clearDynamicFaceRecipe, registerDynamicFaceRecipe } from "./ui/face-rec
 import { decisionProviders } from "./runtime/decision-catalog";
 import { redactSecret } from "./runtime/openai-setup";
 import type { PluginViewContext } from "./ui/plugins/ui-contracts";
+import { createIntelligentUiController } from "./ui/stage/intelligent-ui/controller";
 import {
   Clipboard,
   cleanup,
@@ -290,6 +291,9 @@ export function createAppStore() {
   const toastCtrl = createToastController(() =>
     activeSpace() === "face" ? "face" : "management",
   );
+  const intelligentUi = createIntelligentUiController({
+    onNotice: (text) => notify(text, "face"),
+  });
   const clearToast = (force = false) => {
     if (force) {
       toastCtrl.dismiss();
@@ -988,6 +992,7 @@ export function createAppStore() {
   const enqueueInteraction = (
     incoming: Omit<PendingInteractionItem, "arrivedAt"> & { arrivedAt?: number },
   ) => {
+    intelligentUi.close("interaction_preempt");
     pendingInteractions.update((items) => enqueuePendingInteraction(items, incoming));
   };
   const clearInteractionByKey = (taskId: string, interactionId: string) => {
@@ -1670,6 +1675,7 @@ export function createAppStore() {
             refreshSystemPermissions(false);
           },
           onCrashed: (reason) => {
+            intelligentUi.close("runtime_crashed");
             if (alive) notify(reason);
           },
         },
@@ -1954,9 +1960,20 @@ export function createAppStore() {
       }
     }
   };
+  effect(() => {
+    if (lifecycle() !== "active" && intelligentUi.visible()) {
+      intelligentUi.close("background");
+    }
+  });
+  effect(() => {
+    if (activeStage()?.presentation.active && intelligentUi.visible()) {
+      intelligentUi.close("plugin_preempt");
+    }
+  });
   void runBootstrap();
   cleanup(() => {
     alive = false;
+    intelligentUi.dispose();
     toastCtrl.flushPendingUndo();
     unsubscribeTaskActivity?.();
     unsubscribeShellOutput?.();
@@ -1987,6 +2004,7 @@ export function createAppStore() {
   });
 
   const api = {
+    intelligentUi,
     plugins: () => plugins(),
     permissionPrompts,
     activePermissionPrompt: () => lifecycle() === "active" ? permissionPrompts().find(item => !item.dismissed) : undefined,
@@ -2367,6 +2385,9 @@ export function createAppStore() {
       if (activeSpace() === "face" || space === "face") {
         clearToast();
       }
+      if (space !== "face" && intelligentUi.visible()) {
+        intelligentUi.close("space_change");
+      }
       activeSpace.set(space);
       if (space === "tasks") {
         flushShellOutputsNow();
@@ -2438,6 +2459,10 @@ export function createAppStore() {
     goBack(): boolean {
       const space = activeSpace();
       if (space === "face") {
+        if (intelligentUi.visible()) {
+          intelligentUi.close("back_press");
+          return true;
+        }
         const currentStage = activeStage();
         if (currentStage !== null) {
           if (stageBackInterceptor?.()) {

@@ -357,6 +357,31 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 | `DeckDisclosure` 高级抽屉展开与收起 | `LayoutAnimation.configureNext(easeInEaseOut)` + 箭头图标切换 | `180ms` | 跳过 `LayoutAnimation`，瞬时展开/收起 |
 | 导航按钮与主控圆钮按压反馈 | `transition duration-150 active:scale-[0.95]` + 底色微洗 | `150ms` | `motion-reduce:transition-none motion-reduce:active:scale-100` |
 
+---
 
+## 14. 首屏宿主动态交互面板（Intelligent UI · `ui/stage/intelligent-ui/`）
 
+面向对话或语音触发的临时试算、调参、比较与选择任务，宿主在 `MorphableStage` 原画布层（`zIndex: 10`）挂载独立的 OLED 深色面板，零 WebView，不伪装插件租约（插件视图激活时互斥让出）：
+
+1. **前台 OLED 深色语义令牌与层次（浅色/深色系统均保持深色）**：
+   - 外框面板固定采用 `stage-panel`（`rounded-2xl`、内边距 `12pt`、边框 `1px` `stage-pill-border`），内部 `Card` 分组采用 `stage-tile`（`rounded-xl`），主字 `stage-fg`、辅助 `stage-muted`、焦点环 `stage-ring`；
+   - 主提交按钮与主按钮使用 `eye-core` 实心底 + `stage-bg` 文字；成功/已生成态使用 `stage-sage-bg` / `stage-sage-border`，进行中/调整中态使用 `stage-amber-bg` / `stage-amber-border`，错误态使用 `stage-rose-bg` / `stage-rose-border` 并配文字与图标标识；
+   - 色温与亮度随 `theme.json` 白天/夜间舞台令牌平滑切换，**严禁复用管理区 `background`/`card` 浅色板或硬编码十六进制色值**。
+2. **横屏空间骨架、触控热区与窄屏降级**：
+   - 首个可用树接纳后复用 `posture-geometry.ts` 取 `{ kind: "split_left", widthRatio: 0.32 }`、`hasDrawer: false`、`drawerDetent: "closed"`、`hasCapsule: false`、`hasCompanion: true`（左下 companion 显示限两行口语摘要，点击打开完整回复）；
+   - 右区可用宽度 `< 360pt` 时自动降级为 `floating_top`（`chrome: "frameless"`, `scale: 0.18`），避开顶栏安全区与右上控制组；
+   - 固定标题栏（`28pt`）+ 状态徽章，单一纵向 `<Scroll>` 正文（`flex-1 min-w-0 min-h-0`），以及固定底部提交区（`48pt`，仅含 `submit` 动作按钮时渲染，上方展示可见选项摘要，按钮文案宿主强制锁定本地化「提交给 LOOI」；无提交按钮时释放底部空间）；
+   - `Row` 最多 2 列，单列宽 `< 160pt` 或大字模式实测不足时自动折列；`Segments` 在窄屏优雅切换为纵向单选按钮组；`List` 直接在当前 `<Scroll>` 内使用 `<Each>` 避免嵌套纵向滚动；
+   - **触控热区 `>= 48 × 48pt`**（宿主顶栏 `testID="exit-intelligent-ui"` 关闭按钮及面板内所有可点击按钮/滑块/开关/分段项），所有交互控件具备独立可访问名称、读屏值、焦点环与禁用反馈，外层不透明拦截手势防止穿透至 `RobotFace`。
+   - **动效参数与降级**：严格沿用单实例 `RobotFace` 的 `spring(280, 30, 1)` 与面板挂载 `180ms` 入场淡入（连续增量更新不重播入场）；用户按压反馈 `120–150ms`（`active:opacity-75` / `active:scale-[0.97]`）；`reduceMotion()` 或 `inactive` 态跳过动画立即到位。
+
+### 14.1 Intelligent UI 动效清单（Motion Inventory）
+
+| 触发场景（Trigger） | 动画属性与实现（Channels & Tool） | 曲线 / 时长（Curve / Duration） | 无障碍降级（`reduceMotion()`） |
+| :--- | :--- | :--- | :--- |
+| 面板首帧接纳 / 关闭退出 | 复用 `MorphableStage` 单实例表情 `translateX`/`translateY`/`scale` | `AnimatedValue.spring`（`stiffness: 280, damping: 30, mass: 1`） | 直接 `.set(target)` 瞬时切换 |
+| 面板容器首次挂载入场 | 容器 `opacity`（流式补丁更新不重播入场） | `createMotion({ enter: "fadeIn", duration: 180 })` | 跳过淡入瞬时呈现 `opacity: 1` |
+| 按钮 / 分段 / 关闭热区按压 | 透明度与色阶过渡（`transition duration-150 active:opacity-75 active:scale-[0.97]`） | `120–150ms` | `motion-reduce:transition-none motion-reduce:active:scale-100` |
+| `Slider` 拖动草稿与 `Switch`/`Segments` 切换 | 原生 `nsh/base` 控件反馈；草稿优先显示至 `end` 确认 | 系统原生即时反馈 | 跳过多余过渡，立即呈现目标值 |
+| `Bars` 柱状图与 `Progress` 更新 | 数据变化时重绘 `Canvas`（全零绘基线）与更新百分宽 | 仅数据变化重画，零轮询 | 即时重画与落位 |
 
