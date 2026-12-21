@@ -35,6 +35,7 @@ pub enum DeclaredOptions {
 pub struct DepSlotRef {
     pub comp_path: Option<String>,
     pub call_site_chain: Vec<u32>,
+    pub dep_ancestor_depth: usize,
     pub comp_call_chain_sig: u64,
     pub hook_index: u32,
     pub binding: String,
@@ -50,6 +51,7 @@ pub struct DeclaredInput {
     pub parent_path: Option<String>,
     pub parent_expr_sig: u64,
     pub parent_deps_sig: u64,
+    pub parent_deps_truncated: bool,
     pub key: Option<String>,
     pub key_expr_sig: Option<u64>,
     pub node_type: String,
@@ -1132,6 +1134,7 @@ fn hash_transitive_deps(exprs: &[&Expr], scope: &ScopeCtx<'_>) -> (u64, Vec<DepS
                                     DepSlotRef {
                                         comp_path: scope.comp_path.clone(),
                                         call_site_chain: scope.call_site_chain.clone(),
+                                        dep_ancestor_depth: scope.ancestor_depth,
                                         comp_call_chain_sig: scope.comp_call_chain_sig,
                                         hook_index: *hook_index,
                                         binding: name.clone(),
@@ -1145,6 +1148,7 @@ fn hash_transitive_deps(exprs: &[&Expr], scope: &ScopeCtx<'_>) -> (u64, Vec<DepS
                                     DepSlotRef {
                                         comp_path: scope.comp_path.clone(),
                                         call_site_chain: scope.call_site_chain.clone(),
+                                        dep_ancestor_depth: scope.ancestor_depth,
                                         comp_call_chain_sig: scope.comp_call_chain_sig,
                                         hook_index: *hook_index,
                                         binding: name.clone(),
@@ -1585,6 +1589,7 @@ struct ScopeCtx<'a> {
     dep_map: HashMap<&'a str, DepEntry<'a>>,
     comp_path: Option<String>,
     call_site_chain: Vec<u32>,
+    ancestor_depth: usize,
     comp_call_chain_sig: u64,
     props_param: Option<&'a str>,
     caller_props: HashMap<String, PropDepInfo>,
@@ -1609,6 +1614,7 @@ impl<'a> DeclCollector<'a> {
         parent_expr_sig: u64,
         ancestor_deps_sig: u64,
         ancestor_dep_slots: &[DepSlotRef],
+        ancestor_deps_truncated: bool,
         depth: usize,
         call_depth: usize,
         eval: &mut ConstEval<'a>,
@@ -1627,6 +1633,7 @@ impl<'a> DeclCollector<'a> {
                 parent_expr_sig,
                 ancestor_deps_sig,
                 ancestor_dep_slots,
+                ancestor_deps_truncated,
                 depth,
                 call_depth,
                 eval,
@@ -1646,6 +1653,7 @@ impl<'a> DeclCollector<'a> {
                     parent_expr_sig,
                     ancestor_deps_sig,
                     ancestor_dep_slots,
+                    ancestor_deps_truncated,
                     depth + 1,
                     call_depth,
                     eval,
@@ -1660,6 +1668,7 @@ impl<'a> DeclCollector<'a> {
                     parent_expr_sig,
                     ancestor_deps_sig,
                     ancestor_dep_slots,
+                    ancestor_deps_truncated,
                     depth + 1,
                     call_depth,
                     eval,
@@ -1685,6 +1694,7 @@ impl<'a> DeclCollector<'a> {
                         parent_expr_sig,
                         ancestor_deps_sig,
                         ancestor_dep_slots,
+                        ancestor_deps_truncated,
                         depth + 1,
                         call_depth,
                         eval,
@@ -1707,6 +1717,7 @@ impl<'a> DeclCollector<'a> {
                         parent_expr_sig,
                         ancestor_deps_sig,
                         ancestor_dep_slots,
+                        ancestor_deps_truncated,
                         depth + 1,
                         call_depth,
                         eval,
@@ -1726,6 +1737,7 @@ impl<'a> DeclCollector<'a> {
                         parent_expr_sig,
                         ancestor_deps_sig,
                         ancestor_dep_slots,
+                        ancestor_deps_truncated,
                         depth + 1,
                         call_depth,
                         eval,
@@ -1744,6 +1756,7 @@ impl<'a> DeclCollector<'a> {
                     parent_expr_sig,
                     ancestor_deps_sig,
                     ancestor_dep_slots,
+                    ancestor_deps_truncated,
                     depth + 1,
                     call_depth,
                     eval,
@@ -1761,6 +1774,7 @@ impl<'a> DeclCollector<'a> {
                         parent_expr_sig,
                         ancestor_deps_sig,
                         ancestor_dep_slots,
+                        ancestor_deps_truncated,
                         depth + 1,
                         call_depth,
                         eval,
@@ -1777,6 +1791,7 @@ impl<'a> DeclCollector<'a> {
                 parent_expr_sig,
                 ancestor_deps_sig,
                 ancestor_dep_slots,
+                ancestor_deps_truncated,
                 depth + 1,
                 call_depth,
                 eval,
@@ -1797,6 +1812,7 @@ impl<'a> DeclCollector<'a> {
         parent_expr_sig: u64,
         ancestor_deps_sig: u64,
         ancestor_dep_slots: &[DepSlotRef],
+        ancestor_deps_truncated: bool,
         depth: usize,
         call_depth: usize,
         eval: &mut ConstEval<'a>,
@@ -1858,6 +1874,7 @@ impl<'a> DeclCollector<'a> {
             );
             let mut next_ancestor_deps_sig = ancestor_deps_sig;
             fnv_write(&mut next_ancestor_deps_sig, &key_deps_sig.to_le_bytes());
+            let next_ancestor_deps_truncated = ancestor_deps_truncated || key_truncated;
             let mut next_ancestor_dep_slots = ancestor_dep_slots.to_vec();
             for sl in key_dep_slots {
                 push_unique_slot(&mut next_ancestor_dep_slots, sl);
@@ -1911,6 +1928,7 @@ impl<'a> DeclCollector<'a> {
                 dep_map: build_dep_map(&target_comp.decls),
                 comp_path: next_comp_path.clone(),
                 call_site_chain: next_call_site_chain,
+                ancestor_depth: scope.ancestor_depth + 1,
                 comp_call_chain_sig: next_comp_call_chain_sig,
                 props_param: target_comp.props_param.as_deref(),
                 caller_props: next_caller_props,
@@ -1924,6 +1942,7 @@ impl<'a> DeclCollector<'a> {
                 next_parent_expr_sig,
                 next_ancestor_deps_sig,
                 &next_ancestor_dep_slots,
+                next_ancestor_deps_truncated,
                 depth,
                 call_depth + 1,
                 &mut child_eval,
@@ -2010,7 +2029,7 @@ impl<'a> DeclCollector<'a> {
             let mut guard_sig: u64 = 0xcbf2_9ce4_8422_2325;
             fnv_tag_count(&mut guard_sig, 0x40, guards.len());
             let mut dep_slots = ancestor_dep_slots.to_vec();
-            let mut deps_truncated = key_truncated;
+            let mut deps_truncated = ancestor_deps_truncated || key_truncated;
             for g in guards.iter() {
                 fnv_write(&mut guard_sig, &[u8::from(g.polarity)]);
                 fnv_write(&mut guard_sig, &g.test_sig.to_le_bytes());
@@ -2040,6 +2059,7 @@ impl<'a> DeclCollector<'a> {
                 parent_path: parent_path.map(str::to_owned),
                 parent_expr_sig,
                 parent_deps_sig: ancestor_deps_sig,
+                parent_deps_truncated: ancestor_deps_truncated,
                 key: resolved_key.clone(),
                 key_expr_sig,
                 node_type: node.tag.clone(),
@@ -2068,6 +2088,7 @@ impl<'a> DeclCollector<'a> {
         );
         let mut next_ancestor_deps_sig = ancestor_deps_sig;
         fnv_write(&mut next_ancestor_deps_sig, &key_deps_sig.to_le_bytes());
+        let next_ancestor_deps_truncated = ancestor_deps_truncated || key_truncated;
         let mut next_ancestor_dep_slots = ancestor_dep_slots.to_vec();
         for sl in key_dep_slots {
             push_unique_slot(&mut next_ancestor_dep_slots, sl);
@@ -2082,6 +2103,7 @@ impl<'a> DeclCollector<'a> {
                     next_parent_expr_sig,
                     next_ancestor_deps_sig,
                     &next_ancestor_dep_slots,
+                    next_ancestor_deps_truncated,
                     depth + 1,
                     call_depth,
                     eval,
@@ -2096,6 +2118,7 @@ impl<'a> DeclCollector<'a> {
                     next_parent_expr_sig,
                     next_ancestor_deps_sig,
                     &next_ancestor_dep_slots,
+                    next_ancestor_deps_truncated,
                     depth + 1,
                     call_depth,
                     eval,
@@ -2110,6 +2133,7 @@ impl<'a> DeclCollector<'a> {
                     next_parent_expr_sig,
                     next_ancestor_deps_sig,
                     &next_ancestor_dep_slots,
+                    next_ancestor_deps_truncated,
                     depth + 1,
                     call_depth,
                     eval,
@@ -2142,6 +2166,7 @@ fn collect_declared_inputs_from_program(
         dep_map: build_dep_map(&program.app.decls),
         comp_path: Some("App\0root".to_owned()),
         call_site_chain: Vec::new(),
+        ancestor_depth: 0,
         comp_call_chain_sig: 0xcbf2_9ce4_8422_2325,
         props_param: None,
         caller_props: HashMap::new(),
@@ -2163,6 +2188,7 @@ fn collect_declared_inputs_from_program(
         0xcbf2_9ce4_8422_2325,
         0xcbf2_9ce4_8422_2325,
         &[],
+        false,
         1,
         1,
         &mut eval,

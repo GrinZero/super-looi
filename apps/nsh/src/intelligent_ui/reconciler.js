@@ -1016,12 +1016,68 @@
     }
   }
 
-  function unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath, callSiteChain) {
+  function snapshotPropsBounded(rawProps, budget, depth) {
+    if (depth === undefined) depth = 0;
+    if (depth > 12 || !rawProps || typeof rawProps !== "object") return {};
+    const out = {};
+    const keys = _ObjectKeys(rawProps);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (k === "__proto__" || k === "prototype" || k === "constructor") continue;
+      const v = rawProps[k];
+      if (typeof v === "function" || typeof v === "undefined") continue;
+      out[k] = cloneSnapshotValue(v, budget, depth + 1);
+    }
+    return out;
+  }
+
+  function cloneSnapshotValue(v, budget, depth) {
+    if (v === null || typeof v === "boolean" || typeof v === "number") {
+      budget.bytes += 8;
+      if (budget.bytes > 32768) {
+        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component props snapshot exceeded budget");
+      }
+      return v;
+    }
+    if (typeof v === "string") {
+      budget.bytes += v.length * 2 + 2;
+      if (budget.bytes > 32768) {
+        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component props snapshot exceeded budget");
+      }
+      return v;
+    }
+    if (depth > 12 || typeof v === "function" || typeof v === "undefined") {
+      return null;
+    }
+    if (_ArrIsArray(v)) {
+      const arr = [];
+      for (let i = 0; i < v.length; i += 1) {
+        arr.push(cloneSnapshotValue(v[i], budget, depth + 1));
+      }
+      return arr;
+    }
+    if (typeof v === "object") {
+      const obj = {};
+      const keys = _ObjectKeys(v);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        if (k === "__proto__" || k === "prototype" || k === "constructor") continue;
+        const val = v[k];
+        if (typeof val === "function" || typeof val === "undefined") continue;
+        obj[k] = cloneSnapshotValue(val, budget, depth + 1);
+      }
+      return obj;
+    }
+    return null;
+  }
+
+  function unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath, callSiteChain, compAncestorPaths, propsBudget) {
     let cur = raw;
     let curParent = parentPath;
     let curDepth = callDepth;
     let curOwner = ownerCompPath;
     let curChain = callSiteChain ? callSiteChain.slice() : [];
+    let curAncestors = compAncestorPaths ? compAncestorPaths.slice() : ["App\0root"];
     let compKeyHint = null;
     while (cur.__comp !== undefined) {
       if (curDepth + 1 > 12) {
@@ -1029,7 +1085,8 @@
       }
       const nextCompPath = curParent + "\0" + cur.__comp + "\0" + cur.key;
       const nextChain = curChain.concat([cur.siteId]);
-      rtCtx.callSiteMap.set(nextChain.join(","), nextCompPath);
+      const nextAncestors = curAncestors.concat([nextCompPath]);
+      rtCtx.propsMap.set(nextCompPath, snapshotPropsBounded(cur.props, propsBudget, 0));
       const prevCompPath = rtCtx.compPath;
       rtCtx.compPath = nextCompPath;
       rtCtx.visitedPaths.add(nextCompPath);
@@ -1048,6 +1105,7 @@
       curDepth += 1;
       curOwner = nextCompPath;
       curChain = nextChain;
+      curAncestors = nextAncestors;
     }
     return {
       node: cur,
@@ -1056,6 +1114,7 @@
       compKeyHint: compKeyHint,
       ownerCompPath: curOwner,
       callSiteChain: curChain,
+      compAncestorPaths: curAncestors,
     };
   }
 
@@ -1071,13 +1130,22 @@
     siblingLogicalKeys,
     skipExplicitReserve,
     ownerCompPath,
-    callSiteChain
+    callSiteChain,
+    compAncestorPaths
   ) {
     if (!_nodeBrand.has(raw)) {
       fail("ui.reconciler", "E_INVALID_TREE", "forged or non-JSX object rejected");
     }
     if (raw.__comp !== undefined) {
-      const unwrapped = unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath, callSiteChain);
+      const unwrapped = unwrapComponentChain(
+        raw,
+        parentPath,
+        callDepth,
+        ownerCompPath,
+        callSiteChain,
+        compAncestorPaths,
+        state.propsBudget
+      );
       return expandAndNormalize(
         unwrapped.node,
         unwrapped.parentPath,
@@ -1090,7 +1158,8 @@
         siblingLogicalKeys,
         skipExplicitReserve,
         unwrapped.ownerCompPath,
-        unwrapped.callSiteChain
+        unwrapped.callSiteChain,
+        unwrapped.compAncestorPaths
       );
     }
 
@@ -1220,7 +1289,15 @@
         if (_nodeBrand.has(item)) {
           const isComp = item.__comp !== undefined;
           const u = isComp
-            ? unwrapComponentChain(item, path, callDepth, ownerCompPath, callSiteChain)
+            ? unwrapComponentChain(
+                item,
+                path,
+                callDepth,
+                ownerCompPath,
+                callSiteChain,
+                compAncestorPaths,
+                state.propsBudget
+              )
             : {
                 node: item,
                 parentPath: path,
@@ -1228,6 +1305,7 @@
                 compKeyHint: null,
                 ownerCompPath: ownerCompPath,
                 callSiteChain: callSiteChain || [],
+                compAncestorPaths: compAncestorPaths || ["App\0root"],
               };
           if (isComp && u.node.key !== null && u.node.key !== undefined) {
             if (childNativeOutKeys.has(u.node.key)) {
@@ -1267,7 +1345,8 @@
             childLogicalKeys,
             entry.alreadyReservedNative,
             u.ownerCompPath,
-            u.callSiteChain
+            u.callSiteChain,
+            u.compAncestorPaths
           )
         );
       }
@@ -1284,6 +1363,7 @@
       children: children,
       binding: raw.stateBinding || null,
       compPath: ownerCompPath,
+      compAncestorPaths: compAncestorPaths ? compAncestorPaths.slice() : ["App\0root"],
       callSiteChain: callSiteChain || [],
       siteId: raw.siteId,
     };
@@ -1319,7 +1399,7 @@
           createdNodes: 0,
           textBytes: 0,
           pendingEffects: [],
-          callSiteMap: new _Map(),
+          propsMap: new _Map(),
           inRender: true,
           inCleanup: false,
         };
@@ -1330,6 +1410,7 @@
           nodeCount: 0,
           flattenOps: 0,
           dataBudget: { bytes: 0 },
+          propsBudget: { bytes: 0 },
           handlers: target.handlers,
         };
         tree = expandAndNormalize(
@@ -1344,9 +1425,10 @@
           new _Set(),
           false,
           "App\0root",
-          []
+          [],
+          ["App\0root"]
         );
-        target.callSiteMap = rtCtx.callSiteMap;
+        target.propsMap = rtCtx.propsMap;
         verifyHookCounts();
 
         if (!isFinal) {
@@ -1447,10 +1529,10 @@
 
   function serializeResult(target, tree, toolError) {
     const cp = exportCheckpointData(target.instances);
-    const callSiteMapObj = {};
-    if (target.callSiteMap) {
-      target.callSiteMap.forEach(function (val, k) {
-        callSiteMapObj[k] = val;
+    const propsMapObj = {};
+    if (target.propsMap) {
+      target.propsMap.forEach(function (val, k) {
+        propsMapObj[k] = val;
       });
     }
     // P1-5: Account public UiNode budget (48 KiB) separately from internal metadata budget (192 KiB).
@@ -1466,7 +1548,7 @@
       tree: tree,
       actions: target.actions,
       checkpoint: cp,
-      callSiteMap: callSiteMapObj,
+      propsMap: propsMapObj,
       toolError: toolError || null,
     });
   }
