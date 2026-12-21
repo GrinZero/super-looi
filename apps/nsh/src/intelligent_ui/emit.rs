@@ -4,25 +4,35 @@
 //! computes canonical AST hashes for `useMemo`/`useEffect` invalidation, and
 //! emits structured `SpanMap` entries. Never splices raw source text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::parser::{
     AttrValue, BinOp, ComponentDef, DataVal, Decl, Expr, ExprKind, Handler, HandlerOp, JsxChild,
     JsxNode, LocalOp, Program, RefWrite, Span, UnOp,
 };
-use super::protocol::{MAX_AST_DEPTH, SpanMap};
+use super::protocol::{MAX_AST_DEPTH, SpanMap, is_container_primitive, is_input_primitive};
 
 pub struct EmitOutput {
     pub js: String,
     pub spans: Vec<SpanMap>,
 }
 
-struct Emitter {
+#[derive(Clone, Copy)]
+enum EmitDep<'a> {
+    Const(&'a Expr),
+    Memo(&'a Expr, &'a [Expr]),
+    Other,
+}
+
+struct Emitter<'a> {
     out: String,
     spans: Vec<SpanMap>,
     next_var: u32,
     comp_names: HashMap<String, String>,
     env: HashMap<String, String>,
+    guard_stack: Vec<(&'a Expr, bool)>,
+    deps: HashMap<&'a str, EmitDep<'a>>,
+    record_spans: bool,
 }
 
 /// Escapes a Rust string as a safe JS string literal, including U+2028 / U+2029.
@@ -189,7 +199,255 @@ fn canonical_effect_sig(ops: &[LocalOp], cleanup: &[RefWrite]) -> String {
     format!("e_{hash:016x}")
 }
 
-impl Emitter {
+fn build_emit_deps(decls: &[Decl]) -> HashMap<&str, EmitDep<'_>> {
+    let mut map = HashMap::new();
+    for d in decls {
+        match d {
+            Decl::Const { name, expr, .. } => {
+                map.insert(name.as_str(), EmitDep::Const(expr));
+            }
+            Decl::UseMemo {
+                name, expr, deps, ..
+            } => {
+                map.insert(name.as_str(), EmitDep::Memo(expr, deps.as_slice()));
+            }
+            Decl::UseState {
+                state_name,
+                setter_name,
+                ..
+            } => {
+                map.insert(state_name.as_str(), EmitDep::Other);
+                map.insert(setter_name.as_str(), EmitDep::Other);
+            }
+            Decl::UseRef { name, .. } => {
+                map.insert(name.as_str(), EmitDep::Other);
+            }
+            Decl::UseEffect { .. } => {}
+        }
+    }
+    map
+}
+
+fn expr_deps_binding(
+    expr: &Expr,
+    binding: &str,
+    deps: &HashMap<&str, EmitDep<'_>>,
+    visited: &mut HashSet<String>,
+    depth: usize,
+) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return true; // fail-closed: treat overly deep expr as depending on binding
+    }
+    match &expr.kind {
+        ExprKind::Null | ExprKind::Bool(_) | ExprKind::Number(_) | ExprKind::Str(_) => false,
+        ExprKind::Ident(name) => {
+            if name == binding {
+                return true;
+            }
+            if !visited.insert(name.clone()) {
+                return false;
+            }
+            let res = match deps.get(name.as_str()) {
+                Some(EmitDep::Const(e)) => expr_deps_binding(e, binding, deps, visited, depth + 1),
+                Some(EmitDep::Memo(e, dlist)) => {
+                    expr_deps_binding(e, binding, deps, visited, depth + 1)
+                        || dlist
+                            .iter()
+                            .any(|d| expr_deps_binding(d, binding, deps, visited, depth + 1))
+                }
+                _ => false,
+            };
+            visited.remove(name);
+            res
+        }
+        ExprKind::Array(items) => items
+            .iter()
+            .any(|it| expr_deps_binding(it, binding, deps, visited, depth + 1)),
+        ExprKind::Object(entries) => entries
+            .iter()
+            .any(|(_, v)| expr_deps_binding(v, binding, deps, visited, depth + 1)),
+        ExprKind::Member { object, .. } => {
+            expr_deps_binding(object, binding, deps, visited, depth + 1)
+        }
+        ExprKind::Index { object, index } => {
+            expr_deps_binding(object, binding, deps, visited, depth + 1)
+                || expr_deps_binding(index, binding, deps, visited, depth + 1)
+        }
+        ExprKind::Unary { arg, .. } => expr_deps_binding(arg, binding, deps, visited, depth + 1),
+        ExprKind::Binary { left, right, .. } => {
+            expr_deps_binding(left, binding, deps, visited, depth + 1)
+                || expr_deps_binding(right, binding, deps, visited, depth + 1)
+        }
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => {
+            expr_deps_binding(test, binding, deps, visited, depth + 1)
+                || expr_deps_binding(consequent, binding, deps, visited, depth + 1)
+                || expr_deps_binding(alternate, binding, deps, visited, depth + 1)
+        }
+        ExprKind::MathCall { args, .. } => args
+            .iter()
+            .any(|a| expr_deps_binding(a, binding, deps, visited, depth + 1)),
+        ExprKind::Jsx(_) => false,
+    }
+}
+
+fn collect_pure_guard_subexprs<'a>(
+    expr: &'a Expr,
+    binding: &str,
+    deps: &HashMap<&'a str, EmitDep<'a>>,
+    out: &mut Vec<&'a Expr>,
+    visited: &mut HashSet<String>,
+    depth: usize,
+) {
+    if depth > MAX_AST_DEPTH || out.len() >= 16 {
+        return;
+    }
+    if !expr_deps_binding(expr, binding, deps, &mut HashSet::new(), 0) {
+        out.push(expr);
+        return;
+    }
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::And | BinOp::Or,
+            left,
+            right,
+        } => {
+            collect_pure_guard_subexprs(left, binding, deps, out, visited, depth + 1);
+            collect_pure_guard_subexprs(right, binding, deps, out, visited, depth + 1);
+        }
+        ExprKind::Unary { op: UnOp::Not, arg } => {
+            collect_pure_guard_subexprs(arg, binding, deps, out, visited, depth + 1);
+        }
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => {
+            collect_pure_guard_subexprs(test, binding, deps, out, visited, depth + 1);
+            collect_pure_guard_subexprs(consequent, binding, deps, out, visited, depth + 1);
+            collect_pure_guard_subexprs(alternate, binding, deps, out, visited, depth + 1);
+        }
+        ExprKind::Ident(name) => {
+            if !visited.insert(name.clone()) {
+                return;
+            }
+            match deps.get(name.as_str()) {
+                Some(EmitDep::Const(e)) | Some(EmitDep::Memo(e, _)) => {
+                    collect_pure_guard_subexprs(e, binding, deps, out, visited, depth + 1);
+                }
+                _ => {}
+            }
+            visited.remove(name);
+        }
+        _ => {}
+    }
+}
+
+fn extract_guard_witness_exprs<'a>(
+    guards: &[(&'a Expr, bool)],
+    binding: Option<&str>,
+    deps: &HashMap<&'a str, EmitDep<'a>>,
+) -> Vec<&'a Expr> {
+    let mut out = Vec::new();
+    for &(g_expr, _polarity) in guards {
+        match binding {
+            None => {
+                if out.len() < 16 {
+                    out.push(g_expr);
+                }
+            }
+            Some(bname) => {
+                collect_pure_guard_subexprs(g_expr, bname, deps, &mut out, &mut HashSet::new(), 0);
+            }
+        }
+    }
+    out
+}
+
+fn expr_has_input_or_comp(expr: &Expr, depth: usize) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Jsx(node) => jsx_has_input_or_comp(node, depth + 1),
+        ExprKind::Cond {
+            consequent,
+            alternate,
+            ..
+        } => {
+            expr_has_input_or_comp(consequent, depth + 1)
+                || expr_has_input_or_comp(alternate, depth + 1)
+        }
+        ExprKind::Binary {
+            op: BinOp::And | BinOp::Or,
+            left,
+            right,
+        } => expr_has_input_or_comp(left, depth + 1) || expr_has_input_or_comp(right, depth + 1),
+        _ => false,
+    }
+}
+
+fn jsx_has_input_or_comp(node: &JsxNode, depth: usize) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return false;
+    }
+    if !node.is_primitive || is_input_primitive(&node.tag) {
+        return true;
+    }
+    if is_container_primitive(&node.tag) {
+        for ch in &node.children {
+            match ch {
+                JsxChild::Jsx(c) if jsx_has_input_or_comp(c, depth + 1) => return true,
+                JsxChild::Expr(e) if expr_has_input_or_comp(e, depth + 1) => return true,
+                JsxChild::KeyedMap { body, .. } if jsx_has_input_or_comp(body, depth + 1) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+fn expr_has_cond_input_or_comp(expr: &Expr, depth: usize) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Cond {
+            consequent,
+            alternate,
+            ..
+        } => {
+            expr_has_input_or_comp(consequent, depth + 1)
+                || expr_has_input_or_comp(alternate, depth + 1)
+        }
+        ExprKind::Jsx(node) => jsx_has_cond_input_or_comp(node, depth + 1),
+        _ => false,
+    }
+}
+
+fn jsx_has_cond_input_or_comp(node: &JsxNode, depth: usize) -> bool {
+    if depth > MAX_AST_DEPTH || !node.is_primitive || !is_container_primitive(&node.tag) {
+        return false;
+    }
+    for ch in &node.children {
+        match ch {
+            JsxChild::Jsx(c) if jsx_has_cond_input_or_comp(c, depth + 1) => return true,
+            JsxChild::Expr(e) if expr_has_cond_input_or_comp(e, depth + 1) => return true,
+            JsxChild::KeyedMap { body, .. } if jsx_has_cond_input_or_comp(body, depth + 1) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+impl<'a> Emitter<'a> {
     fn new() -> Self {
         Self {
             out: String::new(),
@@ -197,6 +455,9 @@ impl Emitter {
             next_var: 0,
             comp_names: HashMap::new(),
             env: HashMap::new(),
+            guard_stack: Vec::new(),
+            deps: HashMap::new(),
+            record_spans: true,
         }
     }
 
@@ -215,6 +476,9 @@ impl Emitter {
     }
 
     fn record_span(&mut self, start_gen: usize, src: Span, site_id: u32) {
+        if !self.record_spans {
+            return;
+        }
         self.spans.push(SpanMap {
             generated_start: start_gen as u32,
             generated_end: self.out.len() as u32,
@@ -222,6 +486,190 @@ impl Emitter {
             source_end: src.end,
             site_id,
         });
+    }
+
+    fn emit_guard_witness_thunk(&mut self, binding: Option<&str>) {
+        let g_exprs = extract_guard_witness_exprs(&self.guard_stack, binding, &self.deps);
+        if g_exprs.is_empty() {
+            self.out.push_str("null");
+            return;
+        }
+        let saved_spans = self.record_spans;
+        self.record_spans = false;
+        self.out.push_str("()=>[");
+        for (i, ge) in g_exprs.iter().enumerate() {
+            if i > 0 {
+                self.out.push(',');
+            }
+            self.out.push_str("K.w(()=>");
+            self.emit_expr(ge, 0);
+            self.out.push(')');
+        }
+        self.out.push(']');
+        self.record_spans = saved_spans;
+    }
+
+    fn emit_domain_thunk(&mut self, node: &'a JsxNode, depth: usize) {
+        let saved_spans = self.record_spans;
+        self.record_spans = false;
+        match node.tag.as_str() {
+            "Slider" => {
+                self.out.push_str("()=>K.domSlider(");
+                for (idx, attr_name) in ["min", "max", "step"].iter().enumerate() {
+                    if idx > 0 {
+                        self.out.push(',');
+                    }
+                    match node
+                        .attrs
+                        .iter()
+                        .find(|a| a.name == *attr_name)
+                        .map(|a| &a.value)
+                    {
+                        Some(AttrValue::Expr(e)) => self.emit_expr(e, depth + 1),
+                        Some(AttrValue::Str(s)) => self.out.push_str(&escape_js_string(s)),
+                        _ => self.out.push_str("undefined"),
+                    }
+                }
+                self.out.push(')');
+            }
+            "Segments" => {
+                self.out.push_str("()=>K.domSegs(");
+                match node
+                    .attrs
+                    .iter()
+                    .find(|a| a.name == "options")
+                    .map(|a| &a.value)
+                {
+                    Some(AttrValue::Expr(e)) => self.emit_expr(e, depth + 1),
+                    _ => self.out.push_str("undefined"),
+                }
+                self.out.push(')');
+            }
+            _ => {
+                self.out.push_str("null");
+            }
+        }
+        self.record_spans = saved_spans;
+    }
+
+    fn emit_hidden_expr(&mut self, expr: &'a Expr, depth: usize) {
+        if depth > MAX_AST_DEPTH {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Jsx(node) => self.emit_hidden_jsx(node, depth + 1),
+            ExprKind::Cond {
+                test,
+                consequent,
+                alternate,
+            } => {
+                if expr_has_input_or_comp(consequent, depth + 1) {
+                    self.guard_stack.push((test, true));
+                    self.emit_hidden_expr(consequent, depth + 1);
+                    self.guard_stack.pop();
+                    self.out.push(';');
+                }
+                if expr_has_input_or_comp(alternate, depth + 1) {
+                    self.guard_stack.push((test, false));
+                    self.emit_hidden_expr(alternate, depth + 1);
+                    self.guard_stack.pop();
+                    self.out.push(';');
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_hidden_jsx(&mut self, node: &'a JsxNode, depth: usize) {
+        if depth > MAX_AST_DEPTH {
+            return;
+        }
+        if !node.is_primitive {
+            self.out.push_str(&format!(
+                "K.witnessComp({},()=>",
+                escape_js_string(&node.tag)
+            ));
+            if let Some(ka) = node.attrs.iter().find(|a| a.name == "key") {
+                match &ka.value {
+                    AttrValue::Str(s) => self.out.push_str(&escape_js_string(s)),
+                    AttrValue::Expr(e) => self.emit_expr(e, depth + 1),
+                    AttrValue::Handler(_) => self.out.push_str("null"),
+                }
+            } else {
+                self.out.push_str("null");
+            }
+            self.out.push(',');
+            self.emit_guard_witness_thunk(None);
+            self.out.push_str(&format!(",{});", node.site_id));
+            return;
+        }
+        if is_input_primitive(&node.tag) {
+            self.out.push_str(&format!(
+                "K.witness({},{},()=>",
+                node.site_id,
+                escape_js_string(&node.tag)
+            ));
+            if let Some(ka) = node.attrs.iter().find(|a| a.name == "key") {
+                match &ka.value {
+                    AttrValue::Str(s) => self.out.push_str(&escape_js_string(s)),
+                    AttrValue::Expr(e) => self.emit_expr(e, depth + 1),
+                    AttrValue::Handler(_) => self.out.push_str("null"),
+                }
+            } else {
+                self.out.push_str("null");
+            }
+            self.out.push(',');
+            self.emit_domain_thunk(node, depth);
+            self.out.push(',');
+            let bname = node.state_binding.as_ref().map(|(n, _)| n.as_str());
+            self.emit_guard_witness_thunk(bname);
+            self.out.push_str(");");
+            return;
+        }
+        if is_container_primitive(&node.tag) && jsx_has_input_or_comp(node, depth) {
+            self.out.push_str(&format!(
+                "K.withParent({},()=>",
+                escape_js_string(&node.tag)
+            ));
+            if let Some(ka) = node.attrs.iter().find(|a| a.name == "key") {
+                match &ka.value {
+                    AttrValue::Str(s) => self.out.push_str(&escape_js_string(s)),
+                    AttrValue::Expr(e) => self.emit_expr(e, depth + 1),
+                    AttrValue::Handler(_) => self.out.push_str("null"),
+                }
+            } else {
+                self.out.push_str("null");
+            }
+            self.out.push_str(",()=>{");
+            for ch in &node.children {
+                match ch {
+                    JsxChild::Jsx(c) if jsx_has_input_or_comp(c, depth + 1) => {
+                        self.emit_hidden_jsx(c, depth + 1);
+                    }
+                    JsxChild::Expr(e) if expr_has_input_or_comp(e, depth + 1) => {
+                        self.emit_hidden_expr(e, depth + 1);
+                    }
+                    JsxChild::KeyedMap {
+                        array, param, body, ..
+                    } if jsx_has_input_or_comp(body, depth + 1) => {
+                        let prev = self.env.get(param).cloned();
+                        let pv = self.alloc_var(param);
+                        self.out.push_str("K.mapHidden(()=>");
+                        self.emit_expr(array, depth + 1);
+                        self.out.push_str(&format!(",({pv})=>{{"));
+                        self.emit_hidden_jsx(body, depth + 1);
+                        self.out.push_str("});");
+                        if let Some(old) = prev {
+                            self.env.insert(param.clone(), old);
+                        } else {
+                            self.env.remove(param);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.out.push_str("});");
+        }
     }
 
     fn emit_data(&mut self, val: &DataVal, site_id: u32) {
@@ -258,8 +706,10 @@ impl Emitter {
         }
     }
 
-    fn emit_component(&mut self, comp: &ComponentDef, is_app: bool) {
+    fn emit_component(&mut self, comp: &'a ComponentDef, is_app: bool) {
         let saved_env = self.env.clone();
+        let saved_guards = std::mem::take(&mut self.guard_stack);
+        let saved_deps = std::mem::replace(&mut self.deps, build_emit_deps(&comp.decls));
         self.env.clear();
         let gstart = self.out.len();
         if is_app {
@@ -406,9 +856,11 @@ impl Emitter {
             self.record_span(gstart, comp.span, comp.site_id);
         }
         self.env = saved_env;
+        self.guard_stack = saved_guards;
+        self.deps = saved_deps;
     }
 
-    fn emit_local_op(&mut self, op: &LocalOp) {
+    fn emit_local_op(&mut self, op: &'a LocalOp) {
         let ds = self.out.len();
         match op {
             LocalOp::SetValue {
@@ -447,7 +899,7 @@ impl Emitter {
         }
     }
 
-    fn emit_ref_write(&mut self, rw: &RefWrite) {
+    fn emit_ref_write(&mut self, rw: &'a RefWrite) {
         let ds = self.out.len();
         let rv = self.resolve_var(&rw.ref_name);
         self.out.push_str(&format!("K.refSet({rv},"));
@@ -456,7 +908,7 @@ impl Emitter {
         self.record_span(ds, rw.span, rw.site_id);
     }
 
-    fn emit_handler(&mut self, handler: &Handler) {
+    fn emit_handler(&mut self, handler: &'a Handler) {
         let ds = self.out.len();
         if let Some(direct) = &handler.setter_direct {
             let sv = self.resolve_var(direct);
@@ -511,7 +963,7 @@ impl Emitter {
         self.record_span(ds, handler.span, handler.site_id);
     }
 
-    fn emit_expr(&mut self, expr: &Expr, depth: usize) {
+    fn emit_expr(&mut self, expr: &'a Expr, depth: usize) {
         if depth > MAX_AST_DEPTH {
             self.out.push_str("null");
             return;
@@ -639,13 +1091,55 @@ impl Emitter {
                 consequent,
                 alternate,
             } => {
-                self.out.push('(');
-                self.emit_expr(test, depth + 1);
-                self.out.push('?');
-                self.emit_expr(consequent, depth + 1);
-                self.out.push(':');
-                self.emit_expr(alternate, depth + 1);
-                self.out.push(')');
+                let has_cons = expr_has_input_or_comp(consequent, depth + 1);
+                let has_alt = expr_has_input_or_comp(alternate, depth + 1);
+                if has_cons || has_alt {
+                    self.out.push_str("K.branch(");
+                    self.emit_expr(test, depth + 1);
+                    self.out.push_str(",()=>");
+                    self.guard_stack.push((test, true));
+                    self.emit_expr(consequent, depth + 1);
+                    self.guard_stack.pop();
+                    self.out.push_str(",()=>");
+                    self.guard_stack.push((test, false));
+                    self.emit_expr(alternate, depth + 1);
+                    self.guard_stack.pop();
+                    self.out.push(',');
+                    if has_alt {
+                        let saved_spans = self.record_spans;
+                        self.record_spans = false;
+                        self.out.push_str("()=>{");
+                        self.guard_stack.push((test, false));
+                        self.emit_hidden_expr(alternate, depth + 1);
+                        self.guard_stack.pop();
+                        self.out.push('}');
+                        self.record_spans = saved_spans;
+                    } else {
+                        self.out.push_str("null");
+                    }
+                    self.out.push(',');
+                    if has_cons {
+                        let saved_spans = self.record_spans;
+                        self.record_spans = false;
+                        self.out.push_str("()=>{");
+                        self.guard_stack.push((test, true));
+                        self.emit_hidden_expr(consequent, depth + 1);
+                        self.guard_stack.pop();
+                        self.out.push('}');
+                        self.record_spans = saved_spans;
+                    } else {
+                        self.out.push_str("null");
+                    }
+                    self.out.push(')');
+                } else {
+                    self.out.push('(');
+                    self.emit_expr(test, depth + 1);
+                    self.out.push('?');
+                    self.emit_expr(consequent, depth + 1);
+                    self.out.push(':');
+                    self.emit_expr(alternate, depth + 1);
+                    self.out.push(')');
+                }
             }
             ExprKind::MathCall { name, args } => {
                 self.out
@@ -663,7 +1157,7 @@ impl Emitter {
         self.record_span(ds, expr.span, expr.site_id);
     }
 
-    fn emit_jsx(&mut self, node: &JsxNode, depth: usize) {
+    fn emit_jsx(&mut self, node: &'a JsxNode, depth: usize) {
         if depth > MAX_AST_DEPTH {
             self.out.push_str("null");
             return;
@@ -709,9 +1203,15 @@ impl Emitter {
             return;
         }
 
-        // Built-in primitive: K.h(tag, key, props, events, children, actionKind, stateBinding, siteId)
-        self.out
-            .push_str(&format!("K.h({},", escape_js_string(&node.tag)));
+        // Built-in primitive:
+        // - Container with conditional inputs/comps: K.hp(tag, key, props, events, () => children, actionKind, stateBinding, siteId, null)
+        // - Otherwise: K.h(tag, key, props, events, children, actionKind, stateBinding, siteId, guardWitnessThunk)
+        let use_hp = is_container_primitive(&node.tag) && jsx_has_cond_input_or_comp(node, depth);
+        self.out.push_str(&format!(
+            "{}({},",
+            if use_hp { "K.hp" } else { "K.h" },
+            escape_js_string(&node.tag)
+        ));
         if let Some(ka) = node.attrs.iter().find(|a| a.name == "key") {
             match &ka.value {
                 AttrValue::Str(s) => self.out.push_str(&escape_js_string(s)),
@@ -768,8 +1268,12 @@ impl Emitter {
         }
         self.out.push_str(&format!("],{})", node.site_id));
 
-        // Children array
-        self.out.push_str(",[");
+        // Children array (wrapped in thunk for K.hp so parentPathStack is pushed before child eval)
+        if use_hp {
+            self.out.push_str(",()=>[");
+        } else {
+            self.out.push_str(",[");
+        }
         let mut first_ch = true;
         for ch in &node.children {
             match ch {
@@ -825,7 +1329,14 @@ impl Emitter {
             None => "null".into(),
         };
         self.out
-            .push_str(&format!(",{ak_js},{sb_js},{})", node.site_id));
+            .push_str(&format!(",{ak_js},{sb_js},{},", node.site_id));
+        if is_input_primitive(&node.tag) {
+            let bname = node.state_binding.as_ref().map(|(n, _)| n.as_str());
+            self.emit_guard_witness_thunk(bname);
+        } else {
+            self.out.push_str("null");
+        }
+        self.out.push(')');
         self.record_span(ds, node.span, node.site_id);
     }
 }

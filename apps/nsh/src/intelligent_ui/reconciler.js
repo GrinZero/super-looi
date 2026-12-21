@@ -212,6 +212,8 @@
   const MAX_TREE_BYTES = 48 * 1024;
   const MAX_INTERNAL_META_BYTES = 192 * 1024;
   const MAX_CHECKPOINT_BYTES = 16 * 1024;
+  const MAX_WITNESSES = 256;
+  const MAX_WITNESS_BYTES = 32 * 1024;
 
   const config = _JSONParse(configJson);
   const allowSet = new _Set(config.allow || []);
@@ -224,6 +226,7 @@
     throw new _Error("SANDBOX_ASSERT: Symbol is required for private ref branding");
   }
   const _REF_SLOT = _Symbol("iui.ref");
+  const _THREW_MARK = _Symbol("iui.threw");
 
   function fail(stage, code, reason, siteId) {
     const err = { stage: stage, code: code, reason: reason };
@@ -822,8 +825,180 @@
       },
       root: function (_name, fn) {
         rtCtx.compPath = "App\0root";
+        rtCtx.compAncestorPaths = ["App\0root"];
+        rtCtx.parentPathStack = [];
         rtCtx.visitedPaths.add(rtCtx.compPath);
         return fn();
+      },
+      w: function (fn) {
+        try {
+          return fn();
+        } catch (_e) {
+          return _THREW_MARK;
+        }
+      },
+      domSlider: function (minV, maxV, stepV) {
+        const encNum = function (v) {
+          if (v === undefined) return { t: "undef" };
+          if (v === null) return null;
+          if (typeof v === "number") {
+            if (!_NumIsFinite(v)) {
+              return { t: "num", v: v !== v ? "NaN" : v > 0 ? "Inf" : "-Inf" };
+            }
+            if (v === 0 && _ObjectIs(v, -0)) return { t: "num", v: "-0" };
+            return v;
+          }
+          return { t: "incomplete" };
+        };
+        return {
+          kind: "Slider",
+          min: encNum(minV),
+          max: encNum(maxV),
+          step: encNum(stepV),
+        };
+      },
+      domSegs: function (opts) {
+        if (!_ArrIsArray(opts) || opts.length > 64) {
+          return { kind: "Segments", options: null, incomplete: true };
+        }
+        const vals = [];
+        for (let i = 0; i < opts.length; i += 1) {
+          const item = opts[i];
+          if (item && typeof item === "object" && typeof item.value === "string") {
+            vals.push(item.value);
+          } else {
+            return { kind: "Segments", options: null, incomplete: true };
+          }
+        }
+        return { kind: "Segments", options: vals, incomplete: false };
+      },
+      branch: function (testVal, consFn, altFn, hiddenAltFn, hiddenConsFn) {
+        if (testVal) {
+          const res = consFn();
+          if (typeof hiddenAltFn === "function") hiddenAltFn();
+          return res;
+        }
+        const res = altFn();
+        if (typeof hiddenConsFn === "function") hiddenConsFn();
+        return res;
+      },
+      withParent: function (tag, keyFn, bodyFn) {
+        let k = null;
+        try {
+          k = keyFn();
+        } catch (_e) {
+          return;
+        }
+        const stack = rtCtx.parentPathStack;
+        if (stack.length === 0 && tag === "Panel") {
+          k = "root";
+        }
+        if (!isValidKey(k)) {
+          return;
+        }
+        const seg = tag + "\0" + k;
+        const nextPath = stack.length === 0 ? seg : stack[stack.length - 1] + "\0" + seg;
+        stack.push(nextPath);
+        try {
+          bodyFn();
+        } finally {
+          stack.pop();
+        }
+      },
+      mapHidden: function (arrFn, bodyFn) {
+        let arr = null;
+        try {
+          arr = arrFn();
+        } catch (_e) {
+          return;
+        }
+        if (!_ArrIsArray(arr) || arr.length > MAX_MAP_ITEMS) {
+          return;
+        }
+        for (let i = 0; i < arr.length; i += 1) {
+          bodyFn(arr[i]);
+        }
+      },
+      witness: function (siteId, tag, keyFn, domFn, guardThunk) {
+        if (!rtCtx) return;
+        let k = null;
+        try {
+          k = keyFn();
+        } catch (_e) {
+          return;
+        }
+        if (!isValidKey(k)) return;
+        const stack = rtCtx.parentPathStack;
+        const parentPath = stack.length > 0 ? stack[stack.length - 1] : "";
+        let dom = null;
+        if (typeof domFn === "function") {
+          try {
+            dom = domFn();
+          } catch (_e) {
+            dom = { kind: tag, incomplete: true };
+          }
+        }
+        const guards = evalGuardThunk(guardThunk);
+        const entry = {
+          siteId: siteId,
+          type: tag,
+          key: k,
+          parentPath: parentPath,
+          compAncestorPaths: rtCtx.compAncestorPaths.slice(),
+          domain: dom,
+          guards: guards,
+        };
+        if (rtCtx.witnesses.length >= MAX_WITNESSES) {
+          fail("ui.reconciler", "E_LIMIT_EXCEEDED", "runtime witness count exceeded limit", siteId);
+        }
+        approxJsonBytes(entry, MAX_WITNESS_BYTES, rtCtx.witnessBudget, 0, 12);
+        rtCtx.witnesses.push(entry);
+      },
+      witnessComp: function (compName, keyFn, guardThunk, siteId) {
+        if (!rtCtx) return;
+        let k = null;
+        try {
+          k = keyFn();
+        } catch (_e) {
+          return;
+        }
+        if (!isValidKey(k)) return;
+        const stack = rtCtx.parentPathStack;
+        const parentPath = stack.length > 0 ? stack[stack.length - 1] : "";
+        const compPath = parentPath + "\0" + compName + "\0" + k;
+        const guards = evalGuardThunk(guardThunk);
+        const entry = {
+          siteId: siteId,
+          compName: compName,
+          key: k,
+          compPath: compPath,
+          parentPath: parentPath,
+          compAncestorPaths: rtCtx.compAncestorPaths.slice(),
+          guards: guards,
+        };
+        if (rtCtx.compWitnesses.length >= MAX_WITNESSES) {
+          fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component witness count exceeded limit", siteId);
+        }
+        approxJsonBytes(entry, MAX_WITNESS_BYTES, rtCtx.witnessBudget, 0, 12);
+        rtCtx.compWitnesses.push(entry);
+      },
+      hp: function (tag, key, props, events, childrenFn, actionKind, stateBinding, siteId, guardThunk) {
+        const stack = rtCtx.parentPathStack;
+        const segKey = stack.length === 0 && tag === "Panel" ? "root" : key;
+        let children = [];
+        if (typeof segKey === "string" && isValidKey(segKey)) {
+          const seg = tag + "\0" + segKey;
+          const nextPath = stack.length === 0 ? seg : stack[stack.length - 1] + "\0" + seg;
+          stack.push(nextPath);
+          try {
+            children = childrenFn();
+          } finally {
+            stack.pop();
+          }
+        } else {
+          children = childrenFn();
+        }
+        return this.h(tag, key, props, events, children, actionKind, stateBinding, siteId, guardThunk);
       },
       c: function (compName, compFn, key, props, siteId) {
         if (!isValidKey(key)) {
@@ -861,7 +1036,7 @@
         }
         return out;
       },
-      h: function (tag, key, props, events, children, actionKind, stateBinding, siteId) {
+      h: function (tag, key, props, events, children, actionKind, stateBinding, siteId, guardThunk) {
         rtCtx.createdNodes += 1;
         if (rtCtx.createdNodes > MAX_NODES * 2) {
           fail("ui.reconciler", "E_LIMIT_EXCEEDED", "element creation quota exceeded", siteId);
@@ -869,6 +1044,7 @@
         if (key !== null && !isValidKey(key)) {
           fail("ui.reconciler", "E_INVALID_KEY", "JSX key must be valid string matching [A-Za-z0-9_-]{1,32}", siteId);
         }
+        const guardWitnesses = typeof guardThunk === "function" ? evalGuardThunk(guardThunk) : null;
         const node = {
           tag: tag,
           key: key,
@@ -877,6 +1053,7 @@
           children: children,
           actionKind: actionKind || null,
           stateBinding: stateBinding || null,
+          guardWitnesses: guardWitnesses,
           siteId: siteId,
         };
         _nodeBrand.add(node);
@@ -1016,62 +1193,43 @@
     }
   }
 
-  function snapshotPropsBounded(rawProps, budget, depth) {
-    if (depth === undefined) depth = 0;
-    if (depth > 12 || !rawProps || typeof rawProps !== "object") return {};
-    const out = {};
-    const keys = _ObjectKeys(rawProps);
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i];
-      if (k === "__proto__" || k === "prototype" || k === "constructor") continue;
-      const v = rawProps[k];
-      if (typeof v === "function" || typeof v === "undefined") continue;
-      out[k] = cloneSnapshotValue(v, budget, depth + 1);
+  function encodeWitnessVal(v) {
+    if (v === _THREW_MARK) return { t: "threw" };
+    if (v === undefined) return { t: "undef" };
+    if (v === null) return null;
+    if (typeof v === "boolean") return v;
+    if (typeof v === "number") {
+      if (!_NumIsFinite(v)) {
+        return { t: "num", v: v !== v ? "NaN" : v > 0 ? "Inf" : "-Inf" };
+      }
+      if (v === 0 && _ObjectIs(v, -0)) return { t: "num", v: "-0" };
+      return v;
+    }
+    if (typeof v === "string") {
+      if (v.length > MAX_STR_LEN) return { t: "incomplete" };
+      return v;
+    }
+    // Non-scalar in boolean guard context preserves exact JS ToBoolean semantics.
+    return { t: "truthy", v: !!v };
+  }
+
+  function evalGuardThunk(guardThunk) {
+    if (typeof guardThunk !== "function") return [];
+    let raw = null;
+    try {
+      raw = guardThunk();
+    } catch (_e) {
+      return [{ t: "threw" }];
+    }
+    if (!_ArrIsArray(raw)) return [];
+    const out = [];
+    for (let i = 0; i < raw.length && i < 32; i += 1) {
+      out.push(encodeWitnessVal(raw[i]));
     }
     return out;
   }
 
-  function cloneSnapshotValue(v, budget, depth) {
-    if (v === null || typeof v === "boolean" || typeof v === "number") {
-      budget.bytes += 8;
-      if (budget.bytes > 32768) {
-        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component props snapshot exceeded budget");
-      }
-      return v;
-    }
-    if (typeof v === "string") {
-      budget.bytes += v.length * 2 + 2;
-      if (budget.bytes > 32768) {
-        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component props snapshot exceeded budget");
-      }
-      return v;
-    }
-    if (depth > 12 || typeof v === "function" || typeof v === "undefined") {
-      return null;
-    }
-    if (_ArrIsArray(v)) {
-      const arr = [];
-      for (let i = 0; i < v.length; i += 1) {
-        arr.push(cloneSnapshotValue(v[i], budget, depth + 1));
-      }
-      return arr;
-    }
-    if (typeof v === "object") {
-      const obj = {};
-      const keys = _ObjectKeys(v);
-      for (let i = 0; i < keys.length; i += 1) {
-        const k = keys[i];
-        if (k === "__proto__" || k === "prototype" || k === "constructor") continue;
-        const val = v[k];
-        if (typeof val === "function" || typeof val === "undefined") continue;
-        obj[k] = cloneSnapshotValue(val, budget, depth + 1);
-      }
-      return obj;
-    }
-    return null;
-  }
-
-  function unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath, callSiteChain, compAncestorPaths, propsBudget) {
+  function unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath, callSiteChain, compAncestorPaths) {
     let cur = raw;
     let curParent = parentPath;
     let curDepth = callDepth;
@@ -1086,15 +1244,20 @@
       const nextCompPath = curParent + "\0" + cur.__comp + "\0" + cur.key;
       const nextChain = curChain.concat([cur.siteId]);
       const nextAncestors = curAncestors.concat([nextCompPath]);
-      rtCtx.propsMap.set(nextCompPath, snapshotPropsBounded(cur.props, propsBudget, 0));
       const prevCompPath = rtCtx.compPath;
+      const prevAncestors = rtCtx.compAncestorPaths;
+      const prevParentStack = rtCtx.parentPathStack;
       rtCtx.compPath = nextCompPath;
+      rtCtx.compAncestorPaths = nextAncestors;
+      rtCtx.parentPathStack = [nextCompPath];
       rtCtx.visitedPaths.add(nextCompPath);
       let rendered = null;
       try {
         rendered = cur.compFn(cur.props);
       } finally {
         rtCtx.compPath = prevCompPath;
+        rtCtx.compAncestorPaths = prevAncestors;
+        rtCtx.parentPathStack = prevParentStack;
       }
       if (!_nodeBrand.has(rendered)) {
         fail("ui.reconciler", "E_INVALID_TREE", "component must return a JSX element", cur.siteId);
@@ -1143,8 +1306,7 @@
         callDepth,
         ownerCompPath,
         callSiteChain,
-        compAncestorPaths,
-        state.propsBudget
+        compAncestorPaths
       );
       return expandAndNormalize(
         unwrapped.node,
@@ -1295,8 +1457,7 @@
                 callDepth,
                 ownerCompPath,
                 callSiteChain,
-                compAncestorPaths,
-                state.propsBudget
+                compAncestorPaths
               )
             : {
                 node: item,
@@ -1365,6 +1526,7 @@
       compPath: ownerCompPath,
       compAncestorPaths: compAncestorPaths ? compAncestorPaths.slice() : ["App\0root"],
       callSiteChain: callSiteChain || [],
+      guardWitnesses: raw.guardWitnesses || null,
       siteId: raw.siteId,
     };
   }
@@ -1391,6 +1553,8 @@
         target.handlers = new _Map();
         rtCtx = {
           compPath: "App\0root",
+          compAncestorPaths: ["App\0root"],
+          parentPathStack: [],
           instances: target.instances,
           settersById: target.settersById,
           visitedPaths: new _Set(),
@@ -1399,7 +1563,9 @@
           createdNodes: 0,
           textBytes: 0,
           pendingEffects: [],
-          propsMap: new _Map(),
+          witnesses: [],
+          compWitnesses: [],
+          witnessBudget: { bytes: 0 },
           inRender: true,
           inCleanup: false,
         };
@@ -1410,7 +1576,6 @@
           nodeCount: 0,
           flattenOps: 0,
           dataBudget: { bytes: 0 },
-          propsBudget: { bytes: 0 },
           handlers: target.handlers,
         };
         tree = expandAndNormalize(
@@ -1428,7 +1593,9 @@
           [],
           ["App\0root"]
         );
-        target.propsMap = rtCtx.propsMap;
+        target.witnesses = rtCtx.witnesses;
+        target.compWitnesses = rtCtx.compWitnesses;
+        target.visitedPaths = rtCtx.visitedPaths;
         verifyHookCounts();
 
         if (!isFinal) {
@@ -1529,16 +1696,27 @@
 
   function serializeResult(target, tree, toolError) {
     const cp = exportCheckpointData(target.instances);
-    const propsMapObj = {};
-    if (target.propsMap) {
-      target.propsMap.forEach(function (val, k) {
-        propsMapObj[k] = val;
+    const witnesses = target.witnesses || [];
+    const compWitnesses = target.compWitnesses || [];
+    const visitedPaths = [];
+    if (target.visitedPaths) {
+      target.visitedPaths.forEach(function (p) {
+        visitedPaths.push(p);
       });
     }
-    // P1-5: Account public UiNode budget (48 KiB) separately from internal metadata budget (192 KiB).
+    // P1-5 & P1-2 (Round 11): Account public UiNode budget (48 KiB), witness budget (32 KiB),
+    // checkpoint budget (16 KiB), AND full internal payload budget (192 KiB) BEFORE stringify.
     approxPublicTreeBytes(tree, MAX_TREE_BYTES, { bytes: 0 }, 0);
-    approxJsonBytes(tree, MAX_INTERNAL_META_BYTES, { bytes: 0 }, 0, 48);
     approxJsonBytes(cp, MAX_CHECKPOINT_BYTES, { bytes: 0 }, 0, 24);
+    const witnessBudget = { bytes: 0 };
+    approxJsonBytes(witnesses, MAX_WITNESS_BYTES, witnessBudget, 0, 14);
+    approxJsonBytes(compWitnesses, MAX_WITNESS_BYTES, witnessBudget, 0, 14);
+    const totalBudget = { bytes: 0 };
+    approxJsonBytes(tree, MAX_INTERNAL_META_BYTES, totalBudget, 0, 48);
+    approxJsonBytes(cp, MAX_INTERNAL_META_BYTES, totalBudget, 0, 24);
+    approxJsonBytes(witnesses, MAX_INTERNAL_META_BYTES, totalBudget, 0, 14);
+    approxJsonBytes(compWitnesses, MAX_INTERNAL_META_BYTES, totalBudget, 0, 14);
+    approxJsonBytes(visitedPaths, MAX_INTERNAL_META_BYTES, totalBudget, 0, 4);
     return _JSONStringify({
       rev: target.rev,
       baseRev: committed.rev,
@@ -1548,7 +1726,9 @@
       tree: tree,
       actions: target.actions,
       checkpoint: cp,
-      propsMap: propsMapObj,
+      witnesses: witnesses,
+      compWitnesses: compWitnesses,
+      visitedPaths: visitedPaths,
       toolError: toolError || null,
     });
   }

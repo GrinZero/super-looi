@@ -24,6 +24,7 @@ use super::protocol::{
     validate_action, validate_frame, validate_slider_alignment, validate_tree,
 };
 
+pub const MAX_INTERNAL_META_BYTES: usize = 192 * 1024;
 pub const VM_MEMORY_LIMIT: usize = 32 * 1024 * 1024;
 pub const VM_MAX_STACK_SIZE: usize = 256 * 1024;
 pub const VM_STEP_BUDGET: Duration = Duration::from_millis(250);
@@ -265,6 +266,210 @@ impl DeclFingerprint {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct InputWitness {
+    site_id: u32,
+    node_type: String,
+    key: String,
+    parent_path: String,
+    comp_ancestor_paths: Vec<String>,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
+    options: Option<Vec<String>>,
+    guards: Vec<Value>,
+    domain_incomplete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CompWitness {
+    site_id: u32,
+    comp_path: String,
+    parent_path: String,
+    comp_ancestor_paths: Vec<String>,
+    guards: Vec<Value>,
+}
+
+fn opt_f64_bits_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
+        _ => false,
+    }
+}
+
+fn is_incomplete_witness_val(v: &Value) -> bool {
+    v.as_object()
+        .and_then(|o| o.get("t"))
+        .and_then(Value::as_str)
+        == Some("incomplete")
+}
+
+fn parse_witness_num(v: Option<&Value>) -> (Option<f64>, bool) {
+    match v {
+        None => (None, false),
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(f) if f.is_finite() => (Some(f), false),
+            _ => (None, true),
+        },
+        Some(Value::Object(o)) => match o.get("t").and_then(Value::as_str) {
+            Some("undef") => (None, false),
+            _ => (None, true),
+        },
+        Some(_) => (None, true),
+    }
+}
+
+fn parse_input_witnesses(raw: Option<&Value>) -> Vec<InputWitness> {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(node_type) = obj.get("type").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let Some(key) = obj.get("key").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let parent_path = obj
+            .get("parentPath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let comp_ancestor_paths: Vec<String> = obj
+            .get("compAncestorPaths")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let site_id = obj.get("siteId").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let guards = obj
+            .get("guards")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut min = None;
+        let mut max = None;
+        let mut step = None;
+        let mut options = None;
+        let mut domain_incomplete = false;
+        if let Some(dom) = obj.get("domain").and_then(Value::as_object) {
+            if dom.get("incomplete").and_then(Value::as_bool) == Some(true) {
+                domain_incomplete = true;
+            }
+            match dom.get("kind").and_then(Value::as_str) {
+                Some("Slider") => {
+                    let (mn, mn_inc) = parse_witness_num(dom.get("min"));
+                    let (mx, mx_inc) = parse_witness_num(dom.get("max"));
+                    let (st, st_inc) = parse_witness_num(dom.get("step"));
+                    min = mn;
+                    max = mx;
+                    step = st;
+                    domain_incomplete |= mn_inc || mx_inc || st_inc;
+                }
+                Some("Segments") => {
+                    if let Some(opt_arr) = dom.get("options").and_then(Value::as_array) {
+                        let mut vals = Vec::with_capacity(opt_arr.len());
+                        for ov in opt_arr {
+                            if let Some(s) = ov.as_str() {
+                                vals.push(s.to_owned());
+                            } else {
+                                domain_incomplete = true;
+                                break;
+                            }
+                        }
+                        if !domain_incomplete {
+                            options = Some(vals);
+                        }
+                    } else {
+                        domain_incomplete = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(InputWitness {
+            site_id,
+            node_type,
+            key,
+            parent_path,
+            comp_ancestor_paths,
+            min,
+            max,
+            step,
+            options,
+            guards,
+            domain_incomplete,
+        });
+    }
+    out
+}
+
+fn parse_comp_witnesses(raw: Option<&Value>) -> Vec<CompWitness> {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(comp_path) = obj
+            .get("compPath")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let parent_path = obj
+            .get("parentPath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let comp_ancestor_paths: Vec<String> = obj
+            .get("compAncestorPaths")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let site_id = obj.get("siteId").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let guards = obj
+            .get("guards")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        out.push(CompWitness {
+            site_id,
+            comp_path,
+            parent_path,
+            comp_ancestor_paths,
+            guards,
+        });
+    }
+    out
+}
+
+fn guards_strict_equal(expected: &[Value], actual: &[Value]) -> bool {
+    if expected.len() != actual.len() {
+        return false;
+    }
+    expected.iter().zip(actual.iter()).all(|(e, a)| {
+        !is_incomplete_witness_val(e)
+            && !is_incomplete_witness_val(a)
+            && json_values_strict_equal(e, a)
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct EditedInputMeta {
     path: String,
     comp_path: String,
@@ -272,6 +477,7 @@ struct EditedInputMeta {
     parent_path: String,
     key: String,
     node_type: String,
+    decl_site_id: Option<u32>,
     binding_name: Option<String>,
     slot_index: Option<u64>,
     min: Option<f64>,
@@ -279,6 +485,7 @@ struct EditedInputMeta {
     step: Option<f64>,
     options: Option<Vec<String>>,
     last_value: Option<Value>,
+    guards: Option<Vec<Value>>,
     decl_fp: Option<DeclFingerprint>,
 }
 
@@ -458,6 +665,7 @@ impl EditedInputMeta {
             parent_path: parent_path_of(path, &node.node_type, &node.key),
             key: node.key.clone(),
             node_type: node.node_type.clone(),
+            decl_site_id: None,
             binding_name,
             slot_index,
             min,
@@ -465,6 +673,7 @@ impl EditedInputMeta {
             step,
             options,
             last_value: Self::current_value_from_node(node),
+            guards: None,
             decl_fp: None,
         }
     }
@@ -605,7 +814,9 @@ struct PendingTx {
     edited_meta: Vec<(String, EditedInputMeta)>,
     hooks: Vec<HookSig>,
     checkpoint: String,
-    props_map: HashMap<String, Value>,
+    witnesses: Vec<InputWitness>,
+    comp_witnesses: Vec<CompWitness>,
+    visited_paths: HashSet<String>,
     spans: Vec<SpanMap>,
     source: String,
     source_end: u32,
@@ -639,7 +850,9 @@ pub struct IntelligentUiSandbox {
     committed_tree: Option<UiNode>,
     committed_hooks: Vec<HookSig>,
     committed_checkpoint: Option<String>,
-    committed_props_map: HashMap<String, Value>,
+    committed_witnesses: Vec<InputWitness>,
+    committed_comp_witnesses: Vec<CompWitness>,
+    committed_visited_paths: HashSet<String>,
     committed_spans: Vec<SpanMap>,
     committed_source: String,
     committed_declared_inputs: Vec<DeclaredInput>,
@@ -789,7 +1002,9 @@ impl IntelligentUiSandbox {
             committed_tree: None,
             committed_hooks: Vec::new(),
             committed_checkpoint: None,
-            committed_props_map: HashMap::new(),
+            committed_witnesses: Vec::new(),
+            committed_comp_witnesses: Vec::new(),
+            committed_visited_paths: HashSet::new(),
             committed_spans: Vec::new(),
             committed_source: String::new(),
             committed_declared_inputs: Vec::new(),
@@ -1434,7 +1649,9 @@ impl IntelligentUiSandbox {
             .and_then(|s| serde_json::from_str(s).ok());
         let next_checkpoint_val: Option<Value> = serde_json::from_str(&pending.checkpoint).ok();
         self.committed_checkpoint = Some(pending.checkpoint);
-        self.committed_props_map = pending.props_map;
+        self.committed_witnesses = pending.witnesses;
+        self.committed_comp_witnesses = pending.comp_witnesses;
+        self.committed_visited_paths = pending.visited_paths;
         if pending.kind == TxKind::Source {
             self.committed_spans = pending.spans;
             self.committed_source = pending.source;
@@ -1456,13 +1673,12 @@ impl IntelligentUiSandbox {
         // P0-1 & P1-1: For local button/event/result updates that did NOT directly target the input,
         // only advance the baseline when the bound Hook slot value actually changed relative to the
         // previous confirmed checkpoint (never treat a plain remount / `Show` as a user value edit!).
+        // Also refresh runtime guard witness baseline from the newly accepted local event state.
         if pending.kind != TxKind::Source {
             for (p, meta) in &mut self.edited_inputs {
-                if directly_edited_paths.contains(p) {
-                    continue;
-                }
-                if let (Some(prev_cp), Some(next_cp)) =
-                    (prev_checkpoint_val.as_ref(), next_checkpoint_val.as_ref())
+                if !directly_edited_paths.contains(p)
+                    && let (Some(prev_cp), Some(next_cp)) =
+                        (prev_checkpoint_val.as_ref(), next_checkpoint_val.as_ref())
                 {
                     let prev_slot = find_checkpoint_slot(
                         prev_cp,
@@ -1480,6 +1696,25 @@ impl IntelligentUiSandbox {
                         && !json_values_equal(&pv, &nv)
                     {
                         meta.last_value = Some(nv);
+                    }
+                }
+                if let Some(vis) = self.input_meta_by_key.get(p) {
+                    if vis.guards.is_some() {
+                        meta.guards = vis.guards.clone();
+                    }
+                } else {
+                    let matching: Vec<&InputWitness> = self
+                        .committed_witnesses
+                        .iter()
+                        .filter(|w| {
+                            w.comp_ancestor_paths == meta.comp_ancestor_paths
+                                && w.parent_path == meta.parent_path
+                                && w.key == meta.key
+                                && w.node_type == meta.node_type
+                        })
+                        .collect();
+                    if matching.len() == 1 {
+                        meta.guards = Some(matching[0].guards.clone());
                     }
                 }
             }
@@ -1576,6 +1811,13 @@ impl IntelligentUiSandbox {
         submit_values: Option<&Map<String, Value>>,
     ) -> Result<(), UiFailure> {
         self.guard.check_budget("ui.reconciler")?;
+        if raw_out.len() > MAX_INTERNAL_META_BYTES {
+            return Err(UiFailure::new(
+                "ui.reconciler",
+                "E_LIMIT_EXCEEDED",
+                format!("internal payload exceeds {MAX_INTERNAL_META_BYTES} bytes"),
+            ));
+        }
         let parsed: Value = serde_json::from_str(raw_out)
             .map_err(|e| UiFailure::new("ui.reconciler", "E_INVALID_JSON", e.to_string()))?;
         let rev = parsed
@@ -1594,10 +1836,16 @@ impl IntelligentUiSandbox {
                 format!("hook checkpoint exceeds {MAX_CHECKPOINT_BYTES} bytes"),
             ));
         }
-        let next_props_map: HashMap<String, Value> = parsed
-            .get("propsMap")
-            .and_then(Value::as_object)
-            .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        let next_witnesses = parse_input_witnesses(parsed.get("witnesses"));
+        let next_comp_witnesses = parse_comp_witnesses(parsed.get("compWitnesses"));
+        let next_visited_paths: HashSet<String> = parsed
+            .get("visitedPaths")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default();
 
         let mut next_path_to_id = self.path_to_id.clone();
@@ -1777,29 +2025,163 @@ impl IntelligentUiSandbox {
                         Some(_) => {}
                         None => {
                             let is_identical_source = source == self.committed_source;
-                            // Cut 2 (P0-2 Round 10): Verify every ancestor component instance on
-                            // `expected_meta.comp_ancestor_paths` retains strictly equal read-only
-                            // runtime `props` across repair/EOF convergence (handles `data.map` row
-                            // edits like `aa`/`bb`/`datafirstfalse` while keeping `ab`/`ba`/`amove` green!).
-                            for anc_path in &expected_meta.comp_ancestor_paths {
-                                if anc_path == "App\0root" {
-                                    continue;
+                            // Round 11 Runtime Witness verification (replaces `propsMap` deep copy):
+                            // Verify exact runtime existence, parentPath, key, domain, and JS-evaluated
+                            // pure guard subexpressions for every hidden edited input — covering raw
+                            // primitive maps, deeply nested props, object identity, and undefined/null.
+                            let all_matching_witnesses: Vec<&InputWitness> = next_witnesses
+                                .iter()
+                                .filter(|w| {
+                                    w.comp_ancestor_paths == expected_meta.comp_ancestor_paths
+                                        && w.parent_path == expected_meta.parent_path
+                                        && w.key == expected_meta.key
+                                        && w.node_type == expected_meta.node_type
+                                })
+                                .collect();
+                            let matching_witnesses: Vec<&InputWitness> = if is_identical_source
+                                && let Some(exp_sid) = expected_meta.decl_site_id
+                            {
+                                let exact: Vec<&InputWitness> = all_matching_witnesses
+                                    .iter()
+                                    .copied()
+                                    .filter(|w| w.site_id == exp_sid)
+                                    .collect();
+                                if !exact.is_empty() {
+                                    exact
+                                } else {
+                                    all_matching_witnesses
                                 }
-                                let prev_props = self.committed_props_map.get(anc_path);
-                                let next_props = next_props_map.get(anc_path);
-                                match (prev_props, next_props) {
-                                    (Some(pp), Some(np)) if json_values_strict_equal(pp, np) => {}
-                                    (None, None) => {}
-                                    _ => {
+                            } else {
+                                all_matching_witnesses
+                            };
+                            if !matching_witnesses.is_empty() {
+                                for w in &matching_witnesses {
+                                    if w.domain_incomplete {
                                         return Err(UiFailure::new(
                                             "ui.reconciler",
                                             "E_EDIT_CONFLICT",
                                             format!(
-                                                "hidden edited input \"{}\" ancestor component props changed during update",
+                                                "hidden edited input \"{}\" domain witness is incomplete",
                                                 expected_meta.key
                                             ),
                                         ));
                                     }
+                                    let domain_ok = match expected_meta.node_type.as_str() {
+                                        "Slider" => {
+                                            opt_f64_bits_eq(expected_meta.min, w.min)
+                                                && opt_f64_bits_eq(expected_meta.max, w.max)
+                                                && opt_f64_bits_eq(expected_meta.step, w.step)
+                                        }
+                                        "Segments" => expected_meta.options == w.options,
+                                        _ => true,
+                                    };
+                                    if !domain_ok {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" domain changed during update",
+                                                expected_meta.key
+                                            ),
+                                        ));
+                                    }
+                                    if let Some(exp_guards) = expected_meta.guards.as_deref()
+                                        && !guards_strict_equal(exp_guards, &w.guards)
+                                    {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" visibility condition changed during update",
+                                                expected_meta.key
+                                            ),
+                                        ));
+                                    }
+                                    if w.guards.iter().any(is_incomplete_witness_val) {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" guard witness is incomplete",
+                                                expected_meta.key
+                                            ),
+                                        ));
+                                    }
+                                }
+                            } else if next_visited_paths.contains(&expected_meta.comp_path) {
+                                // The owning component instance actually executed during this render,
+                                // yet neither a visible node nor a runtime hidden witness was emitted
+                                // at the expected `(compAncestorPaths, parentPath, key)` — the row was
+                                // removed, renamed, or moved!
+                                return Err(UiFailure::new(
+                                    "ui.reconciler",
+                                    "E_EDIT_CONFLICT",
+                                    format!(
+                                        "hidden edited input \"{}\" was removed or renamed during update",
+                                        expected_meta.key
+                                    ),
+                                ));
+                            } else {
+                                // The owning component itself did not mount during this render.
+                                // Find the deepest unmounted ancestor component and verify its hidden
+                                // component witness exists and preserves its outer guard values.
+                                let mut found_unmounted_witness = false;
+                                let mut unmounted_parent_ran = false;
+                                for i in (1..expected_meta.comp_ancestor_paths.len()).rev() {
+                                    let anc = &expected_meta.comp_ancestor_paths[i];
+                                    if next_visited_paths.contains(anc) {
+                                        break;
+                                    }
+                                    let parent_anc = &expected_meta.comp_ancestor_paths[i - 1];
+                                    if next_visited_paths.contains(parent_anc) {
+                                        unmounted_parent_ran = true;
+                                        let cw_matches: Vec<&CompWitness> = next_comp_witnesses
+                                            .iter()
+                                            .filter(|cw| cw.comp_path == *anc)
+                                            .collect();
+                                        if !cw_matches.is_empty() {
+                                            found_unmounted_witness = true;
+                                            let prev_cw = self
+                                                .committed_comp_witnesses
+                                                .iter()
+                                                .find(|cw| cw.comp_path == *anc);
+                                            for cw in cw_matches {
+                                                if cw.guards.iter().any(is_incomplete_witness_val) {
+                                                    return Err(UiFailure::new(
+                                                        "ui.reconciler",
+                                                        "E_EDIT_CONFLICT",
+                                                        format!(
+                                                            "hidden edited input \"{}\" ancestor component guard witness is incomplete",
+                                                            expected_meta.key
+                                                        ),
+                                                    ));
+                                                }
+                                                if let Some(pcw) = prev_cw
+                                                    && !guards_strict_equal(&pcw.guards, &cw.guards)
+                                                {
+                                                    return Err(UiFailure::new(
+                                                        "ui.reconciler",
+                                                        "E_EDIT_CONFLICT",
+                                                        format!(
+                                                            "hidden edited input \"{}\" ancestor component guard changed during update",
+                                                            expected_meta.key
+                                                        ),
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        break;
+                                    }
+                                }
+                                if unmounted_parent_ran && !found_unmounted_witness {
+                                    return Err(UiFailure::new(
+                                        "ui.reconciler",
+                                        "E_EDIT_CONFLICT",
+                                        format!(
+                                            "hidden edited input \"{}\" owning component instance was removed or renamed",
+                                            expected_meta.key
+                                        ),
+                                    ));
                                 }
                             }
                             // Cut 3 (P0-3/P0-4/P1-1 Round 10): Gather declarations first so we can
@@ -2070,7 +2452,9 @@ impl IntelligentUiSandbox {
             edited_meta: Vec::new(),
             hooks: hooks.to_vec(),
             checkpoint: cp_json,
-            props_map: next_props_map,
+            witnesses: next_witnesses,
+            comp_witnesses: next_comp_witnesses,
+            visited_paths: next_visited_paths,
             spans: spans.to_vec(),
             source: source.to_owned(),
             source_end,
@@ -2175,6 +2559,8 @@ impl IntelligentUiSandbox {
                     meta.comp_ancestor_paths = parsed_ancestors;
                 }
             }
+            meta.decl_site_id = obj.get("siteId").and_then(Value::as_u64).map(|n| n as u32);
+            meta.guards = obj.get("guardWitnesses").and_then(Value::as_array).cloned();
             let lookup_decl_fp = || {
                 // P0-1 & P1-1 (Round 8/9): Lock 1:1 by `(call_site_chain, decl_site_id)` first!
                 // Works even when BOTH component call keys and input keys are dynamic expressions
