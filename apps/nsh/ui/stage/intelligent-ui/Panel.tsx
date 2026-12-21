@@ -190,8 +190,7 @@ export function IntelligentUiPanel(props: {
               testID="iui-submit-btn"
               accessibilityLabel={t("iuiSubmitToLooi")}
               disabled={
-                !props.port.isFinal() ||
-                props.port.submitting() ||
+                !props.port.canSubmit() ||
                 Boolean(submitButton()?.disabled)
               }
               onPress={() => {

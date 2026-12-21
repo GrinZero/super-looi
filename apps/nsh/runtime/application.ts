@@ -477,6 +477,14 @@ export class MobileRuntime {
     if (this.closed) throw new Error("@looi:runtimeRuntimeClosed");
   }
 
+  /**
+   * Narrow panel-action guard reusing the private `assertUiAction` freshness & session check
+   * without loosening existing UI action authorization.
+   */
+  assertIntelligentUiAction(action: UserActionRef): void {
+    this.assertUiAction(action);
+  }
+
   private assertUiAction(action: UserActionRef): void {
     this.assertOpen();
     assertFreshUiAction(action);

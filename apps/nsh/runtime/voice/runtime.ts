@@ -30,6 +30,7 @@ import { VoiceContextLedger } from "./context-brief.js";
 import { VoiceSocketPrewarmer } from "./socket-prewarmer.js";
 import { createVoiceToolDefinitions } from "./tools/definitions.js";
 import { VoiceHomeReferences } from "./tools/home.js";
+import type { IntelligentUiVoiceToolPort } from "./tools/intelligent-ui.js";
 import { describeVoiceFailure, nativeAudioFailure } from "./failure.js";
 import type { VoiceConversationMessage, VoiceSessionFailure } from "@super-looi/runtime/telemetry";
 import {
@@ -148,6 +149,106 @@ export class VoiceRuntime {
     readonly wakeDoaSeq?: number;
   };
   private closed = false;
+  private intelligentUiPort?: IntelligentUiVoiceToolPort;
+  private activeConnectionId = "";
+  private activeConversationId = "";
+
+  setIntelligentUiPort(port: IntelligentUiVoiceToolPort | undefined): void {
+    this.intelligentUiPort = port;
+  }
+
+  holdIdleForActive(durationMs: number): void {
+    if (this.closed) return;
+    if (this.session?.sessionPurpose === "conversation" && !this.session.isDisposed) {
+      this.session.holdIdleFor(durationMs);
+    }
+  }
+
+  isConnectionActive(connectionId: string, conversationId: string): boolean {
+    if (this.closed) return false;
+    if (!this.session || this.session.isDisposed || this.session.sessionPurpose !== "conversation") {
+      return false;
+    }
+    return (
+      this.activeConnectionId === connectionId &&
+      this.activeConversationId === conversationId
+    );
+  }
+
+  async submitIntelligentUiChoice(req: {
+    readonly sid: string;
+    readonly actionId: string;
+    readonly origin: {
+      readonly kind: "voice";
+      readonly conversationId: string;
+      readonly connectionId: string;
+      readonly turnId: string;
+      readonly providerId: string;
+    };
+    readonly values: Record<string, unknown>;
+    readonly summaryText: string;
+  }): Promise<{ status: "accepted" | "completed"; error?: { stage: string; code: string; reason: string } }> {
+    if (!this.isConnectionActive(req.origin.connectionId, req.origin.conversationId)) {
+      return {
+        status: "completed",
+        error: {
+          stage: "ui.submit",
+          code: "E_CONNECTION_CLOSED",
+          reason: "originating voice connection is no longer active",
+        },
+      };
+    }
+    const active = this.session;
+    if (!active || active.isDisposed) {
+      return {
+        status: "completed",
+        error: {
+          stage: "ui.submit",
+          code: "E_CONNECTION_CLOSED",
+          reason: "voice session is disposed",
+        },
+      };
+    }
+    // Record once in VoiceContextLedger under the `[UI choice <sid>]` dedupe key.
+    this.contextLedger.record(req.summaryText);
+    if (active.isMuted) {
+      active.updateContextNote(this.contextLedger.render(), true);
+      return { status: "completed" };
+    }
+    active.updateContextNote(this.contextLedger.render(), false);
+    // Pass NO `contextNote` to enqueueNotice so the ledger is not recorded a second time,
+    // and deliver strictly to the active session (never leaking into `pendingNotices`).
+    active.enqueueNotice({
+      id: `iui_choice_${req.sid}_${req.actionId}`,
+      spokenText: req.summaryText,
+      delivery: "when_idle",
+      verbatim: false,
+    });
+    return { status: "accepted" };
+  }
+
+  notifyIntelligentUiFailure(req: {
+    readonly sid: string;
+    readonly origin: {
+      readonly kind: "voice";
+      readonly conversationId: string;
+      readonly connectionId: string;
+      readonly turnId: string;
+      readonly providerId: string;
+    };
+    readonly failure: { stage: string; code: string | number; reason: string };
+    readonly spokenFact: string;
+  }): void {
+    if (!this.isConnectionActive(req.origin.connectionId, req.origin.conversationId)) return;
+    const active = this.session;
+    if (!active || active.isDisposed || active.isMuted) return;
+    active.enqueueNotice({
+      id: `iui_fail_${req.sid}`,
+      spokenText: req.spokenFact,
+      delivery: "when_idle",
+      verbatim: true,
+    });
+  }
 
   toolInventory() {
     if (this.session && !this.session.isDisposed) {
@@ -162,6 +263,17 @@ export class VoiceRuntime {
       controlBody: this.options.controlBody,
       home: home && { runtime: home, references: new VoiceHomeReferences() },
       schedule: this.options.schedule?.(),
+      ...(this.intelligentUiPort
+        ? {
+            intelligentUi: {
+              port: this.intelligentUiPort,
+              conversationId: this.conversation?.id ?? "",
+              connectionId: this.activeConnectionId || "preview_inventory",
+              locale: () => this.options.defaultLanguage?.() ?? "zh-CN",
+              providerId: () => this.providerId,
+            },
+          }
+        : {}),
       pluginTools: this.options.pluginVoiceTools?.(),
     });
     return { source: "configured" as const, tools: tools.map((tool) => describeTool(tool.schema)) };
@@ -1484,6 +1596,7 @@ export class VoiceRuntime {
         language: initialLanguage,
       });
     };
+    const connectionId = `conn_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const sharedConversationHooks = {
       purpose: "conversation" as const,
       initialLanguage,
@@ -1495,6 +1608,9 @@ export class VoiceRuntime {
       ambientContext: this.options.ambientContext,
       setExpression: this.options.setExpression,
       expressionResolver: this.options.expressionResolver,
+      intelligentUi: this.intelligentUiPort,
+      conversationId,
+      connectionId,
       onUserSpeechStarted: (info: { readonly interruptedSpeaking: boolean }) => {
         this.clearProactiveFollowUpTimer();
         this.options.onUserSpeechStarted?.(info);
@@ -1613,6 +1729,8 @@ export class VoiceRuntime {
         });
     createdSession = session;
     this.session = session;
+    this.activeConnectionId = connectionId;
+    this.activeConversationId = conversationId;
     if (options.wakeEvalPromoted !== true) {
       this.wakeAck.cancel("session_start");
     }
@@ -1638,6 +1756,9 @@ export class VoiceRuntime {
 
   async preview(options: { voiceId?: string; sampleText?: string } = {}): Promise<void> {
     if (this.closed) throw new Error("@looi:runtimeVoiceClosed");
+    if (this.activeConnectionId) {
+      this.intelligentUiPort?.cancelByConnection(this.activeConnectionId, "voice_preview");
+    }
     const isCascaded = this.providerId === "cascaded";
     const protocol = isCascaded ? undefined : this.requireRealtimeProtocol();
     const apiKey = protocol ? this.credentials.resolveApiKey(protocol.providerId) : "";
@@ -1866,6 +1987,12 @@ export class VoiceRuntime {
         ? this.prePreviewTranscript
         : undefined;
     this.prePreviewTranscript = undefined;
+    const prevConnectionId = this.activeConnectionId;
+    this.activeConnectionId = "";
+    this.activeConversationId = "";
+    if (prevConnectionId) {
+      this.intelligentUiPort?.cancelByConnection(prevConnectionId, "voice_disconnected");
+    }
     this.session = undefined;
     if (active) {
       for (const pending of active.takePendingNotices()) {
@@ -1967,6 +2094,12 @@ export class VoiceRuntime {
           ? this.prePreviewTranscript
           : undefined;
     this.prePreviewTranscript = undefined;
+    const prevConnectionId = this.activeConnectionId;
+    this.activeConnectionId = "";
+    this.activeConversationId = "";
+    if (prevConnectionId) {
+      this.intelligentUiPort?.cancelByConnection(prevConnectionId, "voice_disconnected");
+    }
     this.session = undefined;
     if (active) {
       for (const pending of active.takePendingNotices()) {

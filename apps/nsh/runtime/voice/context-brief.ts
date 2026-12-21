@@ -13,12 +13,15 @@ const MAX_AMBIENT_CHARS = 4_000;
 
 const TASK_RECEIPT_KEY_RE = /^\[Background Task Receipt \(([^,\)]+),/;
 const SCHEDULE_RECEIPT_KEY_RE = /^\[Scheduled Task:\s*([^\]]+)\]/;
+const UI_CHOICE_KEY_RE = /^\[UI choice ([^\]]+)\]/;
 
 function extractNoteKey(note: string): string {
   const taskMatch = TASK_RECEIPT_KEY_RE.exec(note);
   if (taskMatch?.[1]) return `task:${taskMatch[1].trim()}`;
   const scheduleMatch = SCHEDULE_RECEIPT_KEY_RE.exec(note);
   if (scheduleMatch?.[1]) return `schedule:${scheduleMatch[1].trim()}`;
+  const uiChoiceMatch = UI_CHOICE_KEY_RE.exec(note);
+  if (uiChoiceMatch?.[1]) return `iui:${uiChoiceMatch[1].trim()}`;
   return `raw:${note.slice(0, 120)}`;
 }
 

@@ -95,6 +95,12 @@ export class NativeRealtimeTransport
   get pendingWriteCount(): number {
     return this.writes;
   }
+  get hasPendingContinuation(): boolean {
+    return this.continuationCalls.size > 0 || this.openToolBatches.size > 0;
+  }
+  get isCreatePending(): boolean {
+    return this.createPending;
+  }
   getDefaultAudioFormat() {
     return "pcm16" as const;
   }
@@ -552,14 +558,16 @@ export class NativeRealtimeTransport
           this.outstandingCalls.set(groupId, outstanding);
           this.toolItems.set(call.callId, item);
           this.emit("item_update", item);
+          // Deduplicate MOSS `arguments.done` + `response.done.output` carrying the same callId
+          // while still letting outer batch/continuation bookkeeping complete cleanly.
+          this.emit("function_call", {
+            type: "function_call",
+            responseId: responseId || `tool_${call.callId}`,
+            callId: call.callId,
+            name: call.name,
+            arguments: call.argumentsJson,
+          });
         }
-        this.emit("function_call", {
-          type: "function_call",
-          responseId: responseId || `tool_${call.callId}`,
-          callId: call.callId,
-          name: call.name,
-          arguments: call.argumentsJson,
-        });
       }
     } else if (event.kind === "response_done") {
       this.finishAssistant(

@@ -3,6 +3,7 @@ import { composeTimeoutSignal } from "../timeout.js";
 import { createControlLooiBody } from "./control-looi-body.js";
 import { createSetLooiExpression } from "./expression.js";
 import { createVoiceHomeTools } from "./home.js";
+import { createVoiceIntelligentUiTools } from "./intelligent-ui.js";
 import { createManageAgentTask } from "./manage-agent-task.js";
 import { createDelegateTask } from "./delegate-task.js";
 import { createVoiceScheduleTools } from "./schedule.js";
@@ -210,7 +211,7 @@ export function toolFailure(
     stage: typeof info.stage === "string" ? info.stage : stage,
     message: typeof info.message === "string" ? info.message : String(error),
     ...Object.fromEntries(
-      ["code", "errno", "domain", "status", "statusCode"]
+      ["code", "errno", "domain", "status", "statusCode", "reason"]
         .filter((key) => info[key] !== undefined)
         .map((key) => [key, info[key]]),
     ),
@@ -345,9 +346,18 @@ export function createVoiceToolDefinitions(
       push(toolDef);
     }
   }
+  if (host.intelligentUi) {
+    for (const toolDef of createVoiceIntelligentUiTools(host.intelligentUi)) {
+      push(toolDef);
+    }
+  }
+  const builtInNames = new Set(definitions.map((d) => d.schema.name));
   if (host.pluginTools) {
     const sessionId = host.sessionId ?? "";
     for (const pluginTool of host.pluginTools) {
+      if (builtInNames.has(pluginTool.name)) {
+        continue;
+      }
       push({
         schema: normalizePluginSchema(pluginTool),
         execute: async (args, _callId, signal) => {

@@ -122,6 +122,8 @@ export function canDispatchNotice(this: SessionRuntime): boolean {
     !this.responseInProgress &&
     !this.discardOutput &&
     this.toolsRunning === 0 &&
+    !this.transport.hasPendingContinuation &&
+    !this.transport.isCreatePending &&
     this.audioPipeline.isDrained(this.options.audio)
   );
 }
@@ -258,10 +260,27 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
         if (this.activeSpokenNotice === notice) {
           this.activeSpokenNotice = undefined;
         }
+        const errObj = error && typeof error === "object" ? (error as Record<string, unknown>) : undefined;
+        const failure = errObj
+          ? {
+              stage: typeof errObj.stage === "string" ? errObj.stage : "notice.send",
+              code:
+                typeof errObj.code === "string" || typeof errObj.code === "number"
+                  ? String(errObj.code)
+                  : "E_SEND_FAILED",
+              reason:
+                typeof errObj.reason === "string"
+                  ? errObj.reason
+                  : error instanceof Error
+                    ? error.message
+                    : String(error),
+            }
+          : undefined;
         this.resolveSpokenNotice(notice, {
           completed: false,
           interruptedReason: "send_failed",
-        });
+          ...(failure ? { failure } : {}),
+        } as any);
         if (delivery) this.socket?.setResponseTraceContext?.();
         delivery?.end({
           "langfuse.observation.level": "ERROR",

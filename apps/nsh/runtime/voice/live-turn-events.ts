@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { replyTextLanguage } from "@super-looi/runtime/agent/language";
 import { type VoiceConversationMessage } from "@super-looi/runtime/telemetry";
 import type { NormalizedRealtimeEvent } from "./protocol.js";
+import { matchDeterministicPanelCommand } from "./tools/intelligent-ui.js";
 import { type RealtimeItem } from "@openai/agents-realtime";
 
 export async function handleTurnEvent(this: SessionRuntime, normalized: NormalizedRealtimeEvent, responseId: string): Promise<boolean> {
@@ -166,6 +167,36 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
                   id: `guard_${randomUUID()}`,
                   spokenText: spokenReply,
                   delivery: "interrupt",
+                });
+              } else if (!this.discardOutput && this.toolsRunning === 0) {
+                this.resumeWaiting();
+              }
+              return false;
+            }
+          }
+          const panelCmd = matchDeterministicPanelCommand(utterance);
+          if (panelCmd && this.options.intelligentUi) {
+            const turnId = normalized.itemId || `u_${seq}`;
+            const outcome = await this.executeDeterministicPanelCommand(panelCmd, turnId);
+            if (this.disposed || seq !== this.utteranceSeq) return false;
+            if (outcome.executed) {
+              const hadActiveResponse =
+                this.responseInProgress ||
+                this.phase === "speaking" ||
+                this.audioPipeline.bufferedOutputBytes > 0 ||
+                this.options.audio.status().queuedPlaybackMs > 0;
+              this.silenceSince = Date.now();
+              this.turnActivity = "waiting_user";
+              this.applyInterrupt("manual", { preservePluginServo: true });
+              if (!hadActiveResponse) {
+                this.pendingAutoResponseCancel = true;
+              }
+              if (outcome.spokenText && !this.muted) {
+                this.enqueueNotice({
+                  id: `iui_cmd_${randomUUID()}`,
+                  spokenText: outcome.spokenText,
+                  delivery: "interrupt",
+                  verbatim: true,
                 });
               } else if (!this.discardOutput && this.toolsRunning === 0) {
                 this.resumeWaiting();

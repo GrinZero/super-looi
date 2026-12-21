@@ -77,6 +77,7 @@ export class CascadedVoiceSession implements VoiceSession {
   private activeAsrUtteranceId?: string;
   private activeTurn?: ActiveTurnState;
   private readonly handledFastPathUtteranceIds = new Set<string>();
+  private readonly claimedPanelTurns = new Set<string>();
   private readonly fastPathEnrichByUtteranceId = new Map<string, readonly PluginTurnContextBlock[]>();
   private readonly pendingNativeHitByUtteranceId = new Map<string, Promise<void>>();
   private pendingFastPathEnrichBlocks: readonly PluginTurnContextBlock[] = [];
@@ -124,7 +125,18 @@ export class CascadedVoiceSession implements VoiceSession {
       },
       onDuckError: (error) => this.failWithCause("audio.duck", error),
     });
-    this.toolDefinitions = buildCascadedToolDefinitions(options, this.sessionId, this.config, options.pluginVoiceTools, (callId) => this.traceTracker.getToolContext(callId));
+    this.toolDefinitions = buildCascadedToolDefinitions(
+      options,
+      this.sessionId,
+      this.config,
+      options.pluginVoiceTools,
+      (callId) => this.traceTracker.getToolContext(callId),
+      {
+        turnId: () => this.activeTurn?.turnId ?? `u_${this.utteranceSeq}`,
+        claimTurn: (key) => this.claimPanelTurn(key),
+        locale: () => this.conversationLanguage,
+      },
+    );
     if (options.initialTurnWaterfallNote?.trim()) {
       this.pendingFastPathEnrichBlocks = [
         {
@@ -134,6 +146,16 @@ export class CascadedVoiceSession implements VoiceSession {
         },
       ];
     }
+  }
+
+  private claimPanelTurn(turnKey: string): boolean {
+    if (this.claimedPanelTurns.has(turnKey)) return false;
+    this.claimedPanelTurns.add(turnKey);
+    while (this.claimedPanelTurns.size > 64) {
+      const oldest = this.claimedPanelTurns.values().next().value;
+      if (oldest !== undefined) this.claimedPanelTurns.delete(oldest);
+    }
+    return true;
   }
 
   registeredTools() { return this.toolDefinitions.map((tool) => describeTool(tool.schema)); }
@@ -354,7 +376,18 @@ export class CascadedVoiceSession implements VoiceSession {
   updatePluginVoiceTools(pluginTools: readonly PluginVoiceTool[], _syncImmediately?: boolean): void {
     if (!this.disposed && this.purpose !== "preview") {
       this.preemptive.cancel();
-      this.toolDefinitions = buildCascadedToolDefinitions(this.options, this.sessionId, this.config, pluginTools, (callId) => this.traceTracker.getToolContext(callId));
+      this.toolDefinitions = buildCascadedToolDefinitions(
+        this.options,
+        this.sessionId,
+        this.config,
+        pluginTools,
+        (callId) => this.traceTracker.getToolContext(callId),
+        {
+          turnId: () => this.activeTurn?.turnId ?? `u_${this.utteranceSeq}`,
+          claimTurn: (key) => this.claimPanelTurn(key),
+          locale: () => this.conversationLanguage,
+        },
+      );
     }
   }
   updateCascadedConfig(next: CascadedVoiceConfig): void {

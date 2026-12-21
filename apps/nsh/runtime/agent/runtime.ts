@@ -19,6 +19,12 @@ import {
   type ActiveLlmSelection,
 } from "@super-looi/runtime/agent/llm-providers";
 import { coerceTraceContext, type TraceContext } from "@super-looi/runtime/telemetry";
+import { buildMainTurnIntelligentUiGuidance } from "../intelligent-ui/prompts.js";
+import {
+  createDismissIntelligentUiPiTool,
+  createPresentIntelligentUiPiTool,
+  type IntelligentUiTextToolPort,
+} from "../intelligent-ui/tools.js";
 import { VoiceConversationWindow } from "../voice/conversation-window.js";
 import { TaskHistoryStore } from "./history.js";
 import {
@@ -65,6 +71,7 @@ export class AgentRuntime {
   private readonly preStartAbortControllers = new Map<string, AbortController>();
   private readonly memoryTaskIds = new Set<string>();
   private textForegroundBusy = false;
+  private intelligentUiPort?: IntelligentUiTextToolPort & { isFaceActive: () => boolean };
   private readonly activePluginTaskIds = new Set<string>();
   private readonly shellOutputListeners = new Set<(event: AgentShellOutput) => void>();
   private pluginBackgroundQueue: Promise<void> = Promise.resolve();
@@ -189,6 +196,18 @@ export class AgentRuntime {
     return this.closed || Boolean(this.options.isClosed?.());
   }
 
+  setIntelligentUiPort(port: (IntelligentUiTextToolPort & { isFaceActive: () => boolean }) | undefined): void {
+    this.intelligentUiPort = port;
+  }
+
+  isTextForegroundBusy(): boolean {
+    return this.textForegroundBusy;
+  }
+
+  currentConversationId(): string {
+    return this.conversationId;
+  }
+
   taskToolInventory(isForegroundTask: boolean) {
     const registered = this.executor?.registeredTaskTools(isForegroundTask);
     if (registered) return { source: "session" as const, tools: registered };
@@ -202,6 +221,11 @@ export class AgentRuntime {
     const tools = [...(this.options.additionalTools ?? []), ...(contribution?.tools ?? [])];
     if (isForegroundTask) {
       tools.push(createMemoryTool(this.options.stateDirectory ?? "/home/agent", { now: this.options.now }));
+      if (this.intelligentUiPort) {
+        const stubOrigin = { kind: "text" as const, taskId: "inventory", sessionId: this.conversationId, turnId: "inventory" };
+        tools.push(createPresentIntelligentUiPiTool(this.intelligentUiPort, stubOrigin));
+        tools.push(createDismissIntelligentUiPiTool(this.intelligentUiPort, stubOrigin));
+      }
     }
     const definitions = [...configuredTaskTools(this.options.workspaceRoot ?? "/workspace"), ...tools.map(describeTool)];
     return { source: "configured" as const, tools: [...new Map(definitions.map(tool => [tool.name, tool])).values()] };
@@ -616,6 +640,24 @@ export class AgentRuntime {
       }
       this.lastDefaultLanguage =
         options.defaultLanguage ?? this.lastDefaultLanguage;
+      const allowRootIntelligentUi =
+        !isVoiceMode &&
+        !options.disableIntelligentUi &&
+        Boolean(this.intelligentUiPort?.isFaceActive());
+      const rootOrigin = {
+        kind: "text" as const,
+        taskId,
+        sessionId,
+        turnId: taskId,
+        conversationId: this.conversationId,
+      };
+      const rootTools = allowRootIntelligentUi && this.intelligentUiPort
+        ? [
+            createPresentIntelligentUiPiTool(this.intelligentUiPort, rootOrigin),
+            createDismissIntelligentUiPiTool(this.intelligentUiPort, rootOrigin),
+          ]
+        : undefined;
+      const effectiveLocale = options.defaultLanguage ?? this.lastDefaultLanguage;
       const result = await activeExecutor.run(text, {
         taskId,
         lane: isVoiceMode ? "voice" : "foreground",
@@ -624,6 +666,10 @@ export class AgentRuntime {
             now: this.options.now,
           }),
         ],
+        ...(rootTools ? { rootTools } : {}),
+        ...(allowRootIntelligentUi
+          ? { systemPromptOverrideSuffix: buildMainTurnIntelligentUiGuidance(effectiveLocale) }
+          : {}),
         sessionId,
         mode: options.mode,
         approvalMode: options.approvalMode,

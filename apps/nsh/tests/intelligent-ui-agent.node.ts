@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { PresentationController } from "../runtime/intelligent-ui/controller.js";
+import type { IuiAvailableEvent, UiFailure } from "../runtime/intelligent-ui/protocol.js";
+
+test("PresentationController admission blocks non-face, plugin-active, and missing model", async () => {
+  let space = "tasks";
+  let pluginActive = false;
+  let hasModel = true;
+  const controller = new PresentationController({
+    getUiSessionId: () => "uis_1",
+    getActiveSpace: () => space,
+    getLifecycle: () => "active",
+    getLocale: () => "zh-CN",
+    isPluginStageActive: () => pluginActive,
+    canResolveModel: () => hasModel,
+    streamRunner: async () => ({
+      providerId: "mock",
+      model: "mock-1",
+      events: (async function* () {})(),
+    }),
+    emitAvailable: () => {},
+    assertUserAction: () => {},
+  });
+
+  controller.attachSurface({ uiSessionId: "uis_1", surfaceId: "surf_1" });
+  const origin = { kind: "text" as const, sessionId: "c1", taskId: "t1", turnId: "u1", locale: "zh-CN" as const };
+
+  const r1 = await controller.present(origin, "call_1", { goal: "Pick theme", facts: "dark\nlight" });
+  assert.equal(r1.status, "failed");
+  if (r1.status === "failed") assert.equal(r1.error.code, "E_NOT_FACE");
+
+  space = "face";
+  pluginActive = true;
+  const r2 = await controller.present(origin, "call_2", { goal: "Pick theme", facts: "dark\nlight" });
+  assert.equal(r2.status, "failed");
+  if (r2.status === "failed") assert.equal(r2.error.code, "E_PLUGIN_ACTIVE");
+
+  pluginActive = false;
+  hasModel = false;
+  const r3 = await controller.present(origin, "call_3", { goal: "Pick theme", facts: "dark\nlight" });
+  assert.equal(r3.status, "failed");
+  if (r3.status === "failed") assert.equal(r3.error.code, "E_UI_MODEL_UNAVAILABLE");
+
+  controller.closeAll("done");
+});
+
+test("PresentationController single-shot repair succeeds once, terminates on second fail, and skips non-repairable errors", async () => {
+  const events: IuiAvailableEvent[] = [];
+  const promptsSeen: string[] = [];
+  let attemptCount = 0;
+
+  const controller = new PresentationController({
+    getUiSessionId: () => "uis_1",
+    getActiveSpace: () => "face",
+    getLifecycle: () => "active",
+    getLocale: () => "zh-CN",
+    isPluginStageActive: () => false,
+    canResolveModel: () => true,
+    attachResendMs: 5000,
+    attachDeadlineMs: 10000,
+    streamRunner: async ({ userContent }) => {
+      promptsSeen.push(userContent);
+      attemptCount += 1;
+      const src = attemptCount === 1 ? "export default () => <Panel><Broken /></Panel>;" : 'export default () => <Panel title="OK"><Text>Fixed</Text></Panel>;';
+      return {
+        providerId: "mock",
+        model: "mock-1",
+        events: (async function* () {
+          yield { type: "text_delta", delta: src };
+          yield {
+            type: "done",
+            message: {
+              content: [{ type: "text", text: src }],
+              stopReason: "stop",
+            },
+          };
+        })(),
+      };
+    },
+    emitAvailable: (ev) => events.push(ev),
+    assertUserAction: () => {},
+  });
+
+  controller.attachSurface({ uiSessionId: "uis_1", surfaceId: "surf_1" });
+  const r = await controller.present(
+    { kind: "text", sessionId: "c1", taskId: "t1", turnId: "u1", locale: "zh-CN" },
+    "call_1",
+    { goal: "Test repair", facts: "a=1" },
+  );
+  assert.equal(r.status, "preparing");
+  await new Promise((res) => setTimeout(res, 30));
+
+  const seq = r.status === "preparing" ? r.presentationSeq : 0;
+  const repairableErr: UiFailure = { stage: "ui.compiler", code: "E_UNKNOWN_COMPONENT", reason: "unknown Broken" };
+  controller.report({
+    uiSessionId: "uis_1",
+    surfaceId: "surf_1",
+    presentationSeq: seq,
+    sid: r.status === "preparing" ? r.sid : "",
+    attempt: 0,
+    kind: "error",
+    rev: 0,
+    error: repairableErr,
+  });
+  await new Promise((res) => setTimeout(res, 40));
+
+  assert.equal(attemptCount, 2);
+  assert.ok(events.some((e) => e.phase === "repair" && e.attempt === 1));
+  // Ensure repair prompt never leaks user choices or unauthorized code
+  assert.match(promptsSeen[1] ?? "", /E_UNKNOWN_COMPONENT/);
+
+  // Second error on attempt 1 must terminate with failed (no third attempt)
+  controller.report({
+    uiSessionId: "uis_1",
+    surfaceId: "surf_1",
+    presentationSeq: seq,
+    sid: r.status === "preparing" ? r.sid : "",
+    attempt: 1,
+    kind: "error",
+    rev: 0,
+    error: repairableErr,
+  });
+  assert.equal(attemptCount, 2);
+  assert.ok(events.some((e) => e.phase === "failed"));
+
+  // Non-repairable error (ETIMEDOUT) stops immediately on attempt 0
+  const r2 = await controller.present(
+    { kind: "text", sessionId: "c1", taskId: "t2", turnId: "u2", locale: "zh-CN" },
+    "call_2",
+    { goal: "No repair", facts: "b=2" },
+  );
+  await new Promise((res) => setTimeout(res, 20));
+  const seq2 = r2.status === "preparing" ? r2.presentationSeq : 0;
+  const countBefore = attemptCount;
+  controller.report({
+    uiSessionId: "uis_1",
+    surfaceId: "surf_1",
+    presentationSeq: seq2,
+    sid: r2.status === "preparing" ? r2.sid : "",
+    attempt: 0,
+    kind: "error",
+    rev: 0,
+    error: { stage: "ui.stream", code: "ETIMEDOUT", reason: "timed out" },
+  });
+  await new Promise((res) => setTimeout(res, 20));
+  assert.equal(attemptCount, countBefore);
+  controller.closeAll("done");
+});
+
+test("PresentationController enforces facts.summary rate limit and submit actionId idempotency", async () => {
+  let submitCount = 0;
+  const controller = new PresentationController({
+    getUiSessionId: () => "uis_1",
+    getActiveSpace: () => "face",
+    getLifecycle: () => "active",
+    getLocale: () => "zh-CN",
+    isPluginStageActive: () => false,
+    canResolveModel: () => true,
+    attachResendMs: 5000,
+    attachDeadlineMs: 10000,
+    streamRunner: async () => ({
+      providerId: "mock",
+      model: "mock-1",
+      events: (async function* () {
+        const txt = 'export default () => <Panel title="T"><Text>Hi</Text></Panel>;';
+        yield {
+          type: "done",
+          message: {
+            content: [{ type: "text", text: txt }],
+            stopReason: "stop",
+          },
+        };
+      })(),
+    }),
+    emitAvailable: () => {},
+    assertUserAction: () => {},
+    onTextSubmit: async () => {
+      submitCount += 1;
+      return { status: "completed", result: { taskId: "t_cont", answer: "Done" } };
+    },
+  });
+
+  controller.attachSurface({ uiSessionId: "uis_1", surfaceId: "surf_1" });
+  const r = await controller.present(
+    { kind: "text", sessionId: "c1", taskId: "t1", turnId: "u1", locale: "zh-CN" },
+    "call_1",
+    { goal: "Tool limit", facts: "l1\nl2\nl3" },
+    undefined,
+    { allow: ["facts.summary"] },
+  );
+  assert.equal(r.status, "preparing");
+  if (r.status !== "preparing") return;
+  const base = {
+    uiSessionId: "uis_1",
+    surfaceId: "surf_1",
+    presentationSeq: r.presentationSeq,
+    sid: r.sid,
+    attempt: 0 as const,
+    rev: 1,
+    userAction: { event_id: "tap_1" },
+  };
+
+  for (let i = 1; i <= 4; i += 1) {
+    const toolRes = await controller.action({
+      ...base,
+      actionId: `tool_${i}`,
+      action: { kind: "invokeTool", requestId: `req_${i}`, name: "facts.summary", args: {} },
+    });
+    assert.equal(toolRes.error, undefined);
+    assert.equal(toolRes.result?.count, 3);
+  }
+  const fifth = await controller.action({
+    ...base,
+    actionId: "tool_5",
+    action: { kind: "invokeTool", requestId: "req_5", name: "facts.summary", args: {} },
+  });
+  assert.equal(fifth.error?.code, "E_LIMIT_EXCEEDED");
+
+  // Duplicate submit with same actionId invokes onTextSubmit strictly once
+  const [sub1, sub2] = await Promise.all([
+    controller.action({
+      ...base,
+      actionId: "sub_same",
+      action: { kind: "submit", values: { people: 4 } },
+    }),
+    controller.action({
+      ...base,
+      actionId: "sub_same",
+      action: { kind: "submit", values: { people: 4 } },
+    }),
+  ]);
+  assert.equal(sub1.error, undefined);
+  assert.equal(sub2.error, undefined);
+  assert.equal(submitCount, 1);
+
+  controller.closeAll("done");
+});

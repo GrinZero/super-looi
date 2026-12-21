@@ -321,7 +321,7 @@ function ButtonNode(props: {
   };
   const isDisabled = () => {
     if (p().disabled) return true;
-    if (isSubmit()) return !props.port.isFinal() || props.port.submitting();
+    if (isSubmit()) return !props.port.canSubmit();
     return false;
   };
   const isPrimary = () => p().variant === "primary" || isSubmit();

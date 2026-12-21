@@ -10,6 +10,9 @@ import {
   type EventName,
   type Frame,
   type HostResponse,
+  type IuiAvailableEvent,
+  type IuiAvailablePhase,
+  type IuiOriginKind,
   type OpenReply,
   type Primitive,
   type ScalarValue,
@@ -51,6 +54,9 @@ export interface IntelligentUiPorts {
     sid: string;
     attempt: 0 | 1;
     offset: number;
+    uiSessionId?: string;
+    surfaceId?: string;
+    presentationSeq?: number;
   }) => Promise<{ offset: number; next: number; chunk: string; eof: boolean }>;
   report?: (evt: {
     sid: string;
@@ -58,14 +64,30 @@ export interface IntelligentUiPorts {
     kind: "attached" | "visible" | "ready" | "error" | "activity";
     rev: number;
     error?: UiFailure;
+    uiSessionId?: string;
+    surfaceId?: string;
+    presentationSeq?: number;
   }) => Promise<void> | void;
   action?: (req: {
     sid: string;
     actionId: string;
     rev: number;
     action: Action;
+    uiSessionId?: string;
+    surfaceId?: string;
+    presentationSeq?: number;
+    attempt?: 0 | 1;
+    originKind?: IuiOriginKind;
+    taskId?: string;
   }) => Promise<{ status: "accepted" | "completed"; result?: unknown; error?: UiFailure }>;
-  cancel?: (req: { sid: string; reason: string }) => Promise<void> | void;
+  cancel?: (req: {
+    sid: string;
+    reason: string;
+    uiSessionId?: string;
+    surfaceId?: string;
+    presentationSeq?: number;
+    attempt?: 0 | 1;
+  }) => Promise<void> | void;
 }
 
 export interface IntelligentUiStagePort {
@@ -74,6 +96,7 @@ export interface IntelligentUiStagePort {
   readonly phase: Accessor<IntelligentUiPhase>;
   readonly title: Accessor<string>;
   readonly isFinal: Accessor<boolean>;
+  readonly canSubmit: Accessor<boolean>;
   readonly submitting: Accessor<boolean>;
   readonly error: Accessor<UiFailure | null>;
   readonly summaryText: Accessor<string>;
@@ -100,7 +123,15 @@ export interface IntelligentUiController extends IntelligentUiStagePort {
     sid?: string;
     allow?: AllowedTool[];
     summaryText?: string;
+    uiSessionId?: string;
+    surfaceId?: string;
+    presentationSeq?: number;
+    originKind?: IuiOriginKind;
+    taskId?: string;
   }): { sid: string; epoch: string };
+  handleAvailable(event: IuiAvailableEvent): void;
+  markOriginTaskDone(taskId: string | undefined): void;
+  resetSurface(reason?: string): void;
   pushSource(attempt: 0 | 1, offset: number, chunk: string, eof: boolean): Promise<void>;
   notifyWaterline(attempt: 0 | 1, bytes: number, eof: boolean): void;
   setSummaryText(text: string): void;
@@ -288,10 +319,20 @@ export function createIntelligentUiController(options?: {
   const lastActionSig = signal<Action | null>(null);
   const draftVersionSig = signal(0);
   const draggingIdSig = signal<string | null>(null);
+  const originReadySig = signal(true);
 
   let sid: string | null = null;
   let epoch: string | null = null;
+  let activeUiSessionId: string | null = null;
+  let activeSurfaceId: string | null = null;
+  let activePresentationSeq: number | null = null;
+  let activeOriginKind: IuiOriginKind | null = null;
+  let activeOriginTaskId: string | null = null;
   let currentAttempt: 0 | 1 = 0;
+  let lastWaterlineBytes = 0;
+  let lastWaterlinePhase: IuiAvailablePhase | null = null;
+  let waterlineEofSent = false;
+  let highestSeenSeq = 0;
   let sessionGen = 0;
   let nextEventSeq = 1;
   let nextDraftGen = 1;
@@ -303,6 +344,9 @@ export function createIntelligentUiController(options?: {
   let failureCloseTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
 
+  const MAX_TOMBSTONES = 64;
+  const closedSeqs = new Set<number>();
+  const finishedTaskIds = new Set<string>();
   const drafts = new Map<string, DraftState>();
   const activeDragGens = new Map<string, number>();
   const sliderTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -312,6 +356,29 @@ export function createIntelligentUiController(options?: {
   let pendingWaterline: { attempt: 0 | 1; bytes: number; eof: boolean } | null = null;
   let readOffset = 0;
   let readActive = false;
+
+  const recordClosedSeq = (seq: number | null) => {
+    if (seq === null || !Number.isFinite(seq)) return;
+    closedSeqs.add(seq);
+    while (closedSeqs.size > MAX_TOMBSTONES) {
+      const oldest = closedSeqs.values().next().value;
+      if (oldest !== undefined) closedSeqs.delete(oldest);
+    }
+  };
+
+  const recordFinishedTask = (taskId: string) => {
+    finishedTaskIds.add(taskId);
+    while (finishedTaskIds.size > MAX_TOMBSTONES) {
+      const oldest = finishedTaskIds.values().next().value;
+      if (oldest !== undefined) finishedTaskIds.delete(oldest);
+    }
+  };
+
+  const headerMeta = () => ({
+    ...(activeUiSessionId ? { uiSessionId: activeUiSessionId } : {}),
+    ...(activeSurfaceId ? { surfaceId: activeSurfaceId } : {}),
+    ...(activePresentationSeq !== null ? { presentationSeq: activePresentationSeq } : {}),
+  });
 
   const clearTimers = () => {
     if (idleTimer) {
@@ -367,14 +434,26 @@ export function createIntelligentUiController(options?: {
     }, hardTimeoutMs);
   };
 
-  const close = (reason = "user_close") => {
+  const close = (reason = "user_close", suppressRemoteCancel = false) => {
     const prevSid = sid;
     const prevEpoch = epoch;
+    const prevMeta = headerMeta();
+    const prevAttempt = currentAttempt;
+    recordClosedSeq(activePresentationSeq);
     sessionGen += 1;
     sid = null;
     epoch = null;
+    activeUiSessionId = null;
+    activeSurfaceId = null;
+    activePresentationSeq = null;
+    activeOriginKind = null;
+    activeOriginTaskId = null;
+    originReadySig.set(true);
     activeSessionSig.set(false);
     currentAttempt = 0;
+    lastWaterlineBytes = 0;
+    lastWaterlinePhase = null;
+    waterlineEofSent = false;
     nextEventSeq = 1;
     nextDraftGen = 1;
     nextDragGen = 1;
@@ -402,9 +481,16 @@ export function createIntelligentUiController(options?: {
       try {
         host.close(prevSid, prevEpoch, reason);
       } catch {}
-      try {
-        void ports.cancel?.({ sid: prevSid, reason });
-      } catch {}
+      if (!suppressRemoteCancel) {
+        try {
+          void ports.cancel?.({
+            sid: prevSid,
+            reason,
+            attempt: prevAttempt,
+            ...prevMeta,
+          });
+        } catch {}
+      }
     }
   };
 
@@ -489,6 +575,7 @@ export function createIntelligentUiController(options?: {
         kind: "error",
         rev: lastAcceptedRev,
         error: err,
+        ...headerMeta(),
       });
     } catch {}
   };
@@ -646,6 +733,7 @@ export function createIntelligentUiController(options?: {
           attempt: currentAttempt,
           kind: "visible",
           rev: lastAcceptedRev,
+          ...headerMeta(),
         });
       } catch {}
     }
@@ -660,6 +748,7 @@ export function createIntelligentUiController(options?: {
           attempt: currentAttempt,
           kind: "ready",
           rev: lastAcceptedRev,
+          ...headerMeta(),
         });
       } catch {}
     } else if (!submittingSig()) {
@@ -695,6 +784,10 @@ export function createIntelligentUiController(options?: {
           actionId,
           rev: lastAcceptedRev,
           action: act,
+          attempt: currentAttempt,
+          ...(activeOriginKind ? { originKind: activeOriginKind } : {}),
+          ...(activeOriginTaskId ? { taskId: activeOriginTaskId } : {}),
+          ...headerMeta(),
         });
         if (gen !== sessionGen) return;
         if (res.error) {
@@ -731,6 +824,10 @@ export function createIntelligentUiController(options?: {
             actionId,
             rev: lastAcceptedRev,
             action: act,
+            attempt: currentAttempt,
+            ...(activeOriginKind ? { originKind: activeOriginKind } : {}),
+            ...(activeOriginTaskId ? { taskId: activeOriginTaskId } : {}),
+            ...headerMeta(),
           });
           if (gen !== sessionGen) return;
           if (res.error) {
@@ -1181,9 +1278,14 @@ export function createIntelligentUiController(options?: {
     sid?: string;
     allow?: AllowedTool[];
     summaryText?: string;
+    uiSessionId?: string;
+    surfaceId?: string;
+    presentationSeq?: number;
+    originKind?: IuiOriginKind;
+    taskId?: string;
   }): { sid: string; epoch: string } => {
     if (sid && epoch) {
-      close("replaced");
+      close("replaced", opts?.presentationSeq !== undefined);
     }
     const nextSid = opts?.sid ?? makeId("iui");
     const allow = opts?.allow ?? [];
@@ -1198,8 +1300,24 @@ export function createIntelligentUiController(options?: {
     sessionGen += 1;
     sid = reply.sid;
     epoch = reply.epoch;
+    activeUiSessionId = opts?.uiSessionId ?? null;
+    activeSurfaceId = opts?.surfaceId ?? null;
+    activePresentationSeq = opts?.presentationSeq ?? null;
+    if (activePresentationSeq !== null && activePresentationSeq > highestSeenSeq) {
+      highestSeenSeq = activePresentationSeq;
+    }
+    activeOriginKind = opts?.originKind ?? null;
+    activeOriginTaskId = opts?.taskId ?? null;
+    originReadySig.set(
+      activeOriginKind !== "text" ||
+        !activeOriginTaskId ||
+        finishedTaskIds.has(activeOriginTaskId),
+    );
     activeSessionSig.set(true);
     currentAttempt = 0;
+    lastWaterlineBytes = 0;
+    lastWaterlinePhase = "begin";
+    waterlineEofSent = false;
     nextEventSeq = 1;
     nextDraftGen = 1;
     nextDragGen = 1;
@@ -1231,9 +1349,139 @@ export function createIntelligentUiController(options?: {
         attempt: 0,
         kind: "attached",
         rev: 0,
+        ...headerMeta(),
       });
     } catch {}
     return { sid: reply.sid, epoch: reply.epoch };
+  };
+
+  const handleAvailable = (event: IuiAvailableEvent) => {
+    if (disposed || !event || event.type !== "iui.available") return;
+    const seq = event.presentationSeq;
+    if (closedSeqs.has(seq)) return;
+    if (activePresentationSeq !== null && seq < activePresentationSeq) return;
+    if (activePresentationSeq === null && seq < highestSeenSeq) return;
+
+    if (event.phase === "failed" || event.phase === "closed") {
+      recordClosedSeq(seq);
+      if (seq > highestSeenSeq) highestSeenSeq = seq;
+      if (activePresentationSeq === seq) {
+        if (event.phase === "failed" && event.error) {
+          errorSig.set(event.error);
+          if (visibleSig()) {
+            phaseSig.set("failed");
+            if (failureCloseTimer) clearTimeout(failureCloseTimer);
+            const gen = sessionGen;
+            failureCloseTimer = setTimeout(() => {
+              if (gen === sessionGen && activePresentationSeq === seq) {
+                close("remote_failed", true);
+              }
+            }, 2000);
+            return;
+          }
+        }
+        close(event.phase === "failed" ? "remote_failed" : "remote_closed", true);
+      }
+      return;
+    }
+
+    if (activePresentationSeq === null || seq > activePresentationSeq) {
+      try {
+        openSession({
+          sid: event.sid,
+          allow: event.allow,
+          summaryText: event.summaryText,
+          uiSessionId: event.uiSessionId,
+          surfaceId: event.surfaceId,
+          presentationSeq: seq,
+          originKind: event.originKind,
+          taskId: event.taskId,
+        });
+      } catch (err) {
+        recordClosedSeq(seq);
+        if (seq > highestSeenSeq) highestSeenSeq = seq;
+        errorSig.set(asFailure("ui.open", "E_OPEN_FAILED", err));
+        return;
+      }
+    }
+
+    if (event.attempt < currentAttempt) return;
+
+    if (event.phase === "repair") {
+      if (currentAttempt === 1 && lastWaterlinePhase === "repair") return;
+      currentAttempt = 1;
+      readOffset = 0;
+      lastWaterlineBytes = 0;
+      waterlineEofSent = false;
+      pendingWaterline = null;
+      lastWaterlinePhase = "repair";
+      errorSig.set(null);
+      if (!submittingSig()) phaseSig.set("repairing");
+      try {
+        void ports.report?.({
+          sid: event.sid,
+          attempt: 1,
+          kind: "attached",
+          rev: lastAcceptedRev,
+          ...headerMeta(),
+        });
+      } catch {}
+      if (event.bytes > 0) {
+        lastWaterlineBytes = event.bytes;
+        notifyWaterline(1, event.bytes, false);
+      }
+      return;
+    }
+
+    if (event.phase === "begin") {
+      if (event.attempt === currentAttempt && lastWaterlinePhase === "begin" && event.bytes > 0) {
+        lastWaterlineBytes = Math.max(lastWaterlineBytes, event.bytes);
+        notifyWaterline(event.attempt, lastWaterlineBytes, false);
+      }
+      return;
+    }
+
+    if (event.attempt > currentAttempt) {
+      currentAttempt = event.attempt;
+      readOffset = 0;
+      lastWaterlineBytes = 0;
+      waterlineEofSent = false;
+      pendingWaterline = null;
+      if (event.attempt === 1 && !submittingSig()) phaseSig.set("repairing");
+    }
+
+    if (event.phase === "stream") {
+      if (waterlineEofSent && event.attempt === currentAttempt) return;
+      if (event.attempt === currentAttempt && event.bytes < lastWaterlineBytes) return;
+      lastWaterlineBytes = Math.max(lastWaterlineBytes, event.bytes);
+      lastWaterlinePhase = "stream";
+      notifyWaterline(event.attempt, lastWaterlineBytes, false);
+      return;
+    }
+
+    if (event.phase === "eof") {
+      const nextBytes = Math.max(lastWaterlineBytes, event.bytes);
+      lastWaterlineBytes = nextBytes;
+      lastWaterlinePhase = "eof";
+      notifyWaterline(event.attempt, nextBytes, true);
+    }
+  };
+
+  const markOriginTaskDone = (taskId: string | undefined) => {
+    if (!taskId) return;
+    recordFinishedTask(taskId);
+    if (activeOriginKind === "text" && activeOriginTaskId === taskId) {
+      originReadySig.set(true);
+    }
+  };
+
+  const resetSurface = (reason = "surface_reset") => {
+    closedSeqs.clear();
+    finishedTaskIds.clear();
+    highestSeenSeq = 0;
+    if (sid || activeSessionSig()) {
+      close(reason, true);
+    }
   };
 
   const pushSource = (
@@ -1278,33 +1526,69 @@ export function createIntelligentUiController(options?: {
     try {
       while (pendingWaterline && gen === sessionGen && sid && ports.read) {
         const target = pendingWaterline;
+        if (target.attempt < currentAttempt) {
+          pendingWaterline = null;
+          break;
+        }
         if (target.attempt !== currentAttempt) {
           currentAttempt = target.attempt;
           readOffset = 0;
+          waterlineEofSent = false;
+        }
+        if (waterlineEofSent && target.attempt === currentAttempt) {
+          pendingWaterline = null;
+          break;
         }
         if (readOffset >= target.bytes && !target.eof) break;
         const slice = await ports.read({
           sid,
           attempt: target.attempt,
           offset: readOffset,
+          ...headerMeta(),
         });
-        if (gen !== sessionGen) break;
-        const isDone = slice.eof || (target.eof && slice.next >= target.bytes);
+        if (gen !== sessionGen || target.attempt !== currentAttempt) {
+          continue;
+        }
+        const isDone = Boolean(slice.eof);
         await pushSource(target.attempt, slice.offset, slice.chunk, isDone);
+        if (gen !== sessionGen || target.attempt !== currentAttempt) {
+          continue;
+        }
         readOffset = Math.max(readOffset, slice.next);
         if (isDone) {
-          pendingWaterline = null;
+          waterlineEofSent = true;
+          if (
+            pendingWaterline &&
+            pendingWaterline.attempt === target.attempt &&
+            pendingWaterline.bytes <= Math.max(target.bytes, slice.next)
+          ) {
+            pendingWaterline = null;
+          }
           break;
         }
         if (slice.next <= slice.offset) break;
       }
+    } catch (err) {
+      if (gen === sessionGen && sid) {
+        handleFailure(asFailure("ui.read", "E_READ_FAILED", err), gen);
+      }
     } finally {
       readActive = false;
+      if (
+        pendingWaterline &&
+        gen === sessionGen &&
+        sid &&
+        !waterlineEofSent &&
+        (pendingWaterline.eof || readOffset < pendingWaterline.bytes)
+      ) {
+        void driveWaterline();
+      }
     }
   };
 
   const notifyWaterline = (attempt: 0 | 1, bytes: number, eof: boolean) => {
     if (!sid) return;
+    if (attempt < currentAttempt) return;
     if (
       pendingWaterline &&
       pendingWaterline.attempt === attempt &&
@@ -1313,7 +1597,16 @@ export function createIntelligentUiController(options?: {
     ) {
       return;
     }
-    pendingWaterline = { attempt, bytes, eof };
+    pendingWaterline = {
+      attempt,
+      bytes:
+        pendingWaterline && pendingWaterline.attempt === attempt
+          ? Math.max(pendingWaterline.bytes, bytes)
+          : bytes,
+      eof: Boolean(
+        eof || (pendingWaterline && pendingWaterline.attempt === attempt && pendingWaterline.eof),
+      ),
+    };
     void driveWaterline();
   };
 
@@ -1326,6 +1619,7 @@ export function createIntelligentUiController(options?: {
         attempt: currentAttempt,
         kind: "activity",
         rev: lastAcceptedRev,
+        ...headerMeta(),
       });
     } catch {}
   };
@@ -1364,6 +1658,7 @@ export function createIntelligentUiController(options?: {
     phase: () => phaseSig(),
     title: () => titleSig(),
     isFinal: () => isFinalSig(),
+    canSubmit: () => isFinalSig() && !submittingSig() && originReadySig(),
     submitting: () => submittingSig(),
     error: () => errorSig(),
     summaryText: () => {
@@ -1520,7 +1815,7 @@ export function createIntelligentUiController(options?: {
       const ev = captureQueuedEvent(id, "press");
       if (!ev) return;
       if (ev.buttonSemantics?.actionKind === "submit") {
-        if (!isFinalSig() || submittingSig()) return;
+        if (!isFinalSig() || submittingSig() || !originReadySig()) return;
         const failedDraft = [...drafts.values()].find((d) => d.nodeType === "Slider" && d.endFailed);
         if (failedDraft) {
           errorSig.set({
@@ -1547,6 +1842,9 @@ export function createIntelligentUiController(options?: {
       handleFailure(makeNativeRenderFailure(error), sessionGen);
     },
     openSession,
+    handleAvailable,
+    markOriginTaskDone,
+    resetSurface,
     pushSource,
     notifyWaterline,
     setSummaryText: (text) => summaryTextSig.set(text),

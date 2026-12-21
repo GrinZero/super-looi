@@ -1659,6 +1659,21 @@ export function createAppStore() {
       const host = new LooiRuntimeHost();
       let liveBridge: RemoteRuntimeBridge | undefined;
       let lastHydratedUiSessionId: string | undefined;
+      const surfaceId = `surf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      const recoverIntelligentUi = (bridgeRef: RemoteRuntimeBridge, uiSessionId: string) => {
+        void bridgeRef.intelligentUi
+          .current({ uiSessionId, surfaceId })
+          .then((ev) => {
+            if (ev && alive) intelligentUi.handleAvailable(ev);
+          })
+          .catch(() => {});
+      };
+      const attachIntelligentUi = (bridgeRef: RemoteRuntimeBridge, uiSessionId: string) => {
+        void bridgeRef.intelligentUi
+          .attach({ uiSessionId, surfaceId })
+          .then(() => recoverIntelligentUi(bridgeRef, uiSessionId))
+          .catch(() => {});
+      };
       const { client, initial } = await connectRuntimeClient(
         host,
         {
@@ -1667,27 +1682,38 @@ export function createAppStore() {
           },
           onDelta: (ev) => {
             if (!alive) return;
+            if (ev.type === "iui.available") {
+              intelligentUi.handleAvailable(ev);
+              return;
+            }
             liveBridge?.applyDelta(ev);
           },
           onRehydrated: (snap) => {
             if (!alive) return;
-            if (
+            const sessionChanged = Boolean(
               lastHydratedUiSessionId &&
-              snap.uiSessionId &&
-              lastHydratedUiSessionId !== snap.uiSessionId &&
-              intelligentUi.hasActiveSession()
-            ) {
-              intelligentUi.close("runtime_rehydrated");
+                snap.uiSessionId &&
+                lastHydratedUiSessionId !== snap.uiSessionId,
+            );
+            if (sessionChanged) {
+              intelligentUi.resetSurface("runtime_rehydrated");
             }
             if (snap.uiSessionId) {
               lastHydratedUiSessionId = snap.uiSessionId;
             }
             liveBridge?.applyHydration(snap);
+            if (liveBridge && snap.uiSessionId) {
+              if (sessionChanged) {
+                attachIntelligentUi(liveBridge, snap.uiSessionId);
+              } else {
+                recoverIntelligentUi(liveBridge, snap.uiSessionId);
+              }
+            }
             void syncInstalledPluginUis(snap.installedPluginUis);
             refreshSystemPermissions(false);
           },
           onCrashed: (reason) => {
-            intelligentUi.close("runtime_crashed");
+            intelligentUi.resetSurface("runtime_crashed");
             if (alive) notify(reason);
           },
         },
@@ -1877,6 +1903,114 @@ export function createAppStore() {
         homeLoggingIn: homeLoggingIn(),
         oauthRunning: oauthFlow().running,
       });
+      intelligentUi.setPorts({
+        read: async (req) => {
+          if (!req.uiSessionId || !req.surfaceId || req.presentationSeq === undefined) {
+            return { offset: req.offset, next: req.offset, chunk: "", eof: true };
+          }
+          return await bridge.intelligentUi.read({
+            uiSessionId: req.uiSessionId,
+            surfaceId: req.surfaceId,
+            presentationSeq: req.presentationSeq,
+            sid: req.sid,
+            attempt: req.attempt,
+            offset: req.offset,
+          });
+        },
+        report: async (evt) => {
+          if (!evt.uiSessionId || !evt.surfaceId || evt.presentationSeq === undefined) return;
+          await bridge.intelligentUi.report({
+            uiSessionId: evt.uiSessionId,
+            surfaceId: evt.surfaceId,
+            presentationSeq: evt.presentationSeq,
+            sid: evt.sid,
+            attempt: evt.attempt,
+            kind: evt.kind,
+            rev: evt.rev,
+            ...(evt.error ? { error: evt.error } : {}),
+          });
+        },
+        action: async (req) => {
+          if (!req.uiSessionId || !req.surfaceId || req.presentationSeq === undefined) {
+            return {
+              status: "completed",
+              error: {
+                stage: "ui.rpc",
+                code: "E_MISSING_HEADER",
+                reason: "missing Intelligent UI RPC session header",
+              },
+            };
+          }
+          const isTextSubmit = req.action.kind === "submit" && req.originKind === "text";
+          const runId = isTextSubmit
+            ? `iui_run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+            : undefined;
+          if (isTextSubmit && alive) {
+            textTaskRunning.set(true);
+            messageTone.set("reply");
+            message.set("");
+            status.set("@looi:runtimeAgentIsThinking");
+          }
+          try {
+            const reply = await bridge.intelligentUi.action(
+              {
+                uiSessionId: req.uiSessionId,
+                surfaceId: req.surfaceId,
+                presentationSeq: req.presentationSeq,
+                sid: req.sid,
+                attempt: req.attempt ?? 0,
+                actionId: req.actionId,
+                rev: req.rev,
+                action: req.action,
+                userAction: action() as unknown as Record<string, unknown>,
+                ...(runId ? { runId } : {}),
+              },
+              isTextSubmit
+                ? (event) => {
+                    if (!alive) return;
+                    if (typeof event?.summary === "string") status.set(event.summary);
+                    if (event?.interaction && event?.taskId) {
+                      enqueueInteraction({
+                        ...event.interaction,
+                        taskId: event.taskId,
+                        source: "foreground",
+                      });
+                    }
+                  }
+                : undefined,
+            );
+            if (isTextSubmit && alive) {
+              if (reply.error) {
+                messageTone.set("error");
+                message.set(reply.error.reason);
+                status.set("@looi:runtimeStandingBy");
+              } else if (typeof reply.result?.answer === "string") {
+                message.set(reply.result.answer);
+                status.set("@looi:runtimeStandingBy");
+              }
+            }
+            return reply;
+          } finally {
+            if (isTextSubmit && alive) {
+              textTaskRunning.set(false);
+            }
+          }
+        },
+        cancel: async (req) => {
+          if (!req.uiSessionId || !req.surfaceId || req.presentationSeq === undefined) return;
+          await bridge.intelligentUi.cancel({
+            uiSessionId: req.uiSessionId,
+            surfaceId: req.surfaceId,
+            presentationSeq: req.presentationSeq,
+            sid: req.sid,
+            attempt: req.attempt ?? 0,
+            reason: req.reason,
+          });
+        },
+      });
+      if (initial.uiSessionId) {
+        attachIntelligentUi(bridge, initial.uiSessionId);
+      }
       if (wakePreferenceTouched) {
         voice.setWakeEnabled(voiceState().wakeEnabled, { autoStandby: false });
       }
@@ -5381,6 +5515,9 @@ export function createAppStore() {
         }
         return false;
       } finally {
+        if (activeSendTaskId) {
+          intelligentUi.markOriginTaskDone(activeSendTaskId);
+        }
         if (alive) {
           textTaskRunning.set(false);
           voiceTaskCoordinator?.notifyExternalIdle();

@@ -1341,3 +1341,331 @@ export function validateAction(value: unknown): ValidationResult<Action> {
       return fail("protocol.action", "E_UNKNOWN_KIND", `unknown action kind "${String(value.kind)}"`);
   }
 }
+
+// ── M3 VM2 ↔ VM1 Watermark & RPC Envelopes ─────────────────────────────────
+
+export const IUI_SOURCE_MAX_BYTES = 24 * 1024;
+export const IUI_READ_CHUNK_MAX_BYTES = 4096;
+export const IUI_GOAL_MAX_CHARS = 240;
+export const IUI_FACTS_MAX_CHARS = 2048;
+export const IUI_FACTS_MAX_LINES = 16;
+export const IUI_REPAIR_FULL_SOURCE_MAX_BYTES = 8 * 1024;
+
+export type IuiAvailablePhase = "begin" | "stream" | "eof" | "repair" | "failed" | "closed";
+export type IuiReportKind = "attached" | "visible" | "ready" | "error" | "activity";
+export type IuiOriginKind = "text" | "voice";
+
+export type IuiOrigin =
+  | {
+      readonly kind: "text";
+      readonly taskId: string;
+      readonly sessionId: string;
+      readonly turnId: string;
+      readonly conversationId?: string;
+    }
+  | {
+      readonly kind: "voice";
+      readonly conversationId: string;
+      readonly connectionId: string;
+      readonly turnId: string;
+      readonly providerId: string;
+    };
+
+export interface IuiPresentInput {
+  readonly goal: string;
+  readonly facts: string;
+}
+
+export type IuiPresentReceipt =
+  | { readonly status: "preparing"; readonly sid: string; readonly presentationSeq: number }
+  | { readonly status: "failed"; readonly error: UiFailure };
+
+export interface IuiAvailableEvent {
+  readonly type: "iui.available";
+  readonly uiSessionId: string;
+  readonly surfaceId: string;
+  readonly presentationSeq: number;
+  readonly sid: string;
+  readonly attempt: 0 | 1;
+  readonly bytes: number;
+  readonly phase: IuiAvailablePhase;
+  readonly allow: AllowedTool[];
+  readonly originKind: IuiOriginKind;
+  readonly taskId?: string;
+  readonly summaryText?: string;
+  readonly error?: UiFailure;
+}
+
+export interface IuiCommonHeader {
+  readonly uiSessionId: string;
+  readonly surfaceId: string;
+  readonly presentationSeq: number;
+  readonly sid: string;
+  readonly attempt: 0 | 1;
+}
+
+export interface IuiAttachParams {
+  readonly uiSessionId: string;
+  readonly surfaceId: string;
+}
+
+export interface IuiReadParams extends IuiCommonHeader {
+  readonly offset: number;
+}
+
+export interface IuiReadReply {
+  readonly offset: number;
+  readonly next: number;
+  readonly chunk: string;
+  readonly eof: boolean;
+}
+
+export interface IuiReportParams extends IuiCommonHeader {
+  readonly kind: IuiReportKind;
+  readonly rev: number;
+  readonly error?: UiFailure;
+}
+
+export interface IuiActionParams extends IuiCommonHeader {
+  readonly actionId: string;
+  readonly rev: number;
+  readonly action: Action;
+  readonly userAction: Record<string, unknown>;
+  readonly runId?: string;
+}
+
+export interface IuiActionReply {
+  readonly status: "accepted" | "completed";
+  readonly result?: Record<string, unknown>;
+  readonly error?: UiFailure;
+}
+
+export interface IuiCancelParams extends IuiCommonHeader {
+  readonly reason: string;
+}
+
+export interface IuiCurrentParams {
+  readonly uiSessionId: string;
+  readonly surfaceId: string;
+}
+
+const IUI_AVAILABLE_PHASE_SET = new Set<string>(["begin", "stream", "eof", "repair", "failed", "closed"]);
+const IUI_REPORT_KIND_SET = new Set<string>(["attached", "visible", "ready", "error", "activity"]);
+
+const NON_REPAIRABLE_CODES = new Set<string>([
+  "E_FORBIDDEN_SYNTAX",
+  "E_FORBIDDEN_TOOL",
+  "E_FORBIDDEN_CAPABILITY",
+  "E_UNAUTHORIZED",
+  "E_PROTO_POLLUTION",
+  "E_LIMIT_EXCEEDED",
+  "E_BUDGET_EXCEEDED",
+  "E_TIMEOUT",
+  "ETIMEDOUT",
+  "E_INTERRUPTED",
+  "E_CANCELLED",
+  "E_REPLACED",
+  "E_OOM",
+  "E_AUTH",
+  "E_NETWORK",
+  "E_HOST_STEP",
+  "E_NATIVE_RENDER",
+  "E_STREAM_DIVERGED",
+  "E_ATTACH_DEADLINE",
+  "E_UI_MODEL_UNAVAILABLE",
+  "E_BUSY",
+]);
+
+const NON_REPAIRABLE_STAGE_PREFIXES = [
+  "ui.native.",
+  "ui.auth",
+  "ui.model.",
+  "ui.stream",
+  "ui.attach",
+  "ui.transport",
+  "ui.network",
+  "ui.permission",
+  "ui.security",
+];
+
+/**
+ * Pure repairability classifier per Blueprint §5.2:
+ * Only deterministic syntax/structure/prop/hook/pure-runtime/effect-loop failures on a
+ * strict EOF or definitively unrecoverable frame qualify for the single repair attempt.
+ */
+export function isRepairableFailure(failure: UiFailure | undefined): boolean {
+  if (!failure) return false;
+  const code = String(failure.code ?? "");
+  const stage = String(failure.stage ?? "");
+  if (NON_REPAIRABLE_CODES.has(code)) return false;
+  for (const prefix of NON_REPAIRABLE_STAGE_PREFIXES) {
+    if (stage.startsWith(prefix)) return false;
+  }
+  if (/timeout|oom|memory|auth|401|403|quota|429|network|socket|abort|cancel|replace|interrupt/i.test(`${code} ${failure.reason}`)) {
+    return false;
+  }
+  if (code === "E_NEED_MORE" || code === "E_PROVISIONAL") return false;
+  return (
+    code === "E_SYNTAX" ||
+    code === "E_TAG_MISMATCH" ||
+    code === "E_UNCLOSED_TAG" ||
+    code === "E_INCOMPLETE_ATTR" ||
+    code === "E_INCOMPLETE_EXPR" ||
+    code === "E_INVALID_PROP" ||
+    code === "E_INVALID_TREE" ||
+    code === "E_EMPTY_PANEL" ||
+    code === "E_HOOK_SHAPE" ||
+    code === "E_EFFECT_LOOP" ||
+    code === "E_RUNTIME" ||
+    code === "E_UNKNOWN_COMPONENT" ||
+    code === "E_INVALID_FIELD" ||
+    code === "E_UNKNOWN_FIELD" ||
+    code === "E_DUPLICATE_KEY" ||
+    code === "E_DUPLICATE_ID" ||
+    code === "E_COMPILE" ||
+    stage.startsWith("ui.compiler") ||
+    stage.startsWith("ui.reconciler") ||
+    stage.startsWith("protocol.tree")
+  );
+}
+
+export function normalizeFactsLines(
+  facts: string,
+  redact?: (text: string) => string,
+): string[] {
+  const safe = (s: string) => (redact ? redact(s) : s);
+  const raw = safe(facts).slice(0, IUI_FACTS_MAX_CHARS);
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .slice(0, IUI_FACTS_MAX_LINES);
+}
+
+export function validatePresentInput(value: unknown): ValidationResult<IuiPresentInput> {
+  if (!isPlainRecord(value)) return fail("ui.tool", "E_INVALID_TYPE", "present_intelligent_ui input must be object");
+  const extra = hasOnlyKeys(value, ["goal", "facts"]);
+  if (extra) return fail("ui.tool", "E_UNKNOWN_FIELD", extra);
+  if (typeof value.goal !== "string" || hasLoneSurrogate(value.goal)) {
+    return fail("ui.tool", "E_INVALID_FIELD", "goal must be a valid string");
+  }
+  const goal = value.goal.trim();
+  const goalLen = scalarLength(goal);
+  if (goalLen < 1 || goalLen > IUI_GOAL_MAX_CHARS) {
+    return fail("ui.tool", "E_INVALID_FIELD", `goal length must be 1..${IUI_GOAL_MAX_CHARS}`);
+  }
+  if (typeof value.facts !== "string" || hasLoneSurrogate(value.facts)) {
+    return fail("ui.tool", "E_INVALID_FIELD", "facts must be a valid string");
+  }
+  if (scalarLength(value.facts) > IUI_FACTS_MAX_CHARS) {
+    return fail("ui.tool", "E_LIMIT_EXCEEDED", `facts length exceeds ${IUI_FACTS_MAX_CHARS}`);
+  }
+  return { ok: true, value: { goal, facts: value.facts } };
+}
+
+function validateCommonHeader(value: Record<string, unknown>, allowedExtra: string[]): ValidationResult<IuiCommonHeader> {
+  const extra = hasOnlyKeys(value, ["uiSessionId", "surfaceId", "presentationSeq", "sid", "attempt", ...allowedExtra]);
+  if (extra) return fail("ui.rpc", "E_UNKNOWN_FIELD", extra);
+  if (!isNonEmptyString(value.uiSessionId, 128)) return fail("ui.rpc", "E_INVALID_FIELD", "uiSessionId required");
+  if (!isNonEmptyString(value.surfaceId, 128)) return fail("ui.rpc", "E_INVALID_FIELD", "surfaceId required");
+  if (!isSafeNonNegativeInt(value.presentationSeq) || value.presentationSeq < 1) {
+    return fail("ui.rpc", "E_INVALID_FIELD", "presentationSeq must be >= 1");
+  }
+  if (!isNonEmptyString(value.sid, 128)) return fail("ui.rpc", "E_INVALID_FIELD", "sid required");
+  if (value.attempt !== 0 && value.attempt !== 1) return fail("ui.rpc", "E_INVALID_FIELD", "attempt must be 0 or 1");
+  return {
+    ok: true,
+    value: {
+      uiSessionId: value.uiSessionId,
+      surfaceId: value.surfaceId,
+      presentationSeq: value.presentationSeq,
+      sid: value.sid,
+      attempt: value.attempt,
+    },
+  };
+}
+
+export function validateIuiAttachParams(value: unknown): ValidationResult<IuiAttachParams> {
+  if (!isPlainRecord(value)) return fail("ui.rpc", "E_INVALID_TYPE", "attach params must be object");
+  const extra = hasOnlyKeys(value, ["uiSessionId", "surfaceId"]);
+  if (extra) return fail("ui.rpc", "E_UNKNOWN_FIELD", extra);
+  if (!isNonEmptyString(value.uiSessionId, 128)) return fail("ui.rpc", "E_INVALID_FIELD", "uiSessionId required");
+  if (!isNonEmptyString(value.surfaceId, 128)) return fail("ui.rpc", "E_INVALID_FIELD", "surfaceId required");
+  return { ok: true, value: { uiSessionId: value.uiSessionId, surfaceId: value.surfaceId } };
+}
+
+export function validateIuiCurrentParams(value: unknown): ValidationResult<IuiCurrentParams> {
+  return validateIuiAttachParams(value);
+}
+
+export function validateIuiReadParams(value: unknown): ValidationResult<IuiReadParams> {
+  if (!isPlainRecord(value)) return fail("ui.rpc", "E_INVALID_TYPE", "read params must be object");
+  const head = validateCommonHeader(value, ["offset"]);
+  if (!head.ok) return head;
+  if (!isSafeNonNegativeInt(value.offset)) return fail("ui.rpc", "E_INVALID_FIELD", "offset must be non-negative int");
+  return { ok: true, value: { ...head.value, offset: value.offset } };
+}
+
+export function validateIuiReportParams(value: unknown): ValidationResult<IuiReportParams> {
+  if (!isPlainRecord(value)) return fail("ui.rpc", "E_INVALID_TYPE", "report params must be object");
+  const head = validateCommonHeader(value, ["kind", "rev", "error"]);
+  if (!head.ok) return head;
+  if (typeof value.kind !== "string" || !IUI_REPORT_KIND_SET.has(value.kind)) {
+    return fail("ui.rpc", "E_INVALID_FIELD", "invalid report kind");
+  }
+  if (!isSafeNonNegativeInt(value.rev)) return fail("ui.rpc", "E_INVALID_FIELD", "rev must be non-negative int");
+  let error: UiFailure | undefined;
+  if (value.error !== undefined) {
+    const errRes = validateUiFailure(value.error);
+    if (!errRes.ok) return errRes;
+    error = errRes.value;
+  }
+  return {
+    ok: true,
+    value: {
+      ...head.value,
+      kind: value.kind as IuiReportKind,
+      rev: value.rev,
+      ...(error ? { error } : {}),
+    },
+  };
+}
+
+export function validateIuiActionParams(value: unknown): ValidationResult<IuiActionParams> {
+  if (!isPlainRecord(value)) return fail("ui.rpc", "E_INVALID_TYPE", "action params must be object");
+  const head = validateCommonHeader(value, ["actionId", "rev", "action", "userAction", "runId"]);
+  if (!head.ok) return head;
+  if (!isNonEmptyString(value.actionId, 128)) return fail("ui.rpc", "E_INVALID_FIELD", "actionId required");
+  if (!isSafeNonNegativeInt(value.rev)) return fail("ui.rpc", "E_INVALID_FIELD", "rev must be non-negative int");
+  const actRes = validateAction(value.action);
+  if (!actRes.ok) return actRes;
+  if (!isPlainRecord(value.userAction)) return fail("ui.rpc", "E_INVALID_FIELD", "userAction required");
+  if (value.runId !== undefined && !isNonEmptyString(value.runId, 128)) {
+    return fail("ui.rpc", "E_INVALID_FIELD", "invalid runId");
+  }
+  return {
+    ok: true,
+    value: {
+      ...head.value,
+      actionId: value.actionId,
+      rev: value.rev,
+      action: actRes.value,
+      userAction: value.userAction,
+      ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
+    },
+  };
+}
+
+export function validateIuiCancelParams(value: unknown): ValidationResult<IuiCancelParams> {
+  if (!isPlainRecord(value)) return fail("ui.rpc", "E_INVALID_TYPE", "cancel params must be object");
+  const head = validateCommonHeader(value, ["reason"]);
+  if (!head.ok) return head;
+  if (typeof value.reason !== "string" || hasLoneSurrogate(value.reason) || utf8ByteLength(value.reason) > 256) {
+    return fail("ui.rpc", "E_INVALID_FIELD", "invalid cancel reason");
+  }
+  return { ok: true, value: { ...head.value, reason: value.reason } };
+}
+
+export function isValidIuiAvailablePhase(phase: unknown): phase is IuiAvailablePhase {
+  return typeof phase === "string" && IUI_AVAILABLE_PHASE_SET.has(phase);
+}

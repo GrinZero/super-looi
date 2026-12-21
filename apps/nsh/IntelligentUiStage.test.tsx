@@ -1613,3 +1613,90 @@ test("M2 final seal: standalone onSliderEnd without prior change gets its own dr
   expect(closedReason).toBe(null);
   ctrl.dispose();
 });
+
+test("M3 handleAvailable recovers from dropped begin, consumes trailing empty EOF, blocks resurrection, and gates text submit", async () => {
+  const pushed: Array<{ offset: number; chunk: string; eof: boolean }> = [];
+  const full = "partA-partB";
+  const mockHost: IntelligentUiHostLike = {
+    open: (raw) => {
+      const req = JSON.parse(raw) as { sid: string };
+      return JSON.stringify({ v: 1, sid: req.sid, epoch: "e_m3" });
+    },
+    step: async (raw) => {
+      const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.kind === "source") {
+        pushed.push({
+          offset: Number(msg.offset ?? 0),
+          chunk: String(msg.chunk ?? ""),
+          eof: Boolean(msg.eof),
+        });
+        const nextOffset = Number(msg.offset ?? 0) + String(msg.chunk ?? "").length;
+        return JSON.stringify({
+          ok: true,
+          result: {
+            consumedTo: nextOffset,
+            ...(msg.eof
+              ? {
+                  frame: {
+                    ...makeBaseTreeFrame(1, 0, 0),
+                    sid: msg.sid,
+                    epoch: msg.epoch,
+                  },
+                }
+              : {}),
+          },
+        });
+      }
+      return JSON.stringify({ ok: true, result: {} });
+    },
+    close: () => {},
+  };
+
+  const ctrl = createIntelligentUiController({
+    host: mockHost,
+    ports: {
+      read: async (req) => {
+        if (req.offset === 0) {
+          return { offset: 0, next: 6, chunk: "partA-", eof: false };
+        }
+        if (req.offset === 6) {
+          return { offset: 6, next: full.length, chunk: "partB", eof: false };
+        }
+        return { offset: full.length, next: full.length, chunk: "", eof: true };
+      },
+    },
+  });
+
+  // Drop begin intentionally; send eof directly for text origin task_m3
+  const baseEv = {
+    type: "iui.available" as const,
+    uiSessionId: "uis_1",
+    surfaceId: "surf_1",
+    presentationSeq: 10,
+    sid: "iui_m3",
+    attempt: 0 as const,
+    bytes: full.length,
+    allow: [] as const,
+    originKind: "text" as const,
+    taskId: "task_m3",
+    summaryText: "Preparing",
+  };
+  ctrl.handleAvailable({ ...baseEv, phase: "eof" });
+  await new Promise((r) => setTimeout(r, 80));
+
+  expect(pushed.map((p) => p.chunk).join("")).toBe(full);
+  expect(pushed.at(-1)?.chunk).toBe("");
+  expect(pushed.at(-1)?.eof).toBe(true);
+  // Text submit must stay gated until originating task completes
+  expect(ctrl.isFinal()).toBe(true);
+  expect(ctrl.canSubmit()).toBe(false);
+  ctrl.markOriginTaskDone("task_m3");
+  expect(ctrl.canSubmit()).toBe(true);
+
+  // Closed presentationSeq cannot be resurrected by a late begin event
+  ctrl.handleAvailable({ ...baseEv, phase: "closed" });
+  expect(ctrl.hasActiveSession()).toBe(false);
+  ctrl.handleAvailable({ ...baseEv, phase: "begin", bytes: 0 });
+  expect(ctrl.hasActiveSession()).toBe(false);
+  ctrl.dispose();
+});

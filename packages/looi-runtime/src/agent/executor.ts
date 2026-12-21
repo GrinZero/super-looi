@@ -130,6 +130,8 @@ export interface AgentRunOptions {
   /** Restrict this task to only these tools, skipping builtin workspace tools, plugin tools, and extensions. */
   customTools?: AgentTool<any>[];
   extraTools?: AgentTool<any>[];
+  /** Tools appended strictly to the final root tool list (never inherited by subtasks, isolated, or schedule tasks). */
+  rootTools?: AgentTool<any>[];
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
   /** Optional override for the `app_instructions` system prompt section on this task. */
   systemPrompt?: string;
