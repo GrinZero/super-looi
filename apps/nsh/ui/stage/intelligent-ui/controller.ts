@@ -6,10 +6,12 @@ import {
   parseStrictJson,
   type Action,
   type AllowedTool,
+  type ButtonProps,
   type EventName,
   type Frame,
   type HostResponse,
   type OpenReply,
+  type Primitive,
   type ScalarValue,
   type SegmentsProps,
   type SliderProps,
@@ -17,10 +19,12 @@ import {
   type StepBody,
   type SwitchProps,
   type UiFailure,
+  type UiNode,
 } from "../../../runtime/intelligent-ui/protocol";
 import {
   createTreeProjection,
   makeNativeRenderFailure,
+  type ProjectionStateSnapshot,
   type SubmitButtonInfo,
   type TreeProjection,
 } from "./projection";
@@ -65,6 +69,7 @@ export interface IntelligentUiPorts {
 }
 
 export interface IntelligentUiStagePort {
+  readonly hasActiveSession: Accessor<boolean>;
   readonly visible: Accessor<boolean>;
   readonly phase: Accessor<IntelligentUiPhase>;
   readonly title: Accessor<string>;
@@ -105,15 +110,34 @@ export interface IntelligentUiController extends IntelligentUiStagePort {
 
 interface DraftState {
   readonly id: string;
+  readonly nodeType: "Slider" | "Switch" | "Segments";
   value: ScalarValue;
   eventSeq: number | null;
   dragging: boolean;
+  endFailed: boolean;
+}
+
+type InputDomain =
+  | { readonly kind: "slider"; readonly min: number; readonly max: number; readonly step: number }
+  | { readonly kind: "switch" }
+  | {
+      readonly kind: "segments";
+      readonly options: readonly { readonly value: string; readonly label: string }[];
+    };
+
+interface ButtonSemantics {
+  readonly actionKind: "plain" | "submit" | "close" | "invokeTool";
+  readonly label: string;
 }
 
 interface QueuedEvent {
   readonly kind: EventName;
   readonly id: string;
   readonly value?: ScalarValue;
+  readonly sourceRev: number;
+  readonly nodeType: Primitive;
+  readonly buttonSemantics?: ButtonSemantics;
+  readonly inputDomain?: InputDomain;
 }
 
 const IDLE_TIMEOUT_MS = 90_000;
@@ -141,12 +165,68 @@ function asFailure(stage: string, code: string | number, err: unknown): UiFailur
   };
 }
 
+function readButtonSemantics(node: UiNode): ButtonSemantics {
+  const p = node.props as ButtonProps;
+  const actionKind =
+    p.actionKind === "submit" || p.actionKind === "close" || p.actionKind === "invokeTool"
+      ? p.actionKind
+      : "plain";
+  return { actionKind, label: String(p.label ?? "") };
+}
+
+function readInputDomain(node: UiNode): InputDomain | undefined {
+  if (node.type === "Slider") {
+    const p = node.props as SliderProps;
+    return { kind: "slider", min: p.min, max: p.max, step: p.step };
+  }
+  if (node.type === "Switch") {
+    return { kind: "switch" };
+  }
+  if (node.type === "Segments") {
+    const p = node.props as SegmentsProps;
+    return {
+      kind: "segments",
+      options: p.options.map((o) => ({ value: o.value, label: o.label })),
+    };
+  }
+  return undefined;
+}
+
+function domainsMatch(expected: InputDomain | undefined, current: UiNode): boolean {
+  if (!expected) return false;
+  if (expected.kind === "slider") {
+    if (current.type !== "Slider") return false;
+    const p = current.props as SliderProps;
+    return (
+      Object.is(expected.min, p.min) &&
+      Object.is(expected.max, p.max) &&
+      Object.is(expected.step, p.step)
+    );
+  }
+  if (expected.kind === "switch") {
+    return current.type === "Switch";
+  }
+  if (current.type !== "Segments") return false;
+  const p = current.props as SegmentsProps;
+  if (expected.options.length !== p.options.length) return false;
+  for (let i = 0; i < expected.options.length; i++) {
+    if (
+      expected.options[i]!.value !== p.options[i]!.value ||
+      expected.options[i]!.label !== p.options[i]!.label
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * VM1 Stage Controller for Intelligent UI.
  * Owns the single native `IntelligentUiHost` handle, serializes every transaction
- * (`step -> validate -> project -> accept/reject`), batches slider drags at 16ms,
- * freezes structural swaps for the actively dragged node, flushes pending `end`
- * events before submit, and enforces 90s idle / 5min hard timeouts.
+ * (`step -> validate -> project -> accept/reject`), keeps protocol tree & rev strictly
+ * synchronized even while deferring visual structural swaps for an actively dragged
+ * node, snapshots event semantics/domains at enqueue time, locks `submit` on first
+ * press, settles tool errors cleanly, and enforces 90s idle / 5min hard timeouts.
  */
 export function createIntelligentUiController(options?: {
   host?: IntelligentUiHostLike;
@@ -163,6 +243,7 @@ export function createIntelligentUiController(options?: {
   const sliderCoalesceMs = options?.sliderCoalesceMs ?? SLIDER_COALESCE_MS;
 
   const projection = createTreeProjection();
+  const activeSessionSig = signal(false);
   const visibleSig = signal(false);
   const phaseSig = signal<IntelligentUiPhase>("idle");
   const titleSig = signal("");
@@ -188,7 +269,7 @@ export function createIntelligentUiController(options?: {
 
   const drafts = new Map<string, DraftState>();
   const sliderTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const pendingSliderValues = new Map<string, number>();
+  const pendingSliderEvents = new Map<string, QueuedEvent>();
   const eventQueue: QueuedEvent[] = [];
   let pumpChain: Promise<void> = Promise.resolve();
   let pendingWaterline: { attempt: 0 | 1; bytes: number; eof: boolean } | null = null;
@@ -212,7 +293,7 @@ export function createIntelligentUiController(options?: {
       clearTimeout(timer);
     }
     sliderTimers.clear();
-    pendingSliderValues.clear();
+    pendingSliderEvents.clear();
   };
 
   const bumpDrafts = () => draftVersionSig.set(draftVersionSig() + 1);
@@ -255,6 +336,7 @@ export function createIntelligentUiController(options?: {
     sessionGen += 1;
     sid = null;
     epoch = null;
+    activeSessionSig.set(false);
     currentAttempt = 0;
     nextEventSeq = 1;
     lastAcceptedRev = 0;
@@ -286,7 +368,10 @@ export function createIntelligentUiController(options?: {
     }
   };
 
-  const sendStep = async (body: StepBody, gen: number): Promise<HostResponse<Record<string, unknown>> | null> => {
+  const sendStep = async (
+    body: StepBody,
+    gen: number,
+  ): Promise<HostResponse<Record<string, unknown>> | null> => {
     if (gen !== sessionGen || !sid || !epoch) return null;
     const envelope: Step = { v: PROTOCOL_VERSION, sid, epoch, ...body };
     let raw: string;
@@ -313,12 +398,32 @@ export function createIntelligentUiController(options?: {
   const clearConfirmedDrafts = (throughEvent: number) => {
     let changed = false;
     for (const [id, d] of drafts.entries()) {
-      if (!d.dragging && d.eventSeq !== null && d.eventSeq <= throughEvent) {
+      if (!d.dragging && !d.endFailed && d.eventSeq !== null && d.eventSeq <= throughEvent) {
         drafts.delete(id);
         changed = true;
       }
     }
     if (changed) bumpDrafts();
+  };
+
+  const findBlockingSliderDraft = (): { id: string; reason: string; code: string } | null => {
+    for (const [id, timer] of sliderTimers.entries()) {
+      void timer;
+      return { id, code: "E_UNCONFIRMED_DRAFT", reason: `pending slider change for ${id}` };
+    }
+    for (const d of drafts.values()) {
+      if (d.nodeType !== "Slider") continue;
+      if (d.endFailed) {
+        return { id: d.id, code: "E_SLIDER_END_FAILED", reason: `slider end failed for ${d.id}` };
+      }
+      if (d.dragging) {
+        return { id: d.id, code: "E_UNCONFIRMED_DRAFT", reason: `slider still dragging for ${d.id}` };
+      }
+      if (d.eventSeq === null || d.eventSeq > lastThroughEvent) {
+        return { id: d.id, code: "E_UNCONFIRMED_DRAFT", reason: `slider value not yet confirmed for ${d.id}` };
+      }
+    }
+    return null;
   };
 
   const applyTitleFromRoot = () => {
@@ -330,21 +435,24 @@ export function createIntelligentUiController(options?: {
     }
   };
 
+  const reportError = (err: UiFailure) => {
+    const activeSid = sid;
+    if (!activeSid) return;
+    try {
+      void ports.report?.({
+        sid: activeSid,
+        attempt: currentAttempt,
+        kind: "error",
+        rev: lastAcceptedRev,
+        error: err,
+      });
+    } catch {}
+  };
+
   const handleFailure = (err: UiFailure, gen: number) => {
     if (gen !== sessionGen) return;
     errorSig.set(err);
-    const activeSid = sid;
-    if (activeSid) {
-      try {
-        void ports.report?.({
-          sid: activeSid,
-          attempt: currentAttempt,
-          kind: "error",
-          rev: lastAcceptedRev,
-          error: err,
-        });
-      } catch {}
-    }
+    reportError(err);
     if (!visibleSig()) {
       phaseSig.set("failed");
       close("failed_no_lkg");
@@ -363,6 +471,93 @@ export function createIntelligentUiController(options?: {
     }, 2000);
   };
 
+  const restorePhaseAfterUnlock = () => {
+    if (phaseSig() === "submitting") {
+      phaseSig.set(isFinalSig() ? "ready" : currentAttempt === 1 ? "repairing" : "streaming");
+    }
+  };
+
+  const recoverAfterReject = async (
+    frameRev: number,
+    failure: UiFailure,
+    gen: number,
+    prevState: ProjectionStateSnapshot,
+  ): Promise<void> => {
+    if (gen !== sessionGen || !sid || !epoch) return;
+    errorSig.set(failure);
+    reportError(failure);
+
+    // Undo any partial local mutation before negotiating reject + snapshot with host.
+    try {
+      projection.restoreState(prevState);
+    } catch (restoreErr) {
+      reportError(makeNativeRenderFailure(restoreErr));
+      close("recovery_unmountable");
+      return;
+    }
+
+    const rejRes = await sendStep({ kind: "reject", rev: frameRev }, gen);
+    if (gen !== sessionGen) return;
+    if (!rejRes || !rejRes.ok) {
+      if (rejRes && !rejRes.ok) reportError(rejRes.error);
+      close("recovery_failed");
+      return;
+    }
+
+    const rejFrame = rejRes.result.frame as Frame | undefined;
+    const snapRes = rejFrame ? rejRes : await sendStep({ kind: "snapshot" }, gen);
+    if (gen !== sessionGen) return;
+    if (!snapRes || !snapRes.ok) {
+      if (snapRes && !snapRes.ok) reportError(snapRes.error);
+      close("recovery_failed");
+      return;
+    }
+
+    const snapFrame = snapRes.result.frame as Frame | undefined;
+    if (snapFrame) {
+      if (snapFrame.sid !== sid || snapFrame.epoch !== epoch) {
+        close("recovery_failed");
+        return;
+      }
+      let replaced: ReturnType<TreeProjection["replaceFromSnapshot"]>;
+      try {
+        replaced = projection.replaceFromSnapshot(snapFrame);
+      } catch (snapErr) {
+        reportError(makeNativeRenderFailure(snapErr));
+        close("recovery_unmountable");
+        return;
+      }
+      if (!replaced.ok) {
+        reportError(replaced.error);
+        close("recovery_unmountable");
+        return;
+      }
+      lastAcceptedRev = snapFrame.rev;
+      lastThroughEvent = Math.max(lastThroughEvent, snapFrame.throughEvent);
+      isFinalSig.set(Boolean(snapFrame.final));
+      applyTitleFromRoot();
+      errorSig.set(failure);
+      return;
+    }
+
+    const snapRev = typeof snapRes.result.rev === "number" ? snapRes.result.rev : undefined;
+    if (prevState.tree && (snapRev === undefined || snapRev === prevState.rev)) {
+      try {
+        projection.restoreState(prevState);
+        lastAcceptedRev = prevState.rev;
+        applyTitleFromRoot();
+        errorSig.set(failure);
+        return;
+      } catch (restoreErr) {
+        reportError(makeNativeRenderFailure(restoreErr));
+        close("recovery_unmountable");
+        return;
+      }
+    }
+
+    close("recovery_no_lkg");
+  };
+
   const handleFrame = async (
     frame: Frame,
     gen: number,
@@ -370,33 +565,26 @@ export function createIntelligentUiController(options?: {
     if (gen !== sessionGen || !sid || !epoch) return { ok: false, actions: [] };
     if (frame.sid !== sid || frame.epoch !== epoch) return { ok: false, actions: [] };
 
+    const prevState = projection.captureState();
     let applied: ReturnType<TreeProjection["applyFrame"]>;
     try {
       applied = projection.applyFrame(frame, draggingIdSig());
     } catch (err) {
-      errorSig.set(makeNativeRenderFailure(err));
-      await sendStep({ kind: "reject", rev: frame.rev }, gen);
+      await recoverAfterReject(frame.rev, makeNativeRenderFailure(err), gen, prevState);
       return { ok: false, actions: [] };
     }
 
     if (!applied.ok) {
-      await sendStep({ kind: "reject", rev: frame.rev }, gen);
-      errorSig.set(applied.error);
-      // Resync snapshot from host LKG.
-      const snapRes = await sendStep({ kind: "snapshot" }, gen);
-      if (snapRes && snapRes.ok && snapRes.result.frame) {
-        const snapFrame = snapRes.result.frame as Frame;
-        const retry = projection.applyFrame(snapFrame, null);
-        if (!retry.ok) {
-          handleFailure(retry.error, gen);
-        }
-      }
+      await recoverAfterReject(frame.rev, applied.error, gen, prevState);
       return { ok: false, actions: [] };
     }
 
     const acceptRes = await sendStep({ kind: "accept", rev: frame.rev }, gen);
     if (!acceptRes || !acceptRes.ok) {
-      if (acceptRes && !acceptRes.ok) handleFailure(acceptRes.error, gen);
+      const fail = acceptRes && !acceptRes.ok
+        ? acceptRes.error
+        : { stage: "ui.bridge", code: "E_ACCEPT_FAILED", reason: "missing accept response" };
+      await recoverAfterReject(frame.rev, fail, gen, prevState);
       return { ok: false, actions: [] };
     }
 
@@ -421,7 +609,7 @@ export function createIntelligentUiController(options?: {
     applyTitleFromRoot();
     isFinalSig.set(Boolean(frame.final));
     if (frame.final) {
-      phaseSig.set("ready");
+      if (!submittingSig()) phaseSig.set("ready");
       try {
         void ports.report?.({
           sid,
@@ -430,10 +618,8 @@ export function createIntelligentUiController(options?: {
           rev: lastAcceptedRev,
         });
       } catch {}
-    } else if (currentAttempt === 1) {
-      phaseSig.set("repairing");
-    } else {
-      phaseSig.set("streaming");
+    } else if (!submittingSig()) {
+      phaseSig.set(currentAttempt === 1 ? "repairing" : "streaming");
     }
 
     const actions = Array.isArray(acceptRes.result.actions)
@@ -485,52 +671,59 @@ export function createIntelligentUiController(options?: {
     }
     if (act.kind === "invokeTool") {
       const actionId = makeId("tool");
+      let toolError: UiFailure | undefined;
+      let body: StepBody;
       if (!ports.action) {
-        await sendStep(
-          {
-            kind: "result",
-            requestId: act.requestId,
-            error: {
-              stage: "ui.tool",
-              code: "E_TOOL_UNAVAILABLE",
-              reason: "no action port bound",
-            },
-          },
-          gen,
-        );
-        return;
-      }
-      try {
-        const res = await ports.action({
-          sid,
-          actionId,
-          rev: lastAcceptedRev,
-          action: act,
-        });
-        if (gen !== sessionGen) return;
-        const body: StepBody = res.error
-          ? { kind: "result", requestId: act.requestId, error: res.error }
-          : {
+        toolError = {
+          stage: "ui.tool",
+          code: "E_TOOL_UNAVAILABLE",
+          reason: "no action port bound",
+        };
+        body = { kind: "result", requestId: act.requestId, error: toolError };
+      } else {
+        try {
+          const res = await ports.action({
+            sid,
+            actionId,
+            rev: lastAcceptedRev,
+            action: act,
+          });
+          if (gen !== sessionGen) return;
+          if (res.error) {
+            toolError = res.error;
+            body = { kind: "result", requestId: act.requestId, error: res.error };
+          } else {
+            body = {
               kind: "result",
               requestId: act.requestId,
               value: (res.result as { count: number }) ?? { count: 0 },
             };
-        const stepRes = await sendStep(body, gen);
-        if (stepRes && stepRes.ok && stepRes.result.frame) {
-          await handleFrame(stepRes.result.frame as Frame, gen);
-        } else if (stepRes && !stepRes.ok) {
-          handleFailure(stepRes.error, gen);
+          }
+        } catch (err) {
+          if (gen !== sessionGen) return;
+          toolError = asFailure("ui.tool", "E_TOOL_FAILED", err);
+          body = { kind: "result", requestId: act.requestId, error: toolError };
         }
-      } catch (err) {
-        if (gen !== sessionGen) return;
-        await sendStep(
-          {
-            kind: "result",
-            requestId: act.requestId,
-            error: asFailure("ui.tool", "E_TOOL_FAILED", err),
-          },
-          gen,
-        );
+      }
+      if (toolError) {
+        errorSig.set(toolError);
+      }
+      const stepRes = await sendStep(body, gen);
+      if (!stepRes) return;
+      if (!stepRes.ok) {
+        handleFailure(stepRes.error, gen);
+        return;
+      }
+      const nextFrame = stepRes.result.frame as Frame | undefined;
+      if (nextFrame) {
+        const applied = await handleFrame(nextFrame, gen);
+        if (toolError && gen === sessionGen) {
+          // Keep the tool error visible in the host error banner after frame settlement.
+          errorSig.set(toolError);
+        }
+        for (const nextAct of applied.actions) {
+          await dispatchAction(nextAct, gen);
+        }
       }
     }
   };
@@ -550,19 +743,135 @@ export function createIntelligentUiController(options?: {
     return pumpChain;
   };
 
+  const markEndFailed = (id: string, err?: UiFailure) => {
+    const existing = drafts.get(id);
+    if (existing) {
+      existing.dragging = false;
+      existing.eventSeq = null;
+      existing.endFailed = true;
+      bumpDrafts();
+    }
+    if (draggingIdSig() === id) {
+      draggingIdSig.set(null);
+      projection.flushDeferred();
+      scheduleIdleTimer();
+    }
+    if (err) {
+      errorSig.set(err);
+    }
+  };
+
+  const unlockSubmitIfIdle = () => {
+    if (submittingSig()) {
+      submittingSig.set(false);
+      restorePhaseAfterUnlock();
+    }
+  };
+
+  const captureQueuedEvent = (
+    id: string,
+    kind: EventName,
+    value?: ScalarValue,
+  ): QueuedEvent | null => {
+    const node = projection.getCommittedNode(id);
+    if (!node) return null;
+    if (kind === "press") {
+      if (node.type !== "Button") return null;
+      return {
+        kind,
+        id,
+        sourceRev: lastAcceptedRev,
+        nodeType: node.type,
+        buttonSemantics: readButtonSemantics(node),
+      };
+    }
+    const domain = readInputDomain(node);
+    if (!domain) return null;
+    return {
+      kind,
+      id,
+      ...(value !== undefined ? { value } : {}),
+      sourceRev: lastAcceptedRev,
+      nodeType: node.type,
+      inputDomain: domain,
+    };
+  };
+
   const drainEventQueue = async (gen: number): Promise<void> => {
     while (eventQueue.length > 0 && gen === sessionGen && sid && epoch) {
       const ev = eventQueue.shift()!;
-      const binding = projection.getNodeEventBinding(ev.id, ev.kind);
-      if (!binding) {
+      const isSubmitPress = ev.kind === "press" && ev.buttonSemantics?.actionKind === "submit";
+
+      const currentNode = projection.getCommittedNode(ev.id);
+      if (!currentNode || currentNode.type !== ev.nodeType) {
+        if (ev.kind === "end") {
+          markEndFailed(ev.id, {
+            stage: "ui.event",
+            code: "E_NODE_CHANGED",
+            reason: `control "${ev.id}" disappeared or changed type before end event`,
+          });
+        }
+        if (isSubmitPress) unlockSubmitIfIdle();
         continue;
       }
+
+      if (ev.kind === "press") {
+        const curSem = readButtonSemantics(currentNode);
+        const origSem = ev.buttonSemantics;
+        if (
+          !origSem ||
+          curSem.actionKind !== origSem.actionKind ||
+          curSem.label !== origSem.label ||
+          Boolean((currentNode.props as ButtonProps).disabled)
+        ) {
+          // Never execute a queued click across frames after button semantics changed.
+          if (isSubmitPress) unlockSubmitIfIdle();
+          continue;
+        }
+      } else if (!domainsMatch(ev.inputDomain, currentNode)) {
+        if (ev.kind === "end") {
+          markEndFailed(ev.id, {
+            stage: "ui.event",
+            code: "E_DOMAIN_CHANGED",
+            reason: `control "${ev.id}" range or options changed before end event`,
+          });
+        }
+        continue;
+      }
+
+      if (isSubmitPress) {
+        const blocker = findBlockingSliderDraft();
+        if (blocker) {
+          unlockSubmitIfIdle();
+          errorSig.set({
+            stage: "ui.submit",
+            code: blocker.code,
+            reason: blocker.reason,
+          });
+          continue;
+        }
+      }
+
+      const binding = (currentNode.events as Partial<Record<EventName, string>>)[ev.kind];
+      if (!binding) {
+        if (ev.kind === "end") {
+          markEndFailed(ev.id, {
+            stage: "ui.event",
+            code: "E_BINDING_MISSING",
+            reason: `event binding "${ev.kind}" missing for "${ev.id}"`,
+          });
+        }
+        if (isSubmitPress) unlockSubmitIfIdle();
+        continue;
+      }
+
       const eventSeq = nextEventSeq++;
       const draft = drafts.get(ev.id);
       if (draft) {
         draft.eventSeq = eventSeq;
         if (ev.kind === "end") {
           draft.dragging = false;
+          draft.endFailed = false;
         }
       }
       const stepRes = await sendStep(
@@ -579,24 +888,51 @@ export function createIntelligentUiController(options?: {
       );
       if (!stepRes) return;
       if (!stepRes.ok) {
-        // Stale or rejected event: preserve real failure details without crashing view.
-        if (stepRes.error.code === "E_EDIT_CONFLICT") {
-          handleFailure(stepRes.error, gen);
+        if (ev.kind === "end") {
+          markEndFailed(ev.id, stepRes.error);
         } else {
           errorSig.set(stepRes.error);
         }
+        if (isSubmitPress) unlockSubmitIfIdle();
+        if (stepRes.error.code === "E_EDIT_CONFLICT") {
+          handleFailure(stepRes.error, gen);
+        }
         continue;
       }
+
       const frame = stepRes.result.frame as Frame | undefined;
+      let emittedSubmit = false;
       if (frame) {
         const applied = await handleFrame(frame, gen);
+        if (!applied.ok) {
+          if (ev.kind === "end") {
+            markEndFailed(ev.id);
+          }
+          if (isSubmitPress) unlockSubmitIfIdle();
+          continue;
+        }
         for (const act of applied.actions) {
+          if (act.kind === "submit") emittedSubmit = true;
           await dispatchAction(act, gen);
         }
       }
-      if (ev.kind === "end" && draggingIdSig() === ev.id) {
-        draggingIdSig.set(null);
-        scheduleIdleTimer();
+      if (isSubmitPress && !emittedSubmit && gen === sessionGen) {
+        unlockSubmitIfIdle();
+      }
+      if (ev.kind === "end") {
+        // Verify host actually acknowledged this end eventSeq; otherwise keep endFailed locked.
+        const stillDraft = drafts.get(ev.id);
+        if (stillDraft && stillDraft.eventSeq !== null && stillDraft.eventSeq > lastThroughEvent) {
+          markEndFailed(ev.id, {
+            stage: "ui.event",
+            code: "E_UNCONFIRMED_DRAFT",
+            reason: `host did not confirm end event ${stillDraft.eventSeq} for "${ev.id}"`,
+          });
+        } else if (draggingIdSig() === ev.id) {
+          draggingIdSig.set(null);
+          projection.flushDeferred();
+          scheduleIdleTimer();
+        }
       }
     }
   };
@@ -605,10 +941,10 @@ export function createIntelligentUiController(options?: {
     for (const [id, timer] of sliderTimers.entries()) {
       clearTimeout(timer);
       sliderTimers.delete(id);
-      const val = pendingSliderValues.get(id);
-      pendingSliderValues.delete(id);
-      if (val !== undefined) {
-        eventQueue.push({ kind: "change", id, value: val });
+      const pending = pendingSliderEvents.get(id);
+      pendingSliderEvents.delete(id);
+      if (pending) {
+        eventQueue.push(pending);
       }
     }
   };
@@ -634,6 +970,7 @@ export function createIntelligentUiController(options?: {
     sessionGen += 1;
     sid = reply.sid;
     epoch = reply.epoch;
+    activeSessionSig.set(true);
     currentAttempt = 0;
     nextEventSeq = 1;
     lastAcceptedRev = 0;
@@ -788,6 +1125,7 @@ export function createIntelligentUiController(options?: {
   };
 
   return {
+    hasActiveSession: () => activeSessionSig(),
     visible: () => visibleSig(),
     phase: () => phaseSig(),
     title: () => titleSig(),
@@ -825,22 +1163,31 @@ export function createIntelligentUiController(options?: {
     isDragging: (id) => draggingIdSig() === id,
     onSliderChange(id, value) {
       if (!sid) return;
+      const ev = captureQueuedEvent(id, "change", value);
+      if (!ev) return;
       draggingIdSig.set(id);
       if (idleTimer) {
         clearTimeout(idleTimer);
         idleTimer = undefined;
       }
-      drafts.set(id, { id, value, eventSeq: null, dragging: true });
+      drafts.set(id, {
+        id,
+        nodeType: "Slider",
+        value,
+        eventSeq: null,
+        dragging: true,
+        endFailed: false,
+      });
       bumpDrafts();
-      pendingSliderValues.set(id, value);
+      pendingSliderEvents.set(id, ev);
       if (sliderTimers.has(id)) return;
       const gen = sessionGen;
       const timer = setTimeout(() => {
         sliderTimers.delete(id);
-        const latest = pendingSliderValues.get(id);
-        pendingSliderValues.delete(id);
-        if (gen !== sessionGen || latest === undefined) return;
-        eventQueue.push({ kind: "change", id, value: latest });
+        const latest = pendingSliderEvents.get(id);
+        pendingSliderEvents.delete(id);
+        if (gen !== sessionGen || !latest) return;
+        eventQueue.push(latest);
         void enqueueTask(drainEventQueue);
       }, sliderCoalesceMs);
       sliderTimers.set(id, timer);
@@ -852,39 +1199,79 @@ export function createIntelligentUiController(options?: {
         clearTimeout(pendingTimer);
         sliderTimers.delete(id);
       }
-      pendingSliderValues.delete(id);
-      drafts.set(id, { id, value, eventSeq: null, dragging: false });
+      pendingSliderEvents.delete(id);
+      const ev = captureQueuedEvent(id, "end", value);
+      if (!ev) return;
+      drafts.set(id, {
+        id,
+        nodeType: "Slider",
+        value,
+        eventSeq: null,
+        dragging: false,
+        endFailed: false,
+      });
       bumpDrafts();
-      eventQueue.push({ kind: "end", id, value });
+      eventQueue.push(ev);
       void enqueueTask(drainEventQueue);
     },
     onSwitchChange(id, checked) {
       if (!sid) return;
-      drafts.set(id, { id, value: checked, eventSeq: null, dragging: false });
+      const ev = captureQueuedEvent(id, "change", checked);
+      if (!ev) return;
+      drafts.set(id, {
+        id,
+        nodeType: "Switch",
+        value: checked,
+        eventSeq: null,
+        dragging: false,
+        endFailed: false,
+      });
       bumpDrafts();
-      eventQueue.push({ kind: "change", id, value: checked });
+      eventQueue.push(ev);
       void enqueueTask(drainEventQueue);
     },
     onSegmentChange(id, value) {
       if (!sid) return;
-      drafts.set(id, { id, value, eventSeq: null, dragging: false });
+      const ev = captureQueuedEvent(id, "change", value);
+      if (!ev) return;
+      drafts.set(id, {
+        id,
+        nodeType: "Segments",
+        value,
+        eventSeq: null,
+        dragging: false,
+        endFailed: false,
+      });
       bumpDrafts();
-      eventQueue.push({ kind: "change", id, value });
+      eventQueue.push(ev);
       void enqueueTask(drainEventQueue);
     },
     onButtonPress(id) {
       if (!sid) return;
-      const props = projection.getNodeProps(id) as { actionKind?: string; disabled?: boolean } | null;
-      if (props?.disabled) return;
-      if (props?.actionKind === "submit") {
+      const ev = captureQueuedEvent(id, "press");
+      if (!ev) return;
+      const node = projection.getCommittedNode(id);
+      if (!node || Boolean((node.props as ButtonProps).disabled)) return;
+      if (ev.buttonSemantics?.actionKind === "submit") {
         if (!isFinalSig() || submittingSig()) return;
-        // Flush every pending slider change/end before reading final submit binding.
+        const failedDraft = [...drafts.values()].find((d) => d.nodeType === "Slider" && d.endFailed);
+        if (failedDraft) {
+          errorSig.set({
+            stage: "ui.submit",
+            code: "E_SLIDER_END_FAILED",
+            reason: `slider end failed for ${failedDraft.id}`,
+          });
+          return;
+        }
+        // Lock submit synchronously on first click before flushing pending slider events.
+        submittingSig.set(true);
+        phaseSig.set("submitting");
         flushPendingSliderValues();
-        eventQueue.push({ kind: "press", id });
+        eventQueue.push(ev);
         void enqueueTask(drainEventQueue);
         return;
       }
-      eventQueue.push({ kind: "press", id });
+      eventQueue.push(ev);
       void enqueueTask(drainEventQueue);
     },
     noteActivity,

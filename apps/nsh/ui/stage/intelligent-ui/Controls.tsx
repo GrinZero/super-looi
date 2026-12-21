@@ -33,6 +33,7 @@ export function ProjectedNode(props: {
   readonly id: string;
   readonly port: IntelligentUiStagePort;
   readonly largeText?: boolean;
+  readonly availableWidth?: number;
 }): JSX.Element {
   const slot = props.port.projection.getSlot(props.id);
   if (!slot) {
@@ -40,15 +41,50 @@ export function ProjectedNode(props: {
   }
   switch (slot.type) {
     case "Panel":
-      return <RenderChildren slot={slot} port={props.port} largeText={props.largeText} />;
+      return (
+        <RenderChildren
+          slot={slot}
+          port={props.port}
+          largeText={props.largeText}
+          availableWidth={props.availableWidth}
+        />
+      );
     case "Column":
-      return <ColumnNode slot={slot} port={props.port} largeText={props.largeText} />;
+      return (
+        <ColumnNode
+          slot={slot}
+          port={props.port}
+          largeText={props.largeText}
+          availableWidth={props.availableWidth}
+        />
+      );
     case "Row":
-      return <RowNode slot={slot} port={props.port} largeText={props.largeText} />;
+      return (
+        <RowNode
+          slot={slot}
+          port={props.port}
+          largeText={props.largeText}
+          availableWidth={props.availableWidth}
+        />
+      );
     case "Card":
-      return <CardNode slot={slot} port={props.port} largeText={props.largeText} />;
+      return (
+        <CardNode
+          slot={slot}
+          port={props.port}
+          largeText={props.largeText}
+          availableWidth={props.availableWidth}
+        />
+      );
     case "List":
-      return <ListNode slot={slot} port={props.port} largeText={props.largeText} />;
+      return (
+        <ListNode
+          slot={slot}
+          port={props.port}
+          largeText={props.largeText}
+          availableWidth={props.availableWidth}
+        />
+      );
     case "Text":
       return <TextNode slot={slot} />;
     case "Metric":
@@ -60,7 +96,14 @@ export function ProjectedNode(props: {
     case "Switch":
       return <SwitchNode slot={slot} port={props.port} />;
     case "Segments":
-      return <SegmentsNode slot={slot} port={props.port} largeText={props.largeText} />;
+      return (
+        <SegmentsNode
+          slot={slot}
+          port={props.port}
+          largeText={props.largeText}
+          availableWidth={props.availableWidth}
+        />
+      );
     case "Progress":
       return <ProgressNode slot={slot} />;
     case "Bars":
@@ -72,11 +115,17 @@ function RenderChildren(props: {
   readonly slot: NodeSlot;
   readonly port: IntelligentUiStagePort;
   readonly largeText?: boolean;
+  readonly availableWidth?: number;
 }) {
   return (
     <Each of={props.slot.childIds()} key={(id) => id}>
       {(childId) => (
-        <ProjectedNode id={childId()} port={props.port} largeText={props.largeText} />
+        <ProjectedNode
+          id={childId()}
+          port={props.port}
+          largeText={props.largeText}
+          availableWidth={props.availableWidth}
+        />
       )}
     </Each>
   );
@@ -86,6 +135,7 @@ function ColumnNode(props: {
   readonly slot: NodeSlot;
   readonly port: IntelligentUiStagePort;
   readonly largeText?: boolean;
+  readonly availableWidth?: number;
 }) {
   return (
     <View
@@ -93,7 +143,12 @@ function ColumnNode(props: {
       class="w-full min-w-0 flex-col"
       style={{ gap: gapValue((props.slot.props() as StackProps).gap) }}
     >
-      <RenderChildren slot={props.slot} port={props.port} largeText={props.largeText} />
+      <RenderChildren
+        slot={props.slot}
+        port={props.port}
+        largeText={props.largeText}
+        availableWidth={props.availableWidth}
+      />
     </View>
   );
 }
@@ -102,13 +157,18 @@ function RowNode(props: {
   readonly slot: NodeSlot;
   readonly port: IntelligentUiStagePort;
   readonly largeText?: boolean;
+  readonly availableWidth?: number;
 }) {
   const measuredWidth = signal(0);
   const stack = () => {
     const count = props.slot.childIds().length;
     if (count <= 1) return false;
     if (props.largeText) return true;
-    const w = measuredWidth() > 0 ? measuredWidth() : Math.min(494, windowSize().width - 64);
+    const fallbackW =
+      props.availableWidth && props.availableWidth > 0
+        ? props.availableWidth
+        : Math.min(494, windowSize().width - 64);
+    const w = measuredWidth() > 0 ? measuredWidth() : fallbackW;
     const gap = gapValue((props.slot.props() as StackProps).gap);
     const colWidth = (w - gap * (count - 1)) / count;
     return colWidth < 160;
@@ -128,7 +188,18 @@ function RowNode(props: {
       <Each of={props.slot.childIds()} key={(id) => id}>
         {(childId) => (
           <View class={stack() ? "w-full min-w-0" : "flex-1 min-w-0"}>
-            <ProjectedNode id={childId()} port={props.port} largeText={props.largeText} />
+            <ProjectedNode
+              id={childId()}
+              port={props.port}
+              largeText={props.largeText}
+              availableWidth={
+                stack()
+                  ? measuredWidth() > 0
+                    ? measuredWidth()
+                    : props.availableWidth
+                  : undefined
+              }
+            />
           </View>
         )}
       </Each>
@@ -140,8 +211,13 @@ function CardNode(props: {
   readonly slot: NodeSlot;
   readonly port: IntelligentUiStagePort;
   readonly largeText?: boolean;
+  readonly availableWidth?: number;
 }) {
   const title = () => (props.slot.props() as CardProps).title ?? "";
+  const innerWidth = () =>
+    props.availableWidth && props.availableWidth > 0
+      ? Math.max(0, props.availableWidth - 24)
+      : undefined;
   return (
     <View
       testID={`iui-card-${props.slot.id}`}
@@ -152,7 +228,12 @@ function CardNode(props: {
           {title()}
         </Text>
       </If>
-      <RenderChildren slot={props.slot} port={props.port} largeText={props.largeText} />
+      <RenderChildren
+        slot={props.slot}
+        port={props.port}
+        largeText={props.largeText}
+        availableWidth={innerWidth()}
+      />
     </View>
   );
 }
@@ -161,6 +242,7 @@ function ListNode(props: {
   readonly slot: NodeSlot;
   readonly port: IntelligentUiStagePort;
   readonly largeText?: boolean;
+  readonly availableWidth?: number;
 }) {
   const label = () => (props.slot.props() as { label?: string }).label ?? "";
   return (
@@ -170,7 +252,12 @@ function ListNode(props: {
           {label()}
         </Text>
       </If>
-      <RenderChildren slot={props.slot} port={props.port} largeText={props.largeText} />
+      <RenderChildren
+        slot={props.slot}
+        port={props.port}
+        largeText={props.largeText}
+        availableWidth={props.availableWidth}
+      />
     </View>
   );
 }
@@ -357,6 +444,7 @@ function SegmentsNode(props: {
   readonly slot: NodeSlot;
   readonly port: IntelligentUiStagePort;
   readonly largeText?: boolean;
+  readonly availableWidth?: number;
 }) {
   const measuredWidth = signal(0);
   const p = () => props.slot.props() as SegmentsProps;
@@ -364,7 +452,11 @@ function SegmentsNode(props: {
   const useVertical = () => {
     const count = p().options.length;
     if (props.largeText) return true;
-    const w = measuredWidth() > 0 ? measuredWidth() : Math.min(470, windowSize().width - 80);
+    const fallbackW =
+      props.availableWidth && props.availableWidth > 0
+        ? props.availableWidth
+        : Math.min(470, windowSize().width - 80);
+    const w = measuredWidth() > 0 ? measuredWidth() : fallbackW;
     return w / Math.max(1, count) < 88;
   };
   return (
@@ -393,19 +485,18 @@ function SegmentsNode(props: {
           >
             <Each of={p().options} key={(opt) => opt.value}>
               {(optAccessor) => {
-                const opt = optAccessor();
-                const isSelected = () => selectedVal() === opt.value;
+                const isSelected = () => selectedVal() === optAccessor().value;
                 return (
                   <Tab
-                    testID={`iui-seg-${props.slot.key}-${opt.value}`}
+                    testID={`iui-seg-${props.slot.key}-${optAccessor().value}`}
                     selected={isSelected()}
-                    accessibilityLabel={`${p().label} ${opt.label}`}
+                    accessibilityLabel={`${p().label} ${optAccessor().label}`}
                     onPress={() => {
                       props.port.noteActivity();
-                      props.port.onSegmentChange(props.slot.id, opt.value);
+                      props.port.onSegmentChange(props.slot.id, optAccessor().value);
                     }}
-                    class="flex-1 min-h-11 px-2 rounded-lg items-center justify-center transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-ring"
-                    style={{ minHeight: 44 }}
+                    class="flex-1 min-h-12 px-2 rounded-lg items-center justify-center transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-ring"
+                    style={{ minHeight: 48 }}
                   >
                     <Text
                       class={
@@ -415,7 +506,7 @@ function SegmentsNode(props: {
                       }
                       style={{ numberOfLines: 1 }}
                     >
-                      {opt.label}
+                      {optAccessor().label}
                     </Text>
                   </Tab>
                 );
@@ -431,16 +522,15 @@ function SegmentsNode(props: {
         >
           <Each of={p().options} key={(opt) => opt.value}>
             {(optAccessor) => {
-              const opt = optAccessor();
-              const isSelected = () => selectedVal() === opt.value;
+              const isSelected = () => selectedVal() === optAccessor().value;
               return (
                 <Button
-                  testID={`iui-seg-${props.slot.key}-${opt.value}`}
+                  testID={`iui-seg-${props.slot.key}-${optAccessor().value}`}
                   selected={isSelected()}
-                  accessibilityLabel={`${p().label} ${opt.label}`}
+                  accessibilityLabel={`${p().label} ${optAccessor().label}`}
                   onPress={() => {
                     props.port.noteActivity();
-                    props.port.onSegmentChange(props.slot.id, opt.value);
+                    props.port.onSegmentChange(props.slot.id, optAccessor().value);
                   }}
                   class={
                     isSelected()
@@ -457,7 +547,7 @@ function SegmentsNode(props: {
                     }
                     style={{ numberOfLines: 2, flexShrink: 1 }}
                   >
-                    {opt.label}
+                    {optAccessor().label}
                   </Text>
                   <View
                     class={

@@ -5,6 +5,7 @@ import {
   createAnimatedValue,
   createMotion,
   effect,
+  fontScale,
   keyboardFrame,
   reduceMotion,
   safeArea,
@@ -354,7 +355,16 @@ export function MorphableStage(props: MorphableStageProps) {
             pointerEvents: "auto",
           }}
         >
-          <IntelligentUiPanel port={props.intelligentUi!} />
+          <IntelligentUiPanel
+            port={props.intelligentUi!}
+            largeText={fontScale() >= 1.3}
+            availableWidth={Math.max(
+              0,
+              windowSize().width - layout().canvas.left - layout().canvas.right - 24,
+            )}
+            showInlineSummary={effectivePosture().kind === "floating_top" || !layout().leftCompanion}
+            onOpenResponse={props.onOpenResponse}
+          />
         </View>
       </If>
 

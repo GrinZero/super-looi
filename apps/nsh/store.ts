@@ -1670,6 +1670,9 @@ export function createAppStore() {
           },
           onRehydrated: (snap) => {
             if (!alive) return;
+            if (intelligentUi.hasActiveSession()) {
+              intelligentUi.close("runtime_rehydrated");
+            }
             liveBridge?.applyHydration(snap);
             void syncInstalledPluginUis(snap.installedPluginUis);
             refreshSystemPermissions(false);
@@ -1961,13 +1964,22 @@ export function createAppStore() {
     }
   };
   effect(() => {
-    if (lifecycle() !== "active" && intelligentUi.visible()) {
+    if (lifecycle() !== "active" && intelligentUi.hasActiveSession()) {
       intelligentUi.close("background");
     }
   });
   effect(() => {
-    if (activeStage()?.presentation.active && intelligentUi.visible()) {
+    if (activeStage()?.presentation.active && intelligentUi.hasActiveSession()) {
       intelligentUi.close("plugin_preempt");
+    }
+  });
+  effect(() => {
+    if (
+      lifecycle() === "active" &&
+      permissionPrompts().some((item) => !item.dismissed) &&
+      intelligentUi.hasActiveSession()
+    ) {
+      intelligentUi.close("permission_preempt");
     }
   });
   void runBootstrap();
@@ -2385,7 +2397,7 @@ export function createAppStore() {
       if (activeSpace() === "face" || space === "face") {
         clearToast();
       }
-      if (space !== "face" && intelligentUi.visible()) {
+      if (space !== "face" && intelligentUi.hasActiveSession()) {
         intelligentUi.close("space_change");
       }
       activeSpace.set(space);
@@ -2459,7 +2471,7 @@ export function createAppStore() {
     goBack(): boolean {
       const space = activeSpace();
       if (space === "face") {
-        if (intelligentUi.visible()) {
+        if (intelligentUi.hasActiveSession()) {
           intelligentUi.close("back_press");
           return true;
         }

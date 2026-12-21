@@ -53,6 +53,9 @@ function statusMeta(phase: IntelligentUiPhase): {
 export function IntelligentUiPanel(props: {
   readonly port: IntelligentUiStagePort;
   readonly largeText?: boolean;
+  readonly availableWidth?: number;
+  readonly showInlineSummary?: boolean;
+  readonly onOpenResponse?: () => void;
 }) {
   const panelMotion = createMotion(reduceMotion() ? {} : { enter: "fadeIn", duration: 180 });
   let renderErrorReported = false;
@@ -140,9 +143,30 @@ export function IntelligentUiPanel(props: {
         {/* Single vertical Scroll body */}
         <Scroll testID="iui-panel-scroll" class="flex-1 min-w-0 min-h-0" bounces={false}>
           <View class="w-full min-w-0 gap-2 pb-1">
+            <If when={Boolean(props.showInlineSummary && props.port.summaryText())}>
+              <Button
+                testID="iui-panel-inline-summary"
+                accessibilityLabel={props.port.summaryText()}
+                onPress={() => props.onOpenResponse?.()}
+                class="w-full min-h-12 rounded-xl border border-stage-pill-border bg-stage-pill-bg px-3 py-2 items-start justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-ring"
+                style={{ minHeight: 48 }}
+              >
+                <Text
+                  class="text-xs font-medium text-stage-fg"
+                  style={{ numberOfLines: 2, flexShrink: 1 }}
+                >
+                  {props.port.summaryText()}
+                </Text>
+              </Button>
+            </If>
             <Each of={bodyChildIds()} key={(id) => id}>
               {(childId) => (
-                <ProjectedNode id={childId()} port={props.port} largeText={props.largeText} />
+                <ProjectedNode
+                  id={childId()}
+                  port={props.port}
+                  largeText={props.largeText}
+                  availableWidth={props.availableWidth}
+                />
               )}
             </Each>
           </View>

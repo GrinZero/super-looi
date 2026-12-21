@@ -95,6 +95,9 @@ function App() {
   const send = () => {
     const text = draft().trim();
     if (!text || store.foregroundBusy() || !store.ready()) return;
+    if (store.intelligentUi.hasActiveSession()) {
+      store.intelligentUi.close("follow_up_send");
+    }
     draft.set("");
     compose.set(false);
     void store.send(text);
@@ -235,7 +238,7 @@ function App() {
         open={responseOpen()}
         text={responseText()}
         onClose={() => responseOpen.set(false)}
-        onFollowUp={() => compose.set(true)}
+        onFollowUp={() => openCompose(true)}
       />
 
       <ToastDiagnosticDialog
