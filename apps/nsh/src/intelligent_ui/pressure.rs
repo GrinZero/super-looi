@@ -4,6 +4,10 @@
 use super::supervisor;
 
 /// Revokes any active Intelligent UI sandbox immediately on severe OS memory or thermal pressure.
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
 pub(crate) fn on_system_pressure(reason: &'static str) {
     supervisor().revoke_all(reason);
 }

@@ -261,84 +261,86 @@ function IntelligentUiProbeApp() {
         onReportStageCrash={() => activeStage.set(null)}
       />
 
-      {/* Compact Probe Controls Bar (hidden when panel is active except readouts) */}
+      {/* Compact Probe Controls Bar (single non-wrapping row so theme toggle never wraps off-screen) */}
       <View
-        class="absolute left-2 bottom-2 flex-row flex-wrap items-center gap-1.5"
+        class="absolute left-2 bottom-1.5 flex-row flex-nowrap items-center gap-1"
         style={{ zIndex: 50, pointerEvents: "box-none" }}
       >
+        <Button
+          testID="probe-iui-theme-toggle"
+          onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")}
+          class="h-8 px-2 rounded-lg border border-stage-pill-border bg-stage-panel items-center justify-center shrink-0"
+          style={{ pointerEvents: "auto" }}
+        >
+          <Text class="text-[11px] font-medium text-stage-fg" style={{ numberOfLines: 1 }}>
+            {`外观:${colorScheme() === "dark" ? "深" : "浅"}`}
+          </Text>
+        </Button>
+
         <If when={!controller.visible()}>
-          <View class="flex-row flex-wrap items-center gap-1.5" style={{ pointerEvents: "auto" }}>
+          <View class="flex-row flex-nowrap items-center gap-1 shrink-0" style={{ pointerEvents: "auto" }}>
             <Button
               testID="probe-iui-stream-first"
               onPress={() => void openTripFirst()}
-              class="min-h-11 px-2.5 rounded-xl bg-eye-core items-center justify-center"
+              class="h-8 px-2 rounded-lg bg-eye-core items-center justify-center shrink-0"
             >
-              <Text class="text-xs font-semibold text-stage-bg">流式首段</Text>
+              <Text class="text-[11px] font-semibold text-stage-bg" style={{ numberOfLines: 1 }}>流式首段</Text>
             </Button>
             <Button
               testID="probe-iui-demo-4to6"
               onPress={() => void demoDragFourToSix()}
-              class="min-h-11 px-2.5 rounded-xl border border-stage-pill-border bg-stage-panel items-center justify-center"
+              class="h-8 px-2 rounded-lg border border-stage-pill-border bg-stage-panel items-center justify-center shrink-0"
             >
-              <Text class="text-xs font-medium text-stage-fg">演示4→6保态</Text>
+              <Text class="text-[11px] font-medium text-stage-fg" style={{ numberOfLines: 1 }}>4→6保态</Text>
             </Button>
             <Button
               testID="probe-iui-all-prims"
               onPress={() => void openAllPrimitives()}
-              class="min-h-11 px-2.5 rounded-xl border border-stage-pill-border bg-stage-panel items-center justify-center"
+              class="h-8 px-2 rounded-lg border border-stage-pill-border bg-stage-panel items-center justify-center shrink-0"
             >
-              <Text class="text-xs font-medium text-stage-fg">全13原语</Text>
+              <Text class="text-[11px] font-medium text-stage-fg" style={{ numberOfLines: 1 }}>13原语</Text>
             </Button>
             <Button
               testID="probe-iui-cutout-asym"
               onPress={() => cutout.set({ left: 48, right: 0 })}
-              class="min-h-11 px-2.5 rounded-xl border border-stage-pill-border bg-stage-panel items-center justify-center"
+              class="h-8 px-2 rounded-lg border border-stage-pill-border bg-stage-panel items-center justify-center shrink-0"
             >
-              <Text class="text-xs font-medium text-stage-fg">左48右0</Text>
+              <Text class="text-[11px] font-medium text-stage-fg" style={{ numberOfLines: 1 }}>左48</Text>
             </Button>
           </View>
         </If>
 
-        <Button
-          testID="probe-iui-theme-toggle"
-          onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")}
-          class="min-h-11 px-2.5 rounded-xl border border-stage-pill-border bg-stage-panel items-center justify-center"
-          style={{ pointerEvents: "auto" }}
-        >
-          <Text class="text-xs font-medium text-stage-fg">{`主题:${colorScheme()}`}</Text>
-        </Button>
-
         <If when={controller.visible()}>
-          <View class="flex-row items-center gap-1" style={{ pointerEvents: "auto" }}>
+          <View class="flex-row flex-nowrap items-center gap-1 shrink-0" style={{ pointerEvents: "auto" }}>
             <Button
               testID="probe-iui-stream-tail"
               onPress={() => void pushTripTail()}
-              class="min-h-11 px-2 rounded-lg border border-stage-pill-border bg-stage-tile items-center justify-center"
+              class="h-8 px-2 rounded-lg border border-stage-pill-border bg-stage-tile items-center justify-center shrink-0"
             >
-              <Text class="text-xs text-stage-fg">补尾EOF</Text>
+              <Text class="text-[11px] text-stage-fg" style={{ numberOfLines: 1 }}>补尾</Text>
             </Button>
             <Button
               testID="probe-iui-repair"
               onPress={() => void pushTripRepair()}
-              class="min-h-11 px-2 rounded-lg border border-stage-pill-border bg-stage-tile items-center justify-center"
+              class="h-8 px-2 rounded-lg border border-stage-pill-border bg-stage-tile items-center justify-center shrink-0"
             >
-              <Text class="text-xs text-stage-fg">修复帧</Text>
+              <Text class="text-[11px] text-stage-fg" style={{ numberOfLines: 1 }}>修复</Text>
             </Button>
             <Button
               testID="probe-iui-plugin-preempt"
               onPress={preemptWithPlugin}
-              class="min-h-11 px-2 rounded-lg border border-stage-pill-border bg-stage-tile items-center justify-center"
+              class="h-8 px-2 rounded-lg border border-stage-pill-border bg-stage-tile items-center justify-center shrink-0"
             >
-              <Text class="text-xs text-stage-fg">插件抢占</Text>
+              <Text class="text-[11px] text-stage-fg" style={{ numberOfLines: 1 }}>抢占</Text>
             </Button>
             <Button
               testID="probe-iui-back"
               onPress={() => {
                 goBack();
               }}
-              class="min-h-11 px-2 rounded-lg border border-stage-pill-border bg-stage-tile items-center justify-center"
+              class="h-8 px-2 rounded-lg border border-stage-pill-border bg-stage-tile items-center justify-center shrink-0"
             >
-              <Text class="text-xs text-stage-fg">返回键</Text>
+              <Text class="text-[11px] text-stage-fg" style={{ numberOfLines: 1 }}>返回</Text>
             </Button>
           </View>
         </If>
@@ -346,9 +348,9 @@ function IntelligentUiProbeApp() {
         <If when={Boolean(lastActionJson())}>
           <View
             testID="probe-iui-last-action"
-            class="px-2.5 py-1 rounded-lg border border-stage-sage-border bg-stage-sage-bg"
+            class="h-8 px-2 rounded-lg border border-stage-sage-border bg-stage-sage-bg justify-center shrink-0"
           >
-            <Text class="text-xs text-stage-fg">{lastActionJson()}</Text>
+            <Text class="text-[11px] text-stage-fg" style={{ numberOfLines: 1 }}>{lastActionJson()}</Text>
           </View>
         </If>
       </View>

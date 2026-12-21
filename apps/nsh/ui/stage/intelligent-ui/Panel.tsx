@@ -94,7 +94,7 @@ export function IntelligentUiPanel(props: {
     >
       <View
         testID="iui-panel"
-        class="flex-1 min-w-0 min-h-0 rounded-2xl border border-stage-pill-border bg-stage-panel p-3 gap-2 overflow-hidden"
+        class="flex-1 min-w-0 min-h-0 rounded-2xl border border-stage-pill-border bg-stage-panel px-3 py-2.5 gap-1.5 overflow-hidden"
         style={{ opacity: panelMotion.opacity, pointerEvents: "auto" }}
       >
         {/* Fixed title bar (28pt) + status badge */}
@@ -176,7 +176,7 @@ export function IntelligentUiPanel(props: {
         <If when={Boolean(submitButton())}>
           <View
             testID="iui-panel-footer"
-            class="w-full min-w-0 flex-row items-center justify-between gap-2 pt-2 border-t border-stage-pill-border"
+            class="w-full min-w-0 flex-row items-center justify-between gap-2 pt-1.5 border-t border-stage-pill-border"
             style={{ minHeight: 48 }}
           >
             <Text

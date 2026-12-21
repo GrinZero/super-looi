@@ -281,6 +281,10 @@ impl Supervisor {
         self.wake.notify_all();
     }
 
+    #[cfg_attr(
+        not(any(target_os = "ios", target_os = "android", test)),
+        allow(dead_code)
+    )]
     pub(crate) fn revoke_all(self: &Arc<Self>, reason: &str) {
         let revoked = {
             let mut state = self.inner.lock().unwrap();
