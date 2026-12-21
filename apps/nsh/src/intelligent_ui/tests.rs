@@ -8974,3 +8974,395 @@ fn review_round13_all_findings() {
     assert_eq!(live, 0);
     assert!(peak <= 1);
 }
+
+#[test]
+fn review_round14_all_findings() {
+    let find_non_col = |frame: &Value, key: &str| -> Value {
+        fn walk(n: &Value, key: &str) -> Option<Value> {
+            if n.get("type").and_then(Value::as_str) != Some("Column")
+                && n.get("key").and_then(Value::as_str) == Some(key)
+            {
+                return Some(n.clone());
+            }
+            for ch in n.get("children").and_then(Value::as_array)? {
+                if let Some(found) = walk(ch, key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        walk(&frame["root"], key).unwrap_or_else(|| panic!("missing node {key} in {frame}"))
+    };
+
+    let run_repair_case = |label: &str,
+                           src0: &str,
+                           src1: &str,
+                           target_key: &str,
+                           edit_val: ScalarValue,
+                           show_key: &str,
+                           expect_reject: bool,
+                           expected_submit: Option<Value>| {
+        let mut sb = IntelligentUiSandbox::new(
+            "s".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let r1 = sb
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: src0.into(),
+                eof: true,
+            })
+            .unwrap();
+        let target_id = find_non_col(&r1["frame"], target_key)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let show_id = find_non_col(&r1["frame"], show_key)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let submit_id = find_non_col(&r1["frame"], "submit")["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb.handle_step(StepBody::Event {
+            rev: 1,
+            event_seq: 1,
+            id: target_id.clone(),
+            binding: format!("tok_{target_id}_change"),
+            name: EventName::Change,
+            value: Some(edit_val),
+        })
+        .unwrap();
+        sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        let repair_res = sb.handle_step(StepBody::Source {
+            attempt: 1,
+            offset: 0,
+            chunk: src1.into(),
+            eof: true,
+        });
+        if expect_reject {
+            let err = repair_res.expect_err(&format!("{label} must reject repair"));
+            assert_eq!(err.stage, "ui.reconciler", "{label}");
+            assert_eq!(
+                err.code,
+                FailureCode::Text("E_EDIT_CONFLICT".into()),
+                "{label}"
+            );
+            let snap = sb.handle_step(StepBody::Snapshot {}).unwrap();
+            assert_eq!(snap["frame"]["rev"], 2, "{label} must keep rev=2");
+        } else {
+            repair_res.unwrap_or_else(|e| panic!("{label} must allow repair: {e:?}"));
+            sb.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+            let snap3 = sb.handle_step(StepBody::Snapshot {}).unwrap();
+            let show_id = find_non_col(&snap3["frame"], show_key)["id"]
+                .as_str()
+                .unwrap_or(&show_id)
+                .to_owned();
+            let submit_id = find_non_col(&snap3["frame"], "submit")["id"]
+                .as_str()
+                .unwrap_or(&submit_id)
+                .to_owned();
+            sb.handle_step(StepBody::Event {
+                rev: 3,
+                event_seq: 2,
+                id: show_id.clone(),
+                binding: format!("tok_{show_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+            sb.handle_step(StepBody::Event {
+                rev: 4,
+                event_seq: 3,
+                id: submit_id.clone(),
+                binding: format!("tok_{submit_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+            let out = sb.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+            if let Some(exp) = expected_submit {
+                assert_eq!(out["actions"][0]["values"], exp, "{label}");
+            }
+        }
+        drop(sb);
+    };
+
+    let run_empty_eof_case = |label: &str,
+                              src: &str,
+                              target_key: &str,
+                              edit_val: ScalarValue,
+                              show_key: &str,
+                              expect_reject: bool,
+                              expected_submit: Option<Value>| {
+        let mut sb = IntelligentUiSandbox::new(
+            "s".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let r1 = sb
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: src.into(),
+                eof: false,
+            })
+            .unwrap();
+        let target_id = find_non_col(&r1["frame"], target_key)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb.handle_step(StepBody::Event {
+            rev: 1,
+            event_seq: 1,
+            id: target_id.clone(),
+            binding: format!("tok_{target_id}_change"),
+            name: EventName::Change,
+            value: Some(edit_val),
+        })
+        .unwrap();
+        sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        let r3 = sb.handle_step(StepBody::Source {
+            attempt: 0,
+            offset: src.len() as u32,
+            chunk: String::new(),
+            eof: true,
+        });
+        if expect_reject {
+            let err = r3.expect_err(&format!("{label} must reject EOF"));
+            assert_eq!(err.stage, "ui.reconciler", "{label}");
+            assert_eq!(
+                err.code,
+                FailureCode::Text("E_EDIT_CONFLICT".into()),
+                "{label}"
+            );
+            let snap = sb.handle_step(StepBody::Snapshot {}).unwrap();
+            assert_eq!(snap["frame"]["rev"], 2, "{label} must keep rev=2");
+        } else {
+            let ok = r3.unwrap_or_else(|e| panic!("{label} EOF must succeed: {e:?}"));
+            assert_eq!(ok["frame"]["final"], true, "{label}");
+            sb.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+            let snap3 = sb.handle_step(StepBody::Snapshot {}).unwrap();
+            let show_id = find_non_col(&snap3["frame"], show_key)["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let submit_id = find_non_col(&snap3["frame"], "submit")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb.handle_step(StepBody::Event {
+                rev: 3,
+                event_seq: 2,
+                id: show_id.clone(),
+                binding: format!("tok_{show_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+            sb.handle_step(StepBody::Event {
+                rev: 4,
+                event_seq: 3,
+                id: submit_id.clone(),
+                binding: format!("tok_{submit_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+            let out = sb.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+            if let Some(exp) = expected_submit {
+                assert_eq!(out["actions"][0]["values"], exp, "{label}");
+            }
+        }
+        drop(sb);
+    };
+
+    // P0-1 (`external-out.json`): Visibility guards passed via row fields or parent props.
+    let row_short0 = r#"function App(){const [x,setX]=useState(true);const [z,setZ]=useState(false);const data=[{id:"a",open:z,show:true,max:10}];return <Panel title="P">{data.map(t=><Column key={t.id}>{x||(t.open&&t.show)?<Switch key={t.id} label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/></Column>)}<Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+    let row_short1 = row_short0.replace("show:true", "show:false");
+    run_repair_case(
+        "rowshorttrue",
+        row_short0,
+        &row_short1,
+        "a",
+        ScalarValue::Bool(false),
+        "show",
+        true,
+        None,
+    );
+    run_repair_case(
+        "rowshortfalse",
+        row_short0,
+        row_short0,
+        "a",
+        ScalarValue::Bool(false),
+        "show",
+        false,
+        Some(json!({ "a": false })),
+    );
+
+    let props_short0 = r#"function Field(props){const [x,setX]=useState(true);return <Column key={props.name}>{x||(props.open&&props.visible)?<Switch key={props.name} label="S" checked={x} onChange={setX}/>:null}</Column>;}function App(){const [z,setZ]=useState(false);const data=[{id:"a",show:true,max:10}];return <Panel title="P">{data.map(t=><Field key={t.id} name={t.id} open={z} visible={t.show} limit={t.max}/>)}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+    let props_short1 = props_short0.replace("show:true", "show:false");
+    run_repair_case(
+        "propsshorttrue",
+        props_short0,
+        &props_short1,
+        "a",
+        ScalarValue::Bool(false),
+        "show",
+        true,
+        None,
+    );
+    run_repair_case(
+        "propsshortfalse",
+        props_short0,
+        props_short0,
+        "a",
+        ScalarValue::Bool(false),
+        "show",
+        false,
+        Some(json!({ "a": false })),
+    );
+
+    let direct_short0 = r#"function App(){const [x,setX]=useState(true);const [z,setZ]=useState(false);const data=[{id:"a",show:true,max:10}];return <Panel title="P">{data.map(t=><Column key={t.id}>{x||(z&&t.show)?<Switch key={t.id} label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/></Column>)}<Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+    let direct_short1 = direct_short0.replace("show:true", "show:false");
+    run_repair_case(
+        "directshorttrue",
+        direct_short0,
+        &direct_short1,
+        "a",
+        ScalarValue::Bool(false),
+        "show",
+        true,
+        None,
+    );
+
+    // P0-1 (`same14-out.json`): Identical-source empty EOF with `useEffect` mutating `v`.
+    let eof_row_true = r#"function App(){const [x,setX]=useState(true);const [z,setZ]=useState(false);const [v,setV]=useState(true);useEffect(()=>{setV(false);},[]);const data=[{id:"a",open:z,show:v,max:10}];return <Panel title="P">{data.map(t=><Column key={t.id}>{x||(t.open&&t.show)?<Switch key={t.id} label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/></Column>)}<Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+    let eof_row_false = eof_row_true.replace("setV(false)", "setV(true)");
+    run_empty_eof_case(
+        "rowtrue",
+        eof_row_true,
+        "a",
+        ScalarValue::Bool(false),
+        "show",
+        true,
+        None,
+    );
+    run_empty_eof_case(
+        "rowfalse",
+        &eof_row_false,
+        "a",
+        ScalarValue::Bool(false),
+        "show",
+        false,
+        Some(json!({ "a": false })),
+    );
+
+    let eof_props_true = r#"function Field(props){const [x,setX]=useState(true);return <Column key={props.name}>{x||(props.open&&props.visible)?<Switch key={props.name} label="S" checked={x} onChange={setX}/>:null}</Column>;}function App(){const [z,setZ]=useState(false);const [v,setV]=useState(true);useEffect(()=>{setV(false);},[]);const data=[{id:"a",show:v,max:10}];return <Panel title="P">{data.map(t=><Field key={t.id} name={t.id} open={z} visible={t.show} limit={t.max}/>)}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+    let eof_props_false = eof_props_true.replace("setV(false)", "setV(true)");
+    run_empty_eof_case(
+        "propstrue",
+        eof_props_true,
+        "a",
+        ScalarValue::Bool(false),
+        "show",
+        true,
+        None,
+    );
+    run_empty_eof_case(
+        "propsfalse",
+        &eof_props_false,
+        "a",
+        ScalarValue::Bool(false),
+        "show",
+        false,
+        Some(json!({ "a": false })),
+    );
+
+    let eof_direct_true = r#"function App(){const [x,setX]=useState(true);const [z,setZ]=useState(false);const [v,setV]=useState(true);useEffect(()=>{setV(false);},[]);const data=[{id:"a",show:v,max:10}];return <Panel title="P">{data.map(t=><Column key={t.id}>{x||(z&&t.show)?<Switch key={t.id} label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/></Column>)}<Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+    run_empty_eof_case(
+        "directtrue",
+        eof_direct_true,
+        "a",
+        ScalarValue::Bool(false),
+        "show",
+        true,
+        None,
+    );
+
+    // P0-2 (`external-out.json`): Conditional Slider `max` passed via props or row fields.
+    let props_bound0 = r#"function Field(props){const [x,setX]=useState(1);return <Column key={props.name}>{x>0||props.open?<Slider key={props.name} label="S" value={x} min={0} max={props.open?props.limit:10} step={1} onChange={setX}/>:null}</Column>;}function App(){const [z,setZ]=useState(false);const data=[{id:"a",show:true,max:10}];return <Panel title="P">{data.map(t=><Field key={t.id} name={t.id} open={z} visible={t.show} limit={t.max}/>)}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+    let props_bound1 = props_bound0.replace("max:10", "max:20");
+    run_repair_case(
+        "propsboundtrue",
+        props_bound0,
+        &props_bound1,
+        "a",
+        ScalarValue::Number(0.0),
+        "show",
+        true,
+        None,
+    );
+    run_repair_case(
+        "propsboundfalse",
+        props_bound0,
+        props_bound0,
+        "a",
+        ScalarValue::Number(0.0),
+        "show",
+        false,
+        Some(json!({ "a": 0 })),
+    );
+
+    let row_bound0 = r#"function App(){const [x,setX]=useState(1);const [z,setZ]=useState(false);const data=[{id:"a",open:z,show:true,max:10}];return <Panel title="P">{data.map(t=><Column key={t.id}>{x>0||t.open?<Slider key={t.id} label="S" value={x} min={0} max={t.open?t.max:10} step={1} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/></Column>)}<Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+    let row_bound1 = row_bound0.replace("max:10", "max:20");
+    run_repair_case(
+        "rowboundtrue",
+        row_bound0,
+        &row_bound1,
+        "a",
+        ScalarValue::Number(0.0),
+        "show",
+        true,
+        None,
+    );
+    run_repair_case(
+        "rowboundfalse",
+        row_bound0,
+        row_bound0,
+        "a",
+        ScalarValue::Number(0.0),
+        "show",
+        false,
+        Some(json!({ "a": 0 })),
+    );
+
+    let direct_bound0 = r#"function App(){const [x,setX]=useState(1);const [z,setZ]=useState(false);const data=[{id:"a",show:true,max:10}];return <Panel title="P">{data.map(t=><Column key={t.id}>{x>0||z?<Slider key={t.id} label="S" value={x} min={0} max={z?t.max:10} step={1} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/></Column>)}<Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+    let direct_bound1 = direct_bound0.replace("max:10", "max:20");
+    run_repair_case(
+        "directboundtrue",
+        direct_bound0,
+        &direct_bound1,
+        "a",
+        ScalarValue::Number(0.0),
+        "show",
+        true,
+        None,
+    );
+
+    let (live, peak) = vm_metrics();
+    assert_eq!(live, 0);
+    assert!(peak <= 1);
+}

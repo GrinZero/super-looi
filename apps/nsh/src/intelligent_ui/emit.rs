@@ -370,66 +370,34 @@ fn expr_depends_on_mutable_memo<'a>(
             #[cfg(test)]
             dep_nodes_visited,
         ),
-        ExprKind::Binary { left, right, .. } => {
-            let l = expr_depends_on_mutable_memo(
-                left,
-                cache,
-                memo,
-                depth + 1,
-                work,
-                incomplete,
-                #[cfg(test)]
-                dep_nodes_visited,
-            );
-            let r = expr_depends_on_mutable_memo(
-                right,
-                cache,
-                memo,
-                depth + 1,
-                work,
-                incomplete,
-                #[cfg(test)]
-                dep_nodes_visited,
-            );
-            l || r
+        ExprKind::Binary { op, left, right } => {
+            if matches!(op, BinOp::And | BinOp::Or) {
+                true
+            } else {
+                let l = expr_depends_on_mutable_memo(
+                    left,
+                    cache,
+                    memo,
+                    depth + 1,
+                    work,
+                    incomplete,
+                    #[cfg(test)]
+                    dep_nodes_visited,
+                );
+                let r = expr_depends_on_mutable_memo(
+                    right,
+                    cache,
+                    memo,
+                    depth + 1,
+                    work,
+                    incomplete,
+                    #[cfg(test)]
+                    dep_nodes_visited,
+                );
+                l || r
+            }
         }
-        ExprKind::Cond {
-            test,
-            consequent,
-            alternate,
-        } => {
-            let t = expr_depends_on_mutable_memo(
-                test,
-                cache,
-                memo,
-                depth + 1,
-                work,
-                incomplete,
-                #[cfg(test)]
-                dep_nodes_visited,
-            );
-            let c = expr_depends_on_mutable_memo(
-                consequent,
-                cache,
-                memo,
-                depth + 1,
-                work,
-                incomplete,
-                #[cfg(test)]
-                dep_nodes_visited,
-            );
-            let a = expr_depends_on_mutable_memo(
-                alternate,
-                cache,
-                memo,
-                depth + 1,
-                work,
-                incomplete,
-                #[cfg(test)]
-                dep_nodes_visited,
-            );
-            t || c || a
-        }
+        ExprKind::Cond { .. } => true,
         ExprKind::MathCall { args, .. } => args.iter().any(|a| {
             expr_depends_on_mutable_memo(
                 a,
@@ -453,11 +421,13 @@ fn expr_depends_on_mutable_memo<'a>(
 
 /// Generic recursive extractor:
 /// - Skips pure literals / identifier-free constant expressions (never consume probe quota).
-/// - If an expression does NOT depend on any local mutable slot (`useState`/`useRef`, including
-///   transitively via `const`/`useMemo`), emits it as a maximal external probe (deduplicated).
-/// - If it DOES depend on any local mutable slot, recurses into ALL child expressions (Binary
-///   including `===`/`!==`/`&&`/`||`/arithmetic, Unary, Ternary test/then/else, MathCall args,
-///   Member, Index, Array, Object), and merges memoized DAG results for local `const`/`useMemo`.
+/// - Unconditionally splits ALL short-circuit / conditional branch expressions (`&&`, `||`,
+///   `?:`, and local `const`/`useMemo` aliases referencing them) even when they do NOT depend
+///   on a local mutable slot, so row-field / prop-passed switches can never mask inactive arms.
+/// - If an expression neither depends on any local mutable slot (`useState`/`useRef`) nor
+///   contains `&&`/`||`/`?:`, emits it as a maximal external probe (preserving `===`, `!==`,
+///   and `undefined` vs `null` semantics).
+/// - Otherwise recurses into ALL child expressions and merges memoized DAG results.
 #[allow(clippy::too_many_arguments)]
 fn extract_expr_probes<'a>(
     expr: &'a Expr,
