@@ -13,6 +13,7 @@ mod compat;
 mod credentials;
 mod device_camera;
 mod device_motion;
+mod intelligent_ui;
 mod lan_room;
 #[cfg(any(
     test,
@@ -73,6 +74,7 @@ fn native(registry: &mut Registry) {
         .class::<ScheduleHost>()
         .class::<CalendarHost>()
         .class::<AppUpdateHost>()
+        .class::<intelligent_ui::IntelligentUiHost>()
         .class::<runtime_host::LooiRuntimeHost>();
 }
 
