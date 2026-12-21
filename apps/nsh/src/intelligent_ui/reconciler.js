@@ -12,10 +12,16 @@
   const _String = String;
   const _Boolean = Boolean;
   const _Error = Error;
+  const _TypeError = TypeError;
+  const _RangeError = RangeError;
+  const _SyntaxError = SyntaxError;
+  const _ReferenceError = ReferenceError;
   const _ObjectIs = _Object.is;
   const _ObjectCreate = _Object.create;
   const _ObjectKeys = _Object.keys;
   const _ObjectFreeze = _Object.freeze;
+  const _ObjectIsFrozen = _Object.isFrozen;
+  const _ObjectGetProto = _Object.getPrototypeOf;
   const _ObjectDefineProperty = _Object.defineProperty;
   const _HasOwn = _Object.prototype.hasOwnProperty;
   const _ArrIsArray = _Array.isArray;
@@ -29,10 +35,26 @@
   const _MathCeil = _Math.ceil;
   const _NumIsFinite = _Number.isFinite;
   const _NumIsSafeInteger = _Number.isSafeInteger;
-  const _FnProto = (function () {}).constructor.prototype;
   const _Global = globalThis;
 
+  // Capture ALL reachable function prototypes via prototype chain BEFORE deleting constructors.
+  const _FnProto = _ObjectGetProto(function () {});
+  const _GenFn = function* () {};
+  const _GenFnProto = _ObjectGetProto(_GenFn);
+  const _GenFnCtor = _GenFn.constructor;
+  const _GenFnCtorProto = _GenFnCtor ? _GenFnCtor.prototype : null;
+  const _GenInstProto = _ObjectGetProto(_GenFn());
+  const _GenSharedProto = _GenInstProto ? _ObjectGetProto(_GenInstProto) : null;
+  const _AsyncFnProto = _Global.AsyncFunction ? _Global.AsyncFunction.prototype : null;
+  const _AsyncGenFnProto = _Global.AsyncGeneratorFunction
+    ? _Global.AsyncGeneratorFunction.prototype
+    : null;
+  // Also catch async prototypes via syntax only if present on globalThis.
+  const _AsyncFnOwnProto = _AsyncFnProto || null;
+  const _AsyncGenFnOwnProto = _AsyncGenFnProto || null;
+
   function lockOut(target, prop) {
+    if (!target) return;
     try {
       delete target[prop];
     } catch (_e) {}
@@ -51,7 +73,6 @@
   // Strip dynamic code constructors and ambient globals.
   lockOut(_Global, "eval");
   lockOut(_Global, "Function");
-  lockOut(_FnProto, "constructor");
   lockOut(_Global, "AsyncFunction");
   lockOut(_Global, "GeneratorFunction");
   lockOut(_Global, "AsyncGeneratorFunction");
@@ -61,21 +82,30 @@
   lockOut(_Global, "console");
   lockOut(_Global, "require");
 
-  // Also strip constructor property on async/generator prototypes if somehow present.
-  try {
-    const _fnCtor = function () {};
-    _ObjectDefineProperty(_Object.getPrototypeOf(_fnCtor), "constructor", {
-      value: undefined,
-      writable: false,
-      configurable: false,
-    });
-  } catch (_e) {}
+  // Strip `.constructor` on Function, GeneratorFunction, Async variants, and Generator prototype.
+  lockOut(_FnProto, "constructor");
+  if (_GenFnProto) lockOut(_GenFnProto, "constructor");
+  if (_GenFnCtorProto) lockOut(_GenFnCtorProto, "constructor");
+  if (_GenSharedProto) lockOut(_GenSharedProto, "constructor");
+  if (_GenInstProto) lockOut(_GenInstProto, "constructor");
+  if (_AsyncFnOwnProto) lockOut(_AsyncFnOwnProto, "constructor");
+  if (_AsyncGenFnOwnProto) lockOut(_AsyncGenFnOwnProto, "constructor");
 
-  // Freeze reachable built-in prototypes so user code cannot mutate them.
+  // Freeze all reachable built-in prototypes and namespaces.
   const toFreeze = [
     _Object.prototype,
     _Array.prototype,
-    _Object.getPrototypeOf(function () {}),
+    _FnProto,
+    _GenFnProto,
+    _GenFnCtorProto,
+    _GenSharedProto,
+    _AsyncFnOwnProto,
+    _AsyncGenFnOwnProto,
+    _Error.prototype,
+    _TypeError.prototype,
+    _RangeError.prototype,
+    _SyntaxError.prototype,
+    _ReferenceError.prototype,
     _Map.prototype,
     _Set.prototype,
     _String.prototype,
@@ -85,12 +115,14 @@
     _JSON,
   ];
   for (let i = 0; i < toFreeze.length; i += 1) {
+    const target = toFreeze[i];
+    if (!target) continue;
     try {
-      _ObjectFreeze(toFreeze[i]);
+      _ObjectFreeze(target);
     } catch (_e) {}
   }
 
-  // Boot-time lockdown assertions.
+  // Boot-time lockdown assertions (reject VM startup if any assertion fails).
   if (typeof _Global.eval !== "undefined") {
     throw new _Error("SANDBOX_ASSERT: global eval survived lockdown");
   }
@@ -102,6 +134,29 @@
   }
   if (typeof (() => {}).constructor !== "undefined") {
     throw new _Error("SANDBOX_ASSERT: Arrow constructor survived lockdown");
+  }
+  if (typeof (function* () {}).constructor !== "undefined") {
+    throw new _Error("SANDBOX_ASSERT: GeneratorFunction constructor survived lockdown");
+  }
+  if (_GenFnProto && typeof _GenFnProto.constructor !== "undefined") {
+    throw new _Error("SANDBOX_ASSERT: GeneratorFunction.prototype.constructor survived");
+  }
+  if (_GenFnCtorProto && typeof _GenFnCtorProto.constructor !== "undefined") {
+    throw new _Error("SANDBOX_ASSERT: GeneratorFunction ctor.prototype.constructor survived");
+  }
+  if (_GenSharedProto && typeof _GenSharedProto.constructor !== "undefined") {
+    throw new _Error("SANDBOX_ASSERT: Generator.prototype.constructor survived");
+  }
+  if (
+    !_ObjectIsFrozen(_Object.prototype) ||
+    !_ObjectIsFrozen(_Array.prototype) ||
+    !_ObjectIsFrozen(_FnProto) ||
+    !_ObjectIsFrozen(_Error.prototype) ||
+    !_ObjectIsFrozen(_ObjectGetProto(function* () {})) ||
+    (_GenFnCtorProto && !_ObjectIsFrozen(_GenFnCtorProto)) ||
+    (_GenSharedProto && !_ObjectIsFrozen(_GenSharedProto))
+  ) {
+    throw new _Error("SANDBOX_ASSERT: reachable built-in prototype not frozen");
   }
   if (
     typeof _Global.Promise !== "undefined" ||
@@ -115,15 +170,24 @@
   }
 
   const FORBIDDEN_KEYS = new _Set(["__proto__", "prototype", "constructor"]);
+  const PRIMITIVE_CONTAINERS = new _Set(["Panel", "Column", "Row", "Card", "List"]);
   const MAX_MAP_ITEMS = 16;
   const MAX_STR_LEN = 512;
   const MAX_EFFECT_ROUNDS = 4;
   const MAX_TOOL_CALLS = 4;
   const MAX_NODES = 128;
   const MAX_DEPTH = 10;
+  const MAX_INSTANCES = 12;
+  const MAX_HOOKS = 64;
+  const MAX_DATA_BYTES = 16 * 1024;
+  const MAX_TREE_BYTES = 48 * 1024;
+  const MAX_CHECKPOINT_BYTES = 16 * 1024;
 
   const config = _JSONParse(configJson);
   const allowSet = new _Set(config.allow || []);
+
+  // Private node brand set: only objects constructed inside `K.h` are valid JSX elements.
+  const _nodeBrand = new _Set();
 
   function fail(stage, code, reason, siteId) {
     const err = { stage: stage, code: code, reason: reason };
@@ -135,32 +199,123 @@
 
   function isPlainForbiddenKey(k) {
     return (
+      typeof k !== "string" ||
       FORBIDDEN_KEYS.has(k) ||
-      (typeof k === "string" && (k.indexOf("__looi_") === 0 || k.indexOf("__nsh_") === 0))
+      k.indexOf("__iui_") === 0 ||
+      k.indexOf("__looi_") === 0 ||
+      k.indexOf("__nsh_") === 0
     );
   }
 
-  function cloneData(val, depth) {
+  function isValidKey(k) {
+    if (typeof k !== "string" || k.length < 1 || k.length > 32) {
+      return false;
+    }
+    for (let i = 0; i < k.length; i += 1) {
+      const c = k.charCodeAt(i);
+      const ok =
+        (c >= 48 && c <= 57) || // 0-9
+        (c >= 65 && c <= 90) || // A-Z
+        (c >= 97 && c <= 122) || // a-z
+        c === 95 || // _
+        c === 45; // -
+      if (!ok) {
+        return false;
+      }
+    }
+    return !isPlainForbiddenKey(k);
+  }
+
+  function estimateUtf8Bytes(s) {
+    let bytes = 0;
+    for (let i = 0; i < s.length; i += 1) {
+      const c = s.charCodeAt(i);
+      if (c <= 0x7f) bytes += 1;
+      else if (c <= 0x7ff) bytes += 2;
+      else if (c >= 0xd800 && c <= 0xdbff) {
+        bytes += 4;
+        i += 1;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
+
+  function approxJsonBytes(val, limit, state, depth) {
+    if (depth > 16) fail("ui.reconciler", "E_LIMIT_EXCEEDED", "serialization depth exceeded");
+    if (val === null || val === undefined) {
+      state.bytes += 4;
+    } else if (typeof val === "boolean") {
+      state.bytes += val ? 4 : 5;
+    } else if (typeof val === "number") {
+      state.bytes += 24;
+    } else if (typeof val === "string") {
+      state.bytes += estimateUtf8Bytes(val) + 2;
+    } else if (_ArrIsArray(val)) {
+      state.bytes += 2;
+      for (let i = 0; i < val.length; i += 1) {
+        if (i > 0) state.bytes += 1;
+        approxJsonBytes(val[i], limit, state, depth + 1);
+        if (state.bytes > limit) {
+          fail("ui.reconciler", "E_LIMIT_EXCEEDED", "serialized payload exceeds budget");
+        }
+      }
+    } else if (typeof val === "object") {
+      state.bytes += 2;
+      const keys = _ObjectKeys(val);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        state.bytes += estimateUtf8Bytes(k) + 4;
+        approxJsonBytes(val[k], limit, state, depth + 1);
+        if (state.bytes > limit) {
+          fail("ui.reconciler", "E_LIMIT_EXCEEDED", "serialized payload exceeds budget");
+        }
+      }
+    }
+    if (state.bytes > limit) {
+      fail("ui.reconciler", "E_LIMIT_EXCEEDED", "serialized payload exceeds budget");
+    }
+  }
+
+  function cloneDataBounded(val, depth, budget) {
     if (depth > 16) fail("ui.reconciler", "E_LIMIT_EXCEEDED", "data depth exceeded");
-    if (val === null || typeof val === "boolean" || typeof val === "string") return val;
+    if (val === null || typeof val === "boolean") {
+      budget.bytes += 4;
+      if (budget.bytes > MAX_DATA_BYTES) {
+        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "data clone budget exceeded");
+      }
+      return val;
+    }
+    if (typeof val === "string") {
+      budget.bytes += estimateUtf8Bytes(val) + 2;
+      if (budget.bytes > MAX_DATA_BYTES) {
+        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "data clone budget exceeded");
+      }
+      return val;
+    }
     if (typeof val === "number") {
       if (!_NumIsFinite(val)) fail("ui.reconciler", "E_NON_FINITE", "non-finite number");
+      budget.bytes += 16;
+      if (budget.bytes > MAX_DATA_BYTES) {
+        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "data clone budget exceeded");
+      }
       return val === 0 ? 0 : val;
     }
     if (_ArrIsArray(val)) {
+      if (val.length > 128) fail("ui.reconciler", "E_LIMIT_EXCEEDED", "array length exceeded");
       const out = [];
       for (let i = 0; i < val.length; i += 1) {
-        out.push(cloneData(val[i], depth + 1));
+        out.push(cloneDataBounded(val[i], depth + 1, budget));
       }
       return out;
     }
     if (typeof val === "object") {
       const out = _ObjectCreate(null);
       const keys = _ObjectKeys(val);
+      if (keys.length > 64) fail("ui.reconciler", "E_LIMIT_EXCEEDED", "object key count exceeded");
       for (let i = 0; i < keys.length; i += 1) {
         const k = keys[i];
         if (isPlainForbiddenKey(k)) fail("ui.reconciler", "E_PROTO_POLLUTION", "forbidden key");
-        out[k] = cloneData(val[k], depth + 1);
+        out[k] = cloneDataBounded(val[k], depth + 1, budget);
       }
       return out;
     }
@@ -206,6 +361,7 @@
 
   function cloneInstances(src) {
     const out = new _Map();
+    const budget = { bytes: 0 };
     src.forEach(function (inst, path) {
       const hooks = [];
       for (let i = 0; i < inst.hooks.length; i += 1) {
@@ -215,17 +371,19 @@
             kind: "useState",
             binding: h.binding,
             valueKind: h.valueKind,
-            value: cloneData(h.value, 0),
+            value: cloneDataBounded(h.value, 0, budget),
           });
         } else if (h.kind === "useRef") {
-          hooks.push(makeRefSlot(path, i, h.binding, h.valueKind, cloneData(h.current, 0)));
+          hooks.push(
+            makeRefSlot(path, i, h.binding, h.valueKind, cloneDataBounded(h.current, 0, budget))
+          );
         } else if (h.kind === "useMemo") {
           hooks.push({
             kind: "useMemo",
             binding: h.binding,
             memoSig: h.memoSig,
             deps: h.deps.slice(),
-            value: cloneData(h.value, 0),
+            value: cloneDataBounded(h.value, 0, budget),
           });
         } else if (h.kind === "useEffect") {
           hooks.push({
@@ -237,7 +395,7 @@
           });
         }
       }
-      out.set(path, { hooks: hooks });
+      out.set(path, { hooks: hooks, prevHookCount: inst.hooks.length });
     });
     return out;
   }
@@ -250,22 +408,22 @@
     return true;
   }
 
-  function makeSafeObject(entries) {
+  function makeSafeObject(entries, siteId) {
     const obj = _ObjectCreate(null);
     for (let i = 0; i < entries.length; i += 1) {
       const k = entries[i][0];
-      if (typeof k !== "string" || isPlainForbiddenKey(k)) {
-        fail("ui.runtime", "E_PROTO_POLLUTION", "forbidden object key");
+      if (isPlainForbiddenKey(k)) {
+        fail("ui.runtime", "E_PROTO_POLLUTION", "forbidden object key", siteId);
       }
       if (_HasOwn.call(obj, k)) {
-        fail("ui.runtime", "E_DUPLICATE_KEY", "duplicate object key");
+        fail("ui.runtime", "E_DUPLICATE_KEY", "duplicate object key", siteId);
       }
       obj[k] = entries[i][1];
     }
     return obj;
   }
 
-  // Persistent committed state.
+  // Persistent committed state (only swapped in `accept`).
   let committed = {
     rev: 0,
     throughEvent: 0,
@@ -273,30 +431,34 @@
     isFinal: false,
     bundleFn: null,
     instances: new _Map(),
-    handlers: new _Map(), // path -> { change?, press? }
+    handlers: new _Map(), // path -> { tag, disabled, fns }
     settersById: new _Map(), // "path#idx" -> { path, idx, valueKind }
-    visibleInputs: [], // [{ key, value }]
     toolCallsUsed: 0,
-    pendingTool: null, // { requestId, setterKey }
+    pendingTool: null, // { requestId, setterKey, path }
     nextRequestSeq: 1,
     rawTree: null,
   };
 
   let draft = null;
-
-  // Per-render runtime context (set only during synchronous render/effect execution).
   let rtCtx = null;
+  let activeTarget = null;
 
-  function currentInst(path) {
+  function currentInst(path, siteId) {
     let inst = rtCtx.instances.get(path);
     if (!inst) {
-      inst = { hooks: [] };
+      if (rtCtx.instances.size >= MAX_INSTANCES) {
+        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component instance limit exceeded", siteId);
+      }
+      inst = { hooks: [], prevHookCount: 0 };
       rtCtx.instances.set(path, inst);
     }
     return inst;
   }
 
   function checkHookSlot(arr, index, expectedKind, binding, valueKind, siteId) {
+    if (index >= MAX_HOOKS) {
+      fail("ui.reconciler", "E_LIMIT_EXCEEDED", "hook count limit exceeded", siteId);
+    }
     if (index < arr.length) {
       const slot = arr[index];
       if (slot.kind !== expectedKind || (expectedKind !== "useEffect" && slot.binding !== binding)) {
@@ -320,19 +482,23 @@
     return null;
   }
 
+  function recordHookSeen(path, idx, siteId) {
+    rtCtx.hookTotal += 1;
+    if (rtCtx.hookTotal > MAX_HOOKS) {
+      fail("ui.reconciler", "E_LIMIT_EXCEEDED", "total live hooks exceeded 64", siteId);
+    }
+    const prevMax = rtCtx.seenHooksByPath.get(path) || 0;
+    if (idx + 1 > prevMax) rtCtx.seenHooksByPath.set(path, idx + 1);
+  }
+
   function makeSetter(path, idx, valueKind) {
     const setterKey = path + "#" + idx;
     rtCtx.settersById.set(setterKey, { path: path, idx: idx, valueKind: valueKind });
     const fn = function (arg) {
-      if (!rtCtx) {
-        // Handler invoked outside render via dispatchEvent.
-        applySetterOnActive(path, idx, valueKind, arg);
-        return;
-      }
-      if (rtCtx.inCleanup) {
+      if (rtCtx && rtCtx.inCleanup) {
         fail("ui.reconciler", "E_CLEANUP_SIDE_EFFECT", "setter forbidden in effect cleanup");
       }
-      if (rtCtx.inRender) {
+      if (rtCtx && rtCtx.inRender) {
         fail("ui.reconciler", "E_RENDER_SIDE_EFFECT", "setter forbidden during render");
       }
       applySetterOnActive(path, idx, valueKind, arg);
@@ -343,10 +509,14 @@
       enumerable: false,
       configurable: false,
     });
+    _ObjectDefineProperty(fn, "__iui_value_kind", {
+      value: valueKind,
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    });
     return fn;
   }
-
-  let activeTarget = null;
 
   function applySetterOnActive(path, idx, valueKind, arg) {
     const target = activeTarget;
@@ -357,7 +527,7 @@
     }
     const prev = inst.hooks[idx].value;
     const nextRaw = typeof arg === "function" ? arg(prev) : arg;
-    const next = cloneData(nextRaw, 0);
+    const next = cloneDataBounded(nextRaw, 0, { bytes: 0 });
     if (valueKind === "number" && typeof next !== "number") {
       fail("ui.runtime", "E_TYPE_MISMATCH", "expected number state update");
     }
@@ -376,42 +546,45 @@
   function makeK() {
     return {
       obj: makeSafeObject,
-      get: function (obj, key) {
+      get: function (obj, key, siteId) {
         if (obj === null || typeof obj !== "object") {
-          fail("ui.runtime", "E_TYPE_MISMATCH", "cannot read property of non-object");
+          fail("ui.runtime", "E_TYPE_MISMATCH", "cannot read property of non-object", siteId);
         }
-        if (typeof key !== "string" || isPlainForbiddenKey(key)) {
-          fail("ui.runtime", "E_PROTO_POLLUTION", "forbidden property read");
+        if (isPlainForbiddenKey(key)) {
+          fail("ui.runtime", "E_PROTO_POLLUTION", "forbidden property read", siteId);
         }
-        if (obj.kind === "useRef" && key === "current") {
+        if (obj.kind === "useRef") {
+          if (key !== "current") {
+            fail("ui.runtime", "E_INVALID_REF", "only ref.current may be read", siteId);
+          }
           return resolveActiveRef(obj).current;
         }
         return _HasOwn.call(obj, key) ? obj[key] : undefined;
       },
-      idx: function (arr, i) {
+      idx: function (arr, i, siteId) {
         if (!_ArrIsArray(arr)) {
-          fail("ui.runtime", "E_TYPE_MISMATCH", "index read requires array");
+          fail("ui.runtime", "E_TYPE_MISMATCH", "index read requires array", siteId);
         }
         if (typeof i !== "number" || !_NumIsFinite(i) || _MathFloor(i) !== i || i < 0) {
-          fail("ui.runtime", "E_INVALID_INDEX", "array index must be non-negative integer");
+          fail("ui.runtime", "E_INVALID_INDEX", "array index must be non-negative integer", siteId);
         }
         return i < arr.length ? arr[i] : undefined;
       },
-      len: function (v) {
+      len: function (v, siteId) {
         if (_ArrIsArray(v) || typeof v === "string") return v.length;
-        fail("ui.runtime", "E_TYPE_MISMATCH", ".length requires array or string");
+        fail("ui.runtime", "E_TYPE_MISMATCH", ".length requires array or string", siteId);
       },
-      neg: function (a) {
+      neg: function (a, siteId) {
         if (typeof a !== "number" || !_NumIsFinite(a)) {
-          fail("ui.runtime", "E_TYPE_MISMATCH", "unary '-' requires finite number");
+          fail("ui.runtime", "E_TYPE_MISMATCH", "unary '-' requires finite number", siteId);
         }
         const r = -a;
         return r === 0 ? 0 : r;
       },
-      add: function (a, b) {
+      add: function (a, b, siteId) {
         if (typeof a === "number" && typeof b === "number") {
           const r = a + b;
-          if (!_NumIsFinite(r)) fail("ui.runtime", "E_NON_FINITE", "numeric overflow");
+          if (!_NumIsFinite(r)) fail("ui.runtime", "E_NON_FINITE", "numeric overflow", siteId);
           return r === 0 ? 0 : r;
         }
         if (
@@ -420,44 +593,50 @@
         ) {
           const s = _String(a) + _String(b);
           if (s.length > MAX_STR_LEN) {
-            fail("ui.runtime", "E_LIMIT_EXCEEDED", "string concatenation limit exceeded");
+            fail("ui.runtime", "E_LIMIT_EXCEEDED", "string concatenation limit exceeded", siteId);
+          }
+          if (rtCtx) {
+            rtCtx.textBytes += estimateUtf8Bytes(s);
+            if (rtCtx.textBytes > MAX_TREE_BYTES) {
+              fail("ui.reconciler", "E_LIMIT_EXCEEDED", "total text budget exceeded", siteId);
+            }
           }
           return s;
         }
-        fail("ui.runtime", "E_TYPE_MISMATCH", "'+' only allows numbers or strings");
+        fail("ui.runtime", "E_TYPE_MISMATCH", "'+' only allows numbers or strings", siteId);
       },
-      sub: function (a, b) {
+      sub: function (a, b, siteId) {
         if (typeof a !== "number" || typeof b !== "number") {
-          fail("ui.runtime", "E_TYPE_MISMATCH", "'-' requires numbers");
+          fail("ui.runtime", "E_TYPE_MISMATCH", "'-' requires numbers", siteId);
         }
         const r = a - b;
-        if (!_NumIsFinite(r)) fail("ui.runtime", "E_NON_FINITE", "numeric overflow");
+        if (!_NumIsFinite(r)) fail("ui.runtime", "E_NON_FINITE", "numeric overflow", siteId);
         return r === 0 ? 0 : r;
       },
-      mul: function (a, b) {
+      mul: function (a, b, siteId) {
         if (typeof a !== "number" || typeof b !== "number") {
-          fail("ui.runtime", "E_TYPE_MISMATCH", "'*' requires numbers");
+          fail("ui.runtime", "E_TYPE_MISMATCH", "'*' requires numbers", siteId);
         }
         const r = a * b;
-        if (!_NumIsFinite(r)) fail("ui.runtime", "E_NON_FINITE", "numeric overflow");
+        if (!_NumIsFinite(r)) fail("ui.runtime", "E_NON_FINITE", "numeric overflow", siteId);
         return r === 0 ? 0 : r;
       },
-      div: function (a, b) {
+      div: function (a, b, siteId) {
         if (typeof a !== "number" || typeof b !== "number") {
-          fail("ui.runtime", "E_TYPE_MISMATCH", "'/' requires numbers");
+          fail("ui.runtime", "E_TYPE_MISMATCH", "'/' requires numbers", siteId);
         }
-        if (b === 0) fail("ui.runtime", "E_DIV_ZERO", "division by zero");
+        if (b === 0) fail("ui.runtime", "E_DIV_ZERO", "division by zero", siteId);
         const r = a / b;
-        if (!_NumIsFinite(r)) fail("ui.runtime", "E_NON_FINITE", "numeric overflow");
+        if (!_NumIsFinite(r)) fail("ui.runtime", "E_NON_FINITE", "numeric overflow", siteId);
         return r === 0 ? 0 : r;
       },
-      mod: function (a, b) {
+      mod: function (a, b, siteId) {
         if (typeof a !== "number" || typeof b !== "number") {
-          fail("ui.runtime", "E_TYPE_MISMATCH", "'%' requires numbers");
+          fail("ui.runtime", "E_TYPE_MISMATCH", "'%' requires numbers", siteId);
         }
-        if (b === 0) fail("ui.runtime", "E_DIV_ZERO", "modulo by zero");
+        if (b === 0) fail("ui.runtime", "E_DIV_ZERO", "modulo by zero", siteId);
         const r = a % b;
-        if (!_NumIsFinite(r)) fail("ui.runtime", "E_NON_FINITE", "numeric overflow");
+        if (!_NumIsFinite(r)) fail("ui.runtime", "E_NON_FINITE", "numeric overflow", siteId);
         return r === 0 ? 0 : r;
       },
       math: function (name, args, siteId) {
@@ -480,27 +659,35 @@
         return r === 0 ? 0 : r;
       },
       useState: function (idx, binding, valueKind, initFn, siteId) {
-        const inst = currentInst(rtCtx.compPath);
+        const inst = currentInst(rtCtx.compPath, siteId);
+        recordHookSeen(rtCtx.compPath, idx, siteId);
         const existing = checkHookSlot(inst.hooks, idx, "useState", binding, valueKind, siteId);
         if (existing) {
-          return [cloneData(existing.value, 0), makeSetter(rtCtx.compPath, idx, valueKind)];
+          return [existing.value, makeSetter(rtCtx.compPath, idx, valueKind)];
         }
-        const initial = cloneData(initFn(), 0);
+        const initial = cloneDataBounded(initFn(), 0, { bytes: 0 });
         inst.hooks[idx] = {
           kind: "useState",
           binding: binding,
           valueKind: valueKind,
           value: initial,
         };
-        return [cloneData(initial, 0), makeSetter(rtCtx.compPath, idx, valueKind)];
+        return [initial, makeSetter(rtCtx.compPath, idx, valueKind)];
       },
       useRef: function (idx, binding, valueKind, initFn, siteId) {
-        const inst = currentInst(rtCtx.compPath);
+        const inst = currentInst(rtCtx.compPath, siteId);
+        recordHookSeen(rtCtx.compPath, idx, siteId);
         const existing = checkHookSlot(inst.hooks, idx, "useRef", binding, valueKind, siteId);
         if (existing) {
           return existing;
         }
-        const refObj = makeRefSlot(rtCtx.compPath, idx, binding, valueKind, cloneData(initFn(), 0));
+        const refObj = makeRefSlot(
+          rtCtx.compPath,
+          idx,
+          binding,
+          valueKind,
+          cloneDataBounded(initFn(), 0, { bytes: 0 })
+        );
         inst.hooks[idx] = refObj;
         return refObj;
       },
@@ -511,15 +698,16 @@
         if (rtCtx && rtCtx.inRender) {
           fail("ui.reconciler", "E_RENDER_SIDE_EFFECT", "ref.current cannot be written in render", siteId);
         }
-        resolveActiveRef(refObj).current = cloneData(value, 0);
+        resolveActiveRef(refObj).current = cloneDataBounded(value, 0, { bytes: 0 });
       },
       useMemo: function (idx, binding, memoSig, computeFn, deps, siteId) {
-        const inst = currentInst(rtCtx.compPath);
+        const inst = currentInst(rtCtx.compPath, siteId);
+        recordHookSeen(rtCtx.compPath, idx, siteId);
         const existing = checkHookSlot(inst.hooks, idx, "useMemo", binding, null, siteId);
         if (existing && existing.memoSig === memoSig && depsEqual(existing.deps, deps)) {
-          return cloneData(existing.value, 0);
+          return existing.value;
         }
-        const val = cloneData(computeFn(), 0);
+        const val = computeFn();
         inst.hooks[idx] = {
           kind: "useMemo",
           binding: binding,
@@ -527,10 +715,11 @@
           deps: deps.slice(),
           value: val,
         };
-        return cloneData(val, 0);
+        return val;
       },
       useEffect: function (idx, effSig, effectFn, deps, siteId) {
-        const inst = currentInst(rtCtx.compPath);
+        const inst = currentInst(rtCtx.compPath, siteId);
+        recordHookSeen(rtCtx.compPath, idx, siteId);
         const existing = checkHookSlot(inst.hooks, idx, "useEffect", effSig, null, siteId);
         if (!existing) {
           inst.hooks[idx] = {
@@ -565,18 +754,18 @@
         return fn();
       },
       c: function (compName, compFn, key, props, siteId) {
-        if (typeof key !== "string" || key.length === 0) {
-          fail("ui.reconciler", "E_MISSING_KEY", "custom component requires string key", siteId);
+        if (!isValidKey(key)) {
+          fail("ui.reconciler", "E_INVALID_KEY", "custom component key must be valid string", siteId);
         }
-        const prevPath = rtCtx.compPath;
-        const nextPath = prevPath + "\0" + compName + "\0" + key;
-        rtCtx.compPath = nextPath;
-        rtCtx.visitedPaths.add(nextPath);
-        try {
-          return compFn(props);
-        } finally {
-          rtCtx.compPath = prevPath;
-        }
+        const node = {
+          __comp: compName,
+          compFn: compFn,
+          key: key,
+          props: props,
+          siteId: siteId,
+        };
+        _nodeBrand.add(node);
+        return node;
       },
       map: function (arr, mapFn, siteId) {
         if (!_ArrIsArray(arr)) {
@@ -587,22 +776,39 @@
         }
         const out = [];
         for (let i = 0; i < arr.length; i += 1) {
-          out.push(mapFn(arr[i]));
+          rtCtx.createdNodes += 1;
+          if (rtCtx.createdNodes > MAX_NODES * 2) {
+            fail("ui.reconciler", "E_LIMIT_EXCEEDED", "expanded node creation quota exceeded", siteId);
+          }
+          const item = mapFn(arr[i]);
+          if (item === null || item === undefined) continue;
+          if (!_nodeBrand.has(item)) {
+            fail("ui.reconciler", "E_INVALID_TREE", ".map callback must return JSX element", siteId);
+          }
+          out.push(item);
         }
         return out;
       },
-      h: function (tag, key, props, events, children, isSubmit, hasClose, siteId) {
-        return {
-          __iui_node: true,
+      h: function (tag, key, props, events, children, actionKind, stateBinding, siteId) {
+        rtCtx.createdNodes += 1;
+        if (rtCtx.createdNodes > MAX_NODES * 2) {
+          fail("ui.reconciler", "E_LIMIT_EXCEEDED", "element creation quota exceeded", siteId);
+        }
+        if (key !== null && !isValidKey(key)) {
+          fail("ui.reconciler", "E_INVALID_KEY", "JSX key must be valid string matching [A-Za-z0-9_-]{1,32}", siteId);
+        }
+        const node = {
           tag: tag,
           key: key,
           props: props,
           events: events,
           children: children,
-          isSubmit: !!isSubmit,
-          hasClose: !!hasClose,
+          actionKind: actionKind || null,
+          stateBinding: stateBinding || null,
           siteId: siteId,
         };
+        _nodeBrand.add(node);
+        return node;
       },
       submit: function (siteId) {
         if (!activeTarget || !activeTarget.allowActions) {
@@ -611,16 +817,15 @@
         if (activeTarget.isProvisional) {
           fail("ui.permission", "E_ACTION_DENIED", "submit() disabled on provisional frame", siteId);
         }
-        const values = _ObjectCreate(null);
-        for (let i = 0; i < activeTarget.visibleInputs.length; i += 1) {
-          const inp = activeTarget.visibleInputs[i];
-          values[inp.key] = inp.value;
-        }
-        activeTarget.actions.push({ kind: "submit", values: values });
+        // Only record the intent; Rust extracts values from the confirmed visible tree at click time.
+        activeTarget.actions.push({ kind: "submit" });
       },
       close: function (siteId) {
         if (!activeTarget || !activeTarget.allowActions) {
           fail("ui.permission", "E_ACTION_DENIED", "close() only allowed from user press", siteId);
+        }
+        if (activeTarget.isProvisional) {
+          fail("ui.permission", "E_ACTION_DENIED", "close() disabled on provisional frame", siteId);
         }
         activeTarget.actions.push({ kind: "close" });
       },
@@ -641,8 +846,12 @@
           fail("ui.tool", "E_TOOL_LIMIT", "tool call limit (4) reached for this session", siteId);
         }
         const setterKey = setter && setter.__iui_setter_key;
+        const valueKind = setter && setter.__iui_value_kind;
         if (!setterKey) {
           fail("ui.tool", "E_INVALID_SETTER", "invokeTool requires declared useState setter", siteId);
+        }
+        if (valueKind !== "number") {
+          fail("ui.tool", "E_TYPE_MISMATCH", "invokeTool(\"facts.summary\") requires number setter", siteId);
         }
         const reqId = "iui_req_" + activeTarget.nextRequestSeq;
         activeTarget.nextRequestSeq += 1;
@@ -658,22 +867,50 @@
     };
   }
 
-  function flattenChildren(rawChildren, out) {
+  function flattenChildrenBounded(rawChildren, out, state) {
     for (let i = 0; i < rawChildren.length; i += 1) {
       const ch = rawChildren[i];
       if (ch === null || ch === undefined || ch === false) continue;
       if (_ArrIsArray(ch)) {
-        flattenChildren(ch, out);
+        state.flattenOps += 1;
+        if (state.flattenOps > MAX_NODES * 2) {
+          fail("ui.reconciler", "E_LIMIT_EXCEEDED", "child expansion quota exceeded");
+        }
+        flattenChildrenBounded(ch, out, state);
       } else {
         out.push(ch);
+        if (out.length > MAX_NODES) {
+          fail("ui.reconciler", "E_LIMIT_EXCEEDED", "children count exceeded limit");
+        }
       }
     }
   }
 
-  function normalizeNode(raw, parentPath, depth, typeCounts, state) {
-    if (!raw || !raw.__iui_node) {
-      fail("ui.reconciler", "E_INVALID_TREE", "expected JSX element");
+  function expandAndNormalize(raw, parentPath, depth, typeCounts, state, callDepth) {
+    if (!_nodeBrand.has(raw)) {
+      fail("ui.reconciler", "E_INVALID_TREE", "forged or non-JSX object rejected");
     }
+    if (raw.__comp !== undefined) {
+      if (callDepth + 1 > 12) {
+        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component call depth exceeded", raw.siteId);
+      }
+      const nextCompPath = parentPath + "\0" + raw.__comp + "\0" + raw.key;
+      const prevCompPath = rtCtx.compPath;
+      rtCtx.compPath = nextCompPath;
+      rtCtx.visitedPaths.add(nextCompPath);
+      let rendered = null;
+      try {
+        rendered = raw.compFn(raw.props);
+      } finally {
+        rtCtx.compPath = prevCompPath;
+      }
+      if (!_nodeBrand.has(rendered)) {
+        fail("ui.reconciler", "E_INVALID_TREE", "component must return a JSX element", raw.siteId);
+      }
+      // Component key is encoded into the output node path so sibling components never collide.
+      return expandAndNormalize(rendered, nextCompPath, depth, new _Map(), state, callDepth + 1);
+    }
+
     if (depth > MAX_DEPTH) {
       fail("ui.reconciler", "E_LIMIT_EXCEEDED", "tree depth exceeded", raw.siteId);
     }
@@ -685,7 +922,16 @@
     let key = raw.key;
     if (depth === 1 && raw.tag === "Panel") {
       key = "root";
-    } else if (typeof key !== "string" || key.length === 0) {
+    } else if (key === null) {
+      // Implicit numbering only for truly keyless static read-only leaves.
+      if (
+        raw.tag !== "Text" &&
+        raw.tag !== "Metric" &&
+        raw.tag !== "Progress" &&
+        raw.tag !== "Bars"
+      ) {
+        fail("ui.reconciler", "E_MISSING_KEY", raw.tag + " requires an explicit key", raw.siteId);
+      }
       const prev = typeCounts.get(raw.tag) || 0;
       typeCounts.set(raw.tag, prev + 1);
       key = raw.tag + "_" + prev;
@@ -696,7 +942,10 @@
     const pKeys = _ObjectKeys(raw.props);
     for (let i = 0; i < pKeys.length; i += 1) {
       const pk = pKeys[i];
-      props[pk] = cloneData(raw.props[pk], 0);
+      props[pk] = cloneDataBounded(raw.props[pk], 0, state.dataBudget);
+    }
+    if (raw.tag === "Button" && raw.actionKind) {
+      props.actionKind = raw.actionKind;
     }
 
     const events = _ObjectCreate(null);
@@ -718,45 +967,39 @@
       state.handlers.set(path, {
         tag: raw.tag,
         disabled: !!props.disabled,
-        props: props,
         fns: handlerEntry,
       });
     }
 
-    if (raw.tag === "Slider") {
-      state.visibleInputs.push({ key: key, value: props.value });
-    } else if (raw.tag === "Switch") {
-      state.visibleInputs.push({ key: key, value: props.checked });
-    } else if (raw.tag === "Segments") {
-      state.visibleInputs.push({ key: key, value: props.value });
-    }
-
-    const flat = [];
-    flattenChildren(raw.children, flat);
     const children = [];
     if (raw.tag === "Text") {
+      // P1-11: Independent scalar check for Text children (`false` becomes "false"; arrays rejected).
       let buf = "";
-      for (let i = 0; i < flat.length; i += 1) {
-        const item = flat[i];
+      for (let i = 0; i < raw.children.length; i += 1) {
+        const item = raw.children[i];
         if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
           buf += _String(item);
         } else {
-          fail("ui.reconciler", "E_INVALID_TREE", "Text only allows scalar content", raw.siteId);
+          fail("ui.reconciler", "E_INVALID_TREE", "Text only allows scalar children", raw.siteId);
         }
       }
       props.text = buf;
-    } else {
+    } else if (PRIMITIVE_CONTAINERS.has(raw.tag)) {
+      const flat = [];
+      flattenChildrenBounded(raw.children, flat, state);
       const childCounts = new _Map();
       for (let i = 0; i < flat.length; i += 1) {
         const item = flat[i];
-        if (typeof item === "object" && item !== null && item.__iui_node) {
-          children.push(normalizeNode(item, path, depth + 1, childCounts, state));
+        if (_nodeBrand.has(item)) {
+          children.push(expandAndNormalize(item, path, depth + 1, childCounts, state, callDepth));
         } else if (typeof item === "string" && item.trim().length === 0) {
           continue;
         } else {
-          fail("ui.reconciler", "E_INVALID_TREE", "unexpected non-element child", raw.siteId);
+          fail("ui.reconciler", "E_INVALID_TREE", "container only allows JSX children", raw.siteId);
         }
       }
+    } else if (raw.children.length > 0) {
+      fail("ui.reconciler", "E_INVALID_TREE", raw.tag + " cannot have children", raw.siteId);
     }
 
     return {
@@ -766,9 +1009,20 @@
       props: props,
       events: events,
       children: children,
-      isSubmit: raw.isSubmit,
-      hasClose: raw.hasClose,
+      binding: raw.stateBinding || null,
+      compPath: rtCtx.compPath,
     };
+  }
+
+  function verifyHookCounts() {
+    rtCtx.instances.forEach(function (inst, path) {
+      if (!rtCtx.visitedPaths.has(path)) return;
+      const seen = rtCtx.seenHooksByPath.get(path) || 0;
+      if (seen < inst.prevHookCount) {
+        fail("ui.reconciler", "E_HOOK_SHAPE", "hook count shrank during hot update");
+      }
+      inst.prevHookCount = inst.hooks.length;
+    });
   }
 
   function runRenderWithEffects(target, bundleFn, isFinal) {
@@ -780,12 +1034,15 @@
         target.dirty = false;
         target.settersById = new _Map();
         target.handlers = new _Map();
-        target.visibleInputs = [];
         rtCtx = {
           compPath: "App\0root",
           instances: target.instances,
           settersById: target.settersById,
           visitedPaths: new _Set(),
+          seenHooksByPath: new _Map(),
+          hookTotal: 0,
+          createdNodes: 0,
+          textBytes: 0,
           pendingEffects: [],
           inRender: true,
           inCleanup: false,
@@ -795,16 +1052,18 @@
 
         const normState = {
           nodeCount: 0,
+          flattenOps: 0,
+          dataBudget: { bytes: 0 },
           handlers: target.handlers,
-          visibleInputs: target.visibleInputs,
         };
-        tree = normalizeNode(rawRoot, "", 1, new _Map(), normState);
+        tree = expandAndNormalize(rawRoot, "", 1, new _Map(), normState, 1);
+        verifyHookCounts();
 
         if (!isFinal) {
-          // Provisional frames never run effects and never purge absent instances.
           break;
         }
 
+        const pending = rtCtx.pendingEffects;
         // Clean up unmounted instances (only on final frames).
         const toDelete = [];
         target.instances.forEach(function (inst, path) {
@@ -812,6 +1071,15 @@
             toDelete.push({ path: path, inst: inst });
           }
         });
+
+        if (round === MAX_EFFECT_ROUNDS) {
+          // 5th pass only checks convergence; never runs another round of effects.
+          if (pending.length > 0 || toDelete.length > 0) {
+            fail("ui.reconciler", "E_EFFECT_LOOP", "useEffect did not converge within 4 rounds");
+          }
+          break;
+        }
+
         for (let i = 0; i < toDelete.length; i += 1) {
           const entry = toDelete[i];
           rtCtx.inCleanup = true;
@@ -823,8 +1091,6 @@
           target.instances.delete(entry.path);
         }
 
-        // Run changed effect cleanups first, then new effects.
-        const pending = rtCtx.pendingEffects;
         if (pending.length === 0) break;
 
         for (let i = 0; i < pending.length; i += 1) {
@@ -849,11 +1115,9 @@
         }
 
         if (!target.dirty) break;
-        if (round === MAX_EFFECT_ROUNDS) {
-          fail("ui.reconciler", "E_EFFECT_LOOP", "useEffect did not converge within 4 rounds");
-        }
       }
     } finally {
+      _nodeBrand.clear();
       rtCtx = null;
       activeTarget = null;
     }
@@ -878,8 +1142,28 @@
     return out;
   }
 
+  function serializeResult(target, tree, toolError) {
+    const cp = exportCheckpointData(target.instances);
+    approxJsonBytes(tree, MAX_TREE_BYTES, { bytes: 0 }, 0);
+    approxJsonBytes(cp, MAX_CHECKPOINT_BYTES, { bytes: 0 }, 0);
+    return _JSONStringify({
+      rev: target.rev,
+      baseRev: committed.rev,
+      throughEvent: target.throughEvent,
+      attempt: target.attempt,
+      final: target.isFinal,
+      tree: tree,
+      actions: target.actions,
+      checkpoint: cp,
+      toolError: toolError || null,
+    });
+  }
+
   return {
     compileAndRender: function (bundleFn, metaJson) {
+      if (draft !== null) {
+        fail("ui.tx", "E_TX_PENDING", "previous transaction must be accepted or rejected first");
+      }
       const meta = _JSONParse(metaJson);
       const target = {
         rev: committed.rev + 1,
@@ -892,7 +1176,6 @@
         instances: cloneInstances(committed.instances),
         handlers: new _Map(),
         settersById: new _Map(),
-        visibleInputs: [],
         toolCallsUsed: committed.toolCallsUsed,
         pendingTool: committed.pendingTool,
         nextRequestSeq: committed.nextRequestSeq,
@@ -900,22 +1183,22 @@
         dirty: false,
         rawTree: null,
       };
-      const tree = runRenderWithEffects(target, bundleFn, !meta.provisional);
-      target.rawTree = tree;
-      draft = target;
-      return _JSONStringify({
-        rev: target.rev,
-        baseRev: committed.rev,
-        throughEvent: target.throughEvent,
-        attempt: target.attempt,
-        final: target.isFinal,
-        tree: tree,
-        actions: target.actions,
-        checkpoint: exportCheckpointData(target.instances),
-      });
+      try {
+        const tree = runRenderWithEffects(target, bundleFn, !meta.provisional);
+        target.rawTree = tree;
+        const out = serializeResult(target, tree, null);
+        draft = target;
+        return out;
+      } catch (err) {
+        draft = null;
+        throw err;
+      }
     },
 
     dispatchEvent: function (reqJson) {
+      if (draft !== null) {
+        fail("ui.tx", "E_TX_PENDING", "previous transaction must be accepted or rejected first");
+      }
       const req = _JSONParse(reqJson);
       if (!committed.bundleFn || committed.rev === 0) {
         fail("ui.event", "E_NO_SESSION", "no committed tree for event");
@@ -944,12 +1227,11 @@
         attempt: committed.attempt,
         isFinal: committed.isFinal,
         isProvisional: !committed.isFinal,
-        allowActions: req.name === "press",
+        allowActions: req.name === "press" && committed.isFinal,
         bundleFn: committed.bundleFn,
         instances: cloneInstances(committed.instances),
         handlers: new _Map(),
         settersById: new _Map(),
-        visibleInputs: [],
         toolCallsUsed: committed.toolCallsUsed,
         pendingTool: committed.pendingTool,
         nextRequestSeq: committed.nextRequestSeq,
@@ -958,46 +1240,35 @@
         rawTree: null,
       };
 
-      // Re-bind active setters onto draft instances so the handler mutates COW draft.
-      activeTarget = target;
       try {
-        // Re-render once without effects to bind closures to draft slots.
-        const savedAllow = target.allowActions;
-        target.allowActions = false;
-        runRenderWithEffects(target, committed.bundleFn, false);
-        const draftEntry = target.handlers.get(req.path);
-        const draftFn = draftEntry && draftEntry.fns[req.name];
-        if (typeof draftFn !== "function") {
-          fail("ui.event", "E_UNKNOWN_EVENT", "handler missing on draft");
-        }
-        target.allowActions = savedAllow;
+        // P0-2: Directly run the accepted handler closure against the COW draft via `activeTarget`.
+        // Never re-render before invoking the clicked callback.
         activeTarget = target;
-        if (req.name === "press") {
-          draftFn();
-        } else {
-          draftFn(req.value);
+        try {
+          if (req.name === "press") {
+            fn();
+          } else {
+            fn(req.value);
+          }
+        } finally {
+          activeTarget = null;
         }
-      } finally {
-        activeTarget = null;
+        target.allowActions = false;
+        const tree = runRenderWithEffects(target, committed.bundleFn, committed.isFinal);
+        target.rawTree = tree;
+        const out = serializeResult(target, tree, null);
+        draft = target;
+        return out;
+      } catch (err) {
+        draft = null;
+        throw err;
       }
-
-      target.allowActions = false;
-      const tree = runRenderWithEffects(target, committed.bundleFn, committed.isFinal);
-      target.rawTree = tree;
-      draft = target;
-      return _JSONStringify({
-        rev: target.rev,
-        baseRev: committed.rev,
-        throughEvent: target.throughEvent,
-        attempt: target.attempt,
-        final: target.isFinal,
-        tree: tree,
-        actions: target.actions,
-        checkpoint: exportCheckpointData(target.instances),
-      });
     },
 
     deliverResult: function (reqJson) {
+      if (draft !== null) {
+        fail("ui.tx", "E_TX_PENDING", "previous transaction must be accepted or rejected first");
+      }
       const req = _JSONParse(reqJson);
       if (!committed.pendingTool || committed.pendingTool.requestId !== req.requestId) {
         fail("ui.tool", "E_STALE_REQUEST", "requestId does not match active tool call");
@@ -1013,7 +1284,6 @@
         instances: cloneInstances(committed.instances),
         handlers: new _Map(),
         settersById: new _Map(),
-        visibleInputs: [],
         toolCallsUsed: committed.toolCallsUsed,
         pendingTool: null,
         nextRequestSeq: committed.nextRequestSeq,
@@ -1021,35 +1291,38 @@
         dirty: false,
         rawTree: null,
       };
-      if (req.hasValue) {
-        const count = req.count;
-        if (!_NumIsSafeInteger(count) || count < 0) {
-          fail("ui.tool", "E_INVALID_RESULT", "facts.summary count must be non-negative integer");
+      try {
+        let toolError = null;
+        if (req.hasValue) {
+          const count = req.count;
+          if (!_NumIsSafeInteger(count) || count < 0) {
+            fail("ui.tool", "E_INVALID_RESULT", "facts.summary count must be non-negative integer");
+          }
+          const meta = committed.settersById.get(committed.pendingTool.setterKey);
+          if (!meta || meta.valueKind !== "number") {
+            fail("ui.tool", "E_TYPE_MISMATCH", "tool setter slot missing or not numeric");
+          }
+          if (!target.instances.has(meta.path)) {
+            fail("ui.tool", "E_STALE_REQUEST", "tool target component instance no longer mounted");
+          }
+          activeTarget = target;
+          try {
+            applySetterOnActive(meta.path, meta.idx, meta.valueKind, count);
+          } finally {
+            activeTarget = null;
+          }
+        } else {
+          toolError = req.error || { stage: "facts.summary", code: "E_TOOL_FAILED", reason: "tool call failed" };
         }
-        const meta = committed.settersById.get(committed.pendingTool.setterKey);
-        if (!meta) {
-          fail("ui.tool", "E_INTERNAL", "tool setter slot missing");
-        }
-        activeTarget = target;
-        try {
-          applySetterOnActive(meta.path, meta.idx, meta.valueKind, count);
-        } finally {
-          activeTarget = null;
-        }
+        const tree = runRenderWithEffects(target, committed.bundleFn, committed.isFinal);
+        target.rawTree = tree;
+        const out = serializeResult(target, tree, toolError);
+        draft = target;
+        return out;
+      } catch (err) {
+        draft = null;
+        throw err;
       }
-      const tree = runRenderWithEffects(target, committed.bundleFn, committed.isFinal);
-      target.rawTree = tree;
-      draft = target;
-      return _JSONStringify({
-        rev: target.rev,
-        baseRev: committed.rev,
-        throughEvent: target.throughEvent,
-        attempt: target.attempt,
-        final: target.isFinal,
-        tree: tree,
-        actions: [],
-        checkpoint: exportCheckpointData(target.instances),
-      });
     },
 
     accept: function (rev) {
@@ -1066,7 +1339,6 @@
         instances: draft.instances,
         handlers: draft.handlers,
         settersById: draft.settersById,
-        visibleInputs: draft.visibleInputs,
         toolCallsUsed: draft.toolCallsUsed,
         pendingTool: draft.pendingTool,
         nextRequestSeq: draft.nextRequestSeq,
@@ -1098,16 +1370,17 @@
       for (let i = 0; i < list.length; i += 1) {
         const entry = list[i];
         const hooks = [];
-        const states = cloneData(entry.states || [], 0);
-        const refs = cloneData(entry.refs || [], 0);
+        const states = cloneDataBounded(entry.states || [], 0, { bytes: 0 });
+        const refs = cloneDataBounded(entry.refs || [], 0, { bytes: 0 });
         for (let j = 0; j < states.length; j += 1) hooks[states[j].index] = states[j];
         for (let j = 0; j < refs.length; j += 1) {
           const r = refs[j];
           hooks[r.index] = makeRefSlot(entry.path, r.index, r.binding, r.valueKind, r.current);
         }
-        next.set(entry.path, { hooks: hooks });
+        next.set(entry.path, { hooks: hooks, prevHookCount: hooks.length });
       }
       committed.instances = next;
+      draft = null;
     },
 
     inspectState: function (path, idx) {
@@ -1116,7 +1389,7 @@
       let count = 0;
       for (let i = 0; i < inst.hooks.length; i += 1) {
         const h = inst.hooks[i];
-        if (h.kind === "useState") {
+        if (h && h.kind === "useState") {
           if (count === idx) return _JSONStringify(h.value);
           count += 1;
         }
@@ -1130,7 +1403,7 @@
       let count = 0;
       for (let i = 0; i < inst.hooks.length; i += 1) {
         const h = inst.hooks[i];
-        if (h.kind === "useRef") {
+        if (h && h.kind === "useRef") {
           if (count === idx) return _JSONStringify(h.current);
           count += 1;
         }

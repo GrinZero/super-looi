@@ -8,12 +8,14 @@ import {
   IUI_LIMITS,
   PRIMITIVES,
   PROTOCOL_VERSION,
+  applyAndValidateFrame,
   parseStrictJson,
   scanJsonDuplicateKeys,
   validateAction,
   validateFrame,
   validateOpen,
   validateStep,
+  type Frame,
 } from "../runtime/intelligent-ui/protocol.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -95,6 +97,89 @@ test("invalid Frames are rejected", () => {
   }
 });
 
+test("applyAndValidateFrame enforces target props, baseRev, and ancestor conflicts", () => {
+  const treeFrame = fixture.validFrames[0] as Frame;
+  assert.equal(treeFrame.kind, "tree");
+  const applied = applyAndValidateFrame(null, 0, treeFrame);
+  assert.equal(applied.ok, true);
+  if (!applied.ok) return;
+
+  const patchFrame = fixture.validFrames[1] as Frame;
+  const appliedPatch = applyAndValidateFrame(applied.value, 1, patchFrame);
+  assert.equal(appliedPatch.ok, true);
+
+  // Stale baseRev rejected.
+  const stale = applyAndValidateFrame(applied.value, 2, patchFrame);
+  assert.equal(stale.ok, false);
+  if (!stale.ok) assert.equal(stale.error.code, "E_STALE_REV");
+
+  // Forbidden style in props patch rejected by target primitive validator.
+  const stylePatch: Frame = {
+    v: 1,
+    sid: "sid-trip-001",
+    epoch: "e1",
+    rev: 2,
+    baseRev: 1,
+    throughEvent: 1,
+    attempt: 0,
+    final: true,
+    kind: "patch",
+    ops: [
+      {
+        op: "props",
+        id: "n2",
+        props: { label: "每人", value: 300, style: { color: "red" } } as never,
+        events: {},
+      },
+    ],
+  };
+  assert.equal(applyAndValidateFrame(applied.value, 1, stylePatch).ok, false);
+
+  // Ancestor replace + descendant patch conflict rejected.
+  const conflictPatch: Frame = {
+    v: 1,
+    sid: "sid-trip-001",
+    epoch: "e1",
+    rev: 2,
+    baseRev: 1,
+    throughEvent: 1,
+    attempt: 0,
+    final: true,
+    kind: "patch",
+    ops: [
+      { op: "children", id: "n1", children: [] },
+      { op: "props", id: "n2", props: { label: "x", value: 1 }, events: {} },
+    ],
+  };
+  assert.equal(applyAndValidateFrame(applied.value, 1, conflictPatch).ok, false);
+});
+
+test("parseStrictJson classifies errors accurately and rejects lone surrogates", () => {
+  const truncated = parseStrictJson('{"a":');
+  assert.equal(truncated.ok, false);
+  if (!truncated.ok) assert.equal(truncated.error.code, "E_INVALID_JSON");
+
+  const deep = parseStrictJson("[".repeat(40) + "0" + "]".repeat(40));
+  assert.equal(deep.ok, false);
+  if (!deep.ok) assert.equal(deep.error.code, "E_LIMIT_EXCEEDED");
+
+  const dup = parseStrictJson('{"a":1,"a":2}');
+  assert.equal(dup.ok, false);
+  if (!dup.ok) assert.equal(dup.error.code, "E_DUPLICATE_KEY");
+
+  const proto = parseStrictJson('{"__proto__":{}}');
+  assert.equal(proto.ok, false);
+  if (!proto.ok) assert.equal(proto.error.code, "E_PROTO_POLLUTION");
+
+  const iuiReserved = parseStrictJson('{"__iui_node":true}');
+  assert.equal(iuiReserved.ok, false);
+  if (!iuiReserved.ok) assert.equal(iuiReserved.error.code, "E_PROTO_POLLUTION");
+
+  const loneSurrogate = parseStrictJson('{"v":1,"sid":"\\uD800","attempt":0,"allow":[]}');
+  assert.equal(loneSurrogate.ok, false);
+  if (!loneSurrogate.ok) assert.equal(loneSurrogate.error.code, "E_INVALID_UNICODE");
+});
+
 test("valid and invalid Actions match shared fixture", () => {
   for (const item of fixture.validActions) {
     const res = validateAction(item);
@@ -114,5 +199,6 @@ test("duplicate key scanner catches nested duplicates and escaped keys", () => {
   assert.ok(scanJsonDuplicateKeys('{"__proto__":{}}'));
   assert.ok(scanJsonDuplicateKeys('{"constructor":1}'));
   assert.ok(scanJsonDuplicateKeys('{"prototype":1}'));
+  assert.ok(scanJsonDuplicateKeys('{"__iui_secret":1}'));
   assert.equal(scanJsonDuplicateKeys('{"a":1,"b":{"a":2}}'), null);
 });

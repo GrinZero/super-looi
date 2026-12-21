@@ -4,9 +4,11 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const PROTOCOL_VERSION: u32 = 1;
+pub const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
+pub const MAX_SAFE_I64: i64 = 9_007_199_254_740_991;
 pub const MAX_SOURCE_BYTES: usize = 24 * 1024;
 pub const MAX_TOKENS: usize = 8192;
 pub const MAX_AST_DEPTH: usize = 32;
@@ -23,7 +25,7 @@ pub const MAX_KEY_LENGTH: usize = 32;
 pub const MAX_LABEL_SCALARS: usize = 24;
 pub const MAX_TEXT_SCALARS: usize = 160;
 pub const MAX_UNIT_SCALARS: usize = 8;
-pub const MAX_SLIDER_STEPS: f64 = 1000.0;
+pub const MAX_SLIDER_STEPS: i128 = 1000;
 pub const MAX_QUEUE_ITEMS: usize = 8;
 pub const MAX_QUEUE_BYTES: usize = 128 * 1024;
 #[allow(dead_code)]
@@ -55,14 +57,22 @@ pub fn is_interactive_primitive(name: &str) -> bool {
 
 pub fn is_forbidden_key(key: &str) -> bool {
     FORBIDDEN_KEYS.contains(&key)
+        || key.starts_with("__iui_")
+        || key.starts_with("__looi_")
+        || key.starts_with("__nsh_")
 }
 
 pub fn is_valid_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= MAX_KEY_LENGTH
+        && !is_forbidden_key(key)
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_non_blank_bounded(s: &str, max_bytes: usize) -> bool {
+    !s.is_empty() && !s.trim().is_empty() && s.len() <= max_bytes
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -124,9 +134,16 @@ impl UiFailure {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn with_cause(mut self, cause: UiFailure) -> Self {
-        self.cause = Some(Box::new(cause));
+    pub fn with_site_location(mut self, line: u32, column: u32, site_id: u32) -> Self {
+        if self.line.is_none() {
+            self.line = Some(line);
+        }
+        if self.column.is_none() {
+            self.column = Some(column);
+        }
+        if self.site_id.is_none() {
+            self.site_id = Some(site_id);
+        }
         self
     }
 
@@ -360,7 +377,7 @@ pub enum Action {
     Close {},
 }
 
-/// Scans raw JSON text for duplicate object keys and forbidden prototype keys
+/// Scans raw JSON text for duplicate object keys, forbidden keys, and excessive nesting
 /// before serde deserialization.
 pub fn scan_json_duplicate_keys(raw: &str) -> Result<(), UiFailure> {
     let bytes = raw.as_bytes();
@@ -388,6 +405,13 @@ pub fn scan_json_duplicate_keys(raw: &str) -> Result<(), UiFailure> {
         while *pos < bytes.len() {
             match bytes[*pos] {
                 b'\\' => {
+                    if *pos + 1 >= bytes.len() {
+                        return Err(UiFailure::new(
+                            "protocol.json",
+                            "E_INVALID_JSON",
+                            "unterminated escape in JSON string",
+                        ));
+                    }
                     *pos += 2;
                 }
                 b'"' => {
@@ -532,9 +556,76 @@ pub fn scan_json_duplicate_keys(raw: &str) -> Result<(), UiFailure> {
     Ok(())
 }
 
+fn check_no_explicit_null_fields(obj: &Map<String, Value>, stage: &str) -> Result<(), UiFailure> {
+    for (k, v) in obj {
+        if v.is_null() {
+            return Err(UiFailure::new(
+                stage,
+                "E_INVALID_FIELD",
+                format!("field \"{k}\" must not be null"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_object_keys(
+    obj: &Map<String, Value>,
+    allowed: &[&str],
+    stage: &str,
+) -> Result<(), UiFailure> {
+    for key in obj.keys() {
+        if is_forbidden_key(key) {
+            return Err(UiFailure::new(
+                stage,
+                "E_PROTO_POLLUTION",
+                format!("forbidden key \"{key}\""),
+            ));
+        }
+        if !allowed.contains(&key.as_str()) {
+            return Err(UiFailure::new(
+                stage,
+                "E_UNKNOWN_FIELD",
+                format!("unknown field \"{key}\""),
+            ));
+        }
+    }
+    check_no_explicit_null_fields(obj, stage)
+}
+
+fn check_failure_json_strict(val: &Value, depth: usize) -> Result<(), UiFailure> {
+    if depth > 8 {
+        return Err(UiFailure::new(
+            "protocol.failure",
+            "E_LIMIT_EXCEEDED",
+            "failure cause depth exceeded",
+        ));
+    }
+    let obj = val
+        .as_object()
+        .ok_or_else(|| UiFailure::new("protocol.failure", "E_INVALID_TYPE", "must be object"))?;
+    check_object_keys(
+        obj,
+        &[
+            "stage", "code", "reason", "line", "column", "siteId", "cause",
+        ],
+        "protocol.failure",
+    )?;
+    if let Some(cause) = obj.get("cause") {
+        check_failure_json_strict(cause, depth + 1)?;
+    }
+    Ok(())
+}
+
 pub fn parse_open(raw: &str) -> Result<OpenRequest, UiFailure> {
     scan_json_duplicate_keys(raw)?;
-    let req: OpenRequest = serde_json::from_str(raw)
+    let val: Value = serde_json::from_str(raw)
+        .map_err(|e| UiFailure::new("protocol.open", "E_INVALID_JSON", e.to_string()))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| UiFailure::new("protocol.open", "E_INVALID_TYPE", "open must be object"))?;
+    check_object_keys(obj, &["v", "sid", "attempt", "allow"], "protocol.open")?;
+    let req: OpenRequest = serde_json::from_value(val)
         .map_err(|e| UiFailure::new("protocol.open", "E_INVALID_JSON", e.to_string()))?;
     validate_open(&req)?;
     Ok(req)
@@ -544,11 +635,11 @@ pub fn validate_open(req: &OpenRequest) -> Result<(), UiFailure> {
     if req.v != PROTOCOL_VERSION {
         return Err(UiFailure::new("protocol.open", "E_VERSION", "expected v=1"));
     }
-    if req.sid.is_empty() || req.sid.len() > 128 {
+    if !is_non_blank_bounded(&req.sid, 128) {
         return Err(UiFailure::new(
             "protocol.open",
             "E_INVALID_FIELD",
-            "sid must be non-empty bounded string",
+            "sid must be non-empty non-blank bounded string",
         ));
     }
     if req.attempt != 0 {
@@ -585,36 +676,14 @@ pub fn validate_open(req: &OpenRequest) -> Result<(), UiFailure> {
     Ok(())
 }
 
-fn check_top_keys(raw: &str, allowed: &[&str], stage: &str) -> Result<(), UiFailure> {
-    let val: Value = serde_json::from_str(raw)
-        .map_err(|e| UiFailure::new(stage, "E_INVALID_JSON", e.to_string()))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| UiFailure::new(stage, "E_INVALID_TYPE", "expected JSON object"))?;
-    for key in obj.keys() {
-        if is_forbidden_key(key) {
-            return Err(UiFailure::new(
-                stage,
-                "E_PROTO_POLLUTION",
-                format!("forbidden key \"{key}\""),
-            ));
-        }
-        if !allowed.contains(&key.as_str()) {
-            return Err(UiFailure::new(
-                stage,
-                "E_UNKNOWN_FIELD",
-                format!("unknown field \"{key}\""),
-            ));
-        }
-    }
-    Ok(())
-}
-
 pub fn parse_step(raw: &str) -> Result<StepEnvelope, UiFailure> {
     scan_json_duplicate_keys(raw)?;
     let val: Value = serde_json::from_str(raw)
         .map_err(|e| UiFailure::new("protocol.step", "E_INVALID_JSON", e.to_string()))?;
-    let kind = val
+    let obj = val
+        .as_object()
+        .ok_or_else(|| UiFailure::new("protocol.step", "E_INVALID_TYPE", "step must be object"))?;
+    let kind = obj
         .get("kind")
         .and_then(Value::as_str)
         .ok_or_else(|| UiFailure::new("protocol.step", "E_INVALID_FIELD", "missing step kind"))?;
@@ -636,7 +705,22 @@ pub fn parse_step(raw: &str) -> Result<StepEnvelope, UiFailure> {
             ));
         }
     };
-    check_top_keys(raw, allowed, "protocol.step")?;
+    check_object_keys(obj, allowed, "protocol.step")?;
+    if kind == "result" {
+        if let Some(err_val) = obj.get("error") {
+            check_failure_json_strict(err_val, 0)?;
+        }
+        if let Some(v) = obj.get("value") {
+            let vobj = v.as_object().ok_or_else(|| {
+                UiFailure::new(
+                    "protocol.step",
+                    "E_INVALID_FIELD",
+                    "result.value must be object",
+                )
+            })?;
+            check_object_keys(vobj, &["count"], "protocol.step")?;
+        }
+    }
     let step: StepEnvelope = serde_json::from_value(val)
         .map_err(|e| UiFailure::new("protocol.step", "E_INVALID_JSON", e.to_string()))?;
     validate_step(&step)?;
@@ -647,18 +731,18 @@ pub fn validate_step(step: &StepEnvelope) -> Result<(), UiFailure> {
     if step.v != PROTOCOL_VERSION {
         return Err(UiFailure::new("protocol.step", "E_VERSION", "expected v=1"));
     }
-    if step.sid.is_empty() || step.sid.len() > 128 {
+    if !is_non_blank_bounded(&step.sid, 128) {
         return Err(UiFailure::new(
             "protocol.step",
             "E_INVALID_FIELD",
-            "sid must be non-empty bounded string",
+            "sid must be non-empty non-blank bounded string",
         ));
     }
-    if step.epoch.is_empty() || step.epoch.len() > 64 {
+    if !is_non_blank_bounded(&step.epoch, 64) {
         return Err(UiFailure::new(
             "protocol.step",
             "E_INVALID_FIELD",
-            "epoch must be non-empty bounded string",
+            "epoch must be non-empty non-blank bounded string",
         ));
     }
     match &step.body {
@@ -691,18 +775,18 @@ pub fn validate_step(step: &StepEnvelope) -> Result<(), UiFailure> {
             name,
             value,
         } => {
-            if *rev < 1 || *event_seq < 1 {
+            if *rev < 1 || *rev > MAX_SAFE_INT || *event_seq < 1 || *event_seq > MAX_SAFE_INT {
                 return Err(UiFailure::new(
                     "protocol.step",
                     "E_INVALID_FIELD",
-                    "rev and eventSeq must be >= 1",
+                    "rev and eventSeq must be safe integers >= 1",
                 ));
             }
-            if id.is_empty() || id.len() > 64 || binding.is_empty() || binding.len() > 128 {
+            if !is_non_blank_bounded(id, 64) || !is_non_blank_bounded(binding, 128) {
                 return Err(UiFailure::new(
                     "protocol.step",
                     "E_INVALID_FIELD",
-                    "id and binding must be non-empty bounded strings",
+                    "id and binding must be non-empty non-blank bounded strings",
                 ));
             }
             if matches!(name, EventName::Press) && value.is_some() {
@@ -722,11 +806,11 @@ pub fn validate_step(step: &StepEnvelope) -> Result<(), UiFailure> {
             value,
             error,
         } => {
-            if request_id.is_empty() || request_id.len() > 128 {
+            if !is_non_blank_bounded(request_id, 128) {
                 return Err(UiFailure::new(
                     "protocol.step",
                     "E_INVALID_FIELD",
-                    "requestId must be non-empty bounded string",
+                    "requestId must be non-empty non-blank bounded string",
                 ));
             }
             if value.is_some() == error.is_some() {
@@ -736,16 +820,25 @@ pub fn validate_step(step: &StepEnvelope) -> Result<(), UiFailure> {
                     "result requires exactly one of value or error",
                 ));
             }
+            if let Some(v) = value
+                && v.count > MAX_SAFE_INT
+            {
+                return Err(UiFailure::new(
+                    "protocol.step",
+                    "E_INVALID_FIELD",
+                    "result.value.count must be a safe non-negative integer",
+                ));
+            }
             if let Some(err) = error {
                 validate_failure(err, 0)?;
             }
         }
         StepBody::Accept { rev } | StepBody::Reject { rev } => {
-            if *rev < 1 {
+            if *rev < 1 || *rev > MAX_SAFE_INT {
                 return Err(UiFailure::new(
                     "protocol.step",
                     "E_INVALID_FIELD",
-                    "rev must be >= 1",
+                    "rev must be a safe integer >= 1",
                 ));
             }
         }
@@ -762,12 +855,23 @@ pub fn validate_failure(failure: &UiFailure, depth: usize) -> Result<(), UiFailu
             "failure cause depth exceeded",
         ));
     }
-    if failure.stage.is_empty() || failure.stage.len() > 128 {
+    if !is_non_blank_bounded(&failure.stage, 128) {
         return Err(UiFailure::new(
             "protocol.failure",
             "E_INVALID_FIELD",
-            "failure.stage must be non-empty bounded string",
+            "failure.stage must be non-empty non-blank bounded string",
         ));
+    }
+    match &failure.code {
+        FailureCode::Text(s) if is_non_blank_bounded(s, 64) => {}
+        FailureCode::Number(n) if (-MAX_SAFE_I64..=MAX_SAFE_I64).contains(n) => {}
+        _ => {
+            return Err(UiFailure::new(
+                "protocol.failure",
+                "E_INVALID_FIELD",
+                "failure.code must be non-empty string (<=64B) or safe integer",
+            ));
+        }
     }
     if failure.reason.len() > 1024 {
         return Err(UiFailure::new(
@@ -776,6 +880,18 @@ pub fn validate_failure(failure: &UiFailure, depth: usize) -> Result<(), UiFailu
             "failure.reason exceeds limit",
         ));
     }
+    for n in [failure.line, failure.column, failure.site_id]
+        .into_iter()
+        .flatten()
+    {
+        if (n as u64) > MAX_SAFE_INT {
+            return Err(UiFailure::new(
+                "protocol.failure",
+                "E_INVALID_FIELD",
+                "failure location must be safe non-negative integer",
+            ));
+        }
+    }
     if let Some(cause) = &failure.cause {
         validate_failure(cause, depth + 1)?;
     }
@@ -783,8 +899,7 @@ pub fn validate_failure(failure: &UiFailure, depth: usize) -> Result<(), UiFailu
 }
 
 fn decimal_places(n: f64) -> u32 {
-    let s = format!("{n}");
-    let s = s.to_lowercase();
+    let s = format!("{n}").to_lowercase();
     if let Some(exp_idx) = s.find('e') {
         let mantissa = &s[..exp_idx];
         let exp: i32 = s[exp_idx + 1..].parse().unwrap_or(0);
@@ -797,6 +912,18 @@ fn decimal_places(n: f64) -> u32 {
     s.find('.').map(|i| (s.len() - i - 1) as u32).unwrap_or(0)
 }
 
+fn scale_exact_i128(n: f64, scale: f64) -> Result<i128, String> {
+    let scaled = n * scale;
+    if !scaled.is_finite() || scaled.abs() > (MAX_SAFE_INT as f64) {
+        return Err("slider numeric precision exceeds safe integer range".into());
+    }
+    let rounded = scaled.round();
+    if (scaled - rounded).abs() > 1e-9 {
+        return Err("slider value loses precision at step scale".into());
+    }
+    Ok(rounded as i128)
+}
+
 pub fn validate_slider_alignment(min: f64, max: f64, step: f64, value: f64) -> Result<(), String> {
     if !min.is_finite() || !max.is_finite() || !step.is_finite() || !value.is_finite() {
         return Err("slider min/max/step/value must be finite numbers".into());
@@ -807,40 +934,50 @@ pub fn validate_slider_alignment(min: f64, max: f64, step: f64, value: f64) -> R
     if step <= 0.0 {
         return Err("slider step must be greater than 0".into());
     }
-    if value < min - 1e-9 || value > max + 1e-9 {
-        return Err("slider value out of range".into());
-    }
     let decimals = decimal_places(min)
         .max(decimal_places(max))
         .max(decimal_places(step))
-        .max(decimal_places(value))
-        .min(9);
-    let scale = 10f64.powi(decimals as i32);
-    let s_min = (min * scale).round();
-    let s_max = (max * scale).round();
-    let s_step = (step * scale).round();
-    let s_val = (value * scale).round();
-    if s_step <= 0.0 {
-        return Err("slider step precision underflow".into());
+        .max(decimal_places(value));
+    if decimals > 6 {
+        return Err("slider precision exceeds 6 decimal places".into());
     }
-    let steps = (s_max - s_min) / s_step;
-    if steps > MAX_SLIDER_STEPS {
+    let scale = 10f64.powi(decimals as i32);
+    let s_min = scale_exact_i128(min, scale)?;
+    let s_max = scale_exact_i128(max, scale)?;
+    let s_step = scale_exact_i128(step, scale)?;
+    let s_val = scale_exact_i128(value, scale)?;
+    if s_step <= 0 {
+        return Err("slider step must be strictly positive".into());
+    }
+    let span = s_max - s_min;
+    if span <= 0 {
+        return Err("slider max must be strictly greater than min".into());
+    }
+    if span % s_step != 0 {
+        return Err("slider span (max - min) must be an exact multiple of step".into());
+    }
+    if span / s_step > MAX_SLIDER_STEPS {
         return Err(format!("slider exceeds max {MAX_SLIDER_STEPS} steps"));
     }
-    let rem = (s_val - s_min) as i64 % (s_step as i64);
-    if rem != 0 {
+    if s_val < s_min || s_val > s_max {
+        return Err("slider value out of range".into());
+    }
+    if (s_val - s_min) % s_step != 0 {
         return Err("slider value is not aligned to step".into());
     }
     Ok(())
 }
 
 fn check_only_keys(props: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
-    for key in props.keys() {
+    for (key, val) in props {
         if is_forbidden_key(key) {
             return Err(format!("forbidden key \"{key}\""));
         }
         if !allowed.contains(&key.as_str()) {
             return Err(format!("unknown prop \"{key}\""));
+        }
+        if val.is_null() {
+            return Err(format!("prop \"{key}\" must not be null"));
         }
     }
     Ok(())
@@ -851,9 +988,9 @@ fn check_label(val: Option<&Value>, field: &str) -> Result<(), String> {
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{field} must be string"))?;
     let len = s.chars().count();
-    if len == 0 || len > MAX_LABEL_SCALARS {
+    if len == 0 || len > MAX_LABEL_SCALARS || s.trim().is_empty() {
         return Err(format!(
-            "{field} must be 1..={MAX_LABEL_SCALARS} unicode scalars"
+            "{field} must be non-blank 1..={MAX_LABEL_SCALARS} unicode scalars"
         ));
     }
     Ok(())
@@ -887,10 +1024,10 @@ fn check_opt_tone(val: Option<&Value>) -> Result<(), String> {
 }
 
 fn check_opt_bool(val: Option<&Value>, field: &str) -> Result<(), String> {
-    if let Some(v) = val {
-        if !v.is_boolean() {
-            return Err(format!("{field} must be boolean"));
-        }
+    if let Some(v) = val
+        && !v.is_boolean()
+    {
+        return Err(format!("{field} must be boolean"));
     }
     Ok(())
 }
@@ -947,12 +1084,18 @@ pub fn validate_props_for_type(node_type: &str, props: &Map<String, Value>) -> R
             check_opt_tone(props.get("tone"))
         }
         "Button" => {
-            check_only_keys(props, &["label", "variant", "disabled"])?;
+            check_only_keys(props, &["label", "variant", "disabled", "actionKind"])?;
             check_label(props.get("label"), "Button.label")?;
             if let Some(variant) = props.get("variant") {
                 let s = variant.as_str().ok_or("Button.variant must be string")?;
                 if !matches!(s, "primary" | "quiet") {
                     return Err("Button.variant must be primary or quiet".into());
+                }
+            }
+            if let Some(ak) = props.get("actionKind") {
+                let s = ak.as_str().ok_or("Button.actionKind must be string")?;
+                if !matches!(s, "submit" | "close" | "invokeTool") {
+                    return Err("Button.actionKind must be submit, close, or invokeTool".into());
                 }
             }
             check_opt_bool(props.get("disabled"), "Button.disabled")
@@ -992,7 +1135,8 @@ pub fn validate_props_for_type(node_type: &str, props: &Map<String, Value>) -> R
             check_opt_bool(props.get("disabled"), "Switch.disabled")
         }
         "Segments" => {
-            check_only_keys(props, &["label", "options", "value", "disabled"])?;
+            // §3.2 does not expose `disabled` on Segments.
+            check_only_keys(props, &["label", "options", "value"])?;
             check_label(props.get("label"), "Segments.label")?;
             let options = props
                 .get("options")
@@ -1024,7 +1168,7 @@ pub fn validate_props_for_type(node_type: &str, props: &Map<String, Value>) -> R
             if !vals.contains(selected) {
                 return Err("Segments.value must match one of options".into());
             }
-            check_opt_bool(props.get("disabled"), "Segments.disabled")
+            Ok(())
         }
         "List" => {
             check_only_keys(props, &["label"])?;
@@ -1074,12 +1218,15 @@ pub fn validate_props_for_type(node_type: &str, props: &Map<String, Value>) -> R
     }
 }
 
-fn validate_events_for_type(node_type: &str, events: &Map<String, Value>) -> Result<(), String> {
-    let allowed: &[&str] = match node_type {
-        "Button" => &["press"],
-        "Slider" => &["change", "end"],
-        "Switch" | "Segments" => &["change"],
-        _ => &[],
+pub fn validate_events_for_type(
+    node_type: &str,
+    events: &Map<String, Value>,
+) -> Result<(), String> {
+    let (allowed, required): (&[&str], &[&str]) = match node_type {
+        "Button" => (&["press"], &["press"]),
+        "Slider" => (&["change", "end"], &["change", "end"]),
+        "Switch" | "Segments" => (&["change"], &["change"]),
+        _ => (&[], &[]),
     };
     for (k, v) in events {
         if is_forbidden_key(k) {
@@ -1089,8 +1236,13 @@ fn validate_events_for_type(node_type: &str, events: &Map<String, Value>) -> Res
             return Err(format!("event \"{k}\" not allowed on {node_type}"));
         }
         let s = v.as_str().ok_or("event token must be string")?;
-        if s.is_empty() || s.len() > 128 {
-            return Err("event token must be non-empty bounded string".into());
+        if !is_non_blank_bounded(s, 128) {
+            return Err("event token must be non-empty non-blank bounded string".into());
+        }
+    }
+    for req in required {
+        if !events.contains_key(*req) {
+            return Err(format!("{node_type} requires event \"{req}\""));
         }
     }
     Ok(())
@@ -1100,7 +1252,9 @@ struct TreeStats {
     nodes: usize,
     interactive: usize,
     primary_buttons: usize,
+    submit_buttons: usize,
     input_keys: HashSet<String>,
+    ids: HashSet<String>,
 }
 
 fn validate_node(
@@ -1108,6 +1262,8 @@ fn validate_node(
     depth: usize,
     in_card: bool,
     in_list: bool,
+    is_panel_direct: bool,
+    is_panel_last_direct: bool,
     stats: &mut TreeStats,
 ) -> Result<(), String> {
     if depth > MAX_TREE_DEPTH {
@@ -1117,8 +1273,11 @@ fn validate_node(
     if stats.nodes > MAX_TREE_NODES {
         return Err(format!("tree nodes exceed {MAX_TREE_NODES}"));
     }
-    if node.id.is_empty() || node.id.len() > 64 {
-        return Err("node.id must be non-empty bounded string".into());
+    if !is_non_blank_bounded(&node.id, 64) {
+        return Err("node.id must be non-empty non-blank bounded string".into());
+    }
+    if !stats.ids.insert(node.id.clone()) {
+        return Err(format!("duplicate node id \"{}\"", node.id));
     }
     if !is_primitive(&node.node_type) {
         return Err(format!("unknown primitive \"{}\"", node.node_type));
@@ -1126,10 +1285,14 @@ fn validate_node(
     if !is_valid_key(&node.key) {
         return Err(format!("invalid key \"{}\"", node.key));
     }
-    if depth == 1 && node.node_type != "Panel" {
-        return Err("root node must be Panel".into());
-    }
-    if depth > 1 && node.node_type == "Panel" {
+    if depth == 1 {
+        if node.node_type != "Panel" {
+            return Err("root node must be Panel".into());
+        }
+        if node.key != "root" {
+            return Err("Panel root key must be \"root\"".into());
+        }
+    } else if node.node_type == "Panel" {
         return Err("Panel can only be root".into());
     }
     if node.node_type == "Card" && in_card {
@@ -1150,10 +1313,21 @@ fn validate_node(
             if !stats.input_keys.insert(node.key.clone()) {
                 return Err(format!("duplicate input key \"{}\"", node.key));
             }
-        } else if node.props.get("variant").and_then(Value::as_str) == Some("primary") {
-            stats.primary_buttons += 1;
-            if stats.primary_buttons > 1 {
-                return Err("at most one primary Button allowed".into());
+        } else {
+            if node.props.get("variant").and_then(Value::as_str) == Some("primary") {
+                stats.primary_buttons += 1;
+                if stats.primary_buttons > 1 {
+                    return Err("at most one primary Button allowed".into());
+                }
+            }
+            if node.props.get("actionKind").and_then(Value::as_str) == Some("submit") {
+                stats.submit_buttons += 1;
+                if stats.submit_buttons > 1 {
+                    return Err("at most one submit Button allowed".into());
+                }
+                if !is_panel_direct || !is_panel_last_direct {
+                    return Err("submit Button must be the last direct child of Panel".into());
+                }
             }
         }
     }
@@ -1172,19 +1346,31 @@ fn validate_node(
     }
 
     let mut sibling_keys = HashSet::new();
-    for child in &node.children {
+    for (idx, child) in node.children.iter().enumerate() {
         if !sibling_keys.insert(child.key.as_str()) {
             return Err(format!("duplicate sibling key \"{}\"", child.key));
         }
+        let child_direct = node.node_type == "Panel";
+        let child_last = child_direct && idx + 1 == count;
         validate_node(
             child,
             depth + 1,
             in_card || node.node_type == "Card",
             in_list || node.node_type == "List",
+            child_direct,
+            child_last,
             stats,
         )?;
     }
     Ok(())
+}
+
+/// Returns true if the tree contains at least one non-container visible leaf primitive.
+pub fn has_visible_content(node: &UiNode) -> bool {
+    if !is_container_primitive(&node.node_type) {
+        return true;
+    }
+    node.children.iter().any(has_visible_content)
 }
 
 pub fn validate_tree(root: &UiNode) -> Result<(), UiFailure> {
@@ -1192,9 +1378,11 @@ pub fn validate_tree(root: &UiNode) -> Result<(), UiFailure> {
         nodes: 0,
         interactive: 0,
         primary_buttons: 0,
+        submit_buttons: 0,
         input_keys: HashSet::new(),
+        ids: HashSet::new(),
     };
-    validate_node(root, 1, false, false, &mut stats)
+    validate_node(root, 1, false, false, false, false, &mut stats)
         .map_err(|r| UiFailure::new("protocol.tree", "E_INVALID_TREE", r))?;
     let serialized = serde_json::to_vec(root)
         .map_err(|e| UiFailure::new("protocol.tree", "E_SERIALIZE", e.to_string()))?;
@@ -1208,6 +1396,58 @@ pub fn validate_tree(root: &UiNode) -> Result<(), UiFailure> {
     Ok(())
 }
 
+#[cfg(test)]
+pub fn parse_frame(raw: &str) -> Result<Frame, UiFailure> {
+    scan_json_duplicate_keys(raw)?;
+    let val: Value = serde_json::from_str(raw)
+        .map_err(|e| UiFailure::new("protocol.frame", "E_INVALID_JSON", e.to_string()))?;
+    let obj = val.as_object().ok_or_else(|| {
+        UiFailure::new("protocol.frame", "E_INVALID_TYPE", "frame must be object")
+    })?;
+    let kind = obj
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| UiFailure::new("protocol.frame", "E_INVALID_FIELD", "missing frame kind"))?;
+    let allowed: &[&str] = match kind {
+        "tree" => &[
+            "v",
+            "sid",
+            "epoch",
+            "rev",
+            "baseRev",
+            "throughEvent",
+            "attempt",
+            "final",
+            "kind",
+            "root",
+        ],
+        "patch" => &[
+            "v",
+            "sid",
+            "epoch",
+            "rev",
+            "baseRev",
+            "throughEvent",
+            "attempt",
+            "final",
+            "kind",
+            "ops",
+        ],
+        other => {
+            return Err(UiFailure::new(
+                "protocol.frame",
+                "E_UNKNOWN_KIND",
+                format!("unknown frame kind \"{other}\""),
+            ));
+        }
+    };
+    check_object_keys(obj, allowed, "protocol.frame")?;
+    let frame: Frame = serde_json::from_value(val)
+        .map_err(|e| UiFailure::new("protocol.frame", "E_INVALID_JSON", e.to_string()))?;
+    validate_frame(&frame)?;
+    Ok(frame)
+}
+
 pub fn validate_frame(frame: &Frame) -> Result<(), UiFailure> {
     if frame.v != PROTOCOL_VERSION {
         return Err(UiFailure::new(
@@ -1216,11 +1456,22 @@ pub fn validate_frame(frame: &Frame) -> Result<(), UiFailure> {
             "expected v=1",
         ));
     }
-    if frame.rev < 1 {
+    if !is_non_blank_bounded(&frame.sid, 128) || !is_non_blank_bounded(&frame.epoch, 64) {
         return Err(UiFailure::new(
             "protocol.frame",
             "E_INVALID_FIELD",
-            "rev must be >= 1",
+            "sid and epoch must be non-empty non-blank bounded strings",
+        ));
+    }
+    if frame.rev < 1
+        || frame.rev > MAX_SAFE_INT
+        || frame.base_rev > MAX_SAFE_INT
+        || frame.through_event > MAX_SAFE_INT
+    {
+        return Err(UiFailure::new(
+            "protocol.frame",
+            "E_INVALID_FIELD",
+            "rev/baseRev/throughEvent must be safe integers (rev >= 1)",
         ));
     }
     if frame.attempt > 1 {
@@ -1233,6 +1484,13 @@ pub fn validate_frame(frame: &Frame) -> Result<(), UiFailure> {
     match &frame.payload {
         FramePayload::Tree { root } => validate_tree(root),
         FramePayload::Patch { ops } => {
+            if frame.base_rev >= frame.rev {
+                return Err(UiFailure::new(
+                    "protocol.frame",
+                    "E_INVALID_FIELD",
+                    "patch baseRev must be < rev",
+                ));
+            }
             if ops.len() > MAX_TREE_NODES {
                 return Err(UiFailure::new(
                     "protocol.frame",
@@ -1240,17 +1498,26 @@ pub fn validate_frame(frame: &Frame) -> Result<(), UiFailure> {
                     "ops exceeds limit",
                 ));
             }
+            let mut seen_props_ids = HashSet::new();
+            let mut seen_children_ids = HashSet::new();
             for op in ops {
                 match op {
                     PatchOp::Props { id, props, events } => {
-                        if id.is_empty() || id.len() > 64 {
+                        if !is_non_blank_bounded(id, 64) {
                             return Err(UiFailure::new(
                                 "protocol.frame",
                                 "E_INVALID_FIELD",
                                 "op.id invalid",
                             ));
                         }
-                        for k in props.keys() {
+                        if !seen_props_ids.insert(id.as_str()) {
+                            return Err(UiFailure::new(
+                                "protocol.frame",
+                                "E_DUPLICATE_OP",
+                                format!("duplicate props op for \"{id}\""),
+                            ));
+                        }
+                        for (k, v) in props {
                             if is_forbidden_key(k) {
                                 return Err(UiFailure::new(
                                     "protocol.frame",
@@ -1258,10 +1525,17 @@ pub fn validate_frame(frame: &Frame) -> Result<(), UiFailure> {
                                     format!("forbidden key \"{k}\""),
                                 ));
                             }
+                            if v.is_null() {
+                                return Err(UiFailure::new(
+                                    "protocol.frame",
+                                    "E_INVALID_FIELD",
+                                    format!("op.props.{k} must not be null"),
+                                ));
+                            }
                         }
                         for (k, v) in events {
                             if !matches!(k.as_str(), "change" | "end" | "press")
-                                || !v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 128)
+                                || !v.as_str().is_some_and(|s| is_non_blank_bounded(s, 128))
                             {
                                 return Err(UiFailure::new(
                                     "protocol.frame",
@@ -1272,11 +1546,18 @@ pub fn validate_frame(frame: &Frame) -> Result<(), UiFailure> {
                         }
                     }
                     PatchOp::Children { id, children } => {
-                        if id.is_empty() || id.len() > 64 {
+                        if !is_non_blank_bounded(id, 64) {
                             return Err(UiFailure::new(
                                 "protocol.frame",
                                 "E_INVALID_FIELD",
                                 "op.id invalid",
+                            ));
+                        }
+                        if !seen_children_ids.insert(id.as_str()) {
+                            return Err(UiFailure::new(
+                                "protocol.frame",
+                                "E_DUPLICATE_OP",
+                                format!("duplicate children op for \"{id}\""),
                             ));
                         }
                         if children.len() > MAX_MAP_ITEMS {
@@ -1290,7 +1571,9 @@ pub fn validate_frame(frame: &Frame) -> Result<(), UiFailure> {
                             nodes: 0,
                             interactive: 0,
                             primary_buttons: 0,
+                            submit_buttons: 0,
                             input_keys: HashSet::new(),
+                            ids: HashSet::new(),
                         };
                         let mut sibling_keys = HashSet::new();
                         for child in children {
@@ -1301,14 +1584,160 @@ pub fn validate_frame(frame: &Frame) -> Result<(), UiFailure> {
                                     format!("duplicate sibling key \"{}\"", child.key),
                                 ));
                             }
-                            validate_node(child, 2, false, false, &mut stats).map_err(|r| {
-                                UiFailure::new("protocol.frame", "E_INVALID_TREE", r)
-                            })?;
+                            validate_node(child, 2, false, false, true, true, &mut stats).map_err(
+                                |r| UiFailure::new("protocol.frame", "E_INVALID_TREE", r),
+                            )?;
                         }
                     }
                 }
             }
             Ok(())
+        }
+    }
+}
+
+fn collect_node_types_and_ancestors(
+    node: &UiNode,
+    ancestors: &mut Vec<String>,
+    types: &mut HashMap<String, String>,
+    node_ancestors: &mut HashMap<String, HashSet<String>>,
+) {
+    types.insert(node.id.clone(), node.node_type.clone());
+    node_ancestors.insert(node.id.clone(), ancestors.iter().cloned().collect());
+    ancestors.push(node.id.clone());
+    for ch in &node.children {
+        collect_node_types_and_ancestors(ch, ancestors, types, node_ancestors);
+    }
+    ancestors.pop();
+}
+
+fn apply_props_mut(
+    node: &mut UiNode,
+    id: &str,
+    props: &Map<String, Value>,
+    events: &Map<String, Value>,
+) -> bool {
+    if node.id == id {
+        node.props = props.clone();
+        node.events = events.clone();
+        return true;
+    }
+    for ch in &mut node.children {
+        if apply_props_mut(ch, id, props, events) {
+            return true;
+        }
+    }
+    false
+}
+
+fn apply_children_mut(node: &mut UiNode, id: &str, children: &[UiNode]) -> bool {
+    if node.id == id {
+        node.children = children.to_vec();
+        return true;
+    }
+    for ch in &mut node.children {
+        if apply_children_mut(ch, id, children) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validates and atomically applies a `Frame` onto a copy of `base_tree` (if present).
+/// Rejects stale `baseRev`, unknown targets, ancestor conflicts, invalid props for target type,
+/// and any resulting tree that fails full `validate_tree`.
+pub fn apply_and_validate_frame(
+    base_tree: Option<&UiNode>,
+    base_rev: u64,
+    frame: &Frame,
+) -> Result<UiNode, UiFailure> {
+    validate_frame(frame)?;
+    match &frame.payload {
+        FramePayload::Tree { root } => Ok(root.clone()),
+        FramePayload::Patch { ops } => {
+            if frame.base_rev != base_rev {
+                return Err(UiFailure::new(
+                    "protocol.frame",
+                    "E_STALE_REV",
+                    format!("patch baseRev {} != current rev {base_rev}", frame.base_rev),
+                ));
+            }
+            let mut next = base_tree
+                .ok_or_else(|| {
+                    UiFailure::new(
+                        "protocol.frame",
+                        "E_INVALID_FRAME",
+                        "patch without base tree",
+                    )
+                })?
+                .clone();
+
+            let mut types = HashMap::new();
+            let mut ancestors = HashMap::new();
+            let mut stack = Vec::new();
+            collect_node_types_and_ancestors(&next, &mut stack, &mut types, &mut ancestors);
+
+            let children_targets: HashSet<&str> = ops
+                .iter()
+                .filter_map(|op| match op {
+                    PatchOp::Children { id, .. } => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+
+            // Disallow updating a node whose ancestor is also replaced via `children`.
+            for op in ops {
+                let target_id = match op {
+                    PatchOp::Props { id, .. } | PatchOp::Children { id, .. } => id.as_str(),
+                };
+                let Some(node_type) = types.get(target_id) else {
+                    return Err(UiFailure::new(
+                        "protocol.frame",
+                        "E_UNKNOWN_NODE",
+                        format!("patch target \"{target_id}\" not found in base tree"),
+                    ));
+                };
+                if let Some(anc) = ancestors.get(target_id)
+                    && anc.iter().any(|a| children_targets.contains(a.as_str()))
+                {
+                    return Err(UiFailure::new(
+                        "protocol.frame",
+                        "E_PATCH_CONFLICT",
+                        format!("patch target \"{target_id}\" conflicts with replaced ancestor"),
+                    ));
+                }
+                match op {
+                    PatchOp::Props { props, events, .. } => {
+                        validate_props_for_type(node_type, props)
+                            .map_err(|r| UiFailure::new("protocol.frame", "E_INVALID_PROP", r))?;
+                        validate_events_for_type(node_type, events)
+                            .map_err(|r| UiFailure::new("protocol.frame", "E_INVALID_FIELD", r))?;
+                    }
+                    PatchOp::Children { .. } => {
+                        if !is_container_primitive(node_type) {
+                            return Err(UiFailure::new(
+                                "protocol.frame",
+                                "E_INVALID_TREE",
+                                format!("cannot replace children on leaf <{node_type}>"),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            for op in ops {
+                match op {
+                    PatchOp::Props { id, props, events } => {
+                        apply_props_mut(&mut next, id, props, events);
+                    }
+                    PatchOp::Children { id, children } => {
+                        apply_children_mut(&mut next, id, children);
+                    }
+                }
+            }
+
+            validate_tree(&next)?;
+            Ok(next)
         }
     }
 }
@@ -1365,7 +1794,7 @@ pub fn validate_action(action: &Action) -> Result<(), UiFailure> {
                     "only facts.summary allowed",
                 ));
             }
-            if request_id.is_empty() || request_id.len() > 128 {
+            if !is_non_blank_bounded(request_id, 128) {
                 return Err(UiFailure::new(
                     "protocol.action",
                     "E_INVALID_FIELD",

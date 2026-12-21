@@ -2,6 +2,9 @@
 //! provisional recovery, and static semantic validator for Intelligent UI v1.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use super::lexer::{LexOutcome, Lexer, Token, TokenKind, line_col};
 use super::protocol::{
@@ -179,8 +182,8 @@ pub struct JsxNode {
     pub is_primitive: bool,
     pub attrs: Vec<JsxAttr>,
     pub children: Vec<JsxChild>,
-    pub is_submit: bool,
-    pub has_close_action: bool,
+    pub action_kind: Option<&'static str>,
+    pub state_binding: Option<(String, String)>,
     pub synthetic_close: bool,
     pub span: Span,
     pub site_id: u32,
@@ -270,7 +273,7 @@ pub struct RefWrite {
 }
 
 pub enum ParseOutcome {
-    Complete(Program),
+    Complete(Box<Program>),
     NeedMore,
 }
 
@@ -387,10 +390,17 @@ struct Parser<'a> {
     depth: usize,
     in_app_return: bool,
     synthesized: bool,
+    deadline: Option<Instant>,
+    cancelled: Option<Arc<AtomicBool>>,
 }
 
 impl<'a> Parser<'a> {
-    fn new(source: &'a str, provisional: bool) -> Self {
+    fn new(
+        source: &'a str,
+        provisional: bool,
+        deadline: Option<Instant>,
+        cancelled: Option<Arc<AtomicBool>>,
+    ) -> Self {
         Self {
             lexer: Lexer::new(source),
             provisional,
@@ -401,7 +411,31 @@ impl<'a> Parser<'a> {
             depth: 0,
             in_app_return: false,
             synthesized: false,
+            deadline,
+            cancelled,
         }
+    }
+
+    fn check_budget(&self) -> Result<(), PError> {
+        if let Some(c) = &self.cancelled
+            && c.load(Ordering::Relaxed)
+        {
+            return Err(PError::Fatal(UiFailure::new(
+                "ui.parser",
+                "E_CANCELLED",
+                "parse cancelled",
+            )));
+        }
+        if let Some(d) = self.deadline
+            && Instant::now() >= d
+        {
+            return Err(PError::Fatal(UiFailure::new(
+                "ui.parser",
+                "E_TIMEOUT",
+                "parse deadline exceeded",
+            )));
+        }
+        Ok(())
     }
 
     fn alloc_site(&mut self) -> u32 {
@@ -447,6 +481,7 @@ impl<'a> Parser<'a> {
     }
 
     fn next_code(&mut self) -> Result<Token, PError> {
+        self.check_budget()?;
         match self.lexer.next_code_token() {
             LexOutcome::Token(tok) => Ok(tok),
             LexOutcome::Incomplete { reason, start } => Err(PError::Incomplete { start, reason }),
@@ -455,6 +490,7 @@ impl<'a> Parser<'a> {
     }
 
     fn peek_code(&mut self) -> Result<Token, PError> {
+        self.check_budget()?;
         match self.lexer.peek_code_token() {
             LexOutcome::Token(tok) => Ok(tok),
             LexOutcome::Incomplete { reason, start } => Err(PError::Incomplete { start, reason }),
@@ -606,11 +642,12 @@ impl<'a> Parser<'a> {
                             break;
                         }
                     } else {
-                        if components.len() >= MAX_COMPONENTS {
+                        // Reserve 1 slot for App so total components (including App) <= MAX_COMPONENTS.
+                        if components.len() + 1 >= MAX_COMPONENTS {
                             return Err(self.fatal(
                                 def.span.start as usize,
                                 "E_LIMIT_EXCEEDED",
-                                format!("component count exceeds {MAX_COMPONENTS}"),
+                                format!("component count (including App) exceeds {MAX_COMPONENTS}"),
                             ));
                         }
                         if self.component_names.contains(&def.name) {
@@ -692,6 +729,17 @@ impl<'a> Parser<'a> {
                     self.next_code()?;
                     self.expect_code(&TokenKind::RParen, "E_EXPECTED_TOKEN", "expected ')'")?;
                     Some("props".to_owned())
+                }
+                TokenKind::Ident(ref p)
+                    if !is_app
+                        && self.provisional
+                        && next.end == self.lexer.source.len()
+                        && "props".starts_with(p.as_str()) =>
+                {
+                    return Err(PError::Incomplete {
+                        start: next.start,
+                        reason: "incomplete parameter name at stream boundary",
+                    });
                 }
                 TokenKind::Eof => {
                     return Err(PError::Incomplete {
@@ -1498,10 +1546,20 @@ impl<'a> Parser<'a> {
                         }
                         TokenKind::Str(s) => (AttrValue::Str(s), val_tok.end),
                         TokenKind::LBrace => {
-                            let val = if matches!(attr_name.as_str(), "onPress" | "onChange") {
-                                AttrValue::Handler(self.parse_handler()?)
+                            let val_res = if matches!(attr_name.as_str(), "onPress" | "onChange") {
+                                self.parse_handler().map(AttrValue::Handler)
                             } else {
-                                AttrValue::Expr(self.parse_expr(true)?)
+                                self.parse_expr(true).map(AttrValue::Expr)
+                            };
+                            let val = match val_res {
+                                Ok(v) => v,
+                                Err(PError::Incomplete { start, .. }) => {
+                                    return Err(PError::Incomplete {
+                                        start,
+                                        reason: "incomplete JSX attribute expression",
+                                    });
+                                }
+                                Err(e) => return Err(e),
                             };
                             let rb = self.expect_code(
                                 &TokenKind::RBrace,
@@ -1595,16 +1653,15 @@ impl<'a> Parser<'a> {
             }
         };
 
-        let mut is_submit = false;
-        let mut has_close_action = false;
+        let mut action_kind: Option<&'static str> = None;
         for attr in &attrs {
             if let AttrValue::Handler(h) = &attr.value {
                 for op in &h.ops {
-                    if matches!(op, HandlerOp::Submit { .. }) {
-                        is_submit = true;
-                    }
-                    if matches!(op, HandlerOp::Close { .. }) {
-                        has_close_action = true;
+                    match op {
+                        HandlerOp::Submit { .. } => action_kind = Some("submit"),
+                        HandlerOp::Close { .. } => action_kind = Some("close"),
+                        HandlerOp::InvokeTool { .. } => action_kind = Some("invokeTool"),
+                        HandlerOp::Local(_) => {}
                     }
                 }
             }
@@ -1616,8 +1673,8 @@ impl<'a> Parser<'a> {
             is_primitive: prim,
             attrs,
             children,
-            is_submit,
-            has_close_action,
+            action_kind,
+            state_binding: None,
             synthetic_close,
             span: Span {
                 start: lt_start as u32,
@@ -2095,6 +2152,18 @@ impl<'a> Parser<'a> {
                     site_id,
                 })
             }
+            TokenKind::Ident(s)
+                if self.provisional
+                    && peek.end == self.lexer.source.len()
+                    && ("submit".starts_with(s.as_str())
+                        || "close".starts_with(s.as_str())
+                        || "invokeTool".starts_with(s.as_str())) =>
+            {
+                Err(PError::Incomplete {
+                    start: peek.start,
+                    reason: "incomplete action identifier at stream boundary",
+                })
+            }
             TokenKind::Eof => Err(PError::Incomplete {
                 start: peek.start,
                 reason: "incomplete handler op",
@@ -2152,40 +2221,36 @@ impl<'a> Parser<'a> {
                     kind: TokenKind::Ident(p),
                     ..
                 }) = self.next_code()
-                {
-                    if matches!(
+                    && matches!(
                         self.peek_code(),
                         Ok(Token {
                             kind: TokenKind::Arrow,
                             ..
                         })
-                    ) {
-                        if is_forbidden_ident(&p) {
-                            return Err(self.fatal(
-                                saved.0,
-                                "E_FORBIDDEN_SYNTAX",
-                                format!("identifier \"{p}\" is forbidden"),
-                            ));
-                        }
-                        self.next_code()?;
-                        let body = self.parse_expr(false)?;
-                        let rp = self.expect_code(
-                            &TokenKind::RParen,
-                            "E_EXPECTED_TOKEN",
-                            "expected ')'",
-                        )?;
-                        let site_id = self.alloc_site();
-                        return Ok(LocalOp::SetUpdater {
-                            setter: target,
-                            param: p,
-                            body,
-                            span: Span {
-                                start: span.start,
-                                end: rp.end as u32,
-                            },
-                            site_id,
-                        });
+                    )
+                {
+                    if is_forbidden_ident(&p) {
+                        return Err(self.fatal(
+                            saved.0,
+                            "E_FORBIDDEN_SYNTAX",
+                            format!("identifier \"{p}\" is forbidden"),
+                        ));
                     }
+                    self.next_code()?;
+                    let body = self.parse_expr(false)?;
+                    let rp =
+                        self.expect_code(&TokenKind::RParen, "E_EXPECTED_TOKEN", "expected ')'")?;
+                    let site_id = self.alloc_site();
+                    return Ok(LocalOp::SetUpdater {
+                        setter: target,
+                        param: p,
+                        body,
+                        span: Span {
+                            start: span.start,
+                            end: rp.end as u32,
+                        },
+                        site_id,
+                    });
                 }
                 self.lexer.restore(saved);
                 let value = self.parse_expr(false)?;
@@ -2223,35 +2288,40 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_cond(&mut self, allow_jsx: bool, stop_before_map: bool) -> Result<Expr, PError> {
-        let test = self.parse_binary(1, allow_jsx, stop_before_map)?;
-        if matches!(
-            self.peek_code()?,
-            Token {
-                kind: TokenKind::Question,
-                ..
+        self.enter_depth(self.lexer.pos)?;
+        let res = (|| {
+            let test = self.parse_binary(1, allow_jsx, stop_before_map)?;
+            if matches!(
+                self.peek_code()?,
+                Token {
+                    kind: TokenKind::Question,
+                    ..
+                }
+            ) {
+                self.next_code()?;
+                let cons = self.parse_cond(allow_jsx, false)?;
+                self.expect_code(&TokenKind::Colon, "E_EXPECTED_TOKEN", "expected ':' in ?:")?;
+                let alt = self.parse_cond(allow_jsx, false)?;
+                let span = Span {
+                    start: test.span.start,
+                    end: alt.span.end,
+                };
+                let site_id = self.alloc_site();
+                Ok(Expr {
+                    kind: ExprKind::Cond {
+                        test: Box::new(test),
+                        consequent: Box::new(cons),
+                        alternate: Box::new(alt),
+                    },
+                    span,
+                    site_id,
+                })
+            } else {
+                Ok(test)
             }
-        ) {
-            self.next_code()?;
-            let cons = self.parse_cond(allow_jsx, false)?;
-            self.expect_code(&TokenKind::Colon, "E_EXPECTED_TOKEN", "expected ':' in ?:")?;
-            let alt = self.parse_cond(allow_jsx, false)?;
-            let span = Span {
-                start: test.span.start,
-                end: alt.span.end,
-            };
-            let site_id = self.alloc_site();
-            Ok(Expr {
-                kind: ExprKind::Cond {
-                    test: Box::new(test),
-                    consequent: Box::new(cons),
-                    alternate: Box::new(alt),
-                },
-                span,
-                site_id,
-            })
-        } else {
-            Ok(test)
-        }
+        })();
+        self.exit_depth();
+        res
     }
 
     fn binary_prec(kind: &TokenKind) -> Option<(u8, BinOp)> {
@@ -2280,6 +2350,7 @@ impl<'a> Parser<'a> {
         stop_before_map: bool,
     ) -> Result<Expr, PError> {
         let mut lhs = self.parse_unary(allow_jsx, stop_before_map)?;
+        let mut chain_depth = 0usize;
         loop {
             let peek = self.peek_code()?;
             let Some((prec, op)) = Self::binary_prec(&peek.kind) else {
@@ -2288,8 +2359,19 @@ impl<'a> Parser<'a> {
             if prec < min_prec {
                 break;
             }
+            chain_depth += 1;
+            if self.depth + chain_depth > MAX_AST_DEPTH {
+                return Err(self.fatal(
+                    peek.start,
+                    "E_LIMIT_EXCEEDED",
+                    format!("AST nesting depth exceeds {MAX_AST_DEPTH}"),
+                ));
+            }
             self.next_code()?;
-            let rhs = self.parse_binary(prec + 1, allow_jsx, false)?;
+            self.enter_depth(peek.start)?;
+            let rhs = self.parse_binary(prec + 1, allow_jsx, false);
+            self.exit_depth();
+            let rhs = rhs?;
             let span = Span {
                 start: lhs.span.start,
                 end: rhs.span.end,
@@ -2313,7 +2395,10 @@ impl<'a> Parser<'a> {
         match peek.kind {
             TokenKind::Bang => {
                 let tok = self.next_code()?;
-                let arg = self.parse_unary(allow_jsx, false)?;
+                self.enter_depth(tok.start)?;
+                let arg = self.parse_unary(allow_jsx, false);
+                self.exit_depth();
+                let arg = arg?;
                 let span = Span {
                     start: tok.start as u32,
                     end: arg.span.end,
@@ -2330,7 +2415,10 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Minus => {
                 let tok = self.next_code()?;
-                let arg = self.parse_unary(allow_jsx, false)?;
+                self.enter_depth(tok.start)?;
+                let arg = self.parse_unary(allow_jsx, false);
+                self.exit_depth();
+                let arg = arg?;
                 let span = Span {
                     start: tok.start as u32,
                     end: arg.span.end,
@@ -2351,10 +2439,19 @@ impl<'a> Parser<'a> {
 
     fn parse_postfix(&mut self, allow_jsx: bool, stop_before_map: bool) -> Result<Expr, PError> {
         let mut expr = self.parse_primary(allow_jsx)?;
+        let mut chain_depth = 0usize;
         loop {
             let peek = self.peek_code()?;
             match peek.kind {
                 TokenKind::Dot => {
+                    chain_depth += 1;
+                    if self.depth + chain_depth > MAX_AST_DEPTH {
+                        return Err(self.fatal(
+                            peek.start,
+                            "E_LIMIT_EXCEEDED",
+                            format!("AST nesting depth exceeds {MAX_AST_DEPTH}"),
+                        ));
+                    }
                     if stop_before_map {
                         let saved = self.lexer.cursor();
                         let _ = self.next_code()?;
@@ -2362,11 +2459,10 @@ impl<'a> Parser<'a> {
                             kind: TokenKind::Ident(m),
                             ..
                         }) = self.peek_code()
+                            && m == "map"
                         {
-                            if m == "map" {
-                                self.lexer.restore(saved);
-                                break;
-                            }
+                            self.lexer.restore(saved);
+                            break;
                         }
                         self.lexer.restore(saved);
                     }
@@ -2417,23 +2513,39 @@ impl<'a> Parser<'a> {
                     };
                 }
                 TokenKind::LBracket => {
-                    self.next_code()?;
-                    let index = self.parse_expr(false)?;
-                    let rb =
-                        self.expect_code(&TokenKind::RBracket, "E_EXPECTED_TOKEN", "expected ']'")?;
-                    let span = Span {
-                        start: expr.span.start,
-                        end: rb.end as u32,
-                    };
-                    let site_id = self.alloc_site();
-                    expr = Expr {
-                        kind: ExprKind::Index {
-                            object: Box::new(expr),
-                            index: Box::new(index),
-                        },
-                        span,
-                        site_id,
-                    };
+                    chain_depth += 1;
+                    if self.depth + chain_depth > MAX_AST_DEPTH {
+                        return Err(self.fatal(
+                            peek.start,
+                            "E_LIMIT_EXCEEDED",
+                            format!("AST nesting depth exceeds {MAX_AST_DEPTH}"),
+                        ));
+                    }
+                    self.enter_depth(peek.start)?;
+                    let res = (|| {
+                        self.next_code()?;
+                        let index = self.parse_expr(false)?;
+                        let rb = self.expect_code(
+                            &TokenKind::RBracket,
+                            "E_EXPECTED_TOKEN",
+                            "expected ']'",
+                        )?;
+                        let span = Span {
+                            start: expr.span.start,
+                            end: rb.end as u32,
+                        };
+                        let site_id = self.alloc_site();
+                        Ok(Expr {
+                            kind: ExprKind::Index {
+                                object: Box::new(expr),
+                                index: Box::new(index),
+                            },
+                            span,
+                            site_id,
+                        })
+                    })();
+                    self.exit_depth();
+                    expr = res?;
                 }
                 TokenKind::LParen => {
                     return Err(self.fatal(
@@ -2690,11 +2802,29 @@ impl<'a> Parser<'a> {
                         },
                         site_id,
                     }),
-                    n if is_forbidden_ident(n) => Err(self.fatal(
-                        tok.start,
-                        "E_FORBIDDEN_SYNTAX",
-                        format!("identifier \"{n}\" is forbidden"),
-                    )),
+                    n if is_forbidden_ident(n) => {
+                        if self.provisional
+                            && tok.end == self.lexer.source.len()
+                            && ("invokeTool".starts_with(n)
+                                || "submit".starts_with(n)
+                                || "close".starts_with(n)
+                                || "true".starts_with(n)
+                                || "false".starts_with(n)
+                                || "null".starts_with(n)
+                                || MATH_FNS.iter().any(|m| m.starts_with(n)))
+                        {
+                            Err(PError::Incomplete {
+                                start: tok.start,
+                                reason: "incomplete identifier at stream boundary",
+                            })
+                        } else {
+                            Err(self.fatal(
+                                tok.start,
+                                "E_FORBIDDEN_SYNTAX",
+                                format!("identifier \"{n}\" is forbidden"),
+                            ))
+                        }
+                    }
                     n if HOOK_NAMES.contains(&n) || ACTION_NAMES.contains(&n) => Err(self.fatal(
                         tok.start,
                         "E_FORBIDDEN_SYNTAX",
@@ -2782,11 +2912,15 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Parses source into an AST with optional provisional streaming recovery.
-pub fn parse_program(source: &str, provisional: bool) -> Result<ParseOutcome, UiFailure> {
-    let mut parser = Parser::new(source, provisional);
+pub fn parse_program_with_budget(
+    source: &str,
+    provisional: bool,
+    deadline: Option<Instant>,
+    cancelled: Option<Arc<AtomicBool>>,
+) -> Result<ParseOutcome, UiFailure> {
+    let mut parser = Parser::new(source, provisional, deadline, cancelled);
     match parser.parse_program() {
-        Ok(program) => Ok(ParseOutcome::Complete(program)),
+        Ok(program) => Ok(ParseOutcome::Complete(Box::new(program))),
         Err(PError::Incomplete { start, reason }) => {
             if provisional {
                 Ok(ParseOutcome::NeedMore)
@@ -2832,13 +2966,14 @@ enum BindingKind {
 
 struct SemCtx<'a> {
     source: &'a str,
-    #[allow(dead_code)]
-    components: HashMap<String, &'a ComponentDef>,
+    components: HashMap<String, ComponentDef>,
     bindings: HashMap<String, BindingKind>,
     nodes_count: usize,
     interactive_count: usize,
     primary_buttons: usize,
+    submit_buttons: usize,
     input_keys: HashSet<String>,
+    expanding: HashSet<String>,
 }
 
 impl<'a> SemCtx<'a> {
@@ -2868,8 +3003,15 @@ impl<'a> SemCtx<'a> {
 }
 
 fn validate_program_semantics(program: &mut Program, source: &str) -> Result<(), UiFailure> {
-    let mut seen_comps: HashMap<String, &ComponentDef> = HashMap::new();
-    for comp in &program.components {
+    if program.components.len() + 1 > MAX_COMPONENTS {
+        return Err(UiFailure::new(
+            "ui.semantic",
+            "E_LIMIT_EXCEEDED",
+            format!("component count (including App) exceeds {MAX_COMPONENTS}"),
+        ));
+    }
+    let mut seen_comps: HashMap<String, ComponentDef> = HashMap::new();
+    for comp in &mut program.components {
         let mut ctx = SemCtx {
             source,
             components: seen_comps.clone(),
@@ -2877,10 +3019,12 @@ fn validate_program_semantics(program: &mut Program, source: &str) -> Result<(),
             nodes_count: 0,
             interactive_count: 0,
             primary_buttons: 0,
+            submit_buttons: 0,
             input_keys: HashSet::new(),
+            expanding: HashSet::new(),
         };
         validate_component(&mut ctx, comp, false, program.provisional)?;
-        seen_comps.insert(comp.name.clone(), comp);
+        seen_comps.insert(comp.name.clone(), comp.clone());
     }
 
     let mut app_ctx = SemCtx {
@@ -2890,22 +3034,24 @@ fn validate_program_semantics(program: &mut Program, source: &str) -> Result<(),
         nodes_count: 0,
         interactive_count: 0,
         primary_buttons: 0,
+        submit_buttons: 0,
         input_keys: HashSet::new(),
+        expanding: HashSet::new(),
     };
-    validate_component(&mut app_ctx, &program.app, true, program.provisional)?;
+    validate_component(&mut app_ctx, &mut program.app, true, program.provisional)?;
     Ok(())
 }
 
 fn validate_component(
     ctx: &mut SemCtx<'_>,
-    comp: &ComponentDef,
+    comp: &mut ComponentDef,
     is_app: bool,
     provisional: bool,
 ) -> Result<(), UiFailure> {
     if let Some(p) = &comp.props_param {
         ctx.declare(p, BindingKind::Props, comp.span, comp.site_id)?;
     }
-    for decl in &comp.decls {
+    for decl in &mut comp.decls {
         match decl {
             Decl::UseState {
                 state_name,
@@ -2972,13 +3118,13 @@ fn validate_component(
             Decl::UseEffect {
                 ops, cleanup, deps, ..
             } => {
-                for op in ops {
+                for op in ops.iter_mut() {
                     validate_local_op(ctx, op)?;
                 }
-                for rw in cleanup {
+                for rw in cleanup.iter_mut() {
                     validate_ref_write(ctx, rw)?;
                 }
-                for d in deps {
+                for d in deps.iter_mut() {
                     validate_expr(ctx, d, false, false)?;
                 }
             }
@@ -2996,10 +3142,12 @@ fn validate_component(
 
     validate_jsx_node(
         ctx,
-        &comp.body,
+        &mut comp.body,
         is_app,
         1,
         1,
+        false,
+        false,
         false,
         false,
         false,
@@ -3042,7 +3190,7 @@ fn check_data_val(
     }
 }
 
-fn validate_local_op(ctx: &mut SemCtx<'_>, op: &LocalOp) -> Result<(), UiFailure> {
+fn validate_local_op(ctx: &mut SemCtx<'_>, op: &mut LocalOp) -> Result<(), UiFailure> {
     match op {
         LocalOp::SetValue {
             setter,
@@ -3093,7 +3241,7 @@ fn validate_local_op(ctx: &mut SemCtx<'_>, op: &LocalOp) -> Result<(), UiFailure
     }
 }
 
-fn validate_ref_write(ctx: &mut SemCtx<'_>, rw: &RefWrite) -> Result<(), UiFailure> {
+fn validate_ref_write(ctx: &mut SemCtx<'_>, rw: &mut RefWrite) -> Result<(), UiFailure> {
     if !matches!(ctx.bindings.get(&rw.ref_name), Some(BindingKind::Ref)) {
         return Err(ctx.err(
             rw.span,
@@ -3102,16 +3250,57 @@ fn validate_ref_write(ctx: &mut SemCtx<'_>, rw: &RefWrite) -> Result<(), UiFailu
             format!("\"{}\" is not a declared useRef", rw.ref_name),
         ));
     }
-    validate_expr(ctx, &rw.value, false, false)
+    validate_expr(ctx, &mut rw.value, false, false)
 }
 
 fn validate_expr(
     ctx: &mut SemCtx<'_>,
-    expr: &Expr,
+    expr: &mut Expr,
     allow_jsx: bool,
     in_cond_branch: bool,
 ) -> Result<(), UiFailure> {
-    match &expr.kind {
+    validate_expr_inner(
+        ctx,
+        expr,
+        allow_jsx,
+        in_cond_branch,
+        false,
+        false,
+        false,
+        2,
+        1,
+        false,
+        false,
+        false,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_expr_inner(
+    ctx: &mut SemCtx<'_>,
+    expr: &mut Expr,
+    allow_jsx: bool,
+    in_cond_branch: bool,
+    allow_actions: bool,
+    is_panel_direct: bool,
+    is_panel_last_direct: bool,
+    jsx_depth: usize,
+    call_depth: usize,
+    in_card: bool,
+    in_list: bool,
+    require_explicit_key: bool,
+    expr_depth: usize,
+) -> Result<(), UiFailure> {
+    if expr_depth > MAX_AST_DEPTH {
+        return Err(ctx.err(
+            expr.span,
+            expr.site_id,
+            "E_LIMIT_EXCEEDED",
+            format!("expression depth exceeds {MAX_AST_DEPTH}"),
+        ));
+    }
+    match &mut expr.kind {
         ExprKind::Null | ExprKind::Bool(_) | ExprKind::Str(_) => Ok(()),
         ExprKind::Number(n) => {
             if !n.is_finite() {
@@ -3125,7 +3314,7 @@ fn validate_expr(
                 Ok(())
             }
         }
-        ExprKind::Ident(name) => match ctx.bindings.get(name) {
+        ExprKind::Ident(name) => match ctx.bindings.get(name.as_str()) {
             Some(BindingKind::Setter { .. }) => Err(ctx.err(
                 expr.span,
                 expr.site_id,
@@ -3137,6 +3326,12 @@ fn validate_expr(
                 expr.site_id,
                 "E_INVALID_PROPS",
                 "props must be accessed as props.field",
+            )),
+            Some(BindingKind::Ref) => Err(ctx.err(
+                expr.span,
+                expr.site_id,
+                "E_INVALID_REF",
+                "ref must be accessed directly as ref.current",
             )),
             Some(_) => Ok(()),
             None => Err(ctx.err(
@@ -3156,7 +3351,7 @@ fn validate_expr(
                 ));
             }
             if let ExprKind::Ident(name) = &object.kind {
-                match ctx.bindings.get(name) {
+                match ctx.bindings.get(name.as_str()) {
                     Some(BindingKind::Props) => return Ok(()),
                     Some(BindingKind::Ref) => {
                         if field != "current" {
@@ -3172,15 +3367,70 @@ fn validate_expr(
                     _ => {}
                 }
             }
-            validate_expr(ctx, object, false, false)
+            validate_expr_inner(
+                ctx,
+                object,
+                false,
+                false,
+                false,
+                false,
+                false,
+                jsx_depth,
+                call_depth,
+                in_card,
+                in_list,
+                false,
+                expr_depth + 1,
+            )
         }
         ExprKind::Index { object, index } => {
-            validate_expr(ctx, object, false, false)?;
-            validate_expr(ctx, index, false, false)
+            validate_expr_inner(
+                ctx,
+                object,
+                false,
+                false,
+                false,
+                false,
+                false,
+                jsx_depth,
+                call_depth,
+                in_card,
+                in_list,
+                false,
+                expr_depth + 1,
+            )?;
+            // P1-11: Only fixed non-negative integer literal indices allowed.
+            match &index.kind {
+                ExprKind::Number(n)
+                    if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= 1024.0 =>
+                {
+                    Ok(())
+                }
+                _ => Err(ctx.err(
+                    index.span,
+                    index.site_id,
+                    "E_FORBIDDEN_SYNTAX",
+                    "array indexing only accepts non-negative integer literals",
+                )),
+            }
         }
         ExprKind::Array(items) => {
             for item in items {
-                validate_expr(ctx, item, false, false)?;
+                validate_expr_inner(
+                    ctx,
+                    item,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    jsx_depth,
+                    call_depth,
+                    in_card,
+                    in_list,
+                    false,
+                    expr_depth + 1,
+                )?;
             }
             Ok(())
         }
@@ -3194,27 +3444,139 @@ fn validate_expr(
                         format!("forbidden key \"{k}\""),
                     ));
                 }
-                validate_expr(ctx, v, false, false)?;
+                validate_expr_inner(
+                    ctx,
+                    v,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    jsx_depth,
+                    call_depth,
+                    in_card,
+                    in_list,
+                    false,
+                    expr_depth + 1,
+                )?;
             }
             Ok(())
         }
-        ExprKind::Unary { arg, .. } => validate_expr(ctx, arg, false, false),
+        ExprKind::Unary { arg, .. } => validate_expr_inner(
+            ctx,
+            arg,
+            false,
+            false,
+            false,
+            false,
+            false,
+            jsx_depth,
+            call_depth,
+            in_card,
+            in_list,
+            false,
+            expr_depth + 1,
+        ),
         ExprKind::Binary { left, right, .. } => {
-            validate_expr(ctx, left, false, false)?;
-            validate_expr(ctx, right, false, false)
+            validate_expr_inner(
+                ctx,
+                left,
+                false,
+                false,
+                false,
+                false,
+                false,
+                jsx_depth,
+                call_depth,
+                in_card,
+                in_list,
+                false,
+                expr_depth + 1,
+            )?;
+            validate_expr_inner(
+                ctx,
+                right,
+                false,
+                false,
+                false,
+                false,
+                false,
+                jsx_depth,
+                call_depth,
+                in_card,
+                in_list,
+                false,
+                expr_depth + 1,
+            )
         }
         ExprKind::Cond {
             test,
             consequent,
             alternate,
         } => {
-            validate_expr(ctx, test, false, false)?;
-            validate_expr(ctx, consequent, allow_jsx, true)?;
-            validate_expr(ctx, alternate, allow_jsx, true)
+            validate_expr_inner(
+                ctx,
+                test,
+                false,
+                false,
+                false,
+                false,
+                false,
+                jsx_depth,
+                call_depth,
+                in_card,
+                in_list,
+                false,
+                expr_depth + 1,
+            )?;
+            validate_expr_inner(
+                ctx,
+                consequent,
+                allow_jsx,
+                true,
+                allow_actions,
+                is_panel_direct,
+                is_panel_last_direct,
+                jsx_depth,
+                call_depth,
+                in_card,
+                in_list,
+                require_explicit_key,
+                expr_depth + 1,
+            )?;
+            validate_expr_inner(
+                ctx,
+                alternate,
+                allow_jsx,
+                true,
+                allow_actions,
+                is_panel_direct,
+                is_panel_last_direct,
+                jsx_depth,
+                call_depth,
+                in_card,
+                in_list,
+                require_explicit_key,
+                expr_depth + 1,
+            )
         }
         ExprKind::MathCall { args, .. } => {
             for a in args {
-                validate_expr(ctx, a, false, false)?;
+                validate_expr_inner(
+                    ctx,
+                    a,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    jsx_depth,
+                    call_depth,
+                    in_card,
+                    in_list,
+                    false,
+                    expr_depth + 1,
+                )?;
             }
             Ok(())
         }
@@ -3227,32 +3589,26 @@ fn validate_expr(
                     "JSX expression is only permitted inside conditional branches",
                 ));
             }
-            validate_jsx_node(ctx, node, false, 2, 1, false, false, false, true, false)
+            validate_jsx_node(
+                ctx,
+                node,
+                false,
+                jsx_depth,
+                call_depth,
+                in_card,
+                in_list,
+                require_explicit_key,
+                is_panel_direct,
+                is_panel_last_direct,
+                allow_actions,
+                false,
+            )
         }
     }
 }
 
 fn find_attr<'a>(node: &'a JsxNode, name: &str) -> Option<&'a JsxAttr> {
     node.attrs.iter().find(|a| a.name == name)
-}
-
-fn check_static_label_attr(
-    ctx: &SemCtx<'_>,
-    attr: &JsxAttr,
-    max_scalars: usize,
-) -> Result<(), UiFailure> {
-    if let AttrValue::Str(s) = &attr.value {
-        let len = s.chars().count();
-        if len == 0 || len > max_scalars {
-            return Err(ctx.err(
-                attr.span,
-                attr.site_id,
-                "E_INVALID_PROP",
-                format!("{} must be 1..={max_scalars} unicode scalars", attr.name),
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn eval_const_number(expr: &Expr) -> Option<f64> {
@@ -3266,13 +3622,15 @@ fn eval_const_number(expr: &Expr) -> Option<f64> {
 #[allow(clippy::too_many_arguments)]
 fn validate_jsx_node(
     ctx: &mut SemCtx<'_>,
-    node: &JsxNode,
+    node: &mut JsxNode,
     is_app_root: bool,
     depth: usize,
     call_depth: usize,
     in_card: bool,
     in_list: bool,
     require_explicit_key: bool,
+    is_panel_direct: bool,
+    is_panel_last_direct: bool,
     allow_actions: bool,
     provisional: bool,
 ) -> Result<(), UiFailure> {
@@ -3312,8 +3670,9 @@ fn validate_jsx_node(
                 format!("custom component <{}> requires an explicit key", node.tag),
             )
         })?;
-        validate_key_attr(ctx, key_attr, false)?;
-        for attr in &node.attrs {
+        let key_attr_cloned = key_attr.clone();
+        validate_key_attr(ctx, &key_attr_cloned, false)?;
+        for attr in &mut node.attrs {
             if attr.name == "key" {
                 continue;
             }
@@ -3325,7 +3684,7 @@ fn validate_jsx_node(
                     "cannot pass event handlers or host actions to custom components",
                 ));
             }
-            if let AttrValue::Expr(e) = &attr.value {
+            if let AttrValue::Expr(e) = &mut attr.value {
                 validate_expr(ctx, e, false, false)?;
             }
         }
@@ -3336,6 +3695,100 @@ fn validate_jsx_node(
                 "E_FORBIDDEN_PROP",
                 "custom components do not accept children",
             ));
+        }
+        // Increment call_depth and check component expansion against call depth & node limits.
+        if call_depth + 1 > MAX_CALL_DEPTH {
+            return Err(ctx.err(
+                node.span,
+                node.site_id,
+                "E_LIMIT_EXCEEDED",
+                format!("component call depth exceeds {MAX_CALL_DEPTH}"),
+            ));
+        }
+        if !ctx.expanding.insert(node.tag.clone()) {
+            return Err(ctx.err(
+                node.span,
+                node.site_id,
+                "E_CYCLE",
+                format!("recursive component cycle involving <{}>", node.tag),
+            ));
+        }
+        if let Some(mut comp_def) = ctx.components.get(&node.tag).cloned() {
+            let saved_bindings = std::mem::take(&mut ctx.bindings);
+            let res = (|| {
+                if let Some(p) = &comp_def.props_param {
+                    ctx.declare(p, BindingKind::Props, comp_def.span, comp_def.site_id)?;
+                }
+                for decl in &mut comp_def.decls {
+                    match decl {
+                        Decl::UseState {
+                            state_name,
+                            setter_name,
+                            value_kind,
+                            span,
+                            site_id,
+                            ..
+                        } => {
+                            ctx.declare(
+                                state_name,
+                                BindingKind::State {
+                                    setter: setter_name.clone(),
+                                    value_kind: value_kind.clone(),
+                                },
+                                *span,
+                                *site_id,
+                            )?;
+                            ctx.declare(
+                                setter_name,
+                                BindingKind::Setter {
+                                    state: state_name.clone(),
+                                    value_kind: value_kind.clone(),
+                                },
+                                *span,
+                                *site_id,
+                            )?;
+                        }
+                        Decl::UseRef {
+                            name,
+                            span,
+                            site_id,
+                            ..
+                        } => ctx.declare(name, BindingKind::Ref, *span, *site_id)?,
+                        Decl::UseMemo {
+                            name,
+                            span,
+                            site_id,
+                            ..
+                        } => ctx.declare(name, BindingKind::Memo, *span, *site_id)?,
+                        Decl::Const {
+                            name,
+                            span,
+                            site_id,
+                            ..
+                        } => ctx.declare(name, BindingKind::Const, *span, *site_id)?,
+                        Decl::UseEffect { .. } => {}
+                    }
+                }
+                validate_jsx_node(
+                    ctx,
+                    &mut comp_def.body,
+                    false,
+                    depth + 1,
+                    call_depth + 1,
+                    in_card,
+                    in_list,
+                    false,
+                    false,
+                    false,
+                    false,
+                    provisional,
+                )
+            })();
+            ctx.bindings = saved_bindings;
+            ctx.expanding.remove(&node.tag);
+            res?;
+        } else {
+            ctx.expanding.remove(&node.tag);
         }
         return Ok(());
     }
@@ -3383,6 +3836,26 @@ fn validate_jsx_node(
         validate_key_attr(ctx, key_attr, false)?;
     }
 
+    if node.action_kind == Some("submit") {
+        ctx.submit_buttons += 1;
+        if ctx.submit_buttons > 1 {
+            return Err(ctx.err(
+                node.span,
+                node.site_id,
+                "E_SUBMIT_INVALID",
+                "at most one submit Button allowed",
+            ));
+        }
+        if !is_panel_direct || !is_panel_last_direct {
+            return Err(ctx.err(
+                node.span,
+                node.site_id,
+                "E_SUBMIT_INVALID",
+                "submit Button must be the last direct child of Panel",
+            ));
+        }
+    }
+
     // Validate attribute whitelist per primitive.
     let allowed_attrs: &[&str] = match tag {
         "Panel" => &["title"],
@@ -3395,14 +3868,14 @@ fn validate_jsx_node(
             "key", "label", "min", "max", "step", "value", "unit", "disabled", "onChange",
         ],
         "Switch" => &["key", "label", "checked", "disabled", "onChange"],
-        "Segments" => &["key", "label", "options", "value", "disabled", "onChange"],
+        "Segments" => &["key", "label", "options", "value", "onChange"],
         "List" => &["key", "label"],
         "Progress" => &["key", "label", "value"],
         "Bars" => &["key", "label", "values", "labels"],
         _ => &[],
     };
 
-    for attr in &node.attrs {
+    for attr in &mut node.attrs {
         if !allowed_attrs.contains(&attr.name.as_str()) {
             return Err(ctx.err(
                 attr.span,
@@ -3411,9 +3884,22 @@ fn validate_jsx_node(
                 format!("attribute \"{}\" is not allowed on <{tag}>", attr.name),
             ));
         }
-        match &attr.value {
+        match &mut attr.value {
             AttrValue::Str(s) => match attr.name.as_str() {
-                "title" | "label" => check_static_label_attr(ctx, attr, MAX_LABEL_SCALARS)?,
+                "title" | "label" => {
+                    let len = s.chars().count();
+                    if len == 0 || len > MAX_LABEL_SCALARS || s.trim().is_empty() {
+                        return Err(ctx.err(
+                            attr.span,
+                            attr.site_id,
+                            "E_INVALID_PROP",
+                            format!(
+                                "{} must be non-blank 1..={MAX_LABEL_SCALARS} unicode scalars",
+                                attr.name
+                            ),
+                        ));
+                    }
+                }
                 "unit" => {
                     if s.chars().count() > MAX_UNIT_SCALARS {
                         return Err(ctx.err(
@@ -3434,42 +3920,41 @@ fn validate_jsx_node(
                         ));
                     }
                 }
-                "variant" => {
-                    if !matches!(s.as_str(), "primary" | "quiet") {
-                        return Err(ctx.err(
-                            attr.span,
-                            attr.site_id,
-                            "E_INVALID_PROP",
-                            "Button variant must be primary or quiet",
-                        ));
-                    }
+                "variant" if !matches!(s.as_str(), "primary" | "quiet") => {
+                    return Err(ctx.err(
+                        attr.span,
+                        attr.site_id,
+                        "E_INVALID_PROP",
+                        "Button variant must be primary or quiet",
+                    ));
                 }
                 _ => {}
             },
             AttrValue::Expr(e) => {
                 validate_expr(ctx, e, false, false)?;
                 if attr.name == "gap" {
-                    if let Some(g) = eval_const_number(e) {
-                        if g != 4.0 && g != 8.0 && g != 12.0 {
-                            return Err(ctx.err(
-                                attr.span,
-                                attr.site_id,
-                                "E_INVALID_PROP",
-                                "gap must be 4, 8, or 12",
-                            ));
-                        }
+                    if let Some(g) = eval_const_number(e)
+                        && g != 4.0
+                        && g != 8.0
+                        && g != 12.0
+                    {
+                        return Err(ctx.err(
+                            attr.span,
+                            attr.site_id,
+                            "E_INVALID_PROP",
+                            "gap must be 4, 8, or 12",
+                        ));
                     }
-                } else if attr.name == "lines" {
-                    if let Some(l) = eval_const_number(e) {
-                        if !matches!(l, 1.0 | 2.0 | 3.0 | 4.0) {
-                            return Err(ctx.err(
-                                attr.span,
-                                attr.site_id,
-                                "E_INVALID_PROP",
-                                "lines must be 1..=4",
-                            ));
-                        }
-                    }
+                } else if attr.name == "lines"
+                    && let Some(l) = eval_const_number(e)
+                    && !matches!(l, 1.0 | 2.0 | 3.0 | 4.0)
+                {
+                    return Err(ctx.err(
+                        attr.span,
+                        attr.site_id,
+                        "E_INVALID_PROP",
+                        "lines must be 1..=4",
+                    ));
                 }
             }
             AttrValue::Handler(h) => {
@@ -3533,17 +4018,17 @@ fn validate_jsx_node(
                 ));
             }
             ctx.interactive_count += 1;
-            if let Some(v) = find_attr(node, "variant") {
-                if matches!(&v.value, AttrValue::Str(s) if s == "primary") {
-                    ctx.primary_buttons += 1;
-                    if ctx.primary_buttons > 1 {
-                        return Err(ctx.err(
-                            v.span,
-                            v.site_id,
-                            "E_INVALID_TREE",
-                            "at most one primary Button allowed",
-                        ));
-                    }
+            if let Some(v) = find_attr(node, "variant")
+                && matches!(&v.value, AttrValue::Str(s) if s == "primary")
+            {
+                ctx.primary_buttons += 1;
+                if ctx.primary_buttons > 1 {
+                    return Err(ctx.err(
+                        v.span,
+                        v.site_id,
+                        "E_INVALID_TREE",
+                        "at most one primary Button allowed",
+                    ));
                 }
             }
         }
@@ -3567,30 +4052,37 @@ fn validate_jsx_node(
                     "Slider requires label, min, max, step, value, and onChange",
                 ));
             }
+            let mut node_state_binding: Option<(String, String)> = None;
+            if let AttrValue::Expr(Expr {
+                kind: ExprKind::Ident(s),
+                ..
+            }) = &val_a.unwrap().value
+            {
+                node_state_binding = Some((s.clone(), "number".into()));
+            }
             check_controlled_binding(ctx, val_a.unwrap(), ch_a.unwrap(), "number", "Slider")?;
             if let (AttrValue::Expr(min_e), AttrValue::Expr(max_e), AttrValue::Expr(step_e)) = (
                 &min_a.unwrap().value,
                 &max_a.unwrap().value,
                 &step_a.unwrap().value,
+            ) && let (Some(min), Some(max), Some(step)) = (
+                eval_const_number(min_e),
+                eval_const_number(max_e),
+                eval_const_number(step_e),
             ) {
-                if let (Some(min), Some(max), Some(step)) = (
-                    eval_const_number(min_e),
-                    eval_const_number(max_e),
-                    eval_const_number(step_e),
-                ) {
-                    if let Err(reason) = validate_slider_alignment(min, max, step, min) {
-                        return Err(ctx.err(node.span, node.site_id, "E_INVALID_PROP", reason));
-                    }
-                    if (max - min) / step > MAX_SLIDER_STEPS {
-                        return Err(ctx.err(
-                            node.span,
-                            node.site_id,
-                            "E_INVALID_PROP",
-                            format!("slider exceeds {MAX_SLIDER_STEPS} steps"),
-                        ));
-                    }
+                if let Err(reason) = validate_slider_alignment(min, max, step, min) {
+                    return Err(ctx.err(node.span, node.site_id, "E_INVALID_PROP", reason));
+                }
+                if (max - min) / step > MAX_SLIDER_STEPS as f64 {
+                    return Err(ctx.err(
+                        node.span,
+                        node.site_id,
+                        "E_INVALID_PROP",
+                        format!("slider exceeds {MAX_SLIDER_STEPS} steps"),
+                    ));
                 }
             }
+            node.state_binding = node_state_binding;
             ctx.interactive_count += 1;
         }
         "Switch" => {
@@ -3604,7 +4096,16 @@ fn validate_jsx_node(
                     "Switch requires label, checked, and onChange",
                 ));
             }
+            let mut node_state_binding: Option<(String, String)> = None;
+            if let AttrValue::Expr(Expr {
+                kind: ExprKind::Ident(s),
+                ..
+            }) = &chk_a.unwrap().value
+            {
+                node_state_binding = Some((s.clone(), "boolean".into()));
+            }
             check_controlled_binding(ctx, chk_a.unwrap(), ch_a.unwrap(), "boolean", "Switch")?;
+            node.state_binding = node_state_binding;
             ctx.interactive_count += 1;
         }
         "Segments" => {
@@ -3623,7 +4124,16 @@ fn validate_jsx_node(
                     "Segments requires label, options, value, and onChange",
                 ));
             }
+            let mut node_state_binding: Option<(String, String)> = None;
+            if let AttrValue::Expr(Expr {
+                kind: ExprKind::Ident(s),
+                ..
+            }) = &val_a.unwrap().value
+            {
+                node_state_binding = Some((s.clone(), "string".into()));
+            }
             check_controlled_binding(ctx, val_a.unwrap(), ch_a.unwrap(), "string", "Segments")?;
+            node.state_binding = node_state_binding;
             ctx.interactive_count += 1;
         }
         _ => {}
@@ -3659,15 +4169,16 @@ fn validate_jsx_node(
                 ));
             }
             for (idx, ch) in node.children.iter().enumerate() {
-                if let JsxChild::Jsx(jn) = ch {
-                    if jn.is_submit && idx + 1 != node.children.len() {
-                        return Err(ctx.err(
-                            jn.span,
-                            jn.site_id,
-                            "E_SUBMIT_INVALID",
-                            "submit Button must be the last direct child of Panel",
-                        ));
-                    }
+                if let JsxChild::Jsx(jn) = ch
+                    && jn.action_kind == Some("submit")
+                    && idx + 1 != node.children.len()
+                {
+                    return Err(ctx.err(
+                        jn.span,
+                        jn.site_id,
+                        "E_SUBMIT_INVALID",
+                        "submit Button must be the last direct child of Panel",
+                    ));
                 }
             }
         }
@@ -3704,7 +4215,7 @@ fn validate_jsx_node(
             ));
         }
         "Text" => {
-            for ch in &node.children {
+            for ch in &mut node.children {
                 match ch {
                     JsxChild::Text(t, span, sid) => {
                         if t.chars().count() > MAX_TEXT_SCALARS {
@@ -3741,10 +4252,13 @@ fn validate_jsx_node(
     }
 
     let mut sibling_keys = HashSet::new();
-    for ch in &node.children {
+    let total_children = node.children.len();
+    for (ch_idx, ch) in node.children.iter_mut().enumerate() {
+        let child_is_panel_direct = tag == "Panel";
+        let child_is_panel_last = child_is_panel_direct && ch_idx + 1 == total_children;
         match ch {
             JsxChild::Jsx(child_node) => {
-                if child_node.is_submit && tag != "Panel" {
+                if child_node.action_kind == Some("submit") && !child_is_panel_direct {
                     return Err(ctx.err(
                         child_node.span,
                         child_node.site_id,
@@ -3752,17 +4266,16 @@ fn validate_jsx_node(
                         "submit Button must be a direct child of Panel",
                     ));
                 }
-                if let Some(ka) = find_attr(child_node, "key") {
-                    if let AttrValue::Str(k) = &ka.value {
-                        if !sibling_keys.insert(k.clone()) {
-                            return Err(ctx.err(
-                                ka.span,
-                                ka.site_id,
-                                "E_DUPLICATE_KEY",
-                                format!("duplicate sibling key \"{k}\""),
-                            ));
-                        }
-                    }
+                if let Some(ka) = find_attr(child_node, "key")
+                    && let AttrValue::Str(k) = &ka.value
+                    && !sibling_keys.insert(k.clone())
+                {
+                    return Err(ctx.err(
+                        ka.span,
+                        ka.site_id,
+                        "E_DUPLICATE_KEY",
+                        format!("duplicate sibling key \"{k}\""),
+                    ));
                 }
                 validate_jsx_node(
                     ctx,
@@ -3773,6 +4286,8 @@ fn validate_jsx_node(
                     in_card || tag == "Card",
                     in_list || tag == "List",
                     tag == "List",
+                    child_is_panel_direct,
+                    child_is_panel_last,
                     allow_actions,
                     provisional,
                 )?;
@@ -3788,7 +4303,21 @@ fn validate_jsx_node(
                 }
             }
             JsxChild::Expr(e) => {
-                validate_expr(ctx, e, true, false)?;
+                validate_expr_inner(
+                    ctx,
+                    e,
+                    true,
+                    false,
+                    allow_actions,
+                    child_is_panel_direct,
+                    child_is_panel_last,
+                    depth + 1,
+                    call_depth,
+                    in_card || tag == "Card",
+                    in_list || tag == "List",
+                    tag == "List",
+                    0,
+                )?;
             }
             JsxChild::KeyedMap {
                 array,
@@ -3816,6 +4345,8 @@ fn validate_jsx_node(
                     in_card || tag == "Card",
                     in_list || tag == "List",
                     true,
+                    false,
+                    false,
                     false,
                     provisional,
                 );
@@ -3852,7 +4383,10 @@ fn validate_key_attr(
             }
             Ok(())
         }
-        AttrValue::Expr(e) => validate_expr(ctx, e, false, false),
+        AttrValue::Expr(e) => {
+            let mut cloned = e.clone();
+            validate_expr(ctx, &mut cloned, false, false)
+        }
         AttrValue::Handler(_) => Err(ctx.err(
             attr.span,
             attr.site_id,
@@ -3931,7 +4465,7 @@ fn check_controlled_binding(
 
 fn validate_handler(
     ctx: &mut SemCtx<'_>,
-    handler: &Handler,
+    handler: &mut Handler,
     allow_actions: bool,
     tag: &str,
 ) -> Result<(), UiFailure> {
@@ -3958,10 +4492,14 @@ fn validate_handler(
         ctx.bindings.insert(p.clone(), BindingKind::UpdaterParam);
     }
     let mut external_actions = 0usize;
+    let mut local_ops = 0usize;
     let res = (|| {
-        for op in &handler.ops {
+        for op in &mut handler.ops {
             match op {
-                HandlerOp::Local(lop) => validate_local_op(ctx, lop)?,
+                HandlerOp::Local(lop) => {
+                    validate_local_op(ctx, lop)?;
+                    local_ops += 1;
+                }
                 HandlerOp::Submit { span, site_id } => {
                     if !allow_actions || tag != "Button" {
                         return Err(ctx.err(
@@ -3998,15 +4536,29 @@ fn validate_handler(
                             "invokeTool() is only allowed on an App Button onPress",
                         ));
                     }
-                    if !matches!(ctx.bindings.get(setter), Some(BindingKind::Setter { .. })) {
-                        return Err(ctx.err(
-                            *span,
-                            *site_id,
-                            "E_INVALID_SETTER",
-                            format!(
-                                "invokeTool setter \"{setter}\" is not a declared useState setter"
-                            ),
-                        ));
+                    match ctx.bindings.get(setter) {
+                        Some(BindingKind::Setter { value_kind, .. }) => {
+                            if value_kind != "number" {
+                                return Err(ctx.err(
+                                    *span,
+                                    *site_id,
+                                    "E_TYPE_MISMATCH",
+                                    format!(
+                                        "invokeTool(\"facts.summary\") requires useState<number> setter, got {value_kind}"
+                                    ),
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(ctx.err(
+                                *span,
+                                *site_id,
+                                "E_INVALID_SETTER",
+                                format!(
+                                    "invokeTool setter \"{setter}\" is not a declared useState setter"
+                                ),
+                            ));
+                        }
                     }
                     external_actions += 1;
                 }
@@ -4018,6 +4570,14 @@ fn validate_handler(
                 handler.site_id,
                 "E_MULTIPLE_ACTIONS",
                 "a single press handler may execute at most one external action",
+            ));
+        }
+        if external_actions > 0 && local_ops > 0 {
+            return Err(ctx.err(
+                handler.span,
+                handler.site_id,
+                "E_MIXED_ACTION",
+                "external actions (submit/close/invokeTool) cannot be mixed with local writes",
             ));
         }
         Ok(())

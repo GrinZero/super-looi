@@ -5,6 +5,7 @@
  */
 
 export const PROTOCOL_VERSION = 1 as const;
+export const MAX_SAFE_INT = Number.MAX_SAFE_INTEGER;
 
 export const ALLOWED_TOOLS = ["facts.summary"] as const;
 export type AllowedTool = (typeof ALLOWED_TOOLS)[number];
@@ -29,6 +30,7 @@ export type Primitive = (typeof PRIMITIVES)[number];
 export type Tone = "normal" | "muted" | "accent";
 export type Gap = 4 | 8 | 12;
 export type ButtonVariant = "primary" | "quiet";
+export type ButtonActionKind = "submit" | "close" | "invokeTool";
 export type EventName = "change" | "end" | "press";
 export type ScalarValue = boolean | number | string;
 
@@ -125,6 +127,7 @@ export interface ButtonProps {
   label: string;
   variant?: ButtonVariant;
   disabled?: boolean;
+  actionKind?: ButtonActionKind;
 }
 export interface SliderProps {
   label: string;
@@ -144,7 +147,6 @@ export interface SegmentsProps {
   label: string;
   options: SegmentOption[];
   value: string;
-  disabled?: boolean;
 }
 export interface ListProps {
   label?: string;
@@ -173,17 +175,32 @@ export type DataProps =
   | ProgressProps
   | BarsProps;
 
-export interface UiNode {
+interface UiNodeBase<T extends Primitive, P extends DataProps, E extends Partial<Record<EventName, string>>> {
   id: string;
-  type: Primitive;
+  type: T;
   key: string;
-  props: DataProps;
-  events: Partial<Record<EventName, string>>;
+  props: P;
+  events: E;
   children: UiNode[];
 }
 
+export type UiNode =
+  | UiNodeBase<"Panel", PanelProps, Record<string, never>>
+  | UiNodeBase<"Column", StackProps, Record<string, never>>
+  | UiNodeBase<"Row", StackProps, Record<string, never>>
+  | UiNodeBase<"Card", CardProps, Record<string, never>>
+  | UiNodeBase<"Text", TextProps, Record<string, never>>
+  | UiNodeBase<"Metric", MetricProps, Record<string, never>>
+  | UiNodeBase<"Button", ButtonProps, { press: string }>
+  | UiNodeBase<"Slider", SliderProps, { change: string; end: string }>
+  | UiNodeBase<"Switch", SwitchProps, { change: string }>
+  | UiNodeBase<"Segments", SegmentsProps, { change: string }>
+  | UiNodeBase<"List", ListProps, Record<string, never>>
+  | UiNodeBase<"Progress", ProgressProps, Record<string, never>>
+  | UiNodeBase<"Bars", BarsProps, Record<string, never>>;
+
 export type Op =
-  | { op: "props"; id: string; props: DataProps; events: UiNode["events"] }
+  | { op: "props"; id: string; props: DataProps; events: Partial<Record<EventName, string>> }
   | { op: "children"; id: string; children: UiNode[] };
 
 export interface FrameBase {
@@ -210,10 +227,26 @@ export type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: U
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const PRIMITIVE_SET = new Set<string>(PRIMITIVES);
+const CONTAINER_SET = new Set<string>(["Panel", "Column", "Row", "Card", "List"]);
+const INPUT_SET = new Set<string>(["Slider", "Switch", "Segments"]);
 const TOOL_SET = new Set<string>(ALLOWED_TOOLS);
 const TONE_SET = new Set<string>(["normal", "muted", "accent"]);
+const ACTION_KIND_SET = new Set<string>(["submit", "close", "invokeTool"]);
 const EVENT_NAME_SET = new Set<string>(["change", "end", "press"]);
 const KEY_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+function isForbiddenKey(key: string): boolean {
+  return (
+    FORBIDDEN_KEYS.has(key) ||
+    key.startsWith("__iui_") ||
+    key.startsWith("__looi_") ||
+    key.startsWith("__nsh_")
+  );
+}
+
+function isValidKey(key: string): boolean {
+  return KEY_RE.test(key) && !isForbiddenKey(key);
+}
 
 function fail(stage: string, code: string, reason: string): { ok: false; error: UiFailure } {
   return { ok: false, error: { stage, code, reason } };
@@ -226,10 +259,26 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): string | null {
   const allow = new Set(allowed);
   for (const key of Object.keys(obj)) {
-    if (FORBIDDEN_KEYS.has(key)) return `forbidden key "${key}"`;
+    if (isForbiddenKey(key)) return `forbidden key "${key}"`;
     if (!allow.has(key)) return `unknown field "${key}"`;
+    if (obj[key] === null) return `field "${key}" must not be null`;
   }
   return null;
+}
+
+function hasLoneSurrogate(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= s.length) return true;
+      const next = s.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function scalarLength(s: string): number {
@@ -245,15 +294,26 @@ function utf8ByteLength(s: string): number {
     if (code <= 0x7f) bytes += 1;
     else if (code <= 0x7ff) bytes += 2;
     else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      i += 1;
-    } else bytes += 3;
+      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
   }
   return bytes;
 }
 
 function isSafeNonNegativeInt(v: unknown): v is number {
-  return typeof v === "number" && Number.isInteger(v) && Number.isSafeInteger(v) && v >= 0;
+  return typeof v === "number" && Number.isInteger(v) && Number.isSafeInteger(v) && v >= 0 && v <= MAX_SAFE_INT;
+}
+
+function isSafeInt(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && Number.isSafeInteger(v);
 }
 
 function isFiniteNumber(v: unknown): v is number {
@@ -261,13 +321,23 @@ function isFiniteNumber(v: unknown): v is number {
 }
 
 function isNonEmptyString(v: unknown, maxBytes = 256): v is string {
-  return typeof v === "string" && v.length > 0 && utf8ByteLength(v) <= maxBytes;
+  return (
+    typeof v === "string" &&
+    v.length > 0 &&
+    v.trim().length > 0 &&
+    !hasLoneSurrogate(v) &&
+    utf8ByteLength(v) <= maxBytes
+  );
+}
+
+function isBoundedString(v: unknown, maxScalars: number): v is string {
+  return typeof v === "string" && !hasLoneSurrogate(v) && scalarLength(v) <= maxScalars;
 }
 
 function isScalar(v: unknown): v is ScalarValue {
   if (typeof v === "boolean") return true;
   if (typeof v === "number") return Number.isFinite(v);
-  if (typeof v === "string") return scalarLength(v) <= IUI_LIMITS.maxTextScalars;
+  if (typeof v === "string") return isBoundedString(v, IUI_LIMITS.maxTextScalars);
   return false;
 }
 
@@ -285,32 +355,64 @@ function decimalPlaces(n: number): number {
   return dotIdx >= 0 ? s.length - dotIdx - 1 : 0;
 }
 
+function scaleExactInt(n: number, scale: number): bigint | string {
+  const scaled = n * scale;
+  if (!Number.isFinite(scaled) || Math.abs(scaled) > MAX_SAFE_INT) {
+    return "slider numeric precision exceeds safe integer range";
+  }
+  const rounded = Math.round(scaled);
+  if (Math.abs(scaled - rounded) > 1e-9) {
+    return "slider value loses precision at step scale";
+  }
+  return BigInt(rounded);
+}
+
 function isAlignedStep(min: number, max: number, step: number, value: number): string | null {
   if (min >= max) return "slider min must be less than max";
   if (step <= 0) return "slider step must be greater than 0";
-  if (value < min - 1e-9 || value > max + 1e-9) return "slider value out of range";
-  const decimals = Math.min(9, Math.max(decimalPlaces(min), decimalPlaces(max), decimalPlaces(step), decimalPlaces(value)));
+  const decimals = Math.max(
+    decimalPlaces(min),
+    decimalPlaces(max),
+    decimalPlaces(step),
+    decimalPlaces(value),
+  );
+  if (decimals > 6) return "slider precision exceeds 6 decimal places";
   const scale = 10 ** decimals;
-  const sMin = Math.round(min * scale);
-  const sMax = Math.round(max * scale);
-  const sStep = Math.round(step * scale);
-  const sVal = Math.round(value * scale);
-  if (sStep <= 0) return "slider step precision underflow";
-  const totalSpan = sMax - sMin;
-  if (totalSpan / sStep > IUI_LIMITS.maxSliderSteps) {
+  const sMin = scaleExactInt(min, scale);
+  if (typeof sMin === "string") return sMin;
+  const sMax = scaleExactInt(max, scale);
+  if (typeof sMax === "string") return sMax;
+  const sStep = scaleExactInt(step, scale);
+  if (typeof sStep === "string") return sStep;
+  const sVal = scaleExactInt(value, scale);
+  if (typeof sVal === "string") return sVal;
+  if (sStep <= 0n) return "slider step must be strictly positive";
+  const span = sMax - sMin;
+  if (span <= 0n) return "slider max must be strictly greater than min";
+  if (span % sStep !== 0n) return "slider span (max - min) must be an exact multiple of step";
+  if (span / sStep > BigInt(IUI_LIMITS.maxSliderSteps)) {
     return `slider exceeds max ${IUI_LIMITS.maxSliderSteps} steps`;
   }
-  if ((sVal - sMin) % sStep !== 0) {
-    return "slider value is not aligned to step";
-  }
+  if (sVal < sMin || sVal > sMax) return "slider value out of range";
+  if ((sVal - sMin) % sStep !== 0n) return "slider value is not aligned to step";
   return null;
 }
 
+interface JsonScanError {
+  code: "E_INVALID_JSON" | "E_LIMIT_EXCEEDED" | "E_DUPLICATE_KEY" | "E_PROTO_POLLUTION";
+  reason: string;
+}
+
 /**
- * Scan raw JSON text for duplicate object keys and forbidden prototype keys
- * before calling `JSON.parse`. Handles nested objects, arrays, and escapes.
+ * Scan raw JSON text for duplicate object keys, forbidden prototype keys,
+ * excessive nesting depth, and malformed JSON before calling `JSON.parse`.
  */
 export function scanJsonDuplicateKeys(raw: string): string | null {
+  const err = scanJsonStrict(raw);
+  return err ? err.reason : null;
+}
+
+function scanJsonStrict(raw: string): JsonScanError | null {
   const len = raw.length;
   let pos = 0;
 
@@ -322,36 +424,44 @@ export function scanJsonDuplicateKeys(raw: string): string | null {
     }
   };
 
-  const readString = (): string | null => {
-    if (raw.charCodeAt(pos) !== 34) return null;
+  const readString = (): { ok: true; value: string } | { ok: false; err: JsonScanError } => {
+    if (raw.charCodeAt(pos) !== 34) {
+      return { ok: false, err: { code: "E_INVALID_JSON", reason: "expected JSON string" } };
+    }
     const start = pos;
     pos += 1;
     while (pos < len) {
       const ch = raw.charCodeAt(pos);
       if (ch === 92) {
+        if (pos + 1 >= len) {
+          return { ok: false, err: { code: "E_INVALID_JSON", reason: "unterminated JSON escape" } };
+        }
         pos += 2;
         continue;
       }
       if (ch === 34) {
         pos += 1;
         try {
-          return JSON.parse(raw.slice(start, pos)) as string;
+          return { ok: true, value: JSON.parse(raw.slice(start, pos)) as string };
         } catch {
-          return null;
+          return { ok: false, err: { code: "E_INVALID_JSON", reason: "invalid JSON string" } };
         }
       }
       pos += 1;
     }
-    return null;
+    return { ok: false, err: { code: "E_INVALID_JSON", reason: "unterminated JSON string" } };
   };
 
-  const parseValue = (depth: number): string | null => {
-    if (depth > 32) return "JSON nesting depth exceeded";
+  const parseValue = (depth: number): JsonScanError | null => {
+    if (depth > IUI_LIMITS.maxAstDepth) {
+      return { code: "E_LIMIT_EXCEEDED", reason: "JSON nesting depth exceeded" };
+    }
     skipWs();
-    if (pos >= len) return "unexpected end of JSON";
+    if (pos >= len) {
+      return { code: "E_INVALID_JSON", reason: "unexpected end of JSON" };
+    }
     const ch = raw.charCodeAt(pos);
     if (ch === 123) {
-      // '{'
       pos += 1;
       const seen = new Set<string>();
       skipWs();
@@ -361,13 +471,20 @@ export function scanJsonDuplicateKeys(raw: string): string | null {
       }
       while (pos < len) {
         skipWs();
-        const key = readString();
-        if (key === null) return "expected JSON object key string";
-        if (FORBIDDEN_KEYS.has(key)) return `forbidden key "${key}"`;
-        if (seen.has(key)) return `duplicate key "${key}"`;
+        const keyRes = readString();
+        if (!keyRes.ok) return keyRes.err;
+        const key = keyRes.value;
+        if (isForbiddenKey(key)) {
+          return { code: "E_PROTO_POLLUTION", reason: `forbidden key "${key}"` };
+        }
+        if (seen.has(key)) {
+          return { code: "E_DUPLICATE_KEY", reason: `duplicate key "${key}"` };
+        }
         seen.add(key);
         skipWs();
-        if (raw.charCodeAt(pos) !== 58) return "expected ':' after JSON object key";
+        if (raw.charCodeAt(pos) !== 58) {
+          return { code: "E_INVALID_JSON", reason: "expected ':' after JSON object key" };
+        }
         pos += 1;
         const err = parseValue(depth + 1);
         if (err) return err;
@@ -381,12 +498,11 @@ export function scanJsonDuplicateKeys(raw: string): string | null {
           pos += 1;
           return null;
         }
-        return "expected ',' or '}' in JSON object";
+        return { code: "E_INVALID_JSON", reason: "expected ',' or '}' in JSON object" };
       }
-      return "unterminated JSON object";
+      return { code: "E_INVALID_JSON", reason: "unterminated JSON object" };
     }
     if (ch === 91) {
-      // '['
       pos += 1;
       skipWs();
       if (pos < len && raw.charCodeAt(pos) === 93) {
@@ -406,12 +522,13 @@ export function scanJsonDuplicateKeys(raw: string): string | null {
           pos += 1;
           return null;
         }
-        return "expected ',' or ']' in JSON array";
+        return { code: "E_INVALID_JSON", reason: "expected ',' or ']' in JSON array" };
       }
-      return "unterminated JSON array";
+      return { code: "E_INVALID_JSON", reason: "unterminated JSON array" };
     }
     if (ch === 34) {
-      return readString() === null ? "invalid JSON string" : null;
+      const sRes = readString();
+      return sRes.ok ? null : sRes.err;
     }
     while (pos < len) {
       const c = raw.charCodeAt(pos);
@@ -424,20 +541,45 @@ export function scanJsonDuplicateKeys(raw: string): string | null {
   const err = parseValue(0);
   if (err) return err;
   skipWs();
-  if (pos !== len) return "trailing data after JSON value";
+  if (pos !== len) {
+    return { code: "E_INVALID_JSON", reason: "trailing data after JSON value" };
+  }
   return null;
+}
+
+function containsLoneSurrogateDeep(value: unknown, depth = 0): boolean {
+  if (depth > IUI_LIMITS.maxAstDepth) return true;
+  if (typeof value === "string") return hasLoneSurrogate(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => containsLoneSurrogateDeep(item, depth + 1));
+  }
+  if (isPlainRecord(value)) {
+    for (const k of Object.keys(value)) {
+      if (hasLoneSurrogate(k) || containsLoneSurrogateDeep(value[k], depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function parseStrictJson(raw: string): ValidationResult<unknown> {
   if (typeof raw !== "string") {
     return fail("protocol.json", "E_INVALID_TYPE", "expected JSON string");
   }
-  const dupErr = scanJsonDuplicateKeys(raw);
-  if (dupErr) {
-    return fail("protocol.json", dupErr.includes("duplicate") ? "E_DUPLICATE_KEY" : "E_PROTO_POLLUTION", dupErr);
+  if (hasLoneSurrogate(raw)) {
+    return fail("protocol.json", "E_INVALID_UNICODE", "lone UTF-16 surrogate in JSON");
+  }
+  const scanErr = scanJsonStrict(raw);
+  if (scanErr) {
+    return fail("protocol.json", scanErr.code, scanErr.reason);
   }
   try {
-    return { ok: true, value: JSON.parse(raw) };
+    const parsed: unknown = JSON.parse(raw);
+    if (containsLoneSurrogateDeep(parsed)) {
+      return fail("protocol.json", "E_INVALID_UNICODE", "lone UTF-16 surrogate in decoded JSON string");
+    }
+    return { ok: true, value: parsed };
   } catch (err) {
     return fail("protocol.json", "E_INVALID_JSON", err instanceof Error ? err.message : String(err));
   }
@@ -448,16 +590,18 @@ export function validateUiFailure(value: unknown, depth = 0): ValidationResult<U
   if (!isPlainRecord(value)) return fail("protocol.failure", "E_INVALID_TYPE", "failure must be an object");
   const extra = hasOnlyKeys(value, ["stage", "code", "reason", "line", "column", "siteId", "cause"]);
   if (extra) return fail("protocol.failure", "E_UNKNOWN_FIELD", extra);
-  if (!isNonEmptyString(value.stage, 128)) return fail("protocol.failure", "E_INVALID_FIELD", "failure.stage must be non-empty string");
-  if (!(isNonEmptyString(value.code, 64) || isFiniteNumber(value.code))) {
-    return fail("protocol.failure", "E_INVALID_FIELD", "failure.code must be string or number");
+  if (!isNonEmptyString(value.stage, 128)) {
+    return fail("protocol.failure", "E_INVALID_FIELD", "failure.stage must be non-empty string");
   }
-  if (typeof value.reason !== "string" || utf8ByteLength(value.reason) > 1024) {
-    return fail("protocol.failure", "E_INVALID_FIELD", "failure.reason must be bounded string");
+  if (!(isNonEmptyString(value.code, 64) || isSafeInt(value.code))) {
+    return fail("protocol.failure", "E_INVALID_FIELD", "failure.code must be non-empty string or safe integer");
+  }
+  if (typeof value.reason !== "string" || hasLoneSurrogate(value.reason) || utf8ByteLength(value.reason) > 1024) {
+    return fail("protocol.failure", "E_INVALID_FIELD", "failure.reason must be bounded valid string");
   }
   for (const field of ["line", "column", "siteId"] as const) {
     if (value[field] !== undefined && !isSafeNonNegativeInt(value[field])) {
-      return fail("protocol.failure", "E_INVALID_FIELD", `failure.${field} must be non-negative integer`);
+      return fail("protocol.failure", "E_INVALID_FIELD", `failure.${field} must be safe non-negative integer`);
     }
   }
   if (value.cause !== undefined) {
@@ -503,8 +647,8 @@ export function validateStep(value: unknown): ValidationResult<Step> {
       if (!isSafeNonNegativeInt(value.offset) || value.offset > IUI_LIMITS.maxSourceBytes) {
         return fail("protocol.step", "E_LIMIT_EXCEEDED", "offset out of range");
       }
-      if (typeof value.chunk !== "string" || utf8ByteLength(value.chunk) > IUI_LIMITS.maxSourceBytes) {
-        return fail("protocol.step", "E_LIMIT_EXCEEDED", "chunk out of range");
+      if (typeof value.chunk !== "string" || hasLoneSurrogate(value.chunk) || utf8ByteLength(value.chunk) > IUI_LIMITS.maxSourceBytes) {
+        return fail("protocol.step", "E_LIMIT_EXCEEDED", "chunk invalid or out of range");
       }
       if (typeof value.eof !== "boolean") return fail("protocol.step", "E_INVALID_FIELD", "eof must be boolean");
       return { ok: true, value: value as unknown as Step };
@@ -563,17 +707,17 @@ export function validateStep(value: unknown): ValidationResult<Step> {
 }
 
 function validateLabel(v: unknown, field: string): string | null {
-  if (typeof v !== "string") return `${field} must be string`;
+  if (typeof v !== "string" || hasLoneSurrogate(v)) return `${field} must be valid string`;
   const len = scalarLength(v);
-  if (len === 0 || len > IUI_LIMITS.maxLabelScalars) {
-    return `${field} must be 1..=${IUI_LIMITS.maxLabelScalars} unicode scalars`;
+  if (len === 0 || len > IUI_LIMITS.maxLabelScalars || v.trim().length === 0) {
+    return `${field} must be non-blank 1..=${IUI_LIMITS.maxLabelScalars} unicode scalars`;
   }
   return null;
 }
 
 function validateUnit(v: unknown): string | null {
   if (v === undefined) return null;
-  if (typeof v !== "string" || scalarLength(v) > IUI_LIMITS.maxUnitScalars) {
+  if (!isBoundedString(v, IUI_LIMITS.maxUnitScalars)) {
     return `unit must be <=${IUI_LIMITS.maxUnitScalars} unicode scalars`;
   }
   return null;
@@ -615,7 +759,7 @@ function validatePropsForType(type: Primitive, props: unknown): string | null {
     case "Text": {
       const extra = hasOnlyKeys(props, ["text", "tone", "lines"]);
       if (extra) return extra;
-      if (typeof props.text !== "string" || scalarLength(props.text) > IUI_LIMITS.maxTextScalars) {
+      if (!isBoundedString(props.text, IUI_LIMITS.maxTextScalars)) {
         return `Text.text must be <=${IUI_LIMITS.maxTextScalars} unicode scalars`;
       }
       const toneErr = validateTone(props.tone);
@@ -636,18 +780,21 @@ function validatePropsForType(type: Primitive, props: unknown): string | null {
       if (extra) return extra;
       const lbl = validateLabel(props.label, "Metric.label");
       if (lbl) return lbl;
-      if (!(isFiniteNumber(props.value) || (typeof props.value === "string" && scalarLength(props.value) <= IUI_LIMITS.maxLabelScalars))) {
+      if (!(isFiniteNumber(props.value) || isBoundedString(props.value, IUI_LIMITS.maxLabelScalars))) {
         return "Metric.value must be finite number or short string";
       }
       return validateUnit(props.unit) ?? validateTone(props.tone);
     }
     case "Button": {
-      const extra = hasOnlyKeys(props, ["label", "variant", "disabled"]);
+      const extra = hasOnlyKeys(props, ["label", "variant", "disabled", "actionKind"]);
       if (extra) return extra;
       const lbl = validateLabel(props.label, "Button.label");
       if (lbl) return lbl;
       if (props.variant !== undefined && props.variant !== "primary" && props.variant !== "quiet") {
         return "Button.variant must be primary or quiet";
+      }
+      if (props.actionKind !== undefined && (typeof props.actionKind !== "string" || !ACTION_KIND_SET.has(props.actionKind))) {
+        return "Button.actionKind must be submit, close, or invokeTool";
       }
       return validateDisabled(props.disabled);
     }
@@ -670,7 +817,8 @@ function validatePropsForType(type: Primitive, props: unknown): string | null {
       return validateDisabled(props.disabled);
     }
     case "Segments": {
-      const extra = hasOnlyKeys(props, ["label", "options", "value", "disabled"]);
+      // §3.2 does not expose `disabled` on Segments.
+      const extra = hasOnlyKeys(props, ["label", "options", "value"]);
       if (extra) return extra;
       const lbl = validateLabel(props.label, "Segments.label");
       if (lbl) return lbl;
@@ -682,7 +830,7 @@ function validatePropsForType(type: Primitive, props: unknown): string | null {
         if (!isPlainRecord(opt)) return "Segments option must be object";
         const oExtra = hasOnlyKeys(opt, ["value", "label"]);
         if (oExtra) return oExtra;
-        if (typeof opt.value !== "string" || !KEY_RE.test(opt.value)) {
+        if (typeof opt.value !== "string" || !isValidKey(opt.value)) {
           return "Segments option.value must match key pattern";
         }
         if (values.has(opt.value)) return `duplicate segment value "${opt.value}"`;
@@ -693,7 +841,7 @@ function validatePropsForType(type: Primitive, props: unknown): string | null {
       if (typeof props.value !== "string" || !values.has(props.value)) {
         return "Segments.value must match one of options";
       }
-      return validateDisabled(props.disabled);
+      return null;
     }
     case "List": {
       const extra = hasOnlyKeys(props, ["label"]);
@@ -737,30 +885,35 @@ interface TreeStats {
   nodes: number;
   interactive: number;
   primaryButtons: number;
+  submitButtons: number;
   inputKeys: Set<string>;
+  ids: Set<string>;
 }
 
 function validateEvents(events: unknown, type: Primitive): string | null {
   if (!isPlainRecord(events)) return "events must be object";
-  const allowed: Record<Primitive, readonly EventName[]> = {
-    Panel: [],
-    Column: [],
-    Row: [],
-    Card: [],
-    Text: [],
-    Metric: [],
-    List: [],
-    Progress: [],
-    Bars: [],
-    Button: ["press"],
-    Slider: ["change", "end"],
-    Switch: ["change"],
-    Segments: ["change"],
+  const spec: Record<Primitive, { allowed: readonly EventName[]; required: readonly EventName[] }> = {
+    Panel: { allowed: [], required: [] },
+    Column: { allowed: [], required: [] },
+    Row: { allowed: [], required: [] },
+    Card: { allowed: [], required: [] },
+    Text: { allowed: [], required: [] },
+    Metric: { allowed: [], required: [] },
+    List: { allowed: [], required: [] },
+    Progress: { allowed: [], required: [] },
+    Bars: { allowed: [], required: [] },
+    Button: { allowed: ["press"], required: ["press"] },
+    Slider: { allowed: ["change", "end"], required: ["change", "end"] },
+    Switch: { allowed: ["change"], required: ["change"] },
+    Segments: { allowed: ["change"], required: ["change"] },
   };
-  const extra = hasOnlyKeys(events, allowed[type]);
+  const extra = hasOnlyKeys(events, spec[type].allowed);
   if (extra) return extra;
   for (const k of Object.keys(events)) {
     if (!isNonEmptyString(events[k], 128)) return `events.${k} must be non-empty string`;
+  }
+  for (const req of spec[type].required) {
+    if (!(req in events)) return `${type} requires event "${req}"`;
   }
   return null;
 }
@@ -770,6 +923,8 @@ function validateNode(
   depth: number,
   inCard: boolean,
   inList: boolean,
+  isPanelDirect: boolean,
+  isPanelLastDirect: boolean,
   stats: TreeStats,
 ): string | null {
   if (depth > IUI_LIMITS.maxTreeDepth) return `tree depth exceeds ${IUI_LIMITS.maxTreeDepth}`;
@@ -779,15 +934,21 @@ function validateNode(
   const extra = hasOnlyKeys(node, ["id", "type", "key", "props", "events", "children"]);
   if (extra) return extra;
   if (!isNonEmptyString(node.id, 64)) return "node.id must be non-empty string";
+  if (stats.ids.has(node.id)) return `duplicate node id "${node.id}"`;
+  stats.ids.add(node.id);
   if (typeof node.type !== "string" || !PRIMITIVE_SET.has(node.type)) {
     return `unknown primitive "${String(node.type)}"`;
   }
   const type = node.type as Primitive;
-  if (typeof node.key !== "string" || !KEY_RE.test(node.key)) {
+  if (typeof node.key !== "string" || !isValidKey(node.key)) {
     return `invalid key "${String(node.key)}"`;
   }
-  if (depth === 1 && type !== "Panel") return "root node must be Panel";
-  if (depth > 1 && type === "Panel") return "Panel can only be root";
+  if (depth === 1) {
+    if (type !== "Panel") return "root node must be Panel";
+    if (node.key !== "root") return 'Panel root key must be "root"';
+  } else if (type === "Panel") {
+    return "Panel can only be root";
+  }
   if (type === "Card" && inCard) return "Card cannot be nested inside Card";
   if (type === "List" && inList) return "List cannot be nested inside List";
 
@@ -796,17 +957,27 @@ function validateNode(
   const evErr = validateEvents(node.events, type);
   if (evErr) return evErr;
 
-  if (type === "Button" || type === "Slider" || type === "Switch" || type === "Segments") {
+  if (type === "Button" || INPUT_SET.has(type)) {
     stats.interactive += 1;
     if (stats.interactive > IUI_LIMITS.maxInteractiveNodes) {
       return `interactive nodes exceed ${IUI_LIMITS.maxInteractiveNodes}`;
     }
-    if (type !== "Button") {
+    if (INPUT_SET.has(type)) {
       if (stats.inputKeys.has(node.key)) return `duplicate input key "${node.key}"`;
       stats.inputKeys.add(node.key);
-    } else if ((node.props as ButtonProps).variant === "primary") {
-      stats.primaryButtons += 1;
-      if (stats.primaryButtons > 1) return "at most one primary Button allowed";
+    } else {
+      const bProps = node.props as ButtonProps;
+      if (bProps.variant === "primary") {
+        stats.primaryButtons += 1;
+        if (stats.primaryButtons > 1) return "at most one primary Button allowed";
+      }
+      if (bProps.actionKind === "submit") {
+        stats.submitButtons += 1;
+        if (stats.submitButtons > 1) return "at most one submit Button allowed";
+        if (!isPanelDirect || !isPanelLastDirect) {
+          return "submit Button must be the last direct child of Panel";
+        }
+      }
     }
   }
 
@@ -817,27 +988,28 @@ function validateNode(
   if (type === "Row" && count > 2) return "Row must have <=2 children";
   if (type === "Card" && count > 6) return "Card must have <=6 children";
   if (type === "List" && count > 16) return "List must have <=16 children";
-  if (
-    (type === "Text" ||
-      type === "Metric" ||
-      type === "Button" ||
-      type === "Slider" ||
-      type === "Switch" ||
-      type === "Segments" ||
-      type === "Progress" ||
-      type === "Bars") &&
-    count > 0
-  ) {
+  if (!CONTAINER_SET.has(type) && count > 0) {
     return `${type} cannot have children`;
   }
 
   const siblingKeys = new Set<string>();
-  for (const child of node.children) {
+  for (let i = 0; i < count; i += 1) {
+    const child = node.children[i];
     if (isPlainRecord(child) && typeof child.key === "string") {
       if (siblingKeys.has(child.key)) return `duplicate sibling key "${child.key}"`;
       siblingKeys.add(child.key);
     }
-    const err = validateNode(child, depth + 1, inCard || type === "Card", inList || type === "List", stats);
+    const childDirect = type === "Panel";
+    const childLast = childDirect && i + 1 === count;
+    const err = validateNode(
+      child,
+      depth + 1,
+      inCard || type === "Card",
+      inList || type === "List",
+      childDirect,
+      childLast,
+      stats,
+    );
     if (err) return err;
   }
   return null;
@@ -848,10 +1020,20 @@ export function validateUiNodeTree(root: unknown): ValidationResult<UiNode> {
     nodes: 0,
     interactive: 0,
     primaryButtons: 0,
+    submitButtons: 0,
     inputKeys: new Set<string>(),
+    ids: new Set<string>(),
   };
-  const err = validateNode(root, 1, false, false, stats);
+  const err = validateNode(root, 1, false, false, false, false, stats);
   if (err) return fail("protocol.tree", "E_INVALID_TREE", err);
+  const serialized = JSON.stringify(root);
+  if (utf8ByteLength(serialized) > IUI_LIMITS.maxSerializedTreeBytes) {
+    return fail(
+      "protocol.tree",
+      "E_LIMIT_EXCEEDED",
+      `serialized tree exceeds ${IUI_LIMITS.maxSerializedTreeBytes} bytes`,
+    );
+  }
   return { ok: true, value: root as UiNode };
 }
 
@@ -874,22 +1056,30 @@ export function validateFrame(value: unknown): ValidationResult<Frame> {
     return { ok: true, value: value as unknown as Frame };
   }
   if (value.kind === "patch") {
+    if (value.baseRev >= value.rev) {
+      return fail("protocol.frame", "E_INVALID_FIELD", "patch baseRev must be < rev");
+    }
     const extra = hasOnlyKeys(value, ["v", "sid", "epoch", "rev", "baseRev", "throughEvent", "attempt", "final", "kind", "ops"]);
     if (extra) return fail("protocol.frame", "E_UNKNOWN_FIELD", extra);
     if (!Array.isArray(value.ops) || value.ops.length > IUI_LIMITS.maxTreeNodes) {
       return fail("protocol.frame", "E_LIMIT_EXCEEDED", "ops must be bounded array");
     }
+    const seenProps = new Set<string>();
+    const seenChildren = new Set<string>();
     for (const op of value.ops) {
       if (!isPlainRecord(op)) return fail("protocol.frame", "E_INVALID_FIELD", "op must be object");
       if (op.op === "props") {
         const oExtra = hasOnlyKeys(op, ["op", "id", "props", "events"]);
         if (oExtra) return fail("protocol.frame", "E_UNKNOWN_FIELD", oExtra);
         if (!isNonEmptyString(op.id, 64)) return fail("protocol.frame", "E_INVALID_FIELD", "op.id required");
+        if (seenProps.has(op.id)) return fail("protocol.frame", "E_DUPLICATE_OP", `duplicate props op for "${op.id}"`);
+        seenProps.add(op.id);
         if (!isPlainRecord(op.props) || !isPlainRecord(op.events)) {
           return fail("protocol.frame", "E_INVALID_FIELD", "op.props/events must be objects");
         }
         for (const k of Object.keys(op.props)) {
-          if (FORBIDDEN_KEYS.has(k)) return fail("protocol.frame", "E_PROTO_POLLUTION", `forbidden key "${k}"`);
+          if (isForbiddenKey(k)) return fail("protocol.frame", "E_PROTO_POLLUTION", `forbidden key "${k}"`);
+          if (op.props[k] === null) return fail("protocol.frame", "E_INVALID_FIELD", `op.props.${k} must not be null`);
         }
         for (const k of Object.keys(op.events)) {
           if (!EVENT_NAME_SET.has(k) || !isNonEmptyString(op.events[k], 128)) {
@@ -900,17 +1090,26 @@ export function validateFrame(value: unknown): ValidationResult<Frame> {
         const oExtra = hasOnlyKeys(op, ["op", "id", "children"]);
         if (oExtra) return fail("protocol.frame", "E_UNKNOWN_FIELD", oExtra);
         if (!isNonEmptyString(op.id, 64)) return fail("protocol.frame", "E_INVALID_FIELD", "op.id required");
+        if (seenChildren.has(op.id)) return fail("protocol.frame", "E_DUPLICATE_OP", `duplicate children op for "${op.id}"`);
+        seenChildren.add(op.id);
         if (!Array.isArray(op.children) || op.children.length > IUI_LIMITS.maxMapItems) {
           return fail("protocol.frame", "E_LIMIT_EXCEEDED", "op.children must be bounded array");
         }
-        const stats: TreeStats = { nodes: 0, interactive: 0, primaryButtons: 0, inputKeys: new Set() };
+        const stats: TreeStats = {
+          nodes: 0,
+          interactive: 0,
+          primaryButtons: 0,
+          submitButtons: 0,
+          inputKeys: new Set(),
+          ids: new Set(),
+        };
         const siblingKeys = new Set<string>();
         for (const child of op.children) {
           if (isPlainRecord(child) && typeof child.key === "string") {
             if (siblingKeys.has(child.key)) return fail("protocol.frame", "E_DUPLICATE_KEY", `duplicate sibling key "${child.key}"`);
             siblingKeys.add(child.key);
           }
-          const err = validateNode(child, 2, false, false, stats);
+          const err = validateNode(child, 2, false, false, true, true, stats);
           if (err) return fail("protocol.frame", "E_INVALID_TREE", err);
         }
       } else {
@@ -920,6 +1119,102 @@ export function validateFrame(value: unknown): ValidationResult<Frame> {
     return { ok: true, value: value as unknown as Frame };
   }
   return fail("protocol.frame", "E_UNKNOWN_KIND", `unknown frame kind "${String(value.kind)}"`);
+}
+
+function collectMeta(
+  node: UiNode,
+  ancestors: string[],
+  types: Map<string, Primitive>,
+  ancMap: Map<string, Set<string>>,
+): void {
+  types.set(node.id, node.type);
+  ancMap.set(node.id, new Set(ancestors));
+  ancestors.push(node.id);
+  for (const ch of node.children) collectMeta(ch, ancestors, types, ancMap);
+  ancestors.pop();
+}
+
+function cloneNode(node: UiNode): UiNode {
+  return {
+    id: node.id,
+    type: node.type,
+    key: node.key,
+    props: JSON.parse(JSON.stringify(node.props)),
+    events: { ...node.events },
+    children: node.children.map(cloneNode),
+  } as UiNode;
+}
+
+function applyPropsMut(node: UiNode, id: string, props: DataProps, events: Partial<Record<EventName, string>>): boolean {
+  if (node.id === id) {
+    (node as { props: DataProps; events: Partial<Record<EventName, string>> }).props = JSON.parse(JSON.stringify(props));
+    (node as { props: DataProps; events: Partial<Record<EventName, string>> }).events = { ...events };
+    return true;
+  }
+  return node.children.some((ch) => applyPropsMut(ch, id, props, events));
+}
+
+function applyChildrenMut(node: UiNode, id: string, children: UiNode[]): boolean {
+  if (node.id === id) {
+    node.children = children.map(cloneNode);
+    return true;
+  }
+  return node.children.some((ch) => applyChildrenMut(ch, id, children));
+}
+
+export function applyAndValidateFrame(
+  baseTree: UiNode | null,
+  baseRev: number,
+  frame: Frame,
+): ValidationResult<UiNode> {
+  const fRes = validateFrame(frame);
+  if (!fRes.ok) return fRes;
+  if (frame.kind === "tree") {
+    return { ok: true, value: cloneNode(frame.root) };
+  }
+  if (frame.baseRev !== baseRev) {
+    return fail("protocol.frame", "E_STALE_REV", `patch baseRev ${frame.baseRev} != current rev ${baseRev}`);
+  }
+  if (!baseTree) {
+    return fail("protocol.frame", "E_INVALID_FRAME", "patch without base tree");
+  }
+  const next = cloneNode(baseTree);
+  const types = new Map<string, Primitive>();
+  const ancMap = new Map<string, Set<string>>();
+  collectMeta(next, [], types, ancMap);
+
+  const childrenTargets = new Set<string>();
+  for (const op of frame.ops) {
+    if (op.op === "children") childrenTargets.add(op.id);
+  }
+
+  for (const op of frame.ops) {
+    const nodeType = types.get(op.id);
+    if (!nodeType) return fail("protocol.frame", "E_UNKNOWN_NODE", `patch target "${op.id}" not found`);
+    const ancs = ancMap.get(op.id);
+    if (ancs) {
+      for (const a of ancs) {
+        if (childrenTargets.has(a)) {
+          return fail("protocol.frame", "E_PATCH_CONFLICT", `patch target "${op.id}" conflicts with replaced ancestor "${a}"`);
+        }
+      }
+    }
+    if (op.op === "props") {
+      const pErr = validatePropsForType(nodeType, op.props);
+      if (pErr) return fail("protocol.frame", "E_INVALID_PROP", pErr);
+      const eErr = validateEvents(op.events, nodeType);
+      if (eErr) return fail("protocol.frame", "E_INVALID_FIELD", eErr);
+    } else if (!CONTAINER_SET.has(nodeType)) {
+      return fail("protocol.frame", "E_INVALID_TREE", `cannot replace children on leaf <${nodeType}>`);
+    }
+  }
+
+  for (const op of frame.ops) {
+    if (op.op === "props") applyPropsMut(next, op.id, op.props, op.events);
+    else applyChildrenMut(next, op.id, op.children);
+  }
+
+  return validateUiNodeTree(next);
 }
 
 export function validateAction(value: unknown): ValidationResult<Action> {
@@ -934,8 +1229,8 @@ export function validateAction(value: unknown): ValidationResult<Action> {
         return fail("protocol.action", "E_LIMIT_EXCEEDED", "submit.values exceeds limit");
       }
       for (const k of keys) {
-        if (FORBIDDEN_KEYS.has(k)) return fail("protocol.action", "E_PROTO_POLLUTION", `forbidden key "${k}"`);
-        if (!KEY_RE.test(k)) return fail("protocol.action", "E_INVALID_FIELD", `invalid submit key "${k}"`);
+        if (isForbiddenKey(k)) return fail("protocol.action", "E_PROTO_POLLUTION", `forbidden key "${k}"`);
+        if (!isValidKey(k)) return fail("protocol.action", "E_INVALID_FIELD", `invalid submit key "${k}"`);
         if (!isScalar(value.values[k])) return fail("protocol.action", "E_INVALID_FIELD", `invalid submit value for "${k}"`);
       }
       return { ok: true, value: value as unknown as Action };

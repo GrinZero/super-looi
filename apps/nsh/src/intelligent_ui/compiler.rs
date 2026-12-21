@@ -1,9 +1,16 @@
-//! Incremental streaming JSX compiler with checkpointed prefixes and strict EOF re-validation.
+//! Incremental streaming JSX compiler with persisted lexical scan state,
+//! checkpointed prefix tracking, and strict EOF re-validation.
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use super::emit::emit_program;
 use super::lexer::{LexOutcome, Lexer};
-use super::parser::{ParseOutcome, parse_program};
-use super::protocol::{Diagnostic, HookSig, MAX_SOURCE_BYTES, SpanMap, UiFailure};
+use super::parser::{JsxChild, JsxNode, ParseOutcome, parse_program_with_budget};
+use super::protocol::{
+    Diagnostic, HookSig, MAX_SOURCE_BYTES, SpanMap, UiFailure, is_container_primitive,
+};
 
 #[derive(Debug, Clone)]
 pub struct Bundle {
@@ -23,13 +30,26 @@ pub enum CompileStep {
     Candidate(Bundle),
 }
 
-pub struct StreamingCompiler {
-    source: String,
-    last_emitted_js: Option<String>,
-    last_emitted_provisional: Option<bool>,
-    scanned_bytes: usize,
+#[derive(Debug, Clone, Default)]
+struct ScanState {
     in_string: bool,
     string_escaped: bool,
+    brace_depth: i32,
+    paren_depth: i32,
+    bracket_depth: i32,
+    in_tag: bool,
+    last_significant_close: bool,
+}
+
+pub struct StreamingCompiler {
+    source: String,
+    committed_source: String,
+    last_emitted_js: Option<String>,
+    last_emitted_provisional: Option<bool>,
+    scan: ScanState,
+    committed_scan: ScanState,
+    scanned_bytes: usize,
+    has_seen_panel_open: bool,
 }
 
 impl Default for StreamingCompiler {
@@ -42,11 +62,13 @@ impl StreamingCompiler {
     pub fn new() -> Self {
         Self {
             source: String::new(),
+            committed_source: String::new(),
             last_emitted_js: None,
             last_emitted_provisional: None,
+            scan: ScanState::default(),
+            committed_scan: ScanState::default(),
             scanned_bytes: 0,
-            in_string: false,
-            string_escaped: false,
+            has_seen_panel_open: false,
         }
     }
 
@@ -60,16 +82,53 @@ impl StreamingCompiler {
 
     pub fn reset(&mut self) {
         self.source.clear();
+        self.committed_source.clear();
         self.last_emitted_js = None;
         self.last_emitted_provisional = None;
+        self.scan = ScanState::default();
+        self.committed_scan = ScanState::default();
         self.scanned_bytes = 0;
-        self.in_string = false;
-        self.string_escaped = false;
+        self.has_seen_panel_open = false;
+    }
+
+    /// Marks the latest emitted candidate as accepted so future `reject` calls can roll back.
+    pub fn mark_committed(&mut self) {
+        self.committed_source = self.source.clone();
+        self.committed_scan = self.scan.clone();
+    }
+
+    /// Rolls the emitted cache back to the last committed point without discarding consumed source.
+    pub fn rollback_pending(&mut self) {
+        self.last_emitted_js = None;
+        self.last_emitted_provisional = None;
+    }
+
+    /// Restores compiler buffer to the last committed snapshot (used after rejected provisional frames).
+    #[allow(dead_code)]
+    pub fn restore_committed(&mut self) {
+        self.source = self.committed_source.clone();
+        self.scan = self.committed_scan.clone();
+        self.scanned_bytes = self.source.len();
+        self.last_emitted_js = None;
+        self.last_emitted_provisional = None;
+    }
+
+    #[cfg(test)]
+    pub fn push(&mut self, offset: u32, chunk: &str, eof: bool) -> Result<CompileStep, UiFailure> {
+        self.push_with_budget(offset, chunk, eof, None, None)
     }
 
     /// Incrementally advances the monotonic UTF-8 source buffer and returns
     /// either `NeedMore`, `Unchanged`, or a validated `Candidate(Bundle)`.
-    pub fn push(&mut self, offset: u32, chunk: &str, eof: bool) -> Result<CompileStep, UiFailure> {
+    /// All non-EOF candidates are strictly marked `provisional = true`.
+    pub fn push_with_budget(
+        &mut self,
+        offset: u32,
+        chunk: &str,
+        eof: bool,
+        deadline: Option<Instant>,
+        cancelled: Option<Arc<AtomicBool>>,
+    ) -> Result<CompileStep, UiFailure> {
         let expected = self.source.len();
         if offset as usize != expected {
             return Err(UiFailure::new(
@@ -86,8 +145,6 @@ impl StreamingCompiler {
                 format!("source exceeds {MAX_SOURCE_BYTES} bytes"),
             ));
         }
-        // Reject lone surrogate-like replacement issues cannot exist in valid UTF-8 &str,
-        // and reject control NUL bytes immediately.
         if chunk.as_bytes().contains(&0) {
             return Err(UiFailure::new(
                 "ui.compiler",
@@ -100,7 +157,7 @@ impl StreamingCompiler {
 
         if eof {
             // Strict final re-validation directly from full source buffer (no checkpoints).
-            let outcome = parse_program(&self.source, false)?;
+            let outcome = parse_program_with_budget(&self.source, false, deadline, cancelled)?;
             let ParseOutcome::Complete(program) = outcome else {
                 return Err(UiFailure::new(
                     "ui.compiler",
@@ -108,6 +165,13 @@ impl StreamingCompiler {
                     "final frame is incomplete",
                 ));
             };
+            if !has_visible_jsx(&program.app.body) {
+                return Err(UiFailure::new(
+                    "ui.compiler",
+                    "E_EMPTY_PANEL",
+                    "Panel must contain at least one visible element",
+                ));
+            }
             let emitted = emit_program(&program);
             let bundle = Bundle {
                 js: emitted.js.clone(),
@@ -126,29 +190,43 @@ impl StreamingCompiler {
             return Ok(CompileStep::Unchanged);
         }
 
-        // Fast incremental string-continuation tracking so long chunked strings
-        // do not repeatedly re-parse the entire buffer per byte.
-        let prev_in_string = self.in_string;
-        self.scan_string_state(chunk);
-        if prev_in_string && self.in_string && self.last_emitted_js.is_some() {
-            return Ok(CompileStep::Unchanged);
+        // Incremental O(ΔN) scan over newly appended bytes only.
+        let prev_in_string = self.scan.in_string;
+        let saw_structural_boundary = self.scan_incremental(chunk);
+        if !self.has_seen_panel_open && self.source.contains("<Panel") {
+            self.has_seen_panel_open = true;
         }
 
-        // Quick bail when chunk is pure whitespace and we already have a frame.
+        // Avoid O(N^2) re-parsing while accumulating characters inside a long string literal
+        // or before any structural close boundary (`>`, `}`, `]`, `)`) has been seen.
+        if prev_in_string && self.scan.in_string && !saw_structural_boundary {
+            return Ok(if self.last_emitted_js.is_some() {
+                CompileStep::Unchanged
+            } else {
+                CompileStep::NeedMore
+            });
+        }
         if chunk.trim().is_empty() && self.last_emitted_js.is_some() {
+            return Ok(CompileStep::Unchanged);
+        }
+        if !saw_structural_boundary && self.last_emitted_js.is_none() && !self.has_seen_panel_open {
+            return Ok(CompileStep::NeedMore);
+        }
+        if !saw_structural_boundary && self.last_emitted_js.is_some() {
             return Ok(CompileStep::Unchanged);
         }
 
         // Parse read-only prefix candidate with provisional container auto-closure.
-        match parse_program(&self.source, true)? {
+        match parse_program_with_budget(&self.source, true, deadline, cancelled)? {
             ParseOutcome::NeedMore => Ok(CompileStep::NeedMore),
             ParseOutcome::Complete(program) => {
-                // Empty Panel provisional frames are never emitted.
-                if program.app.body.children.is_empty() {
+                // Only emit provisional frames that have at least one visible leaf element.
+                if !has_visible_jsx(&program.app.body) {
                     return Ok(CompileStep::NeedMore);
                 }
                 let emitted = emit_program(&program);
-                let is_prov = program.provisional;
+                // P0-1: Every non-EOF candidate is strictly provisional.
+                let is_prov = true;
                 if self.last_emitted_js.as_deref() == Some(emitted.js.as_str())
                     && self.last_emitted_provisional == Some(is_prov)
                 {
@@ -169,22 +247,64 @@ impl StreamingCompiler {
         }
     }
 
-    fn scan_string_state(&mut self, chunk: &str) {
-        for b in chunk.bytes() {
-            if self.in_string {
-                if self.string_escaped {
-                    self.string_escaped = false;
+    fn scan_incremental(&mut self, chunk: &str) -> bool {
+        let mut boundary = false;
+        let bytes = chunk.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if self.scan.in_string {
+                if self.scan.string_escaped {
+                    self.scan.string_escaped = false;
                 } else if b == b'\\' {
-                    self.string_escaped = true;
+                    self.scan.string_escaped = true;
                 } else if b == b'"' {
-                    self.in_string = false;
+                    self.scan.in_string = false;
+                    // String closed inside tag/code may complete an attribute or expression.
+                    boundary = true;
                 }
-            } else if b == b'"' {
-                self.in_string = true;
-                self.string_escaped = false;
+            } else {
+                match b {
+                    b'"' => {
+                        self.scan.in_string = true;
+                        self.scan.string_escaped = false;
+                    }
+                    b'{' => self.scan.brace_depth += 1,
+                    b'}' => {
+                        self.scan.brace_depth -= 1;
+                        boundary = true;
+                    }
+                    b'(' => self.scan.paren_depth += 1,
+                    b')' => {
+                        self.scan.paren_depth -= 1;
+                        boundary = true;
+                    }
+                    b'[' => self.scan.bracket_depth += 1,
+                    b']' => {
+                        self.scan.bracket_depth -= 1;
+                        boundary = true;
+                    }
+                    b'<' => {
+                        self.scan.in_tag = true;
+                        boundary = true;
+                    }
+                    b'>' => {
+                        self.scan.in_tag = false;
+                        self.scan.last_significant_close = true;
+                        boundary = true;
+                    }
+                    // Invalid syntax chars trigger immediate parse error rather than waiting for EOF.
+                    b'\'' | b'`' => boundary = true,
+                    b'/' if bytes.get(i + 1).is_some_and(|n| *n == b'/' || *n == b'*') => {
+                        boundary = true;
+                    }
+                    _ => {}
+                }
             }
+            i += 1;
         }
         self.scanned_bytes += chunk.len();
+        boundary
     }
 
     /// Helper used by tests to confirm lexer sees no forbidden characters.
@@ -215,4 +335,21 @@ impl StreamingCompiler {
             }
         }
     }
+}
+
+fn has_visible_jsx(node: &JsxNode) -> bool {
+    if !node.is_primitive {
+        return true;
+    }
+    if !is_container_primitive(&node.tag) {
+        return true;
+    }
+    for ch in &node.children {
+        match ch {
+            JsxChild::Jsx(c) if has_visible_jsx(c) => return true,
+            JsxChild::Expr(_) | JsxChild::KeyedMap { .. } => return true,
+            _ => {}
+        }
+    }
+    false
 }

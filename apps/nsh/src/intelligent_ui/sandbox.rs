@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -14,10 +14,12 @@ use rquickjs::{Context, Function, Object, Persistent, Runtime, context::intrinsi
 use serde_json::{Map, Value, json};
 
 use super::compiler::{Bundle, CompileStep, StreamingCompiler};
+use super::lexer::line_col;
 use super::protocol::{
-    Action, EventName, Frame, FramePayload, HookSig, MAX_CHECKPOINT_BYTES,
+    Action, EventName, FailureCode, Frame, FramePayload, HookSig, MAX_CHECKPOINT_BYTES,
     MAX_SERIALIZED_TREE_BYTES, PROTOCOL_VERSION, PatchOp, ScalarValue, SpanMap, StepBody,
-    UiFailure, UiNode, validate_action, validate_frame, validate_tree,
+    UiFailure, UiNode, apply_and_validate_frame, has_visible_content, is_input_primitive,
+    validate_action, validate_frame, validate_slider_alignment, validate_tree,
 };
 
 pub const VM_MEMORY_LIMIT: usize = 32 * 1024 * 1024;
@@ -25,9 +27,12 @@ pub const VM_MAX_STACK_SIZE: usize = 256 * 1024;
 pub const VM_STEP_BUDGET: Duration = Duration::from_millis(250);
 pub const VM_INTERRUPT_POLL_LIMIT: usize = 10_000;
 
+#[cfg(test)]
 static LIVE_VM_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
 static PEAK_VM_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(test)]
 pub fn vm_metrics() -> (usize, usize) {
     (
         LIVE_VM_COUNT.load(Ordering::SeqCst),
@@ -45,13 +50,20 @@ struct VmLifetimeToken;
 
 impl VmLifetimeToken {
     fn acquire() -> Self {
-        let now = LIVE_VM_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut peak = PEAK_VM_COUNT.load(Ordering::SeqCst);
-        while now > peak {
-            match PEAK_VM_COUNT.compare_exchange_weak(peak, now, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => break,
-                Err(actual) => peak = actual,
+        #[cfg(test)]
+        {
+            let now = LIVE_VM_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut peak = PEAK_VM_COUNT.load(Ordering::SeqCst);
+            while now > peak {
+                match PEAK_VM_COUNT.compare_exchange_weak(
+                    peak,
+                    now,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => peak = actual,
+                }
             }
         }
         Self
@@ -60,14 +72,17 @@ impl VmLifetimeToken {
 
 impl Drop for VmLifetimeToken {
     fn drop(&mut self) {
-        LIVE_VM_COUNT.fetch_sub(1, Ordering::SeqCst);
+        #[cfg(test)]
+        {
+            LIVE_VM_COUNT.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
 #[derive(Clone)]
 struct InterruptGuard {
     cancelled: Arc<AtomicBool>,
-    deadline_ns: Arc<std::sync::atomic::AtomicU64>,
+    deadline_ns: Arc<AtomicU64>,
     epoch_start: Instant,
     polls: Arc<AtomicUsize>,
     reason: Arc<std::sync::Mutex<Option<&'static str>>>,
@@ -78,9 +93,7 @@ impl InterruptGuard {
         let epoch_start = Instant::now();
         Self {
             cancelled,
-            deadline_ns: Arc::new(std::sync::atomic::AtomicU64::new(
-                VM_STEP_BUDGET.as_nanos() as u64
-            )),
+            deadline_ns: Arc::new(AtomicU64::new(VM_STEP_BUDGET.as_nanos() as u64)),
             epoch_start,
             polls: Arc::new(AtomicUsize::new(0)),
             reason: Arc::new(std::sync::Mutex::new(None)),
@@ -98,20 +111,114 @@ impl InterruptGuard {
         }
     }
 
+    fn record_first(&self, code: &'static str) {
+        if let Ok(mut r) = self.reason.lock()
+            && r.is_none()
+        {
+            *r = Some(code);
+        }
+    }
+
+    fn check_budget(&self, stage: &str) -> Result<(), UiFailure> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            self.record_first("E_CANCELLED");
+            return Err(UiFailure::new(stage, "E_CANCELLED", "session cancelled"));
+        }
+        if self.epoch_start.elapsed().as_nanos() as u64 > self.deadline_ns.load(Ordering::Relaxed) {
+            self.record_first("E_TIMEOUT");
+            return Err(UiFailure::new(
+                stage,
+                "E_TIMEOUT",
+                "execution deadline (250ms) exceeded",
+            ));
+        }
+        if self.polls.load(Ordering::Relaxed) >= VM_INTERRUPT_POLL_LIMIT {
+            self.record_first("E_POLL_LIMIT");
+            return Err(UiFailure::new(
+                stage,
+                "E_POLL_LIMIT",
+                "interrupt poll budget exceeded",
+            ));
+        }
+        Ok(())
+    }
+
     fn trip_reason(&self) -> Option<&'static str> {
         self.reason.lock().ok().and_then(|g| *g)
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct EditedInputMeta {
+    path: String,
+    node_type: String,
+    state_binding: Option<String>,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
+    options: Option<Vec<String>>,
+}
+
+impl EditedInputMeta {
+    fn from_node(node: &UiNode, path: &str, state_binding: Option<String>) -> Self {
+        let (min, max, step) = if node.node_type == "Slider" {
+            (
+                node.props.get("min").and_then(Value::as_f64),
+                node.props.get("max").and_then(Value::as_f64),
+                node.props.get("step").and_then(Value::as_f64),
+            )
+        } else {
+            (None, None, None)
+        };
+        let options = if node.node_type == "Segments" {
+            node.props
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|o| o.get("value").and_then(Value::as_str).map(str::to_owned))
+                        .collect()
+                })
+        } else {
+            None
+        };
+        Self {
+            path: path.to_owned(),
+            node_type: node.node_type.clone(),
+            state_binding,
+            min,
+            max,
+            step,
+            options,
+        }
+    }
+
+    fn is_compatible(&self, candidate: &Self) -> bool {
+        self.path == candidate.path
+            && self.node_type == candidate.node_type
+            && self.state_binding == candidate.state_binding
+            && self.min == candidate.min
+            && self.max == candidate.max
+            && self.step == candidate.step
+            && self.options == candidate.options
+    }
+}
+
 struct PendingTx {
     rev: u64,
+    through_event: u64,
+    attempt: u8,
+    is_final: bool,
     tree: UiNode,
     path_to_id: HashMap<String, String>,
     id_to_path: HashMap<String, String>,
-    #[allow(dead_code)]
+    input_meta_by_key: HashMap<String, EditedInputMeta>,
     actions: Vec<Action>,
     edited_keys: HashSet<String>,
     hooks: Vec<HookSig>,
+    checkpoint: String,
+    spans: Vec<SpanMap>,
+    source_end: u32,
 }
 
 /// Strictly single-threaded QuickJS sandbox owned exclusively by `looi-iui`.
@@ -128,19 +235,27 @@ pub struct IntelligentUiSandbox {
     pub epoch: String,
     #[allow(dead_code)]
     pub allow: Vec<String>,
-    pub attempt: u8,
     pub compiler: StreamingCompiler,
 
-    // Session state owned by Rust (never exposed as arbitrary handles to JS/VM1).
+    // Committed state (only updated atomically inside `handle_accept`).
     next_id: u64,
     path_to_id: HashMap<String, String>,
     id_to_path: HashMap<String, String>,
+    input_meta_by_key: HashMap<String, EditedInputMeta>,
     committed_rev: u64,
+    committed_through_event: u64,
+    committed_attempt: u8,
+    committed_final: bool,
     committed_tree: Option<UiNode>,
     committed_hooks: Vec<HookSig>,
     committed_checkpoint: Option<String>,
-    last_spans: Vec<SpanMap>,
-    edited_input_keys: HashMap<String, String>, // key -> node_type
+    committed_spans: Vec<SpanMap>,
+    edited_inputs: HashMap<String, EditedInputMeta>,
+
+    // Compile/event lifecycle guards.
+    compile_attempt: u8,
+    events_sealed: bool,
+    last_consumed_event_seq: u64,
     pending: Option<PendingTx>,
     poisoned: bool,
 }
@@ -168,20 +283,21 @@ impl IntelligentUiSandbox {
         let g_polls = guard.polls.clone();
         let g_reason = guard.reason.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || {
+            // Strict precedence: cancelled -> actual deadline -> poll limit (10,000th poll trips).
             let reason = if g_cancel.load(Ordering::Relaxed) {
                 Some("E_CANCELLED")
-            } else if g_polls.fetch_add(1, Ordering::Relaxed) >= VM_INTERRUPT_POLL_LIMIT {
-                Some("E_POLL_LIMIT")
             } else if g_start.elapsed().as_nanos() as u64 > g_deadline.load(Ordering::Relaxed) {
                 Some("E_TIMEOUT")
+            } else if g_polls.fetch_add(1, Ordering::Relaxed) + 1 >= VM_INTERRUPT_POLL_LIMIT {
+                Some("E_POLL_LIMIT")
             } else {
                 None
             };
             if let Some(code) = reason {
-                if let Ok(mut slot) = g_reason.lock() {
-                    if slot.is_none() {
-                        *slot = Some(code);
-                    }
+                if let Ok(mut slot) = g_reason.lock()
+                    && slot.is_none()
+                {
+                    *slot = Some(code);
                 }
                 true
             } else {
@@ -198,39 +314,40 @@ impl IntelligentUiSandbox {
             .map_err(|e| UiFailure::new("ui.sandbox.init", "E_CONTEXT_INIT", e.to_string()))?;
 
         let config_json = json!({ "allow": allow }).to_string();
-        let engine_persistent = context.with(|ctx| -> Result<Persistent<Object<'static>>, UiFailure> {
-            let factory: Function = ctx
-                .eval(include_str!("reconciler.js"))
-                .map_err(|e| map_js_error(&ctx, &guard, "ui.sandbox.bootstrap", e, &[]))?;
-            let engine: Object = factory
-                .call((config_json,))
-                .map_err(|e| map_js_error(&ctx, &guard, "ui.sandbox.bootstrap", e, &[]))?;
+        let engine_persistent =
+            context.with(|ctx| -> Result<Persistent<Object<'static>>, UiFailure> {
+                let factory: Function = ctx
+                    .eval(include_str!("reconciler.js"))
+                    .map_err(|e| map_js_error(&ctx, &guard, "ui.sandbox.bootstrap", e, "", &[]))?;
+                let engine: Object = factory
+                    .call((config_json,))
+                    .map_err(|e| map_js_error(&ctx, &guard, "ui.sandbox.bootstrap", e, "", &[]))?;
 
-            // Host-side assertion: verify ctx.eval still compiles after global eval/Function lockdown.
-            let probe: i32 = ctx
-                .eval("1 + 2")
-                .map_err(|e| map_js_error(&ctx, &guard, "ui.sandbox.assert", e, &[]))?;
-            if probe != 3 {
-                return Err(UiFailure::new(
-                    "ui.sandbox.assert",
-                    "E_LOCKDOWN_ASSERT",
-                    "host eval probe returned unexpected result",
-                ));
-            }
-            let lockdown_ok: bool = ctx
-                .eval(
-                    "typeof eval === 'undefined' && typeof Function === 'undefined' && typeof (()=>{}).constructor === 'undefined' && typeof Promise === 'undefined' && typeof console === 'undefined' && typeof __looi_native_sync === 'undefined'",
-                )
-                .map_err(|e| map_js_error(&ctx, &guard, "ui.sandbox.assert", e, &[]))?;
-            if !lockdown_ok {
-                return Err(UiFailure::new(
-                    "ui.sandbox.assert",
-                    "E_LOCKDOWN_ASSERT",
-                    "sandbox global lockdown assertion failed",
-                ));
-            }
-            Ok(Persistent::save(&ctx, engine))
-        })?;
+                // Host-side assertion: verify ctx.eval still works and all constructors are gone.
+                let probe: i32 = ctx
+                    .eval("1 + 2")
+                    .map_err(|e| map_js_error(&ctx, &guard, "ui.sandbox.assert", e, "", &[]))?;
+                if probe != 3 {
+                    return Err(UiFailure::new(
+                        "ui.sandbox.assert",
+                        "E_LOCKDOWN_ASSERT",
+                        "host eval probe returned unexpected result",
+                    ));
+                }
+                let lockdown_ok: bool = ctx
+                    .eval(
+                        "typeof eval === 'undefined' && typeof Function === 'undefined' && typeof (()=>{}).constructor === 'undefined' && typeof (function*(){}).constructor === 'undefined' && typeof Promise === 'undefined' && typeof console === 'undefined' && typeof __looi_native_sync === 'undefined'",
+                    )
+                    .map_err(|e| map_js_error(&ctx, &guard, "ui.sandbox.assert", e, "", &[]))?;
+                if !lockdown_ok {
+                    return Err(UiFailure::new(
+                        "ui.sandbox.assert",
+                        "E_LOCKDOWN_ASSERT",
+                        "sandbox global lockdown assertion failed",
+                    ));
+                }
+                Ok(Persistent::save(&ctx, engine))
+            })?;
 
         Ok(Self {
             engine: Some(engine_persistent),
@@ -241,17 +358,23 @@ impl IntelligentUiSandbox {
             sid,
             epoch,
             allow,
-            attempt: 0,
             compiler: StreamingCompiler::new(),
             next_id: 1,
             path_to_id: HashMap::new(),
             id_to_path: HashMap::new(),
+            input_meta_by_key: HashMap::new(),
             committed_rev: 0,
+            committed_through_event: 0,
+            committed_attempt: 0,
+            committed_final: false,
             committed_tree: None,
             committed_hooks: Vec::new(),
             committed_checkpoint: None,
-            last_spans: Vec::new(),
-            edited_input_keys: HashMap::new(),
+            committed_spans: Vec::new(),
+            edited_inputs: HashMap::new(),
+            compile_attempt: 0,
+            events_sealed: false,
+            last_consumed_event_seq: 0,
             pending: None,
             poisoned: false,
         })
@@ -288,7 +411,7 @@ impl IntelligentUiSandbox {
         let deadline = Instant::now() + VM_STEP_BUDGET;
         self.guard.arm_step(deadline);
 
-        match body {
+        let result = match body {
             StepBody::Source {
                 attempt,
                 offset,
@@ -310,34 +433,48 @@ impl IntelligentUiSandbox {
             } => self.handle_result(&request_id, value.map(|v| v.count), error),
             StepBody::Accept { rev } => self.handle_accept(rev),
             StepBody::Reject { rev } => self.handle_reject(rev),
-            StepBody::Snapshot {} => Ok(match &self.committed_tree {
-                Some(tree) => json!({
-                    "frame": {
-                        "v": PROTOCOL_VERSION,
-                        "sid": self.sid,
-                        "epoch": self.epoch,
-                        "rev": self.committed_rev,
-                        "baseRev": 0,
-                        "throughEvent": 0,
-                        "attempt": self.attempt,
-                        "final": true,
-                        "kind": "tree",
-                        "root": tree,
-                    }
-                }),
-                None => json!({ "frame": null }),
-            }),
+            StepBody::Snapshot {} => self.handle_snapshot(),
+        };
+
+        if let Err(ref err) = result {
+            self.check_poison(err);
+            return result;
         }
+        if let Err(budget_err) = self.guard.check_budget("ui.sandbox.publish") {
+            self.poisoned = true;
+            return Err(budget_err);
+        }
+        result
+    }
+
+    fn handle_snapshot(&self) -> Result<Value, UiFailure> {
+        Ok(match &self.committed_tree {
+            Some(tree) => json!({
+                "frame": {
+                    "v": PROTOCOL_VERSION,
+                    "sid": self.sid,
+                    "epoch": self.epoch,
+                    "rev": self.committed_rev,
+                    "baseRev": 0,
+                    "throughEvent": self.committed_through_event,
+                    "attempt": self.committed_attempt,
+                    "final": self.committed_final,
+                    "kind": "tree",
+                    "root": tree,
+                }
+            }),
+            None => json!({ "frame": null }),
+        })
     }
 
     fn check_poison(&mut self, err: &UiFailure) {
-        if let super::protocol::FailureCode::Text(c) = &err.code {
-            if matches!(
+        if let FailureCode::Text(c) = &err.code
+            && matches!(
                 c.as_str(),
-                "E_TIMEOUT" | "E_POLL_LIMIT" | "E_OUT_OF_MEMORY" | "E_CANCELLED"
-            ) {
-                self.poisoned = true;
-            }
+                "E_TIMEOUT" | "E_POLL_LIMIT" | "E_OUT_OF_MEMORY" | "E_CANCELLED" | "E_INTERNAL"
+            )
+        {
+            self.poisoned = true;
         }
     }
 
@@ -349,24 +486,27 @@ impl IntelligentUiSandbox {
         eof: bool,
         deadline: Instant,
     ) -> Result<Value, UiFailure> {
-        if self.guard.cancelled.load(Ordering::Relaxed) {
+        if self.pending.is_some() {
             return Err(UiFailure::new(
-                "ui.sandbox",
-                "E_CANCELLED",
-                "session cancelled",
+                "ui.tx",
+                "E_TX_PENDING",
+                "pending transaction must be accepted or rejected before source step",
             ));
         }
-        if Instant::now() >= deadline {
-            self.poisoned = true;
-            return Err(UiFailure::new(
-                "ui.sandbox",
-                "E_TIMEOUT",
-                "step deadline exceeded",
-            ));
-        }
+        self.guard.check_budget("ui.sandbox")?;
 
-        // Switching to a new attempt resets source log from offset 0 while keeping LKG state.
-        if attempt != self.attempt {
+        // P1-1: attempt may only advance 0 -> 1, never roll back 1 -> 0.
+        if attempt < self.compile_attempt {
+            return Err(UiFailure::new(
+                "ui.compiler",
+                "E_INVALID_ATTEMPT",
+                format!(
+                    "attempt cannot regress from {} to {attempt}",
+                    self.compile_attempt
+                ),
+            ));
+        }
+        if attempt != self.compile_attempt {
             if offset != 0 {
                 return Err(UiFailure::new(
                     "ui.compiler",
@@ -374,31 +514,51 @@ impl IntelligentUiSandbox {
                     "new attempt must start at offset 0",
                 ));
             }
-            self.attempt = attempt;
+            self.compile_attempt = attempt;
+            self.events_sealed = true; // Freeze old tree events until repair strictly succeeds.
             self.compiler.reset();
-            self.pending = None;
-            let _ = self.call_engine_discard();
         }
 
-        let step = self.compiler.push(offset, chunk, eof)?;
-        let consumed_to = self.compiler.consumed_to();
+        let step = match self.compiler.push_with_budget(
+            offset,
+            chunk,
+            eof,
+            Some(deadline),
+            Some(self.guard.cancelled.clone()),
+        ) {
+            Ok(s) => s,
+            Err(err) => {
+                if eof {
+                    self.events_sealed = true;
+                }
+                return Err(err);
+            }
+        };
+        let fallback_consumed = self.compiler.consumed_to();
         match step {
             CompileStep::NeedMore | CompileStep::Unchanged => Ok(json!({
-                "consumedTo": consumed_to,
+                "consumedTo": fallback_consumed,
             })),
             CompileStep::Candidate(bundle) => {
-                // Reject attempt that silently alters hook shape of committed slots.
-                if let Err(err) = self.execute_bundle(&bundle) {
-                    self.check_poison(&err);
+                let consumed_to = bundle.source_end;
+                self.guard.check_budget("ui.sandbox.eval")?;
+                // P0-1: Non-EOF candidates are strictly provisional.
+                let is_final = eof && !bundle.provisional;
+                if let Err(err) = self.execute_bundle(&bundle, is_final) {
+                    if eof {
+                        self.events_sealed = true;
+                    }
+                    self.compiler.rollback_pending();
+                    let _ = self.call_engine_discard();
                     return Err(err);
                 }
                 let pending = self.pending.as_ref().unwrap();
                 let frame = self.build_frame(
                     pending.rev,
                     self.committed_rev,
-                    0,
-                    self.attempt,
-                    !bundle.provisional,
+                    pending.through_event,
+                    pending.attempt,
+                    pending.is_final,
                     &pending.tree,
                 )?;
                 Ok(json!({
@@ -409,15 +569,16 @@ impl IntelligentUiSandbox {
         }
     }
 
-    fn execute_bundle(&mut self, bundle: &Bundle) -> Result<(), UiFailure> {
+    fn execute_bundle(&mut self, bundle: &Bundle, is_final: bool) -> Result<(), UiFailure> {
         let meta_json = json!({
-            "attempt": self.attempt,
-            "provisional": bundle.provisional,
+            "attempt": self.compile_attempt,
+            "provisional": !is_final,
         })
         .to_string();
+        let src = self.compiler.source().to_owned();
         let raw_out = self.context.with(|ctx| -> Result<String, UiFailure> {
             let fn_val: Function = ctx.eval(bundle.js.as_str()).map_err(|e| {
-                map_js_error(&ctx, &self.guard, "ui.sandbox.eval", e, &bundle.spans)
+                map_js_error(&ctx, &self.guard, "ui.sandbox.eval", e, &src, &bundle.spans)
             })?;
             let engine = self
                 .engine
@@ -429,11 +590,21 @@ impl IntelligentUiSandbox {
             let func: Function = engine
                 .get("compileAndRender")
                 .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
-            func.call::<_, String>((fn_val, meta_json))
-                .map_err(|e| map_js_error(&ctx, &self.guard, "ui.reconciler", e, &bundle.spans))
+            func.call::<_, String>((fn_val, meta_json)).map_err(|e| {
+                map_js_error(&ctx, &self.guard, "ui.reconciler", e, &src, &bundle.spans)
+            })
         })?;
-        self.last_spans = bundle.spans.clone();
-        self.stage_candidate_output(&raw_out, &bundle.hooks)
+        self.guard.check_budget("ui.reconciler")?;
+        self.stage_candidate_output(
+            &raw_out,
+            &bundle.hooks,
+            &bundle.spans,
+            bundle.source_end,
+            is_final,
+            self.compile_attempt,
+            self.committed_through_event,
+            None,
+        )
     }
 
     fn handle_event(
@@ -445,11 +616,32 @@ impl IntelligentUiSandbox {
         name: EventName,
         value: Option<ScalarValue>,
     ) -> Result<Value, UiFailure> {
+        if self.pending.is_some() {
+            return Err(UiFailure::new(
+                "ui.tx",
+                "E_TX_PENDING",
+                "pending transaction must be accepted or rejected before event",
+            ));
+        }
+        if self.events_sealed {
+            return Err(UiFailure::new(
+                "ui.event",
+                "E_EVENTS_SEALED",
+                "events are sealed after final failure or during repair",
+            ));
+        }
         if rev != self.committed_rev {
             return Err(UiFailure::new(
                 "ui.event",
                 "E_STALE_REV",
                 format!("event rev {rev} != committed rev {}", self.committed_rev),
+            ));
+        }
+        if event_seq <= self.last_consumed_event_seq {
+            return Err(UiFailure::new(
+                "ui.event",
+                "E_STALE_EVENT",
+                "eventSeq has already been consumed",
             ));
         }
         let expected_binding = format!("tok_{id}_{}", name.as_str());
@@ -466,15 +658,18 @@ impl IntelligentUiSandbox {
             .cloned()
             .ok_or_else(|| UiFailure::new("ui.event", "E_UNKNOWN_NODE", "unknown node id"))?;
 
-        // Track edited input keys so hot-update/repair cannot silently drop user edits.
+        // Snapshot confirmed visible input values BEFORE executing callback (P0-2).
+        let mut confirmed_submit_values = Map::new();
         let mut edited_next = HashSet::new();
         if let Some(tree) = &self.committed_tree {
-            if let Some(node) = find_node_by_id(tree, id) {
-                if super::protocol::is_input_primitive(&node.node_type) {
-                    edited_next.insert(node.key.clone());
-                }
-                validate_event_value(node, name, value.as_ref())?;
+            let node = find_node_by_id(tree, id).ok_or_else(|| {
+                UiFailure::new("ui.event", "E_UNKNOWN_NODE", "node not in confirmed tree")
+            })?;
+            if is_input_primitive(&node.node_type) {
+                edited_next.insert(node.key.clone());
             }
+            validate_event_value(node, name, value.as_ref())?;
+            collect_visible_submit_values(tree, &mut confirmed_submit_values);
         }
 
         let req_json = json!({
@@ -486,30 +681,38 @@ impl IntelligentUiSandbox {
         })
         .to_string();
 
-        let spans = self.last_spans.clone();
-        let raw_out = self
-            .context
-            .with(|ctx| -> Result<String, UiFailure> {
-                let engine = self
-                    .engine
-                    .as_ref()
-                    .ok_or_else(|| UiFailure::new("ui.sandbox", "E_INTERNAL", "engine missing"))?
-                    .clone()
-                    .restore(&ctx)
-                    .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
-                let func: Function = engine
-                    .get("dispatchEvent")
-                    .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
-                func.call::<_, String>((req_json,))
-                    .map_err(|e| map_js_error(&ctx, &self.guard, "ui.event", e, &spans))
-            })
-            .map_err(|err| {
-                self.check_poison(&err);
-                err
-            })?;
+        let src = self.compiler.source().to_owned();
+        let spans = self.committed_spans.clone();
+        let raw_out = self.context.with(|ctx| -> Result<String, UiFailure> {
+            let engine = self
+                .engine
+                .as_ref()
+                .ok_or_else(|| UiFailure::new("ui.sandbox", "E_INTERNAL", "engine missing"))?
+                .clone()
+                .restore(&ctx)
+                .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
+            let func: Function = engine
+                .get("dispatchEvent")
+                .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
+            func.call::<_, String>((req_json,))
+                .map_err(|e| map_js_error(&ctx, &self.guard, "ui.event", e, &src, &spans))
+        })?;
+        self.guard.check_budget("ui.event")?;
 
         let hooks = self.committed_hooks.clone();
-        self.stage_candidate_output(&raw_out, &hooks)?;
+        if let Err(err) = self.stage_candidate_output(
+            &raw_out,
+            &hooks,
+            &spans,
+            self.compiler.consumed_to(),
+            self.committed_final,
+            self.committed_attempt,
+            event_seq,
+            Some(&confirmed_submit_values),
+        ) {
+            let _ = self.call_engine_discard();
+            return Err(err);
+        }
         if let Some(pending) = &mut self.pending {
             pending.edited_keys.extend(edited_next);
         }
@@ -517,12 +720,9 @@ impl IntelligentUiSandbox {
         let frame = self.build_frame(
             pending.rev,
             self.committed_rev,
-            event_seq,
-            self.attempt,
-            self.committed_tree.is_some()
-                && self.compiler.source().len() > 0
-                && pending.rev > 0
-                && is_final_from_json(&raw_out),
+            pending.through_event,
+            pending.attempt,
+            pending.is_final,
             &pending.tree,
         )?;
         Ok(json!({ "frame": frame }))
@@ -534,6 +734,13 @@ impl IntelligentUiSandbox {
         count: Option<u64>,
         error: Option<UiFailure>,
     ) -> Result<Value, UiFailure> {
+        if self.pending.is_some() {
+            return Err(UiFailure::new(
+                "ui.tx",
+                "E_TX_PENDING",
+                "pending transaction must be accepted or rejected before result",
+            ));
+        }
         let req_json = json!({
             "requestId": request_id,
             "hasValue": count.is_some(),
@@ -541,39 +748,56 @@ impl IntelligentUiSandbox {
             "error": error,
         })
         .to_string();
-        let spans = self.last_spans.clone();
-        let raw_out = self
-            .context
-            .with(|ctx| -> Result<String, UiFailure> {
-                let engine = self
-                    .engine
-                    .as_ref()
-                    .ok_or_else(|| UiFailure::new("ui.sandbox", "E_INTERNAL", "engine missing"))?
-                    .clone()
-                    .restore(&ctx)
-                    .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
-                let func: Function = engine
-                    .get("deliverResult")
-                    .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
-                func.call::<_, String>((req_json,))
-                    .map_err(|e| map_js_error(&ctx, &self.guard, "ui.tool", e, &spans))
-            })
-            .map_err(|err| {
-                self.check_poison(&err);
-                err
-            })?;
+        let src = self.compiler.source().to_owned();
+        let spans = self.committed_spans.clone();
+        let raw_out = self.context.with(|ctx| -> Result<String, UiFailure> {
+            let engine = self
+                .engine
+                .as_ref()
+                .ok_or_else(|| UiFailure::new("ui.sandbox", "E_INTERNAL", "engine missing"))?
+                .clone()
+                .restore(&ctx)
+                .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
+            let func: Function = engine
+                .get("deliverResult")
+                .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
+            func.call::<_, String>((req_json,))
+                .map_err(|e| map_js_error(&ctx, &self.guard, "ui.tool", e, &src, &spans))
+        })?;
+        self.guard.check_budget("ui.tool")?;
+
+        let parsed: Value = serde_json::from_str(&raw_out)
+            .map_err(|e| UiFailure::new("ui.tool", "E_INVALID_JSON", e.to_string()))?;
+        let tool_error = parsed.get("toolError").filter(|v| !v.is_null()).cloned();
+
         let hooks = self.committed_hooks.clone();
-        self.stage_candidate_output(&raw_out, &hooks)?;
+        if let Err(err) = self.stage_candidate_output(
+            &raw_out,
+            &hooks,
+            &spans,
+            self.compiler.consumed_to(),
+            self.committed_final,
+            self.committed_attempt,
+            self.committed_through_event,
+            None,
+        ) {
+            let _ = self.call_engine_discard();
+            return Err(err);
+        }
         let pending = self.pending.as_ref().unwrap();
         let frame = self.build_frame(
             pending.rev,
             self.committed_rev,
-            0,
-            self.attempt,
-            is_final_from_json(&raw_out),
+            pending.through_event,
+            pending.attempt,
+            pending.is_final,
             &pending.tree,
         )?;
-        Ok(json!({ "frame": frame }))
+        let mut resp = json!({ "frame": frame });
+        if let Some(te) = tool_error {
+            resp["error"] = te;
+        }
+        Ok(resp)
     }
 
     fn handle_accept(&mut self, rev: u64) -> Result<Value, UiFailure> {
@@ -589,12 +813,10 @@ impl IntelligentUiSandbox {
             return Err(UiFailure::new(
                 "ui.tx",
                 "E_STALE_REV",
-                format!(
-                    "accept rev {rev} != pending rev {}",
-                    self.pending.as_ref().unwrap().rev
-                ),
+                format!("accept rev {rev} != pending rev"),
             ));
         }
+        self.guard.check_budget("ui.tx")?;
 
         let accept_out = self.context.with(|ctx| -> Result<String, UiFailure> {
             let engine = self
@@ -608,49 +830,96 @@ impl IntelligentUiSandbox {
                 .get("accept")
                 .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
             func.call::<_, String>((rev as f64,))
-                .map_err(|e| map_js_error(&ctx, &self.guard, "ui.tx", e, &[]))
+                .map_err(|e| map_js_error(&ctx, &self.guard, "ui.tx", e, "", &[]))
         })?;
-        let parsed: Value = serde_json::from_str(&accept_out)
-            .map_err(|e| UiFailure::new("ui.tx", "E_INVALID_JSON", e.to_string()))?;
-        let actions_val = parsed.get("actions").cloned().unwrap_or(json!([]));
-        let actions: Vec<Action> = serde_json::from_value(actions_val)
-            .map_err(|e| UiFailure::new("ui.tx", "E_INVALID_ACTION", e.to_string()))?;
-        for act in &actions {
+        // Use Rust-validated actions extracted from the confirmed visible tree (P0-2).
+        let _ = accept_out;
+        for act in &pending.actions {
             validate_action(act)?;
         }
 
+        // Swap all committed state atomically.
         self.committed_rev = pending.rev;
-        self.path_to_id = pending.path_to_id;
-        self.id_to_path = pending.id_to_path;
+        self.committed_through_event = pending.through_event;
+        self.last_consumed_event_seq = self.last_consumed_event_seq.max(pending.through_event);
+        self.committed_attempt = pending.attempt;
+        self.committed_final = pending.is_final;
+        // Prune unmounted paths from lookup maps while keeping `next_id` monotonic.
+        let mut live_paths = HashSet::new();
+        collect_paths(&pending.tree, &pending.path_to_id, &mut live_paths);
+        self.path_to_id = pending
+            .path_to_id
+            .into_iter()
+            .filter(|(p, _)| live_paths.contains(p))
+            .collect();
+        self.id_to_path = pending
+            .id_to_path
+            .into_iter()
+            .filter(|(_, p)| live_paths.contains(p))
+            .collect();
+        self.input_meta_by_key = pending.input_meta_by_key;
         self.committed_hooks = pending.hooks;
+        self.committed_checkpoint = Some(pending.checkpoint);
+        self.committed_spans = pending.spans;
         for k in pending.edited_keys {
-            if let Some(node) = find_node_by_key(&pending.tree, &k) {
-                self.edited_input_keys.insert(k, node.node_type.clone());
+            if let Some(meta) = self.input_meta_by_key.get(&k) {
+                self.edited_inputs.insert(k, meta.clone());
             }
         }
         self.committed_tree = Some(pending.tree);
-        Ok(json!({ "actions": actions }))
+        if pending.is_final {
+            self.events_sealed = false;
+        }
+        let _ = pending.source_end;
+        self.compiler.mark_committed();
+        Ok(json!({ "actions": pending.actions }))
     }
 
     fn handle_reject(&mut self, rev: u64) -> Result<Value, UiFailure> {
         if let Some(pending) = &self.pending {
-            if pending.rev == rev {
-                self.pending = None;
+            if pending.rev != rev {
+                return Err(UiFailure::new(
+                    "ui.tx",
+                    "E_STALE_REV",
+                    "reject rev does not match pending transaction",
+                ));
             }
+            self.pending = None;
         }
-        let _ = self.context.with(|ctx| -> rquickjs::Result<()> {
-            if let Some(eng) = &self.engine {
-                let obj = eng.clone().restore(&ctx)?;
-                let func: Function = obj.get("reject")?;
-                let _: String = func.call((rev as f64,))?;
+        let cp_restore = self.committed_checkpoint.clone();
+        self.context.with(|ctx| -> Result<(), UiFailure> {
+            let eng = self
+                .engine
+                .as_ref()
+                .ok_or_else(|| UiFailure::new("ui.sandbox", "E_INTERNAL", "engine missing"))?
+                .clone()
+                .restore(&ctx)
+                .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
+            let rej: Function = eng
+                .get("reject")
+                .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
+            let _: String = rej
+                .call((rev as f64,))
+                .map_err(|e| map_js_error(&ctx, &self.guard, "ui.tx", e, "", &[]))?;
+            if let Some(cp) = cp_restore {
+                let restore: Function = eng
+                    .get("restoreCheckpoint")
+                    .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
+                let _: () = restore
+                    .call((cp,))
+                    .map_err(|e| map_js_error(&ctx, &self.guard, "ui.tx", e, "", &[]))?;
             }
             Ok(())
-        });
-        Ok(json!({ "rev": self.committed_rev }))
+        })?;
+        self.compiler.rollback_pending();
+        Ok(json!({
+            "rev": self.committed_rev,
+            "throughEvent": self.committed_through_event,
+        }))
     }
 
-    fn call_engine_discard(&self) -> Result<(), UiFailure> {
-        self.context.with(|ctx| {
+    fn call_engine_discard(&mut self) -> Result<(), UiFailure> {
+        let res = self.context.with(|ctx| -> Result<(), UiFailure> {
             if let Some(eng) = &self.engine {
                 let obj = eng
                     .clone()
@@ -661,17 +930,29 @@ impl IntelligentUiSandbox {
                     .map_err(|e| UiFailure::new("ui.sandbox", "E_INTERNAL", e.to_string()))?;
                 let _: String = func
                     .call(())
-                    .map_err(|e| map_js_error(&ctx, &self.guard, "ui.tx", e, &[]))?;
+                    .map_err(|e| map_js_error(&ctx, &self.guard, "ui.tx", e, "", &[]))?;
             }
             Ok(())
-        })
+        });
+        if let Err(ref err) = res {
+            self.check_poison(err);
+        }
+        res
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stage_candidate_output(
         &mut self,
         raw_out: &str,
         hooks: &[HookSig],
+        spans: &[SpanMap],
+        source_end: u32,
+        is_final: bool,
+        attempt: u8,
+        through_event: u64,
+        submit_values: Option<&Map<String, Value>>,
     ) -> Result<(), UiFailure> {
+        self.guard.check_budget("ui.reconciler")?;
         let parsed: Value = serde_json::from_str(raw_out)
             .map_err(|e| UiFailure::new("ui.reconciler", "E_INVALID_JSON", e.to_string()))?;
         let rev = parsed
@@ -693,25 +974,38 @@ impl IntelligentUiSandbox {
 
         let mut next_path_to_id = self.path_to_id.clone();
         let mut next_id_to_path = self.id_to_path.clone();
-        let tree = self.build_ui_node(raw_tree, &mut next_path_to_id, &mut next_id_to_path)?;
+        let mut next_input_meta = HashMap::new();
+        let tree = self.build_ui_node(
+            raw_tree,
+            &mut next_path_to_id,
+            &mut next_id_to_path,
+            &mut next_input_meta,
+        )?;
+        self.guard.check_budget("ui.reconciler")?;
 
-        // Verify edited input keys are not silently dropped or type-changed during hot-update.
-        if !self.edited_input_keys.is_empty()
-            && parsed.get("final").and_then(Value::as_bool) == Some(true)
-        {
-            for (edited_key, expected_type) in &self.edited_input_keys {
-                match find_node_by_key(&tree, edited_key) {
-                    Some(n) if &n.node_type == expected_type => {}
+        if !has_visible_content(&tree) {
+            return Err(UiFailure::new(
+                "ui.reconciler",
+                "E_EMPTY_PANEL",
+                "Panel must contain at least one visible leaf element",
+            ));
+        }
+
+        // P1-4: Verify edited inputs keep exact path, type, state binding, and domain on repair.
+        if !self.edited_inputs.is_empty() && (attempt > self.committed_attempt || is_final) {
+            for (edited_key, expected_meta) in &self.edited_inputs {
+                match next_input_meta.get(edited_key) {
+                    Some(cand) if expected_meta.is_compatible(cand) => {}
                     Some(_) => {
-                        let _ = self.call_engine_discard();
                         return Err(UiFailure::new(
                             "ui.reconciler",
                             "E_EDIT_CONFLICT",
-                            format!("edited input \"{edited_key}\" changed type"),
+                            format!(
+                                "edited input \"{edited_key}\" changed path, binding, or domain"
+                            ),
                         ));
                     }
                     None => {
-                        let _ = self.call_engine_discard();
                         return Err(UiFailure::new(
                             "ui.reconciler",
                             "E_EDIT_CONFLICT",
@@ -724,22 +1018,89 @@ impl IntelligentUiSandbox {
 
         validate_tree(&tree)?;
 
-        let actions_val = parsed.get("actions").cloned().unwrap_or(json!([]));
-        let actions: Vec<Action> = serde_json::from_value(actions_val)
-            .map_err(|e| UiFailure::new("ui.reconciler", "E_INVALID_ACTION", e.to_string()))?;
-        for act in &actions {
-            validate_action(act)?;
+        // P0-1 & P0-2: Translate JS action intents into Rust-validated actions.
+        let raw_actions = parsed
+            .get("actions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut actions = Vec::new();
+        for act in raw_actions {
+            if !self.committed_final {
+                return Err(UiFailure::new(
+                    "ui.permission",
+                    "E_ACTION_DENIED",
+                    "external actions are disabled on provisional frames",
+                ));
+            }
+            let kind = act.get("kind").and_then(Value::as_str).unwrap_or("");
+            match kind {
+                "submit" => {
+                    let values = submit_values.cloned().ok_or_else(|| {
+                        UiFailure::new(
+                            "ui.permission",
+                            "E_ACTION_DENIED",
+                            "submit() requires confirmed user press snapshot",
+                        )
+                    })?;
+                    let a = Action::Submit { values };
+                    validate_action(&a)?;
+                    actions.push(a);
+                }
+                "close" => {
+                    let a = Action::Close {};
+                    validate_action(&a)?;
+                    actions.push(a);
+                }
+                "invokeTool" => {
+                    let name = act
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let request_id = act
+                        .get("requestId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let args = act
+                        .get("args")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
+                    let a = Action::InvokeTool {
+                        name,
+                        request_id,
+                        args,
+                    };
+                    validate_action(&a)?;
+                    actions.push(a);
+                }
+                other => {
+                    return Err(UiFailure::new(
+                        "ui.permission",
+                        "E_UNKNOWN_ACTION",
+                        format!("unknown action intent \"{other}\""),
+                    ));
+                }
+            }
         }
 
-        self.committed_checkpoint = Some(cp_json);
         self.pending = Some(PendingTx {
             rev,
+            through_event,
+            attempt,
+            is_final,
             tree,
             path_to_id: next_path_to_id,
             id_to_path: next_id_to_path,
+            input_meta_by_key: next_input_meta,
             actions,
             edited_keys: HashSet::new(),
             hooks: hooks.to_vec(),
+            checkpoint: cp_json,
+            spans: spans.to_vec(),
+            source_end,
         });
         Ok(())
     }
@@ -749,7 +1110,9 @@ impl IntelligentUiSandbox {
         raw: &Value,
         path_to_id: &mut HashMap<String, String>,
         id_to_path: &mut HashMap<String, String>,
+        input_meta: &mut HashMap<String, EditedInputMeta>,
     ) -> Result<UiNode, UiFailure> {
+        self.guard.check_budget("ui.reconciler")?;
         let obj = raw.as_object().ok_or_else(|| {
             UiFailure::new("ui.reconciler", "E_INVALID_TREE", "node must be object")
         })?;
@@ -774,7 +1137,6 @@ impl IntelligentUiSandbox {
             .cloned()
             .unwrap_or_default();
 
-        // Build stable event tokens bound to node id + event name.
         let mut events = Map::new();
         if let Some(raw_events) = obj.get("events").and_then(Value::as_object) {
             for (ev_name, enabled) in raw_events {
@@ -790,18 +1152,35 @@ impl IntelligentUiSandbox {
         let mut children = Vec::new();
         if let Some(raw_children) = obj.get("children").and_then(Value::as_array) {
             for ch in raw_children {
-                children.push(self.build_ui_node(ch, path_to_id, id_to_path)?);
+                children.push(self.build_ui_node(ch, path_to_id, id_to_path, input_meta)?);
             }
         }
 
-        Ok(UiNode {
+        let node = UiNode {
             id,
             node_type,
             key,
             props,
             events,
             children,
-        })
+        };
+
+        if is_input_primitive(&node.node_type) {
+            let state_binding = obj
+                .get("binding")
+                .and_then(Value::as_object)
+                .and_then(|b| b.get("name"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let comp_path = obj.get("compPath").and_then(Value::as_str).unwrap_or("");
+            let binding_id = state_binding.map(|b| format!("{comp_path}#{b}"));
+            input_meta.insert(
+                node.key.clone(),
+                EditedInputMeta::from_node(&node, path, binding_id),
+            );
+        }
+
+        Ok(node)
     }
 
     fn build_frame(
@@ -813,6 +1192,7 @@ impl IntelligentUiSandbox {
         is_final: bool,
         new_tree: &UiNode,
     ) -> Result<Frame, UiFailure> {
+        self.guard.check_budget("ui.frame")?;
         let tree_frame = Frame {
             v: PROTOCOL_VERSION,
             sid: self.sid.clone(),
@@ -837,28 +1217,29 @@ impl IntelligentUiSandbox {
             ));
         }
 
-        if let Some(old_tree) = &self.committed_tree {
-            if old_tree.id == new_tree.id && old_tree.node_type == new_tree.node_type {
-                let mut ops = Vec::new();
-                diff_nodes(old_tree, new_tree, &mut ops);
-                let patch_frame = Frame {
-                    v: PROTOCOL_VERSION,
-                    sid: self.sid.clone(),
-                    epoch: self.epoch.clone(),
-                    rev,
-                    base_rev,
-                    through_event,
-                    attempt,
-                    is_final,
-                    payload: FramePayload::Patch { ops },
-                };
-                let patch_bytes = serde_json::to_vec(&patch_frame)
-                    .map_err(|e| UiFailure::new("ui.frame", "E_SERIALIZE", e.to_string()))?
-                    .len();
-                if patch_bytes < tree_bytes {
-                    validate_frame(&patch_frame)?;
-                    return Ok(patch_frame);
-                }
+        if let Some(old_tree) = &self.committed_tree
+            && old_tree.id == new_tree.id
+            && old_tree.node_type == new_tree.node_type
+        {
+            let mut ops = Vec::new();
+            diff_nodes(old_tree, new_tree, &mut ops);
+            let patch_frame = Frame {
+                v: PROTOCOL_VERSION,
+                sid: self.sid.clone(),
+                epoch: self.epoch.clone(),
+                rev,
+                base_rev,
+                through_event,
+                attempt,
+                is_final,
+                payload: FramePayload::Patch { ops },
+            };
+            let patch_bytes = serde_json::to_vec(&patch_frame)
+                .map_err(|e| UiFailure::new("ui.frame", "E_SERIALIZE", e.to_string()))?
+                .len();
+            if patch_bytes < tree_bytes {
+                let _ = apply_and_validate_frame(Some(old_tree), base_rev, &patch_frame)?;
+                return Ok(patch_frame);
             }
         }
         validate_frame(&tree_frame)?;
@@ -871,8 +1252,8 @@ impl IntelligentUiSandbox {
         self.context.with(|ctx| {
             let val: rquickjs::Value = ctx
                 .eval(code)
-                .map_err(|e| map_js_error(&ctx, &self.guard, "ui.test", e, &[]))?;
-            Ok(format!("{:?}", val))
+                .map_err(|e| map_js_error(&ctx, &self.guard, "ui.test", e, "", &[]))?;
+            Ok(format!("{val:?}"))
         })
     }
 
@@ -897,11 +1278,40 @@ impl IntelligentUiSandbox {
     }
 }
 
-fn is_final_from_json(raw: &str) -> bool {
-    serde_json::from_str::<Value>(raw)
-        .ok()
-        .and_then(|v| v.get("final").and_then(Value::as_bool))
-        .unwrap_or(false)
+fn collect_paths(node: &UiNode, path_to_id: &HashMap<String, String>, out: &mut HashSet<String>) {
+    for (p, id) in path_to_id {
+        if id == &node.id {
+            out.insert(p.clone());
+            break;
+        }
+    }
+    for ch in &node.children {
+        collect_paths(ch, path_to_id, out);
+    }
+}
+
+fn collect_visible_submit_values(node: &UiNode, out: &mut Map<String, Value>) {
+    match node.node_type.as_str() {
+        "Slider" => {
+            if let Some(v) = node.props.get("value") {
+                out.insert(node.key.clone(), v.clone());
+            }
+        }
+        "Switch" => {
+            if let Some(v) = node.props.get("checked") {
+                out.insert(node.key.clone(), v.clone());
+            }
+        }
+        "Segments" => {
+            if let Some(v) = node.props.get("value") {
+                out.insert(node.key.clone(), v.clone());
+            }
+        }
+        _ => {}
+    }
+    for ch in &node.children {
+        collect_visible_submit_values(ch, out);
+    }
 }
 
 fn diff_nodes(old: &UiNode, new: &UiNode, ops: &mut Vec<PatchOp>) {
@@ -942,18 +1352,6 @@ fn find_node_by_id<'a>(node: &'a UiNode, id: &str) -> Option<&'a UiNode> {
     None
 }
 
-fn find_node_by_key<'a>(node: &'a UiNode, key: &str) -> Option<&'a UiNode> {
-    if node.key == key {
-        return Some(node);
-    }
-    for ch in &node.children {
-        if let Some(found) = find_node_by_key(ch, key) {
-            return Some(found);
-        }
-    }
-    None
-}
-
 fn validate_event_value(
     node: &UiNode,
     name: EventName,
@@ -985,7 +1383,7 @@ fn validate_event_value(
                 .get("step")
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0);
-            super::protocol::validate_slider_alignment(min, max, step, *v)
+            validate_slider_alignment(min, max, step, *v)
                 .map_err(|r| UiFailure::new("ui.event", "E_OUT_OF_RANGE", r))
         }
         ("Switch", EventName::Change) => {
@@ -1031,12 +1429,24 @@ fn validate_event_value(
     }
 }
 
+fn attach_span_location(failure: UiFailure, source: &str, spans: &[SpanMap]) -> UiFailure {
+    let Some(site_id) = failure.site_id else {
+        return failure;
+    };
+    if let Some(span) = spans.iter().find(|s| s.site_id == site_id) {
+        let (line, col) = line_col(source, span.source_start as usize);
+        return failure.with_site_location(line, col, site_id);
+    }
+    failure
+}
+
 fn map_js_error(
     ctx: &rquickjs::Ctx<'_>,
     guard: &InterruptGuard,
     stage: &str,
     err: rquickjs::Error,
-    _spans: &[SpanMap],
+    source: &str,
+    spans: &[SpanMap],
 ) -> UiFailure {
     if let Some(code) = guard.trip_reason() {
         let _ = ctx.catch();
@@ -1053,7 +1463,7 @@ fn map_js_error(
             if let Ok(site_id) = obj.get::<_, u32>("siteId") {
                 f.site_id = Some(site_id);
             }
-            return f;
+            return attach_span_location(f, source, spans);
         }
         let msg = obj
             .get::<_, String>("message")
@@ -1061,8 +1471,7 @@ fn map_js_error(
         let name = obj
             .get::<_, String>("name")
             .unwrap_or_else(|_| "Error".into());
-        if msg.contains("out of memory") || name.contains("InternalError") && msg.contains("memory")
-        {
+        if msg.contains("out of memory") {
             return UiFailure::new(stage, "E_OUT_OF_MEMORY", msg);
         }
         if msg.contains("stack overflow") {
@@ -1073,9 +1482,8 @@ fn map_js_error(
     let s = err.to_string();
     if s.contains("out of memory") {
         UiFailure::new(stage, "E_OUT_OF_MEMORY", s)
-    } else if s.contains("interrupted") {
-        UiFailure::new(stage, "E_TIMEOUT", s)
     } else {
+        // P1-12: Only report E_TIMEOUT when the time guard actually tripped.
         UiFailure::new(stage, "E_JS_ERROR", s)
     }
 }

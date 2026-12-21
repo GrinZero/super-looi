@@ -216,8 +216,7 @@
                 { "value": "pool", "label": "拼车" },
                 { "value": "charter", "label": "包车" }
               ],
-              "value": "pool",
-              "disabled": false
+              "value": "pool"
             },
             "events": { "change": "tok_n5_change" },
             "children": []
@@ -242,7 +241,7 @@
             "id": "n8",
             "type": "Button",
             "key": "send",
-            "props": { "label": "提交给 LOOI", "variant": "primary", "disabled": false },
+            "props": { "label": "提交给 LOOI", "variant": "primary", "disabled": false, "actionKind": "submit" },
             "events": { "press": "tok_n8_press" },
             "children": []
           }
@@ -335,6 +334,42 @@
     {
       "name": "segments_invalid_value",
       "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Segments\",\"key\":\"seg\",\"props\":{\"label\":\"模式\",\"options\":[{\"value\":\"a\",\"label\":\"A\"},{\"value\":\"b\",\"label\":\"B\"}],\"value\":\"c\"},\"events\":{\"change\":\"t1\"},\"children\":[]}]}}"
+    },
+    {
+      "name": "segments_disabled_rejected",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Segments\",\"key\":\"seg\",\"props\":{\"label\":\"模式\",\"options\":[{\"value\":\"a\",\"label\":\"A\"},{\"value\":\"b\",\"label\":\"B\"}],\"value\":\"a\",\"disabled\":true},\"events\":{\"change\":\"t1\"},\"children\":[]}]}}"
+    },
+    {
+      "name": "slider_non_multiple_span",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Slider\",\"key\":\"s\",\"props\":{\"label\":\"值\",\"min\":0,\"max\":5,\"step\":2,\"value\":2},\"events\":{\"change\":\"t1\",\"end\":\"t2\"},\"children\":[]}]}}"
+    },
+    {
+      "name": "blank_label_rejected",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"   \"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "root_key_not_root",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"other\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "duplicate_node_id",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n1\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "button_missing_press_event",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Button\",\"key\":\"b\",\"props\":{\"label\":\"去\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "rev_exceeds_safe_int",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":9007199254740992,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"patch\",\"ops\":[]}"
+    },
+    {
+      "name": "empty_sid_in_frame",
+      "raw": "{\"v\":1,\"sid\":\"\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"patch\",\"ops\":[]}"
+    },
+    {
+      "name": "submit_not_last_direct_child",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Button\",\"key\":\"b\",\"props\":{\"label\":\"提交\",\"actionKind\":\"submit\"},\"events\":{\"press\":\"p1\"},\"children\":[]},{\"id\":\"n3\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"tail\"},\"events\":{},\"children\":[]}]}}"
     }
   ],
   "validActions": [

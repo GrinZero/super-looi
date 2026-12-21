@@ -1,7 +1,8 @@
 //! Forward-only code generator for Intelligent UI v1 AST.
 //! Renames every user binding to synthetic `_vN` identifiers, reads object
 //! fields exclusively through `K.get`, escapes all strings including U+2028/U+2029,
-//! and emits structured `SpanMap` entries. Never splices raw source text.
+//! computes canonical AST hashes for `useMemo`/`useEffect` invalidation, and
+//! emits structured `SpanMap` entries. Never splices raw source text.
 
 use std::collections::HashMap;
 
@@ -9,7 +10,7 @@ use super::parser::{
     AttrValue, BinOp, ComponentDef, DataVal, Decl, Expr, ExprKind, Handler, HandlerOp, JsxChild,
     JsxNode, LocalOp, Program, RefWrite, Span, UnOp,
 };
-use super::protocol::SpanMap;
+use super::protocol::{MAX_AST_DEPTH, SpanMap};
 
 pub struct EmitOutput {
     pub js: String,
@@ -38,6 +39,154 @@ fn format_number(n: f64) -> String {
     }
     let norm = if n == 0.0 { 0.0 } else { n };
     serde_json::to_string(&norm).unwrap_or_else(|_| "0".into())
+}
+
+fn fnv_write(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= b as u64;
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+}
+
+fn hash_expr(expr: &Expr, hash: &mut u64, depth: usize) {
+    if depth > MAX_AST_DEPTH {
+        fnv_write(hash, b"DEPTH");
+        return;
+    }
+    match &expr.kind {
+        ExprKind::Null => fnv_write(hash, b"N;"),
+        ExprKind::Bool(b) => fnv_write(hash, if *b { b"BT;" } else { b"BF;" }),
+        ExprKind::Number(n) => {
+            fnv_write(hash, b"#");
+            fnv_write(hash, format_number(*n).as_bytes());
+            fnv_write(hash, b";");
+        }
+        ExprKind::Str(s) => {
+            fnv_write(hash, b"\"");
+            fnv_write(hash, s.as_bytes());
+            fnv_write(hash, b"\";");
+        }
+        ExprKind::Ident(id) => {
+            fnv_write(hash, b"I:");
+            fnv_write(hash, id.as_bytes());
+            fnv_write(hash, b";");
+        }
+        ExprKind::Array(items) => {
+            fnv_write(hash, b"[");
+            for it in items {
+                hash_expr(it, hash, depth + 1);
+            }
+            fnv_write(hash, b"]");
+        }
+        ExprKind::Object(entries) => {
+            fnv_write(hash, b"{");
+            for (k, v) in entries {
+                fnv_write(hash, k.as_bytes());
+                fnv_write(hash, b":");
+                hash_expr(v, hash, depth + 1);
+            }
+            fnv_write(hash, b"}");
+        }
+        ExprKind::Member { object, field } => {
+            fnv_write(hash, b".");
+            hash_expr(object, hash, depth + 1);
+            fnv_write(hash, field.as_bytes());
+        }
+        ExprKind::Index { object, index } => {
+            fnv_write(hash, b"X");
+            hash_expr(object, hash, depth + 1);
+            hash_expr(index, hash, depth + 1);
+        }
+        ExprKind::Unary { op, arg } => {
+            fnv_write(hash, if matches!(op, UnOp::Not) { b"!" } else { b"-" });
+            hash_expr(arg, hash, depth + 1);
+        }
+        ExprKind::Binary { op, left, right } => {
+            let tag: &[u8] = match op {
+                BinOp::Mul => b"*",
+                BinOp::Div => b"/",
+                BinOp::Mod => b"%",
+                BinOp::Add => b"+",
+                BinOp::Sub => b"-",
+                BinOp::Lt => b"<",
+                BinOp::Le => b"<=",
+                BinOp::Gt => b">",
+                BinOp::Ge => b">=",
+                BinOp::Eq => b"===",
+                BinOp::Ne => b"!==",
+                BinOp::And => b"&&",
+                BinOp::Or => b"||",
+            };
+            fnv_write(hash, b"(");
+            fnv_write(hash, tag);
+            hash_expr(left, hash, depth + 1);
+            hash_expr(right, hash, depth + 1);
+            fnv_write(hash, b")");
+        }
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => {
+            fnv_write(hash, b"?");
+            hash_expr(test, hash, depth + 1);
+            hash_expr(consequent, hash, depth + 1);
+            hash_expr(alternate, hash, depth + 1);
+        }
+        ExprKind::MathCall { name, args } => {
+            fnv_write(hash, b"M:");
+            fnv_write(hash, name.as_bytes());
+            for a in args {
+                hash_expr(a, hash, depth + 1);
+            }
+        }
+        ExprKind::Jsx(n) => {
+            fnv_write(hash, b"<");
+            fnv_write(hash, n.tag.as_bytes());
+            fnv_write(hash, b">");
+        }
+    }
+}
+
+fn canonical_memo_sig(expr: &Expr) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    hash_expr(expr, &mut hash, 0);
+    format!("m_{hash:016x}")
+}
+
+fn canonical_effect_sig(ops: &[LocalOp], cleanup: &[RefWrite]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for op in ops {
+        match op {
+            LocalOp::SetValue { setter, value, .. } => {
+                fnv_write(&mut hash, b"SV:");
+                fnv_write(&mut hash, setter.as_bytes());
+                hash_expr(value, &mut hash, 0);
+            }
+            LocalOp::SetUpdater {
+                setter,
+                param,
+                body,
+                ..
+            } => {
+                fnv_write(&mut hash, b"SU:");
+                fnv_write(&mut hash, setter.as_bytes());
+                fnv_write(&mut hash, param.as_bytes());
+                hash_expr(body, &mut hash, 0);
+            }
+            LocalOp::RefWrite(rw) => {
+                fnv_write(&mut hash, b"RW:");
+                fnv_write(&mut hash, rw.ref_name.as_bytes());
+                hash_expr(&rw.value, &mut hash, 0);
+            }
+        }
+    }
+    fnv_write(&mut hash, b"CL:");
+    for rw in cleanup {
+        fnv_write(&mut hash, rw.ref_name.as_bytes());
+        hash_expr(&rw.value, &mut hash, 0);
+    }
+    format!("e_{hash:016x}")
 }
 
 impl Emitter {
@@ -75,7 +224,7 @@ impl Emitter {
         });
     }
 
-    fn emit_data(&mut self, val: &DataVal) {
+    fn emit_data(&mut self, val: &DataVal, site_id: u32) {
         match val {
             DataVal::Null => self.out.push_str("null"),
             DataVal::Bool(true) => self.out.push_str("true"),
@@ -88,7 +237,7 @@ impl Emitter {
                     if i > 0 {
                         self.out.push(',');
                     }
-                    self.emit_data(item);
+                    self.emit_data(item, site_id);
                 }
                 self.out.push(']');
             }
@@ -101,10 +250,10 @@ impl Emitter {
                     self.out.push('[');
                     self.out.push_str(&escape_js_string(k));
                     self.out.push(',');
-                    self.emit_data(v);
+                    self.emit_data(v, site_id);
                     self.out.push(']');
                 }
-                self.out.push_str("])");
+                self.out.push_str(&format!("],{site_id})"));
             }
         }
     }
@@ -126,7 +275,6 @@ impl Emitter {
                 .push_str(&format!("function {fn_name}({param_js}){{"));
         }
 
-        // Emit declarations in order (hooks retain strict deterministic indices).
         for decl in &comp.decls {
             let ds = self.out.len();
             match decl {
@@ -148,7 +296,7 @@ impl Emitter {
                         escape_js_string(state_name),
                         escape_js_string(value_kind)
                     ));
-                    self.emit_data(init);
+                    self.emit_data(init, *site_id);
                     self.out.push_str(&format!(
                         ",{site_id});const {s_var}={pair_var}[0];const {set_var}={pair_var}[1];"
                     ));
@@ -168,7 +316,7 @@ impl Emitter {
                         escape_js_string(name),
                         escape_js_string(value_kind)
                     ));
-                    self.emit_data(init);
+                    self.emit_data(init, *site_id);
                     self.out.push_str(&format!(",{site_id});"));
                     self.record_span(ds, *span, *site_id);
                 }
@@ -181,19 +329,19 @@ impl Emitter {
                     site_id,
                 } => {
                     let v = self.alloc_var(name);
-                    let memo_sig = format!("memo_{site_id}");
+                    let memo_sig = canonical_memo_sig(expr);
                     self.out.push_str(&format!(
                         "const {v}=K.useMemo({hook_index},{},{},()=>",
                         escape_js_string(name),
                         escape_js_string(&memo_sig)
                     ));
-                    self.emit_expr(expr);
+                    self.emit_expr(expr, 0);
                     self.out.push_str(",[");
                     for (i, d) in deps.iter().enumerate() {
                         if i > 0 {
                             self.out.push(',');
                         }
-                        self.emit_expr(d);
+                        self.emit_expr(d, 0);
                     }
                     self.out.push_str(&format!("],{site_id});"));
                     self.record_span(ds, *span, *site_id);
@@ -206,7 +354,7 @@ impl Emitter {
                 } => {
                     let v = self.alloc_var(name);
                     self.out.push_str(&format!("const {v}="));
-                    self.emit_expr(expr);
+                    self.emit_expr(expr, 0);
                     self.out.push(';');
                     self.record_span(ds, *span, *site_id);
                 }
@@ -218,7 +366,7 @@ impl Emitter {
                     span,
                     site_id,
                 } => {
-                    let eff_sig = format!("effect_{site_id}");
+                    let eff_sig = canonical_effect_sig(ops, cleanup);
                     self.out.push_str(&format!(
                         "K.useEffect({hook_index},{},()=>{{",
                         escape_js_string(&eff_sig)
@@ -240,7 +388,7 @@ impl Emitter {
                         if i > 0 {
                             self.out.push(',');
                         }
-                        self.emit_expr(d);
+                        self.emit_expr(d, 0);
                     }
                     self.out.push_str(&format!("],{site_id});"));
                     self.record_span(ds, *span, *site_id);
@@ -249,12 +397,11 @@ impl Emitter {
         }
 
         self.out.push_str("return ");
-        self.emit_jsx(&comp.body);
+        self.emit_jsx(&comp.body, 0);
         self.out.push_str(";})");
         if is_app {
             self.record_span(gstart, comp.span, comp.site_id);
         } else {
-            // Remove extra trailing ')' for non-app function declarations.
             self.out.pop();
             self.record_span(gstart, comp.span, comp.site_id);
         }
@@ -272,7 +419,7 @@ impl Emitter {
             } => {
                 let sv = self.resolve_var(setter);
                 self.out.push_str(&format!("{sv}("));
-                self.emit_expr(value);
+                self.emit_expr(value, 0);
                 self.out.push(')');
                 self.record_span(ds, *span, *site_id);
             }
@@ -287,7 +434,7 @@ impl Emitter {
                 let prev = self.env.get(param).cloned();
                 let pv = self.alloc_var(param);
                 self.out.push_str(&format!("{sv}(({pv})=>"));
-                self.emit_expr(body);
+                self.emit_expr(body, 0);
                 self.out.push(')');
                 if let Some(p) = prev {
                     self.env.insert(param.clone(), p);
@@ -304,7 +451,7 @@ impl Emitter {
         let ds = self.out.len();
         let rv = self.resolve_var(&rw.ref_name);
         self.out.push_str(&format!("K.refSet({rv},"));
-        self.emit_expr(&rw.value);
+        self.emit_expr(&rw.value, 0);
         self.out.push_str(&format!(",{})", rw.site_id));
         self.record_span(ds, rw.span, rw.site_id);
     }
@@ -364,8 +511,13 @@ impl Emitter {
         self.record_span(ds, handler.span, handler.site_id);
     }
 
-    fn emit_expr(&mut self, expr: &Expr) {
+    fn emit_expr(&mut self, expr: &Expr, depth: usize) {
+        if depth > MAX_AST_DEPTH {
+            self.out.push_str("null");
+            return;
+        }
         let ds = self.out.len();
+        let sid = expr.site_id;
         match &expr.kind {
             ExprKind::Null => self.out.push_str("null"),
             ExprKind::Bool(true) => self.out.push_str("true"),
@@ -379,7 +531,7 @@ impl Emitter {
                     if i > 0 {
                         self.out.push(',');
                     }
-                    self.emit_expr(item);
+                    self.emit_expr(item, depth + 1);
                 }
                 self.out.push(']');
             }
@@ -392,80 +544,80 @@ impl Emitter {
                     self.out.push('[');
                     self.out.push_str(&escape_js_string(k));
                     self.out.push(',');
-                    self.emit_expr(v);
+                    self.emit_expr(v, depth + 1);
                     self.out.push(']');
                 }
-                self.out.push_str("])");
+                self.out.push_str(&format!("],{sid})"));
             }
             ExprKind::Member { object, field } => {
                 if field == "length" {
                     self.out.push_str("K.len(");
-                    self.emit_expr(object);
-                    self.out.push(')');
+                    self.emit_expr(object, depth + 1);
+                    self.out.push_str(&format!(",{sid})"));
                 } else {
                     self.out.push_str("K.get(");
-                    self.emit_expr(object);
+                    self.emit_expr(object, depth + 1);
                     self.out.push(',');
                     self.out.push_str(&escape_js_string(field));
-                    self.out.push(')');
+                    self.out.push_str(&format!(",{sid})"));
                 }
             }
             ExprKind::Index { object, index } => {
                 self.out.push_str("K.idx(");
-                self.emit_expr(object);
+                self.emit_expr(object, depth + 1);
                 self.out.push(',');
-                self.emit_expr(index);
-                self.out.push(')');
+                self.emit_expr(index, depth + 1);
+                self.out.push_str(&format!(",{sid})"));
             }
             ExprKind::Unary { op, arg } => {
                 match op {
                     UnOp::Not => self.out.push('!'),
                     UnOp::Neg => self.out.push_str("K.neg("),
                 }
-                self.emit_expr(arg);
+                self.emit_expr(arg, depth + 1);
                 if matches!(op, UnOp::Neg) {
-                    self.out.push(')');
+                    self.out.push_str(&format!(",{sid})"));
                 }
             }
             ExprKind::Binary { op, left, right } => match op {
                 BinOp::Add => {
                     self.out.push_str("K.add(");
-                    self.emit_expr(left);
+                    self.emit_expr(left, depth + 1);
                     self.out.push(',');
-                    self.emit_expr(right);
-                    self.out.push(')');
+                    self.emit_expr(right, depth + 1);
+                    self.out.push_str(&format!(",{sid})"));
                 }
                 BinOp::Sub => {
                     self.out.push_str("K.sub(");
-                    self.emit_expr(left);
+                    self.emit_expr(left, depth + 1);
                     self.out.push(',');
-                    self.emit_expr(right);
-                    self.out.push(')');
+                    self.emit_expr(right, depth + 1);
+                    self.out.push_str(&format!(",{sid})"));
                 }
                 BinOp::Mul => {
                     self.out.push_str("K.mul(");
-                    self.emit_expr(left);
+                    self.emit_expr(left, depth + 1);
                     self.out.push(',');
-                    self.emit_expr(right);
-                    self.out.push(')');
+                    self.emit_expr(right, depth + 1);
+                    self.out.push_str(&format!(",{sid})"));
                 }
                 BinOp::Div => {
                     self.out.push_str("K.div(");
-                    self.emit_expr(left);
+                    self.emit_expr(left, depth + 1);
                     self.out.push(',');
-                    self.emit_expr(right);
-                    self.out.push(')');
+                    self.emit_expr(right, depth + 1);
+                    self.out.push_str(&format!(",{sid})"));
                 }
                 BinOp::Mod => {
                     self.out.push_str("K.mod(");
-                    self.emit_expr(left);
+                    self.emit_expr(left, depth + 1);
                     self.out.push(',');
-                    self.emit_expr(right);
-                    self.out.push(')');
+                    self.emit_expr(right, depth + 1);
+                    self.out.push_str(&format!(",{sid})"));
                 }
                 other => {
                     self.out.push('(');
-                    self.emit_expr(left);
+                    self.emit_expr(left, depth + 1);
                     let sym = match other {
                         BinOp::Lt => "<",
                         BinOp::Le => "<=",
@@ -478,7 +630,7 @@ impl Emitter {
                         _ => unreachable!(),
                     };
                     self.out.push_str(sym);
-                    self.emit_expr(right);
+                    self.emit_expr(right, depth + 1);
                     self.out.push(')');
                 }
             },
@@ -488,11 +640,11 @@ impl Emitter {
                 alternate,
             } => {
                 self.out.push('(');
-                self.emit_expr(test);
+                self.emit_expr(test, depth + 1);
                 self.out.push('?');
-                self.emit_expr(consequent);
+                self.emit_expr(consequent, depth + 1);
                 self.out.push(':');
-                self.emit_expr(alternate);
+                self.emit_expr(alternate, depth + 1);
                 self.out.push(')');
             }
             ExprKind::MathCall { name, args } => {
@@ -502,16 +654,20 @@ impl Emitter {
                     if i > 0 {
                         self.out.push(',');
                     }
-                    self.emit_expr(a);
+                    self.emit_expr(a, depth + 1);
                 }
-                self.out.push_str(&format!("],{})", expr.site_id));
+                self.out.push_str(&format!("],{sid})"));
             }
-            ExprKind::Jsx(node) => self.emit_jsx(node),
+            ExprKind::Jsx(node) => self.emit_jsx(node, depth + 1),
         }
         self.record_span(ds, expr.span, expr.site_id);
     }
 
-    fn emit_jsx(&mut self, node: &JsxNode) {
+    fn emit_jsx(&mut self, node: &JsxNode, depth: usize) {
+        if depth > MAX_AST_DEPTH {
+            self.out.push_str("null");
+            return;
+        }
         let ds = self.out.len();
         if !node.is_primitive {
             let fn_name = self.comp_names.get(&node.tag).cloned().unwrap();
@@ -521,11 +677,11 @@ impl Emitter {
             if let Some(ka) = key_expr {
                 match &ka.value {
                     AttrValue::Str(s) => self.out.push_str(&escape_js_string(s)),
-                    AttrValue::Expr(e) => self.emit_expr(e),
-                    AttrValue::Handler(_) => self.out.push_str("\"\""),
+                    AttrValue::Expr(e) => self.emit_expr(e, depth + 1),
+                    AttrValue::Handler(_) => self.out.push_str("null"),
                 }
             } else {
-                self.out.push_str("\"\"");
+                self.out.push_str("null");
             }
             self.out.push_str(",K.obj([");
             let mut first = true;
@@ -542,23 +698,24 @@ impl Emitter {
                 self.out.push(',');
                 match &attr.value {
                     AttrValue::Str(s) => self.out.push_str(&escape_js_string(s)),
-                    AttrValue::Expr(e) => self.emit_expr(e),
+                    AttrValue::Expr(e) => self.emit_expr(e, depth + 1),
                     AttrValue::Handler(h) => self.emit_handler(h),
                 }
                 self.out.push(']');
             }
-            self.out.push_str(&format!("]),{})", node.site_id));
+            self.out
+                .push_str(&format!("],{}),{})", node.site_id, node.site_id));
             self.record_span(ds, node.span, node.site_id);
             return;
         }
 
-        // Built-in primitive: K.h(tag, key, props, events, children, meta, siteId)
+        // Built-in primitive: K.h(tag, key, props, events, children, actionKind, stateBinding, siteId)
         self.out
             .push_str(&format!("K.h({},", escape_js_string(&node.tag)));
         if let Some(ka) = node.attrs.iter().find(|a| a.name == "key") {
             match &ka.value {
                 AttrValue::Str(s) => self.out.push_str(&escape_js_string(s)),
-                AttrValue::Expr(e) => self.emit_expr(e),
+                AttrValue::Expr(e) => self.emit_expr(e, depth + 1),
                 AttrValue::Handler(_) => self.out.push_str("null"),
             }
         } else {
@@ -581,12 +738,12 @@ impl Emitter {
             self.out.push(',');
             match &attr.value {
                 AttrValue::Str(s) => self.out.push_str(&escape_js_string(s)),
-                AttrValue::Expr(e) => self.emit_expr(e),
+                AttrValue::Expr(e) => self.emit_expr(e, depth + 1),
                 AttrValue::Handler(_) => unreachable!(),
             }
             self.out.push(']');
         }
-        self.out.push_str("])");
+        self.out.push_str(&format!("],{})", node.site_id));
 
         // Events object
         self.out.push_str(",K.obj([");
@@ -609,7 +766,7 @@ impl Emitter {
                 self.out.push(']');
             }
         }
-        self.out.push_str("])");
+        self.out.push_str(&format!("],{})", node.site_id));
 
         // Children array
         self.out.push_str(",[");
@@ -624,9 +781,9 @@ impl Emitter {
             }
             first_ch = false;
             match ch {
-                JsxChild::Jsx(c) => self.emit_jsx(c),
+                JsxChild::Jsx(c) => self.emit_jsx(c, depth + 1),
                 JsxChild::Text(t, _, _) => self.out.push_str(&escape_js_string(t)),
-                JsxChild::Expr(e) => self.emit_expr(e),
+                JsxChild::Expr(e) => self.emit_expr(e, depth + 1),
                 JsxChild::KeyedMap {
                     array,
                     param,
@@ -637,9 +794,9 @@ impl Emitter {
                     let prev = self.env.get(param).cloned();
                     let pv = self.alloc_var(param);
                     self.out.push_str("K.map(");
-                    self.emit_expr(array);
+                    self.emit_expr(array, depth + 1);
                     self.out.push_str(&format!(",({pv})=>"));
-                    self.emit_jsx(body);
+                    self.emit_jsx(body, depth + 1);
                     self.out.push_str(&format!(",{site_id})"));
                     if let Some(old) = prev {
                         self.env.insert(param.clone(), old);
@@ -651,17 +808,22 @@ impl Emitter {
         }
         self.out.push(']');
 
-        // Meta flags (submit/close annotations)
-        self.out.push_str(&format!(
-            ",{},{},{})",
-            if node.is_submit { "true" } else { "false" },
-            if node.has_close_action {
-                "true"
-            } else {
-                "false"
-            },
-            node.site_id
-        ));
+        // Trusted actionKind + controlled stateBinding metadata
+        let ak_js = match node.action_kind {
+            Some(ak) => escape_js_string(ak),
+            None => "null".into(),
+        };
+        let sb_js = match &node.state_binding {
+            Some((name, kind)) => format!(
+                "K.obj([[\"name\",{}],[\"kind\",{}]],{})",
+                escape_js_string(name),
+                escape_js_string(kind),
+                node.site_id
+            ),
+            None => "null".into(),
+        };
+        self.out
+            .push_str(&format!(",{ak_js},{sb_js},{})", node.site_id));
         self.record_span(ds, node.span, node.site_id);
     }
 }

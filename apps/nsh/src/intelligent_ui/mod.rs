@@ -29,12 +29,19 @@ use sandbox::IntelligentUiSandbox;
 
 const WORKER_STACK_SIZE: usize = 4 * 1024 * 1024;
 
+#[derive(Clone)]
 struct SessionToken {
     owner: String,
     sid: String,
     epoch: String,
     allow: Vec<String>,
     cancelled: Arc<AtomicBool>,
+}
+
+impl SessionToken {
+    fn matches(&self, owner: &str, sid: &str, epoch: &str) -> bool {
+        self.owner == owner && self.sid == sid && self.epoch == epoch
+    }
 }
 
 struct StepJob {
@@ -46,10 +53,20 @@ struct StepJob {
     reply: oneshot::Sender<Result<String, UiFailure>>,
 }
 
+struct InitFailure {
+    owner: String,
+    sid: String,
+    epoch: String,
+    error: UiFailure,
+}
+
 struct SupervisorState {
-    current: Option<SessionToken>,
-    pending_open: Option<SessionToken>,
-    pending_close: bool,
+    /// Sole logical active owner, atomically published under the mutex on `open`.
+    active: Option<SessionToken>,
+    /// Signals the worker thread to reconcile the physical VM with `active`.
+    dirty_vm: bool,
+    /// Preserved original init failure triple for the active session (P1-12).
+    init_failure: Option<InitFailure>,
     queue: VecDeque<StepJob>,
     queue_bytes: usize,
     thread_started: bool,
@@ -68,9 +85,9 @@ fn supervisor() -> &'static Arc<Supervisor> {
     SUPERVISOR.get_or_init(|| {
         Arc::new(Supervisor {
             inner: Mutex::new(SupervisorState {
-                current: None,
-                pending_open: None,
-                pending_close: false,
+                active: None,
+                dirty_vm: false,
+                init_failure: None,
                 queue: VecDeque::new(),
                 queue_bytes: 0,
                 thread_started: false,
@@ -96,16 +113,29 @@ impl Supervisor {
             .expect("spawn looi-iui thread");
     }
 
-    fn drain_replaced_locked(state: &mut SupervisorState) {
+    fn drain_non_matching_locked(state: &mut SupervisorState, keep: Option<(&str, &str, &str)>) {
+        let mut remaining = VecDeque::new();
+        let mut kept_bytes = 0usize;
         while let Some(job) = state.queue.pop_front() {
-            state.queue_bytes = state.queue_bytes.saturating_sub(job.bytes);
-            let _ = job.reply.send(Err(UiFailure::new(
-                "ui.supervisor",
-                "E_REPLACED",
-                "session replaced or closed",
-            )));
+            let matches =
+                keep.is_some_and(|(o, s, e)| job.owner == o && job.sid == s && job.epoch == e);
+            if matches {
+                kept_bytes += job.bytes;
+                remaining.push_back(job);
+            } else {
+                let _ = job.reply.send(Err(UiFailure::new(
+                    "ui.supervisor",
+                    "E_REPLACED",
+                    "session replaced or closed",
+                )));
+            }
         }
-        state.queue_bytes = 0;
+        state.queue = remaining;
+        state.queue_bytes = kept_bytes;
+    }
+
+    fn drain_replaced_locked(state: &mut SupervisorState) {
+        Self::drain_non_matching_locked(state, None);
     }
 
     fn open(self: &Arc<Self>, owner: &str, request_json: &str) -> Result<OpenReply, UiFailure> {
@@ -120,17 +150,14 @@ impl Supervisor {
         };
 
         let mut state = self.inner.lock().unwrap();
-        // Immediately cancel previous session token and clear stale queued commands.
-        if let Some(prev) = &state.current {
+        // P0-5: Atomically revoke prior holder and publish the sole logical owner under one lock.
+        if let Some(prev) = &state.active {
             prev.cancelled.store(true, Ordering::SeqCst);
         }
-        if let Some(prev_open) = &state.pending_open {
-            prev_open.cancelled.store(true, Ordering::SeqCst);
-        }
         Self::drain_replaced_locked(&mut state);
-
-        state.pending_open = Some(token);
-        state.pending_close = false;
+        state.init_failure = None;
+        state.active = Some(token);
+        state.dirty_vm = true;
         self.ensure_thread_locked(&mut state);
         self.wake.notify_all();
 
@@ -168,19 +195,15 @@ impl Supervisor {
         bytes: usize,
         envelope: StepEnvelope,
     ) -> Result<oneshot::Receiver<Result<String, UiFailure>>, UiFailure> {
-        let active = state
-            .pending_open
-            .as_ref()
-            .or(state.current.as_ref())
-            .ok_or_else(|| {
-                UiFailure::new(
-                    "ui.supervisor",
-                    "E_NO_SESSION",
-                    "no active Intelligent UI session",
-                )
-            })?;
+        let active = state.active.as_ref().ok_or_else(|| {
+            UiFailure::new(
+                "ui.supervisor",
+                "E_NO_SESSION",
+                "no active Intelligent UI session",
+            )
+        })?;
 
-        if active.owner != owner || active.sid != envelope.sid || active.epoch != envelope.epoch {
+        if !active.matches(owner, &envelope.sid, &envelope.epoch) {
             return Err(UiFailure::new(
                 "ui.supervisor",
                 "E_STALE_SESSION",
@@ -217,91 +240,60 @@ impl Supervisor {
 
     fn close(self: &Arc<Self>, owner: &str, sid: &str, epoch: &str, _reason: &str) {
         let mut state = self.inner.lock().unwrap();
-        let matches_pending = state
-            .pending_open
-            .as_ref()
-            .is_some_and(|t| t.owner == owner && t.sid == sid && t.epoch == epoch);
-        let matches_current = state
-            .current
-            .as_ref()
-            .is_some_and(|t| t.owner == owner && t.sid == sid && t.epoch == epoch);
-        if !matches_pending && !matches_current {
+        let Some(active) = &state.active else {
+            return;
+        };
+        // P0-5: Exact match on (owner, sid, epoch); stale close never touches a newer session.
+        if !active.matches(owner, sid, epoch) {
             return;
         }
-        if let Some(t) = &state.pending_open {
-            if matches_pending {
-                t.cancelled.store(true, Ordering::SeqCst);
-            }
-        }
-        if let Some(t) = &state.current {
-            if matches_current {
-                t.cancelled.store(true, Ordering::SeqCst);
-            }
-        }
-        if matches_pending {
-            state.pending_open = None;
-        }
-        state.pending_close = true;
-        Self::drain_replaced_locked(&mut state);
+        active.cancelled.store(true, Ordering::SeqCst);
+        state.active = None;
+        state.init_failure = None;
+        state.dirty_vm = true;
+        Self::drain_non_matching_locked(&mut state, None);
         self.wake.notify_all();
     }
 
     fn release_owner(self: &Arc<Self>, owner: &str) {
         let mut state = self.inner.lock().unwrap();
-        let matches_pending = state
-            .pending_open
-            .as_ref()
-            .is_some_and(|t| t.owner == owner);
-        let matches_current = state.current.as_ref().is_some_and(|t| t.owner == owner);
-        if !matches_pending && !matches_current {
+        let Some(active) = &state.active else {
+            return;
+        };
+        if active.owner != owner {
             return;
         }
-        if let Some(t) = &state.pending_open {
-            if matches_pending {
-                t.cancelled.store(true, Ordering::SeqCst);
-            }
-        }
-        if let Some(t) = &state.current {
-            if matches_current {
-                t.cancelled.store(true, Ordering::SeqCst);
-            }
-        }
-        if matches_pending {
-            state.pending_open = None;
-        }
-        if matches_current {
-            state.pending_close = true;
-        }
-        Self::drain_replaced_locked(&mut state);
+        active.cancelled.store(true, Ordering::SeqCst);
+        state.active = None;
+        state.init_failure = None;
+        state.dirty_vm = true;
+        Self::drain_non_matching_locked(&mut state, None);
         self.wake.notify_all();
     }
 
     fn run_loop(self: Arc<Self>) {
-        let mut live_vm: Option<IntelligentUiSandbox> = None;
+        let mut live_vm: Option<(String, IntelligentUiSandbox)> = None;
 
         loop {
-            let (do_close, next_open, next_job) = {
+            let (need_reconcile, desired_active, next_job) = {
                 let mut state = self.inner.lock().unwrap();
                 state.busy = false;
                 self.wake.notify_all();
 
                 loop {
-                    if state.pending_close
-                        || state.pending_open.is_some()
-                        || !state.queue.is_empty()
-                    {
+                    if state.dirty_vm || !state.queue.is_empty() {
                         break;
                     }
                     state = self.wake.wait(state).unwrap();
                 }
 
                 state.busy = true;
-                let do_close = state.pending_close;
-                if do_close {
-                    state.pending_close = false;
+                let need_reconcile = state.dirty_vm;
+                if need_reconcile {
+                    state.dirty_vm = false;
                 }
-                let next_open = state.pending_open.take();
-                let next_job = if do_close || next_open.is_some() {
+                let desired_active = state.active.clone();
+                let next_job = if need_reconcile {
                     None
                 } else {
                     let job = state.queue.pop_front();
@@ -310,76 +302,110 @@ impl Supervisor {
                     }
                     job
                 };
-                (do_close, next_open, next_job)
+                (need_reconcile, desired_active, next_job)
             };
 
-            // 1. Always physically destroy the old VM BEFORE constructing a new one.
-            if do_close || next_open.is_some() {
-                drop(live_vm.take());
-                if do_close && next_open.is_none() {
-                    let mut state = self.inner.lock().unwrap();
-                    state.current = None;
-                }
-            }
-
-            // 2. If a newer open arrived, create the single new sandbox now.
-            if let Some(token) = next_open {
-                let cancelled = token.cancelled.clone();
-                let sid = token.sid.clone();
-                let epoch = token.epoch.clone();
-                let allow = token.allow.clone();
-                {
-                    let mut state = self.inner.lock().unwrap();
-                    if state.pending_open.is_some() || cancelled.load(Ordering::SeqCst) {
-                        continue;
+            if need_reconcile {
+                // Always physically destroy any non-matching live VM BEFORE constructing a new one.
+                let keep_existing = match (&live_vm, &desired_active) {
+                    (Some((live_owner, vm)), Some(tok)) => {
+                        live_owner == &tok.owner && vm.sid == tok.sid && vm.epoch == tok.epoch
                     }
-                    state.current = Some(token);
+                    _ => false,
+                };
+                if !keep_existing {
+                    drop(live_vm.take());
                 }
-                if !cancelled.load(Ordering::SeqCst) {
-                    match IntelligentUiSandbox::new(sid, epoch, allow, cancelled.clone()) {
+
+                if let Some(tok) = desired_active
+                    && !keep_existing
+                    && !tok.cancelled.load(Ordering::SeqCst)
+                {
+                    match IntelligentUiSandbox::new(
+                        tok.sid.clone(),
+                        tok.epoch.clone(),
+                        tok.allow.clone(),
+                        tok.cancelled.clone(),
+                    ) {
                         Ok(vm) => {
-                            if cancelled.load(Ordering::SeqCst) {
-                                drop(vm);
+                            let still_active = {
+                                let st = self.inner.lock().unwrap();
+                                st.active.as_ref().is_some_and(|a| {
+                                    a.matches(&tok.owner, &tok.sid, &tok.epoch)
+                                        && !a.cancelled.load(Ordering::SeqCst)
+                                })
+                            };
+                            if still_active {
+                                live_vm = Some((tok.owner.clone(), vm));
                             } else {
-                                live_vm = Some(vm);
+                                drop(vm);
                             }
                         }
-                        Err(_) => {
-                            live_vm = None;
+                        Err(init_err) => {
+                            // P1-12: Preserve the original init failure triple.
+                            let mut st = self.inner.lock().unwrap();
+                            if st
+                                .active
+                                .as_ref()
+                                .is_some_and(|a| a.matches(&tok.owner, &tok.sid, &tok.epoch))
+                            {
+                                st.init_failure = Some(InitFailure {
+                                    owner: tok.owner,
+                                    sid: tok.sid,
+                                    epoch: tok.epoch,
+                                    error: init_err,
+                                });
+                            }
                         }
                     }
                 }
                 continue;
             }
 
-            // 3. Process queued step job on the sole live VM.
             if let Some(job) = next_job {
-                let is_valid = {
-                    let state = self.inner.lock().unwrap();
-                    state.current.as_ref().is_some_and(|t| {
-                        t.owner == job.owner
-                            && t.sid == job.sid
-                            && t.epoch == job.epoch
-                            && !t.cancelled.load(Ordering::SeqCst)
-                    })
+                let pre_check = {
+                    let st = self.inner.lock().unwrap();
+                    if st.active.as_ref().is_some_and(|a| {
+                        a.matches(&job.owner, &job.sid, &job.epoch)
+                            && !a.cancelled.load(Ordering::SeqCst)
+                    }) {
+                        Ok(st
+                            .init_failure
+                            .as_ref()
+                            .filter(|f| {
+                                f.owner == job.owner && f.sid == job.sid && f.epoch == job.epoch
+                            })
+                            .map(|f| f.error.clone()))
+                    } else {
+                        Err(UiFailure::new(
+                            "ui.supervisor",
+                            "E_REPLACED",
+                            "session replaced before step execution",
+                        ))
+                    }
                 };
-                if !is_valid {
-                    let _ = job.reply.send(Err(UiFailure::new(
-                        "ui.supervisor",
-                        "E_REPLACED",
-                        "session replaced before step execution",
-                    )));
+
+                let init_err_opt = match pre_check {
+                    Ok(opt) => opt,
+                    Err(e) => {
+                        let _ = job.reply.send(Err(e));
+                        continue;
+                    }
+                };
+                if let Some(init_err) = init_err_opt {
+                    let _ = job.reply.send(Err(init_err));
                     continue;
                 }
-                let Some(vm) = live_vm.as_mut() else {
+
+                let Some((live_owner, vm)) = live_vm.as_mut() else {
                     let _ = job.reply.send(Err(UiFailure::new(
                         "ui.sandbox",
                         "E_NO_VM",
-                        "sandbox VM failed to initialize or was closed",
+                        "sandbox VM was closed or terminated",
                     )));
                     continue;
                 };
-                if vm.sid != job.sid || vm.epoch != job.epoch {
+                if live_owner != &job.owner || vm.sid != job.sid || vm.epoch != job.epoch {
                     let _ = job.reply.send(Err(UiFailure::new(
                         "ui.supervisor",
                         "E_STALE_SESSION",
@@ -388,38 +414,30 @@ impl Supervisor {
                     continue;
                 }
 
-                let res = vm.handle_step(job.envelope.body);
+                let step_result = vm.handle_step(job.envelope.body);
                 let poisoned = vm.is_poisoned();
                 if poisoned {
                     drop(live_vm.take());
                 }
 
-                // Recheck epoch before returning.
-                let still_valid = {
-                    let state = self.inner.lock().unwrap();
-                    state.current.as_ref().is_some_and(|t| {
-                        t.owner == job.owner
-                            && t.sid == job.sid
-                            && t.epoch == job.epoch
-                            && !t.cancelled.load(Ordering::SeqCst)
-                    })
+                // Serialize first, then verify ownership under lock before publishing (P0-5).
+                let payload = match step_result {
+                    Ok(val) => Ok(ok_envelope_json(&val)),
+                    Err(err) => Err(err),
                 };
-                if !still_valid {
+                let st = self.inner.lock().unwrap();
+                let still_valid = st.active.as_ref().is_some_and(|a| {
+                    a.matches(&job.owner, &job.sid, &job.epoch)
+                        && !a.cancelled.load(Ordering::SeqCst)
+                });
+                if still_valid {
+                    let _ = job.reply.send(payload);
+                } else {
                     let _ = job.reply.send(Err(UiFailure::new(
                         "ui.supervisor",
                         "E_REPLACED",
                         "session replaced during step execution",
                     )));
-                    continue;
-                }
-
-                match res {
-                    Ok(val) => {
-                        let _ = job.reply.send(Ok(ok_envelope_json(&val)));
-                    }
-                    Err(err) => {
-                        let _ = job.reply.send(Err(err));
-                    }
                 }
             }
         }
@@ -428,11 +446,7 @@ impl Supervisor {
     #[cfg(test)]
     fn wait_until_idle(&self) {
         let mut state = self.inner.lock().unwrap();
-        while state.busy
-            || state.pending_close
-            || state.pending_open.is_some()
-            || !state.queue.is_empty()
-        {
+        while state.busy || state.dirty_vm || !state.queue.is_empty() {
             state = self.wake.wait(state).unwrap();
         }
     }
@@ -452,14 +466,16 @@ impl Drop for IntelligentUiHost {
 
 #[class]
 impl IntelligentUiHost {
+    /// Creates a lightweight host handle that only assigns a unique owner ID;
+    /// the dedicated `looi-iui` worker thread starts lazily on the first `open`.
     pub fn new() -> Self {
         Self {
             owner: uuid::Uuid::new_v4().to_string(),
         }
     }
 
-    /// Synchronously validates the Open header, revokes any prior session,
-    /// enqueues creation on `looi-iui`, and returns `{v:1,sid,epoch}`.
+    /// Synchronously validates the Open header, atomically revokes any prior session,
+    /// schedules VM handoff on `looi-iui`, and returns `{v:1,sid,epoch}`.
     pub fn open(&self, request_json: String) -> Result<String, String> {
         supervisor()
             .open(&self.owner, &request_json)

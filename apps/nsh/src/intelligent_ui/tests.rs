@@ -164,23 +164,17 @@ fn shared_fixture_protocol_cross_check() {
     }
 
     for item in fx["validFrames"].as_array().unwrap() {
-        let frame: Frame = serde_json::from_value(item.clone()).expect("deserialize valid frame");
+        let raw = serde_json::to_string(item).unwrap();
+        let frame: Frame = super::protocol::parse_frame(&raw).expect("valid frame should pass");
         validate_frame(&frame).expect("valid frame should pass");
     }
     for item in fx["invalidFrames"].as_array().unwrap() {
         let name = item["name"].as_str().unwrap();
         let raw = item["raw"].as_str().unwrap();
-        let dup_err = super::protocol::scan_json_duplicate_keys(raw);
-        if dup_err.is_err() {
-            continue;
-        }
-        let parsed: Result<Frame, _> = serde_json::from_str(raw);
-        if let Ok(frame) = parsed {
-            assert!(
-                validate_frame(&frame).is_err(),
-                "invalid frame {name} should fail validation"
-            );
-        }
+        assert!(
+            super::protocol::parse_frame(raw).is_err(),
+            "invalid frame {name} should fail strict parse_frame"
+        );
     }
 
     for item in fx["validActions"].as_array().unwrap() {
@@ -1056,4 +1050,705 @@ fn dual_host_preemption_stale_drop_and_queue_overflow() {
     let (live_end, peak_end) = vm_metrics();
     assert_eq!(live_end, 0);
     assert!(peak_end <= 1);
+}
+
+// ---------- Round 1 Review Regression Tests (P0-1..P0-10 & P1-1..P1-13) ----------
+
+#[test]
+fn review_p0_1_non_eof_always_provisional_and_blocks_external_actions() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+
+    let mut vm = IntelligentUiSandbox::new(
+        "sid-p01".into(),
+        "e1".into(),
+        vec!["facts.summary".into()],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let full = r#"function App(){
+  const [n,setN]=useState(4);
+  return <Panel title="非EOF">
+    <Slider key="people" label="人数" min={2} max={10} step={1} value={n} onChange={setN}/>
+    <Button key="send" label="提交给 LOOI" variant="primary" onPress={()=>submit()}/>
+  </Panel>;
+}"#;
+    let out = vm
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: full.to_owned(),
+            eof: false,
+        })
+        .unwrap();
+    let f1: Frame = serde_json::from_value(out["frame"].clone()).unwrap();
+    assert!(!f1.is_final, "non-EOF frame must always be provisional");
+    let tree = apply_frame_tree(None, &f1);
+    vm.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+    // Action button metadata is preserved in protocol.
+    let btn = find_node(&tree, "send").unwrap().clone();
+    assert_eq!(btn.props.get("actionKind"), Some(&json!("submit")));
+    // Pressing submit on provisional frame must be denied.
+    let err = vm
+        .handle_step(StepBody::Event {
+            rev: f1.rev,
+            event_seq: 1,
+            id: btn.id.clone(),
+            binding: btn.events["press"].as_str().unwrap().to_owned(),
+            name: EventName::Press,
+            value: None,
+        })
+        .unwrap_err();
+    assert_code(&err, "E_ACTION_DENIED");
+    drop(vm);
+    assert_eq!(vm_metrics().0, 0);
+}
+
+#[test]
+fn review_p0_2_submit_uses_confirmed_tree_and_no_prerender() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+
+    let mut vm = IntelligentUiSandbox::new(
+        "sid-p02".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let src = r#"function App(){
+  const [secret,setSecret]=useState(true);
+  const [show,setShow]=useState(true);
+  useEffect(()=>{setShow(false);},[]);
+  return <Panel title="隐藏字段">
+    {show ? <Switch key="secret" label="秘密" checked={secret} onChange={setSecret}/> : null}
+    <Button key="send" label="提交" variant="primary" onPress={()=>{submit();}}/>
+  </Panel>;
+}"#;
+    let s = vm
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: src.to_owned(),
+            eof: true,
+        })
+        .unwrap();
+    let f: Frame = serde_json::from_value(s["frame"].clone()).unwrap();
+    let tree = apply_frame_tree(None, &f);
+    vm.handle_step(StepBody::Accept { rev: f.rev }).unwrap();
+    // On final frame, effect ran setting show = false, so secret Switch is NOT visible.
+    assert!(find_node(&tree, "secret").is_none());
+    let btn = find_node(&tree, "send").unwrap().clone();
+    let ev = vm
+        .handle_step(StepBody::Event {
+            rev: f.rev,
+            event_seq: 1,
+            id: btn.id.clone(),
+            binding: btn.events["press"].as_str().unwrap().to_owned(),
+            name: EventName::Press,
+            value: None,
+        })
+        .unwrap();
+    let f2: Frame = serde_json::from_value(ev["frame"].clone()).unwrap();
+    let acc = vm.handle_step(StepBody::Accept { rev: f2.rev }).unwrap();
+    let actions: Vec<Action> = serde_json::from_value(acc["actions"].clone()).unwrap();
+    match &actions[0] {
+        Action::Submit { values } => {
+            assert!(
+                !values.contains_key("secret"),
+                "hidden input must not leak into submit values"
+            );
+        }
+        other => panic!("expected Submit, got {other:?}"),
+    }
+    drop(vm);
+    assert_eq!(vm_metrics().0, 0);
+}
+
+#[test]
+fn review_p0_3_forged_node_and_reserved_prefix_rejected() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+
+    let forged_src = r#"function App(){
+  const fake={"__iui_node":true,tag:"Switch",key:"s",props:{label:"伪造",checked:true},events:{},children:[]};
+  return <Panel title="伪造">{fake}</Panel>;
+}"#;
+    let mut comp = StreamingCompiler::new();
+    let err = comp.push(0, forged_src, true).unwrap_err();
+    assert_code(&err, "E_PROTO_POLLUTION");
+
+    let mut vm = IntelligentUiSandbox::new(
+        "sid-p03".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let non_node_src = r#"function App(){
+  const fake={tag:"Text",children:["hi"]};
+  return <Panel title="伪造">{fake}</Panel>;
+}"#;
+    let err2 = vm
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: non_node_src.to_owned(),
+            eof: true,
+        })
+        .unwrap_err();
+    assert_code(&err2, "E_INVALID_TREE");
+    drop(vm);
+    assert_eq!(vm_metrics().0, 0);
+}
+
+#[test]
+fn review_p0_4_mixed_action_and_nested_submit_rejected() {
+    let mut c1 = StreamingCompiler::new();
+    let nested_submit = r#"function App(){
+  const [ok,setOk]=useState(true);
+  return <Panel title="嵌套">
+    <Column key="c">
+      {ok ? <Button key="b" label="继续" onPress={()=>submit()}/> : null}
+    </Column>
+  </Panel>;
+}"#;
+    assert_code(
+        &c1.push(0, nested_submit, true).unwrap_err(),
+        "E_SUBMIT_INVALID",
+    );
+
+    let mut c2 = StreamingCompiler::new();
+    let mixed = r#"function App(){
+  const [n,setN]=useState(1);
+  return <Panel title="混写">
+    <Metric label="n" value={n}/>
+    <Button key="b" label="提交" onPress={()=>{setN(2);submit();}}/>
+  </Panel>;
+}"#;
+    assert_code(&c2.push(0, mixed, true).unwrap_err(), "E_MIXED_ACTION");
+
+    let mut c3 = StreamingCompiler::new();
+    let bad_tool_setter = r#"function App(){
+  const [flag,setFlag]=useState(false);
+  return <Panel title="工具">
+    <Button key="b" label="查" onPress={()=>invokeTool("facts.summary",{},setFlag)}/>
+  </Panel>;
+}"#;
+    assert_code(
+        &c3.push(0, bad_tool_setter, true).unwrap_err(),
+        "E_TYPE_MISMATCH",
+    );
+}
+
+#[test]
+fn review_p0_6_deep_unary_and_binary_chains_rejected() {
+    let mut c1 = StreamingCompiler::new();
+    let bangs = "!".repeat(42);
+    let deep_unary = format!(
+        r#"function App(){{const [b,setB]=useState(false);return <Panel title="深"><Text>{{{bangs}b}}</Text></Panel>;}}"#
+    );
+    assert_code(
+        &c1.push(0, &deep_unary, true).unwrap_err(),
+        "E_LIMIT_EXCEEDED",
+    );
+
+    let mut c2 = StreamingCompiler::new();
+    let plus = std::iter::repeat("1")
+        .take(40)
+        .collect::<Vec<_>>()
+        .join("+");
+    let deep_bin = format!(
+        r#"function App(){{return <Panel title="链"><Metric label="v" value={{{plus}}}/></Panel>;}}"#
+    );
+    assert_code(
+        &c2.push(0, &deep_bin, true).unwrap_err(),
+        "E_LIMIT_EXCEEDED",
+    );
+}
+
+#[test]
+fn review_p0_9_generator_and_error_prototypes_locked() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+    let vm = IntelligentUiSandbox::new(
+        "sid-p09".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let gen_fn_proto_err = vm
+        .eval_raw_for_security_test(
+            "(function(){ 'use strict'; Object.getPrototypeOf(function*(){}).polluted = 1; })()",
+        )
+        .unwrap_err();
+    assert!(matches!(gen_fn_proto_err.code, FailureCode::Text(ref c) if c.contains("TypeError")));
+    let gen_proto_err = vm
+        .eval_raw_for_security_test(
+            "(function(){ 'use strict'; Object.getPrototypeOf(Object.getPrototypeOf((function*(){})())).polluted = 1; })()",
+        )
+        .unwrap_err();
+    assert!(matches!(gen_proto_err.code, FailureCode::Text(ref c) if c.contains("TypeError")));
+    let err_proto = vm
+        .eval_raw_for_security_test("(function(){ 'use strict'; Error.prototype.polluted = 1; })()")
+        .unwrap_err();
+    assert!(matches!(err_proto.code, FailureCode::Text(ref c) if c.contains("TypeError")));
+    let fn_proto_err = vm
+        .eval_raw_for_security_test(
+            "(function(){ 'use strict'; Object.getPrototypeOf(function(){}).polluted = 1; })()",
+        )
+        .unwrap_err();
+    assert!(matches!(fn_proto_err.code, FailureCode::Text(ref c) if c.contains("TypeError")));
+    let check_undefined = vm
+        .eval_raw_for_security_test(
+            "Object.getPrototypeOf(function*(){}).polluted === undefined && Object.getPrototypeOf(Object.getPrototypeOf((function*(){})())).polluted === undefined && typeof (function*(){}).constructor === 'undefined' && typeof Object.getPrototypeOf(function*(){}).constructor === 'undefined' && typeof Object.getPrototypeOf(Object.getPrototypeOf((function*(){})())).constructor === 'undefined'",
+        )
+        .unwrap();
+    assert!(
+        check_undefined.contains("true"),
+        "generator prototypes must be clean and stripped of constructors: {check_undefined}"
+    );
+    drop(vm);
+    assert_eq!(vm_metrics().0, 0);
+}
+
+#[test]
+fn review_p0_10_pending_tx_isolation_reject_and_p1_1_attempt_monotonic() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+    let mut vm = IntelligentUiSandbox::new(
+        "sid-p10".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let src = r#"function App(){
+  const [n,setN]=useState(4);
+  return <Panel title="事务">
+    <Slider key="people" label="人数" min={2} max={10} step={1} value={n} onChange={setN}/>
+    <Button key="send" label="提交" variant="primary" onPress={()=>submit()}/>
+  </Panel>;
+}"#;
+    let s1 = vm
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: src.to_owned(),
+            eof: true,
+        })
+        .unwrap();
+    let f1: Frame = serde_json::from_value(s1["frame"].clone()).unwrap();
+    // Second step before accept/reject must fail with E_TX_PENDING.
+    let busy = vm
+        .handle_step(StepBody::Source {
+            attempt: 1,
+            offset: 0,
+            chunk: src.to_owned(),
+            eof: true,
+        })
+        .unwrap_err();
+    assert_code(&busy, "E_TX_PENDING");
+    let tree = apply_frame_tree(None, &f1);
+    vm.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+
+    // Drag to 6, then REJECT the transaction -> state must stay 4.
+    let slider = find_node(&tree, "people").unwrap().clone();
+    let ev1 = vm
+        .handle_step(StepBody::Event {
+            rev: f1.rev,
+            event_seq: 1,
+            id: slider.id.clone(),
+            binding: slider.events["change"].as_str().unwrap().to_owned(),
+            name: EventName::Change,
+            value: Some(ScalarValue::Number(6.0)),
+        })
+        .unwrap();
+    let f2: Frame = serde_json::from_value(ev1["frame"].clone()).unwrap();
+    let rej = vm.handle_step(StepBody::Reject { rev: f2.rev }).unwrap();
+    assert_eq!(rej["rev"], json!(1));
+    assert_eq!(vm.inspect_state_for_test("App\0root", 0), Some(json!(4)));
+
+    // Snapshot carries accurate metadata.
+    let snap = vm.handle_step(StepBody::Snapshot {}).unwrap();
+    assert_eq!(snap["frame"]["rev"], json!(1));
+    assert_eq!(snap["frame"]["final"], json!(true));
+
+    // Attempt 0 -> 1 succeeds, 1 -> 0 is rejected.
+    let rep = vm
+        .handle_step(StepBody::Source {
+            attempt: 1,
+            offset: 0,
+            chunk: src.replace("事务", "修复"),
+            eof: true,
+        })
+        .unwrap();
+    let f3: Frame = serde_json::from_value(rep["frame"].clone()).unwrap();
+    vm.handle_step(StepBody::Accept { rev: f3.rev }).unwrap();
+    let regress = vm
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: src.to_owned(),
+            eof: true,
+        })
+        .unwrap_err();
+    assert_code(&regress, "E_INVALID_ATTEMPT");
+
+    drop(vm);
+    assert_eq!(vm_metrics().0, 0);
+}
+
+#[test]
+fn review_p1_2_p1_3_p1_4_p1_5_p1_7_p1_11_p1_12_regressions() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+
+    // P1-2: `Count(p` and `in` prefixes must return NeedMore (not hard fail).
+    let mut comp_p = StreamingCompiler::new();
+    assert!(matches!(
+        comp_p.push(0, "function Count(p", false).unwrap(),
+        CompileStep::NeedMore
+    ));
+    let mut comp_in = StreamingCompiler::new();
+    assert!(matches!(
+        comp_in
+            .push(
+                0,
+                r#"function App(){return <Panel title="t"><Button key="b" label="a" onPress={()=>in"#,
+                false
+            )
+            .unwrap(),
+        CompileStep::NeedMore
+    ));
+    // P1-2: Empty Column inside Panel must not emit a frame.
+    let mut comp_empty_col = StreamingCompiler::new();
+    assert!(matches!(
+        comp_empty_col
+            .push(
+                0,
+                r#"function App(){return <Panel title="t"><Column key="c">"#,
+                false
+            )
+            .unwrap(),
+        CompileStep::NeedMore
+    ));
+
+    // P1-3: Two Rows with same component key must keep independent state.
+    let mut vm_comp = IntelligentUiSandbox::new(
+        "sid-p13".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let two_rows = r#"function Leaf(props){
+  return <Text>{props.name}</Text>;
+}
+function App(){
+  return <Panel title="路径">
+    <Row key="r1"><Leaf key="item" name="A"/></Row>
+    <Row key="r2"><Leaf key="item" name="B"/></Row>
+  </Panel>;
+}"#;
+    let sr = vm_comp
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: two_rows.to_owned(),
+            eof: true,
+        })
+        .unwrap();
+    let fr: Frame = serde_json::from_value(sr["frame"].clone()).unwrap();
+    let tr = apply_frame_tree(None, &fr);
+    let r1_text = &tr.children[0].children[0].props["text"];
+    let r2_text = &tr.children[1].children[0].props["text"];
+    assert_eq!(r1_text, &json!("A"));
+    assert_eq!(r2_text, &json!("B"));
+    assert_ne!(tr.children[0].children[0].id, tr.children[1].children[0].id);
+    drop(vm_comp);
+
+    // P1-4: Edited Switch rebound from x/setX to y/setY must fail with E_EDIT_CONFLICT.
+    let mut vm_rebind = IntelligentUiSandbox::new(
+        "sid-p14".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let s_a = r#"function App(){
+  const [x,setX]=useState(false);
+  const [y,setY]=useState(false);
+  return <Panel title="改绑">
+    <Switch key="sw" label="开" checked={x} onChange={setX}/>
+    <Metric label="y" value={y?1:0}/>
+  </Panel>;
+}"#;
+    let o0 = vm_rebind
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: s_a.to_owned(),
+            eof: true,
+        })
+        .unwrap();
+    let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+    let t0 = apply_frame_tree(None, &f0);
+    vm_rebind
+        .handle_step(StepBody::Accept { rev: f0.rev })
+        .unwrap();
+    let sw = find_node(&t0, "sw").unwrap().clone();
+    let o1 = vm_rebind
+        .handle_step(StepBody::Event {
+            rev: f0.rev,
+            event_seq: 1,
+            id: sw.id.clone(),
+            binding: sw.events["change"].as_str().unwrap().to_owned(),
+            name: EventName::Change,
+            value: Some(ScalarValue::Bool(true)),
+        })
+        .unwrap();
+    let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+    vm_rebind
+        .handle_step(StepBody::Accept { rev: f1.rev })
+        .unwrap();
+    let s_b = s_a.replace("checked={x} onChange={setX}", "checked={y} onChange={setY}");
+    let rebind_err = vm_rebind
+        .handle_step(StepBody::Source {
+            attempt: 1,
+            offset: 0,
+            chunk: s_b,
+            eof: true,
+        })
+        .unwrap_err();
+    assert_code(&rebind_err, "E_EDIT_CONFLICT");
+    drop(vm_rebind);
+
+    // P1-5: Same-site useMemo body change invalidates memo value; hook removal fails E_HOOK_SHAPE.
+    let mut vm_memo = IntelligentUiSandbox::new(
+        "sid-p15".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let m1 = r#"function App(){
+  const [n,setN]=useState(1);
+  const val=useMemo(()=>1,[]);
+  return <Panel title="Memo"><Metric label="v" value={val}/><Slider key="s" label="n" min={0} max={2} step={1} value={n} onChange={setN}/></Panel>;
+}"#;
+    let om1 = vm_memo
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: m1.to_owned(),
+            eof: true,
+        })
+        .unwrap();
+    let fm1: Frame = serde_json::from_value(om1["frame"].clone()).unwrap();
+    let tm1 = apply_frame_tree(None, &fm1);
+    vm_memo
+        .handle_step(StepBody::Accept { rev: fm1.rev })
+        .unwrap();
+    assert_eq!(
+        find_first_type(&tm1, "Metric").unwrap().props["value"],
+        json!(1)
+    );
+    let om2 = vm_memo
+        .handle_step(StepBody::Source {
+            attempt: 1,
+            offset: 0,
+            chunk: m1.replace("()=>1", "()=>2"),
+            eof: true,
+        })
+        .unwrap();
+    let fm2: Frame = serde_json::from_value(om2["frame"].clone()).unwrap();
+    let tm2 = apply_frame_tree(Some(&tm1), &fm2);
+    assert_eq!(
+        find_first_type(&tm2, "Metric").unwrap().props["value"],
+        json!(2)
+    );
+    drop(vm_memo);
+
+    // P1-5: Hook shrink fails E_HOOK_SHAPE.
+    let mut vm_shrink = IntelligentUiSandbox::new(
+        "sid-shrink".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let s1 = r#"function App(){
+  const [n,setN]=useState(1);
+  return <Panel title="删"><Metric label="n" value={n}/></Panel>;
+}"#;
+    let os1 = vm_shrink
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: s1.to_owned(),
+            eof: true,
+        })
+        .unwrap();
+    let fs1: Frame = serde_json::from_value(os1["frame"].clone()).unwrap();
+    vm_shrink
+        .handle_step(StepBody::Accept { rev: fs1.rev })
+        .unwrap();
+    let s2 = r#"function App(){
+  return <Panel title="删"><Metric label="n" value={1}/></Panel>;
+}"#;
+    let shrink_err = vm_shrink
+        .handle_step(StepBody::Source {
+            attempt: 1,
+            offset: 0,
+            chunk: s2.to_owned(),
+            eof: true,
+        })
+        .unwrap_err();
+    assert_code(&shrink_err, "E_HOOK_SHAPE");
+    drop(vm_shrink);
+
+    // P1-7: result.error is preserved and releases in-flight lock.
+    let mut vm_tool_err = IntelligentUiSandbox::new(
+        "sid-p17".into(),
+        "e1".into(),
+        vec!["facts.summary".into()],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let tsrc = r#"function App(){
+  const [c,setC]=useState(0);
+  return <Panel title="工具"><Metric label="c" value={c}/><Button key="q" label="查" onPress={()=>invokeTool("facts.summary",{},setC)}/></Panel>;
+}"#;
+    let ot0 = vm_tool_err
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: tsrc.to_owned(),
+            eof: true,
+        })
+        .unwrap();
+    let ft0: Frame = serde_json::from_value(ot0["frame"].clone()).unwrap();
+    let tt0 = apply_frame_tree(None, &ft0);
+    vm_tool_err
+        .handle_step(StepBody::Accept { rev: ft0.rev })
+        .unwrap();
+    let qbtn = find_node(&tt0, "q").unwrap().clone();
+    let ot1 = vm_tool_err
+        .handle_step(StepBody::Event {
+            rev: ft0.rev,
+            event_seq: 1,
+            id: qbtn.id.clone(),
+            binding: qbtn.events["press"].as_str().unwrap().to_owned(),
+            name: EventName::Press,
+            value: None,
+        })
+        .unwrap();
+    let ft1: Frame = serde_json::from_value(ot1["frame"].clone()).unwrap();
+    let acc1 = vm_tool_err
+        .handle_step(StepBody::Accept { rev: ft1.rev })
+        .unwrap();
+    let acts1: Vec<Action> = serde_json::from_value(acc1["actions"].clone()).unwrap();
+    let rid = match &acts1[0] {
+        Action::InvokeTool { request_id, .. } => request_id.clone(),
+        _ => panic!("expected invokeTool"),
+    };
+    let res_err_out = vm_tool_err
+        .handle_step(StepBody::Result {
+            request_id: rid,
+            value: None,
+            error: Some(UiFailure::new("facts.summary", "E_FACTS_DENIED", "denied")),
+        })
+        .unwrap();
+    assert_eq!(res_err_out["error"]["code"], json!("E_FACTS_DENIED"));
+    let ft2: Frame = serde_json::from_value(res_err_out["frame"].clone()).unwrap();
+    vm_tool_err
+        .handle_step(StepBody::Accept { rev: ft2.rev })
+        .unwrap();
+    // Next press must be allowed (in-flight lock cleared).
+    let ot2 = vm_tool_err
+        .handle_step(StepBody::Event {
+            rev: ft2.rev,
+            event_seq: 2,
+            id: qbtn.id,
+            binding: qbtn.events["press"].as_str().unwrap().to_owned(),
+            name: EventName::Press,
+            value: None,
+        })
+        .unwrap();
+    assert!(ot2.get("frame").is_some());
+    drop(vm_tool_err);
+
+    // P1-11: Dynamic array index a[i], bare ref alias, and array in Text are rejected; false renders "false".
+    let mut c_dyn = StreamingCompiler::new();
+    let dyn_idx = r#"function App(){const a=[1,2];const [i,setI]=useState(0);return <Panel title="t"><Metric label="x" value={a[i]}/></Panel>;}"#;
+    assert_code(
+        &c_dyn.push(0, dyn_idx, true).unwrap_err(),
+        "E_FORBIDDEN_SYNTAX",
+    );
+    let mut c_ref = StreamingCompiler::new();
+    let bare_ref = r#"function App(){const r=useRef(0);const x=r;return <Panel title="t"><Metric label="x" value={0}/></Panel>;}"#;
+    assert_code(&c_ref.push(0, bare_ref, true).unwrap_err(), "E_INVALID_REF");
+
+    let mut vm_txt = IntelligentUiSandbox::new(
+        "sid-p111".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let ftxt = r#"function App(){return <Panel title="文本"><Text>{false}</Text></Panel>;}"#;
+    let ot = vm_txt
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: ftxt.to_owned(),
+            eof: true,
+        })
+        .unwrap();
+    let ft: Frame = serde_json::from_value(ot["frame"].clone()).unwrap();
+    let tt = apply_frame_tree(None, &ft);
+    assert_eq!(
+        find_first_type(&tt, "Text").unwrap().props["text"],
+        json!("false")
+    );
+    drop(vm_txt);
+
+    // P1-12: Division by zero carries line/column/siteId from spans; min={ EOF reports E_INCOMPLETE_ATTR.
+    let mut vm_div = IntelligentUiSandbox::new(
+        "sid-p112".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let dsrc = r#"function App(){
+  return <Panel title="除零">
+    <Metric label="x" value={1/0}/>
+  </Panel>;
+}"#;
+    let div_err = vm_div
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: dsrc.to_owned(),
+            eof: true,
+        })
+        .unwrap_err();
+    assert_code(&div_err, "E_DIV_ZERO");
+    assert!(div_err.line.is_some() && div_err.column.is_some() && div_err.site_id.is_some());
+    drop(vm_div);
+
+    let mut c_attr = StreamingCompiler::new();
+    let attr_eof = r#"function App(){const [n,setN]=useState(4);return <Panel title="t"><Slider key="s" label="n" min={"#;
+    assert_code(
+        &c_attr.push(0, attr_eof, true).unwrap_err(),
+        "E_INCOMPLETE_ATTR",
+    );
+
+    // Verify all VM instances released.
+    let (live, peak) = vm_metrics();
+    assert_eq!(live, 0);
+    assert!(peak <= 1);
 }

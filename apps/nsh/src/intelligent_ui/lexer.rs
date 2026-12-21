@@ -324,14 +324,14 @@ impl<'a> Lexer<'a> {
                 self.pos += 1;
             }
         }
-        if let Some(b) = self.peek_byte() {
-            if b.is_ascii_alphabetic() || b == b'_' {
-                return self.err(
-                    self.pos,
-                    "E_INVALID_NUMBER",
-                    "unexpected suffix after number",
-                );
-            }
+        if let Some(b) = self.peek_byte()
+            && (b.is_ascii_alphabetic() || b == b'_')
+        {
+            return self.err(
+                self.pos,
+                "E_INVALID_NUMBER",
+                "unexpected suffix after number",
+            );
         }
         let raw = &self.source[start..self.pos];
         match raw.parse::<f64>() {
