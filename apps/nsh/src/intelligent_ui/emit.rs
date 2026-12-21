@@ -26,7 +26,7 @@ pub struct EmitOutput {
 
 #[derive(Clone)]
 struct ExtractedDeps<'a> {
-    depends_on_binding: bool,
+    depends_on_mutable: bool,
     probes: Vec<(u64, &'a Expr)>,
     incomplete: bool,
 }
@@ -39,7 +39,7 @@ struct Emitter<'a> {
     env: HashMap<String, String>,
     guard_stack: Vec<(&'a Expr, bool)>,
     comp_decls: &'a [Decl],
-    dep_cache_by_binding: HashMap<String, HashMap<&'a str, ExtractedDeps<'a>>>,
+    mutable_dep_cache: Option<HashMap<&'a str, ExtractedDeps<'a>>>,
     record_spans: bool,
     deadline: Option<Instant>,
     cancelled: Option<&'a AtomicBool>,
@@ -272,9 +272,8 @@ fn push_probe<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn expr_depends_on_binding_memo<'a>(
+fn expr_depends_on_mutable_memo<'a>(
     expr: &'a Expr,
-    binding: &str,
     cache: &HashMap<&'a str, ExtractedDeps<'a>>,
     memo: &mut HashMap<usize, bool>,
     depth: usize,
@@ -301,16 +300,12 @@ fn expr_depends_on_binding_memo<'a>(
     }
     let res = match &expr.kind {
         ExprKind::Null | ExprKind::Bool(_) | ExprKind::Number(_) | ExprKind::Str(_) => false,
-        ExprKind::Ident(name) => {
-            name == binding
-                || cache
-                    .get(name.as_str())
-                    .is_some_and(|d| d.depends_on_binding)
-        }
+        ExprKind::Ident(name) => cache
+            .get(name.as_str())
+            .is_some_and(|d| d.depends_on_mutable),
         ExprKind::Array(items) => items.iter().any(|it| {
-            expr_depends_on_binding_memo(
+            expr_depends_on_mutable_memo(
                 it,
-                binding,
                 cache,
                 memo,
                 depth + 1,
@@ -321,9 +316,8 @@ fn expr_depends_on_binding_memo<'a>(
             )
         }),
         ExprKind::Object(entries) => entries.iter().any(|(_, v)| {
-            expr_depends_on_binding_memo(
+            expr_depends_on_mutable_memo(
                 v,
-                binding,
                 cache,
                 memo,
                 depth + 1,
@@ -333,9 +327,8 @@ fn expr_depends_on_binding_memo<'a>(
                 dep_nodes_visited,
             )
         }),
-        ExprKind::Member { object, .. } => expr_depends_on_binding_memo(
+        ExprKind::Member { object, .. } => expr_depends_on_mutable_memo(
             object,
-            binding,
             cache,
             memo,
             depth + 1,
@@ -345,9 +338,8 @@ fn expr_depends_on_binding_memo<'a>(
             dep_nodes_visited,
         ),
         ExprKind::Index { object, index } => {
-            let l = expr_depends_on_binding_memo(
+            let l = expr_depends_on_mutable_memo(
                 object,
-                binding,
                 cache,
                 memo,
                 depth + 1,
@@ -356,9 +348,8 @@ fn expr_depends_on_binding_memo<'a>(
                 #[cfg(test)]
                 dep_nodes_visited,
             );
-            let r = expr_depends_on_binding_memo(
+            let r = expr_depends_on_mutable_memo(
                 index,
-                binding,
                 cache,
                 memo,
                 depth + 1,
@@ -369,9 +360,8 @@ fn expr_depends_on_binding_memo<'a>(
             );
             l || r
         }
-        ExprKind::Unary { arg, .. } => expr_depends_on_binding_memo(
+        ExprKind::Unary { arg, .. } => expr_depends_on_mutable_memo(
             arg,
-            binding,
             cache,
             memo,
             depth + 1,
@@ -381,9 +371,8 @@ fn expr_depends_on_binding_memo<'a>(
             dep_nodes_visited,
         ),
         ExprKind::Binary { left, right, .. } => {
-            let l = expr_depends_on_binding_memo(
+            let l = expr_depends_on_mutable_memo(
                 left,
-                binding,
                 cache,
                 memo,
                 depth + 1,
@@ -392,9 +381,8 @@ fn expr_depends_on_binding_memo<'a>(
                 #[cfg(test)]
                 dep_nodes_visited,
             );
-            let r = expr_depends_on_binding_memo(
+            let r = expr_depends_on_mutable_memo(
                 right,
-                binding,
                 cache,
                 memo,
                 depth + 1,
@@ -410,9 +398,8 @@ fn expr_depends_on_binding_memo<'a>(
             consequent,
             alternate,
         } => {
-            let t = expr_depends_on_binding_memo(
+            let t = expr_depends_on_mutable_memo(
                 test,
-                binding,
                 cache,
                 memo,
                 depth + 1,
@@ -421,9 +408,8 @@ fn expr_depends_on_binding_memo<'a>(
                 #[cfg(test)]
                 dep_nodes_visited,
             );
-            let c = expr_depends_on_binding_memo(
+            let c = expr_depends_on_mutable_memo(
                 consequent,
-                binding,
                 cache,
                 memo,
                 depth + 1,
@@ -432,9 +418,8 @@ fn expr_depends_on_binding_memo<'a>(
                 #[cfg(test)]
                 dep_nodes_visited,
             );
-            let a = expr_depends_on_binding_memo(
+            let a = expr_depends_on_mutable_memo(
                 alternate,
-                binding,
                 cache,
                 memo,
                 depth + 1,
@@ -446,9 +431,8 @@ fn expr_depends_on_binding_memo<'a>(
             t || c || a
         }
         ExprKind::MathCall { args, .. } => args.iter().any(|a| {
-            expr_depends_on_binding_memo(
+            expr_depends_on_mutable_memo(
                 a,
-                binding,
                 cache,
                 memo,
                 depth + 1,
@@ -468,15 +452,15 @@ fn expr_depends_on_binding_memo<'a>(
 }
 
 /// Generic recursive extractor:
-/// - Skips pure literals (never consume probe quota).
-/// - If an expression does NOT depend on `binding`, emits it as a maximal probe (deduplicated).
-/// - If it DOES depend on `binding`, recurses into ALL child expressions (Binary including
-///   `===`/`!==`/`&&`/`||`/arithmetic, Unary, Ternary test/then/else, MathCall args, Member,
-///   Index, Array, Object), and merges memoized DAG results for local `const`/`useMemo` idents.
+/// - Skips pure literals / identifier-free constant expressions (never consume probe quota).
+/// - If an expression does NOT depend on any local mutable slot (`useState`/`useRef`, including
+///   transitively via `const`/`useMemo`), emits it as a maximal external probe (deduplicated).
+/// - If it DOES depend on any local mutable slot, recurses into ALL child expressions (Binary
+///   including `===`/`!==`/`&&`/`||`/arithmetic, Unary, Ternary test/then/else, MathCall args,
+///   Member, Index, Array, Object), and merges memoized DAG results for local `const`/`useMemo`.
 #[allow(clippy::too_many_arguments)]
 fn extract_expr_probes<'a>(
     expr: &'a Expr,
-    binding: &str,
     cache: &HashMap<&'a str, ExtractedDeps<'a>>,
     dep_memo: &mut HashMap<usize, bool>,
     out: &mut Vec<(u64, &'a Expr)>,
@@ -502,9 +486,8 @@ fn extract_expr_probes<'a>(
     if is_pure_literal_expr(expr, 0) {
         return;
     }
-    if !expr_depends_on_binding_memo(
+    if !expr_depends_on_mutable_memo(
         expr,
-        binding,
         cache,
         dep_memo,
         0,
@@ -520,9 +503,6 @@ fn extract_expr_probes<'a>(
     match &expr.kind {
         ExprKind::Null | ExprKind::Bool(_) | ExprKind::Number(_) | ExprKind::Str(_) => {}
         ExprKind::Ident(name) => {
-            if name == binding {
-                return;
-            }
             if let Some(cached) = cache.get(name.as_str()) {
                 if cached.incomplete {
                     *incomplete = true;
@@ -535,7 +515,6 @@ fn extract_expr_probes<'a>(
         ExprKind::Binary { left, right, .. } => {
             extract_expr_probes(
                 left,
-                binding,
                 cache,
                 dep_memo,
                 out,
@@ -548,7 +527,6 @@ fn extract_expr_probes<'a>(
             );
             extract_expr_probes(
                 right,
-                binding,
                 cache,
                 dep_memo,
                 out,
@@ -563,7 +541,6 @@ fn extract_expr_probes<'a>(
         ExprKind::Unary { arg, .. } => {
             extract_expr_probes(
                 arg,
-                binding,
                 cache,
                 dep_memo,
                 out,
@@ -582,7 +559,6 @@ fn extract_expr_probes<'a>(
         } => {
             extract_expr_probes(
                 test,
-                binding,
                 cache,
                 dep_memo,
                 out,
@@ -595,7 +571,6 @@ fn extract_expr_probes<'a>(
             );
             extract_expr_probes(
                 consequent,
-                binding,
                 cache,
                 dep_memo,
                 out,
@@ -608,7 +583,6 @@ fn extract_expr_probes<'a>(
             );
             extract_expr_probes(
                 alternate,
-                binding,
                 cache,
                 dep_memo,
                 out,
@@ -624,7 +598,6 @@ fn extract_expr_probes<'a>(
             for a in args {
                 extract_expr_probes(
                     a,
-                    binding,
                     cache,
                     dep_memo,
                     out,
@@ -640,7 +613,6 @@ fn extract_expr_probes<'a>(
         ExprKind::Member { object, .. } => {
             extract_expr_probes(
                 object,
-                binding,
                 cache,
                 dep_memo,
                 out,
@@ -655,7 +627,6 @@ fn extract_expr_probes<'a>(
         ExprKind::Index { object, index } => {
             extract_expr_probes(
                 object,
-                binding,
                 cache,
                 dep_memo,
                 out,
@@ -668,7 +639,6 @@ fn extract_expr_probes<'a>(
             );
             extract_expr_probes(
                 index,
-                binding,
                 cache,
                 dep_memo,
                 out,
@@ -684,7 +654,6 @@ fn extract_expr_probes<'a>(
             for it in items {
                 extract_expr_probes(
                     it,
-                    binding,
                     cache,
                     dep_memo,
                     out,
@@ -701,7 +670,6 @@ fn extract_expr_probes<'a>(
             for (_, v) in entries {
                 extract_expr_probes(
                     v,
-                    binding,
                     cache,
                     dep_memo,
                     out,
@@ -720,9 +688,8 @@ fn extract_expr_probes<'a>(
     }
 }
 
-fn build_binding_dep_cache<'a>(
+fn build_mutable_dep_cache<'a>(
     decls: &'a [Decl],
-    binding: &str,
     deadline: Option<Instant>,
     cancelled: Option<&AtomicBool>,
     aborted: &mut Option<UiFailure>,
@@ -751,9 +718,8 @@ fn build_binding_dep_cache<'a>(
             Decl::Const { name, expr, .. } => {
                 let mut dep_memo = HashMap::new();
                 let mut incomplete = false;
-                let depends = expr_depends_on_binding_memo(
+                let depends = expr_depends_on_mutable_memo(
                     expr,
-                    binding,
                     &cache,
                     &mut dep_memo,
                     0,
@@ -767,7 +733,6 @@ fn build_binding_dep_cache<'a>(
                 if depends {
                     extract_expr_probes(
                         expr,
-                        binding,
                         &cache,
                         &mut dep_memo,
                         &mut probes,
@@ -782,7 +747,7 @@ fn build_binding_dep_cache<'a>(
                 cache.insert(
                     name.as_str(),
                     ExtractedDeps {
-                        depends_on_binding: depends,
+                        depends_on_mutable: depends,
                         probes,
                         incomplete,
                     },
@@ -793,9 +758,8 @@ fn build_binding_dep_cache<'a>(
             } => {
                 let mut dep_memo = HashMap::new();
                 let mut incomplete = false;
-                let mut depends = expr_depends_on_binding_memo(
+                let mut depends = expr_depends_on_mutable_memo(
                     expr,
-                    binding,
                     &cache,
                     &mut dep_memo,
                     0,
@@ -805,9 +769,8 @@ fn build_binding_dep_cache<'a>(
                     dep_nodes_visited,
                 );
                 for dep_expr in deps {
-                    if expr_depends_on_binding_memo(
+                    if expr_depends_on_mutable_memo(
                         dep_expr,
-                        binding,
                         &cache,
                         &mut dep_memo,
                         0,
@@ -824,7 +787,6 @@ fn build_binding_dep_cache<'a>(
                 if depends {
                     extract_expr_probes(
                         expr,
-                        binding,
                         &cache,
                         &mut dep_memo,
                         &mut probes,
@@ -838,7 +800,6 @@ fn build_binding_dep_cache<'a>(
                     for dep_expr in deps {
                         extract_expr_probes(
                             dep_expr,
-                            binding,
                             &cache,
                             &mut dep_memo,
                             &mut probes,
@@ -854,7 +815,7 @@ fn build_binding_dep_cache<'a>(
                 cache.insert(
                     name.as_str(),
                     ExtractedDeps {
-                        depends_on_binding: depends,
+                        depends_on_mutable: depends,
                         probes,
                         incomplete,
                     },
@@ -868,7 +829,7 @@ fn build_binding_dep_cache<'a>(
                 cache.insert(
                     state_name.as_str(),
                     ExtractedDeps {
-                        depends_on_binding: state_name == binding,
+                        depends_on_mutable: true,
                         probes: Vec::new(),
                         incomplete: false,
                     },
@@ -876,7 +837,7 @@ fn build_binding_dep_cache<'a>(
                 cache.insert(
                     setter_name.as_str(),
                     ExtractedDeps {
-                        depends_on_binding: false,
+                        depends_on_mutable: false,
                         probes: Vec::new(),
                         incomplete: false,
                     },
@@ -886,7 +847,7 @@ fn build_binding_dep_cache<'a>(
                 cache.insert(
                     name.as_str(),
                     ExtractedDeps {
-                        depends_on_binding: false,
+                        depends_on_mutable: true,
                         probes: Vec::new(),
                         incomplete: false,
                     },
@@ -988,7 +949,7 @@ impl<'a> Emitter<'a> {
             env: HashMap::new(),
             guard_stack: Vec::new(),
             comp_decls: &[],
-            dep_cache_by_binding: HashMap::new(),
+            mutable_dep_cache: None,
             record_spans: true,
             deadline,
             cancelled,
@@ -1022,11 +983,7 @@ impl<'a> Emitter<'a> {
         true
     }
 
-    fn extract_witness_probes(
-        &mut self,
-        node: Option<&'a JsxNode>,
-        binding: Option<&str>,
-    ) -> (Vec<&'a Expr>, bool) {
+    fn extract_witness_probes(&mut self, node: Option<&'a JsxNode>) -> (Vec<&'a Expr>, bool) {
         let mut exprs: Vec<&'a Expr> = self.guard_stack.iter().map(|&(e, _)| e).collect();
         if let Some(n) = node {
             for attr in &n.attrs {
@@ -1042,58 +999,39 @@ impl<'a> Emitter<'a> {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut incomplete = false;
 
-        match binding {
-            None => {
-                for ge in exprs {
-                    if is_pure_literal_expr(ge, 0) {
-                        continue;
-                    }
-                    let sig = expr_canonical_sig(ge);
-                    push_probe(sig, ge, &mut out, &mut seen, &mut incomplete);
-                }
+        if self.mutable_dep_cache.is_none() {
+            let built = build_mutable_dep_cache(
+                self.comp_decls,
+                self.deadline,
+                self.cancelled,
+                &mut self.aborted,
+                &mut self.work_steps,
+                #[cfg(test)]
+                &mut self.dep_nodes_visited,
+            );
+            if self.aborted.is_some() {
+                return (Vec::new(), true);
             }
-            Some(bname) => {
-                if !self.dep_cache_by_binding.contains_key(bname) {
-                    let built = build_binding_dep_cache(
-                        self.comp_decls,
-                        bname,
-                        self.deadline,
-                        self.cancelled,
-                        &mut self.aborted,
-                        &mut self.work_steps,
-                        #[cfg(test)]
-                        &mut self.dep_nodes_visited,
-                    );
-                    if self.aborted.is_some() {
-                        return (Vec::new(), true);
-                    }
-                    self.dep_cache_by_binding.insert(bname.to_owned(), built);
-                }
-                let cache = self
-                    .dep_cache_by_binding
-                    .get(bname)
-                    .cloned()
-                    .unwrap_or_default();
-                let mut dep_memo = HashMap::new();
-                for ge in exprs {
-                    if !self.check_budget() {
-                        return (Vec::new(), true);
-                    }
-                    extract_expr_probes(
-                        ge,
-                        bname,
-                        &cache,
-                        &mut dep_memo,
-                        &mut out,
-                        &mut seen,
-                        &mut incomplete,
-                        &mut self.work_steps,
-                        0,
-                        #[cfg(test)]
-                        &mut self.dep_nodes_visited,
-                    );
-                }
+            self.mutable_dep_cache = Some(built);
+        }
+        let cache = self.mutable_dep_cache.clone().unwrap_or_default();
+        let mut dep_memo = HashMap::new();
+        for ge in exprs {
+            if !self.check_budget() {
+                return (Vec::new(), true);
             }
+            extract_expr_probes(
+                ge,
+                &cache,
+                &mut dep_memo,
+                &mut out,
+                &mut seen,
+                &mut incomplete,
+                &mut self.work_steps,
+                0,
+                #[cfg(test)]
+                &mut self.dep_nodes_visited,
+            );
         }
         (out.into_iter().map(|(_, e)| e).collect(), incomplete)
     }
@@ -1125,8 +1063,8 @@ impl<'a> Emitter<'a> {
         });
     }
 
-    fn emit_guard_witness_thunk(&mut self, node: Option<&'a JsxNode>, binding: Option<&str>) {
-        let (g_exprs, incomplete) = self.extract_witness_probes(node, binding);
+    fn emit_guard_witness_thunk(&mut self, node: Option<&'a JsxNode>) {
+        let (g_exprs, incomplete) = self.extract_witness_probes(node);
         if g_exprs.is_empty() {
             self.out.push_str(if incomplete {
                 "null,true"
@@ -1241,7 +1179,7 @@ impl<'a> Emitter<'a> {
                 self.out.push_str("null");
             }
             self.out.push(',');
-            self.emit_guard_witness_thunk(None, None);
+            self.emit_guard_witness_thunk(None);
             self.out.push_str(&format!(",{});", node.site_id));
             return;
         }
@@ -1263,8 +1201,7 @@ impl<'a> Emitter<'a> {
             self.out.push(',');
             self.emit_domain_thunk(node, depth);
             self.out.push(',');
-            let bname = node.state_binding.as_ref().map(|(n, _)| n.as_str());
-            self.emit_guard_witness_thunk(Some(node), bname);
+            self.emit_guard_witness_thunk(Some(node));
             self.out.push_str(");");
             return;
         }
@@ -1355,7 +1292,7 @@ impl<'a> Emitter<'a> {
         let saved_env = self.env.clone();
         let saved_guards = std::mem::take(&mut self.guard_stack);
         let saved_decls = std::mem::replace(&mut self.comp_decls, comp.decls.as_slice());
-        let saved_cache = std::mem::take(&mut self.dep_cache_by_binding);
+        let saved_cache = self.mutable_dep_cache.take();
         self.env.clear();
         let gstart = self.out.len();
         if is_app {
@@ -1504,7 +1441,7 @@ impl<'a> Emitter<'a> {
         self.env = saved_env;
         self.guard_stack = saved_guards;
         self.comp_decls = saved_decls;
-        self.dep_cache_by_binding = saved_cache;
+        self.mutable_dep_cache = saved_cache;
     }
 
     fn emit_local_op(&mut self, op: &'a LocalOp) {
@@ -1978,8 +1915,7 @@ impl<'a> Emitter<'a> {
         self.out
             .push_str(&format!(",{ak_js},{sb_js},{},", node.site_id));
         if is_input_primitive(&node.tag) {
-            let bname = node.state_binding.as_ref().map(|(n, _)| n.as_str());
-            self.emit_guard_witness_thunk(Some(node), bname);
+            self.emit_guard_witness_thunk(Some(node));
         } else {
             self.out.push_str("null,false");
         }

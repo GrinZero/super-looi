@@ -2071,245 +2071,15 @@ impl IntelligentUiSandbox {
                         Some(_) => {}
                         None => {
                             let is_identical_source = source == self.committed_source;
-                            // Round 11 Runtime Witness verification (replaces `propsMap` deep copy):
-                            // Verify exact runtime existence, parentPath, key, domain, and JS-evaluated
-                            // pure guard subexpressions for every hidden edited input — covering raw
-                            // primitive maps, deeply nested props, object identity, and undefined/null.
-                            let all_matching_witnesses: Vec<&InputWitness> = next_witnesses
-                                .iter()
-                                .filter(|w| {
-                                    w.comp_ancestor_paths == expected_meta.comp_ancestor_paths
-                                        && w.parent_path == expected_meta.parent_path
-                                        && w.key == expected_meta.key
-                                        && w.node_type == expected_meta.node_type
-                                })
-                                .collect();
-                            let matching_witnesses: Vec<&InputWitness> =
-                                if !all_matching_witnesses.is_empty() {
-                                    if is_identical_source
-                                        && let Some(exp_sid) = expected_meta.decl_site_id
-                                    {
-                                        let exact: Vec<&InputWitness> = all_matching_witnesses
-                                            .iter()
-                                            .copied()
-                                            .filter(|w| w.site_id == exp_sid)
-                                            .collect();
-                                        if !exact.is_empty() {
-                                            exact
-                                        } else {
-                                            all_matching_witnesses
-                                        }
-                                    } else {
-                                        all_matching_witnesses
-                                    }
-                                } else if is_identical_source
-                                    && let Some(hb) = expected_meta.hidden_baseline.as_ref()
-                                {
-                                    next_witnesses
-                                        .iter()
-                                        .filter(|w| {
-                                            w.comp_ancestor_paths == hb.comp_ancestor_paths
-                                                && w.parent_path == hb.parent_path
-                                                && w.key == hb.key
-                                                && w.site_id == hb.site_id
-                                                && w.node_type == hb.node_type
-                                        })
-                                        .collect()
-                                } else {
-                                    Vec::new()
-                                };
-                            if !matching_witnesses.is_empty() {
-                                for w in &matching_witnesses {
-                                    // P1-1 (Round 12): On an identical-source empty EOF where a
-                                    // confirmed dual `hidden_baseline` exists, compare directly
-                                    // against the hidden-instant witness (`9 === 9`, `Inf === Inf`,
-                                    // `"hidden" === "hidden"`) while `dep_slots` below still checks
-                                    // that no `useEffect` mutated any dependent state/ref slot.
-                                    if is_identical_source
-                                        && let Some(hb) = expected_meta.hidden_baseline.as_ref()
-                                    {
-                                        let raw_dom_eq = match (&hb.raw_domain, &w.raw_domain) {
-                                            (Some(a), Some(b)) => json_values_strict_equal(a, b),
-                                            (None, None) => true,
-                                            _ => false,
-                                        };
-                                        let same_hidden_loc =
-                                            hb.key == w.key && hb.parent_path == w.parent_path;
-                                        if !same_hidden_loc || !raw_dom_eq {
-                                            return Err(UiFailure::new(
-                                                "ui.reconciler",
-                                                "E_EDIT_CONFLICT",
-                                                format!(
-                                                    "hidden edited input \"{}\" changed during EOF",
-                                                    expected_meta.key
-                                                ),
-                                            ));
-                                        }
-                                        if !guards_strict_equal(&hb.guards, &w.guards) {
-                                            return Err(UiFailure::new(
-                                                "ui.reconciler",
-                                                "E_EDIT_CONFLICT",
-                                                format!(
-                                                    "hidden edited input \"{}\" visibility condition changed during update",
-                                                    expected_meta.key
-                                                ),
-                                            ));
-                                        }
-                                        continue;
-                                    }
-                                    // P0-1 & P0-2 (Round 12): Fail closed on ANY truncated or
-                                    // incomplete probe extraction during repair!
-                                    if expected_meta.probes_incomplete || w.probes_incomplete {
-                                        return Err(UiFailure::new(
-                                            "ui.reconciler",
-                                            "E_EDIT_CONFLICT",
-                                            format!(
-                                                "hidden edited input \"{}\" probe witness is incomplete",
-                                                expected_meta.key
-                                            ),
-                                        ));
-                                    }
-                                    if w.domain_incomplete {
-                                        return Err(UiFailure::new(
-                                            "ui.reconciler",
-                                            "E_EDIT_CONFLICT",
-                                            format!(
-                                                "hidden edited input \"{}\" domain witness is incomplete",
-                                                expected_meta.key
-                                            ),
-                                        ));
-                                    }
-                                    let domain_ok = match expected_meta.node_type.as_str() {
-                                        "Slider" => {
-                                            opt_f64_bits_eq(expected_meta.min, w.min)
-                                                && opt_f64_bits_eq(expected_meta.max, w.max)
-                                                && opt_f64_bits_eq(expected_meta.step, w.step)
-                                        }
-                                        "Segments" => expected_meta.options == w.options,
-                                        _ => true,
-                                    };
-                                    if !domain_ok {
-                                        return Err(UiFailure::new(
-                                            "ui.reconciler",
-                                            "E_EDIT_CONFLICT",
-                                            format!(
-                                                "hidden edited input \"{}\" domain changed during update",
-                                                expected_meta.key
-                                            ),
-                                        ));
-                                    }
-                                    if let Some(exp_guards) = expected_meta.guards.as_deref()
-                                        && !guards_strict_equal(exp_guards, &w.guards)
-                                    {
-                                        return Err(UiFailure::new(
-                                            "ui.reconciler",
-                                            "E_EDIT_CONFLICT",
-                                            format!(
-                                                "hidden edited input \"{}\" visibility condition changed during update",
-                                                expected_meta.key
-                                            ),
-                                        ));
-                                    }
-                                    if w.guards.iter().any(is_incomplete_witness_val) {
-                                        return Err(UiFailure::new(
-                                            "ui.reconciler",
-                                            "E_EDIT_CONFLICT",
-                                            format!(
-                                                "hidden edited input \"{}\" guard witness is incomplete",
-                                                expected_meta.key
-                                            ),
-                                        ));
-                                    }
-                                }
-                            } else if next_visited_paths.contains(&expected_meta.comp_path) {
-                                // The owning component instance actually executed during this render,
-                                // yet neither a visible node nor a runtime hidden witness was emitted
-                                // at the expected `(compAncestorPaths, parentPath, key)` — the row was
-                                // removed, renamed, or moved!
-                                return Err(UiFailure::new(
-                                    "ui.reconciler",
-                                    "E_EDIT_CONFLICT",
-                                    format!(
-                                        "hidden edited input \"{}\" was removed or renamed during update",
-                                        expected_meta.key
-                                    ),
-                                ));
-                            } else {
-                                // The owning component itself did not mount during this render.
-                                // Find the deepest unmounted ancestor component and verify its hidden
-                                // component witness exists and preserves its outer guard values.
-                                let mut found_unmounted_witness = false;
-                                let mut unmounted_parent_ran = false;
-                                for i in (1..expected_meta.comp_ancestor_paths.len()).rev() {
-                                    let anc = &expected_meta.comp_ancestor_paths[i];
-                                    if next_visited_paths.contains(anc) {
-                                        break;
-                                    }
-                                    let parent_anc = &expected_meta.comp_ancestor_paths[i - 1];
-                                    if next_visited_paths.contains(parent_anc) {
-                                        unmounted_parent_ran = true;
-                                        let cw_matches: Vec<&CompWitness> = next_comp_witnesses
-                                            .iter()
-                                            .filter(|cw| cw.comp_path == *anc)
-                                            .collect();
-                                        if !cw_matches.is_empty() {
-                                            found_unmounted_witness = true;
-                                            let prev_cw = self
-                                                .committed_comp_witnesses
-                                                .iter()
-                                                .find(|cw| cw.comp_path == *anc);
-                                            for cw in cw_matches {
-                                                if !is_identical_source && cw.probes_incomplete {
-                                                    return Err(UiFailure::new(
-                                                        "ui.reconciler",
-                                                        "E_EDIT_CONFLICT",
-                                                        format!(
-                                                            "hidden edited input \"{}\" ancestor component guard probe is incomplete",
-                                                            expected_meta.key
-                                                        ),
-                                                    ));
-                                                }
-                                                if cw.guards.iter().any(is_incomplete_witness_val) {
-                                                    return Err(UiFailure::new(
-                                                        "ui.reconciler",
-                                                        "E_EDIT_CONFLICT",
-                                                        format!(
-                                                            "hidden edited input \"{}\" ancestor component guard witness is incomplete",
-                                                            expected_meta.key
-                                                        ),
-                                                    ));
-                                                }
-                                                if let Some(pcw) = prev_cw
-                                                    && !guards_strict_equal(&pcw.guards, &cw.guards)
-                                                {
-                                                    return Err(UiFailure::new(
-                                                        "ui.reconciler",
-                                                        "E_EDIT_CONFLICT",
-                                                        format!(
-                                                            "hidden edited input \"{}\" ancestor component guard changed during update",
-                                                            expected_meta.key
-                                                        ),
-                                                    ));
-                                                }
-                                            }
-                                        }
-                                        break;
-                                    }
-                                }
-                                if unmounted_parent_ran && !found_unmounted_witness {
-                                    return Err(UiFailure::new(
-                                        "ui.reconciler",
-                                        "E_EDIT_CONFLICT",
-                                        format!(
-                                            "hidden edited input \"{}\" owning component instance was removed or renamed",
-                                            expected_meta.key
-                                        ),
-                                    ));
-                                }
-                            }
-                            // Cut 3 (P0-3/P0-4/P1-1 Round 10): Gather declarations first so we can
-                            // detect `deps_truncated || parent_deps_truncated` on both saved and
-                            // candidate declarations.
+                            // Compute declaration matching & exactness up front so:
+                            // (1) P1-1: `hidden_baseline` applies whenever the target input's own
+                            //     full declaration fingerprint matches exactly (streaming tail
+                            //     completion, trailing whitespace, unrelated button label edits),
+                            //     not only on byte-identical full source.
+                            // (2) P0-3: Truncation (`probes_incomplete`, `deps_truncated`,
+                            //     `parent_deps_truncated`) is NEVER bypassed on identical-source
+                            //     or exact-decl paths; it always triggers full ancestor proof on
+                            //     identical-source EOF and fails closed on repairs.
                             let matches: Vec<&DeclaredInput> = declared_inputs
                                 .iter()
                                 .filter(|d| {
@@ -2364,27 +2134,303 @@ impl IntelligentUiSandbox {
                             } else {
                                 matches
                             };
-                            let any_truncated =
+                            let any_decl_truncated =
                                 expected_meta.decl_fp.as_ref().is_some_and(|fp| {
                                     fp.deps_truncated || fp.parent_deps_truncated
                                 }) || effective_matches
                                     .iter()
                                     .any(|d| d.deps_truncated || d.parent_deps_truncated);
-                            if any_truncated {
-                                if !is_identical_source {
-                                    // Real repair with truncated dependency graph MUST fail closed!
+                            let decl_exact_match = !any_decl_truncated
+                                && expected_meta.decl_fp.as_ref().is_some_and(|fp| {
+                                    effective_matches.iter().all(|d| fp.matches_exact(d))
+                                });
+                            let can_use_hidden_baseline = (is_identical_source || decl_exact_match)
+                                && expected_meta.hidden_baseline.is_some();
+                            let mut any_probes_incomplete = expected_meta.probes_incomplete;
+
+                            // Round 11 Runtime Witness verification (replaces `propsMap` deep copy):
+                            // Verify exact runtime existence, parentPath, key, domain, and JS-evaluated
+                            // pure guard subexpressions for every hidden edited input — covering raw
+                            // primitive maps, deeply nested props, object identity, and undefined/null.
+                            let all_matching_witnesses: Vec<&InputWitness> = next_witnesses
+                                .iter()
+                                .filter(|w| {
+                                    w.comp_ancestor_paths == expected_meta.comp_ancestor_paths
+                                        && w.parent_path == expected_meta.parent_path
+                                        && w.key == expected_meta.key
+                                        && w.node_type == expected_meta.node_type
+                                })
+                                .collect();
+                            let matching_witnesses: Vec<&InputWitness> =
+                                if !all_matching_witnesses.is_empty() {
+                                    if is_identical_source
+                                        && let Some(exp_sid) = expected_meta.decl_site_id
+                                    {
+                                        let exact: Vec<&InputWitness> = all_matching_witnesses
+                                            .iter()
+                                            .copied()
+                                            .filter(|w| w.site_id == exp_sid)
+                                            .collect();
+                                        if !exact.is_empty() {
+                                            exact
+                                        } else {
+                                            all_matching_witnesses
+                                        }
+                                    } else {
+                                        all_matching_witnesses
+                                    }
+                                } else if can_use_hidden_baseline
+                                    && let Some(hb) = expected_meta.hidden_baseline.as_ref()
+                                {
+                                    let by_site: Vec<&InputWitness> = next_witnesses
+                                        .iter()
+                                        .filter(|w| {
+                                            w.comp_ancestor_paths == hb.comp_ancestor_paths
+                                                && w.parent_path == hb.parent_path
+                                                && w.key == hb.key
+                                                && w.site_id == hb.site_id
+                                                && w.node_type == hb.node_type
+                                        })
+                                        .collect();
+                                    if !by_site.is_empty() {
+                                        by_site
+                                    } else {
+                                        next_witnesses
+                                            .iter()
+                                            .filter(|w| {
+                                                w.comp_ancestor_paths == hb.comp_ancestor_paths
+                                                    && w.parent_path == hb.parent_path
+                                                    && w.key == hb.key
+                                                    && w.node_type == hb.node_type
+                                            })
+                                            .collect()
+                                    }
+                                } else {
+                                    Vec::new()
+                                };
+                            if !matching_witnesses.is_empty() {
+                                for w in &matching_witnesses {
+                                    if w.probes_incomplete {
+                                        any_probes_incomplete = true;
+                                    }
+                                    if w.guards.iter().any(is_incomplete_witness_val) {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" guard witness is incomplete",
+                                                expected_meta.key
+                                            ),
+                                        ));
+                                    }
+                                    // P0-3 (Round 13): Fail closed on ANY truncated or incomplete
+                                    // probe extraction during non-identical-source repair; never
+                                    // skip via `hidden_baseline` `continue`!
+                                    if any_probes_incomplete && !is_identical_source {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" probe witness is incomplete",
+                                                expected_meta.key
+                                            ),
+                                        ));
+                                    }
+                                    // P1-1 (Round 12/13): On identical-source EOF OR when the
+                                    // target input's own full declaration fingerprint matches
+                                    // exactly (`decl_exact_match`) and a confirmed dual
+                                    // `hidden_baseline` exists, compare directly against the
+                                    // hidden-instant witness (`9 === 9`, `Inf === Inf`,
+                                    // `"hidden" === "hidden"`), while `probes_incomplete` /
+                                    // `dep_slots` checks below still run unconditionally.
+                                    if can_use_hidden_baseline
+                                        && let Some(hb) = expected_meta.hidden_baseline.as_ref()
+                                    {
+                                        let raw_dom_eq = match (&hb.raw_domain, &w.raw_domain) {
+                                            (Some(a), Some(b)) => json_values_strict_equal(a, b),
+                                            (None, None) => true,
+                                            _ => false,
+                                        };
+                                        let same_hidden_loc =
+                                            hb.key == w.key && hb.parent_path == w.parent_path;
+                                        if !same_hidden_loc || !raw_dom_eq {
+                                            return Err(UiFailure::new(
+                                                "ui.reconciler",
+                                                "E_EDIT_CONFLICT",
+                                                format!(
+                                                    "hidden edited input \"{}\" changed during update",
+                                                    expected_meta.key
+                                                ),
+                                            ));
+                                        }
+                                        if !guards_strict_equal(&hb.guards, &w.guards) {
+                                            return Err(UiFailure::new(
+                                                "ui.reconciler",
+                                                "E_EDIT_CONFLICT",
+                                                format!(
+                                                    "hidden edited input \"{}\" visibility condition changed during update",
+                                                    expected_meta.key
+                                                ),
+                                            ));
+                                        }
+                                        continue;
+                                    }
+                                    if w.domain_incomplete {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" domain witness is incomplete",
+                                                expected_meta.key
+                                            ),
+                                        ));
+                                    }
+                                    let domain_ok = match expected_meta.node_type.as_str() {
+                                        "Slider" => {
+                                            opt_f64_bits_eq(expected_meta.min, w.min)
+                                                && opt_f64_bits_eq(expected_meta.max, w.max)
+                                                && opt_f64_bits_eq(expected_meta.step, w.step)
+                                        }
+                                        "Segments" => expected_meta.options == w.options,
+                                        _ => true,
+                                    };
+                                    if !domain_ok {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" domain changed during update",
+                                                expected_meta.key
+                                            ),
+                                        ));
+                                    }
+                                    if let Some(exp_guards) = expected_meta.guards.as_deref()
+                                        && !guards_strict_equal(exp_guards, &w.guards)
+                                    {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" visibility condition changed during update",
+                                                expected_meta.key
+                                            ),
+                                        ));
+                                    }
+                                }
+                            } else if next_visited_paths.contains(&expected_meta.comp_path) {
+                                // The owning component instance actually executed during this render,
+                                // yet neither a visible node nor a runtime hidden witness was emitted
+                                // at the expected `(compAncestorPaths, parentPath, key)` — the row was
+                                // removed, renamed, or moved!
+                                return Err(UiFailure::new(
+                                    "ui.reconciler",
+                                    "E_EDIT_CONFLICT",
+                                    format!(
+                                        "hidden edited input \"{}\" was removed or renamed during update",
+                                        expected_meta.key
+                                    ),
+                                ));
+                            } else {
+                                // The owning component itself did not mount during this render.
+                                // Find the deepest unmounted ancestor component and verify its hidden
+                                // component witness exists and preserves its outer guard values.
+                                let mut found_unmounted_witness = false;
+                                let mut unmounted_parent_ran = false;
+                                for i in (1..expected_meta.comp_ancestor_paths.len()).rev() {
+                                    let anc = &expected_meta.comp_ancestor_paths[i];
+                                    if next_visited_paths.contains(anc) {
+                                        break;
+                                    }
+                                    let parent_anc = &expected_meta.comp_ancestor_paths[i - 1];
+                                    if next_visited_paths.contains(parent_anc) {
+                                        unmounted_parent_ran = true;
+                                        let cw_matches: Vec<&CompWitness> = next_comp_witnesses
+                                            .iter()
+                                            .filter(|cw| cw.comp_path == *anc)
+                                            .collect();
+                                        if !cw_matches.is_empty() {
+                                            found_unmounted_witness = true;
+                                            let prev_cw = self
+                                                .committed_comp_witnesses
+                                                .iter()
+                                                .find(|cw| cw.comp_path == *anc);
+                                            for cw in cw_matches {
+                                                if cw.probes_incomplete {
+                                                    any_probes_incomplete = true;
+                                                    if !is_identical_source {
+                                                        return Err(UiFailure::new(
+                                                            "ui.reconciler",
+                                                            "E_EDIT_CONFLICT",
+                                                            format!(
+                                                                "hidden edited input \"{}\" ancestor component guard probe is incomplete",
+                                                                expected_meta.key
+                                                            ),
+                                                        ));
+                                                    }
+                                                }
+                                                if cw.guards.iter().any(is_incomplete_witness_val) {
+                                                    return Err(UiFailure::new(
+                                                        "ui.reconciler",
+                                                        "E_EDIT_CONFLICT",
+                                                        format!(
+                                                            "hidden edited input \"{}\" ancestor component guard witness is incomplete",
+                                                            expected_meta.key
+                                                        ),
+                                                    ));
+                                                }
+                                                if let Some(pcw) = prev_cw
+                                                    && !guards_strict_equal(&pcw.guards, &cw.guards)
+                                                {
+                                                    return Err(UiFailure::new(
+                                                        "ui.reconciler",
+                                                        "E_EDIT_CONFLICT",
+                                                        format!(
+                                                            "hidden edited input \"{}\" ancestor component guard changed during update",
+                                                            expected_meta.key
+                                                        ),
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        break;
+                                    }
+                                }
+                                if unmounted_parent_ran && !found_unmounted_witness {
                                     return Err(UiFailure::new(
                                         "ui.reconciler",
                                         "E_EDIT_CONFLICT",
                                         format!(
-                                            "hidden edited input \"{}\" dependency graph exceeded limit",
+                                            "hidden edited input \"{}\" owning component instance was removed or renamed",
                                             expected_meta.key
                                         ),
                                     ));
                                 }
-                                // Identical-source empty EOF with truncated dependency graph:
-                                // prove compatibility via FULL runtime ancestor verification
-                                // (ALL states, ALL refs, ALL props, and visible ancestor container path).
+                            }
+                            if any_decl_truncated || any_probes_incomplete {
+                                if !is_identical_source {
+                                    // Real repair with truncated dependency graph or witness probes
+                                    // MUST fail closed!
+                                    let msg = if any_probes_incomplete {
+                                        format!(
+                                            "hidden edited input \"{}\" probe witness is incomplete",
+                                            expected_meta.key
+                                        )
+                                    } else {
+                                        format!(
+                                            "hidden edited input \"{}\" dependency graph exceeded limit",
+                                            expected_meta.key
+                                        )
+                                    };
+                                    return Err(UiFailure::new(
+                                        "ui.reconciler",
+                                        "E_EDIT_CONFLICT",
+                                        msg,
+                                    ));
+                                }
+                                // Identical-source empty EOF with truncated dependency graph OR
+                                // truncated runtime probes: prove compatibility via FULL runtime
+                                // ancestor verification (ALL states, ALL refs, and visible ancestor
+                                // container path).
                                 let Some(prev_cp) = prev_cp_val.as_ref() else {
                                     return Err(UiFailure::new(
                                         "ui.reconciler",
