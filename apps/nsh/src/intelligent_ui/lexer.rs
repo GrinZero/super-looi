@@ -70,7 +70,10 @@ pub enum LexOutcome {
 
 /// Computes 1-based Unicode scalar `(line, column)` preserving original newlines.
 pub fn line_col(source: &str, byte_offset: usize) -> (u32, u32) {
-    let clamped = byte_offset.min(source.len());
+    let mut clamped = byte_offset.min(source.len());
+    while clamped > 0 && !source.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
     let mut line = 1u32;
     let mut col = 1u32;
     for ch in source[..clamped].chars() {

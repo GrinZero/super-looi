@@ -71,8 +71,26 @@ pub fn is_valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn is_iui_whitespace(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}' || c == '\u{0085}'
+}
+
+fn is_blank_str(s: &str) -> bool {
+    s.chars().all(is_iui_whitespace)
+}
+
 fn is_non_blank_bounded(s: &str, max_bytes: usize) -> bool {
-    !s.is_empty() && !s.trim().is_empty() && s.len() <= max_bytes
+    !s.is_empty() && !is_blank_str(s) && s.len() <= max_bytes
+}
+
+fn classify_json_err(stage: &str, err: serde_json::Error) -> UiFailure {
+    let msg = err.to_string();
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("surrogate") || lower.contains("unicode") || lower.contains("hex escape") {
+        UiFailure::new(stage, "E_INVALID_UNICODE", msg)
+    } else {
+        UiFailure::new(stage, "E_INVALID_JSON", msg)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -419,9 +437,8 @@ pub fn scan_json_duplicate_keys(raw: &str) -> Result<(), UiFailure> {
                     let slice = raw.get(start..*pos).ok_or_else(|| {
                         UiFailure::new("protocol.json", "E_INVALID_JSON", "invalid UTF-8 boundary")
                     })?;
-                    return serde_json::from_str::<String>(slice).map_err(|e| {
-                        UiFailure::new("protocol.json", "E_INVALID_JSON", e.to_string())
-                    });
+                    return serde_json::from_str::<String>(slice)
+                        .map_err(|e| classify_json_err("protocol.json", e));
                 }
                 _ => *pos += 1,
             }
@@ -619,14 +636,14 @@ fn check_failure_json_strict(val: &Value, depth: usize) -> Result<(), UiFailure>
 
 pub fn parse_open(raw: &str) -> Result<OpenRequest, UiFailure> {
     scan_json_duplicate_keys(raw)?;
-    let val: Value = serde_json::from_str(raw)
-        .map_err(|e| UiFailure::new("protocol.open", "E_INVALID_JSON", e.to_string()))?;
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| classify_json_err("protocol.open", e))?;
     let obj = val
         .as_object()
         .ok_or_else(|| UiFailure::new("protocol.open", "E_INVALID_TYPE", "open must be object"))?;
     check_object_keys(obj, &["v", "sid", "attempt", "allow"], "protocol.open")?;
-    let req: OpenRequest = serde_json::from_value(val)
-        .map_err(|e| UiFailure::new("protocol.open", "E_INVALID_JSON", e.to_string()))?;
+    let req: OpenRequest =
+        serde_json::from_value(val).map_err(|e| classify_json_err("protocol.open", e))?;
     validate_open(&req)?;
     Ok(req)
 }
@@ -678,8 +695,8 @@ pub fn validate_open(req: &OpenRequest) -> Result<(), UiFailure> {
 
 pub fn parse_step(raw: &str) -> Result<StepEnvelope, UiFailure> {
     scan_json_duplicate_keys(raw)?;
-    let val: Value = serde_json::from_str(raw)
-        .map_err(|e| UiFailure::new("protocol.step", "E_INVALID_JSON", e.to_string()))?;
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| classify_json_err("protocol.step", e))?;
     let obj = val
         .as_object()
         .ok_or_else(|| UiFailure::new("protocol.step", "E_INVALID_TYPE", "step must be object"))?;
@@ -721,8 +738,8 @@ pub fn parse_step(raw: &str) -> Result<StepEnvelope, UiFailure> {
             check_object_keys(vobj, &["count"], "protocol.step")?;
         }
     }
-    let step: StepEnvelope = serde_json::from_value(val)
-        .map_err(|e| UiFailure::new("protocol.step", "E_INVALID_JSON", e.to_string()))?;
+    let step: StepEnvelope =
+        serde_json::from_value(val).map_err(|e| classify_json_err("protocol.step", e))?;
     validate_step(&step)?;
     Ok(step)
 }
@@ -988,7 +1005,7 @@ fn check_label(val: Option<&Value>, field: &str) -> Result<(), String> {
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{field} must be string"))?;
     let len = s.chars().count();
-    if len == 0 || len > MAX_LABEL_SCALARS || s.trim().is_empty() {
+    if len == 0 || len > MAX_LABEL_SCALARS || is_blank_str(s) {
         return Err(format!(
             "{field} must be non-blank 1..={MAX_LABEL_SCALARS} unicode scalars"
         ));
@@ -1596,19 +1613,58 @@ pub fn validate_frame(frame: &Frame) -> Result<(), UiFailure> {
     }
 }
 
-fn collect_node_types_and_ancestors(
+struct BaseNodeMeta {
+    node_type: String,
+    key: String,
+    path: String,
+}
+
+fn collect_base_node_meta(
     node: &UiNode,
+    path: &str,
     ancestors: &mut Vec<String>,
-    types: &mut HashMap<String, String>,
+    meta: &mut HashMap<String, BaseNodeMeta>,
     node_ancestors: &mut HashMap<String, HashSet<String>>,
 ) {
-    types.insert(node.id.clone(), node.node_type.clone());
+    meta.insert(
+        node.id.clone(),
+        BaseNodeMeta {
+            node_type: node.node_type.clone(),
+            key: node.key.clone(),
+            path: path.to_owned(),
+        },
+    );
     node_ancestors.insert(node.id.clone(), ancestors.iter().cloned().collect());
     ancestors.push(node.id.clone());
     for ch in &node.children {
-        collect_node_types_and_ancestors(ch, ancestors, types, node_ancestors);
+        let ch_path = format!("{path}/{}:{}", ch.node_type, ch.key);
+        collect_base_node_meta(ch, &ch_path, ancestors, meta, node_ancestors);
     }
     ancestors.pop();
+}
+
+fn check_reused_ids(
+    node: &UiNode,
+    path: &str,
+    base_meta: &HashMap<String, BaseNodeMeta>,
+) -> Result<(), UiFailure> {
+    if let Some(prev) = base_meta.get(&node.id)
+        && (prev.node_type != node.node_type || prev.key != node.key || prev.path != path)
+    {
+        return Err(UiFailure::new(
+            "protocol.frame",
+            "E_INVALID_TREE",
+            format!(
+                "reused node id \"{}\" changed identity (expected {}:{}, got {}:{})",
+                node.id, prev.node_type, prev.key, node.node_type, node.key
+            ),
+        ));
+    }
+    for ch in &node.children {
+        let ch_path = format!("{path}/{}:{}", ch.node_type, ch.key);
+        check_reused_ids(ch, &ch_path, base_meta)?;
+    }
+    Ok(())
 }
 
 fn apply_props_mut(
@@ -1662,6 +1718,17 @@ pub fn apply_and_validate_frame(
                     format!("patch baseRev {} != current rev {base_rev}", frame.base_rev),
                 ));
             }
+            if frame.rev != base_rev.saturating_add(1) {
+                return Err(UiFailure::new(
+                    "protocol.frame",
+                    "E_STALE_REV",
+                    format!(
+                        "patch rev {} must equal baseRev + 1 ({})",
+                        frame.rev,
+                        base_rev.saturating_add(1)
+                    ),
+                ));
+            }
             let mut next = base_tree
                 .ok_or_else(|| {
                     UiFailure::new(
@@ -1672,10 +1739,17 @@ pub fn apply_and_validate_frame(
                 })?
                 .clone();
 
-            let mut types = HashMap::new();
+            let mut base_meta = HashMap::new();
             let mut ancestors = HashMap::new();
             let mut stack = Vec::new();
-            collect_node_types_and_ancestors(&next, &mut stack, &mut types, &mut ancestors);
+            let root_path = format!("{}:{}", next.node_type, next.key);
+            collect_base_node_meta(
+                &next,
+                &root_path,
+                &mut stack,
+                &mut base_meta,
+                &mut ancestors,
+            );
 
             let children_targets: HashSet<&str> = ops
                 .iter()
@@ -1690,13 +1764,14 @@ pub fn apply_and_validate_frame(
                 let target_id = match op {
                     PatchOp::Props { id, .. } | PatchOp::Children { id, .. } => id.as_str(),
                 };
-                let Some(node_type) = types.get(target_id) else {
+                let Some(meta) = base_meta.get(target_id) else {
                     return Err(UiFailure::new(
                         "protocol.frame",
                         "E_UNKNOWN_NODE",
                         format!("patch target \"{target_id}\" not found in base tree"),
                     ));
                 };
+                let node_type = meta.node_type.as_str();
                 if let Some(anc) = ancestors.get(target_id)
                     && anc.iter().any(|a| children_targets.contains(a.as_str()))
                 {
@@ -1737,6 +1812,14 @@ pub fn apply_and_validate_frame(
             }
 
             validate_tree(&next)?;
+            check_reused_ids(&next, &root_path, &base_meta)?;
+            if !has_visible_content(&next) {
+                return Err(UiFailure::new(
+                    "protocol.frame",
+                    "E_EMPTY_PANEL",
+                    "patched tree must contain at least one visible element",
+                ));
+            }
             Ok(next)
         }
     }

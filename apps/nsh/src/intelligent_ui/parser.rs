@@ -569,6 +569,27 @@ impl<'a> Parser<'a> {
                 reason: "unexpected EOF expecting identifier",
             }),
             TokenKind::Ident(name) => {
+                if self.provisional
+                    && tok.end == self.lexer.source.len()
+                    && (is_forbidden_ident(&name)
+                        || (!allow_reserved_param
+                            && matches!(
+                                name.as_str(),
+                                "function"
+                                    | "const"
+                                    | "return"
+                                    | "true"
+                                    | "false"
+                                    | "null"
+                                    | "if"
+                                    | "else"
+                            )))
+                {
+                    return Err(PError::Incomplete {
+                        start: tok.start,
+                        reason: "incomplete identifier at stream boundary",
+                    });
+                }
                 if is_forbidden_ident(&name) {
                     return Err(self.fatal(
                         tok.start,

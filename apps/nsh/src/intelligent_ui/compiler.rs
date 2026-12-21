@@ -37,7 +37,14 @@ struct ScanState {
     brace_depth: i32,
     paren_depth: i32,
     bracket_depth: i32,
-    in_tag: bool,
+    in_tag_open: bool,
+    in_tag_close: bool,
+    in_jsx_text: bool,
+    pending_lt: bool,
+    jsx_tag_depth: i32,
+    prev_byte: u8,
+    panel_tail: [u8; 6],
+    panel_tail_len: usize,
     last_significant_close: bool,
 }
 
@@ -193,9 +200,6 @@ impl StreamingCompiler {
         // Incremental O(ΔN) scan over newly appended bytes only.
         let prev_in_string = self.scan.in_string;
         let saw_structural_boundary = self.scan_incremental(chunk);
-        if !self.has_seen_panel_open && self.source.contains("<Panel") {
-            self.has_seen_panel_open = true;
-        }
 
         // Avoid O(N^2) re-parsing while accumulating characters inside a long string literal
         // or before any structural close boundary (`>`, `}`, `]`, `)`) has been seen.
@@ -253,6 +257,33 @@ impl StreamingCompiler {
         let mut i = 0;
         while i < bytes.len() {
             let b = bytes[i];
+            if !self.has_seen_panel_open {
+                if self.scan.panel_tail_len < self.scan.panel_tail.len() {
+                    self.scan.panel_tail[self.scan.panel_tail_len] = b;
+                    self.scan.panel_tail_len += 1;
+                } else {
+                    self.scan.panel_tail.rotate_left(1);
+                    self.scan.panel_tail[5] = b;
+                }
+                if self.scan.panel_tail_len == 6 && &self.scan.panel_tail == b"<Panel" {
+                    self.has_seen_panel_open = true;
+                }
+            }
+            if self.scan.pending_lt {
+                self.scan.pending_lt = false;
+                if b == b'/' {
+                    self.scan.in_tag_close = true;
+                    self.scan.in_tag_open = false;
+                    self.scan.in_jsx_text = false;
+                    self.scan.jsx_tag_depth = (self.scan.jsx_tag_depth - 1).max(0);
+                    boundary = true;
+                } else if b.is_ascii_uppercase() {
+                    self.scan.in_tag_open = true;
+                    self.scan.in_tag_close = false;
+                    self.scan.in_jsx_text = false;
+                    boundary = true;
+                }
+            }
             if self.scan.in_string {
                 if self.scan.string_escaped {
                     self.scan.string_escaped = false;
@@ -260,8 +291,21 @@ impl StreamingCompiler {
                     self.scan.string_escaped = true;
                 } else if b == b'"' {
                     self.scan.in_string = false;
-                    // String closed inside tag/code may complete an attribute or expression.
-                    boundary = true;
+                    if self.has_seen_panel_open {
+                        boundary = true;
+                    }
+                }
+            } else if self.scan.in_jsx_text && !self.scan.in_tag_open && !self.scan.in_tag_close {
+                // Inside JSX text content (`<Text>say "ok</Text>`), quotes are plain text.
+                match b {
+                    b'<' => {
+                        self.scan.pending_lt = true;
+                    }
+                    b'{' => {
+                        self.scan.in_jsx_text = false;
+                        self.scan.brace_depth += 1;
+                    }
+                    _ => {}
                 }
             } else {
                 match b {
@@ -272,28 +316,53 @@ impl StreamingCompiler {
                     b'{' => self.scan.brace_depth += 1,
                     b'}' => {
                         self.scan.brace_depth -= 1;
-                        boundary = true;
+                        if self.scan.jsx_tag_depth > 0
+                            && !self.scan.in_tag_open
+                            && !self.scan.in_tag_close
+                        {
+                            self.scan.in_jsx_text = true;
+                        }
+                        if self.has_seen_panel_open || self.scan.brace_depth == 0 {
+                            boundary = true;
+                        }
                     }
                     b'(' => self.scan.paren_depth += 1,
                     b')' => {
                         self.scan.paren_depth -= 1;
-                        boundary = true;
+                        if self.has_seen_panel_open {
+                            boundary = true;
+                        }
                     }
                     b'[' => self.scan.bracket_depth += 1,
                     b']' => {
                         self.scan.bracket_depth -= 1;
-                        boundary = true;
+                        if self.has_seen_panel_open {
+                            boundary = true;
+                        }
                     }
                     b'<' => {
-                        self.scan.in_tag = true;
-                        boundary = true;
+                        self.scan.pending_lt = true;
                     }
                     b'>' => {
-                        self.scan.in_tag = false;
-                        self.scan.last_significant_close = true;
-                        boundary = true;
+                        if self.scan.in_tag_close {
+                            self.scan.in_tag_close = false;
+                            if self.scan.jsx_tag_depth > 0 {
+                                self.scan.in_jsx_text = true;
+                            }
+                            self.scan.last_significant_close = true;
+                            boundary = true;
+                        } else if self.scan.in_tag_open {
+                            self.scan.in_tag_open = false;
+                            if self.scan.prev_byte != b'/' && self.scan.prev_byte != b'=' {
+                                self.scan.jsx_tag_depth += 1;
+                                self.scan.in_jsx_text = true;
+                            } else if self.scan.jsx_tag_depth > 0 {
+                                self.scan.in_jsx_text = true;
+                            }
+                            self.scan.last_significant_close = true;
+                            boundary = true;
+                        }
                     }
-                    // Invalid syntax chars trigger immediate parse error rather than waiting for EOF.
                     b'\'' | b'`' => boundary = true,
                     b'/' if bytes.get(i + 1).is_some_and(|n| *n == b'/' || *n == b'*') => {
                         boundary = true;
@@ -301,6 +370,7 @@ impl StreamingCompiler {
                     _ => {}
                 }
             }
+            self.scan.prev_byte = b;
             i += 1;
         }
         self.scanned_bytes += chunk.len();

@@ -320,11 +320,48 @@ function isFiniteNumber(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
+const MAX_U32 = 0xffff_ffff;
+
+function keyErrorCode(msg: string): string {
+  if (msg.startsWith("forbidden key ")) return "E_PROTO_POLLUTION";
+  if (msg.includes("must not be null")) return "E_INVALID_FIELD";
+  return "E_UNKNOWN_FIELD";
+}
+
+function isIuiWhitespace(cp: number): boolean {
+  return (
+    cp === 0x0009 ||
+    cp === 0x000a ||
+    cp === 0x000b ||
+    cp === 0x000c ||
+    cp === 0x000d ||
+    cp === 0x0020 ||
+    cp === 0x0085 ||
+    cp === 0x00a0 ||
+    cp === 0x1680 ||
+    (cp >= 0x2000 && cp <= 0x200a) ||
+    cp === 0x2028 ||
+    cp === 0x2029 ||
+    cp === 0x202f ||
+    cp === 0x205f ||
+    cp === 0x3000 ||
+    cp === 0xfeff
+  );
+}
+
+function isBlankStr(s: string): boolean {
+  for (const ch of s) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined || !isIuiWhitespace(cp)) return false;
+  }
+  return true;
+}
+
 function isNonEmptyString(v: unknown, maxBytes = 256): v is string {
   return (
     typeof v === "string" &&
     v.length > 0 &&
-    v.trim().length > 0 &&
+    !isBlankStr(v) &&
     !hasLoneSurrogate(v) &&
     utf8ByteLength(v) <= maxBytes
   );
@@ -589,7 +626,7 @@ export function validateUiFailure(value: unknown, depth = 0): ValidationResult<U
   if (depth > 8) return fail("protocol.failure", "E_LIMIT_EXCEEDED", "failure cause depth exceeded");
   if (!isPlainRecord(value)) return fail("protocol.failure", "E_INVALID_TYPE", "failure must be an object");
   const extra = hasOnlyKeys(value, ["stage", "code", "reason", "line", "column", "siteId", "cause"]);
-  if (extra) return fail("protocol.failure", "E_UNKNOWN_FIELD", extra);
+  if (extra) return fail("protocol.failure", keyErrorCode(extra), extra);
   if (!isNonEmptyString(value.stage, 128)) {
     return fail("protocol.failure", "E_INVALID_FIELD", "failure.stage must be non-empty string");
   }
@@ -600,8 +637,9 @@ export function validateUiFailure(value: unknown, depth = 0): ValidationResult<U
     return fail("protocol.failure", "E_INVALID_FIELD", "failure.reason must be bounded valid string");
   }
   for (const field of ["line", "column", "siteId"] as const) {
-    if (value[field] !== undefined && !isSafeNonNegativeInt(value[field])) {
-      return fail("protocol.failure", "E_INVALID_FIELD", `failure.${field} must be safe non-negative integer`);
+    const v = value[field];
+    if (v !== undefined && (!isSafeNonNegativeInt(v) || v > MAX_U32)) {
+      return fail("protocol.failure", "E_INVALID_FIELD", `failure.${field} must be u32 safe non-negative integer`);
     }
   }
   if (value.cause !== undefined) {
@@ -614,7 +652,7 @@ export function validateUiFailure(value: unknown, depth = 0): ValidationResult<U
 export function validateOpen(value: unknown): ValidationResult<Open> {
   if (!isPlainRecord(value)) return fail("protocol.open", "E_INVALID_TYPE", "open must be an object");
   const extra = hasOnlyKeys(value, ["v", "sid", "attempt", "allow"]);
-  if (extra) return fail("protocol.open", "E_UNKNOWN_FIELD", extra);
+  if (extra) return fail("protocol.open", keyErrorCode(extra), extra);
   if (value.v !== PROTOCOL_VERSION) return fail("protocol.open", "E_VERSION", "expected v=1");
   if (!isNonEmptyString(value.sid, 128)) return fail("protocol.open", "E_INVALID_FIELD", "sid must be non-empty string");
   if (value.attempt !== 0) return fail("protocol.open", "E_INVALID_FIELD", "open attempt must be 0");
@@ -642,7 +680,7 @@ export function validateStep(value: unknown): ValidationResult<Step> {
   switch (value.kind) {
     case "source": {
       const extra = hasOnlyKeys(value, ["v", "sid", "epoch", "kind", "attempt", "offset", "chunk", "eof"]);
-      if (extra) return fail("protocol.step", "E_UNKNOWN_FIELD", extra);
+      if (extra) return fail("protocol.step", keyErrorCode(extra), extra);
       if (value.attempt !== 0 && value.attempt !== 1) return fail("protocol.step", "E_INVALID_FIELD", "attempt must be 0 or 1");
       if (!isSafeNonNegativeInt(value.offset) || value.offset > IUI_LIMITS.maxSourceBytes) {
         return fail("protocol.step", "E_LIMIT_EXCEEDED", "offset out of range");
@@ -655,7 +693,7 @@ export function validateStep(value: unknown): ValidationResult<Step> {
     }
     case "event": {
       const extra = hasOnlyKeys(value, ["v", "sid", "epoch", "kind", "rev", "eventSeq", "id", "binding", "name", "value"]);
-      if (extra) return fail("protocol.step", "E_UNKNOWN_FIELD", extra);
+      if (extra) return fail("protocol.step", keyErrorCode(extra), extra);
       if (!isSafeNonNegativeInt(value.rev) || value.rev < 1) return fail("protocol.step", "E_INVALID_FIELD", "rev must be >= 1");
       if (!isSafeNonNegativeInt(value.eventSeq) || value.eventSeq < 1) return fail("protocol.step", "E_INVALID_FIELD", "eventSeq must be >= 1");
       if (!isNonEmptyString(value.id, 64)) return fail("protocol.step", "E_INVALID_FIELD", "id must be non-empty string");
@@ -673,7 +711,7 @@ export function validateStep(value: unknown): ValidationResult<Step> {
     }
     case "result": {
       const extra = hasOnlyKeys(value, ["v", "sid", "epoch", "kind", "requestId", "value", "error"]);
-      if (extra) return fail("protocol.step", "E_UNKNOWN_FIELD", extra);
+      if (extra) return fail("protocol.step", keyErrorCode(extra), extra);
       if (!isNonEmptyString(value.requestId, 128)) return fail("protocol.step", "E_INVALID_FIELD", "requestId must be non-empty string");
       const hasValue = value.value !== undefined;
       const hasError = value.error !== undefined;
@@ -681,7 +719,7 @@ export function validateStep(value: unknown): ValidationResult<Step> {
       if (hasValue) {
         if (!isPlainRecord(value.value)) return fail("protocol.step", "E_INVALID_FIELD", "result.value must be object");
         const vExtra = hasOnlyKeys(value.value, ["count"]);
-        if (vExtra) return fail("protocol.step", "E_UNKNOWN_FIELD", vExtra);
+        if (vExtra) return fail("protocol.step", keyErrorCode(vExtra), vExtra);
         if (!isSafeNonNegativeInt(value.value.count)) return fail("protocol.step", "E_INVALID_FIELD", "result.value.count must be non-negative int");
       } else {
         const errRes = validateUiFailure(value.error);
@@ -692,13 +730,13 @@ export function validateStep(value: unknown): ValidationResult<Step> {
     case "accept":
     case "reject": {
       const extra = hasOnlyKeys(value, ["v", "sid", "epoch", "kind", "rev"]);
-      if (extra) return fail("protocol.step", "E_UNKNOWN_FIELD", extra);
+      if (extra) return fail("protocol.step", keyErrorCode(extra), extra);
       if (!isSafeNonNegativeInt(value.rev) || value.rev < 1) return fail("protocol.step", "E_INVALID_FIELD", "rev must be >= 1");
       return { ok: true, value: value as unknown as Step };
     }
     case "snapshot": {
       const extra = hasOnlyKeys(value, ["v", "sid", "epoch", "kind"]);
-      if (extra) return fail("protocol.step", "E_UNKNOWN_FIELD", extra);
+      if (extra) return fail("protocol.step", keyErrorCode(extra), extra);
       return { ok: true, value: value as unknown as Step };
     }
     default:
@@ -709,7 +747,7 @@ export function validateStep(value: unknown): ValidationResult<Step> {
 function validateLabel(v: unknown, field: string): string | null {
   if (typeof v !== "string" || hasLoneSurrogate(v)) return `${field} must be valid string`;
   const len = scalarLength(v);
-  if (len === 0 || len > IUI_LIMITS.maxLabelScalars || v.trim().length === 0) {
+  if (len === 0 || len > IUI_LIMITS.maxLabelScalars || isBlankStr(v)) {
     return `${field} must be non-blank 1..=${IUI_LIMITS.maxLabelScalars} unicode scalars`;
   }
   return null;
@@ -1121,17 +1159,51 @@ export function validateFrame(value: unknown): ValidationResult<Frame> {
   return fail("protocol.frame", "E_UNKNOWN_KIND", `unknown frame kind "${String(value.kind)}"`);
 }
 
+interface BaseNodeMeta {
+  type: Primitive;
+  key: string;
+  path: string;
+}
+
+function hasVisibleContent(node: UiNode): boolean {
+  if (!CONTAINER_SET.has(node.type)) return true;
+  return node.children.some(hasVisibleContent);
+}
+
 function collectMeta(
   node: UiNode,
+  path: string,
   ancestors: string[],
-  types: Map<string, Primitive>,
+  metaMap: Map<string, BaseNodeMeta>,
   ancMap: Map<string, Set<string>>,
 ): void {
-  types.set(node.id, node.type);
+  metaMap.set(node.id, { type: node.type, key: node.key, path });
   ancMap.set(node.id, new Set(ancestors));
   ancestors.push(node.id);
-  for (const ch of node.children) collectMeta(ch, ancestors, types, ancMap);
+  for (const ch of node.children) {
+    collectMeta(ch, `${path}/${ch.type}:${ch.key}`, ancestors, metaMap, ancMap);
+  }
   ancestors.pop();
+}
+
+function checkReusedIds(
+  node: UiNode,
+  path: string,
+  baseMeta: Map<string, BaseNodeMeta>,
+): ValidationResult<true> | null {
+  const prev = baseMeta.get(node.id);
+  if (prev && (prev.type !== node.type || prev.key !== node.key || prev.path !== path)) {
+    return fail(
+      "protocol.frame",
+      "E_INVALID_TREE",
+      `reused node id "${node.id}" changed identity (expected ${prev.type}:${prev.key}, got ${node.type}:${node.key})`,
+    );
+  }
+  for (const ch of node.children) {
+    const err = checkReusedIds(ch, `${path}/${ch.type}:${ch.key}`, baseMeta);
+    if (err) return err;
+  }
+  return null;
 }
 
 function cloneNode(node: UiNode): UiNode {
@@ -1175,13 +1247,17 @@ export function applyAndValidateFrame(
   if (frame.baseRev !== baseRev) {
     return fail("protocol.frame", "E_STALE_REV", `patch baseRev ${frame.baseRev} != current rev ${baseRev}`);
   }
+  if (frame.rev !== baseRev + 1) {
+    return fail("protocol.frame", "E_STALE_REV", `patch rev ${frame.rev} must equal baseRev + 1 (${baseRev + 1})`);
+  }
   if (!baseTree) {
     return fail("protocol.frame", "E_INVALID_FRAME", "patch without base tree");
   }
   const next = cloneNode(baseTree);
-  const types = new Map<string, Primitive>();
+  const metaMap = new Map<string, BaseNodeMeta>();
   const ancMap = new Map<string, Set<string>>();
-  collectMeta(next, [], types, ancMap);
+  const rootPath = `${next.type}:${next.key}`;
+  collectMeta(next, rootPath, [], metaMap, ancMap);
 
   const childrenTargets = new Set<string>();
   for (const op of frame.ops) {
@@ -1189,8 +1265,9 @@ export function applyAndValidateFrame(
   }
 
   for (const op of frame.ops) {
-    const nodeType = types.get(op.id);
-    if (!nodeType) return fail("protocol.frame", "E_UNKNOWN_NODE", `patch target "${op.id}" not found`);
+    const meta = metaMap.get(op.id);
+    if (!meta) return fail("protocol.frame", "E_UNKNOWN_NODE", `patch target "${op.id}" not found`);
+    const nodeType = meta.type;
     const ancs = ancMap.get(op.id);
     if (ancs) {
       for (const a of ancs) {
@@ -1214,7 +1291,14 @@ export function applyAndValidateFrame(
     else applyChildrenMut(next, op.id, op.children);
   }
 
-  return validateUiNodeTree(next);
+  const treeRes = validateUiNodeTree(next);
+  if (!treeRes.ok) return treeRes;
+  const reusedErr = checkReusedIds(next, rootPath, metaMap);
+  if (reusedErr && !reusedErr.ok) return reusedErr;
+  if (!hasVisibleContent(next)) {
+    return fail("protocol.frame", "E_EMPTY_PANEL", "patched tree must contain at least one visible element");
+  }
+  return treeRes;
 }
 
 export function validateAction(value: unknown): ValidationResult<Action> {

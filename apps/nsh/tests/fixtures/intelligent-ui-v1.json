@@ -370,6 +370,14 @@
     {
       "name": "submit_not_last_direct_child",
       "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Button\",\"key\":\"b\",\"props\":{\"label\":\"提交\",\"actionKind\":\"submit\"},\"events\":{\"press\":\"p1\"},\"children\":[]},{\"id\":\"n3\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"tail\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "bom_blank_title_rejected",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"\\uFEFF\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "nel_blank_title_rejected",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"\\u0085\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
     }
   ],
   "validActions": [

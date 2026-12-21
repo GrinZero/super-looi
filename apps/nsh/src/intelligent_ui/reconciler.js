@@ -1,4 +1,4 @@
-(function (configJson) {
+(function (configJson, hostValidateTree) {
   "use strict";
 
   // Capture all required intrinsics BEFORE stripping dynamic constructors.
@@ -16,6 +16,9 @@
   const _RangeError = RangeError;
   const _SyntaxError = SyntaxError;
   const _ReferenceError = ReferenceError;
+  const _EvalError = typeof EvalError === "function" ? EvalError : null;
+  const _URIError = typeof URIError === "function" ? URIError : null;
+  const _Symbol = typeof Symbol === "function" ? Symbol : null;
   const _ObjectIs = _Object.is;
   const _ObjectCreate = _Object.create;
   const _ObjectKeys = _Object.keys;
@@ -91,35 +94,52 @@
   if (_AsyncFnOwnProto) lockOut(_AsyncFnOwnProto, "constructor");
   if (_AsyncGenFnOwnProto) lockOut(_AsyncGenFnOwnProto, "constructor");
 
-  // Freeze all reachable built-in prototypes and namespaces.
+  // Also capture iterator prototypes (Array/Map/Set/String + shared %IteratorPrototype%).
+  const _SymIter = _Symbol && _Symbol.iterator ? _Symbol.iterator : null;
+  const _ArrIterProto = _SymIter ? _ObjectGetProto([][_SymIter]()) : null;
+  const _SharedIterProto = _ArrIterProto ? _ObjectGetProto(_ArrIterProto) : null;
+  const _MapIterProto = _SymIter ? _ObjectGetProto((new _Map())[_SymIter]()) : null;
+  const _SetIterProto = _SymIter ? _ObjectGetProto((new _Set())[_SymIter]()) : null;
+  const _StrIterProto = _SymIter ? _ObjectGetProto(""[ _SymIter ] ? ""[_SymIter]() : []) : null;
+
+  // Freeze all reachable built-in prototypes and namespaces (do NOT swallow errors).
   const toFreeze = [
-    _Object.prototype,
-    _Array.prototype,
-    _FnProto,
-    _GenFnProto,
-    _GenFnCtorProto,
-    _GenSharedProto,
-    _AsyncFnOwnProto,
-    _AsyncGenFnOwnProto,
-    _Error.prototype,
-    _TypeError.prototype,
-    _RangeError.prototype,
-    _SyntaxError.prototype,
-    _ReferenceError.prototype,
-    _Map.prototype,
-    _Set.prototype,
-    _String.prototype,
-    _Number.prototype,
-    _Boolean.prototype,
-    _Math,
-    _JSON,
+    ["Object.prototype", _Object.prototype],
+    ["Array.prototype", _Array.prototype],
+    ["Function.prototype", _FnProto],
+    ["GeneratorFunction.prototype", _GenFnProto],
+    ["GeneratorFunction.ctor.prototype", _GenFnCtorProto],
+    ["Generator.prototype", _GenSharedProto],
+    ["AsyncFunction.prototype", _AsyncFnOwnProto],
+    ["AsyncGeneratorFunction.prototype", _AsyncGenFnOwnProto],
+    ["Error.prototype", _Error.prototype],
+    ["TypeError.prototype", _TypeError.prototype],
+    ["RangeError.prototype", _RangeError.prototype],
+    ["SyntaxError.prototype", _SyntaxError.prototype],
+    ["ReferenceError.prototype", _ReferenceError.prototype],
+    ["EvalError.prototype", _EvalError ? _EvalError.prototype : null],
+    ["URIError.prototype", _URIError ? _URIError.prototype : null],
+    ["Map.prototype", _Map.prototype],
+    ["Set.prototype", _Set.prototype],
+    ["String.prototype", _String.prototype],
+    ["Number.prototype", _Number.prototype],
+    ["Boolean.prototype", _Boolean.prototype],
+    ["ArrayIterator.prototype", _ArrIterProto],
+    ["Iterator.prototype", _SharedIterProto],
+    ["MapIterator.prototype", _MapIterProto],
+    ["SetIterator.prototype", _SetIterProto],
+    ["StringIterator.prototype", _StrIterProto],
+    ["Math", _Math],
+    ["JSON", _JSON],
   ];
   for (let i = 0; i < toFreeze.length; i += 1) {
-    const target = toFreeze[i];
+    const label = toFreeze[i][0];
+    const target = toFreeze[i][1];
     if (!target) continue;
-    try {
-      _ObjectFreeze(target);
-    } catch (_e) {}
+    _ObjectFreeze(target);
+    if (!_ObjectIsFrozen(target)) {
+      throw new _Error("SANDBOX_ASSERT: prototype not frozen: " + label);
+    }
   }
 
   // Boot-time lockdown assertions (reject VM startup if any assertion fails).
@@ -186,8 +206,14 @@
   const config = _JSONParse(configJson);
   const allowSet = new _Set(config.allow || []);
 
-  // Private node brand set: only objects constructed inside `K.h` are valid JSX elements.
+  // Private node brand set: only objects constructed inside `K.h` / `K.c` are valid JSX elements.
   const _nodeBrand = new _Set();
+  // Private unforgeable Symbol for internal useRef slots (immune to `{kind:"useRef"}` data objects,
+  // survives across COW snapshots for effect cleanups, and is automatically garbage-collected).
+  if (!_Symbol) {
+    throw new _Error("SANDBOX_ASSERT: Symbol is required for private ref branding");
+  }
+  const _REF_SLOT = _Symbol("iui.ref");
 
   function fail(stage, code, reason, siteId) {
     const err = { stage: stage, code: code, reason: reason };
@@ -240,21 +266,44 @@
     return bytes;
   }
 
-  function approxJsonBytes(val, limit, state, depth) {
-    if (depth > 16) fail("ui.reconciler", "E_LIMIT_EXCEEDED", "serialization depth exceeded");
+  function estimateJsonStringBytes(s) {
+    let bytes = 2; // surrounding quotes
+    for (let i = 0; i < s.length; i += 1) {
+      const c = s.charCodeAt(i);
+      if (c === 34 || c === 92 || c === 8 || c === 12 || c === 10 || c === 13 || c === 9) {
+        bytes += 2;
+      } else if (c < 0x20) {
+        bytes += 6; // \u00XX
+      } else if (c <= 0x7f) {
+        bytes += 1;
+      } else if (c <= 0x7ff) {
+        bytes += 2;
+      } else if (c >= 0xd800 && c <= 0xdbff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
+  function approxJsonBytes(val, limit, state, depth, maxDepth) {
+    const cap = maxDepth !== undefined ? maxDepth : 48;
+    if (depth > cap) fail("ui.reconciler", "E_LIMIT_EXCEEDED", "serialization depth exceeded");
     if (val === null || val === undefined) {
       state.bytes += 4;
     } else if (typeof val === "boolean") {
       state.bytes += val ? 4 : 5;
     } else if (typeof val === "number") {
-      state.bytes += 24;
+      state.bytes += _String(val).length;
     } else if (typeof val === "string") {
-      state.bytes += estimateUtf8Bytes(val) + 2;
+      state.bytes += estimateJsonStringBytes(val);
     } else if (_ArrIsArray(val)) {
       state.bytes += 2;
       for (let i = 0; i < val.length; i += 1) {
         if (i > 0) state.bytes += 1;
-        approxJsonBytes(val[i], limit, state, depth + 1);
+        approxJsonBytes(val[i], limit, state, depth + 1, cap);
         if (state.bytes > limit) {
           fail("ui.reconciler", "E_LIMIT_EXCEEDED", "serialized payload exceeds budget");
         }
@@ -263,9 +312,10 @@
       state.bytes += 2;
       const keys = _ObjectKeys(val);
       for (let i = 0; i < keys.length; i += 1) {
+        if (i > 0) state.bytes += 1;
         const k = keys[i];
-        state.bytes += estimateUtf8Bytes(k) + 4;
-        approxJsonBytes(val[k], limit, state, depth + 1);
+        state.bytes += estimateJsonStringBytes(k) + 1;
+        approxJsonBytes(val[k], limit, state, depth + 1, cap);
         if (state.bytes > limit) {
           fail("ui.reconciler", "E_LIMIT_EXCEEDED", "serialized payload exceeds budget");
         }
@@ -286,7 +336,7 @@
       return val;
     }
     if (typeof val === "string") {
-      budget.bytes += estimateUtf8Bytes(val) + 2;
+      budget.bytes += estimateJsonStringBytes(val);
       if (budget.bytes > MAX_DATA_BYTES) {
         fail("ui.reconciler", "E_LIMIT_EXCEEDED", "data clone budget exceeded");
       }
@@ -294,30 +344,43 @@
     }
     if (typeof val === "number") {
       if (!_NumIsFinite(val)) fail("ui.reconciler", "E_NON_FINITE", "non-finite number");
-      budget.bytes += 16;
+      budget.bytes += _String(val).length;
       if (budget.bytes > MAX_DATA_BYTES) {
         fail("ui.reconciler", "E_LIMIT_EXCEEDED", "data clone budget exceeded");
       }
       return val === 0 ? 0 : val;
     }
+    // P0-F & P1-K: Already-frozen immutable data is safely shared by reference (preserves Object.is).
+    if (typeof val === "object" && _ObjectIsFrozen(val)) {
+      return val;
+    }
     if (_ArrIsArray(val)) {
       if (val.length > 128) fail("ui.reconciler", "E_LIMIT_EXCEEDED", "array length exceeded");
+      budget.bytes += 2 + val.length;
+      if (budget.bytes > MAX_DATA_BYTES) {
+        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "data clone budget exceeded");
+      }
       const out = [];
       for (let i = 0; i < val.length; i += 1) {
         out.push(cloneDataBounded(val[i], depth + 1, budget));
       }
-      return out;
+      return _ObjectFreeze(out);
     }
     if (typeof val === "object") {
       const out = _ObjectCreate(null);
       const keys = _ObjectKeys(val);
       if (keys.length > 64) fail("ui.reconciler", "E_LIMIT_EXCEEDED", "object key count exceeded");
+      budget.bytes += 2;
       for (let i = 0; i < keys.length; i += 1) {
         const k = keys[i];
         if (isPlainForbiddenKey(k)) fail("ui.reconciler", "E_PROTO_POLLUTION", "forbidden key");
+        budget.bytes += estimateJsonStringBytes(k) + 2;
+        if (budget.bytes > MAX_DATA_BYTES) {
+          fail("ui.reconciler", "E_LIMIT_EXCEEDED", "data clone budget exceeded");
+        }
         out[k] = cloneDataBounded(val[k], depth + 1, budget);
       }
-      return out;
+      return _ObjectFreeze(out);
     }
     fail("ui.reconciler", "E_INVALID_DATA", "unsupported value type in state/ref");
   }
@@ -329,14 +392,8 @@
       valueKind: valueKind,
       current: current,
     };
-    _ObjectDefineProperty(refObj, "__iui_path", {
-      value: path,
-      writable: false,
-      enumerable: false,
-      configurable: false,
-    });
-    _ObjectDefineProperty(refObj, "__iui_idx", {
-      value: idx,
+    _ObjectDefineProperty(refObj, _REF_SLOT, {
+      value: { path: path, idx: idx },
       writable: false,
       enumerable: false,
       configurable: false,
@@ -344,16 +401,18 @@
     return refObj;
   }
 
+  function isRefSlot(obj) {
+    return obj !== null && typeof obj === "object" && obj[_REF_SLOT] !== undefined;
+  }
+
+  function rebuildRefMeta() {}
+
   function resolveActiveRef(refObj) {
-    if (
-      activeTarget &&
-      refObj &&
-      refObj.__iui_path !== undefined &&
-      refObj.__iui_idx !== undefined
-    ) {
-      const inst = activeTarget.instances.get(refObj.__iui_path);
-      if (inst && inst.hooks[refObj.__iui_idx] && inst.hooks[refObj.__iui_idx].kind === "useRef") {
-        return inst.hooks[refObj.__iui_idx];
+    const meta = refObj ? refObj[_REF_SLOT] : undefined;
+    if (activeTarget && meta) {
+      const inst = activeTarget.instances.get(meta.path);
+      if (inst && inst.hooks[meta.idx] && inst.hooks[meta.idx].kind === "useRef") {
+        return inst.hooks[meta.idx];
       }
     }
     return refObj;
@@ -367,11 +426,12 @@
       for (let i = 0; i < inst.hooks.length; i += 1) {
         const h = inst.hooks[i];
         if (h.kind === "useState") {
+          // Immutable values are frozen and safely shared by reference (preserves Object.is).
           hooks.push({
             kind: "useState",
             binding: h.binding,
             valueKind: h.valueKind,
-            value: cloneDataBounded(h.value, 0, budget),
+            value: h.value,
           });
         } else if (h.kind === "useRef") {
           hooks.push(
@@ -383,7 +443,7 @@
             binding: h.binding,
             memoSig: h.memoSig,
             deps: h.deps.slice(),
-            value: cloneDataBounded(h.value, 0, budget),
+            value: h.value,
           });
         } else if (h.kind === "useEffect") {
           hooks.push({
@@ -442,6 +502,8 @@
   let draft = null;
   let rtCtx = null;
   let activeTarget = null;
+  // P0-D: Monotonic anti-replay watermark decoupled from accepted `throughEvent`.
+  let consumedEventSeq = 0;
 
   function currentInst(path, siteId) {
     let inst = rtCtx.instances.get(path);
@@ -553,7 +615,7 @@
         if (isPlainForbiddenKey(key)) {
           fail("ui.runtime", "E_PROTO_POLLUTION", "forbidden property read", siteId);
         }
-        if (obj.kind === "useRef") {
+        if (isRefSlot(obj)) {
           if (key !== "current") {
             fail("ui.runtime", "E_INVALID_REF", "only ref.current may be read", siteId);
           }
@@ -692,7 +754,7 @@
         return refObj;
       },
       refSet: function (refObj, value, siteId) {
-        if (!refObj || typeof refObj !== "object" || refObj.kind !== "useRef") {
+        if (!isRefSlot(refObj)) {
           fail("ui.runtime", "E_INVALID_REF", "refSet requires a useRef object", siteId);
         }
         if (rtCtx && rtCtx.inRender) {
@@ -886,7 +948,55 @@
     }
   }
 
-  function expandAndNormalize(raw, parentPath, depth, typeCounts, state, callDepth) {
+  function makeUniqueKey(base, siblingKeys) {
+    let cleaned = "";
+    for (let i = 0; i < base.length && cleaned.length < 32; i += 1) {
+      const c = base.charCodeAt(i);
+      const ok =
+        (c >= 48 && c <= 57) ||
+        (c >= 65 && c <= 90) ||
+        (c >= 97 && c <= 122) ||
+        c === 95 ||
+        c === 45;
+      cleaned += ok ? base[i] : "_";
+    }
+    if (cleaned.length === 0) cleaned = "k";
+    if (!siblingKeys.has(cleaned)) {
+      siblingKeys.add(cleaned);
+      return cleaned;
+    }
+    let idx = 1;
+    while (idx < 1024) {
+      const suffix = "_" + idx;
+      const cand = cleaned.slice(0, 32 - suffix.length) + suffix;
+      if (!siblingKeys.has(cand)) {
+        siblingKeys.add(cand);
+        return cand;
+      }
+      idx += 1;
+    }
+    fail("ui.reconciler", "E_LIMIT_EXCEEDED", "unable to allocate unique sibling key");
+  }
+
+  function hasVisibleTreeContent(node) {
+    if (!node) return false;
+    if (!PRIMITIVE_CONTAINERS.has(node.type)) return true;
+    for (let i = 0; i < node.children.length; i += 1) {
+      if (hasVisibleTreeContent(node.children[i])) return true;
+    }
+    return false;
+  }
+
+  function expandAndNormalize(
+    raw,
+    parentPath,
+    depth,
+    typeCounts,
+    state,
+    callDepth,
+    compKeyHint,
+    siblingOutKeys
+  ) {
     if (!_nodeBrand.has(raw)) {
       fail("ui.reconciler", "E_INVALID_TREE", "forged or non-JSX object rejected");
     }
@@ -907,8 +1017,17 @@
       if (!_nodeBrand.has(rendered)) {
         fail("ui.reconciler", "E_INVALID_TREE", "component must return a JSX element", raw.siteId);
       }
-      // Component key is encoded into the output node path so sibling components never collide.
-      return expandAndNormalize(rendered, nextCompPath, depth, new _Map(), state, callDepth + 1);
+      // P1-I: Preserve parent sibling key namespace and pass component key hint for unique output keys.
+      return expandAndNormalize(
+        rendered,
+        nextCompPath,
+        depth,
+        typeCounts,
+        state,
+        callDepth + 1,
+        raw.key,
+        siblingOutKeys
+      );
     }
 
     if (depth > MAX_DEPTH) {
@@ -923,7 +1042,6 @@
     if (depth === 1 && raw.tag === "Panel") {
       key = "root";
     } else if (key === null) {
-      // Implicit numbering only for truly keyless static read-only leaves.
       if (
         raw.tag !== "Text" &&
         raw.tag !== "Metric" &&
@@ -932,9 +1050,18 @@
       ) {
         fail("ui.reconciler", "E_MISSING_KEY", raw.tag + " requires an explicit key", raw.siteId);
       }
-      const prev = typeCounts.get(raw.tag) || 0;
-      typeCounts.set(raw.tag, prev + 1);
-      key = raw.tag + "_" + prev;
+      if (compKeyHint && siblingOutKeys) {
+        key = makeUniqueKey(raw.tag + "_" + compKeyHint, siblingOutKeys);
+      } else {
+        const prev = typeCounts.get(raw.tag) || 0;
+        typeCounts.set(raw.tag, prev + 1);
+        key = siblingOutKeys ? makeUniqueKey(raw.tag + "_" + prev, siblingOutKeys) : raw.tag + "_" + prev;
+      }
+    } else if (siblingOutKeys) {
+      if (siblingOutKeys.has(key)) {
+        fail("ui.reconciler", "E_DUPLICATE_KEY", 'duplicate sibling key "' + key + '"', raw.siteId);
+      }
+      siblingOutKeys.add(key);
     }
 
     const path = parentPath === "" ? raw.tag + "\0" + key : parentPath + "\0" + raw.tag + "\0" + key;
@@ -973,12 +1100,18 @@
 
     const children = [];
     if (raw.tag === "Text") {
-      // P1-11: Independent scalar check for Text children (`false` becomes "false"; arrays rejected).
+      // P0-F & P1-11: Pre-charge UTF-8 bytes before concatenating scalar Text children.
       let buf = "";
       for (let i = 0; i < raw.children.length; i += 1) {
         const item = raw.children[i];
         if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
-          buf += _String(item);
+          const piece = _String(item);
+          const addBytes = estimateUtf8Bytes(piece);
+          rtCtx.textBytes += addBytes;
+          if (rtCtx.textBytes > MAX_TREE_BYTES || buf.length + piece.length > MAX_STR_LEN) {
+            fail("ui.reconciler", "E_LIMIT_EXCEEDED", "Text content exceeds budget", raw.siteId);
+          }
+          buf += piece;
         } else {
           fail("ui.reconciler", "E_INVALID_TREE", "Text only allows scalar children", raw.siteId);
         }
@@ -988,10 +1121,35 @@
       const flat = [];
       flattenChildrenBounded(raw.children, flat, state);
       const childCounts = new _Map();
+      const childCompKeys = new _Set();
+      const childOutKeys = new _Set();
       for (let i = 0; i < flat.length; i += 1) {
         const item = flat[i];
         if (_nodeBrand.has(item)) {
-          children.push(expandAndNormalize(item, path, depth + 1, childCounts, state, callDepth));
+          // P1-I: Check dynamic custom component keys per logical parent BEFORE expansion.
+          if (item.__comp !== undefined) {
+            if (childCompKeys.has(item.key)) {
+              fail(
+                "ui.reconciler",
+                "E_DUPLICATE_KEY",
+                'duplicate component key "' + item.key + '"',
+                item.siteId
+              );
+            }
+            childCompKeys.add(item.key);
+          }
+          children.push(
+            expandAndNormalize(
+              item,
+              path,
+              depth + 1,
+              childCounts,
+              state,
+              callDepth,
+              null,
+              childOutKeys
+            )
+          );
         } else if (typeof item === "string" && item.trim().length === 0) {
           continue;
         } else {
@@ -1056,11 +1214,23 @@
           dataBudget: { bytes: 0 },
           handlers: target.handlers,
         };
-        tree = expandAndNormalize(rawRoot, "", 1, new _Map(), normState, 1);
+        tree = expandAndNormalize(rawRoot, "", 1, new _Map(), normState, 1, null, new _Set());
         verifyHookCounts();
 
         if (!isFinal) {
+          if (!hasVisibleTreeContent(tree)) {
+            return { emptyProvisional: true };
+          }
           break;
+        }
+
+        // P1-L: Validate the full tree against host whitelist/range rules BEFORE running any effect or cleanup.
+        if (typeof hostValidateTree === "function") {
+          approxJsonBytes(tree, MAX_TREE_BYTES, { bytes: 0 }, 0, 48);
+          const vErrJson = hostValidateTree(_JSONStringify(tree));
+          if (vErrJson) {
+            throw _JSONParse(vErrJson);
+          }
         }
 
         const pending = rtCtx.pendingEffects;
@@ -1144,8 +1314,8 @@
 
   function serializeResult(target, tree, toolError) {
     const cp = exportCheckpointData(target.instances);
-    approxJsonBytes(tree, MAX_TREE_BYTES, { bytes: 0 }, 0);
-    approxJsonBytes(cp, MAX_CHECKPOINT_BYTES, { bytes: 0 }, 0);
+    approxJsonBytes(tree, MAX_TREE_BYTES, { bytes: 0 }, 0, 48);
+    approxJsonBytes(cp, MAX_CHECKPOINT_BYTES, { bytes: 0 }, 0, 24);
     return _JSONStringify({
       rev: target.rev,
       baseRev: committed.rev,
@@ -1185,12 +1355,18 @@
       };
       try {
         const tree = runRenderWithEffects(target, bundleFn, !meta.provisional);
+        if (tree && tree.emptyProvisional) {
+          draft = null;
+          rebuildRefMeta();
+          return _JSONStringify({ emptyProvisional: true });
+        }
         target.rawTree = tree;
         const out = serializeResult(target, tree, null);
         draft = target;
         return out;
       } catch (err) {
         draft = null;
+        rebuildRefMeta();
         throw err;
       }
     },
@@ -1206,7 +1382,7 @@
       if (req.rev !== committed.rev) {
         fail("ui.event", "E_STALE_REV", "event rev does not match committed rev");
       }
-      if (!_NumIsSafeInteger(req.eventSeq) || req.eventSeq <= committed.throughEvent) {
+      if (!_NumIsSafeInteger(req.eventSeq) || req.eventSeq <= consumedEventSeq) {
         fail("ui.event", "E_STALE_EVENT", "eventSeq must strictly increase");
       }
       const entry = committed.handlers.get(req.path);
@@ -1220,6 +1396,9 @@
       if (typeof fn !== "function") {
         fail("ui.event", "E_UNKNOWN_EVENT", "event handler not found for node");
       }
+
+      // P0-D: Consume eventSeq once validation passes and before invoking callback; never revert on reject.
+      consumedEventSeq = req.eventSeq;
 
       const target = {
         rev: committed.rev + 1,
@@ -1261,6 +1440,7 @@
         return out;
       } catch (err) {
         draft = null;
+        rebuildRefMeta();
         throw err;
       }
     },
@@ -1273,6 +1453,14 @@
       if (!committed.pendingTool || committed.pendingTool.requestId !== req.requestId) {
         fail("ui.tool", "E_STALE_REQUEST", "requestId does not match active tool call");
       }
+      if (req.attempt !== undefined && req.attempt !== committed.attempt) {
+        committed.pendingTool = null;
+        fail("ui.tool", "E_STALE_REQUEST", "tool request belongs to a superseded attempt");
+      }
+      const activeTool = committed.pendingTool;
+      // P1-M: Decouple in-flight tool completion from render transaction commit so a
+      // rejected/invalid render never permanently deadlocks future tool calls.
+      committed.pendingTool = null;
       const target = {
         rev: committed.rev + 1,
         throughEvent: committed.throughEvent,
@@ -1298,7 +1486,7 @@
           if (!_NumIsSafeInteger(count) || count < 0) {
             fail("ui.tool", "E_INVALID_RESULT", "facts.summary count must be non-negative integer");
           }
-          const meta = committed.settersById.get(committed.pendingTool.setterKey);
+          const meta = committed.settersById.get(activeTool.setterKey);
           if (!meta || meta.valueKind !== "number") {
             fail("ui.tool", "E_TYPE_MISMATCH", "tool setter slot missing or not numeric");
           }
@@ -1321,6 +1509,7 @@
         return out;
       } catch (err) {
         draft = null;
+        rebuildRefMeta();
         throw err;
       }
     },
@@ -1345,18 +1534,23 @@
         rawTree: draft.rawTree,
       };
       draft = null;
+      rebuildRefMeta();
       return _JSONStringify({ actions: actions });
     },
 
     reject: function (rev) {
-      if (draft && draft.rev === rev) {
-        draft = null;
+      // P0-C: Missing or mismatched rev must fail with E_STALE_REV and zero side effects.
+      if (!draft || draft.rev !== rev) {
+        fail("ui.tx", "E_STALE_REV", "no matching pending transaction to reject");
       }
-      return _JSONStringify({ rev: committed.rev });
+      draft = null;
+      rebuildRefMeta();
+      return _JSONStringify({ rev: committed.rev, throughEvent: committed.throughEvent });
     },
 
     discardDraft: function () {
       draft = null;
+      rebuildRefMeta();
       return _JSONStringify({ rev: committed.rev });
     },
 

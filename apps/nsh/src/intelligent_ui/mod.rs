@@ -414,22 +414,57 @@ impl Supervisor {
                     continue;
                 }
 
-                let step_result = vm.handle_step(job.envelope.body);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+                let step_result = vm.handle_step_with_deadline(job.envelope.body, deadline);
                 let poisoned = vm.is_poisoned();
                 if poisoned {
                     drop(live_vm.take());
                 }
 
-                // Serialize first, then verify ownership under lock before publishing (P0-5).
-                let payload = match step_result {
+                // Serialize first, then verify both deadline and ownership under lock before publishing (P0-5, P0-E).
+                let mut payload = match step_result {
                     Ok(val) => Ok(ok_envelope_json(&val)),
                     Err(err) => Err(err),
                 };
-                let st = self.inner.lock().unwrap();
+                if payload.is_ok() && std::time::Instant::now() > deadline {
+                    drop(live_vm.take());
+                    payload = Err(UiFailure::new(
+                        "ui.sandbox.publish",
+                        "E_TIMEOUT",
+                        "step deadline exceeded before publish",
+                    ));
+                }
+                let terminate_session = poisoned
+                    || matches!(&payload, Err(e) if matches!(&e.code, protocol::FailureCode::Text(c) if c == "E_TIMEOUT"));
+                let mut st = self.inner.lock().unwrap();
                 let still_valid = st.active.as_ref().is_some_and(|a| {
                     a.matches(&job.owner, &job.sid, &job.epoch)
                         && !a.cancelled.load(Ordering::SeqCst)
                 });
+                if terminate_session && still_valid {
+                    // P0-E: Tear down matching active session & drain its queued jobs immediately.
+                    if let Some(tok) = st.active.take() {
+                        tok.cancelled.store(true, Ordering::SeqCst);
+                    }
+                    st.dirty_vm = true;
+                    let mut remaining = VecDeque::new();
+                    while let Some(queued) = st.queue.pop_front() {
+                        if queued.owner == job.owner
+                            && queued.sid == job.sid
+                            && queued.epoch == job.epoch
+                        {
+                            st.queue_bytes = st.queue_bytes.saturating_sub(queued.bytes);
+                            let _ = queued.reply.send(Err(UiFailure::new(
+                                "ui.sandbox",
+                                "E_SANDBOX_TERMINATED",
+                                "sandbox terminated after fatal budget or memory error",
+                            )));
+                        } else {
+                            remaining.push_back(queued);
+                        }
+                    }
+                    st.queue = remaining;
+                }
                 if still_valid {
                     let _ = job.reply.send(payload);
                 } else {

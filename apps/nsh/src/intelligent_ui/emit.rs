@@ -48,102 +48,104 @@ fn fnv_write(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
+fn fnv_tag_len_bytes(hash: &mut u64, tag: u8, bytes: &[u8]) {
+    fnv_write(hash, &[tag]);
+    fnv_write(hash, &(bytes.len() as u64).to_le_bytes());
+    fnv_write(hash, bytes);
+}
+
+fn fnv_tag_count(hash: &mut u64, tag: u8, count: usize) {
+    fnv_write(hash, &[tag]);
+    fnv_write(hash, &(count as u64).to_le_bytes());
+}
+
 fn hash_expr(expr: &Expr, hash: &mut u64, depth: usize) {
     if depth > MAX_AST_DEPTH {
-        fnv_write(hash, b"DEPTH");
+        fnv_write(hash, &[0xfe]);
         return;
     }
     match &expr.kind {
-        ExprKind::Null => fnv_write(hash, b"N;"),
-        ExprKind::Bool(b) => fnv_write(hash, if *b { b"BT;" } else { b"BF;" }),
+        ExprKind::Null => fnv_write(hash, &[0x01]),
+        ExprKind::Bool(b) => fnv_write(hash, &[if *b { 0x02 } else { 0x03 }]),
         ExprKind::Number(n) => {
-            fnv_write(hash, b"#");
-            fnv_write(hash, format_number(*n).as_bytes());
-            fnv_write(hash, b";");
+            fnv_tag_len_bytes(hash, 0x04, &n.to_bits().to_le_bytes());
         }
         ExprKind::Str(s) => {
-            fnv_write(hash, b"\"");
-            fnv_write(hash, s.as_bytes());
-            fnv_write(hash, b"\";");
+            fnv_tag_len_bytes(hash, 0x05, s.as_bytes());
         }
         ExprKind::Ident(id) => {
-            fnv_write(hash, b"I:");
-            fnv_write(hash, id.as_bytes());
-            fnv_write(hash, b";");
+            fnv_tag_len_bytes(hash, 0x06, id.as_bytes());
         }
         ExprKind::Array(items) => {
-            fnv_write(hash, b"[");
+            fnv_tag_count(hash, 0x07, items.len());
             for it in items {
                 hash_expr(it, hash, depth + 1);
             }
-            fnv_write(hash, b"]");
         }
         ExprKind::Object(entries) => {
-            fnv_write(hash, b"{");
+            fnv_tag_count(hash, 0x08, entries.len());
             for (k, v) in entries {
-                fnv_write(hash, k.as_bytes());
-                fnv_write(hash, b":");
+                fnv_tag_len_bytes(hash, 0x09, k.as_bytes());
                 hash_expr(v, hash, depth + 1);
             }
-            fnv_write(hash, b"}");
         }
         ExprKind::Member { object, field } => {
-            fnv_write(hash, b".");
+            fnv_write(hash, &[0x0a]);
             hash_expr(object, hash, depth + 1);
-            fnv_write(hash, field.as_bytes());
+            fnv_tag_len_bytes(hash, 0x0b, field.as_bytes());
         }
         ExprKind::Index { object, index } => {
-            fnv_write(hash, b"X");
+            fnv_write(hash, &[0x0c]);
             hash_expr(object, hash, depth + 1);
             hash_expr(index, hash, depth + 1);
         }
         ExprKind::Unary { op, arg } => {
-            fnv_write(hash, if matches!(op, UnOp::Not) { b"!" } else { b"-" });
+            fnv_write(hash, &[0x0d, if matches!(op, UnOp::Not) { 1 } else { 2 }]);
             hash_expr(arg, hash, depth + 1);
         }
         ExprKind::Binary { op, left, right } => {
-            let tag: &[u8] = match op {
-                BinOp::Mul => b"*",
-                BinOp::Div => b"/",
-                BinOp::Mod => b"%",
-                BinOp::Add => b"+",
-                BinOp::Sub => b"-",
-                BinOp::Lt => b"<",
-                BinOp::Le => b"<=",
-                BinOp::Gt => b">",
-                BinOp::Ge => b">=",
-                BinOp::Eq => b"===",
-                BinOp::Ne => b"!==",
-                BinOp::And => b"&&",
-                BinOp::Or => b"||",
+            let tag: u8 = match op {
+                BinOp::Mul => 1,
+                BinOp::Div => 2,
+                BinOp::Mod => 3,
+                BinOp::Add => 4,
+                BinOp::Sub => 5,
+                BinOp::Lt => 6,
+                BinOp::Le => 7,
+                BinOp::Gt => 8,
+                BinOp::Ge => 9,
+                BinOp::Eq => 10,
+                BinOp::Ne => 11,
+                BinOp::And => 12,
+                BinOp::Or => 13,
             };
-            fnv_write(hash, b"(");
-            fnv_write(hash, tag);
+            fnv_write(hash, &[0x0e, tag]);
             hash_expr(left, hash, depth + 1);
             hash_expr(right, hash, depth + 1);
-            fnv_write(hash, b")");
         }
         ExprKind::Cond {
             test,
             consequent,
             alternate,
         } => {
-            fnv_write(hash, b"?");
+            fnv_write(hash, &[0x0f]);
             hash_expr(test, hash, depth + 1);
             hash_expr(consequent, hash, depth + 1);
             hash_expr(alternate, hash, depth + 1);
         }
         ExprKind::MathCall { name, args } => {
-            fnv_write(hash, b"M:");
-            fnv_write(hash, name.as_bytes());
+            fnv_tag_len_bytes(hash, 0x10, name.as_bytes());
+            fnv_tag_count(hash, 0x11, args.len());
             for a in args {
                 hash_expr(a, hash, depth + 1);
             }
         }
         ExprKind::Jsx(n) => {
-            fnv_write(hash, b"<");
-            fnv_write(hash, n.tag.as_bytes());
-            fnv_write(hash, b">");
+            fnv_tag_len_bytes(hash, 0x12, n.tag.as_bytes());
+            fnv_tag_count(hash, 0x13, n.attrs.len());
+            for a in &n.attrs {
+                fnv_tag_len_bytes(hash, 0x14, a.name.as_bytes());
+            }
         }
     }
 }
@@ -156,11 +158,11 @@ fn canonical_memo_sig(expr: &Expr) -> String {
 
 fn canonical_effect_sig(ops: &[LocalOp], cleanup: &[RefWrite]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv_tag_count(&mut hash, 0x20, ops.len());
     for op in ops {
         match op {
             LocalOp::SetValue { setter, value, .. } => {
-                fnv_write(&mut hash, b"SV:");
-                fnv_write(&mut hash, setter.as_bytes());
+                fnv_tag_len_bytes(&mut hash, 0x21, setter.as_bytes());
                 hash_expr(value, &mut hash, 0);
             }
             LocalOp::SetUpdater {
@@ -169,21 +171,19 @@ fn canonical_effect_sig(ops: &[LocalOp], cleanup: &[RefWrite]) -> String {
                 body,
                 ..
             } => {
-                fnv_write(&mut hash, b"SU:");
-                fnv_write(&mut hash, setter.as_bytes());
-                fnv_write(&mut hash, param.as_bytes());
+                fnv_tag_len_bytes(&mut hash, 0x22, setter.as_bytes());
+                fnv_tag_len_bytes(&mut hash, 0x23, param.as_bytes());
                 hash_expr(body, &mut hash, 0);
             }
             LocalOp::RefWrite(rw) => {
-                fnv_write(&mut hash, b"RW:");
-                fnv_write(&mut hash, rw.ref_name.as_bytes());
+                fnv_tag_len_bytes(&mut hash, 0x24, rw.ref_name.as_bytes());
                 hash_expr(&rw.value, &mut hash, 0);
             }
         }
     }
-    fnv_write(&mut hash, b"CL:");
+    fnv_tag_count(&mut hash, 0x25, cleanup.len());
     for rw in cleanup {
-        fnv_write(&mut hash, rw.ref_name.as_bytes());
+        fnv_tag_len_bytes(&mut hash, 0x26, rw.ref_name.as_bytes());
         hash_expr(&rw.value, &mut hash, 0);
     }
     format!("e_{hash:016x}")
@@ -788,16 +788,18 @@ impl Emitter {
                     array,
                     param,
                     body,
+                    span,
                     site_id,
-                    ..
                 } => {
                     let prev = self.env.get(param).cloned();
                     let pv = self.alloc_var(param);
+                    let ms = self.out.len();
                     self.out.push_str("K.map(");
                     self.emit_expr(array, depth + 1);
                     self.out.push_str(&format!(",({pv})=>"));
                     self.emit_jsx(body, depth + 1);
                     self.out.push_str(&format!(",{site_id})"));
+                    self.record_span(ms, *span, *site_id);
                     if let Some(old) = prev {
                         self.env.insert(param.clone(), old);
                     } else {

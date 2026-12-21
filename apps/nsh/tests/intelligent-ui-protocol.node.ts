@@ -152,6 +152,107 @@ test("applyAndValidateFrame enforces target props, baseRev, and ancestor conflic
     ],
   };
   assert.equal(applyAndValidateFrame(applied.value, 1, conflictPatch).ok, false);
+
+  // P1-O: Non-contiguous rev jump rejected.
+  const jumpPatch: Frame = {
+    v: 1,
+    sid: "sid-trip-001",
+    epoch: "e1",
+    rev: 55,
+    baseRev: 1,
+    throughEvent: 1,
+    attempt: 0,
+    final: true,
+    kind: "patch",
+    ops: [],
+  };
+  const jumpRes = applyAndValidateFrame(applied.value, 1, jumpPatch);
+  assert.equal(jumpRes.ok, false);
+  if (!jumpRes.ok) assert.equal(jumpRes.error.code, "E_STALE_REV");
+
+  // P1-O: Reused id changing node type rejected.
+  const reusePatch: Frame = {
+    v: 1,
+    sid: "sid-trip-001",
+    epoch: "e1",
+    rev: 2,
+    baseRev: 1,
+    throughEvent: 1,
+    attempt: 0,
+    final: true,
+    kind: "patch",
+    ops: [
+      {
+        op: "children",
+        id: "n1",
+        children: [
+          {
+            id: "n2",
+            type: "Button",
+            key: "people",
+            props: { label: "篡改" },
+            events: { press: "p1" },
+            children: [],
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal(applyAndValidateFrame(applied.value, 1, reusePatch).ok, false);
+
+  // P1-O: Patch leaving only an empty container rejected.
+  const emptyPatch: Frame = {
+    v: 1,
+    sid: "sid-trip-001",
+    epoch: "e1",
+    rev: 2,
+    baseRev: 1,
+    throughEvent: 1,
+    attempt: 0,
+    final: true,
+    kind: "patch",
+    ops: [
+      {
+        op: "children",
+        id: "n1",
+        children: [
+          {
+            id: "n99",
+            type: "Column",
+            key: "c",
+            props: {},
+            events: {},
+            children: [],
+          },
+        ],
+      },
+    ],
+  };
+  const emptyRes = applyAndValidateFrame(applied.value, 1, emptyPatch);
+  assert.equal(emptyRes.ok, false);
+  if (!emptyRes.ok) assert.equal(emptyRes.error.code, "E_EMPTY_PANEL");
+});
+
+test("Round 2 P1-N: cross-language u32 bounds, whitespace, and null/unicode error codes", () => {
+  const lineOverflow = parseStrictJson(
+    '{"v":1,"sid":"s","epoch":"e","kind":"result","requestId":"r","error":{"stage":"tool","reason":"bad","code":123,"line":4294967296}}',
+  );
+  assert.equal(lineOverflow.ok, true);
+  if (lineOverflow.ok) {
+    const res = validateStep(lineOverflow.value);
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.error.code, "E_INVALID_FIELD");
+  }
+
+  const explicitNullErr = parseStrictJson(
+    '{"v":1,"sid":"s","epoch":"e","kind":"result","requestId":"r","value":{"count":2},"error":null}',
+  );
+  assert.equal(explicitNullErr.ok, true);
+  if (explicitNullErr.ok) {
+    const res = validateStep(explicitNullErr.value);
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.error.code, "E_INVALID_FIELD");
+  }
 });
 
 test("parseStrictJson classifies errors accurately and rejects lone surrogates", () => {
