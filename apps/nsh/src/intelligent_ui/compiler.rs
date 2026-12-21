@@ -36,6 +36,7 @@ pub struct DeclaredInput {
     pub site_id: u32,
     pub comp_path: Option<String>,
     pub parent_path: Option<String>,
+    pub parent_expr_sig: u64,
     pub key: Option<String>,
     pub key_expr_sig: Option<u64>,
     pub node_type: String,
@@ -87,12 +88,17 @@ struct ScanState {
     panel_tail_len: usize,
     tag_name_buf: [u8; 16],
     tag_name_len: usize,
+    in_tag_attrs: bool,
+    current_tag_name: String,
     current_tag_is_leaf: bool,
+    tag_stack: Vec<String>,
+    close_tag_buf: Vec<u8>,
     last_significant_close: bool,
     expr_brace_depth: usize,
     expr_paren_depth: usize,
     expr_bracket_depth: usize,
     open_leaf_depth: usize,
+    interp_start: Option<usize>,
 }
 
 impl ScanState {
@@ -118,10 +124,17 @@ impl ScanState {
     fn start_tag_name(&mut self, first: u8) {
         self.tag_name_buf[0] = first;
         self.tag_name_len = 1;
+        self.in_tag_attrs = false;
+        self.current_tag_name.clear();
         self.current_tag_is_leaf = false;
     }
 
     fn feed_tag_name(&mut self, b: u8) {
+        // P1-2 (Round 7): Lock tag classification at the first non-identifier byte after `<Tag`
+        // so attribute names like `key=` never clobber `current_tag_is_leaf`.
+        if self.in_tag_attrs {
+            return;
+        }
         if b.is_ascii_alphanumeric() || b == b'_' {
             if self.tag_name_len < self.tag_name_buf.len() {
                 self.tag_name_buf[self.tag_name_len] = b;
@@ -135,6 +148,8 @@ impl ScanState {
     fn finalize_tag_name(&mut self) {
         if self.tag_name_len > 0 {
             if let Ok(name) = std::str::from_utf8(&self.tag_name_buf[..self.tag_name_len]) {
+                self.current_tag_name.clear();
+                self.current_tag_name.push_str(name);
                 self.current_tag_is_leaf = matches!(
                     name,
                     "Text"
@@ -149,6 +164,7 @@ impl ScanState {
             }
             self.tag_name_len = 0;
         }
+        self.in_tag_attrs = true;
     }
 }
 
@@ -339,7 +355,16 @@ impl StreamingCompiler {
 
         // Incremental O(ΔN) scan over newly appended bytes only.
         let prev_in_string = self.scan.in_string;
-        let (saw_structural_boundary, immediate_error) = self.scan_incremental(chunk);
+        let (saw_structural_boundary, immediate_error, closed_interps) =
+            self.scan_incremental(chunk, expected);
+
+        // P1-3 (Round 7): Validate any newly closed `{...}` interpolation inside an unclosed leaf
+        // using a bounded slice parse (linear in total stream size, exact line/column diagnostics).
+        if !immediate_error && !closed_interps.is_empty() {
+            for (s, e) in closed_interps {
+                validate_interpolation_slice(&self.source, s, e, deadline, cancelled.clone())?;
+            }
+        }
 
         // P1-3 (Round 6): Definite forbidden syntax (single quote, backtick, `//`, `/*`)
         // MUST immediately invoke the parser regardless of brace/leaf nesting so diagnostics
@@ -410,9 +435,14 @@ impl StreamingCompiler {
         }
     }
 
-    fn scan_incremental(&mut self, chunk: &str) -> (bool, bool) {
+    fn scan_incremental(
+        &mut self,
+        chunk: &str,
+        base_offset: usize,
+    ) -> (bool, bool, Vec<(usize, usize)>) {
         let mut boundary = false;
         let mut immediate_error = false;
+        let mut closed_interps = Vec::new();
         let bytes = chunk.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
@@ -453,6 +483,7 @@ impl StreamingCompiler {
                 self.scan.pending_lt = false;
                 if b == b'/' {
                     self.scan.stack.push(ScanFrame::TagClose);
+                    self.scan.close_tag_buf.clear();
                     if self.has_seen_panel_open && self.scan.open_leaf_depth == 0 {
                         boundary = true;
                     }
@@ -484,6 +515,9 @@ impl StreamingCompiler {
                 ScanFrame::JsxText { .. } => match b {
                     b'<' => self.scan.pending_lt = true,
                     b'{' => {
+                        if self.scan.expr_brace_depth == 0 {
+                            self.scan.interp_start = Some(base_offset + i);
+                        }
                         self.scan.stack.push(ScanFrame::Code);
                         self.scan.expr_brace_depth += 1;
                     }
@@ -503,6 +537,9 @@ impl StreamingCompiler {
                     }
                     b'{' => {
                         self.scan.finalize_tag_name();
+                        if self.scan.expr_brace_depth == 0 {
+                            self.scan.interp_start = Some(base_offset + i);
+                        }
                         // Entering JSX attribute expression (`onPress={()=>...}`); arrow `>` stays in Code frame.
                         self.scan.stack.push(ScanFrame::Code);
                         self.scan.expr_brace_depth += 1;
@@ -511,10 +548,13 @@ impl StreamingCompiler {
                     b'>' => {
                         self.scan.finalize_tag_name();
                         let is_leaf = self.scan.current_tag_is_leaf;
+                        let tag_name = std::mem::take(&mut self.scan.current_tag_name);
                         self.scan.current_tag_is_leaf = false;
+                        self.scan.in_tag_attrs = false;
                         self.scan.stack.pop();
                         if self.scan.prev_byte != b'/' {
                             self.scan.stack.push(ScanFrame::JsxText { is_leaf });
+                            self.scan.tag_stack.push(tag_name);
                             if is_leaf {
                                 self.scan.open_leaf_depth += 1;
                             }
@@ -539,10 +579,20 @@ impl StreamingCompiler {
                         self.scan.stack.pop(); // pop TagClose
                         if let ScanFrame::JsxText { is_leaf } = self.scan.top() {
                             self.scan.stack.pop(); // pop matching JsxText
+                            let expected_tag = self.scan.tag_stack.pop();
+                            let mismatch = match expected_tag.as_deref() {
+                                Some(exp) => exp.as_bytes() != self.scan.close_tag_buf.as_slice(),
+                                None => true,
+                            };
+                            if mismatch {
+                                immediate_error = true;
+                                boundary = true;
+                            }
                             if is_leaf && self.scan.open_leaf_depth > 0 {
                                 self.scan.open_leaf_depth -= 1;
                             }
                         }
+                        self.scan.close_tag_buf.clear();
                         self.scan.last_significant_close = true;
                         if self.has_seen_panel_open
                             && self.scan.expr_brace_depth == 0
@@ -550,6 +600,8 @@ impl StreamingCompiler {
                         {
                             boundary = true;
                         }
+                    } else if b.is_ascii_alphanumeric() || b == b'_' {
+                        self.scan.close_tag_buf.push(b);
                     }
                 }
                 ScanFrame::Code => match b {
@@ -569,11 +621,17 @@ impl StreamingCompiler {
                         let _ = self.scan.stack.pop();
                         if self.scan.expr_brace_depth > 0 {
                             self.scan.expr_brace_depth -= 1;
-                            if self.has_seen_panel_open
-                                && self.scan.expr_brace_depth == 0
-                                && self.scan.open_leaf_depth == 0
-                            {
-                                boundary = true;
+                            if self.scan.expr_brace_depth == 0 {
+                                if self.scan.open_leaf_depth > 0 {
+                                    if let Some(start) = self.scan.interp_start.take() {
+                                        closed_interps.push((start, base_offset + i + 1));
+                                    }
+                                } else {
+                                    self.scan.interp_start = None;
+                                    if self.has_seen_panel_open {
+                                        boundary = true;
+                                    }
+                                }
                             }
                         } else if (self.has_seen_panel_open && self.scan.open_leaf_depth == 0)
                             || self.scan.stack.is_empty()
@@ -644,7 +702,7 @@ impl StreamingCompiler {
             i += 1;
         }
         self.scanned_bytes += chunk.len();
-        (boundary, immediate_error)
+        (boundary, immediate_error, closed_interps)
     }
 
     /// Helper used by tests to confirm lexer sees no forbidden characters.
@@ -673,6 +731,80 @@ impl StreamingCompiler {
                 }
                 LexOutcome::Error(err) => return Err(err),
             }
+        }
+    }
+}
+
+fn line_col_to_byte_offset(source: &str, target_line: u32, target_col: u32) -> usize {
+    let mut line = 1u32;
+    let mut col = 1u32;
+    for (idx, ch) in source.char_indices() {
+        if line == target_line && col == target_col {
+            return idx;
+        }
+        if ch == '\n' {
+            if line == target_line {
+                return idx;
+            }
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    source.len()
+}
+
+/// Validates a single newly closed `{...}` interpolation inside an unclosed leaf
+/// without re-parsing the entire preceding source buffer.
+fn validate_interpolation_slice(
+    full_source: &str,
+    start: usize,
+    end: usize,
+    deadline: Option<Instant>,
+    cancelled: Option<Arc<AtomicBool>>,
+) -> Result<(), UiFailure> {
+    if end < start + 2 || end > full_source.len() {
+        return Ok(());
+    }
+    let expr_slice = &full_source[start + 1..end - 1];
+    // O(1) fast path for simple unescaped double-quoted string literals (`""`, `"x"`).
+    if expr_slice.len() >= 2
+        && expr_slice.starts_with('"')
+        && expr_slice.ends_with('"')
+        && expr_slice.encode_utf16().count() <= MAX_CONST_STR_UTF16 + 2
+    {
+        let inner = &expr_slice[1..expr_slice.len() - 1];
+        if !inner.bytes().any(|b| b == b'\\' || b == b'"' || b < 0x20) {
+            return Ok(());
+        }
+    }
+    let prefix = "function App(){return <Panel title=\"P\"><Text>{";
+    let suffix = "}</Text></Panel>;}";
+    let mut wrapped = String::with_capacity(prefix.len() + expr_slice.len() + suffix.len());
+    wrapped.push_str(prefix);
+    wrapped.push_str(expr_slice);
+    wrapped.push_str(suffix);
+    match parse_program_with_budget(&wrapped, true, deadline, cancelled) {
+        Ok(_) => Ok(()),
+        Err(mut err) => {
+            if matches!(
+                &err.code,
+                super::protocol::FailureCode::Text(c)
+                    if c == "E_UNKNOWN_IDENT" || c == "E_UNKNOWN_COMPONENT"
+            ) {
+                return Ok(());
+            }
+            if let (Some(l), Some(c)) = (err.line, err.column) {
+                let wrapped_off = line_col_to_byte_offset(&wrapped, l, c);
+                let rel_off = wrapped_off
+                    .saturating_sub(prefix.len())
+                    .min(expr_slice.len());
+                let (gl, gc) = super::lexer::line_col(full_source, start + 1 + rel_off);
+                err.line = Some(gl);
+                err.column = Some(gc);
+            }
+            Err(err)
         }
     }
 }
@@ -797,9 +929,126 @@ fn expr_sig(expr: &Expr) -> u64 {
     h
 }
 
-fn collect_referenced_consts(
+enum DepEntry<'a> {
+    Const(&'a Expr),
+    Memo {
+        expr: &'a Expr,
+        deps: &'a [Expr],
+        hook_index: u32,
+    },
+    State {
+        value_kind: &'a str,
+        hook_index: u32,
+    },
+    Ref {
+        value_kind: &'a str,
+        hook_index: u32,
+    },
+}
+
+fn build_dep_map(decls: &[Decl]) -> HashMap<&str, DepEntry<'_>> {
+    let mut map = HashMap::new();
+    for d in decls {
+        match d {
+            Decl::Const { name, expr, .. } => {
+                map.insert(name.as_str(), DepEntry::Const(expr));
+            }
+            Decl::UseMemo {
+                name,
+                expr,
+                deps,
+                hook_index,
+                ..
+            } => {
+                map.insert(
+                    name.as_str(),
+                    DepEntry::Memo {
+                        expr,
+                        deps,
+                        hook_index: *hook_index,
+                    },
+                );
+            }
+            Decl::UseState {
+                state_name,
+                value_kind,
+                hook_index,
+                ..
+            } => {
+                map.insert(
+                    state_name.as_str(),
+                    DepEntry::State {
+                        value_kind: value_kind.as_str(),
+                        hook_index: *hook_index,
+                    },
+                );
+            }
+            Decl::UseRef {
+                name,
+                value_kind,
+                hook_index,
+                ..
+            } => {
+                map.insert(
+                    name.as_str(),
+                    DepEntry::Ref {
+                        value_kind: value_kind.as_str(),
+                        hook_index: *hook_index,
+                    },
+                );
+            }
+            Decl::UseEffect { .. } => {}
+        }
+    }
+    map
+}
+
+fn dep_entry_sig(entry: &DepEntry<'_>) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    match entry {
+        DepEntry::Const(rhs) => {
+            fnv_write(&mut h, &[0x51]);
+            hash_expr_canonical(rhs, &mut h, 0);
+        }
+        DepEntry::Memo {
+            expr,
+            deps,
+            hook_index,
+        } => {
+            fnv_write(&mut h, &[0x52]);
+            fnv_write(&mut h, &hook_index.to_le_bytes());
+            hash_expr_canonical(expr, &mut h, 0);
+            fnv_tag_count(&mut h, 0x53, deps.len());
+            for d in *deps {
+                hash_expr_canonical(d, &mut h, 0);
+            }
+        }
+        DepEntry::State {
+            value_kind,
+            hook_index,
+        } => {
+            fnv_write(&mut h, &[0x54]);
+            fnv_write(&mut h, &hook_index.to_le_bytes());
+            fnv_tag_len(&mut h, 0x55, value_kind.as_bytes());
+        }
+        DepEntry::Ref {
+            value_kind,
+            hook_index,
+        } => {
+            fnv_write(&mut h, &[0x56]);
+            fnv_write(&mut h, &hook_index.to_le_bytes());
+            fnv_tag_len(&mut h, 0x57, value_kind.as_bytes());
+        }
+    }
+    h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_transitive_deps(
     expr: &Expr,
-    const_decls: &HashMap<&str, &Expr>,
+    dep_map: &HashMap<&str, DepEntry<'_>>,
+    props_param: Option<&str>,
+    caller_props: &HashMap<String, (u64, u64)>,
     visited: &mut HashSet<String>,
     out: &mut Vec<(String, u64)>,
     depth: usize,
@@ -809,60 +1058,216 @@ fn collect_referenced_consts(
     }
     match &expr.kind {
         ExprKind::Ident(name) => {
-            if let Some(&rhs) = const_decls.get(name.as_str())
+            if let Some(entry) = dep_map.get(name.as_str())
                 && visited.insert(name.clone())
             {
-                out.push((name.clone(), expr_sig(rhs)));
-                collect_referenced_consts(rhs, const_decls, visited, out, depth + 1);
+                out.push((name.clone(), dep_entry_sig(entry)));
+                match entry {
+                    DepEntry::Const(rhs) => collect_transitive_deps(
+                        rhs,
+                        dep_map,
+                        props_param,
+                        caller_props,
+                        visited,
+                        out,
+                        depth + 1,
+                    ),
+                    DepEntry::Memo { expr, deps, .. } => {
+                        collect_transitive_deps(
+                            expr,
+                            dep_map,
+                            props_param,
+                            caller_props,
+                            visited,
+                            out,
+                            depth + 1,
+                        );
+                        for d in *deps {
+                            collect_transitive_deps(
+                                d,
+                                dep_map,
+                                props_param,
+                                caller_props,
+                                visited,
+                                out,
+                                depth + 1,
+                            );
+                        }
+                    }
+                    DepEntry::State { .. } | DepEntry::Ref { .. } => {}
+                }
             }
         }
         ExprKind::Array(items) => {
             for it in items {
-                collect_referenced_consts(it, const_decls, visited, out, depth + 1);
+                collect_transitive_deps(
+                    it,
+                    dep_map,
+                    props_param,
+                    caller_props,
+                    visited,
+                    out,
+                    depth + 1,
+                );
             }
         }
         ExprKind::Object(entries) => {
             for (_, v) in entries {
-                collect_referenced_consts(v, const_decls, visited, out, depth + 1);
+                collect_transitive_deps(
+                    v,
+                    dep_map,
+                    props_param,
+                    caller_props,
+                    visited,
+                    out,
+                    depth + 1,
+                );
             }
         }
-        ExprKind::Member { object, .. } => {
-            collect_referenced_consts(object, const_decls, visited, out, depth + 1);
+        ExprKind::Member { object, field } => {
+            if let Some(pp) = props_param
+                && let ExprKind::Ident(id) = &object.kind
+                && id == pp
+            {
+                let key = format!("props.{field}");
+                if visited.insert(key.clone()) {
+                    let sig = caller_props.get(field).copied().unwrap_or((0, 0));
+                    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                    fnv_write(&mut h, &sig.0.to_le_bytes());
+                    fnv_write(&mut h, &sig.1.to_le_bytes());
+                    out.push((key, h));
+                }
+                return;
+            }
+            collect_transitive_deps(
+                object,
+                dep_map,
+                props_param,
+                caller_props,
+                visited,
+                out,
+                depth + 1,
+            );
         }
         ExprKind::Index { object, index } => {
-            collect_referenced_consts(object, const_decls, visited, out, depth + 1);
-            collect_referenced_consts(index, const_decls, visited, out, depth + 1);
+            collect_transitive_deps(
+                object,
+                dep_map,
+                props_param,
+                caller_props,
+                visited,
+                out,
+                depth + 1,
+            );
+            collect_transitive_deps(
+                index,
+                dep_map,
+                props_param,
+                caller_props,
+                visited,
+                out,
+                depth + 1,
+            );
         }
         ExprKind::Unary { arg, .. } => {
-            collect_referenced_consts(arg, const_decls, visited, out, depth + 1);
+            collect_transitive_deps(
+                arg,
+                dep_map,
+                props_param,
+                caller_props,
+                visited,
+                out,
+                depth + 1,
+            );
         }
         ExprKind::Binary { left, right, .. } => {
-            collect_referenced_consts(left, const_decls, visited, out, depth + 1);
-            collect_referenced_consts(right, const_decls, visited, out, depth + 1);
+            collect_transitive_deps(
+                left,
+                dep_map,
+                props_param,
+                caller_props,
+                visited,
+                out,
+                depth + 1,
+            );
+            collect_transitive_deps(
+                right,
+                dep_map,
+                props_param,
+                caller_props,
+                visited,
+                out,
+                depth + 1,
+            );
         }
         ExprKind::Cond {
             test,
             consequent,
             alternate,
         } => {
-            collect_referenced_consts(test, const_decls, visited, out, depth + 1);
-            collect_referenced_consts(consequent, const_decls, visited, out, depth + 1);
-            collect_referenced_consts(alternate, const_decls, visited, out, depth + 1);
+            collect_transitive_deps(
+                test,
+                dep_map,
+                props_param,
+                caller_props,
+                visited,
+                out,
+                depth + 1,
+            );
+            collect_transitive_deps(
+                consequent,
+                dep_map,
+                props_param,
+                caller_props,
+                visited,
+                out,
+                depth + 1,
+            );
+            collect_transitive_deps(
+                alternate,
+                dep_map,
+                props_param,
+                caller_props,
+                visited,
+                out,
+                depth + 1,
+            );
         }
         ExprKind::MathCall { args, .. } => {
             for a in args {
-                collect_referenced_consts(a, const_decls, visited, out, depth + 1);
+                collect_transitive_deps(
+                    a,
+                    dep_map,
+                    props_param,
+                    caller_props,
+                    visited,
+                    out,
+                    depth + 1,
+                );
             }
         }
         _ => {}
     }
 }
 
-fn hash_const_deps(exprs: &[&Expr], const_decls: &HashMap<&str, &Expr>) -> u64 {
+fn hash_transitive_deps(
+    exprs: &[&Expr],
+    dep_map: &HashMap<&str, DepEntry<'_>>,
+    props_param: Option<&str>,
+    caller_props: &HashMap<String, (u64, u64)>,
+) -> u64 {
     let mut visited = HashSet::new();
     let mut deps = Vec::new();
     for e in exprs {
-        collect_referenced_consts(e, const_decls, &mut visited, &mut deps, 0);
+        collect_transitive_deps(
+            e,
+            dep_map,
+            props_param,
+            caller_props,
+            &mut visited,
+            &mut deps,
+            0,
+        );
     }
     deps.sort_by(|a, b| a.0.cmp(&b.0));
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1208,6 +1613,19 @@ impl<'a> ConstEval<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct GuardEntry {
+    polarity: bool,
+    test_sig: u64,
+    test_deps_sig: u64,
+}
+
+struct ScopeCtx<'a> {
+    dep_map: HashMap<&'a str, DepEntry<'a>>,
+    props_param: Option<&'a str>,
+    caller_props: HashMap<String, (u64, u64)>,
+}
+
 struct DeclCollector<'a> {
     comp_map: HashMap<&'a str, &'a ComponentDef>,
     out: Vec<DeclaredInput>,
@@ -1223,10 +1641,13 @@ impl<'a> DeclCollector<'a> {
         expr: &'a Expr,
         comp_path: Option<&str>,
         parent_path: Option<&str>,
+        parent_expr_sig: u64,
+        ancestor_deps_sig: u64,
         depth: usize,
         call_depth: usize,
         eval: &mut ConstEval<'a>,
-        guards: &mut Vec<(bool, &'a Expr)>,
+        scope: &ScopeCtx<'a>,
+        guards: &mut Vec<GuardEntry>,
     ) {
         if depth > super::protocol::MAX_AST_DEPTH {
             return;
@@ -1236,9 +1657,12 @@ impl<'a> DeclCollector<'a> {
                 node,
                 comp_path,
                 parent_path,
+                parent_expr_sig,
+                ancestor_deps_sig,
                 depth,
                 call_depth,
                 eval,
+                scope,
                 guards,
             ),
             ExprKind::Cond {
@@ -1250,40 +1674,67 @@ impl<'a> DeclCollector<'a> {
                     consequent,
                     comp_path,
                     parent_path,
+                    parent_expr_sig,
+                    ancestor_deps_sig,
                     depth + 1,
                     call_depth,
                     eval,
+                    scope,
                     guards,
                 ),
                 Some(false) => self.collect_expr(
                     alternate,
                     comp_path,
                     parent_path,
+                    parent_expr_sig,
+                    ancestor_deps_sig,
                     depth + 1,
                     call_depth,
                     eval,
+                    scope,
                     guards,
                 ),
                 None => {
-                    guards.push((true, test));
+                    let test_sig = expr_sig(test);
+                    let test_deps_sig = hash_transitive_deps(
+                        &[test],
+                        &scope.dep_map,
+                        scope.props_param,
+                        &scope.caller_props,
+                    );
+                    guards.push(GuardEntry {
+                        polarity: true,
+                        test_sig,
+                        test_deps_sig,
+                    });
                     self.collect_expr(
                         consequent,
                         comp_path,
                         parent_path,
+                        parent_expr_sig,
+                        ancestor_deps_sig,
                         depth + 1,
                         call_depth,
                         eval,
+                        scope,
                         guards,
                     );
                     guards.pop();
-                    guards.push((false, test));
+                    guards.push(GuardEntry {
+                        polarity: false,
+                        test_sig,
+                        test_deps_sig,
+                    });
                     self.collect_expr(
                         alternate,
                         comp_path,
                         parent_path,
+                        parent_expr_sig,
+                        ancestor_deps_sig,
                         depth + 1,
                         call_depth,
                         eval,
+                        scope,
                         guards,
                     );
                     guards.pop();
@@ -1295,9 +1746,12 @@ impl<'a> DeclCollector<'a> {
                         it,
                         comp_path,
                         parent_path,
+                        parent_expr_sig,
+                        ancestor_deps_sig,
                         depth + 1,
                         call_depth,
                         eval,
+                        scope,
                         guards,
                     );
                 }
@@ -1308,9 +1762,12 @@ impl<'a> DeclCollector<'a> {
                     left,
                     comp_path,
                     parent_path,
+                    parent_expr_sig,
+                    ancestor_deps_sig,
                     depth + 1,
                     call_depth,
                     eval,
+                    scope,
                     guards,
                 );
                 let skip_right = matches!(op, BinOp::And) && left_bool == Some(false)
@@ -1320,9 +1777,12 @@ impl<'a> DeclCollector<'a> {
                         right,
                         comp_path,
                         parent_path,
+                        parent_expr_sig,
+                        ancestor_deps_sig,
                         depth + 1,
                         call_depth,
                         eval,
+                        scope,
                         guards,
                     );
                 }
@@ -1331,9 +1791,12 @@ impl<'a> DeclCollector<'a> {
                 arg,
                 comp_path,
                 parent_path,
+                parent_expr_sig,
+                ancestor_deps_sig,
                 depth + 1,
                 call_depth,
                 eval,
+                scope,
                 guards,
             ),
             _ => {}
@@ -1346,10 +1809,13 @@ impl<'a> DeclCollector<'a> {
         node: &'a JsxNode,
         comp_path: Option<&str>,
         parent_path: Option<&str>,
+        parent_expr_sig: u64,
+        ancestor_deps_sig: u64,
         depth: usize,
         call_depth: usize,
         eval: &mut ConstEval<'a>,
-        guards: &mut Vec<(bool, &'a Expr)>,
+        scope: &ScopeCtx<'a>,
+        guards: &mut Vec<GuardEntry>,
     ) {
         if depth > super::protocol::MAX_AST_DEPTH {
             return;
@@ -1369,6 +1835,12 @@ impl<'a> DeclCollector<'a> {
             AttrValue::Expr(e) => expr_sig(e),
             AttrValue::Handler(_) => 0,
         });
+        let key_deps_sig = match key_attr.map(|a| &a.value) {
+            Some(AttrValue::Expr(e)) => {
+                hash_transitive_deps(&[e], &scope.dep_map, scope.props_param, &scope.caller_props)
+            }
+            _ => 0,
+        };
 
         // Follow reachable custom component call graph from `App`; never scan unused components.
         if !node.is_primitive {
@@ -1382,7 +1854,16 @@ impl<'a> DeclCollector<'a> {
                 (Some(pp), Some(k)) => Some(format!("{pp}\0{}\0{k}", target_comp.name)),
                 _ => None,
             };
+            let mut next_parent_expr_sig = parent_expr_sig;
+            fnv_tag_len(&mut next_parent_expr_sig, 0x60, target_comp.name.as_bytes());
+            fnv_write(
+                &mut next_parent_expr_sig,
+                &key_expr_sig.unwrap_or(0).to_le_bytes(),
+            );
+            let mut next_ancestor_deps_sig = ancestor_deps_sig;
+            fnv_write(&mut next_ancestor_deps_sig, &key_deps_sig.to_le_bytes());
             let mut next_prop_env = HashMap::new();
+            let mut next_caller_props = HashMap::new();
             for attr in &node.attrs {
                 if attr.name == "key" {
                     continue;
@@ -1390,6 +1871,24 @@ impl<'a> DeclCollector<'a> {
                 if let Some(s) = eval.resolve_attr_str(&attr.value) {
                     next_prop_env.insert(attr.name.clone(), s);
                 }
+                let p_sig = match &attr.value {
+                    AttrValue::Str(s) => {
+                        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                        fnv_tag_len(&mut h, 0x05, s.as_bytes());
+                        (h, 0)
+                    }
+                    AttrValue::Expr(e) => (
+                        expr_sig(e),
+                        hash_transitive_deps(
+                            &[e],
+                            &scope.dep_map,
+                            scope.props_param,
+                            &scope.caller_props,
+                        ),
+                    ),
+                    AttrValue::Handler(_) => (0, 0),
+                };
+                next_caller_props.insert(attr.name.clone(), p_sig);
             }
             let mut child_eval = ConstEval::new(
                 &target_comp.decls,
@@ -1398,14 +1897,22 @@ impl<'a> DeclCollector<'a> {
                 self.deadline,
                 self.cancelled,
             );
+            let child_scope = ScopeCtx {
+                dep_map: build_dep_map(&target_comp.decls),
+                props_param: target_comp.props_param.as_deref(),
+                caller_props: next_caller_props,
+            };
             self.call_stack.insert(target_comp.name.clone());
             self.collect_jsx(
                 &target_comp.body,
                 next_comp_path.as_deref(),
                 next_comp_path.as_deref(),
+                next_parent_expr_sig,
+                next_ancestor_deps_sig,
                 depth,
                 call_depth + 1,
                 &mut child_eval,
+                &child_scope,
                 guards,
             );
             self.call_stack.remove(&target_comp.name);
@@ -1413,7 +1920,7 @@ impl<'a> DeclCollector<'a> {
         }
 
         if is_input_primitive(&node.tag) {
-            let mut dep_exprs: Vec<&Expr> = guards.iter().map(|(_, e)| *e).collect();
+            let mut dep_exprs: Vec<&Expr> = Vec::new();
             if let Some(ka) = key_attr
                 && let AttrValue::Expr(e) = &ka.value
             {
@@ -1487,15 +1994,24 @@ impl<'a> DeclCollector<'a> {
             };
             let mut guard_sig: u64 = 0xcbf2_9ce4_8422_2325;
             fnv_tag_count(&mut guard_sig, 0x40, guards.len());
-            for &(polarity, ge) in guards.iter() {
-                fnv_write(&mut guard_sig, &[u8::from(polarity)]);
-                hash_expr_canonical(ge, &mut guard_sig, 0);
+            for g in guards.iter() {
+                fnv_write(&mut guard_sig, &[u8::from(g.polarity)]);
+                fnv_write(&mut guard_sig, &g.test_sig.to_le_bytes());
+                fnv_write(&mut guard_sig, &g.test_deps_sig.to_le_bytes());
             }
-            let deps_sig = hash_const_deps(&dep_exprs, &eval.decls);
+            let local_deps_sig = hash_transitive_deps(
+                &dep_exprs,
+                &scope.dep_map,
+                scope.props_param,
+                &scope.caller_props,
+            );
+            let mut deps_sig = local_deps_sig;
+            fnv_write(&mut deps_sig, &ancestor_deps_sig.to_le_bytes());
             self.out.push(DeclaredInput {
                 site_id: node.site_id,
                 comp_path: comp_path.map(str::to_owned),
                 parent_path: parent_path.map(str::to_owned),
+                parent_expr_sig,
                 key: resolved_key.clone(),
                 key_expr_sig,
                 node_type: node.tag.clone(),
@@ -1514,33 +2030,50 @@ impl<'a> DeclCollector<'a> {
             (Some(pp), Some(k)) => Some(format!("{pp}\0{}\0{k}", node.tag)),
             _ => None,
         };
+        let mut next_parent_expr_sig = parent_expr_sig;
+        fnv_tag_len(&mut next_parent_expr_sig, 0x61, node.tag.as_bytes());
+        fnv_write(
+            &mut next_parent_expr_sig,
+            &key_expr_sig.unwrap_or(0).to_le_bytes(),
+        );
+        let mut next_ancestor_deps_sig = ancestor_deps_sig;
+        fnv_write(&mut next_ancestor_deps_sig, &key_deps_sig.to_le_bytes());
         for ch in &node.children {
             match ch {
                 JsxChild::Jsx(c) => self.collect_jsx(
                     c,
                     comp_path,
                     next_parent_path.as_deref(),
+                    next_parent_expr_sig,
+                    next_ancestor_deps_sig,
                     depth + 1,
                     call_depth,
                     eval,
+                    scope,
                     guards,
                 ),
                 JsxChild::Expr(e) => self.collect_expr(
                     e,
                     comp_path,
                     next_parent_path.as_deref(),
+                    next_parent_expr_sig,
+                    next_ancestor_deps_sig,
                     depth + 1,
                     call_depth,
                     eval,
+                    scope,
                     guards,
                 ),
                 JsxChild::KeyedMap { body, .. } => self.collect_jsx(
                     body,
                     comp_path,
                     next_parent_path.as_deref(),
+                    next_parent_expr_sig,
+                    next_ancestor_deps_sig,
                     depth + 1,
                     call_depth,
                     eval,
+                    scope,
                     guards,
                 ),
                 JsxChild::Text(..) => {}
@@ -1565,6 +2098,11 @@ fn collect_declared_inputs_from_program(
         deadline,
         cancelled,
     );
+    let root_scope = ScopeCtx {
+        dep_map: build_dep_map(&program.app.decls),
+        props_param: None,
+        caller_props: HashMap::new(),
+    };
     let mut collector = DeclCollector {
         comp_map,
         out: Vec::new(),
@@ -1578,12 +2116,47 @@ fn collect_declared_inputs_from_program(
         &program.app.body,
         Some("App\0root"),
         Some(""),
+        0xcbf2_9ce4_8422_2325,
+        0xcbf2_9ce4_8422_2325,
         1,
         1,
         &mut eval,
+        &root_scope,
         &mut guards,
     );
     collector.out
+}
+
+#[cfg(test)]
+pub fn const_eval_cache_stats_for_test(
+    source: &str,
+    root_name: &str,
+) -> Option<(usize, usize, usize, bool)> {
+    let ParseOutcome::Complete(program) =
+        parse_program_with_budget(source, false, None, None).ok()?
+    else {
+        return None;
+    };
+    let mut eval = ConstEval::new(&program.app.decls, None, HashMap::new(), None, None);
+    let resolved = eval.resolve_ident(root_name).is_some();
+    let max_utf16 = eval
+        .cache
+        .values()
+        .filter_map(|v| match v {
+            Some(ConstVal::Str(s)) => Some(s.encode_utf16().count()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let total_bytes: usize = eval
+        .cache
+        .values()
+        .filter_map(|v| match v {
+            Some(ConstVal::Str(s)) => Some(s.len()),
+            _ => None,
+        })
+        .sum();
+    Some((eval.cache.len(), max_utf16, total_bytes, resolved))
 }
 
 fn has_visible_jsx(node: &JsxNode) -> bool {

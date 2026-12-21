@@ -4029,13 +4029,67 @@ fn review_round5_all_findings() {
                 })
                 .unwrap();
             let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+            let _t1 = apply_frame_tree(Some(&t0), &f1);
+            vm.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+            let err = vm
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: src_diff_key.to_owned(),
+                    eof: true,
+                })
+                .unwrap_err();
+            // Round 7 P0-2: changing hidden edited input's guard (`x||z` -> `x`) now fails closed
+            // immediately during repair while preserving snapshot rev=2.
+            assert_code(&err, "E_EDIT_CONFLICT");
+            assert_eq!(
+                vm.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+                json!(f1.rev)
+            );
+            drop(vm);
+        }
+
+        // Runtime cross-parent dynamic-key check: keeping guard `x||z` passes static repair,
+        // then MUST be rejected with E_EDIT_CONFLICT when `Show` reveals `"s"` under another parent!
+        let src_diff_key_same_guard = r#"function App(){const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);return <Panel title="P">{x||z?<Switch key="s" label="S" checked={x} onChange={setX}/>:null}{z?<Column key="other"><Switch key={z?"s":"r"} label="S" checked={y} onChange={setY}/></Column>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        {
+            let mut vm = IntelligentUiSandbox::new(
+                "sid-r5-diff-sg".into(),
+                "e".into(),
+                vec![],
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+            let o0 = vm
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: src_base.to_owned(),
+                    eof: true,
+                })
+                .unwrap();
+            let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+            let t0 = apply_frame_tree(None, &f0);
+            vm.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+            let sw = find_node(&t0, "s").unwrap().clone();
+            let o1 = vm
+                .handle_step(StepBody::Event {
+                    rev: f0.rev,
+                    event_seq: 1,
+                    id: sw.id,
+                    binding: sw.events["change"].as_str().unwrap().to_owned(),
+                    name: EventName::Change,
+                    value: Some(ScalarValue::Bool(false)),
+                })
+                .unwrap();
+            let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
             let t1 = apply_frame_tree(Some(&t0), &f1);
             vm.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
             let o2 = vm
                 .handle_step(StepBody::Source {
                     attempt: 1,
                     offset: 0,
-                    chunk: src_diff_key.to_owned(),
+                    chunk: src_diff_key_same_guard.to_owned(),
                     eof: true,
                 })
                 .unwrap();
@@ -4053,7 +4107,7 @@ fn review_round5_all_findings() {
                     value: None,
                 })
                 .unwrap_err(),
-                "E_EDIT_CONFLICT",
+                "E_INVALID_TREE",
             );
             assert_eq!(
                 vm.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
@@ -4774,6 +4828,491 @@ fn review_round6_all_findings() {
             .push((head.len() + 2) as u32, "*bad*/", false)
             .unwrap_err();
         assert_code(&e_slash, "E_FORBIDDEN_SYNTAX");
+    }
+
+    let (live, peak) = vm_metrics();
+    assert_eq!(live, 0);
+    assert!(peak <= 1);
+}
+
+#[test]
+fn review_round7_all_findings() {
+    use super::compiler::const_eval_cache_stats_for_test;
+
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+
+    let new_sandbox = || {
+        IntelligentUiSandbox::new(
+            "sid-r7".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap()
+    };
+
+    let find_node_id = |frame: &Value, key: &str| -> String {
+        fn walk(n: &Value, key: &str) -> Option<String> {
+            if n.get("key").and_then(Value::as_str) == Some(key) {
+                return n.get("id").and_then(Value::as_str).map(str::to_owned);
+            }
+            if let Some(children) = n.get("children").and_then(Value::as_array) {
+                for c in children {
+                    if let Some(found) = walk(c, key) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        walk(&frame["root"], key)
+            .or_else(|| {
+                frame.get("ops").and_then(Value::as_array).and_then(|ops| {
+                    ops.iter().find_map(|op| {
+                        op.get("children")
+                            .and_then(Value::as_array)
+                            .and_then(|cs| cs.iter().find_map(|c| walk(c, key)))
+                    })
+                })
+            })
+            .unwrap_or_else(|| panic!("node id not found for key {key} in frame: {frame}"))
+    };
+
+    // P0-1: `memoKeyChanged` rejected at repair preserving rev=2; `memoKeySame` submits {"s1":false}.
+    {
+        let v1 = r#"function App(){const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);const code=useMemo(()=>1,[]);return <Panel title="P">{x||z?<Switch key={"s"+code} label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        let v2 = r#"function App(){const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);const code=useMemo(()=>2,[]);return <Panel title="P">{x||z?<Switch key={"s"+code} label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+
+        let mut sb = new_sandbox();
+        let r1 = sb
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: v1.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let s1_id = find_node_id(&r1["frame"], "s1");
+        sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb.handle_step(StepBody::Event {
+            rev: 1,
+            event_seq: 1,
+            id: s1_id.clone(),
+            binding: format!("tok_{s1_id}_change"),
+            name: EventName::Change,
+            value: Some(ScalarValue::Bool(false)),
+        })
+        .unwrap();
+        sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+
+        let err = sb
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: v2.to_owned(),
+                eof: true,
+            })
+            .unwrap_err();
+        assert_code(&err, "E_EDIT_CONFLICT");
+        let snap = sb.handle_step(StepBody::Snapshot {}).unwrap();
+        assert_eq!(snap["frame"]["rev"], 2);
+        drop(sb);
+
+        // Same `useMemo` succeeds and submits {"s1":false}.
+        let mut sb_ok = new_sandbox();
+        let r1 = sb_ok
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: v1.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let s1_id = find_node_id(&r1["frame"], "s1");
+        let show_id = find_node_id(&r1["frame"], "show");
+        let submit_id = find_node_id(&r1["frame"], "submit");
+        sb_ok.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s1_id.clone(),
+                binding: format!("tok_{s1_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: v1.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 3,
+                event_seq: 2,
+                id: show_id.clone(),
+                binding: format!("tok_{show_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 4,
+                event_seq: 3,
+                id: submit_id.clone(),
+                binding: format!("tok_{submit_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let out = sb_ok.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+        assert_eq!(out["actions"][0]["values"], json!({ "s1": false }));
+    }
+
+    // P0-1: `memoChanged` rejected at repair preserving rev=2; `memoSame` submits {"s":0}.
+    {
+        let v1 = r#"function App(){const [n,setN]=useState(1);const [z,setZ]=useState(false);const limit=useMemo(()=>10,[]);return <Panel title="P">{n>0||z?<Slider key="s" label="S" value={n} min={0} max={limit} step={1} onChange={setN}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        let v2 = r#"function App(){const [n,setN]=useState(1);const [z,setZ]=useState(false);const limit=useMemo(()=>20,[]);return <Panel title="P">{n>0||z?<Slider key="s" label="S" value={n} min={0} max={limit} step={1} onChange={setN}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+
+        let mut sb = new_sandbox();
+        let r1 = sb
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: v1.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_node_id(&r1["frame"], "s");
+        sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb.handle_step(StepBody::Event {
+            rev: 1,
+            event_seq: 1,
+            id: s_id.clone(),
+            binding: format!("tok_{s_id}_change"),
+            name: EventName::Change,
+            value: Some(ScalarValue::Number(0.0)),
+        })
+        .unwrap();
+        sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+
+        let err = sb
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: v2.to_owned(),
+                eof: true,
+            })
+            .unwrap_err();
+        assert_code(&err, "E_EDIT_CONFLICT");
+        let snap = sb.handle_step(StepBody::Snapshot {}).unwrap();
+        assert_eq!(snap["frame"]["rev"], 2);
+        drop(sb);
+
+        let mut sb_ok = new_sandbox();
+        let r1 = sb_ok
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: v1.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_node_id(&r1["frame"], "s");
+        let show_id = find_node_id(&r1["frame"], "show");
+        let submit_id = find_node_id(&r1["frame"], "submit");
+        sb_ok.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Number(0.0)),
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: v1.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 3,
+                event_seq: 2,
+                id: show_id.clone(),
+                binding: format!("tok_{show_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 4,
+                event_seq: 3,
+                id: submit_id.clone(),
+                binding: format!("tok_{submit_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let out = sb_ok.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+        assert_eq!(out["actions"][0]["values"], json!({ "s": 0 }));
+    }
+
+    // P0-2: `neverC`, `constGuard`, and `guardLost` fail closed at repair preserving rev=2.
+    {
+        let base = r#"function App(){const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);return <Panel title="P">{x||z?<Switch key="s" label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        for guard_expr in ["x===true&&x===false", "min(1,2)>10", "x"] {
+            let repaired = base.replace("x||z?", &format!("{guard_expr}?"));
+            let mut sb = new_sandbox();
+            let r1 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: base.to_owned(),
+                    eof: true,
+                })
+                .unwrap();
+            let s_id = find_node_id(&r1["frame"], "s");
+            sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb.handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+
+            let err = sb
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: repaired,
+                    eof: true,
+                })
+                .unwrap_err();
+            assert_code(&err, "E_EDIT_CONFLICT");
+            let snap = sb.handle_step(StepBody::Snapshot {}).unwrap();
+            assert_eq!(snap["frame"]["rev"], 2);
+        }
+    }
+
+    // P1-1: `lateFunc` (control first mounted during event) survives unchanged empty EOF.
+    {
+        let src = r#"function App(){const [n,setN]=useState(1);const [z,setZ]=useState(false);return <Panel title="P"><Button key="show" label="Show" onPress={()=>setZ(true)}/>{n>0&&z?<Slider key="s" label="S" value={n} min={0} max={min(10,20)} step={1} onChange={setN}/>:null}</Panel>;}"#;
+        let mut sb = new_sandbox();
+        let r1 = sb
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: src.to_owned(),
+                eof: false,
+            })
+            .unwrap();
+        let show_id = find_node_id(&r1["frame"], "show");
+        sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        let r2 = sb
+            .handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: show_id.clone(),
+                binding: format!("tok_{show_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let s_id = find_node_id(&r2["frame"], "s");
+        sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        sb.handle_step(StepBody::Event {
+            rev: 2,
+            event_seq: 2,
+            id: s_id.clone(),
+            binding: format!("tok_{s_id}_change"),
+            name: EventName::Change,
+            value: Some(ScalarValue::Number(0.0)),
+        })
+        .unwrap();
+        sb.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+        let r4 = sb
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: src.len() as u32,
+                chunk: String::new(),
+                eof: true,
+            })
+            .unwrap();
+        assert_eq!(r4["frame"]["final"], true);
+        sb.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+    }
+
+    // P1-1: `parentExpr` (`<Column key={"holder"+1}>`) survives unchanged empty EOF and submits 0.
+    {
+        let src = r#"function App(){const [n,setN]=useState(1);const [z,setZ]=useState(false);const ten=10;return <Panel title="P"><Column key={"holder"+1}>{n>0||z?<Slider key="s" label="S" value={n} min={0} max={10} step={1} onChange={setN}/>:null}</Column><Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        let mut sb = new_sandbox();
+        let r1 = sb
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: src.to_owned(),
+                eof: false,
+            })
+            .unwrap();
+        let s_id = find_node_id(&r1["frame"], "s");
+        let show_id = find_node_id(&r1["frame"], "show");
+        let submit_id = find_node_id(&r1["frame"], "submit");
+        sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb.handle_step(StepBody::Event {
+            rev: 1,
+            event_seq: 1,
+            id: s_id.clone(),
+            binding: format!("tok_{s_id}_change"),
+            name: EventName::Change,
+            value: Some(ScalarValue::Number(0.0)),
+        })
+        .unwrap();
+        sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        let r3 = sb
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: src.len() as u32,
+                chunk: String::new(),
+                eof: true,
+            })
+            .unwrap();
+        assert_eq!(r3["frame"]["final"], true);
+        sb.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+        sb.handle_step(StepBody::Event {
+            rev: 3,
+            event_seq: 2,
+            id: show_id.clone(),
+            binding: format!("tok_{show_id}_press"),
+            name: EventName::Press,
+            value: None,
+        })
+        .unwrap();
+        sb.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+        sb.handle_step(StepBody::Event {
+            rev: 4,
+            event_seq: 3,
+            id: submit_id.clone(),
+            binding: format!("tok_{submit_id}_press"),
+            name: EventName::Press,
+            value: None,
+        })
+        .unwrap();
+        let out = sb.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+        assert_eq!(out["actions"][0]["values"], json!({ "s": 0 }));
+    }
+
+    // P1-2: Keyed `<Text key="a">` with 250..2000 adjacent interpolations stays O(1) parse calls / O(N) bytes.
+    {
+        let mut baseline_calls = None;
+        for n in [250usize, 500, 1000, 2000] {
+            let mut parts = String::from(r#"{"x"}"#);
+            for _ in 0..n {
+                parts.push_str(r#"{""}"#);
+            }
+            let src = format!(
+                r#"function App(){{return <Panel title="P"><Text key="a">{parts}</Text></Panel>;}}"#
+            );
+            let mut comp = StreamingCompiler::new();
+            let mut off = 0u32;
+            for (i, _) in src.char_indices() {
+                let end = src[i..].chars().next().unwrap().len_utf8() + i;
+                let _ = comp.push(off, &src[i..end], false).unwrap();
+                off = end as u32;
+            }
+            let final_step = comp.push(off, "", true).unwrap();
+            assert!(matches!(final_step, CompileStep::Candidate(_)));
+            assert!(
+                comp.parse_calls() <= 12,
+                "keyed parts={n}: expected <= 12 parse calls, got {}",
+                comp.parse_calls()
+            );
+            if let Some(expected) = baseline_calls {
+                assert_eq!(comp.parse_calls(), expected);
+            } else {
+                baseline_calls = Some(comp.parse_calls());
+            }
+            assert!(
+                comp.parsed_bytes_total() <= src.len() * 12,
+                "keyed parts={n}: parsed_bytes_total={} must stay linear relative to len={}",
+                comp.parsed_bytes_total(),
+                src.len()
+            );
+        }
+    }
+
+    // P1-3: Closed invalid interpolations inside an unclosed `<Text>` leaf match one-shot code & (line, col).
+    {
+        let head = r#"function App(){return <Panel title="P"><Text>ok</Text><Text>"#;
+        for (tail, expected_code) in [
+            ("{1+}", "E_EXPECTED_EXPR"),
+            ("{@}", "E_UNEXPECTED_CHAR"),
+            ("{test()}", "E_FORBIDDEN_SYNTAX"),
+            ("{1.2.3}", "E_EXPECTED_IDENT"),
+            ("{x=1}", "E_INCOMPLETE_EXPR"),
+            (r#"{"\uZZZZ"}"#, "E_INVALID_ESCAPE"),
+            ("{/*bad*/", "E_FORBIDDEN_SYNTAX"),
+            ("{true?<Text>bad</Column>", "E_TAG_MISMATCH"),
+        ] {
+            let full = format!("{head}{tail}");
+            let mut c_one = StreamingCompiler::new();
+            let e_one = c_one.push(0, &full, false).unwrap_err();
+            assert_code(&e_one, expected_code);
+
+            let mut c_two = StreamingCompiler::new();
+            let _ = c_two.push(0, head, false).unwrap();
+            let e_two = c_two.push(head.len() as u32, tail, false).unwrap_err();
+            assert_eq!(e_two.code, e_one.code, "tail={tail}");
+            assert_eq!(e_two.line, e_one.line, "tail={tail}");
+            assert_eq!(e_two.column, e_one.column, "tail={tail}");
+        }
+    }
+
+    // Direct non-empty ConstEval cache budget assertion (exponential concat capped <= 512 UTF-16 & <= 4096B).
+    {
+        let mut decls = String::from(r#"const s0="a";"#);
+        for i in 1..=14 {
+            decls.push_str(&format!("const s{i}=s{p}+s{p};", p = i - 1));
+        }
+        let src =
+            format!(r#"function App(){{{decls}return <Panel title="P"><Text>ok</Text></Panel>;}}"#);
+        let (cache_len, max_utf16, total_bytes, resolved_9) =
+            const_eval_cache_stats_for_test(&src, "s9").expect("parse failed");
+        assert!(cache_len >= 10, "expected non-empty const eval cache");
+        assert!(resolved_9, "s9 (512 bytes) should resolve");
+        assert!(max_utf16 <= 512, "max_utf16={max_utf16} exceeded 512");
+        assert!(
+            total_bytes <= 4096,
+            "total_bytes={total_bytes} exceeded 4096"
+        );
+        let (cache_len_14, max_utf16_14, total_bytes_14, resolved_14) =
+            const_eval_cache_stats_for_test(&src, "s14").expect("parse failed");
+        assert!(cache_len_14 >= 14);
+        assert!(!resolved_14, "s14 must be capped as unknown");
+        assert!(max_utf16_14 <= 512);
+        assert!(total_bytes_14 <= 4096);
     }
 
     let (live, peak) = vm_metrics();

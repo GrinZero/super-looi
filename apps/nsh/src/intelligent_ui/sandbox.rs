@@ -208,6 +208,7 @@ fn build_tmp_ui_node(raw: &Value, next: &mut u64) -> Result<UiNode, UiFailure> {
 
 #[derive(Debug, Clone, PartialEq)]
 struct DeclFingerprint {
+    parent_expr_sig: u64,
     key_expr_sig: Option<u64>,
     min_decl: DeclaredBound,
     max_decl: DeclaredBound,
@@ -220,6 +221,7 @@ struct DeclFingerprint {
 impl DeclFingerprint {
     fn from_decl(d: &DeclaredInput) -> Self {
         Self {
+            parent_expr_sig: d.parent_expr_sig,
             key_expr_sig: d.key_expr_sig,
             min_decl: d.min.clone(),
             max_decl: d.max.clone(),
@@ -231,7 +233,8 @@ impl DeclFingerprint {
     }
 
     fn matches_exact(&self, d: &DeclaredInput) -> bool {
-        self.key_expr_sig == d.key_expr_sig
+        self.parent_expr_sig == d.parent_expr_sig
+            && self.key_expr_sig == d.key_expr_sig
             && self.min_decl == d.min
             && self.max_decl == d.max
             && self.step_decl == d.step
@@ -380,7 +383,13 @@ impl EditedInputMeta {
         if decl.comp_path.as_deref() != Some(self.comp_path.as_str()) {
             return false;
         }
-        if decl.parent_path.as_deref() != Some(self.parent_path.as_str()) {
+        let parent_ok = decl.parent_path.as_deref() == Some(self.parent_path.as_str())
+            || (decl.parent_path.is_none()
+                && self
+                    .decl_fp
+                    .as_ref()
+                    .is_some_and(|fp| fp.parent_expr_sig == decl.parent_expr_sig));
+        if !parent_ok {
             return false;
         }
         let key_ok = decl.key.as_deref() == Some(self.key.as_str())
@@ -394,15 +403,24 @@ impl EditedInputMeta {
         if self.binding_name.as_deref() != decl.state_binding.as_deref() {
             return false;
         }
-        // P0-2 & P1-1 (Round 6): If the canonical declaration fingerprint (key expr, domain exprs,
-        // enclosing guard condition, and referenced const deps) is COMPLETELY UNCHANGED, accept
-        // immediately (handles `max={min(10,20)}`, `max={round(10)}`, `key={"s"+1}` on empty EOF).
-        if let Some(fp) = &self.decl_fp
-            && fp.matches_exact(decl)
-        {
-            return true;
+        // P0-2 & P1-1 (Round 6/7): If the canonical declaration fingerprint (ancestor expr chain,
+        // key expr, domain exprs, enclosing guard condition, and full transitive deps including
+        // const/useMemo/useState/useRef/props) is COMPLETELY UNCHANGED, accept immediately.
+        if let Some(fp) = &self.decl_fp {
+            if fp.matches_exact(decl) {
+                return true;
+            }
+            // P0-2 (Round 7): While a control is hidden, ANY change to its enclosing visibility
+            // condition (or its dependencies) fails closed unless proven identical above.
+            if fp.guard_sig != decl.guard_sig {
+                return false;
+            }
         }
-        // Otherwise something in the declaration changed: prove strict IEEE-754 literal equivalence.
+        // If `key` was unresolved dynamically, only an exact fingerprint match above may preserve it.
+        if decl.key.as_deref() != Some(self.key.as_str()) {
+            return false;
+        }
+        // Otherwise something non-guard in the declaration changed: prove strict IEEE-754 literal equivalence.
         if self.node_type == "Slider" {
             let bound_eq = |expected: Option<f64>, actual: &DeclaredBound| match (expected, actual)
             {
@@ -422,10 +440,6 @@ impl EditedInputMeta {
                 (Some(e), DeclaredOptions::Literal(a)) if e == a => {}
                 _ => return false,
             }
-        }
-        // If `key` was unresolved dynamically, only an exact fingerprint match above may preserve it.
-        if decl.key.as_deref() != Some(self.key.as_str()) {
-            return false;
         }
         true
     }
@@ -488,6 +502,7 @@ pub struct IntelligentUiSandbox {
     committed_checkpoint: Option<String>,
     committed_spans: Vec<SpanMap>,
     committed_source: String,
+    committed_declared_inputs: Vec<DeclaredInput>,
     edited_inputs: HashMap<String, EditedInputMeta>,
 
     // Compile/event/tool lifecycle guards.
@@ -636,6 +651,7 @@ impl IntelligentUiSandbox {
             committed_checkpoint: None,
             committed_spans: Vec::new(),
             committed_source: String::new(),
+            committed_declared_inputs: Vec::new(),
             edited_inputs: HashMap::new(),
             compile_attempt: 0,
             source_eof_seen: false,
@@ -1069,13 +1085,13 @@ impl IntelligentUiSandbox {
         self.guard.check_budget("ui.event")?;
 
         let hooks = self.committed_hooks.clone();
-        let empty_decls = Vec::new();
+        let decls = self.committed_declared_inputs.clone();
         if let Err(err) = self.stage_candidate_output(
             TxKind::Event,
             &raw_out,
             &hooks,
             &spans,
-            &empty_decls,
+            &decls,
             &edited_meta_next,
             &src,
             self.committed_source.len() as u32,
@@ -1173,13 +1189,13 @@ impl IntelligentUiSandbox {
         let tool_error = parsed.get("toolError").filter(|v| !v.is_null()).cloned();
 
         let hooks = self.committed_hooks.clone();
-        let empty_decls = Vec::new();
+        let decls = self.committed_declared_inputs.clone();
         if let Err(err) = self.stage_candidate_output(
             TxKind::Result,
             &raw_out,
             &hooks,
             &spans,
-            &empty_decls,
+            &decls,
             &[],
             &src,
             self.committed_source.len() as u32,
@@ -1280,6 +1296,7 @@ impl IntelligentUiSandbox {
         if pending.kind == TxKind::Source {
             self.committed_spans = pending.spans;
             self.committed_source = pending.source;
+            self.committed_declared_inputs = pending.declared_inputs;
             if pending.is_final {
                 // P0-A: Only a strict EOF `source` tx for the active attempt seals the source stream
                 // and unseals events.
@@ -1289,7 +1306,6 @@ impl IntelligentUiSandbox {
             self.compiler.mark_committed();
         }
         // P0-1 & P1-J: Record pre-event input metadata & target value even if this edit hid the node.
-        let _ = pending.declared_inputs;
         let mut directly_edited_paths = HashSet::new();
         for (p, meta) in pending.edited_meta {
             directly_edited_paths.insert(p.clone());
@@ -1463,11 +1479,19 @@ impl IntelligentUiSandbox {
         // `pending_edited` (the input currently being edited by this event) before validation
         // so cross-parent/cross-binding rebinding is caught immediately even on the first edit.
         let mut next_input_by_key: HashMap<&str, Vec<&EditedInputMeta>> = HashMap::new();
+        let mut next_input_by_slot: HashMap<(&str, u64, &str), Vec<&EditedInputMeta>> =
+            HashMap::new();
         for meta in next_input_meta.values() {
             next_input_by_key
                 .entry(meta.key.as_str())
                 .or_default()
                 .push(meta);
+            if let (Some(slot_idx), Some(bname)) = (meta.slot_index, meta.binding_name.as_deref()) {
+                next_input_by_slot
+                    .entry((meta.comp_path.as_str(), slot_idx, bname))
+                    .or_default()
+                    .push(meta);
+            }
         }
         let mut tracked_edited: Vec<(&str, &EditedInputMeta)> = self
             .edited_inputs
@@ -1480,9 +1504,9 @@ impl IntelligentUiSandbox {
             }
         }
 
-        // P0-1 & P0-2 (Round 4/5): Verify every tracked edited input globally by `key` first
-        // (rejecting any appearance of the same input key at a different path/component/binding/domain),
-        // then verify Hook slot value & reachable AST declaration on source updates.
+        // P0-1 & P0-2 (Round 4/5/7): Verify every tracked edited input globally by `key` AND
+        // reverse-check by `(comp_path, slot_index, binding_name)` so key renames or cross-parent
+        // rebindings are rejected immediately, then verify Hook slot value & reachable AST decl.
         if !tracked_edited.is_empty() {
             for &(edited_path, expected_meta) in &tracked_edited {
                 if let Some(cands) = next_input_by_key.get(expected_meta.key.as_str()) {
@@ -1496,6 +1520,34 @@ impl IntelligentUiSandbox {
                                     expected_meta.key
                                 ),
                             ));
+                        }
+                    }
+                }
+                if let (Some(slot_idx), Some(bname)) = (
+                    expected_meta.slot_index,
+                    expected_meta.binding_name.as_deref(),
+                ) && let Some(cands) =
+                    next_input_by_slot.get(&(expected_meta.comp_path.as_str(), slot_idx, bname))
+                {
+                    for cand in cands {
+                        if cand.key != expected_meta.key {
+                            let existed_before =
+                                self.input_meta_by_key.get(&cand.path).is_some_and(|orig| {
+                                    orig.key == cand.key
+                                        && orig.comp_path == cand.comp_path
+                                        && orig.slot_index == cand.slot_index
+                                        && orig.binding_name == cand.binding_name
+                                });
+                            if !existed_before {
+                                return Err(UiFailure::new(
+                                    "ui.reconciler",
+                                    "E_EDIT_CONFLICT",
+                                    format!(
+                                        "edited input \"{}\" changed key to \"{}\"",
+                                        expected_meta.key, cand.key
+                                    ),
+                                ));
+                            }
                         }
                     }
                 }
@@ -1564,13 +1616,18 @@ impl IntelligentUiSandbox {
                         Some(_) => {}
                         None => {
                             // Control is currently hidden: must match reachable declarations
-                            // from App at the exact (comp_path, parent_path, key_or_expr_sig).
+                            // from App at the exact (comp_path, parent_path_or_expr_sig, key_or_expr_sig).
                             let matches: Vec<&DeclaredInput> = declared_inputs
                                 .iter()
                                 .filter(|d| {
+                                    let parent_ok = d.parent_path.as_deref()
+                                        == Some(expected_meta.parent_path.as_str())
+                                        || (d.parent_path.is_none()
+                                            && expected_meta.decl_fp.as_ref().is_some_and(|fp| {
+                                                fp.parent_expr_sig == d.parent_expr_sig
+                                            }));
                                     d.comp_path.as_deref() == Some(expected_meta.comp_path.as_str())
-                                        && d.parent_path.as_deref()
-                                            == Some(expected_meta.parent_path.as_str())
+                                        && parent_ok
                                         && (d.key.as_deref() == Some(expected_meta.key.as_str())
                                             || (d.key.is_none()
                                                 && expected_meta.decl_fp.as_ref().is_some_and(
@@ -1787,9 +1844,9 @@ impl IntelligentUiSandbox {
                     .map(|(idx, _, _)| idx);
             let mut meta =
                 EditedInputMeta::from_node(&node, path, comp_path, binding_name, slot_index);
-            if is_source_tx {
+            let lookup_decl_fp = || {
                 let raw_site_id = obj.get("siteId").and_then(Value::as_u64).map(|n| n as u32);
-                let matched_decl = raw_site_id
+                raw_site_id
                     .and_then(|sid| declared_inputs.iter().find(|d| d.site_id == sid))
                     .or_else(|| {
                         declared_inputs.iter().find(|d| {
@@ -1798,9 +1855,14 @@ impl IntelligentUiSandbox {
                                 && d.key.as_deref() == Some(meta.key.as_str())
                                 && d.node_type == meta.node_type
                         })
-                    });
-                meta.decl_fp = matched_decl.map(DeclFingerprint::from_decl);
+                    })
+                    .map(DeclFingerprint::from_decl)
+            };
+            if is_source_tx {
+                meta.decl_fp = lookup_decl_fp();
             } else {
+                // P1-1 (Round 7): Retain `committed_declared_inputs` so controls mounted for the
+                // first time inside an event/result still receive their canonical fingerprint.
                 meta.decl_fp = self
                     .input_meta_by_key
                     .get(path)
@@ -1809,7 +1871,8 @@ impl IntelligentUiSandbox {
                         self.edited_inputs
                             .get(path)
                             .and_then(|prev| prev.decl_fp.clone())
-                    });
+                    })
+                    .or_else(lookup_decl_fp);
             }
             input_meta.insert(path.to_owned(), meta);
         }
