@@ -25,9 +25,16 @@ pub struct EmitOutput {
 }
 
 #[derive(Clone)]
+struct ProbeSpec<'a> {
+    sig: u64,
+    expr: &'a Expr,
+    fields: Vec<&'a str>,
+}
+
+#[derive(Clone)]
 struct ExtractedDeps<'a> {
     depends_on_mutable: bool,
-    probes: Vec<(u64, &'a Expr)>,
+    probes: Vec<ProbeSpec<'a>>,
     incomplete: bool,
 }
 
@@ -255,16 +262,37 @@ fn is_pure_literal_expr(expr: &Expr, depth: usize) -> bool {
     }
 }
 
+fn probe_sig_with_fields(expr: &Expr, fields: &[&str]) -> u64 {
+    let mut h = expr_canonical_sig(expr);
+    if !fields.is_empty() {
+        h ^= 0x9e37_79b9_7f4a_7c15;
+        for f in fields {
+            for &b in f.as_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            h ^= 0xff;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
 fn push_probe<'a>(
     sig: u64,
     expr: &'a Expr,
-    out: &mut Vec<(u64, &'a Expr)>,
+    fields: &[&'a str],
+    out: &mut Vec<ProbeSpec<'a>>,
     seen: &mut HashSet<u64>,
     incomplete: &mut bool,
 ) {
     if seen.insert(sig) {
         if out.len() < MAX_WITNESS_PROBES {
-            out.push((sig, expr));
+            out.push(ProbeSpec {
+                sig,
+                expr,
+                fields: fields.to_vec(),
+            });
         } else {
             *incomplete = true;
         }
@@ -424,6 +452,10 @@ fn expr_depends_on_mutable_memo<'a>(
 /// - Unconditionally splits ALL short-circuit / conditional branch expressions (`&&`, `||`,
 ///   `?:`, and local `const`/`useMemo` aliases referencing them) even when they do NOT depend
 ///   on a local mutable slot, so row-field / prop-passed switches can never mask inactive arms.
+/// - Projects outer `Member` field chains (`fields`, inner-to-outer order) onto the value arms
+///   of `?:` (consequent & alternate), `||` (left & right), and `&&` (right), so expressions
+///   like `(t.active ? t.left : t.right).show` or `(t.left || t.right).max` never lose their
+///   outer scalar field reads.
 /// - If an expression neither depends on any local mutable slot (`useState`/`useRef`) nor
 ///   contains `&&`/`||`/`?:`, emits it as a maximal external probe (preserving `===`, `!==`,
 ///   and `undefined` vs `null` semantics).
@@ -431,9 +463,10 @@ fn expr_depends_on_mutable_memo<'a>(
 #[allow(clippy::too_many_arguments)]
 fn extract_expr_probes<'a>(
     expr: &'a Expr,
+    fields: &[&'a str],
     cache: &HashMap<&'a str, ExtractedDeps<'a>>,
     dep_memo: &mut HashMap<usize, bool>,
-    out: &mut Vec<(u64, &'a Expr)>,
+    out: &mut Vec<ProbeSpec<'a>>,
     seen: &mut HashSet<u64>,
     incomplete: &mut bool,
     work: &mut usize,
@@ -466,8 +499,8 @@ fn extract_expr_probes<'a>(
         #[cfg(test)]
         dep_nodes_visited,
     ) {
-        let sig = expr_canonical_sig(expr);
-        push_probe(sig, expr, out, seen, incomplete);
+        let sig = probe_sig_with_fields(expr, fields);
+        push_probe(sig, expr, fields, out, seen, incomplete);
         return;
     }
     match &expr.kind {
@@ -477,14 +510,31 @@ fn extract_expr_probes<'a>(
                 if cached.incomplete {
                     *incomplete = true;
                 }
-                for &(sig, pexpr) in &cached.probes {
-                    push_probe(sig, pexpr, out, seen, incomplete);
+                if !fields.is_empty() {
+                    // Fail closed if an outer Member projection reaches a split local alias
+                    // whose internal test vs value arms cannot be distinguished here.
+                    *incomplete = true;
+                    return;
+                }
+                for p in &cached.probes {
+                    push_probe(p.sig, p.expr, &p.fields, out, seen, incomplete);
                 }
             }
         }
-        ExprKind::Binary { left, right, .. } => {
+        ExprKind::Binary { op, left, right } => {
+            let (left_fields, right_fields): (&[&'a str], &[&'a str]) = match op {
+                BinOp::And => (&[], fields),
+                BinOp::Or => (fields, fields),
+                _ => {
+                    if !fields.is_empty() {
+                        *incomplete = true;
+                    }
+                    (&[], &[])
+                }
+            };
             extract_expr_probes(
                 left,
+                left_fields,
                 cache,
                 dep_memo,
                 out,
@@ -497,6 +547,7 @@ fn extract_expr_probes<'a>(
             );
             extract_expr_probes(
                 right,
+                right_fields,
                 cache,
                 dep_memo,
                 out,
@@ -509,8 +560,12 @@ fn extract_expr_probes<'a>(
             );
         }
         ExprKind::Unary { arg, .. } => {
+            if !fields.is_empty() {
+                *incomplete = true;
+            }
             extract_expr_probes(
                 arg,
+                &[],
                 cache,
                 dep_memo,
                 out,
@@ -529,6 +584,7 @@ fn extract_expr_probes<'a>(
         } => {
             extract_expr_probes(
                 test,
+                &[],
                 cache,
                 dep_memo,
                 out,
@@ -541,6 +597,7 @@ fn extract_expr_probes<'a>(
             );
             extract_expr_probes(
                 consequent,
+                fields,
                 cache,
                 dep_memo,
                 out,
@@ -553,6 +610,7 @@ fn extract_expr_probes<'a>(
             );
             extract_expr_probes(
                 alternate,
+                fields,
                 cache,
                 dep_memo,
                 out,
@@ -565,9 +623,13 @@ fn extract_expr_probes<'a>(
             );
         }
         ExprKind::MathCall { args, .. } => {
+            if !fields.is_empty() {
+                *incomplete = true;
+            }
             for a in args {
                 extract_expr_probes(
                     a,
+                    &[],
                     cache,
                     dep_memo,
                     out,
@@ -580,9 +642,13 @@ fn extract_expr_probes<'a>(
                 );
             }
         }
-        ExprKind::Member { object, .. } => {
+        ExprKind::Member { object, field } => {
+            let mut next_fields = Vec::with_capacity(fields.len() + 1);
+            next_fields.push(field.as_str());
+            next_fields.extend_from_slice(fields);
             extract_expr_probes(
                 object,
+                &next_fields,
                 cache,
                 dep_memo,
                 out,
@@ -595,8 +661,12 @@ fn extract_expr_probes<'a>(
             );
         }
         ExprKind::Index { object, index } => {
+            if !fields.is_empty() {
+                *incomplete = true;
+            }
             extract_expr_probes(
                 object,
+                &[],
                 cache,
                 dep_memo,
                 out,
@@ -609,6 +679,7 @@ fn extract_expr_probes<'a>(
             );
             extract_expr_probes(
                 index,
+                &[],
                 cache,
                 dep_memo,
                 out,
@@ -621,9 +692,13 @@ fn extract_expr_probes<'a>(
             );
         }
         ExprKind::Array(items) => {
+            if !fields.is_empty() {
+                *incomplete = true;
+            }
             for it in items {
                 extract_expr_probes(
                     it,
+                    &[],
                     cache,
                     dep_memo,
                     out,
@@ -637,9 +712,13 @@ fn extract_expr_probes<'a>(
             }
         }
         ExprKind::Object(entries) => {
+            if !fields.is_empty() {
+                *incomplete = true;
+            }
             for (_, v) in entries {
                 extract_expr_probes(
                     v,
+                    &[],
                     cache,
                     dep_memo,
                     out,
@@ -703,6 +782,7 @@ fn build_mutable_dep_cache<'a>(
                 if depends {
                     extract_expr_probes(
                         expr,
+                        &[],
                         &cache,
                         &mut dep_memo,
                         &mut probes,
@@ -757,6 +837,7 @@ fn build_mutable_dep_cache<'a>(
                 if depends {
                     extract_expr_probes(
                         expr,
+                        &[],
                         &cache,
                         &mut dep_memo,
                         &mut probes,
@@ -770,6 +851,7 @@ fn build_mutable_dep_cache<'a>(
                     for dep_expr in deps {
                         extract_expr_probes(
                             dep_expr,
+                            &[],
                             &cache,
                             &mut dep_memo,
                             &mut probes,
@@ -953,7 +1035,7 @@ impl<'a> Emitter<'a> {
         true
     }
 
-    fn extract_witness_probes(&mut self, node: Option<&'a JsxNode>) -> (Vec<&'a Expr>, bool) {
+    fn extract_witness_probes(&mut self, node: Option<&'a JsxNode>) -> (Vec<ProbeSpec<'a>>, bool) {
         let mut exprs: Vec<&'a Expr> = self.guard_stack.iter().map(|&(e, _)| e).collect();
         if let Some(n) = node {
             for attr in &n.attrs {
@@ -965,7 +1047,7 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-        let mut out: Vec<(u64, &'a Expr)> = Vec::new();
+        let mut out: Vec<ProbeSpec<'a>> = Vec::new();
         let mut seen: HashSet<u64> = HashSet::new();
         let mut incomplete = false;
 
@@ -992,6 +1074,7 @@ impl<'a> Emitter<'a> {
             }
             extract_expr_probes(
                 ge,
+                &[],
                 &cache,
                 &mut dep_memo,
                 &mut out,
@@ -1003,7 +1086,7 @@ impl<'a> Emitter<'a> {
                 &mut self.dep_nodes_visited,
             );
         }
-        (out.into_iter().map(|(_, e)| e).collect(), incomplete)
+        (out, incomplete)
     }
 
     fn alloc_var(&mut self, orig: &str) -> String {
@@ -1034,8 +1117,8 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_guard_witness_thunk(&mut self, node: Option<&'a JsxNode>) {
-        let (g_exprs, incomplete) = self.extract_witness_probes(node);
-        if g_exprs.is_empty() {
+        let (probes, incomplete) = self.extract_witness_probes(node);
+        if probes.is_empty() {
             self.out.push_str(if incomplete {
                 "null,true"
             } else {
@@ -1046,12 +1129,32 @@ impl<'a> Emitter<'a> {
         let saved_spans = self.record_spans;
         self.record_spans = false;
         self.out.push_str("()=>[");
-        for (i, ge) in g_exprs.iter().enumerate() {
+        for (i, probe) in probes.iter().enumerate() {
             if i > 0 {
                 self.out.push(',');
             }
             self.out.push_str("K.w(()=>");
-            self.emit_expr(ge, 0);
+            if probe.fields.is_empty() {
+                self.emit_expr(probe.expr, 0);
+            } else {
+                for field in probe.fields.iter().rev() {
+                    if *field == "length" {
+                        self.out.push_str("K.len(");
+                    } else {
+                        self.out.push_str("K.get(");
+                    }
+                }
+                self.emit_expr(probe.expr, 0);
+                for field in probe.fields.iter().rev() {
+                    if *field == "length" {
+                        self.out.push_str(",0)");
+                    } else {
+                        self.out.push(',');
+                        self.out.push_str(&escape_js_string(field));
+                        self.out.push_str(",0)");
+                    }
+                }
+            }
             self.out.push(')');
         }
         self.out

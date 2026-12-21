@@ -2810,7 +2810,7 @@ impl IntelligentUiSandbox {
             attempt,
             is_final,
             payload: FramePayload::Tree {
-                root: new_tree.clone(),
+                root: Box::new(new_tree.clone()),
             },
         };
         let tree_bytes = serde_json::to_vec(&tree_frame)

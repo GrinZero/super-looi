@@ -376,7 +376,7 @@ pub struct Frame {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum FramePayload {
-    Tree { root: UiNode },
+    Tree { root: Box<UiNode> },
     Patch { ops: Vec<PatchOp> },
 }
 
@@ -1728,7 +1728,7 @@ pub fn apply_and_validate_frame(
 ) -> Result<UiNode, UiFailure> {
     validate_frame(frame)?;
     match &frame.payload {
-        FramePayload::Tree { root } => Ok(root.clone()),
+        FramePayload::Tree { root } => Ok((**root).clone()),
         FramePayload::Patch { ops } => {
             if frame.base_rev != base_rev {
                 return Err(UiFailure::new(
