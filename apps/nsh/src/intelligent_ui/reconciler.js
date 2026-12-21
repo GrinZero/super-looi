@@ -958,7 +958,7 @@
     }
   }
 
-  function makeUniqueKey(base, siblingKeys) {
+  function makeUniqueKey(base, nativeOutKeys, logicalKeys) {
     let cleaned = "";
     for (let i = 0; i < base.length && cleaned.length < 32; i += 1) {
       const c = base.charCodeAt(i);
@@ -971,16 +971,19 @@
       cleaned += ok ? base[i] : "_";
     }
     if (cleaned.length === 0) cleaned = "k";
-    if (!siblingKeys.has(cleaned)) {
-      siblingKeys.add(cleaned);
+    const isTaken = function (cand) {
+      return nativeOutKeys.has(cand) || (logicalKeys ? logicalKeys.has(cand) : false);
+    };
+    if (!isTaken(cleaned)) {
+      nativeOutKeys.add(cleaned);
       return cleaned;
     }
     let idx = 1;
     while (idx < 1024) {
       const suffix = "_" + idx;
       const cand = cleaned.slice(0, 32 - suffix.length) + suffix;
-      if (!siblingKeys.has(cand)) {
-        siblingKeys.add(cand);
+      if (!isTaken(cand)) {
+        nativeOutKeys.add(cand);
         return cand;
       }
       idx += 1;
@@ -1021,8 +1024,10 @@
     state,
     callDepth,
     compKeyHint,
-    siblingOutKeys,
-    skipExplicitReserve
+    siblingNativeOutKeys,
+    siblingLogicalKeys,
+    skipExplicitReserve,
+    ownerCompPath
   ) {
     if (!_nodeBrand.has(raw)) {
       fail("ui.reconciler", "E_INVALID_TREE", "forged or non-JSX object rejected");
@@ -1044,7 +1049,8 @@
       if (!_nodeBrand.has(rendered)) {
         fail("ui.reconciler", "E_INVALID_TREE", "component must return a JSX element", raw.siteId);
       }
-      // P1-I: Preserve parent sibling key namespace and pass component key hint for unique output keys.
+      // P1-2: Component call key only occupies the logical sibling set; its expanded native root
+      // reserves its key solely in `siblingNativeOutKeys`, and retains `nextCompPath` as ownerCompPath.
       return expandAndNormalize(
         rendered,
         nextCompPath,
@@ -1053,8 +1059,10 @@
         state,
         callDepth + 1,
         raw.key,
-        siblingOutKeys,
-        false
+        siblingNativeOutKeys,
+        siblingLogicalKeys,
+        false,
+        nextCompPath
       );
     }
 
@@ -1078,18 +1086,20 @@
       ) {
         fail("ui.reconciler", "E_MISSING_KEY", raw.tag + " requires an explicit key", raw.siteId);
       }
-      if (compKeyHint && siblingOutKeys) {
-        key = makeUniqueKey(raw.tag + "_" + compKeyHint, siblingOutKeys);
+      if (compKeyHint && siblingNativeOutKeys) {
+        key = makeUniqueKey(raw.tag + "_" + compKeyHint, siblingNativeOutKeys, siblingLogicalKeys);
       } else {
         const prev = typeCounts.get(raw.tag) || 0;
         typeCounts.set(raw.tag, prev + 1);
-        key = siblingOutKeys ? makeUniqueKey(raw.tag + "_" + prev, siblingOutKeys) : raw.tag + "_" + prev;
+        key = siblingNativeOutKeys
+          ? makeUniqueKey(raw.tag + "_" + prev, siblingNativeOutKeys, siblingLogicalKeys)
+          : raw.tag + "_" + prev;
       }
-    } else if (siblingOutKeys && !skipExplicitReserve) {
-      if (siblingOutKeys.has(key)) {
+    } else if (siblingNativeOutKeys && !skipExplicitReserve) {
+      if (siblingNativeOutKeys.has(key)) {
         fail("ui.reconciler", "E_DUPLICATE_KEY", 'duplicate sibling key "' + key + '"', raw.siteId);
       }
-      siblingOutKeys.add(key);
+      siblingNativeOutKeys.add(key);
     }
 
     const path = parentPath === "" ? raw.tag + "\0" + key : parentPath + "\0" + raw.tag + "\0" + key;
@@ -1149,15 +1159,17 @@
       const flat = [];
       flattenChildrenBounded(raw.children, flat, state);
       const childCounts = new _Map();
-      const childExplicitKeys = new _Set();
-      const childOutKeys = new _Set();
-      // P1-4: Pass 1 — unify explicit sibling keys across custom components AND primitives.
+      const childLogicalKeys = new _Set();
+      const childNativeOutKeys = new _Set();
+      // P1-2: Separate logical sibling keys (components + primitives) from native output keys
+      // (primitives + expanded component roots) so `<Leaf key="a"/>` returning `<Text key="a"/>`
+      // does not collide with itself while `crossKey` stays rejected.
       for (let i = 0; i < flat.length; i += 1) {
         const item = flat[i];
         if (_nodeBrand.has(item)) {
-          const explicitKey = item.__comp !== undefined ? item.key : item.key;
+          const explicitKey = item.key;
           if (explicitKey !== null && explicitKey !== undefined) {
-            if (childExplicitKeys.has(explicitKey)) {
+            if (childLogicalKeys.has(explicitKey)) {
               fail(
                 "ui.reconciler",
                 "E_DUPLICATE_KEY",
@@ -1165,16 +1177,19 @@
                 item.siteId
               );
             }
-            childExplicitKeys.add(explicitKey);
-            childOutKeys.add(explicitKey);
+            childLogicalKeys.add(explicitKey);
+            if (item.__comp === undefined) {
+              childNativeOutKeys.add(explicitKey);
+            }
           }
         }
       }
-      // P1-4: Pass 2 — expand children; generated keys avoid all reserved explicit sibling keys.
+      // Pass 2 — expand children; generated keys avoid both logical and native output keys.
       for (let i = 0; i < flat.length; i += 1) {
         const item = flat[i];
         if (_nodeBrand.has(item)) {
-          const reserved = item.__comp !== undefined || (item.key !== null && item.key !== undefined);
+          const alreadyReservedNative =
+            item.__comp === undefined && item.key !== null && item.key !== undefined;
           children.push(
             expandAndNormalize(
               item,
@@ -1184,8 +1199,10 @@
               state,
               callDepth,
               null,
-              childOutKeys,
-              reserved
+              childNativeOutKeys,
+              childLogicalKeys,
+              alreadyReservedNative,
+              ownerCompPath
             )
           );
         } else if (typeof item === "string" && item.trim().length === 0) {
@@ -1206,7 +1223,7 @@
       events: events,
       children: children,
       binding: raw.stateBinding || null,
-      compPath: rtCtx.compPath,
+      compPath: ownerCompPath,
     };
   }
 
@@ -1252,7 +1269,19 @@
           dataBudget: { bytes: 0 },
           handlers: target.handlers,
         };
-        tree = expandAndNormalize(rawRoot, "", 1, new _Map(), normState, 1, null, new _Set());
+        tree = expandAndNormalize(
+          rawRoot,
+          "",
+          1,
+          new _Map(),
+          normState,
+          1,
+          null,
+          new _Set(),
+          new _Set(),
+          false,
+          "App\0root"
+        );
         verifyHookCounts();
 
         if (!isFinal) {

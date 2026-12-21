@@ -13,7 +13,9 @@ use std::{
 use rquickjs::{Context, Function, Object, Persistent, Runtime, context::intrinsic};
 use serde_json::{Map, Value, json};
 
-use super::compiler::{Bundle, CompileStep, DeclaredInput, StreamingCompiler};
+use super::compiler::{
+    Bundle, CompileStep, DeclaredBound, DeclaredInput, DeclaredOptions, StreamingCompiler,
+};
 use super::lexer::line_col;
 use super::protocol::{
     Action, EventName, FailureCode, Frame, FramePayload, HookSig, MAX_CHECKPOINT_BYTES,
@@ -207,13 +209,56 @@ fn build_tmp_ui_node(raw: &Value, next: &mut u64) -> Result<UiNode, UiFailure> {
 #[derive(Debug, Clone, PartialEq)]
 struct EditedInputMeta {
     path: String,
+    comp_path: String,
+    parent_path: String,
+    key: String,
     node_type: String,
-    state_binding: Option<String>,
+    binding_name: Option<String>,
+    slot_index: Option<u64>,
     min: Option<f64>,
     max: Option<f64>,
     step: Option<f64>,
     options: Option<Vec<String>>,
     last_value: Option<Value>,
+}
+
+fn json_values_equal(expected: &Value, actual: &Value) -> bool {
+    if let (Some(a), Some(b)) = (expected.as_f64(), actual.as_f64()) {
+        (a - b).abs() <= 1e-9
+    } else {
+        expected == actual
+    }
+}
+
+fn parent_path_of(path: &str, node_type: &str, key: &str) -> String {
+    let suffix = format!("\0{node_type}\0{key}");
+    if let Some(prefix) = path.strip_suffix(&suffix) {
+        prefix.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn find_checkpoint_slot(
+    cp: &Value,
+    comp_path: &str,
+    slot_index: Option<u64>,
+    binding_name: Option<&str>,
+) -> Option<(u64, String, Value)> {
+    let bname = binding_name?;
+    let list = cp.as_array()?;
+    let inst = list
+        .iter()
+        .find(|entry| entry.get("path").and_then(Value::as_str) == Some(comp_path))?;
+    let states = inst.get("states")?.as_array()?;
+    for st in states {
+        let idx = st.get("index").and_then(Value::as_u64)?;
+        let binding = st.get("binding").and_then(Value::as_str)?;
+        if binding == bname && slot_index.is_none_or(|wanted| wanted == idx) {
+            return Some((idx, binding.to_owned(), st.get("value")?.clone()));
+        }
+    }
+    None
 }
 
 impl EditedInputMeta {
@@ -225,7 +270,13 @@ impl EditedInputMeta {
         }
     }
 
-    fn from_node(node: &UiNode, path: &str, state_binding: Option<String>) -> Self {
+    fn from_node(
+        node: &UiNode,
+        path: &str,
+        comp_path: &str,
+        binding_name: Option<String>,
+        slot_index: Option<u64>,
+    ) -> Self {
         let (min, max, step) = if node.node_type == "Slider" {
             (
                 node.props.get("min").and_then(Value::as_f64),
@@ -249,8 +300,12 @@ impl EditedInputMeta {
         };
         Self {
             path: path.to_owned(),
+            comp_path: comp_path.to_owned(),
+            parent_path: parent_path_of(path, &node.node_type, &node.key),
+            key: node.key.clone(),
             node_type: node.node_type.clone(),
-            state_binding,
+            binding_name,
+            slot_index,
             min,
             max,
             step,
@@ -261,8 +316,12 @@ impl EditedInputMeta {
 
     fn is_compatible(&self, candidate: &Self) -> bool {
         self.path == candidate.path
+            && self.comp_path == candidate.comp_path
+            && self.parent_path == candidate.parent_path
+            && self.key == candidate.key
             && self.node_type == candidate.node_type
-            && self.state_binding == candidate.state_binding
+            && self.binding_name == candidate.binding_name
+            && self.slot_index == candidate.slot_index
             && self.min == candidate.min
             && self.max == candidate.max
             && self.step == candidate.step
@@ -271,39 +330,47 @@ impl EditedInputMeta {
 
     fn matches_value(&self, candidate: &Self) -> bool {
         match (&self.last_value, &candidate.last_value) {
-            (Some(expected), Some(actual)) => {
-                if let (Some(a), Some(b)) = (expected.as_f64(), actual.as_f64()) {
-                    (a - b).abs() <= 1e-9
-                } else {
-                    expected == actual
-                }
-            }
+            (Some(expected), Some(actual)) => json_values_equal(expected, actual),
             (None, _) => true,
             (Some(_), None) => false,
         }
     }
+
     fn matches_declared(&self, decl: &DeclaredInput) -> bool {
         if self.node_type != decl.node_type {
             return false;
         }
-        let expected_var = self
-            .state_binding
-            .as_deref()
-            .and_then(|s| s.rsplit('#').next());
-        if expected_var != decl.state_binding.as_deref() {
+        if decl.comp_path.as_deref() != Some(self.comp_path.as_str()) {
             return false;
         }
-        if decl.min.is_some() && self.min != decl.min {
+        if decl.parent_path.as_deref() != Some(self.parent_path.as_str()) {
             return false;
         }
-        if decl.max.is_some() && self.max != decl.max {
+        if decl.key.as_deref() != Some(self.key.as_str()) {
             return false;
         }
-        if decl.step.is_some() && self.step != decl.step {
+        if self.binding_name.as_deref() != decl.state_binding.as_deref() {
             return false;
         }
-        if decl.options.is_some() && self.options != decl.options {
-            return false;
+        if self.node_type == "Slider" {
+            let bound_eq = |expected: Option<f64>, actual: &DeclaredBound| match (expected, actual)
+            {
+                (Some(e), DeclaredBound::Literal(a)) => (e - a).abs() <= 1e-9,
+                (None, DeclaredBound::Missing) => true,
+                _ => false,
+            };
+            if !bound_eq(self.min, &decl.min)
+                || !bound_eq(self.max, &decl.max)
+                || !bound_eq(self.step, &decl.step)
+            {
+                return false;
+            }
+        }
+        if self.node_type == "Segments" {
+            match (&self.options, &decl.options) {
+                (Some(e), DeclaredOptions::Literal(a)) if e == a => {}
+                _ => return false,
+            }
         }
         true
     }
@@ -326,7 +393,7 @@ struct PendingTx {
     path_to_id: HashMap<String, String>,
     id_to_path: HashMap<String, String>,
     input_meta_by_key: HashMap<String, EditedInputMeta>,
-    declared_inputs: HashMap<String, DeclaredInput>,
+    declared_inputs: Vec<DeclaredInput>,
     actions: Vec<Action>,
     edited_meta: Vec<(String, EditedInputMeta)>,
     hooks: Vec<HookSig>,
@@ -901,13 +968,15 @@ impl IntelligentUiSandbox {
             if is_input_primitive(&node.node_type) {
                 let mut meta = self
                     .input_meta_by_key
-                    .get(&node.key)
+                    .get(&path)
                     .cloned()
-                    .unwrap_or_else(|| EditedInputMeta::from_node(node, &path, None));
+                    .unwrap_or_else(|| {
+                        EditedInputMeta::from_node(node, &path, "App\0root", None, None)
+                    });
                 if let Some(v) = &value {
                     meta.last_value = Some(v.to_json_value());
                 }
-                edited_meta_next.push((node.key.clone(), meta));
+                edited_meta_next.push((path.clone(), meta));
             }
             collect_visible_submit_values(tree, &mut confirmed_submit_values);
         }
@@ -944,7 +1013,7 @@ impl IntelligentUiSandbox {
         self.guard.check_budget("ui.event")?;
 
         let hooks = self.committed_hooks.clone();
-        let empty_decls = HashMap::new();
+        let empty_decls = Vec::new();
         if let Err(err) = self.stage_candidate_output(
             TxKind::Event,
             &raw_out,
@@ -1047,7 +1116,7 @@ impl IntelligentUiSandbox {
         let tool_error = parsed.get("toolError").filter(|v| !v.is_null()).cloned();
 
         let hooks = self.committed_hooks.clone();
-        let empty_decls = HashMap::new();
+        let empty_decls = Vec::new();
         if let Err(err) = self.stage_candidate_output(
             TxKind::Result,
             &raw_out,
@@ -1144,6 +1213,11 @@ impl IntelligentUiSandbox {
             .collect();
         self.input_meta_by_key = pending.input_meta_by_key;
         self.committed_hooks = pending.hooks;
+        let prev_checkpoint_val: Option<Value> = self
+            .committed_checkpoint
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok());
+        let next_checkpoint_val: Option<Value> = serde_json::from_str(&pending.checkpoint).ok();
         self.committed_checkpoint = Some(pending.checkpoint);
         if pending.kind == TxKind::Source {
             self.committed_spans = pending.spans;
@@ -1156,17 +1230,41 @@ impl IntelligentUiSandbox {
             }
             self.compiler.mark_committed();
         }
-        // P1-J: Save pre-event input metadata & target value even if this edit hid the node.
+        // P0-1 & P1-J: Record pre-event input metadata & target value even if this edit hid the node.
         let _ = pending.declared_inputs;
-        for (k, meta) in pending.edited_meta {
-            self.edited_inputs.insert(k, meta);
+        let mut directly_edited_paths = HashSet::new();
+        for (p, meta) in pending.edited_meta {
+            directly_edited_paths.insert(p.clone());
+            self.edited_inputs.insert(p, meta);
         }
-        // P1-1: Sync latest confirmed value for any edited input updated via local button/event/result
-        // so subsequent empty EOF or identical repair checks against the actual accepted value.
+        // P0-1 & P1-1: For local button/event/result updates that did NOT directly target the input,
+        // only advance the baseline when the bound Hook slot value actually changed relative to the
+        // previous confirmed checkpoint (never treat a plain remount / `Show` as a user value edit!).
         if pending.kind != TxKind::Source {
-            for (k, meta) in &mut self.edited_inputs {
-                if let Some(live) = self.input_meta_by_key.get(k) {
-                    meta.last_value = live.last_value.clone();
+            for (p, meta) in &mut self.edited_inputs {
+                if directly_edited_paths.contains(p) {
+                    continue;
+                }
+                if let (Some(prev_cp), Some(next_cp)) =
+                    (prev_checkpoint_val.as_ref(), next_checkpoint_val.as_ref())
+                {
+                    let prev_slot = find_checkpoint_slot(
+                        prev_cp,
+                        &meta.comp_path,
+                        meta.slot_index,
+                        meta.binding_name.as_deref(),
+                    );
+                    let next_slot = find_checkpoint_slot(
+                        next_cp,
+                        &meta.comp_path,
+                        meta.slot_index,
+                        meta.binding_name.as_deref(),
+                    );
+                    if let (Some((_, _, pv)), Some((_, _, nv))) = (prev_slot, next_slot)
+                        && !json_values_equal(&pv, &nv)
+                    {
+                        meta.last_value = Some(nv);
+                    }
                 }
             }
         }
@@ -1252,7 +1350,7 @@ impl IntelligentUiSandbox {
         raw_out: &str,
         hooks: &[HookSig],
         spans: &[SpanMap],
-        declared_inputs: &HashMap<String, DeclaredInput>,
+        declared_inputs: &[DeclaredInput],
         source: &str,
         source_end: u32,
         is_final: bool,
@@ -1285,6 +1383,7 @@ impl IntelligentUiSandbox {
         let mut next_input_meta = HashMap::new();
         let tree = self.build_ui_node(
             raw_tree,
+            &cp,
             &mut next_path_to_id,
             &mut next_id_to_path,
             &mut next_input_meta,
@@ -1299,18 +1398,57 @@ impl IntelligentUiSandbox {
             ));
         }
 
-        // P0-1 (Round 3): Verify edited inputs on source updates (including hidden controls via
-        // AST declarations!) AND re-verify compatibility whenever a hidden edited input remounts.
+        // P0-1 & P0-2 (Round 4): On source updates, verify every edited input's Hook slot value
+        // in the candidate checkpoint EVEN when hidden, AND verify reachable AST declarations
+        // matching (comp_path, parent_path, key, binding, domain) with no multi-branch overwrite.
         if !self.edited_inputs.is_empty() {
             if kind == TxKind::Source && (attempt > self.committed_attempt || is_final) {
-                for (edited_key, expected_meta) in &self.edited_inputs {
-                    match next_input_meta.get(edited_key) {
+                for (edited_path, expected_meta) in &self.edited_inputs {
+                    // Always verify the underlying state slot value in the candidate checkpoint
+                    // regardless of whether the control is currently visible or hidden.
+                    if let (Some(expected_val), Some(bname)) = (
+                        expected_meta.last_value.as_ref(),
+                        expected_meta.binding_name.as_deref(),
+                    ) {
+                        match find_checkpoint_slot(
+                            &cp,
+                            &expected_meta.comp_path,
+                            expected_meta.slot_index,
+                            Some(bname),
+                        ) {
+                            Some((_, _, actual_val))
+                                if json_values_equal(expected_val, &actual_val) => {}
+                            Some(_) => {
+                                return Err(UiFailure::new(
+                                    "ui.reconciler",
+                                    "E_EDIT_CONFLICT",
+                                    format!(
+                                        "edited input \"{}\" state slot was overwritten during update",
+                                        expected_meta.key
+                                    ),
+                                ));
+                            }
+                            None => {
+                                return Err(UiFailure::new(
+                                    "ui.reconciler",
+                                    "E_EDIT_CONFLICT",
+                                    format!(
+                                        "edited input \"{}\" state slot is missing after update",
+                                        expected_meta.key
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+
+                    match next_input_meta.get(edited_path) {
                         Some(cand) if !expected_meta.is_compatible(cand) => {
                             return Err(UiFailure::new(
                                 "ui.reconciler",
                                 "E_EDIT_CONFLICT",
                                 format!(
-                                    "edited input \"{edited_key}\" changed path, binding, or domain"
+                                    "edited input \"{}\" changed path, binding, or domain",
+                                    expected_meta.key
                                 ),
                             ));
                         }
@@ -1319,48 +1457,58 @@ impl IntelligentUiSandbox {
                                 "ui.reconciler",
                                 "E_EDIT_CONFLICT",
                                 format!(
-                                    "edited input \"{edited_key}\" value was overwritten during update"
+                                    "edited input \"{}\" value was overwritten during update",
+                                    expected_meta.key
                                 ),
                             ));
                         }
                         Some(_) => {}
                         None => {
-                            // Control is currently conditionally hidden: MUST still prove declaration
-                            // exists and preserves binding & domain!
-                            match declared_inputs.get(edited_key) {
-                                Some(decl) if expected_meta.matches_declared(decl) => {}
-                                Some(_) => {
-                                    return Err(UiFailure::new(
-                                        "ui.reconciler",
-                                        "E_EDIT_CONFLICT",
-                                        format!(
-                                            "hidden edited input \"{edited_key}\" changed declaration binding or domain"
-                                        ),
-                                    ));
-                                }
-                                None => {
-                                    return Err(UiFailure::new(
-                                        "ui.reconciler",
-                                        "E_EDIT_CONFLICT",
-                                        format!(
-                                            "edited input \"{edited_key}\" was removed by update"
-                                        ),
-                                    ));
-                                }
+                            // Control is currently hidden: must match reachable declarations
+                            // from App at the exact (comp_path, parent_path, key).
+                            let matches: Vec<&DeclaredInput> = declared_inputs
+                                .iter()
+                                .filter(|d| {
+                                    d.comp_path.as_deref() == Some(expected_meta.comp_path.as_str())
+                                        && d.parent_path.as_deref()
+                                            == Some(expected_meta.parent_path.as_str())
+                                        && d.key.as_deref() == Some(expected_meta.key.as_str())
+                                })
+                                .collect();
+                            if matches.is_empty() {
+                                return Err(UiFailure::new(
+                                    "ui.reconciler",
+                                    "E_EDIT_CONFLICT",
+                                    format!(
+                                        "edited input \"{}\" was removed by update",
+                                        expected_meta.key
+                                    ),
+                                ));
+                            }
+                            if matches.iter().any(|d| !expected_meta.matches_declared(d)) {
+                                return Err(UiFailure::new(
+                                    "ui.reconciler",
+                                    "E_EDIT_CONFLICT",
+                                    format!(
+                                        "hidden edited input \"{}\" changed declaration binding or domain",
+                                        expected_meta.key
+                                    ),
+                                ));
                             }
                         }
                     }
                 }
             } else if kind != TxKind::Source {
-                for (edited_key, expected_meta) in &self.edited_inputs {
-                    if let Some(cand) = next_input_meta.get(edited_key)
+                for (edited_path, expected_meta) in &self.edited_inputs {
+                    if let Some(cand) = next_input_meta.get(edited_path)
                         && !expected_meta.is_compatible(cand)
                     {
                         return Err(UiFailure::new(
                             "ui.reconciler",
                             "E_EDIT_CONFLICT",
                             format!(
-                                "remounted edited input \"{edited_key}\" changed path, binding, or domain"
+                                "remounted edited input \"{}\" changed path, binding, or domain",
+                                expected_meta.key
                             ),
                         ));
                     }
@@ -1448,7 +1596,7 @@ impl IntelligentUiSandbox {
             path_to_id: next_path_to_id,
             id_to_path: next_id_to_path,
             input_meta_by_key: next_input_meta,
-            declared_inputs: declared_inputs.clone(),
+            declared_inputs: declared_inputs.to_vec(),
             actions,
             edited_meta: Vec::new(),
             hooks: hooks.to_vec(),
@@ -1463,6 +1611,7 @@ impl IntelligentUiSandbox {
     fn build_ui_node(
         &mut self,
         raw: &Value,
+        checkpoint: &Value,
         path_to_id: &mut HashMap<String, String>,
         id_to_path: &mut HashMap<String, String>,
         input_meta: &mut HashMap<String, EditedInputMeta>,
@@ -1507,7 +1656,8 @@ impl IntelligentUiSandbox {
         let mut children = Vec::new();
         if let Some(raw_children) = obj.get("children").and_then(Value::as_array) {
             for ch in raw_children {
-                children.push(self.build_ui_node(ch, path_to_id, id_to_path, input_meta)?);
+                children
+                    .push(self.build_ui_node(ch, checkpoint, path_to_id, id_to_path, input_meta)?);
             }
         }
 
@@ -1521,17 +1671,22 @@ impl IntelligentUiSandbox {
         };
 
         if is_input_primitive(&node.node_type) {
-            let state_binding = obj
+            let binding_name = obj
                 .get("binding")
                 .and_then(Value::as_object)
                 .and_then(|b| b.get("name"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let comp_path = obj.get("compPath").and_then(Value::as_str).unwrap_or("");
-            let binding_id = state_binding.map(|b| format!("{comp_path}#{b}"));
+            let comp_path = obj
+                .get("compPath")
+                .and_then(Value::as_str)
+                .unwrap_or("App\0root");
+            let slot_index =
+                find_checkpoint_slot(checkpoint, comp_path, None, binding_name.as_deref())
+                    .map(|(idx, _, _)| idx);
             input_meta.insert(
-                node.key.clone(),
-                EditedInputMeta::from_node(&node, path, binding_id),
+                path.to_owned(),
+                EditedInputMeta::from_node(&node, path, comp_path, binding_name, slot_index),
             );
         }
 

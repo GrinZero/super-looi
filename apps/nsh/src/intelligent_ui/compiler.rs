@@ -1,7 +1,7 @@
 //! Incremental streaming JSX compiler with persisted lexical scan state,
 //! checkpointed prefix tracking, and strict EOF re-validation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -9,22 +9,39 @@ use std::time::Instant;
 use super::emit::emit_program;
 use super::lexer::{LexOutcome, Lexer};
 use super::parser::{
-    AttrValue, Expr, ExprKind, JsxChild, JsxNode, ParseOutcome, Program, UnOp,
+    AttrValue, ComponentDef, Decl, Expr, ExprKind, JsxChild, JsxNode, ParseOutcome, Program, UnOp,
     parse_program_with_budget,
 };
 use super::protocol::{
-    Diagnostic, HookSig, MAX_SOURCE_BYTES, SpanMap, UiFailure, is_container_primitive,
-    is_input_primitive,
+    Diagnostic, HookSig, MAX_CALL_DEPTH, MAX_SOURCE_BYTES, SpanMap, UiFailure,
+    is_container_primitive, is_input_primitive,
 };
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum DeclaredBound {
+    Missing,
+    Literal(f64),
+    Dynamic,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeclaredOptions {
+    Missing,
+    Literal(Vec<String>),
+    Dynamic,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct DeclaredInput {
+    pub comp_path: Option<String>,
+    pub parent_path: Option<String>,
+    pub key: Option<String>,
     pub node_type: String,
     pub state_binding: Option<String>,
-    pub min: Option<f64>,
-    pub max: Option<f64>,
-    pub step: Option<f64>,
-    pub options: Option<Vec<String>>,
+    pub min: DeclaredBound,
+    pub max: DeclaredBound,
+    pub step: DeclaredBound,
+    pub options: DeclaredOptions,
 }
 
 #[derive(Debug, Clone)]
@@ -36,7 +53,7 @@ pub struct Bundle {
     #[allow(dead_code)]
     pub diagnostics: Vec<Diagnostic>,
     pub hooks: Vec<HookSig>,
-    pub declared_inputs: HashMap<String, DeclaredInput>,
+    pub declared_inputs: Vec<DeclaredInput>,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +113,10 @@ pub struct StreamingCompiler {
     committed_scan: ScanState,
     scanned_bytes: usize,
     has_seen_panel_open: bool,
+    #[cfg(test)]
+    parsed_bytes_total: usize,
+    #[cfg(test)]
+    parse_calls: usize,
 }
 
 impl Default for StreamingCompiler {
@@ -115,7 +136,21 @@ impl StreamingCompiler {
             committed_scan: ScanState::default(),
             scanned_bytes: 0,
             has_seen_panel_open: false,
+            #[cfg(test)]
+            parsed_bytes_total: 0,
+            #[cfg(test)]
+            parse_calls: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub fn parsed_bytes_total(&self) -> usize {
+        self.parsed_bytes_total
+    }
+
+    #[cfg(test)]
+    pub fn parse_calls(&self) -> usize {
+        self.parse_calls
     }
 
     pub fn source(&self) -> &str {
@@ -135,6 +170,11 @@ impl StreamingCompiler {
         self.committed_scan = ScanState::default();
         self.scanned_bytes = 0;
         self.has_seen_panel_open = false;
+        #[cfg(test)]
+        {
+            self.parsed_bytes_total = 0;
+            self.parse_calls = 0;
+        }
     }
 
     /// Marks the latest emitted candidate as accepted so future `reject` calls can roll back.
@@ -203,6 +243,11 @@ impl StreamingCompiler {
 
         if eof {
             // Strict final re-validation directly from full source buffer (no checkpoints).
+            #[cfg(test)]
+            {
+                self.parsed_bytes_total += self.source.len();
+                self.parse_calls += 1;
+            }
             let outcome = parse_program_with_budget(&self.source, false, deadline, cancelled)?;
             let ParseOutcome::Complete(program) = outcome else {
                 return Err(UiFailure::new(
@@ -234,16 +279,21 @@ impl StreamingCompiler {
             return Ok(CompileStep::Candidate(bundle));
         }
 
-        if chunk.is_empty() && self.last_emitted_js.is_some() {
-            return Ok(CompileStep::Unchanged);
+        if chunk.is_empty() {
+            return Ok(if self.last_emitted_js.is_some() {
+                CompileStep::Unchanged
+            } else {
+                CompileStep::NeedMore
+            });
         }
 
         // Incremental O(ΔN) scan over newly appended bytes only.
         let prev_in_string = self.scan.in_string;
         let saw_structural_boundary = self.scan_incremental(chunk);
 
-        // Avoid O(N^2) re-parsing while accumulating characters inside a long string literal
-        // or before any structural close boundary (`>`, `}`, `]`, `)`) has been seen.
+        // Avoid O(N^2) re-parsing while accumulating characters inside a long string literal,
+        // inter-tag whitespace (including after `<Panel>` before the first visible leaf),
+        // or before any structural boundary (`<Tag`, `</`, `>`, `}`, `]`, `)`) has been seen.
         if prev_in_string && self.scan.in_string && !saw_structural_boundary {
             return Ok(if self.last_emitted_js.is_some() {
                 CompileStep::Unchanged
@@ -251,17 +301,27 @@ impl StreamingCompiler {
                 CompileStep::NeedMore
             });
         }
-        if chunk.trim().is_empty() && self.last_emitted_js.is_some() {
-            return Ok(CompileStep::Unchanged);
+        if chunk.trim().is_empty() {
+            return Ok(if self.last_emitted_js.is_some() {
+                CompileStep::Unchanged
+            } else {
+                CompileStep::NeedMore
+            });
         }
-        if !saw_structural_boundary && self.last_emitted_js.is_none() && !self.has_seen_panel_open {
-            return Ok(CompileStep::NeedMore);
-        }
-        if !saw_structural_boundary && self.last_emitted_js.is_some() {
-            return Ok(CompileStep::Unchanged);
+        if !saw_structural_boundary {
+            return Ok(if self.last_emitted_js.is_some() {
+                CompileStep::Unchanged
+            } else {
+                CompileStep::NeedMore
+            });
         }
 
         // Parse read-only prefix candidate with provisional container auto-closure.
+        #[cfg(test)]
+        {
+            self.parsed_bytes_total += self.source.len();
+            self.parse_calls += 1;
+        }
         match parse_program_with_budget(&self.source, true, deadline, cancelled)? {
             ParseOutcome::NeedMore => Ok(CompileStep::NeedMore),
             ParseOutcome::Complete(program) => {
@@ -478,66 +538,259 @@ fn const_num_from_expr(expr: &Expr) -> Option<f64> {
     }
 }
 
-fn collect_declared_inputs_from_expr(expr: &Expr, out: &mut HashMap<String, DeclaredInput>) {
+fn eval_const_str(
+    expr: &Expr,
+    const_env: &HashMap<String, String>,
+    props_param: Option<&str>,
+    prop_env: &HashMap<String, String>,
+) -> Option<String> {
     match &expr.kind {
-        ExprKind::Jsx(node) => collect_declared_inputs_from_jsx(node, out),
-        ExprKind::Cond {
-            test,
-            consequent,
-            alternate,
-        } => {
-            collect_declared_inputs_from_expr(test, out);
-            collect_declared_inputs_from_expr(consequent, out);
-            collect_declared_inputs_from_expr(alternate, out);
-        }
-        ExprKind::Array(items) => {
-            for it in items {
-                collect_declared_inputs_from_expr(it, out);
+        ExprKind::Str(s) => Some(s.clone()),
+        ExprKind::Ident(name) => const_env.get(name).cloned(),
+        ExprKind::Member { object, field } => {
+            if let Some(pp) = props_param
+                && let ExprKind::Ident(id) = &object.kind
+                && id == pp
+            {
+                return prop_env.get(field).cloned();
             }
+            None
         }
-        ExprKind::Binary { left, right, .. } => {
-            collect_declared_inputs_from_expr(left, out);
-            collect_declared_inputs_from_expr(right, out);
-        }
-        ExprKind::Unary { arg, .. } => collect_declared_inputs_from_expr(arg, out),
-        _ => {}
+        _ => None,
     }
 }
 
-fn collect_declared_inputs_from_jsx(node: &JsxNode, out: &mut HashMap<String, DeclaredInput>) {
-    if node.is_primitive && is_input_primitive(&node.tag) {
-        let key = node.attrs.iter().find_map(|a| {
-            if a.name == "key" {
-                match &a.value {
-                    AttrValue::Str(s) => Some(s.clone()),
-                    _ => None,
-                }
-            } else {
-                None
+fn resolve_attr_str(
+    value: &AttrValue,
+    const_env: &HashMap<String, String>,
+    props_param: Option<&str>,
+    prop_env: &HashMap<String, String>,
+) -> Option<String> {
+    match value {
+        AttrValue::Str(s) => Some(s.clone()),
+        AttrValue::Expr(e) => eval_const_str(e, const_env, props_param, prop_env),
+        AttrValue::Handler(_) => None,
+    }
+}
+
+struct DeclCollector<'a> {
+    comp_map: HashMap<&'a str, &'a ComponentDef>,
+    out: Vec<DeclaredInput>,
+    call_stack: HashSet<String>,
+}
+
+impl<'a> DeclCollector<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn collect_expr(
+        &mut self,
+        expr: &'a Expr,
+        comp_path: Option<&str>,
+        parent_path: Option<&str>,
+        depth: usize,
+        call_depth: usize,
+        const_env: &HashMap<String, String>,
+        props_param: Option<&str>,
+        prop_env: &HashMap<String, String>,
+    ) {
+        if depth > super::protocol::MAX_AST_DEPTH {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Jsx(node) => self.collect_jsx(
+                node,
+                comp_path,
+                parent_path,
+                depth,
+                call_depth,
+                const_env,
+                props_param,
+                prop_env,
+            ),
+            ExprKind::Cond {
+                test,
+                consequent,
+                alternate,
+            } => {
+                self.collect_expr(
+                    test,
+                    comp_path,
+                    parent_path,
+                    depth + 1,
+                    call_depth,
+                    const_env,
+                    props_param,
+                    prop_env,
+                );
+                self.collect_expr(
+                    consequent,
+                    comp_path,
+                    parent_path,
+                    depth + 1,
+                    call_depth,
+                    const_env,
+                    props_param,
+                    prop_env,
+                );
+                self.collect_expr(
+                    alternate,
+                    comp_path,
+                    parent_path,
+                    depth + 1,
+                    call_depth,
+                    const_env,
+                    props_param,
+                    prop_env,
+                );
             }
-        });
-        if let Some(k) = key {
-            let find_num = |name: &str| {
-                node.attrs.iter().find_map(|a| {
-                    if a.name == name {
-                        match &a.value {
-                            AttrValue::Expr(e) => const_num_from_expr(e),
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    }
-                })
+            ExprKind::Array(items) => {
+                for it in items {
+                    self.collect_expr(
+                        it,
+                        comp_path,
+                        parent_path,
+                        depth + 1,
+                        call_depth,
+                        const_env,
+                        props_param,
+                        prop_env,
+                    );
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_expr(
+                    left,
+                    comp_path,
+                    parent_path,
+                    depth + 1,
+                    call_depth,
+                    const_env,
+                    props_param,
+                    prop_env,
+                );
+                self.collect_expr(
+                    right,
+                    comp_path,
+                    parent_path,
+                    depth + 1,
+                    call_depth,
+                    const_env,
+                    props_param,
+                    prop_env,
+                );
+            }
+            ExprKind::Unary { arg, .. } => self.collect_expr(
+                arg,
+                comp_path,
+                parent_path,
+                depth + 1,
+                call_depth,
+                const_env,
+                props_param,
+                prop_env,
+            ),
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_jsx(
+        &mut self,
+        node: &'a JsxNode,
+        comp_path: Option<&str>,
+        parent_path: Option<&str>,
+        depth: usize,
+        call_depth: usize,
+        const_env: &HashMap<String, String>,
+        props_param: Option<&str>,
+        prop_env: &HashMap<String, String>,
+    ) {
+        if depth > super::protocol::MAX_AST_DEPTH {
+            return;
+        }
+        let resolved_key = if depth == 1 && node.tag == "Panel" {
+            Some("root".to_owned())
+        } else {
+            node.attrs.iter().find_map(|a| {
+                if a.name == "key" {
+                    resolve_attr_str(&a.value, const_env, props_param, prop_env)
+                } else {
+                    None
+                }
+            })
+        };
+
+        // Follow reachable custom component call graph from `App`; never scan unused components.
+        if !node.is_primitive {
+            if call_depth >= MAX_CALL_DEPTH || self.call_stack.contains(&node.tag) {
+                return;
+            }
+            let Some(&target_comp) = self.comp_map.get(node.tag.as_str()) else {
+                return;
+            };
+            let next_comp_path = match (parent_path, resolved_key.as_deref()) {
+                (Some(pp), Some(k)) => Some(format!("{pp}\0{}\0{k}", target_comp.name)),
+                _ => None,
+            };
+            let mut next_prop_env = HashMap::new();
+            for attr in &node.attrs {
+                if attr.name == "key" {
+                    continue;
+                }
+                if let Some(s) = resolve_attr_str(&attr.value, const_env, props_param, prop_env) {
+                    next_prop_env.insert(attr.name.clone(), s);
+                }
+            }
+            let mut next_const_env = HashMap::new();
+            for d in &target_comp.decls {
+                if let Decl::Const { name, expr, .. } = d
+                    && let Some(s) = eval_const_str(
+                        expr,
+                        &next_const_env,
+                        target_comp.props_param.as_deref(),
+                        &next_prop_env,
+                    )
+                {
+                    next_const_env.insert(name.clone(), s);
+                }
+            }
+            self.call_stack.insert(target_comp.name.clone());
+            self.collect_jsx(
+                &target_comp.body,
+                next_comp_path.as_deref(),
+                next_comp_path.as_deref(),
+                depth,
+                call_depth + 1,
+                &next_const_env,
+                target_comp.props_param.as_deref(),
+                &next_prop_env,
+            );
+            self.call_stack.remove(&target_comp.name);
+            return;
+        }
+
+        if is_input_primitive(&node.tag) {
+            let find_bound = |name: &str| -> DeclaredBound {
+                match node.attrs.iter().find(|a| a.name == name) {
+                    None => DeclaredBound::Missing,
+                    Some(attr) => match &attr.value {
+                        AttrValue::Expr(e) => match const_num_from_expr(e) {
+                            Some(n) => DeclaredBound::Literal(n),
+                            None => DeclaredBound::Dynamic,
+                        },
+                        _ => DeclaredBound::Dynamic,
+                    },
+                }
             };
             let options = if node.tag == "Segments" {
-                node.attrs.iter().find_map(|a| {
-                    if a.name == "options" {
-                        if let AttrValue::Expr(Expr {
+                match node.attrs.iter().find(|a| a.name == "options") {
+                    None => DeclaredOptions::Missing,
+                    Some(attr) => match &attr.value {
+                        AttrValue::Expr(Expr {
                             kind: ExprKind::Array(items),
                             ..
-                        }) = &a.value
-                        {
-                            let mut vals = Vec::new();
+                        }) => {
+                            let mut vals = Vec::with_capacity(items.len());
+                            let mut all_literal = !items.is_empty();
                             for it in items {
                                 if let ExprKind::Object(entries) = &it.kind
                                     && let Some((_, ve)) =
@@ -545,62 +798,122 @@ fn collect_declared_inputs_from_jsx(node: &JsxNode, out: &mut HashMap<String, De
                                     && let ExprKind::Str(vs) = &ve.kind
                                 {
                                     vals.push(vs.clone());
+                                } else {
+                                    all_literal = false;
+                                    break;
                                 }
                             }
-                            if !vals.is_empty() {
-                                return Some(vals);
+                            if all_literal {
+                                DeclaredOptions::Literal(vals)
+                            } else {
+                                DeclaredOptions::Dynamic
                             }
                         }
-                        None
-                    } else {
-                        None
-                    }
-                })
+                        _ => DeclaredOptions::Dynamic,
+                    },
+                }
             } else {
-                None
+                DeclaredOptions::Missing
             };
-            out.insert(
-                k,
-                DeclaredInput {
-                    node_type: node.tag.clone(),
-                    state_binding: node.state_binding.as_ref().map(|(name, _)| name.clone()),
-                    min: if node.tag == "Slider" {
-                        find_num("min")
-                    } else {
-                        None
-                    },
-                    max: if node.tag == "Slider" {
-                        find_num("max")
-                    } else {
-                        None
-                    },
-                    step: if node.tag == "Slider" {
-                        find_num("step")
-                    } else {
-                        None
-                    },
-                    options,
+            self.out.push(DeclaredInput {
+                comp_path: comp_path.map(str::to_owned),
+                parent_path: parent_path.map(str::to_owned),
+                key: resolved_key.clone(),
+                node_type: node.tag.clone(),
+                state_binding: node.state_binding.as_ref().map(|(name, _)| name.clone()),
+                min: if node.tag == "Slider" {
+                    find_bound("min")
+                } else {
+                    DeclaredBound::Missing
                 },
-            );
+                max: if node.tag == "Slider" {
+                    find_bound("max")
+                } else {
+                    DeclaredBound::Missing
+                },
+                step: if node.tag == "Slider" {
+                    find_bound("step")
+                } else {
+                    DeclaredBound::Missing
+                },
+                options,
+            });
         }
-    }
-    for ch in &node.children {
-        match ch {
-            JsxChild::Jsx(c) => collect_declared_inputs_from_jsx(c, out),
-            JsxChild::Expr(e) => collect_declared_inputs_from_expr(e, out),
-            JsxChild::KeyedMap { body, .. } => collect_declared_inputs_from_jsx(body, out),
-            JsxChild::Text(..) => {}
+
+        let next_parent_path = match (parent_path, resolved_key.as_deref()) {
+            (Some(""), Some(k)) => Some(format!("{}\0{k}", node.tag)),
+            (Some(pp), Some(k)) => Some(format!("{pp}\0{}\0{k}", node.tag)),
+            _ => None,
+        };
+        for ch in &node.children {
+            match ch {
+                JsxChild::Jsx(c) => self.collect_jsx(
+                    c,
+                    comp_path,
+                    next_parent_path.as_deref(),
+                    depth + 1,
+                    call_depth,
+                    const_env,
+                    props_param,
+                    prop_env,
+                ),
+                JsxChild::Expr(e) => self.collect_expr(
+                    e,
+                    comp_path,
+                    next_parent_path.as_deref(),
+                    depth + 1,
+                    call_depth,
+                    const_env,
+                    props_param,
+                    prop_env,
+                ),
+                JsxChild::KeyedMap { body, .. } => self.collect_jsx(
+                    body,
+                    comp_path,
+                    next_parent_path.as_deref(),
+                    depth + 1,
+                    call_depth,
+                    const_env,
+                    props_param,
+                    prop_env,
+                ),
+                JsxChild::Text(..) => {}
+            }
         }
     }
 }
 
-fn collect_declared_inputs_from_program(program: &Program) -> HashMap<String, DeclaredInput> {
-    let mut out = HashMap::new();
+fn collect_declared_inputs_from_program(program: &Program) -> Vec<DeclaredInput> {
+    let mut comp_map = HashMap::new();
     for comp in &program.components {
-        collect_declared_inputs_from_jsx(&comp.body, &mut out);
+        comp_map.insert(comp.name.as_str(), comp);
     }
-    collect_declared_inputs_from_jsx(&program.app.body, &mut out);
-    out
+    let mut const_env = HashMap::new();
+    let empty_props = HashMap::new();
+    for d in &program.app.decls {
+        if let Decl::Const { name, expr, .. } = d
+            && let Some(s) = eval_const_str(expr, &const_env, None, &empty_props)
+        {
+            const_env.insert(name.clone(), s);
+        }
+    }
+    let mut collector = DeclCollector {
+        comp_map,
+        out: Vec::new(),
+        call_stack: HashSet::new(),
+    };
+    collector.call_stack.insert("App".to_owned());
+    collector.collect_jsx(
+        &program.app.body,
+        Some("App\0root"),
+        Some(""),
+        1,
+        1,
+        &const_env,
+        None,
+        &empty_props,
+    );
+    collector.out
 }
 
 fn has_visible_jsx(node: &JsxNode) -> bool {
