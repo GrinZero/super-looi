@@ -6129,3 +6129,650 @@ fn review_round8_all_findings() {
     assert_eq!(live, 0);
     assert!(peak <= 1);
 }
+
+#[test]
+fn review_round9_all_findings() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+
+    let new_sandbox = || {
+        IntelligentUiSandbox::new(
+            "sid-r9".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap()
+    };
+
+    let find_non_col = |frame: &Value, key: &str| -> Value {
+        fn walk(n: &Value, key: &str) -> Option<Value> {
+            let is_col = n.get("type").and_then(Value::as_str) == Some("Column");
+            if !is_col && n.get("key").and_then(Value::as_str) == Some(key) {
+                return Some(n.clone());
+            }
+            if let Some(children) = n.get("children").and_then(Value::as_array) {
+                for c in children {
+                    if let Some(found) = walk(c, key) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        walk(&frame["root"], key).unwrap_or_else(|| panic!("node {key} not found in {frame}"))
+    };
+
+    // P0-1: `visdyn0`/`visdyn1`/`visstatic0`/`visstatic1` and
+    //       `bounddyn0`/`bounddyn1`/`boundstatic0`/`boundstatic1`.
+    {
+        let make_vis = |key_expr: &str, effect: &str| {
+            format!(
+                r#"function Field(props){{const [x,setX]=useState(true);const [z,setZ]=useState(false);return <Column key="col">{{(x||z)&&props.visible?<Switch key="s" label="S" checked={{x}} onChange={{setX}}/>:null}}<Button key="show" label="Show" onPress={{()=>setZ(true)}}/></Column>;}}function Outer(props){{const [v,setV]=useState(true);{effect}return <Field key="f" visible={{v}}/>;}}function App(){{return <Panel title="P"><Outer key={key_expr}/><Button key="submit" label="Go" onPress={{()=>submit()}}/></Panel>;}}"#
+            )
+        };
+        for (label, key_expr) in [("dyn", r#"{"o"+1}"#), ("static", r#""o1""#)] {
+            let base = make_vis(key_expr, "");
+            let same = make_vis(key_expr, "useEffect(()=>{setV(true);},[]);");
+            let changed = make_vis(key_expr, "useEffect(()=>{setV(false);},[]);");
+
+            // Changed value MUST fail at repair time preserving rev=2.
+            let mut sb = new_sandbox();
+            let r1 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: base.clone(),
+                    eof: true,
+                })
+                .unwrap();
+            let s_id = find_non_col(&r1["frame"], "s")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb.handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            let err = sb
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: changed,
+                    eof: true,
+                })
+                .unwrap_err();
+            assert_code(&err, "E_EDIT_CONFLICT");
+            assert_eq!(
+                sb.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+                2,
+                "vis{label}1 must keep rev=2"
+            );
+            drop(sb);
+
+            // Same value MUST succeed and submit {"s":false}.
+            let mut sb_ok = new_sandbox();
+            let r1 = sb_ok
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: base,
+                    eof: true,
+                })
+                .unwrap();
+            let s_id = find_non_col(&r1["frame"], "s")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let show_id = find_non_col(&r1["frame"], "show")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let submit_id = find_non_col(&r1["frame"], "submit")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb_ok.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 1,
+                    event_seq: 1,
+                    id: s_id.clone(),
+                    binding: format!("tok_{s_id}_change"),
+                    name: EventName::Change,
+                    value: Some(ScalarValue::Bool(false)),
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: same,
+                    eof: true,
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 3,
+                    event_seq: 2,
+                    id: show_id.clone(),
+                    binding: format!("tok_{show_id}_press"),
+                    name: EventName::Press,
+                    value: None,
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 4,
+                    event_seq: 3,
+                    id: submit_id.clone(),
+                    binding: format!("tok_{submit_id}_press"),
+                    name: EventName::Press,
+                    value: None,
+                })
+                .unwrap();
+            let out = sb_ok.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+            assert_eq!(
+                out["actions"][0]["values"],
+                json!({ "s": false }),
+                "vis{label}0 submit"
+            );
+            drop(sb_ok);
+        }
+
+        let make_bound = |key_expr: &str, effect: &str| {
+            format!(
+                r#"function Field(props){{const [n,setN]=useState(1);const [z,setZ]=useState(false);return <Column key="col">{{n>0||z?<Slider key="s" label="S" value={{n}} min={{0}} max={{props.limit}} step={{1}} onChange={{setN}}/>:null}}<Button key="show" label="Show" onPress={{()=>setZ(true)}}/></Column>;}}function Outer(props){{const [v,setV]=useState(10);{effect}return <Field key="f" limit={{v}}/>;}}function App(){{return <Panel title="P"><Outer key={key_expr}/><Button key="submit" label="Go" onPress={{()=>submit()}}/></Panel>;}}"#
+            )
+        };
+        for (label, key_expr) in [("dyn", r#"{"o"+1}"#), ("static", r#""o1""#)] {
+            let base = make_bound(key_expr, "");
+            let same = make_bound(key_expr, "useEffect(()=>{setV(10);},[]);");
+            let changed = make_bound(key_expr, "useEffect(()=>{setV(20);},[]);");
+
+            let mut sb = new_sandbox();
+            let r1 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: base.clone(),
+                    eof: true,
+                })
+                .unwrap();
+            let s_id = find_non_col(&r1["frame"], "s")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb.handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Number(0.0)),
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            let err = sb
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: changed,
+                    eof: true,
+                })
+                .unwrap_err();
+            assert_code(&err, "E_EDIT_CONFLICT");
+            assert_eq!(
+                sb.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+                2,
+                "bound{label}1 must keep rev=2"
+            );
+            drop(sb);
+
+            let mut sb_ok = new_sandbox();
+            let r1 = sb_ok
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: base,
+                    eof: true,
+                })
+                .unwrap();
+            let s_id = find_non_col(&r1["frame"], "s")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let show_id = find_non_col(&r1["frame"], "show")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let submit_id = find_non_col(&r1["frame"], "submit")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb_ok.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 1,
+                    event_seq: 1,
+                    id: s_id.clone(),
+                    binding: format!("tok_{s_id}_change"),
+                    name: EventName::Change,
+                    value: Some(ScalarValue::Number(0.0)),
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: same,
+                    eof: true,
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 3,
+                    event_seq: 2,
+                    id: show_id.clone(),
+                    binding: format!("tok_{show_id}_press"),
+                    name: EventName::Press,
+                    value: None,
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 4,
+                    event_seq: 3,
+                    id: submit_id.clone(),
+                    binding: format!("tok_{submit_id}_press"),
+                    name: EventName::Press,
+                    value: None,
+                })
+                .unwrap();
+            let out = sb_ok.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+            assert_eq!(
+                out["actions"][0]["values"],
+                json!({ "s": 0 }),
+                "bound{label}0 submit"
+            );
+            drop(sb_ok);
+        }
+    }
+
+    // P0-2: Deep shallow-const alias chains (`visible31`/`32`/`40`, `limit32`/`33`/`40`).
+    {
+        let make_aliases = |root: &str, count: usize| {
+            let mut s = format!("const a0={root};");
+            for i in 1..count {
+                s.push_str(&format!("const a{i}=a{p};", p = i - 1));
+            }
+            s
+        };
+
+        for count in [31usize, 32, 40] {
+            let aliases = make_aliases("y", count);
+            let last = format!("a{}", count - 1);
+            let base = format!(
+                r#"function App(){{const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);{aliases}return <Panel title="P">{{(x||z)&&{last}?<Switch key="s" label="S" checked={{x}} onChange={{setX}}/>:null}}<Button key="show" label="Show" onPress={{()=>setZ(true)}}/><Button key="submit" label="Go" onPress={{()=>submit()}}/></Panel>;}}"#
+            );
+            let bad = base.replace(
+                "const [z,setZ]=useState(false);",
+                "const [z,setZ]=useState(false);useEffect(()=>{setY(false);},[]);",
+            );
+            let same = base.replace(
+                "const [z,setZ]=useState(false);",
+                "const [z,setZ]=useState(false);useEffect(()=>{setY(true);},[]);",
+            );
+
+            let mut sb = new_sandbox();
+            let r1 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: base.clone(),
+                    eof: true,
+                })
+                .unwrap();
+            let s_id = find_non_col(&r1["frame"], "s")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb.handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            let err = sb
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: bad,
+                    eof: true,
+                })
+                .unwrap_err();
+            assert_code(&err, "E_EDIT_CONFLICT");
+            assert_eq!(
+                sb.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+                2,
+                "visible{count} must reject keeping rev=2"
+            );
+            drop(sb);
+
+            let mut sb_ok = new_sandbox();
+            let r1 = sb_ok
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: base,
+                    eof: true,
+                })
+                .unwrap();
+            let s_id = find_non_col(&r1["frame"], "s")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let show_id = find_non_col(&r1["frame"], "show")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let submit_id = find_non_col(&r1["frame"], "submit")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb_ok.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 1,
+                    event_seq: 1,
+                    id: s_id.clone(),
+                    binding: format!("tok_{s_id}_change"),
+                    name: EventName::Change,
+                    value: Some(ScalarValue::Bool(false)),
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: same,
+                    eof: true,
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 3,
+                    event_seq: 2,
+                    id: show_id.clone(),
+                    binding: format!("tok_{show_id}_press"),
+                    name: EventName::Press,
+                    value: None,
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 4,
+                    event_seq: 3,
+                    id: submit_id.clone(),
+                    binding: format!("tok_{submit_id}_press"),
+                    name: EventName::Press,
+                    value: None,
+                })
+                .unwrap();
+            let out = sb_ok.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+            assert_eq!(out["actions"][0]["values"], json!({ "s": false }));
+            drop(sb_ok);
+        }
+
+        for count in [32usize, 33, 40] {
+            let aliases = make_aliases("limit", count);
+            let last = format!("a{}", count - 1);
+            let base = format!(
+                r#"function App(){{const [n,setN]=useState(1);const [z,setZ]=useState(false);const [limit,setLimit]=useState(10);{aliases}return <Panel title="P">{{n>0||z?<Slider key="s" label="S" value={{n}} min={{0}} max={{{last}}} step={{1}} onChange={{setN}}/>:null}}<Button key="show" label="Show" onPress={{()=>setZ(true)}}/><Button key="submit" label="Go" onPress={{()=>submit()}}/></Panel>;}}"#
+            );
+            let bad = base.replace(
+                "const [limit,setLimit]=useState(10);",
+                "const [limit,setLimit]=useState(10);useEffect(()=>{setLimit(20);},[]);",
+            );
+            let same = base.replace(
+                "const [limit,setLimit]=useState(10);",
+                "const [limit,setLimit]=useState(10);useEffect(()=>{setLimit(10);},[]);",
+            );
+
+            let mut sb = new_sandbox();
+            let r1 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: base.clone(),
+                    eof: true,
+                })
+                .unwrap();
+            let s_id = find_non_col(&r1["frame"], "s")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb.handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Number(0.0)),
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            let err = sb
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: bad,
+                    eof: true,
+                })
+                .unwrap_err();
+            assert_code(&err, "E_EDIT_CONFLICT");
+            assert_eq!(
+                sb.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+                2,
+                "limit{count} must reject keeping rev=2"
+            );
+            drop(sb);
+
+            let mut sb_ok = new_sandbox();
+            let r1 = sb_ok
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: base,
+                    eof: true,
+                })
+                .unwrap();
+            let s_id = find_non_col(&r1["frame"], "s")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let show_id = find_non_col(&r1["frame"], "show")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let submit_id = find_non_col(&r1["frame"], "submit")["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb_ok.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 1,
+                    event_seq: 1,
+                    id: s_id.clone(),
+                    binding: format!("tok_{s_id}_change"),
+                    name: EventName::Change,
+                    value: Some(ScalarValue::Number(0.0)),
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: same,
+                    eof: true,
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 3,
+                    event_seq: 2,
+                    id: show_id.clone(),
+                    binding: format!("tok_{show_id}_press"),
+                    name: EventName::Press,
+                    value: None,
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 4,
+                    event_seq: 3,
+                    id: submit_id.clone(),
+                    binding: format!("tok_{submit_id}_press"),
+                    name: EventName::Press,
+                    value: None,
+                })
+                .unwrap();
+            let out = sb_ok.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+            assert_eq!(out["actions"][0]["values"], json!({ "s": 0 }));
+            drop(sb_ok);
+        }
+    }
+
+    // P1-1: `dynBoth` (original order, swapped sibling order, changed show rejected) and `dynOuter`.
+    {
+        let make_dyn = |inner_key: &str, swap: bool, b_show: bool| {
+            let a = r#"<Field key={"a"+1} name="first" show={false}/>"#;
+            let b = format!(r#"<Field key={{"b"+1}} name="second" show={{{b_show}}}/>"#);
+            let pair = if swap {
+                format!("{b}{a}")
+            } else {
+                format!("{a}{b}")
+            };
+            format!(
+                r#"function Field(props){{const [x,setX]=useState(true);const [z,setZ]=useState(false);return <Column key={{props.name}}>{{(x||z)&&props.show?<Switch key={{{inner_key}}} label="S" checked={{x}} onChange={{setX}}/>:null}}<Button key="show" label="Show" onPress={{()=>setZ(true)}}/></Column>;}}function App(){{return <Panel title="P">{pair}<Button key="submit" label="Go" onPress={{()=>submit()}}/></Panel>;}}"#
+            )
+        };
+
+        for (label, inner_key, expected_key, swap) in [
+            ("dynBoth", "props.name+1", "second1", false),
+            ("dynBothSwapped", "props.name+1", "second1", true),
+            ("dynOuter", "props.name", "second", false),
+        ] {
+            let src = make_dyn(inner_key, swap, true);
+            let mut sb = new_sandbox();
+            let r1 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: src.clone(),
+                    eof: false,
+                })
+                .unwrap();
+            let s_id = find_non_col(&r1["frame"], expected_key)["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb.handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            let r3 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: src.len() as u32,
+                    chunk: String::new(),
+                    eof: true,
+                })
+                .unwrap();
+            assert_eq!(r3["frame"]["final"], true, "{label} empty EOF must succeed");
+            sb.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+            drop(sb);
+        }
+
+        // Changing `show` on the second dual-dynamic instance MUST fail at repair preserving rev=2.
+        let v1 = make_dyn("props.name+1", false, true);
+        let v2 = make_dyn("props.name+1", false, false);
+        let mut sb_bad = new_sandbox();
+        let r1 = sb_bad
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: v1,
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_non_col(&r1["frame"], "second1")["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb_bad.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb_bad
+            .handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+        sb_bad.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        let err = sb_bad
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: v2,
+                eof: true,
+            })
+            .unwrap_err();
+        assert_code(&err, "E_EDIT_CONFLICT");
+        assert_eq!(
+            sb_bad.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+            2
+        );
+        drop(sb_bad);
+    }
+
+    let (live, peak) = vm_metrics();
+    assert_eq!(live, 0);
+    assert!(peak <= 1);
+}

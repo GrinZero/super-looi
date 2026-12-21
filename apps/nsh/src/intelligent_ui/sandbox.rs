@@ -206,8 +206,21 @@ fn build_tmp_ui_node(raw: &Value, next: &mut u64) -> Result<UiNode, UiFailure> {
     })
 }
 
+fn call_site_chain_key(chain: &[u32]) -> String {
+    let mut out = String::new();
+    for (i, id) in chain.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&id.to_string());
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct DeclFingerprint {
+    call_site_chain: Vec<u32>,
+    decl_site_id: u32,
     comp_call_chain_sig: u64,
     parent_expr_sig: u64,
     parent_deps_sig: u64,
@@ -219,11 +232,14 @@ struct DeclFingerprint {
     guard_sig: u64,
     deps_sig: u64,
     dep_slots: Vec<super::compiler::DepSlotRef>,
+    deps_truncated: bool,
 }
 
 impl DeclFingerprint {
     fn from_decl(d: &DeclaredInput) -> Self {
         Self {
+            call_site_chain: d.call_site_chain.clone(),
+            decl_site_id: d.site_id,
             comp_call_chain_sig: d.comp_call_chain_sig,
             parent_expr_sig: d.parent_expr_sig,
             parent_deps_sig: d.parent_deps_sig,
@@ -235,11 +251,14 @@ impl DeclFingerprint {
             guard_sig: d.guard_sig,
             deps_sig: d.deps_sig,
             dep_slots: d.dep_slots.clone(),
+            deps_truncated: d.deps_truncated,
         }
     }
 
     fn matches_exact(&self, d: &DeclaredInput) -> bool {
-        self.comp_call_chain_sig == d.comp_call_chain_sig
+        !self.deps_truncated
+            && !d.deps_truncated
+            && self.comp_call_chain_sig == d.comp_call_chain_sig
             && self.parent_expr_sig == d.parent_expr_sig
             && self.parent_deps_sig == d.parent_deps_sig
             && self.key_expr_sig == d.key_expr_sig
@@ -530,6 +549,7 @@ struct PendingTx {
     edited_meta: Vec<(String, EditedInputMeta)>,
     hooks: Vec<HookSig>,
     checkpoint: String,
+    call_site_map: HashMap<String, String>,
     spans: Vec<SpanMap>,
     source: String,
     source_end: u32,
@@ -563,6 +583,7 @@ pub struct IntelligentUiSandbox {
     committed_tree: Option<UiNode>,
     committed_hooks: Vec<HookSig>,
     committed_checkpoint: Option<String>,
+    committed_call_site_map: HashMap<String, String>,
     committed_spans: Vec<SpanMap>,
     committed_source: String,
     committed_declared_inputs: Vec<DeclaredInput>,
@@ -712,6 +733,7 @@ impl IntelligentUiSandbox {
             committed_tree: None,
             committed_hooks: Vec::new(),
             committed_checkpoint: None,
+            committed_call_site_map: HashMap::new(),
             committed_spans: Vec::new(),
             committed_source: String::new(),
             committed_declared_inputs: Vec::new(),
@@ -1356,6 +1378,7 @@ impl IntelligentUiSandbox {
             .and_then(|s| serde_json::from_str(s).ok());
         let next_checkpoint_val: Option<Value> = serde_json::from_str(&pending.checkpoint).ok();
         self.committed_checkpoint = Some(pending.checkpoint);
+        self.committed_call_site_map = pending.call_site_map;
         if pending.kind == TxKind::Source {
             self.committed_spans = pending.spans;
             self.committed_source = pending.source;
@@ -1515,6 +1538,15 @@ impl IntelligentUiSandbox {
                 format!("hook checkpoint exceeds {MAX_CHECKPOINT_BYTES} bytes"),
             ));
         }
+        let next_call_site_map: HashMap<String, String> = parsed
+            .get("callSiteMap")
+            .and_then(Value::as_object)
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let mut next_path_to_id = self.path_to_id.clone();
         let mut next_id_to_path = self.id_to_path.clone();
@@ -1692,47 +1724,21 @@ impl IntelligentUiSandbox {
                         }
                         Some(_) => {}
                         None => {
-                            // P0-2 (Round 8): Verify every state/ref slot that the hidden input's
-                            // guard, domain, key, or ancestor keys depend on retains its exact
-                            // pre-repair value (strict Object.is equality) after effect convergence.
-                            if let (Some(prev_cp), Some(fp)) =
-                                (prev_cp_val.as_ref(), expected_meta.decl_fp.as_ref())
+                            let is_identical_source = source == self.committed_source;
+                            // P0-2 (Round 9): Fail closed if dependency traversal was truncated
+                            // and this is not an identical unchanged source EOF.
+                            if let Some(fp) = expected_meta.decl_fp.as_ref()
+                                && fp.deps_truncated
+                                && !is_identical_source
                             {
-                                for slot in &fp.dep_slots {
-                                    let slot_comp = slot
-                                        .comp_path
-                                        .as_deref()
-                                        .unwrap_or(expected_meta.comp_path.as_str());
-                                    let prev_val = find_checkpoint_slot_any(
-                                        prev_cp,
-                                        slot_comp,
-                                        slot.hook_index as u64,
-                                        &slot.binding,
-                                        slot.is_ref,
-                                    );
-                                    let next_val = find_checkpoint_slot_any(
-                                        &cp,
-                                        slot_comp,
-                                        slot.hook_index as u64,
-                                        &slot.binding,
-                                        slot.is_ref,
-                                    );
-                                    let unchanged = match (prev_val.as_ref(), next_val.as_ref()) {
-                                        (Some(pv), Some(nv)) => json_values_strict_equal(pv, nv),
-                                        (None, None) => true,
-                                        _ => false,
-                                    };
-                                    if !unchanged {
-                                        return Err(UiFailure::new(
-                                            "ui.reconciler",
-                                            "E_EDIT_CONFLICT",
-                                            format!(
-                                                "hidden edited input \"{}\" dependency slot \"{}\" changed during update",
-                                                expected_meta.key, slot.binding
-                                            ),
-                                        ));
-                                    }
-                                }
+                                return Err(UiFailure::new(
+                                    "ui.reconciler",
+                                    "E_EDIT_CONFLICT",
+                                    format!(
+                                        "hidden edited input \"{}\" dependency graph exceeded limit",
+                                        expected_meta.key
+                                    ),
+                                ));
                             }
                             // Control is currently hidden: must match reachable declarations
                             // from App at the exact (comp_path_or_call_chain, parent_path_or_expr_sig, key_or_expr_sig).
@@ -1775,7 +1781,40 @@ impl IntelligentUiSandbox {
                                     ),
                                 ));
                             }
-                            if matches.iter().any(|d| !expected_meta.matches_declared(d)) {
+                            // P0-1 (Round 9): For identical-source dual-dynamic instances, prefer
+                            // the exact `(call_site_chain, decl_site_id)` match if present.
+                            let effective_matches: Vec<&DeclaredInput> = if is_identical_source
+                                && let Some(fp) = expected_meta.decl_fp.as_ref()
+                            {
+                                let exact: Vec<&DeclaredInput> = matches
+                                    .iter()
+                                    .copied()
+                                    .filter(|d| {
+                                        d.call_site_chain == fp.call_site_chain
+                                            && d.site_id == fp.decl_site_id
+                                    })
+                                    .collect();
+                                if !exact.is_empty() { exact } else { matches }
+                            } else {
+                                matches
+                            };
+                            if effective_matches
+                                .iter()
+                                .any(|d| d.deps_truncated && !is_identical_source)
+                            {
+                                return Err(UiFailure::new(
+                                    "ui.reconciler",
+                                    "E_EDIT_CONFLICT",
+                                    format!(
+                                        "hidden edited input \"{}\" dependency graph exceeded limit",
+                                        expected_meta.key
+                                    ),
+                                ));
+                            }
+                            if effective_matches
+                                .iter()
+                                .any(|d| !expected_meta.matches_declared(d))
+                            {
                                 return Err(UiFailure::new(
                                     "ui.reconciler",
                                     "E_EDIT_CONFLICT",
@@ -1784,6 +1823,75 @@ impl IntelligentUiSandbox {
                                         expected_meta.key
                                     ),
                                 ));
+                            }
+                            // P0-1 & P0-2 (Round 8/9): Verify every state/ref slot that the hidden
+                            // input's guard, domain, key, or ancestor keys depend on retains its
+                            // exact pre-repair value (strict Object.is equality) after effect
+                            // convergence. Resolve ancestor owner paths via `call_site_chain ->
+                            // runtime_comp_path` maps and FAIL CLOSED on any missing/unresolved slot!
+                            let resolve_slot_path = |slot: &super::compiler::DepSlotRef,
+                                                     map: &HashMap<String, String>|
+                             -> Option<String> {
+                                if slot.call_site_chain.is_empty() {
+                                    return Some("App\0root".to_owned());
+                                }
+                                let k = call_site_chain_key(&slot.call_site_chain);
+                                map.get(&k).cloned().or_else(|| slot.comp_path.clone())
+                            };
+                            if let (Some(prev_cp), Some(fp)) =
+                                (prev_cp_val.as_ref(), expected_meta.decl_fp.as_ref())
+                            {
+                                for slot in &fp.dep_slots {
+                                    let prev_comp =
+                                        resolve_slot_path(slot, &self.committed_call_site_map);
+                                    let prev_val = prev_comp.as_deref().and_then(|cp_str| {
+                                        find_checkpoint_slot_any(
+                                            prev_cp,
+                                            cp_str,
+                                            slot.hook_index as u64,
+                                            &slot.binding,
+                                            slot.is_ref,
+                                        )
+                                    });
+                                    // Match corresponding dependency slot in the new declaration
+                                    // (handles site_id shifts when an ancestor adds a useEffect!).
+                                    let matched_next_slot = effective_matches
+                                        .iter()
+                                        .flat_map(|d| d.dep_slots.iter())
+                                        .find(|ns| {
+                                            ns.binding == slot.binding
+                                                && ns.is_ref == slot.is_ref
+                                                && ns.hook_index == slot.hook_index
+                                                && ns.call_site_chain.len()
+                                                    == slot.call_site_chain.len()
+                                        })
+                                        .unwrap_or(slot);
+                                    let next_comp =
+                                        resolve_slot_path(matched_next_slot, &next_call_site_map);
+                                    let next_val = next_comp.as_deref().and_then(|cp_str| {
+                                        find_checkpoint_slot_any(
+                                            &cp,
+                                            cp_str,
+                                            matched_next_slot.hook_index as u64,
+                                            &matched_next_slot.binding,
+                                            matched_next_slot.is_ref,
+                                        )
+                                    });
+                                    let unchanged = match (prev_val.as_ref(), next_val.as_ref()) {
+                                        (Some(pv), Some(nv)) => json_values_strict_equal(pv, nv),
+                                        _ => false,
+                                    };
+                                    if !unchanged {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" dependency slot \"{}\" changed or unresolved during update",
+                                                expected_meta.key, slot.binding
+                                            ),
+                                        ));
+                                    }
+                                }
                             }
                         }
                     }
@@ -1876,6 +1984,7 @@ impl IntelligentUiSandbox {
             edited_meta: Vec::new(),
             hooks: hooks.to_vec(),
             checkpoint: cp_json,
+            call_site_map: next_call_site_map,
             spans: spans.to_vec(),
             source: source.to_owned(),
             source_end,
@@ -1972,62 +2081,36 @@ impl IntelligentUiSandbox {
             let mut meta =
                 EditedInputMeta::from_node(&node, path, comp_path, binding_name, slot_index);
             let lookup_decl_fp = || {
-                // P0-1 & P1-1 (Round 8): NEVER pick the first declaration by `siteId` alone!
-                // Repeated instantiations of the same component share `siteId` while carrying
-                // distinct `comp_path`, `parent_path`, `key`, and `props` fingerprints.
+                // P0-1 & P1-1 (Round 8/9): Lock 1:1 by `(call_site_chain, decl_site_id)` first!
+                // Works even when BOTH component call keys and input keys are dynamic expressions
+                // across repeated sibling component instantiations (e.g. `dynBoth`).
                 let raw_site_id = obj.get("siteId").and_then(Value::as_u64).map(|n| n as u32);
-                let prev_chain_sig = self
-                    .input_meta_by_key
-                    .get(path)
-                    .or_else(|| self.edited_inputs.get(path))
-                    .and_then(|prev| prev.decl_fp.as_ref().map(|fp| fp.comp_call_chain_sig));
+                let node_call_site_chain: Vec<u32> = obj
+                    .get("callSiteChain")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_u64().map(|n| n as u32))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let matches_site_and_shape = |d: &&DeclaredInput| {
                     d.node_type == meta.node_type
                         && d.state_binding.as_deref() == meta.binding_name.as_deref()
                         && (d.key.as_deref() == Some(meta.key.as_str()) || d.key.is_none())
                         && raw_site_id.is_none_or(|sid| d.site_id == sid)
                 };
-                // 1) Exact component instance path + exact parent path.
                 declared_inputs
                     .iter()
                     .find(|d| {
-                        d.comp_path.as_deref() == Some(comp_path)
-                            && d.parent_path.as_deref() == Some(meta.parent_path.as_str())
-                            && matches_site_and_shape(d)
+                        d.call_site_chain == node_call_site_chain && matches_site_and_shape(d)
                     })
-                    // 2) Exact component instance path (handles dynamic inner containers like `parentExpr`).
                     .or_else(|| {
                         declared_inputs.iter().find(|d| {
-                            d.comp_path.as_deref() == Some(comp_path) && matches_site_and_shape(d)
+                            d.comp_path.as_deref() == Some(comp_path)
+                                && d.parent_path.as_deref() == Some(meta.parent_path.as_str())
+                                && matches_site_and_shape(d)
                         })
-                    })
-                    // 3) Dynamic component call key (`comp_path == None`, e.g. `dynComp`):
-                    // match previously recorded `comp_call_chain_sig` first, else exact key, else unique match.
-                    .or_else(|| {
-                        let dyn_cands: Vec<&DeclaredInput> = declared_inputs
-                            .iter()
-                            .filter(|d| d.comp_path.is_none() && matches_site_and_shape(d))
-                            .collect();
-                        if let Some(sig) = prev_chain_sig
-                            && let Some(found) = dyn_cands
-                                .iter()
-                                .copied()
-                                .find(|d| d.comp_call_chain_sig == sig)
-                        {
-                            return Some(found);
-                        }
-                        if dyn_cands.len() == 1 {
-                            return Some(dyn_cands[0]);
-                        }
-                        let exact_key_cands: Vec<&DeclaredInput> = dyn_cands
-                            .into_iter()
-                            .filter(|d| d.key.as_deref() == Some(meta.key.as_str()))
-                            .collect();
-                        if exact_key_cands.len() == 1 {
-                            Some(exact_key_cands[0])
-                        } else {
-                            None
-                        }
                     })
                     .map(DeclFingerprint::from_decl)
             };

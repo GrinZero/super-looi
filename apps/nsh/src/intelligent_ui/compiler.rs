@@ -34,6 +34,7 @@ pub enum DeclaredOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DepSlotRef {
     pub comp_path: Option<String>,
+    pub call_site_chain: Vec<u32>,
     pub comp_call_chain_sig: u64,
     pub hook_index: u32,
     pub binding: String,
@@ -44,6 +45,7 @@ pub struct DepSlotRef {
 pub struct DeclaredInput {
     pub site_id: u32,
     pub comp_path: Option<String>,
+    pub call_site_chain: Vec<u32>,
     pub comp_call_chain_sig: u64,
     pub parent_path: Option<String>,
     pub parent_expr_sig: u64,
@@ -59,6 +61,7 @@ pub struct DeclaredInput {
     pub guard_sig: u64,
     pub deps_sig: u64,
     pub dep_slots: Vec<DepSlotRef>,
+    pub deps_truncated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1073,10 +1076,13 @@ fn dep_entry_sig(entry: &DepEntry<'_>) -> u64 {
     h
 }
 
+const MAX_DEP_WORK_STEPS: usize = 2048;
+
 struct PropDepInfo {
     expr_sig: u64,
     deps_sig: u64,
     slots: Vec<DepSlotRef>,
+    truncated: bool,
 }
 
 fn push_unique_slot(dst: &mut Vec<DepSlotRef>, slot: DepSlotRef) {
@@ -1085,309 +1091,140 @@ fn push_unique_slot(dst: &mut Vec<DepSlotRef>, slot: DepSlotRef) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_transitive_deps(
-    expr: &Expr,
-    dep_map: &HashMap<&str, DepEntry<'_>>,
-    scope_comp_path: Option<&str>,
-    scope_call_chain_sig: u64,
-    props_param: Option<&str>,
-    caller_props: &HashMap<String, PropDepInfo>,
-    visited: &mut HashSet<String>,
-    out: &mut Vec<(String, u64)>,
-    out_slots: &mut Vec<DepSlotRef>,
-    depth: usize,
-) {
-    if depth > super::protocol::MAX_AST_DEPTH {
-        return;
-    }
-    match &expr.kind {
-        ExprKind::Ident(name) => {
-            if let Some(entry) = dep_map.get(name.as_str())
-                && visited.insert(name.clone())
-            {
-                out.push((name.clone(), dep_entry_sig(entry)));
-                match entry {
-                    DepEntry::Const(rhs) => collect_transitive_deps(
-                        rhs,
-                        dep_map,
-                        scope_comp_path,
-                        scope_call_chain_sig,
-                        props_param,
-                        caller_props,
-                        visited,
-                        out,
-                        out_slots,
-                        depth + 1,
-                    ),
-                    DepEntry::Memo { expr, deps, .. } => {
-                        collect_transitive_deps(
-                            expr,
-                            dep_map,
-                            scope_comp_path,
-                            scope_call_chain_sig,
-                            props_param,
-                            caller_props,
-                            visited,
-                            out,
-                            out_slots,
-                            depth + 1,
-                        );
-                        for d in *deps {
-                            collect_transitive_deps(
-                                d,
-                                dep_map,
-                                scope_comp_path,
-                                scope_call_chain_sig,
-                                props_param,
-                                caller_props,
-                                visited,
-                                out,
-                                out_slots,
-                                depth + 1,
-                            );
+/// P0-2 (Round 9): Iterative, deduplicated cross-declaration dependency traversal.
+/// Separates cross-declaration identifier hops (`const a0=y; const a1=a0; ...`) from
+/// single-expression AST recursion depth, and reports `truncated = true` instead of
+/// silently dropping dependencies if `MAX_DEP_WORK_STEPS` or `MAX_AST_DEPTH` is hit.
+fn hash_transitive_deps(exprs: &[&Expr], scope: &ScopeCtx<'_>) -> (u64, Vec<DepSlotRef>, bool) {
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut deps: Vec<(String, u64)> = Vec::new();
+    let mut slots: Vec<DepSlotRef> = Vec::new();
+    let mut expr_queue: std::collections::VecDeque<&Expr> = exprs.iter().copied().collect();
+    let mut ast_stack: Vec<(&Expr, usize)> = Vec::new();
+    let mut steps = 0usize;
+    let mut truncated = false;
+
+    while let Some(root_expr) = expr_queue.pop_front() {
+        ast_stack.push((root_expr, 0));
+        while let Some((expr, depth)) = ast_stack.pop() {
+            steps += 1;
+            if steps > MAX_DEP_WORK_STEPS || depth > super::protocol::MAX_AST_DEPTH {
+                truncated = true;
+                break;
+            }
+            match &expr.kind {
+                ExprKind::Ident(name) => {
+                    if let Some(entry) = scope.dep_map.get(name.as_str())
+                        && visited.insert(name.clone())
+                    {
+                        deps.push((name.clone(), dep_entry_sig(entry)));
+                        match entry {
+                            DepEntry::Const(rhs) => expr_queue.push_back(rhs),
+                            DepEntry::Memo { expr, deps, .. } => {
+                                expr_queue.push_back(expr);
+                                for d in *deps {
+                                    expr_queue.push_back(d);
+                                }
+                            }
+                            DepEntry::State { hook_index, .. } => {
+                                push_unique_slot(
+                                    &mut slots,
+                                    DepSlotRef {
+                                        comp_path: scope.comp_path.clone(),
+                                        call_site_chain: scope.call_site_chain.clone(),
+                                        comp_call_chain_sig: scope.comp_call_chain_sig,
+                                        hook_index: *hook_index,
+                                        binding: name.clone(),
+                                        is_ref: false,
+                                    },
+                                );
+                            }
+                            DepEntry::Ref { hook_index, .. } => {
+                                push_unique_slot(
+                                    &mut slots,
+                                    DepSlotRef {
+                                        comp_path: scope.comp_path.clone(),
+                                        call_site_chain: scope.call_site_chain.clone(),
+                                        comp_call_chain_sig: scope.comp_call_chain_sig,
+                                        hook_index: *hook_index,
+                                        binding: name.clone(),
+                                        is_ref: true,
+                                    },
+                                );
+                            }
                         }
                     }
-                    DepEntry::State { hook_index, .. } => {
-                        push_unique_slot(
-                            out_slots,
-                            DepSlotRef {
-                                comp_path: scope_comp_path.map(str::to_owned),
-                                comp_call_chain_sig: scope_call_chain_sig,
-                                hook_index: *hook_index,
-                                binding: name.clone(),
-                                is_ref: false,
-                            },
-                        );
-                    }
-                    DepEntry::Ref { hook_index, .. } => {
-                        push_unique_slot(
-                            out_slots,
-                            DepSlotRef {
-                                comp_path: scope_comp_path.map(str::to_owned),
-                                comp_call_chain_sig: scope_call_chain_sig,
-                                hook_index: *hook_index,
-                                binding: name.clone(),
-                                is_ref: true,
-                            },
-                        );
+                }
+                ExprKind::Array(items) => {
+                    for it in items {
+                        ast_stack.push((it, depth + 1));
                     }
                 }
-            }
-        }
-        ExprKind::Array(items) => {
-            for it in items {
-                collect_transitive_deps(
-                    it,
-                    dep_map,
-                    scope_comp_path,
-                    scope_call_chain_sig,
-                    props_param,
-                    caller_props,
-                    visited,
-                    out,
-                    out_slots,
-                    depth + 1,
-                );
-            }
-        }
-        ExprKind::Object(entries) => {
-            for (_, v) in entries {
-                collect_transitive_deps(
-                    v,
-                    dep_map,
-                    scope_comp_path,
-                    scope_call_chain_sig,
-                    props_param,
-                    caller_props,
-                    visited,
-                    out,
-                    out_slots,
-                    depth + 1,
-                );
-            }
-        }
-        ExprKind::Member { object, field } => {
-            if let Some(pp) = props_param
-                && let ExprKind::Ident(id) = &object.kind
-                && id == pp
-            {
-                let key = format!("props.{field}");
-                if visited.insert(key.clone()) {
-                    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                    if let Some(info) = caller_props.get(field) {
-                        fnv_write(&mut h, &info.expr_sig.to_le_bytes());
-                        fnv_write(&mut h, &info.deps_sig.to_le_bytes());
-                        for sl in &info.slots {
-                            push_unique_slot(out_slots, sl.clone());
+                ExprKind::Object(entries) => {
+                    for (_, v) in entries {
+                        ast_stack.push((v, depth + 1));
+                    }
+                }
+                ExprKind::Member { object, field } => {
+                    if let Some(pp) = scope.props_param
+                        && let ExprKind::Ident(id) = &object.kind
+                        && id == pp
+                    {
+                        let key = format!("props.{field}");
+                        if visited.insert(key.clone()) {
+                            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                            if let Some(info) = scope.caller_props.get(field) {
+                                fnv_write(&mut h, &info.expr_sig.to_le_bytes());
+                                fnv_write(&mut h, &info.deps_sig.to_le_bytes());
+                                if info.truncated {
+                                    truncated = true;
+                                }
+                                for sl in &info.slots {
+                                    push_unique_slot(&mut slots, sl.clone());
+                                }
+                            } else {
+                                fnv_write(&mut h, &0u64.to_le_bytes());
+                                fnv_write(&mut h, &0u64.to_le_bytes());
+                            }
+                            deps.push((key, h));
                         }
                     } else {
-                        fnv_write(&mut h, &0u64.to_le_bytes());
-                        fnv_write(&mut h, &0u64.to_le_bytes());
+                        ast_stack.push((object, depth + 1));
                     }
-                    out.push((key, h));
                 }
-                return;
-            }
-            collect_transitive_deps(
-                object,
-                dep_map,
-                scope_comp_path,
-                scope_call_chain_sig,
-                props_param,
-                caller_props,
-                visited,
-                out,
-                out_slots,
-                depth + 1,
-            );
-        }
-        ExprKind::Index { object, index } => {
-            collect_transitive_deps(
-                object,
-                dep_map,
-                scope_comp_path,
-                scope_call_chain_sig,
-                props_param,
-                caller_props,
-                visited,
-                out,
-                out_slots,
-                depth + 1,
-            );
-            collect_transitive_deps(
-                index,
-                dep_map,
-                scope_comp_path,
-                scope_call_chain_sig,
-                props_param,
-                caller_props,
-                visited,
-                out,
-                out_slots,
-                depth + 1,
-            );
-        }
-        ExprKind::Unary { arg, .. } => {
-            collect_transitive_deps(
-                arg,
-                dep_map,
-                scope_comp_path,
-                scope_call_chain_sig,
-                props_param,
-                caller_props,
-                visited,
-                out,
-                out_slots,
-                depth + 1,
-            );
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_transitive_deps(
-                left,
-                dep_map,
-                scope_comp_path,
-                scope_call_chain_sig,
-                props_param,
-                caller_props,
-                visited,
-                out,
-                out_slots,
-                depth + 1,
-            );
-            collect_transitive_deps(
-                right,
-                dep_map,
-                scope_comp_path,
-                scope_call_chain_sig,
-                props_param,
-                caller_props,
-                visited,
-                out,
-                out_slots,
-                depth + 1,
-            );
-        }
-        ExprKind::Cond {
-            test,
-            consequent,
-            alternate,
-        } => {
-            collect_transitive_deps(
-                test,
-                dep_map,
-                scope_comp_path,
-                scope_call_chain_sig,
-                props_param,
-                caller_props,
-                visited,
-                out,
-                out_slots,
-                depth + 1,
-            );
-            collect_transitive_deps(
-                consequent,
-                dep_map,
-                scope_comp_path,
-                scope_call_chain_sig,
-                props_param,
-                caller_props,
-                visited,
-                out,
-                out_slots,
-                depth + 1,
-            );
-            collect_transitive_deps(
-                alternate,
-                dep_map,
-                scope_comp_path,
-                scope_call_chain_sig,
-                props_param,
-                caller_props,
-                visited,
-                out,
-                out_slots,
-                depth + 1,
-            );
-        }
-        ExprKind::MathCall { args, .. } => {
-            for a in args {
-                collect_transitive_deps(
-                    a,
-                    dep_map,
-                    scope_comp_path,
-                    scope_call_chain_sig,
-                    props_param,
-                    caller_props,
-                    visited,
-                    out,
-                    out_slots,
-                    depth + 1,
-                );
+                ExprKind::Index { object, index } => {
+                    ast_stack.push((object, depth + 1));
+                    ast_stack.push((index, depth + 1));
+                }
+                ExprKind::Unary { arg, .. } => {
+                    ast_stack.push((arg, depth + 1));
+                }
+                ExprKind::Binary { left, right, .. } => {
+                    ast_stack.push((left, depth + 1));
+                    ast_stack.push((right, depth + 1));
+                }
+                ExprKind::Cond {
+                    test,
+                    consequent,
+                    alternate,
+                } => {
+                    ast_stack.push((test, depth + 1));
+                    ast_stack.push((consequent, depth + 1));
+                    ast_stack.push((alternate, depth + 1));
+                }
+                ExprKind::MathCall { args, .. } => {
+                    for a in args {
+                        ast_stack.push((a, depth + 1));
+                    }
+                }
+                _ => {}
             }
         }
-        _ => {}
+        if truncated {
+            break;
+        }
     }
-}
 
-fn hash_transitive_deps(exprs: &[&Expr], scope: &ScopeCtx<'_>) -> (u64, Vec<DepSlotRef>) {
-    let mut visited = HashSet::new();
-    let mut deps = Vec::new();
-    let mut slots = Vec::new();
-    for e in exprs {
-        collect_transitive_deps(
-            e,
-            &scope.dep_map,
-            scope.comp_path.as_deref(),
-            scope.comp_call_chain_sig,
-            scope.props_param,
-            &scope.caller_props,
-            &mut visited,
-            &mut deps,
-            &mut slots,
-            0,
-        );
-    }
     deps.sort_by(|a, b| a.0.cmp(&b.0));
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     fnv_tag_count(&mut h, 0x30, deps.len());
@@ -1395,7 +1232,10 @@ fn hash_transitive_deps(exprs: &[&Expr], scope: &ScopeCtx<'_>) -> (u64, Vec<DepS
         fnv_tag_len(&mut h, 0x31, name.as_bytes());
         fnv_write(&mut h, &sig.to_le_bytes());
     }
-    (h, slots)
+    if truncated {
+        fnv_write(&mut h, &[0xff]);
+    }
+    (h, slots, truncated)
 }
 
 /// On-demand, budgeted constant evaluator aligned strictly with IEEE-754 JS semantics.
@@ -1738,11 +1578,13 @@ struct GuardEntry {
     test_sig: u64,
     test_deps_sig: u64,
     slots: Vec<DepSlotRef>,
+    truncated: bool,
 }
 
 struct ScopeCtx<'a> {
     dep_map: HashMap<&'a str, DepEntry<'a>>,
     comp_path: Option<String>,
+    call_site_chain: Vec<u32>,
     comp_call_chain_sig: u64,
     props_param: Option<&'a str>,
     caller_props: HashMap<String, PropDepInfo>,
@@ -1826,12 +1668,14 @@ impl<'a> DeclCollector<'a> {
                 ),
                 None => {
                     let test_sig = expr_sig(test);
-                    let (test_deps_sig, test_slots) = hash_transitive_deps(&[test], scope);
+                    let (test_deps_sig, test_slots, test_truncated) =
+                        hash_transitive_deps(&[test], scope);
                     guards.push(GuardEntry {
                         polarity: true,
                         test_sig,
                         test_deps_sig,
                         slots: test_slots.clone(),
+                        truncated: test_truncated,
                     });
                     self.collect_expr(
                         consequent,
@@ -1853,6 +1697,7 @@ impl<'a> DeclCollector<'a> {
                         test_sig,
                         test_deps_sig,
                         slots: test_slots,
+                        truncated: test_truncated,
                     });
                     self.collect_expr(
                         alternate,
@@ -1976,9 +1821,9 @@ impl<'a> DeclCollector<'a> {
             AttrValue::Expr(e) => expr_sig(e),
             AttrValue::Handler(_) => 0,
         });
-        let (key_deps_sig, key_dep_slots) = match key_attr.map(|a| &a.value) {
+        let (key_deps_sig, key_dep_slots, key_truncated) = match key_attr.map(|a| &a.value) {
             Some(AttrValue::Expr(e)) => hash_transitive_deps(&[e], scope),
-            _ => (0, Vec::new()),
+            _ => (0, Vec::new(), false),
         };
 
         // Follow reachable custom component call graph from `App`; never scan unused components.
@@ -1993,6 +1838,8 @@ impl<'a> DeclCollector<'a> {
                 (Some(pp), Some(k)) => Some(format!("{pp}\0{}\0{k}", target_comp.name)),
                 _ => None,
             };
+            let mut next_call_site_chain = scope.call_site_chain.clone();
+            next_call_site_chain.push(node.site_id);
             let mut next_comp_call_chain_sig = comp_call_chain_sig;
             fnv_tag_len(
                 &mut next_comp_call_chain_sig,
@@ -2032,20 +1879,23 @@ impl<'a> DeclCollector<'a> {
                             expr_sig: h,
                             deps_sig: 0,
                             slots: Vec::new(),
+                            truncated: false,
                         }
                     }
                     AttrValue::Expr(e) => {
-                        let (deps_sig, slots) = hash_transitive_deps(&[e], scope);
+                        let (deps_sig, slots, truncated) = hash_transitive_deps(&[e], scope);
                         PropDepInfo {
                             expr_sig: expr_sig(e),
                             deps_sig,
                             slots,
+                            truncated,
                         }
                     }
                     AttrValue::Handler(_) => PropDepInfo {
                         expr_sig: 0,
                         deps_sig: 0,
                         slots: Vec::new(),
+                        truncated: false,
                     },
                 };
                 next_caller_props.insert(attr.name.clone(), p_info);
@@ -2060,6 +1910,7 @@ impl<'a> DeclCollector<'a> {
             let child_scope = ScopeCtx {
                 dep_map: build_dep_map(&target_comp.decls),
                 comp_path: next_comp_path.clone(),
+                call_site_chain: next_call_site_chain,
                 comp_call_chain_sig: next_comp_call_chain_sig,
                 props_param: target_comp.props_param.as_deref(),
                 caller_props: next_caller_props,
@@ -2159,15 +2010,23 @@ impl<'a> DeclCollector<'a> {
             let mut guard_sig: u64 = 0xcbf2_9ce4_8422_2325;
             fnv_tag_count(&mut guard_sig, 0x40, guards.len());
             let mut dep_slots = ancestor_dep_slots.to_vec();
+            let mut deps_truncated = key_truncated;
             for g in guards.iter() {
                 fnv_write(&mut guard_sig, &[u8::from(g.polarity)]);
                 fnv_write(&mut guard_sig, &g.test_sig.to_le_bytes());
                 fnv_write(&mut guard_sig, &g.test_deps_sig.to_le_bytes());
+                if g.truncated {
+                    deps_truncated = true;
+                }
                 for sl in &g.slots {
                     push_unique_slot(&mut dep_slots, sl.clone());
                 }
             }
-            let (local_deps_sig, local_dep_slots) = hash_transitive_deps(&dep_exprs, scope);
+            let (local_deps_sig, local_dep_slots, local_truncated) =
+                hash_transitive_deps(&dep_exprs, scope);
+            if local_truncated {
+                deps_truncated = true;
+            }
             for sl in local_dep_slots {
                 push_unique_slot(&mut dep_slots, sl);
             }
@@ -2176,6 +2035,7 @@ impl<'a> DeclCollector<'a> {
             self.out.push(DeclaredInput {
                 site_id: node.site_id,
                 comp_path: comp_path.map(str::to_owned),
+                call_site_chain: scope.call_site_chain.clone(),
                 comp_call_chain_sig,
                 parent_path: parent_path.map(str::to_owned),
                 parent_expr_sig,
@@ -2191,6 +2051,7 @@ impl<'a> DeclCollector<'a> {
                 guard_sig,
                 deps_sig,
                 dep_slots,
+                deps_truncated,
             });
         }
 
@@ -2280,6 +2141,7 @@ fn collect_declared_inputs_from_program(
     let root_scope = ScopeCtx {
         dep_map: build_dep_map(&program.app.decls),
         comp_path: Some("App\0root".to_owned()),
+        call_site_chain: Vec::new(),
         comp_call_chain_sig: 0xcbf2_9ce4_8422_2325,
         props_param: None,
         caller_props: HashMap::new(),

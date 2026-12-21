@@ -1016,17 +1016,20 @@
     }
   }
 
-  function unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath) {
+  function unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath, callSiteChain) {
     let cur = raw;
     let curParent = parentPath;
     let curDepth = callDepth;
     let curOwner = ownerCompPath;
+    let curChain = callSiteChain ? callSiteChain.slice() : [];
     let compKeyHint = null;
     while (cur.__comp !== undefined) {
       if (curDepth + 1 > 12) {
         fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component call depth exceeded", cur.siteId);
       }
       const nextCompPath = curParent + "\0" + cur.__comp + "\0" + cur.key;
+      const nextChain = curChain.concat([cur.siteId]);
+      rtCtx.callSiteMap.set(nextChain.join(","), nextCompPath);
       const prevCompPath = rtCtx.compPath;
       rtCtx.compPath = nextCompPath;
       rtCtx.visitedPaths.add(nextCompPath);
@@ -1044,6 +1047,7 @@
       curParent = nextCompPath;
       curDepth += 1;
       curOwner = nextCompPath;
+      curChain = nextChain;
     }
     return {
       node: cur,
@@ -1051,6 +1055,7 @@
       callDepth: curDepth,
       compKeyHint: compKeyHint,
       ownerCompPath: curOwner,
+      callSiteChain: curChain,
     };
   }
 
@@ -1065,13 +1070,14 @@
     siblingNativeOutKeys,
     siblingLogicalKeys,
     skipExplicitReserve,
-    ownerCompPath
+    ownerCompPath,
+    callSiteChain
   ) {
     if (!_nodeBrand.has(raw)) {
       fail("ui.reconciler", "E_INVALID_TREE", "forged or non-JSX object rejected");
     }
     if (raw.__comp !== undefined) {
-      const unwrapped = unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath);
+      const unwrapped = unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath, callSiteChain);
       return expandAndNormalize(
         unwrapped.node,
         unwrapped.parentPath,
@@ -1083,7 +1089,8 @@
         siblingNativeOutKeys,
         siblingLogicalKeys,
         skipExplicitReserve,
-        unwrapped.ownerCompPath
+        unwrapped.ownerCompPath,
+        unwrapped.callSiteChain
       );
     }
 
@@ -1213,13 +1220,14 @@
         if (_nodeBrand.has(item)) {
           const isComp = item.__comp !== undefined;
           const u = isComp
-            ? unwrapComponentChain(item, path, callDepth, ownerCompPath)
+            ? unwrapComponentChain(item, path, callDepth, ownerCompPath, callSiteChain)
             : {
                 node: item,
                 parentPath: path,
                 callDepth: callDepth,
                 compKeyHint: null,
                 ownerCompPath: ownerCompPath,
+                callSiteChain: callSiteChain || [],
               };
           if (isComp && u.node.key !== null && u.node.key !== undefined) {
             if (childNativeOutKeys.has(u.node.key)) {
@@ -1258,7 +1266,8 @@
             childNativeOutKeys,
             childLogicalKeys,
             entry.alreadyReservedNative,
-            u.ownerCompPath
+            u.ownerCompPath,
+            u.callSiteChain
           )
         );
       }
@@ -1275,6 +1284,7 @@
       children: children,
       binding: raw.stateBinding || null,
       compPath: ownerCompPath,
+      callSiteChain: callSiteChain || [],
       siteId: raw.siteId,
     };
   }
@@ -1309,6 +1319,7 @@
           createdNodes: 0,
           textBytes: 0,
           pendingEffects: [],
+          callSiteMap: new _Map(),
           inRender: true,
           inCleanup: false,
         };
@@ -1332,8 +1343,10 @@
           new _Set(),
           new _Set(),
           false,
-          "App\0root"
+          "App\0root",
+          []
         );
+        target.callSiteMap = rtCtx.callSiteMap;
         verifyHookCounts();
 
         if (!isFinal) {
@@ -1434,6 +1447,12 @@
 
   function serializeResult(target, tree, toolError) {
     const cp = exportCheckpointData(target.instances);
+    const callSiteMapObj = {};
+    if (target.callSiteMap) {
+      target.callSiteMap.forEach(function (val, k) {
+        callSiteMapObj[k] = val;
+      });
+    }
     // P1-5: Account public UiNode budget (48 KiB) separately from internal metadata budget (192 KiB).
     approxPublicTreeBytes(tree, MAX_TREE_BYTES, { bytes: 0 }, 0);
     approxJsonBytes(tree, MAX_INTERNAL_META_BYTES, { bytes: 0 }, 0, 48);
@@ -1447,6 +1466,7 @@
       tree: tree,
       actions: target.actions,
       checkpoint: cp,
+      callSiteMap: callSiteMapObj,
       toolError: toolError || null,
     });
   }
