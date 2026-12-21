@@ -288,20 +288,25 @@ export async function handleEvent(
     this.serverResponseDone = false;
     if (responseId) {
       if (
+        this.restrictedUntilNextUserTurn ||
         this.pendingRestrictedNoticeResponse ||
         this.activeSpokenNotice?.disallowTools ||
         this.activeSpokenNotice?.kind === "iui_choice" ||
         this.activeSpokenNotice?.kind === "iui_failure"
       ) {
         this.markRestrictedNoticeResponse(responseId);
+        this.transport.blockContinuationForResponse(responseId);
+        this.restrictedUntilNextUserTurn = true;
         this.pendingRestrictedNoticeResponse = false;
       } else {
         this.bindResponseToCurrentTurn(responseId);
       }
     }
   } else if (normalized.kind === "audio_started") {
-    if (responseId && this.pendingRestrictedNoticeResponse) {
+    if (responseId && (this.pendingRestrictedNoticeResponse || this.restrictedUntilNextUserTurn)) {
       this.markRestrictedNoticeResponse(responseId);
+      this.transport.blockContinuationForResponse(responseId);
+      this.restrictedUntilNextUserTurn = true;
       this.pendingRestrictedNoticeResponse = false;
     }
     if (

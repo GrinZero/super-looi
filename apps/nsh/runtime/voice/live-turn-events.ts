@@ -53,6 +53,9 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       ++this.utteranceSeq;
       ++this.ingressSeq;
       this.activeUserTurnId = `u_${this.ingressSeq}`;
+      // Clear restricted notice tool lock ONLY when a genuine new user utterance begins.
+      this.restrictedUntilNextUserTurn = false;
+      this.pendingRestrictedNoticeResponse = false;
       this.dropCancelledOnUserTurnNotices();
       this.utteranceReceiver = this.muted ? undefined : this.options.transcriptReceiver?.();
       if (normalized.itemId && !this.transcriptReceivers.has(normalized.itemId)) {
@@ -341,7 +344,7 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       } else if (this.activeSpokenNotice) {
         const completedNotice = this.activeSpokenNotice;
         this.activeSpokenNotice = undefined;
-        this.pendingRestrictedNoticeResponse = false;
+        // Keep `restrictedUntilNextUserTurn` intact across secondary responses until next user speech.
         this.resolveSpokenNotice(completedNotice, { completed: true });
       }
       if (
@@ -356,7 +359,8 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
     }
   } else if (normalized.kind === "tool_calls") {
     const isRestrictedTurn = Boolean(
-      this.pendingRestrictedNoticeResponse ||
+      this.restrictedUntilNextUserTurn ||
+        this.pendingRestrictedNoticeResponse ||
         this.activeSpokenNotice?.disallowTools ||
         this.activeSpokenNotice?.kind === "iui_choice" ||
         this.activeSpokenNotice?.kind === "iui_failure" ||
@@ -365,6 +369,8 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
     if (responseId) {
       if (isRestrictedTurn) {
         this.markRestrictedNoticeResponse(responseId);
+        this.transport.blockContinuationForResponse(responseId);
+        this.restrictedUntilNextUserTurn = true;
         this.pendingRestrictedNoticeResponse = false;
       } else {
         this.bindResponseToCurrentTurn(responseId);

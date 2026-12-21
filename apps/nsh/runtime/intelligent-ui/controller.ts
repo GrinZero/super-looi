@@ -121,6 +121,7 @@ interface ActiveSession {
   attached: boolean;
   visible: boolean;
   ready: boolean;
+  attemptEofSeen: boolean;
   buffered: boolean;
   providerId?: string;
   model?: string;
@@ -429,6 +430,7 @@ export class PresentationController {
       attached: false,
       visible: false,
       ready: false,
+      attemptEofSeen: false,
       buffered: false,
       abort: new AbortController(),
       log: new BoundedSourceLog(),
@@ -462,6 +464,14 @@ export class PresentationController {
   }
 
   dismissForOrigin(origin: IuiOrigin, reason = "dismissed"): { ok: true; dismissed: boolean } {
+    if (origin.kind === "voice" && origin.ingressSeq !== undefined) {
+      const latestSeq = this.voiceIngressSeqByConn.get(origin.connectionId) ?? 0;
+      if (origin.ingressSeq < latestSeq) {
+        return { ok: true, dismissed: false };
+      }
+      // Advance shared voice ingress watermark even on empty dismiss to block late stale presents.
+      this.voiceIngressSeqByConn.set(origin.connectionId, origin.ingressSeq);
+    }
     const turnKey = `${origin.kind}:${origin.kind === "text" ? origin.taskId : origin.connectionId}:${origin.turnId}`;
     this.originTurnSeq.set(turnKey, -1);
     const sess = this.active;
@@ -522,6 +532,9 @@ export class PresentationController {
       return { ok: true };
     }
     if (params.kind === "ready") {
+      if (!sess.attemptEofSeen) {
+        return { ok: true };
+      }
       sess.ready = true;
       if (sess.finalMs === undefined) {
         sess.finalMs = Date.now() - sess.startedAt;
@@ -646,13 +659,13 @@ export class PresentationController {
         },
       };
     }
-    if (!sess.ready) {
+    if (!sess.ready || !sess.attemptEofSeen) {
       return {
         status: "completed",
         error: {
           stage: "ui.submit",
           code: "E_NOT_READY",
-          reason: "panel is not yet in ready state",
+          reason: "panel is not yet in ready state for the current attempt",
         },
       };
     }
@@ -794,6 +807,8 @@ export class PresentationController {
       sess.abort.abort();
       sess.abort = new AbortController();
       sess.attempt = 1;
+      sess.ready = false;
+      sess.attemptEofSeen = false;
       sess.log.clear();
       sess.log = new BoundedSourceLog();
       sess.bytes = 0;
@@ -862,6 +877,7 @@ export class PresentationController {
     }
 
     sess.bytes = result.bytes;
+    sess.attemptEofSeen = true;
     this.emitUrgent(sess, "eof", result.bytes);
     this.emitMetrics(sess);
   }

@@ -246,4 +246,23 @@ test("Note 1: runStandaloneUiGeneration rejects missing terminal done, empty fin
   assert.equal(r3.ok, false);
   assert.match(r3.error?.reason ?? "", /quota exceeded 429/);
   assert.doesNotMatch(r3.error?.reason ?? "", /\[object Object\]/);
+
+  // Streamed text_delta followed by empty done.content=[] -> E_STREAM_DIVERGED
+  const log4 = new BoundedSourceLog();
+  const r4 = await runStandaloneUiGeneration({
+    log: log4,
+    userContent: "test",
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    streamRunner: async () => ({
+      providerId: "mock",
+      model: "m1",
+      events: (async function* () {
+        yield { type: "text_delta", delta: "export default () => <Panel />;" };
+        yield { type: "done", message: { content: [], stopReason: "stop" } };
+      })(),
+    }),
+  });
+  assert.equal(r4.ok, false);
+  assert.equal(r4.error?.code, "E_STREAM_DIVERGED");
 });

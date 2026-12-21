@@ -1851,13 +1851,14 @@ test("M3 Round 1: repairable error waits for VM2 without tombstoning, restart se
   await new Promise((r) => setTimeout(r, 60));
   expect((actionsSeen[0]?.userAction as { event_id?: string } | undefined)?.event_id).toBe("real_tap_1");
 
-  // 3) Reconciling with current=null closes stale active panel for matching (uiSessionId, surfaceId).
+  // 3) Reconciling with current=null drops stale replies if a newer begin arrived, and closes only matching snapshotToken.
+  const staleToken = ctrl.getSnapshotToken();
   ctrl.handleAvailable({
     type: "iui.available",
     uiSessionId: "uis_b",
     surfaceId: "surf_1",
     presentationSeq: 2,
-    sid: "sid_stale",
+    sid: "sid_newer",
     attempt: 0,
     bytes: 3,
     phase: "begin",
@@ -1866,7 +1867,11 @@ test("M3 Round 1: repairable error waits for VM2 without tombstoning, restart se
     summaryText: "C",
   });
   expect(ctrl.hasActiveSession()).toBe(true);
-  ctrl.reconcileCurrent("uis_b", "surf_1", null);
+  // Stale null captured before seq=2 MUST NOT close seq=2
+  ctrl.reconcileCurrent("uis_b", "surf_1", null, staleToken);
+  expect(ctrl.hasActiveSession()).toBe(true);
+  // Fresh token matching seq=2 closes stale active panel cleanly
+  ctrl.reconcileCurrent("uis_b", "surf_1", null, ctrl.getSnapshotToken());
   expect(ctrl.hasActiveSession()).toBe(false);
   ctrl.dispose();
 });

@@ -158,6 +158,7 @@ class SessionRuntime implements VoiceSession {
   ingressSeq = 0;
   activeUserTurnId = "";
   pendingRestrictedNoticeResponse = false;
+  restrictedUntilNextUserTurn = false;
   readonly restrictedNoticeResponseIds = new Set<string>();
   readonly blockedToolCallIds = new Set<string>();
   readonly callIdToResponseId = new Map<string, string>();
@@ -330,6 +331,7 @@ class SessionRuntime implements VoiceSession {
   ): { readonly code: string; readonly reason: string } | undefined {
     const mappedResponseId = callId ? this.callIdToResponseId.get(callId) : undefined;
     const restricted =
+      this.restrictedUntilNextUserTurn ||
       (callId && this.blockedToolCallIds.has(callId)) ||
       (mappedResponseId && this.restrictedNoticeResponseIds.has(mappedResponseId)) ||
       this.pendingRestrictedNoticeResponse ||
@@ -339,6 +341,14 @@ class SessionRuntime implements VoiceSession {
           this.activeSpokenNotice?.kind === "iui_failure",
       );
     if (!restricted) return undefined;
+    if (mappedResponseId) {
+      this.markRestrictedNoticeResponse(mappedResponseId);
+      this.transport.blockContinuationForResponse(mappedResponseId);
+    } else if (this.responseId) {
+      this.markRestrictedNoticeResponse(this.responseId);
+      this.transport.blockContinuationForResponse(this.responseId);
+    }
+    this.restrictedUntilNextUserTurn = true;
     return {
       code: "ERR_TOOL_DISALLOWED_IN_NOTICE",
       reason: "Tools are disabled during panel choice acknowledgement turns",

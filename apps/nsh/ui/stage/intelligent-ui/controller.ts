@@ -127,6 +127,13 @@ export interface IntelligentUiStagePort {
   reportRenderError(error: unknown): void;
 }
 
+export interface IuiSnapshotToken {
+  readonly gen: number;
+  readonly highestSeq: number;
+  readonly uiSessionId: string | null;
+  readonly surfaceId: string | null;
+}
+
 export interface IntelligentUiController extends IntelligentUiStagePort {
   openSession(opts?: {
     sid?: string;
@@ -139,7 +146,13 @@ export interface IntelligentUiController extends IntelligentUiStagePort {
     taskId?: string;
   }): { sid: string; epoch: string };
   handleAvailable(event: IuiAvailableEvent): void;
-  reconcileCurrent(uiSessionId: string, surfaceId: string, event: IuiAvailableEvent | null): void;
+  getSnapshotToken(): IuiSnapshotToken;
+  reconcileCurrent(
+    uiSessionId: string,
+    surfaceId: string,
+    event: IuiAvailableEvent | null,
+    requestedToken?: IuiSnapshotToken,
+  ): void;
   markOriginTaskDone(taskId: string | undefined, succeeded?: boolean): void;
   resetSurface(reason?: string): void;
   pushSource(attempt: 0 | 1, offset: number, chunk: string, eof: boolean): Promise<void>;
@@ -344,6 +357,7 @@ export function createIntelligentUiController(options?: {
   let lastWaterlineBytes = 0;
   let lastWaterlinePhase: IuiAvailablePhase | null = null;
   let waterlineEofSent = false;
+  let awaitingRepairFinal = false;
   let highestSeenSeq = 0;
   let sessionGen = 0;
   let nextEventSeq = 1;
@@ -466,6 +480,7 @@ export function createIntelligentUiController(options?: {
     lastWaterlineBytes = 0;
     lastWaterlinePhase = null;
     waterlineEofSent = false;
+    awaitingRepairFinal = false;
     nextEventSeq = 1;
     nextDraftGen = 1;
     nextDragGen = 1;
@@ -729,6 +744,7 @@ export function createIntelligentUiController(options?: {
   ): Promise<{ ok: boolean; actions: Action[] }> => {
     if (gen !== sessionGen || !sid || !epoch) return { ok: false, actions: [] };
     if (frame.sid !== sid || frame.epoch !== epoch) return { ok: false, actions: [] };
+    if (frame.attempt < currentAttempt) return { ok: false, actions: [] };
 
     const prevState = projection.captureState();
     let applied: ReturnType<TreeProjection["applyFrame"]>;
@@ -773,8 +789,14 @@ export function createIntelligentUiController(options?: {
     }
 
     applyTitleFromRoot();
-    isFinalSig.set(Boolean(frame.final));
-    if (frame.final) {
+    const isFrameFinalForCurrentAttempt = Boolean(
+      frame.final &&
+        frame.attempt === currentAttempt &&
+        (!awaitingRepairFinal || waterlineEofSent),
+    );
+    isFinalSig.set(isFrameFinalForCurrentAttempt);
+    if (isFrameFinalForCurrentAttempt) {
+      awaitingRepairFinal = false;
       clearFailureCloseTimer();
       if (!submittingSig()) phaseSig.set("ready");
       try {
@@ -1454,6 +1476,8 @@ export function createIntelligentUiController(options?: {
       readOffset = 0;
       lastWaterlineBytes = 0;
       waterlineEofSent = false;
+      awaitingRepairFinal = true;
+      isFinalSig.set(false);
       pendingWaterline = null;
       lastWaterlinePhase = "repair";
       errorSig.set(null);
@@ -1487,6 +1511,8 @@ export function createIntelligentUiController(options?: {
       readOffset = 0;
       lastWaterlineBytes = 0;
       waterlineEofSent = false;
+      awaitingRepairFinal = event.attempt === 1;
+      isFinalSig.set(false);
       pendingWaterline = null;
       if (event.attempt === 1 && !submittingSig()) phaseSig.set("repairing");
     }
@@ -1508,12 +1534,29 @@ export function createIntelligentUiController(options?: {
     }
   };
 
+  const getSnapshotToken = (): IuiSnapshotToken => ({
+    gen: sessionGen,
+    highestSeq: highestSeenSeq,
+    uiSessionId: activeUiSessionId,
+    surfaceId: activeSurfaceId,
+  });
+
   const reconcileCurrent = (
     uiSessionId: string,
     surfaceId: string,
     event: IuiAvailableEvent | null,
+    requestedToken?: IuiSnapshotToken,
   ) => {
     if (disposed) return;
+    if (requestedToken) {
+      // Drop stale `iui.current` replies (including null) if a newer session or seq arrived while in flight.
+      if (
+        sessionGen !== requestedToken.gen ||
+        highestSeenSeq > requestedToken.highestSeq
+      ) {
+        return;
+      }
+    }
     if (!event) {
       if (
         activeSessionSig() &&
@@ -1741,7 +1784,7 @@ export function createIntelligentUiController(options?: {
     phase: () => phaseSig(),
     title: () => titleSig(),
     isFinal: () => isFinalSig(),
-    canSubmit: () => isFinalSig() && !submittingSig() && originReadySig(),
+    canSubmit: () => isFinalSig() && !awaitingRepairFinal && !submittingSig() && originReadySig(),
     submitting: () => submittingSig(),
     error: () => errorSig(),
     summaryText: () => {
@@ -1900,7 +1943,7 @@ export function createIntelligentUiController(options?: {
       const ev = captureQueuedEvent(id, "press", undefined, undefined, undefined, capturedUserAction);
       if (!ev) return;
       if (ev.buttonSemantics?.actionKind === "submit") {
-        if (!isFinalSig() || submittingSig() || !originReadySig()) return;
+        if (!isFinalSig() || awaitingRepairFinal || submittingSig() || !originReadySig()) return;
         const failedDraft = [...drafts.values()].find((d) => d.nodeType === "Slider" && d.endFailed);
         if (failedDraft) {
           errorSig.set({
@@ -1938,6 +1981,7 @@ export function createIntelligentUiController(options?: {
     },
     openSession,
     handleAvailable,
+    getSnapshotToken,
     reconcileCurrent,
     markOriginTaskDone,
     resetSurface,

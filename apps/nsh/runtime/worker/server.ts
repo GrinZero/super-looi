@@ -482,38 +482,44 @@ export class WorkerRuntimeServer {
             },
           };
         } catch (err) {
-          const rec = err && typeof err === "object" ? (err as Record<string, unknown>) : undefined;
-          const failureObj =
-            rec?.failure && typeof rec.failure === "object"
-              ? (rec.failure as Record<string, unknown>)
-              : undefined;
-          const stage =
-            typeof failureObj?.stage === "string"
-              ? failureObj.stage
-              : typeof rec?.stage === "string"
-                ? rec.stage
-                : "ui.submit";
-          const code =
-            typeof failureObj?.code === "string" || typeof failureObj?.code === "number"
-              ? failureObj.code
-              : typeof rec?.code === "string" || typeof rec?.code === "number"
-                ? rec.code
-                : "E_SUBMIT_FAILED";
-          const rawReason =
-            typeof failureObj?.reason === "string"
-              ? failureObj.reason
-              : typeof rec?.reason === "string"
-                ? rec.reason
-                : err instanceof Error
-                  ? err.message
-                  : String(err);
-          return {
-            status: "completed",
-            error: {
+          const sanitizeFailure = (value: unknown, depth = 0): { stage: string; code: string | number; reason: string; cause?: { stage: string; code: string | number; reason: string } } => {
+            const rec = value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+            const failureObj =
+              rec?.failure && typeof rec.failure === "object"
+                ? (rec.failure as Record<string, unknown>)
+                : undefined;
+            const stage =
+              typeof failureObj?.stage === "string"
+                ? failureObj.stage
+                : typeof rec?.stage === "string"
+                  ? rec.stage
+                  : "ui.submit";
+            const code =
+              typeof failureObj?.code === "string" || typeof failureObj?.code === "number"
+                ? failureObj.code
+                : typeof rec?.code === "string" || typeof rec?.code === "number"
+                  ? rec.code
+                  : "E_SUBMIT_FAILED";
+            const rawReason =
+              typeof failureObj?.reason === "string"
+                ? failureObj.reason
+                : typeof rec?.reason === "string"
+                  ? rec.reason
+                  : value instanceof Error
+                    ? value.message
+                    : String(value);
+            const rawCause = failureObj?.cause ?? rec?.cause;
+            const cause = rawCause !== undefined && depth < 4 ? sanitizeFailure(rawCause, depth + 1) : undefined;
+            return {
               stage,
               code,
               reason: this.runtime.redactSecrets(rawReason),
-            },
+              ...(cause ? { cause } : {}),
+            };
+          };
+          return {
+            status: "completed",
+            error: sanitizeFailure(err),
           };
         }
       },

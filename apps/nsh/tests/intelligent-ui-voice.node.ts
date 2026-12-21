@@ -314,3 +314,87 @@ test("P1-3: same-turn dismiss blocks present resurrection and stale ingressSeq i
   assert.ok(presentCalls <= 1);
   controller.closeAll("done");
 });
+
+test("Step 0 P0 & P1-3: secondary response r2 cannot bypass blocked continuation and late u1 dismiss cannot close u2 panel", async () => {
+  // P0: transport suppresses response.create continuation once blocked for r1
+  const sentFrames: unknown[] = [];
+  const protocol = createVoiceProtocol({ providerId: "openai", model: "gpt-4o-realtime-preview" });
+  const transport = new NativeRealtimeTransport({
+    protocol,
+    voiceId: "alloy",
+    purpose: "conversation",
+    sessionId: "sess_r2",
+    fromWakeWord: false,
+    connect: async () => {
+      throw new Error("unused");
+    },
+    stage: () => {},
+    onEvent: async () => true,
+    onInterrupt: () => {},
+    onMute: () => {},
+  });
+  (transport as any).socket = {
+    write: async (frame: unknown) => {
+      sentFrames.push(frame);
+    },
+    close: () => {},
+    recordToolOutput: () => undefined,
+    takeContinuationContext: () => undefined,
+    setResponseTraceContext: () => undefined,
+  };
+  transport.blockContinuationForResponse("resp_r1");
+  transport.sendFunctionCallOutput(
+    { callId: "c_r1", responseId: "resp_r1", name: "control_looi_body" } as any,
+    JSON.stringify({ error: { code: "ERR_TOOL_DISALLOWED_IN_NOTICE" } }),
+    true,
+  );
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(
+    sentFrames.some((f) => typeof f === "object" && f !== null && (f as { type?: string }).type === "response.create"),
+    false,
+  );
+  transport.shutdown("immediate");
+
+  // P1-3: late u1 dismiss after u2 present must NOT close u2 panel, and empty dismiss advances watermark
+  const controller = new PresentationController({
+    getUiSessionId: () => "uis_1",
+    getActiveSpace: () => "face",
+    getLifecycle: () => "active",
+    getLocale: () => "zh-CN",
+    isPluginStageActive: () => false,
+    canResolveModel: () => true,
+    streamRunner: async () => ({
+      providerId: "moss",
+      model: "m1",
+      events: (async function* () {
+        yield {
+          type: "done",
+          message: {
+            content: [{ type: "text", text: 'export default () => <Panel title="T"><Text>Hi</Text></Panel>;' }],
+            stopReason: "stop",
+          },
+        };
+      })(),
+    }),
+    emitAvailable: () => {},
+    assertUserAction: () => {},
+  });
+  controller.attachSurface({ uiSessionId: "uis_1", surfaceId: "surf_1" });
+
+  const u2 = { kind: "voice" as const, conversationId: "c1", connectionId: "conn_m", turnId: "u_2", providerId: "moss", ingressSeq: 2 };
+  const u1 = { kind: "voice" as const, conversationId: "c1", connectionId: "conn_m", turnId: "u_1", providerId: "moss", ingressSeq: 1 };
+  const r2 = await controller.present(u2, "call_u2", { goal: "U2 panel", facts: "a=1" });
+  assert.equal(r2.status, "preparing");
+  const lateDismiss = controller.dismissForOrigin(u1, "late_dismiss");
+  assert.equal(lateDismiss.dismissed, false);
+  assert.equal(controller.getActiveInfo()?.origin.turnId, "u_2");
+
+  // Empty dismiss at ingressSeq=5 advances watermark so stale u4 present is rejected
+  const u5 = { kind: "voice" as const, conversationId: "c1", connectionId: "conn_empty", turnId: "u_5", providerId: "moss", ingressSeq: 5 };
+  const u4 = { kind: "voice" as const, conversationId: "c1", connectionId: "conn_empty", turnId: "u_4", providerId: "moss", ingressSeq: 4 };
+  controller.dismissForOrigin(u5, "empty_close");
+  const staleU4 = await controller.present(u4, "call_u4", { goal: "Stale U4", facts: "" });
+  assert.equal(staleU4.status, "failed");
+  if (staleU4.status === "failed") assert.equal(staleU4.error.code, "E_STALE_TURN");
+  controller.closeAll("done");
+});

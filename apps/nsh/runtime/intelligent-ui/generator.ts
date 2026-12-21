@@ -450,6 +450,21 @@ export async function runStandaloneUiGeneration(options: {
     }
 
     const buffered = !sawTextDelta && extracted.text.length > 0;
+    if (sawTextDelta && extracted.text.length === 0) {
+      return {
+        ok: false,
+        buffered: false,
+        bytes: options.log.bytes,
+        providerId,
+        model,
+        usage,
+        error: {
+          stage: "ui.stream",
+          code: "E_STREAM_DIVERGED",
+          reason: "final response text was empty after streamed text_delta chunks",
+        },
+      };
+    }
     if (finalMessage && extracted.text.length > 0) {
       const check = options.log.matchesStreamedPrefix(extracted.text);
       if (!check.ok) {

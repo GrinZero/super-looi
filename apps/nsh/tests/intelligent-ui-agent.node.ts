@@ -217,7 +217,8 @@ test("PresentationController enforces facts.summary rate limit and submit action
   });
   assert.equal(fifth.error?.code, "E_LIMIT_EXCEEDED");
 
-  // Mark panel ready and originating task succeeded before testing submit actionId idempotency.
+  // Wait for attempt 0 EOF before reporting ready and marking origin task succeeded.
+  await new Promise((res) => setTimeout(res, 20));
   controller.report({ ...base, kind: "ready" });
   controller.markOriginTaskOutcome("t1", "succeeded");
 
@@ -320,5 +321,73 @@ test("P1-4, P1-6, P1-7 & Note 1: repairable Rust codes, ready/task/turn submit g
   assert.equal(submitted, 0);
   assert.ok(metricsSeen.length >= 1);
 
+  controller.closeAll("done");
+});
+
+test("Step 0 P1-6: entering attempt=1 repair clears ready and blocks submit until attempt=1 EOF", async () => {
+  let releaseAttempt1!: () => void;
+  let attemptCount = 0;
+  const controller = new PresentationController({
+    getUiSessionId: () => "uis_1",
+    getActiveSpace: () => "face",
+    getLifecycle: () => "active",
+    getLocale: () => "zh-CN",
+    isPluginStageActive: () => false,
+    canResolveModel: () => true,
+    streamRunner: async () => {
+      attemptCount += 1;
+      const cur = attemptCount;
+      return {
+        providerId: "mock",
+        model: "m1",
+        events: (async function* () {
+          if (cur === 2) {
+            await new Promise<void>((r) => {
+              releaseAttempt1 = r;
+            });
+          }
+          yield {
+            type: "done",
+            message: {
+              content: [{ type: "text", text: 'export default () => <Panel title="T"><Text>Ok</Text></Panel>;' }],
+              stopReason: "stop",
+            },
+          };
+        })(),
+      };
+    },
+    emitAvailable: () => {},
+    assertUserAction: () => {},
+    onTextSubmit: async () => ({ status: "completed", result: { taskId: "t_sub", answer: "ok" } }),
+  });
+
+  controller.attachSurface({ uiSessionId: "uis_1", surfaceId: "surf_1" });
+  const r = await controller.present(
+    { kind: "text", sessionId: "c1", taskId: "t1", turnId: "u1" },
+    "call_rep",
+    { goal: "Repair gate", facts: "a=1" },
+  );
+  if (r.status !== "preparing") throw new Error("expected preparing");
+  await new Promise((res) => setTimeout(res, 20));
+  controller.markOriginTaskOutcome("t1", "succeeded");
+  const base = { uiSessionId: "uis_1", surfaceId: "surf_1", presentationSeq: r.presentationSeq, sid: r.sid, rev: 1, userAction: { event_id: "tap_1" } };
+  controller.report({ ...base, attempt: 0, kind: "ready" });
+
+  // Trigger attempt=1 repair; while attempt=1 has not reached EOF, both ready and submit must be blocked.
+  controller.report({
+    ...base,
+    attempt: 0,
+    kind: "error",
+    error: { stage: "ui.semantic", code: "E_MISSING_PROP", reason: "missing title" },
+  });
+  controller.report({ ...base, attempt: 1, kind: "ready" });
+  const blocked = await controller.action({ ...base, attempt: 1, actionId: "sub_mid", action: { kind: "submit", values: {} } });
+  assert.equal(blocked.error?.code, "E_NOT_READY");
+
+  releaseAttempt1();
+  await new Promise((res) => setTimeout(res, 20));
+  controller.report({ ...base, attempt: 1, kind: "ready" });
+  const allowed = await controller.action({ ...base, attempt: 1, actionId: "sub_ok", action: { kind: "submit", values: {} } });
+  assert.equal(allowed.error, undefined);
   controller.closeAll("done");
 });

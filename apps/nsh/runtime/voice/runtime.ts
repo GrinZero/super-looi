@@ -211,21 +211,21 @@ export class VoiceRuntime {
         },
       };
     }
-    // Record once in VoiceContextLedger under the `[UI choice <sid>]` dedupe key.
+    // Record once in VoiceContextLedger and immediately push `session.update` decoupled from spoken notice
+    // so OpenAI/Doubao/MOSS always receive the updated context even if speech is cancelled by barge-in.
     this.contextLedger.record(req.summaryText);
+    active.updateContextNote(this.contextLedger.render(), true);
     if (active.isMuted) {
-      active.updateContextNote(this.contextLedger.render(), true);
       return { status: "completed" };
     }
-    active.updateContextNote(this.contextLedger.render(), false);
     const spokenText =
       req.spokenText?.trim() ||
       ((this.options.defaultLanguage?.() ?? "zh-CN") === "en-US"
         ? "Got your choices from the panel."
         : "已收到你在屏幕上的选择。");
-    // Pass `contextNote` + `skipContextLedger: true` so OpenAI/Doubao/MOSS all emit `session.update`
-    // without recording a duplicate ledger entry, bind `connectionId` + `onResult` so disconnects
-    // never replay across reconnects, and disallow all tools during this acknowledgement turn.
+    // Bind `connectionId` + `onResult` so disconnects never replay across reconnects,
+    // pass `skipContextLedger: true` to avoid double ledger write or duplicate `session.update`,
+    // and disallow all tools during this acknowledgement turn.
     active.enqueueNotice({
       id: `iui_choice_${req.sid}_${req.actionId}`,
       spokenText,

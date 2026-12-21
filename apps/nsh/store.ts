@@ -1664,12 +1664,13 @@ export function createAppStore() {
       let recoverSeq = 0;
       const recoverIntelligentUi = (bridgeRef: RemoteRuntimeBridge, uiSessionId: string) => {
         const seq = ++recoverSeq;
+        const snapshotToken = intelligentUi.getSnapshotToken();
         void bridgeRef.intelligentUi
           .current({ uiSessionId, surfaceId })
           .then((ev) => {
             if (!alive || seq !== recoverSeq) return;
             if (lastHydratedUiSessionId !== uiSessionId) return;
-            intelligentUi.reconcileCurrent(uiSessionId, surfaceId, ev);
+            intelligentUi.reconcileCurrent(uiSessionId, surfaceId, ev, snapshotToken);
           })
           .catch(() => {});
       };

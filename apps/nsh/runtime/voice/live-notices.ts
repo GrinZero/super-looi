@@ -172,7 +172,10 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
     }
     const frames = this.options.protocol.encodeProactiveSpeech({
       spokenText: notice.spokenText,
-      instructions: notice.contextNote ? this.renderInstructions() : undefined,
+      instructions:
+        notice.contextNote && !(notice.skipContextLedger && this.contextNoteSynced)
+          ? this.renderInstructions()
+          : undefined,
       verbatim: notice.verbatim,
       interrupt: notice.delivery === "interrupt",
     });
@@ -187,6 +190,7 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
     this.activeSpokenNotice = notice;
     if (notice.disallowTools || notice.kind === "iui_choice" || notice.kind === "iui_failure") {
       this.pendingRestrictedNoticeResponse = true;
+      this.restrictedUntilNextUserTurn = true;
     }
     this.noticeResponseRequested = false;
     this.noticeResponseFinishedDuringDispatch = false;
