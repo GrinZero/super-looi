@@ -31,12 +31,23 @@ pub enum DeclaredOptions {
     Dynamic(u64),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepSlotRef {
+    pub comp_path: Option<String>,
+    pub comp_call_chain_sig: u64,
+    pub hook_index: u32,
+    pub binding: String,
+    pub is_ref: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeclaredInput {
     pub site_id: u32,
     pub comp_path: Option<String>,
+    pub comp_call_chain_sig: u64,
     pub parent_path: Option<String>,
     pub parent_expr_sig: u64,
+    pub parent_deps_sig: u64,
     pub key: Option<String>,
     pub key_expr_sig: Option<u64>,
     pub node_type: String,
@@ -47,6 +58,7 @@ pub struct DeclaredInput {
     pub options: DeclaredOptions,
     pub guard_sig: u64,
     pub deps_sig: u64,
+    pub dep_slots: Vec<DepSlotRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -358,11 +370,29 @@ impl StreamingCompiler {
         let (saw_structural_boundary, immediate_error, closed_interps) =
             self.scan_incremental(chunk, expected);
 
-        // P1-3 (Round 7): Validate any newly closed `{...}` interpolation inside an unclosed leaf
-        // using a bounded slice parse (linear in total stream size, exact line/column diagnostics).
+        // P1-3 (Round 7/8): Validate any newly closed `{...}` interpolation inside an unclosed leaf
+        // using a bounded slice parse (linear in total stream size). On the rare error path,
+        // re-parse the real source prefix so `siteId` matches strict EOF instead of leaking
+        // the synthetic wrapper tree's `siteId`.
         if !immediate_error && !closed_interps.is_empty() {
             for (s, e) in closed_interps {
-                validate_interpolation_slice(&self.source, s, e, deadline, cancelled.clone())?;
+                if let Err(mut slice_err) =
+                    validate_interpolation_slice(&self.source, s, e, deadline, cancelled.clone())
+                {
+                    #[cfg(test)]
+                    {
+                        self.parsed_bytes_total += self.source.len();
+                        self.parse_calls += 1;
+                    }
+                    match parse_program_with_budget(&self.source, true, deadline, cancelled.clone())
+                    {
+                        Err(real_err) => return Err(real_err),
+                        Ok(_) => {
+                            slice_err.site_id = None;
+                            return Err(slice_err);
+                        }
+                    }
+                }
             }
         }
 
@@ -1043,14 +1073,29 @@ fn dep_entry_sig(entry: &DepEntry<'_>) -> u64 {
     h
 }
 
+struct PropDepInfo {
+    expr_sig: u64,
+    deps_sig: u64,
+    slots: Vec<DepSlotRef>,
+}
+
+fn push_unique_slot(dst: &mut Vec<DepSlotRef>, slot: DepSlotRef) {
+    if !dst.contains(&slot) {
+        dst.push(slot);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_transitive_deps(
     expr: &Expr,
     dep_map: &HashMap<&str, DepEntry<'_>>,
+    scope_comp_path: Option<&str>,
+    scope_call_chain_sig: u64,
     props_param: Option<&str>,
-    caller_props: &HashMap<String, (u64, u64)>,
+    caller_props: &HashMap<String, PropDepInfo>,
     visited: &mut HashSet<String>,
     out: &mut Vec<(String, u64)>,
+    out_slots: &mut Vec<DepSlotRef>,
     depth: usize,
 ) {
     if depth > super::protocol::MAX_AST_DEPTH {
@@ -1066,35 +1111,67 @@ fn collect_transitive_deps(
                     DepEntry::Const(rhs) => collect_transitive_deps(
                         rhs,
                         dep_map,
+                        scope_comp_path,
+                        scope_call_chain_sig,
                         props_param,
                         caller_props,
                         visited,
                         out,
+                        out_slots,
                         depth + 1,
                     ),
                     DepEntry::Memo { expr, deps, .. } => {
                         collect_transitive_deps(
                             expr,
                             dep_map,
+                            scope_comp_path,
+                            scope_call_chain_sig,
                             props_param,
                             caller_props,
                             visited,
                             out,
+                            out_slots,
                             depth + 1,
                         );
                         for d in *deps {
                             collect_transitive_deps(
                                 d,
                                 dep_map,
+                                scope_comp_path,
+                                scope_call_chain_sig,
                                 props_param,
                                 caller_props,
                                 visited,
                                 out,
+                                out_slots,
                                 depth + 1,
                             );
                         }
                     }
-                    DepEntry::State { .. } | DepEntry::Ref { .. } => {}
+                    DepEntry::State { hook_index, .. } => {
+                        push_unique_slot(
+                            out_slots,
+                            DepSlotRef {
+                                comp_path: scope_comp_path.map(str::to_owned),
+                                comp_call_chain_sig: scope_call_chain_sig,
+                                hook_index: *hook_index,
+                                binding: name.clone(),
+                                is_ref: false,
+                            },
+                        );
+                    }
+                    DepEntry::Ref { hook_index, .. } => {
+                        push_unique_slot(
+                            out_slots,
+                            DepSlotRef {
+                                comp_path: scope_comp_path.map(str::to_owned),
+                                comp_call_chain_sig: scope_call_chain_sig,
+                                hook_index: *hook_index,
+                                binding: name.clone(),
+                                is_ref: true,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -1103,10 +1180,13 @@ fn collect_transitive_deps(
                 collect_transitive_deps(
                     it,
                     dep_map,
+                    scope_comp_path,
+                    scope_call_chain_sig,
                     props_param,
                     caller_props,
                     visited,
                     out,
+                    out_slots,
                     depth + 1,
                 );
             }
@@ -1116,10 +1196,13 @@ fn collect_transitive_deps(
                 collect_transitive_deps(
                     v,
                     dep_map,
+                    scope_comp_path,
+                    scope_call_chain_sig,
                     props_param,
                     caller_props,
                     visited,
                     out,
+                    out_slots,
                     depth + 1,
                 );
             }
@@ -1131,10 +1214,17 @@ fn collect_transitive_deps(
             {
                 let key = format!("props.{field}");
                 if visited.insert(key.clone()) {
-                    let sig = caller_props.get(field).copied().unwrap_or((0, 0));
                     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                    fnv_write(&mut h, &sig.0.to_le_bytes());
-                    fnv_write(&mut h, &sig.1.to_le_bytes());
+                    if let Some(info) = caller_props.get(field) {
+                        fnv_write(&mut h, &info.expr_sig.to_le_bytes());
+                        fnv_write(&mut h, &info.deps_sig.to_le_bytes());
+                        for sl in &info.slots {
+                            push_unique_slot(out_slots, sl.clone());
+                        }
+                    } else {
+                        fnv_write(&mut h, &0u64.to_le_bytes());
+                        fnv_write(&mut h, &0u64.to_le_bytes());
+                    }
                     out.push((key, h));
                 }
                 return;
@@ -1142,10 +1232,13 @@ fn collect_transitive_deps(
             collect_transitive_deps(
                 object,
                 dep_map,
+                scope_comp_path,
+                scope_call_chain_sig,
                 props_param,
                 caller_props,
                 visited,
                 out,
+                out_slots,
                 depth + 1,
             );
         }
@@ -1153,19 +1246,25 @@ fn collect_transitive_deps(
             collect_transitive_deps(
                 object,
                 dep_map,
+                scope_comp_path,
+                scope_call_chain_sig,
                 props_param,
                 caller_props,
                 visited,
                 out,
+                out_slots,
                 depth + 1,
             );
             collect_transitive_deps(
                 index,
                 dep_map,
+                scope_comp_path,
+                scope_call_chain_sig,
                 props_param,
                 caller_props,
                 visited,
                 out,
+                out_slots,
                 depth + 1,
             );
         }
@@ -1173,10 +1272,13 @@ fn collect_transitive_deps(
             collect_transitive_deps(
                 arg,
                 dep_map,
+                scope_comp_path,
+                scope_call_chain_sig,
                 props_param,
                 caller_props,
                 visited,
                 out,
+                out_slots,
                 depth + 1,
             );
         }
@@ -1184,19 +1286,25 @@ fn collect_transitive_deps(
             collect_transitive_deps(
                 left,
                 dep_map,
+                scope_comp_path,
+                scope_call_chain_sig,
                 props_param,
                 caller_props,
                 visited,
                 out,
+                out_slots,
                 depth + 1,
             );
             collect_transitive_deps(
                 right,
                 dep_map,
+                scope_comp_path,
+                scope_call_chain_sig,
                 props_param,
                 caller_props,
                 visited,
                 out,
+                out_slots,
                 depth + 1,
             );
         }
@@ -1208,28 +1316,37 @@ fn collect_transitive_deps(
             collect_transitive_deps(
                 test,
                 dep_map,
+                scope_comp_path,
+                scope_call_chain_sig,
                 props_param,
                 caller_props,
                 visited,
                 out,
+                out_slots,
                 depth + 1,
             );
             collect_transitive_deps(
                 consequent,
                 dep_map,
+                scope_comp_path,
+                scope_call_chain_sig,
                 props_param,
                 caller_props,
                 visited,
                 out,
+                out_slots,
                 depth + 1,
             );
             collect_transitive_deps(
                 alternate,
                 dep_map,
+                scope_comp_path,
+                scope_call_chain_sig,
                 props_param,
                 caller_props,
                 visited,
                 out,
+                out_slots,
                 depth + 1,
             );
         }
@@ -1238,10 +1355,13 @@ fn collect_transitive_deps(
                 collect_transitive_deps(
                     a,
                     dep_map,
+                    scope_comp_path,
+                    scope_call_chain_sig,
                     props_param,
                     caller_props,
                     visited,
                     out,
+                    out_slots,
                     depth + 1,
                 );
             }
@@ -1250,22 +1370,21 @@ fn collect_transitive_deps(
     }
 }
 
-fn hash_transitive_deps(
-    exprs: &[&Expr],
-    dep_map: &HashMap<&str, DepEntry<'_>>,
-    props_param: Option<&str>,
-    caller_props: &HashMap<String, (u64, u64)>,
-) -> u64 {
+fn hash_transitive_deps(exprs: &[&Expr], scope: &ScopeCtx<'_>) -> (u64, Vec<DepSlotRef>) {
     let mut visited = HashSet::new();
     let mut deps = Vec::new();
+    let mut slots = Vec::new();
     for e in exprs {
         collect_transitive_deps(
             e,
-            dep_map,
-            props_param,
-            caller_props,
+            &scope.dep_map,
+            scope.comp_path.as_deref(),
+            scope.comp_call_chain_sig,
+            scope.props_param,
+            &scope.caller_props,
             &mut visited,
             &mut deps,
+            &mut slots,
             0,
         );
     }
@@ -1276,7 +1395,7 @@ fn hash_transitive_deps(
         fnv_tag_len(&mut h, 0x31, name.as_bytes());
         fnv_write(&mut h, &sig.to_le_bytes());
     }
-    h
+    (h, slots)
 }
 
 /// On-demand, budgeted constant evaluator aligned strictly with IEEE-754 JS semantics.
@@ -1613,17 +1732,20 @@ impl<'a> ConstEval<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct GuardEntry {
     polarity: bool,
     test_sig: u64,
     test_deps_sig: u64,
+    slots: Vec<DepSlotRef>,
 }
 
 struct ScopeCtx<'a> {
     dep_map: HashMap<&'a str, DepEntry<'a>>,
+    comp_path: Option<String>,
+    comp_call_chain_sig: u64,
     props_param: Option<&'a str>,
-    caller_props: HashMap<String, (u64, u64)>,
+    caller_props: HashMap<String, PropDepInfo>,
 }
 
 struct DeclCollector<'a> {
@@ -1640,9 +1762,11 @@ impl<'a> DeclCollector<'a> {
         &mut self,
         expr: &'a Expr,
         comp_path: Option<&str>,
+        comp_call_chain_sig: u64,
         parent_path: Option<&str>,
         parent_expr_sig: u64,
         ancestor_deps_sig: u64,
+        ancestor_dep_slots: &[DepSlotRef],
         depth: usize,
         call_depth: usize,
         eval: &mut ConstEval<'a>,
@@ -1656,9 +1780,11 @@ impl<'a> DeclCollector<'a> {
             ExprKind::Jsx(node) => self.collect_jsx(
                 node,
                 comp_path,
+                comp_call_chain_sig,
                 parent_path,
                 parent_expr_sig,
                 ancestor_deps_sig,
+                ancestor_dep_slots,
                 depth,
                 call_depth,
                 eval,
@@ -1673,9 +1799,11 @@ impl<'a> DeclCollector<'a> {
                 Some(true) => self.collect_expr(
                     consequent,
                     comp_path,
+                    comp_call_chain_sig,
                     parent_path,
                     parent_expr_sig,
                     ancestor_deps_sig,
+                    ancestor_dep_slots,
                     depth + 1,
                     call_depth,
                     eval,
@@ -1685,9 +1813,11 @@ impl<'a> DeclCollector<'a> {
                 Some(false) => self.collect_expr(
                     alternate,
                     comp_path,
+                    comp_call_chain_sig,
                     parent_path,
                     parent_expr_sig,
                     ancestor_deps_sig,
+                    ancestor_dep_slots,
                     depth + 1,
                     call_depth,
                     eval,
@@ -1696,23 +1826,21 @@ impl<'a> DeclCollector<'a> {
                 ),
                 None => {
                     let test_sig = expr_sig(test);
-                    let test_deps_sig = hash_transitive_deps(
-                        &[test],
-                        &scope.dep_map,
-                        scope.props_param,
-                        &scope.caller_props,
-                    );
+                    let (test_deps_sig, test_slots) = hash_transitive_deps(&[test], scope);
                     guards.push(GuardEntry {
                         polarity: true,
                         test_sig,
                         test_deps_sig,
+                        slots: test_slots.clone(),
                     });
                     self.collect_expr(
                         consequent,
                         comp_path,
+                        comp_call_chain_sig,
                         parent_path,
                         parent_expr_sig,
                         ancestor_deps_sig,
+                        ancestor_dep_slots,
                         depth + 1,
                         call_depth,
                         eval,
@@ -1724,13 +1852,16 @@ impl<'a> DeclCollector<'a> {
                         polarity: false,
                         test_sig,
                         test_deps_sig,
+                        slots: test_slots,
                     });
                     self.collect_expr(
                         alternate,
                         comp_path,
+                        comp_call_chain_sig,
                         parent_path,
                         parent_expr_sig,
                         ancestor_deps_sig,
+                        ancestor_dep_slots,
                         depth + 1,
                         call_depth,
                         eval,
@@ -1745,9 +1876,11 @@ impl<'a> DeclCollector<'a> {
                     self.collect_expr(
                         it,
                         comp_path,
+                        comp_call_chain_sig,
                         parent_path,
                         parent_expr_sig,
                         ancestor_deps_sig,
+                        ancestor_dep_slots,
                         depth + 1,
                         call_depth,
                         eval,
@@ -1761,9 +1894,11 @@ impl<'a> DeclCollector<'a> {
                 self.collect_expr(
                     left,
                     comp_path,
+                    comp_call_chain_sig,
                     parent_path,
                     parent_expr_sig,
                     ancestor_deps_sig,
+                    ancestor_dep_slots,
                     depth + 1,
                     call_depth,
                     eval,
@@ -1776,9 +1911,11 @@ impl<'a> DeclCollector<'a> {
                     self.collect_expr(
                         right,
                         comp_path,
+                        comp_call_chain_sig,
                         parent_path,
                         parent_expr_sig,
                         ancestor_deps_sig,
+                        ancestor_dep_slots,
                         depth + 1,
                         call_depth,
                         eval,
@@ -1790,9 +1927,11 @@ impl<'a> DeclCollector<'a> {
             ExprKind::Unary { arg, .. } => self.collect_expr(
                 arg,
                 comp_path,
+                comp_call_chain_sig,
                 parent_path,
                 parent_expr_sig,
                 ancestor_deps_sig,
+                ancestor_dep_slots,
                 depth + 1,
                 call_depth,
                 eval,
@@ -1808,9 +1947,11 @@ impl<'a> DeclCollector<'a> {
         &mut self,
         node: &'a JsxNode,
         comp_path: Option<&str>,
+        comp_call_chain_sig: u64,
         parent_path: Option<&str>,
         parent_expr_sig: u64,
         ancestor_deps_sig: u64,
+        ancestor_dep_slots: &[DepSlotRef],
         depth: usize,
         call_depth: usize,
         eval: &mut ConstEval<'a>,
@@ -1835,11 +1976,9 @@ impl<'a> DeclCollector<'a> {
             AttrValue::Expr(e) => expr_sig(e),
             AttrValue::Handler(_) => 0,
         });
-        let key_deps_sig = match key_attr.map(|a| &a.value) {
-            Some(AttrValue::Expr(e)) => {
-                hash_transitive_deps(&[e], &scope.dep_map, scope.props_param, &scope.caller_props)
-            }
-            _ => 0,
+        let (key_deps_sig, key_dep_slots) = match key_attr.map(|a| &a.value) {
+            Some(AttrValue::Expr(e)) => hash_transitive_deps(&[e], scope),
+            _ => (0, Vec::new()),
         };
 
         // Follow reachable custom component call graph from `App`; never scan unused components.
@@ -1854,6 +1993,16 @@ impl<'a> DeclCollector<'a> {
                 (Some(pp), Some(k)) => Some(format!("{pp}\0{}\0{k}", target_comp.name)),
                 _ => None,
             };
+            let mut next_comp_call_chain_sig = comp_call_chain_sig;
+            fnv_tag_len(
+                &mut next_comp_call_chain_sig,
+                0x62,
+                target_comp.name.as_bytes(),
+            );
+            fnv_write(
+                &mut next_comp_call_chain_sig,
+                &key_expr_sig.unwrap_or(0).to_le_bytes(),
+            );
             let mut next_parent_expr_sig = parent_expr_sig;
             fnv_tag_len(&mut next_parent_expr_sig, 0x60, target_comp.name.as_bytes());
             fnv_write(
@@ -1862,6 +2011,10 @@ impl<'a> DeclCollector<'a> {
             );
             let mut next_ancestor_deps_sig = ancestor_deps_sig;
             fnv_write(&mut next_ancestor_deps_sig, &key_deps_sig.to_le_bytes());
+            let mut next_ancestor_dep_slots = ancestor_dep_slots.to_vec();
+            for sl in key_dep_slots {
+                push_unique_slot(&mut next_ancestor_dep_slots, sl);
+            }
             let mut next_prop_env = HashMap::new();
             let mut next_caller_props = HashMap::new();
             for attr in &node.attrs {
@@ -1871,24 +2024,31 @@ impl<'a> DeclCollector<'a> {
                 if let Some(s) = eval.resolve_attr_str(&attr.value) {
                     next_prop_env.insert(attr.name.clone(), s);
                 }
-                let p_sig = match &attr.value {
+                let p_info = match &attr.value {
                     AttrValue::Str(s) => {
                         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
                         fnv_tag_len(&mut h, 0x05, s.as_bytes());
-                        (h, 0)
+                        PropDepInfo {
+                            expr_sig: h,
+                            deps_sig: 0,
+                            slots: Vec::new(),
+                        }
                     }
-                    AttrValue::Expr(e) => (
-                        expr_sig(e),
-                        hash_transitive_deps(
-                            &[e],
-                            &scope.dep_map,
-                            scope.props_param,
-                            &scope.caller_props,
-                        ),
-                    ),
-                    AttrValue::Handler(_) => (0, 0),
+                    AttrValue::Expr(e) => {
+                        let (deps_sig, slots) = hash_transitive_deps(&[e], scope);
+                        PropDepInfo {
+                            expr_sig: expr_sig(e),
+                            deps_sig,
+                            slots,
+                        }
+                    }
+                    AttrValue::Handler(_) => PropDepInfo {
+                        expr_sig: 0,
+                        deps_sig: 0,
+                        slots: Vec::new(),
+                    },
                 };
-                next_caller_props.insert(attr.name.clone(), p_sig);
+                next_caller_props.insert(attr.name.clone(), p_info);
             }
             let mut child_eval = ConstEval::new(
                 &target_comp.decls,
@@ -1899,6 +2059,8 @@ impl<'a> DeclCollector<'a> {
             );
             let child_scope = ScopeCtx {
                 dep_map: build_dep_map(&target_comp.decls),
+                comp_path: next_comp_path.clone(),
+                comp_call_chain_sig: next_comp_call_chain_sig,
                 props_param: target_comp.props_param.as_deref(),
                 caller_props: next_caller_props,
             };
@@ -1906,9 +2068,11 @@ impl<'a> DeclCollector<'a> {
             self.collect_jsx(
                 &target_comp.body,
                 next_comp_path.as_deref(),
+                next_comp_call_chain_sig,
                 next_comp_path.as_deref(),
                 next_parent_expr_sig,
                 next_ancestor_deps_sig,
+                &next_ancestor_dep_slots,
                 depth,
                 call_depth + 1,
                 &mut child_eval,
@@ -1994,24 +2158,28 @@ impl<'a> DeclCollector<'a> {
             };
             let mut guard_sig: u64 = 0xcbf2_9ce4_8422_2325;
             fnv_tag_count(&mut guard_sig, 0x40, guards.len());
+            let mut dep_slots = ancestor_dep_slots.to_vec();
             for g in guards.iter() {
                 fnv_write(&mut guard_sig, &[u8::from(g.polarity)]);
                 fnv_write(&mut guard_sig, &g.test_sig.to_le_bytes());
                 fnv_write(&mut guard_sig, &g.test_deps_sig.to_le_bytes());
+                for sl in &g.slots {
+                    push_unique_slot(&mut dep_slots, sl.clone());
+                }
             }
-            let local_deps_sig = hash_transitive_deps(
-                &dep_exprs,
-                &scope.dep_map,
-                scope.props_param,
-                &scope.caller_props,
-            );
+            let (local_deps_sig, local_dep_slots) = hash_transitive_deps(&dep_exprs, scope);
+            for sl in local_dep_slots {
+                push_unique_slot(&mut dep_slots, sl);
+            }
             let mut deps_sig = local_deps_sig;
             fnv_write(&mut deps_sig, &ancestor_deps_sig.to_le_bytes());
             self.out.push(DeclaredInput {
                 site_id: node.site_id,
                 comp_path: comp_path.map(str::to_owned),
+                comp_call_chain_sig,
                 parent_path: parent_path.map(str::to_owned),
                 parent_expr_sig,
+                parent_deps_sig: ancestor_deps_sig,
                 key: resolved_key.clone(),
                 key_expr_sig,
                 node_type: node.tag.clone(),
@@ -2022,6 +2190,7 @@ impl<'a> DeclCollector<'a> {
                 options,
                 guard_sig,
                 deps_sig,
+                dep_slots,
             });
         }
 
@@ -2038,14 +2207,20 @@ impl<'a> DeclCollector<'a> {
         );
         let mut next_ancestor_deps_sig = ancestor_deps_sig;
         fnv_write(&mut next_ancestor_deps_sig, &key_deps_sig.to_le_bytes());
+        let mut next_ancestor_dep_slots = ancestor_dep_slots.to_vec();
+        for sl in key_dep_slots {
+            push_unique_slot(&mut next_ancestor_dep_slots, sl);
+        }
         for ch in &node.children {
             match ch {
                 JsxChild::Jsx(c) => self.collect_jsx(
                     c,
                     comp_path,
+                    comp_call_chain_sig,
                     next_parent_path.as_deref(),
                     next_parent_expr_sig,
                     next_ancestor_deps_sig,
+                    &next_ancestor_dep_slots,
                     depth + 1,
                     call_depth,
                     eval,
@@ -2055,9 +2230,11 @@ impl<'a> DeclCollector<'a> {
                 JsxChild::Expr(e) => self.collect_expr(
                     e,
                     comp_path,
+                    comp_call_chain_sig,
                     next_parent_path.as_deref(),
                     next_parent_expr_sig,
                     next_ancestor_deps_sig,
+                    &next_ancestor_dep_slots,
                     depth + 1,
                     call_depth,
                     eval,
@@ -2067,9 +2244,11 @@ impl<'a> DeclCollector<'a> {
                 JsxChild::KeyedMap { body, .. } => self.collect_jsx(
                     body,
                     comp_path,
+                    comp_call_chain_sig,
                     next_parent_path.as_deref(),
                     next_parent_expr_sig,
                     next_ancestor_deps_sig,
+                    &next_ancestor_dep_slots,
                     depth + 1,
                     call_depth,
                     eval,
@@ -2100,6 +2279,8 @@ fn collect_declared_inputs_from_program(
     );
     let root_scope = ScopeCtx {
         dep_map: build_dep_map(&program.app.decls),
+        comp_path: Some("App\0root".to_owned()),
+        comp_call_chain_sig: 0xcbf2_9ce4_8422_2325,
         props_param: None,
         caller_props: HashMap::new(),
     };
@@ -2115,9 +2296,11 @@ fn collect_declared_inputs_from_program(
     collector.collect_jsx(
         &program.app.body,
         Some("App\0root"),
+        0xcbf2_9ce4_8422_2325,
         Some(""),
         0xcbf2_9ce4_8422_2325,
         0xcbf2_9ce4_8422_2325,
+        &[],
         1,
         1,
         &mut eval,

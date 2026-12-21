@@ -5319,3 +5319,813 @@ fn review_round7_all_findings() {
     assert_eq!(live, 0);
     assert!(peak <= 1);
 }
+
+#[test]
+fn review_round8_all_findings() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+
+    let new_sandbox = || {
+        IntelligentUiSandbox::new(
+            "sid-r8".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap()
+    };
+
+    let find_in_frame = |frame: &Value, key: &str, col_key: Option<&str>| -> Value {
+        fn walk(n: &Value, key: &str, col_key: Option<&str>, in_col: bool) -> Option<Value> {
+            let is_col = n.get("type").and_then(Value::as_str) == Some("Column");
+            let cur_in_col = in_col || (is_col && n.get("key").and_then(Value::as_str) == col_key);
+            if !is_col
+                && n.get("key").and_then(Value::as_str) == Some(key)
+                && (col_key.is_none() || cur_in_col)
+            {
+                return Some(n.clone());
+            }
+            if let Some(children) = n.get("children").and_then(Value::as_array) {
+                for c in children {
+                    if let Some(found) = walk(c, key, col_key, cur_in_col) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        walk(&frame["root"], key, col_key, false)
+            .unwrap_or_else(|| panic!("node {key} (col={col_key:?}) not found in {frame}"))
+    };
+
+    // P0-1: `twins` (`change`, `unchanged`, `control`, `both`, and swapped sibling order).
+    {
+        let make_twins = |a_show: bool, b_show: bool, swap: bool| {
+            let a = format!(r#"<Field key="a" name="first" show={{{a_show}}}/>"#);
+            let b = format!(r#"<Field key="b" name="second" show={{{b_show}}}/>"#);
+            let pair = if swap {
+                format!("{b}{a}")
+            } else {
+                format!("{a}{b}")
+            };
+            format!(
+                r#"function Field(props){{const [x,setX]=useState(true);const [z,setZ]=useState(false);return <Column key={{props.name}}>{{(x||z)&&props.show?<Switch key={{props.name}} label="S" checked={{x}} onChange={{setX}}/>:null}}<Button key="show" label="Show" onPress={{()=>setZ(true)}}/></Column>;}}function App(){{return <Panel title="P">{pair}<Button key="submit" label="Go" onPress={{()=>submit()}}/></Panel>;}}"#
+            )
+        };
+
+        for swap in [false, true] {
+            // `change`: changing second instance show true -> false MUST fail at repair, rev=2.
+            let mut sb = new_sandbox();
+            let v1 = make_twins(false, true, swap);
+            let v2 = make_twins(false, false, swap);
+            let r1 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: v1.clone(),
+                    eof: true,
+                })
+                .unwrap();
+            let f1: Frame = serde_json::from_value(r1["frame"].clone()).unwrap();
+            let t1 = apply_frame_tree(None, &f1);
+            sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            let s_id = find_in_frame(&r1["frame"], "second", Some("second"))["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let _ = t1;
+            sb.handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            let err = sb
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: v2,
+                    eof: true,
+                })
+                .unwrap_err();
+            assert_code(&err, "E_EDIT_CONFLICT");
+            assert_eq!(
+                sb.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+                2
+            );
+            drop(sb);
+
+            // `unchanged`: identical repair succeeds, Show re-mounts `second`, submit {"second":false}.
+            let mut sb_ok = new_sandbox();
+            let r1 = sb_ok
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: v1.clone(),
+                    eof: true,
+                })
+                .unwrap();
+            let s_id = find_in_frame(&r1["frame"], "second", Some("second"))["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let show_id = find_in_frame(&r1["frame"], "show", Some("second"))["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let submit_id = find_in_frame(&r1["frame"], "submit", None)["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb_ok.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 1,
+                    event_seq: 1,
+                    id: s_id.clone(),
+                    binding: format!("tok_{s_id}_change"),
+                    name: EventName::Change,
+                    value: Some(ScalarValue::Bool(false)),
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Source {
+                    attempt: 1,
+                    offset: 0,
+                    chunk: v1,
+                    eof: true,
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 3,
+                    event_seq: 2,
+                    id: show_id.clone(),
+                    binding: format!("tok_{show_id}_press"),
+                    name: EventName::Press,
+                    value: None,
+                })
+                .unwrap();
+            sb_ok.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+            sb_ok
+                .handle_step(StepBody::Event {
+                    rev: 4,
+                    event_seq: 3,
+                    id: submit_id.clone(),
+                    binding: format!("tok_{submit_id}_press"),
+                    name: EventName::Press,
+                    value: None,
+                })
+                .unwrap();
+            let out = sb_ok.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+            assert_eq!(out["actions"][0]["values"], json!({ "second": false }));
+            drop(sb_ok);
+        }
+
+        // `control` (a=true, b=true -> b=false rejected) & `both` (a=true, b=true unchanged accepted).
+        let mut sb_c = new_sandbox();
+        let both_src = make_twins(true, true, false);
+        let r1 = sb_c
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: both_src.clone(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_in_frame(&r1["frame"], "second", Some("second"))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb_c.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb_c.handle_step(StepBody::Event {
+            rev: 1,
+            event_seq: 1,
+            id: s_id.clone(),
+            binding: format!("tok_{s_id}_change"),
+            name: EventName::Change,
+            value: Some(ScalarValue::Bool(false)),
+        })
+        .unwrap();
+        sb_c.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        let err = sb_c
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: make_twins(true, false, false),
+                eof: true,
+            })
+            .unwrap_err();
+        assert_code(&err, "E_EDIT_CONFLICT");
+        assert_eq!(
+            sb_c.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+            2
+        );
+        drop(sb_c);
+
+        let mut sb_b = new_sandbox();
+        let r1 = sb_b
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: both_src.clone(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_in_frame(&r1["frame"], "second", Some("second"))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb_b.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb_b.handle_step(StepBody::Event {
+            rev: 1,
+            event_seq: 1,
+            id: s_id.clone(),
+            binding: format!("tok_{s_id}_change"),
+            name: EventName::Change,
+            value: Some(ScalarValue::Bool(false)),
+        })
+        .unwrap();
+        sb_b.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        let r3 = sb_b
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: both_src,
+                eof: true,
+            })
+            .unwrap();
+        assert_eq!(r3["frame"]["rev"], 3);
+        sb_b.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+        drop(sb_b);
+    }
+
+    // P0-1: `props0` and `props1` (second instance with `show={1===1}` empty EOF succeeds).
+    {
+        let src = r#"function Field(props){const [x,setX]=useState(true);return <Column key={props.name}>{x&&props.show?<Switch key={props.name} label="S" checked={x} onChange={setX}/>:null}<Text>ok</Text></Column>;}function App(){return <Panel title="P"><Field key="a" name="first" show={true}/><Field key="b" name="second" show={1===1}/></Panel>;}"#;
+        for target_key in ["first", "second"] {
+            let mut sb = new_sandbox();
+            let r1 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: src.to_owned(),
+                    eof: false,
+                })
+                .unwrap();
+            let id = find_in_frame(&r1["frame"], target_key, Some(target_key))["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb.handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: id.clone(),
+                binding: format!("tok_{id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            let r3 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: src.len() as u32,
+                    chunk: String::new(),
+                    eof: true,
+                })
+                .unwrap();
+            assert_eq!(r3["frame"]["final"], true, "props target={target_key}");
+            sb.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+            drop(sb);
+        }
+    }
+
+    // P0-2: `parentChanged` rejected at repair preserving rev=2; `parentSame` submits {"s":0}.
+    {
+        let make = |v: u8| {
+            format!(
+                r#"function App(){{const [n,setN]=useState(1);const [z,setZ]=useState(false);const code=useMemo(()=> {v},[]);return <Panel title="P"><Column key={{"holder"+code}}>{{n>0||z?<Slider key="s" label="S" value={{n}} min={{0}} max={{10}} step={{1}} onChange={{setN}}/>:null}}</Column><Button key="show" label="Show" onPress={{()=>setZ(true)}}/><Button key="submit" label="Go" onPress={{()=>submit()}}/></Panel>;}}"#
+            )
+        };
+        let v1 = make(1);
+        let v2 = make(2);
+
+        let mut sb = new_sandbox();
+        let r1 = sb
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: v1.clone(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_in_frame(&r1["frame"], "s", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb.handle_step(StepBody::Event {
+            rev: 1,
+            event_seq: 1,
+            id: s_id.clone(),
+            binding: format!("tok_{s_id}_change"),
+            name: EventName::Change,
+            value: Some(ScalarValue::Number(0.0)),
+        })
+        .unwrap();
+        sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        let err = sb
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: v2,
+                eof: true,
+            })
+            .unwrap_err();
+        assert_code(&err, "E_EDIT_CONFLICT");
+        assert_eq!(
+            sb.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+            2
+        );
+        drop(sb);
+
+        let mut sb_ok = new_sandbox();
+        let r1 = sb_ok
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: v1.clone(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_in_frame(&r1["frame"], "s", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let show_id = find_in_frame(&r1["frame"], "show", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let submit_id = find_in_frame(&r1["frame"], "submit", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb_ok.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Number(0.0)),
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: v1,
+                eof: true,
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 3,
+                event_seq: 2,
+                id: show_id.clone(),
+                binding: format!("tok_{show_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 4,
+                event_seq: 3,
+                id: submit_id.clone(),
+                binding: format!("tok_{submit_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let out = sb_ok.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+        assert_eq!(out["actions"][0]["values"], json!({ "s": 0 }));
+        drop(sb_ok);
+    }
+
+    // P0-2: `changedBound` / `sameBound` and `changedVis` / `sameVis`.
+    {
+        let b1 = r#"function App(){const [n,setN]=useState(1);const [z,setZ]=useState(false);const [limit,setLimit]=useState(10);return <Panel title="P">{n>0||z?<Slider key="s" label="S" value={n} min={0} max={limit} step={1} onChange={setN}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        let b_bad = r#"function App(){const [n,setN]=useState(1);const [z,setZ]=useState(false);const [limit,setLimit]=useState(10);useEffect(()=>{setLimit(20);},[]);return <Panel title="P">{n>0||z?<Slider key="s" label="S" value={n} min={0} max={limit} step={1} onChange={setN}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        let b_same = r#"function App(){const [n,setN]=useState(1);const [z,setZ]=useState(false);const [limit,setLimit]=useState(10);useEffect(()=>{setLimit(10);},[]);return <Panel title="P">{n>0||z?<Slider key="s" label="S" value={n} min={0} max={limit} step={1} onChange={setN}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+
+        let mut sb = new_sandbox();
+        let r1 = sb
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: b1.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_in_frame(&r1["frame"], "s", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb.handle_step(StepBody::Event {
+            rev: 1,
+            event_seq: 1,
+            id: s_id.clone(),
+            binding: format!("tok_{s_id}_change"),
+            name: EventName::Change,
+            value: Some(ScalarValue::Number(0.0)),
+        })
+        .unwrap();
+        sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        let err = sb
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: b_bad.to_owned(),
+                eof: true,
+            })
+            .unwrap_err();
+        assert_code(&err, "E_EDIT_CONFLICT");
+        assert_eq!(
+            sb.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+            2
+        );
+        drop(sb);
+
+        let mut sb_ok = new_sandbox();
+        let r1 = sb_ok
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: b1.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_in_frame(&r1["frame"], "s", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let show_id = find_in_frame(&r1["frame"], "show", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let submit_id = find_in_frame(&r1["frame"], "submit", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb_ok.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Number(0.0)),
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: b_same.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 3,
+                event_seq: 2,
+                id: show_id.clone(),
+                binding: format!("tok_{show_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        sb_ok.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+        sb_ok
+            .handle_step(StepBody::Event {
+                rev: 4,
+                event_seq: 3,
+                id: submit_id.clone(),
+                binding: format!("tok_{submit_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let out = sb_ok.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+        assert_eq!(out["actions"][0]["values"], json!({ "s": 0 }));
+        drop(sb_ok);
+
+        let v1 = r#"function App(){const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);return <Panel title="P">{(x||z)&&y?<Switch key="s" label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        let v_bad = r#"function App(){const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);useEffect(()=>{setY(false);},[]);return <Panel title="P">{(x||z)&&y?<Switch key="s" label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        let v_same = r#"function App(){const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);useEffect(()=>{setY(true);},[]);return <Panel title="P">{(x||z)&&y?<Switch key="s" label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+
+        let mut sb_v = new_sandbox();
+        let r1 = sb_v
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: v1.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_in_frame(&r1["frame"], "s", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb_v.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb_v.handle_step(StepBody::Event {
+            rev: 1,
+            event_seq: 1,
+            id: s_id.clone(),
+            binding: format!("tok_{s_id}_change"),
+            name: EventName::Change,
+            value: Some(ScalarValue::Bool(false)),
+        })
+        .unwrap();
+        sb_v.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        let err = sb_v
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: v_bad.to_owned(),
+                eof: true,
+            })
+            .unwrap_err();
+        assert_code(&err, "E_EDIT_CONFLICT");
+        assert_eq!(
+            sb_v.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+            2
+        );
+        drop(sb_v);
+
+        let mut sb_vs = new_sandbox();
+        let r1 = sb_vs
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: v1.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_in_frame(&r1["frame"], "s", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let show_id = find_in_frame(&r1["frame"], "show", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let submit_id = find_in_frame(&r1["frame"], "submit", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb_vs.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb_vs
+            .handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+        sb_vs.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        sb_vs
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: v_same.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        sb_vs.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+        sb_vs
+            .handle_step(StepBody::Event {
+                rev: 3,
+                event_seq: 2,
+                id: show_id.clone(),
+                binding: format!("tok_{show_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        sb_vs.handle_step(StepBody::Accept { rev: 4 }).unwrap();
+        sb_vs
+            .handle_step(StepBody::Event {
+                rev: 4,
+                event_seq: 3,
+                id: submit_id.clone(),
+                binding: format!("tok_{submit_id}_press"),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let out = sb_vs.handle_step(StepBody::Accept { rev: 5 }).unwrap();
+        assert_eq!(out["actions"][0]["values"], json!({ "s": false }));
+        drop(sb_vs);
+    }
+
+    // P1-1: `dynComp`, `staticComp`, and rejecting a changed dynamic component call key.
+    {
+        let dyn_src = r#"function Field(props){const [x,setX]=useState(true);return <Column key="group">{x?<Switch key="s" label="S" checked={x} onChange={setX}/>:null}<Text>ok</Text></Column>;}function App(){return <Panel title="P"><Field key={"child"+1}/></Panel>;}"#;
+        let static_src = r#"function Field(props){const [x,setX]=useState(true);return <Column key="group">{x?<Switch key="s" label="S" checked={x} onChange={setX}/>:null}<Text>ok</Text></Column>;}function App(){return <Panel title="P"><Field key="child1"/></Panel>;}"#;
+        let dyn_changed = dyn_src.replace(r#"{"child"+1}"#, r#"{"child"+2}"#);
+
+        for (label, src) in [("dynComp", dyn_src), ("staticComp", static_src)] {
+            let mut sb = new_sandbox();
+            let r1 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: src.to_owned(),
+                    eof: false,
+                })
+                .unwrap();
+            let s_id = find_in_frame(&r1["frame"], "s", None)["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            sb.handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+            sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            let r3 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: src.len() as u32,
+                    chunk: String::new(),
+                    eof: true,
+                })
+                .unwrap();
+            assert_eq!(r3["frame"]["final"], true, "{label} empty EOF");
+            sb.handle_step(StepBody::Accept { rev: 3 }).unwrap();
+            drop(sb);
+        }
+
+        let mut sb_dc = new_sandbox();
+        let r1 = sb_dc
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: dyn_src.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let s_id = find_in_frame(&r1["frame"], "s", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sb_dc.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+        sb_dc
+            .handle_step(StepBody::Event {
+                rev: 1,
+                event_seq: 1,
+                id: s_id.clone(),
+                binding: format!("tok_{s_id}_change"),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+        sb_dc.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+        let err = sb_dc
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: dyn_changed,
+                eof: true,
+            })
+            .unwrap_err();
+        assert_code(&err, "E_EDIT_CONFLICT");
+        assert_eq!(
+            sb_dc.handle_step(StepBody::Snapshot {}).unwrap()["frame"]["rev"],
+            2
+        );
+        drop(sb_dc);
+    }
+
+    // P1-2: `linkedSecond` and `linkedBoth` allow a second distinct input bound to the same state.
+    {
+        let linked_second = r#"function App(){const [x,setX]=useState(false);return <Panel title="P"><Switch key="s" label="S" checked={x} onChange={setX}/>{x?<Switch key="second" label="S2" checked={x} onChange={setX}/>:null}</Panel>;}"#;
+        let linked_both = r#"function App(){const [x,setX]=useState(false);return <Panel title="P"><Switch key="s" label="S" checked={x} onChange={setX}/>{true?<Switch key="second" label="S2" checked={x} onChange={setX}/>:null}</Panel>;}"#;
+
+        for (label, src) in [("linkedSecond", linked_second), ("linkedBoth", linked_both)] {
+            let mut sb = new_sandbox();
+            let r1 = sb
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: src.to_owned(),
+                    eof: true,
+                })
+                .unwrap();
+            let f1: Frame = serde_json::from_value(r1["frame"].clone()).unwrap();
+            let t1 = apply_frame_tree(None, &f1);
+            let s_id = find_node(&t1, "s").unwrap().id.clone();
+            sb.handle_step(StepBody::Accept { rev: 1 }).unwrap();
+            let r2 = sb
+                .handle_step(StepBody::Event {
+                    rev: 1,
+                    event_seq: 1,
+                    id: s_id.clone(),
+                    binding: format!("tok_{s_id}_change"),
+                    name: EventName::Change,
+                    value: Some(ScalarValue::Bool(true)),
+                })
+                .unwrap();
+            let f2: Frame = serde_json::from_value(r2["frame"].clone()).unwrap();
+            let t2 = apply_frame_tree(Some(&t1), &f2);
+            assert_eq!(
+                find_node(&t2, "s").unwrap().props["checked"],
+                json!(true),
+                "{label}"
+            );
+            assert_eq!(
+                find_node(&t2, "second").unwrap().props["checked"],
+                json!(true),
+                "{label}"
+            );
+            sb.handle_step(StepBody::Accept { rev: 2 }).unwrap();
+            drop(sb);
+        }
+    }
+
+    // P1-3: `eltrue` / `elfalse` match on stage, code, line, column, AND real `siteId`.
+    {
+        let src = r#"function App(){const x=useRef(1);return <Panel title="标题🐱"><Text key="old">ok</Text><Text key="show">{true?<Text>abc</Text>:null}</Text></Panel>;}"#;
+        let mut sb_true = new_sandbox();
+        let e_true = sb_true
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: src.to_owned(),
+                eof: true,
+            })
+            .unwrap_err();
+        drop(sb_true);
+
+        let mut sb_false = new_sandbox();
+        let e_false = sb_false
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: src.to_owned(),
+                eof: false,
+            })
+            .unwrap_err();
+        drop(sb_false);
+
+        assert_eq!(e_false.stage, e_true.stage);
+        assert_eq!(e_false.code, e_true.code);
+        assert_eq!(e_false.line, e_true.line);
+        assert_eq!(e_false.column, e_true.column);
+        assert!(e_true.site_id.is_some());
+        assert_eq!(e_false.site_id, e_true.site_id);
+
+        // Also verify split chunking right before `{true?<Text>abc</Text>:null}`.
+        let split_at = src.find("{true?").unwrap();
+        let mut comp = StreamingCompiler::new();
+        let _ = comp.push(0, &src[..split_at], false).unwrap();
+        let e_split = comp
+            .push(split_at as u32, &src[split_at..], false)
+            .unwrap_err();
+        assert_eq!(e_split.stage, e_true.stage);
+        assert_eq!(e_split.code, e_true.code);
+        assert_eq!(e_split.line, e_true.line);
+        assert_eq!(e_split.column, e_true.column);
+        assert_eq!(e_split.site_id, e_true.site_id);
+    }
+
+    let (live, peak) = vm_metrics();
+    assert_eq!(live, 0);
+    assert!(peak <= 1);
+}

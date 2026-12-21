@@ -208,7 +208,9 @@ fn build_tmp_ui_node(raw: &Value, next: &mut u64) -> Result<UiNode, UiFailure> {
 
 #[derive(Debug, Clone, PartialEq)]
 struct DeclFingerprint {
+    comp_call_chain_sig: u64,
     parent_expr_sig: u64,
+    parent_deps_sig: u64,
     key_expr_sig: Option<u64>,
     min_decl: DeclaredBound,
     max_decl: DeclaredBound,
@@ -216,12 +218,15 @@ struct DeclFingerprint {
     options_decl: DeclaredOptions,
     guard_sig: u64,
     deps_sig: u64,
+    dep_slots: Vec<super::compiler::DepSlotRef>,
 }
 
 impl DeclFingerprint {
     fn from_decl(d: &DeclaredInput) -> Self {
         Self {
+            comp_call_chain_sig: d.comp_call_chain_sig,
             parent_expr_sig: d.parent_expr_sig,
+            parent_deps_sig: d.parent_deps_sig,
             key_expr_sig: d.key_expr_sig,
             min_decl: d.min.clone(),
             max_decl: d.max.clone(),
@@ -229,11 +234,14 @@ impl DeclFingerprint {
             options_decl: d.options.clone(),
             guard_sig: d.guard_sig,
             deps_sig: d.deps_sig,
+            dep_slots: d.dep_slots.clone(),
         }
     }
 
     fn matches_exact(&self, d: &DeclaredInput) -> bool {
-        self.parent_expr_sig == d.parent_expr_sig
+        self.comp_call_chain_sig == d.comp_call_chain_sig
+            && self.parent_expr_sig == d.parent_expr_sig
+            && self.parent_deps_sig == d.parent_deps_sig
             && self.key_expr_sig == d.key_expr_sig
             && self.min_decl == d.min
             && self.max_decl == d.max
@@ -267,6 +275,42 @@ fn json_values_equal(expected: &Value, actual: &Value) -> bool {
     } else {
         expected == actual
     }
+}
+
+/// Strict JS `Object.is`-equivalent comparison for dependency state/ref slots.
+fn json_values_strict_equal(expected: &Value, actual: &Value) -> bool {
+    if let (Some(a), Some(b)) = (expected.as_f64(), actual.as_f64()) {
+        a.to_bits() == b.to_bits()
+    } else {
+        expected == actual
+    }
+}
+
+fn find_checkpoint_slot_any(
+    cp: &Value,
+    comp_path: &str,
+    slot_index: u64,
+    binding_name: &str,
+    is_ref: bool,
+) -> Option<Value> {
+    let list = cp.as_array()?;
+    let inst = list
+        .iter()
+        .find(|entry| entry.get("path").and_then(Value::as_str) == Some(comp_path))?;
+    let (arr_key, val_key) = if is_ref {
+        ("refs", "current")
+    } else {
+        ("states", "value")
+    };
+    let entries = inst.get(arr_key)?.as_array()?;
+    for entry in entries {
+        if entry.get("index").and_then(Value::as_u64) == Some(slot_index)
+            && entry.get("binding").and_then(Value::as_str) == Some(binding_name)
+        {
+            return entry.get(val_key).cloned();
+        }
+    }
+    None
 }
 
 fn parent_path_of(path: &str, node_type: &str, key: &str) -> String {
@@ -380,15 +424,21 @@ impl EditedInputMeta {
         if self.node_type != decl.node_type {
             return false;
         }
-        if decl.comp_path.as_deref() != Some(self.comp_path.as_str()) {
+        let comp_ok = decl.comp_path.as_deref() == Some(self.comp_path.as_str())
+            || (decl.comp_path.is_none()
+                && self.decl_fp.as_ref().is_some_and(|fp| {
+                    fp.comp_call_chain_sig == decl.comp_call_chain_sig
+                        && fp.parent_deps_sig == decl.parent_deps_sig
+                }));
+        if !comp_ok {
             return false;
         }
         let parent_ok = decl.parent_path.as_deref() == Some(self.parent_path.as_str())
             || (decl.parent_path.is_none()
-                && self
-                    .decl_fp
-                    .as_ref()
-                    .is_some_and(|fp| fp.parent_expr_sig == decl.parent_expr_sig));
+                && self.decl_fp.as_ref().is_some_and(|fp| {
+                    fp.parent_expr_sig == decl.parent_expr_sig
+                        && fp.parent_deps_sig == decl.parent_deps_sig
+                }));
         if !parent_ok {
             return false;
         }
@@ -403,16 +453,29 @@ impl EditedInputMeta {
         if self.binding_name.as_deref() != decl.state_binding.as_deref() {
             return false;
         }
-        // P0-2 & P1-1 (Round 6/7): If the canonical declaration fingerprint (ancestor expr chain,
-        // key expr, domain exprs, enclosing guard condition, and full transitive deps including
-        // const/useMemo/useState/useRef/props) is COMPLETELY UNCHANGED, accept immediately.
+        // P0-2 & P1-1 (Round 6/7/8): If the canonical declaration fingerprint (component call
+        // chain, ancestor expr chain & deps, key expr, domain exprs, enclosing guard condition,
+        // and full transitive deps) is COMPLETELY UNCHANGED, accept immediately.
         if let Some(fp) = &self.decl_fp {
             if fp.matches_exact(decl) {
                 return true;
             }
-            // P0-2 (Round 7): While a control is hidden, ANY change to its enclosing visibility
-            // condition (or its dependencies) fails closed unless proven identical above.
+            // P0-2 (Round 7/8): While a control is hidden, ANY change to its enclosing visibility
+            // condition, unresolved dynamic parent/component call chain, or their dependencies
+            // fails closed unless proven identical above.
             if fp.guard_sig != decl.guard_sig {
+                return false;
+            }
+            if decl.comp_path.is_none()
+                && (fp.comp_call_chain_sig != decl.comp_call_chain_sig
+                    || fp.parent_deps_sig != decl.parent_deps_sig)
+            {
+                return false;
+            }
+            if decl.parent_path.is_none()
+                && (fp.parent_expr_sig != decl.parent_expr_sig
+                    || fp.parent_deps_sig != decl.parent_deps_sig)
+            {
                 return false;
             }
         }
@@ -1523,11 +1586,20 @@ impl IntelligentUiSandbox {
                         }
                     }
                 }
-                if let (Some(slot_idx), Some(bname)) = (
-                    expected_meta.slot_index,
-                    expected_meta.binding_name.as_deref(),
-                ) && let Some(cands) =
-                    next_input_by_slot.get(&(expected_meta.comp_path.as_str(), slot_idx, bname))
+                // P1-2 (Round 8): Reverse slot->key rename check only fires when the original
+                // edited control itself disappeared from the visible candidate tree; mounting a
+                // second distinct input bound to the same state slot while the original remains
+                // intact is allowed.
+                let edited_still_present = next_input_meta
+                    .get(edited_path)
+                    .is_some_and(|cand| expected_meta.is_compatible(cand));
+                if !edited_still_present
+                    && let (Some(slot_idx), Some(bname)) = (
+                        expected_meta.slot_index,
+                        expected_meta.binding_name.as_deref(),
+                    )
+                    && let Some(cands) =
+                        next_input_by_slot.get(&(expected_meta.comp_path.as_str(), slot_idx, bname))
                 {
                     for cand in cands {
                         if cand.key != expected_meta.key {
@@ -1552,6 +1624,11 @@ impl IntelligentUiSandbox {
                     }
                 }
             }
+
+            let prev_cp_val: Option<Value> = self
+                .committed_checkpoint
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok());
 
             if kind == TxKind::Source && (attempt > self.committed_attempt || is_final) {
                 for &(edited_path, expected_meta) in &tracked_edited {
@@ -1615,18 +1692,68 @@ impl IntelligentUiSandbox {
                         }
                         Some(_) => {}
                         None => {
+                            // P0-2 (Round 8): Verify every state/ref slot that the hidden input's
+                            // guard, domain, key, or ancestor keys depend on retains its exact
+                            // pre-repair value (strict Object.is equality) after effect convergence.
+                            if let (Some(prev_cp), Some(fp)) =
+                                (prev_cp_val.as_ref(), expected_meta.decl_fp.as_ref())
+                            {
+                                for slot in &fp.dep_slots {
+                                    let slot_comp = slot
+                                        .comp_path
+                                        .as_deref()
+                                        .unwrap_or(expected_meta.comp_path.as_str());
+                                    let prev_val = find_checkpoint_slot_any(
+                                        prev_cp,
+                                        slot_comp,
+                                        slot.hook_index as u64,
+                                        &slot.binding,
+                                        slot.is_ref,
+                                    );
+                                    let next_val = find_checkpoint_slot_any(
+                                        &cp,
+                                        slot_comp,
+                                        slot.hook_index as u64,
+                                        &slot.binding,
+                                        slot.is_ref,
+                                    );
+                                    let unchanged = match (prev_val.as_ref(), next_val.as_ref()) {
+                                        (Some(pv), Some(nv)) => json_values_strict_equal(pv, nv),
+                                        (None, None) => true,
+                                        _ => false,
+                                    };
+                                    if !unchanged {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" dependency slot \"{}\" changed during update",
+                                                expected_meta.key, slot.binding
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
                             // Control is currently hidden: must match reachable declarations
-                            // from App at the exact (comp_path, parent_path_or_expr_sig, key_or_expr_sig).
+                            // from App at the exact (comp_path_or_call_chain, parent_path_or_expr_sig, key_or_expr_sig).
                             let matches: Vec<&DeclaredInput> = declared_inputs
                                 .iter()
                                 .filter(|d| {
+                                    let comp_ok = d.comp_path.as_deref()
+                                        == Some(expected_meta.comp_path.as_str())
+                                        || (d.comp_path.is_none()
+                                            && expected_meta.decl_fp.as_ref().is_some_and(|fp| {
+                                                fp.comp_call_chain_sig == d.comp_call_chain_sig
+                                                    && fp.parent_deps_sig == d.parent_deps_sig
+                                            }));
                                     let parent_ok = d.parent_path.as_deref()
                                         == Some(expected_meta.parent_path.as_str())
                                         || (d.parent_path.is_none()
                                             && expected_meta.decl_fp.as_ref().is_some_and(|fp| {
                                                 fp.parent_expr_sig == d.parent_expr_sig
+                                                    && fp.parent_deps_sig == d.parent_deps_sig
                                             }));
-                                    d.comp_path.as_deref() == Some(expected_meta.comp_path.as_str())
+                                    comp_ok
                                         && parent_ok
                                         && (d.key.as_deref() == Some(expected_meta.key.as_str())
                                             || (d.key.is_none()
@@ -1845,16 +1972,62 @@ impl IntelligentUiSandbox {
             let mut meta =
                 EditedInputMeta::from_node(&node, path, comp_path, binding_name, slot_index);
             let lookup_decl_fp = || {
+                // P0-1 & P1-1 (Round 8): NEVER pick the first declaration by `siteId` alone!
+                // Repeated instantiations of the same component share `siteId` while carrying
+                // distinct `comp_path`, `parent_path`, `key`, and `props` fingerprints.
                 let raw_site_id = obj.get("siteId").and_then(Value::as_u64).map(|n| n as u32);
-                raw_site_id
-                    .and_then(|sid| declared_inputs.iter().find(|d| d.site_id == sid))
+                let prev_chain_sig = self
+                    .input_meta_by_key
+                    .get(path)
+                    .or_else(|| self.edited_inputs.get(path))
+                    .and_then(|prev| prev.decl_fp.as_ref().map(|fp| fp.comp_call_chain_sig));
+                let matches_site_and_shape = |d: &&DeclaredInput| {
+                    d.node_type == meta.node_type
+                        && d.state_binding.as_deref() == meta.binding_name.as_deref()
+                        && (d.key.as_deref() == Some(meta.key.as_str()) || d.key.is_none())
+                        && raw_site_id.is_none_or(|sid| d.site_id == sid)
+                };
+                // 1) Exact component instance path + exact parent path.
+                declared_inputs
+                    .iter()
+                    .find(|d| {
+                        d.comp_path.as_deref() == Some(comp_path)
+                            && d.parent_path.as_deref() == Some(meta.parent_path.as_str())
+                            && matches_site_and_shape(d)
+                    })
+                    // 2) Exact component instance path (handles dynamic inner containers like `parentExpr`).
                     .or_else(|| {
                         declared_inputs.iter().find(|d| {
-                            d.comp_path.as_deref() == Some(comp_path)
-                                && d.parent_path.as_deref() == Some(meta.parent_path.as_str())
-                                && d.key.as_deref() == Some(meta.key.as_str())
-                                && d.node_type == meta.node_type
+                            d.comp_path.as_deref() == Some(comp_path) && matches_site_and_shape(d)
                         })
+                    })
+                    // 3) Dynamic component call key (`comp_path == None`, e.g. `dynComp`):
+                    // match previously recorded `comp_call_chain_sig` first, else exact key, else unique match.
+                    .or_else(|| {
+                        let dyn_cands: Vec<&DeclaredInput> = declared_inputs
+                            .iter()
+                            .filter(|d| d.comp_path.is_none() && matches_site_and_shape(d))
+                            .collect();
+                        if let Some(sig) = prev_chain_sig
+                            && let Some(found) = dyn_cands
+                                .iter()
+                                .copied()
+                                .find(|d| d.comp_call_chain_sig == sig)
+                        {
+                            return Some(found);
+                        }
+                        if dyn_cands.len() == 1 {
+                            return Some(dyn_cands[0]);
+                        }
+                        let exact_key_cands: Vec<&DeclaredInput> = dyn_cands
+                            .into_iter()
+                            .filter(|d| d.key.as_deref() == Some(meta.key.as_str()))
+                            .collect();
+                        if exact_key_cands.len() == 1 {
+                            Some(exact_key_cands[0])
+                        } else {
+                            None
+                        }
                     })
                     .map(DeclFingerprint::from_decl)
             };
