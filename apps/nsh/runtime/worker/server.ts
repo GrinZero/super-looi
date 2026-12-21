@@ -482,15 +482,37 @@ export class WorkerRuntimeServer {
             },
           };
         } catch (err) {
+          const rec = err && typeof err === "object" ? (err as Record<string, unknown>) : undefined;
+          const failureObj =
+            rec?.failure && typeof rec.failure === "object"
+              ? (rec.failure as Record<string, unknown>)
+              : undefined;
+          const stage =
+            typeof failureObj?.stage === "string"
+              ? failureObj.stage
+              : typeof rec?.stage === "string"
+                ? rec.stage
+                : "ui.submit";
+          const code =
+            typeof failureObj?.code === "string" || typeof failureObj?.code === "number"
+              ? failureObj.code
+              : typeof rec?.code === "string" || typeof rec?.code === "number"
+                ? rec.code
+                : "E_SUBMIT_FAILED";
+          const rawReason =
+            typeof failureObj?.reason === "string"
+              ? failureObj.reason
+              : typeof rec?.reason === "string"
+                ? rec.reason
+                : err instanceof Error
+                  ? err.message
+                  : String(err);
           return {
             status: "completed",
             error: {
-              stage: "ui.submit",
-              code:
-                err && typeof err === "object" && "code" in err && typeof (err as any).code === "string"
-                  ? (err as any).code
-                  : "E_SUBMIT_FAILED",
-              reason: err instanceof Error ? err.message : String(err),
+              stage,
+              code,
+              reason: this.runtime.redactSecrets(rawReason),
             },
           };
         }
@@ -501,15 +523,41 @@ export class WorkerRuntimeServer {
       onVoicePanelFailure: (req) => {
         this.voice.notifyIntelligentUiFailure(req);
       },
+      onMetrics: (metrics) => {
+        this.runtime.tracer
+          .start("iui.metrics", "span", undefined, {
+            "iui.sid": metrics.sid,
+            "iui.presentation_seq": metrics.presentationSeq,
+            "iui.origin": metrics.originKind,
+            "iui.phase": metrics.phase,
+            "iui.bytes": metrics.bytes,
+            "iui.buffered": metrics.buffered,
+            "iui.repair_count": metrics.repairCount,
+            ...(metrics.providerId ? { "iui.provider": metrics.providerId } : {}),
+            ...(metrics.model ? { "iui.model": metrics.model } : {}),
+            ...(metrics.firstFrameMs !== undefined ? { "iui.first_frame_ms": metrics.firstFrameMs } : {}),
+            ...(metrics.finalMs !== undefined ? { "iui.final_ms": metrics.finalMs } : {}),
+            ...(metrics.failure
+              ? {
+                  "iui.error_stage": metrics.failure.stage,
+                  "iui.error_code": String(metrics.failure.code),
+                }
+              : {}),
+          })
+          .end();
+      },
     });
     this.runtime.agent.setIntelligentUiPort({
       isFaceActive: () =>
         this.uiContext.lifecycle === "active" &&
         this.uiContext.activeSpace === "face" &&
         !this.runtime.plugins.activeStagePresentation()?.presentation.active,
-      present: (origin, callId, input, signal) =>
-        this.intelligentUi.present(origin, callId, input, signal),
+      present: (origin, callId, input, signal, options) =>
+        this.intelligentUi.present(origin, callId, input, signal, options),
       dismissForOrigin: (origin, reason) => this.intelligentUi.dismissForOrigin(origin, reason),
+      noteTextUserTurn: (sessionId) => this.intelligentUi.noteTextUserTurn(sessionId),
+      markOriginTaskOutcome: (taskId, outcome) =>
+        this.intelligentUi.markOriginTaskOutcome(taskId, outcome),
     });
     this.voice.setIntelligentUiPort({
       isFaceActive: () =>

@@ -155,7 +155,18 @@ class SessionRuntime implements VoiceSession {
   readonly sessionId: string;
   readonly conversationId: string;
   readonly connectionId: string;
+  ingressSeq = 0;
+  activeUserTurnId = "";
+  pendingRestrictedNoticeResponse = false;
+  readonly restrictedNoticeResponseIds = new Set<string>();
+  readonly blockedToolCallIds = new Set<string>();
+  readonly callIdToResponseId = new Map<string, string>();
+  readonly responseToTurn = new Map<string, { readonly turnId: string; readonly ingressSeq: number }>();
   private readonly claimedPanelTurns = new Set<string>();
+  private readonly panelTurnOutcomes = new Map<
+    string,
+    { readonly kind: "present" | "dismiss"; readonly promise: Promise<unknown> }
+  >();
   readonly previousHomeChoices: string;
   connectStartedAt = 0;
   wsConnectedAt = 0;
@@ -263,6 +274,77 @@ class SessionRuntime implements VoiceSession {
     return this.muted;
   }
 
+  dropCancelledOnUserTurnNotices(): void {
+    for (let i = this.noticeQueue.length - 1; i >= 0; i -= 1) {
+      const queued = this.noticeQueue[i]!;
+      if (queued.cancelOnUserTurn) {
+        this.noticeQueue.splice(i, 1);
+        this.resolveSpokenNotice(queued, {
+          completed: false,
+          interruptedReason: "superseded_by_user_turn",
+        });
+      }
+    }
+  }
+
+  markRestrictedNoticeResponse(responseId: string): void {
+    if (!responseId) return;
+    this.restrictedNoticeResponseIds.add(responseId);
+    while (this.restrictedNoticeResponseIds.size > 64) {
+      const oldest = this.restrictedNoticeResponseIds.values().next().value;
+      if (oldest !== undefined) this.restrictedNoticeResponseIds.delete(oldest);
+    }
+  }
+
+  bindResponseToCurrentTurn(responseId: string): void {
+    if (!responseId || this.responseToTurn.has(responseId)) return;
+    const turnId = this.activeUserTurnId || `u_${this.ingressSeq || 1}`;
+    this.responseToTurn.set(responseId, { turnId, ingressSeq: this.ingressSeq });
+    while (this.responseToTurn.size > 64) {
+      const oldest = this.responseToTurn.keys().next().value;
+      if (oldest !== undefined) this.responseToTurn.delete(oldest);
+    }
+  }
+
+  recordToolCallResponse(callId: string, responseId: string, block: boolean): void {
+    if (!callId) return;
+    if (responseId) {
+      this.callIdToResponseId.set(callId, responseId);
+      while (this.callIdToResponseId.size > 128) {
+        const oldest = this.callIdToResponseId.keys().next().value;
+        if (oldest !== undefined) this.callIdToResponseId.delete(oldest);
+      }
+    }
+    if (block) {
+      this.blockedToolCallIds.add(callId);
+      while (this.blockedToolCallIds.size > 128) {
+        const oldest = this.blockedToolCallIds.values().next().value;
+        if (oldest !== undefined) this.blockedToolCallIds.delete(oldest);
+      }
+    }
+  }
+
+  isToolCallBlocked(
+    _toolName: string,
+    callId: string,
+  ): { readonly code: string; readonly reason: string } | undefined {
+    const mappedResponseId = callId ? this.callIdToResponseId.get(callId) : undefined;
+    const restricted =
+      (callId && this.blockedToolCallIds.has(callId)) ||
+      (mappedResponseId && this.restrictedNoticeResponseIds.has(mappedResponseId)) ||
+      this.pendingRestrictedNoticeResponse ||
+      Boolean(
+        this.activeSpokenNotice?.disallowTools ||
+          this.activeSpokenNotice?.kind === "iui_choice" ||
+          this.activeSpokenNotice?.kind === "iui_failure",
+      );
+    if (!restricted) return undefined;
+    return {
+      code: "ERR_TOOL_DISALLOWED_IN_NOTICE",
+      reason: "Tools are disabled during panel choice acknowledgement turns",
+    };
+  }
+
   claimPanelTurn(turnKey: string): boolean {
     if (this.claimedPanelTurns.has(turnKey)) return false;
     this.claimedPanelTurns.add(turnKey);
@@ -273,24 +355,55 @@ class SessionRuntime implements VoiceSession {
     return true;
   }
 
-  private buildIntelligentUiBinding(turnIdOverride?: string) {
+  private buildIntelligentUiBinding(turnIdOverride?: string, ingressSeqOverride?: number) {
     if (!this.options.intelligentUi || this.purpose !== "conversation") return undefined;
+    const resolveTurn = (callId?: string) => {
+      if (turnIdOverride) {
+        return { turnId: turnIdOverride, ingressSeq: ingressSeqOverride ?? this.ingressSeq };
+      }
+      const rid = callId ? this.callIdToResponseId.get(callId) : undefined;
+      if (rid) {
+        const mapped = this.responseToTurn.get(rid);
+        if (mapped) return mapped;
+      }
+      if (this.responseId) {
+        const mapped = this.responseToTurn.get(this.responseId);
+        if (mapped) return mapped;
+      }
+      return {
+        turnId: this.activeUserTurnId || this.turnId || `u_${this.ingressSeq || this.utteranceSeq}`,
+        ingressSeq: this.ingressSeq,
+      };
+    };
     return {
       port: this.options.intelligentUi,
       conversationId: this.conversationId,
       connectionId: this.connectionId,
       locale: () => this.conversationLanguage,
       providerId: () => this.options.protocol.providerId,
-      turnId: () => turnIdOverride || this.turnId || `u_${this.utteranceSeq}`,
+      turnId: (callId?: string) => resolveTurn(callId).turnId,
+      ingressSeq: (callId?: string) => resolveTurn(callId).ingressSeq,
       claimTurn: (key: string) => this.claimPanelTurn(key),
+      getTurnOutcome: (key: string) => this.panelTurnOutcomes.get(key),
+      setTurnOutcome: (
+        key: string,
+        outcome: { readonly kind: "present" | "dismiss"; readonly promise: Promise<unknown> },
+      ) => {
+        this.panelTurnOutcomes.set(key, outcome);
+        while (this.panelTurnOutcomes.size > 64) {
+          const oldest = this.panelTurnOutcomes.keys().next().value;
+          if (oldest !== undefined) this.panelTurnOutcomes.delete(oldest);
+        }
+      },
     };
   }
 
   async executeDeterministicPanelCommand(
     cmd: DeterministicPanelCommand,
     turnId: string,
+    ingressSeq?: number,
   ): Promise<{ executed: boolean; ok: boolean; spokenText?: string }> {
-    const binding = this.buildIntelligentUiBinding(turnId);
+    const binding = this.buildIntelligentUiBinding(turnId, ingressSeq);
     if (!binding) return { executed: false, ok: false };
     const toolName = cmd.kind === "close" ? "dismiss_intelligent_ui" : "present_intelligent_ui";
     const defs = createVoiceToolDefinitions(
@@ -374,6 +487,7 @@ class SessionRuntime implements VoiceSession {
         controlBody: this.options.controlBody,
         pluginTools,
         evaluateToolCall: this.options.evaluateVoiceToolCall,
+        isToolCallBlocked: (toolName, callId) => this.isToolCallBlocked(toolName, callId),
         redactSecrets: this.options.redactSecrets,
         toolTraceContext: (callId) =>
           this.socket?.getToolTraceContext?.(callId),

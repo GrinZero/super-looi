@@ -54,6 +54,7 @@ export async function handleEvent(
     if (this.activeSpokenNotice) {
       const cancelled = this.activeSpokenNotice;
       this.activeSpokenNotice = undefined;
+      this.pendingRestrictedNoticeResponse = false;
       this.resolveSpokenNotice(cancelled, {
         completed: false,
         interruptedReason: normalized.reason ? `provider.response_cancelled: ${normalized.reason}` : "response_cancelled",
@@ -285,7 +286,24 @@ export async function handleEvent(
     }
     this.responseInProgress = true;
     this.serverResponseDone = false;
+    if (responseId) {
+      if (
+        this.pendingRestrictedNoticeResponse ||
+        this.activeSpokenNotice?.disallowTools ||
+        this.activeSpokenNotice?.kind === "iui_choice" ||
+        this.activeSpokenNotice?.kind === "iui_failure"
+      ) {
+        this.markRestrictedNoticeResponse(responseId);
+        this.pendingRestrictedNoticeResponse = false;
+      } else {
+        this.bindResponseToCurrentTurn(responseId);
+      }
+    }
   } else if (normalized.kind === "audio_started") {
+    if (responseId && this.pendingRestrictedNoticeResponse) {
+      this.markRestrictedNoticeResponse(responseId);
+      this.pendingRestrictedNoticeResponse = false;
+    }
     if (
       this.pendingAutoResponseCancel &&
       !this.dispatchingNotice &&

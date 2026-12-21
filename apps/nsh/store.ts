@@ -293,6 +293,7 @@ export function createAppStore() {
   );
   const intelligentUi = createIntelligentUiController({
     onNotice: (text) => notify(text, "face"),
+    captureUserAction: () => action(),
   });
   const clearToast = (force = false) => {
     if (force) {
@@ -1660,11 +1661,15 @@ export function createAppStore() {
       let liveBridge: RemoteRuntimeBridge | undefined;
       let lastHydratedUiSessionId: string | undefined;
       const surfaceId = `surf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      let recoverSeq = 0;
       const recoverIntelligentUi = (bridgeRef: RemoteRuntimeBridge, uiSessionId: string) => {
+        const seq = ++recoverSeq;
         void bridgeRef.intelligentUi
           .current({ uiSessionId, surfaceId })
           .then((ev) => {
-            if (ev && alive) intelligentUi.handleAvailable(ev);
+            if (!alive || seq !== recoverSeq) return;
+            if (lastHydratedUiSessionId !== uiSessionId) return;
+            intelligentUi.reconcileCurrent(uiSessionId, surfaceId, ev);
           })
           .catch(() => {});
       };
@@ -1941,6 +1946,16 @@ export function createAppStore() {
               },
             };
           }
+          if (!req.userAction || typeof req.userAction !== "object") {
+            return {
+              status: "completed",
+              error: {
+                stage: "ui.auth",
+                code: "E_UNAUTHORIZED",
+                reason: "missing captured user gesture for Intelligent UI action",
+              },
+            };
+          }
           const isTextSubmit = req.action.kind === "submit" && req.originKind === "text";
           const runId = isTextSubmit
             ? `iui_run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
@@ -1962,7 +1977,7 @@ export function createAppStore() {
                 actionId: req.actionId,
                 rev: req.rev,
                 action: req.action,
-                userAction: action() as unknown as Record<string, unknown>,
+                userAction: req.userAction as Record<string, unknown>,
                 ...(runId ? { runId } : {}),
               },
               isTextSubmit
@@ -2006,6 +2021,11 @@ export function createAppStore() {
             attempt: req.attempt ?? 0,
             reason: req.reason,
           });
+        },
+        onReadError: (req) => {
+          if (req.uiSessionId && req.surfaceId) {
+            recoverIntelligentUi(bridge, req.uiSessionId);
+          }
         },
       });
       if (initial.uiSessionId) {
@@ -5393,6 +5413,7 @@ export function createAppStore() {
       message.set("");
       status.set("@looi:runtimeAgentIsThinking");
       let activeSendTaskId: string | undefined;
+      let sendSucceeded = false;
       const announcedBackgroundInteractions = new Set<string>();
       const manualOverride = turnModelOverride();
       if (manualOverride) turnModelOverride.set(null);
@@ -5478,6 +5499,10 @@ export function createAppStore() {
               .catch(() => {});
           }
         }
+        if (result.taskId) {
+          activeSendTaskId = result.taskId;
+          sendSucceeded = true;
+        }
         return true;
       } catch (error) {
         if (alive) {
@@ -5516,7 +5541,7 @@ export function createAppStore() {
         return false;
       } finally {
         if (activeSendTaskId) {
-          intelligentUi.markOriginTaskDone(activeSendTaskId);
+          intelligentUi.markOriginTaskDone(activeSendTaskId, sendSucceeded);
         }
         if (alive) {
           textTaskRunning.set(false);

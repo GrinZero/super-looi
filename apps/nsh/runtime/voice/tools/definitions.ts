@@ -283,6 +283,13 @@ function wrapVoiceTool(
       });
       try {
         const run = async () => {
+          const blocked = host.isToolCallBlocked?.(schema.name, callId);
+          if (blocked) {
+            throw Object.assign(new Error(blocked.reason), {
+              stage: "voice.notice.tool_guard",
+              code: blocked.code,
+            });
+          }
           if (host.evaluateToolCall) {
             await guardVoiceTool(host, schema.name, record);
             if (parentSignal?.aborted) throw makeToolAbortedError(schema.name, parentSignal.reason);

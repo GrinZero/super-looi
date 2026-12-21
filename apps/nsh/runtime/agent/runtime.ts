@@ -71,7 +71,11 @@ export class AgentRuntime {
   private readonly preStartAbortControllers = new Map<string, AbortController>();
   private readonly memoryTaskIds = new Set<string>();
   private textForegroundBusy = false;
-  private intelligentUiPort?: IntelligentUiTextToolPort & { isFaceActive: () => boolean };
+  private intelligentUiPort?: IntelligentUiTextToolPort & {
+    isFaceActive: () => boolean;
+    noteTextUserTurn?: (sessionId: string) => void;
+    markOriginTaskOutcome?: (taskId: string, outcome: "succeeded" | "failed" | "cancelled") => void;
+  };
   private readonly activePluginTaskIds = new Set<string>();
   private readonly shellOutputListeners = new Set<(event: AgentShellOutput) => void>();
   private pluginBackgroundQueue: Promise<void> = Promise.resolve();
@@ -196,7 +200,15 @@ export class AgentRuntime {
     return this.closed || Boolean(this.options.isClosed?.());
   }
 
-  setIntelligentUiPort(port: (IntelligentUiTextToolPort & { isFaceActive: () => boolean }) | undefined): void {
+  setIntelligentUiPort(
+    port:
+      | (IntelligentUiTextToolPort & {
+          isFaceActive: () => boolean;
+          noteTextUserTurn?: (sessionId: string) => void;
+          markOriginTaskOutcome?: (taskId: string, outcome: "succeeded" | "failed" | "cancelled") => void;
+        })
+      | undefined,
+  ): void {
     this.intelligentUiPort = port;
   }
 
@@ -651,9 +663,16 @@ export class AgentRuntime {
         turnId: taskId,
         conversationId: this.conversationId,
       };
+      if (!isVoiceMode && !options.disableIntelligentUi) {
+        this.intelligentUiPort?.noteTextUserTurn?.(sessionId);
+      }
       const rootTools = allowRootIntelligentUi && this.intelligentUiPort
         ? [
-            createPresentIntelligentUiPiTool(this.intelligentUiPort, rootOrigin),
+            createPresentIntelligentUiPiTool(
+              this.intelligentUiPort,
+              rootOrigin,
+              options.modelOverride ? { override: options.modelOverride } : undefined,
+            ),
             createDismissIntelligentUiPiTool(this.intelligentUiPort, rootOrigin),
           ]
         : undefined;
@@ -684,17 +703,35 @@ export class AgentRuntime {
         activeExecutor.getTask(result.taskId) ??
         this.options.storage.task(result.taskId);
       if (completedTask && completedTask.state === "succeeded") {
+        this.intelligentUiPort?.markOriginTaskOutcome?.(result.taskId, "succeeded");
         this.options.onForegroundTurnSucceeded?.({
           task: completedTask,
           result,
           userPrompt: text,
         });
+      } else if (completedTask && (completedTask.state === "failed" || completedTask.state === "cancelled")) {
+        this.intelligentUiPort?.markOriginTaskOutcome?.(result.taskId, completedTask.state);
+      } else {
+        this.intelligentUiPort?.markOriginTaskOutcome?.(result.taskId, "succeeded");
       }
       return {
         answer: result.answer,
         taskId: result.taskId,
         runtimeExited: result.runtimeExited,
       };
+    } catch (error) {
+      if (!isVoiceMode && !options.disableIntelligentUi) {
+        const code =
+          error && typeof error === "object"
+            ? ((error as { code?: unknown; failure?: { code?: unknown } }).failure?.code ??
+              (error as { code?: unknown }).code)
+            : undefined;
+        this.intelligentUiPort?.markOriginTaskOutcome?.(
+          taskId,
+          code === "ERR_AGENT_CANCELLED" ? "cancelled" : "failed",
+        );
+      }
+      throw error;
     } finally {
       if (ephemeralExecutor) {
         await ephemeralExecutor.close().catch(() => {});

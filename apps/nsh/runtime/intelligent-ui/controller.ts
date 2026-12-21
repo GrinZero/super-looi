@@ -83,6 +83,7 @@ export interface PresentationControllerDeps {
     readonly origin: Extract<IuiOrigin, { kind: "voice" }>;
     readonly values: Record<string, ScalarValue>;
     readonly summaryText: string;
+    readonly spokenText: string;
   }) => Promise<IuiSubmitResult>;
   readonly onVoicePanelFailure?: (req: {
     readonly sid: string;
@@ -133,6 +134,8 @@ interface ActiveSession {
   streamFlushTimer?: ReturnType<typeof setTimeout>;
   attachResendTimer?: ReturnType<typeof setTimeout>;
   attachDeadlineTimer?: ReturnType<typeof setTimeout>;
+  readonly originSessionTurnSeq: number;
+  originTaskOutcome: "pending" | "succeeded" | "failed" | "cancelled";
   toolInflight: boolean;
   toolCallsCount: number;
   closed: boolean;
@@ -179,6 +182,12 @@ export function formatVoiceChoiceNote(sid: string, values: Record<string, Scalar
   return raw.length > 320 ? `${raw.slice(0, 317)}...` : raw;
 }
 
+export function formatVoiceChoiceSpokenText(locale: "zh-CN" | "en-US"): string {
+  return locale === "en-US"
+    ? "Got your choices from the panel."
+    : "已收到你在屏幕上的选择。";
+}
+
 /**
  * Singleton VM2 controller owning Intelligent UI admission, arbitration,
  * bounded UTF-8 source logs, watermark notifications, single-shot repair,
@@ -193,8 +202,32 @@ export class PresentationController {
   private readonly callCache = new Map<string, Promise<IuiPresentReceipt>>();
   private readonly actionCache = new Map<string, Promise<IuiActionReply>>();
   private readonly originTurnSeq = new Map<string, number>();
+  private readonly voiceIngressSeqByConn = new Map<string, number>();
+  private readonly textTurnSeqBySession = new Map<string, number>();
+  private readonly finishedTaskOutcomes = new Map<string, "succeeded" | "failed" | "cancelled">();
 
   constructor(private readonly deps: PresentationControllerDeps) {}
+
+  noteTextUserTurn(sessionId: string): void {
+    if (!sessionId) return;
+    this.textTurnSeqBySession.set(sessionId, (this.textTurnSeqBySession.get(sessionId) ?? 0) + 1);
+  }
+
+  markOriginTaskOutcome(taskId: string, outcome: "succeeded" | "failed" | "cancelled"): void {
+    if (!taskId) return;
+    this.finishedTaskOutcomes.set(taskId, outcome);
+    while (this.finishedTaskOutcomes.size > MAX_CALL_CACHE) {
+      const oldest = this.finishedTaskOutcomes.keys().next().value;
+      if (oldest !== undefined) this.finishedTaskOutcomes.delete(oldest);
+    }
+    const sess = this.active;
+    if (sess && !sess.closed && sess.origin.kind === "text" && sess.origin.taskId === taskId) {
+      sess.originTaskOutcome = outcome;
+      if (outcome !== "succeeded") {
+        this.terminateSession(sess, "closed", `origin_task_${outcome}`);
+      }
+    }
+  }
 
   attachSurface(params: IuiAttachParams): { ok: true } {
     if (params.uiSessionId !== this.deps.getUiSessionId()) {
@@ -242,9 +275,19 @@ export class PresentationController {
     origin: IuiOrigin,
     callId: string,
     rawInput: unknown,
-    _toolSignal?: AbortSignal,
+    toolSignal?: AbortSignal,
     options?: { readonly override?: TierModelBinding; readonly allow?: AllowedTool[] },
   ): Promise<IuiPresentReceipt> {
+    if (toolSignal?.aborted) {
+      return {
+        status: "failed",
+        error: {
+          stage: "ui.admit",
+          code: "E_CANCELLED",
+          reason: "originating turn was aborted",
+        },
+      };
+    }
     const originScope = origin.kind === "text" ? origin.taskId : origin.connectionId;
     const dedupKey = `${originScope}::${callId || `${origin.turnId}:present_intelligent_ui`}`;
     const existing = this.callCache.get(dedupKey);
@@ -312,9 +355,35 @@ export class PresentationController {
       };
     }
 
+    if (origin.kind === "voice" && origin.ingressSeq !== undefined) {
+      const latestSeq = this.voiceIngressSeqByConn.get(origin.connectionId) ?? 0;
+      if (origin.ingressSeq < latestSeq) {
+        return {
+          status: "failed",
+          error: {
+            stage: "ui.admit",
+            code: "E_STALE_TURN",
+            reason: "stale voice turn cannot preempt a newer presentation",
+          },
+        };
+      }
+      this.voiceIngressSeqByConn.set(origin.connectionId, origin.ingressSeq);
+    }
+
     // One presentation per origin turn: return existing receipt if this turn already opened one.
     const turnKey = `${origin.kind}:${origin.kind === "text" ? origin.taskId : origin.connectionId}:${origin.turnId}`;
-    if (this.active && !this.active.closed && this.originTurnSeq.get(turnKey) === this.active.presentationSeq) {
+    const prevTurnSeq = this.originTurnSeq.get(turnKey);
+    if (prevTurnSeq === -1) {
+      return {
+        status: "failed",
+        error: {
+          stage: "ui.admit",
+          code: "E_TURN_DISMISSED",
+          reason: "panel was already dismissed in this turn",
+        },
+      };
+    }
+    if (this.active && !this.active.closed && prevTurnSeq === this.active.presentationSeq) {
       return {
         status: "preparing",
         sid: this.active.sid,
@@ -322,6 +391,7 @@ export class PresentationController {
       };
     }
 
+    const safeGoal = (this.deps.redactSecrets ? this.deps.redactSecrets(validated.value.goal) : validated.value.goal).trim() || validated.value.goal;
     const facts = normalizeFactsLines(validated.value.facts, this.deps.redactSecrets);
     const allow = (options?.allow ?? []).filter((cap): cap is AllowedTool => cap === "facts.summary");
     const locale = this.deps.getLocale();
@@ -337,13 +407,15 @@ export class PresentationController {
 
     const presentationSeq = this.nextPresentationSeq++;
     const sid = `iui_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const preRecordedOutcome =
+      origin.kind === "text" ? this.finishedTaskOutcomes.get(origin.taskId) : undefined;
     const session: ActiveSession = {
       uiSessionId: this.deps.getUiSessionId(),
       surfaceId: this.attachedSurfaceId,
       presentationSeq,
       sid,
       origin,
-      goal: validated.value.goal,
+      goal: safeGoal,
       facts,
       language: locale,
       allow,
@@ -361,6 +433,9 @@ export class PresentationController {
       abort: new AbortController(),
       log: new BoundedSourceLog(),
       lastEmittedStreamAt: 0,
+      originSessionTurnSeq:
+        origin.kind === "text" ? (this.textTurnSeqBySession.get(origin.sessionId) ?? 0) : 0,
+      originTaskOutcome: preRecordedOutcome ?? "pending",
       toolInflight: false,
       toolCallsCount: 0,
       closed: false,
@@ -387,6 +462,8 @@ export class PresentationController {
   }
 
   dismissForOrigin(origin: IuiOrigin, reason = "dismissed"): { ok: true; dismissed: boolean } {
+    const turnKey = `${origin.kind}:${origin.kind === "text" ? origin.taskId : origin.connectionId}:${origin.turnId}`;
+    this.originTurnSeq.set(turnKey, -1);
     const sess = this.active;
     if (!sess || sess.closed) return { ok: true, dismissed: false };
     const sameOrigin =
@@ -470,18 +547,19 @@ export class PresentationController {
 
   private async actionInner(params: IuiActionParams): Promise<IuiActionReply> {
     // Explicitly verify user gesture freshness & session ownership — never substitute server.makeAction().
-    try {
-      this.deps.assertUserAction(params.userAction as unknown as UserActionRef);
-    } catch (err) {
-      return {
-        status: "completed",
-        error: {
-          stage: "ui.auth",
-          code: "E_UNAUTHORIZED",
-          reason: err instanceof Error ? err.message : String(err),
-        },
-      };
-    }
+      try {
+        this.deps.assertUserAction(params.userAction as unknown as UserActionRef);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          status: "completed",
+          error: {
+            stage: "ui.auth",
+            code: "E_UNAUTHORIZED",
+            reason: this.deps.redactSecrets ? this.deps.redactSecrets(msg) : msg,
+          },
+        };
+      }
 
     const actCheck = validateAction(params.action);
     if (!actCheck.ok) {
@@ -558,7 +636,48 @@ export class PresentationController {
     }
 
     // act.kind === "submit"
+    if (params.attempt !== sess.attempt) {
+      return {
+        status: "completed",
+        error: {
+          stage: "ui.submit",
+          code: "E_STALE_ATTEMPT",
+          reason: `submit attempt ${params.attempt} != active attempt ${sess.attempt}`,
+        },
+      };
+    }
+    if (!sess.ready) {
+      return {
+        status: "completed",
+        error: {
+          stage: "ui.submit",
+          code: "E_NOT_READY",
+          reason: "panel is not yet in ready state",
+        },
+      };
+    }
     if (sess.origin.kind === "text") {
+      if (sess.originTaskOutcome !== "succeeded") {
+        return {
+          status: "completed",
+          error: {
+            stage: "ui.submit",
+            code: "E_ORIGIN_TASK_INCOMPLETE",
+            reason: `originating text task state is "${sess.originTaskOutcome}"`,
+          },
+        };
+      }
+      const currentTurnSeq = this.textTurnSeqBySession.get(sess.origin.sessionId) ?? 0;
+      if (currentTurnSeq !== sess.originSessionTurnSeq) {
+        return {
+          status: "completed",
+          error: {
+            stage: "ui.submit",
+            code: "E_SESSION_ADVANCED",
+            reason: "a newer user turn arrived after the panel was created",
+          },
+        };
+      }
       if (!this.deps.onTextSubmit) {
         return {
           status: "completed",
@@ -606,6 +725,7 @@ export class PresentationController {
       origin: sess.origin,
       values: act.values,
       summaryText: formatVoiceChoiceNote(sess.sid, act.values),
+      spokenText: formatVoiceChoiceSpokenText(sess.language),
     });
     if (!res.error) {
       this.terminateSession(sess, "closed", "submitted");

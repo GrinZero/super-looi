@@ -51,6 +51,9 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       this.turnActivity !== "user_speaking";
     if (isNewUtterance) {
       ++this.utteranceSeq;
+      ++this.ingressSeq;
+      this.activeUserTurnId = `u_${this.ingressSeq}`;
+      this.dropCancelledOnUserTurnNotices();
       this.utteranceReceiver = this.muted ? undefined : this.options.transcriptReceiver?.();
       if (normalized.itemId && !this.transcriptReceivers.has(normalized.itemId)) {
         this.transcriptReceivers.set(normalized.itemId, this.utteranceReceiver);
@@ -176,8 +179,12 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
           }
           const panelCmd = matchDeterministicPanelCommand(utterance);
           if (panelCmd && this.options.intelligentUi) {
-            const turnId = normalized.itemId || `u_${seq}`;
-            const outcome = await this.executeDeterministicPanelCommand(panelCmd, turnId);
+            const turnId = this.activeUserTurnId || `u_${this.ingressSeq || seq}`;
+            const outcome = await this.executeDeterministicPanelCommand(
+              panelCmd,
+              turnId,
+              this.ingressSeq,
+            );
             if (this.disposed || seq !== this.utteranceSeq) return false;
             if (outcome.executed) {
               const hadActiveResponse =
@@ -334,6 +341,7 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       } else if (this.activeSpokenNotice) {
         const completedNotice = this.activeSpokenNotice;
         this.activeSpokenNotice = undefined;
+        this.pendingRestrictedNoticeResponse = false;
         this.resolveSpokenNotice(completedNotice, { completed: true });
       }
       if (
@@ -347,12 +355,28 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       }
     }
   } else if (normalized.kind === "tool_calls") {
+    const isRestrictedTurn = Boolean(
+      this.pendingRestrictedNoticeResponse ||
+        this.activeSpokenNotice?.disallowTools ||
+        this.activeSpokenNotice?.kind === "iui_choice" ||
+        this.activeSpokenNotice?.kind === "iui_failure" ||
+        (responseId && this.restrictedNoticeResponseIds.has(responseId)),
+    );
     if (responseId) {
+      if (isRestrictedTurn) {
+        this.markRestrictedNoticeResponse(responseId);
+        this.pendingRestrictedNoticeResponse = false;
+      } else {
+        this.bindResponseToCurrentTurn(responseId);
+      }
       if (this.toolCallResponseIds.size >= 128) {
         const oldest = this.toolCallResponseIds.values().next().value;
         if (oldest !== undefined) this.toolCallResponseIds.delete(oldest);
       }
       this.toolCallResponseIds.add(responseId);
+    }
+    for (const call of normalized.calls) {
+      this.recordToolCallResponse(call.callId, responseId, isRestrictedTurn);
     }
     if (this.turnActivity === "waiting_user") {
       this.turnActivity = "awaiting_reply";

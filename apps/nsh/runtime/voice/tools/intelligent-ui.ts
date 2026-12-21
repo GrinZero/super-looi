@@ -26,8 +26,16 @@ export interface IntelligentUiVoiceBinding {
   readonly connectionId: string;
   readonly locale: () => "zh-CN" | "en-US";
   readonly providerId?: () => string;
-  readonly turnId?: () => string;
+  readonly turnId?: (callId?: string) => string;
+  readonly ingressSeq?: (callId?: string) => number | undefined;
   readonly claimTurn?: (turnKey: string) => boolean;
+  readonly getTurnOutcome?: (
+    turnKey: string,
+  ) => { readonly kind: "present" | "dismiss"; readonly promise: Promise<unknown> } | undefined;
+  readonly setTurnOutcome?: (
+    turnKey: string,
+    outcome: { readonly kind: "present" | "dismiss"; readonly promise: Promise<unknown> },
+  ) => void;
 }
 
 export type DeterministicPanelCommand =
@@ -67,13 +75,37 @@ export function matchDeterministicPanelCommand(utterance: string): Deterministic
 }
 
 export function createVoiceIntelligentUiTools(binding: IntelligentUiVoiceBinding) {
-  const makeOrigin = (callId: string): Extract<IuiOrigin, { kind: "voice" }> => ({
-    kind: "voice",
-    conversationId: binding.conversationId,
-    connectionId: binding.connectionId,
-    turnId: binding.turnId?.() || callId || "voice_turn",
-    providerId: binding.providerId?.() || "voice",
-  });
+  const makeOrigin = (callId: string): Extract<IuiOrigin, { kind: "voice" }> => {
+    const seq = binding.ingressSeq?.(callId);
+    return {
+      kind: "voice",
+      conversationId: binding.conversationId,
+      connectionId: binding.connectionId,
+      turnId: binding.turnId?.(callId) || callId || "voice_turn",
+      providerId: binding.providerId?.() || "voice",
+      ...(seq !== undefined ? { ingressSeq: seq } : {}),
+    };
+  };
+  const fallbackTurnOutcomes = new Map<
+    string,
+    { readonly kind: "present" | "dismiss"; readonly promise: Promise<unknown> }
+  >();
+  const getOutcome = (key: string) =>
+    binding.getTurnOutcome ? binding.getTurnOutcome(key) : fallbackTurnOutcomes.get(key);
+  const setOutcome = (
+    key: string,
+    entry: { readonly kind: "present" | "dismiss"; readonly promise: Promise<unknown> },
+  ) => {
+    if (binding.setTurnOutcome) {
+      binding.setTurnOutcome(key, entry);
+      return;
+    }
+    fallbackTurnOutcomes.set(key, entry);
+    while (fallbackTurnOutcomes.size > 64) {
+      const oldest = fallbackTurnOutcomes.keys().next().value;
+      if (oldest !== undefined) fallbackTurnOutcomes.delete(oldest);
+    }
+  };
 
   return [
     {
@@ -99,7 +131,22 @@ export function createVoiceIntelligentUiTools(binding: IntelligentUiVoiceBinding
       },
       execute: async (args: Record<string, unknown>, callId: string, signal?: AbortSignal) => {
         const origin = makeOrigin(callId);
-        if (binding.claimTurn && !binding.claimTurn(`${origin.connectionId}:${origin.turnId}`)) {
+        const turnKey = `${origin.connectionId}:${origin.turnId}`;
+        const existing = getOutcome(turnKey);
+        if (existing) {
+          if (existing.kind === "dismiss") {
+            return {
+              status: "failed",
+              error: {
+                stage: "ui.admit",
+                code: "E_TURN_DISMISSED",
+                reason: "panel was already dismissed in this turn",
+              },
+            };
+          }
+          return await existing.promise;
+        }
+        if (binding.claimTurn && !binding.claimTurn(turnKey)) {
           return {
             status: "failed",
             error: {
@@ -109,7 +156,14 @@ export function createVoiceIntelligentUiTools(binding: IntelligentUiVoiceBinding
             },
           };
         }
-        return await binding.port.present(origin, callId || `${origin.turnId}:present`, args, signal);
+        const promise = binding.port.present(
+          origin,
+          callId || `${origin.turnId}:present`,
+          args,
+          signal,
+        );
+        setOutcome(turnKey, { kind: "present", promise });
+        return await promise;
       },
     },
     {
@@ -130,8 +184,18 @@ export function createVoiceIntelligentUiTools(binding: IntelligentUiVoiceBinding
       },
       execute: async (args: Record<string, unknown>, callId: string) => {
         const origin = makeOrigin(callId);
-        const reason = typeof args.reason === "string" && args.reason.trim() ? args.reason.trim() : "voice_dismiss";
-        return binding.port.dismiss(origin, reason);
+        const turnKey = `${origin.connectionId}:${origin.turnId}`;
+        const existing = getOutcome(turnKey);
+        if (existing?.kind === "dismiss") {
+          return await existing.promise;
+        }
+        const reason =
+          typeof args.reason === "string" && args.reason.trim()
+            ? args.reason.trim()
+            : "voice_dismiss";
+        const promise = Promise.resolve(binding.port.dismiss(origin, reason));
+        setOutcome(turnKey, { kind: "dismiss", promise });
+        return await promise;
       },
     },
   ];

@@ -1369,6 +1369,7 @@ export type IuiOrigin =
       readonly connectionId: string;
       readonly turnId: string;
       readonly providerId: string;
+      readonly ingressSeq?: number;
     };
 
 export interface IuiPresentInput {
@@ -1512,7 +1513,12 @@ export function isRepairableFailure(failure: UiFailure | undefined): boolean {
     code === "E_INCOMPLETE_ATTR" ||
     code === "E_INCOMPLETE_EXPR" ||
     code === "E_INVALID_PROP" ||
+    code === "E_MISSING_PROP" ||
+    code === "E_TYPE_MISMATCH" ||
+    code === "E_INVALID_CHILD" ||
     code === "E_INVALID_TREE" ||
+    code === "E_BAD_EVENT" ||
+    code === "E_UNKNOWN_EVENT" ||
     code === "E_EMPTY_PANEL" ||
     code === "E_HOOK_SHAPE" ||
     code === "E_EFFECT_LOOP" ||
@@ -1524,6 +1530,8 @@ export function isRepairableFailure(failure: UiFailure | undefined): boolean {
     code === "E_DUPLICATE_ID" ||
     code === "E_COMPILE" ||
     stage.startsWith("ui.compiler") ||
+    stage.startsWith("ui.semantic") ||
+    stage.startsWith("ui.runtime") ||
     stage.startsWith("ui.reconciler") ||
     stage.startsWith("protocol.tree")
   );

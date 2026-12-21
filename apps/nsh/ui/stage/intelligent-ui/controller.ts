@@ -3,6 +3,7 @@ import { IntelligentUiHost } from "super-looi/native";
 import { t } from "../../../i18n";
 import {
   PROTOCOL_VERSION,
+  isRepairableFailure,
   parseStrictJson,
   type Action,
   type AllowedTool,
@@ -79,6 +80,7 @@ export interface IntelligentUiPorts {
     attempt?: 0 | 1;
     originKind?: IuiOriginKind;
     taskId?: string;
+    userAction?: unknown;
   }) => Promise<{ status: "accepted" | "completed"; result?: unknown; error?: UiFailure }>;
   cancel?: (req: {
     sid: string;
@@ -88,6 +90,13 @@ export interface IntelligentUiPorts {
     presentationSeq?: number;
     attempt?: 0 | 1;
   }) => Promise<void> | void;
+  onReadError?: (req: {
+    sid: string;
+    uiSessionId?: string;
+    surfaceId?: string;
+    presentationSeq?: number;
+    error: UiFailure;
+  }) => void;
 }
 
 export interface IntelligentUiStagePort {
@@ -130,7 +139,8 @@ export interface IntelligentUiController extends IntelligentUiStagePort {
     taskId?: string;
   }): { sid: string; epoch: string };
   handleAvailable(event: IuiAvailableEvent): void;
-  markOriginTaskDone(taskId: string | undefined): void;
+  reconcileCurrent(uiSessionId: string, surfaceId: string, event: IuiAvailableEvent | null): void;
+  markOriginTaskDone(taskId: string | undefined, succeeded?: boolean): void;
   resetSurface(reason?: string): void;
   pushSource(attempt: 0 | 1, offset: number, chunk: string, eof: boolean): Promise<void>;
   notifyWaterline(attempt: 0 | 1, bytes: number, eof: boolean): void;
@@ -190,6 +200,7 @@ interface QueuedEvent {
   readonly buttonSemantics?: ButtonSemantics;
   readonly inputDomain?: InputDomain;
   readonly submitSnapshot?: readonly VisibleInputSnapshotItem[];
+  readonly userAction?: unknown;
 }
 
 const IDLE_TIMEOUT_MS = 90_000;
@@ -297,6 +308,7 @@ export function createIntelligentUiController(options?: {
   host?: IntelligentUiHostLike;
   ports?: IntelligentUiPorts;
   onNotice?: (text: string) => void;
+  captureUserAction?: () => unknown;
   idleTimeoutMs?: number;
   hardTimeoutMs?: number;
   sliderCoalesceMs?: number;
@@ -355,7 +367,7 @@ export function createIntelligentUiController(options?: {
   let pumpChain: Promise<void> = Promise.resolve();
   let pendingWaterline: { attempt: 0 | 1; bytes: number; eof: boolean } | null = null;
   let readOffset = 0;
-  let readActive = false;
+  let readActiveGen: number | null = null;
 
   const recordClosedSeq = (seq: number | null) => {
     if (seq === null || !Number.isFinite(seq)) return;
@@ -461,7 +473,7 @@ export function createIntelligentUiController(options?: {
     lastThroughEvent = 0;
     pendingWaterline = null;
     readOffset = 0;
-    readActive = false;
+    readActiveGen = null;
     eventQueue.length = 0;
     drafts.clear();
     activeDragGens.clear();
@@ -580,10 +592,28 @@ export function createIntelligentUiController(options?: {
     } catch {}
   };
 
+  const clearFailureCloseTimer = () => {
+    if (failureCloseTimer) {
+      clearTimeout(failureCloseTimer);
+      failureCloseTimer = undefined;
+    }
+  };
+
   const handleFailure = (err: UiFailure, gen: number) => {
     if (gen !== sessionGen) return;
     errorSig.set(err);
     reportError(err);
+    const waitForVm2Repair =
+      Boolean(ports.report) &&
+      activePresentationSeq !== null &&
+      currentAttempt === 0 &&
+      isRepairableFailure(err);
+    if (waitForVm2Repair) {
+      // Do NOT preemptively close/tombstone before VM2 decides whether to trigger attempt 1 repair or terminal failed.
+      clearFailureCloseTimer();
+      if (!submittingSig()) phaseSig.set("repairing");
+      return;
+    }
     if (!visibleSig()) {
       phaseSig.set("failed");
       close("failed_no_lkg");
@@ -594,7 +624,11 @@ export function createIntelligentUiController(options?: {
       close("native_render_error");
       return;
     }
-    if (failureCloseTimer) clearTimeout(failureCloseTimer);
+    // Wait for explicit terminal `failed` from VM2 when attached to a live remote presentation.
+    if (ports.report && activePresentationSeq !== null) {
+      return;
+    }
+    clearFailureCloseTimer();
     failureCloseTimer = setTimeout(() => {
       if (gen === sessionGen) {
         close("failed_timeout");
@@ -741,6 +775,7 @@ export function createIntelligentUiController(options?: {
     applyTitleFromRoot();
     isFinalSig.set(Boolean(frame.final));
     if (frame.final) {
+      clearFailureCloseTimer();
       if (!submittingSig()) phaseSig.set("ready");
       try {
         void ports.report?.({
@@ -761,7 +796,7 @@ export function createIntelligentUiController(options?: {
     return { ok: true, actions };
   };
 
-  const dispatchAction = async (act: Action, gen: number) => {
+  const dispatchAction = async (act: Action, gen: number, userAction?: unknown) => {
     if (gen !== sessionGen || !sid) return;
     lastActionSig.set(act);
     if (act.kind === "close") {
@@ -787,6 +822,7 @@ export function createIntelligentUiController(options?: {
           attempt: currentAttempt,
           ...(activeOriginKind ? { originKind: activeOriginKind } : {}),
           ...(activeOriginTaskId ? { taskId: activeOriginTaskId } : {}),
+          ...(userAction !== undefined ? { userAction } : {}),
           ...headerMeta(),
         });
         if (gen !== sessionGen) return;
@@ -827,6 +863,7 @@ export function createIntelligentUiController(options?: {
             attempt: currentAttempt,
             ...(activeOriginKind ? { originKind: activeOriginKind } : {}),
             ...(activeOriginTaskId ? { taskId: activeOriginTaskId } : {}),
+            ...(userAction !== undefined ? { userAction } : {}),
             ...headerMeta(),
           });
           if (gen !== sessionGen) return;
@@ -863,7 +900,7 @@ export function createIntelligentUiController(options?: {
           errorSig.set(toolError);
         }
         for (const nextAct of applied.actions) {
-          await dispatchAction(nextAct, gen);
+          await dispatchAction(nextAct, gen, userAction);
         }
       }
     }
@@ -1049,6 +1086,7 @@ export function createIntelligentUiController(options?: {
     value?: ScalarValue,
     draftGen?: number,
     dragGen?: number,
+    userAction?: unknown,
   ): QueuedEvent | null => {
     const slot = projection.getSlot(id);
     if (!slot) return null;
@@ -1061,6 +1099,7 @@ export function createIntelligentUiController(options?: {
         sourceRev: lastAcceptedRev,
         nodeType: slot.type,
         buttonSemantics,
+        ...(userAction !== undefined ? { userAction } : {}),
         ...(buttonSemantics.actionKind === "submit"
           ? { submitSnapshot: captureVisibleInputSnapshot() }
           : {}),
@@ -1229,7 +1268,7 @@ export function createIntelligentUiController(options?: {
         }
         for (const act of applied.actions) {
           if (act.kind === "submit") emittedSubmit = true;
-          await dispatchAction(act, gen);
+          await dispatchAction(act, gen, ev.userAction);
         }
       }
       if (isSubmitPress && !emittedSubmit && gen === sessionGen) {
@@ -1324,8 +1363,9 @@ export function createIntelligentUiController(options?: {
     lastAcceptedRev = 0;
     lastThroughEvent = 0;
     readOffset = 0;
-    readActive = false;
+    readActiveGen = null;
     pendingWaterline = null;
+    clearFailureCloseTimer();
     eventQueue.length = 0;
     drafts.clear();
     activeDragGens.clear();
@@ -1409,6 +1449,7 @@ export function createIntelligentUiController(options?: {
 
     if (event.phase === "repair") {
       if (currentAttempt === 1 && lastWaterlinePhase === "repair") return;
+      clearFailureCloseTimer();
       currentAttempt = 1;
       readOffset = 0;
       lastWaterlineBytes = 0;
@@ -1467,8 +1508,35 @@ export function createIntelligentUiController(options?: {
     }
   };
 
-  const markOriginTaskDone = (taskId: string | undefined) => {
+  const reconcileCurrent = (
+    uiSessionId: string,
+    surfaceId: string,
+    event: IuiAvailableEvent | null,
+  ) => {
+    if (disposed) return;
+    if (!event) {
+      if (
+        activeSessionSig() &&
+        activeUiSessionId === uiSessionId &&
+        activeSurfaceId === surfaceId
+      ) {
+        close("current_empty", true);
+      }
+      return;
+    }
+    if (event.uiSessionId !== uiSessionId || event.surfaceId !== surfaceId) return;
+    handleAvailable(event);
+  };
+
+  const markOriginTaskDone = (taskId: string | undefined, succeeded = true) => {
     if (!taskId) return;
+    if (!succeeded) {
+      if (activeOriginKind === "text" && activeOriginTaskId === taskId) {
+        originReadySig.set(false);
+        close("origin_task_failed", true);
+      }
+      return;
+    }
     recordFinishedTask(taskId);
     if (activeOriginKind === "text" && activeOriginTaskId === taskId) {
       originReadySig.set(true);
@@ -1476,12 +1544,13 @@ export function createIntelligentUiController(options?: {
   };
 
   const resetSurface = (reason = "surface_reset") => {
-    closedSeqs.clear();
-    finishedTaskIds.clear();
-    highestSeenSeq = 0;
     if (sid || activeSessionSig()) {
       close(reason, true);
     }
+    // Clear tombstones AFTER close() so restarting at presentationSeq=1 is never blocked by the old session.
+    closedSeqs.clear();
+    finishedTaskIds.clear();
+    highestSeenSeq = 0;
   };
 
   const pushSource = (
@@ -1520,9 +1589,9 @@ export function createIntelligentUiController(options?: {
     });
 
   const driveWaterline = async () => {
-    if (readActive || !ports.read || !sid) return;
-    readActive = true;
+    if (readActiveGen === sessionGen || !ports.read || !sid) return;
     const gen = sessionGen;
+    readActiveGen = gen;
     try {
       while (pendingWaterline && gen === sessionGen && sid && ports.read) {
         const target = pendingWaterline;
@@ -1570,18 +1639,32 @@ export function createIntelligentUiController(options?: {
       }
     } catch (err) {
       if (gen === sessionGen && sid) {
-        handleFailure(asFailure("ui.read", "E_READ_FAILED", err), gen);
+        // Stop pump before reconciling via `iui.current` so transient read failures do not busy-loop.
+        pendingWaterline = null;
+        const failure = asFailure("ui.read", "E_READ_FAILED", err);
+        errorSig.set(failure);
+        if (ports.onReadError) {
+          ports.onReadError({
+            sid,
+            ...headerMeta(),
+            error: failure,
+          });
+        } else {
+          handleFailure(failure, gen);
+        }
       }
     } finally {
-      readActive = false;
-      if (
-        pendingWaterline &&
-        gen === sessionGen &&
-        sid &&
-        !waterlineEofSent &&
-        (pendingWaterline.eof || readOffset < pendingWaterline.bytes)
-      ) {
-        void driveWaterline();
+      if (readActiveGen === gen) {
+        readActiveGen = null;
+        if (
+          pendingWaterline &&
+          gen === sessionGen &&
+          sid &&
+          !waterlineEofSent &&
+          (pendingWaterline.eof || readOffset < pendingWaterline.bytes)
+        ) {
+          void driveWaterline();
+        }
       }
     }
   };
@@ -1812,7 +1895,9 @@ export function createIntelligentUiController(options?: {
       if (!slot || slot.type !== "Button" || Boolean((slot.props() as ButtonProps).disabled)) {
         return;
       }
-      const ev = captureQueuedEvent(id, "press");
+      // Capture real user gesture token synchronously at press time (never forge on async dequeue).
+      const capturedUserAction = options?.captureUserAction?.();
+      const ev = captureQueuedEvent(id, "press", undefined, undefined, undefined, capturedUserAction);
       if (!ev) return;
       if (ev.buttonSemantics?.actionKind === "submit") {
         if (!isFinalSig() || submittingSig() || !originReadySig()) return;
@@ -1839,10 +1924,21 @@ export function createIntelligentUiController(options?: {
     noteActivity,
     close,
     reportRenderError(error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "stage" in error &&
+        "code" in error &&
+        "reason" in error
+      ) {
+        handleFailure(error as UiFailure, sessionGen);
+        return;
+      }
       handleFailure(makeNativeRenderFailure(error), sessionGen);
     },
     openSession,
     handleAvailable,
+    reconcileCurrent,
     markOriginTaskDone,
     resetSurface,
     pushSource,

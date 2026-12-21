@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { ensureBaselineActiveTools } from "../src/agent/core/pi-session.js";
+import { ensureBaselineActiveTools, markSessionExplicitToolPolicy } from "../src/agent/core/pi-session.js";
 
 function makeTool(name: string): AgentTool<any> {
   return {
@@ -16,23 +16,36 @@ function makeTool(name: string): AgentTool<any> {
   };
 }
 
-test("rootTools contract: ensureBaselineActiveTools keeps explicit tool policy intact", () => {
-  let active = ["read"];
+test("rootTools contract: ensureBaselineActiveTools respects explicit policy and appends otherwise", () => {
+  let activeDefault = ["read"];
   const all = [
     { name: "read", exposure: "direct" },
     { name: "present_intelligent_ui", exposure: "direct" },
     { name: "dismiss_intelligent_ui", exposure: "direct" },
   ];
-  const session = {
+  const defaultSession = {
     getAllTools: () => all,
-    getActiveToolNames: () => active,
+    getActiveToolNames: () => activeDefault,
     setActiveToolsByName: (names: string[]) => {
-      active = names;
+      activeDefault = names;
     },
   };
-  ensureBaselineActiveTools(session, [makeTool("present_intelligent_ui"), makeTool("dismiss_intelligent_ui")]);
-  assert.ok(active.includes("present_intelligent_ui"));
-  assert.ok(active.includes("dismiss_intelligent_ui"));
+  ensureBaselineActiveTools(defaultSession, [makeTool("present_intelligent_ui"), makeTool("dismiss_intelligent_ui")]);
+  assert.ok(activeDefault.includes("present_intelligent_ui"));
+  assert.ok(activeDefault.includes("dismiss_intelligent_ui"));
+
+  // Explicit tool policy session must NOT have rootTools forced into active tools.
+  let activeExplicit = ["read"];
+  const explicitSession = {
+    getAllTools: () => all,
+    getActiveToolNames: () => activeExplicit,
+    setActiveToolsByName: (names: string[]) => {
+      activeExplicit = names;
+    },
+  };
+  markSessionExplicitToolPolicy(explicitSession);
+  ensureBaselineActiveTools(explicitSession, [makeTool("present_intelligent_ui"), makeTool("dismiss_intelligent_ui")]);
+  assert.deepEqual(activeExplicit, ["read"]);
 });
 
 test("rootTools isolation: root-only append logic excludes isolated, check_only, and schedule lanes and rejects conflicts", () => {

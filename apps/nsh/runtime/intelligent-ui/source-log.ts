@@ -216,7 +216,8 @@ export class BoundedSourceLog {
       if (!candidate.startsWith(this.pendingHighSurrogate, seen.length)) {
         return { ok: false };
       }
-      return { ok: true, suffix: candidate.slice(seen.length) };
+      // Advance past the buffered high surrogate so appending `suffix` never duplicates it.
+      return { ok: true, suffix: candidate.slice(seen.length + this.pendingHighSurrogate.length) };
     }
     return { ok: true, suffix: candidate.slice(seen.length) };
   }

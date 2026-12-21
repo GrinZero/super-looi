@@ -98,7 +98,28 @@ function asFailure(
       reason: safe(String(f.reason)),
     };
   }
-  const msg = err instanceof Error ? err.message : String(err);
+  const extractText = (value: unknown): string => {
+    if (typeof value === "string") return value;
+    if (value instanceof Error) return value.message;
+    if (value && typeof value === "object") {
+      const rec = value as Record<string, unknown>;
+      for (const key of ["reason", "message", "errorMessage", "error"]) {
+        const inner = rec[key];
+        if (typeof inner === "string" && inner.trim()) return inner;
+        if (inner && typeof inner === "object" && inner !== value) {
+          const nested = extractText(inner);
+          if (nested) return nested;
+        }
+      }
+      try {
+        return JSON.stringify(value);
+      } catch {
+        return "UI generation error";
+      }
+    }
+    return String(value ?? "");
+  };
+  const msg = extractText(err) || "UI generation error";
   const rawCode =
     err && typeof err === "object" && "code" in err && (typeof (err as any).code === "string" || typeof (err as any).code === "number")
       ? (err as any).code
@@ -352,6 +373,21 @@ export async function runStandaloneUiGeneration(options: {
     if (!finalMessage && started.result) {
       armIdle();
       finalMessage = await Promise.race([started.result(), abortPromise]);
+    }
+    if (!finalMessage) {
+      return {
+        ok: false,
+        buffered: !sawTextDelta,
+        bytes: options.log.bytes,
+        providerId,
+        model,
+        usage,
+        error: {
+          stage: "ui.stream",
+          code: "E_INCOMPLETE_STREAM",
+          reason: "UI generator stream ended without a terminal message",
+        },
+      };
     }
 
     if (finalMessage?.usage) {

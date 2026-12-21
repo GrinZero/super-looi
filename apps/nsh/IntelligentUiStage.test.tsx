@@ -1700,3 +1700,173 @@ test("M3 handleAvailable recovers from dropped begin, consumes trailing empty EO
   expect(ctrl.hasActiveSession()).toBe(false);
   ctrl.dispose();
 });
+
+test("M3 Round 1: repairable error waits for VM2 without tombstoning, restart seq=1 works, current=null closes stale, and userAction captured at press", async () => {
+  const reported: Array<{ kind: string; attempt: number; code?: string }> = [];
+  const actionsSeen: Array<{ userAction?: unknown }> = [];
+  let pressCount = 0;
+  let seq1ReadResolver: (() => void) | null = null;
+  let activeReadCalls = 0;
+
+  const mockHost: IntelligentUiHostLike = {
+    open: (raw) => {
+      const req = JSON.parse(raw) as { sid: string };
+      return JSON.stringify({ v: 1, sid: req.sid, epoch: "e_r1" });
+    },
+    step: async (raw) => {
+      const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.kind === "source") {
+        const nextOffset = Number(msg.offset ?? 0) + String(msg.chunk ?? "").length;
+        return JSON.stringify({
+          ok: true,
+          result: {
+            consumedTo: nextOffset,
+            ...(msg.eof
+              ? {
+                  frame: {
+                    ...makeBaseTreeFrame(1, 0, 0),
+                    sid: msg.sid,
+                    epoch: msg.epoch,
+                    attempt: msg.attempt,
+                  },
+                }
+              : {}),
+          },
+        });
+      }
+      if (msg.kind === "event" && msg.name === "press") {
+        return JSON.stringify({
+          ok: true,
+          result: {
+            frame: {
+              ...makeBaseTreeFrame(2, Number(msg.eventSeq ?? 1), 1),
+              sid: msg.sid,
+              epoch: msg.epoch,
+              attempt: 1,
+            },
+          },
+        });
+      }
+      if (msg.kind === "accept" && msg.rev === 2) {
+        return JSON.stringify({ ok: true, result: { actions: [{ kind: "submit", values: { ppl: 4 } }] } });
+      }
+      return JSON.stringify({ ok: true, result: {} });
+    },
+    close: () => {},
+  };
+
+  const ctrl = createIntelligentUiController({
+    host: mockHost,
+    captureUserAction: () => ({ event_id: `real_tap_${++pressCount}` }),
+    ports: {
+      read: async (req) => {
+        activeReadCalls += 1;
+        if (req.sid === "sid_slow" && seq1ReadResolver === null) {
+          await new Promise<void>((r) => {
+            seq1ReadResolver = r;
+          });
+        }
+        return { offset: 0, next: 3, chunk: "abc", eof: true };
+      },
+      report: (evt) => {
+        reported.push({
+          kind: evt.kind,
+          attempt: evt.attempt,
+          code: evt.error ? String(evt.error.code) : undefined,
+        });
+      },
+      action: async (req) => {
+        actionsSeen.push({ userAction: req.userAction });
+        return { status: "completed" };
+      },
+    },
+  });
+
+  // 1) Stale slow read in session A must NOT clear read lock of session B; resetSurface allows seq=1 again.
+  ctrl.handleAvailable({
+    type: "iui.available",
+    uiSessionId: "uis_a",
+    surfaceId: "surf_1",
+    presentationSeq: 1,
+    sid: "sid_slow",
+    attempt: 0,
+    bytes: 3,
+    phase: "eof",
+    allow: [],
+    originKind: "voice",
+    summaryText: "A",
+  });
+  ctrl.resetSurface("restart");
+  ctrl.handleAvailable({
+    type: "iui.available",
+    uiSessionId: "uis_b",
+    surfaceId: "surf_1",
+    presentationSeq: 1,
+    sid: "sid_new",
+    attempt: 0,
+    bytes: 3,
+    phase: "eof",
+    allow: [],
+    originKind: "voice",
+    summaryText: "B",
+  });
+  seq1ReadResolver?.();
+  await new Promise((r) => setTimeout(r, 60));
+  expect(ctrl.hasActiveSession()).toBe(true);
+  expect(activeReadCalls).toBe(2);
+
+  // 2) Repairable error waits for VM2 repair instead of tombstoning; repair advances to attempt 1 & press captures userAction.
+  ctrl.reportRenderError({ stage: "ui.semantic", code: "E_MISSING_PROP", reason: "missing title" });
+  expect(ctrl.hasActiveSession()).toBe(true);
+  expect(reported.some((r) => r.kind === "error" && r.code === "E_MISSING_PROP")).toBe(true);
+  ctrl.handleAvailable({
+    type: "iui.available",
+    uiSessionId: "uis_b",
+    surfaceId: "surf_1",
+    presentationSeq: 1,
+    sid: "sid_new",
+    attempt: 1,
+    bytes: 3,
+    phase: "repair",
+    allow: [],
+    originKind: "voice",
+    summaryText: "B",
+  });
+  ctrl.handleAvailable({
+    type: "iui.available",
+    uiSessionId: "uis_b",
+    surfaceId: "surf_1",
+    presentationSeq: 1,
+    sid: "sid_new",
+    attempt: 1,
+    bytes: 3,
+    phase: "eof",
+    allow: [],
+    originKind: "voice",
+    summaryText: "B",
+  });
+  await new Promise((r) => setTimeout(r, 60));
+  expect(ctrl.isFinal()).toBe(true);
+  ctrl.onButtonPress("n3");
+  await new Promise((r) => setTimeout(r, 60));
+  expect((actionsSeen[0]?.userAction as { event_id?: string } | undefined)?.event_id).toBe("real_tap_1");
+
+  // 3) Reconciling with current=null closes stale active panel for matching (uiSessionId, surfaceId).
+  ctrl.handleAvailable({
+    type: "iui.available",
+    uiSessionId: "uis_b",
+    surfaceId: "surf_1",
+    presentationSeq: 2,
+    sid: "sid_stale",
+    attempt: 0,
+    bytes: 3,
+    phase: "begin",
+    allow: [],
+    originKind: "voice",
+    summaryText: "C",
+  });
+  expect(ctrl.hasActiveSession()).toBe(true);
+  ctrl.reconcileCurrent("uis_b", "surf_1", null);
+  expect(ctrl.hasActiveSession()).toBe(false);
+  ctrl.dispose();
+});

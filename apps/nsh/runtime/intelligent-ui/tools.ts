@@ -1,5 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { obj, str } from "@earendil-works/pi-schema";
+import type { TierModelBinding } from "@super-looi/runtime/agent";
 import {
   IUI_FACTS_MAX_CHARS,
   IUI_GOAL_MAX_CHARS,
@@ -37,6 +38,7 @@ export interface IntelligentUiTextToolPort {
     callId: string,
     input: { goal: string; facts: string },
     signal?: AbortSignal,
+    options?: { readonly override?: TierModelBinding; readonly allow?: Array<"facts.summary"> },
   ): Promise<IuiPresentReceipt>;
   dismissForOrigin(origin: IuiOrigin, reason: string): { ok: true; dismissed: boolean };
 }
@@ -55,6 +57,7 @@ function formatReceipt(receipt: unknown) {
 export function createPresentIntelligentUiPiTool(
   port: IntelligentUiTextToolPort,
   origin: IuiOrigin,
+  options?: { readonly override?: TierModelBinding },
 ): AgentTool<typeof PRESENT_INTELLIGENT_UI_PARAMETERS> {
   return {
     name: PRESENT_INTELLIGENT_UI_TOOL,
@@ -67,7 +70,7 @@ export function createPresentIntelligentUiPiTool(
       if (!validated.ok) {
         return formatReceipt({ status: "failed", error: validated.error });
       }
-      const receipt = await port.present(origin, toolCallId, validated.value, signal);
+      const receipt = await port.present(origin, toolCallId, validated.value, signal, options);
       return formatReceipt(receipt);
     },
   };

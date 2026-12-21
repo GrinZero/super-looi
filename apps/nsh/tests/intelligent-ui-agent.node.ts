@@ -217,6 +217,10 @@ test("PresentationController enforces facts.summary rate limit and submit action
   });
   assert.equal(fifth.error?.code, "E_LIMIT_EXCEEDED");
 
+  // Mark panel ready and originating task succeeded before testing submit actionId idempotency.
+  controller.report({ ...base, kind: "ready" });
+  controller.markOriginTaskOutcome("t1", "succeeded");
+
   // Duplicate submit with same actionId invokes onTextSubmit strictly once
   const [sub1, sub2] = await Promise.all([
     controller.action({
@@ -233,6 +237,88 @@ test("PresentationController enforces facts.summary rate limit and submit action
   assert.equal(sub1.error, undefined);
   assert.equal(sub2.error, undefined);
   assert.equal(submitCount, 1);
+
+  controller.closeAll("done");
+});
+
+test("P1-4, P1-6, P1-7 & Note 1: repairable Rust codes, ready/task/turn submit gates, modelOverride, goal redaction, and onMetrics", async () => {
+  const { isRepairableFailure } = await import("../runtime/intelligent-ui/protocol.js");
+  assert.equal(isRepairableFailure({ stage: "ui.semantic", code: "E_MISSING_PROP", reason: "missing title" }), true);
+  assert.equal(isRepairableFailure({ stage: "ui.runtime", code: "E_TYPE_MISMATCH", reason: "bad value" }), true);
+
+  const seenOverrides: Array<unknown> = [];
+  const metricsSeen: Array<unknown> = [];
+  let capturedGoal = "";
+  let submitted = 0;
+  const controller = new PresentationController({
+    getUiSessionId: () => "uis_1",
+    getActiveSpace: () => "face",
+    getLifecycle: () => "active",
+    getLocale: () => "zh-CN",
+    isPluginStageActive: () => false,
+    canResolveModel: () => true,
+    redactSecrets: (s) => s.replaceAll("sk-secret-123", "[REDACTED]"),
+    onMetrics: (m) => metricsSeen.push(m),
+    onTextSubmit: async () => {
+      submitted += 1;
+      return { status: "completed", result: { taskId: "t_sub", answer: "ok" } };
+    },
+    streamRunner: async ({ override, userContent }) => {
+      seenOverrides.push(override);
+      capturedGoal = userContent;
+      return {
+        providerId: "mock",
+        model: "override-m",
+        events: (async function* () {
+          yield {
+            type: "done",
+            message: { content: [{ type: "text", text: 'export default () => <Panel title="T"><Text>Hi</Text></Panel>;' }], stopReason: "stop" },
+          };
+        })(),
+      };
+    },
+    emitAvailable: () => {},
+    assertUserAction: () => {},
+  });
+
+  controller.attachSurface({ uiSessionId: "uis_1", surfaceId: "surf_1" });
+  const override = { providerId: "openai", modelId: "gpt-override" };
+  const r = await controller.present(
+    { kind: "text", sessionId: "c1", taskId: "t1", turnId: "u1" },
+    "call_1",
+    { goal: "Tune key sk-secret-123", facts: "val=1" },
+    undefined,
+    { override },
+  );
+  assert.equal(r.status, "preparing");
+  if (r.status !== "preparing") return;
+  await new Promise((res) => setTimeout(res, 20));
+  assert.deepEqual(seenOverrides[0], override);
+  assert.doesNotMatch(capturedGoal, /sk-secret-123/);
+  assert.match(capturedGoal, /\[REDACTED\]/);
+
+  const base = {
+    uiSessionId: "uis_1",
+    surfaceId: "surf_1",
+    presentationSeq: r.presentationSeq,
+    sid: r.sid,
+    attempt: 0 as const,
+    rev: 1,
+    userAction: { event_id: "tap_1" },
+  };
+  const beforeReady = await controller.action({ ...base, actionId: "s0", action: { kind: "submit", values: {} } });
+  assert.equal(beforeReady.error?.code, "E_NOT_READY");
+
+  controller.report({ ...base, kind: "ready" });
+  const beforeTaskDone = await controller.action({ ...base, actionId: "s1", action: { kind: "submit", values: {} } });
+  assert.equal(beforeTaskDone.error?.code, "E_ORIGIN_TASK_INCOMPLETE");
+
+  controller.markOriginTaskOutcome("t1", "succeeded");
+  controller.noteTextUserTurn("c1");
+  const afterNewTurn = await controller.action({ ...base, actionId: "s2", action: { kind: "submit", values: {} } });
+  assert.equal(afterNewTurn.error?.code, "E_SESSION_ADVANCED");
+  assert.equal(submitted, 0);
+  assert.ok(metricsSeen.length >= 1);
 
   controller.closeAll("done");
 });

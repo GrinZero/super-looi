@@ -137,6 +137,10 @@ export function configuredTaskTools(workspace: string): ToolDetails[] {
 
 const sessionsWithExplicitToolPolicy = new WeakSet<object>();
 
+export function markSessionExplicitToolPolicy(session: object): void {
+  sessionsWithExplicitToolPolicy.add(session);
+}
+
 function isDefaultActiveCustomTool(tool: {
   exposure?: string;
   defaultActive?: boolean;

@@ -10,6 +10,16 @@ import {
 import { createVoiceToolDefinitions } from "../runtime/voice/tools/definitions.js";
 import { NativeRealtimeTransport } from "../runtime/voice/sdk-transport.js";
 import { createVoiceProtocol } from "../runtime/voice/protocol.js";
+import {
+  createDoubaoDuplexV3Protocol,
+  createMossLiveProtocol,
+  createOpenAiRealtimeProtocol,
+} from "@super-looi/runtime/voice";
+import {
+  formatVoiceChoiceSpokenText,
+  PresentationController,
+} from "../runtime/intelligent-ui/controller.js";
+import { runCascadedLlmTurn } from "../runtime/voice/cascaded/llm-turn.js";
 
 test("VoiceContextLedger deduplicates [UI choice <sid>] entries cleanly and records once", () => {
   const ledger = new VoiceContextLedger();
@@ -90,16 +100,24 @@ test("voice intelligent-ui tools go through guardVoiceTool and enforce per-turn 
     },
   });
   const presentTool = rawTools.find((t) => t.schema.name === "present_intelligent_ui")!;
+  const dismissTool = rawTools.find((t) => t.schema.name === "dismiss_intelligent_ui")!;
   const r1 = await presentTool.execute({ goal: "Bill split", facts: "total=100" }, "c1");
   const r2 = await presentTool.execute({ goal: "Bill split", facts: "total=100" }, "c2");
+  // Same-turn duplicate present replays the cached first receipt without launching a second panel.
   assert.equal((r1 as any).status, "preparing");
-  assert.equal((r2 as any).status, "failed");
-  assert.equal((r2 as any).error?.code, "E_DUPLICATE_TURN_COMMAND");
+  assert.equal((r2 as any).status, "preparing");
+  assert.equal((r2 as any).sid, (r1 as any).sid);
+  assert.equal(presentCalls, 1);
+
+  await dismissTool.execute({ reason: "voice_command" }, "c3");
+  const r3 = await presentTool.execute({ goal: "Bill split again", facts: "total=100" }, "c4");
+  assert.equal((r3 as any).status, "failed");
+  assert.equal((r3 as any).error?.code, "E_TURN_DISMISSED");
   assert.equal(presentCalls, 1);
 });
 
-test("NativeRealtimeTransport deduplicates MOSS arguments.done + response.done.output for same callId", async () => {
-  const protocol = createVoiceProtocol("moss", "moss-voice-v1");
+test("NativeRealtimeTransport deduplicates MOSS arguments.done + response.done.output for same callId and clears on shutdown", async () => {
+  const protocol = createVoiceProtocol({ providerId: "moss", model: "moss-voice-v1" });
   const emittedCalls: string[] = [];
   const transport = new NativeRealtimeTransport({
     protocol,
@@ -119,7 +137,6 @@ test("NativeRealtimeTransport deduplicates MOSS arguments.done + response.done.o
     emittedCalls.push(call.callId);
   });
 
-  // Trigger internal publishEvent path via duplicate MOSS events
   const pub = (transport as any).publishEvent.bind(transport);
   pub({
     kind: "tool_calls",
@@ -133,5 +150,167 @@ test("NativeRealtimeTransport deduplicates MOSS arguments.done + response.done.o
   });
 
   assert.deepEqual(emittedCalls, ["call_dup_1"]);
+  assert.equal(transport.hasPendingContinuation, true);
+  transport.shutdown("immediate");
   assert.equal(transport.hasPendingContinuation, false);
+});
+
+test("P0: disallowTools blocks forged write tools in voice tool wrapper and cascaded LLM notice turn", async () => {
+  let bodyCalls = 0;
+  const defs = createVoiceToolDefinitions({
+    controlBody: async () => {
+      bodyCalls += 1;
+      return { ok: true };
+    },
+    isToolCallBlocked: () => ({
+      code: "ERR_TOOL_DISALLOWED_IN_NOTICE",
+      reason: "Tools are disabled during panel choice acknowledgement turns",
+    }),
+  });
+  const bodyTool = defs.find((d) => d.schema.name === "control_looi_body")!;
+  await assert.rejects(
+    () => bodyTool.execute({ action: "nod" }, "forged_call_1"),
+    /disabled during panel choice acknowledgement/,
+  );
+  assert.equal(bodyCalls, 0);
+
+  const store = new Map<string, string>();
+  const vault = {
+    get: (k: string) => store.get(k) ?? null,
+    set: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    delete: (k: string) => {
+      store.delete(k);
+    },
+  } as any;
+  let executed = 0;
+  const res = await runCascadedLlmTurn({
+    userText: "[Proactive Notification] ack",
+    language: "zh-CN",
+    llmOverride: { providerId: "mock", modelId: "m1" },
+    vault,
+    tools: [
+      {
+        schema: {
+          type: "function",
+          name: "control_looi_body",
+          description: "body",
+          parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+        },
+        execute: async () => {
+          executed += 1;
+          return { ok: true };
+        },
+        formatError: (e) => String(e),
+      },
+    ],
+    disallowTools: true,
+    signal: new AbortController().signal,
+    onTextDelta: () => {},
+    modelsRegistry: {
+      getModel: () => ({ id: "m1", provider: "mock", api: "openai-completions", maxTokens: 1024 }),
+      getAuth: async () => ({ type: "apiKey", apiKey: "k" }),
+      streamSimple: () => ({
+        async *[Symbol.asyncIterator]() {
+          yield {
+            type: "done",
+            message: {
+              role: "assistant",
+              content: [{ type: "toolCall", id: "tc_1", name: "control_looi_body", arguments: {} }],
+              stopReason: "toolUse",
+              usage: {
+                input: 1,
+                output: 1,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 2,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              timestamp: Date.now(),
+            },
+          };
+        },
+      }),
+    } as any,
+  });
+  assert.equal(executed, 0);
+  assert.equal(res.toolCallsExecuted, 0);
+});
+
+test("P1-1: OpenAI, Doubao, and MOSS encoders emit session.update and never read internal [UI choice ...] tags", () => {
+  const spoken = formatVoiceChoiceSpokenText("zh-CN");
+  const contextNote = formatVoiceChoiceNote("iui_secret_1", { people: 4, tip: 15 });
+  assert.doesNotMatch(spoken, /\[UI choice|iui_secret_1|people=/);
+
+  const openaiFrames = createOpenAiRealtimeProtocol({ instructions: "base" }).encodeProactiveSpeech({
+    spokenText: spoken,
+    instructions: `base\n\n${contextNote}`,
+    verbatim: false,
+  });
+  assert.equal(openaiFrames.some((f) => f.type === "session.update"), true);
+
+  const doubaoFrames = createDoubaoDuplexV3Protocol({ instructions: "base" }).encodeProactiveSpeech({
+    spokenText: spoken,
+    instructions: `base\n\n${contextNote}`,
+    verbatim: false,
+  });
+  assert.equal(doubaoFrames.some((f) => f.type === "session.update"), true);
+  const doubaoSpeech = doubaoFrames.find((f) => f.type === "speech_text_buffer.commit") as { text?: string };
+  assert.equal(doubaoSpeech?.text, spoken);
+  assert.doesNotMatch(String(doubaoSpeech?.text ?? ""), /\[UI choice|iui_secret_1|people=/);
+
+  const mossFrames = createMossLiveProtocol({ instructions: "base" }).encodeProactiveSpeech({
+    spokenText: spoken,
+    instructions: `base\n\n${contextNote}`,
+    verbatim: false,
+  });
+  assert.equal(mossFrames.some((f) => f.action === "session.update"), true);
+});
+
+test("P1-3: same-turn dismiss blocks present resurrection and stale ingressSeq is hard-rejected", async () => {
+  let presentCalls = 0;
+  const controller = new PresentationController({
+    getUiSessionId: () => "uis_1",
+    getActiveSpace: () => "face",
+    getLifecycle: () => "active",
+    getLocale: () => "zh-CN",
+    isPluginStageActive: () => false,
+    canResolveModel: () => true,
+    streamRunner: async () => ({
+      providerId: "mock",
+      model: "m1",
+      events: (async function* () {
+        presentCalls += 1;
+        yield {
+          type: "done",
+          message: {
+            content: [{ type: "text", text: 'export default () => <Panel title="T"><Text>Hi</Text></Panel>;' }],
+            stopReason: "stop",
+          },
+        };
+      })(),
+    }),
+    emitAvailable: () => {},
+    assertUserAction: () => {},
+  });
+  controller.attachSurface({ uiSessionId: "uis_1", surfaceId: "surf_1" });
+
+  const originNew = { kind: "voice" as const, conversationId: "c1", connectionId: "conn_1", turnId: "u_2", providerId: "openai", ingressSeq: 2 };
+  const originOld = { kind: "voice" as const, conversationId: "c1", connectionId: "conn_1", turnId: "u_1", providerId: "openai", ingressSeq: 1 };
+
+  const rNew = await controller.present(originNew, "call_new", { goal: "New panel", facts: "a=1" });
+  assert.equal(rNew.status, "preparing");
+  const rStale = await controller.present(originOld, "call_old", { goal: "Stale panel", facts: "a=1" });
+  assert.equal(rStale.status, "failed");
+  if (rStale.status === "failed") assert.equal(rStale.error.code, "E_STALE_TURN");
+
+  const origin3 = { kind: "voice" as const, conversationId: "c1", connectionId: "conn_1", turnId: "u_3", providerId: "openai", ingressSeq: 3 };
+  controller.dismissForOrigin(origin3, "voice_command");
+  const rAfterDismiss = await controller.present(origin3, "call_3", { goal: "Resurrect", facts: "" });
+  assert.equal(rAfterDismiss.status, "failed");
+  if (rAfterDismiss.status === "failed") assert.equal(rAfterDismiss.error.code, "E_TURN_DISMISSED");
+
+  assert.ok(presentCalls <= 1);
+  controller.closeAll("done");
 });

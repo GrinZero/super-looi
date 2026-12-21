@@ -50,5 +50,9 @@ export interface VoiceToolHost {
     toolName: string;
     arguments: Record<string, unknown>;
   }): Promise<(Exclude<ToolCallBailResult, undefined> & { readonly pluginId?: string }) | undefined>;
+  isToolCallBlocked?(
+    toolName: string,
+    callId: string,
+  ): { readonly code: string; readonly reason: string } | undefined;
 }
 export type VoiceToolContext = VoiceToolHost;

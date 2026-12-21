@@ -184,9 +184,11 @@ export class VoiceRuntime {
       readonly connectionId: string;
       readonly turnId: string;
       readonly providerId: string;
+      readonly ingressSeq?: number;
     };
     readonly values: Record<string, unknown>;
     readonly summaryText: string;
+    readonly spokenText?: string;
   }): Promise<{ status: "accepted" | "completed"; error?: { stage: string; code: string; reason: string } }> {
     if (!this.isConnectionActive(req.origin.connectionId, req.origin.conversationId)) {
       return {
@@ -216,13 +218,27 @@ export class VoiceRuntime {
       return { status: "completed" };
     }
     active.updateContextNote(this.contextLedger.render(), false);
-    // Pass NO `contextNote` to enqueueNotice so the ledger is not recorded a second time,
-    // and deliver strictly to the active session (never leaking into `pendingNotices`).
+    const spokenText =
+      req.spokenText?.trim() ||
+      ((this.options.defaultLanguage?.() ?? "zh-CN") === "en-US"
+        ? "Got your choices from the panel."
+        : "已收到你在屏幕上的选择。");
+    // Pass `contextNote` + `skipContextLedger: true` so OpenAI/Doubao/MOSS all emit `session.update`
+    // without recording a duplicate ledger entry, bind `connectionId` + `onResult` so disconnects
+    // never replay across reconnects, and disallow all tools during this acknowledgement turn.
     active.enqueueNotice({
       id: `iui_choice_${req.sid}_${req.actionId}`,
-      spokenText: req.summaryText,
+      spokenText,
+      contextNote: req.summaryText,
+      skipContextLedger: true,
+      connectionId: req.origin.connectionId,
+      kind: "iui_choice",
+      disallowTools: true,
+      cancelOnUserTurn: true,
+      suppressWhenMuted: true,
       delivery: "when_idle",
       verbatim: false,
+      onResult: () => {},
     });
     return { status: "accepted" };
   }
@@ -235,6 +251,7 @@ export class VoiceRuntime {
       readonly connectionId: string;
       readonly turnId: string;
       readonly providerId: string;
+      readonly ingressSeq?: number;
     };
     readonly failure: { stage: string; code: string | number; reason: string };
     readonly spokenFact: string;
@@ -245,8 +262,14 @@ export class VoiceRuntime {
     active.enqueueNotice({
       id: `iui_fail_${req.sid}`,
       spokenText: req.spokenFact,
+      connectionId: req.origin.connectionId,
+      kind: "iui_failure",
+      disallowTools: true,
+      cancelOnUserTurn: true,
+      suppressWhenMuted: true,
       delivery: "when_idle",
       verbatim: true,
+      onResult: () => {},
     });
   }
 
@@ -684,7 +707,7 @@ export class VoiceRuntime {
       this.settleNotice(notice, "runtime_closed");
       return;
     }
-    if (notice.contextNote) {
+    if (notice.contextNote && !notice.skipContextLedger) {
       this.contextLedger.record(notice.contextNote);
     }
     if (this.session?.sessionPurpose === "conversation") {
@@ -1996,7 +2019,7 @@ export class VoiceRuntime {
     this.session = undefined;
     if (active) {
       for (const pending of active.takePendingNotices()) {
-        if (pending.onResult) {
+        if (pending.onResult || pending.connectionId) {
           this.settleNotice(pending, preserveError || "session_ended");
         } else {
           this.pushPendingNotice(pending);
@@ -2103,7 +2126,7 @@ export class VoiceRuntime {
     this.session = undefined;
     if (active) {
       for (const pending of active.takePendingNotices()) {
-        if (pending.onResult) {
+        if (pending.onResult || pending.connectionId) {
           this.settleNotice(pending, error || "session_stopped");
         } else {
           this.pushPendingNotice(pending);

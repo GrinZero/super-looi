@@ -131,11 +131,30 @@ export function canDispatchNotice(this: SessionRuntime): boolean {
 export function flushNoticeIfIdle(this: SessionRuntime): boolean {
   while (this.canDispatchNotice() && this.noticeQueue.length > 0) {
     const notice = this.noticeQueue.shift()!;
+    if (notice.connectionId && notice.connectionId !== this.connectionId) {
+      this.resolveSpokenNotice(notice, {
+        completed: false,
+        interruptedReason: "connection_changed",
+      });
+      continue;
+    }
     if (notice.contextNote) {
-      if (!this.options.getContextNote) {
+      if (!this.options.getContextNote && !notice.skipContextLedger) {
         this.contextNote = notice.contextNote.trim();
       }
       this.agent.instructions = this.renderInstructions();
+    }
+    if (notice.suppressWhenMuted && this.muted) {
+      if (notice.contextNote && this.socket && this.phase !== "connecting") {
+        void this.syncInstructions().catch((error) => {
+          this.failWithCause("context.update", error);
+        });
+      }
+      this.resolveSpokenNotice(notice, {
+        completed: false,
+        interruptedReason: "muted_suppressed",
+      });
+      continue;
     }
     if (notice.respectQuietHours && this.options.isQuietHoursNow?.()) {
       if (notice.contextNote && this.socket && this.phase !== "connecting") {
@@ -166,6 +185,9 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
     }
 
     this.activeSpokenNotice = notice;
+    if (notice.disallowTools || notice.kind === "iui_choice" || notice.kind === "iui_failure") {
+      this.pendingRestrictedNoticeResponse = true;
+    }
     this.noticeResponseRequested = false;
     this.noticeResponseFinishedDuringDispatch = false;
     this.serverResponseDone = false;
@@ -259,6 +281,7 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
       .catch((error) => {
         if (this.activeSpokenNotice === notice) {
           this.activeSpokenNotice = undefined;
+          this.pendingRestrictedNoticeResponse = false;
         }
         const errObj = error && typeof error === "object" ? (error as Record<string, unknown>) : undefined;
         const failure = errObj

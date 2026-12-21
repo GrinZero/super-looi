@@ -169,3 +169,81 @@ test("PresentationController coalesces 100 rapid chunks and serves monotonic off
 
   controller.closeAll("test_done");
 });
+
+test("Note 1: BoundedSourceLog matchesStreamedPrefix does not duplicate trailing high surrogate", () => {
+  const log = new BoundedSourceLog();
+  const emoji = "😀";
+  const high = emoji[0]!;
+  const low = emoji[1]!;
+  assert.equal(log.append(`a${high}`).ok, true);
+  const check = log.matchesStreamedPrefix(`a${high}${low}b`);
+  assert.equal(check.ok, true);
+  if (check.ok) {
+    assert.equal(check.suffix, `${low}b`);
+    assert.equal(log.append(check.suffix).ok, true);
+  }
+  log.finish();
+  const full = log.read(0);
+  assert.equal(full.ok, true);
+  if (full.ok) {
+    assert.equal(full.value.chunk, `a${emoji}b`);
+  }
+});
+
+test("Note 1: runStandaloneUiGeneration rejects missing terminal done, empty final, and extracts object errorMessage", async () => {
+  const { runStandaloneUiGeneration } = await import("../runtime/intelligent-ui/generator.js");
+  // Missing terminal message -> E_INCOMPLETE_STREAM (never fake eof)
+  const log1 = new BoundedSourceLog();
+  const r1 = await runStandaloneUiGeneration({
+    log: log1,
+    userContent: "test",
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    streamRunner: async () => ({
+      providerId: "mock",
+      model: "m1",
+      events: (async function* () {
+        yield { type: "text_delta", delta: "partial" };
+      })(),
+    }),
+  });
+  assert.equal(r1.ok, false);
+  assert.equal(r1.error?.code, "E_INCOMPLETE_STREAM");
+
+  // Empty final -> E_EMPTY_PANEL
+  const log2 = new BoundedSourceLog();
+  const r2 = await runStandaloneUiGeneration({
+    log: log2,
+    userContent: "test",
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    streamRunner: async () => ({
+      providerId: "mock",
+      model: "m1",
+      events: (async function* () {
+        yield { type: "done", message: { content: [], stopReason: "stop" } };
+      })(),
+    }),
+  });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.error?.code, "E_EMPTY_PANEL");
+
+  // Object errorMessage -> extracted text, never "[object Object]"
+  const log3 = new BoundedSourceLog();
+  const r3 = await runStandaloneUiGeneration({
+    log: log3,
+    userContent: "test",
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    streamRunner: async () => ({
+      providerId: "mock",
+      model: "m1",
+      events: (async function* () {
+        yield { type: "error", error: { errorMessage: { message: "quota exceeded 429" } } };
+      })(),
+    }),
+  });
+  assert.equal(r3.ok, false);
+  assert.match(r3.error?.reason ?? "", /quota exceeded 429/);
+  assert.doesNotMatch(r3.error?.reason ?? "", /\[object Object\]/);
+});

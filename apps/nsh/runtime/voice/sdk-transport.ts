@@ -96,7 +96,12 @@ export class NativeRealtimeTransport
     return this.writes;
   }
   get hasPendingContinuation(): boolean {
-    return this.continuationCalls.size > 0 || this.openToolBatches.size > 0;
+    return (
+      this.continuationCalls.size > 0 ||
+      this.openToolBatches.size > 0 ||
+      this.waitingToolResponses.size > 0 ||
+      this.outstandingCalls.size > 0
+    );
   }
   get isCreatePending(): boolean {
     return this.createPending;
@@ -365,6 +370,13 @@ export class NativeRealtimeTransport
     this.closeMode = mode;
     this.closed = true;
     this.status = "disconnected";
+    this.continuationCalls.clear();
+    this.openToolBatches.clear();
+    this.waitingToolResponses.clear();
+    this.outstandingCalls.clear();
+    this.toolItems.clear();
+    this.createPending = false;
+    this.activeResponse = "";
     this.emit("connection_change", "disconnected");
     this.socket = undefined;
     if (!socket) return;
@@ -485,6 +497,8 @@ export class NativeRealtimeTransport
           if (normalized.responseId) {
             this.openToolBatches.delete(normalized.responseId);
             if (normalized.kind === "response_cancelled") {
+              this.continuationCalls.delete(normalized.responseId);
+              this.outstandingCalls.delete(normalized.responseId);
               for (const [callId, pendingResponseId] of this.waitingToolResponses) {
                 if (pendingResponseId === normalized.responseId) {
                   this.waitingToolResponses.delete(callId);

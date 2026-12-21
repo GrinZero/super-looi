@@ -726,19 +726,32 @@ export async function executeLlmBackedTurn(
         signal: controller.signal,
         onTextDelta: onDelta,
       });
+      const isRestrictedNotice =
+        input.kind === "notice" &&
+        Boolean(
+          input.notice.disallowTools ||
+            input.notice.kind === "iui_choice" ||
+            input.notice.kind === "iui_failure",
+        );
       llmResult = await runCascadedLlmTurn(
-        input.kind === "notice"
+        isRestrictedNotice
           ? {
               ...baseLlmOpts,
-              tools: host
-                .getTools()
-                .filter(
-                  (t) =>
-                    t.schema.name !== "present_intelligent_ui" &&
-                    t.schema.name !== "dismiss_intelligent_ui",
-                ),
+              tools: [],
+              disallowTools: true,
             }
-          : baseLlmOpts,
+          : input.kind === "notice"
+            ? {
+                ...baseLlmOpts,
+                tools: host
+                  .getTools()
+                  .filter(
+                    (t) =>
+                      t.schema.name !== "present_intelligent_ui" &&
+                      t.schema.name !== "dismiss_intelligent_ui",
+                  ),
+              }
+            : baseLlmOpts,
       );
     }
 
