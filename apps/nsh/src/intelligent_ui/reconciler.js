@@ -18,6 +18,10 @@
   const _ReferenceError = ReferenceError;
   const _EvalError = typeof EvalError === "function" ? EvalError : null;
   const _URIError = typeof URIError === "function" ? URIError : null;
+  const _AggregateError = typeof AggregateError === "function" ? AggregateError : null;
+  const _WeakMap = typeof WeakMap === "function" ? WeakMap : null;
+  const _WeakSet = typeof WeakSet === "function" ? WeakSet : null;
+  const _BigInt = typeof BigInt === "function" ? BigInt : null;
   const _Symbol = typeof Symbol === "function" ? Symbol : null;
   const _ObjectIs = _Object.is;
   const _ObjectCreate = _Object.create;
@@ -119,6 +123,11 @@
     ["ReferenceError.prototype", _ReferenceError.prototype],
     ["EvalError.prototype", _EvalError ? _EvalError.prototype : null],
     ["URIError.prototype", _URIError ? _URIError.prototype : null],
+    ["AggregateError.prototype", _AggregateError ? _AggregateError.prototype : null],
+    ["Symbol.prototype", _Symbol ? _Symbol.prototype : null],
+    ["WeakMap.prototype", _WeakMap ? _WeakMap.prototype : null],
+    ["WeakSet.prototype", _WeakSet ? _WeakSet.prototype : null],
+    ["BigInt.prototype", _BigInt ? _BigInt.prototype : null],
     ["Map.prototype", _Map.prototype],
     ["Set.prototype", _Set.prototype],
     ["String.prototype", _String.prototype],
@@ -201,6 +210,7 @@
   const MAX_HOOKS = 64;
   const MAX_DATA_BYTES = 16 * 1024;
   const MAX_TREE_BYTES = 48 * 1024;
+  const MAX_INTERNAL_META_BYTES = 192 * 1024;
   const MAX_CHECKPOINT_BYTES = 16 * 1024;
 
   const config = _JSONParse(configJson);
@@ -987,6 +997,22 @@
     return false;
   }
 
+  function approxPublicTreeBytes(node, limit, state, depth) {
+    if (depth > MAX_DEPTH + 1) {
+      fail("ui.reconciler", "E_LIMIT_EXCEEDED", "tree depth exceeded");
+    }
+    // Count only public UiNode fields (`id` reserved ~12B, type, key, props, events, children).
+    state.bytes += 48 + estimateJsonStringBytes(node.type) + estimateJsonStringBytes(node.key);
+    approxJsonBytes(node.props, limit, state, 0, 24);
+    approxJsonBytes(node.events, limit, state, 0, 8);
+    if (state.bytes > limit) {
+      fail("ui.reconciler", "E_LIMIT_EXCEEDED", "serialized payload exceeds budget");
+    }
+    for (let i = 0; i < node.children.length; i += 1) {
+      approxPublicTreeBytes(node.children[i], limit, state, depth + 1);
+    }
+  }
+
   function expandAndNormalize(
     raw,
     parentPath,
@@ -995,7 +1021,8 @@
     state,
     callDepth,
     compKeyHint,
-    siblingOutKeys
+    siblingOutKeys,
+    skipExplicitReserve
   ) {
     if (!_nodeBrand.has(raw)) {
       fail("ui.reconciler", "E_INVALID_TREE", "forged or non-JSX object rejected");
@@ -1026,7 +1053,8 @@
         state,
         callDepth + 1,
         raw.key,
-        siblingOutKeys
+        siblingOutKeys,
+        false
       );
     }
 
@@ -1057,7 +1085,7 @@
         typeCounts.set(raw.tag, prev + 1);
         key = siblingOutKeys ? makeUniqueKey(raw.tag + "_" + prev, siblingOutKeys) : raw.tag + "_" + prev;
       }
-    } else if (siblingOutKeys) {
+    } else if (siblingOutKeys && !skipExplicitReserve) {
       if (siblingOutKeys.has(key)) {
         fail("ui.reconciler", "E_DUPLICATE_KEY", 'duplicate sibling key "' + key + '"', raw.siteId);
       }
@@ -1121,23 +1149,32 @@
       const flat = [];
       flattenChildrenBounded(raw.children, flat, state);
       const childCounts = new _Map();
-      const childCompKeys = new _Set();
+      const childExplicitKeys = new _Set();
       const childOutKeys = new _Set();
+      // P1-4: Pass 1 — unify explicit sibling keys across custom components AND primitives.
       for (let i = 0; i < flat.length; i += 1) {
         const item = flat[i];
         if (_nodeBrand.has(item)) {
-          // P1-I: Check dynamic custom component keys per logical parent BEFORE expansion.
-          if (item.__comp !== undefined) {
-            if (childCompKeys.has(item.key)) {
+          const explicitKey = item.__comp !== undefined ? item.key : item.key;
+          if (explicitKey !== null && explicitKey !== undefined) {
+            if (childExplicitKeys.has(explicitKey)) {
               fail(
                 "ui.reconciler",
                 "E_DUPLICATE_KEY",
-                'duplicate component key "' + item.key + '"',
+                'duplicate sibling key "' + explicitKey + '"',
                 item.siteId
               );
             }
-            childCompKeys.add(item.key);
+            childExplicitKeys.add(explicitKey);
+            childOutKeys.add(explicitKey);
           }
+        }
+      }
+      // P1-4: Pass 2 — expand children; generated keys avoid all reserved explicit sibling keys.
+      for (let i = 0; i < flat.length; i += 1) {
+        const item = flat[i];
+        if (_nodeBrand.has(item)) {
+          const reserved = item.__comp !== undefined || (item.key !== null && item.key !== undefined);
           children.push(
             expandAndNormalize(
               item,
@@ -1147,7 +1184,8 @@
               state,
               callDepth,
               null,
-              childOutKeys
+              childOutKeys,
+              reserved
             )
           );
         } else if (typeof item === "string" && item.trim().length === 0) {
@@ -1224,9 +1262,10 @@
           break;
         }
 
-        // P1-L: Validate the full tree against host whitelist/range rules BEFORE running any effect or cleanup.
+        // P1-L & P1-5: Check public tree budget separately from internal metadata before host validation.
         if (typeof hostValidateTree === "function") {
-          approxJsonBytes(tree, MAX_TREE_BYTES, { bytes: 0 }, 0, 48);
+          approxPublicTreeBytes(tree, MAX_TREE_BYTES, { bytes: 0 }, 0);
+          approxJsonBytes(tree, MAX_INTERNAL_META_BYTES, { bytes: 0 }, 0, 48);
           const vErrJson = hostValidateTree(_JSONStringify(tree));
           if (vErrJson) {
             throw _JSONParse(vErrJson);
@@ -1314,7 +1353,9 @@
 
   function serializeResult(target, tree, toolError) {
     const cp = exportCheckpointData(target.instances);
-    approxJsonBytes(tree, MAX_TREE_BYTES, { bytes: 0 }, 0, 48);
+    // P1-5: Account public UiNode budget (48 KiB) separately from internal metadata budget (192 KiB).
+    approxPublicTreeBytes(tree, MAX_TREE_BYTES, { bytes: 0 }, 0);
+    approxJsonBytes(tree, MAX_INTERNAL_META_BYTES, { bytes: 0 }, 0, 48);
     approxJsonBytes(cp, MAX_CHECKPOINT_BYTES, { bytes: 0 }, 0, 24);
     return _JSONStringify({
       rev: target.rev,
@@ -1347,7 +1388,8 @@
         handlers: new _Map(),
         settersById: new _Map(),
         toolCallsUsed: committed.toolCallsUsed,
-        pendingTool: committed.pendingTool,
+        // P1-2: Cross-attempt repair revokes stale in-flight tool locks while preserving call count & seq.
+        pendingTool: meta.attempt !== committed.attempt ? null : committed.pendingTool,
         nextRequestSeq: committed.nextRequestSeq,
         actions: [],
         dirty: false,
@@ -1434,6 +1476,12 @@
         }
         target.allowActions = false;
         const tree = runRenderWithEffects(target, committed.bundleFn, committed.isFinal);
+        if (tree && tree.emptyProvisional) {
+          // P1-7: Never serialize `emptyProvisional` marker as a UiNode; reject event & keep LKG tree.
+          draft = null;
+          rebuildRefMeta();
+          fail("ui.reconciler", "E_EMPTY_PANEL", "event would leave Panel with no visible element");
+        }
         target.rawTree = tree;
         const out = serializeResult(target, tree, null);
         draft = target;

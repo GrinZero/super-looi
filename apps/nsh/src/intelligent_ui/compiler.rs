@@ -1,16 +1,31 @@
 //! Incremental streaming JSX compiler with persisted lexical scan state,
 //! checkpointed prefix tracking, and strict EOF re-validation.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use super::emit::emit_program;
 use super::lexer::{LexOutcome, Lexer};
-use super::parser::{JsxChild, JsxNode, ParseOutcome, parse_program_with_budget};
+use super::parser::{
+    AttrValue, Expr, ExprKind, JsxChild, JsxNode, ParseOutcome, Program, UnOp,
+    parse_program_with_budget,
+};
 use super::protocol::{
     Diagnostic, HookSig, MAX_SOURCE_BYTES, SpanMap, UiFailure, is_container_primitive,
+    is_input_primitive,
 };
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeclaredInput {
+    pub node_type: String,
+    pub state_binding: Option<String>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    pub options: Option<Vec<String>>,
+}
 
 #[derive(Debug, Clone)]
 pub struct Bundle {
@@ -21,6 +36,7 @@ pub struct Bundle {
     #[allow(dead_code)]
     pub diagnostics: Vec<Diagnostic>,
     pub hooks: Vec<HookSig>,
+    pub declared_inputs: HashMap<String, DeclaredInput>,
 }
 
 #[derive(Debug, Clone)]
@@ -30,22 +46,45 @@ pub enum CompileStep {
     Candidate(Bundle),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanFrame {
+    Code,
+    TagOpen,
+    TagClose,
+    JsxText,
+}
+
 #[derive(Debug, Clone, Default)]
 struct ScanState {
+    stack: Vec<ScanFrame>,
     in_string: bool,
     string_escaped: bool,
-    brace_depth: i32,
-    paren_depth: i32,
-    bracket_depth: i32,
-    in_tag_open: bool,
-    in_tag_close: bool,
-    in_jsx_text: bool,
     pending_lt: bool,
-    jsx_tag_depth: i32,
     prev_byte: u8,
     panel_tail: [u8; 6],
     panel_tail_len: usize,
     last_significant_close: bool,
+}
+
+impl ScanState {
+    fn top(&self) -> ScanFrame {
+        self.stack.last().copied().unwrap_or(ScanFrame::Code)
+    }
+
+    fn feed_panel_probe(&mut self, b: u8) -> bool {
+        if self.panel_tail_len < self.panel_tail.len() {
+            self.panel_tail[self.panel_tail_len] = b;
+            self.panel_tail_len += 1;
+        } else {
+            self.panel_tail.rotate_left(1);
+            self.panel_tail[5] = b;
+        }
+        self.panel_tail_len == 6 && &self.panel_tail == b"<Panel"
+    }
+
+    fn reset_panel_probe(&mut self) {
+        self.panel_tail_len = 0;
+    }
 }
 
 pub struct StreamingCompiler {
@@ -180,6 +219,7 @@ impl StreamingCompiler {
                 ));
             }
             let emitted = emit_program(&program);
+            let declared_inputs = collect_declared_inputs_from_program(&program);
             let bundle = Bundle {
                 js: emitted.js.clone(),
                 source_end: self.source.len() as u32,
@@ -187,6 +227,7 @@ impl StreamingCompiler {
                 spans: emitted.spans,
                 diagnostics: program.diagnostics,
                 hooks: program.hooks,
+                declared_inputs,
             };
             self.last_emitted_js = Some(emitted.js);
             self.last_emitted_provisional = Some(false);
@@ -229,6 +270,7 @@ impl StreamingCompiler {
                     return Ok(CompileStep::NeedMore);
                 }
                 let emitted = emit_program(&program);
+                let declared_inputs = collect_declared_inputs_from_program(&program);
                 // P0-1: Every non-EOF candidate is strictly provisional.
                 let is_prov = true;
                 if self.last_emitted_js.as_deref() == Some(emitted.js.as_str())
@@ -243,6 +285,7 @@ impl StreamingCompiler {
                     spans: emitted.spans,
                     diagnostics: program.diagnostics,
                     hooks: program.hooks,
+                    declared_inputs,
                 };
                 self.last_emitted_js = Some(emitted.js);
                 self.last_emitted_provisional = Some(is_prov);
@@ -257,118 +300,138 @@ impl StreamingCompiler {
         let mut i = 0;
         while i < bytes.len() {
             let b = bytes[i];
-            if !self.has_seen_panel_open {
-                if self.scan.panel_tail_len < self.scan.panel_tail.len() {
-                    self.scan.panel_tail[self.scan.panel_tail_len] = b;
-                    self.scan.panel_tail_len += 1;
-                } else {
-                    self.scan.panel_tail.rotate_left(1);
-                    self.scan.panel_tail[5] = b;
-                }
-                if self.scan.panel_tail_len == 6 && &self.scan.panel_tail == b"<Panel" {
-                    self.has_seen_panel_open = true;
-                }
-            }
-            if self.scan.pending_lt {
-                self.scan.pending_lt = false;
-                if b == b'/' {
-                    self.scan.in_tag_close = true;
-                    self.scan.in_tag_open = false;
-                    self.scan.in_jsx_text = false;
-                    self.scan.jsx_tag_depth = (self.scan.jsx_tag_depth - 1).max(0);
-                    boundary = true;
-                } else if b.is_ascii_uppercase() {
-                    self.scan.in_tag_open = true;
-                    self.scan.in_tag_close = false;
-                    self.scan.in_jsx_text = false;
-                    boundary = true;
-                }
-            }
             if self.scan.in_string {
+                // Inside a JS string literal (`const hint = "<Panel"`), ignore JSX/tag probes entirely.
                 if self.scan.string_escaped {
                     self.scan.string_escaped = false;
                 } else if b == b'\\' {
                     self.scan.string_escaped = true;
                 } else if b == b'"' {
                     self.scan.in_string = false;
+                    self.scan.reset_panel_probe();
                     if self.has_seen_panel_open {
                         boundary = true;
                     }
                 }
-            } else if self.scan.in_jsx_text && !self.scan.in_tag_open && !self.scan.in_tag_close {
-                // Inside JSX text content (`<Text>say "ok</Text>`), quotes are plain text.
-                match b {
-                    b'<' => {
-                        self.scan.pending_lt = true;
+                self.scan.prev_byte = b;
+                i += 1;
+                continue;
+            }
+
+            if self.scan.pending_lt {
+                self.scan.pending_lt = false;
+                if b == b'/' {
+                    self.scan.stack.push(ScanFrame::TagClose);
+                    if self.has_seen_panel_open {
+                        boundary = true;
                     }
-                    b'{' => {
-                        self.scan.in_jsx_text = false;
-                        self.scan.brace_depth += 1;
+                    self.scan.reset_panel_probe();
+                    self.scan.prev_byte = b;
+                    i += 1;
+                    continue;
+                } else if b.is_ascii_uppercase() {
+                    self.scan.stack.push(ScanFrame::TagOpen);
+                    if self.has_seen_panel_open {
+                        boundary = true;
                     }
-                    _ => {}
+                    if !self.has_seen_panel_open {
+                        self.scan.reset_panel_probe();
+                        let _ = self.scan.feed_panel_probe(b'<');
+                        if self.scan.feed_panel_probe(b) {
+                            self.has_seen_panel_open = true;
+                        }
+                    }
+                    self.scan.prev_byte = b;
+                    i += 1;
+                    continue;
                 }
-            } else {
-                match b {
+                self.scan.reset_panel_probe();
+            }
+
+            match self.scan.top() {
+                ScanFrame::JsxText => match b {
+                    b'<' => self.scan.pending_lt = true,
+                    b'{' => self.scan.stack.push(ScanFrame::Code),
+                    _ => {} // Quotes inside JSX text content (`<Text>say "ok</Text>`) are plain text.
+                },
+                ScanFrame::TagOpen => match b {
                     b'"' => {
                         self.scan.in_string = true;
                         self.scan.string_escaped = false;
+                        self.scan.reset_panel_probe();
                     }
-                    b'{' => self.scan.brace_depth += 1,
+                    b'{' => {
+                        // Entering JSX attribute expression (`onPress={()=>...}`); arrow `>` stays in Code frame.
+                        self.scan.stack.push(ScanFrame::Code);
+                        self.scan.reset_panel_probe();
+                    }
+                    b'>' => {
+                        self.scan.stack.pop();
+                        if self.scan.prev_byte != b'/' {
+                            self.scan.stack.push(ScanFrame::JsxText);
+                        }
+                        self.scan.last_significant_close = true;
+                        if self.has_seen_panel_open {
+                            boundary = true;
+                        }
+                    }
+                    _ => {
+                        if !self.has_seen_panel_open && self.scan.feed_panel_probe(b) {
+                            self.has_seen_panel_open = true;
+                        }
+                    }
+                },
+                ScanFrame::TagClose => {
+                    if b == b'>' {
+                        self.scan.stack.pop(); // pop TagClose
+                        if matches!(self.scan.top(), ScanFrame::JsxText) {
+                            self.scan.stack.pop(); // pop matching JsxText
+                        }
+                        self.scan.last_significant_close = true;
+                        if self.has_seen_panel_open {
+                            boundary = true;
+                        }
+                    }
+                }
+                ScanFrame::Code => match b {
+                    b'"' => {
+                        self.scan.in_string = true;
+                        self.scan.string_escaped = false;
+                        self.scan.reset_panel_probe();
+                    }
+                    b'{' => {
+                        self.scan.stack.push(ScanFrame::Code);
+                        self.scan.reset_panel_probe();
+                    }
                     b'}' => {
-                        self.scan.brace_depth -= 1;
-                        if self.scan.jsx_tag_depth > 0
-                            && !self.scan.in_tag_open
-                            && !self.scan.in_tag_close
-                        {
-                            self.scan.in_jsx_text = true;
-                        }
-                        if self.has_seen_panel_open || self.scan.brace_depth == 0 {
+                        let popped = self.scan.stack.pop();
+                        let _ = popped;
+                        if self.has_seen_panel_open || self.scan.stack.is_empty() {
                             boundary = true;
                         }
-                    }
-                    b'(' => self.scan.paren_depth += 1,
-                    b')' => {
-                        self.scan.paren_depth -= 1;
-                        if self.has_seen_panel_open {
-                            boundary = true;
-                        }
-                    }
-                    b'[' => self.scan.bracket_depth += 1,
-                    b']' => {
-                        self.scan.bracket_depth -= 1;
-                        if self.has_seen_panel_open {
-                            boundary = true;
-                        }
+                        self.scan.reset_panel_probe();
                     }
                     b'<' => {
                         self.scan.pending_lt = true;
                     }
-                    b'>' => {
-                        if self.scan.in_tag_close {
-                            self.scan.in_tag_close = false;
-                            if self.scan.jsx_tag_depth > 0 {
-                                self.scan.in_jsx_text = true;
-                            }
-                            self.scan.last_significant_close = true;
-                            boundary = true;
-                        } else if self.scan.in_tag_open {
-                            self.scan.in_tag_open = false;
-                            if self.scan.prev_byte != b'/' && self.scan.prev_byte != b'=' {
-                                self.scan.jsx_tag_depth += 1;
-                                self.scan.in_jsx_text = true;
-                            } else if self.scan.jsx_tag_depth > 0 {
-                                self.scan.in_jsx_text = true;
-                            }
-                            self.scan.last_significant_close = true;
+                    b')' | b']' => {
+                        if self.has_seen_panel_open {
                             boundary = true;
                         }
+                        self.scan.reset_panel_probe();
                     }
-                    b'\'' | b'`' => boundary = true,
+                    b'\'' | b'`' => {
+                        boundary = true;
+                        self.scan.reset_panel_probe();
+                    }
                     b'/' if bytes.get(i + 1).is_some_and(|n| *n == b'/' || *n == b'*') => {
                         boundary = true;
+                        self.scan.reset_panel_probe();
                     }
-                    _ => {}
-                }
+                    _ => {
+                        self.scan.reset_panel_probe();
+                    }
+                },
             }
             self.scan.prev_byte = b;
             i += 1;
@@ -405,6 +468,139 @@ impl StreamingCompiler {
             }
         }
     }
+}
+
+fn const_num_from_expr(expr: &Expr) -> Option<f64> {
+    match &expr.kind {
+        ExprKind::Number(n) => Some(*n),
+        ExprKind::Unary { op: UnOp::Neg, arg } => const_num_from_expr(arg).map(|n| -n),
+        _ => None,
+    }
+}
+
+fn collect_declared_inputs_from_expr(expr: &Expr, out: &mut HashMap<String, DeclaredInput>) {
+    match &expr.kind {
+        ExprKind::Jsx(node) => collect_declared_inputs_from_jsx(node, out),
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => {
+            collect_declared_inputs_from_expr(test, out);
+            collect_declared_inputs_from_expr(consequent, out);
+            collect_declared_inputs_from_expr(alternate, out);
+        }
+        ExprKind::Array(items) => {
+            for it in items {
+                collect_declared_inputs_from_expr(it, out);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_declared_inputs_from_expr(left, out);
+            collect_declared_inputs_from_expr(right, out);
+        }
+        ExprKind::Unary { arg, .. } => collect_declared_inputs_from_expr(arg, out),
+        _ => {}
+    }
+}
+
+fn collect_declared_inputs_from_jsx(node: &JsxNode, out: &mut HashMap<String, DeclaredInput>) {
+    if node.is_primitive && is_input_primitive(&node.tag) {
+        let key = node.attrs.iter().find_map(|a| {
+            if a.name == "key" {
+                match &a.value {
+                    AttrValue::Str(s) => Some(s.clone()),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        });
+        if let Some(k) = key {
+            let find_num = |name: &str| {
+                node.attrs.iter().find_map(|a| {
+                    if a.name == name {
+                        match &a.value {
+                            AttrValue::Expr(e) => const_num_from_expr(e),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                })
+            };
+            let options = if node.tag == "Segments" {
+                node.attrs.iter().find_map(|a| {
+                    if a.name == "options" {
+                        if let AttrValue::Expr(Expr {
+                            kind: ExprKind::Array(items),
+                            ..
+                        }) = &a.value
+                        {
+                            let mut vals = Vec::new();
+                            for it in items {
+                                if let ExprKind::Object(entries) = &it.kind
+                                    && let Some((_, ve)) =
+                                        entries.iter().find(|(ek, _)| ek == "value")
+                                    && let ExprKind::Str(vs) = &ve.kind
+                                {
+                                    vals.push(vs.clone());
+                                }
+                            }
+                            if !vals.is_empty() {
+                                return Some(vals);
+                            }
+                        }
+                        None
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            out.insert(
+                k,
+                DeclaredInput {
+                    node_type: node.tag.clone(),
+                    state_binding: node.state_binding.as_ref().map(|(name, _)| name.clone()),
+                    min: if node.tag == "Slider" {
+                        find_num("min")
+                    } else {
+                        None
+                    },
+                    max: if node.tag == "Slider" {
+                        find_num("max")
+                    } else {
+                        None
+                    },
+                    step: if node.tag == "Slider" {
+                        find_num("step")
+                    } else {
+                        None
+                    },
+                    options,
+                },
+            );
+        }
+    }
+    for ch in &node.children {
+        match ch {
+            JsxChild::Jsx(c) => collect_declared_inputs_from_jsx(c, out),
+            JsxChild::Expr(e) => collect_declared_inputs_from_expr(e, out),
+            JsxChild::KeyedMap { body, .. } => collect_declared_inputs_from_jsx(body, out),
+            JsxChild::Text(..) => {}
+        }
+    }
+}
+
+fn collect_declared_inputs_from_program(program: &Program) -> HashMap<String, DeclaredInput> {
+    let mut out = HashMap::new();
+    for comp in &program.components {
+        collect_declared_inputs_from_jsx(&comp.body, &mut out);
+    }
+    collect_declared_inputs_from_jsx(&program.app.body, &mut out);
+    out
 }
 
 fn has_visible_jsx(node: &JsxNode) -> bool {

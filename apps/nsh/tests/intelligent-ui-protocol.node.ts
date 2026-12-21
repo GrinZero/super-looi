@@ -253,6 +253,38 @@ test("Round 2 P1-N: cross-language u32 bounds, whitespace, and null/unicode erro
     assert.equal(res.ok, false);
     if (!res.ok) assert.equal(res.error.code, "E_INVALID_FIELD");
   }
+
+  // P1-7: Whole-tree validation rejects Panel containing only an empty Column.
+  const emptyTreeRes = validateFrame({
+    v: 1,
+    sid: "s",
+    epoch: "e",
+    rev: 1,
+    baseRev: 0,
+    throughEvent: 0,
+    attempt: 0,
+    final: true,
+    kind: "tree",
+    root: {
+      id: "n1",
+      type: "Panel",
+      key: "root",
+      props: { title: "P" },
+      events: {},
+      children: [
+        {
+          id: "n2",
+          type: "Column",
+          key: "c",
+          props: {},
+          events: {},
+          children: [],
+        },
+      ],
+    },
+  });
+  assert.equal(emptyTreeRes.ok, false);
+  if (!emptyTreeRes.ok) assert.equal(emptyTreeRes.error.code, "E_EMPTY_PANEL");
 });
 
 test("parseStrictJson classifies errors accurately and rejects lone surrogates", () => {

@@ -29,6 +29,12 @@ use sandbox::IntelligentUiSandbox;
 
 const WORKER_STACK_SIZE: usize = 4 * 1024 * 1024;
 
+#[cfg(test)]
+type PrePublishHook = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+static TEST_PRE_PUBLISH_LOCK_HOOK: Mutex<Option<PrePublishHook>> = Mutex::new(None);
+
 #[derive(Clone)]
 struct SessionToken {
     owner: String,
@@ -434,13 +440,27 @@ impl Supervisor {
                         "step deadline exceeded before publish",
                     ));
                 }
-                let terminate_session = poisoned
+                let mut terminate_session = poisoned
                     || matches!(&payload, Err(e) if matches!(&e.code, protocol::FailureCode::Text(c) if c == "E_TIMEOUT"));
+                #[cfg(test)]
+                if let Some(hook) = TEST_PRE_PUBLISH_LOCK_HOOK.lock().unwrap().take() {
+                    hook();
+                }
                 let mut st = self.inner.lock().unwrap();
                 let still_valid = st.active.as_ref().is_some_and(|a| {
                     a.matches(&job.owner, &job.sid, &job.epoch)
                         && !a.cancelled.load(Ordering::SeqCst)
                 });
+                // P0-2 (Round 3): Re-check deadline AFTER acquiring the publish lock before sending Ok.
+                if still_valid && payload.is_ok() && std::time::Instant::now() > deadline {
+                    drop(live_vm.take());
+                    payload = Err(UiFailure::new(
+                        "ui.sandbox.publish",
+                        "E_TIMEOUT",
+                        "step deadline exceeded while waiting for publish lock",
+                    ));
+                    terminate_session = true;
+                }
                 if terminate_session && still_valid {
                     // P0-E: Tear down matching active session & drain its queued jobs immediately.
                     if let Some(tok) = st.active.take() {

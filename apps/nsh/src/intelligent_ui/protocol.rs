@@ -628,6 +628,18 @@ fn check_failure_json_strict(val: &Value, depth: usize) -> Result<(), UiFailure>
         ],
         "protocol.failure",
     )?;
+    for field in ["line", "column", "siteId"] {
+        if let Some(v) = obj.get(field) {
+            let valid_u32 = v.as_u64().is_some_and(|n| n <= u32::MAX as u64);
+            if !valid_u32 {
+                return Err(UiFailure::new(
+                    "protocol.failure",
+                    "E_INVALID_FIELD",
+                    format!("failure.{field} must be u32 safe non-negative integer"),
+                ));
+            }
+        }
+    }
     if let Some(cause) = obj.get("cause") {
         check_failure_json_strict(cause, depth + 1)?;
     }
@@ -1401,6 +1413,13 @@ pub fn validate_tree(root: &UiNode) -> Result<(), UiFailure> {
     };
     validate_node(root, 1, false, false, false, false, &mut stats)
         .map_err(|r| UiFailure::new("protocol.tree", "E_INVALID_TREE", r))?;
+    if !has_visible_content(root) {
+        return Err(UiFailure::new(
+            "protocol.tree",
+            "E_EMPTY_PANEL",
+            "Panel must contain at least one visible element",
+        ));
+    }
     let serialized = serde_json::to_vec(root)
         .map_err(|e| UiFailure::new("protocol.tree", "E_SERIALIZE", e.to_string()))?;
     if serialized.len() > MAX_SERIALIZED_TREE_BYTES {

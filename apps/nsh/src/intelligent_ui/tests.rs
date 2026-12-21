@@ -2343,7 +2343,8 @@ fn review_round2_p1_g_to_p1_p() {
         assert_ne!(st.children[0].key, st.children[1].key);
     }
 
-    // P1-J: `editHide` allows removing a self-hidden input; `effectreset` rejects silent value overwrite.
+    // P0-1 (Round 3): `removedHidden` MUST reject removing a self-hidden edited input with E_EDIT_CONFLICT;
+    // `effectreset` rejects silent value overwrite.
     {
         let mut vm_eh = IntelligentUiSandbox::new(
             "sid-r2-eh".into(),
@@ -2378,15 +2379,15 @@ fn review_round2_p1_g_to_p1_p() {
         let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
         vm_eh.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
         let s1 = r#"function App(){const [x,setX]=useState(false);return <Panel title="P"><Text>ok</Text></Panel>;}"#;
-        let r1 = vm_eh
+        let rem_err = vm_eh
             .handle_step(StepBody::Source {
                 attempt: 1,
                 offset: 0,
                 chunk: s1.to_owned(),
                 eof: true,
             })
-            .unwrap();
-        assert!(r1.get("frame").is_some());
+            .unwrap_err();
+        assert_code(&rem_err, "E_EDIT_CONFLICT");
         drop(vm_eh);
 
         let mut vm_er = IntelligentUiSandbox::new(
@@ -2661,6 +2662,665 @@ fn review_round2_p1_g_to_p1_p() {
             find_first_type(&st, "Text").unwrap().props["text"],
             json!("ok")
         );
+    }
+
+    let (live, peak) = vm_metrics();
+    assert_eq!(live, 0);
+    assert!(peak <= 1);
+}
+
+#[test]
+fn review_round3_all_findings() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+
+    // P0-1: hiddenStable (allowed, submits false) vs hiddenRemap (rejected E_EDIT_CONFLICT).
+    {
+        let src_ok = r#"function App(){const [x,setX]=useState(true);const [y,setY]=useState(true);const [z,setZ]=useState(false);return <Panel title="P">{x||z?<Switch key="s" label="S" checked={x} onChange={setX}/>:null}<Button key="show" label="Show" onPress={()=>setZ(true)}/><Button key="submit" label="Go" onPress={()=>submit()}/></Panel>;}"#;
+        let src_remap =
+            src_ok.replace("checked={x} onChange={setX}", "checked={y} onChange={setY}");
+
+        let mut vm_ok = IntelligentUiSandbox::new(
+            "sid-r3-hs".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let o0 = vm_ok
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: src_ok.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+        let t0 = apply_frame_tree(None, &f0);
+        vm_ok.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+        let sw = find_node(&t0, "s").unwrap().clone();
+        let o1 = vm_ok
+            .handle_step(StepBody::Event {
+                rev: f0.rev,
+                event_seq: 1,
+                id: sw.id,
+                binding: sw.events["change"].as_str().unwrap().to_owned(),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+        let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+        let t1 = apply_frame_tree(Some(&t0), &f1);
+        vm_ok.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+        let o2 = vm_ok
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: src_ok.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let f2: Frame = serde_json::from_value(o2["frame"].clone()).unwrap();
+        let t2 = apply_frame_tree(Some(&t1), &f2);
+        vm_ok.handle_step(StepBody::Accept { rev: f2.rev }).unwrap();
+        let show = find_node(&t2, "show").unwrap().clone();
+        let o3 = vm_ok
+            .handle_step(StepBody::Event {
+                rev: f2.rev,
+                event_seq: 2,
+                id: show.id,
+                binding: show.events["press"].as_str().unwrap().to_owned(),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let f3: Frame = serde_json::from_value(o3["frame"].clone()).unwrap();
+        let t3 = apply_frame_tree(Some(&t2), &f3);
+        vm_ok.handle_step(StepBody::Accept { rev: f3.rev }).unwrap();
+        let go = find_node(&t3, "submit").unwrap().clone();
+        let o4 = vm_ok
+            .handle_step(StepBody::Event {
+                rev: f3.rev,
+                event_seq: 3,
+                id: go.id,
+                binding: go.events["press"].as_str().unwrap().to_owned(),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let f4: Frame = serde_json::from_value(o4["frame"].clone()).unwrap();
+        let acc = vm_ok.handle_step(StepBody::Accept { rev: f4.rev }).unwrap();
+        let acts: Vec<Action> = serde_json::from_value(acc["actions"].clone()).unwrap();
+        assert_eq!(acts.len(), 1);
+        match &acts[0] {
+            Action::Submit { values } => assert_eq!(values.get("s"), Some(&json!(false))),
+            other => panic!("expected Submit, got {other:?}"),
+        }
+        drop(vm_ok);
+
+        let mut vm_rm = IntelligentUiSandbox::new(
+            "sid-r3-hr".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let o0 = vm_rm
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: src_ok.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+        let t0 = apply_frame_tree(None, &f0);
+        vm_rm.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+        let sw = find_node(&t0, "s").unwrap().clone();
+        let o1 = vm_rm
+            .handle_step(StepBody::Event {
+                rev: f0.rev,
+                event_seq: 1,
+                id: sw.id,
+                binding: sw.events["change"].as_str().unwrap().to_owned(),
+                name: EventName::Change,
+                value: Some(ScalarValue::Bool(false)),
+            })
+            .unwrap();
+        let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+        vm_rm.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+        let remap_err = vm_rm
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: src_remap,
+                eof: true,
+            })
+            .unwrap_err();
+        assert_code(&remap_err, "E_EDIT_CONFLICT");
+        drop(vm_rm);
+    }
+
+    // P0-2: Deterministic publish-lock contention past 250 ms deadline returns E_TIMEOUT.
+    {
+        let host = IntelligentUiHost::new();
+        let open_json =
+            json!({ "v": 1, "sid": "sid-r3-pub", "attempt": 0, "allow": [] }).to_string();
+        let open_reply: super::protocol::OpenReply =
+            serde_json::from_str(&host.open(open_json).unwrap()).unwrap();
+        let entered = Arc::new(AtomicBool::new(false));
+        let entered_clone = entered.clone();
+        *super::TEST_PRE_PUBLISH_LOCK_HOOK.lock().unwrap() = Some(Box::new(move || {
+            entered_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(280));
+        }));
+        let snap_req = json!({
+            "v": 1,
+            "sid": "sid-r3-pub",
+            "epoch": open_reply.epoch,
+            "kind": "snapshot",
+        })
+        .to_string();
+        let sup = super::supervisor();
+        let parsed = parse_step(&snap_req).unwrap();
+        let rx = {
+            let mut st = sup.inner.lock().unwrap();
+            let rx = super::Supervisor::enqueue_step_locked(
+                &mut st,
+                &host.owner,
+                snap_req.len(),
+                parsed,
+            )
+            .unwrap();
+            sup.wake.notify_all();
+            rx
+        };
+        let resp_err = rx.blocking_recv().unwrap().unwrap_err();
+        assert!(entered.load(std::sync::atomic::Ordering::SeqCst));
+        assert_code(&resp_err, "E_TIMEOUT");
+        test_wait_idle();
+    }
+
+    // P0-3: `rejectContinue` & `reviveEof` keep monotonic consumed source bytes after rejecting first frame.
+    {
+        let mut vm = IntelligentUiSandbox::new(
+            "sid-r3-rc".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let p1 = r#"function App(){return <Panel title="P"><Text>ok</Text>"#;
+        let p2 = r#"<Text>two</Text></Panel>;}"#;
+        let o1 = vm
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: p1.to_owned(),
+                eof: false,
+            })
+            .unwrap();
+        assert_eq!(o1["consumedTo"], json!(p1.len()));
+        vm.handle_step(StepBody::Reject { rev: 1 }).unwrap();
+        let o2 = vm
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: p1.len() as u32,
+                chunk: p2.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let f2: Frame = serde_json::from_value(o2["frame"].clone()).unwrap();
+        assert!(f2.is_final);
+        drop(vm);
+
+        let mut vm2 = IntelligentUiSandbox::new(
+            "sid-r3-re".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let full = r#"function App(){const [n,setN]=useState(0);return <Panel title="P"><Text>{n}</Text></Panel>;}"#;
+        vm2.handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: full.to_owned(),
+            eof: false,
+        })
+        .unwrap();
+        vm2.handle_step(StepBody::Reject { rev: 1 }).unwrap();
+        let rebuilt = vm2
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: full.len() as u32,
+                chunk: String::new(),
+                eof: true,
+            })
+            .unwrap();
+        assert!(rebuilt.get("frame").is_some());
+        drop(vm2);
+    }
+
+    // P1-1: `validEOF` & `validRepair` sync accepted local button update into edited input baseline.
+    {
+        let src = r#"function App(){const [n,setN]=useState(0);return <Panel title="P"><Slider key="s" label="N" min={0} max={10} step={1} value={n} onChange={setN}/><Button key="b" label="up" onPress={()=>setN(n+1)}/></Panel>;}"#;
+        let mut vm = IntelligentUiSandbox::new(
+            "sid-r3-vr".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let o0 = vm
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: src.to_owned(),
+                eof: false,
+            })
+            .unwrap();
+        let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+        let t0 = apply_frame_tree(None, &f0);
+        vm.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+        let sl = find_node(&t0, "s").unwrap().clone();
+        let o1 = vm
+            .handle_step(StepBody::Event {
+                rev: f0.rev,
+                event_seq: 1,
+                id: sl.id,
+                binding: sl.events["end"].as_str().unwrap().to_owned(),
+                name: EventName::End,
+                value: Some(ScalarValue::Number(5.0)),
+            })
+            .unwrap();
+        let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+        let t1 = apply_frame_tree(Some(&t0), &f1);
+        vm.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+        let btn = find_node(&t1, "b").unwrap().clone();
+        let o2 = vm
+            .handle_step(StepBody::Event {
+                rev: f1.rev,
+                event_seq: 2,
+                id: btn.id,
+                binding: btn.events["press"].as_str().unwrap().to_owned(),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let f2: Frame = serde_json::from_value(o2["frame"].clone()).unwrap();
+        vm.handle_step(StepBody::Accept { rev: f2.rev }).unwrap();
+        let eof_ok = vm
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: src.len() as u32,
+                chunk: String::new(),
+                eof: true,
+            })
+            .unwrap();
+        let f3: Frame = serde_json::from_value(eof_ok["frame"].clone()).unwrap();
+        vm.handle_step(StepBody::Accept { rev: f3.rev }).unwrap();
+        let rep_ok = vm
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: src.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        assert!(rep_ok.get("frame").is_some());
+        drop(vm);
+    }
+
+    // P1-2: `toolRepair` — cross-attempt repair clears JS in-flight tool lock so new query succeeds.
+    {
+        let src = r#"function App(){const [n,setN]=useState(0);return <Panel title="P"><Button key="q" label="查" onPress={()=>invokeTool("facts.summary",{},setN)}/><Progress label="N" value={n}/><Button key="ok" label="提交" onPress={()=>submit()}/></Panel>;}"#;
+        let mut vm = IntelligentUiSandbox::new(
+            "sid-r3-tr".into(),
+            "e".into(),
+            vec!["facts.summary".into()],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let o0 = vm
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: src.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+        let t0 = apply_frame_tree(None, &f0);
+        vm.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+        let q = find_node(&t0, "q").unwrap().clone();
+        let o1 = vm
+            .handle_step(StepBody::Event {
+                rev: f0.rev,
+                event_seq: 1,
+                id: q.id.clone(),
+                binding: q.events["press"].as_str().unwrap().to_owned(),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let f1: Frame = serde_json::from_value(o1["frame"].clone()).unwrap();
+        vm.handle_step(StepBody::Accept { rev: f1.rev }).unwrap();
+        let o2 = vm
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: src.to_owned(),
+                eof: true,
+            })
+            .unwrap();
+        let f2: Frame = serde_json::from_value(o2["frame"].clone()).unwrap();
+        vm.handle_step(StepBody::Accept { rev: f2.rev }).unwrap();
+        assert_code(
+            &vm.handle_step(StepBody::Result {
+                request_id: "iui_req_1".into(),
+                value: Some(super::protocol::ToolCountValue { count: 1 }),
+                error: None,
+            })
+            .unwrap_err(),
+            "E_STALE_REQUEST",
+        );
+        let o3 = vm
+            .handle_step(StepBody::Event {
+                rev: f2.rev,
+                event_seq: 2,
+                id: q.id,
+                binding: q.events["press"].as_str().unwrap().to_owned(),
+                name: EventName::Press,
+                value: None,
+            })
+            .unwrap();
+        let f3: Frame = serde_json::from_value(o3["frame"].clone()).unwrap();
+        let acc3 = vm.handle_step(StepBody::Accept { rev: f3.rev }).unwrap();
+        let acts3: Vec<Action> = serde_json::from_value(acc3["actions"].clone()).unwrap();
+        assert!(matches!(acts3[0], Action::InvokeTool { .. }));
+        drop(vm);
+    }
+
+    // P1-3: String literal `"<Panel"` does not trigger O(N^2) reparses; `arrow` callback chunking emits Button.
+    {
+        let mut comp = StreamingCompiler::new();
+        let prefix = r#"function App(){const hint="<Panel";"#;
+        comp.push(0, prefix, false).unwrap();
+        let mut off = prefix.len() as u32;
+        for i in 0..200 {
+            let line = format!("const v{i}=round(1);");
+            let st = comp.push(off, &line, false).unwrap();
+            assert!(matches!(st, CompileStep::NeedMore));
+            off += line.len() as u32;
+        }
+        let mut c_arrow = StreamingCompiler::new();
+        let p_head = r#"function App(){const [n,setN]=useState(0);return <Panel title="P"><Text>A</Text><Button key="b" label="up" onPress={()=>"#;
+        let p_tail = r#"setN(n+1)}/>"#;
+        let _ = c_arrow.push(0, p_head, false).unwrap();
+        let step = c_arrow.push(p_head.len() as u32, p_tail, false).unwrap();
+        assert!(
+            matches!(step, CompileStep::Candidate(_)),
+            "arrow chunk must emit candidate with Button"
+        );
+    }
+
+    // P1-4: `crossKey` rejected; `autoKey` and `autoRev` both succeed without order sensitivity.
+    {
+        let mut vm_ck = IntelligentUiSandbox::new(
+            "sid-r3-ck".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let ck = r#"function Leaf(props){return <Text>{props.name}</Text>;}function App(){return <Panel title="P"><Leaf key={"x"} name="A"/><Text key={"x"}>B</Text></Panel>;}"#;
+        assert_code(
+            &vm_ck
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: ck.to_owned(),
+                    eof: true,
+                })
+                .unwrap_err(),
+            "E_DUPLICATE_KEY",
+        );
+        drop(vm_ck);
+
+        for (sid, src) in [
+            (
+                "sid-r3-ak",
+                r#"function Leaf(props){return <Text>{props.name}</Text>;}function App(){return <Panel title="P"><Leaf key="a" name="A"/><Text key="Text_a">B</Text></Panel>;}"#,
+            ),
+            (
+                "sid-r3-ar",
+                r#"function Leaf(props){return <Text>{props.name}</Text>;}function App(){return <Panel title="P"><Text key="Text_a">B</Text><Leaf key="a" name="A"/></Panel>;}"#,
+            ),
+        ] {
+            let mut vm = IntelligentUiSandbox::new(
+                sid.into(),
+                "e".into(),
+                vec![],
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+            let res = vm
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: src.to_owned(),
+                    eof: true,
+                })
+                .unwrap();
+            let f: Frame = serde_json::from_value(res["frame"].clone()).unwrap();
+            let t = apply_frame_tree(None, &f);
+            assert_ne!(t.children[0].key, t.children[1].key);
+            drop(vm);
+        }
+    }
+
+    // P1-5: `text6` (109 nodes, depth 9, public tree 9460 bytes) passes public tree budget.
+    {
+        let mut lists = String::new();
+        for i in 0..6 {
+            lists.push_str(&format!(r#"<List key="l{i}">"#));
+            for j in 0..16 {
+                lists.push_str(&format!(r#"<Text key="t{j}">ok</Text>"#));
+            }
+            lists.push_str("</List>");
+        }
+        let k = "cccccccccccccccccccccccccccccccc";
+        let t6 = format!(
+            r#"function App(){{return <Panel title="P"><Column key="{k}"><Column key="{k}"><Column key="{k}"><Column key="{k}"><Column key="{k}"><Column key="{k}">{lists}</Column></Column></Column></Column></Column></Column></Panel>;}}"#
+        );
+        let mut vm = IntelligentUiSandbox::new(
+            "sid-r3-t6".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let res = vm
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: t6,
+                eof: true,
+            })
+            .unwrap();
+        assert!(res.get("frame").is_some());
+        drop(vm);
+    }
+
+    // P1-6: Symbol, WeakMap, WeakSet, AggregateError, BigInt prototypes frozen.
+    {
+        let vm = IntelligentUiSandbox::new(
+            "sid-r3-p16".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let ok = vm
+            .eval_raw_for_security_test(
+                "Object.isFrozen(Symbol.prototype) && Object.isFrozen(WeakMap.prototype) && Object.isFrozen(WeakSet.prototype) && (typeof AggregateError !== 'function' || Object.isFrozen(AggregateError.prototype)) && (typeof BigInt !== 'function' || Object.isFrozen(BigInt.prototype))",
+            )
+            .unwrap();
+        assert!(
+            ok.contains("true"),
+            "remaining built-in prototypes must be frozen: {ok}"
+        );
+        drop(vm);
+    }
+
+    // P1-7: `emptyEffect` rejected before effect runs; `provisionalHiddenEvent` returns E_EMPTY_PANEL cleanly.
+    {
+        let mut vm_ee = IntelligentUiSandbox::new(
+            "sid-r3-ee".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let ee_src = r#"function App(){const [x,setX]=useState(false);useEffect(()=>{setX(true);},[]);return <Panel title="P"><Column key="c">{x?<Text>ok</Text>:null}</Column></Panel>;}"#;
+        assert_code(
+            &vm_ee
+                .handle_step(StepBody::Source {
+                    attempt: 0,
+                    offset: 0,
+                    chunk: ee_src.to_owned(),
+                    eof: true,
+                })
+                .unwrap_err(),
+            "E_EMPTY_PANEL",
+        );
+        drop(vm_ee);
+
+        let mut vm_ph = IntelligentUiSandbox::new(
+            "sid-r3-ph".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let ph_src = r#"function App(){const [x,setX]=useState(true);return <Panel title="P">{x?<Switch key="s" label="S" checked={x} onChange={setX}/>:null}</Panel>;}"#;
+        let o0 = vm_ph
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: ph_src.to_owned(),
+                eof: false,
+            })
+            .unwrap();
+        let f0: Frame = serde_json::from_value(o0["frame"].clone()).unwrap();
+        let t0 = apply_frame_tree(None, &f0);
+        vm_ph.handle_step(StepBody::Accept { rev: f0.rev }).unwrap();
+        let sw = find_node(&t0, "s").unwrap().clone();
+        assert_code(
+            &vm_ph
+                .handle_step(StepBody::Event {
+                    rev: f0.rev,
+                    event_seq: 1,
+                    id: sw.id,
+                    binding: sw.events["change"].as_str().unwrap().to_owned(),
+                    name: EventName::Change,
+                    value: Some(ScalarValue::Bool(false)),
+                })
+                .unwrap_err(),
+            "E_EMPTY_PANEL",
+        );
+        drop(vm_ph);
+    }
+
+    // P1-8: `result.error.line=4294967296` returns exact stage `protocol.failure` / code `E_INVALID_FIELD`.
+    {
+        let err = parse_step(
+            r#"{"v":1,"sid":"s","epoch":"e","kind":"result","requestId":"r","error":{"stage":"tool","reason":"bad","code":123,"line":4294967296}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(err.stage, "protocol.failure");
+        assert_code(&err, "E_INVALID_FIELD");
+    }
+
+    // P1-9: `noTreeRepair` — repair attempt=1 without LKG tree buffers until EOF (no unclickable provisional frame).
+    {
+        let mut vm = IntelligentUiSandbox::new(
+            "sid-r3-ntr".into(),
+            "e".into(),
+            vec![],
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let _ = vm
+            .handle_step(StepBody::Source {
+                attempt: 0,
+                offset: 0,
+                chunk: r#"function App(){return <Panel title="P"><Text>ok</Text>"#.into(),
+                eof: true,
+            })
+            .unwrap_err();
+        let rep = vm
+            .handle_step(StepBody::Source {
+                attempt: 1,
+                offset: 0,
+                chunk: r#"function App(){const [x,setX]=useState(false);return <Panel title="P"><Switch key="s" label="S" checked={x} onChange={setX}/></Panel>;}"#.into(),
+                eof: false,
+            })
+            .unwrap();
+        assert!(
+            rep.get("frame").is_none(),
+            "noTreeRepair must not publish unclickable provisional frame"
+        );
+        drop(vm);
+    }
+
+    // P1-10: Deterministic 128 KiB queue byte limit check.
+    {
+        let host = IntelligentUiHost::new();
+        let open_json =
+            json!({ "v": 1, "sid": "sid-r3-qbytes", "attempt": 0, "allow": [] }).to_string();
+        let open_reply: super::protocol::OpenReply =
+            serde_json::from_str(&host.open(open_json).unwrap()).unwrap();
+        let sup = super::supervisor();
+        let big_req = json!({
+            "v": 1,
+            "sid": "sid-r3-qbytes",
+            "epoch": open_reply.epoch,
+            "kind": "source",
+            "attempt": 0,
+            "offset": 0,
+            "chunk": "x".repeat(20_000),
+            "eof": false,
+        })
+        .to_string();
+        let parsed = parse_step(&big_req).unwrap();
+        {
+            let mut st = sup.inner.lock().unwrap();
+            let mut held = Vec::new();
+            let mut hit_busy = false;
+            for _ in 0..8 {
+                match super::Supervisor::enqueue_step_locked(
+                    &mut st,
+                    &host.owner,
+                    big_req.len(),
+                    parsed.clone(),
+                ) {
+                    Ok(rx) => held.push(rx),
+                    Err(e) => {
+                        assert_code(&e, "E_BUSY");
+                        hit_busy = true;
+                        break;
+                    }
+                }
+            }
+            assert!(hit_busy, "queue byte cap (128 KiB) must reject with E_BUSY");
+            super::Supervisor::drain_replaced_locked(&mut st);
+            drop(held);
+        }
+        host.close("sid-r3-qbytes".into(), open_reply.epoch, "done".into())
+            .unwrap();
+        test_wait_idle();
     }
 
     let (live, peak) = vm_metrics();

@@ -1064,6 +1064,9 @@ export function validateUiNodeTree(root: unknown): ValidationResult<UiNode> {
   };
   const err = validateNode(root, 1, false, false, false, false, stats);
   if (err) return fail("protocol.tree", "E_INVALID_TREE", err);
+  if (!hasVisibleContent(root as UiNode)) {
+    return fail("protocol.tree", "E_EMPTY_PANEL", "Panel must contain at least one visible element");
+  }
   const serialized = JSON.stringify(root);
   if (utf8ByteLength(serialized) > IUI_LIMITS.maxSerializedTreeBytes) {
     return fail(

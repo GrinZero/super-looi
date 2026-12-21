@@ -13,7 +13,7 @@ use std::{
 use rquickjs::{Context, Function, Object, Persistent, Runtime, context::intrinsic};
 use serde_json::{Map, Value, json};
 
-use super::compiler::{Bundle, CompileStep, StreamingCompiler};
+use super::compiler::{Bundle, CompileStep, DeclaredInput, StreamingCompiler};
 use super::lexer::line_col;
 use super::protocol::{
     Action, EventName, FailureCode, Frame, FramePayload, HookSig, MAX_CHECKPOINT_BYTES,
@@ -282,6 +282,31 @@ impl EditedInputMeta {
             (Some(_), None) => false,
         }
     }
+    fn matches_declared(&self, decl: &DeclaredInput) -> bool {
+        if self.node_type != decl.node_type {
+            return false;
+        }
+        let expected_var = self
+            .state_binding
+            .as_deref()
+            .and_then(|s| s.rsplit('#').next());
+        if expected_var != decl.state_binding.as_deref() {
+            return false;
+        }
+        if decl.min.is_some() && self.min != decl.min {
+            return false;
+        }
+        if decl.max.is_some() && self.max != decl.max {
+            return false;
+        }
+        if decl.step.is_some() && self.step != decl.step {
+            return false;
+        }
+        if decl.options.is_some() && self.options != decl.options {
+            return false;
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +326,7 @@ struct PendingTx {
     path_to_id: HashMap<String, String>,
     id_to_path: HashMap<String, String>,
     input_meta_by_key: HashMap<String, EditedInputMeta>,
+    declared_inputs: HashMap<String, DeclaredInput>,
     actions: Vec<Action>,
     edited_meta: Vec<(String, EditedInputMeta)>,
     hooks: Vec<HookSig>,
@@ -653,10 +679,12 @@ impl IntelligentUiSandbox {
             self.compiler.reset();
         }
 
-        // P0-A: Repair mode (attempt=1 with an existing LKG tree) only buffers source chunks
-        // until `eof=true`, never emitting provisional frames or raising premature edit conflicts.
-        let is_repair_buffering =
-            self.committed_tree.is_some() && attempt > self.committed_attempt && !eof;
+        // P0-A & P1-9: Repair mode (attempt > 0) ALWAYS buffers source chunks until `eof=true`,
+        // even when there is no committed LKG tree yet, so non-interactive provisional repair controls
+        // are never published to the host.
+        let is_repair_buffering = attempt > 0
+            && (self.committed_tree.is_none() || attempt > self.committed_attempt)
+            && !eof;
         if is_repair_buffering {
             let expected = self.compiler.consumed_to();
             if offset != expected {
@@ -800,6 +828,7 @@ impl IntelligentUiSandbox {
             &raw_out,
             &bundle.hooks,
             &bundle.spans,
+            &bundle.declared_inputs,
             &src,
             bundle.source_end,
             is_final,
@@ -915,11 +944,13 @@ impl IntelligentUiSandbox {
         self.guard.check_budget("ui.event")?;
 
         let hooks = self.committed_hooks.clone();
+        let empty_decls = HashMap::new();
         if let Err(err) = self.stage_candidate_output(
             TxKind::Event,
             &raw_out,
             &hooks,
             &spans,
+            &empty_decls,
             &src,
             self.committed_source.len() as u32,
             self.committed_final,
@@ -1016,11 +1047,13 @@ impl IntelligentUiSandbox {
         let tool_error = parsed.get("toolError").filter(|v| !v.is_null()).cloned();
 
         let hooks = self.committed_hooks.clone();
+        let empty_decls = HashMap::new();
         if let Err(err) = self.stage_candidate_output(
             TxKind::Result,
             &raw_out,
             &hooks,
             &spans,
+            &empty_decls,
             &src,
             self.committed_source.len() as u32,
             self.committed_final,
@@ -1124,8 +1157,18 @@ impl IntelligentUiSandbox {
             self.compiler.mark_committed();
         }
         // P1-J: Save pre-event input metadata & target value even if this edit hid the node.
+        let _ = pending.declared_inputs;
         for (k, meta) in pending.edited_meta {
             self.edited_inputs.insert(k, meta);
+        }
+        // P1-1: Sync latest confirmed value for any edited input updated via local button/event/result
+        // so subsequent empty EOF or identical repair checks against the actual accepted value.
+        if pending.kind != TxKind::Source {
+            for (k, meta) in &mut self.edited_inputs {
+                if let Some(live) = self.input_meta_by_key.get(k) {
+                    meta.last_value = live.last_value.clone();
+                }
+            }
         }
         self.committed_tree = Some(pending.tree);
         let _ = pending.source_end;
@@ -1168,13 +1211,11 @@ impl IntelligentUiSandbox {
             Ok(())
         })?;
         if pending.kind == TxKind::Source {
-            if self.committed_rev == 0 {
-                self.compiler.restore_committed();
-                self.source_eof_seen = false;
-                self.source_sealed = false;
-            } else {
-                self.compiler.rollback_pending();
-            }
+            // P0-3: Never discard already-consumed monotonic source bytes on reject,
+            // even when `committed_rev == 0`. Only clear candidate emission cache & EOF seals.
+            self.compiler.rollback_pending();
+            self.source_eof_seen = false;
+            self.source_sealed = false;
         }
         Ok(json!({
             "rev": self.committed_rev,
@@ -1211,6 +1252,7 @@ impl IntelligentUiSandbox {
         raw_out: &str,
         hooks: &[HookSig],
         spans: &[SpanMap],
+        declared_inputs: &HashMap<String, DeclaredInput>,
         source: &str,
         source_end: u32,
         is_final: bool,
@@ -1257,42 +1299,70 @@ impl IntelligentUiSandbox {
             ));
         }
 
-        // P1-4 & P1-J: Verify edited inputs keep exact path, type, state binding, domain, and value on repair.
-        if kind == TxKind::Source
-            && !self.edited_inputs.is_empty()
-            && (attempt > self.committed_attempt || is_final)
-        {
-            for (edited_key, expected_meta) in &self.edited_inputs {
-                let was_visible = self.input_meta_by_key.contains_key(edited_key);
-                match next_input_meta.get(edited_key) {
-                    Some(cand) if !expected_meta.is_compatible(cand) => {
+        // P0-1 (Round 3): Verify edited inputs on source updates (including hidden controls via
+        // AST declarations!) AND re-verify compatibility whenever a hidden edited input remounts.
+        if !self.edited_inputs.is_empty() {
+            if kind == TxKind::Source && (attempt > self.committed_attempt || is_final) {
+                for (edited_key, expected_meta) in &self.edited_inputs {
+                    match next_input_meta.get(edited_key) {
+                        Some(cand) if !expected_meta.is_compatible(cand) => {
+                            return Err(UiFailure::new(
+                                "ui.reconciler",
+                                "E_EDIT_CONFLICT",
+                                format!(
+                                    "edited input \"{edited_key}\" changed path, binding, or domain"
+                                ),
+                            ));
+                        }
+                        Some(cand) if !expected_meta.matches_value(cand) => {
+                            return Err(UiFailure::new(
+                                "ui.reconciler",
+                                "E_EDIT_CONFLICT",
+                                format!(
+                                    "edited input \"{edited_key}\" value was overwritten during update"
+                                ),
+                            ));
+                        }
+                        Some(_) => {}
+                        None => {
+                            // Control is currently conditionally hidden: MUST still prove declaration
+                            // exists and preserves binding & domain!
+                            match declared_inputs.get(edited_key) {
+                                Some(decl) if expected_meta.matches_declared(decl) => {}
+                                Some(_) => {
+                                    return Err(UiFailure::new(
+                                        "ui.reconciler",
+                                        "E_EDIT_CONFLICT",
+                                        format!(
+                                            "hidden edited input \"{edited_key}\" changed declaration binding or domain"
+                                        ),
+                                    ));
+                                }
+                                None => {
+                                    return Err(UiFailure::new(
+                                        "ui.reconciler",
+                                        "E_EDIT_CONFLICT",
+                                        format!(
+                                            "edited input \"{edited_key}\" was removed by update"
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if kind != TxKind::Source {
+                for (edited_key, expected_meta) in &self.edited_inputs {
+                    if let Some(cand) = next_input_meta.get(edited_key)
+                        && !expected_meta.is_compatible(cand)
+                    {
                         return Err(UiFailure::new(
                             "ui.reconciler",
                             "E_EDIT_CONFLICT",
                             format!(
-                                "edited input \"{edited_key}\" changed path, binding, or domain"
+                                "remounted edited input \"{edited_key}\" changed path, binding, or domain"
                             ),
                         ));
-                    }
-                    Some(cand) if !expected_meta.matches_value(cand) => {
-                        return Err(UiFailure::new(
-                            "ui.reconciler",
-                            "E_EDIT_CONFLICT",
-                            format!(
-                                "edited input \"{edited_key}\" value was overwritten during update"
-                            ),
-                        ));
-                    }
-                    Some(_) => {}
-                    None if was_visible => {
-                        return Err(UiFailure::new(
-                            "ui.reconciler",
-                            "E_EDIT_CONFLICT",
-                            format!("edited input \"{edited_key}\" was removed by update"),
-                        ));
-                    }
-                    None => {
-                        // Already hidden by the user's own previous local edit (P1-J `editHide`).
                     }
                 }
             }
@@ -1378,6 +1448,7 @@ impl IntelligentUiSandbox {
             path_to_id: next_path_to_id,
             id_to_path: next_id_to_path,
             input_meta_by_key: next_input_meta,
+            declared_inputs: declared_inputs.clone(),
             actions,
             edited_meta: Vec::new(),
             hooks: hooks.to_vec(),
