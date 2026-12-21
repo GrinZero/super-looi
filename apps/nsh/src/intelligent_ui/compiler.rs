@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use super::emit::emit_program;
+use super::emit::emit_program_with_budget;
 use super::lexer::{LexOutcome, Lexer};
 use super::parser::{
     AttrValue, BinOp, ComponentDef, Decl, Expr, ExprKind, JsxChild, JsxNode, ParseOutcome, Program,
@@ -345,7 +345,7 @@ impl StreamingCompiler {
                     "Panel must contain at least one visible element",
                 ));
             }
-            let emitted = emit_program(&program);
+            let emitted = emit_program_with_budget(&program, deadline, cancelled.as_deref())?;
             let declared_inputs =
                 collect_declared_inputs_from_program(&program, deadline, cancelled.as_deref());
             let bundle = Bundle {
@@ -444,7 +444,7 @@ impl StreamingCompiler {
                 if !has_visible_jsx(&program.app.body) {
                     return Ok(CompileStep::NeedMore);
                 }
-                let emitted = emit_program(&program);
+                let emitted = emit_program_with_budget(&program, deadline, cancelled.as_deref())?;
                 let declared_inputs =
                     collect_declared_inputs_from_program(&program, deadline, cancelled.as_deref());
                 // P0-1: Every non-EOF candidate is strictly provisional.

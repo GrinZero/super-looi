@@ -5,23 +5,30 @@
 //! emits structured `SpanMap` entries. Never splices raw source text.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use super::parser::{
     AttrValue, BinOp, ComponentDef, DataVal, Decl, Expr, ExprKind, Handler, HandlerOp, JsxChild,
     JsxNode, LocalOp, Program, RefWrite, Span, UnOp,
 };
-use super::protocol::{MAX_AST_DEPTH, SpanMap, is_container_primitive, is_input_primitive};
+use super::protocol::{
+    MAX_AST_DEPTH, SpanMap, UiFailure, is_container_primitive, is_input_primitive,
+};
+
+const MAX_WITNESS_PROBES: usize = 32;
+const MAX_EMIT_DEP_WORK: usize = 50_000;
 
 pub struct EmitOutput {
     pub js: String,
     pub spans: Vec<SpanMap>,
 }
 
-#[derive(Clone, Copy)]
-enum EmitDep<'a> {
-    Const(&'a Expr),
-    Memo(&'a Expr, &'a [Expr]),
-    Other,
+#[derive(Clone)]
+struct ExtractedDeps<'a> {
+    depends_on_binding: bool,
+    probes: Vec<(u64, &'a Expr)>,
+    incomplete: bool,
 }
 
 struct Emitter<'a> {
@@ -31,8 +38,15 @@ struct Emitter<'a> {
     comp_names: HashMap<String, String>,
     env: HashMap<String, String>,
     guard_stack: Vec<(&'a Expr, bool)>,
-    deps: HashMap<&'a str, EmitDep<'a>>,
+    comp_decls: &'a [Decl],
+    dep_cache_by_binding: HashMap<String, HashMap<&'a str, ExtractedDeps<'a>>>,
     record_spans: bool,
+    deadline: Option<Instant>,
+    cancelled: Option<&'a AtomicBool>,
+    aborted: Option<UiFailure>,
+    work_steps: usize,
+    #[cfg(test)]
+    dep_nodes_visited: usize,
 }
 
 /// Escapes a Rust string as a safe JS string literal, including U+2028 / U+2029.
@@ -199,172 +213,689 @@ fn canonical_effect_sig(ops: &[LocalOp], cleanup: &[RefWrite]) -> String {
     format!("e_{hash:016x}")
 }
 
-fn build_emit_deps(decls: &[Decl]) -> HashMap<&str, EmitDep<'_>> {
-    let mut map = HashMap::new();
+fn expr_canonical_sig(expr: &Expr) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    hash_expr(expr, &mut hash, 0);
+    hash
+}
+
+/// True when an expression contains no identifier references at all (pure compile-time constant
+/// expression such as `true`, `10`, `5+5`, or `0.1+0.2===0.3?20:10`). Such expressions never depend
+/// on mutable runtime state or map row data, so they never need to consume a witness probe slot;
+/// their evaluated results are still verified directly via `domain`/`key`/`guard`.
+fn is_pure_literal_expr(expr: &Expr, depth: usize) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Null | ExprKind::Bool(_) | ExprKind::Number(_) | ExprKind::Str(_) => true,
+        ExprKind::Ident(_) | ExprKind::Jsx(_) => false,
+        ExprKind::Unary { arg, .. } => is_pure_literal_expr(arg, depth + 1),
+        ExprKind::Binary { left, right, .. } => {
+            is_pure_literal_expr(left, depth + 1) && is_pure_literal_expr(right, depth + 1)
+        }
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => {
+            is_pure_literal_expr(test, depth + 1)
+                && is_pure_literal_expr(consequent, depth + 1)
+                && is_pure_literal_expr(alternate, depth + 1)
+        }
+        ExprKind::Array(items) => items.iter().all(|it| is_pure_literal_expr(it, depth + 1)),
+        ExprKind::Object(entries) => entries
+            .iter()
+            .all(|(_, v)| is_pure_literal_expr(v, depth + 1)),
+        ExprKind::Member { object, .. } => is_pure_literal_expr(object, depth + 1),
+        ExprKind::Index { object, index } => {
+            is_pure_literal_expr(object, depth + 1) && is_pure_literal_expr(index, depth + 1)
+        }
+        ExprKind::MathCall { args, .. } => args.iter().all(|a| is_pure_literal_expr(a, depth + 1)),
+    }
+}
+
+fn push_probe<'a>(
+    sig: u64,
+    expr: &'a Expr,
+    out: &mut Vec<(u64, &'a Expr)>,
+    seen: &mut HashSet<u64>,
+    incomplete: &mut bool,
+) {
+    if seen.insert(sig) {
+        if out.len() < MAX_WITNESS_PROBES {
+            out.push((sig, expr));
+        } else {
+            *incomplete = true;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expr_depends_on_binding_memo<'a>(
+    expr: &'a Expr,
+    binding: &str,
+    cache: &HashMap<&'a str, ExtractedDeps<'a>>,
+    memo: &mut HashMap<usize, bool>,
+    depth: usize,
+    work: &mut usize,
+    incomplete: &mut bool,
+    #[cfg(test)] dep_nodes_visited: &mut usize,
+) -> bool {
+    if depth > MAX_AST_DEPTH {
+        *incomplete = true;
+        return true;
+    }
+    let key = expr as *const Expr as usize;
+    if let Some(&cached) = memo.get(&key) {
+        return cached;
+    }
+    *work += 1;
+    #[cfg(test)]
+    {
+        *dep_nodes_visited += 1;
+    }
+    if *work > MAX_EMIT_DEP_WORK {
+        *incomplete = true;
+        return true;
+    }
+    let res = match &expr.kind {
+        ExprKind::Null | ExprKind::Bool(_) | ExprKind::Number(_) | ExprKind::Str(_) => false,
+        ExprKind::Ident(name) => {
+            name == binding
+                || cache
+                    .get(name.as_str())
+                    .is_some_and(|d| d.depends_on_binding)
+        }
+        ExprKind::Array(items) => items.iter().any(|it| {
+            expr_depends_on_binding_memo(
+                it,
+                binding,
+                cache,
+                memo,
+                depth + 1,
+                work,
+                incomplete,
+                #[cfg(test)]
+                dep_nodes_visited,
+            )
+        }),
+        ExprKind::Object(entries) => entries.iter().any(|(_, v)| {
+            expr_depends_on_binding_memo(
+                v,
+                binding,
+                cache,
+                memo,
+                depth + 1,
+                work,
+                incomplete,
+                #[cfg(test)]
+                dep_nodes_visited,
+            )
+        }),
+        ExprKind::Member { object, .. } => expr_depends_on_binding_memo(
+            object,
+            binding,
+            cache,
+            memo,
+            depth + 1,
+            work,
+            incomplete,
+            #[cfg(test)]
+            dep_nodes_visited,
+        ),
+        ExprKind::Index { object, index } => {
+            let l = expr_depends_on_binding_memo(
+                object,
+                binding,
+                cache,
+                memo,
+                depth + 1,
+                work,
+                incomplete,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            let r = expr_depends_on_binding_memo(
+                index,
+                binding,
+                cache,
+                memo,
+                depth + 1,
+                work,
+                incomplete,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            l || r
+        }
+        ExprKind::Unary { arg, .. } => expr_depends_on_binding_memo(
+            arg,
+            binding,
+            cache,
+            memo,
+            depth + 1,
+            work,
+            incomplete,
+            #[cfg(test)]
+            dep_nodes_visited,
+        ),
+        ExprKind::Binary { left, right, .. } => {
+            let l = expr_depends_on_binding_memo(
+                left,
+                binding,
+                cache,
+                memo,
+                depth + 1,
+                work,
+                incomplete,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            let r = expr_depends_on_binding_memo(
+                right,
+                binding,
+                cache,
+                memo,
+                depth + 1,
+                work,
+                incomplete,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            l || r
+        }
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => {
+            let t = expr_depends_on_binding_memo(
+                test,
+                binding,
+                cache,
+                memo,
+                depth + 1,
+                work,
+                incomplete,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            let c = expr_depends_on_binding_memo(
+                consequent,
+                binding,
+                cache,
+                memo,
+                depth + 1,
+                work,
+                incomplete,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            let a = expr_depends_on_binding_memo(
+                alternate,
+                binding,
+                cache,
+                memo,
+                depth + 1,
+                work,
+                incomplete,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            t || c || a
+        }
+        ExprKind::MathCall { args, .. } => args.iter().any(|a| {
+            expr_depends_on_binding_memo(
+                a,
+                binding,
+                cache,
+                memo,
+                depth + 1,
+                work,
+                incomplete,
+                #[cfg(test)]
+                dep_nodes_visited,
+            )
+        }),
+        ExprKind::Jsx(_) => {
+            *incomplete = true;
+            false
+        }
+    };
+    memo.insert(key, res);
+    res
+}
+
+/// Generic recursive extractor:
+/// - Skips pure literals (never consume probe quota).
+/// - If an expression does NOT depend on `binding`, emits it as a maximal probe (deduplicated).
+/// - If it DOES depend on `binding`, recurses into ALL child expressions (Binary including
+///   `===`/`!==`/`&&`/`||`/arithmetic, Unary, Ternary test/then/else, MathCall args, Member,
+///   Index, Array, Object), and merges memoized DAG results for local `const`/`useMemo` idents.
+#[allow(clippy::too_many_arguments)]
+fn extract_expr_probes<'a>(
+    expr: &'a Expr,
+    binding: &str,
+    cache: &HashMap<&'a str, ExtractedDeps<'a>>,
+    dep_memo: &mut HashMap<usize, bool>,
+    out: &mut Vec<(u64, &'a Expr)>,
+    seen: &mut HashSet<u64>,
+    incomplete: &mut bool,
+    work: &mut usize,
+    depth: usize,
+    #[cfg(test)] dep_nodes_visited: &mut usize,
+) {
+    if depth > MAX_AST_DEPTH {
+        *incomplete = true;
+        return;
+    }
+    *work += 1;
+    #[cfg(test)]
+    {
+        *dep_nodes_visited += 1;
+    }
+    if *work > MAX_EMIT_DEP_WORK {
+        *incomplete = true;
+        return;
+    }
+    if is_pure_literal_expr(expr, 0) {
+        return;
+    }
+    if !expr_depends_on_binding_memo(
+        expr,
+        binding,
+        cache,
+        dep_memo,
+        0,
+        work,
+        incomplete,
+        #[cfg(test)]
+        dep_nodes_visited,
+    ) {
+        let sig = expr_canonical_sig(expr);
+        push_probe(sig, expr, out, seen, incomplete);
+        return;
+    }
+    match &expr.kind {
+        ExprKind::Null | ExprKind::Bool(_) | ExprKind::Number(_) | ExprKind::Str(_) => {}
+        ExprKind::Ident(name) => {
+            if name == binding {
+                return;
+            }
+            if let Some(cached) = cache.get(name.as_str()) {
+                if cached.incomplete {
+                    *incomplete = true;
+                }
+                for &(sig, pexpr) in &cached.probes {
+                    push_probe(sig, pexpr, out, seen, incomplete);
+                }
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            extract_expr_probes(
+                left,
+                binding,
+                cache,
+                dep_memo,
+                out,
+                seen,
+                incomplete,
+                work,
+                depth + 1,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            extract_expr_probes(
+                right,
+                binding,
+                cache,
+                dep_memo,
+                out,
+                seen,
+                incomplete,
+                work,
+                depth + 1,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+        }
+        ExprKind::Unary { arg, .. } => {
+            extract_expr_probes(
+                arg,
+                binding,
+                cache,
+                dep_memo,
+                out,
+                seen,
+                incomplete,
+                work,
+                depth + 1,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+        }
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => {
+            extract_expr_probes(
+                test,
+                binding,
+                cache,
+                dep_memo,
+                out,
+                seen,
+                incomplete,
+                work,
+                depth + 1,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            extract_expr_probes(
+                consequent,
+                binding,
+                cache,
+                dep_memo,
+                out,
+                seen,
+                incomplete,
+                work,
+                depth + 1,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            extract_expr_probes(
+                alternate,
+                binding,
+                cache,
+                dep_memo,
+                out,
+                seen,
+                incomplete,
+                work,
+                depth + 1,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+        }
+        ExprKind::MathCall { args, .. } => {
+            for a in args {
+                extract_expr_probes(
+                    a,
+                    binding,
+                    cache,
+                    dep_memo,
+                    out,
+                    seen,
+                    incomplete,
+                    work,
+                    depth + 1,
+                    #[cfg(test)]
+                    dep_nodes_visited,
+                );
+            }
+        }
+        ExprKind::Member { object, .. } => {
+            extract_expr_probes(
+                object,
+                binding,
+                cache,
+                dep_memo,
+                out,
+                seen,
+                incomplete,
+                work,
+                depth + 1,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+        }
+        ExprKind::Index { object, index } => {
+            extract_expr_probes(
+                object,
+                binding,
+                cache,
+                dep_memo,
+                out,
+                seen,
+                incomplete,
+                work,
+                depth + 1,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+            extract_expr_probes(
+                index,
+                binding,
+                cache,
+                dep_memo,
+                out,
+                seen,
+                incomplete,
+                work,
+                depth + 1,
+                #[cfg(test)]
+                dep_nodes_visited,
+            );
+        }
+        ExprKind::Array(items) => {
+            for it in items {
+                extract_expr_probes(
+                    it,
+                    binding,
+                    cache,
+                    dep_memo,
+                    out,
+                    seen,
+                    incomplete,
+                    work,
+                    depth + 1,
+                    #[cfg(test)]
+                    dep_nodes_visited,
+                );
+            }
+        }
+        ExprKind::Object(entries) => {
+            for (_, v) in entries {
+                extract_expr_probes(
+                    v,
+                    binding,
+                    cache,
+                    dep_memo,
+                    out,
+                    seen,
+                    incomplete,
+                    work,
+                    depth + 1,
+                    #[cfg(test)]
+                    dep_nodes_visited,
+                );
+            }
+        }
+        ExprKind::Jsx(_) => {
+            *incomplete = true;
+        }
+    }
+}
+
+fn build_binding_dep_cache<'a>(
+    decls: &'a [Decl],
+    binding: &str,
+    deadline: Option<Instant>,
+    cancelled: Option<&AtomicBool>,
+    aborted: &mut Option<UiFailure>,
+    work: &mut usize,
+    #[cfg(test)] dep_nodes_visited: &mut usize,
+) -> HashMap<&'a str, ExtractedDeps<'a>> {
+    let mut cache: HashMap<&'a str, ExtractedDeps<'a>> = HashMap::new();
     for d in decls {
+        if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            *aborted = Some(UiFailure::new(
+                "ui.compiler",
+                "E_CANCELLED",
+                "session cancelled",
+            ));
+            return cache;
+        }
+        if deadline.is_some_and(|dl| Instant::now() > dl) {
+            *aborted = Some(UiFailure::new(
+                "ui.compiler",
+                "E_TIMEOUT",
+                "execution deadline (250ms) exceeded",
+            ));
+            return cache;
+        }
         match d {
             Decl::Const { name, expr, .. } => {
-                map.insert(name.as_str(), EmitDep::Const(expr));
+                let mut dep_memo = HashMap::new();
+                let mut incomplete = false;
+                let depends = expr_depends_on_binding_memo(
+                    expr,
+                    binding,
+                    &cache,
+                    &mut dep_memo,
+                    0,
+                    work,
+                    &mut incomplete,
+                    #[cfg(test)]
+                    dep_nodes_visited,
+                );
+                let mut probes = Vec::new();
+                let mut seen = HashSet::new();
+                if depends {
+                    extract_expr_probes(
+                        expr,
+                        binding,
+                        &cache,
+                        &mut dep_memo,
+                        &mut probes,
+                        &mut seen,
+                        &mut incomplete,
+                        work,
+                        0,
+                        #[cfg(test)]
+                        dep_nodes_visited,
+                    );
+                }
+                cache.insert(
+                    name.as_str(),
+                    ExtractedDeps {
+                        depends_on_binding: depends,
+                        probes,
+                        incomplete,
+                    },
+                );
             }
             Decl::UseMemo {
                 name, expr, deps, ..
             } => {
-                map.insert(name.as_str(), EmitDep::Memo(expr, deps.as_slice()));
+                let mut dep_memo = HashMap::new();
+                let mut incomplete = false;
+                let mut depends = expr_depends_on_binding_memo(
+                    expr,
+                    binding,
+                    &cache,
+                    &mut dep_memo,
+                    0,
+                    work,
+                    &mut incomplete,
+                    #[cfg(test)]
+                    dep_nodes_visited,
+                );
+                for dep_expr in deps {
+                    if expr_depends_on_binding_memo(
+                        dep_expr,
+                        binding,
+                        &cache,
+                        &mut dep_memo,
+                        0,
+                        work,
+                        &mut incomplete,
+                        #[cfg(test)]
+                        dep_nodes_visited,
+                    ) {
+                        depends = true;
+                    }
+                }
+                let mut probes = Vec::new();
+                let mut seen = HashSet::new();
+                if depends {
+                    extract_expr_probes(
+                        expr,
+                        binding,
+                        &cache,
+                        &mut dep_memo,
+                        &mut probes,
+                        &mut seen,
+                        &mut incomplete,
+                        work,
+                        0,
+                        #[cfg(test)]
+                        dep_nodes_visited,
+                    );
+                    for dep_expr in deps {
+                        extract_expr_probes(
+                            dep_expr,
+                            binding,
+                            &cache,
+                            &mut dep_memo,
+                            &mut probes,
+                            &mut seen,
+                            &mut incomplete,
+                            work,
+                            0,
+                            #[cfg(test)]
+                            dep_nodes_visited,
+                        );
+                    }
+                }
+                cache.insert(
+                    name.as_str(),
+                    ExtractedDeps {
+                        depends_on_binding: depends,
+                        probes,
+                        incomplete,
+                    },
+                );
             }
             Decl::UseState {
                 state_name,
                 setter_name,
                 ..
             } => {
-                map.insert(state_name.as_str(), EmitDep::Other);
-                map.insert(setter_name.as_str(), EmitDep::Other);
+                cache.insert(
+                    state_name.as_str(),
+                    ExtractedDeps {
+                        depends_on_binding: state_name == binding,
+                        probes: Vec::new(),
+                        incomplete: false,
+                    },
+                );
+                cache.insert(
+                    setter_name.as_str(),
+                    ExtractedDeps {
+                        depends_on_binding: false,
+                        probes: Vec::new(),
+                        incomplete: false,
+                    },
+                );
             }
             Decl::UseRef { name, .. } => {
-                map.insert(name.as_str(), EmitDep::Other);
+                cache.insert(
+                    name.as_str(),
+                    ExtractedDeps {
+                        depends_on_binding: false,
+                        probes: Vec::new(),
+                        incomplete: false,
+                    },
+                );
             }
             Decl::UseEffect { .. } => {}
         }
     }
-    map
-}
-
-fn expr_deps_binding(
-    expr: &Expr,
-    binding: &str,
-    deps: &HashMap<&str, EmitDep<'_>>,
-    visited: &mut HashSet<String>,
-    depth: usize,
-) -> bool {
-    if depth > MAX_AST_DEPTH {
-        return true; // fail-closed: treat overly deep expr as depending on binding
-    }
-    match &expr.kind {
-        ExprKind::Null | ExprKind::Bool(_) | ExprKind::Number(_) | ExprKind::Str(_) => false,
-        ExprKind::Ident(name) => {
-            if name == binding {
-                return true;
-            }
-            if !visited.insert(name.clone()) {
-                return false;
-            }
-            let res = match deps.get(name.as_str()) {
-                Some(EmitDep::Const(e)) => expr_deps_binding(e, binding, deps, visited, depth + 1),
-                Some(EmitDep::Memo(e, dlist)) => {
-                    expr_deps_binding(e, binding, deps, visited, depth + 1)
-                        || dlist
-                            .iter()
-                            .any(|d| expr_deps_binding(d, binding, deps, visited, depth + 1))
-                }
-                _ => false,
-            };
-            visited.remove(name);
-            res
-        }
-        ExprKind::Array(items) => items
-            .iter()
-            .any(|it| expr_deps_binding(it, binding, deps, visited, depth + 1)),
-        ExprKind::Object(entries) => entries
-            .iter()
-            .any(|(_, v)| expr_deps_binding(v, binding, deps, visited, depth + 1)),
-        ExprKind::Member { object, .. } => {
-            expr_deps_binding(object, binding, deps, visited, depth + 1)
-        }
-        ExprKind::Index { object, index } => {
-            expr_deps_binding(object, binding, deps, visited, depth + 1)
-                || expr_deps_binding(index, binding, deps, visited, depth + 1)
-        }
-        ExprKind::Unary { arg, .. } => expr_deps_binding(arg, binding, deps, visited, depth + 1),
-        ExprKind::Binary { left, right, .. } => {
-            expr_deps_binding(left, binding, deps, visited, depth + 1)
-                || expr_deps_binding(right, binding, deps, visited, depth + 1)
-        }
-        ExprKind::Cond {
-            test,
-            consequent,
-            alternate,
-        } => {
-            expr_deps_binding(test, binding, deps, visited, depth + 1)
-                || expr_deps_binding(consequent, binding, deps, visited, depth + 1)
-                || expr_deps_binding(alternate, binding, deps, visited, depth + 1)
-        }
-        ExprKind::MathCall { args, .. } => args
-            .iter()
-            .any(|a| expr_deps_binding(a, binding, deps, visited, depth + 1)),
-        ExprKind::Jsx(_) => false,
-    }
-}
-
-fn collect_pure_guard_subexprs<'a>(
-    expr: &'a Expr,
-    binding: &str,
-    deps: &HashMap<&'a str, EmitDep<'a>>,
-    out: &mut Vec<&'a Expr>,
-    visited: &mut HashSet<String>,
-    depth: usize,
-) {
-    if depth > MAX_AST_DEPTH || out.len() >= 16 {
-        return;
-    }
-    if !expr_deps_binding(expr, binding, deps, &mut HashSet::new(), 0) {
-        out.push(expr);
-        return;
-    }
-    match &expr.kind {
-        ExprKind::Binary {
-            op: BinOp::And | BinOp::Or,
-            left,
-            right,
-        } => {
-            collect_pure_guard_subexprs(left, binding, deps, out, visited, depth + 1);
-            collect_pure_guard_subexprs(right, binding, deps, out, visited, depth + 1);
-        }
-        ExprKind::Unary { op: UnOp::Not, arg } => {
-            collect_pure_guard_subexprs(arg, binding, deps, out, visited, depth + 1);
-        }
-        ExprKind::Cond {
-            test,
-            consequent,
-            alternate,
-        } => {
-            collect_pure_guard_subexprs(test, binding, deps, out, visited, depth + 1);
-            collect_pure_guard_subexprs(consequent, binding, deps, out, visited, depth + 1);
-            collect_pure_guard_subexprs(alternate, binding, deps, out, visited, depth + 1);
-        }
-        ExprKind::Ident(name) => {
-            if !visited.insert(name.clone()) {
-                return;
-            }
-            match deps.get(name.as_str()) {
-                Some(EmitDep::Const(e)) | Some(EmitDep::Memo(e, _)) => {
-                    collect_pure_guard_subexprs(e, binding, deps, out, visited, depth + 1);
-                }
-                _ => {}
-            }
-            visited.remove(name);
-        }
-        _ => {}
-    }
-}
-
-fn extract_guard_witness_exprs<'a>(
-    guards: &[(&'a Expr, bool)],
-    binding: Option<&str>,
-    deps: &HashMap<&'a str, EmitDep<'a>>,
-) -> Vec<&'a Expr> {
-    let mut out = Vec::new();
-    for &(g_expr, _polarity) in guards {
-        match binding {
-            None => {
-                if out.len() < 16 {
-                    out.push(g_expr);
-                }
-            }
-            Some(bname) => {
-                collect_pure_guard_subexprs(g_expr, bname, deps, &mut out, &mut HashSet::new(), 0);
-            }
-        }
-    }
-    out
+    cache
 }
 
 fn expr_has_input_or_comp(expr: &Expr, depth: usize) -> bool {
@@ -448,7 +979,7 @@ fn jsx_has_cond_input_or_comp(node: &JsxNode, depth: usize) -> bool {
 }
 
 impl<'a> Emitter<'a> {
-    fn new() -> Self {
+    fn new(deadline: Option<Instant>, cancelled: Option<&'a AtomicBool>) -> Self {
         Self {
             out: String::new(),
             spans: Vec::new(),
@@ -456,9 +987,115 @@ impl<'a> Emitter<'a> {
             comp_names: HashMap::new(),
             env: HashMap::new(),
             guard_stack: Vec::new(),
-            deps: HashMap::new(),
+            comp_decls: &[],
+            dep_cache_by_binding: HashMap::new(),
             record_spans: true,
+            deadline,
+            cancelled,
+            aborted: None,
+            work_steps: 0,
+            #[cfg(test)]
+            dep_nodes_visited: 0,
         }
+    }
+
+    fn check_budget(&mut self) -> bool {
+        if self.aborted.is_some() {
+            return false;
+        }
+        if self.cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            self.aborted = Some(UiFailure::new(
+                "ui.compiler",
+                "E_CANCELLED",
+                "session cancelled",
+            ));
+            return false;
+        }
+        if self.deadline.is_some_and(|dl| Instant::now() > dl) {
+            self.aborted = Some(UiFailure::new(
+                "ui.compiler",
+                "E_TIMEOUT",
+                "execution deadline (250ms) exceeded",
+            ));
+            return false;
+        }
+        true
+    }
+
+    fn extract_witness_probes(
+        &mut self,
+        node: Option<&'a JsxNode>,
+        binding: Option<&str>,
+    ) -> (Vec<&'a Expr>, bool) {
+        let mut exprs: Vec<&'a Expr> = self.guard_stack.iter().map(|&(e, _)| e).collect();
+        if let Some(n) = node {
+            for attr in &n.attrs {
+                let include = attr.name == "key"
+                    || (n.tag == "Slider" && matches!(attr.name.as_str(), "min" | "max" | "step"))
+                    || (n.tag == "Segments" && attr.name == "options");
+                if include && let AttrValue::Expr(e) = &attr.value {
+                    exprs.push(e);
+                }
+            }
+        }
+        let mut out: Vec<(u64, &'a Expr)> = Vec::new();
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut incomplete = false;
+
+        match binding {
+            None => {
+                for ge in exprs {
+                    if is_pure_literal_expr(ge, 0) {
+                        continue;
+                    }
+                    let sig = expr_canonical_sig(ge);
+                    push_probe(sig, ge, &mut out, &mut seen, &mut incomplete);
+                }
+            }
+            Some(bname) => {
+                if !self.dep_cache_by_binding.contains_key(bname) {
+                    let built = build_binding_dep_cache(
+                        self.comp_decls,
+                        bname,
+                        self.deadline,
+                        self.cancelled,
+                        &mut self.aborted,
+                        &mut self.work_steps,
+                        #[cfg(test)]
+                        &mut self.dep_nodes_visited,
+                    );
+                    if self.aborted.is_some() {
+                        return (Vec::new(), true);
+                    }
+                    self.dep_cache_by_binding.insert(bname.to_owned(), built);
+                }
+                let cache = self
+                    .dep_cache_by_binding
+                    .get(bname)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut dep_memo = HashMap::new();
+                for ge in exprs {
+                    if !self.check_budget() {
+                        return (Vec::new(), true);
+                    }
+                    extract_expr_probes(
+                        ge,
+                        bname,
+                        &cache,
+                        &mut dep_memo,
+                        &mut out,
+                        &mut seen,
+                        &mut incomplete,
+                        &mut self.work_steps,
+                        0,
+                        #[cfg(test)]
+                        &mut self.dep_nodes_visited,
+                    );
+                }
+            }
+        }
+        (out.into_iter().map(|(_, e)| e).collect(), incomplete)
     }
 
     fn alloc_var(&mut self, orig: &str) -> String {
@@ -488,10 +1125,14 @@ impl<'a> Emitter<'a> {
         });
     }
 
-    fn emit_guard_witness_thunk(&mut self, binding: Option<&str>) {
-        let g_exprs = extract_guard_witness_exprs(&self.guard_stack, binding, &self.deps);
+    fn emit_guard_witness_thunk(&mut self, node: Option<&'a JsxNode>, binding: Option<&str>) {
+        let (g_exprs, incomplete) = self.extract_witness_probes(node, binding);
         if g_exprs.is_empty() {
-            self.out.push_str("null");
+            self.out.push_str(if incomplete {
+                "null,true"
+            } else {
+                "null,false"
+            });
             return;
         }
         let saved_spans = self.record_spans;
@@ -505,7 +1146,8 @@ impl<'a> Emitter<'a> {
             self.emit_expr(ge, 0);
             self.out.push(')');
         }
-        self.out.push(']');
+        self.out
+            .push_str(if incomplete { "],true" } else { "],false" });
         self.record_spans = saved_spans;
     }
 
@@ -599,7 +1241,7 @@ impl<'a> Emitter<'a> {
                 self.out.push_str("null");
             }
             self.out.push(',');
-            self.emit_guard_witness_thunk(None);
+            self.emit_guard_witness_thunk(None, None);
             self.out.push_str(&format!(",{});", node.site_id));
             return;
         }
@@ -622,7 +1264,7 @@ impl<'a> Emitter<'a> {
             self.emit_domain_thunk(node, depth);
             self.out.push(',');
             let bname = node.state_binding.as_ref().map(|(n, _)| n.as_str());
-            self.emit_guard_witness_thunk(bname);
+            self.emit_guard_witness_thunk(Some(node), bname);
             self.out.push_str(");");
             return;
         }
@@ -707,9 +1349,13 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_component(&mut self, comp: &'a ComponentDef, is_app: bool) {
+        if !self.check_budget() {
+            return;
+        }
         let saved_env = self.env.clone();
         let saved_guards = std::mem::take(&mut self.guard_stack);
-        let saved_deps = std::mem::replace(&mut self.deps, build_emit_deps(&comp.decls));
+        let saved_decls = std::mem::replace(&mut self.comp_decls, comp.decls.as_slice());
+        let saved_cache = std::mem::take(&mut self.dep_cache_by_binding);
         self.env.clear();
         let gstart = self.out.len();
         if is_app {
@@ -857,7 +1503,8 @@ impl<'a> Emitter<'a> {
         }
         self.env = saved_env;
         self.guard_stack = saved_guards;
-        self.deps = saved_deps;
+        self.comp_decls = saved_decls;
+        self.dep_cache_by_binding = saved_cache;
     }
 
     fn emit_local_op(&mut self, op: &'a LocalOp) {
@@ -1332,17 +1979,21 @@ impl<'a> Emitter<'a> {
             .push_str(&format!(",{ak_js},{sb_js},{},", node.site_id));
         if is_input_primitive(&node.tag) {
             let bname = node.state_binding.as_ref().map(|(n, _)| n.as_str());
-            self.emit_guard_witness_thunk(bname);
+            self.emit_guard_witness_thunk(Some(node), bname);
         } else {
-            self.out.push_str("null");
+            self.out.push_str("null,false");
         }
         self.out.push(')');
         self.record_span(ds, node.span, node.site_id);
     }
 }
 
-pub fn emit_program(program: &Program) -> EmitOutput {
-    let mut emitter = Emitter::new();
+pub fn emit_program_with_budget(
+    program: &Program,
+    deadline: Option<Instant>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<EmitOutput, UiFailure> {
+    let mut emitter = Emitter::new(deadline, cancelled);
     for (idx, comp) in program.components.iter().enumerate() {
         emitter
             .comp_names
@@ -1350,13 +2001,57 @@ pub fn emit_program(program: &Program) -> EmitOutput {
     }
     emitter.out.push_str("(K)=>{\"use strict\";");
     for comp in &program.components {
+        if !emitter.check_budget() {
+            break;
+        }
         emitter.emit_component(comp, false);
     }
-    emitter.out.push_str("return ");
-    emitter.emit_component(&program.app, true);
-    emitter.out.push_str(";}");
-    EmitOutput {
+    if emitter.check_budget() {
+        emitter.out.push_str("return ");
+        emitter.emit_component(&program.app, true);
+        emitter.out.push_str(";}");
+    }
+    if let Some(err) = emitter.aborted {
+        return Err(err);
+    }
+    Ok(EmitOutput {
         js: emitter.out,
         spans: emitter.spans,
+    })
+}
+
+#[cfg(test)]
+pub fn emit_program_stats_for_test(
+    program: &Program,
+    deadline: Option<Instant>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(EmitOutput, usize), UiFailure> {
+    let mut emitter = Emitter::new(deadline, cancelled);
+    for (idx, comp) in program.components.iter().enumerate() {
+        emitter
+            .comp_names
+            .insert(comp.name.clone(), format!("_c{idx}"));
     }
+    emitter.out.push_str("(K)=>{\"use strict\";");
+    for comp in &program.components {
+        if !emitter.check_budget() {
+            break;
+        }
+        emitter.emit_component(comp, false);
+    }
+    if emitter.check_budget() {
+        emitter.out.push_str("return ");
+        emitter.emit_component(&program.app, true);
+        emitter.out.push_str(";}");
+    }
+    if let Some(err) = emitter.aborted {
+        return Err(err);
+    }
+    Ok((
+        EmitOutput {
+            js: emitter.out,
+            spans: emitter.spans,
+        },
+        emitter.dep_nodes_visited,
+    ))
 }

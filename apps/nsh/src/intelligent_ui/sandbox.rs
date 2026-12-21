@@ -272,12 +272,14 @@ struct InputWitness {
     key: String,
     parent_path: String,
     comp_ancestor_paths: Vec<String>,
+    raw_domain: Option<Value>,
     min: Option<f64>,
     max: Option<f64>,
     step: Option<f64>,
     options: Option<Vec<String>>,
     guards: Vec<Value>,
     domain_incomplete: bool,
+    probes_incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -287,6 +289,7 @@ struct CompWitness {
     parent_path: String,
     comp_ancestor_paths: Vec<String>,
     guards: Vec<Value>,
+    probes_incomplete: bool,
 }
 
 fn opt_f64_bits_eq(a: Option<f64>, b: Option<f64>) -> bool {
@@ -394,18 +397,26 @@ fn parse_input_witnesses(raw: Option<&Value>) -> Vec<InputWitness> {
                 _ => {}
             }
         }
+        let probes_incomplete = obj
+            .get("inc")
+            .or_else(|| obj.get("probesIncomplete"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let raw_domain = obj.get("domain").filter(|v| !v.is_null()).cloned();
         out.push(InputWitness {
             site_id,
             node_type,
             key,
             parent_path,
             comp_ancestor_paths,
+            raw_domain,
             min,
             max,
             step,
             options,
             guards,
             domain_incomplete,
+            probes_incomplete,
         });
     }
     out
@@ -447,12 +458,18 @@ fn parse_comp_witnesses(raw: Option<&Value>) -> Vec<CompWitness> {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let probes_incomplete = obj
+            .get("inc")
+            .or_else(|| obj.get("probesIncomplete"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         out.push(CompWitness {
             site_id,
             comp_path,
             parent_path,
             comp_ancestor_paths,
             guards,
+            probes_incomplete,
         });
     }
     out
@@ -486,6 +503,8 @@ struct EditedInputMeta {
     options: Option<Vec<String>>,
     last_value: Option<Value>,
     guards: Option<Vec<Value>>,
+    probes_incomplete: bool,
+    hidden_baseline: Option<InputWitness>,
     decl_fp: Option<DeclFingerprint>,
 }
 
@@ -674,6 +693,8 @@ impl EditedInputMeta {
             options,
             last_value: Self::current_value_from_node(node),
             guards: None,
+            probes_incomplete: false,
+            hidden_baseline: None,
             decl_fp: None,
         }
     }
@@ -1702,8 +1723,10 @@ impl IntelligentUiSandbox {
                     if vis.guards.is_some() {
                         meta.guards = vis.guards.clone();
                     }
+                    meta.probes_incomplete = vis.probes_incomplete;
+                    meta.hidden_baseline = None;
                 } else {
-                    let matching: Vec<&InputWitness> = self
+                    let mut matching: Vec<&InputWitness> = self
                         .committed_witnesses
                         .iter()
                         .filter(|w| {
@@ -1713,8 +1736,31 @@ impl IntelligentUiSandbox {
                                 && w.node_type == meta.node_type
                         })
                         .collect();
+                    // P1-1 (Round 12): If the input's dynamic key or parent key changed solely
+                    // because it entered the hidden branch during a local event (e.g. `same-out`
+                    // `key` / `parent`), match uniquely by `(comp_ancestor_paths, decl_site_id, node_type)`
+                    // to record the dual `hidden_baseline`.
+                    if matching.is_empty()
+                        && let Some(exp_sid) = meta.decl_site_id
+                    {
+                        let by_site: Vec<&InputWitness> = self
+                            .committed_witnesses
+                            .iter()
+                            .filter(|w| {
+                                w.comp_ancestor_paths == meta.comp_ancestor_paths
+                                    && w.site_id == exp_sid
+                                    && w.node_type == meta.node_type
+                            })
+                            .collect();
+                        if by_site.len() == 1 {
+                            matching = by_site;
+                        }
+                    }
                     if matching.len() == 1 {
-                        meta.guards = Some(matching[0].guards.clone());
+                        let w = matching[0];
+                        meta.guards = Some(w.guards.clone());
+                        meta.probes_incomplete = w.probes_incomplete;
+                        meta.hidden_baseline = Some(w.clone());
                     }
                 }
             }
@@ -2038,24 +2084,91 @@ impl IntelligentUiSandbox {
                                         && w.node_type == expected_meta.node_type
                                 })
                                 .collect();
-                            let matching_witnesses: Vec<&InputWitness> = if is_identical_source
-                                && let Some(exp_sid) = expected_meta.decl_site_id
-                            {
-                                let exact: Vec<&InputWitness> = all_matching_witnesses
-                                    .iter()
-                                    .copied()
-                                    .filter(|w| w.site_id == exp_sid)
-                                    .collect();
-                                if !exact.is_empty() {
-                                    exact
+                            let matching_witnesses: Vec<&InputWitness> =
+                                if !all_matching_witnesses.is_empty() {
+                                    if is_identical_source
+                                        && let Some(exp_sid) = expected_meta.decl_site_id
+                                    {
+                                        let exact: Vec<&InputWitness> = all_matching_witnesses
+                                            .iter()
+                                            .copied()
+                                            .filter(|w| w.site_id == exp_sid)
+                                            .collect();
+                                        if !exact.is_empty() {
+                                            exact
+                                        } else {
+                                            all_matching_witnesses
+                                        }
+                                    } else {
+                                        all_matching_witnesses
+                                    }
+                                } else if is_identical_source
+                                    && let Some(hb) = expected_meta.hidden_baseline.as_ref()
+                                {
+                                    next_witnesses
+                                        .iter()
+                                        .filter(|w| {
+                                            w.comp_ancestor_paths == hb.comp_ancestor_paths
+                                                && w.parent_path == hb.parent_path
+                                                && w.key == hb.key
+                                                && w.site_id == hb.site_id
+                                                && w.node_type == hb.node_type
+                                        })
+                                        .collect()
                                 } else {
-                                    all_matching_witnesses
-                                }
-                            } else {
-                                all_matching_witnesses
-                            };
+                                    Vec::new()
+                                };
                             if !matching_witnesses.is_empty() {
                                 for w in &matching_witnesses {
+                                    // P1-1 (Round 12): On an identical-source empty EOF where a
+                                    // confirmed dual `hidden_baseline` exists, compare directly
+                                    // against the hidden-instant witness (`9 === 9`, `Inf === Inf`,
+                                    // `"hidden" === "hidden"`) while `dep_slots` below still checks
+                                    // that no `useEffect` mutated any dependent state/ref slot.
+                                    if is_identical_source
+                                        && let Some(hb) = expected_meta.hidden_baseline.as_ref()
+                                    {
+                                        let raw_dom_eq = match (&hb.raw_domain, &w.raw_domain) {
+                                            (Some(a), Some(b)) => json_values_strict_equal(a, b),
+                                            (None, None) => true,
+                                            _ => false,
+                                        };
+                                        let same_hidden_loc =
+                                            hb.key == w.key && hb.parent_path == w.parent_path;
+                                        if !same_hidden_loc || !raw_dom_eq {
+                                            return Err(UiFailure::new(
+                                                "ui.reconciler",
+                                                "E_EDIT_CONFLICT",
+                                                format!(
+                                                    "hidden edited input \"{}\" changed during EOF",
+                                                    expected_meta.key
+                                                ),
+                                            ));
+                                        }
+                                        if !guards_strict_equal(&hb.guards, &w.guards) {
+                                            return Err(UiFailure::new(
+                                                "ui.reconciler",
+                                                "E_EDIT_CONFLICT",
+                                                format!(
+                                                    "hidden edited input \"{}\" visibility condition changed during update",
+                                                    expected_meta.key
+                                                ),
+                                            ));
+                                        }
+                                        continue;
+                                    }
+                                    // P0-1 & P0-2 (Round 12): Fail closed on ANY truncated or
+                                    // incomplete probe extraction during repair!
+                                    if expected_meta.probes_incomplete || w.probes_incomplete {
+                                        return Err(UiFailure::new(
+                                            "ui.reconciler",
+                                            "E_EDIT_CONFLICT",
+                                            format!(
+                                                "hidden edited input \"{}\" probe witness is incomplete",
+                                                expected_meta.key
+                                            ),
+                                        ));
+                                    }
                                     if w.domain_incomplete {
                                         return Err(UiFailure::new(
                                             "ui.reconciler",
@@ -2146,6 +2259,16 @@ impl IntelligentUiSandbox {
                                                 .iter()
                                                 .find(|cw| cw.comp_path == *anc);
                                             for cw in cw_matches {
+                                                if !is_identical_source && cw.probes_incomplete {
+                                                    return Err(UiFailure::new(
+                                                        "ui.reconciler",
+                                                        "E_EDIT_CONFLICT",
+                                                        format!(
+                                                            "hidden edited input \"{}\" ancestor component guard probe is incomplete",
+                                                            expected_meta.key
+                                                        ),
+                                                    ));
+                                                }
                                                 if cw.guards.iter().any(is_incomplete_witness_val) {
                                                     return Err(UiFailure::new(
                                                         "ui.reconciler",
@@ -2561,6 +2684,10 @@ impl IntelligentUiSandbox {
             }
             meta.decl_site_id = obj.get("siteId").and_then(Value::as_u64).map(|n| n as u32);
             meta.guards = obj.get("guardWitnesses").and_then(Value::as_array).cloned();
+            meta.probes_incomplete = obj
+                .get("probesIncomplete")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let lookup_decl_fp = || {
                 // P0-1 & P1-1 (Round 8/9): Lock 1:1 by `(call_site_chain, decl_site_id)` first!
                 // Works even when BOTH component call keys and input keys are dynamic expressions
@@ -2678,6 +2805,14 @@ impl IntelligentUiSandbox {
         }
         validate_frame(&tree_frame)?;
         Ok(tree_frame)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn witness_counts_for_test(&self) -> (usize, usize) {
+        (
+            self.committed_witnesses.len(),
+            self.committed_comp_witnesses.len(),
+        )
     }
 
     #[cfg(test)]

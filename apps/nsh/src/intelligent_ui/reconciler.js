@@ -919,7 +919,7 @@
           bodyFn(arr[i]);
         }
       },
-      witness: function (siteId, tag, keyFn, domFn, guardThunk) {
+      witness: function (siteId, tag, keyFn, domFn, guardThunk, probesIncomplete) {
         if (!rtCtx) return;
         let k = null;
         try {
@@ -948,13 +948,14 @@
           domain: dom,
           guards: guards,
         };
+        if (probesIncomplete) entry.inc = true;
         if (rtCtx.witnesses.length >= MAX_WITNESSES) {
           fail("ui.reconciler", "E_LIMIT_EXCEEDED", "runtime witness count exceeded limit", siteId);
         }
         approxJsonBytes(entry, MAX_WITNESS_BYTES, rtCtx.witnessBudget, 0, 12);
         rtCtx.witnesses.push(entry);
       },
-      witnessComp: function (compName, keyFn, guardThunk, siteId) {
+      witnessComp: function (compName, keyFn, guardThunk, probesIncomplete, siteId) {
         if (!rtCtx) return;
         let k = null;
         try {
@@ -976,13 +977,14 @@
           compAncestorPaths: rtCtx.compAncestorPaths.slice(),
           guards: guards,
         };
+        if (probesIncomplete) entry.inc = true;
         if (rtCtx.compWitnesses.length >= MAX_WITNESSES) {
           fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component witness count exceeded limit", siteId);
         }
         approxJsonBytes(entry, MAX_WITNESS_BYTES, rtCtx.witnessBudget, 0, 12);
         rtCtx.compWitnesses.push(entry);
       },
-      hp: function (tag, key, props, events, childrenFn, actionKind, stateBinding, siteId, guardThunk) {
+      hp: function (tag, key, props, events, childrenFn, actionKind, stateBinding, siteId, guardThunk, probesIncomplete) {
         const stack = rtCtx.parentPathStack;
         const segKey = stack.length === 0 && tag === "Panel" ? "root" : key;
         let children = [];
@@ -998,7 +1000,7 @@
         } else {
           children = childrenFn();
         }
-        return this.h(tag, key, props, events, children, actionKind, stateBinding, siteId, guardThunk);
+        return this.h(tag, key, props, events, children, actionKind, stateBinding, siteId, guardThunk, probesIncomplete);
       },
       c: function (compName, compFn, key, props, siteId) {
         if (!isValidKey(key)) {
@@ -1036,7 +1038,7 @@
         }
         return out;
       },
-      h: function (tag, key, props, events, children, actionKind, stateBinding, siteId, guardThunk) {
+      h: function (tag, key, props, events, children, actionKind, stateBinding, siteId, guardThunk, probesIncomplete) {
         rtCtx.createdNodes += 1;
         if (rtCtx.createdNodes > MAX_NODES * 2) {
           fail("ui.reconciler", "E_LIMIT_EXCEEDED", "element creation quota exceeded", siteId);
@@ -1054,6 +1056,7 @@
           actionKind: actionKind || null,
           stateBinding: stateBinding || null,
           guardWitnesses: guardWitnesses,
+          probesIncomplete: !!probesIncomplete,
           siteId: siteId,
         };
         _nodeBrand.add(node);
@@ -1527,6 +1530,7 @@
       compAncestorPaths: compAncestorPaths ? compAncestorPaths.slice() : ["App\0root"],
       callSiteChain: callSiteChain || [],
       guardWitnesses: raw.guardWitnesses || null,
+      probesIncomplete: !!raw.probesIncomplete,
       siteId: raw.siteId,
     };
   }
