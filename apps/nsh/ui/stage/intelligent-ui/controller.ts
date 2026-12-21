@@ -47,6 +47,7 @@ export interface IntelligentUiHostLike {
   open(requestJson: string): string;
   step(requestJson: string): Promise<string>;
   close(sid: string, epoch: string, reason: string): void;
+  onRevoked?(listener: (payloadJson: string) => void): () => void;
   dispose?(): void;
 }
 
@@ -358,6 +359,7 @@ export function createIntelligentUiController(options?: {
   let lastWaterlinePhase: IuiAvailablePhase | null = null;
   let waterlineEofSent = false;
   let awaitingRepairFinal = false;
+  let sourceEofAttempt: 0 | 1 | null = null;
   let highestSeenSeq = 0;
   let sessionGen = 0;
   let nextEventSeq = 1;
@@ -481,6 +483,7 @@ export function createIntelligentUiController(options?: {
     lastWaterlinePhase = null;
     waterlineEofSent = false;
     awaitingRepairFinal = false;
+    sourceEofAttempt = null;
     nextEventSeq = 1;
     nextDraftGen = 1;
     nextDragGen = 1;
@@ -792,7 +795,7 @@ export function createIntelligentUiController(options?: {
     const isFrameFinalForCurrentAttempt = Boolean(
       frame.final &&
         frame.attempt === currentAttempt &&
-        (!awaitingRepairFinal || waterlineEofSent),
+        (!awaitingRepairFinal || waterlineEofSent || sourceEofAttempt === currentAttempt),
     );
     isFinalSig.set(isFrameFinalForCurrentAttempt);
     if (isFrameFinalForCurrentAttempt) {
@@ -1379,6 +1382,8 @@ export function createIntelligentUiController(options?: {
     lastWaterlineBytes = 0;
     lastWaterlinePhase = "begin";
     waterlineEofSent = false;
+    awaitingRepairFinal = false;
+    sourceEofAttempt = null;
     nextEventSeq = 1;
     nextDraftGen = 1;
     nextDragGen = 1;
@@ -1477,6 +1482,7 @@ export function createIntelligentUiController(options?: {
       lastWaterlineBytes = 0;
       waterlineEofSent = false;
       awaitingRepairFinal = true;
+      sourceEofAttempt = null;
       isFinalSig.set(false);
       pendingWaterline = null;
       lastWaterlinePhase = "repair";
@@ -1512,6 +1518,7 @@ export function createIntelligentUiController(options?: {
       lastWaterlineBytes = 0;
       waterlineEofSent = false;
       awaitingRepairFinal = event.attempt === 1;
+      sourceEofAttempt = null;
       isFinalSig.set(false);
       pendingWaterline = null;
       if (event.attempt === 1 && !submittingSig()) phaseSig.set("repairing");
@@ -1611,9 +1618,11 @@ export function createIntelligentUiController(options?: {
       } else if (phaseSig() === "preparing") {
         phaseSig.set("streaming");
       }
+      if (eof) sourceEofAttempt = attempt;
       const res = await sendStep({ kind: "source", attempt, offset, chunk, eof }, gen);
       if (!res) return;
       if (!res.ok) {
+        if (eof && sourceEofAttempt === attempt) sourceEofAttempt = null;
         handleFailure(res.error, gen);
         return;
       }
@@ -1646,6 +1655,7 @@ export function createIntelligentUiController(options?: {
           currentAttempt = target.attempt;
           readOffset = 0;
           waterlineEofSent = false;
+          sourceEofAttempt = null;
         }
         if (waterlineEofSent && target.attempt === currentAttempt) {
           pendingWaterline = null;
@@ -1777,6 +1787,23 @@ export function createIntelligentUiController(options?: {
     }
     return parts.join(" · ");
   };
+
+  const stopRevoked = host.onRevoked?.((payloadJson) => {
+    if (disposed || !sid || !epoch) return;
+    const parsed = parseStrictJson(payloadJson);
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== "object") return;
+    const payload = parsed.value as { sid?: unknown; epoch?: unknown; reason?: unknown };
+    if (payload.sid !== sid || payload.epoch !== epoch) return;
+    const reason =
+      typeof payload.reason === "string" && payload.reason.length > 0
+        ? payload.reason
+        : "system_pressure";
+    const failure: UiFailure = { stage: "ui.pressure", code: "E_SYSTEM_PRESSURE", reason };
+    errorSig.set(failure);
+    reportError(failure);
+    options?.onNotice?.(t("iuiSystemPressure"));
+    close(`pressure_${reason}`);
+  });
 
   return {
     hasActiveSession: () => activeSessionSig(),
@@ -1993,6 +2020,9 @@ export function createIntelligentUiController(options?: {
     },
     dispose() {
       disposed = true;
+      try {
+        stopRevoked?.();
+      } catch {}
       close("dispose");
       try {
         host.dispose?.();

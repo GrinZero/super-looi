@@ -1875,3 +1875,82 @@ test("M3 Round 1: repairable error waits for VM2 without tombstoning, restart se
   expect(ctrl.hasActiveSession()).toBe(false);
   ctrl.dispose();
 });
+
+test("M4: onRevoked ignores mismatched (sid,epoch), closes matching session with E_SYSTEM_PRESSURE, and unsubscribes on dispose", async () => {
+  let listener: ((payloadJson: string) => void) | null = null;
+  let unsubscribed = 0;
+  let lastCloseReason = "";
+  const reported: Array<{ kind: string; stage?: string; code?: string; reason?: string }> = [];
+  const notices: string[] = [];
+
+  const mockHost: IntelligentUiHostLike = {
+    open: (raw) => {
+      const req = JSON.parse(raw) as { sid: string };
+      return JSON.stringify({ v: 1, sid: req.sid, epoch: "ep_live" });
+    },
+    step: async (raw) => {
+      const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.kind === "source") {
+        return JSON.stringify({
+          ok: true,
+          result: { consumedTo: 4, frame: makeBaseTreeFrame(1, 0, 0) },
+        });
+      }
+      return JSON.stringify({ ok: true, result: {} });
+    },
+    close: (_sid, _epoch, reason) => {
+      lastCloseReason = reason;
+    },
+    onRevoked: (cb) => {
+      listener = cb;
+      return () => {
+        unsubscribed += 1;
+        listener = null;
+      };
+    },
+  };
+
+  const ctrl = createIntelligentUiController({
+    host: mockHost,
+    onNotice: (text) => notices.push(text),
+    ports: {
+      report: (evt) => {
+        reported.push({
+          kind: evt.kind,
+          stage: evt.error?.stage,
+          code: evt.error ? String(evt.error.code) : undefined,
+          reason: evt.error?.reason,
+        });
+      },
+    },
+  });
+
+  ctrl.openSession({ sid: "s1", uiSessionId: "uis_1", surfaceId: "surf_1", presentationSeq: 1 });
+  expect(ctrl.hasActiveSession()).toBe(true);
+  expect(Boolean(listener)).toBe(true);
+
+  // Mismatched sid or epoch must be ignored completely.
+  listener!(JSON.stringify({ sid: "other", epoch: "ep_live", reason: "low_memory" }));
+  listener!(JSON.stringify({ sid: "s1", epoch: "ep_stale", reason: "low_memory" }));
+  expect(ctrl.hasActiveSession()).toBe(true);
+  expect(lastCloseReason).toBe("");
+
+  // Matching (sid, epoch) revokes immediately, reports E_SYSTEM_PRESSURE, notices user, and closes panel.
+  listener!(JSON.stringify({ sid: "s1", epoch: "ep_live", reason: "thermal_critical" }));
+  expect(ctrl.hasActiveSession()).toBe(false);
+  expect(ctrl.visible()).toBe(false);
+  expect(lastCloseReason).toBe("pressure_thermal_critical");
+  expect(notices.length).toBe(1);
+  expect(
+    reported.some(
+      (r) =>
+        r.kind === "error" &&
+        r.stage === "ui.pressure" &&
+        r.code === "E_SYSTEM_PRESSURE" &&
+        r.reason === "thermal_critical",
+    ),
+  ).toBe(true);
+
+  ctrl.dispose();
+  expect(unsubscribed).toBe(1);
+});

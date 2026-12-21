@@ -9738,3 +9738,123 @@ fn review_round15_all_findings() {
     assert_eq!(live, 0);
     assert!(peak <= 1);
 }
+
+#[test]
+fn pressure_revokes_active_vm_drains_queue_and_allows_reopen() {
+    let _guard = VM_TEST_LOCK.lock().unwrap();
+    let sup = super::supervisor();
+    test_wait_idle();
+    reset_peak_vm_metric();
+
+    let mut revoked_rx = sup.revoked_tx.subscribe();
+    let host = IntelligentUiHost::new();
+    let src = trip_split_source();
+
+    // 1) Open session 1, materialize live VM3 via source step.
+    let open1 = json!({ "v": 1, "sid": "press-1", "attempt": 0, "allow": [] }).to_string();
+    let r1: Value = serde_json::from_str(&host.open(open1).unwrap()).unwrap();
+    let ep1 = r1["epoch"].as_str().unwrap().to_owned();
+
+    let step1 = json!({
+        "v": 1,
+        "sid": "press-1",
+        "epoch": ep1,
+        "kind": "source",
+        "attempt": 0,
+        "offset": 0,
+        "chunk": src,
+        "eof": true,
+    })
+    .to_string();
+    let parsed1 = parse_step(&step1).unwrap();
+    let rx1 = {
+        let mut st = sup.inner.lock().unwrap();
+        let rx = super::Supervisor::enqueue_step_locked(&mut st, &host.owner, step1.len(), parsed1)
+            .unwrap();
+        sup.wake.notify_all();
+        rx
+    };
+    assert!(rx1.blocking_recv().unwrap().is_ok());
+    test_wait_idle();
+    assert_eq!(vm_metrics().0, 1);
+    assert!(vm_metrics().1 <= 1);
+
+    // 2) Enqueue a pending step WITHOUT waking worker, then trigger OS low_memory pressure.
+    let queued_step = json!({
+        "v": 1,
+        "sid": "press-1",
+        "epoch": ep1,
+        "kind": "snapshot",
+    })
+    .to_string();
+    let parsed_q = parse_step(&queued_step).unwrap();
+    let rx_q = {
+        let mut st = sup.inner.lock().unwrap();
+        super::Supervisor::enqueue_step_locked(&mut st, &host.owner, queued_step.len(), parsed_q)
+            .unwrap()
+    };
+
+    super::pressure::simulate_os_pressure("low_memory");
+
+    // Queued step must be drained with ui.pressure / E_SYSTEM_PRESSURE.
+    let drained_err = rx_q.blocking_recv().unwrap().unwrap_err();
+    assert_eq!(drained_err.stage, "ui.pressure");
+    assert_eq!(
+        drained_err.code,
+        FailureCode::Text("E_SYSTEM_PRESSURE".into())
+    );
+    assert_eq!(drained_err.reason, "low_memory");
+
+    // Broadcast event must match owner, sid, epoch, and reason.
+    let (target_owner, payload_json) = revoked_rx.try_recv().expect("expected revocation event");
+    assert_eq!(target_owner, host.owner);
+    let payload: Value = serde_json::from_str(&payload_json).unwrap();
+    assert_eq!(payload["sid"], "press-1");
+    assert_eq!(payload["epoch"], ep1);
+    assert_eq!(payload["reason"], "low_memory");
+
+    test_wait_idle();
+    assert_eq!(vm_metrics().0, 0);
+
+    // 3) Reopen cleanly after pressure revocation and verify thermal_critical path too.
+    let open2 = json!({ "v": 1, "sid": "press-2", "attempt": 0, "allow": [] }).to_string();
+    let r2: Value = serde_json::from_str(&host.open(open2).unwrap()).unwrap();
+    let ep2 = r2["epoch"].as_str().unwrap().to_owned();
+    let step2 = json!({
+        "v": 1,
+        "sid": "press-2",
+        "epoch": ep2,
+        "kind": "source",
+        "attempt": 0,
+        "offset": 0,
+        "chunk": src,
+        "eof": true,
+    })
+    .to_string();
+    let parsed2 = parse_step(&step2).unwrap();
+    let rx2 = {
+        let mut st = sup.inner.lock().unwrap();
+        let rx = super::Supervisor::enqueue_step_locked(&mut st, &host.owner, step2.len(), parsed2)
+            .unwrap();
+        sup.wake.notify_all();
+        rx
+    };
+    assert!(rx2.blocking_recv().unwrap().is_ok());
+    test_wait_idle();
+    assert_eq!(vm_metrics().0, 1);
+
+    super::pressure::simulate_os_pressure("thermal_critical");
+    let (target_owner2, payload_json2) = revoked_rx
+        .try_recv()
+        .expect("expected thermal revocation event");
+    assert_eq!(target_owner2, host.owner);
+    let payload2: Value = serde_json::from_str(&payload_json2).unwrap();
+    assert_eq!(payload2["sid"], "press-2");
+    assert_eq!(payload2["epoch"], ep2);
+    assert_eq!(payload2["reason"], "thermal_critical");
+
+    test_wait_idle();
+    let (live, peak) = vm_metrics();
+    assert_eq!(live, 0);
+    assert!(peak <= 1);
+}

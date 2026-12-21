@@ -438,7 +438,8 @@ export const zh = {
   "iuiDefaultTitle": "交互面板",
   "iuiCompanionSummary": "已在右侧打开「{{title}}」",
   "iuiIdleTimeout": "长时间无操作，已收起面板",
-  "iuiHardTimeout": "面板已达到单次停留上限，已收起"
+  "iuiHardTimeout": "面板已达到单次停留上限，已收起",
+  "iuiSystemPressure": "系统资源紧张，已收起面板"
 } as const;
 export const en: Record<keyof typeof zh, string> = {
   "traceSourceCalls": "Tool calls that triggered this response",
@@ -880,5 +881,6 @@ export const en: Record<keyof typeof zh, string> = {
   "iuiDefaultTitle": "Interactive Panel",
   "iuiCompanionSummary": "Opened “{{title}}” on the right",
   "iuiIdleTimeout": "Panel closed after inactivity",
-  "iuiHardTimeout": "Panel reached its time limit and closed"
+  "iuiHardTimeout": "Panel reached its time limit and closed",
+  "iuiSystemPressure": "Panel closed due to system pressure"
 };

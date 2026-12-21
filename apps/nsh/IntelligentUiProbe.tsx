@@ -174,6 +174,27 @@ function IntelligentUiProbeApp() {
     await controller.pushSource(1, 0, TRIP_SPLIT_REPAIR, true);
   };
 
+  const demoDragFourToSix = async () => {
+    await openTripFirst();
+    let sliderId: string | null = null;
+    for (let i = 0; i < 20; i += 1) {
+      const found = controller.projection
+        .getVisibleInputs()
+        .find((inp) => inp.type === "Slider" && inp.key === "people");
+      if (found) {
+        sliderId = found.id;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 16));
+    }
+    if (sliderId) {
+      controller.onSliderChange(sliderId, 5);
+      controller.onSliderChange(sliderId, 6);
+      controller.onSliderEnd(sliderId, 6);
+    }
+    await pushTripTail();
+  };
+
   const openAllPrimitives = async () => {
     lastActionJson.set("");
     activeStage.set(null);
@@ -255,18 +276,18 @@ function IntelligentUiProbeApp() {
               <Text class="text-xs font-semibold text-stage-bg">流式首段</Text>
             </Button>
             <Button
+              testID="probe-iui-demo-4to6"
+              onPress={() => void demoDragFourToSix()}
+              class="min-h-11 px-2.5 rounded-xl border border-stage-pill-border bg-stage-panel items-center justify-center"
+            >
+              <Text class="text-xs font-medium text-stage-fg">演示4→6保态</Text>
+            </Button>
+            <Button
               testID="probe-iui-all-prims"
               onPress={() => void openAllPrimitives()}
               class="min-h-11 px-2.5 rounded-xl border border-stage-pill-border bg-stage-panel items-center justify-center"
             >
               <Text class="text-xs font-medium text-stage-fg">全13原语</Text>
-            </Button>
-            <Button
-              testID="probe-iui-theme-toggle"
-              onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")}
-              class="min-h-11 px-2.5 rounded-xl border border-stage-pill-border bg-stage-panel items-center justify-center"
-            >
-              <Text class="text-xs font-medium text-stage-fg">{`主题:${colorScheme()}`}</Text>
             </Button>
             <Button
               testID="probe-iui-cutout-asym"
@@ -277,6 +298,15 @@ function IntelligentUiProbeApp() {
             </Button>
           </View>
         </If>
+
+        <Button
+          testID="probe-iui-theme-toggle"
+          onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")}
+          class="min-h-11 px-2.5 rounded-xl border border-stage-pill-border bg-stage-panel items-center justify-center"
+          style={{ pointerEvents: "auto" }}
+        >
+          <Text class="text-xs font-medium text-stage-fg">{`主题:${colorScheme()}`}</Text>
+        </Button>
 
         <If when={controller.visible()}>
           <View class="flex-row items-center gap-1" style={{ pointerEvents: "auto" }}>

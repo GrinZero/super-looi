@@ -4,8 +4,10 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.Application;
 import android.app.Fragment;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
@@ -16,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.view.WindowManager;
 import java.lang.ref.WeakReference;
 
@@ -24,6 +27,8 @@ public final class SuperLooiHost {
     static native void onSystemTtsProgress(String utteranceId, int charOffset, int charLength);
     static native void onSystemTtsDone(
             String utteranceId, boolean cancelled, boolean stillSpeaking, String errorReason);
+    static native void onIntelligentUiMemoryPressure(int level);
+    static native void onIntelligentUiThermalState(int status);
 
     private static volatile Context appContext;
     private static boolean initialized;
@@ -98,6 +103,29 @@ public final class SuperLooiHost {
                 public void onActivityStopped(Activity value) {}
                 public void onActivitySaveInstanceState(Activity value, Bundle state) {}
             });
+            app.registerComponentCallbacks(new ComponentCallbacks2() {
+                public void onTrimMemory(int level) {
+                    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+                        onIntelligentUiMemoryPressure(level);
+                    }
+                }
+
+                public void onLowMemory() {
+                    onIntelligentUiMemoryPressure(-1);
+                }
+
+                public void onConfigurationChanged(Configuration newConfig) {}
+            });
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                pm.addThermalStatusListener(status -> {
+                    if (status >= PowerManager.THERMAL_STATUS_CRITICAL) {
+                        onIntelligentUiThermalState(status);
+                    }
+                });
+            }
         }
         initialized = true;
     }

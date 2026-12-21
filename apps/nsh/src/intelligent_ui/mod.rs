@@ -5,6 +5,7 @@ pub mod compiler;
 pub mod emit;
 pub mod lexer;
 pub mod parser;
+pub mod pressure;
 pub mod protocol;
 pub mod sandbox;
 #[cfg(test)]
@@ -19,7 +20,7 @@ use std::{
 };
 
 use nsh_core::prelude::*;
-use tokio::sync::oneshot;
+use tokio::sync::{broadcast, oneshot};
 
 use protocol::{
     MAX_QUEUE_BYTES, MAX_QUEUE_ITEMS, OpenReply, PROTOCOL_VERSION, StepEnvelope, UiFailure,
@@ -83,12 +84,14 @@ struct Supervisor {
     inner: Mutex<SupervisorState>,
     wake: Condvar,
     epoch_seq: AtomicU64,
+    revoked_tx: broadcast::Sender<(String, String)>,
 }
 
 static SUPERVISOR: OnceLock<Arc<Supervisor>> = OnceLock::new();
 
 fn supervisor() -> &'static Arc<Supervisor> {
     SUPERVISOR.get_or_init(|| {
+        let (revoked_tx, _) = broadcast::channel(16);
         Arc::new(Supervisor {
             inner: Mutex::new(SupervisorState {
                 active: None,
@@ -101,6 +104,7 @@ fn supervisor() -> &'static Arc<Supervisor> {
             }),
             wake: Condvar::new(),
             epoch_seq: AtomicU64::new(1),
+            revoked_tx,
         })
     })
 }
@@ -275,6 +279,37 @@ impl Supervisor {
         state.dirty_vm = true;
         Self::drain_non_matching_locked(&mut state, None);
         self.wake.notify_all();
+    }
+
+    pub(crate) fn revoke_all(self: &Arc<Self>, reason: &str) {
+        let revoked = {
+            let mut state = self.inner.lock().unwrap();
+            let active = state.active.take();
+            if let Some(ref tok) = active {
+                tok.cancelled.store(true, Ordering::SeqCst);
+            }
+            state.init_failure = None;
+            state.dirty_vm = true;
+            while let Some(job) = state.queue.pop_front() {
+                state.queue_bytes = state.queue_bytes.saturating_sub(job.bytes);
+                let _ = job.reply.send(Err(UiFailure::new(
+                    "ui.pressure",
+                    "E_SYSTEM_PRESSURE",
+                    reason,
+                )));
+            }
+            self.wake.notify_all();
+            active
+        };
+        if let Some(tok) = revoked {
+            let payload = serde_json::json!({
+                "sid": tok.sid,
+                "epoch": tok.epoch,
+                "reason": reason,
+            })
+            .to_string();
+            let _ = self.revoked_tx.send((tok.owner, payload));
+        }
     }
 
     fn run_loop(self: Arc<Self>) {
@@ -574,6 +609,34 @@ impl IntelligentUiHost {
     pub fn close(&self, sid: String, epoch: String, reason: String) -> Result<(), String> {
         supervisor().close(&self.owner, &sid, &epoch, &reason);
         Ok(())
+    }
+
+    /// Subscribes to native OS memory/thermal pressure revocations scoped to this handle's owner.
+    pub fn on_revoked(&self, listener: Callback<String>, cx: CallCx<'_>) -> Stop {
+        let owner = self.owner.clone();
+        let mut rx = supervisor().revoked_tx.subscribe();
+        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+        cx.start(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    msg = rx.recv() => {
+                        match msg {
+                            Ok((target_owner, payload_json)) => {
+                                if target_owner == owner {
+                                    listener.post(payload_json);
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }
+        });
+        Stop::new(move || {
+            let _ = stop_tx.send(());
+        })
     }
 }
 
