@@ -896,6 +896,7 @@ impl IntelligentUiSandbox {
             &bundle.hooks,
             &bundle.spans,
             &bundle.declared_inputs,
+            &[],
             &src,
             bundle.source_end,
             is_final,
@@ -1020,6 +1021,7 @@ impl IntelligentUiSandbox {
             &hooks,
             &spans,
             &empty_decls,
+            &edited_meta_next,
             &src,
             self.committed_source.len() as u32,
             self.committed_final,
@@ -1123,6 +1125,7 @@ impl IntelligentUiSandbox {
             &hooks,
             &spans,
             &empty_decls,
+            &[],
             &src,
             self.committed_source.len() as u32,
             self.committed_final,
@@ -1351,6 +1354,7 @@ impl IntelligentUiSandbox {
         hooks: &[HookSig],
         spans: &[SpanMap],
         declared_inputs: &[DeclaredInput],
+        pending_edited: &[(String, EditedInputMeta)],
         source: &str,
         source_end: u32,
         is_final: bool,
@@ -1398,12 +1402,50 @@ impl IntelligentUiSandbox {
             ));
         }
 
-        // P0-1 & P0-2 (Round 4): On source updates, verify every edited input's Hook slot value
-        // in the candidate checkpoint EVEN when hidden, AND verify reachable AST declarations
-        // matching (comp_path, parent_path, key, binding, domain) with no multi-branch overwrite.
-        if !self.edited_inputs.is_empty() {
+        // P0-1 (Round 5): Build global input-key index over the candidate tree AND merge
+        // `pending_edited` (the input currently being edited by this event) before validation
+        // so cross-parent/cross-binding rebinding is caught immediately even on the first edit.
+        let mut next_input_by_key: HashMap<&str, Vec<&EditedInputMeta>> = HashMap::new();
+        for meta in next_input_meta.values() {
+            next_input_by_key
+                .entry(meta.key.as_str())
+                .or_default()
+                .push(meta);
+        }
+        let mut tracked_edited: Vec<(&str, &EditedInputMeta)> = self
+            .edited_inputs
+            .iter()
+            .map(|(p, m)| (p.as_str(), m))
+            .collect();
+        for (p, m) in pending_edited {
+            if !self.edited_inputs.contains_key(p) {
+                tracked_edited.push((p.as_str(), m));
+            }
+        }
+
+        // P0-1 & P0-2 (Round 4/5): Verify every tracked edited input globally by `key` first
+        // (rejecting any appearance of the same input key at a different path/component/binding/domain),
+        // then verify Hook slot value & reachable AST declaration on source updates.
+        if !tracked_edited.is_empty() {
+            for &(edited_path, expected_meta) in &tracked_edited {
+                if let Some(cands) = next_input_by_key.get(expected_meta.key.as_str()) {
+                    for cand in cands {
+                        if cand.path != edited_path || !expected_meta.is_compatible(cand) {
+                            return Err(UiFailure::new(
+                                "ui.reconciler",
+                                "E_EDIT_CONFLICT",
+                                format!(
+                                    "edited input \"{}\" rebound to a different path, binding, or domain",
+                                    expected_meta.key
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+
             if kind == TxKind::Source && (attempt > self.committed_attempt || is_final) {
-                for (edited_path, expected_meta) in &self.edited_inputs {
+                for &(edited_path, expected_meta) in &tracked_edited {
                     // Always verify the underlying state slot value in the candidate checkpoint
                     // regardless of whether the control is currently visible or hidden.
                     if let (Some(expected_val), Some(bname)) = (
@@ -1496,21 +1538,6 @@ impl IntelligentUiSandbox {
                                 ));
                             }
                         }
-                    }
-                }
-            } else if kind != TxKind::Source {
-                for (edited_path, expected_meta) in &self.edited_inputs {
-                    if let Some(cand) = next_input_meta.get(edited_path)
-                        && !expected_meta.is_compatible(cand)
-                    {
-                        return Err(UiFailure::new(
-                            "ui.reconciler",
-                            "E_EDIT_CONFLICT",
-                            format!(
-                                "remounted edited input \"{}\" changed path, binding, or domain",
-                                expected_meta.key
-                            ),
-                        ));
                     }
                 }
             }

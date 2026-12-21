@@ -69,10 +69,12 @@ test("invalid Step messages are rejected", () => {
     const parsed = parseStrictJson(item.raw);
     if (!parsed.ok) {
       assert.equal(parsed.ok, false, `expected ${item.name} to fail JSON scan`);
+      assert.match(parsed.error.code, /^E_/);
       continue;
     }
     const res = validateStep(parsed.value);
     assert.equal(res.ok, false, `expected Step case ${item.name} to fail`);
+    if (!res.ok) assert.match(res.error.code, /^E_/);
   }
 });
 
@@ -90,10 +92,12 @@ test("invalid Frames are rejected", () => {
     const parsed = parseStrictJson(item.raw);
     if (!parsed.ok) {
       assert.equal(parsed.ok, false, `expected ${item.name} to fail JSON scan`);
+      assert.match(parsed.error.code, /^E_/);
       continue;
     }
     const res = validateFrame(parsed.value);
     assert.equal(res.ok, false, `expected Frame case ${item.name} to fail`);
+    if (!res.ok) assert.match(res.error.code, /^E_/);
   }
 });
 
@@ -133,7 +137,9 @@ test("applyAndValidateFrame enforces target props, baseRev, and ancestor conflic
       },
     ],
   };
-  assert.equal(applyAndValidateFrame(applied.value, 1, stylePatch).ok, false);
+  const styleRes = applyAndValidateFrame(applied.value, 1, stylePatch);
+  assert.equal(styleRes.ok, false);
+  if (!styleRes.ok) assert.equal(styleRes.error.code, "E_INVALID_PROP");
 
   // Ancestor replace + descendant patch conflict rejected.
   const conflictPatch: Frame = {
@@ -151,7 +157,9 @@ test("applyAndValidateFrame enforces target props, baseRev, and ancestor conflic
       { op: "props", id: "n2", props: { label: "x", value: 1 }, events: {} },
     ],
   };
-  assert.equal(applyAndValidateFrame(applied.value, 1, conflictPatch).ok, false);
+  const conflictRes = applyAndValidateFrame(applied.value, 1, conflictPatch);
+  assert.equal(conflictRes.ok, false);
+  if (!conflictRes.ok) assert.equal(conflictRes.error.code, "E_PATCH_CONFLICT");
 
   // P1-O: Non-contiguous rev jump rejected.
   const jumpPatch: Frame = {
@@ -198,7 +206,9 @@ test("applyAndValidateFrame enforces target props, baseRev, and ancestor conflic
       },
     ],
   };
-  assert.equal(applyAndValidateFrame(applied.value, 1, reusePatch).ok, false);
+  const reuseRes = applyAndValidateFrame(applied.value, 1, reusePatch);
+  assert.equal(reuseRes.ok, false);
+  if (!reuseRes.ok) assert.equal(reuseRes.error.code, "E_INVALID_TREE");
 
   // P1-O: Patch leaving only an empty container rejected.
   const emptyPatch: Frame = {

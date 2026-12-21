@@ -9,8 +9,8 @@ use std::time::Instant;
 use super::emit::emit_program;
 use super::lexer::{LexOutcome, Lexer};
 use super::parser::{
-    AttrValue, ComponentDef, Decl, Expr, ExprKind, JsxChild, JsxNode, ParseOutcome, Program, UnOp,
-    parse_program_with_budget,
+    AttrValue, BinOp, ComponentDef, Decl, Expr, ExprKind, JsxChild, JsxNode, ParseOutcome, Program,
+    UnOp, parse_program_with_budget,
 };
 use super::protocol::{
     Diagnostic, HookSig, MAX_CALL_DEPTH, MAX_SOURCE_BYTES, SpanMap, UiFailure,
@@ -81,6 +81,9 @@ struct ScanState {
     panel_tail: [u8; 6],
     panel_tail_len: usize,
     last_significant_close: bool,
+    expr_brace_depth: usize,
+    expr_paren_depth: usize,
+    expr_bracket_depth: usize,
 }
 
 impl ScanState {
@@ -369,7 +372,13 @@ impl StreamingCompiler {
                 } else if b == b'"' {
                     self.scan.in_string = false;
                     self.scan.reset_panel_probe();
-                    if self.has_seen_panel_open {
+                    // P1-3 (Round 5): Quotes inside an unclosed `{...}` interpolation must NOT
+                    // trigger a full prefix re-parse.
+                    if self.has_seen_panel_open
+                        && self.scan.expr_brace_depth == 0
+                        && self.scan.expr_paren_depth == 0
+                        && self.scan.expr_bracket_depth == 0
+                    {
                         boundary = true;
                     }
                 }
@@ -411,7 +420,10 @@ impl StreamingCompiler {
             match self.scan.top() {
                 ScanFrame::JsxText => match b {
                     b'<' => self.scan.pending_lt = true,
-                    b'{' => self.scan.stack.push(ScanFrame::Code),
+                    b'{' => {
+                        self.scan.stack.push(ScanFrame::Code);
+                        self.scan.expr_brace_depth += 1;
+                    }
                     _ => {} // Quotes inside JSX text content (`<Text>say "ok</Text>`) are plain text.
                 },
                 ScanFrame::TagOpen => match b {
@@ -423,6 +435,7 @@ impl StreamingCompiler {
                     b'{' => {
                         // Entering JSX attribute expression (`onPress={()=>...}`); arrow `>` stays in Code frame.
                         self.scan.stack.push(ScanFrame::Code);
+                        self.scan.expr_brace_depth += 1;
                         self.scan.reset_panel_probe();
                     }
                     b'>' => {
@@ -431,7 +444,7 @@ impl StreamingCompiler {
                             self.scan.stack.push(ScanFrame::JsxText);
                         }
                         self.scan.last_significant_close = true;
-                        if self.has_seen_panel_open {
+                        if self.has_seen_panel_open && self.scan.expr_brace_depth == 0 {
                             boundary = true;
                         }
                     }
@@ -448,7 +461,7 @@ impl StreamingCompiler {
                             self.scan.stack.pop(); // pop matching JsxText
                         }
                         self.scan.last_significant_close = true;
-                        if self.has_seen_panel_open {
+                        if self.has_seen_panel_open && self.scan.expr_brace_depth == 0 {
                             boundary = true;
                         }
                     }
@@ -461,12 +474,57 @@ impl StreamingCompiler {
                     }
                     b'{' => {
                         self.scan.stack.push(ScanFrame::Code);
+                        if self.scan.expr_brace_depth > 0 {
+                            self.scan.expr_brace_depth += 1;
+                        }
                         self.scan.reset_panel_probe();
                     }
                     b'}' => {
-                        let popped = self.scan.stack.pop();
-                        let _ = popped;
-                        if self.has_seen_panel_open || self.scan.stack.is_empty() {
+                        let _ = self.scan.stack.pop();
+                        if self.scan.expr_brace_depth > 0 {
+                            self.scan.expr_brace_depth -= 1;
+                            if self.has_seen_panel_open && self.scan.expr_brace_depth == 0 {
+                                boundary = true;
+                            }
+                        } else if self.has_seen_panel_open || self.scan.stack.is_empty() {
+                            boundary = true;
+                        }
+                        self.scan.reset_panel_probe();
+                    }
+                    b'(' => {
+                        if self.scan.expr_brace_depth > 0 {
+                            self.scan.expr_paren_depth += 1;
+                        }
+                        self.scan.reset_panel_probe();
+                    }
+                    b')' => {
+                        if self.scan.expr_paren_depth > 0 {
+                            self.scan.expr_paren_depth -= 1;
+                        }
+                        if self.has_seen_panel_open
+                            && self.scan.expr_brace_depth == 0
+                            && self.scan.expr_paren_depth == 0
+                            && self.scan.expr_bracket_depth == 0
+                        {
+                            boundary = true;
+                        }
+                        self.scan.reset_panel_probe();
+                    }
+                    b'[' => {
+                        if self.scan.expr_brace_depth > 0 {
+                            self.scan.expr_bracket_depth += 1;
+                        }
+                        self.scan.reset_panel_probe();
+                    }
+                    b']' => {
+                        if self.scan.expr_bracket_depth > 0 {
+                            self.scan.expr_bracket_depth -= 1;
+                        }
+                        if self.has_seen_panel_open
+                            && self.scan.expr_brace_depth == 0
+                            && self.scan.expr_paren_depth == 0
+                            && self.scan.expr_bracket_depth == 0
+                        {
                             boundary = true;
                         }
                         self.scan.reset_panel_probe();
@@ -474,18 +532,16 @@ impl StreamingCompiler {
                     b'<' => {
                         self.scan.pending_lt = true;
                     }
-                    b')' | b']' => {
-                        if self.has_seen_panel_open {
+                    b'\'' | b'`' => {
+                        if self.scan.expr_brace_depth == 0 {
                             boundary = true;
                         }
                         self.scan.reset_panel_probe();
                     }
-                    b'\'' | b'`' => {
-                        boundary = true;
-                        self.scan.reset_panel_probe();
-                    }
                     b'/' if bytes.get(i + 1).is_some_and(|n| *n == b'/' || *n == b'*') => {
-                        boundary = true;
+                        if self.scan.expr_brace_depth == 0 {
+                            boundary = true;
+                        }
                         self.scan.reset_panel_probe();
                     }
                     _ => {
@@ -530,23 +586,109 @@ impl StreamingCompiler {
     }
 }
 
-fn const_num_from_expr(expr: &Expr) -> Option<f64> {
+#[derive(Debug, Clone, Default)]
+struct ConstEnv {
+    strs: HashMap<String, String>,
+    nums: HashMap<String, f64>,
+    bools: HashMap<String, bool>,
+}
+
+fn eval_const_bool(expr: &Expr, env: &ConstEnv) -> Option<bool> {
     match &expr.kind {
-        ExprKind::Number(n) => Some(*n),
-        ExprKind::Unary { op: UnOp::Neg, arg } => const_num_from_expr(arg).map(|n| -n),
+        ExprKind::Bool(b) => Some(*b),
+        ExprKind::Ident(name) => env.bools.get(name).copied(),
+        ExprKind::Unary { op: UnOp::Not, arg } => eval_const_bool(arg, env).map(|b| !b),
+        ExprKind::Binary { op, left, right } => match op {
+            BinOp::And => match eval_const_bool(left, env) {
+                Some(false) => Some(false),
+                Some(true) => eval_const_bool(right, env),
+                None => None,
+            },
+            BinOp::Or => match eval_const_bool(left, env) {
+                Some(true) => Some(true),
+                Some(false) => eval_const_bool(right, env),
+                None => None,
+            },
+            BinOp::Eq | BinOp::Ne => {
+                let eq = if let (Some(a), Some(b)) =
+                    (eval_const_num(left, env), eval_const_num(right, env))
+                {
+                    (a - b).abs() <= 1e-9
+                } else if let (Some(a), Some(b)) =
+                    (eval_const_bool(left, env), eval_const_bool(right, env))
+                {
+                    a == b
+                } else if let (Some(a), Some(b)) = (
+                    eval_const_str(left, env, None, &HashMap::new()),
+                    eval_const_str(right, env, None, &HashMap::new()),
+                ) {
+                    a == b
+                } else {
+                    return None;
+                };
+                Some(if matches!(op, BinOp::Eq) { eq } else { !eq })
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let a = eval_const_num(left, env)?;
+                let b = eval_const_num(right, env)?;
+                Some(match op {
+                    BinOp::Lt => a < b,
+                    BinOp::Le => a <= b,
+                    BinOp::Gt => a > b,
+                    BinOp::Ge => a >= b,
+                    _ => unreachable!(),
+                })
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn eval_const_num(expr: &Expr, env: &ConstEnv) -> Option<f64> {
+    match &expr.kind {
+        ExprKind::Number(n) if n.is_finite() => Some(*n),
+        ExprKind::Ident(name) => env.nums.get(name).copied(),
+        ExprKind::Unary { op: UnOp::Neg, arg } => eval_const_num(arg, env).map(|n| -n),
+        ExprKind::Binary { op, left, right } => {
+            let a = eval_const_num(left, env)?;
+            let b = eval_const_num(right, env)?;
+            let r = match op {
+                BinOp::Add => a + b,
+                BinOp::Sub => a - b,
+                BinOp::Mul => a * b,
+                BinOp::Div if b != 0.0 => a / b,
+                BinOp::Mod if b != 0.0 => a % b,
+                _ => return None,
+            };
+            r.is_finite().then_some(r)
+        }
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => match eval_const_bool(test, env) {
+            Some(true) => eval_const_num(consequent, env),
+            Some(false) => eval_const_num(alternate, env),
+            None => {
+                let a = eval_const_num(consequent, env)?;
+                let b = eval_const_num(alternate, env)?;
+                ((a - b).abs() <= 1e-9).then_some(a)
+            }
+        },
         _ => None,
     }
 }
 
 fn eval_const_str(
     expr: &Expr,
-    const_env: &HashMap<String, String>,
+    env: &ConstEnv,
     props_param: Option<&str>,
     prop_env: &HashMap<String, String>,
 ) -> Option<String> {
     match &expr.kind {
         ExprKind::Str(s) => Some(s.clone()),
-        ExprKind::Ident(name) => const_env.get(name).cloned(),
+        ExprKind::Ident(name) => env.strs.get(name).cloned(),
         ExprKind::Member { object, field } => {
             if let Some(pp) = props_param
                 && let ExprKind::Ident(id) = &object.kind
@@ -556,21 +698,63 @@ fn eval_const_str(
             }
             None
         }
+        ExprKind::Binary {
+            op: BinOp::Add,
+            left,
+            right,
+        } => {
+            let a = eval_const_str(left, env, props_param, prop_env)?;
+            let b = eval_const_str(right, env, props_param, prop_env)?;
+            Some(format!("{a}{b}"))
+        }
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => match eval_const_bool(test, env) {
+            Some(true) => eval_const_str(consequent, env, props_param, prop_env),
+            Some(false) => eval_const_str(alternate, env, props_param, prop_env),
+            None => {
+                let a = eval_const_str(consequent, env, props_param, prop_env)?;
+                let b = eval_const_str(alternate, env, props_param, prop_env)?;
+                (a == b).then_some(a)
+            }
+        },
         _ => None,
     }
 }
 
 fn resolve_attr_str(
     value: &AttrValue,
-    const_env: &HashMap<String, String>,
+    env: &ConstEnv,
     props_param: Option<&str>,
     prop_env: &HashMap<String, String>,
 ) -> Option<String> {
     match value {
         AttrValue::Str(s) => Some(s.clone()),
-        AttrValue::Expr(e) => eval_const_str(e, const_env, props_param, prop_env),
+        AttrValue::Expr(e) => eval_const_str(e, env, props_param, prop_env),
         AttrValue::Handler(_) => None,
     }
+}
+
+fn build_const_env(
+    decls: &[Decl],
+    props_param: Option<&str>,
+    prop_env: &HashMap<String, String>,
+) -> ConstEnv {
+    let mut env = ConstEnv::default();
+    for d in decls {
+        if let Decl::Const { name, expr, .. } = d {
+            if let Some(s) = eval_const_str(expr, &env, props_param, prop_env) {
+                env.strs.insert(name.clone(), s);
+            } else if let Some(n) = eval_const_num(expr, &env) {
+                env.nums.insert(name.clone(), n);
+            } else if let Some(b) = eval_const_bool(expr, &env) {
+                env.bools.insert(name.clone(), b);
+            }
+        }
+    }
+    env
 }
 
 struct DeclCollector<'a> {
@@ -588,7 +772,7 @@ impl<'a> DeclCollector<'a> {
         parent_path: Option<&str>,
         depth: usize,
         call_depth: usize,
-        const_env: &HashMap<String, String>,
+        const_env: &ConstEnv,
         props_param: Option<&str>,
         prop_env: &HashMap<String, String>,
     ) {
@@ -611,36 +795,51 @@ impl<'a> DeclCollector<'a> {
                 consequent,
                 alternate,
             } => {
-                self.collect_expr(
-                    test,
-                    comp_path,
-                    parent_path,
-                    depth + 1,
-                    call_depth,
-                    const_env,
-                    props_param,
-                    prop_env,
-                );
-                self.collect_expr(
-                    consequent,
-                    comp_path,
-                    parent_path,
-                    depth + 1,
-                    call_depth,
-                    const_env,
-                    props_param,
-                    prop_env,
-                );
-                self.collect_expr(
-                    alternate,
-                    comp_path,
-                    parent_path,
-                    depth + 1,
-                    call_depth,
-                    const_env,
-                    props_param,
-                    prop_env,
-                );
+                // P0-1 (Round 5): Skip statically unreachable branches (e.g. `false ? <Switch/> : null`).
+                match eval_const_bool(test, const_env) {
+                    Some(true) => self.collect_expr(
+                        consequent,
+                        comp_path,
+                        parent_path,
+                        depth + 1,
+                        call_depth,
+                        const_env,
+                        props_param,
+                        prop_env,
+                    ),
+                    Some(false) => self.collect_expr(
+                        alternate,
+                        comp_path,
+                        parent_path,
+                        depth + 1,
+                        call_depth,
+                        const_env,
+                        props_param,
+                        prop_env,
+                    ),
+                    None => {
+                        self.collect_expr(
+                            consequent,
+                            comp_path,
+                            parent_path,
+                            depth + 1,
+                            call_depth,
+                            const_env,
+                            props_param,
+                            prop_env,
+                        );
+                        self.collect_expr(
+                            alternate,
+                            comp_path,
+                            parent_path,
+                            depth + 1,
+                            call_depth,
+                            const_env,
+                            props_param,
+                            prop_env,
+                        );
+                    }
+                }
             }
             ExprKind::Array(items) => {
                 for it in items {
@@ -656,7 +855,8 @@ impl<'a> DeclCollector<'a> {
                     );
                 }
             }
-            ExprKind::Binary { left, right, .. } => {
+            ExprKind::Binary { op, left, right } => {
+                let left_bool = eval_const_bool(left, const_env);
                 self.collect_expr(
                     left,
                     comp_path,
@@ -667,16 +867,20 @@ impl<'a> DeclCollector<'a> {
                     props_param,
                     prop_env,
                 );
-                self.collect_expr(
-                    right,
-                    comp_path,
-                    parent_path,
-                    depth + 1,
-                    call_depth,
-                    const_env,
-                    props_param,
-                    prop_env,
-                );
+                let skip_right = matches!(op, BinOp::And) && left_bool == Some(false)
+                    || matches!(op, BinOp::Or) && left_bool == Some(true);
+                if !skip_right {
+                    self.collect_expr(
+                        right,
+                        comp_path,
+                        parent_path,
+                        depth + 1,
+                        call_depth,
+                        const_env,
+                        props_param,
+                        prop_env,
+                    );
+                }
             }
             ExprKind::Unary { arg, .. } => self.collect_expr(
                 arg,
@@ -700,7 +904,7 @@ impl<'a> DeclCollector<'a> {
         parent_path: Option<&str>,
         depth: usize,
         call_depth: usize,
-        const_env: &HashMap<String, String>,
+        const_env: &ConstEnv,
         props_param: Option<&str>,
         prop_env: &HashMap<String, String>,
     ) {
@@ -740,19 +944,11 @@ impl<'a> DeclCollector<'a> {
                     next_prop_env.insert(attr.name.clone(), s);
                 }
             }
-            let mut next_const_env = HashMap::new();
-            for d in &target_comp.decls {
-                if let Decl::Const { name, expr, .. } = d
-                    && let Some(s) = eval_const_str(
-                        expr,
-                        &next_const_env,
-                        target_comp.props_param.as_deref(),
-                        &next_prop_env,
-                    )
-                {
-                    next_const_env.insert(name.clone(), s);
-                }
-            }
+            let next_const_env = build_const_env(
+                &target_comp.decls,
+                target_comp.props_param.as_deref(),
+                &next_prop_env,
+            );
             self.call_stack.insert(target_comp.name.clone());
             self.collect_jsx(
                 &target_comp.body,
@@ -773,7 +969,7 @@ impl<'a> DeclCollector<'a> {
                 match node.attrs.iter().find(|a| a.name == name) {
                     None => DeclaredBound::Missing,
                     Some(attr) => match &attr.value {
-                        AttrValue::Expr(e) => match const_num_from_expr(e) {
+                        AttrValue::Expr(e) => match eval_const_num(e, const_env) {
                             Some(n) => DeclaredBound::Literal(n),
                             None => DeclaredBound::Dynamic,
                         },
@@ -795,9 +991,10 @@ impl<'a> DeclCollector<'a> {
                                 if let ExprKind::Object(entries) = &it.kind
                                     && let Some((_, ve)) =
                                         entries.iter().find(|(ek, _)| ek == "value")
-                                    && let ExprKind::Str(vs) = &ve.kind
+                                    && let Some(vs) =
+                                        eval_const_str(ve, const_env, props_param, prop_env)
                                 {
-                                    vals.push(vs.clone());
+                                    vals.push(vs);
                                 } else {
                                     all_literal = false;
                                     break;
@@ -888,15 +1085,8 @@ fn collect_declared_inputs_from_program(program: &Program) -> Vec<DeclaredInput>
     for comp in &program.components {
         comp_map.insert(comp.name.as_str(), comp);
     }
-    let mut const_env = HashMap::new();
     let empty_props = HashMap::new();
-    for d in &program.app.decls {
-        if let Decl::Const { name, expr, .. } = d
-            && let Some(s) = eval_const_str(expr, &const_env, None, &empty_props)
-        {
-            const_env.insert(name.clone(), s);
-        }
-    }
+    let const_env = build_const_env(&program.app.decls, None, &empty_props);
     let mut collector = DeclCollector {
         comp_map,
         out: Vec::new(),

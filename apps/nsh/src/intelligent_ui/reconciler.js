@@ -1016,6 +1016,44 @@
     }
   }
 
+  function unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath) {
+    let cur = raw;
+    let curParent = parentPath;
+    let curDepth = callDepth;
+    let curOwner = ownerCompPath;
+    let compKeyHint = null;
+    while (cur.__comp !== undefined) {
+      if (curDepth + 1 > 12) {
+        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component call depth exceeded", cur.siteId);
+      }
+      const nextCompPath = curParent + "\0" + cur.__comp + "\0" + cur.key;
+      const prevCompPath = rtCtx.compPath;
+      rtCtx.compPath = nextCompPath;
+      rtCtx.visitedPaths.add(nextCompPath);
+      let rendered = null;
+      try {
+        rendered = cur.compFn(cur.props);
+      } finally {
+        rtCtx.compPath = prevCompPath;
+      }
+      if (!_nodeBrand.has(rendered)) {
+        fail("ui.reconciler", "E_INVALID_TREE", "component must return a JSX element", cur.siteId);
+      }
+      compKeyHint = cur.key;
+      cur = rendered;
+      curParent = nextCompPath;
+      curDepth += 1;
+      curOwner = nextCompPath;
+    }
+    return {
+      node: cur,
+      parentPath: curParent,
+      callDepth: curDepth,
+      compKeyHint: compKeyHint,
+      ownerCompPath: curOwner,
+    };
+  }
+
   function expandAndNormalize(
     raw,
     parentPath,
@@ -1033,36 +1071,19 @@
       fail("ui.reconciler", "E_INVALID_TREE", "forged or non-JSX object rejected");
     }
     if (raw.__comp !== undefined) {
-      if (callDepth + 1 > 12) {
-        fail("ui.reconciler", "E_LIMIT_EXCEEDED", "component call depth exceeded", raw.siteId);
-      }
-      const nextCompPath = parentPath + "\0" + raw.__comp + "\0" + raw.key;
-      const prevCompPath = rtCtx.compPath;
-      rtCtx.compPath = nextCompPath;
-      rtCtx.visitedPaths.add(nextCompPath);
-      let rendered = null;
-      try {
-        rendered = raw.compFn(raw.props);
-      } finally {
-        rtCtx.compPath = prevCompPath;
-      }
-      if (!_nodeBrand.has(rendered)) {
-        fail("ui.reconciler", "E_INVALID_TREE", "component must return a JSX element", raw.siteId);
-      }
-      // P1-2: Component call key only occupies the logical sibling set; its expanded native root
-      // reserves its key solely in `siblingNativeOutKeys`, and retains `nextCompPath` as ownerCompPath.
+      const unwrapped = unwrapComponentChain(raw, parentPath, callDepth, ownerCompPath);
       return expandAndNormalize(
-        rendered,
-        nextCompPath,
+        unwrapped.node,
+        unwrapped.parentPath,
         depth,
         typeCounts,
         state,
-        callDepth + 1,
-        raw.key,
+        unwrapped.callDepth,
+        unwrapped.compKeyHint,
         siblingNativeOutKeys,
         siblingLogicalKeys,
-        false,
-        nextCompPath
+        skipExplicitReserve,
+        unwrapped.ownerCompPath
       );
     }
 
@@ -1184,32 +1205,62 @@
           }
         }
       }
-      // Pass 2 — expand children; generated keys avoid both logical and native output keys.
+      // Pass 2 (P1-2 Round 5): Unwrap all direct component children ONCE and reserve every
+      // explicit native output key BEFORE allocating any auto-keys, eliminating order dependence.
+      const unwrappedChildren = [];
       for (let i = 0; i < flat.length; i += 1) {
         const item = flat[i];
         if (_nodeBrand.has(item)) {
-          const alreadyReservedNative =
-            item.__comp === undefined && item.key !== null && item.key !== undefined;
-          children.push(
-            expandAndNormalize(
-              item,
-              path,
-              depth + 1,
-              childCounts,
-              state,
-              callDepth,
-              null,
-              childNativeOutKeys,
-              childLogicalKeys,
-              alreadyReservedNative,
-              ownerCompPath
-            )
-          );
+          const isComp = item.__comp !== undefined;
+          const u = isComp
+            ? unwrapComponentChain(item, path, callDepth, ownerCompPath)
+            : {
+                node: item,
+                parentPath: path,
+                callDepth: callDepth,
+                compKeyHint: null,
+                ownerCompPath: ownerCompPath,
+              };
+          if (isComp && u.node.key !== null && u.node.key !== undefined) {
+            if (childNativeOutKeys.has(u.node.key)) {
+              fail(
+                "ui.reconciler",
+                "E_DUPLICATE_KEY",
+                'duplicate sibling key "' + u.node.key + '"',
+                u.node.siteId
+              );
+            }
+            childNativeOutKeys.add(u.node.key);
+          }
+          unwrappedChildren.push({
+            u: u,
+            alreadyReservedNative: u.node.key !== null && u.node.key !== undefined,
+          });
         } else if (typeof item === "string" && item.trim().length === 0) {
           continue;
         } else {
           fail("ui.reconciler", "E_INVALID_TREE", "container only allows JSX children", raw.siteId);
         }
+      }
+      // Pass 3 — normalize already-unwrapped native nodes; auto-keys avoid ALL explicit output keys.
+      for (let i = 0; i < unwrappedChildren.length; i += 1) {
+        const entry = unwrappedChildren[i];
+        const u = entry.u;
+        children.push(
+          expandAndNormalize(
+            u.node,
+            u.parentPath,
+            depth + 1,
+            childCounts,
+            state,
+            u.callDepth,
+            u.compKeyHint,
+            childNativeOutKeys,
+            childLogicalKeys,
+            entry.alreadyReservedNative,
+            u.ownerCompPath
+          )
+        );
       }
     } else if (raw.children.length > 0) {
       fail("ui.reconciler", "E_INVALID_TREE", raw.tag + " cannot have children", raw.siteId);

@@ -4379,6 +4379,35 @@ fn validate_jsx_node(
     Ok(())
 }
 
+fn eval_static_key_expr(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Str(s) => Some(s.clone()),
+        ExprKind::Binary {
+            op: BinOp::Add,
+            left,
+            right,
+        } => {
+            let a = eval_static_key_expr(left)?;
+            let b = eval_static_key_expr(right)?;
+            Some(format!("{a}{b}"))
+        }
+        ExprKind::Cond {
+            test,
+            consequent,
+            alternate,
+        } => match &test.kind {
+            ExprKind::Bool(true) => eval_static_key_expr(consequent),
+            ExprKind::Bool(false) => eval_static_key_expr(alternate),
+            _ => {
+                let a = eval_static_key_expr(consequent)?;
+                let b = eval_static_key_expr(alternate)?;
+                if a == b { Some(a) } else { None }
+            }
+        },
+        _ => None,
+    }
+}
+
 fn validate_key_attr(
     ctx: &mut SemCtx<'_>,
     attr: &JsxAttr,
@@ -4406,7 +4435,28 @@ fn validate_key_attr(
         }
         AttrValue::Expr(e) => {
             let mut cloned = e.clone();
-            validate_expr(ctx, &mut cloned, false, false)
+            validate_expr(ctx, &mut cloned, false, false)?;
+            // P0-1 (Round 5): Apply the same input-key uniqueness check to statically resolvable
+            // key expressions (e.g. `key={"s"}`, `key={"s"+""}`, `key={y?"s":"s"}`).
+            if let Some(s) = eval_static_key_expr(&cloned) {
+                if !is_valid_key(&s) {
+                    return Err(ctx.err(
+                        attr.span,
+                        attr.site_id,
+                        "E_INVALID_KEY",
+                        format!("invalid key \"{s}\" (must match [A-Za-z0-9_-]{{1,32}})"),
+                    ));
+                }
+                if is_input && !ctx.input_keys.insert(s.clone()) {
+                    return Err(ctx.err(
+                        attr.span,
+                        attr.site_id,
+                        "E_DUPLICATE_KEY",
+                        format!("duplicate input key \"{s}\""),
+                    ));
+                }
+            }
+            Ok(())
         }
         AttrValue::Handler(_) => Err(ctx.err(
             attr.span,
