@@ -121,7 +121,13 @@ interface DraftState {
 }
 
 type InputDomain =
-  | { readonly kind: "slider"; readonly min: number; readonly max: number; readonly step: number }
+  | {
+      readonly kind: "slider";
+      readonly min: number;
+      readonly max: number;
+      readonly step: number;
+      readonly unit: string;
+    }
   | { readonly kind: "switch" }
   | {
       readonly kind: "segments";
@@ -189,10 +195,20 @@ function readButtonSemanticsFromProps(props: unknown): ButtonSemantics {
   return { actionKind, label: String(p.label ?? "") };
 }
 
+function normalizeSliderUnit(unit: unknown): string {
+  return typeof unit === "string" ? unit.trim() : "";
+}
+
 function readInputDomainFromTypeProps(type: Primitive, props: unknown): InputDomain | undefined {
   if (type === "Slider") {
     const p = (props ?? {}) as SliderProps;
-    return { kind: "slider", min: p.min, max: p.max, step: p.step };
+    return {
+      kind: "slider",
+      min: p.min,
+      max: p.max,
+      step: p.step,
+      unit: normalizeSliderUnit(p.unit),
+    };
   }
   if (type === "Switch") {
     return { kind: "switch" };
@@ -217,7 +233,8 @@ function domainsMatch(expected: InputDomain | undefined, current: UiNode): boole
     return (
       Object.is(expected.min, p.min) &&
       Object.is(expected.max, p.max) &&
-      Object.is(expected.step, p.step)
+      Object.is(expected.step, p.step) &&
+      Object.is(expected.unit, normalizeSliderUnit(p.unit))
     );
   }
   if (expected.kind === "switch") {
@@ -867,7 +884,10 @@ export function createIntelligentUiController(options?: {
       }
       const curNode = projection.getCommittedNode(item.id);
       if (!curNode || !domainsMatch(item.inputDomain, curNode)) {
-        return { ok: false, reason: `input "${item.key}" range or options changed before submit` };
+        return {
+          ok: false,
+          reason: `input "${item.key}" unit, range or options changed before submit`,
+        };
       }
       const curValue = readCommittedInputValue(cur.type, cur.props);
       if (!Object.is(item.value, curValue)) {
@@ -1140,8 +1160,6 @@ export function createIntelligentUiController(options?: {
           );
         } else if (ev.dragGen !== undefined) {
           releaseDragIfActive(ev.id, ev.dragGen);
-        } else if (draggingIdSig() === ev.id) {
-          releaseDragIfActive(ev.id);
         }
       }
     }
@@ -1426,12 +1444,16 @@ export function createIntelligentUiController(options?: {
       }
       pendingSliderEvents.delete(id);
       const draftGen = nextDraftGen++;
-      const dragGen = activeDragGens.get(id);
+      const existingDraft = drafts.get(id);
+      const isContinuation = draggingIdSig() === id && existingDraft?.dragging === true;
+      const dragGen =
+        isContinuation && activeDragGens.has(id) ? activeDragGens.get(id)! : nextDragGen++;
+      activeDragGens.set(id, dragGen);
       const ev = captureQueuedEvent(id, "end", value, draftGen, dragGen);
       if (!ev) {
-        // Even if the dragged control vanished before release, always unfreeze & flush deferred DOM.
-        rollbackInputDraft(id, undefined, undefined, undefined, true);
-        releaseDragIfActive(id);
+        // Even if the dragged control vanished before release, only unfreeze using this dragGen.
+        rollbackInputDraft(id, undefined, dragGen, undefined, true);
+        releaseDragIfActive(id, dragGen);
         return;
       }
       drafts.set(id, {

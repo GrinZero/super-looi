@@ -1334,6 +1334,126 @@ test("Round 3 P0: submit cancels and unlocks if end receipt introduces an unseen
   ctrl.dispose();
 });
 
+test("M2 final seal: submit aborts if Slider.unit changes (minutes -> hours) on end receipt", async () => {
+  let submitted = false;
+  const sentEvents: Array<Record<string, unknown>> = [];
+  const makeUnitTree = (rev: number, baseRev: number, value: number, unit: string): Frame => ({
+    v: 1,
+    sid: "s_unit",
+    epoch: "e1",
+    rev,
+    baseRev,
+    throughEvent: 0,
+    attempt: 0,
+    final: true,
+    kind: "tree",
+    root: {
+      id: "n1",
+      type: "Panel",
+      key: "root",
+      props: { title: "Timer" },
+      events: {},
+      children: [
+        {
+          id: "n2",
+          type: "Slider",
+          key: "duration",
+          props: { label: "Duration", min: 1, max: 12, step: 1, value, unit },
+          events: { change: "tok_d_ch", end: "tok_d_end" },
+          children: [],
+        },
+        {
+          id: "n3",
+          type: "Button",
+          key: "send",
+          props: { label: "Submit", actionKind: "submit", variant: "primary" },
+          events: { press: "tok_sub" },
+          children: [],
+        },
+      ],
+    },
+  });
+
+  const mockHost: IntelligentUiHostLike = {
+    open: () => JSON.stringify({ v: 1, sid: "s_unit", epoch: "e1" }),
+    step: async (raw) => {
+      const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.kind === "source") {
+        return JSON.stringify({
+          ok: true,
+          result: { consumedTo: 4, frame: makeUnitTree(1, 0, 4, "分钟") },
+        });
+      }
+      if (msg.kind === "event") {
+        sentEvents.push(msg);
+        if (msg.name === "end") {
+          return JSON.stringify({
+            ok: true,
+            result: {
+              frame: {
+                v: 1,
+                sid: "s_unit",
+                epoch: "e1",
+                rev: 2,
+                baseRev: 1,
+                throughEvent: msg.eventSeq,
+                attempt: 0,
+                final: true,
+                kind: "patch",
+                ops: [
+                  {
+                    op: "props",
+                    id: "n2",
+                    props: { label: "Duration", min: 1, max: 12, step: 1, value: 6, unit: "小时" },
+                    events: { change: "tok_d_ch", end: "tok_d_end" },
+                  },
+                ],
+              },
+            },
+          });
+        }
+      }
+      if (msg.kind === "accept") {
+        const lastEv = [...sentEvents].reverse()[0];
+        return JSON.stringify({
+          ok: true,
+          result: {
+            actions:
+              lastEv?.name === "press"
+                ? [{ kind: "submit", values: { duration: 6 } }]
+                : [],
+          },
+        });
+      }
+      return JSON.stringify({ ok: true, result: {} });
+    },
+    close: () => {},
+  };
+
+  const ctrl = createIntelligentUiController({
+    host: mockHost,
+    sliderCoalesceMs: 100,
+    ports: {
+      action: async () => {
+        submitted = true;
+        return { status: "completed" };
+      },
+    },
+  });
+  ctrl.openSession({ sid: "s_unit" });
+  await ctrl.pushSource(0, 0, "init", true);
+  ctrl.onSliderChange("n2", 6);
+  ctrl.onSliderEnd("n2", 6);
+  ctrl.onButtonPress("n3");
+  await new Promise((r) => setTimeout(r, 80));
+
+  expect(submitted).toBe(false);
+  expect(ctrl.submitting()).toBe(false);
+  expect(sentEvents.some((e) => e.name === "press")).toBe(false);
+  expect(ctrl.error()?.code).toBe("E_VISIBLE_INPUTS_CHANGED");
+  ctrl.dispose();
+});
+
 test("Round 3 P1: stale end(5) receipt does not release a newer drag(6) or trigger idle_timeout mid-drag", async () => {
   let rev = 1;
   let releaseEnd5: (() => void) | null = null;
@@ -1408,6 +1528,85 @@ test("Round 3 P1: stale end(5) receipt does not release a newer drag(6) or trigg
   await new Promise((r) => setTimeout(r, 100));
 
   // Old end(5) MUST NOT release drag(6) or trigger idle_timeout during drag(6)!
+  expect(ctrl.isDragging("n2")).toBe(true);
+  expect(ctrl.getSliderValue("n2", 5)).toBe(6);
+  expect(ctrl.hasActiveSession()).toBe(true);
+  expect(closedReason).toBe(null);
+  ctrl.dispose();
+});
+
+test("M2 final seal: standalone onSliderEnd without prior change gets its own dragGen and cannot release a newer drag", async () => {
+  let rev = 1;
+  let releaseEnd5: (() => void) | null = null;
+  let end5Started = false;
+  let closedReason: string | null = null;
+
+  const mockHost: IntelligentUiHostLike = {
+    open: () => JSON.stringify({ v: 1, sid: "s1", epoch: "e1" }),
+    step: async (raw) => {
+      const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.kind === "source") {
+        return JSON.stringify({
+          ok: true,
+          result: { consumedTo: 4, frame: makeBaseTreeFrame(1, 0, 0) },
+        });
+      }
+      if (msg.kind === "event" && msg.name === "end" && msg.value === 5) {
+        end5Started = true;
+        await new Promise<void>((r) => {
+          releaseEnd5 = r;
+        });
+        rev += 1;
+        return JSON.stringify({
+          ok: true,
+          result: {
+            frame: {
+              v: 1,
+              sid: "s1",
+              epoch: "e1",
+              rev,
+              baseRev: rev - 1,
+              throughEvent: msg.eventSeq,
+              attempt: 0,
+              final: true,
+              kind: "patch",
+              ops: [
+                {
+                  op: "props",
+                  id: "n2",
+                  props: { label: "People", min: 2, max: 10, step: 1, value: 5, unit: "ppl" },
+                  events: { change: "tok_n2_change", end: "tok_n2_end" },
+                },
+              ],
+            },
+          },
+        });
+      }
+      return JSON.stringify({ ok: true, result: {} });
+    },
+    close: (_sid, _epoch, reason) => {
+      closedReason = reason;
+    },
+  };
+
+  const ctrl = createIntelligentUiController({
+    host: mockHost,
+    sliderCoalesceMs: 120,
+    idleTimeoutMs: 60,
+  });
+
+  ctrl.openSession({ sid: "s1" });
+  await ctrl.pushSource(0, 0, "init", true);
+  // Standalone end(5) with NO prior onSliderChange!
+  ctrl.onSliderEnd("n2", 5);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(end5Started).toBe(true);
+
+  ctrl.onSliderChange("n2", 6);
+  expect(ctrl.isDragging("n2")).toBe(true);
+  releaseEnd5?.();
+  await new Promise((r) => setTimeout(r, 100));
+
   expect(ctrl.isDragging("n2")).toBe(true);
   expect(ctrl.getSliderValue("n2", 5)).toBe(6);
   expect(ctrl.hasActiveSession()).toBe(true);
