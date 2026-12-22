@@ -6,6 +6,7 @@ import {
   type EmbodiedBodyPulseAction,
   type EmbodiedCameraDimension,
   type EmbodiedCameraFacing,
+  type EmbodiedCameraPermission,
   type EmbodiedTeleopTelemetryMessage,
   type EmbodiedWebRtcConnectionState,
   type MobileBodyPulseResult,
@@ -34,6 +35,7 @@ import { uint8ArrayToBase64 } from "../../../runtime/plugins/embodied-drivers.js
 
 export interface EmbodiedUiSnapshot {
   readonly modeActive: boolean;
+  readonly cameraPermission: EmbodiedCameraPermission;
   readonly streaming: boolean;
   readonly webrtcState: EmbodiedWebRtcConnectionState;
   readonly facing: EmbodiedCameraFacing;
@@ -72,6 +74,9 @@ function toBridgeError(error: unknown, stage: string, fallbackCode: string): Bri
 
 export class EmbodiedBridgeController {
   private modeActive = false;
+  private modeGen = 0;
+  private cameraPermission: EmbodiedCameraPermission = "unavailable";
+  private explicitPermissionKnown = false;
   private foregroundActive = true;
   private captureSeq = 0;
   private latestCapturedAtMs: number | null = null;
@@ -99,6 +104,7 @@ export class EmbodiedBridgeController {
   private lastAction?: string;
 
   constructor(private readonly options: EmbodiedControllerOptions) {
+    this.syncCameraPermission(true);
     options.scope.onDispose(() => {
       void this.teardownHardware("scope_disposed");
     });
@@ -110,6 +116,7 @@ export class EmbodiedBridgeController {
       (this.webrtcState === "connecting" || this.webrtcState === "connected");
     return {
       modeActive: this.modeActive,
+      cameraPermission: this.cameraPermission,
       streaming,
       webrtcState: this.webrtcState,
       facing: this.streamFacing,
@@ -123,20 +130,69 @@ export class EmbodiedBridgeController {
     };
   }
 
+  restorePersistedMode(active: boolean): EmbodiedUiSnapshot {
+    this.modeGen += 1;
+    this.explicitPermissionKnown = false;
+    this.syncCameraPermission(true);
+    this.modeActive = active;
+    if (active) {
+      this.lastAction = "mode:restored";
+    }
+    return this.getUiSnapshot();
+  }
+
+  refreshCameraPermission(): EmbodiedUiSnapshot {
+    this.syncCameraPermission(true);
+    return this.getUiSnapshot();
+  }
+
+  notifyCurrentState(reason: string): void {
+    this.emitStateChanged(reason);
+  }
+
   async setModeActive(active: boolean): Promise<EmbodiedUiSnapshot> {
     if (this.modeActive === active) {
       return this.getUiSnapshot();
     }
+    const gen = ++this.modeGen;
     this.modeActive = active;
     if (active) {
-      if (this.options.vision && this.options.vision.permissionStatus() === "undetermined") {
-        await this.options.vision.requestPermission().catch(() => {});
+      const currentPerm = this.syncCameraPermission(true);
+      if (this.options.vision && currentPerm === "undetermined") {
+        let requested: "granted" | "denied" | "unavailable";
+        try {
+          requested = await this.options.vision.requestPermission();
+        } catch (error) {
+          if (gen !== this.modeGen || !this.modeActive) {
+            return this.getUiSnapshot();
+          }
+          this.modeActive = false;
+          this.explicitPermissionKnown = false;
+          this.syncCameraPermission(true);
+          this.lastAction = "camera.permission_error";
+          this.emitStateChanged("camera_permission_error");
+          throw toBridgeError(error, "mobile.camera.permission", "ERR_CAMERA_PERMISSION_REQUEST_FAILED");
+        }
+        if (gen !== this.modeGen || !this.modeActive) {
+          return this.getUiSnapshot();
+        }
+        this.cameraPermission = requested;
+        this.explicitPermissionKnown =
+          this.options.vision.permissionStatus() === "undetermined";
       }
-      this.lastAction = "mode:enabled";
+      this.lastAction =
+        this.cameraPermission === "denied"
+          ? "camera.permission_denied"
+          : this.cameraPermission === "unavailable"
+            ? "camera.permission_unavailable"
+            : "mode:enabled";
       this.emitStateChanged("mode_enabled");
       return this.getUiSnapshot();
     }
     await this.teardownHardware("mode_disabled", false);
+    if (gen !== this.modeGen) {
+      return this.getUiSnapshot();
+    }
     this.lastAction = "mode:disabled";
     this.emitStateChanged("mode_disabled");
     return this.getUiSnapshot();
@@ -146,6 +202,12 @@ export class EmbodiedBridgeController {
     this.foregroundActive = active;
     if (!active) {
       await this.teardownHardware("app_backgrounded");
+      return;
+    }
+    const prevPerm = this.cameraPermission;
+    const nextPerm = this.syncCameraPermission(true);
+    if (nextPerm !== prevPerm) {
+      this.emitStateChanged("camera_permission_changed");
     }
   }
 
@@ -154,6 +216,8 @@ export class EmbodiedBridgeController {
   }
 
   async emergencyStop(reason = "user_emergency_stop"): Promise<MobileBodyStopResult> {
+    const gen = ++this.modeGen;
+    this.modeActive = false;
     const hadServo = Boolean(this.servoLease || this.servoAcquiringPromise);
     await this.closeWebRtcInternal(reason, true);
     await this.releaseServo(true);
@@ -165,8 +229,10 @@ export class EmbodiedBridgeController {
         // Best-effort hard stop even if BLE is currently disconnected.
       }
     }
-    this.lastAction = `stop:${reason}`;
-    this.emitStateChanged(reason);
+    if (gen === this.modeGen) {
+      this.lastAction = `stop:${reason}`;
+      this.emitStateChanged(reason);
+    }
     return {
       stopped: true,
       servoReleased: hadServo,
@@ -259,7 +325,7 @@ export class EmbodiedBridgeController {
       foregroundActive: this.foregroundActive,
       camera: {
         facing: this.streamFacing,
-        permission: vision ? vision.permissionStatus() : "unavailable",
+        permission: this.syncCameraPermission(false),
         hfovDeg: vision?.cameraHfovDeg?.(this.streamFacing) ?? null,
         latestCapturedAtMs: this.latestCapturedAtMs,
       },
@@ -388,28 +454,37 @@ export class EmbodiedBridgeController {
   }): Promise<MobileCameraFrameResult> {
     const stage = "mobile.camera.capture";
     const vision = this.requireVision(stage);
+    const modeGen = this.modeGen;
+    let frame: Awaited<ReturnType<PluginVisionCapability["captureFrame"]>>;
     try {
-      const frame = await vision.captureFrame({
+      frame = await vision.captureFrame({
         facing: params.facing,
         maxDimension: params.maxDimension,
       });
-      const seq = ++this.captureSeq;
-      this.latestCapturedAtMs = frame.capturedAtMs;
-      this.lastAction = `camera.capture:${params.facing}:${frame.width}x${frame.height}`;
-      return {
-        seq,
-        facing: frame.facing,
-        width: frame.width,
-        height: frame.height,
-        capturedAtMs: frame.capturedAtMs,
-        ...(frame.hfovDeg !== undefined ? { hfovDeg: frame.hfovDeg } : {}),
-        jpegBase64: uint8ArrayToBase64(frame.jpeg),
-        byteLength: frame.jpeg.byteLength,
-        faces: frame.faces,
-      };
     } catch (error) {
       throw toBridgeError(error, stage, "ERR_CAMERA_CAPTURE_FAILED");
     }
+    if (modeGen !== this.modeGen || !this.modeActive || !this.foregroundActive) {
+      throw new BridgeProtocolError({
+        stage,
+        code: "ERR_CAMERA_CAPTURE_ABORTED",
+        reason: "Camera capture was aborted because embodied mode changed or paused before returning frame",
+      });
+    }
+    const seq = ++this.captureSeq;
+    this.latestCapturedAtMs = frame.capturedAtMs;
+    this.lastAction = `camera.capture:${params.facing}:${frame.width}x${frame.height}`;
+    return {
+      seq,
+      facing: frame.facing,
+      width: frame.width,
+      height: frame.height,
+      capturedAtMs: frame.capturedAtMs,
+      ...(frame.hfovDeg !== undefined ? { hfovDeg: frame.hfovDeg } : {}),
+      jpegBase64: uint8ArrayToBase64(frame.jpeg),
+      byteLength: frame.jpeg.byteLength,
+      faces: frame.faces,
+    };
   }
 
   private async acceptWebRtcOffer(params: {
@@ -423,9 +498,18 @@ export class EmbodiedBridgeController {
   }): Promise<MobileWebRtcAnswerResult> {
     const stage = "mobile.webrtc.offer";
     const webrtc = this.requireWebRtc(stage);
+    const modeGen = this.modeGen;
 
     if (this.activeWebRtcSessionId) {
       await this.closeWebRtcInternal("superseded_by_new_offer", false);
+    }
+
+    if (modeGen !== this.modeGen || !this.modeActive || !this.foregroundActive) {
+      throw new BridgeProtocolError({
+        stage,
+        code: "ERR_WEBRTC_ABORTED",
+        reason: "WebRTC session was aborted before negotiating offer",
+      });
     }
 
     const gen = ++this.webrtcGen;
@@ -437,7 +521,7 @@ export class EmbodiedBridgeController {
       throw toBridgeError(error, stage, "ERR_WEBRTC_OFFER_FAILED");
     }
 
-    if (gen !== this.webrtcGen || !this.modeActive || !this.foregroundActive) {
+    if (gen !== this.webrtcGen || modeGen !== this.modeGen || !this.modeActive || !this.foregroundActive) {
       await webrtc.close({ sessionId: answer.sessionId, reason: "offer_aborted" }).catch(() => {});
       throw new BridgeProtocolError({
         stage,
@@ -982,6 +1066,21 @@ export class EmbodiedBridgeController {
     if (emit && hadActivity) {
       this.emitStateChanged(reason);
     }
+  }
+
+  private syncCameraPermission(trustHostStatus: boolean): EmbodiedCameraPermission {
+    const raw = this.options.vision ? this.options.vision.permissionStatus() : "unavailable";
+    if (
+      !trustHostStatus &&
+      raw === "undetermined" &&
+      this.explicitPermissionKnown &&
+      (this.cameraPermission === "denied" || this.cameraPermission === "unavailable")
+    ) {
+      return this.cameraPermission;
+    }
+    this.explicitPermissionKnown = false;
+    this.cameraPermission = raw;
+    return raw;
   }
 
   private emitWebRtcStateEvent(reason?: string): void {

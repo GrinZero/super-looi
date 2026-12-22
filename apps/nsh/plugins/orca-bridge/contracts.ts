@@ -1,5 +1,6 @@
 import type {
   DisconnectReason,
+  EmbodiedCameraPermission,
   EmbodiedWebRtcConnectionState,
   MacHostSnapshot,
 } from "@super-looi/orca-bridge-protocol";
@@ -35,6 +36,7 @@ export interface OrcaBridgePluginState {
   readonly rttMs: number | null;
   readonly trustPairedMacL2: boolean;
   readonly embodiedModeActive: boolean;
+  readonly embodiedCameraPermission: EmbodiedCameraPermission;
   readonly embodiedStreaming: boolean;
   readonly embodiedWebRtcState: EmbodiedWebRtcConnectionState;
   readonly embodiedFacing: "front" | "back";

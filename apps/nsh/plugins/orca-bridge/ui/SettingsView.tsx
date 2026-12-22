@@ -110,6 +110,7 @@ export function OrcaBridgeSettingsView(props: {
 
   const embodiedStatusSummary = () => {
     if (!embodiedActive()) return t("orcaBridgeEmbodiedIdle");
+    const perm = state()?.embodiedCameraPermission;
     const parts: string[] = [];
     if (embodiedStreaming()) {
       const s = state();
@@ -123,6 +124,13 @@ export function OrcaBridgeSettingsView(props: {
     }
     if (embodiedServoActive()) {
       parts.push(t("orcaBridgeEmbodiedServoActive"));
+    }
+    if (perm === "denied") {
+      parts.push(t("orcaBridgeEmbodiedPermissionDenied"));
+    } else if (perm === "unavailable") {
+      parts.push(t("orcaBridgeEmbodiedPermissionUnavailable"));
+    } else if (perm === "undetermined") {
+      parts.push(t("orcaBridgeEmbodiedPermissionPending"));
     }
     if (parts.length === 0) return t("orcaBridgeEmbodiedReady");
     return parts.join(" · ");

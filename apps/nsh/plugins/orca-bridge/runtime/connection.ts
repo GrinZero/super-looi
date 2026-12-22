@@ -434,10 +434,14 @@ export class OrcaBridgeConnection {
       return;
     }
     if (env.kind === "request") {
+      const requestSessionId = this.activeSessionId;
+      const requestWs = this.ws;
       try {
-        const result = await this.options.onInboundRequest(env.method, env.params ?? {}, this.activeSessionId);
+        const result = await this.options.onInboundRequest(env.method, env.params ?? {}, requestSessionId);
+        if (this.activeSessionId !== requestSessionId || this.ws !== requestWs) return;
         await this.sendSessionEnvelope({ kind: "response", id: env.id, ok: true, result, sentAt: Date.now() });
       } catch (error) {
+        if (this.activeSessionId !== requestSessionId || this.ws !== requestWs) return;
         await this.sendSessionEnvelope({
           kind: "response",
           id: env.id,
