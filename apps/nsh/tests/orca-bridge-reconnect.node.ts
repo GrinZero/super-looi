@@ -9,13 +9,21 @@ import {
   openFrame,
   sealFrame,
   validateWireFrame,
+  type BridgeEnvelope,
   type PairAckPayload,
   type PairHelloPayload,
 } from "@super-looi/orca-bridge-protocol";
 import { createEffectScope } from "../runtime/plugins/effect-scope.js";
-import type { PluginWebSocketConnection } from "../runtime/plugins/contracts.js";
+import type {
+  PluginContext,
+  PluginStorage,
+  PluginVisionCapability,
+  PluginWebSocketConnection,
+} from "../runtime/plugins/contracts.js";
 import { OrcaBridgeConnection, type PairedMacTarget } from "../plugins/orca-bridge/runtime/connection.js";
 import { parseTargetAddress } from "../plugins/orca-bridge/runtime/handshake.js";
+import { orcaBridgeDefinition, type OrcaBridgePlugin } from "../plugins/orca-bridge/runtime/index.js";
+import type { OrcaBridgePluginState } from "../plugins/orca-bridge/contracts.js";
 import { detectAdvertisableHost, listAdvertisableHosts, startLocalWebSocketServer } from "../../../integrations/orca-plugin/src/ws-server.js";
 
 async function connectNativeWs(url: string): Promise<PluginWebSocketConnection> {
@@ -63,11 +71,23 @@ async function connectNativeWs(url: string): Promise<PluginWebSocketConnection> 
   };
 }
 
-async function createMockMacServer(deviceKeyB64: string, pairToken: string, initialKeyB64: string) {
+async function createMockMacServer(
+  deviceKeyB64: string,
+  pairToken: string,
+  initialKeyB64: string,
+  options?: { macId?: string; deviceName?: string },
+) {
+  const macId = options?.macId ?? "mac_test_1";
+  const deviceName = options?.deviceName ?? "Test Mac";
   const initialKey = await importAesGcmKey(initialKeyB64);
   const deviceKey = await importAesGcmKey(deviceKeyB64);
-  let activeHandle: { close(code?: number, reason?: string): void } | undefined;
+  let activeHandle: { close(code?: number, reason?: string): void; sendText(data: string): void } | undefined;
   let authConnections = 0;
+  let inboundSeq = 0;
+  let activeMobileDeviceId = "mob_test_1";
+  let authErrorCode: string | null = null;
+  const embodiedEvents: Array<Record<string, unknown>> = [];
+  const rpcResponses: Array<Record<string, unknown>> = [];
 
   const server = await startLocalWebSocketServer({
     bindHost: "127.0.0.1",
@@ -82,27 +102,59 @@ async function createMockMacServer(deviceKeyB64: string, pairToken: string, init
               const plain = await openFrame(initialKey, wire, "m2d", "pair", pairToken);
               const hello = JSON.parse(plain) as PairHelloPayload;
               assert.equal(hello.pairToken, pairToken);
+              activeMobileDeviceId = hello.mobileDeviceId;
               const ack: PairAckPayload = {
                 kind: "pair_ack",
                 protocolVersion: 1,
-                macId: "mac_test_1",
-                deviceName: "Test Mac",
+                macId,
+                deviceName,
                 deviceKeyB64,
                 pairedAt: Date.now(),
               };
               const frame = await sealFrame(initialKey, { phase: "pair", dir: "d2m", seq: 0, contextId: pairToken }, JSON.stringify(ack));
               client.sendText(JSON.stringify(frame));
             } else if (wire.phase === "auth") {
-              const plain = await openFrame(deviceKey, wire, "m2d", "auth", "mob_test_1");
+              const plain = await openFrame(deviceKey, wire, "m2d", "auth", activeMobileDeviceId);
               const hello = JSON.parse(plain) as { kind: string; mobileDeviceId: string };
               assert.equal(hello.kind, "auth_hello");
+              activeMobileDeviceId = hello.mobileDeviceId;
               authConnections++;
+              inboundSeq = 0;
+              if (authErrorCode) {
+                client.sendText(
+                  JSON.stringify({
+                    phase: "auth_error",
+                    error: {
+                      stage: "mac.auth",
+                      code: authErrorCode,
+                      reason: `Simulated auth rejection: ${authErrorCode}`,
+                    },
+                  }),
+                );
+                client.close(1008, authErrorCode);
+                return;
+              }
               const frame = await sealFrame(
                 deviceKey,
-                { phase: "auth", dir: "d2m", seq: 0, contextId: "mob_test_1" },
-                JSON.stringify({ kind: "auth_ack", protocolVersion: 1, macId: "mac_test_1", deviceName: "Test Mac", acceptedAt: Date.now() }),
+                { phase: "auth", dir: "d2m", seq: 0, contextId: hello.mobileDeviceId },
+                JSON.stringify({ kind: "auth_ack", protocolVersion: 1, macId, deviceName, acceptedAt: Date.now() }),
               );
               client.sendText(JSON.stringify(frame));
+            } else if (wire.phase === "session") {
+              const plain = await openFrame(deviceKey, wire, "m2d", "session", activeMobileDeviceId);
+              const env = JSON.parse(plain) as BridgeEnvelope;
+              if (env.kind === "event" && env.event === "mobile.embodied.changed") {
+                embodiedEvents.push(env.payload);
+              } else if (env.kind === "response") {
+                rpcResponses.push(env as unknown as Record<string, unknown>);
+              } else if (env.kind === "heartbeat" && env.role === "ping") {
+                const frame = await sealFrame(
+                  deviceKey,
+                  { phase: "session", dir: "d2m", seq: ++inboundSeq, contextId: activeMobileDeviceId },
+                  JSON.stringify({ kind: "heartbeat", role: "pong", id: env.id, sentAt: Date.now() }),
+                );
+                client.sendText(JSON.stringify(frame));
+              }
             }
           })();
         },
@@ -116,6 +168,38 @@ async function createMockMacServer(deviceKeyB64: string, pairToken: string, init
     server,
     dropActiveClient: () => activeHandle?.close(1006, "simulated_drop"),
     getAuthConnections: () => authConnections,
+    embodiedEvents,
+    rpcResponses,
+    setAuthErrorCode: (code: string | null) => {
+      authErrorCode = code;
+    },
+    sendRequest: async (id: string, method: string, params: Record<string, unknown> = {}) => {
+      if (!activeHandle) throw new Error("No active client");
+      const frame = await sealFrame(
+        deviceKey,
+        { phase: "session", dir: "d2m", seq: ++inboundSeq, contextId: activeMobileDeviceId },
+        JSON.stringify({ kind: "request", id, method, params, sentAt: Date.now() }),
+      );
+      activeHandle.sendText(JSON.stringify(frame));
+    },
+    sendHeartbeatPong: async (id: string) => {
+      if (!activeHandle) return;
+      const frame = await sealFrame(
+        deviceKey,
+        { phase: "session", dir: "d2m", seq: ++inboundSeq, contextId: activeMobileDeviceId },
+        JSON.stringify({ kind: "heartbeat", role: "pong", id, sentAt: Date.now() }),
+      );
+      activeHandle.sendText(JSON.stringify(frame));
+    },
+    sendRemoteUnpair: async () => {
+      if (!activeHandle) return;
+      const frame = await sealFrame(
+        deviceKey,
+        { phase: "session", dir: "d2m", seq: ++inboundSeq, contextId: activeMobileDeviceId },
+        JSON.stringify({ kind: "disconnect", reason: "unpaired", sentAt: Date.now() }),
+      );
+      activeHandle.sendText(JSON.stringify(frame));
+    },
   };
 }
 
@@ -304,4 +388,331 @@ test("updateTarget recovers promptly while connectWebSocket is stalled on a blac
   assert.equal(conn.getConnectionState(), "connected");
   assert.equal(savedTarget?.host, "127.0.0.1");
   assert.equal(savedTarget?.port, liveServer.server.port);
+});
+
+test("OrcaBridgePlugin syncs persisted embodied state once per connect, preserves across updateTarget/reconnect, and clears on switching macId or remote unpair", async (t) => {
+  const tokenA = generatePairToken();
+  const initKeyA = generateKeyB64();
+  const devKeyA = generateKeyB64();
+  const tokenB = generatePairToken();
+  const initKeyB = generateKeyB64();
+  const devKeyB = generateKeyB64();
+
+  const macA = await createMockMacServer(devKeyA, tokenA, initKeyA, { macId: "mac_A", deviceName: "Mac A" });
+  const macB = await createMockMacServer(devKeyB, tokenB, initKeyB, { macId: "mac_B", deviceName: "Mac B" });
+  t.after(async () => {
+    await macA.server.close();
+    await macB.server.close();
+  });
+
+  const data = new Map<string, unknown>();
+  const secretsMap = new Map<string, string>();
+  const storage: PluginStorage = {
+    get: <T>(k: string) => data.get(k) as T | undefined,
+    set: (k: string, v: unknown) => {
+      data.set(k, structuredClone(v));
+    },
+    delete: (k: string) => {
+      data.delete(k);
+    },
+    keys: () => [...data.keys()],
+  };
+  const vision: PluginVisionCapability = {
+    permissionStatus: () => "granted",
+    requestPermission: async () => "granted",
+    captureFrame: async () => {
+      throw new Error("unused");
+    },
+    subscribeFrames: async () => {
+      throw new Error("unused");
+    },
+  };
+
+  const buildPlugin = () => {
+    const def = orcaBridgeDefinition();
+    const scope = createEffectScope("plugin:orca-bridge:persist-reconnect", "orca-bridge");
+    let state: OrcaBridgePluginState = def.initialState(storage);
+    let fgListener: ((active: boolean) => void) | undefined;
+    const ctx: PluginContext<OrcaBridgePluginState> = {
+      manifest: def.manifest,
+      scope,
+      forkScope: (label) => scope.fork(label),
+      services: { provide: () => () => {}, get: () => undefined, has: () => false, onChange: () => () => {} } as any,
+      storage,
+      paths: { dataDir: "/tmp/orca", cacheDir: "/tmp/orca/c", tempDir: "/tmp/orca/t" } as any,
+      enabled: () => true,
+      lifecycle: () => "running",
+      ensureStarted: async () => {},
+      onAppForegroundChange: (l) => {
+        fgListener = l;
+        return () => {};
+      },
+      getState: () => state,
+      setState: (u) => {
+        state = typeof u === "function" ? u(state) : u;
+      },
+      getAuth: () => undefined,
+      setAuth: () => {},
+      getLastError: () => undefined,
+      setLastExecution: () => {},
+      setLastError: () => {},
+      markFailed: () => {},
+      publish: () => {},
+      network: { connectWebSocket: (url) => connectNativeWs(url) },
+      secrets: {
+        get: (k) => secretsMap.get(k),
+        set: (k, v) => { secretsMap.set(k, v); },
+        delete: (k) => { secretsMap.delete(k); },
+        keys: () => [...secretsMap.keys()],
+      },
+      vision,
+      telemetry: { record: () => {} } as any,
+    };
+    const plugin = def.create(ctx) as OrcaBridgePlugin;
+    return { plugin, scope, getState: () => state, emitForeground: (active: boolean) => fgListener?.(active) };
+  };
+
+  const app1 = buildPlugin();
+  t.after(async () => {
+    await app1.plugin.stop();
+    await app1.scope.dispose();
+  });
+  await app1.plugin.start();
+
+  const codeA = encodePairingCode({
+    v: 1,
+    host: "127.0.0.1",
+    port: macA.server.port,
+    pairToken: tokenA,
+    initialKeyB64: initKeyA,
+    macId: "mac_A",
+    deviceName: "Mac A",
+    expiresAt: Date.now() + 60_000,
+  });
+  await app1.plugin.handleCommand({ type: "pair_with_code", code: codeA });
+  assert.equal(app1.getState().connectionState, "connected");
+  assert.equal(app1.getState().embodiedModeActive, false);
+
+  // Enable embodied mode and wait for state event on macA.
+  await app1.plugin.handleCommand({ type: "set_embodied_mode", active: true });
+  assert.deepEqual(data.get("embodied_mode_grant"), { macId: "mac_A", enabled: true });
+
+  for (let i = 0; i < 40; i++) {
+    if (macA.embodiedEvents.some((e) => e.reason === "mode_enabled" && e.modeActive === true)) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  const eventsBeforeHeartbeat = macA.embodiedEvents.length;
+  // Simulate heartbeat pong while already connected -> must NOT re-push embodied state.
+  await macA.sendHeartbeatPong("hb-fake-1");
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(macA.embodiedEvents.length, eventsBeforeHeartbeat);
+
+  // Simulate temporary drop -> auto-reconnect preserves modeActive and pushes once with bridge_connected.
+  macA.dropActiveClient();
+  for (let i = 0; i < 80; i++) {
+    if (
+      macA.getAuthConnections() >= 1 &&
+      app1.getState().connectionState === "connected" &&
+      macA.embodiedEvents.some((e) => e.reason === "bridge_connected" && e.modeActive === true)
+    ) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(app1.getState().connectionState, "connected");
+  assert.equal(app1.getState().embodiedModeActive, true);
+  assert.ok(macA.embodiedEvents.some((e) => e.reason === "bridge_connected" && e.modeActive === true));
+
+  // Pair with a DIFFERENT macId (macB) -> must clear persisted grant and send modeActive=false to macB.
+  const codeB = encodePairingCode({
+    v: 1,
+    host: "127.0.0.1",
+    port: macB.server.port,
+    pairToken: tokenB,
+    initialKeyB64: initKeyB,
+    macId: "mac_B",
+    deviceName: "Mac B",
+    expiresAt: Date.now() + 60_000,
+  });
+  await app1.plugin.handleCommand({ type: "pair_with_code", code: codeB });
+  assert.equal(app1.getState().macId, "mac_B");
+  assert.equal(app1.getState().embodiedModeActive, false);
+  assert.equal(data.has("embodied_mode_grant"), false);
+  for (let i = 0; i < 40; i++) {
+    if (macB.embodiedEvents.length > 0) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.ok(macB.embodiedEvents.length >= 1);
+  assert.ok(macB.embodiedEvents.every((e) => e.modeActive === false));
+
+  // Enable on macB, then simulate remote unpair disconnect -> grant must be cleared.
+  await app1.plugin.handleCommand({ type: "set_embodied_mode", active: true });
+  assert.deepEqual(data.get("embodied_mode_grant"), { macId: "mac_B", enabled: true });
+  await macB.sendRemoteUnpair();
+  for (let i = 0; i < 40; i++) {
+    if (app1.getState().connectionState === "unpaired") break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(app1.getState().embodiedModeActive, false);
+  assert.equal(data.has("embodied_mode_grant"), false);
+
+  await app1.plugin.stop();
+  await app1.scope.dispose();
+});
+
+test("offline unpair (ERR_DEVICE_NOT_PAIRED) clears persisted grant so re-pairing same macId defaults off; delayed capture does not leak across re-pair", async (t) => {
+  const tokenA = generatePairToken();
+  const initKeyA = generateKeyB64();
+  const devKeyA = generateKeyB64();
+  const tokenB = generatePairToken();
+  const initKeyB = generateKeyB64();
+  const devKeyB = generateKeyB64();
+
+  const macA = await createMockMacServer(devKeyA, tokenA, initKeyA, { macId: "mac_A", deviceName: "Mac A" });
+  const macB = await createMockMacServer(devKeyB, tokenB, initKeyB, { macId: "mac_B", deviceName: "Mac B" });
+  t.after(async () => {
+    await macA.server.close();
+    await macB.server.close();
+  });
+
+  const data = new Map<string, unknown>();
+  const secretsMap = new Map<string, string>();
+  const storage: PluginStorage = {
+    get: <T>(k: string) => data.get(k) as T | undefined,
+    set: (k: string, v: unknown) => { data.set(k, structuredClone(v)); },
+    delete: (k: string) => { data.delete(k); },
+    keys: () => [...data.keys()],
+  };
+  let resolveDelayedCapture: ((frame: {
+    jpeg: Uint8Array;
+    width: number;
+    height: number;
+    facing: "front" | "back";
+    capturedAtMs: number;
+    faces: [];
+  }) => void) | undefined;
+  const vision: PluginVisionCapability = {
+    permissionStatus: () => "granted",
+    requestPermission: async () => "granted",
+    captureFrame: () =>
+      new Promise((resolve) => {
+        resolveDelayedCapture = resolve;
+      }),
+    subscribeFrames: async () => {
+      throw new Error("unused");
+    },
+  };
+
+  const def = orcaBridgeDefinition();
+  const scope = createEffectScope("plugin:orca-bridge:offline-unpair", "orca-bridge");
+  t.after(async () => {
+    await scope.dispose();
+  });
+  let state: OrcaBridgePluginState = def.initialState(storage);
+  const ctx: PluginContext<OrcaBridgePluginState> = {
+    manifest: def.manifest,
+    scope,
+    forkScope: (label) => scope.fork(label),
+    services: { provide: () => () => {}, get: () => undefined, has: () => false, onChange: () => () => {} } as any,
+    storage,
+    paths: { dataDir: "/tmp/orca", cacheDir: "/tmp/orca/c", tempDir: "/tmp/orca/t" } as any,
+    enabled: () => true,
+    lifecycle: () => "running",
+    ensureStarted: async () => {},
+    onAppForegroundChange: () => () => {},
+    getState: () => state,
+    setState: (u) => { state = typeof u === "function" ? u(state) : u; },
+    getAuth: () => undefined,
+    setAuth: () => {},
+    getLastError: () => undefined,
+    setLastExecution: () => {},
+    setLastError: () => {},
+    markFailed: () => {},
+    publish: () => {},
+    network: { connectWebSocket: (url) => connectNativeWs(url) },
+    secrets: {
+      get: (k) => secretsMap.get(k),
+      set: (k, v) => { secretsMap.set(k, v); },
+      delete: (k) => { secretsMap.delete(k); },
+      keys: () => [...secretsMap.keys()],
+    },
+    vision,
+    telemetry: { record: () => {} } as any,
+  };
+  const plugin = def.create(ctx) as OrcaBridgePlugin;
+  t.after(async () => {
+    await plugin.stop();
+  });
+  await plugin.start();
+
+  const codeA = encodePairingCode({
+    v: 1,
+    host: "127.0.0.1",
+    port: macA.server.port,
+    pairToken: tokenA,
+    initialKeyB64: initKeyA,
+    macId: "mac_A",
+    deviceName: "Mac A",
+    expiresAt: Date.now() + 60_000,
+  });
+  await plugin.handleCommand({ type: "pair_with_code", code: codeA });
+  await plugin.handleCommand({ type: "set_embodied_mode", active: true });
+  assert.equal(state.embodiedModeActive, true);
+  assert.deepEqual(data.get("embodied_mode_grant"), { macId: "mac_A", enabled: true });
+
+  // 1. Delayed capture on macA must not leak JPEG to macB after switching pairing target.
+  await macA.sendRequest("cap-leak-1", "mobile.camera.capture", { facing: "front", maxDimension: 640 });
+  for (let i = 0; i < 40; i++) {
+    if (resolveDelayedCapture) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.ok(resolveDelayedCapture, "capture request should have reached vision.captureFrame");
+
+  const codeB = encodePairingCode({
+    v: 1,
+    host: "127.0.0.1",
+    port: macB.server.port,
+    pairToken: tokenB,
+    initialKeyB64: initKeyB,
+    macId: "mac_B",
+    deviceName: "Mac B",
+    expiresAt: Date.now() + 60_000,
+  });
+  await plugin.handleCommand({ type: "pair_with_code", code: codeB });
+  assert.equal(state.macId, "mac_B");
+  assert.equal(state.embodiedModeActive, false);
+
+  resolveDelayedCapture!({
+    jpeg: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x77, 0xff, 0xd9]),
+    width: 640,
+    height: 480,
+    facing: "front",
+    capturedAtMs: Date.now(),
+    faces: [],
+  });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(macA.rpcResponses.length, 0, "aborted/old-session capture must not send JPEG to macA");
+  assert.equal(macB.rpcResponses.length, 0, "old-session capture must never leak to newly paired macB");
+
+  // 2. Re-pair macA, enable embodied mode, simulate offline unpair (ERR_DEVICE_NOT_PAIRED) -> clears grant.
+  await plugin.handleCommand({ type: "pair_with_code", code: codeA });
+  await plugin.handleCommand({ type: "set_embodied_mode", active: true });
+  assert.deepEqual(data.get("embodied_mode_grant"), { macId: "mac_A", enabled: true });
+
+  macA.setAuthErrorCode("ERR_DEVICE_NOT_PAIRED");
+  macA.dropActiveClient();
+  for (let i = 0; i < 80; i++) {
+    if (state.connectionState === "error") break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(state.connectionState, "error");
+  assert.equal(state.embodiedModeActive, false);
+  assert.equal(data.has("embodied_mode_grant"), false);
+
+  // 3. Re-pairing the SAME macId (mac_A) after offline unpair MUST default embodied mode to false.
+  macA.setAuthErrorCode(null);
+  await plugin.handleCommand({ type: "pair_with_code", code: codeA });
+  assert.equal(state.connectionState, "connected");
+  assert.equal(state.embodiedModeActive, false);
+  assert.equal(data.has("embodied_mode_grant"), false);
 });
