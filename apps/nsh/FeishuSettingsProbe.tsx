@@ -20,6 +20,7 @@ function FeishuSettingsProbe() {
     domain: "feishu",
     appId: "",
     hasAppSecret: false,
+    receiveMessages: false,
     connectionState: "unconfigured",
     pendingBotTasks: 0,
     voiceAlert: {
@@ -79,16 +80,40 @@ function FeishuSettingsProbe() {
         case "save_credentials": {
           lastError.set(undefined);
           state.update((prev) => {
+            const identityChanged = Boolean(
+              prev.appId && (prev.appId !== command.appId || prev.domain !== command.domain),
+            );
             const appChanged = Boolean(prev.appId && prev.appId !== command.appId);
+            const nextReceive = prev.appId && prev.hasAppSecret && !identityChanged
+              ? prev.receiveMessages
+              : false;
             return {
               ...prev,
               domain: command.domain,
               appId: command.appId,
               hasAppSecret: true,
-              connectionState: "connected",
+              receiveMessages: nextReceive,
+              connectionState: nextReceive ? "connected" : "configured_idle",
               botName: "Manual Bot",
               ...(appChanged ? { testTargetSource: undefined, recentMessages: [] } : {}),
               registration: undefined,
+            };
+          });
+          return state() as unknown as TResult;
+        }
+        case "set_receive_messages": {
+          lastError.set(undefined);
+          state.update((prev) => {
+            const configured = Boolean(prev.appId && prev.hasAppSecret);
+            const nextReceive = configured && command.enabled;
+            return {
+              ...prev,
+              receiveMessages: nextReceive,
+              connectionState: !configured
+                ? "unconfigured"
+                : nextReceive
+                  ? "connected"
+                  : "configured_idle",
             };
           });
           return state() as unknown as TResult;
@@ -99,6 +124,7 @@ function FeishuSettingsProbe() {
             ...prev,
             appId: "",
             hasAppSecret: false,
+            receiveMessages: false,
             botName: undefined,
             testTargetSource: undefined,
             recentMessages: [],
@@ -176,7 +202,8 @@ function FeishuSettingsProbe() {
                 domain: "lark",
                 appId: "cli_qr_lark_1",
                 hasAppSecret: true,
-                connectionState: "connected",
+                receiveMessages: false,
+                connectionState: "configured_idle",
                 botName: "LOOI Lark",
                 testTargetSource: "bound_user",
                 recentMessages: [

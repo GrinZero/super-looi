@@ -40,6 +40,11 @@ export interface FeishuBotInfo {
   activateStatus?: number;
 }
 
+export interface FeishuRequestGuard {
+  readonly signal?: AbortSignal;
+  readonly shouldContinue?: () => boolean;
+}
+
 export interface MultipartFieldPart {
   name: string;
   value: string | Uint8Array;
@@ -170,6 +175,16 @@ export class FeishuClient {
     });
   }
 
+  private assertRequestAllowed(stage: string, guard?: FeishuRequestGuard): void {
+    if (guard?.signal?.aborted || (guard?.shouldContinue && !guard.shouldContinue())) {
+      throw this.makeError(
+        stage,
+        "ERR_FEISHU_REQUEST_ABORTED",
+        "Feishu request cancelled before dispatch",
+      );
+    }
+  }
+
   private async fetchRaw(
     stage: string,
     url: string,
@@ -178,6 +193,14 @@ export class FeishuClient {
     try {
       return await this.fetcher(url, init);
     } catch (error) {
+      if (init.signal?.aborted) {
+        throw this.makeError(
+          stage,
+          "ERR_FEISHU_REQUEST_ABORTED",
+          "Feishu request aborted",
+          error,
+        );
+      }
       const msg = error instanceof Error ? error.message : String(error);
       throw this.makeError(
         stage,
@@ -311,10 +334,13 @@ export class FeishuClient {
     options?: {
       body?: string | Uint8Array;
       contentType?: string;
+      guard?: FeishuRequestGuard;
     },
   ): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt++) {
+      this.assertRequestAllowed(stage, options?.guard);
       const token = await this.getTenantAccessToken(attempt > 0);
+      this.assertRequestAllowed(stage, options?.guard);
       const headers: Record<string, string> = {
         authorization: `Bearer ${token}`,
       };
@@ -325,6 +351,7 @@ export class FeishuClient {
       const response = await this.fetchRaw(stage, `${this.baseUrl}${pathWithQuery}`, {
         method,
         headers,
+        ...(options?.guard?.signal ? { signal: options.guard.signal } : {}),
         ...(options?.body !== undefined
           ? { body: options.body as RequestInit["body"] }
           : {}),
@@ -338,6 +365,7 @@ export class FeishuClient {
         (response.status === 401 || (apiCode !== undefined && TOKEN_INVALID_CODES.has(apiCode)))
       ) {
         this.cachedToken = undefined;
+        this.assertRequestAllowed(stage, options?.guard);
         continue;
       }
 
@@ -505,13 +533,16 @@ export class FeishuClient {
     };
   }
 
-  async sendMessage(options: {
-    receiveId: string;
-    receiveIdType?: FeishuReceiveIdType;
-    msgType: string;
-    content: string;
-    uuid?: string;
-  }): Promise<{ messageId: string; chatId?: string }> {
+  async sendMessage(
+    options: {
+      receiveId: string;
+      receiveIdType?: FeishuReceiveIdType;
+      msgType: string;
+      content: string;
+      uuid?: string;
+    },
+    guard?: FeishuRequestGuard,
+  ): Promise<{ messageId: string; chatId?: string }> {
     const receiveIdType = options.receiveIdType ?? "chat_id";
     const res = await this.requestAuthedJson<{
       data?: {
@@ -530,6 +561,7 @@ export class FeishuClient {
           content: options.content,
           ...(options.uuid ? { uuid: options.uuid } : {}),
         }),
+        ...(guard ? { guard } : {}),
       },
     );
 
@@ -547,7 +579,7 @@ export class FeishuClient {
     };
   }
 
-  async addProcessingReaction(messageId: string): Promise<string> {
+  async addProcessingReaction(messageId: string, guard?: FeishuRequestGuard): Promise<string> {
     const stage = "feishu.api.add_reaction";
     const response = await this.requestAuthedJson<{ data?: { reaction_id?: string } }>(
       stage,
@@ -556,6 +588,7 @@ export class FeishuClient {
       {
         contentType: "application/json; charset=utf-8",
         body: JSON.stringify({ reaction_type: { emoji_type: "Typing" } }),
+        ...(guard ? { guard } : {}),
       },
     );
     const reactionId = response.data?.reaction_id;
@@ -565,21 +598,25 @@ export class FeishuClient {
     return reactionId;
   }
 
-  async removeReaction(messageId: string, reactionId: string): Promise<void> {
+  async removeReaction(messageId: string, reactionId: string, guard?: FeishuRequestGuard): Promise<void> {
     await this.requestAuthedJson(
       "feishu.api.remove_reaction",
       "DELETE",
       `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(reactionId)}`,
+      guard ? { guard } : undefined,
     );
   }
 
-  async replyMessage(options: {
-    messageId: string;
-    msgType: string;
-    content: string;
-    replyInThread?: boolean;
-    uuid?: string;
-  }): Promise<{ messageId: string; chatId?: string }> {
+  async replyMessage(
+    options: {
+      messageId: string;
+      msgType: string;
+      content: string;
+      replyInThread?: boolean;
+      uuid?: string;
+    },
+    guard?: FeishuRequestGuard,
+  ): Promise<{ messageId: string; chatId?: string }> {
     const res = await this.requestAuthedJson<{
       data?: {
         message_id?: string;
@@ -597,6 +634,7 @@ export class FeishuClient {
           ...(options.replyInThread !== undefined ? { reply_in_thread: options.replyInThread } : {}),
           ...(options.uuid ? { uuid: options.uuid } : {}),
         }),
+        ...(guard ? { guard } : {}),
       },
     );
 

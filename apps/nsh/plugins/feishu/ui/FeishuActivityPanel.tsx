@@ -24,6 +24,7 @@ export function FeishuActivityPanel(props: {
   testText: () => string;
   setTestText: (next: string) => void;
   configured: () => boolean;
+  receiveMessages: () => boolean;
 }) {
   const busy = () => props.ctx.busy();
   const enabled = () => props.ctx.enabled();
@@ -61,6 +62,12 @@ export function FeishuActivityPanel(props: {
                 });
             }}
           />
+
+          <If when={!props.receiveMessages()}>
+            <Text testID="feishu-voice-alert-inbound-hint" class="text-muted-foreground text-xs">
+              {t("feishuVoiceAlertRequiresInboundHint")}
+            </Text>
+          </If>
 
           <DeckDisclosure title={t("feishuVoiceAlertPromptLabel")}>
             <TextField
@@ -144,7 +151,9 @@ export function FeishuActivityPanel(props: {
             when={recentFeed().length > 0}
             else={
               <Text class="text-muted-foreground text-xs">
-                {t("feishuNoRecentMessages")}
+                {props.configured() && !props.receiveMessages()
+                  ? t("feishuNoRecentMessagesIdle")
+                  : t("feishuNoRecentMessages")}
               </Text>
             }
           >

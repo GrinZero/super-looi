@@ -1035,7 +1035,8 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   assert.equal(coldSnap.lastError, undefined);
   assert.equal(wsEndpointCalls, 0);
 
-  // 2. Save credentials -> stored in vault (plugin.feishu) ONLY, never in SQLite or state
+  // 2. Save credentials -> stored in vault (plugin.feishu) ONLY, never in SQLite or state.
+  //    New binding leaves inbound listening OFF by default (configured_idle, 0 ws endpoint calls).
   await host.sendCommand("feishu", {
     type: "save_credentials",
     domain: "feishu",
@@ -1044,14 +1045,37 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   });
   await new Promise((r) => setTimeout(r, 30));
   assert.deepEqual(cliOperations.slice(-2), [{ operation: "enable", appId: undefined }, { operation: "enable", appId: "cli_live_1" }]);
-  const connSnap = host.snapshot("feishu");
-  assert.equal((connSnap.state as any).connectionState, "connected");
-  assert.equal((connSnap.state as any).hasAppSecret, true);
-  assert.equal((connSnap.state as any).botName, "LOOI Bot");
-  assert.ok(!JSON.stringify(connSnap).includes("super_secret_feishu_xyz"));
+  const idleSnap = host.snapshot("feishu");
+  assert.equal((idleSnap.state as any).connectionState, "configured_idle");
+  assert.equal((idleSnap.state as any).receiveMessages, false);
+  assert.equal((idleSnap.state as any).hasAppSecret, true);
+  assert.equal((idleSnap.state as any).botName, "LOOI Bot");
+  assert.equal(wsEndpointCalls, 0);
+  assert.equal(wsSocket, undefined);
+  assert.equal(consumerService.isConnected(), false);
+  assert.equal(consumerService.getAppIdentity().configured, true);
+  assert.ok(!JSON.stringify(idleSnap).includes("super_secret_feishu_xyz"));
   assert.ok(vault.dump()["plugin.feishu"]?.includes("super_secret_feishu_xyz"));
   const kvRows = db.prepare("SELECT value FROM plugin_kv_storage").all() as Array<{ value: string }>;
   assert.ok(kvRows.every((r) => !r.value.includes("super_secret_feishu_xyz")));
+
+  // Reconnect and foreground return while receiveMessages=false must NOT open a WebSocket
+  await host.sendCommand("feishu", { type: "reconnect" });
+  host.setForegroundActive(false);
+  host.setForegroundActive(true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(wsEndpointCalls, 0);
+  assert.equal(wsSocket, undefined);
+  assert.equal((host.snapshot("feishu").state as any).connectionState, "configured_idle");
+
+  // Explicitly enable inbound listening to exercise routing, reactions, and voice alerts
+  await host.sendCommand("feishu", { type: "set_receive_messages", enabled: true });
+  await new Promise((r) => setTimeout(r, 30));
+  const connSnap = host.snapshot("feishu");
+  assert.equal((connSnap.state as any).connectionState, "connected");
+  assert.equal((connSnap.state as any).receiveMessages, true);
+  assert.equal(wsEndpointCalls, 1);
+  assert.ok(wsSocket);
 
   // Helper to push a Feishu event into the live WebSocket
   const pushEvent = async (eventObj: Record<string, unknown>) => {
@@ -1442,6 +1466,7 @@ test("FeishuPlugin E2E inside PluginHost: cold boot, secrets isolation, p2p/grou
   const clearedState = await host.sendCommand("feishu", { type: "clear_credentials" });
   assert.equal(cliOperations.at(-1)?.operation, "clear");
   assert.equal((clearedState as any).connectionState, "unconfigured");
+  assert.equal((clearedState as any).receiveMessages, false);
   assert.equal((clearedState as any).hasAppSecret, false);
   assert.equal(vault.dump()["plugin.feishu"], undefined);
 
@@ -1658,6 +1683,7 @@ test("FeishuPlugin one-click QR binding handles slow_down, transient network ret
   const vault = createMemoryVault();
 
   let wsSocket: MockWebSocketConnection | undefined;
+  let wsEndpointCalls = 0;
   let pollStep = 0;
   let scenario: "success_with_switch" | "expired" | "denied" | "cancel_pending" = "success_with_switch";
   const pollHosts: string[] = [];
@@ -1739,6 +1765,7 @@ test("FeishuPlugin one-click QR binding handles slow_down, transient network ret
       );
     }
     if (url.endsWith("/callback/ws/endpoint")) {
+      wsEndpointCalls += 1;
       return new Response(
         JSON.stringify({
           code: 0,
@@ -1792,30 +1819,43 @@ test("FeishuPlugin one-click QR binding handles slow_down, transient network ret
   assert.ok(beginSnapState.registration.qrCodeUrl.includes("name=LOOI"));
   assert.ok(!JSON.stringify(host.snapshot("feishu")).includes("dev_qr_secret_999"));
 
-  // Wait for background polling + brand switch + connectConfigured to finish
+  // Wait for background polling + brand switch + connectConfigured to finish (defaults to configured_idle)
   for (let i = 0; i < 60; i++) {
     const snap = host.snapshot("feishu");
-    if ((snap.state as any).connectionState === "connected") break;
+    if ((snap.state as any).connectionState === "configured_idle") break;
     await new Promise((r) => setTimeout(r, 15));
   }
 
-  const connectedSnap = host.snapshot("feishu");
-  const st = connectedSnap.state as any;
-  assert.equal(st.connectionState, "connected");
+  const idleSnap = host.snapshot("feishu");
+  const st = idleSnap.state as any;
+  assert.equal(st.connectionState, "configured_idle");
+  assert.equal(st.receiveMessages, false);
+  assert.equal(wsEndpointCalls, 0);
+  assert.equal(wsSocket, undefined);
   assert.equal(st.domain, "lark");
   assert.equal(st.appId, "cli_qr_lark_1");
   assert.equal(st.hasAppSecret, true);
   assert.equal(st.botName, "LOOI Lark Bot");
   assert.equal(st.registration.status, "succeeded");
   assert.equal(st.registration.domain, "lark");
-  assert.ok(!JSON.stringify(connectedSnap).includes("sec_qr_lark_secret_xyz"));
-  assert.ok(!JSON.stringify(connectedSnap).includes("dev_qr_secret_999"));
+  assert.ok(!JSON.stringify(idleSnap).includes("sec_qr_lark_secret_xyz"));
+  assert.ok(!JSON.stringify(idleSnap).includes("dev_qr_secret_999"));
   assert.ok(vault.dump()["plugin.feishu"]?.includes("sec_qr_lark_secret_xyz"));
   const kvRows = db.prepare("SELECT value FROM plugin_kv_storage").all() as Array<{ value: string }>;
   assert.ok(kvRows.every((r) => !r.value.includes("sec_qr_lark_secret_xyz") && !r.value.includes("dev_qr_secret_999")));
   assert.equal(pollHosts[0], "https://accounts.feishu.cn");
   assert.equal(pollHosts[pollHosts.length - 1], "https://accounts.larksuite.com");
   assert.ok(openApiHosts.every((origin) => origin === "https://open.larksuite.com"));
+
+  // Explicitly enable listening -> connects WebSocket
+  await host.sendCommand("feishu", { type: "set_receive_messages", enabled: true });
+  for (let i = 0; i < 40; i++) {
+    if ((host.snapshot("feishu").state as any).connectionState === "connected") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal((host.snapshot("feishu").state as any).connectionState, "connected");
+  assert.equal(wsEndpointCalls, 1);
+  assert.ok(wsSocket);
 
   // 2. expired_token surfaces terminal "expired" state without erasing existing credentials
   scenario = "expired";
@@ -1864,7 +1904,7 @@ test("FeishuPlugin one-click QR binding handles slow_down, transient network ret
   );
   assert.equal((host.snapshot("feishu").state as any).registration?.status, "pending");
 
-  // 6. Valid save_credentials during pending QR flow cancels QR registration
+  // 6. Valid save_credentials during pending QR flow cancels QR registration and resets receiveMessages
   await host.sendCommand("feishu", {
     type: "save_credentials",
     domain: "feishu",
@@ -1873,6 +1913,8 @@ test("FeishuPlugin one-click QR binding handles slow_down, transient network ret
   });
   assert.equal((host.snapshot("feishu").state as any).registration, undefined);
   assert.equal((host.snapshot("feishu").state as any).appId, "cli_manual_override");
+  assert.equal((host.snapshot("feishu").state as any).receiveMessages, false);
+  assert.equal((host.snapshot("feishu").state as any).connectionState, "configured_idle");
   assert.deepEqual(cliCalls.slice(-2), [["clear", undefined], ["enable", "cli_manual_override"]]);
 
   // 7. begin_registration is rejected cleanly after stop() (host.setEnabled(false))
@@ -1941,6 +1983,7 @@ test("FeishuPlugin wakes QR poll immediately on foreground return and preserves 
       );
     }
     if (url.endsWith("/callback/ws/endpoint")) {
+      wakeWsEndpointCalls += 1;
       return new Response(
         JSON.stringify({
           code: 0,
@@ -1953,6 +1996,7 @@ test("FeishuPlugin wakes QR poll immediately on foreground return and preserves 
   }) as typeof fetch;
 
   let delayMode: "long" | "short" = "long";
+  let wakeWsEndpointCalls = 0;
   const host = new PluginHost(
     db,
     [
@@ -1982,18 +2026,21 @@ test("FeishuPlugin wakes QR poll immediately on foreground return and preserves 
 
   await host.startStartupPlugins();
 
-  // 1. With a 60s poll timer, transitioning background -> foreground triggers an immediate poll and connects in < 500ms
+  // 1. With a 60s poll timer, transitioning background -> foreground triggers an immediate poll and settles in configured_idle in < 500ms without opening WebSocket
   const startedAt = Date.now();
   await host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" });
   await new Promise((r) => setTimeout(r, 10));
   host.setForegroundActive(false);
   host.setForegroundActive(true);
   for (let i = 0; i < 30; i++) {
-    if ((host.snapshot("feishu").state as any).connectionState === "connected") break;
+    if ((host.snapshot("feishu").state as any).connectionState === "configured_idle") break;
     await new Promise((r) => setTimeout(r, 10));
   }
-  assert.equal((host.snapshot("feishu").state as any).connectionState, "connected");
+  assert.equal((host.snapshot("feishu").state as any).connectionState, "configured_idle");
+  assert.equal((host.snapshot("feishu").state as any).receiveMessages, false);
   assert.equal((host.snapshot("feishu").state as any).appId, "cli_wake_ok");
+  assert.equal(wsSocket, undefined);
+  assert.equal(wakeWsEndpointCalls, 0);
   assert.ok(Date.now() - startedAt < 500);
 
   // 2. Five consecutive transient network failures stop with exact stage + ERR_FEISHU_NETWORK
@@ -2059,7 +2106,7 @@ test("FeishuPlugin wakes QR poll immediately on foreground return and preserves 
   assert.ok(vaultErrSnap.lastError?.reason.includes("[redacted]"));
 
   await host.close();
-  assert.equal(wsSocket!.closed, true);
+  assert.equal(wsSocket, undefined);
 });
 
 test("FeishuPlugin self-test send targets installerOpenId or recent p2p, populates group chatName, and resets on credential change", async (t) => {
@@ -2181,13 +2228,16 @@ test("FeishuPlugin self-test send targets installerOpenId or recent p2p, populat
 
   await host.startStartupPlugins();
 
-  // 1. QR bind stores installerOpenId -> testTargetSource = "bound_user" and sends via open_id
+  // 1. QR bind stores installerOpenId -> defaults to configured_idle, outbound self-test send still works via open_id
   await host.sendCommand("feishu", { type: "begin_registration", domain: "feishu" });
   for (let i = 0; i < 40; i++) {
-    if ((host.snapshot("feishu").state as any).connectionState === "connected") break;
+    if ((host.snapshot("feishu").state as any).connectionState === "configured_idle") break;
     await new Promise((r) => setTimeout(r, 10));
   }
   const qrState = host.snapshot("feishu").state as any;
+  assert.equal(qrState.connectionState, "configured_idle");
+  assert.equal(qrState.receiveMessages, false);
+  assert.equal(wsSocket, undefined);
   assert.equal(qrState.testTargetSource, "bound_user");
   assert.ok(!JSON.stringify(qrState).includes("ou_installer_self"));
 
@@ -2197,6 +2247,14 @@ test("FeishuPlugin self-test send targets installerOpenId or recent p2p, populat
     receiveId: "ou_installer_self",
     text: "你好，这是来自 LOOI 的飞书测试消息",
   });
+
+  // Enable inbound listening to test group chatName enrichment
+  await host.sendCommand("feishu", { type: "set_receive_messages", enabled: true });
+  for (let i = 0; i < 40; i++) {
+    if ((host.snapshot("feishu").state as any).connectionState === "connected") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal((host.snapshot("feishu").state as any).connectionState, "connected");
 
   // 2. Inbound group message gets chatName from listChats
   const groupFrame = encodeFrame({
@@ -2276,11 +2334,20 @@ test("FeishuPlugin self-test send targets installerOpenId or recent p2p, populat
     appId: "cli_fresh_manual",
     appSecret: "sec_fresh_manual",
   });
+  assert.equal((freshHost.snapshot("feishu").state as any).receiveMessages, false);
+  assert.equal((freshHost.snapshot("feishu").state as any).connectionState, "configured_idle");
   assert.equal((freshHost.snapshot("feishu").state as any).testTargetSource, undefined);
   await assert.rejects(
     () => freshHost.sendCommand("feishu", { type: "send_test_message" }),
     (err: any) => err?.code === "ERR_FEISHU_NO_TEST_TARGET",
   );
+
+  await freshHost.sendCommand("feishu", { type: "set_receive_messages", enabled: true });
+  for (let i = 0; i < 40; i++) {
+    if ((freshHost.snapshot("feishu").state as any).connectionState === "connected") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal((freshHost.snapshot("feishu").state as any).connectionState, "connected");
 
   // Receiving a p2p message promotes testTargetSource to "recent_p2p" and sends via chat_id
   const p2pFrame = encodeFrame({
@@ -2408,4 +2475,650 @@ test("connector.feishu delegates user OAuth exchange and refresh without exposin
       !err.message.includes("sec_hidden_secret") &&
       err.message.includes("[REDACTED]"),
   );
+});
+
+test("legacy binding migrates receiveMessages once to true, preserves choice on same-identity secret rotation, resets on identity switch/clear, and keeps outbound APIs active when idle", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-migrate-"));
+  const db = new DatabaseSync(":memory:");
+  const vault = createMemoryVault();
+
+  let wsEndpointCalls = 0;
+  let wsAttempts = 0;
+  const sockets: MockWebSocketConnection[] = [];
+  const outboundCalls: Array<{ url: string; body: unknown }> = [];
+  const cliOps: Array<{ operation: string; appId?: string; brand?: string }> = [];
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/tenant_access_token/internal")) {
+      return Response.json({ code: 0, tenant_access_token: "t-mig", expire: 7200 });
+    }
+    if (url.endsWith("/bot/v3/info")) {
+      return Response.json({ code: 0, bot: { app_name: "Migrated Bot", open_id: "ou_bot_mig" } });
+    }
+    if (url.endsWith("/callback/ws/endpoint")) {
+      wsEndpointCalls += 1;
+      return Response.json({
+        code: 0,
+        data: { URL: "wss://ws.feishu.cn/v2?service_id=88", ClientConfig: { PingInterval: 120 } },
+      });
+    }
+    if (url.includes("/im/v1/chats")) {
+      return Response.json({
+        code: 0,
+        data: { items: [{ chat_id: "oc_mig_group", name: "迁移群", chat_type: "group" }], has_more: false },
+      });
+    }
+    if (url.includes("/im/v1/messages?")) {
+      outboundCalls.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+      return Response.json({ code: 0, data: { message_id: `om_mig_${outboundCalls.length}`, chat_id: "oc_mig_group" } });
+    }
+    if (url.endsWith("/oauth/v1/token") || url.endsWith("/authen/v2/oauth/token")) {
+      return Response.json({
+        code: 0,
+        access_token: "oauth_acc_1",
+        expires_in: 3600,
+        refresh_token: "oauth_ref_1",
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  const createHost = () => {
+    let consumerService: any;
+    const consumer = {
+      manifest: {
+        id: "calendar-like-consumer",
+        version: "1.0.0",
+        minHostApiVersion: 2,
+        category: "utilities" as const,
+        icon: "calendar",
+        name: { "zh-CN": "Calendar", "en-US": "Calendar" },
+        summary: { "zh-CN": "Calendar", "en-US": "Calendar" },
+        author: { name: "Test" },
+        permissions: [] as const,
+        activation: "startup" as const,
+        dependencies: [{ service: "connector.feishu" as const, versionRange: "^1.0.0" }],
+      },
+      initialState: () => ({}),
+      create: (ctx: any) => ({
+        start: async () => {
+          consumerService = ctx.services.get("connector.feishu");
+        },
+      }),
+    };
+    const host = new PluginHost(
+      db,
+      [
+        feishuDefinition({
+          syncCli: async (operation, account) => {
+            cliOps.push({ operation, appId: account?.appId, brand: account?.brand });
+          },
+          fetcher: mockFetch,
+        }),
+        consumer,
+      ],
+      {
+        vault,
+        connectWebSocket: async () => {
+          wsAttempts += 1;
+          const sock = new MockWebSocketConnection();
+          sockets.push(sock);
+          return sock;
+        },
+        resolvePluginPaths: (id) => ({
+          dataDir: path.join(tempDir, id),
+          cacheDir: path.join(tempDir, id, "cache"),
+        }),
+      },
+    );
+    return { host, getConsumer: () => consumerService };
+  };
+
+  t.after(() => {
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  // 1. Seed a legacy bound installation (has domain/appId + vault secret, NO receiveMessagesConfig key)
+  const seed = createHost();
+  await seed.host.startStartupPlugins();
+  await seed.host.sendCommand("feishu", {
+    type: "save_credentials",
+    domain: "feishu",
+    appId: "cli_legacy_1",
+    appSecret: "sec_legacy_1",
+  });
+  await seed.host.close();
+  db.prepare("DELETE FROM plugin_kv_storage WHERE plugin_id = 'feishu' AND key = 'receiveMessagesConfig'").run();
+  wsEndpointCalls = 0;
+  wsAttempts = 0;
+
+  // 2. First boot after upgrade migrates once to enabled=true and connects normally
+  const upgraded = createHost();
+  await upgraded.host.startStartupPlugins();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal((upgraded.host.snapshot("feishu").state as any).receiveMessages, true);
+  assert.equal((upgraded.host.snapshot("feishu").state as any).connectionState, "connected");
+  assert.equal(wsEndpointCalls, 1);
+  assert.equal(wsAttempts, 1);
+  const migratedRow = db
+    .prepare("SELECT value FROM plugin_kv_storage WHERE plugin_id = 'feishu' AND key = 'receiveMessagesConfig'")
+    .get() as { value: string } | undefined;
+  assert.deepEqual(JSON.parse(migratedRow!.value), {
+    domain: "feishu",
+    appId: "cli_legacy_1",
+    enabled: true,
+  });
+
+  // 3. Same identity (domain + appId) rotating appSecret preserves receiveMessages=true
+  await upgraded.host.sendCommand("feishu", {
+    type: "save_credentials",
+    domain: "feishu",
+    appId: "cli_legacy_1",
+    appSecret: "sec_legacy_2",
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal((upgraded.host.snapshot("feishu").state as any).receiveMessages, true);
+  assert.equal((upgraded.host.snapshot("feishu").state as any).connectionState, "connected");
+  assert.equal(wsEndpointCalls, 2);
+
+  // 4. User disables listening -> state becomes configured_idle, outbound APIs and Calendar identity still work
+  await upgraded.host.sendCommand("feishu", { type: "set_receive_messages", enabled: false });
+  assert.equal((upgraded.host.snapshot("feishu").state as any).receiveMessages, false);
+  assert.equal((upgraded.host.snapshot("feishu").state as any).connectionState, "configured_idle");
+  assert.equal((upgraded.host.snapshot("feishu").state as any).connectedAt, undefined);
+  const svc = upgraded.getConsumer();
+  assert.equal(svc.isConnected(), false);
+  assert.deepEqual(svc.getAppIdentity(), { domain: "feishu", appId: "cli_legacy_1", configured: true });
+  const chats = await svc.listChats({ pageSize: 10 });
+  assert.equal(chats.items[0]?.chatId, "oc_mig_group");
+  const sent = await svc.sendMessage({ receiveId: "oc_mig_group", text: "主动发送仍可用" });
+  assert.equal(sent.messageId, "om_mig_1");
+  const token = await svc.exchangeUserOAuthCode({ code: "c1", redirectUri: "http://127.0.0.1/cb" });
+  assert.equal(token.accessToken, "oauth_acc_1");
+  assert.ok(cliOps.some((op) => op.operation === "enable" && op.appId === "cli_legacy_1"));
+  await upgraded.host.close();
+
+  // 5. Cold reboot after user turned it off MUST NOT re-migrate to true
+  wsEndpointCalls = 0;
+  wsAttempts = 0;
+  const rebooted = createHost();
+  await rebooted.host.startStartupPlugins();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal((rebooted.host.snapshot("feishu").state as any).receiveMessages, false);
+  assert.equal((rebooted.host.snapshot("feishu").state as any).connectionState, "configured_idle");
+  assert.equal(wsEndpointCalls, 0);
+  assert.equal(wsAttempts, 0);
+
+  // 6. Re-enable, then switch domain with same appId -> resets receiveMessages to false
+  await rebooted.host.sendCommand("feishu", { type: "set_receive_messages", enabled: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal((rebooted.host.snapshot("feishu").state as any).receiveMessages, true);
+  assert.equal(wsEndpointCalls, 1);
+
+  await rebooted.host.sendCommand("feishu", {
+    type: "save_credentials",
+    domain: "lark",
+    appId: "cli_legacy_1",
+    appSecret: "sec_lark_1",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal((rebooted.host.snapshot("feishu").state as any).receiveMessages, false);
+  assert.equal((rebooted.host.snapshot("feishu").state as any).connectionState, "configured_idle");
+  assert.equal(wsEndpointCalls, 1);
+  await rebooted.host.close();
+});
+
+test("disabling receiveMessages stops socket immediately and blocks late reactions, replies, and voice alerts", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-stop-race-"));
+  const db = new DatabaseSync(":memory:");
+  const vault = createMemoryVault();
+
+  let wsSocket: MockWebSocketConnection | undefined;
+  const reactionAdds = Promise.withResolvers<Response>();
+  const bgAnswer = Promise.withResolvers<void>();
+  const bgStarted = Promise.withResolvers<void>();
+  const voiceGate = Promise.withResolvers<string>();
+  const voiceStarted = Promise.withResolvers<void>();
+  const reactionLog: string[] = [];
+  const replyLog: string[] = [];
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const pathname = new URL(url).pathname;
+    if (url.endsWith("/tenant_access_token/internal")) {
+      return Response.json({ code: 0, tenant_access_token: "t-race", expire: 7200 });
+    }
+    if (url.endsWith("/bot/v3/info")) {
+      return Response.json({ code: 0, bot: { app_name: "Race Bot", open_id: "ou_race_bot" } });
+    }
+    if (url.endsWith("/callback/ws/endpoint")) {
+      return Response.json({
+        code: 0,
+        data: { URL: "wss://ws.feishu.cn/v2?service_id=66", ClientConfig: { PingInterval: 120 } },
+      });
+    }
+    if (pathname.endsWith("/reactions")) {
+      reactionLog.push(`POST ${pathname}`);
+      return reactionAdds.promise;
+    }
+    if (init?.method === "DELETE" && pathname.includes("/reactions/")) {
+      reactionLog.push(`DELETE ${pathname}`);
+      return Response.json({ code: 0 });
+    }
+    if (pathname.includes("/reply") || (init?.method === "POST" && pathname.endsWith("/messages"))) {
+      replyLog.push(`${init?.method} ${pathname}`);
+      return Response.json({ code: 0, data: { message_id: "om_late_reply" } });
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  const host = new PluginHost(
+    db,
+    [feishuDefinition({ syncCli: async () => {}, fetcher: mockFetch })],
+    {
+      vault,
+      connectWebSocket: async () => {
+        wsSocket = new MockWebSocketConnection();
+        return wsSocket;
+      },
+      resolvePluginPaths: (id) => ({
+        dataDir: path.join(tempDir, id),
+        cacheDir: path.join(tempDir, id, "cache"),
+      }),
+      aiBridge: {
+        isQuietHoursNow: () => false,
+        complete: async () => {
+          voiceStarted.resolve();
+          return { text: await voiceGate.promise };
+        },
+        speak: async () => ({ completed: true }),
+        runBackgroundTask: async ({ options }) => {
+          bgStarted.resolve();
+          await bgAnswer.promise;
+          return { sessionId: options?.sessionId ?? "s", answer: "迟到回答" };
+        },
+      },
+    },
+  );
+  t.after(async () => {
+    await host.close();
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  await host.startStartupPlugins();
+  await host.sendCommand("feishu", {
+    type: "save_credentials",
+    domain: "feishu",
+    appId: "cli_race_1",
+    appSecret: "sec_race_1",
+  });
+  await host.sendCommand("feishu", { type: "set_receive_messages", enabled: true });
+  for (let i = 0; i < 40; i++) {
+    if ((host.snapshot("feishu").state as any).connectionState === "connected") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(wsSocket);
+
+  // Push inbound DM that starts reaction add + background task + voice alert evaluation
+  wsSocket!.pushServerMessage(
+    encodeFrame({
+      seqId: 1n,
+      logId: 1n,
+      service: 66,
+      method: PBBP2_METHOD_DATA,
+      headers: [{ key: "type", value: "event" }],
+      payload: new TextEncoder().encode(
+        JSON.stringify({
+          header: { event_id: "ev_race_1", event_type: "im.message.receive_v1" },
+          event: {
+            sender: { sender_type: "user", sender_id: { open_id: "ou_sender" } },
+            message: {
+              message_id: "om_race_1",
+              chat_id: "oc_race_dm",
+              chat_type: "p2p",
+              message_type: "text",
+              content: JSON.stringify({ text: "测试竞态关闭" }),
+            },
+          },
+        }),
+      ),
+    }),
+  );
+  await Promise.all([bgStarted.promise, voiceStarted.promise]);
+  assert.equal(reactionLog.length, 1);
+
+  // Disable inbound listening while reaction, bot turn, and voice alert are all in flight
+  await host.sendCommand("feishu", { type: "set_receive_messages", enabled: false });
+  assert.equal(wsSocket!.closed, true);
+  assert.equal((host.snapshot("feishu").state as any).connectionState, "configured_idle");
+  assert.equal((host.snapshot("feishu").state as any).connectedAt, undefined);
+  assert.equal((host.snapshot("feishu").state as any).receiveMessages, false);
+
+  // Resolve all late promises after shutdown
+  reactionAdds.resolve(Response.json({ code: 0, data: { reaction_id: "r_late" } }));
+  bgAnswer.resolve();
+  voiceGate.resolve(JSON.stringify({ shouldNotify: true, spokenText: "迟到播报", reason: "late" }));
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.deepEqual(replyLog, [], "Must not send any reply after inbound listening is disabled");
+  assert.equal(
+    reactionLog.some((entry) => entry.startsWith("DELETE")),
+    false,
+    "Must not remove reaction after inbound listening is disabled",
+  );
+  assert.equal(
+    (host.snapshot("feishu").state as any).lastVoiceAlertDecision,
+    undefined,
+    "Must not record late voice alert decision after inbound listening is disabled",
+  );
+});
+
+test("disabling receiveMessages during tenant token refresh cancels late /reactions and /reply without breaking outbound send", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-tok-race-"));
+  const db = new DatabaseSync(":memory:");
+  const vault = createMemoryVault();
+
+  let clockMs = 1_000;
+  let gateNextTokenRefresh = false;
+  let wsSocket: MockWebSocketConnection | undefined;
+  const refreshStarted = Promise.withResolvers<void>();
+  const refreshRelease = Promise.withResolvers<Response>();
+  const inboundSideEffects: string[] = [];
+  const outboundSends: string[] = [];
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const pathname = new URL(url).pathname;
+    if (url.endsWith("/tenant_access_token/internal")) {
+      if (gateNextTokenRefresh) {
+        gateNextTokenRefresh = false;
+        refreshStarted.resolve();
+        return refreshRelease.promise;
+      }
+      return Response.json({ code: 0, tenant_access_token: "t-initial", expire: 180 });
+    }
+    if (url.endsWith("/bot/v3/info")) {
+      return Response.json({ code: 0, bot: { app_name: "Tok Race Bot", open_id: "ou_tok_bot" } });
+    }
+    if (url.endsWith("/callback/ws/endpoint")) {
+      return Response.json({
+        code: 0,
+        data: { URL: "wss://ws.feishu.cn/v2?service_id=71", ClientConfig: { PingInterval: 120 } },
+      });
+    }
+    if (pathname.includes("/reactions")) {
+      inboundSideEffects.push(`${init?.method} ${pathname}`);
+      return Response.json({ code: 0, data: { reaction_id: "r_should_not_exist" } });
+    }
+    if (pathname.includes("/reply")) {
+      inboundSideEffects.push(`${init?.method} ${pathname}`);
+      return Response.json({ code: 0, data: { message_id: "om_should_not_reply" } });
+    }
+    if (init?.method === "POST" && pathname.endsWith("/messages")) {
+      outboundSends.push(`${init?.method} ${pathname}`);
+      return Response.json({ code: 0, data: { message_id: "om_outbound_ok", chat_id: "oc_team" } });
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  let consumerService: any;
+  const consumer = {
+    manifest: {
+      id: "tok-consumer",
+      version: "1.0.0",
+      minHostApiVersion: 2,
+      category: "utilities" as const,
+      icon: "wrench",
+      name: { "zh-CN": "Consumer", "en-US": "Consumer" },
+      summary: { "zh-CN": "Consumer", "en-US": "Consumer" },
+      author: { name: "Test" },
+      permissions: [] as const,
+      activation: "startup" as const,
+      dependencies: [{ service: "connector.feishu" as const, versionRange: "^1.0.0" }],
+    },
+    initialState: () => ({}),
+    create: (ctx: any) => ({
+      start: async () => {
+        consumerService = ctx.services.get("connector.feishu");
+      },
+    }),
+  };
+
+  const host = new PluginHost(
+    db,
+    [feishuDefinition({ syncCli: async () => {}, fetcher: mockFetch, now: () => clockMs }), consumer],
+    {
+      vault,
+      connectWebSocket: async () => {
+        wsSocket = new MockWebSocketConnection();
+        return wsSocket;
+      },
+      resolvePluginPaths: (id) => ({
+        dataDir: path.join(tempDir, id),
+        cacheDir: path.join(tempDir, id, "cache"),
+      }),
+      aiBridge: {
+        isQuietHoursNow: () => false,
+        complete: async () => ({ text: JSON.stringify({ shouldNotify: false, spokenText: "", reason: "skip" }) }),
+        speak: async () => ({ completed: true }),
+        runBackgroundTask: async ({ options }) => ({
+          sessionId: options?.sessionId ?? "s",
+          answer: "不应发送的回复",
+        }),
+      },
+    },
+  );
+  t.after(async () => {
+    await host.close();
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  await host.startStartupPlugins();
+  await host.sendCommand("feishu", {
+    type: "save_credentials",
+    domain: "feishu",
+    appId: "cli_tok_race",
+    appSecret: "sec_tok_race",
+  });
+  await host.sendCommand("feishu", { type: "set_receive_messages", enabled: true });
+  for (let i = 0; i < 40; i++) {
+    if ((host.snapshot("feishu").state as any).connectionState === "connected") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(wsSocket);
+
+  // Advance clock past tenant_access_token expiry window (expire=180s, refresh margin=120s)
+  clockMs += 200_000;
+  gateNextTokenRefresh = true;
+  wsSocket!.pushServerMessage(
+    encodeFrame({
+      seqId: 1n,
+      logId: 1n,
+      service: 71,
+      method: PBBP2_METHOD_DATA,
+      headers: [{ key: "type", value: "event" }],
+      payload: new TextEncoder().encode(
+        JSON.stringify({
+          header: { event_id: "ev_tok_race", event_type: "im.message.receive_v1" },
+          event: {
+            sender: { sender_type: "user", sender_id: { open_id: "ou_user" } },
+            message: {
+              message_id: "om_tok_race",
+              chat_id: "oc_tok_dm",
+              chat_type: "p2p",
+              message_type: "text",
+              content: JSON.stringify({ text: "刷新令牌时关闭开关" }),
+            },
+          },
+        }),
+      ),
+    }),
+  );
+
+  // Wait until token refresh is in flight, then disable inbound listening BEFORE refresh resolves
+  await refreshStarted.promise;
+  await host.sendCommand("feishu", { type: "set_receive_messages", enabled: false });
+  assert.equal((host.snapshot("feishu").state as any).connectionState, "configured_idle");
+  assert.equal(wsSocket!.closed, true);
+
+  // Complete token refresh and verify zero /reactions or /reply requests are emitted
+  refreshRelease.resolve(Response.json({ code: 0, tenant_access_token: "t-refreshed", expire: 7200 }));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(inboundSideEffects, [], "Must not emit /reactions or /reply after refresh when disabled");
+
+  // Proactive outbound messaging remains unaffected while idle
+  const sent = await consumerService.sendMessage({ receiveId: "oc_team", text: "主动发送仍正常" });
+  assert.equal(sent.messageId, "om_outbound_ok");
+  assert.equal(outboundSends.length, 1);
+});
+
+test("failing vault write during same-identity secret rotation keeps active connection alive and processing messages", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-vault-rot-"));
+  const db = new DatabaseSync(":memory:");
+  const baseVault = createMemoryVault();
+  let failNextSet = false;
+  const vault: Vault = {
+    get: (key) => baseVault.get(key),
+    set: (key, value) => {
+      if (failNextSet) {
+        failNextSet = false;
+        throw new Error("keychain locked during rotation");
+      }
+      baseVault.set(key, value);
+    },
+    remove: (key) => baseVault.remove(key),
+  };
+
+  let wsSocket: MockWebSocketConnection | undefined;
+  const botRuns: string[] = [];
+  const replies: string[] = [];
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const pathname = new URL(url).pathname;
+    if (url.endsWith("/tenant_access_token/internal")) {
+      return Response.json({ code: 0, tenant_access_token: "t-rot", expire: 7200 });
+    }
+    if (url.endsWith("/bot/v3/info")) {
+      return Response.json({ code: 0, bot: { app_name: "Rot Bot", open_id: "ou_rot_bot" } });
+    }
+    if (url.endsWith("/callback/ws/endpoint")) {
+      return Response.json({
+        code: 0,
+        data: { URL: "wss://ws.feishu.cn/v2?service_id=72", ClientConfig: { PingInterval: 120 } },
+      });
+    }
+    if (pathname.endsWith("/reactions")) {
+      return Response.json({ code: 0, data: { reaction_id: "r_rot_1" } });
+    }
+    if (init?.method === "DELETE" && pathname.includes("/reactions/")) {
+      return Response.json({ code: 0 });
+    }
+    if (pathname.includes("/reply")) {
+      replies.push(pathname);
+      return Response.json({ code: 0, data: { message_id: "om_rot_reply" } });
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  const host = new PluginHost(
+    db,
+    [feishuDefinition({ syncCli: async () => {}, fetcher: mockFetch })],
+    {
+      vault,
+      connectWebSocket: async () => {
+        wsSocket = new MockWebSocketConnection();
+        return wsSocket;
+      },
+      resolvePluginPaths: (id) => ({
+        dataDir: path.join(tempDir, id),
+        cacheDir: path.join(tempDir, id, "cache"),
+      }),
+      aiBridge: {
+        isQuietHoursNow: () => false,
+        complete: async () => ({ text: JSON.stringify({ shouldNotify: false, spokenText: "", reason: "skip" }) }),
+        speak: async () => ({ completed: true }),
+        runBackgroundTask: async ({ prompt, options }) => {
+          botRuns.push(prompt);
+          return { sessionId: options?.sessionId ?? "s", answer: "旧连接正常回复" };
+        },
+      },
+    },
+  );
+  t.after(async () => {
+    await host.close();
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  await host.startStartupPlugins();
+  await host.sendCommand("feishu", {
+    type: "save_credentials",
+    domain: "feishu",
+    appId: "cli_rot_1",
+    appSecret: "sec_rot_old",
+  });
+  await host.sendCommand("feishu", { type: "set_receive_messages", enabled: true });
+  for (let i = 0; i < 40; i++) {
+    if ((host.snapshot("feishu").state as any).connectionState === "connected") break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const activeSocket = wsSocket!;
+  assert.ok(activeSocket);
+  assert.equal(activeSocket.closed, false);
+
+  // Attempt same-identity secret rotation while vault.set throws
+  failNextSet = true;
+  await assert.rejects(
+    () =>
+      host.sendCommand("feishu", {
+        type: "save_credentials",
+        domain: "feishu",
+        appId: "cli_rot_1",
+        appSecret: "sec_rot_new",
+      }),
+    /keychain locked during rotation/,
+  );
+
+  // Existing connection must remain connected and must NOT silently drop ACKed messages
+  assert.equal(activeSocket.closed, false);
+  assert.equal((host.snapshot("feishu").state as any).connectionState, "connected");
+  assert.equal((host.snapshot("feishu").state as any).receiveMessages, true);
+
+  activeSocket.pushServerMessage(
+    encodeFrame({
+      seqId: 2n,
+      logId: 2n,
+      service: 72,
+      method: PBBP2_METHOD_DATA,
+      headers: [{ key: "type", value: "event" }],
+      payload: new TextEncoder().encode(
+        JSON.stringify({
+          header: { event_id: "ev_after_rot_fail", event_type: "im.message.receive_v1" },
+          event: {
+            sender: { sender_type: "user", sender_id: { open_id: "ou_user" } },
+            message: {
+              message_id: "om_after_rot_fail",
+              chat_id: "oc_rot_dm",
+              chat_type: "p2p",
+              message_type: "text",
+              content: JSON.stringify({ text: "轮换失败后消息不应被吞" }),
+            },
+          },
+        }),
+      ),
+    }),
+  );
+  for (let i = 0; i < 40; i++) {
+    if (replies.length > 0) break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(botRuns.length, 1);
+  assert.ok(botRuns[0]?.includes("轮换失败后消息不应被吞"));
+  assert.ok(replies.some((p) => p.includes("om_after_rot_fail/reply")));
+  assert.ok(activeSocket.sentFrames.length >= 1);
 });
