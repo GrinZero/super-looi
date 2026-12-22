@@ -129,6 +129,7 @@ export interface VoiceAudioPort {
     echoGateReason?: string;
     echoGateHangoverMs?: number;
     echoGateBargeInActive?: boolean;
+    echoGateHolding?: boolean;
     echoGateSuppressedFrames?: number;
     echoGateBargeInCount?: number;
     echoGateLastBargeInReason?: string;

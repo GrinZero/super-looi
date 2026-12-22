@@ -1,9 +1,17 @@
-//! Sample-clock-driven echo suppression gate with windowed double-talk detection
-//! and bounded hold-and-commit onset buffering (never emits silence and backfills later).
+//! Sample-clock-driven echo suppression gate with:
+//! - Independent strict deadlines for `SystemTts`, `CueSpeech`, and regular `Playback`;
+//! - Windowed onset evidence with single-talk `learned_erle_db` memory;
+//! - Stage-safe hold-and-commit buffering (never emits silence and backfills, never flushes
+//!   unconfirmed protected samples on expiry);
+//! - Normalized cross-correlation (NCC) check against recent 16 kHz render reference waveform
+//!   to reject pure far-end residuals after small acoustic path shifts (+1~2 ms).
 
 use std::{
     collections::VecDeque,
-    sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering},
+    },
 };
 
 pub const GATE_SAMPLE_RATE_HZ: u64 = 16_000;
@@ -12,10 +20,10 @@ pub const GATE_FRAME_SAMPLES: usize = 320; // 20 ms @ 16 kHz
 #[cfg(test)]
 pub const GATE_FRAME_BYTES: usize = GATE_FRAME_SAMPLES * 2;
 
-/// Hangover after regular playback or spoken wake-ack drains or is interrupted.
+/// Independent hangovers after playback ends or is interrupted.
 pub const PLAYBACK_HANGOVER_SAMPLES: u64 = 7_200; // 450 ms @ 16 kHz
-/// Independent strict hangover after system TTS stops (bypasses software AEC reference).
-pub const SYSTEM_TTS_HANGOVER_SAMPLES: u64 = 9_600; // 600 ms @ 16 kHz
+pub const CUE_SPEECH_HANGOVER_SAMPLES: u64 = 7_200; // 450 ms @ 16 kHz
+pub const SYSTEM_TTS_HANGOVER_SAMPLES: u64 = 9_600; // 600 ms @ 16 kHz (no software AEC ref)
 
 /// Near-end RMS floors (normalized 0.0..=1.0).
 const CONVERGED_BARGE_IN_RMS: f64 = 0.032; // ~-30 dBFS when AEC3 ERLE >= 8 dB
@@ -24,22 +32,31 @@ const QUIET_FAR_BARGE_IN_RMS: f64 = 0.035; // active playback queue with near-si
 const BASE_BARGE_IN_RMS: f64 = 0.055; // unconverged / no-ERLE playback
 const CUE_SPEECH_BARGE_IN_RMS: f64 = 0.080; // unconverged short wake-ack
 const HANGOVER_BARGE_IN_RMS: f64 = 0.055; // hangover tail
-const MAX_BARGE_IN_RMS: f64 = 0.240; // cap so very loud playback never blocks shouting barge-in
+const MAX_BARGE_IN_RMS: f64 = 0.240;
 const FAR_END_ACTIVE_RMS: f64 = 0.005;
 const AEC_CONVERGED_ERLE_DB: f64 = 8.0;
 
 /// Windowed onset evidence thresholds (allows 4 Hz syllable troughs ~80-120 ms).
-const PLAYBACK_ONSET_VOICED_SAMPLES: u64 = 2_560; // 160 ms voiced within hold window
-const CUE_SPEECH_ONSET_VOICED_SAMPLES: u64 = 2_880; // 180 ms voiced within hold window
-const HANGOVER_ONSET_VOICED_SAMPLES: u64 = 1_600; // 100 ms voiced within hold window
-/// Maximum consecutive sub-threshold gap tolerated inside an active onset candidate.
-const MAX_ONSET_SILENCE_GAP_SAMPLES: u64 = 2_560; // 160 ms
-/// Sample-based hold-and-commit caps (works identically for 10 ms, 20 ms, or arbitrary chunk sizes).
+const PLAYBACK_ONSET_VOICED_SAMPLES: u64 = 2_560; // 160 ms voiced
+const CUE_SPEECH_ONSET_VOICED_SAMPLES: u64 = 2_880; // 180 ms voiced
+const HANGOVER_ONSET_VOICED_SAMPLES: u64 = 1_600; // 100 ms voiced
+const MAX_ONSET_SILENCE_GAP_SAMPLES: u64 = 2_560; // 160 ms max gap inside candidate
 const PLAYBACK_HOLD_CAP_SAMPLES: usize = 5_760; // 360 ms
 const CUE_HOLD_CAP_SAMPLES: usize = 5_760; // 360 ms
 const HANGOVER_HOLD_CAP_SAMPLES: usize = 3_840; // 240 ms
-/// Hold barge-in open across brief inter-syllable pauses.
 const BARGE_IN_HOLD_SAMPLES: u64 = 4_800; // 300 ms
+
+/// Far-end render waveform ring for lag-tolerant residual correlation checks (500 ms @ 16 kHz).
+const REF_WAVE_CAP: usize = 8_000;
+/// Correlation analysis window length (up to 640 samples = 40 ms @ 16 kHz).
+const CORR_WINDOW_SAMPLES: usize = 640;
+/// Maximum lag searched in the reference waveform (220 ms @ 16 kHz).
+const CORR_MAX_LAG_SAMPLES: usize = 3_520;
+/// If a candidate chunk correlates with recent render audio at or above this NCC, treat it as
+/// echo leakage (e.g. +1~2 ms acoustic path shift), suppress confirmation, and decay learned ERLE.
+const ECHO_CORR_CONFIRM_THRESHOLD: f64 = 0.36;
+/// Higher threshold used to withhold barge-in hold renewal during active playback.
+const ECHO_CORR_RENEW_THRESHOLD: f64 = 0.50;
 
 /// Ring of 10 ms render RMS buckets (~640 ms) indexed lock-free across audio threads.
 const REF_BUCKET_COUNT: usize = 64;
@@ -56,23 +73,13 @@ pub enum PlaybackSource {
     SystemTts,
 }
 
-impl PlaybackSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Playback => "playback",
-            Self::CueSpeech => "cue_speech",
-            Self::SystemTts => "system_tts",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EchoGateSnapshot {
     pub suppressed: bool,
     pub reason: String,
     pub hangover_ms: u32,
     pub barge_in_active: bool,
+    pub holding: bool,
     pub suppressed_frames: u64,
     pub barge_in_count: u64,
     pub last_barge_in_reason: String,
@@ -97,13 +104,67 @@ struct PendingChunk {
     pcm: Vec<u8>,
 }
 
-/// Lock-free render-reference energy & alignment telemetry shared between render/AEC and capture.
+struct RenderWaveRing {
+    samples: Vec<f32>,
+    write_pos: usize,
+    len: usize,
+}
+
+impl Default for RenderWaveRing {
+    fn default() -> Self {
+        Self {
+            samples: vec![0.0; REF_WAVE_CAP],
+            write_pos: 0,
+            len: 0,
+        }
+    }
+}
+
+impl RenderWaveRing {
+    fn clear(&mut self) {
+        self.samples.fill(0.0);
+        self.write_pos = 0;
+        self.len = 0;
+    }
+
+    fn push_slice(&mut self, data: &[f32]) {
+        for &v in data {
+            self.samples[self.write_pos] = if v.is_finite() { v } else { 0.0 };
+            self.write_pos = (self.write_pos + 1) % REF_WAVE_CAP;
+            if self.len < REF_WAVE_CAP {
+                self.len += 1;
+            }
+        }
+    }
+
+    fn copy_contiguous_tail(&self, dst: &mut Vec<f32>) {
+        dst.clear();
+        if self.len == 0 {
+            return;
+        }
+        dst.reserve(self.len);
+        let start = if self.len < REF_WAVE_CAP {
+            0
+        } else {
+            self.write_pos
+        };
+        let first = self.len.min(REF_WAVE_CAP - start);
+        dst.extend_from_slice(&self.samples[start..start + first]);
+        if self.len > first {
+            dst.extend_from_slice(&self.samples[..self.len - first]);
+        }
+    }
+}
+
+/// Lock-free render-reference energy & alignment telemetry plus a lightweight 16 kHz waveform
+/// ring used only on rare candidate-confirmation / renewal checks.
 pub struct EchoRefTracker {
     buckets: [AtomicU32; REF_BUCKET_COUNT],
     write_seq: AtomicU64,
     aec_delay_ms: AtomicI32,
     measured_delay_ms: AtomicI32,
     erle_db_x100: AtomicI32,
+    wave: Mutex<RenderWaveRing>,
 }
 
 impl Default for EchoRefTracker {
@@ -114,6 +175,7 @@ impl Default for EchoRefTracker {
             aec_delay_ms: AtomicI32::new(-1),
             measured_delay_ms: AtomicI32::new(-1),
             erle_db_x100: AtomicI32::new(0),
+            wave: Mutex::new(RenderWaveRing::default()),
         }
     }
 }
@@ -129,6 +191,17 @@ impl EchoRefTracker {
         let idx = (seq as usize) % REF_BUCKET_COUNT;
         self.buckets[idx].store(clamped.to_bits(), Ordering::Relaxed);
         self.write_seq.store(seq.wrapping_add(1), Ordering::Release);
+    }
+
+    pub fn record_render_10ms_frame(&self, frame: &[f32]) {
+        if frame.is_empty() {
+            return;
+        }
+        let sum_sq: f32 = frame.iter().map(|&v| v * v).sum();
+        self.record_render_10ms_rms((sum_sq / frame.len() as f32).sqrt());
+        if let Ok(mut wave) = self.wave.try_lock() {
+            wave.push_slice(frame);
+        }
     }
 
     pub fn record_aec_metrics(&self, delay_ms: i32, erle_db: f64) {
@@ -152,6 +225,9 @@ impl EchoRefTracker {
             slot.store(0, Ordering::Relaxed);
         }
         self.write_seq.store(0, Ordering::Release);
+        if let Ok(mut wave) = self.wave.try_lock() {
+            wave.clear();
+        }
     }
 
     pub fn measured_delay_ms(&self) -> i32 {
@@ -210,23 +286,96 @@ impl EchoRefTracker {
         }
         peak
     }
+
+    /// Compute peak normalized cross-correlation (|NCC| in 0..=1) between `near` (16 kHz f32)
+    /// and recent render reference audio across plausible echo lags (coarse-to-fine search).
+    pub fn max_normalized_correlation(&self, near: &[f32], scratch: &mut Vec<f32>) -> f64 {
+        let n = near.len();
+        if n < 64 {
+            return 0.0;
+        }
+        let Ok(wave) = self.wave.try_lock() else {
+            return 0.0;
+        };
+        wave.copy_contiguous_tail(scratch);
+        drop(wave);
+        if scratch.len() < n {
+            return 0.0;
+        }
+        let mean_x: f64 = near.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
+        let mut energy_x = 0.0_f64;
+        for &v in near {
+            let d = f64::from(v) - mean_x;
+            energy_x += d * d;
+        }
+        if energy_x < 1e-8 {
+            return 0.0;
+        }
+        let max_lag = (scratch.len() - n).min(CORR_MAX_LAG_SAMPLES);
+        let ncc_at = |lag: usize| -> f64 {
+            let start = scratch.len() - n - lag;
+            let seg = &scratch[start..start + n];
+            let mean_y: f64 = seg.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
+            let mut dot = 0.0_f64;
+            let mut energy_y = 0.0_f64;
+            for (&vx, &vy) in near.iter().zip(seg.iter()) {
+                let dx = f64::from(vx) - mean_x;
+                let dy = f64::from(vy) - mean_y;
+                dot += dx * dy;
+                energy_y += dy * dy;
+            }
+            if energy_y < 1e-8 {
+                0.0
+            } else {
+                (dot.abs() / (energy_x * energy_y).sqrt()).clamp(0.0, 1.0)
+            }
+        };
+
+        // Coarse search (step 4 samples = 0.25 ms) covers abrupt ±1~2 ms shifts and stale hints.
+        let mut best_lag = 0usize;
+        let mut best = 0.0_f64;
+        let mut lag = 0usize;
+        while lag <= max_lag {
+            let c = ncc_at(lag);
+            if c > best {
+                best = c;
+                best_lag = lag;
+            }
+            lag += 4;
+        }
+        // Fine 1-sample refinement around the best coarse lag.
+        let fine_start = best_lag.saturating_sub(4);
+        let fine_end = (best_lag + 4).min(max_lag);
+        for l in fine_start..=fine_end {
+            let c = ncc_at(l);
+            if c > best {
+                best = c;
+            }
+        }
+        best
+    }
 }
 
 pub struct EchoGate {
-    /// Strict cutoff for system TTS (no software AEC reference). Checked independently first.
+    /// Independent strict cutoff for system TTS (no software AEC reference).
     system_tts_hangover_until_sample: u64,
-    /// Shared cutoff for software-referenced playback / spoken wake-ack only.
+    /// Independent cutoff for `cue_has_speech` wake-ack (never renewed by regular playback).
+    cue_speech_hangover_until_sample: u64,
+    /// Independent cutoff for regular software-referenced playback.
     playback_hangover_until_sample: u64,
-    playback_source: PlaybackSource,
     far_end_rms_env: f64,
-    /// Peak ERLE observed during single-talk (slowly decays on route change); prevents the classic
-    /// double-talk paradox where near-end speech lowers instantaneous ERLE and raises the gate.
+    /// Peak ERLE observed during single-talk (decays on route shifts or high-NCC residuals).
     learned_erle_db: f64,
     pending: VecDeque<PendingChunk>,
     pending_total_samples: usize,
     pending_voiced_samples: u64,
+    /// Highest onset requirement seen since the current candidate window opened; prevents
+    /// lowering requirements mid-candidate when transitioning playback -> hangover.
+    pending_required_samples: u64,
     trailing_silence_samples: u64,
     free_bufs: Vec<Vec<u8>>,
+    corr_wave_scratch: Vec<f32>,
+    corr_near_scratch: Vec<f32>,
     last_expected_sample_ts: Option<u64>,
     barge_in_active: bool,
     barge_in_hold_until_sample: u64,
@@ -243,15 +392,18 @@ impl Default for EchoGate {
     fn default() -> Self {
         Self {
             system_tts_hangover_until_sample: 0,
+            cue_speech_hangover_until_sample: 0,
             playback_hangover_until_sample: 0,
-            playback_source: PlaybackSource::None,
             far_end_rms_env: 0.0,
             learned_erle_db: 0.0,
             pending: VecDeque::with_capacity(32),
             pending_total_samples: 0,
             pending_voiced_samples: 0,
+            pending_required_samples: 0,
             trailing_silence_samples: 0,
             free_bufs: Vec::with_capacity(32),
+            corr_wave_scratch: Vec::with_capacity(REF_WAVE_CAP),
+            corr_near_scratch: Vec::with_capacity(CORR_WINDOW_SAMPLES),
             last_expected_sample_ts: None,
             barge_in_active: false,
             barge_in_hold_until_sample: 0,
@@ -283,7 +435,7 @@ impl EchoGate {
         }
     }
 
-    /// Extend the independent hangover deadline for `source` without clobbering system TTS strictness.
+    /// Extend only the matching source's independent hangover deadline.
     pub fn note_playback_activity(&mut self, source: PlaybackSource, current_sample: u64) {
         match source {
             PlaybackSource::None => {}
@@ -292,23 +444,16 @@ impl EchoGate {
                 self.system_tts_hangover_until_sample =
                     self.system_tts_hangover_until_sample.max(target);
             }
-            PlaybackSource::Playback | PlaybackSource::CueSpeech => {
-                let expired = current_sample >= self.playback_hangover_until_sample;
-                if expired || self.playback_source != PlaybackSource::CueSpeech {
-                    self.playback_source = source;
-                } else if source == PlaybackSource::CueSpeech {
-                    self.playback_source = PlaybackSource::CueSpeech;
-                }
+            PlaybackSource::CueSpeech => {
+                let target = current_sample.saturating_add(CUE_SPEECH_HANGOVER_SAMPLES);
+                self.cue_speech_hangover_until_sample =
+                    self.cue_speech_hangover_until_sample.max(target);
+            }
+            PlaybackSource::Playback => {
                 let target = current_sample.saturating_add(PLAYBACK_HANGOVER_SAMPLES);
                 self.playback_hangover_until_sample =
                     self.playback_hangover_until_sample.max(target);
             }
-        }
-    }
-
-    fn expire_stale_playback_source(&mut self, current_sample: u64) {
-        if current_sample >= self.playback_hangover_until_sample {
-            self.playback_source = PlaybackSource::None;
         }
     }
 
@@ -325,12 +470,13 @@ impl EchoGate {
     ) -> bool {
         system_tts_active
             || current_sample < self.system_tts_hangover_until_sample
-            || playback_active
             || speech_cue_active
+            || current_sample < self.cue_speech_hangover_until_sample
+            || playback_active
             || current_sample < self.playback_hangover_until_sample
     }
 
-    /// Drop any held onset candidates and active barge-in state (keeps valid hangover deadlines).
+    /// Drop held onset candidates and active barge-in state (keeps valid hangover deadlines).
     /// Returns the number of held samples discarded so callers can advance silence timelines.
     pub fn abort_pending_and_barge_in(&mut self) -> usize {
         let dropped = self.pending_total_samples;
@@ -339,6 +485,7 @@ impl EchoGate {
         }
         self.pending_total_samples = 0;
         self.pending_voiced_samples = 0;
+        self.pending_required_samples = 0;
         self.trailing_silence_samples = 0;
         self.barge_in_active = false;
         self.barge_in_hold_until_sample = 0;
@@ -392,6 +539,7 @@ impl EchoGate {
         }
         self.pending_total_samples = 0;
         self.pending_voiced_samples = 0;
+        self.pending_required_samples = 0;
         self.trailing_silence_samples = 0;
     }
 
@@ -407,6 +555,33 @@ impl EchoGate {
             sum_sq += s * s;
         }
         (sum_sq / samples as f64).sqrt().clamp(0.0, 1.0)
+    }
+
+    fn candidate_ncc(&mut self, ref_tracker: &EchoRefTracker) -> f64 {
+        self.corr_near_scratch.clear();
+        let total_samples = self.pending.iter().map(|c| c.sample_count).sum::<usize>();
+        let skip = total_samples.saturating_sub(CORR_WINDOW_SAMPLES);
+        let mut skipped = 0usize;
+        for chunk in &self.pending {
+            for pair in chunk.pcm.chunks_exact(2) {
+                if skipped < skip {
+                    skipped += 1;
+                    continue;
+                }
+                self.corr_near_scratch
+                    .push(f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0);
+            }
+        }
+        ref_tracker.max_normalized_correlation(&self.corr_near_scratch, &mut self.corr_wave_scratch)
+    }
+
+    fn frame_ncc(&mut self, bytes: &[u8], ref_tracker: &EchoRefTracker) -> f64 {
+        self.corr_near_scratch.clear();
+        for pair in bytes.chunks_exact(2) {
+            self.corr_near_scratch
+                .push(f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0);
+        }
+        ref_tracker.max_normalized_correlation(&self.corr_near_scratch, &mut self.corr_wave_scratch)
     }
 
     fn double_talk_threshold(
@@ -493,27 +668,19 @@ impl EchoGate {
         }
         self.last_expected_sample_ts = Some(sample_ts.saturating_add(sample_count as u64));
 
-        // 1) Expire stale playback source FIRST, then extend active sources independently.
-        self.expire_stale_playback_source(sample_ts);
+        // 1) Extend each active source's OWN independent hangover deadline.
+        let end_ts = sample_ts.saturating_add(sample_count as u64);
         if system_tts_active {
-            self.note_playback_activity(
-                PlaybackSource::SystemTts,
-                sample_ts.saturating_add(sample_count as u64),
-            );
+            self.note_playback_activity(PlaybackSource::SystemTts, end_ts);
         }
         if speech_cue_active {
-            self.note_playback_activity(
-                PlaybackSource::CueSpeech,
-                sample_ts.saturating_add(sample_count as u64),
-            );
-        } else if playback_active {
-            self.note_playback_activity(
-                PlaybackSource::Playback,
-                sample_ts.saturating_add(sample_count as u64),
-            );
+            self.note_playback_activity(PlaybackSource::CueSpeech, end_ts);
+        }
+        if playback_active {
+            self.note_playback_activity(PlaybackSource::Playback, end_ts);
         }
 
-        // 2) Update far-end energy envelope & delay metrics.
+        // 2) Update far-end energy envelope & single-talk learned ERLE.
         let delay_ms = ref_tracker.effective_delay_ms();
         let ref_rms_now = ref_tracker.delayed_far_rms();
         let erle_now = ref_tracker.erle_db();
@@ -521,8 +688,6 @@ impl EchoGate {
             if erle_now >= self.learned_erle_db {
                 self.learned_erle_db = erle_now.min(40.0);
             } else if erle_now > 0.0 {
-                // Very slow decay so real route degradation eventually lowers confidence,
-                // while brief double-talk dips never slam the gate shut.
                 self.learned_erle_db = self.learned_erle_db * 0.998 + erle_now * 0.002;
             }
         }
@@ -539,7 +704,7 @@ impl EchoGate {
         self.last_far_rms = self.far_end_rms_env;
         self.last_delay_ms = delay_ms;
 
-        // 3) Check independent strict system TTS protection FIRST.
+        // 3) Independent strict system TTS protection checked FIRST.
         let system_tts_strict =
             system_tts_active || sample_ts < self.system_tts_hangover_until_sample;
         if system_tts_strict {
@@ -562,12 +727,12 @@ impl EchoGate {
             return;
         }
 
-        // 4) Check software-referenced playback / cue_speech / hangover.
-        let pb_active = playback_active || speech_cue_active;
-        let in_hangover = !pb_active && sample_ts < self.playback_hangover_until_sample;
-        if !pb_active && !in_hangover {
-            // Unprotected: release any held candidate in order, then pass current chunk.
-            self.flush_pending_into(out, false);
+        // 4) Independent cue_speech vs regular playback vs hangover resolution.
+        let cue_in_window = speech_cue_active || sample_ts < self.cue_speech_hangover_until_sample;
+        let pb_in_window = playback_active || sample_ts < self.playback_hangover_until_sample;
+        if !cue_in_window && !pb_in_window {
+            // Unconfirmed protected candidate MUST be emitted as silence on expiry (never leaked).
+            self.flush_pending_into(out, true);
             self.barge_in_active = false;
             self.barge_in_hold_until_sample = 0;
             self.last_suppressed = false;
@@ -581,16 +746,20 @@ impl EchoGate {
             return;
         }
 
-        let effective_source = if speech_cue_active {
-            PlaybackSource::CueSpeech
-        } else if playback_active {
-            if self.playback_source == PlaybackSource::CueSpeech {
-                PlaybackSource::CueSpeech
-            } else {
-                PlaybackSource::Playback
-            }
+        let (effective_source, in_hangover, reason_label) = if cue_in_window {
+            let tail = !speech_cue_active;
+            (
+                PlaybackSource::CueSpeech,
+                tail,
+                if tail { "hangover" } else { "cue_speech" },
+            )
         } else {
-            self.playback_source
+            let tail = !playback_active;
+            (
+                PlaybackSource::Playback,
+                tail,
+                if tail { "hangover" } else { "playback" },
+            )
         };
         let near_rms = Self::frame_rms_le(bytes);
         let threshold = Self::double_talk_threshold(
@@ -607,8 +776,12 @@ impl EchoGate {
                 self.barge_in_hold_until_sample = 0;
             } else {
                 if near_rms >= threshold * 0.72 {
-                    self.barge_in_hold_until_sample =
-                        sample_ts.saturating_add(sample_count as u64 + BARGE_IN_HOLD_SAMPLES);
+                    let echo_like = self.far_end_rms_env > FAR_END_ACTIVE_RMS
+                        && self.frame_ncc(bytes, ref_tracker) >= ECHO_CORR_RENEW_THRESHOLD;
+                    if !echo_like {
+                        self.barge_in_hold_until_sample =
+                            sample_ts.saturating_add(sample_count as u64 + BARGE_IN_HOLD_SAMPLES);
+                    }
                 }
                 self.last_suppressed = false;
                 self.last_reason = "none";
@@ -622,16 +795,12 @@ impl EchoGate {
             }
         }
 
-        // 6) Hold-and-commit windowed double-talk detector.
+        // 6) Stage-safe hold-and-commit windowed double-talk detector.
         let voiced = near_rms >= threshold;
         if self.pending.is_empty() && !voiced {
             self.suppressed_frames = self.suppressed_frames.saturating_add(1);
             self.last_suppressed = true;
-            self.last_reason = if pb_active {
-                effective_source.as_str()
-            } else {
-                "hangover"
-            };
+            self.last_reason = reason_label;
             out.push(EmittedChunk {
                 sample_ts,
                 sample_count,
@@ -641,6 +810,7 @@ impl EchoGate {
             return;
         }
 
+        let stage_required = Self::onset_required_samples(effective_source, in_hangover);
         let buf = self.alloc_buf(bytes);
         self.pending.push_back(PendingChunk {
             sample_ts,
@@ -649,6 +819,8 @@ impl EchoGate {
             pcm: buf,
         });
         self.pending_total_samples = self.pending_total_samples.saturating_add(sample_count);
+        // Never relax an already-open candidate's requirement on playback -> hangover transition.
+        self.pending_required_samples = self.pending_required_samples.max(stage_required);
         if voiced {
             self.pending_voiced_samples = self
                 .pending_voiced_samples
@@ -660,8 +832,20 @@ impl EchoGate {
                 .saturating_add(sample_count as u64);
         }
 
-        let required = Self::onset_required_samples(effective_source, in_hangover);
-        if self.pending_voiced_samples >= required {
+        // Only confirm barge-in on an actively voiced frame meeting the strictest candidate requirement.
+        if voiced && self.pending_voiced_samples >= self.pending_required_samples {
+            if self.far_end_rms_env > FAR_END_ACTIVE_RMS {
+                let ncc = self.candidate_ncc(ref_tracker);
+                if ncc >= ECHO_CORR_CONFIRM_THRESHOLD {
+                    // Residual is still linearly explained by recent far-end audio (e.g. +1~2 ms shift).
+                    // Reject this candidate as silence and conservatively reset learned ERLE.
+                    self.learned_erle_db = 0.0;
+                    self.flush_pending_into(out, true);
+                    self.last_suppressed = true;
+                    self.last_reason = reason_label;
+                    return;
+                }
+            }
             self.barge_in_active = true;
             self.barge_in_hold_until_sample =
                 sample_ts.saturating_add(sample_count as u64 + BARGE_IN_HOLD_SAMPLES);
@@ -682,14 +866,9 @@ impl EchoGate {
         }
 
         if self.trailing_silence_samples > MAX_ONSET_SILENCE_GAP_SAMPLES {
-            // Candidate faded before confirmation: emit paced silence and never flush later.
             self.flush_pending_into(out, true);
             self.last_suppressed = true;
-            self.last_reason = if pb_active {
-                effective_source.as_str()
-            } else {
-                "hangover"
-            };
+            self.last_reason = reason_label;
             return;
         }
 
@@ -714,7 +893,6 @@ impl EchoGate {
                 pcm: Vec::new(),
             });
         }
-        // Trim any leading silent frames if the candidate already evicted earlier onset frames.
         while self.pending.front().is_some_and(|c| !c.voiced)
             && let Some(oldest) = self.pending.pop_front()
         {
@@ -730,13 +908,12 @@ impl EchoGate {
                 pcm: Vec::new(),
             });
         }
+        if self.pending.is_empty() {
+            self.pending_required_samples = 0;
+        }
 
         self.last_suppressed = true;
-        self.last_reason = if pb_active {
-            effective_source.as_str()
-        } else {
-            "hangover"
-        };
+        self.last_reason = reason_label;
     }
 
     pub fn snapshot(
@@ -749,37 +926,45 @@ impl EchoGate {
         let sys_remaining = self
             .system_tts_hangover_until_sample
             .saturating_sub(current_sample);
+        let cue_remaining = self
+            .cue_speech_hangover_until_sample
+            .saturating_sub(current_sample);
         let pb_remaining = self
             .playback_hangover_until_sample
             .saturating_sub(current_sample);
-        let hangover_samples = if system_tts_active {
-            SYSTEM_TTS_HANGOVER_SAMPLES.max(sys_remaining)
-        } else if sys_remaining > 0 {
-            sys_remaining.max(pb_remaining)
-        } else if playback_active || speech_cue_active {
-            PLAYBACK_HANGOVER_SAMPLES.max(pb_remaining)
-        } else {
-            pb_remaining
-        };
+
         let reason = if system_tts_active {
             "system_tts"
-        } else if current_sample < self.system_tts_hangover_until_sample
-            || (!(playback_active || speech_cue_active)
-                && current_sample < self.playback_hangover_until_sample)
-        {
+        } else if sys_remaining > 0 {
             "hangover"
         } else if speech_cue_active {
             "cue_speech"
+        } else if cue_remaining > 0 {
+            "hangover"
         } else if playback_active {
             "playback"
+        } else if pb_remaining > 0 {
+            "hangover"
         } else {
             self.last_reason
         };
+
+        let hangover_samples = if system_tts_active {
+            SYSTEM_TTS_HANGOVER_SAMPLES.max(sys_remaining)
+        } else if speech_cue_active {
+            CUE_SPEECH_HANGOVER_SAMPLES.max(cue_remaining)
+        } else if playback_active {
+            PLAYBACK_HANGOVER_SAMPLES.max(pb_remaining)
+        } else {
+            sys_remaining.max(cue_remaining).max(pb_remaining)
+        };
+
         EchoGateSnapshot {
             suppressed: self.last_suppressed,
             reason: reason.into(),
             hangover_ms: (hangover_samples / (GATE_SAMPLE_RATE_HZ / 1000)) as u32,
             barge_in_active: self.barge_in_active,
+            holding: !self.pending.is_empty(),
             suppressed_frames: self.suppressed_frames,
             barge_in_count: self.barge_in_count,
             last_barge_in_reason: self.last_barge_in_reason.clone(),
@@ -814,7 +999,7 @@ mod tests {
             ref_tracker.record_render_10ms_rms(0.25);
         }
         ref_tracker.record_aec_metrics(40, 12.0);
-        let echo = tone_frame(900, GATE_FRAME_SAMPLES); // ~0.027 RMS residual
+        let echo = tone_frame(900, GATE_FRAME_SAMPLES);
         let mut sample = 0u64;
         let mut emitted = Vec::new();
 
@@ -877,8 +1062,6 @@ mod tests {
         let loud = tone_frame(6_000, GATE_FRAME_SAMPLES);
         let mut emitted = Vec::new();
 
-        // Reproduction A: Stop system TTS and immediately start regular playback;
-        // 600 ms strict window MUST remain muted despite regular playback overlapping.
         gate.process_chunk(&loud, 0, false, false, true, &ref_tracker, &mut emitted);
         gate.note_playback_activity(PlaybackSource::SystemTts, 320);
         let tts_stop = 320u64;
@@ -905,11 +1088,9 @@ mod tests {
             0
         );
 
-        // Reproduction B: Finish system TTS, wait 10s, then play regular audio and clear;
-        // normal barge-in MUST work during the regular playback hangover!
         let mut gate2 = EchoGate::default();
         gate2.note_playback_activity(PlaybackSource::SystemTts, 320);
-        let later = 320 + 160_000; // +10 seconds
+        let later = 320 + 160_000;
         gate2.note_playback_activity(PlaybackSource::Playback, later);
         let mut sample2 = later;
         let mut released = false;
@@ -936,6 +1117,144 @@ mod tests {
     }
 
     #[test]
+    fn cue_speech_deadline_expires_independently_during_following_regular_playback() {
+        let mut gate = EchoGate::default();
+        let ref_tracker = EchoRefTracker::default();
+        let mut emitted = Vec::new();
+        let mut sample = 0u64;
+
+        // Play cue_speech for 1 frame then clear.
+        gate.process_chunk(
+            &tone_frame(0, GATE_FRAME_SAMPLES),
+            sample,
+            false,
+            true,
+            false,
+            &ref_tracker,
+            &mut emitted,
+        );
+        sample += GATE_FRAME_SAMPLES as u64;
+
+        // Wait 200 ms, then start continuous regular playback lasting 4 seconds.
+        let pb_start = sample + 3_200;
+        while sample < pb_start {
+            gate.process_chunk(
+                &tone_frame(0, GATE_FRAME_SAMPLES),
+                sample,
+                false,
+                false,
+                false,
+                &ref_tracker,
+                &mut emitted,
+            );
+            sample += GATE_FRAME_SAMPLES as u64;
+        }
+        let speech_start = pb_start + 64_000; // +4 s regular playback
+        while sample < speech_start {
+            gate.process_chunk(
+                &tone_frame(0, GATE_FRAME_SAMPLES),
+                sample,
+                true,
+                false,
+                false,
+                &ref_tracker,
+                &mut emitted,
+            );
+            sample += GATE_FRAME_SAMPLES as u64;
+        }
+        assert_eq!(gate.snapshot(sample, true, false, false).reason, "playback");
+
+        // Feed 50 frames of amplitude 2050 (~0.0626 RMS: above playback 0.035, below cue 0.080).
+        let mid_speech = tone_frame(2_050, GATE_FRAME_SAMPLES);
+        let mut nonzero = 0usize;
+        for _ in 0..50 {
+            gate.process_chunk(
+                &mid_speech,
+                sample,
+                true,
+                false,
+                false,
+                &ref_tracker,
+                &mut emitted,
+            );
+            nonzero += emitted.iter().filter(|c| !c.suppressed).count();
+            sample += GATE_FRAME_SAMPLES as u64;
+        }
+        assert_eq!(
+            nonzero, 50,
+            "regular playback must NOT inherit stale CueSpeech 0.080 threshold"
+        );
+    }
+
+    #[test]
+    fn stage_transitions_never_release_unconfirmed_protected_samples() {
+        let ref_tracker = EchoRefTracker::default();
+        let mut emitted = Vec::new();
+
+        // Reproduction A: 6 frames amplitude 1200 (~0.0366 RMS) in playback (< 160 ms),
+        // then clear queue -> hangover + silence MUST NOT trigger barge-in.
+        let mut gate_a = EchoGate::default();
+        let low = tone_frame(1_200, GATE_FRAME_SAMPLES);
+        let sil = tone_frame(0, GATE_FRAME_SAMPLES);
+        let mut sample = 0u64;
+        let mut nonzero_a = 0usize;
+        for _ in 0..6 {
+            gate_a.process_chunk(&low, sample, true, false, false, &ref_tracker, &mut emitted);
+            nonzero_a += emitted.iter().filter(|c| !c.suppressed).count();
+            sample += GATE_FRAME_SAMPLES as u64;
+        }
+        for _ in 0..10 {
+            gate_a.process_chunk(
+                &sil,
+                sample,
+                false,
+                false,
+                false,
+                &ref_tracker,
+                &mut emitted,
+            );
+            nonzero_a += emitted.iter().filter(|c| !c.suppressed).count();
+            sample += GATE_FRAME_SAMPLES as u64;
+        }
+        assert_eq!(
+            nonzero_a, 0,
+            "repro A leaked unconfirmed frames on playback->hangover"
+        );
+        assert_eq!(
+            gate_a.snapshot(sample, false, false, false).barge_in_count,
+            0
+        );
+
+        // Reproduction B: 4 frames amplitude 3200 (80 ms < 100 ms) at end of hangover,
+        // then unprotected silence frame -> the 4 protected frames MUST be emitted as silence.
+        let mut gate_b = EchoGate::default();
+        let cand = tone_frame(3_200, GATE_FRAME_SAMPLES);
+        gate_b.process_chunk(&sil, 0, true, false, false, &ref_tracker, &mut emitted);
+        let mut ts = 320u64;
+        for _ in 0..19 {
+            gate_b.process_chunk(&sil, ts, false, false, false, &ref_tracker, &mut emitted);
+            ts += 320;
+        }
+        let mut protected_out = Vec::new();
+        for _ in 0..4 {
+            gate_b.process_chunk(&cand, ts, false, false, false, &ref_tracker, &mut emitted);
+            protected_out.extend(emitted.iter().cloned());
+            ts += 320;
+        }
+        // Expiry frame (unprotected silence)
+        gate_b.process_chunk(&sil, ts, false, false, false, &ref_tracker, &mut emitted);
+        protected_out.extend(emitted.iter().cloned());
+        for chunk in protected_out.iter().filter(|c| c.sample_ts < ts) {
+            assert!(
+                chunk.suppressed,
+                "repro B leaked unconfirmed protected frame at ts={}",
+                chunk.sample_ts
+            );
+        }
+        assert_eq!(gate_b.snapshot(ts, false, false, false).barge_in_count, 0);
+    }
+
+    #[test]
     fn hold_and_commit_preserves_all_10ms_onset_chunks_in_order() {
         let mut gate = EchoGate::default();
         let ref_tracker = EchoRefTracker::default();
@@ -959,15 +1278,11 @@ mod tests {
             all_out.extend(emitted.iter().cloned());
             sample += 160;
         }
-        // All 24 chunks (240 ms) emitted strictly once in order with contiguous timestamps.
         assert_eq!(all_out.len(), 24);
         for (i, chunk) in all_out.iter().enumerate() {
             assert_eq!(chunk.sample_ts, (i as u64) * 160);
             assert_eq!(chunk.sample_count, 160);
-            assert!(
-                !chunk.suppressed,
-                "chunk {i} must be preserved without swallowing onset"
-            );
+            assert!(!chunk.suppressed);
         }
     }
 
@@ -978,7 +1293,6 @@ mod tests {
         let cand = tone_frame(3_200, GATE_FRAME_SAMPLES);
         let mut emitted = Vec::new();
         let mut sample = 0u64;
-        // Collect 7 frames (< 8 required = 160 ms)
         for _ in 0..7 {
             gate.process_chunk(
                 &cand,
@@ -992,7 +1306,6 @@ mod tests {
             sample += GATE_FRAME_SAMPLES as u64;
         }
         assert!(gate.has_pending());
-        // Simulate 1s mute
         let dropped = gate.abort_pending_and_barge_in();
         assert_eq!(dropped, 7 * GATE_FRAME_SAMPLES);
         sample += 16_000;
@@ -1006,12 +1319,8 @@ mod tests {
             &ref_tracker,
             &mut emitted,
         );
-        assert!(
-            emitted.is_empty(),
-            "single frame after mute must NOT combine with pre-mute candidate"
-        );
+        assert!(emitted.is_empty());
 
-        // Now confirm barge-in, then mute 1s, then send one quiet frame -> must NOT renew expired hold.
         for i in 1..10 {
             gate.process_chunk(
                 &tone_frame(6_500, GATE_FRAME_SAMPLES),
@@ -1026,7 +1335,6 @@ mod tests {
         assert!(gate.snapshot(sample, true, false, false).barge_in_active);
         let after_mute = sample + 16_000;
         gate.note_playback_activity(PlaybackSource::Playback, after_mute);
-        // Discontinuous timestamp automatically clears expired barge-in state.
         gate.process_chunk(
             &tone_frame(1_500, GATE_FRAME_SAMPLES),
             after_mute,

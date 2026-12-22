@@ -17,6 +17,7 @@ export interface AudioDiagSummary {
   readonly gateReason?: string;
   readonly gateHangoverMs?: number;
   readonly gateBargeIn?: boolean;
+  readonly gateHolding?: boolean;
   readonly gateSuppressedFrames?: number;
   readonly gateBargeInCount?: number;
   readonly gateLastBargeInReason?: string;
@@ -41,6 +42,7 @@ export function summarizeAudioDiag(status: VoiceAudioStatusSnapshot | undefined)
     ...(status.echoGateReason !== undefined ? { gateReason: status.echoGateReason } : {}),
     ...(status.echoGateHangoverMs !== undefined ? { gateHangoverMs: status.echoGateHangoverMs } : {}),
     ...(status.echoGateBargeInActive !== undefined ? { gateBargeIn: status.echoGateBargeInActive } : {}),
+    ...(status.echoGateHolding !== undefined ? { gateHolding: status.echoGateHolding } : {}),
     ...(status.echoGateSuppressedFrames !== undefined ? { gateSuppressedFrames: status.echoGateSuppressedFrames } : {}),
     ...(status.echoGateBargeInCount !== undefined ? { gateBargeInCount: status.echoGateBargeInCount } : {}),
     ...(status.echoGateLastBargeInReason ? { gateLastBargeInReason: status.echoGateLastBargeInReason } : {}),

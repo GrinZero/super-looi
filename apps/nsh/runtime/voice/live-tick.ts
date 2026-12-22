@@ -74,21 +74,29 @@ export function tick(this: SessionRuntime): void {
           }
         }
         if (batch.length === 0) {
-          batch.push(this.audioPipeline.shiftCaptureOrSilence());
-        }
-        const sendBatch = async () => {
-          for (const frame of batch) {
-            if (this.disposed || this.muted) break;
-            await this.sendAudio(frame);
+          // Do not synthesize fallback silence while the native echo gate is holding an
+          // undecided onset candidate; otherwise JS emits duplicate silence plus the committed batch.
+          if (status.echoGateHolding) {
+            this.audioWriting = false;
+          } else {
+            batch.push(this.audioPipeline.shiftCaptureOrSilence());
           }
-        };
-        void sendBatch()
-          .catch((error) => {
-            this.failWithCause("audio.append", error);
-          })
-          .finally(() => {
-            if (!this.disposed) this.audioWriting = false;
-          });
+        }
+        if (batch.length > 0) {
+          const sendBatch = async () => {
+            for (const frame of batch) {
+              if (this.disposed || this.muted) break;
+              await this.sendAudio(frame);
+            }
+          };
+          void sendBatch()
+            .catch((error) => {
+              this.failWithCause("audio.append", error);
+            })
+            .finally(() => {
+              if (!this.disposed) this.audioWriting = false;
+            });
+        }
       }
     }
 

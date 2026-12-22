@@ -54,6 +54,7 @@ pub struct VoiceAudioStatus {
     pub echo_gate_reason: String,
     pub echo_gate_hangover_ms: u32,
     pub echo_gate_barge_in_active: bool,
+    pub echo_gate_holding: bool,
     pub echo_gate_suppressed_frames: u64,
     pub echo_gate_barge_in_count: u64,
     pub echo_gate_last_barge_in_reason: String,

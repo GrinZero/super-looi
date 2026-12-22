@@ -98,6 +98,7 @@ impl VoiceAudio {
             echo_gate_reason: gate_snap.reason,
             echo_gate_hangover_ms: gate_snap.hangover_ms,
             echo_gate_barge_in_active: gate_snap.barge_in_active,
+            echo_gate_holding: gate_snap.holding,
             echo_gate_suppressed_frames: gate_snap.suppressed_frames,
             echo_gate_barge_in_count: gate_snap.barge_in_count,
             echo_gate_last_barge_in_reason: gate_snap.last_barge_in_reason,

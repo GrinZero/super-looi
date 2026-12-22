@@ -775,6 +775,189 @@ fn real_sonora_aec3_room_double_talk_passes_barge_in_across_all_delays() {
     }
 }
 
+#[test]
+fn pure_far_end_delay_step_60_to_61_and_62_ms_never_triggers_barge_in() {
+    let wav_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/voice/looi-warm-mechanical-reference.wav");
+    let raw = std::fs::read(&wav_path).expect("reference wav fixture missing");
+    // Minimal RIFF/WAVE data-chunk parser.
+    let mut pos = 12usize;
+    let mut pcm_bytes = &[][..];
+    while pos + 8 <= raw.len() {
+        let id = &raw[pos..pos + 4];
+        let size =
+            u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]]) as usize;
+        pos += 8;
+        if id == b"data" && pos + size <= raw.len() {
+            pcm_bytes = &raw[pos..pos + size];
+            break;
+        }
+        pos = pos.saturating_add(size + (size & 1));
+    }
+    let samples_24k: Vec<f32> = pcm_bytes
+        .chunks_exact(2)
+        .map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])))
+        .collect();
+    assert!(samples_24k.len() >= 12 * 24_000, "reference wav too short");
+    let ref_sample_at_16k = |idx_16k: usize| -> f32 {
+        let pos_24k = idx_16k as f64 * 1.5;
+        let i0 = pos_24k.floor() as usize;
+        let frac = (pos_24k - i0 as f64) as f32;
+        let s0 = samples_24k.get(i0).copied().unwrap_or(0.0);
+        let s1 = samples_24k.get(i0 + 1).copied().unwrap_or(s0);
+        s0 * (1.0 - frac) + s1 * frac
+    };
+
+    for step_delay_ms in [60usize, 61, 62] {
+        let mut buf = AudioBuffers::default();
+        buf.pending_samples = 24_000 * 20;
+        buf.note_playback_enqueued(false, false);
+        let engine = aec::AecEngine::with_echo_ref(buf.echo_ref.clone());
+        let mut clean = Vec::with_capacity(160);
+        let mut bytes = Vec::with_capacity(320);
+        let mut tail_nonzero = 0usize;
+
+        for frame in 0..1200usize {
+            let cur_delay_ms = if frame < 900 { 60 } else { step_delay_ms };
+            let speaker: [i16; 240] = std::array::from_fn(|i| {
+                samples_24k[frame * 240 + i]
+                    .round()
+                    .clamp(-32768.0, 32767.0) as i16
+            });
+            let mic: [i16; 160] = std::array::from_fn(|i| {
+                let n = frame * 160 + i;
+                let mut echo = 0.0f32;
+                for (lag, gain) in [(0, 0.50), (43, 0.18), (102, -0.11)] {
+                    if let Some(idx) = n.checked_sub(cur_delay_ms * 16 + lag) {
+                        echo += gain * ref_sample_at_16k(idx);
+                    }
+                }
+                echo.round().clamp(-32768.0, 32767.0) as i16
+            });
+            engine.push_render_24k_i16(&speaker, Some(60)).unwrap();
+            engine.process_capture_16k_i16(&mic, &mut clean).unwrap();
+            bytes.clear();
+            for &s in &clean {
+                bytes.extend_from_slice(&s.to_le_bytes());
+            }
+            buf.captured(&bytes);
+            for (pkt, _ts) in buf.capture.drain(..) {
+                if frame >= 900 && !pcm_is_zero(&pkt) {
+                    tail_nonzero += 1;
+                }
+            }
+        }
+        let snap = buf.echo_gate_snapshot();
+        eprintln!(
+            "delay_step 60->{step_delay_ms}ms tail_nonzero={tail_nonzero}/150 barge_in_count={}",
+            snap.barge_in_count
+        );
+        assert_eq!(
+            snap.barge_in_count, 0,
+            "pure far-end delay step 60->{step_delay_ms}ms must NOT trigger barge-in"
+        );
+        assert_eq!(
+            tail_nonzero, 0,
+            "pure far-end delay step 60->{step_delay_ms}ms leaked {tail_nonzero}/150 frames"
+        );
+    }
+}
+
+#[test]
+fn cue_speech_followed_by_long_regular_playback_releases_recall_speech_in_buffers() {
+    let recall_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/voice-recall-16k.pcm");
+    let raw = std::fs::read(&recall_path).expect("voice-recall-16k.pcm fixture missing");
+    let scaled_frames: Vec<Vec<u8>> = raw
+        .chunks_exact(640)
+        .map(|pkt| {
+            let mut out = Vec::with_capacity(640);
+            for pair in pkt.chunks_exact(2) {
+                let s = (f32::from(i16::from_le_bytes([pair[0], pair[1]])) * 0.40)
+                    .round()
+                    .clamp(-32768.0, 32767.0) as i16;
+                out.extend_from_slice(&s.to_le_bytes());
+            }
+            out
+        })
+        .collect();
+    assert!(scaled_frames.len() >= 200);
+
+    let mut buf = AudioBuffers::default();
+    let sil = pcm_square_frame(0);
+    // 1 frame cue_speech, then clear.
+    buf.pending_samples = 4800;
+    buf.cue_pending_samples = 4800;
+    buf.cue_has_speech = true;
+    buf.note_playback_enqueued(true, true);
+    buf.captured(&sil);
+    buf.clear_playback();
+    // Wait 200 ms, then start continuous regular playback lasting 1.7 s.
+    for _ in 0..10 {
+        buf.captured(&sil);
+    }
+    buf.pending_samples = 24_000 * 10;
+    buf.note_playback_enqueued(false, false);
+    for _ in 0..85 {
+        buf.captured(&sil);
+    }
+    let mut nonzero = 0usize;
+    for frame in &scaled_frames {
+        buf.captured(frame);
+        for (pkt, _ts) in buf.capture.drain(..) {
+            if !pcm_is_zero(&pkt) {
+                nonzero += 1;
+            }
+        }
+    }
+    assert!(
+        nonzero >= 150,
+        "regular playback after cue_speech blocked recall speech: {nonzero}/{}",
+        scaled_frames.len()
+    );
+    assert!(buf.echo_gate_snapshot().barge_in_count >= 1);
+}
+
+#[test]
+fn stage_transitions_keep_capture_and_rewind_ring_silent_for_unconfirmed_frames() {
+    // Repro A in AudioBuffers: 6 frames amplitude 1200 in playback -> clear -> 10 silence frames.
+    let mut buf_a = AudioBuffers::default();
+    let low = pcm_square_frame(1_200);
+    let sil = pcm_square_frame(0);
+    buf_a.pending_samples = 4800;
+    buf_a.note_playback_enqueued(false, false);
+    for _ in 0..6 {
+        buf_a.captured(&low);
+    }
+    buf_a.clear_playback();
+    for _ in 0..10 {
+        buf_a.captured(&sil);
+    }
+    assert!(buf_a.capture.iter().all(|(p, _)| pcm_is_zero(p)));
+    let (_, ring_a) = buf_a.wake_ring.read_mono_16k_range(0, 16 * 320);
+    assert!(ring_a.iter().all(|&s| s == 0));
+    assert_eq!(buf_a.echo_gate_snapshot().barge_in_count, 0);
+
+    // Repro B in AudioBuffers: 4 frames amplitude 3200 at end of hangover -> unprotected silence.
+    let mut buf_b = AudioBuffers::default();
+    let cand = pcm_square_frame(3_200);
+    buf_b.pending_samples = 4800;
+    buf_b.note_playback_enqueued(false, false);
+    buf_b.captured(&sil);
+    buf_b.clear_playback();
+    for _ in 0..19 {
+        buf_b.captured(&sil);
+    }
+    for _ in 0..4 {
+        buf_b.captured(&cand);
+    }
+    buf_b.captured(&sil);
+    assert!(buf_b.capture.iter().all(|(p, _)| pcm_is_zero(p)));
+    let (_, ring_b) = buf_b.wake_ring.read_mono_16k_range(0, 25 * 320);
+    assert!(ring_b.iter().all(|&s| s == 0));
+    assert_eq!(buf_b.echo_gate_snapshot().barge_in_count, 0);
+}
+
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[test]
 fn status_exposes_echo_gate_and_measured_delay_telemetry() {

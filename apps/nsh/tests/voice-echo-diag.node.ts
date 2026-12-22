@@ -224,3 +224,121 @@ test("VoiceRuntime logs redacted [voice.diag] snapshots without leaking transcri
   assert.equal(stoppedEvt.transcriptLen, secretTranscript.length);
   assert.equal("transcriptPreview" in stoppedEvt, false);
 });
+
+test("R2-P1-1: JS tick skips fallback silence while native echo gate holds undecided candidates", async () => {
+  const { tick } = await import("../runtime/voice/live-tick.js");
+  const { VoiceAudioPipeline } = await import("../runtime/voice/audio-pipeline.js");
+  const { createOpenAiRealtimeProtocol } = await import("@super-looi/runtime/voice");
+
+  const runDeterministic = async (
+    name: string,
+    perTickDequeue: number[],
+    perTickHolding: boolean[],
+    nonzeroFrameIndices: Set<number>,
+  ) => {
+    let sentFrames = 0;
+    let sentNonzero = 0;
+    let tickIdx = 0;
+    let packetSeq = 0;
+    const audio: VoiceAudioPort = {
+      beginWake: () => 0,
+      startWake: async () => true,
+      requestPermission: () => "granted",
+      start: () => {},
+      stop: () => {},
+      enqueue: () => {},
+      clearPlayback: () => {},
+      setMuted: () => {},
+      setCaptureMode: () => {},
+      playReadyCue: () => {},
+      drainCapture: () => {
+        const count = perTickDequeue[tickIdx] ?? 0;
+        const out = [];
+        for (let i = 0; i < count; i += 1) {
+          const pcm = new Uint8Array(640);
+          if (nonzeroFrameIndices.has(packetSeq)) {
+            pcm[0] = 0x20;
+            pcm[1] = 0x10;
+          }
+          packetSeq += 1;
+          out.push({ pcm, timestampMs: (packetSeq - 1) * 20, sampleRate: 16_000 });
+        }
+        return out;
+      },
+      status: () => ({
+        state: "running",
+        permission: "granted",
+        error: "",
+        queuedPlaybackMs: 200,
+        captureMode: "conversation",
+        wakeWord: "",
+        kwsReady: true,
+        echoGateHolding: perTickHolding[tickIdx] ?? false,
+      }),
+    };
+    const fakeRuntime = {
+      disposed: false,
+      purpose: "conversation",
+      phase: "listening",
+      muted: false,
+      audioWriting: false,
+      fastPathHoldActive: false,
+      fastPathRewindQueue: [] as Uint8Array[],
+      options: { audio, protocol: createOpenAiRealtimeProtocol({ model: "gpt-realtime" }) },
+      audioPipeline: new VoiceAudioPipeline(),
+      transport: { pendingWriteCount: 0 },
+      lastAudioStatus: undefined as unknown,
+      nextTickAt: 0,
+      scheduleTick: () => {},
+      handleFastpathEvents: () => {},
+      failWithCause: (_s: string, err: unknown) => {
+        throw err;
+      },
+      sendAudio: async (frame: Uint8Array) => {
+        sentFrames += 1;
+        if (frame.some((b) => b !== 0)) sentNonzero += 1;
+      },
+      noticeQueue: [],
+      canDispatchNotice: () => false,
+    };
+
+    for (let i = 0; i < perTickDequeue.length; i += 1) {
+      tickIdx = i;
+      tick.call(fakeRuntime as never);
+      await wait(1);
+    }
+    tickIdx = perTickDequeue.length;
+    while (fakeRuntime.audioPipeline.captureQueueLength > 0) {
+      tick.call(fakeRuntime as never);
+      await wait(1);
+    }
+    const expectedTotal = perTickDequeue.reduce((a, b) => a + b, 0);
+    assert.equal(
+      sentFrames,
+      expectedTotal,
+      `${name}: expected exactly ${expectedTotal} frames (${expectedTotal * 20} ms), got ${sentFrames} (${sentFrames * 20} ms)`,
+    );
+    assert.equal(sentNonzero, nonzeroFrameIndices.size, `${name}: nonzero count mismatch`);
+  };
+
+  // 1) Confirmed onset (12 frames: 7 held, 8 released, then 4 steady).
+  await runDeterministic(
+    "confirm_12",
+    [0, 0, 0, 0, 0, 0, 0, 8, 1, 1, 1, 1],
+    [true, true, true, true, true, true, true, false, false, false, false, false],
+    new Set(Array.from({ length: 12 }, (_, i) => i)),
+  );
+  // 2) Single rejected candidate (15 frames: 9 held, then flushed as 10 silence, then 5 silence).
+  await runDeterministic(
+    "reject_15",
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 1, 1, 1, 1, 1],
+    [true, true, true, true, true, true, true, true, true, false, false, false, false, false, false],
+    new Set(),
+  );
+  // 3) 10 consecutive rejected candidates (150 frames total, strictly 3000 ms, ZERO inflation).
+  const dequeues10 = Array.from({ length: 10 }, () => [0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 1, 1, 1, 1, 1]).flat();
+  const holdings10 = Array.from({ length: 10 }, () => [
+    true, true, true, true, true, true, true, true, true, false, false, false, false, false, false,
+  ]).flat();
+  await runDeterministic("reject_10x15", dequeues10, holdings10, new Set());
+});

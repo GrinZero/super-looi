@@ -256,8 +256,7 @@ impl AecEngine {
                 if *used == FRAME {
                     *used = 0;
                     if let Some(ref_tracker) = echo_ref.as_ref() {
-                        let sum_sq: f32 = partial.iter().map(|&v| v * v).sum();
-                        ref_tracker.record_render_10ms_rms((sum_sq / FRAME as f32).sqrt());
+                        ref_tracker.record_render_10ms_frame(partial);
                     }
                     apm.process_render_f32(&[partial], &mut [&mut scratch])
                         .map_err(|e| format!("audio.aec.render:{e:?}"))?;
