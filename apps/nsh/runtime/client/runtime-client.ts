@@ -30,21 +30,36 @@ export interface RuntimeClientUiHandlers {
   onCrashed?: (reason: string, restarts: number) => void;
 }
 
+const MAX_RPC_CAUSE_DEPTH = 4;
+
+function hydrateErrorObject(parsed: Record<string, unknown>, depth: number): Error {
+  const message =
+    typeof parsed.message === "string"
+      ? parsed.message
+      : typeof parsed.reason === "string"
+        ? parsed.reason
+        : JSON.stringify(parsed);
+  const err = new Error(message);
+  if (typeof parsed.name === "string") err.name = parsed.name;
+  if (parsed.stage !== undefined) (err as any).stage = parsed.stage;
+  if (parsed.code !== undefined) (err as any).code = parsed.code;
+  if (parsed.reason !== undefined) (err as any).reason = parsed.reason;
+  if (typeof parsed.line === "number" && Number.isFinite(parsed.line)) (err as any).line = parsed.line;
+  if (typeof parsed.column === "number" && Number.isFinite(parsed.column)) (err as any).column = parsed.column;
+  if (typeof parsed.siteId === "number" && Number.isFinite(parsed.siteId)) (err as any).siteId = parsed.siteId;
+  if (parsed.cause && typeof parsed.cause === "object" && depth < MAX_RPC_CAUSE_DEPTH) {
+    (err as any).cause = hydrateErrorObject(parsed.cause as Record<string, unknown>, depth + 1);
+  }
+  return err;
+}
+
 function deserializeRpcError(raw: string): Error {
   try {
-    const parsed = JSON.parse(raw) as {
-      message?: string;
-      stage?: string;
-      code?: string | number;
-      reason?: string;
-      name?: string;
-    };
-    const err = new Error(parsed.message ?? raw);
-    if (parsed.name) err.name = parsed.name;
-    if (parsed.stage !== undefined) (err as any).stage = parsed.stage;
-    if (parsed.code !== undefined) (err as any).code = parsed.code;
-    if (parsed.reason !== undefined) (err as any).reason = parsed.reason;
-    return err;
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object") {
+      return hydrateErrorObject(parsed as Record<string, unknown>, 0);
+    }
+    return new Error(raw);
   } catch {
     return new Error(raw);
   }

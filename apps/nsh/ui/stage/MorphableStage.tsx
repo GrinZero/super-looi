@@ -5,15 +5,18 @@ import {
   createAnimatedValue,
   createMotion,
   effect,
+  fontScale,
   keyboardFrame,
   reduceMotion,
   safeArea,
   signal,
+  Text,
   token,
   View,
   windowSize,
   type JSX,
 } from "nsh";
+import { Button } from "nsh/base";
 import type {
   FaceStagePosture,
   StageDrawerDetent,
@@ -21,6 +24,7 @@ import type {
 import { LightToast } from "../primitives/Overlay";
 import { getPluginUiModule } from "../plugins/registry";
 import { drawStageAmbientBackdrop, RobotFace } from "../RobotFace";
+import { IntelligentUiPanel } from "./intelligent-ui/Panel";
 import {
   computeStageLayout,
   STAGE_BASE_PILL_HEIGHT,
@@ -88,10 +92,31 @@ export function MorphableStage(props: MorphableStageProps) {
   const hasStageCapsule = computed(() => Boolean(activeUiModule()?.StageCapsule));
   const hasStageCompanion = computed(() => Boolean(activeUiModule()?.StageCompanion));
 
+  const showIntelligentUi = computed(() =>
+    Boolean(
+      props.active &&
+        !props.activeStage?.presentation.active &&
+        props.intelligentUi?.visible(),
+    ),
+  );
+
+  const intelligentUiPosture = computed<FaceStagePosture>(() => {
+    const vp = windowSize();
+    const ins = effectiveInsets();
+    const safeWidth = Math.max(200, vp.width - ins.left - ins.right);
+    const splitBoundaryX = ins.left + Math.round(safeWidth * 0.32);
+    const rightWidth = vp.width - (splitBoundaryX + 8) - (ins.right + 12);
+    if (rightWidth < 360) {
+      return { kind: "floating_top", chrome: "frameless", scale: 0.18 };
+    }
+    return { kind: "split_left", widthRatio: 0.32 };
+  });
+
   const effectivePosture = computed<FaceStagePosture>(() => {
     const stage = props.activeStage;
-    if (!stage || !stage.presentation.active) return FULL_POSTURE;
-    return stage.presentation.facePosture;
+    if (stage && stage.presentation.active) return stage.presentation.facePosture;
+    if (showIntelligentUi()) return intelligentUiPosture();
+    return FULL_POSTURE;
   });
 
   const capsulePlacement = computed<"below_top" | "top_bar">(
@@ -127,19 +152,20 @@ export function MorphableStage(props: MorphableStageProps) {
   });
   cleanup(() => props.registerBackInterceptor?.(null));
 
-  const layout = computed(() =>
-    computeStageLayout({
+  const layout = computed(() => {
+    const iui = showIntelligentUi();
+    return computeStageLayout({
       viewport: windowSize(),
       insets: effectiveInsets(),
       posture: effectivePosture(),
-      drawerDetent: effectiveDrawerDetent(),
-      hasDrawer: hasStageDrawer(),
+      drawerDetent: iui ? "closed" : effectiveDrawerDetent(),
+      hasDrawer: iui ? false : hasStageDrawer(),
       hasAgentToolsButton: Boolean(props.onOpenAgentTools),
-      hasCapsule: hasStageCapsule(),
+      hasCapsule: iui ? false : hasStageCapsule(),
       capsulePlacement: capsulePlacement(),
-      hasCompanion: hasStageCompanion(),
-    }),
-  );
+      hasCompanion: iui ? true : hasStageCompanion(),
+    });
+  });
 
   const capsuleOccludedByDrawer = computed(() => {
     const m = layout();
@@ -218,6 +244,7 @@ export function MorphableStage(props: MorphableStageProps) {
 
   const showResponsePreview = () => {
     if (!props.responseText) return false;
+    if (showIntelligentUi()) return false;
     const stage = props.activeStage;
     if (stage && stage.presentation.active) {
       if (stage.presentation.hideDefaultDock) return false;
@@ -232,6 +259,7 @@ export function MorphableStage(props: MorphableStageProps) {
     if (props.composeOpen || props.wakeGuideDismissed || voiceActive()) {
       return false;
     }
+    if (showIntelligentUi()) return false;
     const stage = props.activeStage;
     if (stage && stage.presentation.active) {
       if (stage.presentation.hideDefaultDock) return false;
@@ -313,6 +341,33 @@ export function MorphableStage(props: MorphableStageProps) {
         }}
       </Each>
 
+      {/* Layer 10: Host-owned Intelligent UI Panel (mutually exclusive with plugin stage) */}
+      <If when={showIntelligentUi() && Boolean(props.intelligentUi)}>
+        <View
+          testID="stage-iui-region"
+          class="absolute"
+          style={{
+            zIndex: 10,
+            top: layout().canvas.top,
+            right: layout().canvas.right,
+            bottom: layout().canvas.bottom,
+            left: layout().canvas.left,
+            pointerEvents: "auto",
+          }}
+        >
+          <IntelligentUiPanel
+            port={props.intelligentUi!}
+            largeText={fontScale() >= 1.3}
+            availableWidth={Math.max(
+              0,
+              windowSize().width - layout().canvas.left - layout().canvas.right - 24,
+            )}
+            showInlineSummary={effectivePosture().kind === "floating_top" || !layout().leftCompanion}
+            onOpenResponse={props.onOpenResponse}
+          />
+        </View>
+      </If>
+
       {/* Layer 14: Optional Pill Chrome Frame synchronized 1:1 with morphed RobotFace */}
       <View
         class="absolute inset-0 items-center justify-center"
@@ -366,6 +421,37 @@ export function MorphableStage(props: MorphableStageProps) {
         renderBoundary={renderBoundary}
       />
 
+      {/* Layer 16: Host-owned Intelligent UI companion summary below RobotFace */}
+      <If when={showIntelligentUi() && Boolean(layout().leftCompanion) && Boolean(props.intelligentUi)}>
+        <View
+          testID="stage-iui-companion"
+          class="absolute items-center justify-start px-2"
+          style={{
+            zIndex: 16,
+            top: layout().leftCompanion?.top ?? 0,
+            right: layout().leftCompanion?.right ?? 0,
+            bottom: layout().leftCompanion?.bottom ?? 0,
+            left: layout().leftCompanion?.left ?? 0,
+            pointerEvents: "box-none",
+          }}
+        >
+          <Button
+            testID="iui-companion-summary"
+            accessibilityLabel={props.intelligentUi?.summaryText() ?? ""}
+            onPress={() => props.onOpenResponse()}
+            class="max-w-full rounded-xl border border-stage-pill-border bg-stage-pill-bg px-3 py-2 active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-ring"
+            style={{ minHeight: 44, pointerEvents: "auto" }}
+          >
+            <Text
+              class="text-xs font-medium text-stage-fg text-center"
+              style={{ numberOfLines: 2 }}
+            >
+              {props.intelligentUi?.summaryText() ?? ""}
+            </Text>
+          </Button>
+        </View>
+      </If>
+
       {/* Layer 25: Plugin StageCapsule & 4-Detent StageDrawer */}
       <StageDrawerLayer
         active={props.active}
@@ -407,6 +493,7 @@ export function MorphableStage(props: MorphableStageProps) {
             composeOpen={props.composeOpen}
             settingsHasAttention={props.settingsHasAttention}
             activeStage={props.activeStage}
+            intelligentUiVisible={showIntelligentUi()}
             activePluginIds={activePluginIds()}
             capsulePlacement={capsulePlacement()}
             hasStageCapsule={hasStageCapsule()}
@@ -421,6 +508,7 @@ export function MorphableStage(props: MorphableStageProps) {
             onOpenAgentTools={props.onOpenAgentTools}
             onOpenSettings={props.onOpenSettings}
             onExitStage={props.onExitStage}
+            onCloseIntelligentUi={() => props.intelligentUi?.close("header_close")}
             onResumeStage={props.onResumeStage}
           />
           <If when={hasToast() && Boolean(props.activeStage?.presentation.active)}>

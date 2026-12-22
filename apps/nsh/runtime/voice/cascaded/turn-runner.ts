@@ -21,6 +21,10 @@ import type { CascadedVoiceConfig, VoiceCredentialStore } from "../credentials.j
 import type { describeVoiceFailure } from "../failure.js";
 import type { VoiceSessionStatePatch } from "../session.js";
 import { createVoiceToolDefinitions, type VoiceToolDefinition } from "../tools/definitions.js";
+import {
+  matchDeterministicPanelCommand,
+  type IntelligentUiVoiceToolPort,
+} from "../tools/intelligent-ui.js";
 import type { VoiceToolHost } from "../tools/types.js";
 import type { VoiceAudioPort, VoiceProactiveNotice, VoiceTaskBridge } from "../types.js";
 import { CascadedStageError, isAbortError } from "./asr.js";
@@ -72,6 +76,9 @@ export interface CascadedVoiceSessionOptions {
   readonly taskBridge?: VoiceTaskBridge;
   readonly home?: VoiceToolHost["home"];
   readonly schedule?: VoiceToolHost["schedule"];
+  readonly intelligentUi?: IntelligentUiVoiceToolPort;
+  readonly conversationId?: string;
+  readonly connectionId?: string;
   readonly isQuietHoursNow?: () => boolean;
   readonly onConversationActivity?: () => void;
   readonly controlBody?: VoiceToolHost["controlBody"];
@@ -95,8 +102,24 @@ export function buildCascadedToolDefinitions(
   config: CascadedVoiceConfig,
   pluginTools?: readonly PluginVoiceTool[],
   toolTraceContext?: (callId: string) => TraceContext | undefined,
+  extraIntelligentUi?: {
+    readonly turnId: () => string;
+    readonly claimTurn: (turnKey: string) => boolean;
+    readonly locale: () => ConversationLanguage;
+  },
 ): VoiceToolDefinition[] {
   if (options.purpose === "preview") return [];
+  const intelligentUi = options.intelligentUi
+    ? {
+        port: options.intelligentUi,
+        conversationId: options.conversationId ?? sessionId,
+        connectionId: options.connectionId ?? sessionId,
+        locale: extraIntelligentUi?.locale ?? (() => options.initialLanguage),
+        providerId: () => "cascaded",
+        ...(extraIntelligentUi?.turnId ? { turnId: extraIntelligentUi.turnId } : {}),
+        ...(extraIntelligentUi?.claimTurn ? { claimTurn: extraIntelligentUi.claimTurn } : {}),
+      }
+    : undefined;
   return createVoiceToolDefinitions(
     {
       sessionId,
@@ -104,6 +127,7 @@ export function buildCascadedToolDefinitions(
       taskBridge: options.taskBridge,
       home: options.home,
       schedule: options.schedule,
+      ...(intelligentUi ? { intelligentUi } : {}),
       setExpression: options.setExpression,
       expressionResolver: options.expressionResolver,
       controlBody: options.controlBody,
@@ -529,6 +553,58 @@ export async function executeLlmBackedTurn(
           return;
         }
       }
+      const panelCmd = matchDeterministicPanelCommand(input.text);
+      if (panelCmd) {
+        const toolName = panelCmd.kind === "close" ? "dismiss_intelligent_ui" : "present_intelligent_ui";
+        const panelTool = host.getTools().find((t) => t.schema.name === toolName);
+        if (panelTool) {
+          host.cancelPreemptiveTurn?.();
+          clearTurnThinkingCue(turn);
+          const args =
+            panelCmd.kind === "close"
+              ? { reason: "voice_command" }
+              : { goal: panelCmd.goal, facts: "" };
+          let spokenReply = "";
+          try {
+            const res = (await panelTool.execute(args, `${turnId}:${toolName}`, controller.signal)) as
+              | { status?: string; dismissed?: boolean }
+              | undefined;
+            const isEn = host.getLanguage() === "en-US";
+            if (panelCmd.kind === "close") {
+              spokenReply =
+                res?.dismissed === false
+                  ? isEn
+                    ? "There is no panel open right now."
+                    : "现在没有打开的面板。"
+                  : isEn
+                    ? "Closed the panel."
+                    : "好的，已收起面板。";
+            } else {
+              spokenReply =
+                res?.status === "failed"
+                  ? isEn
+                    ? "The panel could not open right now."
+                    : "现在没法打开面板，咱们直接说吧。"
+                  : isEn
+                    ? "Opening that panel on screen."
+                    : "正在屏幕上帮你准备面板。";
+            }
+          } catch {
+            spokenReply =
+              host.getLanguage() === "en-US"
+                ? "The panel could not open right now."
+                : "现在没法打开面板，咱们直接说吧。";
+          }
+          turn.userTurnTrace?.end({
+            "langfuse.observation.output": spokenReply,
+            "langfuse.observation.metadata.panelCommand": panelCmd.kind,
+          });
+          turn.userTurnTrace = undefined;
+          host.setActiveTurn(undefined);
+          host.onGuardSkipped(spokenReply);
+          return;
+        }
+      }
       let fpEnrichBlocks: readonly PluginTurnContextBlock[] = [];
       if (host.intentRouter) {
         const fpDecision = await host.intentRouter.routeTurn({
@@ -641,16 +717,41 @@ export async function executeLlmBackedTurn(
           ? input.text
           : `[Proactive Notification] 请用简短自然的口语向用户播报以下通知内容：${input.notice.spokenText}`;
 
+      const baseLlmOpts = buildLlmTurnBaseOptions(host, {
+        userText: promptText,
+        history: host.getHistory(),
+        turnWaterfallNote,
+        truncatedTurnNote,
+        traceContext: turnParent,
+        signal: controller.signal,
+        onTextDelta: onDelta,
+      });
+      const isRestrictedNotice =
+        input.kind === "notice" &&
+        Boolean(
+          input.notice.disallowTools ||
+            input.notice.kind === "iui_choice" ||
+            input.notice.kind === "iui_failure",
+        );
       llmResult = await runCascadedLlmTurn(
-        buildLlmTurnBaseOptions(host, {
-          userText: promptText,
-          history: host.getHistory(),
-          turnWaterfallNote,
-          truncatedTurnNote,
-          traceContext: turnParent,
-          signal: controller.signal,
-          onTextDelta: onDelta,
-        }),
+        isRestrictedNotice
+          ? {
+              ...baseLlmOpts,
+              tools: [],
+              disallowTools: true,
+            }
+          : input.kind === "notice"
+            ? {
+                ...baseLlmOpts,
+                tools: host
+                  .getTools()
+                  .filter(
+                    (t) =>
+                      t.schema.name !== "present_intelligent_ui" &&
+                      t.schema.name !== "dismiss_intelligent_ui",
+                  ),
+              }
+            : baseLlmOpts,
       );
     }
 

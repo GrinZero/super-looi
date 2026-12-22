@@ -3,6 +3,7 @@ import {
   type ConversationLanguage,
 } from "@super-looi/runtime/agent/language";
 import { deviceControlInstructions } from "../device-control-instructions.js";
+import { buildMainTurnIntelligentUiGuidance } from "../intelligent-ui/prompts.js";
 
 /** Model-facing text for the voice assistant. Edit persona, spoken delivery, and tool rules here. */
 export const voicePrompts = {
@@ -39,12 +40,14 @@ ${deviceControlInstructions}
 export function voiceInstructions(
   language: ConversationLanguage = "zh-CN",
   continuing = false,
+  includeIntelligentUi = false,
 ): string {
   const current = language === "en-US" ? "English" : "Simplified Chinese";
   return (
     voicePrompts.instructions +
     "\n" +
     conversationLanguageInstructions(language) +
+    (includeIntelligentUi ? "\n" + buildMainTurnIntelligentUiGuidance(language) : "") +
     (continuing
       ? `\nThe current conversation language is ${current}. Reply to short acknowledgements such as 好的 or 嗯 in ${current}. Only an explicit language request or a complete question in the other language switches the reply language.`
       : "")

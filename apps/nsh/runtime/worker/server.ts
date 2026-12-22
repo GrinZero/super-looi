@@ -11,6 +11,8 @@ import { RobotFaceController } from "@super-looi/runtime/face";
 import { isWithinQuietHours } from "@super-looi/runtime/schedule";
 import type { UserActionRef } from "@super-looi/contracts";
 import { MobileRuntime } from "../application.js";
+import { PresentationController } from "../intelligent-ui/controller.js";
+import { createDefaultStreamRunner } from "../intelligent-ui/generator.js";
 import type { FastPathDomainPack, FastPathEntitySpec } from "../plugins/contracts.js";
 import { VideoAccount, type XiaomiVideoAuthState, type XiaomiVideoLoginState } from "../video-account.js";
 import { IntentRouter } from "../voice/intent-router.js";
@@ -86,6 +88,7 @@ export class WorkerRuntimeServer {
   readonly voiceMemoryObserver: VoiceMemoryObserver;
   readonly videoAccount: VideoAccount;
   readonly pluginFaceDriver: RobotFaceController;
+  readonly intelligentUi: PresentationController;
 
   readonly uiContext: WorkerUiContextState = {
     lifecycle: "active",
@@ -113,6 +116,7 @@ export class WorkerRuntimeServer {
   private lastDocked?: boolean;
   private bodyWatchTimer?: ReturnType<typeof setInterval>;
   private devCatalogTimer?: ReturnType<typeof setInterval>;
+  private iuiVoiceHoldTimer?: ReturnType<typeof setInterval>;
   private readonly unsubs: Array<() => void> = [];
   private closed = false;
 
@@ -403,6 +407,176 @@ export class WorkerRuntimeServer {
 
     this.voiceState = this.voice.snapshot();
 
+    this.intelligentUi = new PresentationController({
+      getUiSessionId: () => this.runtime.uiSessionId,
+      getActiveSpace: () => this.uiContext.activeSpace,
+      getLifecycle: () => this.uiContext.lifecycle,
+      getLocale: () => this.uiContext.locale,
+      isPluginStageActive: () => Boolean(this.runtime.plugins.activeStagePresentation()?.presentation.active),
+      isVoiceConnectionActive: (connectionId, conversationId) =>
+        this.voice.isConnectionActive(connectionId, conversationId),
+      canResolveModel: (override) => {
+        try {
+          return this.runtime.agent.models.resolveTierPlan("main", override).candidates.length > 0;
+        } catch {
+          return false;
+        }
+      },
+      streamRunner: createDefaultStreamRunner(this.runtime.agent.models as any),
+      emitAvailable: (event, options) => emitEvent(event, options),
+      assertUserAction: (action) => this.runtime.assertIntelligentUiAction(action),
+      redactSecrets: (text) => this.runtime.redactSecrets(text),
+      onSessionActiveChanged: (active) => {
+        if (this.iuiVoiceHoldTimer) {
+          clearInterval(this.iuiVoiceHoldTimer);
+          this.iuiVoiceHoldTimer = undefined;
+        }
+        if (active) {
+          this.voice.holdIdleForActive(15_000);
+          this.iuiVoiceHoldTimer = setInterval(() => {
+            this.voice.holdIdleForActive(15_000);
+          }, 10_000);
+        }
+      },
+      onTextSubmit: async (req) => {
+        if (this.runtime.agent.isTextForegroundBusy()) {
+          return {
+            status: "completed",
+            error: {
+              stage: "ui.submit",
+              code: "E_BUSY",
+              reason: "another foreground text task is currently running",
+            },
+          };
+        }
+        if (this.runtime.agent.currentConversationId() !== req.origin.sessionId) {
+          return {
+            status: "completed",
+            error: {
+              stage: "ui.submit",
+              code: "E_SESSION_CHANGED",
+              reason: "active conversation changed since the panel was created",
+            },
+          };
+        }
+        try {
+          const result = await this.runtime.agent.run(
+            req.formattedPrompt,
+            req.userAction,
+            (event) => {
+              this.emitTaskStepEvent(event, req.runId);
+            },
+            {
+              mode: "text",
+              disableIntelligentUi: true,
+              approvalMode: this.runtime.agent.defaultApprovalMode(),
+              defaultLanguage: this.uiContext.locale,
+            },
+          );
+          this.pushTasksActivity(true);
+          return {
+            status: "completed",
+            result: {
+              taskId: result.taskId,
+              answer: result.answer,
+            },
+          };
+        } catch (err) {
+          const sanitizeFailure = (value: unknown, depth = 0): { stage: string; code: string | number; reason: string; cause?: { stage: string; code: string | number; reason: string } } => {
+            const rec = value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+            const failureObj =
+              rec?.failure && typeof rec.failure === "object"
+                ? (rec.failure as Record<string, unknown>)
+                : undefined;
+            const stage =
+              typeof failureObj?.stage === "string"
+                ? failureObj.stage
+                : typeof rec?.stage === "string"
+                  ? rec.stage
+                  : "ui.submit";
+            const code =
+              typeof failureObj?.code === "string" || typeof failureObj?.code === "number"
+                ? failureObj.code
+                : typeof rec?.code === "string" || typeof rec?.code === "number"
+                  ? rec.code
+                  : "E_SUBMIT_FAILED";
+            const rawReason =
+              typeof failureObj?.reason === "string"
+                ? failureObj.reason
+                : typeof rec?.reason === "string"
+                  ? rec.reason
+                  : value instanceof Error
+                    ? value.message
+                    : String(value);
+            const rawCause = failureObj?.cause ?? rec?.cause;
+            const cause = rawCause !== undefined && depth < 4 ? sanitizeFailure(rawCause, depth + 1) : undefined;
+            return {
+              stage,
+              code,
+              reason: this.runtime.redactSecrets(rawReason),
+              ...(cause ? { cause } : {}),
+            };
+          };
+          return {
+            status: "completed",
+            error: sanitizeFailure(err),
+          };
+        }
+      },
+      onVoiceSubmit: async (req) => {
+        return await this.voice.submitIntelligentUiChoice(req);
+      },
+      onVoicePanelFailure: (req) => {
+        this.voice.notifyIntelligentUiFailure(req);
+      },
+      onMetrics: (metrics) => {
+        this.runtime.tracer
+          .start("iui.metrics", "span", undefined, {
+            "iui.sid": metrics.sid,
+            "iui.presentation_seq": metrics.presentationSeq,
+            "iui.origin": metrics.originKind,
+            "iui.phase": metrics.phase,
+            "iui.bytes": metrics.bytes,
+            "iui.buffered": metrics.buffered,
+            "iui.repair_count": metrics.repairCount,
+            ...(metrics.providerId ? { "iui.provider": metrics.providerId } : {}),
+            ...(metrics.model ? { "iui.model": metrics.model } : {}),
+            ...(metrics.firstFrameMs !== undefined ? { "iui.first_frame_ms": metrics.firstFrameMs } : {}),
+            ...(metrics.finalMs !== undefined ? { "iui.final_ms": metrics.finalMs } : {}),
+            ...(metrics.failure
+              ? {
+                  "iui.error_stage": metrics.failure.stage,
+                  "iui.error_code": String(metrics.failure.code),
+                }
+              : {}),
+          })
+          .end();
+      },
+    });
+    this.runtime.agent.setIntelligentUiPort({
+      isFaceActive: () =>
+        this.uiContext.lifecycle === "active" &&
+        this.uiContext.activeSpace === "face" &&
+        !this.runtime.plugins.activeStagePresentation()?.presentation.active,
+      present: (origin, callId, input, signal, options) =>
+        this.intelligentUi.present(origin, callId, input, signal, options),
+      dismissForOrigin: (origin, reason) => this.intelligentUi.dismissForOrigin(origin, reason),
+      noteTextUserTurn: (sessionId) => this.intelligentUi.noteTextUserTurn(sessionId),
+      markOriginTaskOutcome: (taskId, outcome) =>
+        this.intelligentUi.markOriginTaskOutcome(taskId, outcome),
+    });
+    this.voice.setIntelligentUiPort({
+      isFaceActive: () =>
+        this.uiContext.lifecycle === "active" &&
+        this.uiContext.activeSpace === "face" &&
+        !this.runtime.plugins.activeStagePresentation()?.presentation.active,
+      present: (origin, callId, input, signal) =>
+        this.intelligentUi.present(origin, callId, input, signal),
+      dismiss: (origin, reason) => this.intelligentUi.dismissForOrigin(origin, reason),
+      cancelByConnection: (connectionId, reason) =>
+        this.intelligentUi.cancelByConnection(connectionId, reason),
+    });
+
     this.wireInternalSubscriptions();
   }
 
@@ -439,6 +613,29 @@ export class WorkerRuntimeServer {
     return [...this.runtime.plugins.installedUiPackages()];
   }
 
+  private emitTaskStepEvent(
+    event: { taskId?: string; interaction?: unknown },
+    runId?: string,
+  ): void {
+    const tid = event.taskId ?? "";
+    const streamKey = typeof runId === "string" && runId ? runId : tid;
+    emitEvent(
+      { type: "tasks.step", taskId: streamKey, event },
+      { urgent: Boolean(event.interaction) },
+    );
+    if (event.interaction) {
+      emitEvent(
+        {
+          type: "tasks.interaction",
+          source: "foreground",
+          taskId: tid,
+          interaction: event.interaction,
+        },
+        { urgent: true },
+      );
+    }
+  }
+
   private wireInternalSubscriptions(): void {
     this.unsubs.push(
       this.runtime.updates.subscribe((snapshot) => {
@@ -450,6 +647,9 @@ export class WorkerRuntimeServer {
       this.runtime.plugins.subscribe((event) => {
         if (event.type === "auth_challenge" && typeof (event as any).url === "string") {
           emitEvent({ type: "ui.open_url", url: (event as any).url }, { urgent: true });
+        }
+        if (this.runtime.plugins.activeStagePresentation()?.presentation.active) {
+          this.intelligentUi.cancelActive("plugin_preempt");
         }
         this.pushPluginsSnapshot();
       }),
@@ -965,6 +1165,11 @@ export class WorkerRuntimeServer {
   syncUiContext(patch: Partial<WorkerUiContextState>): void {
     const prevLifecycle = this.uiContext.lifecycle;
     Object.assign(this.uiContext, patch);
+    if (this.uiContext.lifecycle !== "active") {
+      this.intelligentUi.cancelActive("background");
+    } else if (this.uiContext.activeSpace !== "face") {
+      this.intelligentUi.cancelActive("space_change");
+    }
     if (patch.lifecycle !== undefined && patch.lifecycle !== prevLifecycle) {
       const active = patch.lifecycle === "active";
       this.runtime.body.setForegroundActive(active);
@@ -1043,6 +1248,11 @@ export class WorkerRuntimeServer {
     this.closed = true;
     if (this.bodyWatchTimer) clearInterval(this.bodyWatchTimer);
     if (this.devCatalogTimer) clearInterval(this.devCatalogTimer);
+    if (this.iuiVoiceHoldTimer) {
+      clearInterval(this.iuiVoiceHoldTimer);
+      this.iuiVoiceHoldTimer = undefined;
+    }
+    this.intelligentUi.closeAll("runtime_close");
     for (const unsub of this.unsubs.splice(0)) {
       try {
         unsub();

@@ -1,0 +1,347 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  IUI_LIMITS,
+  PRIMITIVES,
+  PROTOCOL_VERSION,
+  applyAndValidateFrame,
+  parseStrictJson,
+  scanJsonDuplicateKeys,
+  validateAction,
+  validateFrame,
+  validateOpen,
+  validateStep,
+  type Frame,
+} from "../runtime/intelligent-ui/protocol.ts";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const fixturePath = path.join(__dirname, "fixtures", "intelligent-ui-v1.json");
+const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+
+test("protocol constants match shared fixture", () => {
+  assert.equal(PROTOCOL_VERSION, fixture.version);
+  assert.equal(PRIMITIVES.length, 13);
+  for (const [key, value] of Object.entries(fixture.limits)) {
+    assert.equal(
+      IUI_LIMITS[key as keyof typeof IUI_LIMITS],
+      value,
+      `limit mismatch for ${key}`,
+    );
+  }
+});
+
+test("valid Open messages pass strict validation", () => {
+  for (const item of fixture.validOpen) {
+    const parsed = parseStrictJson(JSON.stringify(item));
+    assert.equal(parsed.ok, true);
+    const res = validateOpen(parsed.value);
+    assert.equal(res.ok, true, JSON.stringify(res));
+  }
+});
+
+test("invalid Open messages are rejected", () => {
+  for (const item of fixture.invalidOpen) {
+    const parsed = parseStrictJson(item.raw);
+    if (!parsed.ok) {
+      assert.equal(parsed.ok, false, `expected ${item.name} to fail JSON scan`);
+      continue;
+    }
+    const res = validateOpen(parsed.value);
+    assert.equal(res.ok, false, `expected Open case ${item.name} to fail`);
+  }
+});
+
+test("valid Step messages pass strict validation", () => {
+  for (const item of fixture.validSteps) {
+    const parsed = parseStrictJson(JSON.stringify(item));
+    assert.equal(parsed.ok, true);
+    const res = validateStep(parsed.value);
+    assert.equal(res.ok, true, JSON.stringify(res));
+  }
+});
+
+test("invalid Step messages are rejected", () => {
+  for (const item of fixture.invalidSteps) {
+    const parsed = parseStrictJson(item.raw);
+    if (!parsed.ok) {
+      assert.equal(parsed.ok, false, `expected ${item.name} to fail JSON scan`);
+      assert.match(parsed.error.code, /^E_/);
+      continue;
+    }
+    const res = validateStep(parsed.value);
+    assert.equal(res.ok, false, `expected Step case ${item.name} to fail`);
+    if (!res.ok) assert.match(res.error.code, /^E_/);
+  }
+});
+
+test("valid Frames pass strict validation", () => {
+  for (const item of fixture.validFrames) {
+    const parsed = parseStrictJson(JSON.stringify(item));
+    assert.equal(parsed.ok, true);
+    const res = validateFrame(parsed.value);
+    assert.equal(res.ok, true, JSON.stringify(res));
+  }
+});
+
+test("invalid Frames are rejected", () => {
+  for (const item of fixture.invalidFrames) {
+    const parsed = parseStrictJson(item.raw);
+    if (!parsed.ok) {
+      assert.equal(parsed.ok, false, `expected ${item.name} to fail JSON scan`);
+      assert.match(parsed.error.code, /^E_/);
+      continue;
+    }
+    const res = validateFrame(parsed.value);
+    assert.equal(res.ok, false, `expected Frame case ${item.name} to fail`);
+    if (!res.ok) assert.match(res.error.code, /^E_/);
+  }
+});
+
+test("applyAndValidateFrame enforces target props, baseRev, and ancestor conflicts", () => {
+  const treeFrame = fixture.validFrames[0] as Frame;
+  assert.equal(treeFrame.kind, "tree");
+  const applied = applyAndValidateFrame(null, 0, treeFrame);
+  assert.equal(applied.ok, true);
+  if (!applied.ok) return;
+
+  const patchFrame = fixture.validFrames[1] as Frame;
+  const appliedPatch = applyAndValidateFrame(applied.value, 1, patchFrame);
+  assert.equal(appliedPatch.ok, true);
+
+  // Stale baseRev rejected.
+  const stale = applyAndValidateFrame(applied.value, 2, patchFrame);
+  assert.equal(stale.ok, false);
+  if (!stale.ok) assert.equal(stale.error.code, "E_STALE_REV");
+
+  // Forbidden style in props patch rejected by target primitive validator.
+  const stylePatch: Frame = {
+    v: 1,
+    sid: "sid-trip-001",
+    epoch: "e1",
+    rev: 2,
+    baseRev: 1,
+    throughEvent: 1,
+    attempt: 0,
+    final: true,
+    kind: "patch",
+    ops: [
+      {
+        op: "props",
+        id: "n2",
+        props: { label: "每人", value: 300, style: { color: "red" } } as never,
+        events: {},
+      },
+    ],
+  };
+  const styleRes = applyAndValidateFrame(applied.value, 1, stylePatch);
+  assert.equal(styleRes.ok, false);
+  if (!styleRes.ok) assert.equal(styleRes.error.code, "E_INVALID_PROP");
+
+  // Ancestor replace + descendant patch conflict rejected.
+  const conflictPatch: Frame = {
+    v: 1,
+    sid: "sid-trip-001",
+    epoch: "e1",
+    rev: 2,
+    baseRev: 1,
+    throughEvent: 1,
+    attempt: 0,
+    final: true,
+    kind: "patch",
+    ops: [
+      { op: "children", id: "n1", children: [] },
+      { op: "props", id: "n2", props: { label: "x", value: 1 }, events: {} },
+    ],
+  };
+  const conflictRes = applyAndValidateFrame(applied.value, 1, conflictPatch);
+  assert.equal(conflictRes.ok, false);
+  if (!conflictRes.ok) assert.equal(conflictRes.error.code, "E_PATCH_CONFLICT");
+
+  // P1-O: Non-contiguous rev jump rejected.
+  const jumpPatch: Frame = {
+    v: 1,
+    sid: "sid-trip-001",
+    epoch: "e1",
+    rev: 55,
+    baseRev: 1,
+    throughEvent: 1,
+    attempt: 0,
+    final: true,
+    kind: "patch",
+    ops: [],
+  };
+  const jumpRes = applyAndValidateFrame(applied.value, 1, jumpPatch);
+  assert.equal(jumpRes.ok, false);
+  if (!jumpRes.ok) assert.equal(jumpRes.error.code, "E_STALE_REV");
+
+  // P1-O: Reused id changing node type rejected.
+  const reusePatch: Frame = {
+    v: 1,
+    sid: "sid-trip-001",
+    epoch: "e1",
+    rev: 2,
+    baseRev: 1,
+    throughEvent: 1,
+    attempt: 0,
+    final: true,
+    kind: "patch",
+    ops: [
+      {
+        op: "children",
+        id: "n1",
+        children: [
+          {
+            id: "n2",
+            type: "Button",
+            key: "people",
+            props: { label: "篡改" },
+            events: { press: "p1" },
+            children: [],
+          },
+        ],
+      },
+    ],
+  };
+  const reuseRes = applyAndValidateFrame(applied.value, 1, reusePatch);
+  assert.equal(reuseRes.ok, false);
+  if (!reuseRes.ok) assert.equal(reuseRes.error.code, "E_INVALID_TREE");
+
+  // P1-O: Patch leaving only an empty container rejected.
+  const emptyPatch: Frame = {
+    v: 1,
+    sid: "sid-trip-001",
+    epoch: "e1",
+    rev: 2,
+    baseRev: 1,
+    throughEvent: 1,
+    attempt: 0,
+    final: true,
+    kind: "patch",
+    ops: [
+      {
+        op: "children",
+        id: "n1",
+        children: [
+          {
+            id: "n99",
+            type: "Column",
+            key: "c",
+            props: {},
+            events: {},
+            children: [],
+          },
+        ],
+      },
+    ],
+  };
+  const emptyRes = applyAndValidateFrame(applied.value, 1, emptyPatch);
+  assert.equal(emptyRes.ok, false);
+  if (!emptyRes.ok) assert.equal(emptyRes.error.code, "E_EMPTY_PANEL");
+});
+
+test("Round 2 P1-N: cross-language u32 bounds, whitespace, and null/unicode error codes", () => {
+  const lineOverflow = parseStrictJson(
+    '{"v":1,"sid":"s","epoch":"e","kind":"result","requestId":"r","error":{"stage":"tool","reason":"bad","code":123,"line":4294967296}}',
+  );
+  assert.equal(lineOverflow.ok, true);
+  if (lineOverflow.ok) {
+    const res = validateStep(lineOverflow.value);
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.error.code, "E_INVALID_FIELD");
+  }
+
+  const explicitNullErr = parseStrictJson(
+    '{"v":1,"sid":"s","epoch":"e","kind":"result","requestId":"r","value":{"count":2},"error":null}',
+  );
+  assert.equal(explicitNullErr.ok, true);
+  if (explicitNullErr.ok) {
+    const res = validateStep(explicitNullErr.value);
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.error.code, "E_INVALID_FIELD");
+  }
+
+  // P1-7: Whole-tree validation rejects Panel containing only an empty Column.
+  const emptyTreeRes = validateFrame({
+    v: 1,
+    sid: "s",
+    epoch: "e",
+    rev: 1,
+    baseRev: 0,
+    throughEvent: 0,
+    attempt: 0,
+    final: true,
+    kind: "tree",
+    root: {
+      id: "n1",
+      type: "Panel",
+      key: "root",
+      props: { title: "P" },
+      events: {},
+      children: [
+        {
+          id: "n2",
+          type: "Column",
+          key: "c",
+          props: {},
+          events: {},
+          children: [],
+        },
+      ],
+    },
+  });
+  assert.equal(emptyTreeRes.ok, false);
+  if (!emptyTreeRes.ok) assert.equal(emptyTreeRes.error.code, "E_EMPTY_PANEL");
+});
+
+test("parseStrictJson classifies errors accurately and rejects lone surrogates", () => {
+  const truncated = parseStrictJson('{"a":');
+  assert.equal(truncated.ok, false);
+  if (!truncated.ok) assert.equal(truncated.error.code, "E_INVALID_JSON");
+
+  const deep = parseStrictJson("[".repeat(40) + "0" + "]".repeat(40));
+  assert.equal(deep.ok, false);
+  if (!deep.ok) assert.equal(deep.error.code, "E_LIMIT_EXCEEDED");
+
+  const dup = parseStrictJson('{"a":1,"a":2}');
+  assert.equal(dup.ok, false);
+  if (!dup.ok) assert.equal(dup.error.code, "E_DUPLICATE_KEY");
+
+  const proto = parseStrictJson('{"__proto__":{}}');
+  assert.equal(proto.ok, false);
+  if (!proto.ok) assert.equal(proto.error.code, "E_PROTO_POLLUTION");
+
+  const iuiReserved = parseStrictJson('{"__iui_node":true}');
+  assert.equal(iuiReserved.ok, false);
+  if (!iuiReserved.ok) assert.equal(iuiReserved.error.code, "E_PROTO_POLLUTION");
+
+  const loneSurrogate = parseStrictJson('{"v":1,"sid":"\\uD800","attempt":0,"allow":[]}');
+  assert.equal(loneSurrogate.ok, false);
+  if (!loneSurrogate.ok) assert.equal(loneSurrogate.error.code, "E_INVALID_UNICODE");
+});
+
+test("valid and invalid Actions match shared fixture", () => {
+  for (const item of fixture.validActions) {
+    const res = validateAction(item);
+    assert.equal(res.ok, true, JSON.stringify(res));
+  }
+  for (const item of fixture.invalidActions) {
+    const parsed = parseStrictJson(item.raw);
+    if (!parsed.ok) continue;
+    const res = validateAction(parsed.value);
+    assert.equal(res.ok, false, `expected Action case ${item.name} to fail`);
+  }
+});
+
+test("duplicate key scanner catches nested duplicates and escaped keys", () => {
+  assert.ok(scanJsonDuplicateKeys('{"a":1,"a":2}'));
+  assert.ok(scanJsonDuplicateKeys('{"outer":{"x":1,"\\u0078":2}}'));
+  assert.ok(scanJsonDuplicateKeys('{"__proto__":{}}'));
+  assert.ok(scanJsonDuplicateKeys('{"constructor":1}'));
+  assert.ok(scanJsonDuplicateKeys('{"prototype":1}'));
+  assert.ok(scanJsonDuplicateKeys('{"__iui_secret":1}'));
+  assert.equal(scanJsonDuplicateKeys('{"a":1,"b":{"a":2}}'), null);
+});

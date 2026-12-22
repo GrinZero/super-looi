@@ -13,6 +13,7 @@ mod compat;
 mod credentials;
 mod device_camera;
 mod device_motion;
+mod intelligent_ui;
 mod lan_room;
 #[cfg(any(
     test,
@@ -73,6 +74,7 @@ fn native(registry: &mut Registry) {
         .class::<ScheduleHost>()
         .class::<CalendarHost>()
         .class::<AppUpdateHost>()
+        .class::<intelligent_ui::IntelligentUiHost>()
         .class::<runtime_host::LooiRuntimeHost>();
 }
 
@@ -82,6 +84,7 @@ fn components(components: &nsh_platform_ios::Components) {
     application_lifecycle::install(
         objc2::MainThreadMarker::new().expect("iOS components register on the main thread"),
     );
+    intelligent_ui::pressure::install();
     schedule_native::ios::install();
     components.register("looi.CameraVideo", camera::view_ios::factory());
     components.register(

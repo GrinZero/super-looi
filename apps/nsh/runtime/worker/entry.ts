@@ -10,8 +10,13 @@ declare const __looi_rpc_reply: (id: number, ok: boolean, payloadJson: string) =
 
 installWorkerWebGlobals();
 
-function serializeError(error: unknown, redact?: (text: string) => string): string {
-  const safe = (text: string) => (redact ? redact(text) : text);
+const MAX_ERROR_CAUSE_DEPTH = 4;
+
+function serializeErrorObject(
+  error: unknown,
+  safe: (text: string) => string,
+  depth: number,
+): Record<string, unknown> {
   if (error && typeof error === "object") {
     const e = error as {
       message?: unknown;
@@ -19,16 +24,38 @@ function serializeError(error: unknown, redact?: (text: string) => string): stri
       code?: unknown;
       reason?: unknown;
       name?: unknown;
+      line?: unknown;
+      column?: unknown;
+      siteId?: unknown;
+      cause?: unknown;
     };
-    return JSON.stringify({
-      message: safe(typeof e.message === "string" ? e.message : String(error)),
-      ...(typeof e.stage === "string" ? { stage: e.stage } : {}),
-      ...(typeof e.code === "string" || typeof e.code === "number" ? { code: e.code } : {}),
-      ...(typeof e.reason === "string" ? { reason: safe(e.reason) } : {}),
-      ...(typeof e.name === "string" ? { name: e.name } : {}),
-    });
+    const out: Record<string, unknown> = {
+      message: safe(
+        typeof e.message === "string"
+          ? e.message
+          : typeof e.reason === "string"
+            ? e.reason
+            : String(error),
+      ),
+    };
+    if (typeof e.stage === "string") out.stage = e.stage;
+    if (typeof e.code === "string" || typeof e.code === "number") out.code = e.code;
+    if (typeof e.reason === "string") out.reason = safe(e.reason);
+    if (typeof e.name === "string") out.name = e.name;
+    if (typeof e.line === "number" && Number.isFinite(e.line)) out.line = e.line;
+    if (typeof e.column === "number" && Number.isFinite(e.column)) out.column = e.column;
+    if (typeof e.siteId === "number" && Number.isFinite(e.siteId)) out.siteId = e.siteId;
+    if (e.cause !== undefined && depth < MAX_ERROR_CAUSE_DEPTH) {
+      out.cause = serializeErrorObject(e.cause, safe, depth + 1);
+    }
+    return out;
   }
-  return JSON.stringify({ message: safe(String(error)) });
+  return { message: safe(String(error)) };
+}
+
+function serializeError(error: unknown, redact?: (text: string) => string): string {
+  const safe = (text: string) => (redact ? redact(text) : text);
+  return JSON.stringify(serializeErrorObject(error, safe, 0));
 }
 
 export async function bootRuntimeWorker(): Promise<void> {

@@ -47,6 +47,7 @@ export class CascadedVoiceSession implements VoiceSession {
   private readonly bargeIn: BargeInController;
   private readonly preemptive = new PreemptiveTurnManager();
   private readonly sessionId: string;
+  private readonly connectionId: string;
   private readonly purpose: "conversation" | "preview";
   private readonly previousHomeChoices: string;
   private readonly noticeQueue: VoiceProactiveNotice[] = [];
@@ -77,6 +78,7 @@ export class CascadedVoiceSession implements VoiceSession {
   private activeAsrUtteranceId?: string;
   private activeTurn?: ActiveTurnState;
   private readonly handledFastPathUtteranceIds = new Set<string>();
+  private readonly claimedPanelTurns = new Set<string>();
   private readonly fastPathEnrichByUtteranceId = new Map<string, readonly PluginTurnContextBlock[]>();
   private readonly pendingNativeHitByUtteranceId = new Map<string, Promise<void>>();
   private pendingFastPathEnrichBlocks: readonly PluginTurnContextBlock[] = [];
@@ -89,6 +91,7 @@ export class CascadedVoiceSession implements VoiceSession {
 
   constructor(private readonly options: CascadedVoiceSessionOptions) {
     this.sessionId = options.sessionId ?? randomUUID();
+    this.connectionId = options.connectionId ?? this.sessionId;
     this.purpose = options.purpose ?? "conversation";
     this.muted = Boolean(options.initialMuted);
     this.conversationLanguage = options.initialLanguage;
@@ -124,7 +127,18 @@ export class CascadedVoiceSession implements VoiceSession {
       },
       onDuckError: (error) => this.failWithCause("audio.duck", error),
     });
-    this.toolDefinitions = buildCascadedToolDefinitions(options, this.sessionId, this.config, options.pluginVoiceTools, (callId) => this.traceTracker.getToolContext(callId));
+    this.toolDefinitions = buildCascadedToolDefinitions(
+      options,
+      this.sessionId,
+      this.config,
+      options.pluginVoiceTools,
+      (callId) => this.traceTracker.getToolContext(callId),
+      {
+        turnId: () => this.activeTurn?.turnId ?? `u_${this.utteranceSeq}`,
+        claimTurn: (key) => this.claimPanelTurn(key),
+        locale: () => this.conversationLanguage,
+      },
+    );
     if (options.initialTurnWaterfallNote?.trim()) {
       this.pendingFastPathEnrichBlocks = [
         {
@@ -134,6 +148,16 @@ export class CascadedVoiceSession implements VoiceSession {
         },
       ];
     }
+  }
+
+  private claimPanelTurn(turnKey: string): boolean {
+    if (this.claimedPanelTurns.has(turnKey)) return false;
+    this.claimedPanelTurns.add(turnKey);
+    while (this.claimedPanelTurns.size > 64) {
+      const oldest = this.claimedPanelTurns.values().next().value;
+      if (oldest !== undefined) this.claimedPanelTurns.delete(oldest);
+    }
+    return true;
   }
 
   registeredTools() { return this.toolDefinitions.map((tool) => describeTool(tool.schema)); }
@@ -354,7 +378,18 @@ export class CascadedVoiceSession implements VoiceSession {
   updatePluginVoiceTools(pluginTools: readonly PluginVoiceTool[], _syncImmediately?: boolean): void {
     if (!this.disposed && this.purpose !== "preview") {
       this.preemptive.cancel();
-      this.toolDefinitions = buildCascadedToolDefinitions(this.options, this.sessionId, this.config, pluginTools, (callId) => this.traceTracker.getToolContext(callId));
+      this.toolDefinitions = buildCascadedToolDefinitions(
+        this.options,
+        this.sessionId,
+        this.config,
+        pluginTools,
+        (callId) => this.traceTracker.getToolContext(callId),
+        {
+          turnId: () => this.activeTurn?.turnId ?? `u_${this.utteranceSeq}`,
+          claimTurn: (key) => this.claimPanelTurn(key),
+          locale: () => this.conversationLanguage,
+        },
+      );
     }
   }
   updateCascadedConfig(next: CascadedVoiceConfig): void {
@@ -813,6 +848,7 @@ export class CascadedVoiceSession implements VoiceSession {
       this.phase = "listening"; this.publish({ phase: "listening", transcript: this.transcript });
       if (wasAudible) this.options.onUserSpeechStarted?.({ interruptedSpeaking: true });
     }
+    this.dropCancelledOnUserTurnNotices();
     this.userTranscript = text.slice(-1024);
     this.publish({ userTranscript: this.userTranscript });
     this.options.onConversationActivity?.();
@@ -894,12 +930,30 @@ export class CascadedVoiceSession implements VoiceSession {
     this.options.onConversation?.([...this.sessionMessages]);
   }
 
+  private dropCancelledOnUserTurnNotices(): void {
+    for (let i = this.noticeQueue.length - 1; i >= 0; i -= 1) {
+      const queued = this.noticeQueue[i]!;
+      if (queued.cancelOnUserTurn) {
+        this.noticeQueue.splice(i, 1);
+        this.resolveNotice(queued, { completed: false, interruptedReason: "superseded_by_user_turn" });
+      }
+    }
+  }
+
   private flushNoticeIfIdle(): boolean {
     if (this.disposed || this.purpose === "preview" || this.activeTurn || this.phase !== "listening" || this.turnActivity !== "waiting_user" || this.toolsRunning > 0 || !this.audioPipeline.isDrained(this.options.audio)) return false;
     while (this.noticeQueue.length > 0) {
       const notice = this.noticeQueue.shift()!;
-      if (notice.contextNote && !this.options.getContextNote) {
+      if (notice.connectionId && notice.connectionId !== this.connectionId) {
+        this.resolveNotice(notice, { completed: false, interruptedReason: "connection_changed" });
+        continue;
+      }
+      if (notice.contextNote && !this.options.getContextNote && !notice.skipContextLedger) {
         this.contextNote = notice.contextNote.trim();
+      }
+      if (notice.suppressWhenMuted && this.muted) {
+        this.resolveNotice(notice, { completed: false, interruptedReason: "muted_suppressed" });
+        continue;
       }
       if (notice.respectQuietHours && this.options.isQuietHoursNow?.()) {
         this.audioPipeline.clearOutput(this.options.audio);

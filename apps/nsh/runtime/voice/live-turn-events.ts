@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { replyTextLanguage } from "@super-looi/runtime/agent/language";
 import { type VoiceConversationMessage } from "@super-looi/runtime/telemetry";
 import type { NormalizedRealtimeEvent } from "./protocol.js";
+import { matchDeterministicPanelCommand } from "./tools/intelligent-ui.js";
 import { type RealtimeItem } from "@openai/agents-realtime";
 
 export async function handleTurnEvent(this: SessionRuntime, normalized: NormalizedRealtimeEvent, responseId: string): Promise<boolean> {
@@ -50,6 +51,12 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       this.turnActivity !== "user_speaking";
     if (isNewUtterance) {
       ++this.utteranceSeq;
+      ++this.ingressSeq;
+      this.activeUserTurnId = `u_${this.ingressSeq}`;
+      // Clear restricted notice tool lock ONLY when a genuine new user utterance begins.
+      this.restrictedUntilNextUserTurn = false;
+      this.pendingRestrictedNoticeResponse = false;
+      this.dropCancelledOnUserTurnNotices();
       this.utteranceReceiver = this.muted ? undefined : this.options.transcriptReceiver?.();
       if (normalized.itemId && !this.transcriptReceivers.has(normalized.itemId)) {
         this.transcriptReceivers.set(normalized.itemId, this.utteranceReceiver);
@@ -166,6 +173,40 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
                   id: `guard_${randomUUID()}`,
                   spokenText: spokenReply,
                   delivery: "interrupt",
+                });
+              } else if (!this.discardOutput && this.toolsRunning === 0) {
+                this.resumeWaiting();
+              }
+              return false;
+            }
+          }
+          const panelCmd = matchDeterministicPanelCommand(utterance);
+          if (panelCmd && this.options.intelligentUi) {
+            const turnId = this.activeUserTurnId || `u_${this.ingressSeq || seq}`;
+            const outcome = await this.executeDeterministicPanelCommand(
+              panelCmd,
+              turnId,
+              this.ingressSeq,
+            );
+            if (this.disposed || seq !== this.utteranceSeq) return false;
+            if (outcome.executed) {
+              const hadActiveResponse =
+                this.responseInProgress ||
+                this.phase === "speaking" ||
+                this.audioPipeline.bufferedOutputBytes > 0 ||
+                this.options.audio.status().queuedPlaybackMs > 0;
+              this.silenceSince = Date.now();
+              this.turnActivity = "waiting_user";
+              this.applyInterrupt("manual", { preservePluginServo: true });
+              if (!hadActiveResponse) {
+                this.pendingAutoResponseCancel = true;
+              }
+              if (outcome.spokenText && !this.muted) {
+                this.enqueueNotice({
+                  id: `iui_cmd_${randomUUID()}`,
+                  spokenText: outcome.spokenText,
+                  delivery: "interrupt",
+                  verbatim: true,
                 });
               } else if (!this.discardOutput && this.toolsRunning === 0) {
                 this.resumeWaiting();
@@ -303,6 +344,7 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       } else if (this.activeSpokenNotice) {
         const completedNotice = this.activeSpokenNotice;
         this.activeSpokenNotice = undefined;
+        // Keep `restrictedUntilNextUserTurn` intact across secondary responses until next user speech.
         this.resolveSpokenNotice(completedNotice, { completed: true });
       }
       if (
@@ -316,12 +358,31 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       }
     }
   } else if (normalized.kind === "tool_calls") {
+    const isRestrictedTurn = Boolean(
+      this.restrictedUntilNextUserTurn ||
+        this.pendingRestrictedNoticeResponse ||
+        this.activeSpokenNotice?.disallowTools ||
+        this.activeSpokenNotice?.kind === "iui_choice" ||
+        this.activeSpokenNotice?.kind === "iui_failure" ||
+        (responseId && this.restrictedNoticeResponseIds.has(responseId)),
+    );
     if (responseId) {
+      if (isRestrictedTurn) {
+        this.markRestrictedNoticeResponse(responseId);
+        this.transport.blockContinuationForResponse(responseId);
+        this.restrictedUntilNextUserTurn = true;
+        this.pendingRestrictedNoticeResponse = false;
+      } else {
+        this.bindResponseToCurrentTurn(responseId);
+      }
       if (this.toolCallResponseIds.size >= 128) {
         const oldest = this.toolCallResponseIds.values().next().value;
         if (oldest !== undefined) this.toolCallResponseIds.delete(oldest);
       }
       this.toolCallResponseIds.add(responseId);
+    }
+    for (const call of normalized.calls) {
+      this.recordToolCallResponse(call.callId, responseId, isRestrictedTurn);
     }
     if (this.turnActivity === "waiting_user") {
       this.turnActivity = "awaiting_reply";

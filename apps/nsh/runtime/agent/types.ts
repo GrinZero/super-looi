@@ -147,6 +147,8 @@ export interface AgentRunInputOptions {
   traceContext?: TraceContext;
   modelTier?: AgentModelTier;
   modelOverride?: TierModelBinding;
+  /** Disable root Intelligent UI presentation tools for this turn (e.g. submit continuation). */
+  disableIntelligentUi?: boolean;
 }
 
 export type AgentUserTurnGuardResult =

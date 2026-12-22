@@ -284,7 +284,7 @@ export function computeStageLayout(input: StageLayoutInput): StageLayoutMetrics 
   const capsuleLeft = isSplitLeft ? splitLeftBoundaryX + 8 : safeLeft + 12;
   const capsuleRight = safeRight + 12;
 
-  const baseCanvasTop = safeTop + STAGE_TOP_BAR_HEIGHT + 4;
+  const baseCanvasTop = safeTop + STAGE_TOP_BAR_HEIGHT + 12;
   const topFaceClearance =
     posture.kind === "floating_top" || posture.kind === "minimized_pill"
       ? isFramelessFloating && targetCenterY <= safeTop + STAGE_TOP_BAR_HEIGHT

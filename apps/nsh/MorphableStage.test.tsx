@@ -268,3 +268,19 @@ test("MorphableStage morphs across all 5 postures without unmounting RobotFace, 
     app.dispose();
   }
 });
+
+test("MorphableStage keeps plugin leases and single RobotFace intact alongside Intelligent UI host port", async () => {
+  const app = await open("./StageProbe.tsx", { width: 844, height: 390 });
+  expect(app.count("id:looi-face")).toBe(1);
+  expect(app.shows("id:exit-intelligent-ui")).toBe(false);
+  await app.press("probe-split-left");
+  await app.wait(150);
+  expect(app.shows("id:exit-plugin-stage")).toBe(true);
+  expect(app.shows("id:exit-intelligent-ui")).toBe(false);
+  expect(app.count("id:looi-face")).toBe(1);
+  await app.press("exit-plugin-stage");
+  await app.wait(150);
+  expect(app.shows("id:exit-plugin-stage")).toBe(false);
+  expect(app.count("id:looi-face")).toBe(1);
+  app.dispose();
+});

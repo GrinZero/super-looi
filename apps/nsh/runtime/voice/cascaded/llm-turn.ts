@@ -46,6 +46,7 @@ export interface RunCascadedLlmTurnOptions {
   readonly vault: Vault;
   readonly modelsRegistry?: ModelsRegistry;
   readonly tools?: readonly VoiceToolDefinition[];
+  readonly disallowTools?: boolean;
   readonly signal: AbortSignal;
   readonly deferToolCallsUntil?: Promise<"proceed" | "abort">;
   readonly maxTokens?: number;
@@ -407,7 +408,7 @@ async function awaitToolCallGate(
 async function executeToolCallsParallel(
   toolCalls: readonly ToolCallBlock[],
   toolByName: ReadonlyMap<string, VoiceToolDefinition>,
-  options: Pick<RunCascadedLlmTurnOptions, "signal" | "onToolStart" | "onToolEnd" | "tracer" | "onToolTraceContext">,
+  options: Pick<RunCascadedLlmTurnOptions, "signal" | "onToolStart" | "onToolEnd" | "tracer" | "onToolTraceContext" | "disallowTools">,
   parentContext: TraceContext | undefined,
   redact: (s: string) => string,
 ): Promise<Array<{ readonly executed: boolean; readonly message: PiMessage }>> {
@@ -427,7 +428,16 @@ async function executeToolCallsParallel(
       let executed = false;
       let rawOutput: unknown;
       try {
-        if (!def) {
+        if (options.disallowTools) {
+          isError = true;
+          resultText = JSON.stringify({
+            error: {
+              stage: "voice.notice.tool_guard",
+              code: "ERR_TOOL_DISALLOWED_IN_NOTICE",
+              reason: "Tools are disabled during panel choice acknowledgement turns",
+            },
+          });
+        } else if (!def) {
           isError = true;
           resultText = JSON.stringify({ error: { stage: `tool.${call.name}`, code: "ERR_UNKNOWN_TOOL", message: `Unknown voice tool: ${call.name}` } });
         } else if (call.argumentsError) {
@@ -713,6 +723,31 @@ export async function runCascadedLlmTurn(
       if (options.deferToolCallsUntil) {
         const gate = await awaitToolCallGate(options.deferToolCallsUntil, options.signal);
         if (gate === "abort" || options.signal.aborted) throw abortedLlmError();
+      }
+      if (options.disallowTools) {
+        for (const call of toolCalls) {
+          messages.push({
+            role: "toolResult",
+            toolCallId: call.id,
+            toolName: call.name,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  error: {
+                    stage: "voice.notice.tool_guard",
+                    code: "ERR_TOOL_DISALLOWED_IN_NOTICE",
+                    reason: "Tools are disabled during panel choice acknowledgement turns",
+                  },
+                }),
+              },
+            ],
+            isError: true,
+            timestamp: Date.now(),
+            durationMs: 0,
+          });
+        }
+        break;
       }
       const results = await executeToolCallsParallel(toolCalls, toolByName, options, llmSpan?.context ?? options.traceContext, redact);
       if (options.signal.aborted) throw abortedLlmError();

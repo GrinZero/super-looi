@@ -194,6 +194,12 @@ export interface VoiceProactiveNotice {
   delivery?: "when_idle" | "interrupt";
   readonly verbatim?: boolean;
   readonly respectQuietHours?: boolean;
+  readonly connectionId?: string;
+  readonly kind?: "iui_choice" | "iui_failure" | "standard";
+  readonly disallowTools?: boolean;
+  readonly skipContextLedger?: boolean;
+  readonly cancelOnUserTurn?: boolean;
+  readonly suppressWhenMuted?: boolean;
   onResult?: (result: { readonly completed: boolean; readonly interruptedReason?: string }) => void;
 }
 

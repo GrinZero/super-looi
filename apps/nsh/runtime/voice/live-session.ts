@@ -11,6 +11,8 @@ import { type ConversationLanguage } from "@super-looi/runtime/agent/language";
 import { NOOP_TRACER } from "@super-looi/runtime/telemetry";
 import { VoiceAudioPipeline } from "./audio-pipeline.js";
 import { voiceInstructions } from "./prompts.js";
+import { createVoiceToolDefinitions } from "./tools/definitions.js";
+import type { DeterministicPanelCommand } from "./tools/intelligent-ui.js";
 import { createVoiceTools } from "./tools/index.js";
 import { RealtimeAgent, RealtimeSession } from "@openai/agents-realtime";
 import { NativeRealtimeTransport } from "./sdk-transport.js";
@@ -33,16 +35,18 @@ export interface LiveSessionFastPathOptions {
 export type LiveVoiceSessionOptionsWithFastPath = LiveVoiceSessionOptions & LiveSessionFastPathOptions;
 
 const CONNECT_DEADLINE_MS = 15_000;
+const MOSS_MAX_INSTRUCTIONS_CHARS = 16_000;
 const VOICE_INSTRUCTIONS_CACHE = new Map<string, string>();
 
 function cachedVoiceInstructions(
   language: ConversationLanguage,
   continuing: boolean,
+  includeIntelligentUi: boolean,
 ): string {
-  const key = `${language}:${continuing ? 1 : 0}`;
+  const key = `${language}:${continuing ? 1 : 0}:${includeIntelligentUi ? 1 : 0}`;
   let cached = VOICE_INSTRUCTIONS_CACHE.get(key);
   if (cached === undefined) {
-    cached = voiceInstructions(language, continuing);
+    cached = voiceInstructions(language, continuing, includeIntelligentUi);
     VOICE_INSTRUCTIONS_CACHE.set(key, cached);
   }
   return cached;
@@ -149,6 +153,21 @@ class SessionRuntime implements VoiceSession {
   outputStreamDone = false;
   disposed = false;
   readonly sessionId: string;
+  readonly conversationId: string;
+  readonly connectionId: string;
+  ingressSeq = 0;
+  activeUserTurnId = "";
+  pendingRestrictedNoticeResponse = false;
+  restrictedUntilNextUserTurn = false;
+  readonly restrictedNoticeResponseIds = new Set<string>();
+  readonly blockedToolCallIds = new Set<string>();
+  readonly callIdToResponseId = new Map<string, string>();
+  readonly responseToTurn = new Map<string, { readonly turnId: string; readonly ingressSeq: number }>();
+  private readonly claimedPanelTurns = new Set<string>();
+  private readonly panelTurnOutcomes = new Map<
+    string,
+    { readonly kind: "present" | "dismiss"; readonly promise: Promise<unknown> }
+  >();
   readonly previousHomeChoices: string;
   connectStartedAt = 0;
   wsConnectedAt = 0;
@@ -160,6 +179,8 @@ class SessionRuntime implements VoiceSession {
 
   constructor(readonly options: LiveVoiceSessionOptionsWithFastPath) {
     this.sessionId = options.sessionId ?? randomUUID();
+    this.conversationId = options.conversationId ?? this.sessionId;
+    this.connectionId = options.connectionId ?? `conn_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
     if (options.initialTurnWaterfallNote?.trim()) {
       this.turnWaterfallNote = options.initialTurnWaterfallNote.trim();
     }
@@ -254,8 +275,214 @@ class SessionRuntime implements VoiceSession {
     return this.muted;
   }
 
+  dropCancelledOnUserTurnNotices(): void {
+    for (let i = this.noticeQueue.length - 1; i >= 0; i -= 1) {
+      const queued = this.noticeQueue[i]!;
+      if (queued.cancelOnUserTurn) {
+        this.noticeQueue.splice(i, 1);
+        this.resolveSpokenNotice(queued, {
+          completed: false,
+          interruptedReason: "superseded_by_user_turn",
+        });
+      }
+    }
+  }
+
+  markRestrictedNoticeResponse(responseId: string): void {
+    if (!responseId) return;
+    this.restrictedNoticeResponseIds.add(responseId);
+    while (this.restrictedNoticeResponseIds.size > 64) {
+      const oldest = this.restrictedNoticeResponseIds.values().next().value;
+      if (oldest !== undefined) this.restrictedNoticeResponseIds.delete(oldest);
+    }
+  }
+
+  bindResponseToCurrentTurn(responseId: string): void {
+    if (!responseId || this.responseToTurn.has(responseId)) return;
+    const turnId = this.activeUserTurnId || `u_${this.ingressSeq || 1}`;
+    this.responseToTurn.set(responseId, { turnId, ingressSeq: this.ingressSeq });
+    while (this.responseToTurn.size > 64) {
+      const oldest = this.responseToTurn.keys().next().value;
+      if (oldest !== undefined) this.responseToTurn.delete(oldest);
+    }
+  }
+
+  recordToolCallResponse(callId: string, responseId: string, block: boolean): void {
+    if (!callId) return;
+    if (responseId) {
+      this.callIdToResponseId.set(callId, responseId);
+      while (this.callIdToResponseId.size > 128) {
+        const oldest = this.callIdToResponseId.keys().next().value;
+        if (oldest !== undefined) this.callIdToResponseId.delete(oldest);
+      }
+    }
+    if (block) {
+      this.blockedToolCallIds.add(callId);
+      while (this.blockedToolCallIds.size > 128) {
+        const oldest = this.blockedToolCallIds.values().next().value;
+        if (oldest !== undefined) this.blockedToolCallIds.delete(oldest);
+      }
+    }
+  }
+
+  isToolCallBlocked(
+    _toolName: string,
+    callId: string,
+  ): { readonly code: string; readonly reason: string } | undefined {
+    const mappedResponseId = callId ? this.callIdToResponseId.get(callId) : undefined;
+    const restricted =
+      this.restrictedUntilNextUserTurn ||
+      (callId && this.blockedToolCallIds.has(callId)) ||
+      (mappedResponseId && this.restrictedNoticeResponseIds.has(mappedResponseId)) ||
+      this.pendingRestrictedNoticeResponse ||
+      Boolean(
+        this.activeSpokenNotice?.disallowTools ||
+          this.activeSpokenNotice?.kind === "iui_choice" ||
+          this.activeSpokenNotice?.kind === "iui_failure",
+      );
+    if (!restricted) return undefined;
+    if (mappedResponseId) {
+      this.markRestrictedNoticeResponse(mappedResponseId);
+      this.transport.blockContinuationForResponse(mappedResponseId);
+    } else if (this.responseId) {
+      this.markRestrictedNoticeResponse(this.responseId);
+      this.transport.blockContinuationForResponse(this.responseId);
+    }
+    this.restrictedUntilNextUserTurn = true;
+    return {
+      code: "ERR_TOOL_DISALLOWED_IN_NOTICE",
+      reason: "Tools are disabled during panel choice acknowledgement turns",
+    };
+  }
+
+  claimPanelTurn(turnKey: string): boolean {
+    if (this.claimedPanelTurns.has(turnKey)) return false;
+    this.claimedPanelTurns.add(turnKey);
+    while (this.claimedPanelTurns.size > 64) {
+      const oldest = this.claimedPanelTurns.values().next().value;
+      if (oldest !== undefined) this.claimedPanelTurns.delete(oldest);
+    }
+    return true;
+  }
+
+  private buildIntelligentUiBinding(turnIdOverride?: string, ingressSeqOverride?: number) {
+    if (!this.options.intelligentUi || this.purpose !== "conversation") return undefined;
+    const resolveTurn = (callId?: string) => {
+      if (turnIdOverride) {
+        return { turnId: turnIdOverride, ingressSeq: ingressSeqOverride ?? this.ingressSeq };
+      }
+      const rid = callId ? this.callIdToResponseId.get(callId) : undefined;
+      if (rid) {
+        const mapped = this.responseToTurn.get(rid);
+        if (mapped) return mapped;
+      }
+      if (this.responseId) {
+        const mapped = this.responseToTurn.get(this.responseId);
+        if (mapped) return mapped;
+      }
+      return {
+        turnId: this.activeUserTurnId || this.turnId || `u_${this.ingressSeq || this.utteranceSeq}`,
+        ingressSeq: this.ingressSeq,
+      };
+    };
+    return {
+      port: this.options.intelligentUi,
+      conversationId: this.conversationId,
+      connectionId: this.connectionId,
+      locale: () => this.conversationLanguage,
+      providerId: () => this.options.protocol.providerId,
+      turnId: (callId?: string) => resolveTurn(callId).turnId,
+      ingressSeq: (callId?: string) => resolveTurn(callId).ingressSeq,
+      claimTurn: (key: string) => this.claimPanelTurn(key),
+      getTurnOutcome: (key: string) => this.panelTurnOutcomes.get(key),
+      setTurnOutcome: (
+        key: string,
+        outcome: { readonly kind: "present" | "dismiss"; readonly promise: Promise<unknown> },
+      ) => {
+        this.panelTurnOutcomes.set(key, outcome);
+        while (this.panelTurnOutcomes.size > 64) {
+          const oldest = this.panelTurnOutcomes.keys().next().value;
+          if (oldest !== undefined) this.panelTurnOutcomes.delete(oldest);
+        }
+      },
+    };
+  }
+
+  async executeDeterministicPanelCommand(
+    cmd: DeterministicPanelCommand,
+    turnId: string,
+    ingressSeq?: number,
+  ): Promise<{ executed: boolean; ok: boolean; spokenText?: string }> {
+    const binding = this.buildIntelligentUiBinding(turnId, ingressSeq);
+    if (!binding) return { executed: false, ok: false };
+    const toolName = cmd.kind === "close" ? "dismiss_intelligent_ui" : "present_intelligent_ui";
+    const defs = createVoiceToolDefinitions(
+      {
+        sessionId: this.sessionId,
+        signal: this.sessionAbortController.signal,
+        intelligentUi: binding,
+        evaluateToolCall: this.options.evaluateVoiceToolCall,
+        redactSecrets: this.options.redactSecrets,
+      },
+      this.options.apiKey,
+    );
+    const def = defs.find((d) => d.schema.name === toolName);
+    if (!def) return { executed: false, ok: false };
+    const args =
+      cmd.kind === "close"
+        ? { reason: "voice_command" }
+        : { goal: cmd.goal, facts: "" };
+    try {
+      const res = (await def.execute(args, `${turnId}:${toolName}`, this.sessionAbortController.signal)) as
+        | { status?: string; dismissed?: boolean; error?: { reason?: string } }
+        | undefined;
+      if (cmd.kind === "close") {
+        return {
+          executed: true,
+          ok: true,
+          spokenText:
+            res?.dismissed === false
+              ? this.conversationLanguage === "en-US"
+                ? "There is no panel open right now."
+                : "现在没有打开的面板。"
+              : this.conversationLanguage === "en-US"
+                ? "Closed the panel."
+                : "好的，已收起面板。",
+        };
+      }
+      if (res?.status === "failed") {
+        return {
+          executed: true,
+          ok: false,
+          spokenText:
+            this.conversationLanguage === "en-US"
+              ? "The panel could not open right now."
+              : "现在没法打开面板，咱们直接说吧。",
+        };
+      }
+      return {
+        executed: true,
+        ok: true,
+        spokenText:
+          this.conversationLanguage === "en-US"
+            ? "Opening that panel on screen."
+            : "正在屏幕上帮你准备面板。",
+      };
+    } catch {
+      return {
+        executed: true,
+        ok: false,
+        spokenText:
+          this.conversationLanguage === "en-US"
+            ? "The panel could not open right now."
+            : "现在没法打开面板，咱们直接说吧。",
+      };
+    }
+  }
+
   buildSessionTools(pluginTools?: readonly PluginVoiceTool[]) {
     if (this.purpose === "preview") return [];
+    const intelligentUi = this.buildIntelligentUiBinding();
     return createVoiceTools(
       {
         sessionId: this.sessionId,
@@ -264,11 +491,13 @@ class SessionRuntime implements VoiceSession {
         taskBridge: this.options.taskBridge,
         home: this.options.home,
         schedule: this.options.schedule,
+        ...(intelligentUi ? { intelligentUi } : {}),
         setExpression: this.options.setExpression,
         expressionResolver: this.options.expressionResolver,
         controlBody: this.options.controlBody,
         pluginTools,
         evaluateToolCall: this.options.evaluateVoiceToolCall,
+        isToolCallBlocked: (toolName, callId) => this.isToolCallBlocked(toolName, callId),
         redactSecrets: this.options.redactSecrets,
         toolTraceContext: (callId) =>
           this.socket?.getToolTraceContext?.(callId),
@@ -622,9 +851,13 @@ class SessionRuntime implements VoiceSession {
   }
 
   private renderInstructionsWith(ambient: string, resolvedContextNote: string): string {
+    const includeIntelligentUi = Boolean(
+      this.options.intelligentUi && this.purpose === "conversation",
+    );
     const base = cachedVoiceInstructions(
       this.conversationLanguage,
       this.continuingLanguage,
+      includeIntelligentUi,
     );
     this.renderedLanguage = this.conversationLanguage;
     this.renderedContinuing = this.continuingLanguage;
@@ -632,7 +865,7 @@ class SessionRuntime implements VoiceSession {
     this.renderedPluginContext = this.pluginContextNote;
     this.renderedWaterfall = this.turnWaterfallNote;
     this.renderedContextNote = resolvedContextNote;
-    const rendered = [
+    let sections = [
       base,
       ambient,
       this.historyBlock,
@@ -640,9 +873,34 @@ class SessionRuntime implements VoiceSession {
       this.pluginContextNote,
       this.turnWaterfallNote,
       resolvedContextNote,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    ].filter(Boolean);
+    let rendered = sections.join("\n\n");
+    if (this.options.protocol.providerId === "moss" && rendered.length > MOSS_MAX_INSTRUCTIONS_CHARS) {
+      // Preserve safety rules (`base`) and recent `[UI choice ...]` entries first before trimming history/ambient.
+      const budgetForRest = Math.max(0, MOSS_MAX_INSTRUCTIONS_CHARS - base.length - 4);
+      const priorityNote = resolvedContextNote
+        .split(/\n{2,}/)
+        .filter((part) => part.startsWith("[UI choice "))
+        .slice(-3)
+        .join("\n\n");
+      const trimmedPriority = priorityNote.slice(0, budgetForRest);
+      const remaining = Math.max(0, budgetForRest - trimmedPriority.length - (trimmedPriority ? 2 : 0));
+      const optionalPool = [
+        this.turnWaterfallNote,
+        this.pluginContextNote,
+        this.previousHomeChoices,
+        resolvedContextNote
+          .split(/\n{2,}/)
+          .filter((part) => !part.startsWith("[UI choice "))
+          .join("\n\n"),
+        ambient,
+        this.historyBlock,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      const trimmedOptional = remaining > 0 ? optionalPool.slice(0, remaining) : "";
+      rendered = [base, trimmedOptional, trimmedPriority].filter(Boolean).join("\n\n");
+    }
     this.renderedInstructions = rendered;
     return rendered;
   }

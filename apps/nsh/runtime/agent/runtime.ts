@@ -19,6 +19,12 @@ import {
   type ActiveLlmSelection,
 } from "@super-looi/runtime/agent/llm-providers";
 import { coerceTraceContext, type TraceContext } from "@super-looi/runtime/telemetry";
+import { buildMainTurnIntelligentUiGuidance } from "../intelligent-ui/prompts.js";
+import {
+  createDismissIntelligentUiPiTool,
+  createPresentIntelligentUiPiTool,
+  type IntelligentUiTextToolPort,
+} from "../intelligent-ui/tools.js";
 import { VoiceConversationWindow } from "../voice/conversation-window.js";
 import { TaskHistoryStore } from "./history.js";
 import {
@@ -65,6 +71,11 @@ export class AgentRuntime {
   private readonly preStartAbortControllers = new Map<string, AbortController>();
   private readonly memoryTaskIds = new Set<string>();
   private textForegroundBusy = false;
+  private intelligentUiPort?: IntelligentUiTextToolPort & {
+    isFaceActive: () => boolean;
+    noteTextUserTurn?: (sessionId: string) => void;
+    markOriginTaskOutcome?: (taskId: string, outcome: "succeeded" | "failed" | "cancelled") => void;
+  };
   private readonly activePluginTaskIds = new Set<string>();
   private readonly shellOutputListeners = new Set<(event: AgentShellOutput) => void>();
   private pluginBackgroundQueue: Promise<void> = Promise.resolve();
@@ -189,6 +200,26 @@ export class AgentRuntime {
     return this.closed || Boolean(this.options.isClosed?.());
   }
 
+  setIntelligentUiPort(
+    port:
+      | (IntelligentUiTextToolPort & {
+          isFaceActive: () => boolean;
+          noteTextUserTurn?: (sessionId: string) => void;
+          markOriginTaskOutcome?: (taskId: string, outcome: "succeeded" | "failed" | "cancelled") => void;
+        })
+      | undefined,
+  ): void {
+    this.intelligentUiPort = port;
+  }
+
+  isTextForegroundBusy(): boolean {
+    return this.textForegroundBusy;
+  }
+
+  currentConversationId(): string {
+    return this.conversationId;
+  }
+
   taskToolInventory(isForegroundTask: boolean) {
     const registered = this.executor?.registeredTaskTools(isForegroundTask);
     if (registered) return { source: "session" as const, tools: registered };
@@ -202,6 +233,11 @@ export class AgentRuntime {
     const tools = [...(this.options.additionalTools ?? []), ...(contribution?.tools ?? [])];
     if (isForegroundTask) {
       tools.push(createMemoryTool(this.options.stateDirectory ?? "/home/agent", { now: this.options.now }));
+      if (this.intelligentUiPort) {
+        const stubOrigin = { kind: "text" as const, taskId: "inventory", sessionId: this.conversationId, turnId: "inventory" };
+        tools.push(createPresentIntelligentUiPiTool(this.intelligentUiPort, stubOrigin));
+        tools.push(createDismissIntelligentUiPiTool(this.intelligentUiPort, stubOrigin));
+      }
     }
     const definitions = [...configuredTaskTools(this.options.workspaceRoot ?? "/workspace"), ...tools.map(describeTool)];
     return { source: "configured" as const, tools: [...new Map(definitions.map(tool => [tool.name, tool])).values()] };
@@ -616,6 +652,31 @@ export class AgentRuntime {
       }
       this.lastDefaultLanguage =
         options.defaultLanguage ?? this.lastDefaultLanguage;
+      const allowRootIntelligentUi =
+        !isVoiceMode &&
+        !options.disableIntelligentUi &&
+        Boolean(this.intelligentUiPort?.isFaceActive());
+      const rootOrigin = {
+        kind: "text" as const,
+        taskId,
+        sessionId,
+        turnId: taskId,
+        conversationId: this.conversationId,
+      };
+      if (!isVoiceMode && !options.disableIntelligentUi) {
+        this.intelligentUiPort?.noteTextUserTurn?.(sessionId);
+      }
+      const rootTools = allowRootIntelligentUi && this.intelligentUiPort
+        ? [
+            createPresentIntelligentUiPiTool(
+              this.intelligentUiPort,
+              rootOrigin,
+              options.modelOverride ? { override: options.modelOverride } : undefined,
+            ),
+            createDismissIntelligentUiPiTool(this.intelligentUiPort, rootOrigin),
+          ]
+        : undefined;
+      const effectiveLocale = options.defaultLanguage ?? this.lastDefaultLanguage;
       const result = await activeExecutor.run(text, {
         taskId,
         lane: isVoiceMode ? "voice" : "foreground",
@@ -624,6 +685,10 @@ export class AgentRuntime {
             now: this.options.now,
           }),
         ],
+        ...(rootTools ? { rootTools } : {}),
+        ...(allowRootIntelligentUi
+          ? { systemPromptOverrideSuffix: buildMainTurnIntelligentUiGuidance(effectiveLocale) }
+          : {}),
         sessionId,
         mode: options.mode,
         approvalMode: options.approvalMode,
@@ -638,17 +703,35 @@ export class AgentRuntime {
         activeExecutor.getTask(result.taskId) ??
         this.options.storage.task(result.taskId);
       if (completedTask && completedTask.state === "succeeded") {
+        this.intelligentUiPort?.markOriginTaskOutcome?.(result.taskId, "succeeded");
         this.options.onForegroundTurnSucceeded?.({
           task: completedTask,
           result,
           userPrompt: text,
         });
+      } else if (completedTask && (completedTask.state === "failed" || completedTask.state === "cancelled")) {
+        this.intelligentUiPort?.markOriginTaskOutcome?.(result.taskId, completedTask.state);
+      } else {
+        this.intelligentUiPort?.markOriginTaskOutcome?.(result.taskId, "succeeded");
       }
       return {
         answer: result.answer,
         taskId: result.taskId,
         runtimeExited: result.runtimeExited,
       };
+    } catch (error) {
+      if (!isVoiceMode && !options.disableIntelligentUi) {
+        const code =
+          error && typeof error === "object"
+            ? ((error as { code?: unknown; failure?: { code?: unknown } }).failure?.code ??
+              (error as { code?: unknown }).code)
+            : undefined;
+        this.intelligentUiPort?.markOriginTaskOutcome?.(
+          taskId,
+          code === "ERR_AGENT_CANCELLED" ? "cancelled" : "failed",
+        );
+      }
+      throw error;
     } finally {
       if (ephemeralExecutor) {
         await ephemeralExecutor.close().catch(() => {});

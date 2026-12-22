@@ -1,0 +1,417 @@
+{
+  "version": 1,
+  "limits": {
+    "maxSourceBytes": 24576,
+    "maxTokens": 8192,
+    "maxAstDepth": 32,
+    "maxComponents": 12,
+    "maxHooks": 64,
+    "maxCallDepth": 12,
+    "maxMapItems": 16,
+    "maxTreeNodes": 128,
+    "maxTreeDepth": 10,
+    "maxInteractiveNodes": 16,
+    "maxSerializedTreeBytes": 49152,
+    "maxCheckpointBytes": 16384,
+    "maxKeyLength": 32,
+    "maxLabelScalars": 24,
+    "maxTextScalars": 160,
+    "maxUnitScalars": 8,
+    "maxSliderSteps": 1000,
+    "maxQueueItems": 8,
+    "maxQueueBytes": 131072,
+    "maxToolCallsPerSession": 4
+  },
+  "validOpen": [
+    {
+      "v": 1,
+      "sid": "sid-trip-001",
+      "attempt": 0,
+      "allow": []
+    },
+    {
+      "v": 1,
+      "sid": "sid-trip-002",
+      "attempt": 0,
+      "allow": ["facts.summary"]
+    }
+  ],
+  "invalidOpen": [
+    {
+      "name": "wrong_version",
+      "raw": "{\"v\":2,\"sid\":\"s1\",\"attempt\":0,\"allow\":[]}"
+    },
+    {
+      "name": "unknown_field",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"attempt\":0,\"allow\":[],\"extra\":true}"
+    },
+    {
+      "name": "invalid_allow",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"attempt\":0,\"allow\":[\"fs.read\"]}"
+    },
+    {
+      "name": "nonzero_attempt",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"attempt\":1,\"allow\":[]}"
+    },
+    {
+      "name": "duplicate_key",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"sid\":\"s2\",\"attempt\":0,\"allow\":[]}"
+    },
+    {
+      "name": "empty_sid",
+      "raw": "{\"v\":1,\"sid\":\"\",\"attempt\":0,\"allow\":[]}"
+    }
+  ],
+  "validSteps": [
+    {
+      "v": 1,
+      "sid": "sid-trip-001",
+      "epoch": "e1",
+      "kind": "source",
+      "attempt": 0,
+      "offset": 0,
+      "chunk": "function App(){return <Panel title=\"旅行分摊\"><Text>你好</Text></Panel>;}",
+      "eof": true
+    },
+    {
+      "v": 1,
+      "sid": "sid-trip-001",
+      "epoch": "e1",
+      "kind": "event",
+      "rev": 1,
+      "eventSeq": 1,
+      "id": "n2",
+      "binding": "tok_n2_change",
+      "name": "change",
+      "value": 6
+    },
+    {
+      "v": 1,
+      "sid": "sid-trip-001",
+      "epoch": "e1",
+      "kind": "result",
+      "requestId": "req-1",
+      "value": { "count": 4 }
+    },
+    {
+      "v": 1,
+      "sid": "sid-trip-001",
+      "epoch": "e1",
+      "kind": "result",
+      "requestId": "req-2",
+      "error": {
+        "stage": "facts.summary",
+        "code": "E_FACTS_EMPTY",
+        "reason": "no facts available"
+      }
+    },
+    {
+      "v": 1,
+      "sid": "sid-trip-001",
+      "epoch": "e1",
+      "kind": "accept",
+      "rev": 1
+    },
+    {
+      "v": 1,
+      "sid": "sid-trip-001",
+      "epoch": "e1",
+      "kind": "reject",
+      "rev": 1
+    },
+    {
+      "v": 1,
+      "sid": "sid-trip-001",
+      "epoch": "e1",
+      "kind": "snapshot"
+    }
+  ],
+  "invalidSteps": [
+    {
+      "name": "unknown_step_kind",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"kind\":\"eval\",\"code\":\"1+1\"}"
+    },
+    {
+      "name": "invalid_attempt_value",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"kind\":\"source\",\"attempt\":2,\"offset\":0,\"chunk\":\"\",\"eof\":false}"
+    },
+    {
+      "name": "negative_offset",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"kind\":\"source\",\"attempt\":0,\"offset\":-1,\"chunk\":\"\",\"eof\":false}"
+    },
+    {
+      "name": "extra_field_on_snapshot",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"kind\":\"snapshot\",\"extra\":1}"
+    },
+    {
+      "name": "proto_key_in_event",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"kind\":\"event\",\"rev\":1,\"eventSeq\":1,\"id\":\"n1\",\"binding\":\"b1\",\"name\":\"press\",\"__proto__\":{}}"
+    },
+    {
+      "name": "duplicate_key_in_step",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"kind\":\"accept\",\"rev\":1,\"rev\":2}"
+    },
+    {
+      "name": "negative_result_count",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"kind\":\"result\",\"requestId\":\"r1\",\"value\":{\"count\":-1}}"
+    },
+    {
+      "name": "both_value_and_error_in_result",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"kind\":\"result\",\"requestId\":\"r1\",\"value\":{\"count\":1},\"error\":{\"stage\":\"x\",\"code\":\"E\",\"reason\":\"r\"}}"
+    },
+    {
+      "name": "zero_event_seq",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"kind\":\"event\",\"rev\":1,\"eventSeq\":0,\"id\":\"n1\",\"binding\":\"b1\",\"name\":\"press\"}"
+    }
+  ],
+  "validFrames": [
+    {
+      "v": 1,
+      "sid": "sid-trip-001",
+      "epoch": "e1",
+      "rev": 1,
+      "baseRev": 0,
+      "throughEvent": 0,
+      "attempt": 0,
+      "final": true,
+      "kind": "tree",
+      "root": {
+        "id": "n1",
+        "type": "Panel",
+        "key": "root",
+        "props": { "title": "旅行分摊" },
+        "events": {},
+        "children": [
+          {
+            "id": "n2",
+            "type": "Metric",
+            "key": "Metric_0",
+            "props": { "label": "每人", "value": 450, "unit": "元", "tone": "accent" },
+            "events": {},
+            "children": []
+          },
+          {
+            "id": "n3",
+            "type": "Slider",
+            "key": "people",
+            "props": { "label": "人数", "min": 2, "max": 10, "step": 1, "value": 4, "unit": "人", "disabled": false },
+            "events": { "change": "tok_n3_change", "end": "tok_n3_end" },
+            "children": []
+          },
+          {
+            "id": "n4",
+            "type": "Switch",
+            "key": "tax",
+            "props": { "label": "加收 10% 服务费", "checked": false, "disabled": false },
+            "events": { "change": "tok_n4_change" },
+            "children": []
+          },
+          {
+            "id": "n5",
+            "type": "Segments",
+            "key": "car",
+            "props": {
+              "label": "用车",
+              "options": [
+                { "value": "pool", "label": "拼车" },
+                { "value": "charter", "label": "包车" }
+              ],
+              "value": "pool"
+            },
+            "events": { "change": "tok_n5_change" },
+            "children": []
+          },
+          {
+            "id": "n6",
+            "type": "Progress",
+            "key": "Progress_0",
+            "props": { "label": "完成度", "value": 50 },
+            "events": {},
+            "children": []
+          },
+          {
+            "id": "n7",
+            "type": "Bars",
+            "key": "Bars_0",
+            "props": { "label": "总额与人均", "values": [1800, 450], "labels": ["总额", "人均"] },
+            "events": {},
+            "children": []
+          },
+          {
+            "id": "n8",
+            "type": "Button",
+            "key": "send",
+            "props": { "label": "提交给 LOOI", "variant": "primary", "disabled": false, "actionKind": "submit" },
+            "events": { "press": "tok_n8_press" },
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "sid": "sid-trip-001",
+      "epoch": "e1",
+      "rev": 2,
+      "baseRev": 1,
+      "throughEvent": 1,
+      "attempt": 0,
+      "final": true,
+      "kind": "patch",
+      "ops": [
+        {
+          "op": "props",
+          "id": "n2",
+          "props": { "label": "每人", "value": 300, "unit": "元", "tone": "accent" },
+          "events": {}
+        },
+        {
+          "op": "props",
+          "id": "n3",
+          "props": { "label": "人数", "min": 2, "max": 10, "step": 1, "value": 6, "unit": "人", "disabled": false },
+          "events": { "change": "tok_n3_change", "end": "tok_n3_end" }
+        }
+      ]
+    }
+  ],
+  "invalidFrames": [
+    {
+      "name": "unknown_primitive",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"WebView\",\"key\":\"w\",\"props\":{},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "forbidden_style_prop",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"hi\",\"style\":{\"color\":\"red\"}},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "nested_card",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Card\",\"key\":\"c1\",\"props\":{},\"events\":{},\"children\":[{\"id\":\"n3\",\"type\":\"Card\",\"key\":\"c2\",\"props\":{},\"events\":{},\"children\":[]}]}]}}"
+    },
+    {
+      "name": "nested_list",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"List\",\"key\":\"l1\",\"props\":{},\"events\":{},\"children\":[{\"id\":\"n3\",\"type\":\"List\",\"key\":\"l2\",\"props\":{},\"events\":{},\"children\":[]}]}]}}"
+    },
+    {
+      "name": "row_too_many_children",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Row\",\"key\":\"r1\",\"props\":{},\"events\":{},\"children\":[{\"id\":\"n3\",\"type\":\"Text\",\"key\":\"t1\",\"props\":{\"text\":\"1\"},\"events\":{},\"children\":[]},{\"id\":\"n4\",\"type\":\"Text\",\"key\":\"t2\",\"props\":{\"text\":\"2\"},\"events\":{},\"children\":[]},{\"id\":\"n5\",\"type\":\"Text\",\"key\":\"t3\",\"props\":{\"text\":\"3\"},\"events\":{},\"children\":[]}]}]}}"
+    },
+    {
+      "name": "slider_out_of_range",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Slider\",\"key\":\"s\",\"props\":{\"label\":\"人数\",\"min\":2,\"max\":10,\"step\":1,\"value\":12},\"events\":{\"change\":\"t\"},\"children\":[]}]}}"
+    },
+    {
+      "name": "slider_bad_step_count",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Slider\",\"key\":\"s\",\"props\":{\"label\":\"值\",\"min\":0,\"max\":2000,\"step\":1,\"value\":10},\"events\":{\"change\":\"t\"},\"children\":[]}]}}"
+    },
+    {
+      "name": "progress_over_100",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Progress\",\"key\":\"p\",\"props\":{\"label\":\"进度\",\"value\":101},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "bars_length_mismatch",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Bars\",\"key\":\"b\",\"props\":{\"label\":\"图\",\"values\":[1,2],\"labels\":[\"a\"]},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "bars_negative_value",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Bars\",\"key\":\"b\",\"props\":{\"label\":\"图\",\"values\":[-1],\"labels\":[\"a\"]},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "multiple_primary_buttons",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Button\",\"key\":\"b1\",\"props\":{\"label\":\"A\",\"variant\":\"primary\"},\"events\":{\"press\":\"t1\"},\"children\":[]},{\"id\":\"n3\",\"type\":\"Button\",\"key\":\"b2\",\"props\":{\"label\":\"B\",\"variant\":\"primary\"},\"events\":{\"press\":\"t2\"},\"children\":[]}]}}"
+    },
+    {
+      "name": "duplicate_input_key",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Switch\",\"key\":\"same\",\"props\":{\"label\":\"A\",\"checked\":false},\"events\":{\"change\":\"t1\"},\"children\":[]},{\"id\":\"n3\",\"type\":\"Switch\",\"key\":\"same\",\"props\":{\"label\":\"B\",\"checked\":true},\"events\":{\"change\":\"t2\"},\"children\":[]}]}}"
+    },
+    {
+      "name": "label_too_long",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"这是一个超过二十四个标量字符的非常非常非常非常长标题测试\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "duplicate_key_in_frame",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"rev\":2,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"patch\",\"ops\":[]}"
+    },
+    {
+      "name": "segments_invalid_value",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Segments\",\"key\":\"seg\",\"props\":{\"label\":\"模式\",\"options\":[{\"value\":\"a\",\"label\":\"A\"},{\"value\":\"b\",\"label\":\"B\"}],\"value\":\"c\"},\"events\":{\"change\":\"t1\"},\"children\":[]}]}}"
+    },
+    {
+      "name": "segments_disabled_rejected",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Segments\",\"key\":\"seg\",\"props\":{\"label\":\"模式\",\"options\":[{\"value\":\"a\",\"label\":\"A\"},{\"value\":\"b\",\"label\":\"B\"}],\"value\":\"a\",\"disabled\":true},\"events\":{\"change\":\"t1\"},\"children\":[]}]}}"
+    },
+    {
+      "name": "slider_non_multiple_span",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Slider\",\"key\":\"s\",\"props\":{\"label\":\"值\",\"min\":0,\"max\":5,\"step\":2,\"value\":2},\"events\":{\"change\":\"t1\",\"end\":\"t2\"},\"children\":[]}]}}"
+    },
+    {
+      "name": "blank_label_rejected",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"   \"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "root_key_not_root",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"other\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "duplicate_node_id",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n1\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "button_missing_press_event",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Button\",\"key\":\"b\",\"props\":{\"label\":\"去\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "rev_exceeds_safe_int",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":9007199254740992,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"patch\",\"ops\":[]}"
+    },
+    {
+      "name": "empty_sid_in_frame",
+      "raw": "{\"v\":1,\"sid\":\"\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"patch\",\"ops\":[]}"
+    },
+    {
+      "name": "submit_not_last_direct_child",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"x\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Button\",\"key\":\"b\",\"props\":{\"label\":\"提交\",\"actionKind\":\"submit\"},\"events\":{\"press\":\"p1\"},\"children\":[]},{\"id\":\"n3\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"tail\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "bom_blank_title_rejected",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"\\uFEFF\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
+    },
+    {
+      "name": "nel_blank_title_rejected",
+      "raw": "{\"v\":1,\"sid\":\"s1\",\"epoch\":\"e1\",\"rev\":1,\"baseRev\":0,\"throughEvent\":0,\"attempt\":0,\"final\":true,\"kind\":\"tree\",\"root\":{\"id\":\"n1\",\"type\":\"Panel\",\"key\":\"root\",\"props\":{\"title\":\"\\u0085\"},\"events\":{},\"children\":[{\"id\":\"n2\",\"type\":\"Text\",\"key\":\"t\",\"props\":{\"text\":\"ok\"},\"events\":{},\"children\":[]}]}}"
+    }
+  ],
+  "validActions": [
+    {
+      "kind": "submit",
+      "values": { "people": 6, "tax": true, "car": "pool" }
+    },
+    {
+      "kind": "invokeTool",
+      "name": "facts.summary",
+      "requestId": "req-1",
+      "args": {}
+    },
+    {
+      "kind": "close"
+    }
+  ],
+  "invalidActions": [
+    {
+      "name": "unknown_tool",
+      "raw": "{\"kind\":\"invokeTool\",\"name\":\"fs.read\",\"requestId\":\"r1\",\"args\":{}}"
+    },
+    {
+      "name": "non_empty_tool_args",
+      "raw": "{\"kind\":\"invokeTool\",\"name\":\"facts.summary\",\"requestId\":\"r1\",\"args\":{\"path\":\"/etc/passwd\"}}"
+    },
+    {
+      "name": "submit_proto_key",
+      "raw": "{\"kind\":\"submit\",\"values\":{\"__proto__\":true}}"
+    },
+    {
+      "name": "close_extra_field",
+      "raw": "{\"kind\":\"close\",\"reason\":\"bye\"}"
+    }
+  ],
+  "tripSplitSource": "function App(){\n  const [n,setN]=useState(4);\n  const [tax,setTax]=useState(false);\n  const total=useMemo(()=>tax?1980:1800,[tax]);\n  return <Panel title=\"旅行分摊\">\n    <Metric label=\"每人\" value={round(total/n)} unit=\"元\"/>\n    <Slider key=\"people\" label=\"人数\" min={2} max={10} step={1} value={n} onChange={setN}/>\n    <Switch key=\"tax\" label=\"加收 10% 服务费\" checked={tax} onChange={setTax}/>\n    <Bars label=\"总额与人均\" values={[total,round(total/n)]} labels={[\"总额\",\"人均\"]}/>\n    <Button key=\"send\" label=\"提交给 LOOI\" variant=\"primary\" onPress={()=>submit()}/>\n  </Panel>;\n}\n"
+}

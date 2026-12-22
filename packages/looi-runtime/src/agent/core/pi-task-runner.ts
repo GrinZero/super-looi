@@ -795,7 +795,7 @@ export class PiTaskRunner {
             },
           })
         : undefined;
-      const tools = isolatedTools
+      const baseTools = isolatedTools
         ? isolatedTools.filter((tool) =>
             options.scheduleExecutionPolicy === "check_only"
               ? isCheckOnlyAllowedToolName(tool.name)
@@ -805,6 +805,20 @@ export class PiTaskRunner {
             ...baseWorkspaceToolOptions,
             runSubtask,
           });
+      const rootToolsToAppend =
+        !isIsolated &&
+        options.scheduleExecutionPolicy !== "check_only" &&
+        options.lane !== "schedule" &&
+        options.rootTools?.length
+          ? options.rootTools
+          : [];
+      for (const rt of rootToolsToAppend) {
+        if (baseTools.some((existing) => existing.name === rt.name)) {
+          throw new Error(`Root tool name conflict: "${rt.name}" already exists`);
+        }
+      }
+      const tools =
+        rootToolsToAppend.length > 0 ? [...baseTools, ...rootToolsToAppend] : baseTools;
 
       let initialAssembledConsumed = false;
       let initialAssembledReady = false;

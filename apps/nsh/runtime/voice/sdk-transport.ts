@@ -74,6 +74,7 @@ export class NativeRealtimeTransport
   private waitingToolResponses = new Map<string, string>();
   private outstandingCalls = new Map<string, Set<string>>();
   private continuationCalls = new Map<string, Set<string>>();
+  private blockedContinuationResponseIds = new Set<string>();
   private activeResponse = "";
   private openToolBatches = new Set<string>();
   private createPending = false;
@@ -94,6 +95,31 @@ export class NativeRealtimeTransport
   }
   get pendingWriteCount(): number {
     return this.writes;
+  }
+  get hasPendingContinuation(): boolean {
+    return (
+      this.continuationCalls.size > 0 ||
+      this.openToolBatches.size > 0 ||
+      this.waitingToolResponses.size > 0 ||
+      this.outstandingCalls.size > 0
+    );
+  }
+  get isCreatePending(): boolean {
+    return this.createPending;
+  }
+  blockContinuationForResponse(responseId: string): void {
+    if (!responseId) return;
+    this.blockedContinuationResponseIds.add(responseId);
+    while (this.blockedContinuationResponseIds.size > 64) {
+      const oldest = this.blockedContinuationResponseIds.values().next().value;
+      if (oldest !== undefined) this.blockedContinuationResponseIds.delete(oldest);
+    }
+    this.continuationCalls.delete(responseId);
+    for (const [callId, pendingResponseId] of this.waitingToolResponses) {
+      if (pendingResponseId === responseId) {
+        this.waitingToolResponses.delete(callId);
+      }
+    }
   }
   getDefaultAudioFormat() {
     return "pcm16" as const;
@@ -323,7 +349,9 @@ export class NativeRealtimeTransport
     if (this.submittedCalls.has(call.callId)) return;
     this.submittedCalls.add(call.callId);
     const trace = this.socket?.recordToolOutput(call.callId, output);
-    if (startResponse && this.options.protocol.providerId === "moss")
+    const blocked = this.blockedContinuationResponseIds.has(call.responseId);
+    const allowContinuation = startResponse && !blocked;
+    if (allowContinuation && this.options.protocol.providerId === "moss")
       this.waitingToolResponses.set(call.callId, call.responseId);
     const frames = this.options.protocol.encodeToolReply(call.callId, output);
     void this.sendFrames(
@@ -332,8 +360,8 @@ export class NativeRealtimeTransport
       trace,
     ).then((sent) => {
       if (!sent || this.closed) return;
-      if (this.options.protocol.providerId !== "moss" || !startResponse) {
-        this.completeToolCall(call.responseId, call.callId, startResponse);
+      if (this.options.protocol.providerId !== "moss" || !allowContinuation) {
+        this.completeToolCall(call.responseId, call.callId, allowContinuation);
       }
       const item = this.toolItems.get(call.callId);
       if (item)
@@ -359,6 +387,14 @@ export class NativeRealtimeTransport
     this.closeMode = mode;
     this.closed = true;
     this.status = "disconnected";
+    this.continuationCalls.clear();
+    this.blockedContinuationResponseIds.clear();
+    this.openToolBatches.clear();
+    this.waitingToolResponses.clear();
+    this.outstandingCalls.clear();
+    this.toolItems.clear();
+    this.createPending = false;
+    this.activeResponse = "";
     this.emit("connection_change", "disconnected");
     this.socket = undefined;
     if (!socket) return;
@@ -479,6 +515,8 @@ export class NativeRealtimeTransport
           if (normalized.responseId) {
             this.openToolBatches.delete(normalized.responseId);
             if (normalized.kind === "response_cancelled") {
+              this.continuationCalls.delete(normalized.responseId);
+              this.outstandingCalls.delete(normalized.responseId);
               for (const [callId, pendingResponseId] of this.waitingToolResponses) {
                 if (pendingResponseId === normalized.responseId) {
                   this.waitingToolResponses.delete(callId);
@@ -552,14 +590,16 @@ export class NativeRealtimeTransport
           this.outstandingCalls.set(groupId, outstanding);
           this.toolItems.set(call.callId, item);
           this.emit("item_update", item);
+          // Deduplicate MOSS `arguments.done` + `response.done.output` carrying the same callId
+          // while still letting outer batch/continuation bookkeeping complete cleanly.
+          this.emit("function_call", {
+            type: "function_call",
+            responseId: responseId || `tool_${call.callId}`,
+            callId: call.callId,
+            name: call.name,
+            arguments: call.argumentsJson,
+          });
         }
-        this.emit("function_call", {
-          type: "function_call",
-          responseId: responseId || `tool_${call.callId}`,
-          callId: call.callId,
-          name: call.name,
-          arguments: call.argumentsJson,
-        });
       }
     } else if (event.kind === "response_done") {
       this.finishAssistant(
@@ -682,7 +722,11 @@ export class NativeRealtimeTransport
     const outstanding = this.outstandingCalls.get(responseId);
     outstanding?.delete(callId);
     if (outstanding?.size === 0) this.outstandingCalls.delete(responseId);
-    if (continueResponse && this.options.protocol.providerId !== "doubao") {
+    if (
+      continueResponse &&
+      !this.blockedContinuationResponseIds.has(responseId) &&
+      this.options.protocol.providerId !== "doubao"
+    ) {
       const calls = this.continuationCalls.get(responseId) ?? new Set<string>();
       calls.add(callId);
       this.continuationCalls.set(responseId, calls);
@@ -693,6 +737,10 @@ export class NativeRealtimeTransport
   private flushContinuation(): void {
     if (this.closed || this.activeResponse || this.createPending) return;
     for (const [responseId, callIds] of this.continuationCalls) {
+      if (this.blockedContinuationResponseIds.has(responseId)) {
+        this.continuationCalls.delete(responseId);
+        continue;
+      }
       if (
         this.openToolBatches.has(responseId) ||
         this.outstandingCalls.has(responseId)

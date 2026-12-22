@@ -26,6 +26,15 @@ function App() {
   const responseOpen = signal(false);
   const inspectedToastText = signal("");
 
+  const openCompose = (open: boolean) => {
+    if (open) store.intelligentUi.close("compose_open");
+    compose.set(open);
+  };
+  const openDebugTools = () => {
+    store.intelligentUi.close("debug_open");
+    debugPage.set("home");
+  };
+
   BackHandler.on("press", () => {
     if (debugPage()) {
       backFromDebug();
@@ -57,7 +66,7 @@ function App() {
     const nonce = store.composeRequestNonce();
     if (nonce > lastComposeNonce) {
       lastComposeNonce = nonce;
-      compose.set(true);
+      openCompose(true);
     }
   });
 
@@ -86,6 +95,9 @@ function App() {
   const send = () => {
     const text = draft().trim();
     if (!text || store.foregroundBusy() || !store.ready()) return;
+    if (store.intelligentUi.hasActiveSession()) {
+      store.intelligentUi.close("follow_up_send");
+    }
     draft.set("");
     compose.set(false);
     void store.send(text);
@@ -172,15 +184,16 @@ function App() {
             turnModelOverride={store.turnModelOverride()}
             onSelectTurnModelOverride={(binding) => store.setTurnModelOverride(binding)}
             activeStage={store.activeStage()}
+            intelligentUi={store.intelligentUi}
             resumableStage={store.resumableStage()}
             activeTasks={store.activeTasks()}
             onInspectActiveTask={(taskId) => store.openActiveTask(taskId)}
             getPluginViewContext={(id) => store.pluginViewContext(id)}
             onToggleVoice={toggleLiveVoice}
-            onToggleCompose={() => compose.set(!compose())}
+            onToggleCompose={() => openCompose(!compose())}
             onChangeDraft={(value) => draft.set(value)}
             onSubmitDraft={send}
-            onOpenAgentTools={development ? () => debugPage.set("home") : undefined}
+            onOpenAgentTools={development ? openDebugTools : undefined}
             onOpenSettings={() => store.openSpace("models")}
             onOpenResponse={() => responseOpen.set(true)}
             onExitStage={(id) => store.exitPluginStage(id)}
@@ -225,7 +238,7 @@ function App() {
         open={responseOpen()}
         text={responseText()}
         onClose={() => responseOpen.set(false)}
-        onFollowUp={() => compose.set(true)}
+        onFollowUp={() => openCompose(true)}
       />
 
       <ToastDiagnosticDialog
