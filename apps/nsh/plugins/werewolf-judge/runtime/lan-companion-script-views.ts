@@ -234,7 +234,35 @@ export function buildCompanionViewFunctions(): string {
       (confirmExplodeArmed
         ? '<p>' + esc(s.explodeConfirmDesc) + '</p><div class="row" style="margin-top:10px"><button id="act-explode-cancel" style="flex:1"' + dis + '>' + esc(s.cancelBtn) + '</button><button class="danger" id="act-explode-confirm" style="flex:2"' + dis + '>' + esc(actionPending ? s.submitting : s.explodeConfirmBtn) + '</button></div>'
         : '<button class="danger" id="act-explode-arm" style="width:100%;margin-top:10px"' + dis + '>' + esc(s.explodeArmBtn) + '</button>');
-    const bind = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+    const bind = (id, fn) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener("pointerdown", (e) => {
+        if (actionPending || el.disabled) return;
+        const pk = pointerKey(e);
+        if (activeShieldPointers.has(pk)) return;
+        e.stopPropagation();
+        pendingExplodeTap = { id, pointerKey: pk };
+      });
+      el.addEventListener("pointercancel", (e) => {
+        const pk = pointerKey(e);
+        if (pendingExplodeTap && pendingExplodeTap.pointerKey === pk) pendingExplodeTap = null;
+      });
+      el.addEventListener("pointerup", (e) => {
+        const pk = pointerKey(e);
+        const match = pendingExplodeTap && pendingExplodeTap.id === id && pendingExplodeTap.pointerKey === pk;
+        if (match) pendingExplodeTap = null;
+        if (!match || actionPending || el.disabled || activeShieldPointers.has(pk)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        suppressExplodeClickUntil = Date.now() + 700;
+        fn();
+      });
+      el.onclick = () => {
+        if (Date.now() < suppressExplodeClickUntil || actionPending || el.disabled) return;
+        fn();
+      };
+    };
     bind("act-explode-arm", () => { confirmExplodeArmed = true; lastExplodeKey = ""; renderExplodeZone(); });
     bind("act-explode-cancel", () => { confirmExplodeArmed = false; lastExplodeKey = ""; renderExplodeZone(); });
     bind("act-explode-confirm", () => sendAction({ action: "wolf_self_explode" }));

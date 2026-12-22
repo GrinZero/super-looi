@@ -2526,13 +2526,17 @@ function createFakeCompanionDom() {
     }
 
     dispatchEvent(type: string, eventInit: Record<string, unknown> = {}): void {
+      let stopped = false;
       const event: Record<string, unknown> = {
         target: this,
         preventDefault() {},
+        stopPropagation() {
+          stopped = true;
+        },
         ...eventInit,
       };
       let cur: FakeElement | null = this;
-      while (cur) {
+      while (cur && !stopped) {
         for (const fn of cur.listeners.get(type) ?? []) {
           fn(event);
         }
@@ -2584,6 +2588,10 @@ async function mountCompanionScript(params: {
   token: string;
   controller: LanCompanionController;
   actionLog: Array<{ action: string }>;
+  interceptFetch?: (
+    url: URL,
+    opts?: { method?: string; body?: string },
+  ) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }> | undefined;
 }) {
   const scriptMatch = params.html.match(/<script>([\s\S]*)<\/script>/);
   assert.ok(scriptMatch, "companion HTML must contain an inline <script>");
@@ -2594,6 +2602,8 @@ async function mountCompanionScript(params: {
 
   const fakeFetch = async (urlStr: string, opts?: { method?: string; body?: string }) => {
     const parsed = new URL(urlStr, "http://127.0.0.1");
+    const intercepted = params.interceptFetch?.(parsed, opts);
+    if (intercepted) return intercepted;
     if (parsed.pathname === "/api/wait") {
       return new Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>(() => {});
     }
@@ -2784,20 +2794,26 @@ test("Issue #27: LAN companion privacy shield hides explode-zone and Seer notes 
     assert.equal(wolfDom.elements.get("explode-zone")!.className, "explode-panel");
     assert.ok(wolfDom.elements.get("explode-zone")!.innerHTML.includes(expectedArmText));
 
-    // Secondary touch on explode button (pointerId 2) must NOT close shield
+    // Secondary touch on explode button (pointerId 2) without native click must arm self-explode
+    // and suppress any follow-up synthetic click on the arm or newly rendered confirm button.
     const armBtn = wolfDom.elements.get("act-explode-arm")!;
     assert.equal(armBtn.closest("#explode-zone")?.id, "explode-zone");
     armBtn.dispatchEvent("pointerdown", { pointerId: 2 });
     armBtn.dispatchEvent("pointerup", { pointerId: 2 });
-    armBtn.onclick?.();
     assert.equal(wolfShield.className, "shield open faction-wolf");
     assert.ok(wolfDom.elements.get("explode-zone")!.innerHTML.includes(expectedConfirmText));
+    const confirmAfterArm = wolfDom.elements.get("act-explode-confirm")!;
+    armBtn.onclick?.();
+    confirmAfterArm.onclick?.();
+    assert.deepEqual(actionLog, [], `${locale}: follow-up synthetic click must not double-trigger explode`);
 
     // Every re-shield trigger immediately hides explode-zone and resets armed confirmation state
     const reShieldCases: Array<() => void> = [
       () => wolfShield.dispatchEvent("pointerup", { pointerId: 1 }),
       () => wolfShield.dispatchEvent("pointercancel", { pointerId: 1 }),
       () => wolfShield.dispatchEvent("pointerleave", { pointerId: 1 }),
+      // Primary pointer dragged onto explode-zone and released MUST still re-shield!
+      () => wolfDom.elements.get("act-explode-confirm")!.dispatchEvent("pointerup", { pointerId: 1 }),
       () => {
         wolfDom.documentObj.hidden = true;
         wolfDom.documentObj.dispatchEvent("visibilitychange");
@@ -2812,18 +2828,129 @@ test("Issue #27: LAN companion privacy shield hides explode-zone and Seer notes 
       wolfShield.dispatchEvent("pointerdown", { pointerId: 1 });
       assert.ok(wolfDom.elements.get("act-explode-arm"), `${locale}: armed state must reset after re-shield`);
       assert.equal(wolfDom.elements.get("act-explode-confirm"), undefined);
-      wolfDom.elements.get("act-explode-arm")!.onclick?.();
+      // Secondary pointercancel or pointer leaving the button must NOT arm explode or close shield
+      wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerdown", { pointerId: 2 });
+      wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointercancel", { pointerId: 2 });
+      wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerup", { pointerId: 2 });
+      assert.equal(wolfShield.className, "shield open faction-wolf");
+      assert.equal(wolfDom.elements.get("act-explode-confirm"), undefined);
+      // Valid secondary pointer tap arms confirm
+      wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerdown", { pointerId: 2 });
+      wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerup", { pointerId: 2 });
       assert.ok(wolfDom.elements.get("act-explode-confirm"));
     }
 
-    // Confirming self-explode while unshielded dispatches wolf_self_explode and advances to night_intro
-    wolfDom.elements.get("act-explode-confirm")!.onclick?.();
+    // Multiple shield pointers: releasing only one keeps shield open until all are released
+    wolfShield.dispatchEvent("pointerdown", { pointerId: 3 });
+    wolfShield.dispatchEvent("pointerup", { pointerId: 1 });
+    assert.equal(wolfShield.className, "shield open faction-wolf");
+    wolfShield.dispatchEvent("pointerup", { pointerId: 3 });
+    assert.deepEqual(shieldSnapshot(wolfDom), shieldedVillager);
+
+    // Re-open and confirm self-explode using real pointerdown -> pointerup (no native click)
+    wolfShield.dispatchEvent("pointerdown", { pointerId: 1 });
+    wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerdown", { pointerId: 2 });
+    wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerup", { pointerId: 2 });
+    const confirmBtn = wolfDom.elements.get("act-explode-confirm")!;
+    confirmBtn.dispatchEvent("pointerdown", { pointerId: 2 });
+    confirmBtn.dispatchEvent("pointerup", { pointerId: 2 });
+    // Follow-up click must be deduplicated
+    confirmBtn.onclick?.();
     for (let i = 0; i < 6; i += 1) {
       await new Promise((r) => setImmediate(r));
     }
     assert.deepEqual(actionLog, [{ action: "wolf_self_explode" }]);
     assert.equal(wolfDom.elements.get("seat-error")!.textContent, "");
     assert.equal(engine.getPhase(), "night_intro");
+    assert.equal(wolfDom.elements.get("explode-zone")!.className, "hidden");
+    assert.equal(wolfDom.elements.get("explode-zone")!.innerHTML, "");
+  }
+
+  // Verify 401 while peeking immediately re-shields synchronously even if /api/lobby hangs forever
+  {
+    const engine = new WerewolfEngine({
+      locale: "zh-CN",
+      initialRules: buildPresetRules("6p_joy", { surfaceMode: "lan_companion" }),
+      fixedRolesBySeat: FIXED_6P_ROLES,
+    });
+    engine.openLobby("6p_joy");
+    engine.startDealing({ fixedRolesBySeat: FIXED_6P_ROLES });
+    for (let seat = 1; seat <= 6; seat += 1) {
+      engine.confirmSeatDealt(seat);
+    }
+    engine.beginFirstNight();
+    engine.advanceFromNightIntro();
+    engine.submitWolfAction(null);
+    engine.submitWitchAction({ save: false, poisonTargetSeat: null }, 4);
+    engine.submitSeerCheck(1, 3);
+    engine.finishSeerTurn(3);
+
+    const controller = new LanCompanionController({
+      engine,
+      getLocale: () => engine.getLocale(),
+      onClaimsChanged: () => {},
+      onAuthenticatedAction: () => {},
+    });
+    const htmlRes = await controller.handleHttpRequest({
+      method: "GET",
+      path: "/",
+      query: {},
+      headers: {},
+      bodyText: "",
+      remoteAddr: "127.0.0.1",
+    });
+    const claimRes = await controller.handleHttpRequest({
+      method: "POST",
+      path: "/api/claim",
+      query: {},
+      headers: {},
+      bodyText: JSON.stringify({ seat: 1 }),
+      remoteAddr: "127.0.0.1",
+    });
+    const { seatToken } = JSON.parse(claimRes.body) as { seatToken: string };
+
+    let expireState = false;
+    let lobbyRequested = false;
+    const wolfDom = await mountCompanionScript({
+      html: htmlRes.body,
+      seat: 1,
+      token: seatToken,
+      controller,
+      actionLog: [],
+      interceptFetch: (url) => {
+        if (expireState && url.pathname === "/api/state") {
+          return Promise.resolve({
+            ok: false,
+            status: 401,
+            json: async () => ({ ok: false, reason: "座位凭证已失效" }),
+          });
+        }
+        if (expireState && url.pathname === "/api/lobby") {
+          lobbyRequested = true;
+          return new Promise(() => {});
+        }
+        return undefined;
+      },
+    });
+
+    const wolfShield = wolfDom.elements.get("role-shield")!;
+    const shieldedBody = wolfDom.elements.get("role-shield-body")!.innerHTML;
+    wolfShield.dispatchEvent("pointerdown", { pointerId: 1 });
+    wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerdown", { pointerId: 2 });
+    wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerup", { pointerId: 2 });
+    assert.equal(wolfShield.className, "shield open faction-wolf");
+    assert.ok(wolfDom.elements.get("act-explode-confirm"));
+
+    // Trigger refresh() returning 401 while /api/lobby stays pending
+    expireState = true;
+    wolfDom.documentObj.hidden = false;
+    wolfDom.documentObj.dispatchEvent("visibilitychange");
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise((r) => setImmediate(r));
+    }
+    assert.equal(lobbyRequested, true);
+    assert.equal(wolfShield.className, "shield");
+    assert.equal(wolfDom.elements.get("role-shield-body")!.innerHTML, shieldedBody);
     assert.equal(wolfDom.elements.get("explode-zone")!.className, "hidden");
     assert.equal(wolfDom.elements.get("explode-zone")!.innerHTML, "");
   }

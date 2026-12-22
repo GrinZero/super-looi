@@ -35,7 +35,9 @@ export function buildCompanionClientScript(initialLocale: WerewolfLocale): strin
   let rev = 0;
   let shellMode = "loading";
   let peekingRole = false;
-  let activeShieldPointerId = null;
+  let activeShieldPointers = new Set();
+  let pendingExplodeTap = null;
+  let suppressExplodeClickUntil = 0;
   let sawDealRole = false;
   let draftTarget = null;
   let confirmExplodeArmed = false;
@@ -101,11 +103,15 @@ export function buildCompanionClientScript(initialLocale: WerewolfLocale): strin
     return data;
   }
 
+  function pointerKey(e) {
+    return e && e.pointerId != null ? e.pointerId : "__default__";
+  }
   function isInsideExplodeZone(target) {
     return Boolean(target && typeof target.closest === "function" && target.closest("#explode-zone"));
   }
   function hideShieldNow() {
-    activeShieldPointerId = null;
+    activeShieldPointers.clear();
+    pendingExplodeTap = null;
     if (!peekingRole) {
       if (confirmExplodeArmed) {
         confirmExplodeArmed = false;
@@ -176,7 +182,7 @@ export function buildCompanionClientScript(initialLocale: WerewolfLocale): strin
           if (isInsideExplodeZone(e.target)) return;
           if (!view || !view.myRole) return;
           e.preventDefault();
-          activeShieldPointerId = e.pointerId != null ? e.pointerId : null;
+          activeShieldPointers.add(pointerKey(e));
           peekingRole = true;
           if (view.actionPrompt && view.actionPrompt.kind === "confirm_deal" && !sawDealRole) {
             sawDealRole = true;
@@ -187,14 +193,17 @@ export function buildCompanionClientScript(initialLocale: WerewolfLocale): strin
           renderExplodeZone();
         });
         const handleShieldRelease = (e) => {
-          if (isInsideExplodeZone(e.target)) return;
-          if (activeShieldPointerId != null && e.pointerId != null && e.pointerId !== activeShieldPointerId) return;
-          hideShieldNow();
+          const pk = pointerKey(e);
+          if (!activeShieldPointers.has(pk)) return;
+          activeShieldPointers.delete(pk);
+          if (activeShieldPointers.size === 0) hideShieldNow();
         };
         const handleShieldLeave = (e) => {
-          if (activeShieldPointerId != null && e.pointerId != null && e.pointerId !== activeShieldPointerId) return;
+          const pk = pointerKey(e);
+          if (!activeShieldPointers.has(pk)) return;
           if (isInsideExplodeZone(e.relatedTarget)) return;
-          hideShieldNow();
+          activeShieldPointers.delete(pk);
+          if (activeShieldPointers.size === 0) hideShieldNow();
         };
         shield.addEventListener("pointerup", handleShieldRelease);
         shield.addEventListener("pointercancel", handleShieldRelease);
@@ -257,7 +266,8 @@ ${buildCompanionViewFunctions()}
     } catch (err) {
       if (seq !== refreshSeq) return;
       if (err && err.status === 401) {
-        session = null; view = null; peekingRole = false; activeShieldPointerId = null; confirmExplodeArmed = false; sawDealRole = false;
+        hideShieldNow();
+        session = null; view = null; sawDealRole = false;
         try { localStorage.removeItem(STORE_KEY); } catch {}
         connState = "online";
         errorMsg = err.message || S().authExpiredMsg;
