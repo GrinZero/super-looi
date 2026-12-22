@@ -25,6 +25,7 @@ export type FeishuTestTargetSource = "bound_user" | "recent_p2p";
 
 export type FeishuConnectionState =
   | "unconfigured"
+  | "configured_idle"
   | "connecting"
   | "connected"
   | "reconnecting"
@@ -91,6 +92,7 @@ export interface FeishuPluginState {
   domain: FeishuDomain;
   appId: string;
   hasAppSecret: boolean;
+  receiveMessages: boolean;
   connectionState: FeishuConnectionState;
   botName?: string;
   botOpenId?: string;
@@ -134,6 +136,10 @@ export type FeishuPluginCommand =
     }
   | {
       type: "test_connection";
+    }
+  | {
+      type: "set_receive_messages";
+      enabled: boolean;
     }
   | {
       type: "reconnect";

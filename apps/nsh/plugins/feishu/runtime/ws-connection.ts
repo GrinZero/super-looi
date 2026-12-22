@@ -305,6 +305,10 @@ export class FeishuLongConnection {
             continue;
           }
 
+          if (this.stopped || !this.options.scope.active || !connScope.active) {
+            continue;
+          }
+
           void Promise.resolve(this.options.onEvent(decodedPayload)).catch((error) => {
             const failure = extractPluginFailure(
               error,

@@ -22,6 +22,7 @@ import {
   IconButton,
   LoadingIndicator,
   SelectField,
+  SwitchRow,
   TextField,
 } from "../../../ui/Controls";
 import { QrCodeCanvas } from "../../../ui/QrCodeCanvas";
@@ -47,6 +48,7 @@ export function FeishuSettingsView(props: {
   const alertEnabled = signal(true);
   const alertPrompt = signal("");
   const testText = signal("");
+  const receiveMessages = signal(false);
 
   const wide = () => windowSize().width >= 600;
   const busy = () => props.ctx.busy();
@@ -56,6 +58,7 @@ export function FeishuSettingsView(props: {
   let syncedCredsKey = "";
   let syncedSwitchedDomainKey = "";
   let syncedVoiceAlertKey = "";
+  let syncedReceiveKey = "";
   effect(() => {
     const st = state();
     if (!st) return;
@@ -80,6 +83,18 @@ export function FeishuSettingsView(props: {
       }
     } else {
       syncedSwitchedDomainKey = "";
+    }
+
+    const nextReceiveKey = JSON.stringify([
+      props.ctx.pluginId,
+      st.domain,
+      st.appId,
+      st.hasAppSecret,
+      Boolean(st.receiveMessages),
+    ]);
+    if (syncedReceiveKey !== nextReceiveKey) {
+      syncedReceiveKey = nextReceiveKey;
+      receiveMessages.set(Boolean(st.receiveMessages));
     }
 
     const nextVoiceKey = JSON.stringify([
@@ -119,6 +134,7 @@ export function FeishuSettingsView(props: {
         return "w-2 h-2 rounded-full bg-warning";
       case "error":
         return "w-2 h-2 rounded-full bg-destructive";
+      case "configured_idle":
       case "unconfigured":
       case "stopped":
       default:
@@ -131,6 +147,8 @@ export function FeishuSettingsView(props: {
     switch (connState()) {
       case "connected":
         return t("feishuStateConnected");
+      case "configured_idle":
+        return t("feishuStateConfiguredIdle");
       case "connecting":
         return t("feishuStateConnecting");
       case "reconnecting":
@@ -318,6 +336,33 @@ export function FeishuSettingsView(props: {
               </View>
             </View>
 
+            <View class="gap-1 rounded-xl bg-muted border border-border px-3 py-2">
+              <SwitchRow
+                variant="flat"
+                showDivider={false}
+                testID="feishu-receive-messages-switch"
+                label={t("feishuReceiveMessagesToggle")}
+                checked={receiveMessages()}
+                disabled={busy() || !enabled() || !configured()}
+                onChange={(checked) => {
+                  receiveMessages.set(checked);
+                  void props.ctx
+                    .sendCommand({
+                      type: "set_receive_messages",
+                      enabled: checked,
+                    })
+                    .then((res) => {
+                      if (!res || props.ctx.uiError()) {
+                        receiveMessages.set(!checked);
+                      }
+                    });
+                }}
+              />
+              <Text testID="feishu-receive-messages-hint" class="text-muted-foreground text-xs">
+                {t("feishuReceiveMessagesHint")}
+              </Text>
+            </View>
+
             <If when={configured() || hasSecret()}>
               <View class="flex-row flex-wrap items-center gap-2">
                 <ActionButton
@@ -346,7 +391,7 @@ export function FeishuSettingsView(props: {
                   testID="feishu-reconnect"
                   compact
                   label={t("feishuReconnect")}
-                  disabled={busy() || !enabled() || !configured()}
+                  disabled={busy() || !enabled() || !configured() || !receiveMessages()}
                   onPress={() => {
                     void props.ctx.sendCommand({ type: "reconnect" });
                   }}
@@ -776,6 +821,7 @@ export function FeishuSettingsView(props: {
         testText={testText}
         setTestText={testText.set}
         configured={configured}
+        receiveMessages={receiveMessages}
       />
     </View>
   );
