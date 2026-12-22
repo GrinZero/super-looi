@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.3.3] - 2026-12-22
+
+- 修复扫码副屏遮牌防窥漏洞：将狼人自爆操作区 `explode-zone` 移入 `role-shield` 遮牌容器并严格受 `peekingRole` 控制，遮牌开启时完全隐藏且重新遮牌立即清空确认态；同时移除预言家遮牌文案中的“与查验笔记 / & Seer notes”提示，确保遮牌开启时不同阵营与角色视图无任何差异。
+- Fixed LAN companion privacy shield leak: moved `explode-zone` inside `role-shield` and gated rendering on `peekingRole` so daytime self-explode stays hidden (and disarms) whenever shielded, and removed the Seer-only "& Seer notes" suffix from the shielded prompt so shielded views are identical across roles.
+
 ## [1.3.2] - 2026-12-13
 
 - 适配 NSH 0.9.0 与新版横屏 UI 设计系统，优化设置面板分组折叠、分段切换与交互细节。

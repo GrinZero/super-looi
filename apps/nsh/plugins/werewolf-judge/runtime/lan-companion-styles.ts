@@ -119,6 +119,10 @@ export const LAN_COMPANION_CSS = `  :root {
   .role-title { font-size: 24px; font-weight: 800; color: var(--amber); margin-bottom: 4px; }
   .faction-wolf .role-title { color: var(--rose); }
   .faction-good .role-title { color: var(--sage); }
+  .explode-panel {
+    margin-top: 12px; padding-top: 12px; text-align: left;
+    border-top: 1px solid var(--rose-border);
+  }
   .progress-track { width: 100%; height: 7px; border-radius: 999px; background: var(--tile); overflow: hidden; margin-top: 8px; }
   .progress-fill { height: 100%; background: var(--sage); border-radius: 999px; transition: width 220ms ease; }
   .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

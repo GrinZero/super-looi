@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { createDoubaoDuplexV3Protocol, createOpenAiRealtimeProtocol } from "@super-looi/runtime/voice";
 import { visionPersonTrackerDefinition } from "../plugins/vision-person-tracker/runtime/index.js";
 import {
@@ -2414,4 +2415,543 @@ test("Scenario 16: prepareBroadcast returns false when unconfigured without clea
   await h.send({ type: "submit_wolf_action", targetSeat: null });
   await new Promise((r) => setTimeout(r, 40));
   assert.ok(prepareCount > countBeforeTimeout, "keep-alive touch must not consume post-failure re-warm cooldown");
+});
+
+function createFakeCompanionDom() {
+  type Listener = (event: Record<string, unknown>) => void;
+  class FakeElement {
+    id: string;
+    className = "";
+    textContent = "";
+    lang = "";
+    title = "";
+    hidden = false;
+    value = "";
+    onclick: (() => void) | null = null;
+    parent: FakeElement | null = null;
+    private _innerHTML = "";
+    private readonly listeners = new Map<string, Listener[]>();
+    private readonly childrenById = new Map<string, FakeElement>();
+
+    constructor(id = "") {
+      this.id = id;
+    }
+
+    get classList() {
+      return {
+        add: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          for (const n of names) set.add(n);
+          this.className = [...set].join(" ");
+        },
+        remove: (...names: string[]) => {
+          const remove = new Set(names);
+          this.className = this.className.split(/\s+/).filter((n) => n && !remove.has(n)).join(" ");
+        },
+        contains: (name: string) => this.className.split(/\s+/).includes(name),
+      };
+    }
+
+    get innerHTML() {
+      return this._innerHTML;
+    }
+
+    set innerHTML(html: string) {
+      // Remove previously indexed descendant elements belonging to this subtree
+      for (const oldId of this.childrenById.keys()) {
+        if (elements.get(oldId)?.parent === this || this.isAncestorOf(elements.get(oldId) ?? null)) {
+          elements.delete(oldId);
+        }
+      }
+      this.childrenById.clear();
+      this._innerHTML = html;
+
+      // Index elements with id attributes and track nesting for closest()
+      const stack: FakeElement[] = [this];
+      const tagRe = /<\/?([a-z0-9]+)([^>]*)>/gi;
+      let match: RegExpExecArray | null;
+      while ((match = tagRe.exec(html)) !== null) {
+        const raw = match[0];
+        const tag = match[1]!.toLowerCase();
+        const attrs = match[2] ?? "";
+        const isClosing = raw.startsWith("</");
+        const isSelfClosing = raw.endsWith("/>") || tag === "input" || tag === "br";
+        if (isClosing) {
+          if (stack.length > 1) stack.pop();
+          continue;
+        }
+        const idMatch = attrs.match(/\bid="([^"]+)"/);
+        const classMatch = attrs.match(/\bclass="([^"]*)"/);
+        const el = new FakeElement(idMatch?.[1] ?? "");
+        el.className = classMatch?.[1] ?? "";
+        el.parent = stack[stack.length - 1] ?? this;
+        if (el.id) {
+          elements.set(el.id, el);
+          this.childrenById.set(el.id, el);
+        }
+        if (!isSelfClosing) {
+          stack.push(el);
+        }
+      }
+    }
+
+    private isAncestorOf(node: FakeElement | null): boolean {
+      let cur = node?.parent ?? null;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parent;
+      }
+      return false;
+    }
+
+    closest(selector: string): FakeElement | null {
+      if (!selector.startsWith("#")) return null;
+      const targetId = selector.slice(1);
+      let cur: FakeElement | null = this;
+      while (cur) {
+        if (cur.id === targetId) return cur;
+        cur = cur.parent;
+      }
+      return null;
+    }
+
+    querySelectorAll(): FakeElement[] {
+      return [];
+    }
+
+    addEventListener(type: string, listener: Listener): void {
+      const list = this.listeners.get(type) ?? [];
+      list.push(listener);
+      this.listeners.set(type, list);
+    }
+
+    dispatchEvent(type: string, eventInit: Record<string, unknown> = {}): void {
+      let stopped = false;
+      const event: Record<string, unknown> = {
+        target: this,
+        preventDefault() {},
+        stopPropagation() {
+          stopped = true;
+        },
+        ...eventInit,
+      };
+      let cur: FakeElement | null = this;
+      while (cur && !stopped) {
+        for (const fn of cur.listeners.get(type) ?? []) {
+          fn(event);
+        }
+        cur = cur.parent;
+      }
+    }
+  }
+
+  const elements = new Map<string, FakeElement>();
+  const app = new FakeElement("app");
+  elements.set("app", app);
+  const body = new FakeElement("body");
+  const documentElement = new FakeElement("html");
+  const documentListeners = new Map<string, Listener[]>();
+  const windowListeners = new Map<string, Listener[]>();
+
+  const documentObj = {
+    hidden: false,
+    title: "",
+    body,
+    documentElement,
+    getElementById: (id: string) => elements.get(id) ?? null,
+    addEventListener: (type: string, fn: Listener) => {
+      const list = documentListeners.get(type) ?? [];
+      list.push(fn);
+      documentListeners.set(type, list);
+    },
+    dispatchEvent: (type: string, ev: Record<string, unknown> = {}) => {
+      for (const fn of documentListeners.get(type) ?? []) fn(ev);
+    },
+  };
+  const windowObj = {
+    addEventListener: (type: string, fn: Listener) => {
+      const list = windowListeners.get(type) ?? [];
+      list.push(fn);
+      windowListeners.set(type, list);
+    },
+    dispatchEvent: (type: string, ev: Record<string, unknown> = {}) => {
+      for (const fn of windowListeners.get(type) ?? []) fn(ev);
+    },
+  };
+
+  return { elements, body, documentObj, windowObj };
+}
+
+async function mountCompanionScript(params: {
+  html: string;
+  seat: number;
+  token: string;
+  controller: LanCompanionController;
+  actionLog: Array<{ action: string }>;
+  interceptFetch?: (
+    url: URL,
+    opts?: { method?: string; body?: string },
+  ) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }> | undefined;
+}) {
+  const scriptMatch = params.html.match(/<script>([\s\S]*)<\/script>/);
+  assert.ok(scriptMatch, "companion HTML must contain an inline <script>");
+  const dom = createFakeCompanionDom();
+  const storage = new Map<string, string>([
+    ["looi_werewolf_seat_v1", JSON.stringify({ seat: params.seat, token: params.token })],
+  ]);
+
+  const fakeFetch = async (urlStr: string, opts?: { method?: string; body?: string }) => {
+    const parsed = new URL(urlStr, "http://127.0.0.1");
+    const intercepted = params.interceptFetch?.(parsed, opts);
+    if (intercepted) return intercepted;
+    if (parsed.pathname === "/api/wait") {
+      return new Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>(() => {});
+    }
+    const query: Record<string, string> = {};
+    parsed.searchParams.forEach((value, key) => {
+      query[key] = value;
+    });
+    const method = (opts?.method ?? "GET").toUpperCase() as "GET" | "POST";
+    const bodyText = opts?.body ?? "";
+    if (parsed.pathname === "/api/action" && bodyText) {
+      const parsedBody = JSON.parse(bodyText) as { action?: string };
+      if (parsedBody.action) params.actionLog.push({ action: parsedBody.action });
+    }
+    const res = await params.controller.handleHttpRequest({
+      method,
+      path: parsed.pathname,
+      query,
+      headers: {},
+      bodyText,
+      remoteAddr: "127.0.0.1",
+    });
+    return {
+      ok: res.status >= 200 && res.status < 300,
+      status: res.status,
+      json: async () => JSON.parse(res.body),
+    };
+  };
+
+  runInNewContext(scriptMatch[1]!, {
+    document: dom.documentObj,
+    window: dom.windowObj,
+    localStorage: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storage.delete(k);
+      },
+    },
+    fetch: fakeFetch,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    URL,
+    JSON,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Promise,
+    encodeURIComponent,
+  });
+
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+  return dom;
+}
+
+test("Issue #27: LAN companion privacy shield hides explode-zone and Seer notes identically across roles and resets armed state", async () => {
+  for (const locale of ["zh-CN", "en-US"] as const) {
+    const engine = new WerewolfEngine({
+      locale,
+      initialRules: buildPresetRules("6p_joy", { surfaceMode: "lan_companion" }),
+      fixedRolesBySeat: FIXED_6P_ROLES,
+    });
+    engine.openLobby("6p_joy");
+    engine.startDealing({ fixedRolesBySeat: FIXED_6P_ROLES });
+    for (let seat = 1; seat <= 6; seat += 1) {
+      engine.confirmSeatDealt(seat);
+    }
+    engine.beginFirstNight();
+    engine.advanceFromNightIntro();
+    engine.submitWolfAction(null);
+    engine.submitWitchAction({ save: false, poisonTargetSeat: null }, 4);
+    engine.submitSeerCheck(1, 3);
+    engine.finishSeerTurn(3);
+    assert.equal(engine.getPhase(), "day_discussion");
+
+    const actionLog: Array<{ action: string }> = [];
+    const controller = new LanCompanionController({
+      engine,
+      getLocale: () => engine.getLocale(),
+      onClaimsChanged: () => {},
+      onAuthenticatedAction: (seat, payload) => {
+        if (payload.action === "wolf_self_explode") {
+          engine.triggerWolfExplode(seat, payload.whiteWolfTargetSeat);
+        }
+      },
+    });
+
+    const htmlRes = await controller.handleHttpRequest({
+      method: "GET",
+      path: "/",
+      query: {},
+      headers: {},
+      bodyText: "",
+      remoteAddr: "127.0.0.1",
+    });
+    assert.equal(htmlRes.status, 200);
+    // explode-zone must be nested inside role-shield container, before action-card
+    const shieldPos = htmlRes.body.indexOf('id="role-shield"');
+    const explodePos = htmlRes.body.indexOf('id="explode-zone"');
+    const actionCardPos = htmlRes.body.indexOf('id="action-card"');
+    assert.ok(shieldPos > 0 && explodePos > shieldPos && actionCardPos > explodePos);
+
+    const claim = async (seat: number) => {
+      const res = await controller.handleHttpRequest({
+        method: "POST",
+        path: "/api/claim",
+        query: {},
+        headers: {},
+        bodyText: JSON.stringify({ seat }),
+        remoteAddr: "127.0.0.1",
+      });
+      assert.equal(res.status, 200);
+      return JSON.parse(res.body) as { seatToken: string; view: { canSelfExplode: boolean; mySeerHistory?: unknown[] } };
+    };
+
+    const wolfClaim = await claim(1);
+    const seerClaim = await claim(3);
+    const villagerClaim = await claim(5);
+    assert.equal(wolfClaim.view.canSelfExplode, true);
+    assert.equal(villagerClaim.view.canSelfExplode, false);
+    assert.equal(seerClaim.view.mySeerHistory?.length, 1);
+
+    const wolfDom = await mountCompanionScript({
+      html: htmlRes.body,
+      seat: 1,
+      token: wolfClaim.seatToken,
+      controller,
+      actionLog,
+    });
+    const seerDom = await mountCompanionScript({
+      html: htmlRes.body,
+      seat: 3,
+      token: seerClaim.seatToken,
+      controller,
+      actionLog,
+    });
+    const villagerDom = await mountCompanionScript({
+      html: htmlRes.body,
+      seat: 5,
+      token: villagerClaim.seatToken,
+      controller,
+      actionLog,
+    });
+
+    const shieldSnapshot = (dom: ReturnType<typeof createFakeCompanionDom>) => ({
+      bodyClass: dom.body.className,
+      shieldClass: dom.elements.get("role-shield")?.className,
+      shieldBody: dom.elements.get("role-shield-body")?.innerHTML,
+      explodeClass: dom.elements.get("explode-zone")?.className,
+      explodeHtml: dom.elements.get("explode-zone")?.innerHTML,
+      actionCardClass: dom.elements.get("action-card")?.className,
+      actionHtml: dom.elements.get("action-zone")?.innerHTML,
+      intelHtml: dom.elements.get("intel-card")?.innerHTML,
+    });
+
+    // Shielded state: Wolf, Seer (with inspection notes), and Villager must be indistinguishable
+    const shieldedWolf = shieldSnapshot(wolfDom);
+    const shieldedSeer = shieldSnapshot(seerDom);
+    const shieldedVillager = shieldSnapshot(villagerDom);
+    assert.equal(shieldedWolf.explodeClass, "hidden");
+    assert.equal(shieldedWolf.explodeHtml, "");
+    assert.deepEqual(shieldedWolf, shieldedVillager, `${locale}: shielded wolf must match villager`);
+    assert.deepEqual(shieldedSeer, shieldedVillager, `${locale}: shielded seer must match villager`);
+
+    const expectedArmText = locale === "zh-CN" ? "狼人拍刀自爆" : "Self-Explode";
+    const expectedConfirmText = locale === "zh-CN" ? "确认拍刀自爆" : "Confirm Self-Explode";
+    const expectedSeerBadge = locale === "zh-CN" ? "查杀 · 狼人" : "Werewolf";
+
+    // Seer peek reveals notes; releasing hides them again
+    const seerShield = seerDom.elements.get("role-shield")!;
+    seerShield.dispatchEvent("pointerdown", { pointerId: 1 });
+    assert.ok(seerDom.elements.get("role-shield-body")!.innerHTML.includes(expectedSeerBadge));
+    assert.equal(seerDom.elements.get("explode-zone")!.innerHTML, "");
+    seerShield.dispatchEvent("pointerup", { pointerId: 1 });
+    assert.deepEqual(shieldSnapshot(seerDom), shieldedVillager);
+
+    // Wolf peek reveals explode-zone and supports arming while held
+    const wolfShield = wolfDom.elements.get("role-shield")!;
+    wolfShield.dispatchEvent("pointerdown", { pointerId: 1 });
+    assert.equal(wolfShield.className, "shield open faction-wolf");
+    assert.equal(wolfDom.elements.get("explode-zone")!.className, "explode-panel");
+    assert.ok(wolfDom.elements.get("explode-zone")!.innerHTML.includes(expectedArmText));
+
+    // Secondary touch on explode button (pointerId 2) without native click must arm self-explode
+    // and suppress any follow-up synthetic click on the arm or newly rendered confirm button.
+    const armBtn = wolfDom.elements.get("act-explode-arm")!;
+    assert.equal(armBtn.closest("#explode-zone")?.id, "explode-zone");
+    armBtn.dispatchEvent("pointerdown", { pointerId: 2 });
+    armBtn.dispatchEvent("pointerup", { pointerId: 2 });
+    assert.equal(wolfShield.className, "shield open faction-wolf");
+    assert.ok(wolfDom.elements.get("explode-zone")!.innerHTML.includes(expectedConfirmText));
+    const confirmAfterArm = wolfDom.elements.get("act-explode-confirm")!;
+    armBtn.onclick?.();
+    confirmAfterArm.onclick?.();
+    assert.deepEqual(actionLog, [], `${locale}: follow-up synthetic click must not double-trigger explode`);
+
+    // Every re-shield trigger immediately hides explode-zone and resets armed confirmation state
+    const reShieldCases: Array<() => void> = [
+      () => wolfShield.dispatchEvent("pointerup", { pointerId: 1 }),
+      () => wolfShield.dispatchEvent("pointercancel", { pointerId: 1 }),
+      () => wolfShield.dispatchEvent("pointerleave", { pointerId: 1 }),
+      // Primary pointer dragged onto explode-zone and released MUST still re-shield!
+      () => wolfDom.elements.get("act-explode-confirm")!.dispatchEvent("pointerup", { pointerId: 1 }),
+      () => {
+        wolfDom.documentObj.hidden = true;
+        wolfDom.documentObj.dispatchEvent("visibilitychange");
+        wolfDom.documentObj.hidden = false;
+      },
+      () => wolfDom.windowObj.dispatchEvent("blur"),
+    ];
+    for (const triggerHide of reShieldCases) {
+      triggerHide();
+      assert.deepEqual(shieldSnapshot(wolfDom), shieldedVillager, `${locale}: re-shield must hide and match villager`);
+      // Re-open and confirm armed state was reset to the initial arm button
+      wolfShield.dispatchEvent("pointerdown", { pointerId: 1 });
+      assert.ok(wolfDom.elements.get("act-explode-arm"), `${locale}: armed state must reset after re-shield`);
+      assert.equal(wolfDom.elements.get("act-explode-confirm"), undefined);
+      // Secondary pointercancel or pointer leaving the button must NOT arm explode or close shield
+      wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerdown", { pointerId: 2 });
+      wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointercancel", { pointerId: 2 });
+      wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerup", { pointerId: 2 });
+      assert.equal(wolfShield.className, "shield open faction-wolf");
+      assert.equal(wolfDom.elements.get("act-explode-confirm"), undefined);
+      // Valid secondary pointer tap arms confirm
+      wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerdown", { pointerId: 2 });
+      wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerup", { pointerId: 2 });
+      assert.ok(wolfDom.elements.get("act-explode-confirm"));
+    }
+
+    // Multiple shield pointers: releasing only one keeps shield open until all are released
+    wolfShield.dispatchEvent("pointerdown", { pointerId: 3 });
+    wolfShield.dispatchEvent("pointerup", { pointerId: 1 });
+    assert.equal(wolfShield.className, "shield open faction-wolf");
+    wolfShield.dispatchEvent("pointerup", { pointerId: 3 });
+    assert.deepEqual(shieldSnapshot(wolfDom), shieldedVillager);
+
+    // Re-open and confirm self-explode using real pointerdown -> pointerup (no native click)
+    wolfShield.dispatchEvent("pointerdown", { pointerId: 1 });
+    wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerdown", { pointerId: 2 });
+    wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerup", { pointerId: 2 });
+    const confirmBtn = wolfDom.elements.get("act-explode-confirm")!;
+    confirmBtn.dispatchEvent("pointerdown", { pointerId: 2 });
+    confirmBtn.dispatchEvent("pointerup", { pointerId: 2 });
+    // Follow-up click must be deduplicated
+    confirmBtn.onclick?.();
+    for (let i = 0; i < 6; i += 1) {
+      await new Promise((r) => setImmediate(r));
+    }
+    assert.deepEqual(actionLog, [{ action: "wolf_self_explode" }]);
+    assert.equal(wolfDom.elements.get("seat-error")!.textContent, "");
+    assert.equal(engine.getPhase(), "night_intro");
+    assert.equal(wolfDom.elements.get("explode-zone")!.className, "hidden");
+    assert.equal(wolfDom.elements.get("explode-zone")!.innerHTML, "");
+  }
+
+  // Verify 401 while peeking immediately re-shields synchronously even if /api/lobby hangs forever
+  {
+    const engine = new WerewolfEngine({
+      locale: "zh-CN",
+      initialRules: buildPresetRules("6p_joy", { surfaceMode: "lan_companion" }),
+      fixedRolesBySeat: FIXED_6P_ROLES,
+    });
+    engine.openLobby("6p_joy");
+    engine.startDealing({ fixedRolesBySeat: FIXED_6P_ROLES });
+    for (let seat = 1; seat <= 6; seat += 1) {
+      engine.confirmSeatDealt(seat);
+    }
+    engine.beginFirstNight();
+    engine.advanceFromNightIntro();
+    engine.submitWolfAction(null);
+    engine.submitWitchAction({ save: false, poisonTargetSeat: null }, 4);
+    engine.submitSeerCheck(1, 3);
+    engine.finishSeerTurn(3);
+
+    const controller = new LanCompanionController({
+      engine,
+      getLocale: () => engine.getLocale(),
+      onClaimsChanged: () => {},
+      onAuthenticatedAction: () => {},
+    });
+    const htmlRes = await controller.handleHttpRequest({
+      method: "GET",
+      path: "/",
+      query: {},
+      headers: {},
+      bodyText: "",
+      remoteAddr: "127.0.0.1",
+    });
+    const claimRes = await controller.handleHttpRequest({
+      method: "POST",
+      path: "/api/claim",
+      query: {},
+      headers: {},
+      bodyText: JSON.stringify({ seat: 1 }),
+      remoteAddr: "127.0.0.1",
+    });
+    const { seatToken } = JSON.parse(claimRes.body) as { seatToken: string };
+
+    let expireState = false;
+    let lobbyRequested = false;
+    const wolfDom = await mountCompanionScript({
+      html: htmlRes.body,
+      seat: 1,
+      token: seatToken,
+      controller,
+      actionLog: [],
+      interceptFetch: (url) => {
+        if (expireState && url.pathname === "/api/state") {
+          return Promise.resolve({
+            ok: false,
+            status: 401,
+            json: async () => ({ ok: false, reason: "座位凭证已失效" }),
+          });
+        }
+        if (expireState && url.pathname === "/api/lobby") {
+          lobbyRequested = true;
+          return new Promise(() => {});
+        }
+        return undefined;
+      },
+    });
+
+    const wolfShield = wolfDom.elements.get("role-shield")!;
+    const shieldedBody = wolfDom.elements.get("role-shield-body")!.innerHTML;
+    wolfShield.dispatchEvent("pointerdown", { pointerId: 1 });
+    wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerdown", { pointerId: 2 });
+    wolfDom.elements.get("act-explode-arm")!.dispatchEvent("pointerup", { pointerId: 2 });
+    assert.equal(wolfShield.className, "shield open faction-wolf");
+    assert.ok(wolfDom.elements.get("act-explode-confirm"));
+
+    // Trigger refresh() returning 401 while /api/lobby stays pending
+    expireState = true;
+    wolfDom.documentObj.hidden = false;
+    wolfDom.documentObj.dispatchEvent("visibilitychange");
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise((r) => setImmediate(r));
+    }
+    assert.equal(lobbyRequested, true);
+    assert.equal(wolfShield.className, "shield");
+    assert.equal(wolfDom.elements.get("role-shield-body")!.innerHTML, shieldedBody);
+    assert.equal(wolfDom.elements.get("explode-zone")!.className, "hidden");
+    assert.equal(wolfDom.elements.get("explode-zone")!.innerHTML, "");
+  }
 });

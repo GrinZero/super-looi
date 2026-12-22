@@ -43,7 +43,6 @@ export interface LanCompanionStrings {
   readonly seerWolfBadge: string;
   readonly seerGoodBadge: string;
   readonly shieldPromptPrefix: string;
-  readonly shieldPromptNotes: string;
   readonly shieldPromptHint: string;
   readonly shieldWaitingTitle: string;
   readonly shieldWaitingHint: string;
@@ -163,7 +162,6 @@ export const LAN_COMPANION_I18N: Record<WerewolfLocale, LanCompanionStrings> = {
     seerWolfBadge: "查杀 · 狼人",
     seerGoodBadge: "金水 · 好人",
     shieldPromptPrefix: "按住此处防窥查看我的底牌",
-    shieldPromptNotes: "与查验笔记",
     shieldPromptHint: "松手或切屏立即遮蔽，防止邻座余光窥牌",
     shieldWaitingTitle: "等待法官洗牌发牌",
     shieldWaitingHint: "发牌开始后可按住此处查看你的专属底牌",
@@ -281,7 +279,6 @@ export const LAN_COMPANION_I18N: Record<WerewolfLocale, LanCompanionStrings> = {
     seerWolfBadge: "Werewolf",
     seerGoodBadge: "Good",
     shieldPromptPrefix: "Hold here to peek at your role card",
-    shieldPromptNotes: " & Seer notes",
     shieldPromptHint: "Masks immediately when released or unfocused",
     shieldWaitingTitle: "Waiting for host to deal roles",
     shieldWaitingHint: "Hold here once dealing starts to view your secret role",

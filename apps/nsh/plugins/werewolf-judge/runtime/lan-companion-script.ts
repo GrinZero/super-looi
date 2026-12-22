@@ -35,6 +35,9 @@ export function buildCompanionClientScript(initialLocale: WerewolfLocale): strin
   let rev = 0;
   let shellMode = "loading";
   let peekingRole = false;
+  let activeShieldPointers = new Set();
+  let pendingExplodeTap = null;
+  let suppressExplodeClickUntil = 0;
   let sawDealRole = false;
   let draftTarget = null;
   let confirmExplodeArmed = false;
@@ -100,6 +103,27 @@ export function buildCompanionClientScript(initialLocale: WerewolfLocale): strin
     return data;
   }
 
+  function pointerKey(e) {
+    return e && e.pointerId != null ? e.pointerId : "__default__";
+  }
+  function isInsideExplodeZone(target) {
+    return Boolean(target && typeof target.closest === "function" && target.closest("#explode-zone"));
+  }
+  function hideShieldNow() {
+    activeShieldPointers.clear();
+    pendingExplodeTap = null;
+    if (!peekingRole) {
+      if (confirmExplodeArmed) {
+        confirmExplodeArmed = false;
+        renderExplodeZone();
+      }
+      return;
+    }
+    peekingRole = false;
+    confirmExplodeArmed = false;
+    renderRoleShield();
+    renderExplodeZone();
+  }
   function ensureShell(nextMode) {
     if (shellMode === nextMode) return;
     shellMode = nextMode;
@@ -137,14 +161,16 @@ export function buildCompanionClientScript(initialLocale: WerewolfLocale): strin
             '<div class="cue-meta"><span id="cue-left"></span><span id="cue-right"></span></div>' +
             '<div id="cue-text"></div>' +
           '</div>' +
-          '<div class="shield" id="role-shield"></div>' +
+          '<div class="shield" id="role-shield">' +
+            '<div id="role-shield-body"></div>' +
+            '<div id="explode-zone" class="hidden"></div>' +
+          '</div>' +
         '</div>' +
         '<div class="card" id="action-card">' +
           '<div class="row"><h2 id="action-heading">' + esc(s.actionHeadingDefault) + '</h2><span class="badge muted hidden" id="action-subbadge"></span></div>' +
           '<div id="action-zone"></div>' +
           '<p class="toast" id="seat-error"></p>' +
         '</div>' +
-        '<div id="explode-zone"></div>' +
         '<div class="card" id="intel-card"></div>';
 
       const lt = document.getElementById("lang-toggle");
@@ -153,8 +179,10 @@ export function buildCompanionClientScript(initialLocale: WerewolfLocale): strin
       if (shield) {
         shield.addEventListener("contextmenu", (e) => e.preventDefault());
         shield.addEventListener("pointerdown", (e) => {
+          if (isInsideExplodeZone(e.target)) return;
           if (!view || !view.myRole) return;
           e.preventDefault();
+          activeShieldPointers.add(pointerKey(e));
           peekingRole = true;
           if (view.actionPrompt && view.actionPrompt.kind === "confirm_deal" && !sawDealRole) {
             sawDealRole = true;
@@ -162,15 +190,24 @@ export function buildCompanionClientScript(initialLocale: WerewolfLocale): strin
             renderActionZone();
           }
           renderRoleShield();
+          renderExplodeZone();
         });
-        const hideShield = () => {
-          if (!peekingRole) return;
-          peekingRole = false;
-          renderRoleShield();
+        const handleShieldRelease = (e) => {
+          const pk = pointerKey(e);
+          if (!activeShieldPointers.has(pk)) return;
+          activeShieldPointers.delete(pk);
+          if (activeShieldPointers.size === 0) hideShieldNow();
         };
-        shield.addEventListener("pointerup", hideShield);
-        shield.addEventListener("pointercancel", hideShield);
-        shield.addEventListener("pointerleave", hideShield);
+        const handleShieldLeave = (e) => {
+          const pk = pointerKey(e);
+          if (!activeShieldPointers.has(pk)) return;
+          if (isInsideExplodeZone(e.relatedTarget)) return;
+          activeShieldPointers.delete(pk);
+          if (activeShieldPointers.size === 0) hideShieldNow();
+        };
+        shield.addEventListener("pointerup", handleShieldRelease);
+        shield.addEventListener("pointercancel", handleShieldRelease);
+        shield.addEventListener("pointerleave", handleShieldLeave);
       }
     }
   }
@@ -229,7 +266,8 @@ ${buildCompanionViewFunctions()}
     } catch (err) {
       if (seq !== refreshSeq) return;
       if (err && err.status === 401) {
-        session = null; view = null; peekingRole = false; sawDealRole = false;
+        hideShieldNow();
+        session = null; view = null; sawDealRole = false;
         try { localStorage.removeItem(STORE_KEY); } catch {}
         connState = "online";
         errorMsg = err.message || S().authExpiredMsg;
@@ -314,10 +352,10 @@ ${buildCompanionViewFunctions()}
   }
 
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { if (peekingRole) { peekingRole = false; renderRoleShield(); } }
+    if (document.hidden) hideShieldNow();
     else refresh();
   });
-  window.addEventListener("blur", () => { if (peekingRole) { peekingRole = false; renderRoleShield(); } });
+  window.addEventListener("blur", () => { hideShieldNow(); });
   refresh().then(watchLoop);
 })();`;
 }

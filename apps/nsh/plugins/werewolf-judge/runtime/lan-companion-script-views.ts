@@ -1,7 +1,8 @@
 export function buildCompanionViewFunctions(): string {
   return `  function renderRoleShield() {
     const shield = document.getElementById("role-shield");
-    if (!shield || !view) return;
+    const body = document.getElementById("role-shield-body");
+    if (!shield || !body || !view) return;
     const s = S();
     const myLabel = view.myRole ? roleLabel(view.myRole) : view.myRoleLabel;
     const myHint = view.myRole ? roleHint(view.myRole) : view.myRoleHint;
@@ -22,12 +23,11 @@ export function buildCompanionViewFunctions(): string {
             ).join('') +
           '</div>'
         : '';
-      shield.innerHTML = '<div class="role-title">' + esc(myLabel) + '</div><p style="color:var(--fg)">' + esc(myHint || "") + '</p>' + notesHtml;
+      body.innerHTML = '<div class="role-title">' + esc(myLabel) + '</div><p style="color:var(--fg)">' + esc(myHint || "") + '</p>' + notesHtml;
     } else {
       shield.className = "shield";
-      const hasNotes = Array.isArray(view.mySeerHistory) && view.mySeerHistory.length > 0;
-      shield.innerHTML = myLabel
-        ? '<strong>' + esc(s.shieldPromptPrefix + (hasNotes ? s.shieldPromptNotes : '')) + '</strong><p>' + esc(s.shieldPromptHint) + '</p>'
+      body.innerHTML = myLabel
+        ? '<strong>' + esc(s.shieldPromptPrefix) + '</strong><p>' + esc(s.shieldPromptHint) + '</p>'
         : '<strong>' + esc(s.shieldWaitingTitle) + '</strong><p>' + esc(s.shieldWaitingHint) + '</p>';
     }
   }
@@ -218,16 +218,51 @@ export function buildCompanionViewFunctions(): string {
     const zone = document.getElementById("explode-zone");
     if (!zone || !view) return;
     const s = S();
-    const key = activeLocale() + ":" + String(Boolean(view.canSelfExplode)) + ":" + String(confirmExplodeArmed) + ":" + String(actionPending);
+    const visible = Boolean(peekingRole && view.canSelfExplode);
+    if (!visible) confirmExplodeArmed = false;
+    const key = activeLocale() + ":" + String(visible) + ":" + String(confirmExplodeArmed) + ":" + String(actionPending);
     if (key === lastExplodeKey) return;
     lastExplodeKey = key;
-    if (!view.canSelfExplode) { zone.innerHTML = ""; return; }
+    if (!visible) {
+      zone.className = "hidden";
+      zone.innerHTML = "";
+      return;
+    }
     const dis = actionPending ? " disabled" : "";
-    zone.innerHTML = '<div class="card tone-rose"><div class="row"><h2>' + esc(s.explodeTitle) + '</h2><span class="badge rose">' + esc(s.explodeCaution) + '</span></div>' +
+    zone.className = "explode-panel";
+    zone.innerHTML = '<div class="row"><h2>' + esc(s.explodeTitle) + '</h2><span class="badge rose">' + esc(s.explodeCaution) + '</span></div>' +
       (confirmExplodeArmed
         ? '<p>' + esc(s.explodeConfirmDesc) + '</p><div class="row" style="margin-top:10px"><button id="act-explode-cancel" style="flex:1"' + dis + '>' + esc(s.cancelBtn) + '</button><button class="danger" id="act-explode-confirm" style="flex:2"' + dis + '>' + esc(actionPending ? s.submitting : s.explodeConfirmBtn) + '</button></div>'
-        : '<button class="danger" id="act-explode-arm" style="width:100%;margin-top:10px"' + dis + '>' + esc(s.explodeArmBtn) + '</button>') + '</div>';
-    const bind = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+        : '<button class="danger" id="act-explode-arm" style="width:100%;margin-top:10px"' + dis + '>' + esc(s.explodeArmBtn) + '</button>');
+    const bind = (id, fn) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener("pointerdown", (e) => {
+        if (actionPending || el.disabled) return;
+        const pk = pointerKey(e);
+        if (activeShieldPointers.has(pk)) return;
+        e.stopPropagation();
+        pendingExplodeTap = { id, pointerKey: pk };
+      });
+      el.addEventListener("pointercancel", (e) => {
+        const pk = pointerKey(e);
+        if (pendingExplodeTap && pendingExplodeTap.pointerKey === pk) pendingExplodeTap = null;
+      });
+      el.addEventListener("pointerup", (e) => {
+        const pk = pointerKey(e);
+        const match = pendingExplodeTap && pendingExplodeTap.id === id && pendingExplodeTap.pointerKey === pk;
+        if (match) pendingExplodeTap = null;
+        if (!match || actionPending || el.disabled || activeShieldPointers.has(pk)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        suppressExplodeClickUntil = Date.now() + 700;
+        fn();
+      });
+      el.onclick = () => {
+        if (Date.now() < suppressExplodeClickUntil || actionPending || el.disabled) return;
+        fn();
+      };
+    };
     bind("act-explode-arm", () => { confirmExplodeArmed = true; lastExplodeKey = ""; renderExplodeZone(); });
     bind("act-explode-cancel", () => { confirmExplodeArmed = false; lastExplodeKey = ""; renderExplodeZone(); });
     bind("act-explode-confirm", () => sendAction({ action: "wolf_self_explode" }));
