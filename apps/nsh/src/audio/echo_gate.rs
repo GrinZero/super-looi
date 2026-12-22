@@ -52,11 +52,15 @@ const REF_WAVE_CAP: usize = 8_000;
 const CORR_WINDOW_SAMPLES: usize = 640;
 /// Maximum lag searched in the reference waveform (220 ms @ 16 kHz).
 const CORR_MAX_LAG_SAMPLES: usize = 3_520;
-/// If a candidate chunk correlates with recent render audio at or above this NCC, treat it as
-/// echo leakage (e.g. +1~2 ms acoustic path shift), suppress confirmation, and decay learned ERLE.
+/// Lag consistency tolerance when verifying an earlier non-overlapping window (±0.5 ms @ 16 kHz).
+const CORR_LAG_TOLERANCE_SAMPLES: usize = 8;
+/// If two non-overlapping voiced windows both correlate with recent render audio at the SAME
+/// physical lag (>= threshold), treat the candidate as echo leakage (e.g. +1~2 ms path shift).
 const ECHO_CORR_CONFIRM_THRESHOLD: f64 = 0.36;
-/// Higher threshold used to withhold barge-in hold renewal during active playback.
+/// Higher dual-window threshold used to withhold barge-in hold renewal during active playback.
 const ECHO_CORR_RENEW_THRESHOLD: f64 = 0.50;
+/// Minimum RMS of the earlier verification window so silent troughs never produce bogus verdicts.
+const CORR_MIN_WINDOW_RMS: f64 = 0.015;
 
 /// Ring of 10 ms render RMS buckets (~640 ms) indexed lock-free across audio threads.
 const REF_BUCKET_COUNT: usize = 64;
@@ -287,20 +291,28 @@ impl EchoRefTracker {
         peak
     }
 
-    /// Compute peak normalized cross-correlation (|NCC| in 0..=1) between `near` (16 kHz f32)
-    /// and recent render reference audio across plausible echo lags (coarse-to-fine search).
-    pub fn max_normalized_correlation(&self, near: &[f32], scratch: &mut Vec<f32>) -> f64 {
+    fn window_ncc_with_ref(near: &[f32], mean_x: f64, energy_x: f64, seg: &[f32]) -> f64 {
+        let n = near.len();
+        let mean_y: f64 = seg.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
+        let mut dot = 0.0_f64;
+        let mut energy_y = 0.0_f64;
+        for (&vx, &vy) in near.iter().zip(seg.iter()) {
+            let dx = f64::from(vx) - mean_x;
+            let dy = f64::from(vy) - mean_y;
+            dot += dx * dy;
+            energy_y += dy * dy;
+        }
+        if energy_y < 1e-8 {
+            0.0
+        } else {
+            (dot.abs() / (energy_x * energy_y).sqrt()).clamp(0.0, 1.0)
+        }
+    }
+
+    fn window_stats(near: &[f32]) -> Option<(f64, f64)> {
         let n = near.len();
         if n < 64 {
-            return 0.0;
-        }
-        let Ok(wave) = self.wave.try_lock() else {
-            return 0.0;
-        };
-        wave.copy_contiguous_tail(scratch);
-        drop(wave);
-        if scratch.len() < n {
-            return 0.0;
+            return None;
         }
         let mean_x: f64 = near.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
         let mut energy_x = 0.0_f64;
@@ -308,51 +320,116 @@ impl EchoRefTracker {
             let d = f64::from(v) - mean_x;
             energy_x += d * d;
         }
-        if energy_x < 1e-8 {
-            return 0.0;
+        let rms = (energy_x / n as f64).sqrt();
+        if !rms.is_finite() || rms < CORR_MIN_WINDOW_RMS || energy_x < 1e-8 {
+            return None;
         }
-        let max_lag = (scratch.len() - n).min(CORR_MAX_LAG_SAMPLES);
-        let ncc_at = |lag: usize| -> f64 {
-            let start = scratch.len() - n - lag;
-            let seg = &scratch[start..start + n];
-            let mean_y: f64 = seg.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
-            let mut dot = 0.0_f64;
-            let mut energy_y = 0.0_f64;
-            for (&vx, &vy) in near.iter().zip(seg.iter()) {
-                let dx = f64::from(vx) - mean_x;
-                let dy = f64::from(vy) - mean_y;
-                dot += dx * dy;
-                energy_y += dy * dy;
-            }
-            if energy_y < 1e-8 {
-                0.0
-            } else {
-                (dot.abs() / (energy_x * energy_y).sqrt()).clamp(0.0, 1.0)
-            }
+        Some((mean_x, energy_x))
+    }
+
+    /// Verify whether two non-overlapping voiced windows inside `candidate` (whose end aligns with
+    /// the latest render reference time) both exceed `threshold` at a **consistent physical lag**
+    /// (`best_lag ± CORR_LAG_TOLERANCE_SAMPLES`). A single accidental short-window peak between two
+    /// independent voices never rejects a genuine near-end barge-in.
+    pub fn consistent_dual_window_echo_match(
+        &self,
+        candidate: &[f32],
+        threshold: f64,
+        scratch: &mut Vec<f32>,
+    ) -> bool {
+        let total = candidate.len();
+        let w = if total >= CORR_WINDOW_SAMPLES * 2 {
+            CORR_WINDOW_SAMPLES
+        } else if total >= 320 * 2 {
+            320
+        } else {
+            return false;
+        };
+        let late_start = total - w;
+        let late = &candidate[late_start..total];
+        let Some((late_mean, late_energy)) = Self::window_stats(late) else {
+            return false;
         };
 
-        // Coarse search (step 4 samples = 0.25 ms) covers abrupt ±1~2 ms shifts and stale hints.
+        // Pick the highest-energy non-overlapping earlier window in `0..late_start`.
+        let step = 160usize;
+        let mut best_early_start = None;
+        let mut best_early_energy = 0.0_f64;
+        let mut pos = 0usize;
+        while pos + w <= late_start {
+            if let Some((_, e)) = Self::window_stats(&candidate[pos..pos + w])
+                && e > best_early_energy
+            {
+                best_early_energy = e;
+                best_early_start = Some(pos);
+            }
+            pos += step;
+        }
+        let Some(early_start) = best_early_start else {
+            return false;
+        };
+        let early = &candidate[early_start..early_start + w];
+        let Some((early_mean, early_energy)) = Self::window_stats(early) else {
+            return false;
+        };
+
+        let Ok(wave) = self.wave.try_lock() else {
+            return false;
+        };
+        wave.copy_contiguous_tail(scratch);
+        drop(wave);
+        let shift_from_end = total - early_start;
+        if scratch.len() < shift_from_end {
+            return false;
+        }
+        let max_lag = (scratch.len() - shift_from_end).min(CORR_MAX_LAG_SAMPLES);
+        let ref_len = scratch.len();
+
+        // Coarse search on `late` (step 4 samples = 0.25 ms), then fine 1-sample refinement.
         let mut best_lag = 0usize;
-        let mut best = 0.0_f64;
+        let mut best_late = 0.0_f64;
         let mut lag = 0usize;
         while lag <= max_lag {
-            let c = ncc_at(lag);
-            if c > best {
-                best = c;
+            let start = ref_len - w - lag;
+            let c =
+                Self::window_ncc_with_ref(late, late_mean, late_energy, &scratch[start..start + w]);
+            if c > best_late {
+                best_late = c;
                 best_lag = lag;
             }
             lag += 4;
         }
-        // Fine 1-sample refinement around the best coarse lag.
         let fine_start = best_lag.saturating_sub(4);
         let fine_end = (best_lag + 4).min(max_lag);
         for l in fine_start..=fine_end {
-            let c = ncc_at(l);
-            if c > best {
-                best = c;
+            let start = ref_len - w - l;
+            let c =
+                Self::window_ncc_with_ref(late, late_mean, late_energy, &scratch[start..start + w]);
+            if c > best_late {
+                best_late = c;
+                best_lag = l;
             }
         }
-        best
+        if best_late < threshold {
+            return false;
+        }
+
+        // Verify the non-overlapping earlier voiced window near the EXACT SAME physical lag.
+        let check_start = best_lag.saturating_sub(CORR_LAG_TOLERANCE_SAMPLES);
+        let check_end = (best_lag + CORR_LAG_TOLERANCE_SAMPLES).min(max_lag);
+        for l in check_start..=check_end {
+            let early_ref_start = ref_len - shift_from_end - l;
+            let c = Self::window_ncc_with_ref(
+                early,
+                early_mean,
+                early_energy,
+                &scratch[early_ref_start..early_ref_start + w],
+            );
+            if c >= threshold {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -376,6 +453,8 @@ pub struct EchoGate {
     free_bufs: Vec<Vec<u8>>,
     corr_wave_scratch: Vec<f32>,
     corr_near_scratch: Vec<f32>,
+    /// Rolling 160 ms post-AEC tail kept strictly for dual-window lag verification on hold renewal.
+    recent_open_tail: VecDeque<f32>,
     last_expected_sample_ts: Option<u64>,
     barge_in_active: bool,
     barge_in_hold_until_sample: u64,
@@ -403,7 +482,8 @@ impl Default for EchoGate {
             trailing_silence_samples: 0,
             free_bufs: Vec::with_capacity(32),
             corr_wave_scratch: Vec::with_capacity(REF_WAVE_CAP),
-            corr_near_scratch: Vec::with_capacity(CORR_WINDOW_SAMPLES),
+            corr_near_scratch: Vec::with_capacity(CORR_WINDOW_SAMPLES * 4),
+            recent_open_tail: VecDeque::with_capacity(CORR_WINDOW_SAMPLES * 2),
             last_expected_sample_ts: None,
             barge_in_active: false,
             barge_in_hold_until_sample: 0,
@@ -489,6 +569,7 @@ impl EchoGate {
         self.trailing_silence_samples = 0;
         self.barge_in_active = false;
         self.barge_in_hold_until_sample = 0;
+        self.recent_open_tail.clear();
         self.last_expected_sample_ts = None;
         dropped
     }
@@ -557,31 +638,55 @@ impl EchoGate {
         (sum_sq / samples as f64).sqrt().clamp(0.0, 1.0)
     }
 
-    fn candidate_ncc(&mut self, ref_tracker: &EchoRefTracker) -> f64 {
+    fn candidate_is_consistent_echo(&mut self, ref_tracker: &EchoRefTracker) -> bool {
         self.corr_near_scratch.clear();
-        let total_samples = self.pending.iter().map(|c| c.sample_count).sum::<usize>();
-        let skip = total_samples.saturating_sub(CORR_WINDOW_SAMPLES);
-        let mut skipped = 0usize;
         for chunk in &self.pending {
             for pair in chunk.pcm.chunks_exact(2) {
-                if skipped < skip {
-                    skipped += 1;
-                    continue;
-                }
                 self.corr_near_scratch
                     .push(f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0);
             }
         }
-        ref_tracker.max_normalized_correlation(&self.corr_near_scratch, &mut self.corr_wave_scratch)
+        ref_tracker.consistent_dual_window_echo_match(
+            &self.corr_near_scratch,
+            ECHO_CORR_CONFIRM_THRESHOLD,
+            &mut self.corr_wave_scratch,
+        )
     }
 
-    fn frame_ncc(&mut self, bytes: &[u8], ref_tracker: &EchoRefTracker) -> f64 {
-        self.corr_near_scratch.clear();
+    fn push_open_tail(&mut self, bytes: &[u8]) {
+        let cap = CORR_WINDOW_SAMPLES * 4;
         for pair in bytes.chunks_exact(2) {
-            self.corr_near_scratch
-                .push(f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0);
+            if self.recent_open_tail.len() >= cap {
+                self.recent_open_tail.pop_front();
+            }
+            self.recent_open_tail
+                .push_back(f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0);
         }
-        ref_tracker.max_normalized_correlation(&self.corr_near_scratch, &mut self.corr_wave_scratch)
+    }
+
+    fn seed_open_tail_from_pending(&mut self) {
+        self.recent_open_tail.clear();
+        let cap = CORR_WINDOW_SAMPLES * 4;
+        for chunk in &self.pending {
+            for pair in chunk.pcm.chunks_exact(2) {
+                if self.recent_open_tail.len() >= cap {
+                    self.recent_open_tail.pop_front();
+                }
+                self.recent_open_tail
+                    .push_back(f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0);
+            }
+        }
+    }
+
+    fn open_tail_is_consistent_echo(&mut self, ref_tracker: &EchoRefTracker) -> bool {
+        self.corr_near_scratch.clear();
+        self.corr_near_scratch
+            .extend(self.recent_open_tail.iter().copied());
+        ref_tracker.consistent_dual_window_echo_match(
+            &self.corr_near_scratch,
+            ECHO_CORR_RENEW_THRESHOLD,
+            &mut self.corr_wave_scratch,
+        )
     }
 
     fn double_talk_threshold(
@@ -774,10 +879,12 @@ impl EchoGate {
             if sample_ts >= self.barge_in_hold_until_sample {
                 self.barge_in_active = false;
                 self.barge_in_hold_until_sample = 0;
+                self.recent_open_tail.clear();
             } else {
+                self.push_open_tail(bytes);
                 if near_rms >= threshold * 0.72 {
                     let echo_like = self.far_end_rms_env > FAR_END_ACTIVE_RMS
-                        && self.frame_ncc(bytes, ref_tracker) >= ECHO_CORR_RENEW_THRESHOLD;
+                        && self.open_tail_is_consistent_echo(ref_tracker);
                     if !echo_like {
                         self.barge_in_hold_until_sample =
                             sample_ts.saturating_add(sample_count as u64 + BARGE_IN_HOLD_SAMPLES);
@@ -834,18 +941,18 @@ impl EchoGate {
 
         // Only confirm barge-in on an actively voiced frame meeting the strictest candidate requirement.
         if voiced && self.pending_voiced_samples >= self.pending_required_samples {
-            if self.far_end_rms_env > FAR_END_ACTIVE_RMS {
-                let ncc = self.candidate_ncc(ref_tracker);
-                if ncc >= ECHO_CORR_CONFIRM_THRESHOLD {
-                    // Residual is still linearly explained by recent far-end audio (e.g. +1~2 ms shift).
-                    // Reject this candidate as silence and conservatively reset learned ERLE.
-                    self.learned_erle_db = 0.0;
-                    self.flush_pending_into(out, true);
-                    self.last_suppressed = true;
-                    self.last_reason = reason_label;
-                    return;
-                }
+            if self.far_end_rms_env > FAR_END_ACTIVE_RMS
+                && self.candidate_is_consistent_echo(ref_tracker)
+            {
+                // Two non-overlapping voiced windows both match recent far-end audio at the
+                // SAME physical lag (e.g. +1~2 ms path shift). Reject as silence & reset ERLE.
+                self.learned_erle_db = 0.0;
+                self.flush_pending_into(out, true);
+                self.last_suppressed = true;
+                self.last_reason = reason_label;
+                return;
             }
+            self.seed_open_tail_from_pending();
             self.barge_in_active = true;
             self.barge_in_hold_until_sample =
                 sample_ts.saturating_add(sample_count as u64 + BARGE_IN_HOLD_SAMPLES);

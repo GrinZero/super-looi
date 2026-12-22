@@ -798,7 +798,7 @@ fn pure_far_end_delay_step_60_to_61_and_62_ms_never_triggers_barge_in() {
         .chunks_exact(2)
         .map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])))
         .collect();
-    assert!(samples_24k.len() >= 12 * 24_000, "reference wav too short");
+    assert!(samples_24k.len() >= 14 * 24_000, "reference wav too short");
     let ref_sample_at_16k = |idx_16k: usize| -> f32 {
         let pos_24k = idx_16k as f64 * 1.5;
         let i0 = pos_24k.floor() as usize;
@@ -808,17 +808,123 @@ fn pure_far_end_delay_step_60_to_61_and_62_ms_never_triggers_barge_in() {
         s0 * (1.0 - frac) + s1 * frac
     };
 
-    for step_delay_ms in [60usize, 61, 62] {
+    for step_at_frame in [300usize, 600, 900, 1100] {
+        let total_frames = step_at_frame + 300;
+        for step_delay_ms in [61usize, 62] {
+            let mut buf = AudioBuffers::default();
+            buf.pending_samples = 24_000 * 20;
+            buf.note_playback_enqueued(false, false);
+            let engine = aec::AecEngine::with_echo_ref(buf.echo_ref.clone());
+            let mut clean = Vec::with_capacity(160);
+            let mut bytes = Vec::with_capacity(320);
+            let mut tail_nonzero = 0usize;
+
+            for frame in 0..total_frames {
+                let cur_delay_ms = if frame < step_at_frame {
+                    60
+                } else {
+                    step_delay_ms
+                };
+                let speaker: [i16; 240] = std::array::from_fn(|i| {
+                    samples_24k[frame * 240 + i]
+                        .round()
+                        .clamp(-32768.0, 32767.0) as i16
+                });
+                let mic: [i16; 160] = std::array::from_fn(|i| {
+                    let n = frame * 160 + i;
+                    let mut echo = 0.0f32;
+                    for (lag, gain) in [(0, 0.50), (43, 0.18), (102, -0.11)] {
+                        if let Some(idx) = n.checked_sub(cur_delay_ms * 16 + lag) {
+                            echo += gain * ref_sample_at_16k(idx);
+                        }
+                    }
+                    echo.round().clamp(-32768.0, 32767.0) as i16
+                });
+                engine.push_render_24k_i16(&speaker, Some(60)).unwrap();
+                engine.process_capture_16k_i16(&mic, &mut clean).unwrap();
+                bytes.clear();
+                for &s in &clean {
+                    bytes.extend_from_slice(&s.to_le_bytes());
+                }
+                buf.captured(&bytes);
+                for (pkt, _ts) in buf.capture.drain(..) {
+                    if frame >= step_at_frame && !pcm_is_zero(&pkt) {
+                        tail_nonzero += 1;
+                    }
+                }
+            }
+            let snap = buf.echo_gate_snapshot();
+            eprintln!(
+                "delay_step @{step_at_frame} 60->{step_delay_ms}ms tail_nonzero={tail_nonzero}/150 barge_in_count={}",
+                snap.barge_in_count
+            );
+            assert_eq!(
+                snap.barge_in_count, 0,
+                "pure far-end delay step @{step_at_frame} 60->{step_delay_ms}ms must NOT trigger barge-in"
+            );
+            assert_eq!(
+                tail_nonzero, 0,
+                "pure far-end delay step @{step_at_frame} 60->{step_delay_ms}ms leaked {tail_nonzero}/150 frames"
+            );
+        }
+    }
+}
+
+#[test]
+fn independent_short_speech_barge_in_succeeds_during_real_far_end_voice() {
+    let wav_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/voice/looi-warm-mechanical-reference.wav");
+    let raw = std::fs::read(&wav_path).expect("reference wav fixture missing");
+    let mut pos = 12usize;
+    let mut pcm_bytes = &[][..];
+    while pos + 8 <= raw.len() {
+        let id = &raw[pos..pos + 4];
+        let size =
+            u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]]) as usize;
+        pos += 8;
+        if id == b"data" && pos + size <= raw.len() {
+            pcm_bytes = &raw[pos..pos + size];
+            break;
+        }
+        pos = pos.saturating_add(size + (size & 1));
+    }
+    let samples_24k: Vec<f32> = pcm_bytes
+        .chunks_exact(2)
+        .map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])))
+        .collect();
+    assert!(samples_24k.len() >= 14 * 24_000, "reference wav too short");
+    let ref_sample_at_16k = |idx_16k: usize| -> f32 {
+        let pos_24k = idx_16k as f64 * 1.5;
+        let i0 = pos_24k.floor() as usize;
+        let frac = (pos_24k - i0 as f64) as f32;
+        let s0 = samples_24k.get(i0).copied().unwrap_or(0.0);
+        let s1 = samples_24k.get(i0 + 1).copied().unwrap_or(s0);
+        s0 * (1.0 - frac) + s1 * frac
+    };
+
+    let recall_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/voice-recall-16k.pcm");
+    let recall_raw = std::fs::read(&recall_path).expect("voice-recall-16k.pcm fixture missing");
+    let near_samples: Vec<f32> = recall_raw
+        .chunks_exact(2)
+        .take(12_000)
+        .map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])) * 0.8)
+        .collect();
+    assert_eq!(near_samples.len(), 12_000);
+
+    for onset_frame in [600usize, 950, 1050, 1100] {
+        let total_frames = onset_frame + 180;
         let mut buf = AudioBuffers::default();
         buf.pending_samples = 24_000 * 20;
         buf.note_playback_enqueued(false, false);
         let engine = aec::AecEngine::with_echo_ref(buf.echo_ref.clone());
         let mut clean = Vec::with_capacity(160);
         let mut bytes = Vec::with_capacity(320);
-        let mut tail_nonzero = 0usize;
+        let mut before_nonzero = 0usize;
+        let mut after_nonzero = 0usize;
+        let onset_sample = onset_frame * 160;
 
-        for frame in 0..1200usize {
-            let cur_delay_ms = if frame < 900 { 60 } else { step_delay_ms };
+        for frame in 0..total_frames {
             let speaker: [i16; 240] = std::array::from_fn(|i| {
                 samples_24k[frame * 240 + i]
                     .round()
@@ -828,11 +934,16 @@ fn pure_far_end_delay_step_60_to_61_and_62_ms_never_triggers_barge_in() {
                 let n = frame * 160 + i;
                 let mut echo = 0.0f32;
                 for (lag, gain) in [(0, 0.50), (43, 0.18), (102, -0.11)] {
-                    if let Some(idx) = n.checked_sub(cur_delay_ms * 16 + lag) {
+                    if let Some(idx) = n.checked_sub(60 * 16 + lag) {
                         echo += gain * ref_sample_at_16k(idx);
                     }
                 }
-                echo.round().clamp(-32768.0, 32767.0) as i16
+                let near = if n >= onset_sample && n - onset_sample < near_samples.len() {
+                    near_samples[n - onset_sample]
+                } else {
+                    0.0
+                };
+                (echo + near).round().clamp(-32768.0, 32767.0) as i16
             });
             engine.push_render_24k_i16(&speaker, Some(60)).unwrap();
             engine.process_capture_16k_i16(&mic, &mut clean).unwrap();
@@ -842,23 +953,31 @@ fn pure_far_end_delay_step_60_to_61_and_62_ms_never_triggers_barge_in() {
             }
             buf.captured(&bytes);
             for (pkt, _ts) in buf.capture.drain(..) {
-                if frame >= 900 && !pcm_is_zero(&pkt) {
-                    tail_nonzero += 1;
+                if !pcm_is_zero(&pkt) {
+                    if frame < onset_frame {
+                        before_nonzero += 1;
+                    } else {
+                        after_nonzero += 1;
+                    }
                 }
             }
         }
         let snap = buf.echo_gate_snapshot();
         eprintln!(
-            "delay_step 60->{step_delay_ms}ms tail_nonzero={tail_nonzero}/150 barge_in_count={}",
+            "short_barge_in @{onset_frame} before_nonzero={before_nonzero} after_nonzero={after_nonzero} barge_in_count={}",
             snap.barge_in_count
         );
         assert_eq!(
-            snap.barge_in_count, 0,
-            "pure far-end delay step 60->{step_delay_ms}ms must NOT trigger barge-in"
+            before_nonzero, 0,
+            "far-end before onset @{onset_frame} leaked {before_nonzero} frames"
         );
-        assert_eq!(
-            tail_nonzero, 0,
-            "pure far-end delay step 60->{step_delay_ms}ms leaked {tail_nonzero}/150 frames"
+        assert!(
+            snap.barge_in_count >= 1,
+            "short independent barge-in @{onset_frame} was wrongly rejected"
+        );
+        assert!(
+            after_nonzero >= 30,
+            "short independent barge-in @{onset_frame} output only {after_nonzero} non-zero frames"
         );
     }
 }
