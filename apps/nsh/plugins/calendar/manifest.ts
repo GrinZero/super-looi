@@ -5,8 +5,8 @@ export const CALENDAR_HUB_SERVICE_ID = "calendar.hub" as const;
 
 export const calendarManifest: PluginManifest = {
   id: CALENDAR_PLUGIN_ID,
-  version: "1.1.2",
-  minHostApiVersion: 9,
+  version: "1.2.0",
+  minHostApiVersion: 10,
   category: "productivity",
   icon: "calendar",
   name: {
@@ -23,6 +23,7 @@ export const calendarManifest: PluginManifest = {
   },
   permissions: [
     "calendar.system",
+    "body.attention",
     "storage.secrets",
     "network.https",
     "network.lan_room",

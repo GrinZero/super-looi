@@ -6,6 +6,7 @@ import type {
   CalendarInfo,
   CalendarRsvpStatus,
 } from "../../contracts.js";
+import { enrichEventMeetingLink } from "../meeting-link.js";
 import {
   buildCalendarKey,
   buildEventKey,
@@ -264,7 +265,16 @@ function mapGoogleEvent(
       }))
     : [];
   const selfAttendee = attendees.find((a) => a.isSelf);
-  return {
+  const videoEntry = Array.isArray(item.conferenceData?.entryPoints)
+    ? item.conferenceData.entryPoints.find(
+        (ep: Record<string, any>) => ep?.entryPointType === "video" && typeof ep.uri === "string" && ep.uri.trim(),
+      )
+    : undefined;
+  const explicitConferenceUrl =
+    (typeof item.hangoutLink === "string" && item.hangoutLink.trim()) ||
+    (typeof videoEntry?.uri === "string" ? videoEntry.uri.trim() : undefined) ||
+    undefined;
+  return enrichEventMeetingLink({
     key: buildEventKey(source.id, calendar.calendarId, String(item.id), start.ms),
     sourceId: source.id,
     provider: "google",
@@ -292,7 +302,7 @@ function mapGoogleEvent(
     canEdit: !calendar.readOnly,
     canRsvp: Boolean(selfAttendee),
     ...(typeof item.etag === "string" ? { etag: item.etag } : {}),
-  };
+  }, explicitConferenceUrl);
 }
 
 function toGoogleEventPayload(input: {

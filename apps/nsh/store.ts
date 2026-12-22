@@ -2223,7 +2223,7 @@ export function createAppStore() {
     },
     reportPluginStageCrash(
       pluginId: string,
-      slot: "StageCanvas" | "StageCompanion" | "StageCapsule" | "StageDrawer",
+      slot: "StageCanvas" | "StageCompanion" | "StageCapsule" | "StageDrawer" | "FloatingBanner",
       error: unknown,
     ) {
       lastStageBackExitArmMs = 0;

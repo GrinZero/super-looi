@@ -1,5 +1,6 @@
 import type { CalendarEvent, CalendarInfo } from "../../contracts.js";
 import { parseICalEvents } from "../ical.js";
+import { enrichEventMeetingLink } from "../meeting-link.js";
 import {
   buildCalendarKey,
   buildEventKey,
@@ -107,7 +108,7 @@ export const icsCalendarProvider: CalendarProvider = {
     if (!cal) return [];
     const icsText = await fetchIcsText(source, pctx);
     const parsed = parseICalEvents(icsText, query.startMs, query.endMs);
-    return parsed.map((ev): CalendarEvent => ({
+    return parsed.map((ev): CalendarEvent => enrichEventMeetingLink({
       key: buildEventKey(source.id, cal.calendarId, ev.uid, ev.startMs),
       sourceId: source.id,
       provider: "ics",
@@ -129,6 +130,6 @@ export const icsCalendarProvider: CalendarProvider = {
       ...(ev.attendees ? { attendees: ev.attendees } : {}),
       canEdit: false,
       canRsvp: false,
-    }));
+    }, ev.conferenceUrl));
   },
 };

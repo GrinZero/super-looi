@@ -83,7 +83,7 @@ export async function dispatchTerminalDelivery(input: {
         sessionId: event.sessionId,
       });
       notifyPromise.catch(() => {});
-      await Promise.race([
+      const notified = await Promise.race([
         notifyPromise,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
@@ -96,7 +96,15 @@ export async function dispatchTerminalDelivery(input: {
           }, OS_NOTIFICATION_TIMEOUT_MS);
         }),
       ]);
-      channel = "os_notification";
+      if (notified === false) {
+        deliveryError = {
+          stage: "proactive.os_notification",
+          code: "ERR_OS_NOTIFICATION_UNAVAILABLE",
+          reason: "Native notification bridge returned false",
+        };
+      } else {
+        channel = "os_notification";
+      }
     } catch (error) {
       deliveryError = extractProactiveFailure("proactive.os_notification", error, redact);
     } finally {

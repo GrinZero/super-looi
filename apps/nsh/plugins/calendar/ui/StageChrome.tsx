@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, openUrl, Scroll, signal, Text, View } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
 import type { PluginViewContext, StageDrawerDetent } from "../../../ui/plugins/ui-contracts";
 import type {
@@ -11,12 +11,14 @@ import {
   formatCountdown,
   formatDateHeading,
   formatEventTimeRange,
+  meetingPlatformLabel,
   providerLabel,
   readCalendarState,
   rsvpLabel,
   stageProviderAccentClass,
   textByLocale,
 } from "./copy";
+import { safeMeetingJoinUrl } from "../runtime/meeting-link";
 
 function nextUpcomingEvent(events: readonly CalendarEvent[], nowMs: number): CalendarEvent | undefined {
   return events.find((e) => e.status !== "cancelled" && e.endMs >= nowMs);
@@ -152,6 +154,13 @@ export function CalendarStageDrawer(props: {
                     {selected() ? providerLabel(selected()!.provider, locale()) : ""}
                   </Text>
                 </View>
+                <If when={Boolean(selected()?.meetingPlatform)}>
+                  <View class="rounded-lg border border-stage-amber-border bg-stage-amber-bg px-2 py-0.5">
+                    <Text class="text-stage-pill-fg text-xs font-medium">
+                      {selected()?.meetingPlatform ? meetingPlatformLabel(selected()!.meetingPlatform!, locale()) : ""}
+                    </Text>
+                  </View>
+                </If>
                 <If when={Boolean(selected()?.myRsvp)}>
                   <Text class="text-stage-pill-muted text-xs">
                     {selected()?.myRsvp ? rsvpLabel(selected()!.myRsvp!, locale()) : ""}
@@ -220,6 +229,39 @@ export function CalendarStageDrawer(props: {
           </If>
 
           <View class="flex-row flex-wrap items-center gap-2 pt-1">
+            <If when={Boolean(safeMeetingJoinUrl(selected()?.meetingUrl))}>
+              <Button
+                testID="calendar-stage-join-btn"
+                onPress={async () => {
+                  const safeUrl = safeMeetingJoinUrl(selected()?.meetingUrl);
+                  if (!safeUrl) {
+                    props.ctx.notify(
+                      textByLocale(
+                        locale(),
+                        "该会议链接未通过安全校验（仅支持可信会议平台的 HTTPS 链接）。",
+                        "Meeting link rejected: only HTTPS URLs from trusted meeting platforms are allowed.",
+                      ),
+                    );
+                    return;
+                  }
+                  try {
+                    const res = await openUrl(safeUrl);
+                    if (!res.opened) {
+                      props.ctx.notify(
+                        textByLocale(locale(), "无法打开会议链接。", "Unable to open meeting link."),
+                      );
+                    }
+                  } catch (err) {
+                    props.ctx.notify(err instanceof Error ? err.message : String(err));
+                  }
+                }}
+                class="min-h-11 px-3.5 rounded-xl border border-stage-amber-border bg-stage-amber-bg items-center justify-center active:opacity-75 focus-visible:ring-2 focus-visible:ring-stage-pill-fg"
+              >
+                <Text class="text-stage-pill-fg text-xs font-semibold">
+                  {textByLocale(locale(), "立即入会", "Join Meeting")}
+                </Text>
+              </Button>
+            </If>
             <If when={Boolean(selected()?.canRsvp)}>
               <Each of={RSVP_ACTIONS} key={(act) => act.status}>
                 {(act) => {

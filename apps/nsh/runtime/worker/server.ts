@@ -115,6 +115,7 @@ export class WorkerRuntimeServer {
   voiceState: VoiceState;
   private lastDocked?: boolean;
   private bodyWatchTimer?: ReturnType<typeof setInterval>;
+  private calendarWatchTimer?: ReturnType<typeof setInterval>;
   private devCatalogTimer?: ReturnType<typeof setInterval>;
   private iuiVoiceHoldTimer?: ReturnType<typeof setInterval>;
   private readonly unsubs: Array<() => void> = [];
@@ -1099,6 +1100,16 @@ export class WorkerRuntimeServer {
         void this.runtime.plugins.refreshCatalog().catch(() => {});
       }, 2000);
     }
+
+    // Lightweight foreground check for OS calendar store changes (EventKit / ContentObserver).
+    this.calendarWatchTimer = setInterval(() => {
+      if (this.closed || this.uiContext.lifecycle !== "active") return;
+      if (!this.runtime.plugins.hasSystemCalendarChangeListeners()) return;
+      try {
+        const changes = this.calendarHost.takeChangeCount();
+        if (changes > 0) this.runtime.plugins.notifySystemCalendarChanged();
+      } catch {}
+    }, 1500);
   }
 
   pushPluginsSnapshot(): void {
@@ -1181,6 +1192,14 @@ export class WorkerRuntimeServer {
       if (active) {
         this.pushBodySnapshot();
         void this.runtime.updates.onForegroundResumed().catch(() => {});
+        try {
+          if (this.runtime.plugins.hasSystemCalendarChangeListeners()) {
+            this.calendarHost.setObserving(true);
+            if (this.calendarHost.takeChangeCount() > 0) {
+              this.runtime.plugins.notifySystemCalendarChanged();
+            }
+          }
+        } catch {}
         if (!this.runtime.home.isLoginPending && !this.uiContext.homeLoggingIn) {
           void this.runtime.home.raw
             .warmUp()
@@ -1188,6 +1207,9 @@ export class WorkerRuntimeServer {
             .catch(() => {});
         }
       } else {
+        try {
+          this.calendarHost.setObserving(false);
+        } catch {}
         // Layer 1 stops immediately on background; Layer 2/3 tasks keep running under native keep-alive!
         void Promise.resolve(this.voice.stop()).catch(() => {});
         void Promise.resolve(this.runtime.body.stopNonPluginMotion()).catch(() => {});
@@ -1247,6 +1269,7 @@ export class WorkerRuntimeServer {
     if (this.closed) return;
     this.closed = true;
     if (this.bodyWatchTimer) clearInterval(this.bodyWatchTimer);
+    if (this.calendarWatchTimer) clearInterval(this.calendarWatchTimer);
     if (this.devCatalogTimer) clearInterval(this.devCatalogTimer);
     if (this.iuiVoiceHoldTimer) {
       clearInterval(this.iuiVoiceHoldTimer);

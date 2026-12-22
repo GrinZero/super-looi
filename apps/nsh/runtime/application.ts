@@ -249,7 +249,7 @@ export class MobileRuntime {
               : {}),
           }),
         postOsNotification: async (input) => {
-          await this.schedule.postNativeNotification({
+          return await this.schedule.postNativeNotification({
             id: input.id,
             ruleId: input.ruleId ?? "proactive",
             ...(input.runId ? { runId: input.runId } : {}),

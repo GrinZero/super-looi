@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type {
   CalDavPresetId,
+  CalendarAttendee,
   CalendarEvent,
   CalendarEventInput,
   CalendarEventPatch,
   CalendarInfo,
 } from "../../contracts.js";
 import { excludeICalOccurrence, parseICalEvents, patchICalResource, serializeVEvent } from "../ical.js";
+import { enrichEventMeetingLink } from "../meeting-link.js";
 import {
   CALDAV_PROPFIND_CALENDARS,
   CALDAV_PROPFIND_HOME,
@@ -261,8 +263,14 @@ export const caldavCalendarProvider: CalendarProvider = {
           if (!item.calendarData) continue;
           const rawHref = resolveAbsoluteUrl(cal.calendarId, item.href);
           const parsedList = parseICalEvents(item.calendarData, query.startMs, query.endMs);
+          const selfEmail = source.caldavUsername?.trim().toLowerCase();
           for (const ev of parsedList) {
-            events.push({
+            const attendees: CalendarAttendee[] | undefined = ev.attendees?.map((a) => {
+              const isSelf = Boolean(selfEmail && a.email && a.email.trim().toLowerCase() === selfEmail);
+              return isSelf ? { ...a, isSelf: true } : a;
+            });
+            const myRsvp = attendees?.find((a) => a.isSelf)?.status;
+            events.push(enrichEventMeetingLink({
               key: buildEventKey(source.id, cal.calendarId, ev.uid, ev.startMs),
               sourceId: source.id,
               provider: "caldav",
@@ -281,14 +289,15 @@ export const caldavCalendarProvider: CalendarProvider = {
               ...(ev.url ? { url: ev.url } : {}),
               ...(ev.status ? { status: ev.status } : {}),
               ...(ev.organizer ? { organizer: ev.organizer } : {}),
-              ...(ev.attendees ? { attendees: ev.attendees } : {}),
+              ...(attendees ? { attendees } : {}),
+              ...(myRsvp ? { myRsvp } : {}),
               canEdit: !cal.readOnly,
               canRsvp: false,
               ...(ev.isRecurring ? { isRecurring: true } : {}),
               ...(ev.occurrenceStartMs !== undefined ? { occurrenceStartMs: ev.occurrenceStartMs } : {}),
               ...(normalizeEtagValue(item.etag) ? { etag: normalizeEtagValue(item.etag) } : {}),
               rawHref,
-            });
+            }, ev.conferenceUrl));
           }
         }
         return events;

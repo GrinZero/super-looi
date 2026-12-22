@@ -22,6 +22,7 @@ export interface ParsedICalEvent {
   readonly endDate?: string;
   readonly timeZone?: string;
   readonly url?: string;
+  readonly conferenceUrl?: string;
   readonly status?: "confirmed" | "tentative" | "cancelled";
   readonly organizer?: string;
   readonly attendees?: readonly ParsedICalAttendee[];
@@ -41,6 +42,7 @@ interface RawVEvent {
   exdates: Array<{ raw: string; params: Record<string, string> }>;
   recurrenceId?: { raw: string; params: Record<string, string> };
   url?: string;
+  conferenceUrl?: string;
   status?: "confirmed" | "tentative" | "cancelled";
   organizer?: string;
   attendees: ParsedICalAttendee[];
@@ -289,7 +291,9 @@ export function parseICalEvents(
       }
     } else if (name === "RECURRENCE-ID") curEvent.recurrenceId = { raw: value.trim(), params };
     else if (name === "URL") curEvent.url = value.trim();
-    else if (name === "STATUS") {
+    else if (name === "X-GOOGLE-CONFERENCE" || name === "CONFERENCE") {
+      if (!curEvent.conferenceUrl && value.trim()) curEvent.conferenceUrl = value.trim();
+    } else if (name === "STATUS") {
       const st = value.trim().toUpperCase();
       curEvent.status = st === "TENTATIVE" ? "tentative" : st === "CANCELLED" ? "cancelled" : "confirmed";
     } else if (name === "ORGANIZER") {
@@ -340,6 +344,7 @@ export function parseICalEvents(
       ...(endDate ? { endDate } : {}),
       ...(timeZone ? { timeZone } : {}),
       ...(ev.url ? { url: ev.url } : {}),
+      ...(ev.conferenceUrl ? { conferenceUrl: ev.conferenceUrl } : {}),
       ...(ev.status ? { status: ev.status } : {}),
       ...(ev.organizer ? { organizer: ev.organizer } : {}),
       ...(ev.attendees.length > 0 ? { attendees: ev.attendees } : {}),

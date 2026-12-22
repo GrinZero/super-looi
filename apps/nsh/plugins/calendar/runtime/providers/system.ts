@@ -5,6 +5,7 @@ import type {
   CalendarEventPatch,
   CalendarInfo,
 } from "../../contracts.js";
+import { enrichEventMeetingLink } from "../meeting-link.js";
 import {
   buildCalendarKey,
   buildEventKey,
@@ -105,7 +106,10 @@ export const systemCalendarProvider: CalendarProvider = {
     return rows.map((ev): CalendarEvent => {
       const cal = calMap.get(ev.calendarId);
       const occStart = ev.occurrenceStartMs ?? ev.startMs;
-      return {
+      const attendees = ev.attendees;
+      const selfFromAttendees = attendees?.find((a) => a.isSelf)?.status;
+      const myRsvp = ev.myRsvp ?? selfFromAttendees;
+      return enrichEventMeetingLink({
         key: buildEventKey(source.id, ev.calendarId, ev.id, occStart),
         sourceId: source.id,
         provider: "system",
@@ -123,10 +127,11 @@ export const systemCalendarProvider: CalendarProvider = {
         ...(ev.url ? { url: ev.url } : {}),
         ...(ev.status ? { status: ev.status } : {}),
         ...(ev.organizer ? { organizer: ev.organizer } : {}),
-        ...(ev.attendees ? { attendees: ev.attendees } : {}),
+        ...(attendees ? { attendees } : {}),
+        ...(myRsvp ? { myRsvp } : {}),
         canEdit: !(cal?.readOnly ?? false),
         canRsvp: false,
-      };
+      });
     });
   },
 

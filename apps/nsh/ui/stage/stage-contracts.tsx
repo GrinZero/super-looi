@@ -17,7 +17,14 @@ import type { FaceVisualState } from "../RobotFace";
 import type { IntelligentUiStagePort } from "./intelligent-ui/controller";
 import type { StageLayoutMetrics } from "./posture-geometry";
 
-export type StageSlotName = "StageCanvas" | "StageCompanion" | "StageCapsule" | "StageDrawer";
+export type StageSlotName =
+  | "StageCanvas"
+  | "StageCompanion"
+  | "StageCapsule"
+  | "StageDrawer"
+  | "FloatingBanner";
+
+export { canMountFloatingBanner, type FloatingBannerStageLease } from "./floating-banner-guard";
 
 export interface ActiveStageLeaseView {
   readonly pluginId: string;

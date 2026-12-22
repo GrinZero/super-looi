@@ -161,6 +161,12 @@ mod fallback {
     pub fn delete_event(_event_id: &str, _calendar_id: &str) -> Result<(), String> {
         Err(unavailable("deleteEvent"))
     }
+
+    pub fn set_observing(_enabled: bool) {}
+
+    pub fn take_change_count() -> u64 {
+        0
+    }
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -246,6 +252,13 @@ impl CalendarHost {
             .await
             .map_err(|e| format!("[stage=calendar.native.deleteEvent code=ERR_JOIN] {e}"))?
     }
+    pub(crate) fn set_observing_direct(&self, enabled: bool) {
+        platform::set_observing(enabled);
+    }
+
+    pub(crate) fn take_change_count_direct(&self) -> u64 {
+        platform::take_change_count()
+    }
 }
 
 #[class]
@@ -258,6 +271,16 @@ impl CalendarHost {
     /// Returns the OS calendar permission status (`granted`, `write_only`, `read_only`, `denied`, `undetermined`, or `unavailable`).
     pub fn permission_status(&self) -> String {
         platform::permission_status()
+    }
+
+    /// Enables or disables OS calendar store change observation.
+    pub fn set_observing(&self, enabled: bool) {
+        platform::set_observing(enabled);
+    }
+
+    /// Returns and resets the number of OS calendar change notifications received since the last call.
+    pub fn take_change_count(&self) -> u64 {
+        platform::take_change_count()
     }
 
     /// Requests OS calendar permission from the user.

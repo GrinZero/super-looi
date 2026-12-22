@@ -189,8 +189,9 @@ export function SourceListPanel(props: {
       </View>
 
       {/* Pre-meeting voice reminder settings */}
-      <View class="rounded-2xl border border-border bg-card p-3.5 gap-2.5">
+      <View testID="calendar-reminder-settings" class="rounded-2xl border border-border bg-card p-3.5 gap-2.5">
         <SwitchRow
+          testID="calendar-reminder-enabled-switch"
           variant="flat"
           showDivider={false}
           label={textByLocale(locale(), "会前语音提醒", "Pre-meeting voice reminder")}
@@ -234,14 +235,53 @@ export function SourceListPanel(props: {
           </Each>
         </View>
 
+        <View class="border-t border-border pt-1 gap-0.5">
+          <SwitchRow
+            testID="calendar-meetings-only-switch"
+            variant="flat"
+            showDivider={false}
+            label={textByLocale(locale(), "仅提醒会议", "Meetings only")}
+            checked={Boolean(props.state().reminder.meetingsOnly)}
+            disabled={!enabled() || busy() || !props.state().reminder.enabled}
+            onChange={(next) =>
+              void props.ctx.sendCommand({
+                type: "save_reminder",
+                reminder: { ...props.state().reminder, meetingsOnly: next },
+              })
+            }
+          />
+          <SwitchRow
+            testID="calendar-include-allday-switch"
+            variant="flat"
+            showDivider={false}
+            label={textByLocale(locale(), "包含全天日程", "Include all-day events")}
+            checked={Boolean(props.state().reminder.includeAllDay)}
+            disabled={!enabled() || busy() || !props.state().reminder.enabled}
+            onChange={(next) =>
+              void props.ctx.sendCommand({
+                type: "save_reminder",
+                reminder: { ...props.state().reminder, includeAllDay: next },
+              })
+            }
+          />
+        </View>
+
         <If when={Boolean(props.state().lastReminder)}>
           <View class="rounded-xl border border-border bg-muted p-2.5 gap-0.5">
             <Text class="text-muted-foreground text-xs">
               {textByLocale(locale(), "最近提醒：", "Last reminder: ")}
               {props.state().lastReminder?.title}
               {props.state().lastReminder?.skippedReason === "quiet_hours"
-                ? textByLocale(locale(), "（勿扰时段静默跳过）", " (skipped in Quiet Hours)")
-                : ""}
+                ? textByLocale(locale(), "（勿扰时段静默展示）", " (shown silently in Quiet Hours)")
+                : props.state().lastReminder?.state === "retrying"
+                  ? textByLocale(
+                      locale(),
+                      `（待重试 ${props.state().lastReminder?.attempt ?? 1}）`,
+                      ` (retrying #${props.state().lastReminder?.attempt ?? 1})`,
+                    )
+                  : props.state().lastReminder?.skippedReason === "os_notification_failed"
+                    ? textByLocale(locale(), "（系统通知未送达）", " (OS notification failed)")
+                    : ""}
             </Text>
           </View>
         </If>

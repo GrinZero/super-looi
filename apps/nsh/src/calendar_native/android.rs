@@ -173,3 +173,24 @@ pub fn delete_event(event_id: &str, calendar_id: &str) -> Result<(), String> {
         Ok(())
     })
 }
+
+pub fn set_observing(enabled: bool) {
+    let _ = java("calendar.native.android.setObserving", |env, class| {
+        env.call_static_method(
+            class,
+            "setObserving",
+            "(Z)V",
+            &[JValue::Bool(if enabled { 1 } else { 0 })],
+        )?;
+        Ok(())
+    });
+}
+
+pub fn take_change_count() -> u64 {
+    java("calendar.native.android.takeChangeCount", |env, class| {
+        env.call_static_method(class, "takeChangeCount", "()J", &[])?
+            .j()
+    })
+    .map(|v| if v > 0 { v as u64 } else { 0 })
+    .unwrap_or(0)
+}

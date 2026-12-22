@@ -11,6 +11,7 @@ import type {
   CalendarRsvpStatus,
   FeishuCalendarDomain,
 } from "../../contracts.js";
+import { enrichEventMeetingLink } from "../meeting-link.js";
 import {
   buildCalendarKey,
   buildEventKey,
@@ -251,16 +252,30 @@ function mapFeishuEvent(
   source: StoredCalendarSource,
   calendar: CalendarInfo,
   item: Record<string, any>,
+  selfOpenId?: string,
 ): CalendarEvent {
   const start = parseFeishuTimeInfo(item.start_time);
   const end = parseFeishuTimeInfo(item.end_time);
   const attendees: CalendarAttendee[] = Array.isArray(item.attendees)
-    ? item.attendees.map((a: Record<string, any>) => ({
-        ...(typeof a.display_name === "string" ? { name: a.display_name } : {}),
-        ...(mapFeishuRsvp(a.rsvp_status) ? { status: mapFeishuRsvp(a.rsvp_status) } : {}),
-      }))
+    ? item.attendees.map((a: Record<string, any>) => {
+        const isSelf =
+          a.is_self === true ||
+          Boolean(selfOpenId && typeof a.user_id === "string" && a.user_id === selfOpenId);
+        return {
+          ...(typeof a.display_name === "string" ? { name: a.display_name } : {}),
+          ...(mapFeishuRsvp(a.rsvp_status) ? { status: mapFeishuRsvp(a.rsvp_status) } : {}),
+          ...(isSelf ? { isSelf: true } : {}),
+        };
+      })
     : [];
-  return {
+  const selfRsvp =
+    mapFeishuRsvp(item.self_rsvp_status) ??
+    attendees.find((a) => a.isSelf)?.status;
+  const vchatUrl =
+    typeof item.vchat?.meeting_url === "string" && item.vchat.meeting_url.trim()
+      ? item.vchat.meeting_url.trim()
+      : undefined;
+  return enrichEventMeetingLink({
     key: buildEventKey(source.id, calendar.calendarId, String(item.event_id), start.ms),
     sourceId: source.id,
     provider: "feishu",
@@ -281,9 +296,10 @@ function mapFeishuEvent(
       ? { status: item.status }
       : { status: "confirmed" }),
     ...(attendees.length > 0 ? { attendees } : {}),
+    ...(selfRsvp ? { myRsvp: selfRsvp } : {}),
     canEdit: !calendar.readOnly,
     canRsvp: true,
-  };
+  }, vchatUrl);
 }
 
 function toFeishuEventBody(input: {
@@ -375,6 +391,7 @@ export const feishuCalendarProvider: CalendarProvider = {
     const startSec = Math.floor(query.startMs / 1000);
     const endSec = Math.max(startSec + 1, Math.ceil(query.endMs / 1000));
     const CHUNK_SEC = 39 * 86_400;
+    const selfOpenId = readSecretJson<FeishuCalendarUserToken>(pctx, source.id, "feishu_user_token")?.openId;
     const batches = await Promise.all(
       calendars.map(async (cal) => {
         const seen = new Map<string, CalendarEvent>();
@@ -396,7 +413,7 @@ export const feishuCalendarProvider: CalendarProvider = {
             );
             for (const item of data.items ?? []) {
               if (item.status === "cancelled") continue;
-              const mapped = mapFeishuEvent(source, cal, item);
+              const mapped = mapFeishuEvent(source, cal, item, selfOpenId);
               seen.set(mapped.key, mapped);
             }
             if (!data.has_more || !data.page_token) break;

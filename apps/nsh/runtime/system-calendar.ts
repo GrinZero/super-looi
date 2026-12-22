@@ -20,6 +20,8 @@ export interface NativeSystemCalendarHost {
   createEvent(inputJson: string): Promise<string>;
   updateEvent(eventId: string, patchJson: string): Promise<string>;
   deleteEvent(eventId: string, calendarId: string): Promise<void>;
+  setObserving?(enabled: boolean): void;
+  takeChangeCount?(): number;
 }
 
 const VALID_PERMISSIONS: ReadonlySet<string> = new Set([
@@ -102,17 +104,64 @@ export function createNativeSystemCalendarPort(host: NativeSystemCalendarHost): 
     deleteEvent: async (eventId, calendarId = "") => {
       await host.deleteEvent(eventId, calendarId);
     },
+    ...(host.setObserving ? { setObserving: (enabled: boolean) => host.setObserving!(enabled) } : {}),
+    ...(host.takeChangeCount ? { takeChangeCount: () => host.takeChangeCount!() } : {}),
   };
 }
 
 /** Mediates the optional mobile OS calendar bridge (`EventKit` / `CalendarContract`) for plugins. */
 export class SystemCalendarBroker {
   private port: NativeSystemCalendarPort | null = null;
+  private portStoreUnsub: (() => void) | null = null;
+  private readonly changeListeners = new Set<() => void>();
   private closed = false;
 
   attachNativePort(port: NativeSystemCalendarPort | null): void {
     if (this.closed) return;
+    if (this.portStoreUnsub) {
+      try { this.portStoreUnsub(); } catch {}
+      this.portStoreUnsub = null;
+    }
+    if (this.port?.setObserving && this.changeListeners.size > 0) {
+      try { this.port.setObserving(false); } catch {}
+    }
     this.port = port;
+    if (port?.onStoreChanged) {
+      this.portStoreUnsub = port.onStoreChanged(() => this.notifyChanged());
+    }
+    if (port?.setObserving && this.changeListeners.size > 0) {
+      try { port.setObserving(true); } catch {}
+    }
+  }
+
+  onStoreChanged(listener: () => void): () => void {
+    if (this.closed) return () => {};
+    const wasEmpty = this.changeListeners.size === 0;
+    this.changeListeners.add(listener);
+    if (wasEmpty && this.port?.setObserving) {
+      try { this.port.setObserving(true); } catch {}
+    }
+    return () => {
+      if (!this.changeListeners.delete(listener)) return;
+      if (this.changeListeners.size === 0 && this.port?.setObserving) {
+        try { this.port.setObserving(false); } catch {}
+      }
+    };
+  }
+
+  notifyChanged(): void {
+    if (this.closed || this.changeListeners.size === 0) return;
+    for (const listener of [...this.changeListeners]) {
+      try {
+        listener();
+      } catch {
+        // Isolate subscriber exceptions so change fan-out continues cleanly.
+      }
+    }
+  }
+
+  hasChangeListeners(): boolean {
+    return !this.closed && this.changeListeners.size > 0;
   }
 
   permissionStatus(): SystemCalendarPermissionStatus {
@@ -237,6 +286,14 @@ export class SystemCalendarBroker {
 
   close(): void {
     this.closed = true;
+    if (this.portStoreUnsub) {
+      try { this.portStoreUnsub(); } catch {}
+      this.portStoreUnsub = null;
+    }
+    if (this.port?.setObserving) {
+      try { this.port.setObserving(false); } catch {}
+    }
+    this.changeListeners.clear();
     this.port = null;
   }
 }
@@ -290,6 +347,14 @@ export function createSystemCalendarCapability(
     deleteEvent: async (eventId, calendarId) => {
       assertScopeActive(scope, pluginId, "calendar.system.deleteEvent");
       return broker.deleteEvent(pluginId, eventId, calendarId);
+    },
+    onStoreChanged: (listener, targetScope) => {
+      const unsub = broker.onStoreChanged(listener);
+      const dispose = (targetScope ?? scope).onDispose(unsub);
+      return () => {
+        unsub();
+        dispose();
+      };
     },
   };
 }

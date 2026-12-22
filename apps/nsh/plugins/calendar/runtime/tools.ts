@@ -86,6 +86,8 @@ function summarizeEventsForAi(events: readonly CalendarEvent[]) {
     calendar: e.calendarTitle,
     provider: e.provider,
     ...(e.location ? { location: e.location } : {}),
+    ...(e.meetingUrl ? { meetingUrl: e.meetingUrl } : {}),
+    ...(e.meetingPlatform ? { meetingPlatform: e.meetingPlatform } : {}),
     canEdit: e.canEdit,
     canRsvp: e.canRsvp,
     ...(e.myRsvp ? { myRsvp: e.myRsvp } : {}),
@@ -153,6 +155,7 @@ const rsvpParams = obj({
 const openStageParams = obj({
   viewMode: opt(str({ description: "today | week" })),
   selectedDateIso: opt(str({ description: "YYYY-MM-DD" })),
+  selectedEventKey: opt(str({ description: "Optional eventKey to focus" })),
 });
 
 const emptyParams = obj({});
@@ -181,7 +184,7 @@ export function createCalendarTools(
   callbacks: {
     readonly now: () => number;
     readonly onDataMutated: () => Promise<void>;
-    readonly onOpenStage: (opts: { viewMode?: "today" | "week"; selectedDateIso?: string }) => void;
+    readonly onOpenStage: (opts: { viewMode?: "today" | "week"; selectedDateIso?: string; selectedEventKey?: string }) => void;
   },
 ): {
   readonly voiceTools: readonly PluginVoiceTool[];
@@ -265,11 +268,12 @@ export function createCalendarTools(
     return { created: summarizeEventsForAi([created])[0] };
   };
 
-  const execOpenStage = async (args: { viewMode?: string; selectedDateIso?: string }) => {
+  const execOpenStage = async (args: { viewMode?: string; selectedDateIso?: string; selectedEventKey?: string }) => {
     const viewMode = args.viewMode === "week" ? "week" : args.viewMode === "today" ? "today" : undefined;
     callbacks.onOpenStage({
       ...(viewMode ? { viewMode } : {}),
       ...(args.selectedDateIso ? { selectedDateIso: args.selectedDateIso } : {}),
+      ...(args.selectedEventKey ? { selectedEventKey: args.selectedEventKey } : {}),
     });
     return { opened: true, viewMode: viewMode ?? "today" };
   };

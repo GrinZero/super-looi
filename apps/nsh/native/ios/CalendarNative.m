@@ -18,6 +18,51 @@ static NSRecursiveLock *LooiCalendarLock(void) {
 
 static EKEventStore *gLooiCalendarStore = nil;
 static int32_t gLooiCalendarLastResetStatus = -1;
+static id gLooiCalendarStoreObserver = nil;
+static BOOL gLooiCalendarObservingDesired = NO;
+static uint64_t gLooiCalendarChangeCount = 0;
+static int64_t gLooiCalendarLastSelfWriteMs = 0;
+static const int64_t kLooiCalendarSelfWriteIgnoreMs = 1200;
+
+static int64_t LooiCalendarMonotonicNowMs(void) {
+    return (int64_t)(NSProcessInfo.processInfo.systemUptime * 1000.0);
+}
+
+static void LooiCalendarMarkSelfWriteLocked(void) {
+    gLooiCalendarLastSelfWriteMs = LooiCalendarMonotonicNowMs();
+}
+
+static void LooiCalendarRemoveObserverLocked(void) {
+    if (gLooiCalendarStoreObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:gLooiCalendarStoreObserver];
+        gLooiCalendarStoreObserver = nil;
+    }
+}
+
+static void LooiCalendarAttachObserverLocked(EKEventStore *store) {
+    if (!gLooiCalendarObservingDesired || !store || gLooiCalendarStoreObserver) return;
+    int32_t status = LooiCalendarMapAuthStatus([EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent]);
+    if (status != 1) return;
+    gLooiCalendarStoreObserver = [NSNotificationCenter.defaultCenter
+        addObserverForName:EKEventStoreChangedNotification
+        object:store
+        queue:nil
+        usingBlock:^(NSNotification * _Nonnull note) {
+            (void)note;
+            NSRecursiveLock *lock = LooiCalendarLock();
+            [lock lock];
+            @try {
+                if (!gLooiCalendarObservingDesired) return;
+                int64_t nowMs = LooiCalendarMonotonicNowMs();
+                if (gLooiCalendarLastSelfWriteMs > 0 && nowMs - gLooiCalendarLastSelfWriteMs < kLooiCalendarSelfWriteIgnoreMs) {
+                    return;
+                }
+                gLooiCalendarChangeCount += 1;
+            } @finally {
+                [lock unlock];
+            }
+        }];
+}
 
 static EKEventStore *LooiCalendarStore(void) {
     NSRecursiveLock *lock = LooiCalendarLock();
@@ -29,6 +74,7 @@ static EKEventStore *LooiCalendarStore(void) {
                 [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent]
             );
         }
+        LooiCalendarAttachObserverLocked(gLooiCalendarStore);
         return gLooiCalendarStore;
     } @finally {
         [lock unlock];
@@ -42,6 +88,11 @@ static void LooiCalendarSyncStoreResetLocked(EKEventStore *store, int32_t status
         gLooiCalendarLastResetStatus = status;
     } else if (status != 1 && status != 2) {
         gLooiCalendarLastResetStatus = status;
+    }
+    if (status == 1) {
+        LooiCalendarAttachObserverLocked(store);
+    } else {
+        LooiCalendarRemoveObserverLocked();
     }
 }
 
@@ -159,6 +210,10 @@ static NSDictionary *LooiCalendarEventDict(EKEvent *ev) {
                 item[@"email"] = [rawUrl substringFromIndex:7];
             }
             item[@"status"] = LooiCalendarMapAttendeeStatus(p.participantStatus);
+            if (p.isCurrentUser) {
+                item[@"isSelf"] = @YES;
+                dict[@"myRsvp"] = item[@"status"];
+            }
             [list addObject:item];
         }
         dict[@"attendees"] = list;
@@ -168,6 +223,39 @@ static NSDictionary *LooiCalendarEventDict(EKEvent *ev) {
 
 void looi_calendar_free_string(char *ptr) {
     if (ptr) free(ptr);
+}
+
+void looi_calendar_set_observing(int32_t enabled) {
+    NSRecursiveLock *lock = LooiCalendarLock();
+    [lock lock];
+    @try {
+        gLooiCalendarObservingDesired = enabled != 0;
+        if (!gLooiCalendarObservingDesired) {
+            LooiCalendarRemoveObserverLocked();
+            gLooiCalendarChangeCount = 0;
+            return;
+        }
+        if (!NSBundle.mainBundle.bundleIdentifier.length) return;
+        int32_t status = LooiCalendarMapAuthStatus([EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent]);
+        if (status == 1) {
+            EKEventStore *store = LooiCalendarStore();
+            LooiCalendarAttachObserverLocked(store);
+        }
+    } @finally {
+        [lock unlock];
+    }
+}
+
+uint64_t looi_calendar_take_change_count(void) {
+    NSRecursiveLock *lock = LooiCalendarLock();
+    [lock lock];
+    @try {
+        uint64_t count = gLooiCalendarChangeCount;
+        gLooiCalendarChangeCount = 0;
+        return count;
+    } @finally {
+        [lock unlock];
+    }
 }
 
 int32_t looi_calendar_permission_status(void) {
@@ -372,6 +460,7 @@ char *looi_calendar_create_event(const char *input_json, char **error_out) {
             return NULL;
         }
         NSError *err = nil;
+        LooiCalendarMarkSelfWriteLocked();
         if (![store saveEvent:ev span:EKSpanThisEvent commit:YES error:&err]) {
             LooiCalendarSetError(error_out, @"ERR_IOS_CALENDAR_CREATE", err, @"Failed to save calendar event");
             return NULL;
@@ -398,6 +487,7 @@ char *looi_calendar_update_event(const char *event_id, const char *patch_json, c
         }
         if (!LooiCalendarApplyFields(ev, patch, store, error_out)) return NULL;
         NSError *err = nil;
+        LooiCalendarMarkSelfWriteLocked();
         if (![store saveEvent:ev span:EKSpanThisEvent commit:YES error:&err]) {
             LooiCalendarSetError(error_out, @"ERR_IOS_CALENDAR_UPDATE", err, @"Failed to update calendar event");
             return NULL;
@@ -422,6 +512,7 @@ int32_t looi_calendar_delete_event(const char *event_id, const char *calendar_id
             return 0;
         }
         NSError *err = nil;
+        LooiCalendarMarkSelfWriteLocked();
         if (![store removeEvent:ev span:EKSpanThisEvent commit:YES error:&err]) {
             LooiCalendarSetError(error_out, @"ERR_IOS_CALENDAR_DELETE", err, @"Failed to delete calendar event");
             return 0;

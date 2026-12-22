@@ -49,7 +49,7 @@ export interface ProactiveRuntimeOptions {
     readonly ruleId?: string;
     readonly runId?: string;
     readonly sessionId?: string;
-  }) => Promise<void>;
+  }) => Promise<boolean | void>;
   readonly redactSecrets: (text: string) => string;
   readonly isClosed: () => boolean;
 }

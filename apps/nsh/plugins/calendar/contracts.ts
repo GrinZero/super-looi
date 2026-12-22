@@ -5,6 +5,17 @@ export type CalDavPresetId = "icloud" | "nextcloud" | "fastmail" | "qq" | "netea
 export type FeishuCalendarDomain = "feishu" | "lark";
 export type FeishuCalendarAuthMode = "feishu_plugin" | "standalone";
 export type CalendarRsvpStatus = "accepted" | "declined" | "tentative" | "needs_action";
+export type MeetingPlatform =
+  | "zoom"
+  | "google_meet"
+  | "teams"
+  | "feishu"
+  | "tencent_meeting"
+  | "dingtalk"
+  | "webex"
+  | "whereby"
+  | "jitsi"
+  | "other";
 
 export type CalendarSourceStatus =
   | "connected"
@@ -61,6 +72,8 @@ export interface CalendarEvent {
   readonly endDate?: string;
   readonly timeZone?: string;
   readonly url?: string;
+  readonly meetingUrl?: string;
+  readonly meetingPlatform?: MeetingPlatform;
   readonly status?: "confirmed" | "tentative" | "cancelled";
   readonly organizer?: string;
   readonly attendees?: readonly CalendarAttendee[];
@@ -147,16 +160,41 @@ export interface CalendarReminderConfig {
   readonly enabled: boolean;
   readonly leadMinutes: 5 | 10 | 15 | 30;
   readonly includeAllDay: boolean;
+  readonly meetingsOnly?: boolean;
 }
+
+export type CalendarReminderDeliveryState = "delivered" | "retrying" | "expired" | "skipped";
 
 export interface CalendarReminderRecord {
   readonly eventKey: string;
   readonly title: string;
   readonly startMs: number;
   readonly firedAt: string;
+  readonly state?: CalendarReminderDeliveryState;
+  readonly attempt?: number;
+  readonly nextRetryAt?: string;
   readonly spokenText?: string;
-  readonly skippedReason?: "quiet_hours" | "disabled" | "speak_interrupted" | "error";
+  readonly meetingUrl?: string;
+  readonly meetingPlatform?: MeetingPlatform;
+  readonly skippedReason?: "quiet_hours" | "disabled" | "speak_interrupted" | "os_notification_failed" | "error" | "expired" | "declined";
   readonly errorReason?: string;
+}
+
+export interface CalendarActiveReminderCard {
+  readonly eventKey: string;
+  readonly dedupeKey: string;
+  readonly title: string;
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly allDay: boolean;
+  readonly calendarTitle: string;
+  readonly provider: CalendarSourceKind;
+  readonly location?: string;
+  readonly meetingUrl?: string;
+  readonly meetingPlatform?: MeetingPlatform;
+  readonly shownAtMs: number;
+  readonly expiresAtMs: number;
+  readonly quietHours?: boolean;
 }
 
 export interface CalendarOAuthSessionState {
@@ -198,6 +236,7 @@ export interface CalendarPluginState {
   readonly feishuConnectorDomain?: FeishuCalendarDomain;
   readonly reminder: CalendarReminderConfig;
   readonly lastReminder?: CalendarReminderRecord;
+  readonly activeReminderCard?: CalendarActiveReminderCard;
   readonly oauthSession?: CalendarOAuthSessionState;
   readonly stage: CalendarStageState;
 }
@@ -256,7 +295,13 @@ export type CalendarPluginCommand =
   | { readonly type: "delete_event"; readonly eventKey: string }
   | { readonly type: "rsvp_event"; readonly eventKey: string; readonly status: CalendarRsvpStatus }
   | { readonly type: "save_reminder"; readonly reminder: CalendarReminderConfig }
-  | { readonly type: "open_stage"; readonly viewMode?: "today" | "week"; readonly selectedDateIso?: string }
+  | { readonly type: "dismiss_reminder_card"; readonly dedupeKey?: string }
+  | {
+      readonly type: "open_stage";
+      readonly viewMode?: "today" | "week";
+      readonly selectedDateIso?: string;
+      readonly selectedEventKey?: string;
+    }
   | { readonly type: "close_stage" }
   | {
       readonly type: "update_stage";

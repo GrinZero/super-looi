@@ -10,17 +10,20 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.CalendarContract;
 import android.provider.Settings;
 import java.util.Calendar;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -31,13 +34,84 @@ public final class CalendarBridge {
     private static final String PREF_PERMISSION_ASKED = "permission_asked";
     private static final int PERMISSION_REQUEST_CODE = 7404;
 
+    private static final long SELF_WRITE_IGNORE_MS = 1200L;
+
     private static volatile boolean permissionPending;
     private static volatile boolean permissionCancelled;
+    private static volatile boolean observingDesired;
+    private static volatile ContentObserver registeredObserver;
+    private static volatile long lastSelfWriteElapsedMs;
+    private static final AtomicLong changeCount = new AtomicLong(0L);
+    private static final Object observerLock = new Object();
 
     private CalendarBridge() {}
 
     public static boolean isPermissionRequestPending() {
         return permissionPending;
+    }
+
+    private static void markSelfWrite() {
+        lastSelfWriteElapsedMs = SystemClock.elapsedRealtime();
+    }
+
+    private static void registerObserverIfPossible() {
+        synchronized (observerLock) {
+            if (!observingDesired || registeredObserver != null) return;
+            Context app = SuperLooiHost.appContext();
+            if (app == null) return;
+            if (Build.VERSION.SDK_INT >= 23 && !hasRead(app)) return;
+            try {
+                ContentResolver resolver = app.getContentResolver();
+                ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                    @Override public void onChange(boolean selfChange) {
+                        onChange(selfChange, null);
+                    }
+
+                    @Override public void onChange(boolean selfChange, Uri uri) {
+                        if (!observingDesired || selfChange) return;
+                        long last = lastSelfWriteElapsedMs;
+                        if (last > 0L && SystemClock.elapsedRealtime() - last < SELF_WRITE_IGNORE_MS) {
+                            return;
+                        }
+                        changeCount.incrementAndGet();
+                    }
+                };
+                resolver.registerContentObserver(CalendarContract.Events.CONTENT_URI, true, observer);
+                registeredObserver = observer;
+            } catch (RuntimeException ignored) {
+                registeredObserver = null;
+            }
+        }
+    }
+
+    private static void unregisterObserver() {
+        synchronized (observerLock) {
+            ContentObserver observer = registeredObserver;
+            registeredObserver = null;
+            if (observer == null) return;
+            Context app = SuperLooiHost.appContext();
+            if (app == null) return;
+            try {
+                app.getContentResolver().unregisterContentObserver(observer);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    public static void setObserving(boolean enabled) {
+        synchronized (observerLock) {
+            observingDesired = enabled;
+            if (!enabled) {
+                unregisterObserver();
+                changeCount.set(0L);
+                return;
+            }
+        }
+        registerObserverIfPossible();
+    }
+
+    public static long takeChangeCount() {
+        return changeCount.getAndSet(0L);
     }
 
     private static SharedPreferences prefs(Context context) {
@@ -130,6 +204,9 @@ public final class CalendarBridge {
                 permissionCancelled = results.length == 0;
                 if (!permissionCancelled && app != null) {
                     prefs(app).edit().putBoolean(PREF_PERMISSION_ASKED, true).apply();
+                    if (hasRead(app)) {
+                        registerObserverIfPossible();
+                    }
                 }
                 permissionPending = false;
                 if (getFragmentManager() != null) {
@@ -253,7 +330,8 @@ public final class CalendarBridge {
                 CalendarContract.Instances.ALL_DAY,
                 CalendarContract.Instances.EVENT_TIMEZONE,
                 CalendarContract.Instances.STATUS,
-                CalendarContract.Instances.ORGANIZER
+                CalendarContract.Instances.ORGANIZER,
+                CalendarContract.Instances.SELF_ATTENDEE_STATUS
             };
             JSONArray out = new JSONArray();
             try (Cursor cursor = resolver.query(
@@ -289,12 +367,27 @@ public final class CalendarBridge {
                             ? "tentative"
                             : status == CalendarContract.Events.STATUS_CANCELED ? "cancelled" : "confirmed");
                     if (!cursor.isNull(10) && !cursor.getString(10).isEmpty()) item.put("organizer", cursor.getString(10));
+                    if (!cursor.isNull(11)) {
+                        int selfStatus = cursor.getInt(11);
+                        String mapped = mapAttendeeStatus(selfStatus);
+                        if (mapped != null) item.put("myRsvp", mapped);
+                    }
                     out.put(item);
                 }
             }
             return out.toString();
         } catch (JSONException err) {
             throw new IllegalStateException("ERR_ANDROID_CALENDAR_QUERY: " + err.getMessage(), err);
+        }
+    }
+
+    private static String mapAttendeeStatus(int status) {
+        switch (status) {
+            case CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED: return "accepted";
+            case CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED: return "declined";
+            case CalendarContract.Attendees.ATTENDEE_STATUS_TENTATIVE: return "tentative";
+            case CalendarContract.Attendees.ATTENDEE_STATUS_INVITED: return "needs_action";
+            default: return null;
         }
     }
 
@@ -381,6 +474,7 @@ public final class CalendarBridge {
                 String tz = input.optString("timeZone", TimeZone.getDefault().getID());
                 values.put(CalendarContract.Events.EVENT_TIMEZONE, tz.isEmpty() ? TimeZone.getDefault().getID() : tz);
             }
+            markSelfWrite();
             Uri inserted = resolver.insert(CalendarContract.Events.CONTENT_URI, values);
             if (inserted == null) {
                 throw new IllegalStateException("ERR_ANDROID_CALENDAR_CREATE: Insert returned null URI");
@@ -432,6 +526,7 @@ public final class CalendarBridge {
             }
             Uri uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id);
             if (values.size() > 0) {
+                markSelfWrite();
                 int updated = resolver.update(uri, values, null, null);
                 if (updated <= 0) {
                     throw new IllegalStateException("ERR_CALENDAR_EVENT_NOT_FOUND: System calendar event not found");
@@ -448,6 +543,7 @@ public final class CalendarBridge {
         try {
             long id = Long.parseLong(eventId.trim());
             Uri uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id);
+            markSelfWrite();
             int deleted = resolver.delete(uri, null, null);
             if (deleted <= 0) {
                 throw new IllegalStateException("ERR_CALENDAR_EVENT_NOT_FOUND: System calendar event not found");
