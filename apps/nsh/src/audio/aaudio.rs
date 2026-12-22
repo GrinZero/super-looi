@@ -293,6 +293,7 @@ fn retire_played(
             return;
         }
         let mut retired = false;
+        let (prev_pb, prev_cue_speech, _) = state.playback_sources();
         while chunks.front().is_some_and(|chunk| chunk.end_frame <= frame) {
             let chunk = chunks.pop_front().unwrap();
             state.pending_samples = state.pending_samples.saturating_sub(chunk.samples);
@@ -300,6 +301,7 @@ fn retire_played(
             retired = true;
         }
         if retired {
+            state.note_playback_retired(prev_pb, prev_cue_speech);
             if state.cue_pending_samples == 0 {
                 state.cue_has_speech = false;
             }

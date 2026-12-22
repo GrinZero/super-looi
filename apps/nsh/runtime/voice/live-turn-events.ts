@@ -5,6 +5,7 @@ import { type VoiceConversationMessage } from "@super-looi/runtime/telemetry";
 import type { NormalizedRealtimeEvent } from "./protocol.js";
 import { matchDeterministicPanelCommand } from "./tools/intelligent-ui.js";
 import { type RealtimeItem } from "@openai/agents-realtime";
+import { logVoiceDiag } from "./echo-diag.js";
 
 export async function handleTurnEvent(this: SessionRuntime, normalized: NormalizedRealtimeEvent, responseId: string): Promise<boolean> {
   if (normalized.kind === "text_delta") {
@@ -79,6 +80,18 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
         });
       }
       // MOSS is full duplex; speech_started alone does not interrupt active speech.
+      logVoiceDiag(
+        "speech_started",
+        {
+          provider: this.options.protocol.providerId,
+          itemId: normalized.itemId ?? "",
+          responseId: this.responseId,
+          audiblePlayback,
+          interruptedSpeaking: !isMoss && audiblePlayback,
+          utteranceSeq: this.utteranceSeq,
+        },
+        this.options.audio,
+      );
       this.options.onUserSpeechStarted?.({
         interruptedSpeaking: !isMoss && audiblePlayback,
       });
@@ -116,6 +129,20 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       this.userTranscript = this.currentUtteranceTranscript;
       this.publish({ userTranscript: this.userTranscript });
     }
+    logVoiceDiag(
+      "speech_stopped",
+      {
+        provider: this.options.protocol.providerId,
+        itemId: normalized.itemId ?? "",
+        responseId: this.responseId,
+        transcriptionFinal: normalized.transcriptionFinal === true,
+        transcriptLen: normalized.transcript?.trim().length ?? 0,
+        ...(normalized.transcript?.trim()
+          ? { transcriptPreview: normalized.transcript.trim().slice(0, 60) }
+          : {}),
+      },
+      this.options.audio,
+    );
     if (
       this.purpose === "conversation" &&
       normalized.transcriptionFinal === true
@@ -438,5 +465,13 @@ export function enterSpeaking(this: SessionRuntime, responseId: string): void {
   this.speakingDrainStartedAt = 0;
   this.audioStartedResponseId = responseId;
   this.phase = "speaking";
+  logVoiceDiag(
+    "response_audio_started",
+    {
+      provider: this.options.protocol.providerId,
+      responseId,
+    },
+    this.options.audio,
+  );
   this.publish({ phase: "speaking", error: "" });
 }

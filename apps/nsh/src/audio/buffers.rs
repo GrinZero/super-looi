@@ -6,6 +6,7 @@ pub(super) const MAX_FASTPATH_CHUNKS: usize = 100;
 pub(super) const MAX_FASTPATH_EVENTS: usize = 128;
 pub(super) const MAX_FASTPATH_HOLD_SAMPLES: u64 = 16_000; // <= 1000ms @ 16 kHz
 pub(super) const WAKE_REWIND_PRE_ROLL_SAMPLES: u64 = 4_800; // 300ms @ 16 kHz
+const ZERO_PACKET_BYTES: [u8; pcm::PACKET_SAMPLES * 2] = [0u8; pcm::PACKET_SAMPLES * 2];
 
 #[cfg_attr(
     not(any(target_os = "ios", target_os = "android", test)),
@@ -62,6 +63,8 @@ pub(super) struct AudioBuffers {
     pub(super) doa_degrade_reason: String,
     pub(super) mic_geometry: doa::MicArrayGeometry,
     pub(super) wake_ring: Arc<wake_ring::SharedWakeRing>,
+    pub(super) echo_gate: echo_gate::EchoGate,
+    pub(super) echo_ref: Arc<echo_gate::EchoRefTracker>,
     pub(super) kws_stream_start_16k: u64,
     webrtc_capture_tx: Arc<Mutex<Option<std::sync::mpsc::SyncSender<Vec<i16>>>>>,
     webrtc_capture_active: Arc<AtomicBool>,
@@ -128,6 +131,8 @@ impl Default for AudioBuffers {
             doa_degrade_reason: String::new(),
             mic_geometry: doa::MicArrayGeometry::default(),
             wake_ring: Arc::new(wake_ring::SharedWakeRing::default()),
+            echo_gate: echo_gate::EchoGate::default(),
+            echo_ref: Arc::new(echo_gate::EchoRefTracker::default()),
             kws_stream_start_16k: 0,
             webrtc_capture_tx: Arc::new(Mutex::new(None)),
             webrtc_capture_active: Arc::new(AtomicBool::new(false)),
@@ -145,6 +150,88 @@ impl AudioBuffers {
         self.webrtc_capture_active = tap.capture_active_flag();
     }
 
+    pub(super) fn playback_sources(&self) -> (bool, bool, bool) {
+        let playback_active = self.pending_samples > self.cue_pending_samples;
+        let speech_cue_active = self.cue_has_speech && self.cue_pending_samples > 0;
+        let system_tts_active = self.system_tts_speaking;
+        (playback_active, speech_cue_active, system_tts_active)
+    }
+
+    pub(super) fn note_playback_enqueued(&mut self, is_cue: bool, has_speech: bool) {
+        if is_cue && !has_speech {
+            return;
+        }
+        let source = if is_cue {
+            echo_gate::PlaybackSource::CueSpeech
+        } else {
+            echo_gate::PlaybackSource::Playback
+        };
+        self.echo_gate
+            .note_playback_activity(source, self.captured_samples);
+    }
+
+    pub(super) fn note_playback_retired(&mut self, prev_playback: bool, prev_cue_speech: bool) {
+        let prev_source = echo_gate::EchoGate::active_source(prev_playback, prev_cue_speech, false);
+        if prev_source != echo_gate::PlaybackSource::None {
+            self.echo_gate
+                .note_playback_activity(prev_source, self.captured_samples);
+        }
+    }
+
+    pub(super) fn set_system_tts_speaking(&mut self, speaking: bool) {
+        if self.system_tts_speaking || speaking {
+            self.echo_gate.note_playback_activity(
+                echo_gate::PlaybackSource::SystemTts,
+                self.captured_samples,
+            );
+        }
+        self.system_tts_speaking = speaking;
+        self.sync_wake_ring_flags();
+    }
+
+    pub(super) fn echo_gate_snapshot(&self) -> echo_gate::EchoGateSnapshot {
+        let (pb, cue, tts) = self.playback_sources();
+        self.echo_gate.snapshot(self.captured_samples, pb, cue, tts)
+    }
+
+    fn emit_webrtc_capture(&self, bytes: &[u8]) {
+        if !self.muted && self.webrtc_capture_active.load(Ordering::Acquire) {
+            if let Ok(guard) = self.webrtc_capture_tx.try_lock()
+                && let Some(tx) = guard.as_ref()
+            {
+                let mut samples = Vec::with_capacity(bytes.len() / 2);
+                for chunk in bytes.chunks_exact(2) {
+                    samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+                }
+                if !samples.is_empty() {
+                    let _ = tx.try_send(samples);
+                }
+            }
+        }
+    }
+
+    fn patch_trailing_capture_with_onset(&mut self, prev_onset_bytes: &[u8]) {
+        let pkt_bytes = pcm::PACKET_SAMPLES * 2;
+        if prev_onset_bytes.len() < pkt_bytes {
+            return;
+        }
+        let mut frames = prev_onset_bytes.chunks_exact(pkt_bytes).rev();
+        for (pkt, _) in self.fastpath_held_capture.iter_mut().rev() {
+            let Some(src) = frames.next() else {
+                return;
+            };
+            pkt.clear();
+            pkt.extend_from_slice(src);
+        }
+        for (pkt, _) in self.capture.iter_mut().rev() {
+            let Some(src) = frames.next() else {
+                return;
+            };
+            pkt.clear();
+            pkt.extend_from_slice(src);
+        }
+    }
+
     pub(super) fn sync_wake_ring_flags(&self) {
         let rec = self.wake_doa_enabled
             && self.doa_available
@@ -154,10 +241,11 @@ impl AudioBuffers {
         self.wake_ring.set_record_enabled(rec);
         self.wake_ring
             .set_suppressed(self.captured_samples < self.suppress_until_sample);
-        let playback = self.pending_samples > self.cue_pending_samples
-            || (self.cue_has_speech && self.cue_pending_samples > 0)
-            || self.system_tts_speaking;
-        self.wake_ring.set_playback_active(playback);
+        let (pb, cue, tts) = self.playback_sources();
+        let protected = self
+            .echo_gate
+            .is_protected(self.captured_samples, pb, cue, tts);
+        self.wake_ring.set_playback_active(protected);
     }
 
     pub(super) fn push_cascaded_event(&mut self, ev: CascadedAudioEvent) {
@@ -391,19 +479,6 @@ impl AudioBuffers {
         if bytes.is_empty() || !self.error.is_empty() {
             return;
         }
-        if !self.muted && self.webrtc_capture_active.load(Ordering::Acquire) {
-            if let Ok(guard) = self.webrtc_capture_tx.try_lock()
-                && let Some(tx) = guard.as_ref()
-            {
-                let mut samples = Vec::with_capacity(bytes.len() / 2);
-                for chunk in bytes.chunks_exact(2) {
-                    samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
-                }
-                if !samples.is_empty() {
-                    let _ = tx.try_send(samples);
-                }
-            }
-        }
         if self.muted || self.captured_samples < self.suppress_until_sample {
             let had_gate = !self.gate_queue.is_empty();
             self.captured_samples += (self.partial.len() / 2) as u64;
@@ -426,21 +501,57 @@ impl AudioBuffers {
             return;
         }
 
-        // Feed the 16s (512 KiB @ 16kHz mono) rewind ring unconditionally across all active capture modes
-        // (1-mic, stereo, iOS Simulator, KwsStandby, RealtimeCapture, CascadedCall).
-        let chunk_start_16k = self.wake_ring.mono_total_samples_16k();
-        self.wake_ring.push_mono_16k_le(bytes);
-        // Avoid waking looi-fastpath at 50 Hz during idle KwsStandby when no post-wake eval is active.
-        if self.mode != CaptureMode::KwsStandby
-            || self.fastpath_standby_eval_active
-            || self.fastpath_wake_signal.is_some()
-        {
-            self.enqueue_fastpath_chunk(bytes, chunk_start_16k);
-        }
+        let (pb, cue_speech, sys_tts) = self.playback_sources();
 
         if self.mode == CaptureMode::KwsStandby {
+            let protect_standby_streams = cue_speech
+                || sys_tts
+                || self.fastpath_standby_eval_active
+                || self.fastpath_wake_signal.is_some();
+            let suppress_standby = if protect_standby_streams
+                && self
+                    .echo_gate
+                    .is_protected(self.captured_samples, pb, cue_speech, sys_tts)
+            {
+                let d = self.echo_gate.process_frame(
+                    bytes,
+                    self.captured_samples,
+                    pb,
+                    cue_speech,
+                    sys_tts,
+                    &self.echo_ref,
+                );
+                if let Some(preroll) = &d.onset_preroll {
+                    let prev_len = preroll.len().saturating_sub(bytes.len());
+                    if prev_len > 0 {
+                        self.wake_ring
+                            .overwrite_recent_mono_16k_le(&preroll[..prev_len]);
+                    }
+                }
+                d.suppress
+            } else {
+                false
+            };
+            let chunk_start_16k = self.wake_ring.mono_total_samples_16k();
+            let sample_count = bytes.len() / 2;
+            if suppress_standby {
+                self.wake_ring.push_mono_16k_silence(sample_count);
+                self.emit_webrtc_capture(&vec![0u8; sample_count * 2]);
+            } else {
+                self.wake_ring.push_mono_16k_le(bytes);
+                self.emit_webrtc_capture(bytes);
+            }
+            // Avoid waking looi-fastpath at 50 Hz during idle KwsStandby when no post-wake eval is active.
+            if self.fastpath_standby_eval_active || self.fastpath_wake_signal.is_some() {
+                if suppress_standby {
+                    let silence = vec![0u8; sample_count * 2];
+                    self.enqueue_fastpath_chunk(&silence, chunk_start_16k);
+                } else {
+                    self.enqueue_fastpath_chunk(bytes, chunk_start_16k);
+                }
+            }
             let kws_start_16k = self.captured_samples;
-            self.captured_samples += (bytes.len() / 2) as u64;
+            self.captured_samples += sample_count as u64;
             if self.kws_queue.len() == MAX_KWS_CHUNKS {
                 self.clear_kws_queue();
                 self.kws_epoch = self.kws_epoch.wrapping_add(1);
@@ -456,8 +567,41 @@ impl AudioBuffers {
             self.kws_notify.notify_one();
             return;
         }
+
         if self.mode == CaptureMode::CascadedCall {
-            self.captured_samples += (bytes.len() / 2) as u64;
+            let sample_count = bytes.len() / 2;
+            let protect_ring =
+                self.echo_gate
+                    .is_protected(self.captured_samples, pb, cue_speech, sys_tts);
+            let chunk_start_16k = self.wake_ring.mono_total_samples_16k();
+            if protect_ring {
+                let d = self.echo_gate.process_frame(
+                    bytes,
+                    self.captured_samples,
+                    pb,
+                    cue_speech,
+                    sys_tts,
+                    &self.echo_ref,
+                );
+                if d.suppress {
+                    self.wake_ring.push_mono_16k_silence(sample_count);
+                } else {
+                    if let Some(preroll) = &d.onset_preroll {
+                        let prev_len = preroll.len().saturating_sub(bytes.len());
+                        if prev_len > 0 {
+                            self.wake_ring
+                                .overwrite_recent_mono_16k_le(&preroll[..prev_len]);
+                        }
+                    }
+                    self.wake_ring.push_mono_16k_le(bytes);
+                }
+            } else {
+                self.wake_ring.push_mono_16k_le(bytes);
+            }
+            // CascadedCall runs its own NeuralGate on `gate_queue` and WebRTC tap.
+            self.emit_webrtc_capture(bytes);
+            self.enqueue_fastpath_chunk(bytes, chunk_start_16k);
+            self.captured_samples += sample_count as u64;
             if self.gate_queue.len() == MAX_GATE_CHUNKS
                 && let Some(mut dropped) = self.gate_queue.pop_front()
                 && self.free_gate_chunks.len() < MAX_GATE_CHUNKS
@@ -473,8 +617,13 @@ impl AudioBuffers {
             chunk.extend_from_slice(bytes);
             self.gate_queue.push_back(chunk);
             self.gate_notify.notify_one();
+            self.sync_wake_ring_flags();
             return;
         }
+
+        // RealtimeCapture: packetize first so the echo gate evaluates exact 20 ms frames
+        // and emits paced silence (or in-place onset backfill) identically across capture,
+        // FastPath, MonoRewindRing16k, and WebRTC tap.
         self.partial.extend_from_slice(bytes);
         while self.partial.len() >= pcm::PACKET_SAMPLES * 2 {
             let packet_bytes = pcm::PACKET_SAMPLES * 2;
@@ -486,6 +635,35 @@ impl AudioBuffers {
             packet.extend_from_slice(&self.partial[..packet_bytes]);
             self.partial.drain(..packet_bytes);
             let pkt_ts = self.captured_samples;
+            let (pb_now, cue_now, tts_now) = self.playback_sources();
+            let decision = self.echo_gate.process_frame(
+                &packet,
+                pkt_ts,
+                pb_now,
+                cue_now,
+                tts_now,
+                &self.echo_ref,
+            );
+            let chunk_start_16k = self.wake_ring.mono_total_samples_16k();
+            if decision.suppress {
+                packet.clear();
+                packet.extend_from_slice(&ZERO_PACKET_BYTES);
+                self.wake_ring.push_mono_16k_silence(pcm::PACKET_SAMPLES);
+                self.enqueue_fastpath_chunk(&ZERO_PACKET_BYTES, chunk_start_16k);
+                self.emit_webrtc_capture(&ZERO_PACKET_BYTES);
+            } else {
+                if let Some(preroll) = &decision.onset_preroll {
+                    let prev_len = preroll.len().saturating_sub(packet_bytes);
+                    if prev_len > 0 {
+                        let prev = &preroll[..prev_len];
+                        self.patch_trailing_capture_with_onset(prev);
+                        self.wake_ring.overwrite_recent_mono_16k_le(prev);
+                    }
+                }
+                self.wake_ring.push_mono_16k_le(&packet);
+                self.enqueue_fastpath_chunk(&packet, chunk_start_16k);
+                self.emit_webrtc_capture(&packet);
+            }
             self.captured_samples += pcm::PACKET_SAMPLES as u64;
             if self.fastpath_hold {
                 if self.fastpath_held_capture.len() >= pcm::MAX_CAPTURE_PACKETS
@@ -524,6 +702,7 @@ impl AudioBuffers {
                 self.capture.push_back((packet, pkt_ts));
             }
         }
+        self.sync_wake_ring_flags();
     }
     #[cfg(any(target_os = "ios", target_os = "android", test))]
     fn fail(&mut self, code: &str, error: &str) {
@@ -539,6 +718,8 @@ impl AudioBuffers {
     }
 
     fn clear_playback(&mut self) {
+        let (pb, cue_speech, _) = self.playback_sources();
+        self.note_playback_retired(pb, cue_speech);
         let next_gen = self.generation.wrapping_add(1);
         self.generation = if next_gen == 0 { 1 } else { next_gen };
         self.playback.clear();

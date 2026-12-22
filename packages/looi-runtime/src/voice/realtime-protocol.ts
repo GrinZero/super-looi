@@ -12,7 +12,7 @@ export type RealtimeInterruptContext = {
 };
 export type NormalizedRealtimeEvent =
   | { kind: "session_attached"; sessionId?: string; followUpMessages: Record<string, unknown>[] }
-  | { kind: "session_ready"; sessionId?: string }
+  | { kind: "session_ready"; sessionId?: string; sessionConfig?: Record<string, unknown> }
   | { kind: "user_speech_started"; itemId?: string }
   | { kind: "user_transcription_started"; itemId?: string }
   /** The latest full user transcript, including recognition revisions. */
@@ -376,7 +376,21 @@ export function createOpenAiRealtimeProtocol(options: { instructions?: string; m
       if (event instanceof Uint8Array) return { kind: "ignored", rawType: "binary" };
       const type = string(event.type), id = responseId(event), identity = audioIdentity(event);
       switch (type) {
-        case "session.updated": return { kind: "session_ready", sessionId: string(object(event.session).id) || undefined };
+        case "session.updated": {
+          const session = object(event.session);
+          const input = object(object(session.audio).input);
+          const hasConfig = "turn_detection" in input || "noise_reduction" in input || "transcription" in input;
+          const sessionConfig = hasConfig ? {
+            turn_detection: input.turn_detection,
+            noise_reduction: input.noise_reduction,
+            transcription: input.transcription,
+          } : undefined;
+          return {
+            kind: "session_ready",
+            sessionId: string(session.id) || undefined,
+            ...(sessionConfig ? { sessionConfig } : {}),
+          };
+        }
         case "response.created": return { kind: "response_started", responseId: id };
         case "response.content_part.added": return object(event.part).type === "audio" ? { kind: "audio_started", responseId: id, ...identity } : { kind: "ignored", rawType: type };
         case "response.output_audio.delta":

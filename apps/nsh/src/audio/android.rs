@@ -195,8 +195,14 @@ impl Audio {
         if capture && matches!(mode, AecMode::Auto | AecMode::Software) {
             telemetry.software();
         }
+        let echo_ref = shared
+            .lock()
+            .map(|s| s.echo_ref.clone())
+            .unwrap_or_default();
         let mut audio = Self {
-            aec: telemetry.active.then(|| Arc::new(AecEngine::new())),
+            aec: telemetry
+                .active
+                .then(|| Arc::new(AecEngine::with_echo_ref(echo_ref))),
             telemetry,
             shared,
             running: Arc::new(AtomicBool::new(true)),
@@ -204,6 +210,8 @@ impl Audio {
             device: Arc::new(AtomicI32::new(0)),
             gain_cmd: Arc::new(AtomicU64::new(pack_gain_command(1.0, 0, 0))),
         };
+        let input_queue_ms_x100 = Arc::new(AtomicI32::new(0));
+        let delay_aligner = Arc::new(super::render_align::DelayAligner::new());
         let output = api.stream(false, false, normal_mode)?;
         audio.device.store(
             unsafe { (api.device)(output.handle as Handle) },
@@ -262,6 +270,7 @@ impl Audio {
             let running = audio.running.clone();
             let ch_usize = in_channels.max(1) as usize;
             let frames_per_read = ((in_rate.max(8_000) / 50) as usize).max(160);
+            let capture_in_queue_ms_x100 = input_queue_ms_x100.clone();
             audio.workers.push(thread::spawn(move || {
                 let mut buffer = vec![0i16; frames_per_read * ch_usize];
                 let mut resampler = AntiAliasedResampler::new(in_rate.max(8_000));
@@ -289,6 +298,16 @@ impl Audio {
                         break;
                     }
                     if count > 0 && running.load(Ordering::Acquire) {
+                        let in_queued = unsafe {
+                            (api.frames_written)(input.handle as Handle)
+                                - (api.frames_read)(input.handle as Handle)
+                        }
+                        .max(0);
+                        let in_ms_x100 = ((in_queued as f64) * 100_000.0
+                            / f64::from(in_rate.max(8_000)))
+                        .round()
+                        .clamp(0.0, 50_000.0) as i32;
+                        capture_in_queue_ms_x100.store(in_ms_x100, Ordering::Release);
                         let raw_interleaved = &buffer[..(count as usize) * ch_usize];
                         if let Err(e) = android_doa::process_captured_chunk(
                             raw_interleaved,
@@ -316,6 +335,8 @@ impl Audio {
         let device = audio.device.clone();
         let gain_cmd = audio.gain_cmd.clone();
         let aec = audio.aec.clone();
+        let render_in_queue_ms_x100 = input_queue_ms_x100;
+        let render_aligner = delay_aligner;
         audio.workers.push(thread::spawn(move || {
             let mut seen_generation = 0;
             let mut focus_tick = 0u32;
@@ -382,6 +403,12 @@ impl Audio {
                 let mut scaled_buffer = [0i16; 480];
                 let mut next_ramp = ramp;
                 next_ramp.apply(&raw_buffer, &mut scaled_buffer);
+                // Measure output queue depth BEFORE write so we do not double-count this chunk.
+                let out_queued_before = unsafe {
+                    (api.frames_written)(output.handle as Handle)
+                        - (api.frames_read)(output.handle as Handle)
+                }
+                .max(0);
                 let written = unsafe {
                     (api.write)(
                         output.handle as Handle,
@@ -405,13 +432,12 @@ impl Audio {
                 if written_usize > 0
                     && let Some(aec) = &aec
                 {
-                    let handle = output.handle as Handle;
-                    let queued =
-                        unsafe { (api.frames_written)(handle) - (api.frames_read)(handle) }.max(0);
-                    if let Err(e) = aec.push_render_24k_i16(
-                        &scaled_buffer[..written_usize],
-                        Some((queued / 24).min(500) as i32),
-                    ) {
+                    let out_ms = out_queued_before as f64 / 24.0;
+                    let in_ms = f64::from(render_in_queue_ms_x100.load(Ordering::Acquire)) / 100.0;
+                    let aligned_delay = render_aligner.observe_queue_delay_ms(out_ms, in_ms);
+                    if let Err(e) =
+                        aec.push_render_24k_i16(&scaled_buffer[..written_usize], aligned_delay)
+                    {
                         fail(&shared, "AEC_RENDER", &e);
                         running.store(false, Ordering::Release);
                         break;

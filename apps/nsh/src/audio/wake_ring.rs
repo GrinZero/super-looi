@@ -428,6 +428,22 @@ impl MonoRewindRing16k {
         }
     }
 
+    /// Overwrite the trailing `bytes.len() / 2` samples in place without altering ring indices.
+    /// Used to restore confirmed near-end barge-in onset without creating a delayed burst.
+    pub fn overwrite_recent_pcm16_le(&mut self, bytes: &[u8]) {
+        let count = bytes.len() / 2;
+        if count == 0 || self.len == 0 || self.capacity == 0 {
+            return;
+        }
+        let apply = count.min(self.len);
+        let skip_samples = count - apply;
+        let start_pos = (self.write_pos + self.capacity - apply) % self.capacity;
+        for (i, pair) in bytes[skip_samples * 2..].chunks_exact(2).enumerate() {
+            let idx = (start_pos + i) % self.capacity;
+            self.samples[idx] = i16::from_le_bytes([pair[0], pair[1]]);
+        }
+    }
+
     pub fn read_samples_range(&self, from_sample_16k: u64, to_sample_16k: u64) -> (u64, Vec<i16>) {
         let oldest = self.oldest_sample_16k();
         let clamped_start = from_sample_16k.max(oldest).min(self.total_samples_16k);
@@ -535,6 +551,13 @@ impl SharedWakeRing {
     pub fn push_mono_16k_silence(&self, sample_count: usize) {
         if let Ok(mut mono) = self.mono_rewind.lock() {
             mono.push_silence(sample_count);
+        }
+    }
+
+    /// Restore confirmed near-end onset samples in place over the trailing silenced window.
+    pub fn overwrite_recent_mono_16k_le(&self, bytes: &[u8]) {
+        if let Ok(mut mono) = self.mono_rewind.lock() {
+            mono.overwrite_recent_pcm16_le(bytes);
         }
     }
 

@@ -28,6 +28,7 @@ import type { VoiceSession } from "./session.js";
 import { VoiceConversationWindow } from "./conversation-window.js";
 import { VoiceContextLedger } from "./context-brief.js";
 import { VoiceSocketPrewarmer } from "./socket-prewarmer.js";
+import { logVoiceDiag } from "./echo-diag.js";
 import { createVoiceToolDefinitions } from "./tools/definitions.js";
 import { VoiceHomeReferences } from "./tools/home.js";
 import type { IntelligentUiVoiceToolPort } from "./tools/intelligent-ui.js";
@@ -313,6 +314,25 @@ export class VoiceRuntime {
       audio: options.audio,
       cacheDir: options.wakeAckCacheDir?.trim() || undefined,
       observeWindowMs: options.wakeAckObserveWindowMs,
+      onEvent: (event) => {
+        if (event.kind === "synthesis_finished") return;
+        logVoiceDiag(
+          "wake_ack",
+          {
+            kind: event.kind,
+            ...(event.kind === "played_cached_voice"
+              ? { phrase: event.phrase, durationMs: event.durationMs }
+              : event.kind === "played_system_tts"
+                ? { phrase: event.phrase }
+                : event.kind === "played_soft_chime" || event.kind === "interrupted"
+                  ? { reason: event.reason }
+                  : event.kind === "armed"
+                    ? { mode: event.mode }
+                    : {}),
+          },
+          options.audio,
+        );
+      },
     });
     this.wakeAckTts = new TtsBackend({
       audio: options.audio,
@@ -2229,6 +2249,16 @@ export class VoiceRuntime {
       const initialDoaSeq =
         (status.wakeWord ? status.wakeDoaSeq : buffered?.wakeDoaSeq) ??
         (initialDoa ? wakeSeq : 0);
+      logVoiceDiag(
+        "wake_detected",
+        {
+          wakeSeq,
+          fastPathEval: this.isFastPathWakeEvalArmed(),
+          wakeAckMode: this.credentials.wakeAckMode,
+          wakeDoaEnabled: this.state.wakeAutoTurnEnabled !== false,
+        },
+        this.options.audio,
+      );
 
       if (this.isFastPathWakeEvalArmed()) {
         this.startWakeEval();

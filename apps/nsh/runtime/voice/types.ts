@@ -124,6 +124,15 @@ export interface VoiceAudioPort {
     aecDelayMs?: number;
     aecErleDb?: number;
     aecDetail?: string;
+    aecMeasuredDelayMs?: number;
+    echoGateSuppressed?: boolean;
+    echoGateReason?: string;
+    echoGateHangoverMs?: number;
+    echoGateBargeInActive?: boolean;
+    echoGateSuppressedFrames?: number;
+    echoGateBargeInCount?: number;
+    echoGateLastBargeInReason?: string;
+    echoRefRms?: number;
     state: string;
     permission: string;
     error: string;

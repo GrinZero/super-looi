@@ -49,6 +49,15 @@ pub struct VoiceAudioStatus {
     pub aec_delay_ms: i32,
     pub aec_erle_db: f64,
     pub aec_detail: String,
+    pub aec_measured_delay_ms: i32,
+    pub echo_gate_suppressed: bool,
+    pub echo_gate_reason: String,
+    pub echo_gate_hangover_ms: u32,
+    pub echo_gate_barge_in_active: bool,
+    pub echo_gate_suppressed_frames: u64,
+    pub echo_gate_barge_in_count: u64,
+    pub echo_gate_last_barge_in_reason: String,
+    pub echo_ref_rms: f64,
     /// idle, running, or error.
     pub state: String,
     /// granted, denied, undetermined, unavailable, or unknown.

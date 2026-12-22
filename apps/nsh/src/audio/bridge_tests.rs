@@ -422,3 +422,171 @@ fn wake_ack_and_soft_cue_preserve_capture_and_track_speech_gate_flag() {
         assert_eq!(buf.pending_samples, 0);
     }
 }
+
+fn pcm_square_frame(amplitude: i16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(640);
+    for i in 0..320 {
+        let s = if (i / 16) % 2 == 0 {
+            amplitude
+        } else {
+            -amplitude
+        };
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+fn pcm_is_zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|&b| b == 0)
+}
+
+#[test]
+fn realtime_echo_gate_zeros_playback_and_hangover_on_paced_schedule_and_rewind_ring() {
+    let mut buf = AudioBuffers::default();
+    buf.pending_samples = 4800; // active playback
+    buf.note_playback_enqueued(false, false);
+    for _ in 0..8 {
+        buf.echo_ref.record_render_10ms_rms(0.25);
+    }
+    buf.echo_ref.record_aec_metrics(40, 12.0);
+    let echo = pcm_square_frame(1_200);
+
+    for _ in 0..5 {
+        buf.captured(&echo);
+    }
+    assert_eq!(buf.capture.len(), 5);
+    assert!(buf.capture.iter().all(|(p, _)| pcm_is_zero(p)));
+    assert_eq!(buf.fastpath_queue.len(), 5);
+    assert!(buf.fastpath_queue.iter().all(|(p, _)| pcm_is_zero(p)));
+    let (_, ring_during) = buf.wake_ring.read_mono_16k_range(0, 5 * 320);
+    assert!(ring_during.iter().all(|&s| s == 0));
+
+    // Interrupt / clear playback: hangover MUST still protect for 450 ms (7200 samples -> 23 x 20ms frames).
+    buf.clear_playback();
+    let hangover_frames = echo_gate::PLAYBACK_HANGOVER_SAMPLES.div_ceil(320) as usize;
+    for _ in 0..hangover_frames {
+        buf.captured(&echo);
+    }
+    let after_hangover_start = 5 + hangover_frames;
+    assert_eq!(buf.capture.len(), after_hangover_start);
+    assert!(buf.capture.iter().all(|(p, _)| pcm_is_zero(p)));
+    let (_, ring_hangover) = buf
+        .wake_ring
+        .read_mono_16k_range(0, (after_hangover_start * 320) as u64);
+    assert!(ring_hangover.iter().all(|&s| s == 0));
+
+    // After hangover expires: next frame passes immediately without flushing earlier echo frames.
+    buf.captured(&echo);
+    assert_eq!(buf.capture.len(), after_hangover_start + 1);
+    assert!(!pcm_is_zero(&buf.capture.back().unwrap().0));
+    assert!(pcm_is_zero(&buf.capture[after_hangover_start - 1].0));
+}
+
+#[test]
+fn cue_speech_and_system_tts_protect_capture_and_standby_rewind_ring() {
+    let mut buf = AudioBuffers::default();
+    // 1) RealtimeCapture with cue_has_speech ("在呢"): queued_playback_ms would be 0, gate MUST suppress.
+    buf.pending_samples = 4800;
+    buf.cue_pending_samples = 4800;
+    buf.cue_has_speech = true;
+    buf.note_playback_enqueued(true, true);
+    let wake_ack_echo = pcm_square_frame(2_200);
+    for _ in 0..6 {
+        buf.captured(&wake_ack_echo);
+    }
+    assert_eq!(buf.capture.len(), 6);
+    assert!(buf.capture.iter().all(|(p, _)| pcm_is_zero(p)));
+    let snap = buf.echo_gate_snapshot();
+    assert!(snap.suppressed);
+    assert_eq!(snap.reason, "cue_speech");
+
+    // 2) KwsStandby post-wake eval while cue_has_speech is active: rewind ring & fastpath stay silent.
+    buf.switch_mode(CaptureMode::KwsStandby);
+    buf.suppress_until_sample = buf.captured_samples;
+    buf.fastpath_standby_eval_active = true;
+    let ring_before = buf.wake_ring.mono_total_samples_16k();
+    for _ in 0..3 {
+        buf.captured(&wake_ack_echo);
+    }
+    let (_, ring_after_cue) = buf
+        .wake_ring
+        .read_mono_16k_range(ring_before, buf.wake_ring.mono_total_samples_16k());
+    assert_eq!(ring_after_cue.len(), 3 * 320);
+    assert!(ring_after_cue.iter().all(|&s| s == 0));
+    assert!(buf.fastpath_queue.iter().all(|(p, _)| pcm_is_zero(p)));
+
+    // 3) System TTS in RealtimeCapture: even loud speech is muted while active and during 600 ms hangover.
+    buf.clear_playback();
+    buf.switch_mode(CaptureMode::RealtimeCapture);
+    buf.set_system_tts_speaking(true);
+    let loud = pcm_square_frame(12_000);
+    for _ in 0..5 {
+        buf.captured(&loud);
+    }
+    assert!(buf.capture.iter().all(|(p, _)| pcm_is_zero(p)));
+    assert_eq!(buf.echo_gate_snapshot().reason, "system_tts");
+    buf.set_system_tts_speaking(false);
+    let tts_hang_frames = (echo_gate::SYSTEM_TTS_HANGOVER_SAMPLES / 320) as usize;
+    for _ in 0..tts_hang_frames {
+        buf.captured(&loud);
+    }
+    assert!(buf.capture.iter().all(|(p, _)| pcm_is_zero(p)));
+    buf.captured(&loud);
+    assert!(!pcm_is_zero(&buf.capture.back().unwrap().0));
+}
+
+#[test]
+fn realtime_barge_in_releases_sustained_near_end_and_backfills_onset_in_place() {
+    let mut buf = AudioBuffers::default();
+    buf.pending_samples = 48_000;
+    buf.note_playback_enqueued(false, false);
+    for _ in 0..10 {
+        buf.echo_ref.record_render_10ms_rms(0.15);
+    }
+    buf.echo_ref.record_aec_metrics(40, 18.0);
+    let user = pcm_square_frame(6_500);
+
+    // 10 frames (200 ms) of sustained near-end speech triggers barge-in on frame 10.
+    for _ in 0..10 {
+        buf.captured(&user);
+    }
+    assert_eq!(buf.capture.len(), 10);
+    for (i, (pkt, ts)) in buf.capture.iter().enumerate() {
+        assert_eq!(
+            *ts,
+            (i as u64) * 320,
+            "packet timestamps must stay contiguous"
+        );
+        assert!(
+            !pcm_is_zero(pkt),
+            "onset frame {i} must be restored in place"
+        );
+    }
+    let (_, ring_samples) = buf.wake_ring.read_mono_16k_range(0, 10 * 320);
+    assert_eq!(ring_samples.len(), 10 * 320);
+    assert!(ring_samples.iter().any(|&s| s != 0));
+    let snap = buf.echo_gate_snapshot();
+    assert!(snap.barge_in_active);
+    assert_eq!(snap.barge_in_count, 1);
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[test]
+fn status_exposes_echo_gate_and_measured_delay_telemetry() {
+    let shared = Arc::new(Mutex::new(AudioBuffers::default()));
+    {
+        let mut buf = shared.lock().unwrap();
+        buf.echo_ref.record_measured_delay_ms(64);
+        buf.pending_samples = 4800;
+        buf.note_playback_enqueued(false, false);
+        buf.captured(&pcm_square_frame(800));
+    }
+    let mut audio = test_audio(shared, true);
+    let st = audio.status();
+    assert_eq!(st.aec_measured_delay_ms, 64);
+    assert!(st.echo_gate_suppressed);
+    assert_eq!(st.echo_gate_reason, "playback");
+    assert!(st.echo_gate_hangover_ms > 0);
+    assert_eq!(st.echo_gate_suppressed_frames, 1);
+    assert_eq!(st.echo_gate_barge_in_count, 0);
+}

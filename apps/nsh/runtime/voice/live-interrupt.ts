@@ -1,5 +1,6 @@
 import type { SessionRuntime } from "./live-session.js";
 import { randomUUID } from "node:crypto";
+import { logVoiceDiag } from "./echo-diag.js";
 
 const CANCEL_ACK_DEADLINE_MS = 4_000;
 
@@ -104,6 +105,19 @@ export function applyInterrupt(
   }
 
   const playback = this.audioPipeline.playedPosition(queuedMs);
+  logVoiceDiag(
+    "interrupt",
+    {
+      provider: this.options.protocol.providerId,
+      trigger,
+      responseId: this.responseId,
+      itemId: playback?.itemId ?? "",
+      playedMs: playback ? Math.max(0, Math.floor(playback.playedMs)) : 0,
+      queuedMs: Math.round(queuedMs * 10) / 10,
+      responseInProgress,
+    },
+    this.options.audio,
+  );
   this.flushStoppedPlayback(this.responseId, this.turnId);
   const cancelEventId =
     trigger === "manual" &&

@@ -558,7 +558,7 @@ impl VoiceAudio {
     pub fn stop_system_tts(&mut self) {
         self.system_tts.stop();
         if let Ok(mut b) = self.shared.lock() {
-            b.system_tts_speaking = false;
+            b.set_system_tts_speaking(false);
         }
     }
 

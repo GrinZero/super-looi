@@ -165,6 +165,8 @@ fn flush_ios_player(
         let completion = RcBlock::new(move |_kind: isize| {
             if let Ok(mut state) = shared.lock() {
                 if state.generation == generation {
+                    let (prev_pb, prev_cue_speech, _) = state.playback_sources();
+                    state.note_playback_retired(prev_pb, prev_cue_speech);
                     state.pending_samples = state.pending_samples.saturating_sub(count);
                     state.cue_pending_samples = state.cue_pending_samples.saturating_sub(cue_count);
                     if state.cue_pending_samples == 0 {
@@ -328,7 +330,12 @@ impl Audio {
                     audio.telemetry.software();
                 }
                 if audio.telemetry.backend == "sonora_aec3" {
-                    audio.aec = Some(Arc::new(AecEngine::new()));
+                    let echo_ref = audio
+                        .shared
+                        .lock()
+                        .map(|s| s.echo_ref.clone())
+                        .unwrap_or_default();
+                    audio.aec = Some(Arc::new(AecEngine::with_echo_ref(echo_ref)));
                 }
                 audio.input = Some(input);
             }
@@ -383,11 +390,20 @@ impl Audio {
                         );
                     }
                 }
+                let aligner = Arc::new(super::render_align::DelayAligner::new());
                 if let Some(aec) = audio.aec.clone() {
-                    install_render_tap(&mixer, &audio.session, aec, audio.shared.clone())?;
+                    install_render_tap(
+                        &mixer,
+                        audio.session.clone(),
+                        aec,
+                        aligner.clone(),
+                        audio.shared.clone(),
+                    )?;
                     audio.mixer_tap = Some(mixer);
                 }
                 let aec = audio.aec.clone();
+                let capture_session = audio.session.clone();
+                let capture_aligner = aligner;
                 let capture_shared = audio.shared.clone();
                 let wake_ring = audio
                     .shared
@@ -396,7 +412,7 @@ impl Audio {
                     .unwrap_or_default();
                 let converter = Mutex::new(AntiAliasedResampler::new(rate.round() as u32));
                 let scratch = Mutex::new(ios_doa::TapScratch::new());
-                let tap = RcBlock::new(move |buffer: *mut AnyObject, _time: *mut AnyObject| {
+                let tap = RcBlock::new(move |buffer: *mut AnyObject, time: *mut AnyObject| {
                     let Some(buffer) = buffer.as_ref() else {
                         return;
                     };
@@ -409,6 +425,15 @@ impl Audio {
                     let pointers = std::slice::from_raw_parts(data, channels as usize);
                     if pointers.iter().any(|p| p.is_null()) {
                         return;
+                    }
+                    if let Some(aec) = &aec {
+                        let (host_ns, _) = read_audio_time(time);
+                        let (in_lat, out_lat) = read_session_latencies(&capture_session);
+                        if let Some(delay_ms) =
+                            capture_aligner.observe_capture(host_ns, in_lat, out_lat)
+                        {
+                            aec.set_delay_ms(delay_ms);
+                        }
                     }
                     let mut sc = scratch.lock().unwrap_or_else(|e| e.into_inner());
                     sc.fill_mono_and_stereo(pointers, len);

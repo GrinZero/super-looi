@@ -101,6 +101,7 @@ impl WebRtcAudioTap {
             }
             buffers.playback.extend(samples.iter().copied());
             buffers.pending_samples += samples.len();
+            buffers.note_playback_enqueued(false, false);
             buffers.sync_wake_ring_flags();
         }
         let flusher = self

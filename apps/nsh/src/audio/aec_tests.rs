@@ -256,3 +256,23 @@ fn recovers_from_two_missing_render_callbacks() {
 fn playback_flush_preserves_room_filter_and_recovers() {
     callback_recovery(Callbacks::PlaybackFlush);
 }
+
+#[test]
+fn none_delay_does_not_overwrite_valid_delay_and_syncs_echo_ref() {
+    let echo_ref = Arc::new(EchoRefTracker::default());
+    let engine = AecEngine::with_echo_ref(echo_ref.clone());
+    engine.push_render_24k_i16(&[1000; 480], Some(55)).unwrap();
+    assert_eq!(echo_ref.measured_delay_ms(), 55);
+    assert!(echo_ref.delayed_far_rms() > 0.0);
+    // Passing None must preserve the last valid delay estimate.
+    engine.push_render_24k_i16(&[1000; 480], None).unwrap();
+    assert_eq!(engine.0.lock().unwrap().latest_delay, Some(55));
+    // set_delay_ms clamps out-of-range values into [0, 500].
+    engine.set_delay_ms(999);
+    assert_eq!(engine.0.lock().unwrap().latest_delay, Some(500));
+    assert_eq!(echo_ref.measured_delay_ms(), 500);
+    // reset_render clears latest_delay and render energy history.
+    engine.reset_render();
+    assert_eq!(engine.0.lock().unwrap().latest_delay, None);
+    assert_eq!(echo_ref.delayed_far_rms(), 0.0);
+}

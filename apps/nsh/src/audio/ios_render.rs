@@ -1,7 +1,59 @@
+#[repr(C)]
+struct MachTimebaseInfo {
+    numer: u32,
+    denom: u32,
+}
+
+unsafe extern "C" {
+    fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
+}
+
+fn host_time_to_ns(ticks: u64) -> Option<u64> {
+    if ticks == 0 {
+        return None;
+    }
+    let mut info = MachTimebaseInfo { numer: 0, denom: 0 };
+    if unsafe { mach_timebase_info(&mut info) } != 0 || info.denom == 0 {
+        return None;
+    }
+    let ns = (u128::from(ticks) * u128::from(info.numer)) / u128::from(info.denom);
+    u64::try_from(ns).ok()
+}
+
+unsafe fn read_audio_time(time: *mut AnyObject) -> (Option<u64>, Option<i64>) {
+    let Some(t) = (unsafe { time.as_ref() }) else {
+        return (None, None);
+    };
+    let host_valid: bool = unsafe { msg_send![t, isHostTimeValid] };
+    let sample_valid: bool = unsafe { msg_send![t, isSampleTimeValid] };
+    let host_ns = if host_valid {
+        let ticks: u64 = unsafe { msg_send![t, hostTime] };
+        host_time_to_ns(ticks)
+    } else {
+        None
+    };
+    let sample_time = if sample_valid {
+        Some(unsafe { msg_send![t, sampleTime] })
+    } else {
+        None
+    };
+    (host_ns, sample_time)
+}
+
+unsafe fn read_session_latencies(session: &AnyObject) -> (Option<f64>, Option<f64>) {
+    let input: f64 = unsafe { msg_send![session, inputLatency] };
+    let output: f64 = unsafe { msg_send![session, outputLatency] };
+    (
+        (input.is_finite() && input >= 0.0).then_some(input),
+        (output.is_finite() && output >= 0.0).then_some(output),
+    )
+}
+
 fn install_render_tap(
     mixer: &AnyObject,
-    session: &AnyObject,
+    session: Retained<AnyObject>,
     aec: Arc<AecEngine>,
+    aligner: Arc<super::render_align::DelayAligner>,
     shared: SharedAudio,
 ) -> Result<(), String> {
     unsafe {
@@ -15,14 +67,11 @@ fn install_render_tap(
                 "audio.aec.mixer:ERR_FORMAT:channels={channels},rate={rate},format={kind}"
             ));
         }
-        // Route changes stop the engine, so these session latencies belong to this tap.
-        let input: f64 = msg_send![session, inputLatency];
-        let output: f64 = msg_send![session, outputLatency];
-        let delay = (input.is_finite() && input >= 0. && output.is_finite() && output >= 0.)
-            .then(|| ((input + output) * 1000.).round() as i32);
+        let (in_lat, out_lat) = read_session_latencies(&session);
+        aligner.observe_render(None, None, 480, rate, in_lat, out_lat);
         let channels = channels as usize;
         let scratch = Mutex::new(Vec::<f32>::with_capacity(32_768));
-        let tap = RcBlock::new(move |buffer: *mut AnyObject, _time: *mut AnyObject| {
+        let tap = RcBlock::new(move |buffer: *mut AnyObject, time: *mut AnyObject| {
             let Some(buffer) = buffer.as_ref() else {
                 return;
             };
@@ -31,6 +80,9 @@ fn install_render_tap(
             if data.is_null() || !(1..=32_768).contains(&length) {
                 return;
             }
+            let (host_ns, sample_time) = read_audio_time(time);
+            let (in_lat, out_lat) = read_session_latencies(&session);
+            let delay = aligner.observe_render(host_ns, sample_time, length, rate, in_lat, out_lat);
             // Interleaved AVAudioPCMBuffer has one pointer, planar buffers have one per channel.
             let planes = std::slice::from_raw_parts(data, if interleaved { 1 } else { channels });
             if planes.iter().any(|p| p.is_null()) {

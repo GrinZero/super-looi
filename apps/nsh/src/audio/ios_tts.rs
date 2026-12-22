@@ -40,7 +40,7 @@ unsafe extern "C" fn on_tts_done(ctx: *mut c_void, uid: *const c_char, cancelled
         && let Ok(mut buf) = shared.lock()
     {
         if matches_active {
-            buf.system_tts_speaking = false;
+            buf.set_system_tts_speaking(false);
         }
         buf.push_cascaded_event(CascadedAudioEvent::system_tts_done(uid, cancelled != 0));
     }
@@ -80,7 +80,7 @@ impl SystemTts {
         if let Ok(shared) = self.active_shared.lock()
             && let Ok(mut buf) = shared.lock()
         {
-            buf.system_tts_speaking = true;
+            buf.set_system_tts_speaking(true);
         }
         let rc = unsafe {
             looi_system_tts_speak(self.handle, uid.as_ptr(), body.as_ptr(), lang_c.as_ptr())
@@ -100,7 +100,7 @@ impl SystemTts {
                 && let Ok(shared) = self.active_shared.lock()
                 && let Ok(mut buf) = shared.lock()
             {
-                buf.system_tts_speaking = false;
+                buf.set_system_tts_speaking(false);
             }
             return Err(format!(
                 "tts.system:ERR_SPEAK_FAILED:AVSpeechSynthesizer returned {rc}"
@@ -116,7 +116,7 @@ impl SystemTts {
         if let Ok(shared) = self.active_shared.lock()
             && let Ok(mut buf) = shared.lock()
         {
-            buf.system_tts_speaking = false;
+            buf.set_system_tts_speaking(false);
         }
         unsafe { looi_system_tts_stop(self.handle) };
     }
