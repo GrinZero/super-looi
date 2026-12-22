@@ -5,6 +5,11 @@
   "version": "0.2.15",
   "build": 1,
   "rust": ".",
+  "resolve": {
+    "alias": {
+      "@super-looi/home-devices": "../../packages/home-devices/src/index.ts"
+    }
+  },
   "capabilities": {
     "statusBar": true,
     "clipboard": true,
