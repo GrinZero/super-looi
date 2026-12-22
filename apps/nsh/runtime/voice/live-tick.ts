@@ -15,6 +15,7 @@ export function tick(this: SessionRuntime): void {
   this.nextTickAt ??= performance.now();
   try {
     const status = this.options.audio.status();
+    this.lastAudioStatus = status;
     if (status.state !== "running") {
       throw nativeAudioFailure(status);
     }

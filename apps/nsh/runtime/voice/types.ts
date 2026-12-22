@@ -135,6 +135,7 @@ export interface VoiceAudioPort {
     echoRefRms?: number;
     state: string;
     permission: string;
+    route?: string;
     error: string;
     errorCode?: string;
     wakeFocus?: string;

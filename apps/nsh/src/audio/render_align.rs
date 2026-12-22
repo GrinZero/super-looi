@@ -1,5 +1,12 @@
-//! Pure-Rust render-to-capture delay aligner with timestamp drift compensation,
-//! outlier rejection, EMA smoothing, and strict `[0, 500]` ms clamping for Sonora AEC3.
+//! Pure-Rust render-to-capture delay aligner with outlier rejection, EMA smoothing,
+//! and strict `[0, 500]` ms clamping for Sonora AEC3.
+//!
+//! - iOS: uses the known `AVAudioSession` input + output hardware latency baseline directly
+//!   without bogus cross-tap buffer-start-time phase arithmetic (which conflates unrelated
+//!   480-frame render and 1024-frame capture callback phases).
+//! - Android: computes per-chunk output wait (`out_start_frame - out_read_after`) after
+//!   `AAudioStream_write` returns and input age (`in_written_after - in_read_before`) after
+//!   `AAudioStream_read` returns, stepping down by 10 ms per AEC subframe.
 
 use std::sync::Mutex;
 
@@ -8,36 +15,24 @@ pub const MAX_AEC_DELAY_MS: i32 = 500;
 const OUTLIER_JUMP_MS: f64 = 50.0;
 const OUTLIER_CONFIRM_COUNT: u32 = 4;
 const EMA_ALPHA: f64 = 0.20;
-#[cfg(any(target_os = "ios", test))]
-const MAX_TIMESTAMP_OFFSET_MS: f64 = 80.0;
 
 #[derive(Default)]
 struct AlignerState {
-    #[cfg(any(target_os = "ios", test))]
-    last_render_host_ns: Option<u64>,
-    #[cfg(any(target_os = "ios", test))]
-    last_render_buffer_ms: f64,
-    #[cfg(any(target_os = "ios", test))]
-    last_session_input_ms: Option<f64>,
-    #[cfg(any(target_os = "ios", test))]
-    last_session_output_ms: Option<f64>,
     #[cfg(any(target_os = "ios", test))]
     last_render_sample_time: Option<i64>,
     #[cfg(any(target_os = "ios", test))]
     render_gap_count: u64,
     smoothed_delay_ms: Option<f64>,
     pending_jump_count: u32,
-    #[cfg(any(target_os = "ios", test))]
     latest_delay_ms: i32,
 }
 
-/// Thread-safe timestamp-aware delay estimator shared between render and capture callbacks.
+/// Thread-safe delay estimator with outlier rejection and EMA smoothing.
 pub struct DelayAligner(Mutex<AlignerState>);
 
 impl Default for DelayAligner {
     fn default() -> Self {
         Self(Mutex::new(AlignerState {
-            #[cfg(any(target_os = "ios", test))]
             latest_delay_ms: -1,
             ..AlignerState::default()
         }))
@@ -49,95 +44,83 @@ impl DelayAligner {
         Self::default()
     }
 
-    /// Record a render callback observation (`host_ns` optional monotonic nanoseconds).
+    /// Track render `sampleTime` continuity for gap diagnostics without biasing delay estimates.
     #[cfg(any(target_os = "ios", test))]
-    pub fn observe_render(
-        &self,
-        host_ns: Option<u64>,
-        sample_time: Option<i64>,
-        frame_count: u32,
-        sample_rate: f64,
-        session_input_latency_s: Option<f64>,
-        session_output_latency_s: Option<f64>,
-    ) -> Option<i32> {
+    pub fn observe_render_sample_time(&self, sample_time: Option<i64>, frame_count: u32) {
+        let Some(curr) = sample_time else {
+            return;
+        };
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let (Some(prev), Some(curr)) = (s.last_render_sample_time, sample_time) {
+        if let Some(prev) = s.last_render_sample_time {
             let expected = prev.saturating_add(i64::from(frame_count));
             if (curr - expected).abs() > i64::from(frame_count.max(160)) {
                 s.render_gap_count = s.render_gap_count.saturating_add(1);
             }
         }
-        if sample_time.is_some() {
-            s.last_render_sample_time = sample_time;
-        }
-        if let Some(ns) = host_ns {
-            s.last_render_host_ns = Some(ns);
-        }
-        if sample_rate.is_finite() && sample_rate > 0.0 {
-            s.last_render_buffer_ms =
-                (f64::from(frame_count) * 1000.0 / sample_rate).clamp(0.0, 200.0);
-        }
-        if let Some(v) = session_input_latency_s.filter(|v| v.is_finite() && *v >= 0.0) {
-            s.last_session_input_ms = Some((v * 1000.0).min(MAX_AEC_DELAY_MS as f64));
-        }
-        if let Some(v) = session_output_latency_s.filter(|v| v.is_finite() && *v >= 0.0) {
-            s.last_session_output_ms = Some((v * 1000.0).min(MAX_AEC_DELAY_MS as f64));
-        }
-        if let (Some(in_ms), Some(out_ms)) = (s.last_session_input_ms, s.last_session_output_ms) {
-            if s.smoothed_delay_ms.is_none() {
-                let raw = (in_ms + out_ms).clamp(MIN_AEC_DELAY_MS as f64, MAX_AEC_DELAY_MS as f64);
-                s.smoothed_delay_ms = Some(raw);
-                s.latest_delay_ms = raw.round() as i32;
-            }
-            return Some(s.latest_delay_ms);
-        }
-        None
+        s.last_render_sample_time = Some(curr);
     }
 
-    /// Record a capture callback observation and update the smoothed render->capture delay.
+    /// Update the smoothed delay baseline from known `AVAudioSession` hardware latencies (seconds).
     #[cfg(any(target_os = "ios", test))]
-    pub fn observe_capture(
+    pub fn observe_ios_session_latency(
         &self,
-        host_ns: Option<u64>,
-        session_input_latency_s: Option<f64>,
-        session_output_latency_s: Option<f64>,
+        input_latency_s: Option<f64>,
+        output_latency_s: Option<f64>,
     ) -> Option<i32> {
-        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(v) = session_input_latency_s.filter(|v| v.is_finite() && *v >= 0.0) {
-            s.last_session_input_ms = Some((v * 1000.0).min(MAX_AEC_DELAY_MS as f64));
+        let (in_s, out_s) = (input_latency_s?, output_latency_s?);
+        if !in_s.is_finite() || in_s < 0.0 || !out_s.is_finite() || out_s < 0.0 {
+            return None;
         }
-        if let Some(v) = session_output_latency_s.filter(|v| v.is_finite() && *v >= 0.0) {
-            s.last_session_output_ms = Some((v * 1000.0).min(MAX_AEC_DELAY_MS as f64));
-        }
-        let base_ms = match (s.last_session_input_ms, s.last_session_output_ms) {
-            (Some(in_ms), Some(out_ms)) => in_ms + out_ms,
-            _ => return (s.latest_delay_ms >= 0).then_some(s.latest_delay_ms),
-        };
-        let timestamp_adj_ms = match (host_ns, s.last_render_host_ns) {
-            (Some(cap_ns), Some(ren_ns)) => {
-                // Positive offset means capture ran after the latest render tap pushed reference audio;
-                // subtracting half the render buffer removes periodic callback phase sawtooth.
-                let diff_ms = (cap_ns as f64 - ren_ns as f64) / 1_000_000.0;
-                if diff_ms.is_finite() && diff_ms.abs() <= MAX_TIMESTAMP_OFFSET_MS {
-                    (s.last_render_buffer_ms * 0.5 - diff_ms).clamp(-40.0, 40.0)
-                } else {
-                    0.0
-                }
-            }
-            _ => 0.0,
-        };
         let sample_ms =
-            (base_ms + timestamp_adj_ms).clamp(MIN_AEC_DELAY_MS as f64, MAX_AEC_DELAY_MS as f64);
+            ((in_s + out_s) * 1000.0).clamp(MIN_AEC_DELAY_MS as f64, MAX_AEC_DELAY_MS as f64);
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         Some(Self::update_smoothed(&mut s, sample_ms))
     }
 
-    /// Direct pipeline-queue delay update (used by Android AAudio read/write queue accounting).
+    /// Compute Android output wait time (ms) for the first sample of the just-written block,
+    /// measured AFTER `AAudioStream_write` returns (automatically subtracting frames played during
+    /// a blocking write).
     #[cfg(any(target_os = "android", test))]
-    pub fn observe_queue_delay_ms(&self, output_queue_ms: f64, input_queue_ms: f64) -> Option<i32> {
-        if !output_queue_ms.is_finite() || !input_queue_ms.is_finite() {
+    pub fn android_output_wait_ms(out_start_frame: i64, out_read_after: i64, out_rate: u32) -> f64 {
+        let rate = f64::from(out_rate.max(8_000));
+        let wait_frames = (out_start_frame - out_read_after).max(0) as f64;
+        (wait_frames * 1000.0 / rate).clamp(MIN_AEC_DELAY_MS as f64, MAX_AEC_DELAY_MS as f64)
+    }
+
+    /// Compute Android input age (ms) for the first sample of the just-read block, measured AFTER
+    /// `AAudioStream_read` returns (always includes the returned block duration even when idle).
+    #[cfg(any(target_os = "android", test))]
+    pub fn android_input_age_ms(
+        in_written_after: i64,
+        in_read_before: i64,
+        read_frames: usize,
+        in_rate: u32,
+    ) -> f64 {
+        let rate = f64::from(in_rate.max(8_000));
+        let age_frames = (in_written_after - in_read_before).max(read_frames as i64) as f64;
+        (age_frames * 1000.0 / rate).clamp(MIN_AEC_DELAY_MS as f64, MAX_AEC_DELAY_MS as f64)
+    }
+
+    /// Per-10ms AEC subframe delay estimate (ms), stepping input age down by `subframe_index * 10`.
+    #[cfg(any(target_os = "android", test))]
+    pub fn android_subframe_delay_ms(
+        out_wait_ms: f64,
+        in_age_ms: f64,
+        subframe_index: usize,
+    ) -> i32 {
+        let adjusted_in = (in_age_ms - (subframe_index as f64) * 10.0).max(0.0);
+        (out_wait_ms.max(0.0) + adjusted_in)
+            .round()
+            .clamp(MIN_AEC_DELAY_MS as f64, MAX_AEC_DELAY_MS as f64) as i32
+    }
+
+    /// Smooth a combined pipeline delay sample (ms) for Android AAudio.
+    #[cfg(any(target_os = "android", test))]
+    pub fn observe_queue_delay_ms(&self, out_wait_ms: f64, in_age_ms: f64) -> Option<i32> {
+        if !out_wait_ms.is_finite() || !in_age_ms.is_finite() {
             return None;
         }
-        let raw = (output_queue_ms.max(0.0) + input_queue_ms.max(0.0))
+        let raw = (out_wait_ms.max(0.0) + in_age_ms.max(0.0))
             .clamp(MIN_AEC_DELAY_MS as f64, MAX_AEC_DELAY_MS as f64);
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         Some(Self::update_smoothed(&mut s, raw))
@@ -167,10 +150,7 @@ impl DelayAligner {
             .unwrap_or(sample_ms)
             .round()
             .clamp(MIN_AEC_DELAY_MS as f64, MAX_AEC_DELAY_MS as f64) as i32;
-        #[cfg(any(target_os = "ios", test))]
-        {
-            s.latest_delay_ms = rounded;
-        }
+        s.latest_delay_ms = rounded;
         rounded
     }
 
@@ -196,44 +176,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn smooths_timestamp_offset_and_rejects_single_outlier() {
+    fn ios_session_latency_stays_invariant_to_callback_phase_and_rejects_outliers() {
         let aligner = DelayAligner::new();
+        // Simulate arbitrary 480 vs 1024 render/capture ordering; baseline stays strictly 40 ms.
         assert_eq!(
-            aligner.observe_render(
-                Some(1_000_000_000),
-                Some(0),
-                480,
-                48_000.0,
-                Some(0.015),
-                Some(0.025)
-            ),
+            aligner.observe_ios_session_latency(Some(0.015), Some(0.025)),
             Some(40)
         );
-        // Capture arrives 5 ms after render tap with 10 ms buffer -> offset 0 -> 40 ms
+        for (sample_time, frames) in [(0, 480), (480, 480), (960, 480), (1440, 1024)] {
+            aligner.observe_render_sample_time(Some(sample_time), frames);
+            assert_eq!(
+                aligner.observe_ios_session_latency(Some(0.015), Some(0.025)),
+                Some(40)
+            );
+        }
+        // Single transient outlier is ignored; sustained route change is adopted.
         assert_eq!(
-            aligner.observe_capture(Some(1_005_000_000), Some(0.015), Some(0.025)),
+            aligner.observe_ios_session_latency(Some(0.100), Some(0.200)),
             Some(40)
         );
-        // Single transient outlier (e.g. route glitch reporting 300 ms) is ignored.
-        assert_eq!(
-            aligner.observe_capture(Some(1_005_000_000), Some(0.100), Some(0.200)),
-            Some(40)
-        );
-        // Sustained new route delay is adopted after confirmation count.
         for _ in 0..3 {
-            aligner.observe_capture(Some(1_005_000_000), Some(0.100), Some(0.200));
+            aligner.observe_ios_session_latency(Some(0.100), Some(0.200));
         }
         assert_eq!(aligner.latest_delay_ms(), 300);
     }
 
     #[test]
-    fn clamps_queue_delay_and_counts_render_gaps() {
+    fn android_first_sample_delay_handles_idle_read_short_read_immediate_and_blocking_write() {
+        // Idle complete read (320 frames @ 16 kHz, zero backlog): age = 20 ms (NOT 0 ms!).
+        assert!((DelayAligner::android_input_age_ms(320, 0, 320, 16_000) - 20.0).abs() < 1e-6);
+        // Short read (160 frames read when 240 had been captured): age = 15 ms.
+        assert!((DelayAligner::android_input_age_ms(240, 0, 160, 16_000) - 15.0).abs() < 1e-6);
+        // Immediate write with 240 frames already queued @ 24 kHz: wait = 10 ms.
+        assert!((DelayAligner::android_output_wait_ms(240, 0, 24_000) - 10.0).abs() < 1e-6);
+        // Blocking 20 ms write: 480 frames played while write blocked -> wait = (480 - 480) = 0 ms.
+        assert!((DelayAligner::android_output_wait_ms(480, 480, 24_000) - 0.0).abs() < 1e-6);
+        // Combined subframe step-down: first 10 ms subframe = 30 ms, second = 20 ms.
+        assert_eq!(DelayAligner::android_subframe_delay_ms(10.0, 20.0, 0), 30);
+        assert_eq!(DelayAligner::android_subframe_delay_ms(10.0, 20.0, 1), 20);
+        // Clamp bounds & render gap diagnostic.
         let aligner = DelayAligner::new();
         assert_eq!(aligner.observe_queue_delay_ms(400.0, 250.0), Some(500));
-        aligner.observe_render(Some(1_000_000), Some(0), 480, 48_000.0, None, None);
-        aligner.observe_render(Some(11_000_000), Some(480), 480, 48_000.0, None, None);
+        aligner.observe_render_sample_time(Some(0), 480);
+        aligner.observe_render_sample_time(Some(480), 480);
         assert_eq!(aligner.render_gap_count(), 0);
-        aligner.observe_render(Some(50_000_000), Some(2400), 480, 48_000.0, None, None);
+        aligner.observe_render_sample_time(Some(2400), 480);
         assert_eq!(aligner.render_gap_count(), 1);
     }
 }

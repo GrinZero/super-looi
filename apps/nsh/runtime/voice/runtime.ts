@@ -99,6 +99,7 @@ export class VoiceRuntime {
   private readonly credentials: VoiceCredentialStore;
   private readonly wakeAck: WakeAckController;
   private readonly wakeAckTts: TtsBackend;
+  private lastAudioStatus?: ReturnType<VoiceAudioPort["status"]>;
   private providerId: string;
   private protocol?: RealtimeProtocolAdapter;
   private state: VoiceState;
@@ -330,7 +331,7 @@ export class VoiceRuntime {
                     ? { mode: event.mode }
                     : {}),
           },
-          options.audio,
+          this.lastAudioStatus,
         );
       },
     });
@@ -2249,6 +2250,7 @@ export class VoiceRuntime {
       const initialDoaSeq =
         (status.wakeWord ? status.wakeDoaSeq : buffered?.wakeDoaSeq) ??
         (initialDoa ? wakeSeq : 0);
+      this.lastAudioStatus = status;
       logVoiceDiag(
         "wake_detected",
         {
@@ -2257,7 +2259,7 @@ export class VoiceRuntime {
           wakeAckMode: this.credentials.wakeAckMode,
           wakeDoaEnabled: this.state.wakeAutoTurnEnabled !== false,
         },
-        this.options.audio,
+        status,
       );
 
       if (this.isFastPathWakeEvalArmed()) {

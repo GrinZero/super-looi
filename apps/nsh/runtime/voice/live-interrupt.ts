@@ -65,7 +65,9 @@ export function applyInterrupt(
   }
   if (this.discardOutput) return;
 
-  const queuedMs = this.options.audio.status().queuedPlaybackMs;
+  const interruptStatus = this.options.audio.status();
+  this.lastAudioStatus = interruptStatus;
+  const queuedMs = interruptStatus.queuedPlaybackMs;
   const responseInProgress = this.responseInProgress || Boolean(options?.responsePending);
   if (
     this.phase !== "speaking" &&
@@ -116,7 +118,7 @@ export function applyInterrupt(
       queuedMs: Math.round(queuedMs * 10) / 10,
       responseInProgress,
     },
-    this.options.audio,
+    interruptStatus,
   );
   this.flushStoppedPlayback(this.responseId, this.turnId);
   const cancelEventId =

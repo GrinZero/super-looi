@@ -380,11 +380,37 @@ export function createOpenAiRealtimeProtocol(options: { instructions?: string; m
           const session = object(event.session);
           const input = object(object(session.audio).input);
           const hasConfig = "turn_detection" in input || "noise_reduction" in input || "transcription" in input;
-          const sessionConfig = hasConfig ? {
-            turn_detection: input.turn_detection,
-            noise_reduction: input.noise_reduction,
-            transcription: input.transcription,
-          } : undefined;
+          let sessionConfig: Record<string, unknown> | undefined;
+          if (hasConfig) {
+            const safe: Record<string, unknown> = {};
+            if (input.turn_detection === null) {
+              safe.turn_detection = null;
+            } else if (input.turn_detection && typeof input.turn_detection === "object") {
+              const td = object(input.turn_detection);
+              const tdSafe: Record<string, unknown> = {};
+              for (const k of ["type", "eagerness"] as const) {
+                if (typeof td[k] === "string") tdSafe[k] = td[k];
+              }
+              for (const k of ["threshold", "prefix_padding_ms", "silence_duration_ms"] as const) {
+                if (typeof td[k] === "number" && Number.isFinite(td[k])) tdSafe[k] = td[k];
+              }
+              for (const k of ["create_response", "interrupt_response"] as const) {
+                if (typeof td[k] === "boolean") tdSafe[k] = td[k];
+              }
+              safe.turn_detection = tdSafe;
+            }
+            if (input.noise_reduction === null) {
+              safe.noise_reduction = null;
+            } else if (input.noise_reduction && typeof input.noise_reduction === "object") {
+              const nr = object(input.noise_reduction);
+              safe.noise_reduction = typeof nr.type === "string" ? { type: nr.type } : {};
+            }
+            if (input.transcription && typeof input.transcription === "object") {
+              const tr = object(input.transcription);
+              safe.transcription = typeof tr.model === "string" ? { model: tr.model } : {};
+            }
+            sessionConfig = safe;
+          }
           return {
             kind: "session_ready",
             sessionId: string(session.id) || undefined,

@@ -57,7 +57,13 @@ test("OpenAI GA handshake, resampling, normalized events and interruption", () =
       type: "session.updated",
       session: {
         id: "sess_1",
-        audio: { input: { turn_detection: { type: "server_vad", threshold: 0.5 }, noise_reduction: null } },
+        audio: {
+          input: {
+            turn_detection: { type: "server_vad", threshold: 0.5, extra_note: "secret" },
+            noise_reduction: null,
+            transcription: { model: "gpt-4o-mini-transcribe", prompt: "验证码是 123456" },
+          },
+        },
       },
     }),
     {
@@ -66,7 +72,7 @@ test("OpenAI GA handshake, resampling, normalized events and interruption", () =
       sessionConfig: {
         turn_detection: { type: "server_vad", threshold: 0.5 },
         noise_reduction: null,
-        transcription: undefined,
+        transcription: { model: "gpt-4o-mini-transcribe" },
       },
     },
   );

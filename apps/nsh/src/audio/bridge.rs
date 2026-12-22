@@ -601,6 +601,7 @@ impl VoiceAudio {
             state.suppress_until_sample = state.captured_samples + 3200;
             state.capture.clear();
             state.partial.clear();
+            state.abort_gate_pending_to_ring();
         }
         self.enqueue_with_flags(pcm, 24000, true, false)
     }
@@ -639,22 +640,7 @@ impl VoiceAudio {
     /// Suppress capture and discard already queued microphone packets.
     pub fn set_muted(&self, muted: bool) {
         if let Ok(mut buffers) = self.shared.lock() {
-            buffers.muted = muted;
-            buffers.capture.clear();
-            buffers.clear_fastpath_hold(true);
-            buffers.captured_samples += (buffers.partial.len() / 2) as u64;
-            buffers.partial.clear();
-            if muted {
-                buffers.clear_kws_queue();
-                buffers.clear_gate_queue();
-                buffers.clear_fastpath_queue();
-                buffers.kws_epoch = buffers.kws_epoch.wrapping_add(1);
-                buffers.gate_epoch = buffers.gate_epoch.wrapping_add(1);
-                buffers.fastpath_epoch = buffers.fastpath_epoch.wrapping_add(1);
-                buffers.kws_notify.notify_one();
-                buffers.gate_notify.notify_one();
-                buffers.fastpath_notify.notify_one();
-            }
+            buffers.set_muted(muted);
         }
     }
 

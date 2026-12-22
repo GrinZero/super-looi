@@ -26,9 +26,8 @@ export interface AudioDiagSummary {
 /** Projects a native `VoiceAudioStatus` snapshot into a compact, secret-free diagnostic object. */
 export function summarizeAudioDiag(status: VoiceAudioStatusSnapshot | undefined): AudioDiagSummary | undefined {
   if (!status) return undefined;
-  const route = (status as { route?: string }).route;
   return {
-    ...(route ? { route } : {}),
+    ...(status.route ? { route: status.route } : {}),
     captureMode: status.captureMode,
     queuedMs: Math.round(status.queuedPlaybackMs * 10) / 10,
     ...(status.aecBackend !== undefined ? { aecBackend: status.aecBackend } : {}),
@@ -49,20 +48,13 @@ export function summarizeAudioDiag(status: VoiceAudioStatusSnapshot | undefined)
   };
 }
 
-export function safeAudioDiag(audio: VoiceAudioPort): AudioDiagSummary | undefined {
-  try {
-    return summarizeAudioDiag(audio.status());
-  } catch {
-    return undefined;
-  }
-}
-
+/** Emit a structured diagnostic log reusing a caller-supplied read-only status snapshot (never polls `audio.status()`). */
 export function logVoiceDiag(
   event: string,
   fields: Record<string, unknown>,
-  audio?: VoiceAudioPort,
+  statusSnapshot?: VoiceAudioStatusSnapshot,
 ): void {
-  const diag = audio ? safeAudioDiag(audio) : undefined;
+  const diag = summarizeAudioDiag(statusSnapshot);
   console.info("[voice.diag]", {
     event,
     ts: Date.now(),

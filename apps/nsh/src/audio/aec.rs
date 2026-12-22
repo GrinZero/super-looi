@@ -266,13 +266,25 @@ impl AecEngine {
         }
         Ok(())
     }
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     pub fn process_capture_16k_i16(
         &self,
         samples: &[i16],
         out: &mut Vec<i16>,
     ) -> Result<(), String> {
+        self.process_capture_16k_i16_with_delay(samples, out, |_| None)
+    }
+
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
+    pub fn process_capture_16k_i16_with_delay(
+        &self,
+        samples: &[i16],
+        out: &mut Vec<i16>,
+        mut subframe_delay_ms: impl FnMut(usize) -> Option<i32>,
+    ) -> Result<(), String> {
         out.clear();
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut subframe_idx = 0usize;
         for &x in samples {
             state.capture.push(x);
             if state.capture.len() != FRAME {
@@ -281,6 +293,14 @@ impl AecEngine {
             let mic: Frame = std::array::from_fn(|i| state.capture[i] as f32 / 32768.);
             state.capture.clear();
             let mut result = [0.; FRAME];
+            if let Some(ms) = subframe_delay_ms(subframe_idx) {
+                let clamped = ms.clamp(0, 500);
+                state.latest_delay = Some(clamped);
+                if let Some(ref_tracker) = &state.echo_ref {
+                    ref_tracker.record_measured_delay_ms(clamped);
+                }
+            }
+            subframe_idx += 1;
             if let Some(ms) = state.latest_delay {
                 state
                     .apm

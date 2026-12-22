@@ -42,10 +42,12 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
     normalized.kind === "user_transcription_started"
   ) {
     this.options.onWakeAudioObserved?.({ speechDetected: true });
+    const audioStatus = this.options.audio.status();
+    this.lastAudioStatus = audioStatus;
     const audiblePlayback =
       this.phase === "speaking" ||
       this.audioPipeline.hasPendingOutputFrames ||
-      this.options.audio.status().queuedPlaybackMs > 0;
+      audioStatus.queuedPlaybackMs > 0;
     const isMoss = this.options.protocol.providerId === "moss";
     const isNewUtterance =
       normalized.kind === "user_speech_started" ||
@@ -90,7 +92,7 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
           interruptedSpeaking: !isMoss && audiblePlayback,
           utteranceSeq: this.utteranceSeq,
         },
-        this.options.audio,
+        this.lastAudioStatus,
       );
       this.options.onUserSpeechStarted?.({
         interruptedSpeaking: !isMoss && audiblePlayback,
@@ -137,11 +139,8 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
         responseId: this.responseId,
         transcriptionFinal: normalized.transcriptionFinal === true,
         transcriptLen: normalized.transcript?.trim().length ?? 0,
-        ...(normalized.transcript?.trim()
-          ? { transcriptPreview: normalized.transcript.trim().slice(0, 60) }
-          : {}),
       },
-      this.options.audio,
+      this.lastAudioStatus,
     );
     if (
       this.purpose === "conversation" &&
@@ -471,7 +470,7 @@ export function enterSpeaking(this: SessionRuntime, responseId: string): void {
       provider: this.options.protocol.providerId,
       responseId,
     },
-    this.options.audio,
+    this.lastAudioStatus,
   );
   this.publish({ phase: "speaking", error: "" });
 }

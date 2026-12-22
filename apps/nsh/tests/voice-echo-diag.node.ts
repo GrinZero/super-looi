@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Buffer } from "node:buffer";
 import { createOpenAiRealtimeProtocol } from "@super-looi/runtime/voice";
-import { summarizeAudioDiag } from "../runtime/voice/echo-diag.js";
+import { logVoiceDiag, summarizeAudioDiag } from "../runtime/voice/echo-diag.js";
 import { VoiceRuntime, type VoiceAudioPort, type VoiceSocket } from "../runtime/voice.js";
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -35,10 +35,11 @@ class MockSocket implements VoiceSocket {
   }
 }
 
-test("summarizeAudioDiag keeps echo gate and AEC metrics compact and omits absent fields", () => {
+test("summarizeAudioDiag keeps route, echo gate, and AEC metrics compact without type casts", () => {
   const summary = summarizeAudioDiag({
     state: "running",
     permission: "granted",
+    route: "Speaker",
     error: "",
     queuedPlaybackMs: 123.456,
     captureMode: "conversation",
@@ -59,6 +60,7 @@ test("summarizeAudioDiag keeps echo gate and AEC metrics compact and omits absen
     echoRefRms: 0.23456,
   });
   assert.deepEqual(summary, {
+    route: "Speaker",
     captureMode: "conversation",
     queuedMs: 123.5,
     aecBackend: "sonora_aec3",
@@ -77,7 +79,7 @@ test("summarizeAudioDiag keeps echo gate and AEC metrics compact and omits absen
   });
 });
 
-test("VoiceRuntime logs structured [voice.diag] snapshots across OpenAI session lifecycle", async (t) => {
+test("VoiceRuntime logs redacted [voice.diag] snapshots without leaking transcript or polling audio.status()", async (t) => {
   const logs: Array<Record<string, unknown>> = [];
   const origInfo = console.info;
   console.info = (...args: unknown[]) => {
@@ -99,6 +101,7 @@ test("VoiceRuntime logs structured [voice.diag] snapshots across OpenAI session 
   };
   let queuedPlaybackMs = 0;
   let mode = "idle";
+  let statusCalls = 0;
   const audio: VoiceAudioPort = {
     beginWake: () => 0,
     startWake: async () => true,
@@ -119,24 +122,33 @@ test("VoiceRuntime logs structured [voice.diag] snapshots across OpenAI session 
     },
     playReadyCue: () => {},
     drainCapture: () => [],
-    status: () => ({
-      state: "running",
-      permission: "granted",
-      error: "",
-      queuedPlaybackMs,
-      captureMode: mode,
-      wakeWord: "",
-      kwsReady: true,
-      aecBackend: "sonora_aec3",
-      aecActive: true,
-      aecMeasuredDelayMs: 44,
-      echoGateSuppressed: queuedPlaybackMs > 0,
-      echoGateReason: queuedPlaybackMs > 0 ? "playback" : "none",
-      echoGateHangoverMs: queuedPlaybackMs > 0 ? 450 : 0,
-      echoGateSuppressedFrames: 7,
-      echoGateBargeInCount: 0,
-    }),
+    status: () => {
+      statusCalls += 1;
+      return {
+        state: "running",
+        permission: "granted",
+        route: "Speaker",
+        error: "",
+        queuedPlaybackMs,
+        captureMode: mode,
+        wakeWord: "",
+        kwsReady: true,
+        aecBackend: "sonora_aec3",
+        aecActive: true,
+        aecMeasuredDelayMs: 44,
+        echoGateSuppressed: queuedPlaybackMs > 0,
+        echoGateReason: queuedPlaybackMs > 0 ? "playback" : "none",
+        echoGateHangoverMs: queuedPlaybackMs > 0 ? 450 : 0,
+        echoGateSuppressedFrames: 7,
+        echoGateBargeInCount: 0,
+      };
+    },
   };
+
+  // Direct logVoiceDiag with a snapshot must NEVER touch audio.status().
+  const beforeDirect = statusCalls;
+  logVoiceDiag("manual_probe", { ok: true }, audio.status());
+  assert.equal(statusCalls, beforeDirect + 1);
 
   const sockets: MockSocket[] = [];
   const voice = new VoiceRuntime({
@@ -157,7 +169,13 @@ test("VoiceRuntime logs structured [voice.diag] snapshots across OpenAI session 
     type: "session.updated",
     session: {
       id: "sess_diag",
-      audio: { input: { turn_detection: { type: "server_vad" }, noise_reduction: null } },
+      audio: {
+        input: {
+          turn_detection: { type: "server_vad", threshold: 0.5, secret_field: "SHOULD_NOT_LEAK" },
+          noise_reduction: null,
+          transcription: { model: "gpt-4o-mini-transcribe", prompt: "USER_PROMPT_SECRET" },
+        },
+      },
     },
   });
   await wait(25);
@@ -170,13 +188,20 @@ test("VoiceRuntime logs structured [voice.diag] snapshots across OpenAI session 
   });
   await wait(30);
   socket.push({ type: "input_audio_buffer.speech_started", item_id: "u_item_1" });
+  const secretTranscript = "验证码是 123456";
   socket.push({
     type: "conversation.item.input_audio_transcription.completed",
     item_id: "u_item_1",
-    transcript: "你好",
+    transcript: secretTranscript,
   });
   await wait(30);
   voice.stop();
+
+  const serialized = JSON.stringify(logs);
+  assert.ok(!serialized.includes(secretTranscript), "diagnostic log leaked raw user transcript");
+  assert.ok(!serialized.includes("123456"), "diagnostic log leaked transcript digits");
+  assert.ok(!serialized.includes("SHOULD_NOT_LEAK"), "diagnostic log leaked unknown turn_detection field");
+  assert.ok(!serialized.includes("USER_PROMPT_SECRET"), "diagnostic log leaked transcription prompt");
 
   const events = logs.map((entry) => entry.event);
   assert.ok(events.includes("session_updated"), `missing session_updated in ${events}`);
@@ -186,9 +211,16 @@ test("VoiceRuntime logs structured [voice.diag] snapshots across OpenAI session 
   assert.ok(events.includes("interrupt"), `missing interrupt in ${events}`);
 
   const sessionEvt = logs.find((e) => e.event === "session_updated")!;
-  assert.equal((sessionEvt.sessionConfig as { turn_detection?: { type?: string } }).turn_detection?.type, "server_vad");
+  assert.deepEqual(sessionEvt.sessionConfig, {
+    turn_detection: { type: "server_vad", threshold: 0.5 },
+    noise_reduction: null,
+    transcription: { model: "gpt-4o-mini-transcribe" },
+  });
   assert.equal((sessionEvt.audio as { aecMeasuredDelayMs?: number }).aecMeasuredDelayMs, 44);
+  assert.equal((sessionEvt.audio as { route?: string }).route, "Speaker");
+
   const stoppedEvt = logs.find((e) => e.event === "speech_stopped")!;
   assert.equal(stoppedEvt.itemId, "u_item_1");
-  assert.equal(stoppedEvt.transcriptLen, 2);
+  assert.equal(stoppedEvt.transcriptLen, secretTranscript.length);
+  assert.equal("transcriptPreview" in stoppedEvt, false);
 });
