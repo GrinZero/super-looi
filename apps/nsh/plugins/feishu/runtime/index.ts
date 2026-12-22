@@ -33,7 +33,12 @@ import type {
 import { FEISHU_CONNECTOR_SERVICE_ID, FEISHU_PLUGIN_ID, feishuManifest } from "../manifest.js";
 import { feishuAppPermission, feishuPermissionRequest } from "./permissions.js";
 import type { PluginPermissionRequest } from "../../../runtime/plugins/shared-types.js";
-import { FeishuClient, resolveFeishuBaseUrl, type FeishuBotInfo } from "./client.js";
+import {
+  FeishuClient,
+  resolveFeishuBaseUrl,
+  type FeishuBotInfo,
+  type FeishuRequestGuard,
+} from "./client.js";
 import { exchangeFeishuUserOAuthCode, refreshFeishuUserOAuthToken } from "./user-oauth.js";
 import {
   buildMarkdownCardContent,
@@ -365,14 +370,19 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             }));
             return;
           }
+          // Write the new secret BEFORE invalidating the running connection so a vault error leaves it intact.
+          this.ctx.secrets.set(SECRET_KEYS.appSecret, appSecret);
           this.clearPermissionPrompts();
           this.invalidateInboundPipeline("Credentials rebound via QR");
           this.connectEpoch += 1;
+          if (this.ws) {
+            await this.ws.stop("configured_idle");
+            this.ws = undefined;
+          }
           const previousAppId = this.readAppId();
           if (previousAppId) await (this.options.syncCli ?? syncFeishuCli)("clear");
           const appChanged = Boolean(previousAppId && previousAppId !== appId);
           const normalizedInstallerOpenId = installerOpenId?.trim() ?? "";
-          this.ctx.secrets.set(SECRET_KEYS.appSecret, appSecret);
           this.ctx.storage.set(STORAGE_KEYS.domain, domain);
           this.ctx.storage.set(STORAGE_KEYS.appId, appId);
           this.writeReceiveMessagesConfig(domain, appId, false);
@@ -475,6 +485,24 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       inboundEpoch === this.inboundEpoch &&
       this.ctx.getState().receiveMessages
     );
+  }
+
+  private createInboundGuard(inboundEpoch: number, signal?: AbortSignal): FeishuRequestGuard {
+    return {
+      ...(signal ? { signal } : {}),
+      shouldContinue: () => this.isInboundEpochCurrent(inboundEpoch),
+    };
+  }
+
+  private assertGuardAllowed(stage: string, guard?: FeishuRequestGuard): void {
+    if (guard?.signal?.aborted || (guard?.shouldContinue && !guard.shouldContinue())) {
+      throw new PluginKernelError({
+        stage,
+        code: "ERR_FEISHU_REQUEST_ABORTED",
+        pluginId: FEISHU_PLUGIN_ID,
+        reason: "Feishu inbound request cancelled before dispatch",
+      });
+    }
   }
 
   private invalidateInboundPipeline(reason: string): void {
@@ -815,32 +843,44 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     target: { receiveId?: string; receiveIdType?: FeishuReceiveIdType; replyToMessageId?: string },
     msgType: string,
     content: string,
+    guard?: FeishuRequestGuard,
   ): Promise<{ messageId: string; chatId?: string }> {
+    this.assertGuardAllowed("feishu.tool.send_message", guard);
     if (target.replyToMessageId) {
-      return client.replyMessage({
-        messageId: target.replyToMessageId,
+      return client.replyMessage(
+        {
+          messageId: target.replyToMessageId,
+          msgType,
+          content,
+        },
+        guard,
+      );
+    }
+    return client.sendMessage(
+      {
+        receiveId: target.receiveId!,
+        receiveIdType: target.receiveIdType ?? "chat_id",
         msgType,
         content,
-      });
-    }
-    return client.sendMessage({
-      receiveId: target.receiveId!,
-      receiveIdType: target.receiveIdType ?? "chat_id",
-      msgType,
-      content,
-    });
+      },
+      guard,
+    );
   }
 
-  private async executeSendMessage(input: {
-    receiveId?: string;
-    receiveIdType?: FeishuReceiveIdType;
-    replyToMessageId?: string;
-    text?: string;
-    markdown?: string;
-    imagePath?: string;
-    filePath?: string;
-    title?: string;
-  }): Promise<{ messageId: string; chatId?: string }> {
+  private async executeSendMessage(
+    input: {
+      receiveId?: string;
+      receiveIdType?: FeishuReceiveIdType;
+      replyToMessageId?: string;
+      text?: string;
+      markdown?: string;
+      imagePath?: string;
+      filePath?: string;
+      title?: string;
+    },
+    guard?: FeishuRequestGuard,
+  ): Promise<{ messageId: string; chatId?: string }> {
+    this.assertGuardAllowed("feishu.tool.send_message", guard);
     const client = this.requireConfiguredClient("feishu.tool.send_message");
     const epoch = this.connectEpoch;
     if (!input.receiveId?.trim() && !input.replyToMessageId?.trim()) {
@@ -875,22 +915,26 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         target,
         "interactive",
         buildMarkdownCardContent(input.markdown, input.title),
+        guard,
       );
       summaryParts.push(input.markdown);
     } else if (input.text) {
       const chunks = splitFeishuText(input.text);
       for (const chunk of chunks) {
+        this.assertGuardAllowed("feishu.tool.send_message", guard);
         lastReceipt = await this.dispatchSingleOutboundPayload(
           client,
           target,
           "text",
           JSON.stringify({ text: chunk }),
+          guard,
         );
       }
       summaryParts.push(input.text);
     }
 
     if (input.imagePath) {
+      this.assertGuardAllowed("feishu.tool.send_message", guard);
       const bytes = new Uint8Array(fs.readFileSync(input.imagePath));
       const imageKey = await client.uploadImage(bytes, path.basename(input.imagePath));
       lastReceipt = await this.dispatchSingleOutboundPayload(
@@ -898,11 +942,13 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         target,
         "image",
         JSON.stringify({ image_key: imageKey }),
+        guard,
       );
       summaryParts.push(`[图片 ${path.basename(input.imagePath)}]`);
     }
 
     if (input.filePath) {
+      this.assertGuardAllowed("feishu.tool.send_message", guard);
       const fileName = path.basename(input.filePath);
       const bytes = new Uint8Array(fs.readFileSync(input.filePath));
       const fileKey = await client.uploadFile(bytes, fileName, inferFeishuFileType(fileName));
@@ -911,6 +957,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         target,
         "file",
         JSON.stringify({ file_key: fileKey }),
+        guard,
       );
       summaryParts.push(`[文件 ${fileName}]`);
     }
@@ -1276,19 +1323,30 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       return;
     }
 
-    const reaction = client.addProcessingReaction(message.messageId).catch((error) => {
-      if (!this.isInboundEpochCurrent(inboundEpoch)) return undefined;
-      console.error(
-        "Feishu processing reaction failed", message.messageId,
-        extractPluginFailure(error, "feishu.api.add_reaction", "ERR_FEISHU_ADD_REACTION"),
-      );
-      return undefined;
-    });
+    const inboundGuard = this.createInboundGuard(inboundEpoch);
+    const reactionController = new AbortController();
+    this.activeAbortControllers.add(reactionController);
+    const reactionGuard = this.createInboundGuard(inboundEpoch, reactionController.signal);
+    const reaction = client
+      .addProcessingReaction(message.messageId, reactionGuard)
+      .catch((error) => {
+        if (!this.isInboundEpochCurrent(inboundEpoch) || reactionController.signal.aborted) {
+          return undefined;
+        }
+        console.error(
+          "Feishu processing reaction failed", message.messageId,
+          extractPluginFailure(error, "feishu.api.add_reaction", "ERR_FEISHU_ADD_REACTION"),
+        );
+        return undefined;
+      })
+      .finally(() => {
+        this.activeAbortControllers.delete(reactionController);
+      });
     const afterReply = (sent: boolean) => {
       if (!sent || !this.isInboundEpochCurrent(inboundEpoch)) return;
       void reaction.then((reactionId) => {
         if (reactionId && this.isInboundEpochCurrent(inboundEpoch)) {
-          return client.removeReaction(message.messageId, reactionId);
+          return client.removeReaction(message.messageId, reactionId, inboundGuard);
         }
       }).catch((error) => {
         if (!this.isInboundEpochCurrent(inboundEpoch)) return;
@@ -1431,7 +1489,13 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
       }
 
       const replyBody = sections.join("\n\n").trim() || "任务已执行完成，但未生成文本回复。";
-      return await this.replyFormatted(message.messageId, message.chatId, replyBody, inboundEpoch);
+      return await this.replyFormatted(
+        message.messageId,
+        message.chatId,
+        replyBody,
+        inboundEpoch,
+        controller.signal,
+      );
     } catch (error) {
       if (!this.isInboundEpochCurrent(inboundEpoch) || controller.signal.aborted) return false;
       const failure = extractPluginFailure(error, "feishu.bot.turn", "ERR_FEISHU_BOT_FAILED");
@@ -1442,6 +1506,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         message.chatId,
         `处理消息失败 [stage=${failure.stage}${codePart}]：${failure.reason}`,
         inboundEpoch,
+        controller.signal,
       );
     } finally {
       if (
@@ -1459,16 +1524,21 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     chatId: string,
     markdownOrText: string,
     inboundEpoch: number,
+    signal?: AbortSignal,
   ): Promise<boolean> {
-    if (!this.isInboundEpochCurrent(inboundEpoch)) return false;
+    if (!this.isInboundEpochCurrent(inboundEpoch) || signal?.aborted) return false;
+    const guard = this.createInboundGuard(inboundEpoch, signal);
     try {
-      await this.executeSendMessage({
-        replyToMessageId,
-        markdown: markdownOrText,
-      });
+      await this.executeSendMessage(
+        {
+          replyToMessageId,
+          markdown: markdownOrText,
+        },
+        guard,
+      );
       return true;
     } catch (error) {
-      if (!this.isInboundEpochCurrent(inboundEpoch)) return false;
+      if (!this.isInboundEpochCurrent(inboundEpoch) || signal?.aborted) return false;
       const failure = extractPluginFailure(error, "feishu.bot.reply_card", "ERR_FEISHU_REPLY_CARD");
       this.ctx.setLastError(failure);
       // Surface the real failure stage/code and still fall back cleanly only if sending card failed.
@@ -1477,6 +1547,7 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
         chatId,
         `${markdownOrText}\n\n[卡片发送失败 stage=${failure.stage}${failure.code !== undefined ? ` code=${failure.code}` : ""}]`,
         inboundEpoch,
+        signal,
       );
     }
   }
@@ -1486,25 +1557,33 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
     chatId: string,
     text: string,
     inboundEpoch: number,
+    signal?: AbortSignal,
   ): Promise<boolean> {
-    if (!this.isInboundEpochCurrent(inboundEpoch)) return false;
+    if (!this.isInboundEpochCurrent(inboundEpoch) || signal?.aborted) return false;
+    const guard = this.createInboundGuard(inboundEpoch, signal);
     try {
-      await this.executeSendMessage({
-        replyToMessageId,
-        text,
-      });
+      await this.executeSendMessage(
+        {
+          replyToMessageId,
+          text,
+        },
+        guard,
+      );
       return true;
     } catch {
-      if (!this.isInboundEpochCurrent(inboundEpoch)) return false;
+      if (!this.isInboundEpochCurrent(inboundEpoch) || signal?.aborted) return false;
       try {
-        await this.executeSendMessage({
-          receiveId: chatId,
-          receiveIdType: "chat_id",
-          text,
-        });
+        await this.executeSendMessage(
+          {
+            receiveId: chatId,
+            receiveIdType: "chat_id",
+            text,
+          },
+          guard,
+        );
         return true;
       } catch (error) {
-        if (!this.isInboundEpochCurrent(inboundEpoch)) return false;
+        if (!this.isInboundEpochCurrent(inboundEpoch) || signal?.aborted) return false;
         const failure = extractPluginFailure(error, "feishu.bot.reply", "ERR_FEISHU_REPLY_FAILED");
         this.ctx.setLastError(failure);
         return false;
@@ -1613,7 +1692,6 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             });
           }
 
-          this.clearPermissionPrompts();
           const previousDomain = readStoredDomain(this.ctx.storage);
           const previousAppId = this.readAppId();
           const previousHasSecret = Boolean(existingSecret);
@@ -1624,13 +1702,19 @@ export class FeishuPlugin implements PluginRuntime<FeishuPluginCommand, FeishuPl
             previousConfigured && !identityChanged
               ? this.resolveReceiveMessagesOnStartup(previousDomain, previousAppId, true)
               : false;
-          this.invalidateInboundPipeline("Credentials updated");
-          this.connectEpoch += 1;
-          if (previousAppId) await (this.options.syncCli ?? syncFeishuCli)("clear");
           const appChanged = Boolean(previousAppId && previousAppId !== appId);
+          // Write the new secret BEFORE invalidating the running connection so a vault error leaves it intact.
           if (providedSecret) {
             this.ctx.secrets.set(SECRET_KEYS.appSecret, providedSecret);
           }
+          this.clearPermissionPrompts();
+          this.invalidateInboundPipeline("Credentials updated");
+          this.connectEpoch += 1;
+          if (this.ws) {
+            await this.ws.stop(nextReceiveMessages ? "connecting" : "configured_idle");
+            this.ws = undefined;
+          }
+          if (previousAppId) await (this.options.syncCli ?? syncFeishuCli)("clear");
           if (appChanged) {
             this.ctx.storage.delete(STORAGE_KEYS.installerOpenId);
             this.ctx.storage.delete(STORAGE_KEYS.botName);
