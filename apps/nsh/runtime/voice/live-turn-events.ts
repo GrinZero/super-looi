@@ -5,6 +5,7 @@ import { type VoiceConversationMessage } from "@super-looi/runtime/telemetry";
 import type { NormalizedRealtimeEvent } from "./protocol.js";
 import { matchDeterministicPanelCommand } from "./tools/intelligent-ui.js";
 import { type RealtimeItem } from "@openai/agents-realtime";
+import { logVoiceDiag } from "./echo-diag.js";
 
 export async function handleTurnEvent(this: SessionRuntime, normalized: NormalizedRealtimeEvent, responseId: string): Promise<boolean> {
   if (normalized.kind === "text_delta") {
@@ -41,10 +42,12 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
     normalized.kind === "user_transcription_started"
   ) {
     this.options.onWakeAudioObserved?.({ speechDetected: true });
+    const audioStatus = this.options.audio.status();
+    this.lastAudioStatus = audioStatus;
     const audiblePlayback =
       this.phase === "speaking" ||
       this.audioPipeline.hasPendingOutputFrames ||
-      this.options.audio.status().queuedPlaybackMs > 0;
+      audioStatus.queuedPlaybackMs > 0;
     const isMoss = this.options.protocol.providerId === "moss";
     const isNewUtterance =
       normalized.kind === "user_speech_started" ||
@@ -79,6 +82,18 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
         });
       }
       // MOSS is full duplex; speech_started alone does not interrupt active speech.
+      logVoiceDiag(
+        "speech_started",
+        {
+          provider: this.options.protocol.providerId,
+          itemId: normalized.itemId ?? "",
+          responseId: this.responseId,
+          audiblePlayback,
+          interruptedSpeaking: !isMoss && audiblePlayback,
+          utteranceSeq: this.utteranceSeq,
+        },
+        this.lastAudioStatus,
+      );
       this.options.onUserSpeechStarted?.({
         interruptedSpeaking: !isMoss && audiblePlayback,
       });
@@ -116,6 +131,17 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       this.userTranscript = this.currentUtteranceTranscript;
       this.publish({ userTranscript: this.userTranscript });
     }
+    logVoiceDiag(
+      "speech_stopped",
+      {
+        provider: this.options.protocol.providerId,
+        itemId: normalized.itemId ?? "",
+        responseId: this.responseId,
+        transcriptionFinal: normalized.transcriptionFinal === true,
+        transcriptLen: normalized.transcript?.trim().length ?? 0,
+      },
+      this.lastAudioStatus,
+    );
     if (
       this.purpose === "conversation" &&
       normalized.transcriptionFinal === true
@@ -438,5 +464,13 @@ export function enterSpeaking(this: SessionRuntime, responseId: string): void {
   this.speakingDrainStartedAt = 0;
   this.audioStartedResponseId = responseId;
   this.phase = "speaking";
+  logVoiceDiag(
+    "response_audio_started",
+    {
+      provider: this.options.protocol.providerId,
+      responseId,
+    },
+    this.lastAudioStatus,
+  );
   this.publish({ phase: "speaking", error: "" });
 }

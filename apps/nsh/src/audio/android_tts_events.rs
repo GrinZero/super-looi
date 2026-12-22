@@ -54,7 +54,7 @@ pub extern "system" fn Java_com_superlooi_nsh_SuperLooiHost_onSystemTtsDone(
     if let Ok(shared) = active.lock()
         && let Ok(mut buf) = shared.lock()
     {
-        buf.system_tts_speaking = still_speaking != 0;
+        buf.set_system_tts_speaking(still_speaking != 0);
         if reason.is_empty() {
             buf.push_cascaded_event(CascadedAudioEvent::system_tts_done(uid, cancelled != 0));
         } else {

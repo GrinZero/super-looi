@@ -76,6 +76,7 @@ pub fn process_captured_chunk(
     in_rate: u32,
     resampler: &mut AntiAliasedResampler,
     aec: Option<&AecEngine>,
+    delay_ctx: Option<(&super::super::render_align::DelayAligner, f64, f64)>,
     shared: &SharedAudio,
     wake_ring: &SharedWakeRing,
     downmixed: &mut Vec<i16>,
@@ -102,7 +103,18 @@ pub fn process_captured_chunk(
         downmixed.as_slice()
     };
     let samples = if let Some(engine) = aec {
-        engine.process_capture_16k_i16(mono_slice, clean)?;
+        if let Some((aligner, out_wait_ms, in_age_ms)) = delay_ctx {
+            engine.process_capture_16k_i16_with_delay(mono_slice, clean, |subframe_idx| {
+                let raw_ms = super::super::render_align::DelayAligner::android_subframe_delay_ms(
+                    out_wait_ms,
+                    in_age_ms,
+                    subframe_idx,
+                );
+                aligner.observe_queue_delay_ms(f64::from(raw_ms), 0.0)
+            })?;
+        } else {
+            engine.process_capture_16k_i16(mono_slice, clean)?;
+        }
         clean.as_slice()
     } else {
         mono_slice

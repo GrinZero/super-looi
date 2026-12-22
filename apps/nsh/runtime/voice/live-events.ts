@@ -1,6 +1,7 @@
 import type { SessionRuntime } from "./live-session.js";
 import type { NormalizedRealtimeEvent } from "./protocol.js";
 import { nativeAudioFailure } from "./failure.js";
+import { logVoiceDiag } from "./echo-diag.js";
 
 export async function handleEvent(
   this: SessionRuntime,
@@ -157,6 +158,17 @@ export async function handleEvent(
     const audio = this.options.audio;
     try {
       const status = audio.status();
+      this.lastAudioStatus = status;
+      logVoiceDiag(
+        "session_updated",
+        {
+          provider: this.options.protocol.providerId,
+          sessionId: normalized.sessionId ?? "",
+          fromWakeWord: this.options.fromWakeWord,
+          ...(normalized.sessionConfig ? { sessionConfig: normalized.sessionConfig } : {}),
+        },
+        status,
+      );
       if (status.errorCode) throw nativeAudioFailure(status);
       if (this.purpose === "preview") {
         if (status.state !== "running") audio.start(false);

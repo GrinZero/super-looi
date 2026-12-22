@@ -1,7 +1,23 @@
+unsafe fn read_sample_time(time: *mut AnyObject) -> Option<i64> {
+    let t = unsafe { time.as_ref() }?;
+    let sample_valid: bool = unsafe { msg_send![t, isSampleTimeValid] };
+    sample_valid.then(|| unsafe { msg_send![t, sampleTime] })
+}
+
+unsafe fn read_session_latencies(session: &AnyObject) -> (Option<f64>, Option<f64>) {
+    let input: f64 = unsafe { msg_send![session, inputLatency] };
+    let output: f64 = unsafe { msg_send![session, outputLatency] };
+    (
+        (input.is_finite() && input >= 0.0).then_some(input),
+        (output.is_finite() && output >= 0.0).then_some(output),
+    )
+}
+
 fn install_render_tap(
     mixer: &AnyObject,
     session: &AnyObject,
     aec: Arc<AecEngine>,
+    aligner: Arc<super::render_align::DelayAligner>,
     shared: SharedAudio,
 ) -> Result<(), String> {
     unsafe {
@@ -15,14 +31,16 @@ fn install_render_tap(
                 "audio.aec.mixer:ERR_FORMAT:channels={channels},rate={rate},format={kind}"
             ));
         }
-        // Route changes stop the engine, so these session latencies belong to this tap.
-        let input: f64 = msg_send![session, inputLatency];
-        let output: f64 = msg_send![session, outputLatency];
-        let delay = (input.is_finite() && input >= 0. && output.is_finite() && output >= 0.)
-            .then(|| ((input + output) * 1000.).round() as i32);
+        // Route changes stop and recreate the engine, so this session latency baseline belongs
+        // to this tap. Avoid cross-tap buffer-start-time phase math and per-callback ObjC queries.
+        let (in_lat, out_lat) = read_session_latencies(session);
+        let delay = aligner.observe_ios_session_latency(in_lat, out_lat);
+        if let Some(ms) = delay {
+            aec.set_delay_ms(ms);
+        }
         let channels = channels as usize;
         let scratch = Mutex::new(Vec::<f32>::with_capacity(32_768));
-        let tap = RcBlock::new(move |buffer: *mut AnyObject, _time: *mut AnyObject| {
+        let tap = RcBlock::new(move |buffer: *mut AnyObject, time: *mut AnyObject| {
             let Some(buffer) = buffer.as_ref() else {
                 return;
             };
@@ -31,6 +49,7 @@ fn install_render_tap(
             if data.is_null() || !(1..=32_768).contains(&length) {
                 return;
             }
+            aligner.observe_render_sample_time(read_sample_time(time), length);
             // Interleaved AVAudioPCMBuffer has one pointer, planar buffers have one per channel.
             let planes = std::slice::from_raw_parts(data, if interleaved { 1 } else { channels });
             if planes.iter().any(|p| p.is_null()) {

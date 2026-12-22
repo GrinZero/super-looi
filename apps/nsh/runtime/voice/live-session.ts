@@ -139,6 +139,7 @@ class SessionRuntime implements VoiceSession {
   dispatchingNotice = false;
   preCaptureActive = false;
   preCapturedFrames = 0;
+  lastAudioStatus?: ReturnType<LiveVoiceSessionOptions["audio"]["status"]>;
 
   discardOutput = false;
   lastSettledCancelEventId = "";

@@ -1,4 +1,5 @@
-use std::sync::Mutex;
+use super::echo_gate::EchoRefTracker;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum AecMode {
@@ -142,6 +143,7 @@ struct Dsp {
     capture: Vec<i16>,
     delay: i32,
     erle: f64,
+    echo_ref: Option<Arc<EchoRefTracker>>,
 }
 impl Dsp {
     fn reset_render(&mut self) {
@@ -150,6 +152,9 @@ impl Dsp {
         }
         self.used = 0;
         self.latest_delay = None;
+        if let Some(ref_tracker) = &self.echo_ref {
+            ref_tracker.clear_render_history();
+        }
     }
     fn new() -> Self {
         let config = sonora::Config {
@@ -166,13 +171,29 @@ impl Dsp {
             capture: Vec::with_capacity(FRAME),
             delay: -1,
             erle: 0.,
+            echo_ref: None,
         }
     }
 }
 pub struct AecEngine(Mutex<Dsp>);
 impl AecEngine {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self(Mutex::new(Dsp::new()))
+    }
+    pub fn with_echo_ref(echo_ref: Arc<EchoRefTracker>) -> Self {
+        let mut dsp = Dsp::new();
+        dsp.echo_ref = Some(echo_ref);
+        Self(Mutex::new(dsp))
+    }
+    #[cfg(any(target_os = "ios", test))]
+    pub fn set_delay_ms(&self, delay_ms: i32) {
+        let clamped = delay_ms.clamp(0, 500);
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.latest_delay = Some(clamped);
+        if let Some(ref_tracker) = &state.echo_ref {
+            ref_tracker.record_measured_delay_ms(clamped);
+        }
     }
     pub fn metrics(&self) -> (i32, f64) {
         let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -184,6 +205,7 @@ impl AecEngine {
             .unwrap_or_else(|e| e.into_inner())
             .reset_render();
     }
+    #[cfg(any(target_os = "android", test))]
     pub fn push_render_24k_i16(&self, samples: &[i16], delay: Option<i32>) -> Result<(), String> {
         self.push(samples.iter().map(|&x| x as f32 / 32768.), 24000, delay)
     }
@@ -210,12 +232,19 @@ impl AecEngine {
             state.used = 0;
             state.resampler = None;
         }
-        state.latest_delay = delay;
+        if let Some(ms) = delay {
+            let clamped = ms.clamp(0, 500);
+            state.latest_delay = Some(clamped);
+            if let Some(ref_tracker) = &state.echo_ref {
+                ref_tracker.record_measured_delay_ms(clamped);
+            }
+        }
         let Dsp {
             resampler,
             partial,
             used,
             apm,
+            echo_ref,
             ..
         } = &mut *state;
         let converter = resampler.get_or_insert_with(|| AntiAliasedResampler::new(rate));
@@ -226,6 +255,9 @@ impl AecEngine {
                 *used += 1;
                 if *used == FRAME {
                     *used = 0;
+                    if let Some(ref_tracker) = echo_ref.as_ref() {
+                        ref_tracker.record_render_10ms_frame(partial);
+                    }
                     apm.process_render_f32(&[partial], &mut [&mut scratch])
                         .map_err(|e| format!("audio.aec.render:{e:?}"))?;
                 }
@@ -233,13 +265,25 @@ impl AecEngine {
         }
         Ok(())
     }
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     pub fn process_capture_16k_i16(
         &self,
         samples: &[i16],
         out: &mut Vec<i16>,
     ) -> Result<(), String> {
+        self.process_capture_16k_i16_with_delay(samples, out, |_| None)
+    }
+
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
+    pub fn process_capture_16k_i16_with_delay(
+        &self,
+        samples: &[i16],
+        out: &mut Vec<i16>,
+        mut subframe_delay_ms: impl FnMut(usize) -> Option<i32>,
+    ) -> Result<(), String> {
         out.clear();
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut subframe_idx = 0usize;
         for &x in samples {
             state.capture.push(x);
             if state.capture.len() != FRAME {
@@ -248,6 +292,14 @@ impl AecEngine {
             let mic: Frame = std::array::from_fn(|i| state.capture[i] as f32 / 32768.);
             state.capture.clear();
             let mut result = [0.; FRAME];
+            if let Some(ms) = subframe_delay_ms(subframe_idx) {
+                let clamped = ms.clamp(0, 500);
+                state.latest_delay = Some(clamped);
+                if let Some(ref_tracker) = &state.echo_ref {
+                    ref_tracker.record_measured_delay_ms(clamped);
+                }
+            }
+            subframe_idx += 1;
             if let Some(ms) = state.latest_delay {
                 state
                     .apm
@@ -258,13 +310,25 @@ impl AecEngine {
                 .apm
                 .process_capture_f32(&[&mic], &mut [&mut result])
                 .map_err(|e| format!("audio.aec.capture:{e:?}"))?;
-            out.extend(result.map(|s| (s * 32768.).round() as i16));
-            state.delay = state.apm.statistics().delay_ms.unwrap_or(-1);
-            state.erle = state
-                .apm
-                .statistics()
-                .echo_return_loss_enhancement
-                .unwrap_or(0.);
+            out.extend(result.map(|s| {
+                if s.is_finite() {
+                    (s * 32768.).round().clamp(-32768., 32767.) as i16
+                } else {
+                    0
+                }
+            }));
+            let (delay, raw_erle) = {
+                let stats = state.apm.statistics();
+                (
+                    stats.delay_ms.unwrap_or(-1),
+                    stats.echo_return_loss_enhancement.unwrap_or(0.),
+                )
+            };
+            state.delay = delay;
+            state.erle = if raw_erle.is_finite() { raw_erle } else { 0. };
+            if let Some(ref_tracker) = &state.echo_ref {
+                ref_tracker.record_aec_metrics(state.delay, state.erle);
+            }
         }
         Ok(())
     }

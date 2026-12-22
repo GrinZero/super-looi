@@ -195,8 +195,14 @@ impl Audio {
         if capture && matches!(mode, AecMode::Auto | AecMode::Software) {
             telemetry.software();
         }
+        let echo_ref = shared
+            .lock()
+            .map(|s| s.echo_ref.clone())
+            .unwrap_or_default();
         let mut audio = Self {
-            aec: telemetry.active.then(|| Arc::new(AecEngine::new())),
+            aec: telemetry
+                .active
+                .then(|| Arc::new(AecEngine::with_echo_ref(echo_ref))),
             telemetry,
             shared,
             running: Arc::new(AtomicBool::new(true)),
@@ -204,6 +210,8 @@ impl Audio {
             device: Arc::new(AtomicI32::new(0)),
             gain_cmd: Arc::new(AtomicU64::new(pack_gain_command(1.0, 0, 0))),
         };
+        let out_wait_ms_x100 = Arc::new(AtomicI32::new(0));
+        let delay_aligner = Arc::new(super::render_align::DelayAligner::new());
         let output = api.stream(false, false, normal_mode)?;
         audio.device.store(
             unsafe { (api.device)(output.handle as Handle) },
@@ -262,6 +270,8 @@ impl Audio {
             let running = audio.running.clone();
             let ch_usize = in_channels.max(1) as usize;
             let frames_per_read = ((in_rate.max(8_000) / 50) as usize).max(160);
+            let capture_out_wait_ms_x100 = out_wait_ms_x100.clone();
+            let capture_aligner = delay_aligner.clone();
             audio.workers.push(thread::spawn(move || {
                 let mut buffer = vec![0i16; frames_per_read * ch_usize];
                 let mut resampler = AntiAliasedResampler::new(in_rate.max(8_000));
@@ -269,6 +279,9 @@ impl Audio {
                 let mut bytes = Vec::with_capacity(frames_per_read * 2);
                 let mut clean = Vec::with_capacity(frames_per_read);
                 while running.load(Ordering::Acquire) {
+                    // Snapshot starting frame position BEFORE read so idle complete reads still
+                    // report the full returned block duration instead of 0 ms.
+                    let in_read_before = unsafe { (api.frames_read)(input.handle as Handle) };
                     let count = unsafe {
                         (api.read)(
                             input.handle as Handle,
@@ -289,6 +302,16 @@ impl Audio {
                         break;
                     }
                     if count > 0 && running.load(Ordering::Acquire) {
+                        let in_written_after =
+                            unsafe { (api.frames_written)(input.handle as Handle) };
+                        let in_age_ms = super::render_align::DelayAligner::android_input_age_ms(
+                            in_written_after,
+                            in_read_before,
+                            count as usize,
+                            in_rate,
+                        );
+                        let out_wait_ms =
+                            f64::from(capture_out_wait_ms_x100.load(Ordering::Acquire)) / 100.0;
                         let raw_interleaved = &buffer[..(count as usize) * ch_usize];
                         if let Err(e) = android_doa::process_captured_chunk(
                             raw_interleaved,
@@ -296,6 +319,7 @@ impl Audio {
                             in_rate,
                             &mut resampler,
                             aec.as_deref(),
+                            Some((&capture_aligner, out_wait_ms, in_age_ms)),
                             &shared,
                             &wake_ring,
                             &mut downmixed,
@@ -316,6 +340,7 @@ impl Audio {
         let device = audio.device.clone();
         let gain_cmd = audio.gain_cmd.clone();
         let aec = audio.aec.clone();
+        let render_out_wait_ms_x100 = out_wait_ms_x100;
         audio.workers.push(thread::spawn(move || {
             let mut seen_generation = 0;
             let mut focus_tick = 0u32;
@@ -382,6 +407,9 @@ impl Audio {
                 let mut scaled_buffer = [0i16; 480];
                 let mut next_ramp = ramp;
                 next_ramp.apply(&raw_buffer, &mut scaled_buffer);
+                // Snapshot first-frame index BEFORE write, then read `frames_read` AFTER write
+                // returns so frames played during a blocking write are automatically subtracted.
+                let out_start_frame = unsafe { (api.frames_written)(output.handle as Handle) };
                 let written = unsafe {
                     (api.write)(
                         output.handle as Handle,
@@ -402,16 +430,19 @@ impl Audio {
                     break;
                 }
                 let written_usize = written as usize;
-                if written_usize > 0
-                    && let Some(aec) = &aec
-                {
-                    let handle = output.handle as Handle;
-                    let queued =
-                        unsafe { (api.frames_written)(handle) - (api.frames_read)(handle) }.max(0);
-                    if let Err(e) = aec.push_render_24k_i16(
-                        &scaled_buffer[..written_usize],
-                        Some((queued / 24).min(500) as i32),
-                    ) {
+                if written_usize > 0 {
+                    let out_read_after = unsafe { (api.frames_read)(output.handle as Handle) };
+                    let out_wait_ms = super::render_align::DelayAligner::android_output_wait_ms(
+                        out_start_frame,
+                        out_read_after,
+                        pcm::PLAYBACK_RATE,
+                    );
+                    render_out_wait_ms_x100
+                        .store((out_wait_ms * 100.0).round() as i32, Ordering::Release);
+                    if let Some(aec) = &aec
+                        && let Err(e) =
+                            aec.push_render_24k_i16(&scaled_buffer[..written_usize], None)
+                    {
                         fail(&shared, "AEC_RENDER", &e);
                         running.store(false, Ordering::Release);
                         break;

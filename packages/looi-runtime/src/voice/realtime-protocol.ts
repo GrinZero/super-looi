@@ -12,7 +12,7 @@ export type RealtimeInterruptContext = {
 };
 export type NormalizedRealtimeEvent =
   | { kind: "session_attached"; sessionId?: string; followUpMessages: Record<string, unknown>[] }
-  | { kind: "session_ready"; sessionId?: string }
+  | { kind: "session_ready"; sessionId?: string; sessionConfig?: Record<string, unknown> }
   | { kind: "user_speech_started"; itemId?: string }
   | { kind: "user_transcription_started"; itemId?: string }
   /** The latest full user transcript, including recognition revisions. */
@@ -376,7 +376,47 @@ export function createOpenAiRealtimeProtocol(options: { instructions?: string; m
       if (event instanceof Uint8Array) return { kind: "ignored", rawType: "binary" };
       const type = string(event.type), id = responseId(event), identity = audioIdentity(event);
       switch (type) {
-        case "session.updated": return { kind: "session_ready", sessionId: string(object(event.session).id) || undefined };
+        case "session.updated": {
+          const session = object(event.session);
+          const input = object(object(session.audio).input);
+          const hasConfig = "turn_detection" in input || "noise_reduction" in input || "transcription" in input;
+          let sessionConfig: Record<string, unknown> | undefined;
+          if (hasConfig) {
+            const safe: Record<string, unknown> = {};
+            if (input.turn_detection === null) {
+              safe.turn_detection = null;
+            } else if (input.turn_detection && typeof input.turn_detection === "object") {
+              const td = object(input.turn_detection);
+              const tdSafe: Record<string, unknown> = {};
+              for (const k of ["type", "eagerness"] as const) {
+                if (typeof td[k] === "string") tdSafe[k] = td[k];
+              }
+              for (const k of ["threshold", "prefix_padding_ms", "silence_duration_ms"] as const) {
+                if (typeof td[k] === "number" && Number.isFinite(td[k])) tdSafe[k] = td[k];
+              }
+              for (const k of ["create_response", "interrupt_response"] as const) {
+                if (typeof td[k] === "boolean") tdSafe[k] = td[k];
+              }
+              safe.turn_detection = tdSafe;
+            }
+            if (input.noise_reduction === null) {
+              safe.noise_reduction = null;
+            } else if (input.noise_reduction && typeof input.noise_reduction === "object") {
+              const nr = object(input.noise_reduction);
+              safe.noise_reduction = typeof nr.type === "string" ? { type: nr.type } : {};
+            }
+            if (input.transcription && typeof input.transcription === "object") {
+              const tr = object(input.transcription);
+              safe.transcription = typeof tr.model === "string" ? { model: tr.model } : {};
+            }
+            sessionConfig = safe;
+          }
+          return {
+            kind: "session_ready",
+            sessionId: string(session.id) || undefined,
+            ...(sessionConfig ? { sessionConfig } : {}),
+          };
+        }
         case "response.created": return { kind: "response_started", responseId: id };
         case "response.content_part.added": return object(event.part).type === "audio" ? { kind: "audio_started", responseId: id, ...identity } : { kind: "ignored", rawType: type };
         case "response.output_audio.delta":

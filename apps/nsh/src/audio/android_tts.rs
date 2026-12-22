@@ -31,7 +31,7 @@ impl SystemTts {
         if let Ok(shared) = self.active_shared.lock()
             && let Ok(mut buf) = shared.lock()
         {
-            buf.system_tts_speaking = true;
+            buf.set_system_tts_speaking(true);
         }
         let result = with_java(|env, class| {
             let j_uid = env.new_string(utterance_id)?;
@@ -58,7 +58,7 @@ impl SystemTts {
                 if let Ok(shared) = self.active_shared.lock()
                     && let Ok(mut buf) = shared.lock()
                 {
-                    buf.system_tts_speaking = false;
+                    buf.set_system_tts_speaking(false);
                 }
                 if err.starts_with("tts.system:") {
                     Err(err)
@@ -70,7 +70,7 @@ impl SystemTts {
                 if let Ok(shared) = self.active_shared.lock()
                     && let Ok(mut buf) = shared.lock()
                 {
-                    buf.system_tts_speaking = false;
+                    buf.set_system_tts_speaking(false);
                 }
                 Err(format!("tts.system:ERR_BRIDGE_UNAVAILABLE:{err}"))
             }
@@ -85,7 +85,7 @@ impl SystemTts {
         if let Ok(shared) = self.active_shared.lock()
             && let Ok(mut buf) = shared.lock()
         {
-            buf.system_tts_speaking = false;
+            buf.set_system_tts_speaking(false);
         }
     }
 }

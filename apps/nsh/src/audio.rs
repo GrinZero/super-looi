@@ -28,6 +28,12 @@ mod doa;
     not(any(target_os = "ios", target_os = "android", test)),
     allow(dead_code)
 )]
+#[path = "audio/echo_gate.rs"]
+mod echo_gate;
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
 #[path = "audio/fastpath/mod.rs"]
 mod fastpath;
 #[cfg_attr(
@@ -55,6 +61,12 @@ mod mel;
 mod model_download;
 #[path = "audio/pcm.rs"]
 mod pcm;
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+#[path = "audio/render_align.rs"]
+mod render_align;
 #[path = "audio/sha256.rs"]
 mod sha256;
 #[cfg_attr(

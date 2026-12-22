@@ -52,6 +52,30 @@ test("OpenAI GA handshake, resampling, normalized events and interruption", () =
   assert.equal("model" in handshake.session, false);
   assert.equal(protocol.parseServerEvent({ type: "session.created" }).kind, "ignored");
   assert.equal(protocol.parseServerEvent({ type: "session.updated" }).kind, "session_ready");
+  assert.deepEqual(
+    protocol.parseServerEvent({
+      type: "session.updated",
+      session: {
+        id: "sess_1",
+        audio: {
+          input: {
+            turn_detection: { type: "server_vad", threshold: 0.5, extra_note: "secret" },
+            noise_reduction: null,
+            transcription: { model: "gpt-4o-mini-transcribe", prompt: "验证码是 123456" },
+          },
+        },
+      },
+    }),
+    {
+      kind: "session_ready",
+      sessionId: "sess_1",
+      sessionConfig: {
+        turn_detection: { type: "server_vad", threshold: 0.5 },
+        noise_reduction: null,
+        transcription: { model: "gpt-4o-mini-transcribe" },
+      },
+    },
+  );
   const pcm = new Uint8Array(640);
   assert.equal(Buffer.from((protocol.encodeAudioAppend(pcm) as any).audio, "base64").length, 960);
   assert.deepEqual(protocol.encodeToolReply("call", { ok: true }), [

@@ -165,6 +165,8 @@ fn flush_ios_player(
         let completion = RcBlock::new(move |_kind: isize| {
             if let Ok(mut state) = shared.lock() {
                 if state.generation == generation {
+                    let (prev_pb, prev_cue_speech, _) = state.playback_sources();
+                    state.note_playback_retired(prev_pb, prev_cue_speech);
                     state.pending_samples = state.pending_samples.saturating_sub(count);
                     state.cue_pending_samples = state.cue_pending_samples.saturating_sub(cue_count);
                     if state.cue_pending_samples == 0 {
@@ -328,7 +330,12 @@ impl Audio {
                     audio.telemetry.software();
                 }
                 if audio.telemetry.backend == "sonora_aec3" {
-                    audio.aec = Some(Arc::new(AecEngine::new()));
+                    let echo_ref = audio
+                        .shared
+                        .lock()
+                        .map(|s| s.echo_ref.clone())
+                        .unwrap_or_default();
+                    audio.aec = Some(Arc::new(AecEngine::with_echo_ref(echo_ref)));
                 }
                 audio.input = Some(input);
             }
@@ -383,8 +390,15 @@ impl Audio {
                         );
                     }
                 }
+                let aligner = Arc::new(super::render_align::DelayAligner::new());
                 if let Some(aec) = audio.aec.clone() {
-                    install_render_tap(&mixer, &audio.session, aec, audio.shared.clone())?;
+                    install_render_tap(
+                        &mixer,
+                        &audio.session,
+                        aec,
+                        aligner.clone(),
+                        audio.shared.clone(),
+                    )?;
                     audio.mixer_tap = Some(mixer);
                 }
                 let aec = audio.aec.clone();

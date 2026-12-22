@@ -42,6 +42,7 @@ impl VoiceAudio {
                     buffers.cue_has_speech = true;
                 }
             }
+            buffers.note_playback_enqueued(is_cue, has_speech && sample_count > 0);
             buffers.sync_wake_ring_flags();
         }
         let result = self.native.as_mut().unwrap().flush();
@@ -80,6 +81,8 @@ impl VoiceAudio {
         } else {
             (None, 0)
         };
+        let gate_snap = buffers.echo_gate_snapshot();
+        let measured_delay_ms = buffers.echo_ref.measured_delay_ms();
         VoiceAudioStatus {
             aec_mode: telemetry.mode,
             aec_backend: telemetry.backend,
@@ -90,6 +93,16 @@ impl VoiceAudio {
             aec_delay_ms: telemetry.delay_ms,
             aec_erle_db: telemetry.erle_db,
             aec_detail: telemetry.detail,
+            aec_measured_delay_ms: measured_delay_ms,
+            echo_gate_suppressed: gate_snap.suppressed,
+            echo_gate_reason: gate_snap.reason,
+            echo_gate_hangover_ms: gate_snap.hangover_ms,
+            echo_gate_barge_in_active: gate_snap.barge_in_active,
+            echo_gate_holding: gate_snap.holding,
+            echo_gate_suppressed_frames: gate_snap.suppressed_frames,
+            echo_gate_barge_in_count: gate_snap.barge_in_count,
+            echo_gate_last_barge_in_reason: gate_snap.last_barge_in_reason,
+            echo_ref_rms: gate_snap.far_end_rms,
             state: if !buffers.error.is_empty() {
                 "error"
             } else if self.native.is_some() {
