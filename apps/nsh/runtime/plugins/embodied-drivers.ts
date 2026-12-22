@@ -17,6 +17,7 @@ import type {
   EffectScope,
   FaceLease,
   FacePriorityLayer,
+  PluginBodyAttentionCapability,
   PluginBodyCapability,
   PluginEmbodiedWebRtcCapability,
   PluginFaceCapability,
@@ -263,6 +264,44 @@ function wrapServoMethod<TArgs extends unknown[], TResult>(
         cause: error,
       });
     }
+  };
+}
+
+export function createBodyAttentionCapability(
+  manifest: PluginManifest,
+  pluginScope: EffectScope,
+  body: BodyRuntime,
+  guards?: {
+    readonly isQuietHoursNow?: () => boolean;
+    readonly hasExclusiveStage?: () => boolean;
+  },
+): PluginBodyAttentionCapability | undefined {
+  if (!manifest.permissions.includes("body.attention") && !manifest.permissions.includes("body.motion")) {
+    return undefined;
+  }
+
+  const canProceed = (): boolean =>
+    pluginScope.active &&
+    !guards?.isQuietHoursNow?.() &&
+    !guards?.hasExclusiveStage?.();
+
+  const checkGate = (): { ok: boolean; reason?: string } => {
+    if (!pluginScope.active) return { ok: false, reason: "scope_disposed" };
+    if (guards?.isQuietHoursNow?.()) return { ok: false, reason: "quiet_hours" };
+    if (guards?.hasExclusiveStage?.()) return { ok: false, reason: "exclusive_stage" };
+    return body.canPerformAttentionCue(canProceed);
+  };
+
+  return {
+    isAvailable: () => checkGate().ok,
+    performCue: async (kind) => {
+      const gate = checkGate();
+      if (!gate.ok) return { performed: false, reason: gate.reason };
+      return body.performAttentionCue(kind, {
+        holder: `plugin:${manifest.id}`,
+        canProceed,
+      });
+    },
   };
 }
 

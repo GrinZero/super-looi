@@ -43,6 +43,7 @@ impl SysServices {
         if let Ok(mut ble) = self.ble.lock() {
             ble.disconnect();
         }
+        self.calendar.set_observing_direct(false);
         self.lan_room.stop_all();
     }
 
@@ -253,9 +254,15 @@ impl SysServices {
         }
     }
 
-    fn call_calendar_sync(&self, method: &str, _args: &Value) -> Result<Value, String> {
+    fn call_calendar_sync(&self, method: &str, args: &Value) -> Result<Value, String> {
         match method {
             "permissionStatus" => Ok(json!(self.calendar.permission_status())),
+            "setObserving" => {
+                let enabled = args["enabled"].as_bool().unwrap_or(false);
+                self.calendar.set_observing_direct(enabled);
+                Ok(Value::Null)
+            }
+            "takeChangeCount" => Ok(json!(self.calendar.take_change_count_direct())),
             _ => Err(format!("ERR_UNKNOWN_METHOD: calendar.{method}")),
         }
     }

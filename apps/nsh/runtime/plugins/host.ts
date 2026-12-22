@@ -11,6 +11,7 @@ import type {
   CliReceipt,
   EffectScope,
   PluginAuthSnapshot,
+  PluginBodyAttentionCapability,
   PluginBodyCapability,
   PluginContext,
   PluginDefinition,
@@ -60,6 +61,7 @@ export type PluginWebSocketConnector = (
 export interface PluginHostHardwareDrivers {
   createFaceCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginFaceCapability | undefined;
   createBodyCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginBodyCapability | undefined;
+  createBodyAttentionCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginBodyAttentionCapability | undefined;
   createVisionCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginVisionCapability | undefined;
   createWebRtcCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginEmbodiedWebRtcCapability | undefined;
   createMotionCapability?: (manifest: PluginManifest, scope: EffectScope) => PluginMotionCapability | undefined;
@@ -669,6 +671,7 @@ export class PluginHost {
       },
       face: this.drivers.createFaceCapability?.(manifest, scope),
       body: this.drivers.createBodyCapability?.(manifest, scope),
+      bodyAttention: this.drivers.createBodyAttentionCapability?.(manifest, scope),
       vision: this.drivers.createVisionCapability?.(manifest, scope),
       webrtc: this.drivers.createWebRtcCapability?.(manifest, scope),
       motion: this.drivers.createMotionCapability?.(manifest, scope),
@@ -1304,7 +1307,7 @@ export class PluginHost {
 
   reportStageCrash(
     pluginId: string,
-    slot: "StageCanvas" | "StageCompanion" | "StageCapsule" | "StageDrawer",
+    slot: "StageCanvas" | "StageCompanion" | "StageCapsule" | "StageDrawer" | "FloatingBanner",
     error: unknown,
   ): PluginFailure {
     const failure = extractPluginFailure(
@@ -1316,7 +1319,9 @@ export class PluginHost {
     if (entry) {
       entry.lastError = structuredClone(failure);
     }
-    this.stage.exitPluginStage(pluginId);
+    if (slot !== "FloatingBanner") {
+      this.stage.exitPluginStage(pluginId);
+    }
     if (entry) {
       this.publishSnapshot(entry);
     }

@@ -529,7 +529,8 @@ export async function dispatchWorkerRpc(
         | "StageCanvas"
         | "StageCompanion"
         | "StageCapsule"
-        | "StageDrawer";
+        | "StageDrawer"
+        | "FloatingBanner";
       const failure = runtime.plugins.reportStageCrash(
         String(params.pluginId),
         slot,

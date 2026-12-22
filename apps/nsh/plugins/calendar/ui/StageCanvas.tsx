@@ -5,6 +5,7 @@ import type { CalendarEvent, CalendarPluginCommand, CalendarPluginState } from "
 import {
   formatDateHeading,
   formatEventTimeRange,
+  meetingPlatformLabel,
   providerLabel,
   readCalendarState,
   stageProviderAccentClass,
@@ -148,6 +149,13 @@ export function CalendarStageCanvas(props: {
                       <Text class="text-stage-fg text-sm font-semibold flex-1 min-w-0" style={{ numberOfLines: 1 }}>
                         {ev().title}
                       </Text>
+                      <If when={Boolean(ev().meetingPlatform)}>
+                        <View class="rounded-lg border border-stage-amber-border bg-stage-amber-bg px-2 py-0.5 shrink-0">
+                          <Text class="text-stage-pill-fg text-xs font-medium">
+                            {ev().meetingPlatform ? meetingPlatformLabel(ev().meetingPlatform!, locale()) : ""}
+                          </Text>
+                        </View>
+                      </If>
                       <View class={`rounded-lg border px-2 py-0.5 shrink-0 ${accent().box}`}>
                         <Text class={`text-xs font-medium ${accent().text}`}>
                           {providerLabel(ev().provider, locale())}

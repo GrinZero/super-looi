@@ -82,4 +82,10 @@ export interface PluginUiModule<
   readonly StageCanvas?: (props: {
     ctx: PluginViewContext<TState, TCommand>;
   }) => JSX.Element;
+  readonly FloatingBanner?: (props: {
+    ctx: PluginViewContext<TState, TCommand>;
+  }) => JSX.Element;
+  readonly hasFloatingBanner?: (
+    ctx: PluginViewContext<TState, TCommand>,
+  ) => boolean;
 }

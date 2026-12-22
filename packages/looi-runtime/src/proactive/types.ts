@@ -154,7 +154,7 @@ export interface ProactiveDeliveryPort {
     readonly ruleId?: string;
     readonly runId?: string;
     readonly sessionId?: string;
-  }): Promise<void>;
+  }): Promise<boolean | void>;
 }
 
 export interface ProactiveJudgeDecisionRequest {

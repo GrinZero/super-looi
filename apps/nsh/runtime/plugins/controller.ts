@@ -56,6 +56,7 @@ import type {
 } from "./contracts.js";
 import {
   FaceDriverHub,
+  createBodyAttentionCapability,
   createBodyCapability,
   createEmbodiedWebRtcCapability,
   createMotionCapability,
@@ -131,6 +132,11 @@ export class PluginController {
           this.faceHub.createCapability(manifest, scope),
         createBodyCapability: (manifest, scope) =>
           createBodyCapability(manifest, scope, options.body),
+        createBodyAttentionCapability: (manifest, scope) =>
+          createBodyAttentionCapability(manifest, scope, options.body, {
+            isQuietHoursNow: options.isQuietHoursNow,
+            hasExclusiveStage: () => Boolean(this.host.stage.activePluginId()),
+          }),
         createVisionCapability: (manifest, scope) =>
           createVisionCapability(manifest, scope, this.visionBroker),
         createWebRtcCapability: (manifest, scope) =>
@@ -211,7 +217,7 @@ export class PluginController {
 
   reportStageCrash(
     id: string,
-    slot: "StageCanvas" | "StageCompanion" | "StageCapsule" | "StageDrawer",
+    slot: "StageCanvas" | "StageCompanion" | "StageCapsule" | "StageDrawer" | "FloatingBanner",
     error: unknown,
   ) {
     return this.host.reportStageCrash(id, slot, error);
@@ -431,6 +437,14 @@ export class PluginController {
 
   attachNativeSystemCalendarHost(host: NativeSystemCalendarHost | null) {
     this.calendarBroker.attachNativePort(host ? createNativeSystemCalendarPort(host) : null);
+  }
+
+  notifySystemCalendarChanged() {
+    this.calendarBroker.notifyChanged();
+  }
+
+  hasSystemCalendarChangeListeners(): boolean {
+    return this.calendarBroker.hasChangeListeners();
   }
 
   setLanRoomForegroundActive(active: boolean) {

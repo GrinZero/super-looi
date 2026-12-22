@@ -647,7 +647,7 @@ export interface NativePluginController {
  resumeStage(id?:string):Promise<void>;
  setForegroundActive(active:boolean):void;
  exitStage(id:string):void;
- reportStageCrash(id:string,slot:"StageCanvas"|"StageCompanion"|"StageCapsule"|"StageDrawer",error:unknown):PluginFailure;
+ reportStageCrash(id:string,slot:"StageCanvas"|"StageCompanion"|"StageCapsule"|"StageDrawer"|"FloatingBanner",error:unknown):PluginFailure;
  installMarketplacePackage(rawArchive:string|Uint8Array|{readonly format:"nshpkg-v1";readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string;readonly signature:string},verifyOptions:{readonly trustedKeys:Readonly<Record<string,string|Uint8Array>>;readonly hostApiVersion?:number},createDefinition:(verified:{readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string})=>import("../runtime/plugins/contracts.js").PluginDefinition<any,any>,action:UiAction):Promise<PluginSnapshot>;
  attachFaceController(controller:RobotFaceController|undefined):void;
  attachNativeDeviceCamera(port:NativeDeviceCameraPort|null,options?:VisionBrokerAttachOptions):void;

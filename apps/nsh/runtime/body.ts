@@ -668,6 +668,10 @@ export class BodyRuntime {
   private headCommandEpoch = 0;
   private voiceHeadCommandEpoch?: number;
   private dockGreetingTimer: ReturnType<typeof setTimeout> | null = null;
+  private attentionRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+  private attentionRestoreResolve: (() => void) | null = null;
+  private attentionToken = 0;
+  private attentionActive = false;
   private readonly reconnectBackoffMs: readonly number[];
   private readonly silentConnectTimeoutMs: number;
   private readonly silentScanWindowMs: number;
@@ -805,13 +809,134 @@ export class BodyRuntime {
     }
   }
 
+  private cancelAttentionCue(): void {
+    ++this.attentionToken;
+    this.attentionActive = false;
+    if (this.attentionRestoreTimer !== null) {
+      clearTimeout(this.attentionRestoreTimer);
+      this.attentionRestoreTimer = null;
+    }
+    if (this.attentionRestoreResolve !== null) {
+      const done = this.attentionRestoreResolve;
+      this.attentionRestoreResolve = null;
+      done();
+    }
+  }
+
   private cancelDockGreeting(): number {
+    this.cancelAttentionCue();
     ++this.headCommandEpoch;
     if (this.dockGreetingTimer !== null) {
       clearTimeout(this.dockGreetingTimer);
       this.dockGreetingTimer = null;
     }
     return this.headCommandEpoch;
+  }
+
+  public isForegroundActive(): boolean {
+    return this.foregroundActive;
+  }
+
+  public canPerformAttentionCue(canProceed?: () => boolean): { ok: boolean; reason?: string } {
+    if (this.closed) return { ok: false, reason: "body_closed" };
+    if (!this.foregroundActive) return { ok: false, reason: "app_background" };
+    if (this.config.mode === "disabled") return { ok: false, reason: "body_disabled" };
+    if (canProceed && !canProceed()) return { ok: false, reason: "policy_blocked" };
+    const snap = this.supervisor.getSnapshot();
+    if (snap.state === "disconnected" || snap.state === "fault") {
+      return { ok: false, reason: "body_disconnected" };
+    }
+    if (this.activePluginServo !== null || this.heldDrive !== null) {
+      return { ok: false, reason: "body_busy" };
+    }
+    if (this.attentionActive) return { ok: false, reason: "cue_in_flight" };
+    return { ok: true };
+  }
+
+  /**
+   * Arbitrates a gentle, bounded, auto-restoring attention cue under BodyRuntime's
+   * unified foreground/epoch/ownership rules. Any subsequent body control command,
+   * stop, servo claim, or background transition cancels the pending restore so the
+   * user's new head pose is never overwritten.
+   */
+  public async performAttentionCue(
+    kind: "gentle_nod",
+    options: {
+      readonly holder: string;
+      readonly canProceed?: () => boolean;
+      readonly restoreDelayMs?: number;
+    },
+  ): Promise<{ readonly performed: boolean; readonly reason?: string }> {
+    if (kind !== "gentle_nod") {
+      return { performed: false, reason: "unsupported_cue" };
+    }
+    const gate = this.canPerformAttentionCue(options.canProceed);
+    if (!gate.ok) return { performed: false, reason: gate.reason };
+
+    const snap = this.supervisor.getSnapshot();
+    const baseDegrees = Math.max(HEAD_MIN_DEGREES, Math.min(HEAD_MAX_DEGREES, Math.round(snap.headDegrees || 55)));
+    const nodTarget = baseDegrees <= 75 ? baseDegrees + 8 : baseDegrees - 8;
+    const token = ++this.attentionToken;
+    const startEpoch = this.headCommandEpoch;
+    this.attentionActive = true;
+
+    const stillOwned = (): boolean =>
+      !this.closed &&
+      this.foregroundActive &&
+      this.config.mode !== "disabled" &&
+      this.attentionToken === token &&
+      this.headCommandEpoch === startEpoch &&
+      this.activePluginServo === null &&
+      this.heldDrive === null &&
+      (!options.canProceed || options.canProceed());
+
+    try {
+      await this.supervisor.setHeadDegrees(nodTarget);
+    } catch (error) {
+      if (this.attentionToken === token) this.attentionActive = false;
+      return {
+        performed: false,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    if (!stillOwned()) {
+      if (this.attentionToken === token) this.attentionActive = false;
+      return { performed: false, reason: "cue_cancelled" };
+    }
+
+    const delayMs = Math.max(50, Math.min(1000, options.restoreDelayMs ?? 320));
+    await new Promise<void>((resolve) => {
+      this.attentionRestoreResolve = resolve;
+      this.attentionRestoreTimer = setTimeout(() => {
+        this.attentionRestoreTimer = null;
+        this.attentionRestoreResolve = null;
+        resolve();
+      }, delayMs);
+    });
+
+    if (!stillOwned()) {
+      if (this.attentionToken === token) this.attentionActive = false;
+      return { performed: false, reason: "restore_cancelled" };
+    }
+
+    const restoreSnap = this.supervisor.getSnapshot();
+    if (restoreSnap.state === "disconnected" || restoreSnap.state === "fault") {
+      if (this.attentionToken === token) this.attentionActive = false;
+      return { performed: false, reason: "body_disconnected" };
+    }
+
+    try {
+      await this.supervisor.setHeadDegrees(baseDegrees);
+      return { performed: true };
+    } catch (error) {
+      return {
+        performed: false,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      if (this.attentionToken === token) this.attentionActive = false;
+    }
   }
 
   private maybeTriggerDockGreeting(): void {
@@ -1892,6 +2017,7 @@ export class BodyRuntime {
     this.nativeAdapter?.pumpEvents();
     const recordedAt = new Date().toISOString();
     const action = input.action;
+    this.cancelAttentionCue();
     const fromVoice = holder === "voice_realtime" || holder === "voice_tool";
     const fromTool = fromVoice || holder === "pi_agent";
 

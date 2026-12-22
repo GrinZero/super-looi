@@ -60,6 +60,7 @@ import {
   PLUGIN_CATEGORIES,
   PLUGIN_PERMISSIONS,
   type AiTurnDraft,
+  type BodyAttentionCueKind,
   type CliReceipt,
   type DetectedCameraFace,
   type FaceStagePosture,
@@ -114,6 +115,7 @@ export {
   PLUGIN_CATEGORIES,
   PLUGIN_PERMISSIONS,
   type AiTurnDraft,
+  type BodyAttentionCueKind,
   type CliReceipt,
   type DetectedCameraFace,
   type FaceStagePosture,
@@ -294,6 +296,14 @@ export interface BodyServoLease {
   release(): Promise<void>;
 }
 
+export interface PluginBodyAttentionCapability {
+  isAvailable(): boolean;
+  performCue(kind: BodyAttentionCueKind): Promise<{
+    readonly performed: boolean;
+    readonly reason?: string;
+  }>;
+}
+
 export interface PluginBodyCapability {
   status(): BodyStatusSnapshot;
   subscribeStatus(listener: (status: BodyStatusSnapshot) => void, scope?: EffectScope): Dispose;
@@ -424,6 +434,7 @@ export interface PluginSystemCalendarCapability {
   createEvent(input: SystemCalendarEventInput): Promise<SystemCalendarEvent>;
   updateEvent(eventId: string, patch: SystemCalendarEventPatch): Promise<SystemCalendarEvent>;
   deleteEvent(eventId: string, calendarId?: string): Promise<void>;
+  onStoreChanged?(listener: () => void, scope?: EffectScope): Dispose;
 }
 
 export interface PluginSpeakOptions {
@@ -579,6 +590,7 @@ export interface PluginContext<TState = Record<string, unknown>> {
 
   readonly face?: PluginFaceCapability;
   readonly body?: PluginBodyCapability;
+  readonly bodyAttention?: PluginBodyAttentionCapability;
   readonly vision?: PluginVisionCapability;
   readonly webrtc?: PluginEmbodiedWebRtcCapability;
   readonly motion?: PluginMotionCapability;

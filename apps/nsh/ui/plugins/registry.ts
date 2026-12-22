@@ -39,6 +39,10 @@ export function getPluginUiModule(pluginId: string): PluginUiModule | undefined 
   return Object.hasOwn(modules, pluginId) ? modules[pluginId] : undefined;
 }
 
+export function listPluginUiModules(): readonly PluginUiModule[] {
+  return Object.values(uiModules());
+}
+
 export function preparePluginUi(id: string, factory?: (translations: object) => PluginUiModule): () => void {
   if (!factory) return () => unregisterPluginUiModule(id);
   const ui = factory(translations);

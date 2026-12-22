@@ -5,7 +5,12 @@ import type {
   CalendarRsvpStatus,
   CalendarSourceKind,
   CalendarSourceStatus,
+  MeetingPlatform,
 } from "../contracts";
+import { meetingPlatformLabel } from "../runtime/meeting-link";
+
+export { meetingPlatformLabel };
+export type { MeetingPlatform };
 
 export type CalendarLocale = "zh-CN" | "en-US";
 
@@ -95,7 +100,7 @@ export function rsvpLabel(status: CalendarRsvpStatus, locale: CalendarLocale): s
   }
 }
 
-export function formatEventTimeRange(ev: CalendarEvent, locale: CalendarLocale): string {
+export function formatEventTimeRange(ev: Pick<CalendarEvent, "allDay" | "startMs" | "endMs">, locale: CalendarLocale): string {
   if (ev.allDay) {
     return textByLocale(locale, "全天", "All-day");
   }
@@ -143,7 +148,7 @@ export function readCalendarState(raw: CalendarPluginState | undefined): Calenda
     syncing: false,
     systemPermission: "unavailable",
     feishuConnectorAvailable: false,
-    reminder: { enabled: true, leadMinutes: 10, includeAllDay: false },
+    reminder: { enabled: true, leadMinutes: 10, includeAllDay: false, meetingsOnly: false },
     stage: { open: false, viewMode: "today", selectedDateIso: "" },
   };
 }

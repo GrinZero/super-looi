@@ -23,6 +23,7 @@ export const PLUGIN_PERMISSIONS = [
   "face.control",
   "face.register",
   "body.motion",
+  "body.attention",
   "camera.front",
   "camera.back",
   "sensor.motion",
@@ -64,7 +65,7 @@ export interface PluginServiceDependency {
   readonly optional?: boolean;
 }
 
-export const HOST_PLUGIN_API_VERSION = 9;
+export const HOST_PLUGIN_API_VERSION = 10;
 
 export interface RemoteManagementOrigin {
   readonly kind: "remote_management";
@@ -836,10 +837,13 @@ export interface SystemCalendarInfo {
   readonly isPrimary?: boolean;
 }
 
+export type BodyAttentionCueKind = "gentle_nod";
+
 export interface SystemCalendarAttendee {
   readonly name?: string;
   readonly email?: string;
   readonly status?: "accepted" | "declined" | "tentative" | "needs_action";
+  readonly isSelf?: boolean;
 }
 
 export interface SystemCalendarEvent {
@@ -855,6 +859,7 @@ export interface SystemCalendarEvent {
   readonly url?: string;
   readonly status?: "confirmed" | "tentative" | "cancelled";
   readonly attendees?: readonly SystemCalendarAttendee[];
+  readonly myRsvp?: "accepted" | "declined" | "tentative" | "needs_action";
   readonly organizer?: string;
   readonly recurrenceRule?: string;
   readonly occurrenceStartMs?: number;
@@ -899,4 +904,7 @@ export interface NativeSystemCalendarPort {
   createEvent(input: SystemCalendarEventInput): Promise<SystemCalendarEvent>;
   updateEvent(eventId: string, patch: SystemCalendarEventPatch): Promise<SystemCalendarEvent>;
   deleteEvent(eventId: string, calendarId?: string): Promise<void>;
+  setObserving?(enabled: boolean): void;
+  takeChangeCount?(): number;
+  onStoreChanged?(listener: () => void): () => void;
 }

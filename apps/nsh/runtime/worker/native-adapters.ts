@@ -308,6 +308,8 @@ export function createWorkerCalendarHost() {
       callAsync<string>("calendar", "updateEvent", { eventId, patchJson }),
     deleteEvent: (eventId: string, calendarId: string) =>
       callAsync<void>("calendar", "deleteEvent", { eventId, calendarId }),
+    setObserving: (enabled: boolean) => callSync<void>("calendar", "setObserving", { enabled }),
+    takeChangeCount: () => callSync<number>("calendar", "takeChangeCount"),
   };
 }
 

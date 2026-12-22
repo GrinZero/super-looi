@@ -25,6 +25,8 @@ unsafe extern "C" {
         calendar_id: *const c_char,
         error_out: *mut *mut c_char,
     ) -> i32;
+    fn looi_calendar_set_observing(enabled: i32);
+    fn looi_calendar_take_change_count() -> u64;
     fn looi_calendar_free_string(ptr: *mut c_char);
 }
 
@@ -170,4 +172,12 @@ pub fn delete_event(event_id: &str, calendar_id: &str) -> Result<(), String> {
         "ERR_IOS_CALENDAR_DELETE_EVENT",
         &detail,
     ))
+}
+
+pub fn set_observing(enabled: bool) {
+    unsafe { looi_calendar_set_observing(if enabled { 1 } else { 0 }) };
+}
+
+pub fn take_change_count() -> u64 {
+    unsafe { looi_calendar_take_change_count() }
 }
