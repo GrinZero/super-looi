@@ -35,19 +35,33 @@ export function checkElfAlignment(path) {
       throw new Error(`Android ELF PT_LOAD requires 16 KB alignment: ${path}`);
   }
 }
-function brewPrefix(formula) {
-  const probed = spawnSync("brew", ["--prefix", formula], { encoding: "utf8" });
-  if (probed.status === 0 && probed.stdout.trim()) return probed.stdout.trim();
-  const fallback = ["/opt/homebrew/opt", "/usr/local/opt"].map(base => join(base, formula)).find(existsSync);
-  return fallback ?? join("/opt/homebrew/opt", formula);
+export function resolveBrewPrefix(formulas, { run = spawnSync, exists = existsSync } = {}) {
+  for (const formula of formulas) {
+    const probed = run("brew", ["--prefix", formula], { encoding: "utf8" });
+    const prefix = probed.status === 0 ? probed.stdout.trim() : "";
+    if (prefix && exists(prefix)) return prefix;
+    const fallback = ["/opt/homebrew/opt", "/usr/local/opt"]
+      .map(base => join(base, formula))
+      .find(exists);
+    if (fallback) return fallback;
+  }
+  return join("/opt/homebrew/opt", formulas[0]);
+}
+export function resolveIosToolchainPaths(env = process.env, deps = {}) {
+  const llvm = env.LLVM_BIN_DIR?.trim() || join(resolveBrewPrefix(["llvm", "llvm@20"], deps), "bin");
+  const lld = env.LLD_BIN_DIR?.trim() || join(resolveBrewPrefix(["lld"], deps), "bin");
+  const explicitArchive = env.LIBARCHIVE_PREFIX?.trim() || "";
+  const archive = explicitArchive || resolveBrewPrefix(["libarchive"], deps);
+  return { llvm, lld, archive, usesExplicitLibarchive: Boolean(explicitArchive) };
 }
 export async function prepareLinuxShell(target, buildEnvironment = process.env) {
   mkdirSync(linuxCache, { recursive: true });
   const ios = target === "ios" || target === "all";
   const android = target === "android" || target === "all";
-  const lld = ios ? join(brewPrefix("lld"), "bin") : "";
-  const llvm = ios ? join(brewPrefix("llvm"), "bin") : "";
-  const archive = ios ? brewPrefix("libarchive") : "";
+  const toolchain = ios ? resolveIosToolchainPaths(buildEnvironment) : null;
+  const lld = toolchain?.lld ?? "";
+  const llvm = toolchain?.llvm ?? "";
+  const archive = toolchain?.archive ?? "";
   for (const tool of ["git", "make", ...(ios ? ["meson", "ninja", "ld.lld"] : [])]) {
     const result = spawnSync("which", [tool], {
       encoding: "utf8",
@@ -56,7 +70,7 @@ export async function prepareLinuxShell(target, buildEnvironment = process.env) 
     if (result.status !== 0) throw new Error(`Missing Linux Shell build prerequisite: ${tool}`);
   }
   if (ios && (!existsSync(join(llvm, "clang")) || !existsSync(join(archive, "lib/libarchive.dylib"))))
-    throw new Error("iSH requires Homebrew llvm and libarchive");
+    throw new Error(`iSH requires LLVM clang (${llvm}) and libarchive (${archive})`);
   const ndk = buildEnvironment.ANDROID_NDK_HOME ?? join(homedir(), "Library/Android/sdk/ndk/28.2.13676358");
   if (android && !existsSync(join(ndk, "toolchains/llvm"))) throw new Error(`Missing Android NDK: ${ndk}`);
   if (!existsSync(join(upstream, ".git"))) {
@@ -108,8 +122,17 @@ export async function prepareLinuxShell(target, buildEnvironment = process.env) 
       run("ninja", ["-C", build, "libish.a", "libish_emu.a"], { cwd: ish, env });
     // fakefsify is guest-arch independent, and ish-arm64 only ships guest-arm64 gadgets for arm64 hosts.
     const hostGuestArch = process.arch === "arm64" ? "arm64" : "x86";
-    if (!existsSync(join(ish, "build-native/build.ninja")))
-      run("meson", ["setup", "build-native", "--buildtype=release", "-Dlog=", "-Dkernel=ish", "-Dengine=asbestos", `-Dguest_arch=${hostGuestArch}`], { cwd: ish, env });
+    if (!existsSync(join(ish, "build-native/build.ninja"))) {
+      // conda-forge libarchive and its transitive dylibs use @rpath; embed rpath on fakefsify only
+      // so cross-compiled iOS libraries built by build_ish.sh stay untouched.
+      const nativeEnv = toolchain?.usesExplicitLibarchive
+        ? {
+            ...env,
+            LDFLAGS: [`-Wl,-rpath,${archive}/lib`, process.env.LDFLAGS].filter(Boolean).join(" "),
+          }
+        : env;
+      run("meson", ["setup", "build-native", "--buildtype=release", "-Dlog=", "-Dkernel=ish", "-Dengine=asbestos", `-Dguest_arch=${hostGuestArch}`], { cwd: ish, env: nativeEnv });
+    }
     run("ninja", ["-C", "build-native", "tools/fakefsify"], { cwd: ish, env });
     mkdirSync(join(linuxCache, "ios"), { recursive: true });
     if (!existsSync(iosRootfs)) {

@@ -186,6 +186,7 @@ jobs:
 
       - name: Prepare iOS toolchain
         run: |
+          set -euo pipefail
           xcode_app="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -print | sort -V | tail -n 1)"
           if [ -z "$xcode_app" ]; then
             echo "No Xcode 26 installation found under /Applications" >&2
@@ -197,7 +198,59 @@ jobs:
           sudo xcode-select -s "$xcode_app/Contents/Developer"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          brew install meson ninja llvm lld libarchive pkgconf
+
+          if [ "$(uname -m)" = "x86_64" ]; then
+            # Homebrew dropped x86_64 macOS bottles for llvm/lld/libarchive/ninja/pkgconf.
+            # Reuse preinstalled Homebrew llvm@20, ninja, and pkgconf, and fetch prebuilt
+            # lld=20.1.8 (matching llvm@20), libarchive=3.8.*, and meson from conda-forge.
+            llvm_prefix="$(brew --prefix llvm@20)"
+            LLVM_BIN_DIR="$llvm_prefix/bin"
+            tool_prefix="$RUNNER_TEMP/ios-toolchain"
+            mkdir -p "$RUNNER_TEMP/micromamba"
+            curl --fail --silent --show-error --location --retry 3 \
+              "https://micro.mamba.pm/api/micromamba/osx-64/latest" \
+              | tar -xj -C "$RUNNER_TEMP/micromamba" bin/micromamba
+            "$RUNNER_TEMP/micromamba/bin/micromamba" create --yes \
+              --prefix "$tool_prefix" \
+              --channel conda-forge --override-channels \
+              'lld=20.1.8' 'libarchive=3.8.*' 'meson'
+            LLD_BIN_DIR="$tool_prefix/bin"
+            LIBARCHIVE_PREFIX="$tool_prefix"
+            echo "$LLD_BIN_DIR" >> "$GITHUB_PATH"
+          else
+            brew install meson ninja llvm lld libarchive pkgconf
+            LLVM_BIN_DIR="$(brew --prefix llvm)/bin"
+            LLD_BIN_DIR="$(brew --prefix lld)/bin"
+            LIBARCHIVE_PREFIX="$(brew --prefix libarchive)"
+          fi
+
+          {
+            echo "LLVM_BIN_DIR=$LLVM_BIN_DIR"
+            echo "LLD_BIN_DIR=$LLD_BIN_DIR"
+            echo "LIBARCHIVE_PREFIX=$LIBARCHIVE_PREFIX"
+          } >> "$GITHUB_ENV"
+
+          export PATH="$LLVM_BIN_DIR:$LLD_BIN_DIR:$PATH"
+          export PKG_CONFIG_PATH="$LIBARCHIVE_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
+          "$LLVM_BIN_DIR/clang" --version
+          "$LLD_BIN_DIR/ld.lld" --version
+          meson --version
+          ninja --version
+          pkg-config --modversion libarchive
+          test -f "$LIBARCHIVE_PREFIX/lib/libarchive.dylib"
+          test -f "$LIBARCHIVE_PREFIX/include/archive.h"
+
+          # Verify cross-linking (iSH VDSOs) and native libarchive link+run with rpath.
+          smoke_dir="$(mktemp -d)"
+          trap 'rm -rf "$smoke_dir"' EXIT
+          printf 'void _start(void) {}\n' > "$smoke_dir/vdso.c"
+          "$LLVM_BIN_DIR/clang" -target aarch64-linux-gnu -fuse-ld=lld -shared -nostdlib "$smoke_dir/vdso.c" -o /dev/null
+          "$LLVM_BIN_DIR/clang" -target i386-linux -fuse-ld=lld -shared -nostdlib "$smoke_dir/vdso.c" -o /dev/null
+          printf '#include <archive.h>\n#include <stdio.h>\nint main(void){puts(archive_version_string());return 0;}\n' > "$smoke_dir/la.c"
+          read -r -a la_flags <<< "$(pkg-config --cflags --libs libarchive)"
+          "$LLVM_BIN_DIR/clang" "$smoke_dir/la.c" "${la_flags[@]}" -Wl,-rpath,"$LIBARCHIVE_PREFIX/lib" -o "$smoke_dir/la"
+          "$smoke_dir/la"
 
       - name: Install Kache
         working-directory: ${{ runner.temp }}
