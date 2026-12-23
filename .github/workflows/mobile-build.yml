@@ -145,9 +145,9 @@ jobs:
 
   package-ios:
     name: Package ios
-    # Prefer macos-15 (matches upstream longbridge/nsh and avoids macos-26/macos-latest
-    # queue saturation) while explicitly selecting a preinstalled Xcode 26 toolchain below.
-    runs-on: macos-15
+    # Use Intel x64 macOS runner (separate hardware pool from congested macOS arm64 runners).
+    # macos-26-intel ships Xcode 26.6 / iOS 26.5 SDK by default, matching v0.2.15.
+    runs-on: macos-26-intel
     timeout-minutes: 150
     env:
       HUSKY: '0'
@@ -200,11 +200,22 @@ jobs:
           brew install meson ninja llvm lld libarchive pkgconf
 
       - name: Install Kache
-        env:
-          ARCHIVE: kache-aarch64-apple-darwin.tar.gz
-          SHA256: 547c95dc178d02d8db72a0b6217086dfc71d339640b072ccf9eece52a5f621f7
         working-directory: ${{ runner.temp }}
         run: |
+          case "$(uname -m)" in
+            arm64)
+              ARCHIVE=kache-aarch64-apple-darwin.tar.gz
+              SHA256=547c95dc178d02d8db72a0b6217086dfc71d339640b072ccf9eece52a5f621f7
+              ;;
+            x86_64)
+              ARCHIVE=kache-x86_64-apple-darwin.tar.gz
+              SHA256=4e729f8836e669e33d60fcfaf4bd7db4806fe4a9feccb7bdaca47238445d70a3
+              ;;
+            *)
+              echo "Unsupported macOS host architecture: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
           curl --fail --silent --show-error --location --retry 3 -O \
             "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/$ARCHIVE"
           echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
