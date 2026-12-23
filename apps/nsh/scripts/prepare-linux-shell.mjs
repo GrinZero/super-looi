@@ -35,16 +35,26 @@ export function checkElfAlignment(path) {
       throw new Error(`Android ELF PT_LOAD requires 16 KB alignment: ${path}`);
   }
 }
+function brewPrefix(formula) {
+  const probed = spawnSync("brew", ["--prefix", formula], { encoding: "utf8" });
+  if (probed.status === 0 && probed.stdout.trim()) return probed.stdout.trim();
+  const fallback = ["/opt/homebrew/opt", "/usr/local/opt"].map(base => join(base, formula)).find(existsSync);
+  return fallback ?? join("/opt/homebrew/opt", formula);
+}
 export async function prepareLinuxShell(target, buildEnvironment = process.env) {
   mkdirSync(linuxCache, { recursive: true });
   const ios = target === "ios" || target === "all";
   const android = target === "android" || target === "all";
+  const lld = ios ? join(brewPrefix("lld"), "bin") : "";
+  const llvm = ios ? join(brewPrefix("llvm"), "bin") : "";
+  const archive = ios ? brewPrefix("libarchive") : "";
   for (const tool of ["git", "make", ...(ios ? ["meson", "ninja", "ld.lld"] : [])]) {
-    const result = spawnSync("which", [tool], { encoding: "utf8", env: { ...process.env, PATH: `/opt/homebrew/opt/lld/bin:${process.env.PATH}` } });
+    const result = spawnSync("which", [tool], {
+      encoding: "utf8",
+      env: ios ? { ...process.env, PATH: `${lld}:${process.env.PATH}` } : process.env,
+    });
     if (result.status !== 0) throw new Error(`Missing Linux Shell build prerequisite: ${tool}`);
   }
-  const llvm = "/opt/homebrew/opt/llvm/bin";
-  const archive = "/opt/homebrew/opt/libarchive";
   if (ios && (!existsSync(join(llvm, "clang")) || !existsSync(join(archive, "lib/libarchive.dylib"))))
     throw new Error("iSH requires Homebrew llvm and libarchive");
   const ndk = buildEnvironment.ANDROID_NDK_HOME ?? join(homedir(), "Library/Android/sdk/ndk/28.2.13676358");
@@ -90,14 +100,16 @@ export async function prepareLinuxShell(target, buildEnvironment = process.env) 
       const alreadyApplied = spawnSync("git", ["apply", "--reverse", "--check", patch], { cwd: ish, stdio: "ignore" }).status === 0;
       if (!alreadyApplied) run("git", ["apply", patch], { cwd: ish });
     }
-    const env = { ...process.env, PATH: `${llvm}:/opt/homebrew/opt/lld/bin:${process.env.PATH}`, PKG_CONFIG_PATH: `${archive}/lib/pkgconfig` };
+    const env = { ...process.env, PATH: `${llvm}:${lld}:${process.env.PATH}`, PKG_CONFIG_PATH: `${archive}/lib/pkgconfig` };
     run("git", ["submodule", "update", "--init", "deps/libapps"], { cwd: ish });
     if (!existsSync(join(ish, "build-ios/libish.a")) || !existsSync(join(ish, "build-ios-sim/libish.a")))
       run("bash", [join(upstream, "deps/build_ish.sh"), "release", "--all"], { env });
     for (const build of ["build-ios", "build-ios-sim"])
       run("ninja", ["-C", build, "libish.a", "libish_emu.a"], { cwd: ish, env });
+    // fakefsify is guest-arch independent, and ish-arm64 only ships guest-arm64 gadgets for arm64 hosts.
+    const hostGuestArch = process.arch === "arm64" ? "arm64" : "x86";
     if (!existsSync(join(ish, "build-native/build.ninja")))
-      run("meson", ["setup", "build-native", "--buildtype=release", "-Dlog=", "-Dkernel=ish", "-Dengine=asbestos", "-Dguest_arch=arm64"], { cwd: ish, env });
+      run("meson", ["setup", "build-native", "--buildtype=release", "-Dlog=", "-Dkernel=ish", "-Dengine=asbestos", `-Dguest_arch=${hostGuestArch}`], { cwd: ish, env });
     run("ninja", ["-C", "build-native", "tools/fakefsify"], { cwd: ish, env });
     mkdirSync(join(linuxCache, "ios"), { recursive: true });
     if (!existsSync(iosRootfs)) {
