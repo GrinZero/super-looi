@@ -5,7 +5,9 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.Fragment;
 import android.content.ComponentCallbacks2;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.media.AudioAttributes;
@@ -14,6 +16,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.AudioEffect;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -156,6 +159,27 @@ public final class SuperLooiHost {
 
     static Context appContext() { return appContext; }
     static Activity foregroundActivity() { return activity.get(); }
+
+    public static void openOAuthBrowser(String url) {
+        Activity owner = foregroundActivity();
+        if (owner == null) throw new IllegalStateException("No foreground activity for sign-in");
+        Uri uri = Uri.parse(url);
+        if (!"https".equals(uri.getScheme())) {
+            throw new IllegalArgumentException("Sign-in requires an HTTPS URL");
+        }
+
+        // MIUI's default browser fails to run the OpenAI sign-in page. Request a Chrome
+        // Custom Tab with no pre-warmed session, leaving the system default unchanged.
+        Intent tab = new Intent(Intent.ACTION_VIEW, uri).setPackage("com.android.chrome");
+        Bundle extras = new Bundle();
+        extras.putBinder("android.support.customtabs.extra.SESSION", null);
+        tab.putExtras(extras);
+        try {
+            owner.startActivity(tab);
+        } catch (ActivityNotFoundException unavailable) {
+            owner.startActivity(new Intent(Intent.ACTION_VIEW, uri));
+        }
+    }
 
     public static String voicePermission() {
         Context app = appContext;

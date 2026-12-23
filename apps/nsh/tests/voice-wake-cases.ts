@@ -177,11 +177,14 @@ export async function verifyWakeRuntime() {
     wakeFocus = "waiting";
     await wait(85);
     const attemptsBeforeModelFailure = wakeAttempts;
-    wakeStartFailure = Object.assign(new Error("Wake model could not be loaded"), { code: "MODEL_LOAD" });
+    wakeStartFailure = Object.assign(new Error("encoder.onnx: No space left on device"), {
+      stage: "wake.model.write", code: "28",
+    });
     wakeFocus = "ready";
     await wait(570);
     check(wakeAttempts === attemptsBeforeModelFailure + 1, "failed model load repeatedly retried after focus gain");
-    check(voice.snapshot().phase === "error" && voice.snapshot().error.includes("MODEL_LOAD"),
+    check(voice.snapshot().phase === "error" && voice.snapshot().error.includes('"stage":"wake.model.write"') &&
+      voice.snapshot().error.includes("code=28") && voice.snapshot().error.includes("encoder.onnx"),
       "the resume attempt lost the wake model's original failure");
     wakeStartFailure = undefined;
 

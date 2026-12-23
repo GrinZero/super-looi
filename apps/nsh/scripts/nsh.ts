@@ -134,8 +134,10 @@ if (command === "dev" || command === "run") {
   nativeEnvironment.NSH_DEV_RESOLVE_ALIAS = JSON.stringify({
     "./generated/looi-runtime.js": runtime,
     "../generated/looi-runtime.js": runtime,
+    "../../generated/looi-runtime.js": runtime,
     "./generated/looi-ui-shared.js": uiShared,
     "../generated/looi-ui-shared.js": uiShared,
+    "../../generated/looi-ui-shared.js": uiShared,
   });
   if (command === "dev") {
     nativeEnvironment.LOOI_RUNTIME_WORKER_PATH = workerBundle;

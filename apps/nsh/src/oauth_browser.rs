@@ -1,14 +1,14 @@
 use nsh_core::prelude::*;
 
-/// Presents the system browser without sending the app to the background on iOS.
+/// Presents a browser for interactive sign-in on mobile.
 #[class]
-pub struct OAuthSafariBrowser {
+pub struct OAuthBrowser {
     #[cfg(target_os = "ios")]
     id: u64,
 }
 
 #[class]
-impl OAuthSafariBrowser {
+impl OAuthBrowser {
     /// Create a browser handle without presenting any UI.
     pub fn new() -> Self {
         Self {
@@ -17,14 +17,16 @@ impl OAuthSafariBrowser {
         }
     }
 
-    /// Present an HTTPS sign-in page in the system Safari interface.
+    /// Present an HTTPS sign-in page in a browser tab.
     pub fn open(&self, url: String) -> Result<(), String> {
         #[cfg(target_os = "ios")]
         return ios::open(self.id, &url);
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(target_os = "android")]
+        return open_android(&url);
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let _ = url;
-            Err("System Safari is unavailable on this platform".into())
+            Err("OAuth browser is unavailable on this platform".into())
         }
     }
 
@@ -35,10 +37,37 @@ impl OAuthSafariBrowser {
     }
 }
 
-impl Drop for OAuthSafariBrowser {
+impl Drop for OAuthBrowser {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+#[cfg(target_os = "android")]
+fn open_android(url: &str) -> Result<(), String> {
+    use crate::android_jni::{self, CachedClass};
+    use jni::objects::{JClass, JValue};
+
+    static HOST: CachedClass = CachedClass::new("com.superlooi.nsh.SuperLooiHost");
+    let vm = android_jni::java_vm()?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    env.with_local_frame(16, |env| {
+        let class: &JClass<'_> = HOST.get(env)?.as_obj().into();
+        let uri = env.new_string(url)?;
+        env.call_static_method(
+            class,
+            "openOAuthBrowser",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&uri)],
+        )?;
+        Ok(())
+    })
+    .map_err(|e: jni::errors::Error| {
+        let detail = android_jni::extract_java_exception(&mut env, "ERR_OPEN_BROWSER")
+            .unwrap_or_else(|| e.to_string());
+        let _ = env.exception_clear();
+        format!("[oauth.browser.open · {e}] {detail}")
+    })
 }
 
 #[cfg(target_os = "ios")]

@@ -1,0 +1,16 @@
+diff --git a/crates/nsh-cli/src/run.rs b/crates/nsh-cli/src/run.rs
+--- a/crates/nsh-cli/src/run.rs
++++ b/crates/nsh-cli/src/run.rs
+@@ -1158,7 +1158,11 @@ fn run_android(
+ ) -> anyhow::Result<()> {
+     use crate::android;
+     let serial = &device.serial;
+-    let config = crate::package::read_config(entry)?;
++    let mut config = crate::package::read_config(entry)?;
++    if let Some(id) = &mut config.id {
++        id.push_str(".dev");
++        config.name = Some(format!("{} Dev", dev_host_name(&config)));
++    }
+     let app_id = config
+         .id
+         .as_deref()

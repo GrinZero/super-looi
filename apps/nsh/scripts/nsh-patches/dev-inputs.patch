@@ -4,7 +4,7 @@ diff --git a/crates/nsh-bundler/src/bundle.rs b/crates/nsh-bundler/src/bundle.rs
 @@ -350,18 +350,27 @@
  
  impl ResolveSetup {
-     fn read(dir: &std::path::Path) -> Result<Self, BundleError> {
+     pub(crate) fn read(dir: &std::path::Path) -> Result<Self, BundleError> {
 +        let mut setup = Self::default();
 +        // Development and verification may build from different generated runtimes.
 +        if let Ok(json) = std::env::var("NSH_DEV_RESOLVE_ALIAS") {

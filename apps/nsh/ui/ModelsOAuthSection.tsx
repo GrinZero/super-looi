@@ -1,6 +1,6 @@
 import { Clipboard, cleanup, effect, openUrl, platform, signal, Text, View } from "nsh";
 import { AlertDialog } from "nsh/base";
-import { OAuthSafariBrowser } from "super-looi/native";
+import { OAuthBrowser } from "super-looi/native";
 import type { LlmBrandId, LlmChannelStatus } from "../generated/looi-runtime.js";
 import { formatDate, t, translateMessage } from "../i18n";
 import { nativeErrorReason, uiMessage } from "../runtime/messages";
@@ -18,7 +18,7 @@ export function ModelsOAuthSection(props: {
   const oauthCallbackUrl = signal("");
   const browserError = signal("");
   const showManualCallback = signal(false);
-  let safari: OAuthSafariBrowser | undefined;
+  let browser: OAuthBrowser | undefined;
 
   effect(() => {
     props.channel().providerId;
@@ -69,17 +69,17 @@ export function ModelsOAuthSection(props: {
   effect(() => {
     const flow = props.store.oauth();
     if (!flow.running || flow.providerId !== props.channel().providerId || flow.kind === "progress") {
-      safari?.close();
+      browser?.close();
     }
   });
-  cleanup(() => safari?.close());
+  cleanup(() => browser?.close());
 
   const openSigninPage = async (url: string) => {
     browserError.set("");
     try {
-      if (props.channel().providerId === "openai" && platform.os === "ios") {
-        safari ??= new OAuthSafariBrowser();
-        safari.open(url);
+      if (props.channel().providerId === "openai" && (platform.os === "ios" || platform.os === "android")) {
+        browser ??= new OAuthBrowser();
+        browser.open(url);
       } else if (!(await openUrl(url)).opened) {
         browserError.set(t("oauthBrowserUnavailable"));
       }
@@ -303,7 +303,7 @@ export function ModelsOAuthSection(props: {
                         compact={true}
                         disabled={!oauthCallbackUrl().trim()}
                         onPress={() => {
-                          props.store.submitProviderOAuthCallback(
+                          void props.store.submitProviderOAuthCallback(
                             oauthCallbackUrl().trim(),
                           );
                           oauthCallbackUrl.set("");

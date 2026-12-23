@@ -303,7 +303,7 @@ async fn run_worker_async(
                 )?,
             )?;
 
-            // JS -> UI reverse RPC (e.g., openUrl, OAuthSafariBrowser, MiotLoginBrowser)
+            // JS -> UI reverse RPC (e.g., openUrl, OAuthBrowser, MiotLoginBrowser)
             let ui_reqs = boot_pending_ui.clone();
             let ui_tx = boot_ui_req_tx.clone();
             ctx.globals().set(

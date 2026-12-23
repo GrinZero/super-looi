@@ -3199,8 +3199,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-base"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "chrono",
  "html5ever",
@@ -3226,8 +3226,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-bundler"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "anyhow",
  "dunce",
@@ -3257,8 +3257,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-core"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -3297,8 +3297,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-dev"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -3310,8 +3310,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-engine"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "crossbeam-channel",
  "env_filter",
@@ -3333,8 +3333,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-i18n"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "jiff-tzdb",
  "rust-i18n-support",
@@ -3343,8 +3343,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-js"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "futures-util",
  "getrandom 0.4.4",
@@ -3369,8 +3369,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-macros"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "imagesize",
  "proc-macro2",
@@ -3406,8 +3406,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-package"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -3416,12 +3416,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "zstd",
 ]
 
 [[package]]
 name = "nsh-platform-apple"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "block2",
  "cc",
@@ -3446,8 +3447,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-ios"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "block2",
  "dispatch2",
@@ -3474,8 +3475,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-testing"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -3497,8 +3498,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-updater"
-version = "0.10.1"
-source = "git+https://github.com/longbridge/nsh?rev=b799cb02bf7b01ffec81b2d2df6b42fee56f9b74#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
+version = "0.11.0"
+source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4840,9 +4841,9 @@ checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quickjs-jit"
-version = "0.15.1"
+version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8785d02f2ad7be9e60ce9173f3c2cc2cafc0701ec1e1b6e163c162a6ac017d8f"
+checksum = "01581d3951cc9cedf06010a2eefd706bec0f3982c4a716858f8702d9b6950c3b"
 dependencies = [
  "quickjs-jit-core",
  "quickjs-jit-macro",
@@ -4850,9 +4851,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-core"
-version = "0.15.1"
+version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4eb3bc0c08791bfd723850497123eba0e35e5a1b02a7898e142f79ec81a27844"
+checksum = "0fa65319e1ac5bdd978a7f43182dd7159a41360bc5b99641dd37230ec45847b9"
 dependencies = [
  "async-lock",
  "half",
@@ -4863,9 +4864,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-macro"
-version = "0.15.1"
+version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f058958b28e5fe93519166ccc79034dfbfd03e7738410986ede2883d5d5261c"
+checksum = "aa1c2cbf41c04874d54796c7bbc0d3128dc4e41d9035c8ef40659287d6a99939"
 dependencies = [
  "convert_case",
  "indexmap",
@@ -4878,9 +4879,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-stdlib"
-version = "0.15.1"
+version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ec90d0a44033a52b2a39407815640ec878d05cfd4e8685cdd0686a3324490a4"
+checksum = "194636e38eda3b4142c65a263b6f4a3f513decf8badd7a583e95df812dca5055"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -4937,9 +4938,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-sys"
-version = "0.15.1"
+version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31081cf82deb04073a9655bbc60e062e51adf7b1e3d737fab14119e0694d1687"
+checksum = "799b2000a4ae845191d883d37cc64d2a4b359243e6a6801ff1d90b4918e5981d"
 dependencies = [
  "bindgen",
  "cc",
@@ -6768,9 +6769,9 @@ dependencies = [
 
 [[package]]
 name = "taffy"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cae92eb1b204bfd239b5c463e1bd2c3ce4913d2d3abfb5c64f5cfee9d65e5c68"
+checksum = "53d148f24fdaab91dc43a46c92c0f7e5723ed36d5a6b1f3c7bda93203420a574"
 dependencies = [
  "serde",
  "slotmap",

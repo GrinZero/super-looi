@@ -2,7 +2,7 @@
   "name": "Super LOOI",
   "id": "com.superlooi.app",
   "icon": "../../assets/brand/super-looi-app-icon.png",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "build": 1,
   "rust": ".",
   "resolve": {
@@ -102,6 +102,7 @@
     }
   },
   "android": {
+    "targetSdk": 35,
     "screenOrientation": "landscape",
     "allowBackup": false,
     "extractNativeLibs": true,

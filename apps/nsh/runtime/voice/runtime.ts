@@ -2569,8 +2569,10 @@ export class VoiceRuntime {
     }, PERMISSION_POLL_MS);
   }
 
-  private failWake(stage: string, error: unknown, recovering = false): void {
+  private failWake(defaultStage: string, error: unknown, recovering = false): void {
     const secret = this.credentials.resolveApiKey(this.providerId);
+    const nativeStage = (error as { stage?: unknown } | null)?.stage;
+    const stage = typeof nativeStage === "string" && nativeStage.startsWith("wake.") ? nativeStage : defaultStage;
     const failure = describeVoiceFailure(stage, error, secret);
     this.options.tracer?.start("voice.wake", "span", { traceId: "", traceName: "voice.wake" }).end({
       "langfuse.observation.level": "ERROR",

@@ -174,7 +174,7 @@
           <svg class="diagram" id="diagram" viewBox="0 0 1040 800" xmlns="http://www.w3.org/2000/svg" aria-labelledby="diagram-title diagram-description">
             <title id="diagram-title">Super-LOOI 项目架构</title><desc id="diagram-description">选择模块查看相关源码。语音分支由本地 KWS 唤醒并经过 Rust Edge Fast-Path 端侧快速路径预判（16s 环形重放缓冲、复用 Silero VAD v6.2 与已内置 3M Zipformer 音素前端、纯 Rust .slfp v2 神经-符号音素快脑与代际急停保护），VoiceRuntime 通过 wake_eval 窗口完成零 WS 本地执行或经裸 TLS 预热的 Realtime（LiveVoiceSession）与级联（CascadedVoiceSession：Silero VAD v6.2 + Smart-Turn v3.2、SenseVoiceSmall／云端 ASR + 可选 Zipformer、LlmModelManager + pi-ai、多源 TTS）双管线调度，并与 IntentRouter 及共享 VoiceTools（tools/definitions.ts）协同；委派立即受理，后台上下文采用 15 分钟温热窗口；家居分支支持米家直连与 Home Assistant 多源并发，经 @super-looi/home-devices 聚合成按房间分栏的 Bento 面板并服务管理界面、VoiceRuntime 与 Pi 工具；语音与 Agent 共用本地持久化 observation 并可导出至 Langfuse。</desc>
             <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="m1 1 5 3-5 3" fill="none" stroke="#b8b1a4" stroke-width="1.2"/></marker><marker id="arrow-active" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="m1 1 5 3-5 3" fill="none" stroke="#b85b3d" stroke-width="1.2"/></marker></defs>
-            <circle class="boundary-dot" cx="34" cy="35" r="3"/><text class="boundary-title local" x="46" y="40">手机本地 · NSH 0.10.1 + QuickJS</text>
+            <circle class="boundary-dot" cx="34" cy="35" r="3"/><text class="boundary-title local" x="46" y="40">手机本地 · NSH 0.11.0 + QuickJS</text>
             <text class="boundary-title" x="790" y="40">外部服务</text>
             <rect class="boundary" x="15" y="62" width="761" height="546" rx="13"/>
             <g id="edges"></g><g id="nodes"></g>

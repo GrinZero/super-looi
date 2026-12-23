@@ -47,6 +47,7 @@
     "test:ios": "pnpm build:probe && node --import tsx scripts/nsh.ts probe-ios",
     "test:android": "pnpm build:probe && node --import tsx scripts/nsh.ts probe-android",
     "dev:ios": "node --import tsx scripts/nsh.ts dev --target ios",
+    "dev:android": "node --import tsx scripts/nsh.ts run --target android",
     "ios": "node --import tsx scripts/nsh.ts run --target ios",
     "ios:faces": "node --import tsx scripts/nsh.ts run --target ios FaceProbe.tsx",
     "test:ui:ios": "pnpm build:probe && node --import tsx scripts/nsh.ts ui-ios",

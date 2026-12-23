@@ -1,7 +1,7 @@
 {
   "name": "super-looi-monorepo",
   "license": "GPL-3.0-only",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "private": true,
   "description": "Super-LOOI: Clean-slate monorepo for embodied personal AI presence",
   "packageManager": "pnpm@9.15.9",
@@ -11,6 +11,7 @@
     "test": "pnpm --recursive run test",
     "clean": "pnpm --recursive run clean",
     "dev:ios": "pnpm --filter @super-looi/nsh dev:ios",
+    "dev:android": "pnpm --filter @super-looi/nsh dev:android",
     "mobile": "pnpm --filter @super-looi/nsh ios",
     "ios": "pnpm --filter @super-looi/nsh ios",
     "prepare": "husky",

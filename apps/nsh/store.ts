@@ -270,6 +270,13 @@ export function clearInteractionsBySourceInQueue(
   return next.length === items.length ? [...items] : next;
 }
 
+function oauthErrorDetail(error: unknown, text: string): string {
+  const failure = error as { stage?: string; code?: string | number } | null;
+  return failure?.stage && failure.code !== undefined
+    ? `[${failure.stage} · ${failure.code}] ${text}`
+    : text;
+}
+
 /** One owner for the surface. Credentials stay in the native vault/runtime. */
 export function createAppStore() {
   const languagePreference = signal<LanguagePreference>("system");
@@ -3243,10 +3250,7 @@ export function createAppStore() {
             error: "",
           });
         } else {
-          const failure = error as { stage?: string; code?: string | number } | null;
-          const detail = failure?.stage && failure.code !== undefined
-            ? `[${failure.stage} · ${failure.code}] ${text}`
-            : text;
+          const detail = oauthErrorDetail(error, text);
           oauthFlow.set({
             ...oauthFlow(),
             running: false,
@@ -3256,15 +3260,19 @@ export function createAppStore() {
         }
       }
     },
-    submitProviderOAuthCallback(callbackUrl: string) {
+    async submitProviderOAuthCallback(callbackUrl: string) {
+      const attempt = oauthAttempt;
       try {
         if (!runtime) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
-        runtime.agent.models.submitOAuthCallback(callbackUrl);
+        await runtime.agent.models.submitOAuthCallback(callbackUrl);
+        if (!alive || attempt !== oauthAttempt || !oauthFlow().running) return;
         oauthFlow.set({ ...oauthFlow(), error: "" });
       } catch (error) {
+        if (!alive || attempt !== oauthAttempt || !oauthFlow().running) return;
         const text = error instanceof Error ? error.message : String(error);
-        oauthFlow.set({ ...oauthFlow(), error: text });
-        notify(text);
+        const detail = oauthErrorDetail(error, text);
+        oauthFlow.set({ ...oauthFlow(), error: detail });
+        notify(detail);
       }
     },
     cancelProviderOAuth() {

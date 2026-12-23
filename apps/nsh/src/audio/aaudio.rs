@@ -43,6 +43,9 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 
 impl Api {
+    const STARTING: i32 = 3;
+    const STARTED: i32 = 4;
+
     fn transition_output(
         &self,
         handle: Handle,
@@ -70,7 +73,9 @@ impl Api {
                 return Ok(());
             }
             let state = unsafe { (self.state)(handle) };
-            if state == expected {
+            // After a flush, some devices stay in STARTING until this worker
+            // writes the first frames. Pause and flush still require completion.
+            if state == expected || (expected == Self::STARTED && state == Self::STARTING) {
                 return Ok(());
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -90,7 +95,7 @@ impl Api {
         for (operation, request, expected) in [
             ("pause", self.pause, 6), // PAUSED
             ("flush", self.flush, 8), // FLUSHED
-            ("start", self.start, 4), // STARTED
+            ("start", self.start, Self::STARTED),
         ] {
             if !running.load(Ordering::Acquire) {
                 break;

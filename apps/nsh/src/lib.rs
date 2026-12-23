@@ -21,7 +21,7 @@ mod lan_room;
 ))]
 mod linux_shell;
 mod login_browser;
-mod oauth_safari;
+mod oauth_browser;
 mod runtime_host;
 mod schedule_native;
 mod webrtc;
@@ -66,7 +66,7 @@ fn native(registry: &mut Registry) {
         .class::<VoiceAudio>()
         .class::<LooiBle>()
         .class::<MiotLoginBrowser>()
-        .class::<oauth_safari::OAuthSafariBrowser>()
+        .class::<oauth_browser::OAuthBrowser>()
         .class::<camera::XiaomiCameraHost>()
         .class::<device_camera::DeviceCameraHost>()
         .class::<device_motion::DeviceMotionHost>()

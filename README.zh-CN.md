@@ -32,12 +32,12 @@ Super-LOOI 是运行在手机上的个人 AI Agent（智能体）。平时，它
 
 ## 快速上手
 
-### 直接下载体验（v0.2.15 Beta）
+### 直接下载体验（v0.2.16 Beta）
 
-如果不想从源码构建，可以直接从 [`v0.2.15` 发布页](https://github.com/GrinZero/super-looi/releases/tag/v0.2.15) 下载预构建安装包：
+如果不想从源码构建，可以直接从 [`v0.2.16` 发布页](https://github.com/GrinZero/super-looi/releases/tag/v0.2.16) 下载预构建安装包：
 
-- **Android（arm64）**：[`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.15/Super-LOOI-android-arm64.apk) — 适用于 Android arm64 设备，下载后直接侧载安装。
-- **iOS**：[`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.15/Super-LOOI-ios-unsigned.ipa) — 未签名 Beta 包，需通过 AltStore / SideStore / Sideloadly / Xcode 签名后侧载安装。
+- **Android（arm64）**：[`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.16/Super-LOOI-android-arm64.apk) — 适用于 Android arm64 设备，下载后直接侧载安装。
+- **iOS**：[`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.16/Super-LOOI-ios-unsigned.ipa) — 未签名 Beta 包，需通过 AltStore / SideStore / Sideloadly / Xcode 签名后侧载安装。
 
 **无需 LOOI 底座**，任意备用手机即可独立运行，且内置离线智能家居演示；可选插件可在应用内直接从 [`plugins-catalog`](https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog) 安装。安装后可直接跳至[第 3 步](#3-连接账号开始使用)连接账号。
 
@@ -69,10 +69,10 @@ pnpm build
 
 平台工具链与签名配置写在根目录 `.env`。模型账号与实时语音凭证在应用内连接。
 
-**Android 真机**：用 `adb devices` 查看设备序列号，再启动 NSH 开发宿主（通过 `adb reverse` 连接本机开发服务与本地插件源；若手机已安装正式版 `com.superlooi.app`，因包名相同且开发宿主 `versionCode=1`，需先卸载正式版再装开发宿主；另见 [NSH 应用说明](apps/nsh/README.md#真机运行与打包) 中关于 `com.longbridge.nsh.host` 共享测试宿主及独立打包 `package --target android` 的说明）：
+**Android 真机**用 `adb devices` 查看设备序列号，再启动 Super LOOI Dev（`com.superlooi.app.dev`）。开发版通过 `adb reverse` 连接本机开发服务和插件源，可与正式版（`com.superlooi.app`）共存。独立安装包和测试宿主见 [NSH 应用说明](apps/nsh/README.md#真机运行与打包)。
 
 ```sh
-pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts run --target android --device "<ADB_SERIAL>"
+pnpm dev:android --device "<ADB_SERIAL>"
 ```
 
 **iPhone 真机**：先在 `.env` 配置签名：

@@ -136,7 +136,7 @@ globalThis.LOOI_ARCH = {
         { path: "apps/nsh/runtime/plugins/model-provider-registry.ts", entry: "export class HostModelProviderBroker" },
         { path: "apps/nsh/plugins/provider-openai/runtime/oauth.ts", entry: "export function createOpenAiChatGptOAuth" },
         { path: "apps/nsh/src/lan_room.rs", entry: "pub async fn open_loopback_room" },
-        { path: "apps/nsh/src/oauth_safari.rs", entry: "pub struct OAuthSafariBrowser" },
+        { path: "apps/nsh/src/oauth_browser.rs", entry: "pub struct OAuthBrowser" },
         { path: "apps/nsh/ui/ModelsSpaceView.tsx", entry: "export function ModelsSpaceView" },
         { path: "apps/nsh/ui/ModelTiersPanel.tsx", entry: "export function ModelTiersPanel" },
         { path: "apps/nsh/ui/ModelProviderConnectionPanel.tsx", entry: "export function ModelProviderConnectionPanel" },
@@ -316,7 +316,7 @@ globalThis.LOOI_ARCH = {
     },
     {
       id: "native", x: 28, y: 676, compact: true, title: "NSH 原生宿主", symbol: "chip", category: "Rust · 原生模块注册", detail: "src/lib.rs / LooiRuntimeHost", path: "apps/nsh/src/lib.rs",
-      description: "原生模块注册入口 super-looi/native。核心新增进程级单例 LooiRuntimeHost（独立 8 MiB OS 线程承载 Runtime VM #2、reqwest 流式 HTTP/SSE、tokio-tungstenite WebSocket、nsh_package 双入口 runtime.mjs 原生验签加载及 16ms 零轮询增量推送），并向 VM #2 直挂全部 10 项硬件/凭据/调度/音视频原生服务；向 UI VM #1 保留 OAuthSafariBrowser / MiotLoginBrowser 等 UI 模态视图。",
+      description: "原生模块注册入口 super-looi/native。核心新增进程级单例 LooiRuntimeHost（独立 8 MiB OS 线程承载 Runtime VM #2、reqwest 流式 HTTP/SSE、tokio-tungstenite WebSocket、nsh_package 双入口 runtime.mjs 原生验签加载及 16ms 零轮询增量推送），并向 VM #2 直挂全部 10 项硬件/凭据/调度/音视频原生服务；向 UI VM #1 保留 OAuthBrowser / MiotLoginBrowser 等 UI 模态视图。",
       files: [
         { path: "apps/nsh/src/lib.rs", entry: 'fn native(' },
         { path: "apps/nsh/src/runtime_host/mod.rs", entry: "pub struct LooiRuntimeHost", anchors: [{ label: "双 VM 宿主入口", match: "pub struct LooiRuntimeHost" }, { label: "进程单例协调器", match: "struct RuntimeCoordinator" }] },

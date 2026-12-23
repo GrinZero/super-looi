@@ -47,7 +47,7 @@ export function hasValidDevCliStamp(stampPath, expected) {
 
 /** Prepare the pinned NSH toolchain shared by the mobile hosts. */
 export function prepareDevCli(binary, revision) {
-  const patches = ["dev-inputs.patch", "signed-plugin-modules.patch"].map(
+  const patches = ["dev-inputs.patch", "signed-plugin-modules.patch", "android-dev-identity.patch"].map(
     name => resolve(import.meta.dirname, "nsh-patches", name),
   );
   const hash = createHash("sha256");

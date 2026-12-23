@@ -5,6 +5,7 @@ mod mobile {
         fs,
         path::{Path, PathBuf},
         ptr,
+        sync::Mutex,
     };
 
     const MODEL: &str = "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20";
@@ -101,7 +102,17 @@ mod mobile {
         fn SherpaOnnxResetKeywordStream(spotter: *const c_void, stream: *const c_void);
     }
 
+    fn install_error(stage: &str, name: &str, error: std::io::Error) -> String {
+        let code = error
+            .raw_os_error()
+            .map_or_else(|| format!("{:?}", error.kind()), |errno| errno.to_string());
+        format!("[wake.model.{stage} {code}] {name}: {error}")
+    }
+
     fn install(base: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        // KWS and the phoneme frontend share the same cache and temporary file.
+        static INSTALL: Mutex<()> = Mutex::new(());
+        let _guard = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
         let path = base.join(name);
         if fs::metadata(&path)
             .map(|m| m.len() == bytes.len() as u64)
@@ -110,8 +121,8 @@ mod mobile {
             return Ok(path);
         }
         let temporary = base.join(format!("{name}.tmp"));
-        fs::write(&temporary, bytes).map_err(|_| "Cannot install local wake model")?;
-        fs::rename(&temporary, &path).map_err(|_| "Cannot install local wake model")?;
+        fs::write(&temporary, bytes).map_err(|e| install_error("write", name, e))?;
+        fs::rename(&temporary, &path).map_err(|e| install_error("rename", name, e))?;
         Ok(path)
     }
     pub struct BundledZipformerFiles {
@@ -125,7 +136,7 @@ mod mobile {
         directory: &Path,
     ) -> Result<BundledZipformerFiles, String> {
         let base = directory.join(MODEL);
-        fs::create_dir_all(&base).map_err(|_| "Cannot create local wake model directory")?;
+        fs::create_dir_all(&base).map_err(|e| install_error("mkdir", MODEL, e))?;
         let encoder = install(
             &base,
             ENCODER,

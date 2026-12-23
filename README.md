@@ -32,12 +32,12 @@ Connect a LOOI dock to give your companion a body that can turn, tilt its head, 
 
 ## Quick start
 
-### 1. Download beta (v0.2.15)
+### 1. Download beta (v0.2.16)
 
-Try Super-LOOI on any spare phone without building from source using the prebuilt packages on the [`v0.2.15` release page](https://github.com/GrinZero/super-looi/releases/tag/v0.2.15):
+Try Super-LOOI on any spare phone without building from source using the prebuilt packages on the [`v0.2.16` release page](https://github.com/GrinZero/super-looi/releases/tag/v0.2.16):
 
-- **Android (arm64):** [`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.15/Super-LOOI-android-arm64.apk) — direct sideload on Android arm64 devices.
-- **iOS:** [`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.15/Super-LOOI-ios-unsigned.ipa) — unsigned beta build; sign and sideload with AltStore / SideStore / Sideloadly / Xcode.
+- **Android (arm64):** [`Super-LOOI-android-arm64.apk`](https://github.com/GrinZero/super-looi/releases/download/v0.2.16/Super-LOOI-android-arm64.apk) — direct sideload on Android arm64 devices.
+- **iOS:** [`Super-LOOI-ios-unsigned.ipa`](https://github.com/GrinZero/super-looi/releases/download/v0.2.16/Super-LOOI-ios-unsigned.ipa) — unsigned beta build; sign and sideload with AltStore / SideStore / Sideloadly / Xcode.
 
 **No LOOI dock is required.** The app runs in landscape mode on any spare phone, the agent and embedded Debian Linux shell run locally on the phone, and optional plugins install in-app from [`plugins-catalog`](https://github.com/GrinZero/super-looi/releases/tag/plugins-catalog).
 
@@ -86,10 +86,10 @@ pnpm build
 
 Put platform toolchain and signing settings in the root `.env` file. Connect model accounts and configure live voice credentials inside the app.
 
-**Android phone:** find its serial number with `adb devices`, then start the NSH development host (connects back to the local dev server and dev plugin feed over `adb reverse`; if a signed release build of `com.superlooi.app` is already installed, uninstall it first because the dev host shares `com.superlooi.app` with `versionCode=1`; `com.longbridge.nsh.host` is NSH's separate shared test host, and `package --target android` builds a standalone APK—see [NSH app guide](apps/nsh/README.md#真机运行与打包)):
+**Android phone** — Find the serial number with `adb devices`, then start Super LOOI Dev (`com.superlooi.app.dev`). It uses `adb reverse` for the local dev server and plugin feed and can coexist with the release app (`com.superlooi.app`). See the [NSH app guide](apps/nsh/README.md#真机运行与打包) for standalone builds and the shared test host.
 
 ```sh
-pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts run --target android --device "<ADB_SERIAL>"
+pnpm dev:android --device "<ADB_SERIAL>"
 ```
 
 **iPhone:** first add your signing settings to `.env`:
