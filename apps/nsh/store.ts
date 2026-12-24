@@ -2714,7 +2714,7 @@ export function createAppStore() {
       return await remoteBridge.permissions.openSettings("app");
     },
     async openSystemSettingsFor(
-      kind: HostSystemPermissionKind | "bluetooth" | "microphone" | "app",
+      kind: HostSystemPermissionKind | "bluetooth" | "microphone" | "app" | "phone",
     ) {
       if (!remoteBridge) return false;
       return await remoteBridge.permissions.openSettings(kind);

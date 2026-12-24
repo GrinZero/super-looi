@@ -76,6 +76,10 @@ export async function dispatchWorkerRpc(
     }
     case "permissions.openSettings": {
       const kind = String(params.kind ?? "");
+      if (kind === "phone") {
+        runtime.phone?.driver({ op: "settings" });
+        return { opened: Boolean(runtime.phone) };
+      }
       if (kind === "exact_alarm") return { opened: server.scheduleHost.openExactAlarmSettings() };
       if (
         kind === "app" ||

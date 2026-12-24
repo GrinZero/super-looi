@@ -197,6 +197,22 @@
   min-width: 0;
 }
 
+.wb-phone {
+  width: min(100%, 940px);
+  margin: 0 auto;
+  gap: 20px;
+  overflow-wrap: anywhere;
+}
+.wb-phone .wb-panel-box { padding: 18px; gap: 16px; }
+.wb-phone h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.wb-phone-fields { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit,minmax(min(220px, 100%),1fr)); }
+.wb-phone-fields label { gap: 6px; color: var(--orca-muted-foreground); font-size: 12px; }
+.wb-phone-fields :is(input,select) { min-width: 0; width: 100%; }
+.wb-phone-history { gap: 0; }
+.wb-phone-history article { padding: 14px 0; gap: 6px; }
+.wb-phone-history article + article { border-top: 1px solid var(--wb-border); }
+.wb-phone-history time { font-size: 12px; }
+
 .wb-feed-row {
   display: flex;
   flex-direction: column;

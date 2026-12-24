@@ -30,7 +30,7 @@ function transpileWorkbenchTs(rawTs: string): string {
 const MAX_RPC_BODY_BYTES = 8 * 1024 * 1024;
 const SSE_KEEPALIVE_MS = 25_000;
 const SESSION_COOKIE_NAME = "superlooi_wb";
-const ALLOWED_TABS = new Set(["overview", "embodied", "tasks", "schedules", "memory", "workspace"]);
+const ALLOWED_TABS = new Set(["overview", "embodied", "tasks", "schedules", "memory", "workspace", "phone"]);
 const SAFE_ASSET_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
 export type WorkbenchRpcHandler = (

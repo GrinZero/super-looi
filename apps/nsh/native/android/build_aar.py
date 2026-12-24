@@ -68,6 +68,8 @@ def build_aar(
     try:
         with zipfile.ZipFile(staged, "w", allowZip64=False) as aar:
             aar.writestr(_zip_info("AndroidManifest.xml", zipfile.ZIP_DEFLATED), AAR_MANIFEST)
+            aar.writestr(_zip_info("res/xml/looi_phone.xml", zipfile.ZIP_DEFLATED),
+                         (Path(__file__).parent / "looi_phone.xml").read_bytes())
             aar.writestr(_zip_info("classes.jar", zipfile.ZIP_STORED), classes_jar)
 
             jni_entries: list[tuple[str, Path]] = []

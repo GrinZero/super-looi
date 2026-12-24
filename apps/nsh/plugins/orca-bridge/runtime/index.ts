@@ -201,6 +201,7 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
       loadTarget: () => ctx.storage.get<PairedMacTarget>(STORAGE_TARGET),
       saveTarget: (target) => {
         const prevTarget = ctx.storage.get<PairedMacTarget>(STORAGE_TARGET);
+        if (prevTarget && prevTarget.macId !== target?.macId) ctx.management?.revokePhone?.(prevTarget.macId);
         if (target) {
           ctx.storage.set(STORAGE_TARGET, target);
           if (!prevTarget || prevTarget.macId !== target.macId) {
@@ -225,6 +226,7 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
           (nextState === "unpaired" && meta?.disconnectReason === "unpaired") ||
           (nextState === "error" && meta?.error?.code === "ERR_DEVICE_NOT_PAIRED");
         if (isUnpaired) {
+          if (prev.macId) ctx.management?.revokePhone?.(prev.macId);
           this.grantGen += 1;
           clearPersistedEmbodiedGrant(ctx.storage);
           void this.embodied.setModeActive(false);
@@ -292,6 +294,7 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
                 management: ctx.management,
                 method,
                 rawParams: params,
+                mobileDeviceId: this.conn.isPaired() ? initial.mobileDeviceId : undefined,
                 actorId,
                 sessionId,
               });
@@ -371,6 +374,12 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
         this.ctx.scope,
       );
     }
+
+    this.ctx.management?.subscribePhone?.((actorId, updatedAt) => {
+      if (this.ctx.getState().macId === actorId && this.conn.isPaired()) {
+        void this.conn.pushEvent("mobile.phone.changed", { updatedAt });
+      }
+    });
 
     this.ctx.management?.subscribeTasks(
       (evt) => {
