@@ -1,6 +1,6 @@
-import type { PluginEvents } from "orca/host";
+import type { HostParams, PluginEvents } from "orca/host";
 import type { OrcaWorkerApi } from "orca/worker";
-import type { MacTaskNotification, MacTaskStatus } from "./generated/protocol.js";
+import { extractBridgeError, type MacTaskNotification, type MacTaskStatus } from "./generated/protocol.js";
 
 type AgentEvent = PluginEvents["agent.status.changed"];
 
@@ -15,32 +15,54 @@ function notificationStatus(event: AgentEvent): MacTaskStatus | undefined {
   return undefined;
 }
 
+async function lookupAgent(orca: OrcaWorkerApi, event: AgentEvent) {
+  if (!event.terminalId && !event.sessionId) return;
+  // Host API 1.10 introduced workspace selection. Older hosts only list the focused workspace.
+  const params = orca.api.minor >= 10 && event.workspaceListId
+    ? { workspaceId: event.workspaceListId }
+    : undefined;
+  try {
+    const { agents } = await orca.host.call("agents.list", params as HostParams<"agents.list">);
+    return agents.find((item) => event.sessionId && item.sessionId
+      ? item.sessionId === event.sessionId
+      : item.terminalId === event.terminalId);
+  } catch (error) {
+    const err = extractBridgeError(error, "orca.agents.list", "ERR_AGENTS_LIST");
+    orca.log(`task title lookup failed: [${err.stage} ${err.code}] ${err.reason}`);
+  }
+}
+
 export class TaskNotifications {
-  private readonly lastTurn = new Map<string, string>();
+  private readonly turns = new Map<string, {
+    key: string;
+    agent?: ReturnType<typeof lookupAgent>;
+  }>();
+
+  clear(): void {
+    this.turns.clear();
+  }
 
   async fromAgent(orca: OrcaWorkerApi, event: AgentEvent): Promise<MacTaskNotification | undefined> {
     const status = notificationStatus(event);
     const taskId = event.sessionId || event.terminalId || event.paneKey;
-    if (!status) {
-      this.lastTurn.delete(taskId);
-      return;
-    }
-    const turn = `${status}:${event.mainAgent?.stateStartedAt ?? ""}`;
-    if (this.lastTurn.get(taskId) === turn) return;
-    this.lastTurn.set(taskId, turn);
-    if (this.lastTurn.size > 256) this.lastTurn.delete(this.lastTurn.keys().next().value!);
+    const state = event.mainAgent?.state ?? event.state;
+    const key = `${status ?? state}:${event.mainAgent?.stateStartedAt ?? ""}`;
+    const previous = this.turns.get(event.paneKey);
+    if (previous?.key === key) return;
 
-    // The event carries a pane label. Only agents.list has the dispatched task title.
-    const workspaceId = event.workspaceListId ?? event.workspaceId;
-    const list = event.terminalId || event.sessionId
-      ? await orca.host.call("agents.list", workspaceId ? { workspaceId } : undefined).catch(() => null)
-      : null;
-    if (this.lastTurn.get(taskId) !== turn) return;
-    const agent = list?.agents.find((item) => event.sessionId
-      ? item.sessionId === event.sessionId
-      : item.terminalId === event.terminalId);
+    // Orca clears task.title on completion. Capture the lookup before the next turn
+    // can replace the pane's entry, even if the host hasn't answered yet.
+    const lookup = state === "working" || (status === "needs_input" && !previous?.agent)
+      ? lookupAgent(orca, event)
+      : previous?.agent;
+    this.turns.set(event.paneKey, { key, agent: state === "done" ? undefined : lookup });
+    if (this.turns.size > 256) this.turns.delete(this.turns.keys().next().value!);
+    if (!status) return;
+
+    const agent = await (lookup ?? lookupAgent(orca, event));
     const label = event.title?.trim() || agent?.title?.trim();
-    const title = agent?.task?.title.trim() || label || agent?.agent || "Orca";
+    const taskTitle = lookup ? agent?.task?.title.trim() : undefined;
+    const title = taskTitle || label || agent?.agent || "Orca";
     const summary = label && label !== title ? label.replace(/\s+/g, " ") : "";
     return {
       taskId,

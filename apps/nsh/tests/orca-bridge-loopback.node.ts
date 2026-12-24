@@ -111,6 +111,7 @@ function createFakeOrcaWorkerHost() {
   const statusUpdates: Array<Record<string, unknown>> = [];
   const hostCalls: Array<{ method: string; params: unknown }> = [];
   let allowRemoteControl = true;
+  let taskTitle: string | null = null;
 
   const api: any = {
     api: { major: 1, minor: 10 },
@@ -142,8 +143,8 @@ function createFakeOrcaWorkerHost() {
           return { workspaceId: "ws-loop", branch: "feat/49", displayName: "super-looi", terminals: [{ id: "term-1", title: "zsh" }] };
         }
         if (method === "agents.list") return { agents: [{
-          terminalId: "term-1", title: "Claude", agent: "claude", state: "working", stateStartedAt: 1,
-          task: { title: "运行测试" },
+          terminalId: "term-1", title: "Claude", agent: "claude", state: taskTitle ? "working" : "done", stateStartedAt: 1,
+          task: taskTitle ? { title: taskTitle } : null,
         }] };
         if (method === "workspace.open") return { opened: true };
         if (method === "notifications.show") return { delivered: true };
@@ -180,6 +181,7 @@ function createFakeOrcaWorkerHost() {
 
   return {
     api,
+    setTaskTitle(title: string | null) { taskTitle = title; },
     emitStatus(payload: Record<string, unknown>) {
       for (const handler of eventHandlers.get("agent.status.changed") ?? []) {
         handler({ workspaceId: "ws-loop", receivedAt: Date.now(), ...payload });
@@ -202,6 +204,7 @@ test("Orca notices expire, throttle bursts, and cancel queued speech on backgrou
   const spoken: string[] = [];
   let quiet = false;
   let cancelled = false;
+  let finishSpeech!: () => void;
   const notifier = new TaskNotifier({
     scope,
     getState: () => state,
@@ -210,6 +213,9 @@ test("Orca notices expire, throttle bursts, and cancel queued speech on backgrou
       isQuietHoursNow: () => quiet,
       proposeAnnouncement: ({ rawSummary, signal }) => new Promise((resolve) => {
         spoken.push(rawSummary);
+        finishSpeech = () => resolve({
+          spoken: true, action: "speak_now", reason: "delivered", channel: "active_session", followUpExpected: false,
+        });
         signal?.addEventListener("abort", () => {
           cancelled = true;
           resolve({ spoken: false, action: "silent_record", reason: "cancelled", channel: "none", followUpExpected: false });
@@ -239,10 +245,16 @@ test("Orca notices expire, throttle bursts, and cancel queued speech on backgrou
   assert.equal(state.taskBanner, undefined);
   assert.match(spoken[0], /检查.*确认/);
   notifier.receive(task);
+  t.mock.timers.tick(6000);
+  assert.equal(spoken.length, 1);
+  finishSpeech();
+  await Promise.resolve();
+  t.mock.timers.tick(1200);
+  assert.match(spoken[1], /检查.*完成/);
   notifier.setForeground(false);
   t.mock.timers.tick(6000);
   assert.equal(cancelled, true);
-  assert.equal(spoken.length, 1);
+  assert.equal(spoken.length, 2);
 });
 
 test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and desktop Orca worker", async (t) => {
@@ -387,9 +399,17 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
   assert.equal(mobileState.notifications.mode, "screen");
   await host.sendCommand("orca-bridge", { type: "set_notifications", patch: { mode: "both" } });
   const done = { paneKey: "a", terminalId: "term-1", state: "done", mainAgent: { state: "done", outcome: "success", stateStartedAt: 10 } };
+  macHost.api.api.minor = 9;
+  macHost.setTaskTitle("运行测试");
+  macHost.emitStatus({ paneKey: "a", terminalId: "term-1", workspaceListId: "ws-loop", state: "working" });
+  assert.deepEqual(macHost.hostCalls.at(-1), { method: "agents.list", params: undefined });
+  macHost.setTaskTitle(null);
   macHost.emitStatus(done);
   macHost.emitStatus(done);
-  macHost.emitStatus({ paneKey: "b", title: "发布", state: "done", mainAgent: { state: "done", outcome: "failure", stateStartedAt: 11 } });
+  macHost.api.api.minor = 10;
+  macHost.emitStatus({ paneKey: "b", terminalId: "term-2", title: "发布", state: "done", mainAgent: { state: "done", outcome: "failure", stateStartedAt: 11 } });
+  macHost.emitStatus({ paneKey: "b", terminalId: "term-2", workspaceListId: "ws-loop", state: "working" });
+  assert.deepEqual(macHost.hostCalls.at(-1), { method: "agents.list", params: { workspaceId: "ws-loop" } });
   macHost.emitStatus({ paneKey: "c", title: "合并", state: "blocked" });
   macHost.emitStatus({ paneKey: "d", state: "done", mainAgent: { state: "done", outcome: "cancellation", stateStartedAt: 12 } });
   macHost.emitStatus({ paneKey: "e", state: "done" });

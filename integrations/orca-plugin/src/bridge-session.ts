@@ -324,9 +324,9 @@ export class BridgeSessionManager {
   async pushAgentStatus(event: PluginEvents["agent.status.changed"]): Promise<void> {
     const client = this.activeClient;
     if (!client || this.status !== "connected") return;
+    const notification = this.taskNotifications.fromAgent(this.orca, event);
     await this.pushEvent("mac.agent.status.changed", event);
-    if (client !== this.activeClient) return;
-    const task = await this.taskNotifications.fromAgent(this.orca, event);
+    const task = await notification;
     if (task && client === this.activeClient) await this.pushEvent("mac.task.notification", task);
   }
 
@@ -528,6 +528,7 @@ export class BridgeSessionManager {
   }
 
   private clearClientState(nextStatus: BridgeConnectionStatus, reason?: BridgePanelSnapshot["disconnectReason"], err?: BridgeError): void {
+    this.taskNotifications.clear();
     this.heartbeat.stop();
     this.activeClient = undefined;
     this.rttMs = null;
