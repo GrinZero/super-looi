@@ -99,6 +99,13 @@ async function createMockMacServer(
         onMessage: (raw) => {
           void (async () => {
             const wire = validateWireFrame(JSON.parse(raw));
+            if (wire.phase === "pair" && authErrorCode) {
+              client.sendText(JSON.stringify({
+                phase: "auth_error",
+                error: { stage: "mac.pair", code: authErrorCode, reason: "Pairing code expired" },
+              }));
+              return;
+            }
             if (wire.phase === "pair") {
               const plain = await openFrame(initialKey, wire, "m2d", "pair", pairToken);
               const hello = JSON.parse(plain) as PairHelloPayload;
@@ -722,8 +729,14 @@ test("offline unpair (ERR_DEVICE_NOT_PAIRED) clears persisted grant so re-pairin
   assert.equal(state.embodiedModeActive, false);
   assert.equal(data.has("embodied_mode_grant"), false);
 
-  // Orca paired a different phone while this one was offline.
+  // A rejection for a new QR code says nothing about the existing pair.
   revoked.length = 0;
+  macB.setAuthErrorCode("ERR_DECRYPT_FAILED");
+  await assert.rejects(plugin.handleCommand({ type: "pair_with_code", code: codeB }), /ERR_DECRYPT_FAILED/);
+  assert.deepEqual(revoked, []);
+  await plugin.handleCommand({ type: "pair_with_code", code: codeA });
+
+  // Orca paired a different phone while this one was offline.
   macA.setAuthErrorCode("ERR_DECRYPT_FAILED");
   macA.dropActiveClient();
   for (let i = 0; i < 80 && revoked.length === 0; i++) {
