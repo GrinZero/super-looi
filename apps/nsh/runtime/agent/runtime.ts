@@ -690,7 +690,7 @@ export class AgentRuntime {
         rootTools: [
           ...(rootTools ?? []),
           ...phoneTools(this.options.phone, taskId, isVoiceMode,
-            this.executor ? this.models.snapshot().active ?? undefined : options.modelOverride),
+            options.modelOverride ?? this.models.snapshot().active ?? undefined),
         ],
         ...(allowRootIntelligentUi
           ? { systemPromptOverrideSuffix: buildMainTurnIntelligentUiGuidance(effectiveLocale) }
