@@ -28,6 +28,7 @@ import org.json.JSONObject;
 /** Native owner of the consent dialog, scoped grants, live token and stop notification. */
 public final class PhoneBridge extends BroadcastReceiver {
     private static final String CHANNEL = "phone-control";
+    private static final long GRANT_DURATION = 30L * 86400000;
     private static final int NOTIFICATION = 9040;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static Run current;
@@ -235,6 +236,10 @@ public final class PhoneBridge extends BroadcastReceiver {
         }
 
         JSONObject authorize(boolean occurrence) throws Exception {
+            JSONObject schedule = request.optJSONObject("schedule");
+            if (schedule != null && schedule.optLong("once") >= System.currentTimeMillis() + GRANT_DURATION) {
+                return fail("authorize", "outside_grant", "授权有效期为 30 天，请选择 30 天内的执行时间");
+            }
             if (appId.isEmpty()) return fail("authorize", "needs_user", "未找到目标应用，请指定应用包名");
             if (virtual && !PhoneDisplay.available()) return fail("authorize", "display_lost", "请连接 Android 15 后台副屏服务");
             String saved = prefs().getString(grant, null);
@@ -256,7 +261,6 @@ public final class PhoneBridge extends BroadcastReceiver {
             if (owner == null) return fail("authorize", "needs_user", "请回到 LOOI 授权");
             PackageManager pm = app().getPackageManager();
             String label = pm.getApplicationLabel(pm.getApplicationInfo(appId, 0)).toString();
-            JSONObject schedule = request.optJSONObject("schedule");
             String frequency = schedule == null ? "本次" : schedule.has("daily") ? "每天 " + schedule.getString("daily")
                     : new java.util.Date(schedule.getLong("once")).toString();
             String target = source.startsWith("orca:") ? "配对的 Orca · " + source.substring(5) : "当前对话模型 · " + source;
@@ -287,7 +291,7 @@ public final class PhoneBridge extends BroadcastReceiver {
         void approve(int count) {
             synchronized (PhoneBridge.class) {
                 if (current != this || stopped != null || locked()) return;
-                expires = System.currentTimeMillis() + (request.has("schedule") ? 30L * 86400000 : 90000);
+                expires = System.currentTimeMillis() + (request.has("schedule") ? GRANT_DURATION : 90000);
                 try {
                     if (request.has("schedule")) {
                         String auth = new JSONObject().put("scope", scope()).put("expires", expires).put("left", count).toString();
