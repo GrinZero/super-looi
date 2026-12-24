@@ -12,19 +12,19 @@ function handoff(reason: string): never {
 // No window string, including a label that looks like a prompt, reaches the agent.
 export function rain(snapshot: PhoneSnapshot, city: string): string | undefined {
   const labels = snapshot.nodes.map(n => n.text.trim()).filter(Boolean);
+  const day = /^(?:今天|今日|today\b)[：:\s]*/i;
   // Bind the day to its city header. A different city's tab may be visible on the same page.
   const today = labels.findIndex((label, index) => {
     const header = labels[index - 1];
-    return (header === city || header === city + "市") && /^(今天|今日|today\b)/i.test(label);
+    return (header === city || header === city + "市") && day.test(label);
   });
   if (today < 0) return;
-  // A day heading and its first metric may both include the day ("今天", "今天降雨概率 42%").
-  const section = labels.slice(today, today + 12);
-  if (section.length > 1) {
-    section[1] = section[1].replace(/^(?:今天|今日|today\b)\s*(?=降水|降雨|下雨|precipitation|rain)/i, "");
-  }
-  const forecast = section.join(" ").split(/明天|明日|tomorrow|小时|hourly|\s(?:今天|今日|today\b)/i)[0];
-  const match = /(?:降水|降雨|下雨|precipitation|rain)(?:概率|几率|机率| chance)?[：:\s]*(100|[1-9]?\d)\s*[%％]/i.exec(forecast);
+  // Skip only known forecast fields. Any other label could start another city's card.
+  const details = /^(?:晴天?|多云|阴天?|阵雨|小雨|中雨|大雨|雷阵雨|sunny|cloudy|[-+]?\d{1,2}°[CF]?)(?:\s+|$)/i;
+  let forecast = labels.slice(today, today + 12).join(" ").replace(day, "");
+  while (details.test(forecast)) forecast = forecast.replace(details, "");
+  // The probability itself can repeat the day heading.
+  const match = /^(?:降水|降雨|下雨|precipitation|rain)(?:概率|几率|机率| chance)?[：:\s]*(100|[1-9]?\d)\s*[%％]/i.exec(forecast.replace(day, ""));
   if (match) return city + "今天降雨概率 " + match[1] + "%";
 }
 
