@@ -120,6 +120,7 @@ export interface ProactiveDecisionResult {
 }
 
 export interface ProactiveSpeakRequest {
+  readonly voiceOnly?: boolean;
   readonly signal?: AbortSignal;
   readonly id: string;
   readonly spokenText: string;

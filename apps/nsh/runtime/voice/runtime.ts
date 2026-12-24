@@ -990,6 +990,7 @@ export class VoiceRuntime {
         const cancel = () => existing.cancelNotice(notice);
         const notice: VoiceProactiveNotice = {
           id: request.id,
+          voiceOnly: request.voiceOnly,
           taskId: request.taskId,
           traceContext: request.traceContext,
           spokenText: text,
@@ -1073,6 +1074,7 @@ export class VoiceRuntime {
       const result = await new Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>((resolve) => {
         active.enqueueNotice({
           id: request.id,
+          voiceOnly: request.voiceOnly,
           taskId: request.taskId,
           traceContext: request.traceContext,
           spokenText: text,
@@ -1138,7 +1140,7 @@ export class VoiceRuntime {
       this.publish({
         phase: "speaking",
         muted: true,
-        transcript: text,
+        transcript: request.voiceOnly ? "" : text,
         error: "",
       });
 
@@ -1183,6 +1185,7 @@ export class VoiceRuntime {
     // Fallback for realtime-only providers without standalone HTTP TTS (e.g. Doubao).
     const res = await this.speak({
       signal,
+      voiceOnly: request.voiceOnly,
       spokenText: text,
       contextNote: ledgerEntry,
       delivery: request.delivery,
@@ -1205,6 +1208,7 @@ export class VoiceRuntime {
    */
   async speak(options: {
     pluginId?: string;
+    voiceOnly?: boolean;
     spokenText: string;
     contextNote?: string;
     delivery?: "when_idle" | "interrupt";
@@ -1347,6 +1351,7 @@ export class VoiceRuntime {
       const cancel = () => active.cancelNotice(notice);
       const notice: VoiceProactiveNotice = {
         id: `plugin_speak_${randomUUID()}`,
+        voiceOnly: options.voiceOnly,
         spokenText: text,
         contextNote: options.contextNote,
         delivery: options.delivery ?? "when_idle",

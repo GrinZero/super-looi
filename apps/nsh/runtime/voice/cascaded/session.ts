@@ -905,7 +905,7 @@ export class CascadedVoiceSession implements VoiceSession {
     turn.controller.abort();
     turn.ttsQueue?.abort();
     if (!turn.canDuck) this.tts.stopSystemTts();
-    if (options.flushTruncation) {
+    if (options.flushTruncation && !turn.notice?.voiceOnly) {
       const summary = turn.ledger.resolveTruncation(this.audioPipeline.stopProgress(this.options.audio.status().queuedPlaybackMs));
       if (summary.wasTruncated || summary.heardText) {
         this.transcript = summary.heardText; this.publish({ transcript: this.transcript });

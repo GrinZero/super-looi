@@ -52,8 +52,8 @@ export async function handleEvent(
       this.finishResponseCancellation(responseId);
       return false;
     }
-    if (this.activeSpokenNotice) {
-      const cancelled = this.activeSpokenNotice;
+    const cancelled = this.activeSpokenNotice;
+    if (cancelled) {
       this.activeSpokenNotice = undefined;
       this.pendingRestrictedNoticeResponse = false;
       this.resolveSpokenNotice(cancelled, {
@@ -73,7 +73,7 @@ export async function handleEvent(
     this.responseInProgress = false;
     this.serverResponseDone = false;
     if (responseId) this.toolCallResponseIds.delete(responseId);
-    if (normalized.text) {
+    if (normalized.text && !cancelled?.voiceOnly) {
       this.transcript = normalized.text;
       this.transcriptTurnOpen = false;
       this.transcriptResponseId = responseId;
