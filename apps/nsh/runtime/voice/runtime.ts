@@ -956,6 +956,10 @@ export class VoiceRuntime {
    *   back to `muted_broadcast` only for realtime-only providers without HTTP TTS.
    */
   async announceProactive(request: ProactiveSpeakRequest): Promise<ProactiveSpeakOutcome> {
+    const { signal } = request;
+    if (signal?.aborted) {
+      return { completed: false, channel: "none", interruptedReason: "speech_cancelled" };
+    }
     const text = request.spokenText.trim();
     if (this.closed) {
       return { completed: false, channel: "none", interruptedReason: "voice_closed" };
@@ -983,7 +987,8 @@ export class VoiceRuntime {
         this.proactiveFollowUpTimer = undefined;
       }
       const result = await new Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>((resolve) => {
-        existing.enqueueNotice({
+        const cancel = () => existing.cancelNotice(notice);
+        const notice: VoiceProactiveNotice = {
           id: request.id,
           taskId: request.taskId,
           traceContext: request.traceContext,
@@ -992,8 +997,13 @@ export class VoiceRuntime {
           delivery: request.delivery,
           verbatim: request.verbatim,
           respectQuietHours: request.respectQuietHours,
-          onResult: resolve,
-        });
+          onResult: (outcome) => {
+            signal?.removeEventListener("abort", cancel);
+            resolve(outcome);
+          },
+        };
+        signal?.addEventListener("abort", cancel, { once: true });
+        existing.enqueueNotice(notice);
       });
       if (
         result.completed &&
@@ -1133,6 +1143,8 @@ export class VoiceRuntime {
       });
 
       let outcome: Awaited<ReturnType<typeof playStandbyDirectTts>>;
+      const cancel = () => controller.abort();
+      signal?.addEventListener("abort", cancel, { once: true });
       try {
         outcome = await playStandbyDirectTts({
           ctx: standbyCtx,
@@ -1142,6 +1154,7 @@ export class VoiceRuntime {
           isOwner: () => this.standbyTtsAbort === controller,
         });
       } finally {
+        signal?.removeEventListener("abort", cancel);
         const stillOwner = this.standbyTtsAbort === controller;
         if (stillOwner) {
           this.standbyTtsAbort = undefined;
@@ -1169,6 +1182,7 @@ export class VoiceRuntime {
 
     // Fallback for realtime-only providers without standalone HTTP TTS (e.g. Doubao).
     const res = await this.speak({
+      signal,
       spokenText: text,
       contextNote: ledgerEntry,
       delivery: request.delivery,

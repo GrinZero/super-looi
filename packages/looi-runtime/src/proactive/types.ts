@@ -56,6 +56,9 @@ export type ProactiveDeliveryChannel =
   | "none";
 
 export interface ProactiveEvent {
+  /** Skip host visuals and OS notifications when the caller manages display. */
+  readonly voiceOnly?: boolean;
+  readonly signal?: AbortSignal;
   readonly id: string;
   readonly source: ProactiveSource;
   readonly category: ProactiveCategory;
@@ -117,6 +120,7 @@ export interface ProactiveDecisionResult {
 }
 
 export interface ProactiveSpeakRequest {
+  readonly signal?: AbortSignal;
   readonly id: string;
   readonly spokenText: string;
   readonly contextNote: string;

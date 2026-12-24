@@ -13,6 +13,7 @@ import { AgentRuntime } from "../runtime/agent/runtime.js";
 import { MobileManagementFacade, createManagementCapability } from "../runtime/management.js";
 import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
 import { createLangfuseTracer } from "@super-looi/runtime/telemetry";
+import { ProactiveAnnouncer, type ProactiveSpeakRequest } from "@super-looi/runtime/proactive";
 import { orcaBridgeDefinition } from "../plugins/orca-bridge/runtime/index.js";
 import { TaskNotifier } from "../plugins/orca-bridge/runtime/task-notifier.js";
 import type { OrcaBridgePluginState } from "../plugins/orca-bridge/contracts.js";
@@ -207,11 +208,11 @@ test("Orca notices expire, throttle bursts, and cancel queued speech on backgrou
     setState: (update) => { state = typeof update === "function" ? update(state) : update; },
     ai: {
       isQuietHoursNow: () => quiet,
-      speak: ({ spokenText, signal }) => new Promise((resolve) => {
-        spoken.push(spokenText);
+      proposeAnnouncement: ({ rawSummary, signal }) => new Promise((resolve) => {
+        spoken.push(rawSummary);
         signal?.addEventListener("abort", () => {
           cancelled = true;
-          resolve({ completed: false });
+          resolve({ spoken: false, action: "silent_record", reason: "cancelled", channel: "none", followUpExpected: false });
         });
       }),
     },
@@ -273,15 +274,28 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
   let cancelledId: string | undefined;
 
   let facade!: MobileManagementFacade;
-  const speech: Array<{ spokenText: string; delivery: string; respectQuietHours?: boolean }> = [];
+  const speech: ProactiveSpeakRequest[] = [];
   const expressions: Array<string | null> = [];
+  let extraVisuals = 0;
+  const announcer = new ProactiveAnnouncer({
+    getHostState: () => ({
+      foregroundActive: true, isQuietHoursNow: false, exclusiveStagePluginId: null,
+      voicePhase: "listening", language: "zh-CN",
+    }),
+    delivery: {
+      recordContext() {},
+      showVisual() { extraVisuals++; },
+      speak: async (request) => {
+        speech.push(request);
+        return { completed: true, channel: "active_session" };
+      },
+    },
+  });
+  t.after(() => announcer.close());
   const host = new PluginHost(db, [orcaBridgeDefinition()], {
     vault,
     aiBridge: {
-      speak: async (options) => {
-        speech.push(options);
-        return { completed: true };
-      },
+      proposeAnnouncement: ({ proposal, pluginId }) => announcer.submit({ ...proposal, source: `plugin:${pluginId}` }),
     },
     createFaceCapability: () => ({
       registerExpression: () => { throw new Error("Unexpected custom expression"); },
@@ -386,6 +400,8 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
   assert.equal(completed?.summary, "Claude");
   assert.equal(expressions.at(-1), "confused");
   assert.equal(speech.length, 1);
+  assert.equal(extraVisuals, 0);
+  assert.equal(speech[0].followUpExpected, false);
   assert.equal(speech[0].delivery, "when_idle");
   assert.equal(speech[0].respectQuietHours, true);
   assert.match(speech[0].spokenText, /1 项已完成，1 项失败，1 项等你确认/);

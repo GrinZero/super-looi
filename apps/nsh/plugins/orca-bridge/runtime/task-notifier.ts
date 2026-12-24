@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { extractBridgeError, type MacTaskNotification } from "@super-looi/orca-bridge-protocol";
 import type { FaceLease, PluginContext } from "../../../runtime/plugins/contracts.js";
 import { countTaskStatuses, type OrcaBridgePluginState } from "../contracts.js";
@@ -82,20 +83,27 @@ export class TaskNotifier {
 
   private async speak(tasks: readonly MacTaskNotification[]): Promise<void> {
     const ai = this.ctx.ai;
-    if (!ai || ai.isQuietHoursNow()) return;
+    if (!ai?.proposeAnnouncement || ai.isQuietHoursNow()) return;
     const controller = new AbortController();
     this.speech = { controller, tasks };
     try {
-      // Inherit capture so waiting for the current turn never mutes its microphone.
-      const receipt = await ai.speak({
-        spokenText: spokenResult(tasks),
-        delivery: "when_idle",
+      const text = spokenResult(tasks);
+      const receipt = await ai.proposeAnnouncement({
+        id: `orca_task_${randomUUID()}`,
+        category: "task_result",
+        contract: "user_explicit",
+        title: "Orca",
+        rawSummary: text,
+        spokenCandidate: text,
+        followUpExpected: false,
+        voiceOnly: true,
         verbatim: true,
-        respectQuietHours: true,
         signal: controller.signal,
       });
-      if (!controller.signal.aborted && !receipt.completed && receipt.interruptedReason) {
-        this.ctx.setLastError({ stage: "orca_bridge.notify.speak", reason: receipt.interruptedReason });
+      if (!controller.signal.aborted && receipt.error) {
+        this.ctx.setLastError(receipt.error);
+      } else if (!controller.signal.aborted && !receipt.spoken && receipt.action === "speak_now") {
+        this.ctx.setLastError({ stage: "orca_bridge.notify.speak", reason: receipt.suppressedReason ?? receipt.reason });
       }
     } catch (error) {
       if (!controller.signal.aborted) {
