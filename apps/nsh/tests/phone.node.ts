@@ -207,7 +207,9 @@ test("rain reads only the requested city's own forecast", () => {
   assert.equal(rain(screen("e", ["深圳", "今天", "北京", "今天降雨概率 15%"]), "深圳"), undefined);
   assert.equal(rain(screen("f", ["深圳", "今天", "今天降雨量 2mm", "北京", "降雨概率 15%"]), "深圳"), undefined);
   assert.equal(rain(screen("g", ["深圳", "今天", "晴", "北京", "降雨概率 15%"]), "深圳"), undefined);
-  assert.equal(rain(screen("h", ["深圳", "今天", "多云", "28°C", "降雨概率", "42%"]), "深圳"), "深圳今天降雨概率 42%");
+  for (const temperature of ["28°C", "28℃", "28 ℃", "82℉", "28.5°", "−3 °C"]) {
+    assert.equal(rain(screen("h", ["深圳", "今天", "多云", temperature, "降雨概率", "42%"]), "深圳"), "深圳今天降雨概率 42%");
+  }
 });
 
 test("a daily grant with one use ends immediately after dispatching its only occurrence", async t => {

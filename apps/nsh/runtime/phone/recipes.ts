@@ -20,7 +20,7 @@ export function rain(snapshot: PhoneSnapshot, city: string): string | undefined 
   });
   if (today < 0) return;
   // Skip only known forecast fields. Any other label could start another city's card.
-  const details = /^(?:晴天?|多云|阴天?|阵雨|小雨|中雨|大雨|雷阵雨|sunny|cloudy|[-+]?\d{1,2}°[CF]?)(?:\s+|$)/i;
+  const details = /^(?:晴天?|多云|阴天?|阵雨|小雨|中雨|大雨|雷阵雨|sunny|cloudy|[+−-]?\d{1,3}(?:\.\d+)?\s*(?:°(?:\s*[CF])?|℃|℉))(?:\s+|$)/i;
   let forecast = labels.slice(today, today + 12).join(" ").replace(day, "");
   while (details.test(forecast)) forecast = forecast.replace(details, "");
   // The probability itself can repeat the day heading.
