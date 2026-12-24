@@ -450,6 +450,9 @@ export interface PluginSpeakOptions {
 }
 
 export interface PluginProactiveProposal {
+  /** The plugin owns the visual surface, including a user's voice-only preference. */
+  readonly voiceOnly?: boolean;
+  readonly signal?: AbortSignal;
   readonly id: string;
   readonly category:
     | "reminder"

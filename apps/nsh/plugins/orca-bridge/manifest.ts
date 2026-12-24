@@ -7,7 +7,7 @@ const ORCA_BRIDGE_ICON_DATA_URL =
 
 export const orcaBridgeManifest: PluginManifest = {
   id: ORCA_BRIDGE_PLUGIN_ID,
-  version: "0.6.0",
+  version: "0.7.0",
   minHostApiVersion: 9,
   category: "connectors",
   icon: "link",
@@ -30,6 +30,9 @@ export const orcaBridgeManifest: PluginManifest = {
     "ai.tools",
     "ai.context",
     "ai.intercept",
+    "ai.proactive",
+    "stage.ui",
+    "face.control",
     "host.management",
     "camera.front",
     "camera.back",

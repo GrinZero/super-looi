@@ -3,6 +3,8 @@ import type {
   EmbodiedCameraPermission,
   EmbodiedWebRtcConnectionState,
   MacHostSnapshot,
+  MacTaskNotification,
+  MacTaskStatus,
 } from "@super-looi/orca-bridge-protocol";
 
 export type OrcaBridgeConnectionState =
@@ -25,7 +27,39 @@ export interface OrcaBridgeAuditEntry {
   readonly code?: string;
 }
 
+export type NotificationMode = "both" | "screen" | "voice" | "off";
+
+export interface NotificationSettings extends Readonly<Record<MacTaskStatus, boolean>> {
+  readonly mode: NotificationMode;
+}
+
+export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
+  mode: "screen",
+  completed: true,
+  failed: true,
+  needs_input: true,
+};
+
+export const TASK_LABELS = {
+  completed: "orcaTaskCompleted",
+  failed: "orcaTaskFailed",
+  needs_input: "orcaTaskNeedsInput",
+} as const;
+
+export function countTaskStatuses(tasks: readonly MacTaskNotification[]) {
+  const counts = { completed: 0, failed: 0, needs_input: 0 };
+  for (const task of tasks) counts[task.status]++;
+  return counts;
+}
+
+export interface TaskBanner {
+  readonly tasks: readonly MacTaskNotification[];
+  readonly expiresAt: number;
+}
+
 export interface OrcaBridgePluginState {
+  readonly notifications: NotificationSettings;
+  readonly taskBanner?: TaskBanner;
   readonly connectionState: OrcaBridgeConnectionState;
   readonly paired: boolean;
   readonly macHost?: string;
@@ -51,6 +85,7 @@ export interface OrcaBridgePluginState {
 }
 
 export type OrcaBridgePluginCommand =
+  | { readonly type: "set_notifications"; readonly patch: Partial<NotificationSettings> }
   | { readonly type: "pair_with_code"; readonly code: string }
   | { readonly type: "update_target"; readonly host: string; readonly port?: number }
   | { readonly type: "reconnect" }

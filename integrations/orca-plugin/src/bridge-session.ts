@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { PluginEvents } from "orca/host";
 import type { OrcaWorkerApi } from "orca/worker";
 import {
   SECRET_DEVICE_KEY,
@@ -30,6 +31,7 @@ import {
   type EncryptedWireFrame,
 } from "./generated/protocol.js";
 import type { MacControlExecutor } from "./mac-executor.js";
+import { TaskNotifications } from "./task-notifications.js";
 import type { BridgeConnectionStatus, BridgePanelSnapshot, PairedDeviceMeta } from "./panel-contract.js";
 import {
   startLocalWebSocketServer,
@@ -63,6 +65,7 @@ export class BridgeSessionManager {
   private inboundReplay = new ReplayWindow();
   private outboundSeq = 0;
   private readonly heartbeat = new BridgeHeartbeatController();
+  private readonly taskNotifications = new TaskNotifications();
   private readonly pendingRequests = new Map<string, PendingRequest>();
 
   constructor(
@@ -318,6 +321,15 @@ export class BridgeSessionManager {
     });
   }
 
+  async pushAgentStatus(event: PluginEvents["agent.status.changed"]): Promise<void> {
+    const client = this.activeClient;
+    if (!client || this.status !== "connected") return;
+    const notification = this.taskNotifications.fromAgent(this.orca, event);
+    await this.pushEvent("mac.agent.status.changed", event);
+    const task = await notification;
+    if (task && client === this.activeClient) await this.pushEvent("mac.task.notification", task);
+  }
+
   async pushEvent(event: BridgeEventName, payload: Record<string, unknown>): Promise<void> {
     if (this.status !== "connected" || !this.activeClient || !this.sessionKey) return;
     await this.sendSessionEnvelope({ kind: "event", event, payload, sentAt: Date.now() }).catch(() => {});
@@ -516,6 +528,7 @@ export class BridgeSessionManager {
   }
 
   private clearClientState(nextStatus: BridgeConnectionStatus, reason?: BridgePanelSnapshot["disconnectReason"], err?: BridgeError): void {
+    this.taskNotifications.clear();
     this.heartbeat.stop();
     this.activeClient = undefined;
     this.rttMs = null;

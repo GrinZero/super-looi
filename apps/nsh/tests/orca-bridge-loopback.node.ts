@@ -7,11 +7,16 @@ import test from "node:test";
 import type { Vault } from "../runtime/vault.js";
 import type { PluginWebSocketConnection } from "../runtime/plugins/shared-types.js";
 import { PluginHost } from "../runtime/plugins/host.js";
+import type { PluginContext } from "../runtime/plugins/contracts.js";
+import { createEffectScope } from "../runtime/plugins/effect-scope.js";
 import { AgentRuntime } from "../runtime/agent/runtime.js";
 import { MobileManagementFacade, createManagementCapability } from "../runtime/management.js";
 import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
 import { createLangfuseTracer } from "@super-looi/runtime/telemetry";
+import { ProactiveAnnouncer, type ProactiveSpeakRequest } from "@super-looi/runtime/proactive";
 import { orcaBridgeDefinition } from "../plugins/orca-bridge/runtime/index.js";
+import { TaskNotifier } from "../plugins/orca-bridge/runtime/task-notifier.js";
+import type { OrcaBridgePluginState } from "../plugins/orca-bridge/contracts.js";
 import * as macWorkerMod from "../../../integrations/orca-plugin/src/worker.js";
 
 const macWorkerAny = ((macWorkerMod as any).default && typeof (macWorkerMod as any).default === "object"
@@ -106,6 +111,7 @@ function createFakeOrcaWorkerHost() {
   const statusUpdates: Array<Record<string, unknown>> = [];
   const hostCalls: Array<{ method: string; params: unknown }> = [];
   let allowRemoteControl = true;
+  let taskTitle: string | null = null;
 
   const api: any = {
     api: { major: 1, minor: 10 },
@@ -136,7 +142,10 @@ function createFakeOrcaWorkerHost() {
         if (method === "workspace.readContext") {
           return { workspaceId: "ws-loop", branch: "feat/49", displayName: "super-looi", terminals: [{ id: "term-1", title: "zsh" }] };
         }
-        if (method === "agents.list") return { agents: [{ terminalId: "term-1", title: "Claude", agent: "claude", state: "working", stateStartedAt: 1 }] };
+        if (method === "agents.list") return { agents: [{
+          terminalId: "term-1", title: "Claude", agent: "claude", state: taskTitle ? "working" : "done", stateStartedAt: 1,
+          task: taskTitle ? { title: taskTitle } : null,
+        }] };
         if (method === "workspace.open") return { opened: true };
         if (method === "notifications.show") return { delivered: true };
         return {};
@@ -172,6 +181,12 @@ function createFakeOrcaWorkerHost() {
 
   return {
     api,
+    setTaskTitle(title: string | null) { taskTitle = title; },
+    emitStatus(payload: Record<string, unknown>) {
+      for (const handler of eventHandlers.get("agent.status.changed") ?? []) {
+        handler({ workspaceId: "ws-loop", receivedAt: Date.now(), ...payload });
+      }
+    },
     requestPanel: (name: string, input?: unknown) =>
       panelHandlers.get(name)!(input, { panel: { id: "p1", surface: "panel", contributionId: "control" }, signal: new AbortController().signal }),
     setAllowRemoteControl: (val: boolean) => { allowRemoteControl = val; },
@@ -179,6 +194,68 @@ function createFakeOrcaWorkerHost() {
     hostCalls,
   };
 }
+
+test("Orca notices expire, throttle bursts, and cancel queued speech on background", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const scope = createEffectScope("orca-notices");
+  t.after(() => scope.dispose());
+  const notifications = { mode: "screen", completed: true, failed: false, needs_input: true } as const;
+  let state = { notifications, connectionState: "connected" } as OrcaBridgePluginState;
+  const spoken: string[] = [];
+  let quiet = false;
+  let cancelled = false;
+  let finishSpeech!: () => void;
+  const notifier = new TaskNotifier({
+    scope,
+    getState: () => state,
+    setState: (update) => { state = typeof update === "function" ? update(state) : update; },
+    ai: {
+      isQuietHoursNow: () => quiet,
+      proposeAnnouncement: ({ rawSummary, signal }) => new Promise((resolve) => {
+        spoken.push(rawSummary);
+        finishSpeech = () => resolve({
+          spoken: true, action: "speak_now", reason: "delivered", channel: "active_session", followUpExpected: false,
+        });
+        signal?.addEventListener("abort", () => {
+          cancelled = true;
+          resolve({ spoken: false, action: "silent_record", reason: "cancelled", channel: "none", followUpExpected: false });
+        });
+      }),
+    },
+  } as PluginContext<OrcaBridgePluginState>);
+  const task = { taskId: "1", status: "completed", title: "检查", summary: "", timestamp: Date.now() } as const;
+  notifier.receive(task);
+  notifier.receive({ ...task, taskId: "2", status: "failed" });
+  t.mock.timers.tick(1200);
+  assert.deepEqual(state.taskBanner?.tasks, [task]);
+  assert.equal(spoken.length, 0);
+  notifier.receive({ ...task, taskId: "3" });
+  t.mock.timers.tick(4500);
+  assert.equal(state.taskBanner, undefined);
+  state = { ...state, notifications: { ...notifications, mode: "voice" } };
+  notifier.settingsChanged();
+  quiet = true;
+  t.mock.timers.tick(1500);
+  assert.equal(spoken.length, 0);
+  quiet = false;
+  notifier.receive({ ...task, status: "needs_input" });
+  t.mock.timers.tick(5999);
+  assert.equal(spoken.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(state.taskBanner, undefined);
+  assert.match(spoken[0], /检查.*确认/);
+  notifier.receive(task);
+  t.mock.timers.tick(6000);
+  assert.equal(spoken.length, 1);
+  finishSpeech();
+  await Promise.resolve();
+  t.mock.timers.tick(1200);
+  assert.match(spoken[1], /检查.*完成/);
+  notifier.setForeground(false);
+  t.mock.timers.tick(6000);
+  assert.equal(cancelled, true);
+  assert.equal(spoken.length, 2);
+});
 
 test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and desktop Orca worker", async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "looi-loopback-"));
@@ -209,8 +286,36 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
   let cancelledId: string | undefined;
 
   let facade!: MobileManagementFacade;
+  const speech: ProactiveSpeakRequest[] = [];
+  const expressions: Array<string | null> = [];
+  let extraVisuals = 0;
+  const announcer = new ProactiveAnnouncer({
+    getHostState: () => ({
+      foregroundActive: true, isQuietHoursNow: false, exclusiveStagePluginId: null,
+      voicePhase: "listening", language: "zh-CN",
+    }),
+    delivery: {
+      recordContext() {},
+      showVisual() { extraVisuals++; },
+      speak: async (request) => {
+        speech.push(request);
+        return { completed: true, channel: "active_session" };
+      },
+    },
+  });
+  t.after(() => announcer.close());
   const host = new PluginHost(db, [orcaBridgeDefinition()], {
     vault,
+    aiBridge: {
+      proposeAnnouncement: ({ proposal, pluginId }) => announcer.submit({ ...proposal, source: `plugin:${pluginId}` }),
+    },
+    createFaceCapability: () => ({
+      registerExpression: () => { throw new Error("Unexpected custom expression"); },
+      acquireLease: () => ({
+        setExpression: (value) => expressions.push(value),
+        setGaze() {}, triggerBlink() {}, release() {},
+      }),
+    }),
     connectWebSocket: nativeConnectWebSocket,
     createManagementCapability: (manifest, scope) => createManagementCapability(manifest, scope, () => facade),
   });
@@ -289,6 +394,42 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
   });
   assert.equal(mobileState.connectionState, "connected");
   assert.equal(mobileState.paired, true);
+
+  const banner = () => (host.snapshot("orca-bridge").state as OrcaBridgePluginState).taskBanner;
+  assert.equal(mobileState.notifications.mode, "screen");
+  await host.sendCommand("orca-bridge", { type: "set_notifications", patch: { mode: "both" } });
+  const done = { paneKey: "a", terminalId: "term-1", state: "done", mainAgent: { state: "done", outcome: "success", stateStartedAt: 10 } };
+  macHost.api.api.minor = 9;
+  macHost.setTaskTitle("运行测试");
+  macHost.emitStatus({ paneKey: "a", terminalId: "term-1", workspaceListId: "ws-loop", state: "working" });
+  assert.deepEqual(macHost.hostCalls.at(-1), { method: "agents.list", params: undefined });
+  macHost.setTaskTitle(null);
+  macHost.emitStatus(done);
+  macHost.emitStatus(done);
+  macHost.api.api.minor = 10;
+  macHost.emitStatus({ paneKey: "b", terminalId: "term-2", title: "发布", state: "done", mainAgent: { state: "done", outcome: "failure", stateStartedAt: 11 } });
+  macHost.emitStatus({ paneKey: "b", terminalId: "term-2", workspaceListId: "ws-loop", state: "working" });
+  assert.deepEqual(macHost.hostCalls.at(-1), { method: "agents.list", params: { workspaceId: "ws-loop" } });
+  macHost.emitStatus({ paneKey: "c", title: "合并", state: "blocked" });
+  macHost.emitStatus({ paneKey: "d", state: "done", mainAgent: { state: "done", outcome: "cancellation", stateStartedAt: 12 } });
+  macHost.emitStatus({ paneKey: "e", state: "done" });
+  macHost.emitStatus({ paneKey: "f", state: "done", mainAgent: { state: "done", stateStartedAt: 13 } });
+  for (let i = 0; i < 100 && !banner(); i++) await new Promise((resolve) => setTimeout(resolve, 30));
+  const tasks = banner()?.tasks ?? [];
+  assert.deepEqual(tasks.map((task) => task.status).sort(), ["completed", "failed", "needs_input"]);
+  const completed = tasks.find((task) => task.taskId === "term-1");
+  assert.equal(completed?.title, "运行测试");
+  assert.equal(completed?.summary, "Claude");
+  assert.equal(expressions.at(-1), "confused");
+  assert.equal(speech.length, 1);
+  assert.equal(extraVisuals, 0);
+  assert.equal(speech[0].followUpExpected, false);
+  assert.equal(speech[0].delivery, "when_idle");
+  assert.equal(speech[0].respectQuietHours, true);
+  assert.match(speech[0].spokenText, /1 项已完成，1 项失败，1 项等你确认/);
+  await host.sendCommand("orca-bridge", { type: "set_notifications", patch: { mode: "off" } });
+  assert.equal(banner(), undefined);
+  assert.equal(expressions.at(-1), null);
 
   // 2. Verify L1 tool call over encrypted WebSocket
   const tools = host.contribution({

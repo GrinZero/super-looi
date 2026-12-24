@@ -298,6 +298,8 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 - **L3 · Quiet / Secondary**：常规次级按钮、辅助工具与状态标签使用 `bg-muted`/`bg-card` + `border-border` 搭配低饱和语义浅底（`verified-bg`/`warning-bg`/`destructive-bg`）。
 
 ### 11.3 作用域 Toast 与错误透明诊断弹窗
+
+- Orca 任务通知沿用设置页选择器和复选项的按压反馈。伴侣主屏在顶栏下方展示一条可轻触的提示，淡入后在 4.5 秒内淡出，表情随提示复位。轻触打开详情弹窗，提示到期时保留已打开的详情。减少动态效果时直接显隐。
 - `store` 为 Toast 附带作用域（`"face" | "management" | "global"`）：前台与后台通知互不跨舞台残留，仅硬件底座吸合等跨舞台系统事件使用 `"global"` 作用域。
 - 非诊断短提示采用 `pointerEvents: "none"` 轻浮层停靠安全区底端（插件舞台激活时停靠顶栏下方），绝不遮挡眼眸或拦截点击；含诊断信息（`stage` / `code` / `reason` / 长错误详情）的 Toast 支持轻触打开居中只读 [`ToastDiagnosticDialog`](ui/primitives/Overlay.tsx) 检视并一键复制完整原始内容，兼顾界面克制与错误透明红线。
 - 所有表单与确认类模态弹窗统一基于 `AppDialog`（固定头部 + 内部独立 `<Scroll>` + 底部粘性操作栏 + 挖孔与软键盘安全区避让），`reduceMotion()` 下弹窗切换为 `animation="none"`，全站微交互统一附带 `motion-reduce:transition-none` 与 `focus-visible:ring-2 focus-visible:ring-ring`。
@@ -384,4 +386,3 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 | 按钮 / 分段 / 关闭热区按压 | 透明度与色阶过渡（`transition duration-150 active:opacity-75 active:scale-[0.97]`） | `120–150ms` | `motion-reduce:transition-none motion-reduce:active:scale-100` |
 | `Slider` 拖动草稿与 `Switch`/`Segments` 切换 | 原生 `nsh/base` 控件反馈；草稿优先显示至 `end` 确认 | 系统原生即时反馈 | 跳过多余过渡，立即呈现目标值 |
 | `Bars` 柱状图与 `Progress` 更新 | 数据变化时重绘 `Canvas`（全零绘基线）与更新百分宽 | 仅数据变化重画，零轮询 | 即时重画与落位 |
-

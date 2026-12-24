@@ -8,6 +8,7 @@ import {
   MOBILE_MANAGEMENT_METHODS,
   type BridgeEnvelope,
   type MacControlMethod,
+  type MacTaskNotification,
   type MobileManagementMethod,
 } from "./messages.js";
 import {
@@ -55,6 +56,15 @@ function optionalStr(
     });
   }
   return val;
+}
+
+export function isMacTaskNotification(raw: unknown): raw is MacTaskNotification {
+  return isRecord(raw)
+    && typeof raw.taskId === "string" && Boolean(raw.taskId.trim()) && raw.taskId.length <= 2048
+    && typeof raw.title === "string" && Boolean(raw.title.trim()) && raw.title.length <= 160
+    && (raw.status === "completed" || raw.status === "failed" || raw.status === "needs_input")
+    && typeof raw.summary === "string" && raw.summary.length <= 1024
+    && typeof raw.timestamp === "number" && Number.isFinite(raw.timestamp) && raw.timestamp > 0;
 }
 
 export function validateWireFrame(raw: unknown): EncryptedWireFrame {
