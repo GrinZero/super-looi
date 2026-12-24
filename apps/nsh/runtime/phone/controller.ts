@@ -160,7 +160,7 @@ export class PhoneController {
         const plan = this.jobs(source).find(j => j.grant === grant && j.record.state === "scheduled");
         if (plan) this.save(plan, { state: "failed", error, nextAt: undefined });
       }
-      if (["needs_user", "expired", "locked", "stale_snapshot", "missing_service", "display_lost"].includes(error.code)) {
+      if (["needs_user", "locked", "stale_snapshot"].includes(error.code)) {
         this.save(job, { state: "waiting", error });
         const until = this.now() + 60000;
         try {
@@ -169,9 +169,12 @@ export class PhoneController {
             await delay(500);
             session.send({ op: "check", token });
           }
-          this.save(job, { state: "failed", error: { ...error, reason: "接管超时 · " + error.reason } });
+          this.save(job, { state: "failed", error });
         } catch (end) {
-          if (this.active?.session === session) this.save(job, { state: "cancelled", error: failure(end) });
+          if (this.active?.session === session) {
+            const cancelled = failure(end).code === "cancelled";
+            this.save(job, { state: cancelled ? "cancelled" : "failed", error });
+          }
         }
       } else {
         const state = error.code === "outcome_unknown" || error.code === "unsupported" || error.code === "cancelled"

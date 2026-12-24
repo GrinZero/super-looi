@@ -221,6 +221,19 @@ test("the day after a daylight saving gap uses the requested local hour", t => {
   }
 });
 
+test("a lost display returns the native error immediately and frees the device", t => {
+  const { ctrl, commands } = fixture(t);
+  const driver = ctrl.driver;
+  const error = { stage: "phone.authorize", code: "display_lost", reason: "副屏已断开" };
+  t.mock.method(ctrl, "driver", (command: PhoneCommand) =>
+    command.op === "authorize" && command.request.display === "virtual" ? { error } : driver(command));
+  const record = ctrl.submit("orca:mac", request);
+  assert.equal(record.state, "failed");
+  assert.deepEqual(record.error, error);
+  assert.deepEqual(commands.map(c => c.op), ["stop"]);
+  assert.equal(ctrl.submit("voice", { ...request, display: "foreground" }).state, "running");
+});
+
 test("expired authorization stops the daily plan before another launch", t => {
   const { ctrl, advance, commands } = fixture(t);
   ctrl.submit("orca:mac", { ...request, schedule: { daily: "09:00" } });
