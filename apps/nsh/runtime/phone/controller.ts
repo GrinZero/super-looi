@@ -19,7 +19,11 @@ function nextDaily(time: string, now: number) {
   const date = new Date(now);
   const [hour, minute] = time.split(":").map(Number);
   date.setHours(hour, minute, 0, 0);
-  if (date.getTime() <= now) date.setDate(date.getDate() + 1);
+  if (date.getTime() <= now) {
+    date.setDate(date.getDate() + 1);
+    // A spring-forward gap can normalize today's requested hour (02:30 -> 03:30).
+    date.setHours(hour, minute, 0, 0);
+  }
   return date.getTime();
 }
 

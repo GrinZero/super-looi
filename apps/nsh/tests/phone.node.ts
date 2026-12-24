@@ -207,6 +207,20 @@ test("a daily grant with one use ends immediately after dispatching its only occ
   assert.equal(commands.filter(c => c.op === "authorize").length, 2);
 });
 
+test("the day after a daylight saving gap uses the requested local hour", t => {
+  const previous = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const { ctrl, advance } = fixture(t);
+    advance(35); // 2026-03-08, when the clock skips 02:30
+    const plan = ctrl.submit("orca:mac", { ...request, schedule: { daily: "02:30" } });
+    assert.equal(plan.nextAt, new Date(2026, 2, 9, 2, 30).getTime());
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
 test("expired authorization stops the daily plan before another launch", t => {
   const { ctrl, advance, commands } = fixture(t);
   ctrl.submit("orca:mac", { ...request, schedule: { daily: "09:00" } });
