@@ -198,6 +198,7 @@ export interface VoiceState {
 
 export interface VoiceProactiveNotice {
   id: string;
+  readonly voiceOnly?: boolean;
   taskId?: string;
   traceContext?: TraceContext;
   spokenText: string;

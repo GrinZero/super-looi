@@ -104,6 +104,15 @@ test("MOSS playback timeout surfaces during conversation and clears when the nex
   assert.deepEqual(h.errors, []);
 });
 
+test("MOSS interruption after audio stop keeps voice-only notices out of the reply preview", async (t) => {
+  const h = setup(t, async () => socket(), false, undefined, createMossLiveProtocol());
+  h.session.activeSpokenNotice = { id: "orca", voiceOnly: true, spokenText: "任务完成" };
+  await h.session.handleEvent({ kind: "audio_stop", responseId: "orca-run", reason: "user_interrupt" }, {});
+  await h.session.handleEvent({ kind: "response_cancelled", responseId: "orca-run", text: "任务" }, {});
+  await h.session.handleEvent({ kind: "text_done", responseId: "next", text: "下一轮" }, {});
+  assert.deepEqual(h.patches.flatMap((p) => p.transcript ? [p.transcript] : []), ["下一轮"]);
+});
+
 test("MOSS judge speech receipts retain the server interruption stage and reason", async (t) => {
   const h = setup(t, async () => socket(), false, undefined, createMossLiveProtocol());
   for (const kind of ["audio_stop", "response_cancelled"] as const) {

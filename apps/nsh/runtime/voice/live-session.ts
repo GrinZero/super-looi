@@ -957,7 +957,9 @@ class SessionRuntime implements VoiceSession {
     >,
   ): void {
     if (this.disposed) return;
-    this.options.onStatePatch(patch);
+    this.options.onStatePatch(this.activeSpokenNotice?.voiceOnly && patch.transcript
+      ? { ...patch, transcript: "" }
+      : patch);
   }
 
   fail(message: string, failure?: ReturnType<typeof describeVoiceFailure>): void {

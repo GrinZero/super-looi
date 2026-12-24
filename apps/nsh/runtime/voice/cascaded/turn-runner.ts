@@ -330,9 +330,10 @@ export async function executeVerbatimTurn(
   const slices = [...chunker.push(cleaned), ...chunker.flush()];
   if (slices.length === 0 && cleaned) slices.push(cleaned);
 
-  host.setTranscript(cleaned);
+  const transcript = notice?.voiceOnly ? "" : cleaned;
+  host.setTranscript(transcript);
   host.publish({
-    transcript: cleaned,
+    transcript,
     ...(host.purpose === "preview"
       ? { purpose: "preview", activeVoiceId: host.getConfig().ttsVoiceId }
       : {}),
@@ -684,7 +685,7 @@ export async function executeLlmBackedTurn(
         turn.firstTextReceived = true;
         clearTurnThinkingCue(turn);
       }
-      host.publish({ transcript: host.appendTranscriptDelta(delta) });
+      if (!notice?.voiceOnly) host.publish({ transcript: host.appendTranscriptDelta(delta) });
       for (const piece of chunker.push(delta)) emitChunk(piece);
     };
 

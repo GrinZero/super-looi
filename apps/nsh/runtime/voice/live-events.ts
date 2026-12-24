@@ -52,8 +52,8 @@ export async function handleEvent(
       this.finishResponseCancellation(responseId);
       return false;
     }
-    if (this.activeSpokenNotice) {
-      const cancelled = this.activeSpokenNotice;
+    const cancelled = this.activeSpokenNotice;
+    if (cancelled) {
       this.activeSpokenNotice = undefined;
       this.pendingRestrictedNoticeResponse = false;
       this.resolveSpokenNotice(cancelled, {
@@ -73,7 +73,7 @@ export async function handleEvent(
     this.responseInProgress = false;
     this.serverResponseDone = false;
     if (responseId) this.toolCallResponseIds.delete(responseId);
-    if (normalized.text) {
+    if (normalized.text && !cancelled?.voiceOnly) {
       this.transcript = normalized.text;
       this.transcriptTurnOpen = false;
       this.transcriptResponseId = responseId;
@@ -417,8 +417,8 @@ export async function handleEvent(
       }
     }
   } else if (normalized.kind === "audio_stop") {
-    if (this.activeSpokenNotice) {
-      const stoppedNotice = this.activeSpokenNotice;
+    const stoppedNotice = this.activeSpokenNotice;
+    if (stoppedNotice) {
       this.activeSpokenNotice = undefined;
       this.resolveSpokenNotice(stoppedNotice, {
         completed: false,
@@ -438,6 +438,12 @@ export async function handleEvent(
       responseId || this.responseId,
       normalized.turnId !== undefined ? normalized.turnId : this.turnId,
     );
+    if (stoppedNotice?.voiceOnly) {
+      // MOSS may send response.interrupted with partial text after response.audio.stop.
+      this.markResponseCancelled(responseId || this.responseId);
+      this.responseId = "";
+      this.turnId = "";
+    }
     this.audioPipeline.clearOutput(this.options.audio);
     this.options.onAudioLevel?.(0);
     this.outputStreamDone = false;

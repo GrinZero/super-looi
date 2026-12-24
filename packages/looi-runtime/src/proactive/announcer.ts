@@ -475,6 +475,7 @@ export class ProactiveAnnouncer {
     }
 
     const outcome = await this.options.delivery.speak({
+      voiceOnly: primary.event.voiceOnly,
       signal: primary.event.signal,
       id: mergedEventIds ? `proactive_batch_${primary.event.id}` : `proactive_${primary.event.id}`,
       spokenText,

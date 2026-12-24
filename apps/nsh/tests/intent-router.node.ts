@@ -178,8 +178,8 @@ function makeCoreHomePack(
   };
 }
 
-test("HOST_PLUGIN_API_VERSION remains 10 and optional plugins register, update, and unload FastPathDomainPack dynamically", async () => {
-  assert.equal(HOST_PLUGIN_API_VERSION, 10);
+test("HOST_PLUGIN_API_VERSION is 11 and optional plugins register, update, and unload FastPathDomainPack dynamically", async () => {
+  assert.equal(HOST_PLUGIN_API_VERSION, 11);
 
   let packsChangedCount = 0;
   const bus = new DualLoopAiBus(() => null, {

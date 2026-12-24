@@ -188,6 +188,7 @@ test("VoiceRuntime.announceProactive: standby one-way uses zero-WS Direct TTS, w
 
 test("One-way plugin announcements play without recording permission and honor cancellation", async () => {
   const audio = makeMockAudio();
+  const previews: string[] = [];
   const voice = new VoiceRuntime({
     vault: makeMemoryVault(),
     audio: {
@@ -198,7 +199,9 @@ test("One-way plugin announcements play without recording permission and honor c
     protocol: createOpenAiRealtimeProtocol({ model: "gpt-realtime" }),
     connect: async () => { throw new Error("Unexpected live session"); },
     fetch: async () => new Response(new Uint8Array(4800)),
-    onState: () => {},
+    onState: (state) => {
+      if (state.phase === "speaking") previews.push(state.transcript);
+    },
     requestTask: async () => "ok",
   });
   try {
@@ -206,12 +209,15 @@ test("One-way plugin announcements play without recording permission and honor c
     const controller = new AbortController();
     const request = {
       id: "orca_task", spokenText: "测试完成了。", contextNote: "",
+      voiceOnly: true,
       delivery: "when_idle", verbatim: true, followUpExpected: false,
       respectQuietHours: true, signal: controller.signal,
     } as const;
     const outcome = await voice.announceProactive(request);
     assert.equal(outcome.completed, true);
     assert.equal(outcome.channel, "standby_tts");
+    assert.ok(previews.length > 0);
+    assert.ok(previews.every((text) => text === ""));
     controller.abort();
     assert.equal((await voice.announceProactive(request)).interruptedReason, "speech_cancelled");
     assert.deepEqual(audio.startCalls, [false]);

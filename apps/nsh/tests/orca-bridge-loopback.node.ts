@@ -423,6 +423,7 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
   assert.equal(expressions.at(-1), "confused");
   assert.equal(speech.length, 1);
   assert.equal(extraVisuals, 0);
+  assert.equal(speech[0].voiceOnly, true);
   assert.equal(speech[0].followUpExpected, false);
   assert.equal(speech[0].delivery, "when_idle");
   assert.equal(speech[0].respectQuietHours, true);
