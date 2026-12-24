@@ -169,12 +169,23 @@ export interface BridgeResponseEnvelope {
   readonly sentAt: number;
 }
 
+export type MacTaskStatus = "completed" | "failed" | "needs_input";
+
+export type MacTaskNotification = {
+  readonly taskId: string;
+  readonly title: string;
+  readonly status: MacTaskStatus;
+  readonly summary: string;
+  readonly timestamp: number;
+};
+
 export type BridgeEventName =
   | "mac.host.snapshot"
   | "mac.workspace.created"
   | "mac.workspace.removed"
   | "mac.workspace.changed"
   | "mac.agent.status.changed"
+  | "mac.task.notification"
   | "mobile.tasks.changed"
   | "mobile.overview.changed"
   | "mobile.schedules.changed"

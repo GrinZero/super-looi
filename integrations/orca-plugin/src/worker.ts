@@ -481,7 +481,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     );
   });
   orca.events.on("agent.status.changed", (payload) => {
-    void manager.pushEvent("mac.agent.status.changed", payload as unknown as Record<string, unknown>);
+    void manager.pushAgentStatus(payload);
   });
 }
 

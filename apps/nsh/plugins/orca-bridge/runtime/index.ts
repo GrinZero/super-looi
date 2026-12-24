@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   extractBridgeError,
+  isMacTaskNotification,
   isMobileEmbodiedMethod,
   type MacControlMethod,
   type MacHostSnapshot,
@@ -11,15 +12,18 @@ import type {
   PluginRuntime,
   PluginStorage,
 } from "../../../runtime/plugins/contracts.js";
-import type {
-  OrcaBridgeAuditEntry,
-  OrcaBridgePluginCommand,
-  OrcaBridgePluginState,
+import {
+  DEFAULT_NOTIFICATIONS,
+  type NotificationSettings,
+  type OrcaBridgeAuditEntry,
+  type OrcaBridgePluginCommand,
+  type OrcaBridgePluginState,
 } from "../contracts.js";
 import { orcaBridgeManifest } from "../manifest.js";
 import { OrcaBridgeConnection, type PairedMacTarget } from "./connection.js";
 import { EmbodiedBridgeController } from "./embodied-controller.js";
 import { routeManagementRequest } from "./management-router.js";
+import { TaskNotifier } from "./task-notifier.js";
 import { createOrcaTaskTools, createOrcaToolCallGuard } from "./tools.js";
 
 const STORAGE_TARGET = "paired_mac_target";
@@ -27,6 +31,7 @@ const STORAGE_DEVICE_ID = "mobile_device_id";
 const STORAGE_TRUST_L2 = "trust_paired_mac_l2";
 const STORAGE_EMBODIED_GRANT = "embodied_mode_grant";
 const STORAGE_AUDIT = "recent_audit_logs";
+const STORAGE_NOTIFICATIONS = "task_notifications";
 const MAX_AUDIT = 30;
 
 interface PersistedEmbodiedGrant {
@@ -61,6 +66,7 @@ function readInitialState(storage: PluginStorage): OrcaBridgePluginState {
   const embodiedModeActive = readPersistedEmbodiedGrant(storage, target?.macId);
   const auditLogs = storage.get<OrcaBridgeAuditEntry[]>(STORAGE_AUDIT);
   return {
+    notifications: { ...DEFAULT_NOTIFICATIONS, ...storage.get<NotificationSettings>(STORAGE_NOTIFICATIONS) },
     connectionState: target ? "disconnected" : "unpaired",
     paired: Boolean(target),
     ...(target
@@ -120,11 +126,13 @@ export default orcaBridgeDefinition;
 export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, OrcaBridgePluginState> {
   private readonly conn: OrcaBridgeConnection;
   private readonly embodied: EmbodiedBridgeController;
+  private readonly notifier: TaskNotifier;
   private contextSlice?: ReturnType<NonNullable<PluginContext["ai"]>["useContextSlice"]>;
   private grantGen = 0;
 
   constructor(private readonly ctx: PluginContext<OrcaBridgePluginState>) {
     const initial = ctx.getState();
+    this.notifier = new TaskNotifier(ctx);
     this.embodied = new EmbodiedBridgeController({
       scope: ctx.scope,
       vision: ctx.vision,
@@ -208,6 +216,7 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
         }
       },
       onStateChange: (nextState, meta) => {
+        if (nextState !== "connected") this.notifier.clear();
         const prev = ctx.getState();
         const wasConnected = prev.connectionState === "connected";
         const target = ctx.storage.get<PairedMacTarget>(STORAGE_TARGET);
@@ -250,7 +259,9 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
         }
       },
       onMacEvent: (event, payload) => {
-        if (event === "mac.host.snapshot") {
+        if (event === "mac.task.notification" && isMacTaskNotification(payload)) {
+          this.notifier.receive(payload);
+        } else if (event === "mac.host.snapshot") {
           ctx.setState((prev) => {
             const next = { ...prev, lastHostSnapshot: payload as unknown as MacHostSnapshot };
             this.contextSlice?.updateSummary(buildContextSummary(next));
@@ -376,6 +387,7 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
     );
 
     this.ctx.onAppForegroundChange((active) => {
+      this.notifier.setForeground(active);
       void this.embodied.onForegroundChange(active);
       void this.conn.onForegroundChange(active);
     }, this.ctx.scope);
@@ -384,12 +396,20 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
   }
 
   async stop(): Promise<void> {
+    this.notifier.setForeground(false);
     await this.embodied.onConnectionLost("plugin_stopped");
     await this.conn.disconnect();
   }
 
   async handleCommand(command: OrcaBridgePluginCommand): Promise<OrcaBridgePluginState> {
     switch (command.type) {
+      case "set_notifications": {
+        const notifications = { ...this.ctx.getState().notifications, ...command.patch };
+        this.ctx.storage.set(STORAGE_NOTIFICATIONS, notifications);
+        this.ctx.setState((prev) => ({ ...prev, notifications }));
+        this.notifier.settingsChanged();
+        return this.ctx.getState();
+      }
       case "pair_with_code":
         await this.conn.pairWithCode(command.code);
         return this.ctx.getState();
