@@ -225,8 +225,10 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
         const isUnpaired =
           (nextState === "unpaired" && meta?.disconnectReason === "unpaired") ||
           (nextState === "error" && meta?.error?.code === "ERR_DEVICE_NOT_PAIRED");
+        const pairingRejected = nextState === "error" &&
+          (meta?.error?.code === "ERR_UNKNOWN_DEVICE" || meta?.error?.code === "ERR_DECRYPT_FAILED");
+        if ((isUnpaired || pairingRejected) && prev.macId) ctx.management?.revokePhone?.(prev.macId);
         if (isUnpaired) {
-          if (prev.macId) ctx.management?.revokePhone?.(prev.macId);
           this.grantGen += 1;
           clearPersistedEmbodiedGrant(ctx.storage);
           void this.embodied.setModeActive(false);
