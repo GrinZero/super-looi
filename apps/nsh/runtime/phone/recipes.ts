@@ -18,7 +18,12 @@ export function rain(snapshot: PhoneSnapshot, city: string): string | undefined 
     return (header === city || header === city + "市") && /^(今天|今日|today\b)/i.test(label);
   });
   if (today < 0) return;
-  const forecast = labels.slice(today, today + 12).join(" ").split(/明天|明日|tomorrow|小时|hourly|\s(?:今天|今日|today\b)/i)[0];
+  // A day heading and its first metric may both include the day ("今天", "今天降雨概率 42%").
+  const section = labels.slice(today, today + 12);
+  if (section.length > 1) {
+    section[1] = section[1].replace(/^(?:今天|今日|today\b)\s*(?=降水|降雨|下雨|precipitation|rain)/i, "");
+  }
+  const forecast = section.join(" ").split(/明天|明日|tomorrow|小时|hourly|\s(?:今天|今日|today\b)/i)[0];
   const match = /(?:降水|降雨|下雨|precipitation|rain)(?:概率|几率|机率| chance)?[：:\s]*(100|[1-9]?\d)\s*[%％]/i.exec(forecast);
   if (match) return city + "今天降雨概率 " + match[1] + "%";
 }
