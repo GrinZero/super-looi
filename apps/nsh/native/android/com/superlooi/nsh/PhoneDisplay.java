@@ -23,7 +23,6 @@ import java.io.IOException;
 
 /** ADB registers a display-only Binder with this DUMP-protected provider. */
 public final class PhoneDisplay extends ContentProvider {
-    private static final Uri URI = Uri.parse("content://com.superlooi.app.phone-display");
     private static volatile IBinder provider;
     private static final Binder PROCESS = new Binder();
     private static final int CREATE = IBinder.FIRST_CALL_TRANSACTION;
@@ -153,13 +152,14 @@ public final class PhoneDisplay extends ContentProvider {
         Object instance = thread.getMethod("systemMain").invoke(null);
         Context system = (Context) thread.getMethod("getSystemContext").invoke(instance);
         Context shell = system.createPackageContext("com.android.shell", 0);
-        int uid = shell.getPackageManager().getApplicationInfo("com.superlooi.app", 0).uid;
+        String app = args.length == 0 ? "com.superlooi.app" : args[0];
+        int uid = shell.getPackageManager().getApplicationInfo(app, 0).uid;
         DisplayBinder display = new DisplayBinder(shell.getSystemService(DisplayManager.class), uid);
         if (display.create() <= 0) throw new IOException("独立焦点副屏不可用");
         display.release();
         Bundle argsBundle = new Bundle();
         argsBundle.putBinder("display", display);
-        Bundle result = register(argsBundle);
+        Bundle result = register(app + ".phone-display", argsBundle);
         result.getBinder("client").linkToDeath(() -> {
             display.release();
             System.exit(0);
@@ -169,10 +169,9 @@ public final class PhoneDisplay extends ContentProvider {
 
     // app_process is an external shell client, without a registered ApplicationThread.
     // Use the same provider lifecycle and actual shell identity as "adb shell content".
-    private static Bundle register(Bundle args) throws Exception {
+    private static Bundle register(String authority, Bundle args) throws Exception {
         Class<?> am = Class.forName("android.app.IActivityManager");
         Object manager = android.app.ActivityManager.class.getMethod("getService").invoke(null);
-        String authority = URI.getAuthority();
         Binder token = new Binder();
         Object holder = am.getMethod("getContentProviderExternal", String.class, int.class, IBinder.class, String.class)
                 .invoke(manager, authority, 0, token, "LOOI");

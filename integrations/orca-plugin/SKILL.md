@@ -11,7 +11,7 @@ For real-time live H.264 video, bidirectional Opus audio talkback, and unordered
 
 ## Phone tasks
 
-Run `super-looi-bridge status` and match the user's phone to `bridge.pairedDevice.mobileDeviceId`. Check `super-looi-bridge phone status --device "$device"` with that ID. The user enables phone control in LOOI settings, enables Accessibility and notifications, and approves the task on the phone. For a background request require `virtual: true`. The display service runs on Android 15+ after starting `apps/nsh/scripts/start-phone-display.sh` over ADB with LOOI running.
+Run `super-looi-bridge status` and match the user's phone to `bridge.pairedDevice.mobileDeviceId`. Check `super-looi-bridge phone status --device "$device"` with that ID. The user enables phone control in LOOI settings, enables Accessibility and notifications, and approves the task on the phone. For a background request require `virtual: true`. The display service runs on Android 15+ after starting `apps/nsh/scripts/start-phone-display.sh` over ADB with LOOI running. Pass `--dev` as the first argument for the Android development host.
 
 For a daily 09:00 forecast on the phone's local clock, save this request as JSON with fresh task and run IDs. The weather app must show the selected city and today's rain probability.
 
