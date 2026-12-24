@@ -65,7 +65,7 @@ export interface PluginServiceDependency {
   readonly optional?: boolean;
 }
 
-export const HOST_PLUGIN_API_VERSION = 10;
+export const HOST_PLUGIN_API_VERSION = 11;
 
 export interface RemoteManagementOrigin {
   readonly kind: "remote_management";
