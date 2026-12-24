@@ -392,6 +392,8 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
   macHost.emitStatus({ paneKey: "b", title: "发布", state: "done", mainAgent: { state: "done", outcome: "failure", stateStartedAt: 11 } });
   macHost.emitStatus({ paneKey: "c", title: "合并", state: "blocked" });
   macHost.emitStatus({ paneKey: "d", state: "done", mainAgent: { state: "done", outcome: "cancellation", stateStartedAt: 12 } });
+  macHost.emitStatus({ paneKey: "e", state: "done" });
+  macHost.emitStatus({ paneKey: "f", state: "done", mainAgent: { state: "done", stateStartedAt: 13 } });
   for (let i = 0; i < 100 && !banner(); i++) await new Promise((resolve) => setTimeout(resolve, 30));
   const tasks = banner()?.tasks ?? [];
   assert.deepEqual(tasks.map((task) => task.status).sort(), ["completed", "failed", "needs_input"]);

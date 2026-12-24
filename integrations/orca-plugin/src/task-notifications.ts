@@ -11,7 +11,7 @@ function notificationStatus(event: AgentEvent): MacTaskStatus | undefined {
   if (state !== "done") return undefined;
   const outcome = event.mainAgent?.outcome;
   if (outcome === "failure") return "failed";
-  if (!outcome || outcome === "success") return "completed";
+  if (outcome === "success") return "completed";
   return undefined;
 }
 
