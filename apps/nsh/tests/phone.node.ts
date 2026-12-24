@@ -158,6 +158,55 @@ test("interrupted runs cannot be re-opened and disabled tools disappear", t => {
   assert.equal(rain(screen("a", ["深圳", "今天", "明天", "降雨概率 40%"]), "深圳"), undefined);
 });
 
+test("one-shot schedules report the actual outcome and remain cancellable by the requested runId", async t => {
+  const { ctrl, commands } = fixture(t);
+  const plan = { ...request, schedule: { once: 1 } };
+  ctrl.submit("orca:mac", plan);
+  ctrl.tick();
+  assert.equal(ctrl.status("orca:mac").records[0].state, "running");
+  ctrl.cancel("orca:mac", plan.taskId, plan.runId);
+  await delay(250);
+  assert.equal(ctrl.submit("orca:mac", plan).state, "cancelled");
+  assert.equal(commands.some(c => c.op === "observe"), false);
+  const driver = ctrl.driver;
+  t.mock.method(ctrl, "driver", (command: PhoneCommand) => {
+    if (command.op === "open") throw new Error("lost launch reply");
+    return driver(command);
+  });
+  const second = { ...plan, runId: "two" };
+  ctrl.submit("orca:mac", second);
+  ctrl.tick();
+  await delay(10);
+  assert.equal(ctrl.submit("orca:mac", second).state, "outcome_unknown");
+  assert.equal(ctrl.status("orca:mac").records.length, 2);
+});
+
+test("rain reads only the requested city's own forecast", () => {
+  const labels = ["深圳", "北京", "今天", "降雨概率", "15%"];
+  assert.equal(rain(screen("a", labels), "深圳"), undefined);
+  assert.equal(rain(screen("b", [...labels, ...forecast]), "深圳"), "深圳今天降雨概率 42%");
+  assert.equal(rain(screen("c", ["深圳", "今天", "晴", ...labels]), "深圳"), undefined);
+});
+
+test("a daily grant with one use ends immediately after dispatching its only occurrence", async t => {
+  const { ctrl, advance, commands } = fixture(t);
+  const driver = ctrl.driver;
+  t.mock.method(ctrl, "driver", (command: PhoneCommand) => {
+    const reply = driver(command);
+    return command.op === "authorize" && command.occurrence ? { ...reply, remaining: 0 } : reply;
+  });
+  ctrl.submit("orca:mac", { ...request, schedule: { daily: "09:00" } });
+  advance(1);
+  ctrl.tick();
+  await delay(250);
+  const plan = ctrl.status("orca:mac").records.find(r => r.runId === request.runId);
+  assert.equal(plan?.state, "succeeded");
+  assert.equal(plan?.nextAt, undefined);
+  advance(1);
+  ctrl.tick();
+  assert.equal(commands.filter(c => c.op === "authorize").length, 2);
+});
+
 test("expired authorization stops the daily plan before another launch", t => {
   const { ctrl, advance, commands } = fixture(t);
   ctrl.submit("orca:mac", { ...request, schedule: { daily: "09:00" } });

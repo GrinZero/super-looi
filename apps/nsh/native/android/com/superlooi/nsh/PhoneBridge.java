@@ -249,7 +249,7 @@ public final class PhoneBridge extends BroadcastReceiver {
                     return fail("authorize", "storage", "无法保存授权次数");
                 }
                 approved = true;
-                return new JSONObject();
+                return new JSONObject().put("remaining", left - 1).put("expires", expires);
             }
             if (occurrence) return fail("authorize", "expired", "计划授权已撤销");
             Activity owner = SuperLooiHost.foregroundActivity();

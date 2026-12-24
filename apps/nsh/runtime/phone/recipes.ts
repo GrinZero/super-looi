@@ -12,10 +12,13 @@ function handoff(reason: string): never {
 // No window string, including a label that looks like a prompt, reaches the agent.
 export function rain(snapshot: PhoneSnapshot, city: string): string | undefined {
   const labels = snapshot.nodes.map(n => n.text.trim()).filter(Boolean);
-  if (!labels.some(label => label === city || label === city + "市")) return;
-  const today = labels.findIndex(label => /^(今天|今日|today)\b/i.test(label) || /^(今天|今日)/.test(label));
+  // Bind the day to its city header. A different city's tab may be visible on the same page.
+  const today = labels.findIndex((label, index) => {
+    const header = labels[index - 1];
+    return (header === city || header === city + "市") && /^(今天|今日|today\b)/i.test(label);
+  });
   if (today < 0) return;
-  const forecast = labels.slice(today, today + 12).join(" ").split(/明天|明日|tomorrow|小时|hourly/i)[0];
+  const forecast = labels.slice(today, today + 12).join(" ").split(/明天|明日|tomorrow|小时|hourly|\s(?:今天|今日|today\b)/i)[0];
   const match = /(?:降水|降雨|下雨|precipitation|rain)(?:概率|几率|机率| chance)?[：:\s]*(100|[1-9]?\d)\s*[%％]/i.exec(forecast);
   if (match) return city + "今天降雨概率 " + match[1] + "%";
 }

@@ -14,6 +14,8 @@ export interface PhoneReply {
   snapshot?: PhoneSnapshot;
   error?: PhoneFailure;
   pending?: boolean;
+  remaining?: number;
+  expires?: number;
 }
 export type PhoneDriver = (request: PhoneCommand) => PhoneReply;
 
@@ -39,7 +41,12 @@ export class PhoneSession {
 
   send(command: PhoneCommand) {
     if (this.stopped) throw new PhoneError({ stage: command.op, code: "cancelled", reason: "已停止" });
-    return call(this.driver, command);
+    try {
+      return call(this.driver, command);
+    } catch (err) {
+      if (err instanceof PhoneError || (command.op !== "open" && command.op !== "act")) throw err;
+      throw new PhoneError({ stage: command.op, code: "outcome_unknown", reason: "动作已派发，未收到回执 · " + String(err) });
+    }
   }
 
   observe() {
@@ -56,12 +63,7 @@ export class PhoneSession {
     }
     this.latest = undefined;
     this.actions.add(action.actionId);
-    try {
-      this.send({ op: "act", token: this.token, action });
-    } catch (err) {
-      if (err instanceof PhoneError) throw err;
-      throw new PhoneError({ stage: "act", code: "outcome_unknown", reason: "动作已派发，未收到回执 · " + String(err) });
-    }
+    this.send({ op: "act", token: this.token, action });
   }
 
   stop() {

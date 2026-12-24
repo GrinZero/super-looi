@@ -25,6 +25,10 @@ function nextDaily(time: string, now: number) {
 
 function failure(error: unknown): PhoneFailure {
   if (error instanceof PhoneError) return error.failure;
+  if (error instanceof Error) {
+    const { stage, code, reason } = error as Error & Partial<PhoneFailure>;
+    return { stage: stage ?? "phone.driver", code: code ?? "driver_error", reason: reason ?? error.message };
+  }
   return { stage: "phone.driver", code: "driver_error", reason: String(error) };
 }
 
@@ -130,6 +134,12 @@ export class PhoneController {
         if (this.now() >= deadline) throw new PhoneError({ stage: "authorize", code: "timeout", reason: "手机确认超时" });
         approval = session.send({ op: "approval", token });
       }
+      if (occurrence && approval.remaining !== undefined) {
+        const plan = this.jobs(source).find(j => j.grant === grant && j.record.state === "scheduled");
+        if (plan && (approval.remaining === 0 || (approval.expires !== undefined && plan.record.nextAt! >= approval.expires))) {
+          this.save(plan, { state: "succeeded", nextAt: undefined, result: "授权范围内的计划已全部触发" });
+        }
+      }
       if (request.schedule) {
         const nextAt = "once" in request.schedule ? request.schedule.once : nextDaily(request.schedule.daily, this.now());
         this.save(job, { state: "scheduled", nextAt });
@@ -185,20 +195,24 @@ export class PhoneController {
     if (job) {
       const { request, grant, source } = job;
       const schedule = request.schedule!;
-      const runId = randomUUID();
-      let occurrence: Job;
-      this.db.exec("BEGIN IMMEDIATE");
-      try {
-        this.save(job, "daily" in schedule
-          ? { nextAt: nextDaily(schedule.daily, now) }
-          : { state: "succeeded", nextAt: undefined, result: "已触发" });
-        occurrence = this.reserve(source, { ...request, runId, schedule: undefined }, grant);
-        this.db.exec("COMMIT");
-      } catch (err) {
-        this.db.exec("ROLLBACK");
-        throw err;
+      if ("once" in schedule) {
+        // The caller's runId remains the cancellation handle until this single run finishes.
+        job.request = { ...request, schedule: undefined };
+        this.save(job, { state: "authorizing", nextAt: undefined });
+        this.start(job, true);
+      } else {
+        let occurrence: Job;
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+          this.save(job, { nextAt: nextDaily(schedule.daily, now) });
+          occurrence = this.reserve(source, { ...request, runId: randomUUID(), schedule: undefined }, grant);
+          this.db.exec("COMMIT");
+        } catch (err) {
+          this.db.exec("ROLLBACK");
+          throw err;
+        }
+        this.start(occurrence, true);
       }
-      this.start(occurrence, true);
     }
     this.arm();
   }
