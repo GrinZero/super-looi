@@ -172,8 +172,8 @@ export class PhoneController {
           this.save(job, { state: "failed", error });
         } catch (end) {
           if (this.active?.session === session) {
-            const cancelled = failure(end).code === "cancelled";
-            this.save(job, { state: cancelled ? "cancelled" : "failed", error });
+            const cause = failure(end);
+            this.save(job, { state: cause.code === "cancelled" ? "cancelled" : "failed", error: cause });
           }
         }
       } else {

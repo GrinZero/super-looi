@@ -118,6 +118,23 @@ test("concurrent requests, duplicate delivery and stop before observation", asyn
   assert.equal(ctrl.submit("voice", request).state, "cancelled");
 });
 
+test("stopping from the handoff notification records the native cancellation", async t => {
+  const { ctrl } = fixture(t);
+  const driver = ctrl.driver;
+  const stopped = { stage: "phone.check", code: "cancelled", reason: "用户已停止" };
+  t.mock.method(ctrl, "driver", (command: PhoneCommand) => {
+    if (command.op === "open") return { error: { stage: "phone.open", code: "locked", reason: "请解锁" } };
+    if (command.op === "check") return { error: stopped };
+    return driver(command);
+  });
+  const run = ctrl.submit("voice", request);
+  await delay(10);
+  assert.equal(run.state, "waiting");
+  await delay(550);
+  assert.equal(run.state, "cancelled");
+  assert.deepEqual(run.error, stopped);
+});
+
 test("one offline catch-up after restart, redacted reconnect and unpair", async t => {
   const { ctrl, create, advance, commands, db } = fixture(t);
   const plan = { ...request, schedule: { daily: "09:00" } };
