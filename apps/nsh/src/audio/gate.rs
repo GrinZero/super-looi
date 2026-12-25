@@ -574,7 +574,7 @@ impl NeuralGate {
                 self.push_preroll(frame_i16);
                 return;
             }
-            if active && (!ai_speaking || rms >= SPEAKING_BARGE_MIN_RMS) {
+            if active {
                 self.onset_i16.extend_from_slice(frame_i16);
                 let required = (if ai_speaking {
                     SPEAKING_ONSET_MS
@@ -594,6 +594,11 @@ impl NeuralGate {
                         .sum::<f32>()
                         / self.onset_i16.len().max(1) as f32)
                         .sqrt() as f64;
+                    // A soft syllable inside a voiced onset is not a gap in speech.
+                    if ai_speaking && onset_rms < f64::from(SPEAKING_BARGE_MIN_RMS) {
+                        self.flush_onset_to_preroll();
+                        return;
+                    }
                     self.utterance_i16.extend(self.pre_roll_i16.drain(..));
                     self.utterance_i16.append(&mut self.onset_i16);
                     self.utterance_f32.reserve(self.utterance_i16.len());
@@ -875,8 +880,13 @@ mod tests {
             gate.process_pcm16(&pcm_chunk(900, 30 * 512), true)
                 .is_empty()
         );
+        assert!(
+            gate.process_pcm16(&pcm_chunk(6000, 5 * 512), true)
+                .is_empty()
+        );
+        assert!(gate.process_pcm16(&pcm_chunk(900, 512), true).is_empty());
         assert!(matches!(
-            gate.process_pcm16(&pcm_chunk(6000, 10 * 512), true)
+            gate.process_pcm16(&pcm_chunk(6000, 4 * 512), true)
                 .as_slice(),
             [GateOutput::SpeechStart { .. }]
         ));
