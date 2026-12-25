@@ -172,6 +172,7 @@ test("youtube-music plugin plays tracks, requests voice standby, ducks on wake, 
     assert.ok(controlTool, "control_youtube_music voice tool should be registered");
 
     // 1. Play first track (initial load embeds videoId directly in HTML and starts in "buffering")
+    broker.setAudioFocus("ducked");
     const playResult = (await playTool.execute(
       { query: "周杰伦 晴天" },
       { sessionId: "s1", signal: new AbortController().signal },
@@ -183,6 +184,12 @@ test("youtube-music plugin plays tracks, requests voice standby, ducks on wake, 
     assert.equal(standbyRequests, 1);
     assert.equal(presences.at(-1)?.status, "buffering");
     assert.equal(presences.at(-1)?.title, "晴天");
+
+    // Voice ended while the IFrame was loading. Restore the target volume on ready.
+    broker.setAudioFocus("full");
+    fake.pushEvent({ kind: "message", payload: { type: "ready", videoId: "vid_qingtian" } });
+    broker.pumpEvents();
+    assert.ok(fake.evals.at(-1)?.includes("setVolume(85)"));
 
     // Simulate IFrame reporting playing (stateCode 1)
     fake.pushEvent({ kind: "message", payload: { type: "state", stateCode: 1 } });
@@ -229,6 +236,9 @@ test("youtube-music plugin plays tracks, requests voice standby, ducks on wake, 
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(presences.at(-1)?.title, "七里香");
     assert.ok(fake.evals.some((s) => s.includes("vid_qilixiang")));
+    fake.pushEvent({ kind: "message", payload: { type: "player_error", errorCode: 150, videoId: "vid_qingtian" } });
+    broker.pumpEvents();
+    assert.equal(broker.playbackPresence()?.title, "七里香", "ignore a delayed error for the previous track");
 
     // 6. Pause & Stop
     await controlTool.execute(

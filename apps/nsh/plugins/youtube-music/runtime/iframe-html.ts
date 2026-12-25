@@ -139,7 +139,8 @@ export function buildYouTubeIframePlayerHtml(
               },
               onError: function(ev) {
                 var errCode = ev && typeof ev.data === 'number' ? ev.data : -1;
-                post({ type: 'player_error', errorCode: errCode });
+                var data = player && typeof player.getVideoData === 'function' ? player.getVideoData() : null;
+                post({ type: 'player_error', errorCode: errCode, videoId: data && data.video_id });
               }
             }
           };

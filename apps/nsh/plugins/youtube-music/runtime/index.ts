@@ -292,24 +292,27 @@ class YouTubeMusicRuntime implements PluginRuntime<YouTubeMusicCommand> {
     if (!this.playerLoaded) return;
     if (type === "ready") {
       const st = this.ctx.getState();
-      if (st.status === "paused") {
-        this.runPlayerAction(this.evalPlayer("window.__looiYt.pause();"));
-      } else if (st.currentTrack && event.payload.videoId !== st.currentTrack.videoId) {
-        this.runPlayerAction(this.evalPlayer(
-          `window.__looiYt.play(${JSON.stringify(st.currentTrack.videoId)}, ${this.effectiveVolume(st)});`,
-        ));
-      }
-      if (st.ducked && st.status !== "paused") this.applyFocus(st);
+      if (!st.currentTrack) return;
+      // Focus, volume and selection can all change before the IFrame API loads.
+      const volume = this.effectiveVolume(st);
+      const prepare = event.payload.videoId === st.currentTrack.videoId
+        ? `window.__looiYt.setVolume(${volume});`
+        : `window.__looiYt.play(${JSON.stringify(st.currentTrack.videoId)}, ${volume});`;
+      const pause = st.ducked || st.status === "paused" ? "window.__looiYt.pause();" : "";
+      this.runPlayerAction(this.evalPlayer(prepare + pause));
       return;
     }
 
+    const videoId = event.payload.videoId;
+    if (videoId && videoId !== this.ctx.getState().currentTrack?.videoId) return;
     if (type === "state") {
-      const videoId = event.payload.videoId;
-      if (videoId && videoId !== this.ctx.getState().currentTrack?.videoId) return;
       const stateCode = typeof event.payload.stateCode === "number" ? event.payload.stateCode : -99;
       // YouTube IFrame states: -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued
       const st = this.ctx.getState();
-      if (st.status === "paused") return;
+      if (st.status === "paused") {
+        if (stateCode === 1) this.runPlayerAction(this.evalPlayer("window.__looiYt.pause();"));
+        return;
+      }
       if (stateCode === 1) {
         if (st.ducked) this.applyFocus(st);
         const cur = this.ctx.getState().currentTrack;
@@ -770,11 +773,8 @@ class YouTubeMusicRuntime implements PluginRuntime<YouTubeMusicCommand> {
         const st = this.ctx.getState();
         const idx = command.index;
         if (idx < 0 || idx >= st.queue.length) return { ok: false };
-        const target = st.queue[idx]!;
-        const rest = st.queue.filter((_, i) => i !== idx);
-        this.ctx.setState((prev) => ({ ...prev, queue: rest }));
-        await this.startTrack(target, true, true);
-        return { ok: true, track: target };
+        const track = await this.playTrackById(st.queue[idx]!.videoId, true);
+        return { ok: Boolean(track), track };
       }
       case "clear_queue":
         this.ctx.setState((prev) => ({ ...prev, queue: [] }));
