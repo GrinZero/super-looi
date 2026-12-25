@@ -1849,7 +1849,14 @@ export function createAppStore() {
           }
         },
         onNotify: (text) => {
-          if (alive) notify(text, { tone: "error" });
+          if (!alive) return;
+          // Replacing an Undo toast would commit its deferred deletion.
+          if (toastCtrl.activeToast()?.action) {
+            messageTone.set("error");
+            message.set(text);
+            return;
+          }
+          notify(text, { tone: "error" });
         },
         onTaskInteraction: (ev) => {
           if (!alive) return;
