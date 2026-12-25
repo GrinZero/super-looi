@@ -139,6 +139,7 @@ export function createRemoteRuntimeBridge(
     onVideoChanged?: (login: any, auth: any) => void;
     onTaskInteraction?: (event: Extract<RuntimeDeltaEvent, { type: "tasks.interaction" }>) => void;
     onTaskInteractionResolved?: (taskId: string, requestId: string) => void;
+    onNotify?: (message: string) => void;
   } = {},
 ): RemoteRuntimeBridge {
   const state = createRemoteProjectionState(initial);
@@ -215,6 +216,9 @@ export function createRemoteRuntimeBridge(
         state.activeStage = ev.activeStage;
         state.resumableStage = ev.resumableStage;
         for (const cb of listeners.plugins) cb({ type: "state_changed" });
+        break;
+      case "ui.notify":
+        callbacks.onNotify?.(ev.message);
         break;
       case "tasks.activity":
         state.activeTasks = [...(ev.activeTasks as any[])];

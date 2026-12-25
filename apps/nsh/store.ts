@@ -1848,6 +1848,9 @@ export function createAppStore() {
             cameraRetry.update((value) => value + 1);
           }
         },
+        onNotify: (text) => {
+          if (alive) notify(text, { tone: "error" });
+        },
         onTaskInteraction: (ev) => {
           if (!alive) return;
           enqueueInteraction({

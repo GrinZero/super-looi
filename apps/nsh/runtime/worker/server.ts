@@ -1127,15 +1127,17 @@ export class WorkerRuntimeServer {
 
   pushTasksActivity(historyChanged: boolean): void {
     const activeTasks = this.runtime.agent.activeTasks();
+    const errors: string[] = [];
+    const recordFailure = (stage: string, error: unknown) => {
+      const reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      errors.push(`${stage}: ${reason}`);
+    };
     let page: unknown;
     if (historyChanged) {
       try {
         page = this.runtime.agent.history.page(this.uiContext.taskPageOffset);
       } catch (error) {
-        console.error(
-          "[looi-runtime-vm] tasks.activity history.page failed:",
-          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        );
+        recordFailure("history.page", error);
       }
     }
     let selectedTask: unknown;
@@ -1143,10 +1145,7 @@ export class WorkerRuntimeServer {
       try {
         selectedTask = this.runtime.agent.history.details(this.uiContext.selectedTaskId);
       } catch (error) {
-        console.error(
-          "[looi-runtime-vm] tasks.activity history.details failed:",
-          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        );
+        recordFailure("history.details", error);
       }
     }
     emitEvent(
@@ -1159,6 +1158,11 @@ export class WorkerRuntimeServer {
       },
       { urgent: activeTasks.length === 0 || historyChanged, coalesceKey: "tasks.activity" },
     );
+    if (errors.length) {
+      const message = errors.join("\n");
+      console.error("[looi-runtime-vm] tasks.activity", message);
+      emitEvent({ type: "ui.notify", message }, { urgent: true, coalesceKey: "tasks.history.error" });
+    }
   }
 
   pushBodySnapshot(): void {
