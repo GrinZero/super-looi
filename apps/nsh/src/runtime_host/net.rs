@@ -1,21 +1,34 @@
 //! Production-grade streaming HTTP (`fetch`) and WebSocket bindings for Runtime VM #2.
 //! Every network transfer runs asynchronously on the Tokio runtime; QuickJS only receives
-//! backpressure-driven chunks and frames.
+//! HTTP chunks and bounded WebSocket events.
 
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use rquickjs::{Ctx, Function, prelude::Async};
+use rustls::{
+    ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature},
+};
+use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{mpsc, watch};
-use tokio_tungstenite::tungstenite::{
-    Message as WsMessage,
-    client::IntoClientRequest,
-    http::{HeaderName, HeaderValue},
+use tokio::{
+    net::TcpStream,
+    sync::{Notify, mpsc, watch},
+};
+use tokio_tungstenite::{
+    Connector, MaybeTlsStream, WebSocketStream,
+    tungstenite::{
+        Message as WsMessage,
+        client::IntoClientRequest,
+        http::{HeaderName, HeaderValue, Request, Response},
+    },
 };
 
 struct HttpResponseState {
@@ -30,10 +43,251 @@ struct HttpRequestSlot {
 const MAX_INFLIGHT_HTTP: usize = 64;
 const MAX_INFLIGHT_WS: usize = 32;
 const MAX_WS_OUTBOUND_QUEUE: usize = 256;
+// Queue and TLS pinning adapted from tassada400, tassada/super-looi
+// 2e5c5f5, 47ffbd0 and 07a92de (GPL-3.0-only).
+const MAX_WS_INBOUND_QUEUE: usize = 512;
+const MAX_WS_INBOUND_BYTES: usize = 16 * 1024 * 1024;
+
+fn payload_size(frame: &Value) -> usize {
+    frame["data"]
+        .as_str()
+        .or_else(|| frame["base64"].as_str())
+        .map_or(0, str::len)
+}
+
+struct WsInboundState {
+    frames: VecDeque<Value>,
+    closed: bool,
+    queued_bytes: usize,
+    dropped_data_frames: u64,
+}
+
+struct WsInboundQueue {
+    state: Mutex<WsInboundState>,
+    notify: Notify,
+    capacity: usize,
+}
+
+impl WsInboundQueue {
+    fn new(capacity: usize) -> Self {
+        Self {
+            state: Mutex::new(WsInboundState {
+                frames: VecDeque::with_capacity(capacity.min(64)),
+                closed: false,
+                queued_bytes: 0,
+                dropped_data_frames: 0,
+            }),
+            notify: Notify::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn push_data(&self, value: Value) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if st.closed {
+            return false;
+        }
+        // Keep at least the most recent frame, even if it alone exceeds the byte budget.
+        let size = payload_size(&value);
+        while st.frames.len() >= self.capacity || st.queued_bytes + size > MAX_WS_INBOUND_BYTES {
+            let Some(evicted) = st.frames.pop_front() else {
+                break;
+            };
+            st.queued_bytes -= payload_size(&evicted);
+            st.dropped_data_frames += 1;
+        }
+        st.queued_bytes += size;
+        st.frames.push_back(value);
+        drop(st);
+        self.notify.notify_one();
+        true
+    }
+
+    fn push_terminal(&self, value: Value) {
+        let mut st = self.state.lock().unwrap();
+        if !st.closed {
+            st.frames.push_back(value);
+            st.closed = true;
+        }
+        drop(st);
+        self.notify.notify_waiters();
+    }
+
+    fn close_empty(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.closed = true;
+        drop(st);
+        self.notify.notify_waiters();
+    }
+
+    async fn pop(&self) -> Option<Value> {
+        loop {
+            // Register before inspecting the queue. notify_waiters does not store a permit.
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut st = self.state.lock().unwrap();
+                if let Some(mut next) = st.frames.pop_front() {
+                    st.queued_bytes -= payload_size(&next);
+                    if st.dropped_data_frames > 0 {
+                        next["droppedDataFrames"] = json!(st.dropped_data_frames);
+                    }
+                    return Some(next);
+                }
+                if st.closed {
+                    return None;
+                }
+            }
+            notified.await;
+        }
+    }
+
+    #[cfg(test)]
+    fn dropped_count(&self) -> u64 {
+        self.state.lock().unwrap().dropped_data_frames
+    }
+}
+
+fn normalize_sha256_pin(raw: &str) -> Result<String, String> {
+    let hex: String = raw
+        .trim()
+        .chars()
+        .filter(|c| *c != ':' && *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("ERR_TLS_PIN_FORMAT: expected 64 hex chars SHA-256 fingerprint".into());
+    }
+    Ok(hex)
+}
+
+fn verify_tofu_sha256_pin(
+    der_cert: &[u8],
+    pinned_sha256_hex: Option<&str>,
+) -> Result<String, String> {
+    if der_cert.is_empty() {
+        return Err("ERR_TLS_EMPTY_CERT: empty peer certificate".into());
+    }
+    use std::fmt::Write;
+    let mut actual = String::with_capacity(64);
+    for byte in Sha256::digest(der_cert) {
+        write!(&mut actual, "{byte:02x}").unwrap();
+    }
+    if let Some(expected) = pinned_sha256_hex
+        && actual != expected
+    {
+        return Err(format!(
+            "ERR_TLS_PIN_MISMATCH: expected {expected}, got {actual}"
+        ));
+    }
+    Ok(actual)
+}
+
+#[derive(Debug)]
+struct TofuPinCertVerifier {
+    pinned_sha256: Option<String>,
+    observed_sha256: Arc<Mutex<Option<String>>>,
+    supported: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for TofuPinCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        let actual = verify_tofu_sha256_pin(end_entity.as_ref(), self.pinned_sha256.as_deref())
+            .map_err(TlsError::General)?;
+        *self.observed_sha256.lock().unwrap() = Some(actual);
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls12_signature(message, cert, dss, &self.supported)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls13_signature(message, cert, dss, &self.supported)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.supported.supported_schemes()
+    }
+}
+
+async fn connect_ws_stream(
+    req: Request<()>,
+    tls_pinned_sha256: Option<&str>,
+    tls_tofu: bool,
+) -> Result<
+    (
+        WebSocketStream<MaybeTlsStream<TcpStream>>,
+        Response<Option<Vec<u8>>>,
+        Option<String>,
+    ),
+    String,
+> {
+    let normalized_pin = tls_pinned_sha256.map(normalize_sha256_pin).transpose()?;
+    let is_wss = req
+        .uri()
+        .scheme_str()
+        .map(|s| s.eq_ignore_ascii_case("wss"))
+        .unwrap_or(false);
+    if !is_wss && (normalized_pin.is_some() || tls_tofu) {
+        return Err("ERR_TLS_PIN_REQUIRES_WSS: TLS pinning and TOFU require wss:// URL".into());
+    }
+    if is_wss && (normalized_pin.is_some() || tls_tofu) {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let observed = Arc::new(Mutex::new(None));
+        let verifier = TofuPinCertVerifier {
+            pinned_sha256: normalized_pin,
+            observed_sha256: observed.clone(),
+            supported: provider.signature_verification_algorithms,
+        };
+        let tls_cfg = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("ws.tls.config: {e}"))?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        let (stream, resp) = tokio_tungstenite::connect_async_tls_with_config(
+            req,
+            None,
+            true,
+            Some(Connector::Rustls(Arc::new(tls_cfg))),
+        )
+        .await
+        .map_err(|e| format!("ws.connect: {e}"))?;
+        let peer_sha256 = observed.lock().unwrap().clone();
+        if peer_sha256.is_none() {
+            return Err("ERR_TLS_EMPTY_CERT: missing verified peer certificate".into());
+        }
+        return Ok((stream, resp, peer_sha256));
+    }
+    // Ordinary callers always use the default CA and hostname verifier.
+    let (stream, resp) = tokio_tungstenite::connect_async_with_config(req, None, true)
+        .await
+        .map_err(|e| format!("ws.connect: {e}"))?;
+    Ok((stream, resp, None))
+}
 
 struct WsSlot {
     outbound: mpsc::Sender<WsMessage>,
-    inbound: Arc<tokio::sync::Mutex<mpsc::Receiver<Value>>>,
+    inbound: Arc<WsInboundQueue>,
     cancel: watch::Sender<bool>,
 }
 
@@ -55,6 +309,7 @@ impl WorkerNetGuard {
             let _ = slot.cancel.send(true);
         }
         for (_, slot) in self.sockets.lock().unwrap().drain() {
+            slot.inbound.close_empty();
             let _ = slot.cancel.send(true);
         }
     }
@@ -279,6 +534,94 @@ fn install_http(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String, Htt
     Ok(requests)
 }
 
+fn start_socket(stream: WebSocketStream<MaybeTlsStream<TcpStream>>) -> WsSlot {
+    let (mut ws_sink, mut ws_stream) = stream.split();
+    let (outbound, mut out_rx) = mpsc::channel(MAX_WS_OUTBOUND_QUEUE);
+    let inbound = Arc::new(WsInboundQueue::new(MAX_WS_INBOUND_QUEUE));
+    let task_inbound = inbound.clone();
+    let (cancel, mut cancel_rx) = watch::channel(false);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = cancel_rx.changed() => break,
+                maybe_out = out_rx.recv() => {
+                    match maybe_out {
+                        Some(msg) => {
+                            let is_close = matches!(msg, WsMessage::Close(_));
+                            if let Err(err) = ws_sink.send(msg).await {
+                                task_inbound.push_terminal(json!({
+                                    "type": "error",
+                                    "message": format!("ws.send: {err}"),
+                                }));
+                                break;
+                            }
+                            if is_close {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                maybe_in = ws_stream.next() => {
+                    match maybe_in {
+                        Some(Ok(WsMessage::Text(text))) => {
+                            if !task_inbound.push_data(json!({ "type": "text", "data": text.as_str() })) {
+                                break;
+                            }
+                        }
+                        Some(Ok(WsMessage::Binary(bytes))) => {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                            if !task_inbound.push_data(json!({ "type": "binary", "base64": b64 })) {
+                                break;
+                            }
+                        }
+                        Some(Ok(WsMessage::Ping(payload))) => {
+                            let _ = ws_sink.send(WsMessage::Pong(payload)).await;
+                        }
+                        Some(Ok(WsMessage::Pong(_))) => {}
+                        Some(Ok(WsMessage::Close(frame))) => {
+                            let (code, reason) = frame
+                                .map(|f| (u16::from(f.code), f.reason.to_string()))
+                                .unwrap_or((1000, String::new()));
+                            task_inbound.push_terminal(json!({
+                                "type": "close",
+                                "code": code,
+                                "reason": reason,
+                            }));
+                            break;
+                        }
+                        Some(Ok(WsMessage::Frame(_))) => {}
+                        Some(Err(err)) => {
+                            task_inbound.push_terminal(json!({
+                                "type": "error",
+                                "message": format!("ws.recv: {err}"),
+                            }));
+                            break;
+                        }
+                        None => {
+                            task_inbound.push_terminal(json!({
+                                "type": "close",
+                                "code": 1006,
+                                "reason": "connection closed",
+                            }));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        task_inbound.close_empty();
+        // A late data frame can observe the closed queue before select sees cancellation.
+        let _ = ws_sink.close().await;
+    });
+    WsSlot {
+        outbound,
+        inbound,
+        cancel,
+    }
+}
+
 fn install_websocket(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String, WsSlot>>>> {
     let sockets: Arc<Mutex<HashMap<String, WsSlot>>> = Arc::new(Mutex::new(HashMap::new()));
 
@@ -292,8 +635,7 @@ fn install_websocket(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String
                     let sockets = sockets.clone();
                     async move {
                         let outcome = async {
-                            let v: Value =
-                                serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+                            let v: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
                             let url = v["url"].as_str().ok_or("missing websocket url")?;
                             {
                                 let guard = sockets.lock().unwrap();
@@ -325,9 +667,15 @@ fn install_websocket(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String
                                 }
                             }
 
-                            let (stream, resp) = tokio_tungstenite::connect_async(req)
-                                .await
-                                .map_err(|e| format!("ws.connect: {e}"))?;
+                            let pin_opt = v
+                                .get("tlsPinnedSha256")
+                                .map(|pin| {
+                                    pin.as_str().ok_or("ERR_TLS_PIN_FORMAT: expected string")
+                                })
+                                .transpose()?;
+                            let tls_tofu = v["tlsTofu"].as_bool().unwrap_or(false);
+                            let (stream, resp, tls_peer_sha256) =
+                                connect_ws_stream(req, pin_opt, tls_tofu).await?;
                             let protocol = resp
                                 .headers()
                                 .get("sec-websocket-protocol")
@@ -335,107 +683,18 @@ fn install_websocket(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String
                                 .unwrap_or("")
                                 .to_owned();
 
-                            let (mut ws_sink, mut ws_stream) = stream.split();
-                            let (out_tx, mut out_rx) =
-                                mpsc::channel::<WsMessage>(MAX_WS_OUTBOUND_QUEUE);
-                            let (in_tx, in_rx) = mpsc::channel::<Value>(256);
-                            let (cancel_tx, mut cancel_rx) = watch::channel(false);
-
                             let id = uuid::Uuid::new_v4().to_string();
-                            let cleanup_id = id.clone();
-                            let cleanup_sockets = sockets.clone();
+                            let mut guard = sockets.lock().unwrap();
+                            if guard.len() >= MAX_INFLIGHT_WS {
+                                return Err("ENOBUFS: too many open websockets".into());
+                            }
+                            guard.insert(id.clone(), start_socket(stream));
 
-                            tokio::spawn(async move {
-                                loop {
-                                    tokio::select! {
-                                        _ = cancel_rx.changed() => {
-                                            let _ = ws_sink.send(WsMessage::Close(None)).await;
-                                            let _ = ws_sink.close().await;
-                                            break;
-                                        }
-                                        maybe_out = out_rx.recv() => {
-                                            match maybe_out {
-                                                Some(msg) => {
-                                                    let is_close = matches!(msg, WsMessage::Close(_));
-                                                    if let Err(err) = ws_sink.send(msg).await {
-                                                        let _ = in_tx.send(json!({
-                                                            "type": "error",
-                                                            "message": format!("ws.send: {err}"),
-                                                        })).await;
-                                                        break;
-                                                    }
-                                                    if is_close {
-                                                        let _ = ws_sink.close().await;
-                                                        break;
-                                                    }
-                                                }
-                                                None => {
-                                                    let _ = ws_sink.close().await;
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        maybe_in = ws_stream.next() => {
-                                            match maybe_in {
-                                                Some(Ok(WsMessage::Text(text))) => {
-                                                    if in_tx.send(json!({ "type": "text", "data": text.as_str() })).await.is_err() {
-                                                        break;
-                                                    }
-                                                }
-                                                Some(Ok(WsMessage::Binary(bytes))) => {
-                                                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                                                    if in_tx.send(json!({ "type": "binary", "base64": b64 })).await.is_err() {
-                                                        break;
-                                                    }
-                                                }
-                                                Some(Ok(WsMessage::Ping(payload))) => {
-                                                    let _ = ws_sink.send(WsMessage::Pong(payload)).await;
-                                                }
-                                                Some(Ok(WsMessage::Pong(_))) => {}
-                                                Some(Ok(WsMessage::Close(frame))) => {
-                                                    let (code, reason) = frame
-                                                        .map(|f| (u16::from(f.code), f.reason.to_string()))
-                                                        .unwrap_or((1000, String::new()));
-                                                    let _ = in_tx.send(json!({
-                                                        "type": "close",
-                                                        "code": code,
-                                                        "reason": reason,
-                                                    })).await;
-                                                    break;
-                                                }
-                                                Some(Ok(WsMessage::Frame(_))) => {}
-                                                Some(Err(err)) => {
-                                                    let _ = in_tx.send(json!({
-                                                        "type": "error",
-                                                        "message": format!("ws.recv: {err}"),
-                                                    })).await;
-                                                    break;
-                                                }
-                                                None => {
-                                                    let _ = in_tx.send(json!({
-                                                        "type": "close",
-                                                        "code": 1006,
-                                                        "reason": "connection closed",
-                                                    })).await;
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                cleanup_sockets.lock().unwrap().remove(&cleanup_id);
-                            });
-
-                            sockets.lock().unwrap().insert(
-                                id.clone(),
-                                WsSlot {
-                                    outbound: out_tx,
-                                    inbound: Arc::new(tokio::sync::Mutex::new(in_rx)),
-                                    cancel: cancel_tx,
-                                },
-                            );
-
-                            Ok(json!({ "id": id, "protocol": protocol }))
+                            Ok(json!({
+                                "id": id,
+                                "protocol": protocol,
+                                "tlsPeerSha256": tls_peer_sha256,
+                            }))
                         }
                         .await;
                         json_result(outcome)
@@ -503,11 +762,15 @@ fn install_websocket(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String
                         let Some(inbound) = inbound else {
                             return json_result(Ok(Value::Null));
                         };
-                        let mut rx = inbound.lock().await;
-                        match rx.recv().await {
-                            Some(ev) => json_result(Ok(ev)),
-                            None => json_result(Ok(Value::Null)),
+                        // Keep a closed socket readable until JS has drained the terminal event.
+                        let event = inbound.pop().await;
+                        if matches!(
+                            event.as_ref().and_then(|v| v["type"].as_str()),
+                            Some("close" | "error") | None
+                        ) {
+                            sockets.lock().unwrap().remove(&id);
                         }
+                        json_result(Ok(event.unwrap_or(Value::Null)))
                     }
                 }),
             )?,
@@ -520,6 +783,7 @@ fn install_websocket(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String
             "__looi_ws_close",
             Function::new(ctx.clone(), move |id: String| {
                 if let Some(slot) = sockets.lock().unwrap().remove(&id) {
+                    slot.inbound.close_empty();
                     let _ = slot.cancel.send(true);
                 }
             })?,
@@ -528,3 +792,6 @@ fn install_websocket(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String
 
     Ok(sockets)
 }
+
+#[cfg(test)]
+mod tests;
