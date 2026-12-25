@@ -272,6 +272,23 @@ test("rotate and invert a floor plan, reject obstacles and stale targets at comm
   assert.equal(hub.state().driving, true);
 });
 
+test("crossing the joystick center stops keepalive and permits reversal in the same gesture", async (t) => {
+  const hub = await setup(t);
+  await hub.send(pair);
+  await hub.send({ type: "open" });
+  const reset = hub.state().reset;
+  const move = (speed: number) => hub.send({ type: "joystick", speed, turn: 0, reset });
+  await move(127);
+  await move(0);
+  assert.equal(hub.state().driving, false);
+  assert.equal(hub.state().reset, reset);
+  await delay(120);
+  await move(-127);
+  assert.equal(hub.state().driving, true);
+  const frames = hub.sockets[0]!.frames.filter((frame) => frame.op === "robot.teleop");
+  assert.deepEqual(frames.map((frame) => frame.data.u_lin), [1, 0, -1]);
+});
+
 test("stop on own preemption or rejection within 200 ms without a reverse zero or stale gesture", async (t) => {
   const hub = await setup(t);
   await hub.send(pair);

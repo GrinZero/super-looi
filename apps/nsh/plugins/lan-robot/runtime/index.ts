@@ -401,8 +401,14 @@ class LanRobot implements PluginRuntime<Command> {
         return;
       case "joystick":
         if (!this.stage || !robot || !lane || motionBlocked(state) || Date.now() < this.holdUntil) return;
-        if (!Number.isFinite(cmd.speed) || !Number.isFinite(cmd.turn) || (!cmd.speed && !cmd.turn)) {
+        if (!Number.isFinite(cmd.speed) || !Number.isFinite(cmd.turn)) {
           this.release(true);
+          return;
+        }
+        if (cmd.speed === 0 && cmd.turn === 0) {
+          // Crossing the dead zone stops movement without disarming the current touch.
+          this.wheel?.release(true);
+          this.patch({ driving: false });
           return;
         }
         this.wheel?.move(robot.id, cmd.speed, cmd.turn);
