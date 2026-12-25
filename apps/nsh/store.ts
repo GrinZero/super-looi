@@ -4454,6 +4454,15 @@ export function createAppStore() {
       if (!runtime || !taskId) return false;
       const cancelReason = "Cancelled by user in Tasks";
       clearInteractionsForTask(taskId);
+      const finishCancellation = (confirmed: boolean, ended: boolean) => {
+        if (!alive) return;
+        refreshTaskActivity(true);
+        if (ended) activeTasks.update((items) => items.filter((item) => item.id !== taskId));
+        if (status() === "@looi:runtimeAgentIsThinking") {
+          status.set(confirmed ? "@looi:runtimeTaskStopped" : "@looi:runtimeStopResultUnverified");
+        }
+        notify(t(confirmed ? "taskLiveCancelledNotice" : "runtimeStopResultUnverified"));
+      };
       try {
         const managed = voiceTaskCoordinator?.inspect(taskId);
         if (
@@ -4463,18 +4472,15 @@ export function createAppStore() {
             managed.state === "queued")
         ) {
           const result = await voiceTaskCoordinator!.cancel(taskId, cancelReason);
-          if (alive) {
-            refreshTaskActivity(true);
-            if (result.cancelled) notify(t("taskLiveCancelledNotice"));
-          }
+          finishCancellation(result.cancelled, result.cancelled);
           return result.cancelled;
         }
         const stopped = await runtime.agent.cancelTask(taskId, cancelReason);
-        if (alive) {
-          refreshTaskActivity(true);
-          syncScheduleSync();
-          if (stopped.confirmed) notify(t("taskLiveCancelledNotice"));
-        }
+        finishCancellation(
+          stopped.confirmed,
+          stopped.confirmed || ["succeeded", "failed", "cancelled", "unknown"].includes(stopped.state),
+        );
+        if (alive) syncScheduleSync();
         return stopped.confirmed;
       } catch (error) {
         if (alive) fail(error);
@@ -4547,7 +4553,7 @@ export function createAppStore() {
           detail: "[stage=trace.export.clipboard code=ERR_RUNTIME_UNAVAILABLE] Runtime is not ready",
         };
       }
-      const prepared = runtime.traceExport.prepareClipboardExport(taskId);
+      const prepared = await Promise.resolve(runtime.traceExport.prepareClipboardExport(taskId));
       if (!prepared.ok) {
         if (prepared.code === "ERR_TRACE_CLIPBOARD_TOO_LARGE") {
           const feedback: TraceExportUiFeedback = {
@@ -4608,7 +4614,7 @@ export function createAppStore() {
           detail: "[stage=trace.export.write code=ERR_RUNTIME_UNAVAILABLE] Runtime is not ready",
         };
       }
-      const written = runtime.traceExport.writeWorkspaceExport(taskId);
+      const written = await Promise.resolve(runtime.traceExport.writeWorkspaceExport(taskId));
       if (!written.ok) {
         const feedback: TraceExportUiFeedback = {
           kind: "error",
@@ -5555,8 +5561,13 @@ export function createAppStore() {
         if (alive) {
           textTaskRunning.set(false);
           voiceTaskCoordinator?.notifyExternalIdle();
-          if (activeSendTaskId) clearInteractionsForTask(activeSendTaskId);
-          else if (activeVoiceTaskCount() === 0) clearInteractionsBySource("foreground");
+          if (activeSendTaskId) {
+            activeTasks.update((items) => items.filter((item) => item.id !== activeSendTaskId));
+            clearInteractionsForTask(activeSendTaskId);
+          } else if (activeVoiceTaskCount() === 0) {
+            clearInteractionsBySource("foreground");
+          }
+          if (status() === "@looi:runtimeAgentIsThinking") status.set("@looi:runtimeStandingBy");
           syncBodyStatus(runtime.body.status());
         }
       }

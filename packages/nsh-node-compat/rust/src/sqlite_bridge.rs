@@ -5,7 +5,29 @@ use rusqlite::{
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
+
+// JSON escaping a fragment for transport can double its byte length.
+const CHUNK_BYTES: usize = 1024 * 1024;
+const MAX_RESULT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RESULT_ROWS: usize = 50_000;
+
+struct PendingResult {
+    json: String,
+    offset: usize,
+}
+
+impl PendingResult {
+    fn next(&mut self) -> Value {
+        let end = self.json.floor_char_boundary(self.offset + CHUNK_BYTES);
+        let fragment = self.json[self.offset..end].to_owned();
+        self.offset = end;
+        Value::String(fragment)
+    }
+}
+
 pub struct Databases {
+    // DatabaseSync drains the entire result before allowing another statement.
+    pending: HashMap<u64, PendingResult>,
     next: u64,
     connections: HashMap<u64, Connection>,
 }
@@ -13,6 +35,7 @@ impl Databases {
     pub fn new() -> Self {
         Self {
             next: 0,
+            pending: HashMap::new(),
             connections: HashMap::new(),
         }
     }
@@ -97,6 +120,22 @@ impl Databases {
             return Ok(json!(self.next));
         }
         let id = v["id"].as_u64().ok_or("missing database id")?;
+        if op == "chunk_next" {
+            let result = self
+                .pending
+                .get_mut(&id)
+                .ok_or("ERR_INVALID_STATE: missing SQLite result")?;
+            let data = result.next();
+            let done = result.offset == result.json.len();
+            if done {
+                self.pending.remove(&id);
+            }
+            return Ok(json!({ "data": data, "done": done }));
+        }
+        self.pending.remove(&id);
+        if op == "chunk_close" {
+            return Ok(Value::Null);
+        }
         if op == "close" {
             self.connections.remove(&id);
             return Ok(Value::Null);
@@ -170,11 +209,11 @@ impl Databases {
             })
             .map_err(|e| e.to_string())?;
         let mut results = Vec::new();
-        let mut size = 0;
+        let mut size = if op == "get" { 0 } else { 2 };
         for row in rows {
             let row = row.map_err(|e| e.to_string())?;
-            size += row.to_string().len();
-            if results.len() >= 10000 || size > 16 * 1024 * 1024 {
+            size += row.to_string().len() + usize::from(!results.is_empty());
+            if results.len() >= MAX_RESULT_ROWS || size > MAX_RESULT_BYTES {
                 return Err("ENOBUFS: SQLite result limit".into());
             }
             results.push(row);
@@ -182,10 +221,62 @@ impl Databases {
                 break;
             }
         }
-        Ok(if op == "get" {
+        let result = if op == "get" {
             results.into_iter().next().unwrap_or(Value::Null)
         } else {
-            json!(results)
-        })
+            Value::Array(results)
+        };
+        if size <= CHUNK_BYTES {
+            return Ok(result);
+        }
+        // A string is unambiguous: get normally returns an object/null and all an array.
+        // Splitting the encoded result also handles a single oversized TEXT or BLOB.
+        let mut pending = PendingResult {
+            json: result.to_string(),
+            offset: 0,
+        };
+        let first = pending.next();
+        self.pending.insert(id, pending);
+        Ok(first)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_preserve_utf8_and_release_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox::new(dir.path()).unwrap();
+        let mut db = Databases::new();
+        let id = db
+            .call(&sandbox, "open", &json!({"path": ":memory:"}))
+            .unwrap();
+        let text = "你好世界".repeat(CHUNK_BYTES / 8);
+        let query =
+            json!({"id": id, "sql": "SELECT ? as body UNION ALL SELECT 'last'", "args": [text]});
+        for op in ["all", "get"] {
+            let first = db.call(&sandbox, op, &query).unwrap();
+            let mut encoded = first.as_str().unwrap().to_owned();
+            loop {
+                let part = db.call(&sandbox, "chunk_next", &json!({"id":id})).unwrap();
+                encoded.push_str(part["data"].as_str().unwrap());
+                if part["done"] == true {
+                    break;
+                }
+            }
+            let result: Value = serde_json::from_str(&encoded).unwrap();
+            if op == "get" {
+                assert_eq!(result["body"], text);
+            } else {
+                assert_eq!(result[0]["body"], text);
+                assert_eq!(result[1]["body"], "last");
+            }
+            assert!(db.pending.is_empty());
+        }
+        db.call(&sandbox, "all", &query).unwrap();
+        db.call(&sandbox, "close", &json!({"id":id})).unwrap();
+        assert!(db.pending.is_empty());
     }
 }

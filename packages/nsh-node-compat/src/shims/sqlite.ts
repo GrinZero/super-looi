@@ -26,7 +26,7 @@ export class DatabaseSync {
     return new StatementSync(this, sql);
   }
   execute<T>(op: string, sql: string, args: unknown[]): T {
-    return this.request(op, {
+    const result = this.request<T | string>(op, {
       sql,
       args: args.map((v) => {
         if (v instanceof Uint8Array) return Array.from(v);
@@ -41,6 +41,23 @@ export class DatabaseSync {
         return v;
       }),
     });
+    if (typeof result !== "string") return result;
+    const fragments = [result];
+    try {
+      while (true) {
+        const part = this.request<{ data: string; done: boolean }>("chunk_next");
+        fragments.push(part.data);
+        if (part.done) break;
+      }
+    } catch (error) {
+      try {
+        this.request("chunk_close");
+      } catch {
+        // Preserve the read error if the host has already closed the database.
+      }
+      throw error;
+    }
+    return JSON.parse(fragments.join("")) as T;
   }
   close() {
     if (!this.closed) this.request("close");
