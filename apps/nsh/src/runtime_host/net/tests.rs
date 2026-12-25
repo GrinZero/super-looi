@@ -213,3 +213,25 @@ async fn ws_connect_tofu_pin_verifies_match_mismatch_and_first_use() {
     .unwrap_err();
     assert!(ws_pin_err.contains("ERR_TLS_PIN_REQUIRES_WSS"));
 }
+
+#[tokio::test]
+async fn late_data_after_local_queue_close_still_sends_close_frame() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        tokio_tungstenite::accept_async(tcp).await.unwrap()
+    });
+    let req = format!("ws://{addr}/").into_client_request().unwrap();
+    let (client, _, _) = connect_ws_stream(req, None, false).await.unwrap();
+    let slot = start_socket(client);
+    let mut peer = server.await.unwrap();
+
+    // Force the inbound branch to win before the cancellation signal arrives.
+    slot.inbound.close_empty();
+    peer.send(WsMessage::Text("late".into())).await.unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(2), peer.next())
+        .await
+        .unwrap();
+    assert!(matches!(received, Some(Ok(WsMessage::Close(_)))));
+}

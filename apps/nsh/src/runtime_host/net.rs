@@ -543,11 +543,7 @@ fn start_socket(stream: WebSocketStream<MaybeTlsStream<TcpStream>>) -> WsSlot {
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = cancel_rx.changed() => {
-                    let _ = ws_sink.send(WsMessage::Close(None)).await;
-                    let _ = ws_sink.close().await;
-                    break;
-                }
+                _ = cancel_rx.changed() => break,
                 maybe_out = out_rx.recv() => {
                     match maybe_out {
                         Some(msg) => {
@@ -560,14 +556,10 @@ fn start_socket(stream: WebSocketStream<MaybeTlsStream<TcpStream>>) -> WsSlot {
                                 break;
                             }
                             if is_close {
-                                let _ = ws_sink.close().await;
                                 break;
                             }
                         }
-                        None => {
-                            let _ = ws_sink.close().await;
-                            break;
-                        }
+                        None => break,
                     }
                 }
                 maybe_in = ws_stream.next() => {
@@ -620,6 +612,8 @@ fn start_socket(stream: WebSocketStream<MaybeTlsStream<TcpStream>>) -> WsSlot {
         }
 
         task_inbound.close_empty();
+        // A late data frame can observe the closed queue before select sees cancellation.
+        let _ = ws_sink.close().await;
     });
     WsSlot {
         outbound,
