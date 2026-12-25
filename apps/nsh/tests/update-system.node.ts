@@ -714,6 +714,12 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
   await devController.restorePackages();
   assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.1.0");
   assert.equal(devController.installedUiPackages()[0]?.digest, devEntry.digest);
+
+  await devController.close();
+  devController = openDevController({ manifest: manifests.good.v1, digest: staged[0]!, tools: [] });
+  await devController.restorePackages();
+  assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.1.0");
+  assert.equal(devController.installedUiPackages()[0]?.digest, devEntry.digest);
 });
 
 test("AppUpdateController handles check, skip/supersede, Android APK download/progress/cancel/validation, permission flow, and iOS boundary", async (t) => {
