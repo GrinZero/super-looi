@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   FACE_EXPRESSION_IDS,
+  FACE_PRIORITY,
   getFaceExpressionBehavior,
   isFaceExpression,
   RobotFaceController,
@@ -147,4 +148,30 @@ describe("Robot Face Kinematics and Expression Catalog", () => {
     assert.equal(face.getState().blinkProgress, 0.0);
     face.dispose();
   });
+});
+
+it("publishes masked plugin layer updates and clears released leases independently", () => {
+  const updates: ReturnType<RobotFaceController["getPluginLayerSummary"]>[] = [];
+  const face = new RobotFaceController({
+    onPluginLayersChange: () => updates.push(face.getPluginLayerSummary()),
+  });
+  const foreground = face.acquireLayerLease(FACE_PRIORITY.PLUGIN_FOREGROUND, {
+    expression: "neutral",
+    gaze: { x: 1, y: 0 },
+  });
+  const background = face.acquireLayerLease(FACE_PRIORITY.PLUGIN_BACKGROUND, {
+    expression: "speaking",
+  });
+  const tracker = face.acquireLayerLease(FACE_PRIORITY.PLUGIN_BACKGROUND);
+  tracker.setGaze({ x: -1, y: 0 });
+  assert.deepEqual(updates.at(-1), {
+    foreground: { expression: "neutral", gaze: { x: 1, y: 0 } },
+    background: { expression: "speaking", gaze: { x: -1, y: 0 } },
+  });
+  background.release();
+  assert.deepEqual(updates.at(-1)?.background, { expression: null, gaze: { x: -1, y: 0 } });
+  foreground.release();
+  assert.deepEqual(updates.at(-1)?.foreground, { expression: null, gaze: null });
+  tracker.release();
+  face.dispose();
 });

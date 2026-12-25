@@ -17,6 +17,8 @@ import type {
 } from "../intelligent-ui/protocol.js";
 import type {
   InstalledPluginUiEntry,
+  PluginFaceLease,
+  PluginFaceRecipe,
   RuntimeDeltaEvent,
   RuntimeHydrationPayload,
 } from "../rpc/protocol.js";
@@ -132,8 +134,9 @@ export function createRemoteRuntimeBridge(
     onBodyDockChanged?: (docked: boolean) => void;
     onHomeChanged?: (configuration: any, connection: any, dashboard?: any) => void;
     onDecisionChanged?: (snapshot: any) => void;
-    onFacePluginLease?: (lease: any) => void;
-    onFaceRecipeRegister?: (pluginId: string, recipe: any) => void;
+    onFacePluginLease?: (lease: PluginFaceLease) => void;
+    onFaceRecipesReset?: (recipes: readonly PluginFaceRecipe[]) => void;
+    onFaceRecipeRegister?: (pluginId: string, recipe: PluginFaceRecipe) => void;
     onFaceRecipeClear?: (pluginId: string, expressionId?: string) => void;
     onProactiveVisual?: (title: string, body: string) => void;
     onVideoChanged?: (login: any, auth: any) => void;
@@ -142,6 +145,12 @@ export function createRemoteRuntimeBridge(
   } = {},
 ): RemoteRuntimeBridge {
   const state = createRemoteProjectionState(initial);
+
+  const restoreFace = (payload: RuntimeHydrationPayload) => {
+    callbacks.onFaceRecipesReset?.(payload.pluginFaceRecipes ?? []);
+    if (payload.pluginFaceLease) callbacks.onFacePluginLease?.(payload.pluginFaceLease);
+  };
+  restoreFace(initial);
 
   const inFlightTaskDetails = new Set<string>();
   const listeners = {
@@ -161,6 +170,7 @@ export function createRemoteRuntimeBridge(
   };
 
   const applyHydration = (payload: RuntimeHydrationPayload) => {
+    restoreFace(payload);
     state.uiSessionId = payload.uiSessionId;
     state.watchesDevelopmentPackages = payload.watchesDevelopmentPackages;
     state.installedPluginUis = [...payload.installedPluginUis];
