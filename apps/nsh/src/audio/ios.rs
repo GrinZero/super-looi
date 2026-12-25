@@ -265,11 +265,6 @@ impl Audio {
                 let stereo_info = ios_doa::configure_stereo_session(true)?;
                 ios_stereo = Some(stereo_info);
             } else {
-                if capture {
-                    // Clear sticky stereo polar pattern / 2-ch preferences left by KwsStandby DoA
-                    // so AVAudioSessionModeVoiceChat + hardware VoiceProcessingIO (AEC) engages cleanly.
-                    ios_doa::reset_mono_session();
-                }
                 let category = NSString::from_str(if capture {
                     "AVAudioSessionCategoryPlayAndRecord"
                 } else {
@@ -285,6 +280,11 @@ impl Audio {
                 let active: bool = msg_send![&audio.session, setActive: true, error: &mut error];
                 if !active {
                     return Err(audio_failure("activate_session", error.as_ref()));
+                }
+                if capture {
+                    // A restored playback-only session has no available inputs. Clear
+                    // stereo preferences after activation and before acquiring inputNode.
+                    ios_doa::reset_mono_session();
                 }
             }
             if capture {
