@@ -1,6 +1,18 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+
+// Match NSH's simulator-first selection for both device names and UDIDs.
+export function isIosSimulatorDevice(device) {
+  const { devices } = JSON.parse(execFileSync("xcrun", [
+    "simctl", "list", "devices", "available", "--json",
+  ], { encoding: "utf8" }));
+  return Object.entries(devices).some(([runtime, entries]) =>
+    runtime.includes("SimRuntime.iOS") && entries.some(
+      (item) => item.isAvailable && (item.name === device || item.udid === device),
+    ),
+  );
+}
 
 export function runIosDevice({ binary, app, env, device, identity, profile, releaseLto }) {
   const { name, id } = JSON.parse(readFileSync(resolve(app, "nsh.json"), "utf8"));

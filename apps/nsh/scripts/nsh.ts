@@ -15,7 +15,7 @@ import { isIosSimulatorBuild, isLangfuseRunning, pickBuildVariables } from "./bu
 import { prepareLinuxShell } from "./prepare-linux-shell.mjs";
 import { prepareSherpaKws } from "./prepare-sherpa-kws.mjs";
 import { prepareAndroidRuntime, prepareDevCli } from "./prepare-dev-cli.mjs";
-import { runIosDevice } from "./ios-device.mjs";
+import { isIosSimulatorDevice, runIosDevice } from "./ios-device.mjs";
 
 const app = resolve(import.meta.dirname, "..");
 const repo = resolve(app, "../..");
@@ -36,7 +36,9 @@ const option = (name: string) => {
 const target = option("--target");
 const isIos = command.endsWith("-ios") || target === "ios" || target === "ios-simulator";
 const isAndroid = command.endsWith("-android") || target === "android";
-const iosSimulator = isIosSimulatorBuild(command, target, option("--device"));
+const iosDevice = target === "ios" ? option("--device") : undefined;
+const iosSimulator = isIosSimulatorBuild(command, target, iosDevice) ||
+  (command === "run" && !!iosDevice && !args.includes("--help") && isIosSimulatorDevice(iosDevice));
 // NSH's interactive run host requires a live development server. A signed
 // package can start offline and keep running after the terminal exits.
 const standaloneIos = command === "run" && target === "ios" && !iosSimulator &&
