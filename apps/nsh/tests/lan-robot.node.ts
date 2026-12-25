@@ -5,7 +5,7 @@ import { setTimeout as delay, setImmediate as flush } from "node:timers/promises
 import type {
   EffectScope,
   PluginContext,
-  PluginSpeakOptions,
+  PluginProactiveProposal,
   PluginVoiceTool,
   PluginWebSocketOptions,
   UserTurnBailResult,
@@ -92,7 +92,7 @@ async function setup(t: TestContext, options: { claimed?: boolean; cert?: string
   const sockets: Socket[] = [];
   let state = config.initialState({} as never);
   let voice: (turn: { channel: string; text: string }) => UserTurnBailResult | Promise<UserTurnBailResult>;
-  const spoken: PluginSpeakOptions[] = [];
+  const spoken: PluginProactiveProposal[] = [];
   let pulse: PluginVoiceTool;
   let ble: (value: { connected: boolean }) => void;
   let foreground: (active: boolean) => void;
@@ -115,8 +115,9 @@ async function setup(t: TestContext, options: { claimed?: boolean; cert?: string
     },
     stage: { usePresentation: () => () => {}, onHostExit: () => {} },
     ai: {
-      async speak(options: PluginSpeakOptions) {
+      async proposeAnnouncement(options: PluginProactiveProposal) {
         spoken.push(options);
+        return { spoken: true };
       },
       interceptUserTurn: (fn: typeof voice) => {
         voice = fn;
@@ -342,7 +343,14 @@ test("voice reflex writes immediately under 20 ms and holds off motion", async (
   });
   await flush();
   assert.match(hub.state().error, /control · DENIED · not authorized/);
-  assert.match(hub.spoken[0]!.spokenText, /未获确认/);
+  assert.match(hub.spoken[0]!.rawSummary, /未获确认/);
+  assert.equal(hub.spoken[0]!.followUpExpected, false);
+  assert.equal(hub.spoken[0]!.urgencyHint, "critical");
+  const retry = hub.voice("急停");
+  assert.equal(ctrl.frames.at(-1)!.op, "robot.estop");
+  assert.equal(hub.spoken[0]!.signal?.aborted, true);
+  ctrl.push({ type: "rpc.res", id: ctrl.frames.at(-1)!.id, ok: true, data: {} });
+  assert.match((await retry)?.spokenReply ?? "", /网关已确认/);
 });
 
 test("a late voice stop failure cannot overwrite or announce over a confirmed retry", async (t) => {
@@ -376,8 +384,8 @@ test("a failed manual retry after an unconfirmed voice stop warns exactly once",
     await flush();
   }
   assert.equal(hub.spoken.length, 1);
-  assert.match(hub.spoken[0]!.spokenText, /未获确认/);
-  assert.equal(hub.spoken[0]!.capturePolicy, "muted_broadcast");
+  assert.match(hub.spoken[0]!.rawSummary, /未获确认/);
+  assert.equal(hub.spoken[0]!.followUpExpected, false);
   assert.ok(hub.state().error.endsWith(retry.id));
   const queued = hub.spoken[0]!.signal;
   assert.equal(queued?.aborted, false);

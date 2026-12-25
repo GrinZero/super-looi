@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   Dispose,
   EffectScope,
@@ -340,17 +341,25 @@ class LanRobot implements PluginRuntime<Command> {
     const confirmed = await result;
     if (signal.aborted || confirmed || !this.ctx.scope.active || !this.foreground) return;
     try {
-      await this.ctx.ai?.speak({
-        spokenText: ESTOP_FAILURE,
-        delivery: "when_idle",
-        capturePolicy: "muted_broadcast",
+      // One-way announcements preserve live capture for retries and never request standby listening.
+      const outcome = await this.ctx.ai?.proposeAnnouncement?.({
+        id: `lan_robot_estop_${randomUUID()}`,
+        category: "alert",
+        contract: "user_explicit",
+        urgencyHint: "critical",
+        title: "机器人急停",
+        rawSummary: ESTOP_FAILURE,
+        followUpExpected: false,
+        voiceOnly: true,
         signal,
-        holdAliveMs: 1_000,
         verbatim: true,
       });
+      if (outcome?.error) throw outcome.error;
     } catch (error) {
       if (signal.aborted) return;
-      this.patch({ error: [this.ctx.getState().error, message(error)].filter(Boolean).join(" · ") });
+      const { stage, code, reason } = extractPluginFailure(error, "robot.estop.alert");
+      const detail = [stage, code, reason].filter((part) => part !== undefined).join(" · ");
+      this.patch({ error: [this.ctx.getState().error, detail].filter(Boolean).join(" · ") });
     }
   }
 
