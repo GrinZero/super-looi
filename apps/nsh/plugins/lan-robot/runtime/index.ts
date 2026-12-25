@@ -12,6 +12,8 @@ import manifest from "../manifest.js";
 import { fields, gatewayUrl, openLane, type Credentials, type Fields, type Lane } from "./connection.js";
 import { Joystick, leaseLoss, voiceStop } from "./motion.js";
 
+const ESTOP_FAILURE = "急停未获确认，请立即检查机器人。";
+
 function initialState(): State {
   return {
     gateway: "",
@@ -325,20 +327,23 @@ class LanRobot implements PluginRuntime<Command> {
     // Allow immediate write failures through without waiting for a network round trip.
     const confirmed = await Promise.race([result, new Promise<undefined>((resolve) => setTimeout(resolve, 0))]);
     if (request !== this.lastEstop) return { decision: "handled" as const };
-    const failure = "急停未获确认，请立即检查机器人。";
     if (confirmed === undefined) {
-      void result.then(async (ok) => {
-        if (request !== this.lastEstop || ok || !this.ctx.scope.active || !this.foreground) return;
-        try {
-          await this.ctx.ai?.speak({ spokenText: failure, delivery: "when_idle", verbatim: true });
-        } catch (error) {
-          if (request !== this.lastEstop) return;
-          this.patch({ error: [this.ctx.getState().error, message(error)].filter(Boolean).join(" · ") });
-        }
-      });
+      void this.warnIfEstopFailed(result);
       return { decision: "handled" as const, spokenReply: "急停尚未确认，请检查机器人。" };
     }
-    return { decision: "handled" as const, spokenReply: confirmed ? "网关已确认急停指令。" : failure };
+    return { decision: "handled" as const, spokenReply: confirmed ? "网关已确认急停指令。" : ESTOP_FAILURE };
+  }
+
+  private async warnIfEstopFailed(result: Promise<boolean>) {
+    const request = this.lastEstop;
+    const confirmed = await result;
+    if (request !== this.lastEstop || confirmed || !this.ctx.scope.active || !this.foreground) return;
+    try {
+      await this.ctx.ai?.speak({ spokenText: ESTOP_FAILURE, delivery: "when_idle", verbatim: true });
+    } catch (error) {
+      if (request !== this.lastEstop) return;
+      this.patch({ error: [this.ctx.getState().error, message(error)].filter(Boolean).join(" · ") });
+    }
   }
 
   private async estop(reason: string) {
@@ -400,7 +405,7 @@ class LanRobot implements PluginRuntime<Command> {
       case "map":
         return this.loadMap();
       case "stop":
-        void this.estop("manual");
+        void this.warnIfEstopFailed(this.estop("manual"));
         return;
       case "release":
         if (state.driving) this.release(true);

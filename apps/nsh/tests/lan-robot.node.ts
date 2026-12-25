@@ -362,6 +362,23 @@ test("a late voice stop failure cannot overwrite or announce over a confirmed re
   assert.deepEqual(hub.spoken, []);
 });
 
+test("a failed manual retry after an unconfirmed voice stop warns exactly once", async (t) => {
+  const hub = await setup(t);
+  await hub.send(pair);
+  const ctrl = hub.sockets[0]!;
+  await hub.voice("急停");
+  const first = ctrl.frames.at(-1)!;
+  await hub.send({ type: "stop" });
+  const retry = ctrl.frames.at(-1)!;
+  for (const request of [first, retry]) {
+    ctrl.push({ type: "rpc.res", id: request.id, ok: false, error: { code: "DENIED", reason: request.id } });
+    await flush();
+  }
+  assert.equal(hub.spoken.length, 1);
+  assert.match(hub.spoken[0]!, /未获确认/);
+  assert.ok(hub.state().error.endsWith(retry.id));
+});
+
 test("voice stop distinguishes gateway acknowledgement from an immediate write error", async (t) => {
   const hub = await setup(t);
   await hub.send(pair);
