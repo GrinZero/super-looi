@@ -53,6 +53,10 @@ class AndroidPluginTest(unittest.TestCase):
                 self.assertIn("classes.jar", names)
                 manifest = ET.fromstring(aar.read("AndroidManifest.xml"))
                 self.assertEqual(manifest.attrib.get("package"), "com.superlooi.nsh")
+                self.assertIn(
+                    "android.intent.action.TTS_SERVICE",
+                    [action.get(f"{ANDROID_NS}name") for action in manifest.findall("queries/intent/action")],
+                )
                 ble_perms = {
                     el.attrib.get(f"{ANDROID_NS}name"): el.attrib
                     for el in manifest.findall("uses-permission")

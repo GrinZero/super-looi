@@ -20,6 +20,9 @@ AAR_MANIFEST = (
     '    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n'
     '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />\n'
     '    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="30" />\n'
+    '    <queries>\n'
+    '        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>\n'
+    '    </queries>\n'
     '</manifest>\n'
 ).encode("utf-8")
 
