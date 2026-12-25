@@ -27,6 +27,8 @@ uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "gzip", "deflate", "json", "stream"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
 futures-util = "0.3"
 x25519-dalek = "=3.0.0"
 chacha20 = "=0.10.2"
@@ -67,6 +69,8 @@ secret-service = { version = "=5.2.0", default-features = false, features = ["rt
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tar = "0.4"
 flate2 = "1"
 rusqlite = { version = "0.38", features = ["bundled"] }

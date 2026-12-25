@@ -3,7 +3,7 @@
  * adapters installed inside Runtime VM #2 over Rust `runtime_host/net.rs`.
  */
 
-import type { PluginWebSocketConnection } from "../plugins/shared-types.js";
+import type { PluginWebSocketConnection, PluginWebSocketOptions } from "../plugins/shared-types.js";
 
 declare const __looi_http_create: () => string;
 declare const __looi_http_cancel: (id: string) => void;
@@ -371,23 +371,30 @@ async function workerFetch(
 
 export async function connectWorkerWebSocket(
   url: string,
-  options?: { headers?: Record<string, string>; protocols?: string[] },
+  options?: PluginWebSocketOptions & { protocols?: string[] },
 ): Promise<PluginWebSocketConnection> {
   const raw = await __looi_ws_connect(
     JSON.stringify({
       url,
       headers: options?.headers,
       protocols: options?.protocols,
+      tlsPinnedSha256: options?.tlsPinnedSha256,
+      tlsTofu: options?.tlsTofu,
     }),
   );
-  const opened = JSON.parse(raw) as { value?: { id: string; protocol: string }; error?: string };
+  const opened = JSON.parse(raw) as {
+    value?: { id: string; protocol: string; tlsPeerSha256?: string | null };
+    error?: string;
+  };
   if (opened.error || !opened.value) {
     throw new Error(opened.error ?? "WebSocket connect failed");
   }
   const id = opened.value.id;
+  const tlsPeerSha256 = opened.value.tlsPeerSha256 ?? null;
   let closed = false;
   let closeCode: number | null = null;
   let closeReason: string | null = null;
+  let droppedDataFrames = 0;
 
   return {
     get closeCode() {
@@ -395,6 +402,12 @@ export async function connectWorkerWebSocket(
     },
     get closeReason() {
       return closeReason;
+    },
+    get tlsPeerSha256() {
+      return tlsPeerSha256;
+    },
+    get droppedDataFrames() {
+      return droppedDataFrames;
     },
     async write(data: string | Uint8Array): Promise<void> {
       if (closed) throw new Error("WebSocket is closed");
@@ -409,10 +422,10 @@ export async function connectWorkerWebSocket(
       if (closed) return null;
       const res = JSON.parse(await __looi_ws_recv(id)) as {
         value?:
-          | { type: "text"; data: string }
-          | { type: "binary"; base64: string }
-          | { type: "close"; code: number; reason: string }
-          | { type: "error"; message: string }
+          | { type: "text"; data: string; droppedDataFrames?: number }
+          | { type: "binary"; base64: string; droppedDataFrames?: number }
+          | { type: "close"; code: number; reason: string; droppedDataFrames?: number }
+          | { type: "error"; message: string; droppedDataFrames?: number }
           | null;
         error?: string;
       };
@@ -422,6 +435,7 @@ export async function connectWorkerWebSocket(
         closed = true;
         return null;
       }
+      droppedDataFrames = ev.droppedDataFrames ?? droppedDataFrames;
       if (ev.type === "text") return ev.data;
       if (ev.type === "binary") return decodeBase64(ev.base64);
       if (ev.type === "close") {
