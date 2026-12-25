@@ -574,7 +574,10 @@ impl NeuralGate {
                 self.push_preroll(frame_i16);
                 return;
             }
-            if active {
+            // Quiet echo cannot start the timer, but soft syllables can continue it.
+            if active
+                && (!ai_speaking || !self.onset_i16.is_empty() || rms >= SPEAKING_BARGE_MIN_RMS)
+            {
                 self.onset_i16.extend_from_slice(frame_i16);
                 let required = (if ai_speaking {
                     SPEAKING_ONSET_MS
