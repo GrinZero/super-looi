@@ -157,6 +157,7 @@ function recordRow(record: PhoneRecord, ctrl: WorkbenchController, busy: boolean
       el("strong", null, result),
       el("div", { class: "wb-row-wrap" },
         el("span", { class: "wb-phone-state" }, label),
+        record.result && el("span", { class: "wb-muted" }, record.title),
         el("time", { class: "wb-muted wb-num", datetime: date.toISOString(), title: date.toLocaleString() }, timestamp)),
       error && el("div", null, error.reason,
         el("div", { class: "wb-muted wb-mono" }, error.stage + " · " + error.code))),
