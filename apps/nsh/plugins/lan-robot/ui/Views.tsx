@@ -1,7 +1,7 @@
 import { Canvas, Scroll, signal, Text, token, View, type CanvasRenderingContext2D } from "nsh";
 import { SteplessWheel } from "../../../ui/body/SteplessWheel";
 import { ActionButton, TextField } from "../../../ui/Controls";
-import type { PluginUiModule, PluginViewContext } from "../../../ui/plugins/ui-contracts";
+import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import { motionBlocked, type State, type Command } from "../contracts";
 import {
   computeFloorplanFit,
@@ -15,7 +15,7 @@ interface Props {
   ctx: PluginViewContext<State, Command>;
 }
 
-function SettingsView(props: Props) {
+export function SettingsView(props: Props) {
   const address = signal("");
   const pin = signal("");
   const claim = signal("");
@@ -170,7 +170,7 @@ function drawMap(cx: CanvasRenderingContext2D, state: State, width: number, heig
   }
 }
 
-function StageCanvas(props: Props) {
+export function StageCanvas(props: Props) {
   const st = () => props.ctx.state();
   let size = { width: 0, height: 0 };
   let touch = { pageX: 0, pageY: 0, x: 0, y: 0, reset: 0, revision: 0, mapId: "" };
@@ -257,5 +257,3 @@ function StageCanvas(props: Props) {
     </View>
   );
 }
-
-export default { pluginId: "lan-robot", SettingsView, StageCanvas } satisfies PluginUiModule<State, Command>;
