@@ -490,13 +490,13 @@ html.light .wb-phone { color-scheme: light; }
 @media (max-width: 1150px) {
   .wb-cmdbar { padding: 0 12px; gap: 8px; }
   .wb-cmd-tab { padding: 0 8px; font-size: 12px; }
-  .wb-cmd-endpoint { display: none; }
 }
-@media (min-width: 721px) and (max-width: 925px) {
+@media (min-width: 721px) and (max-width: 1100px) {
   .wb-cmd-tab svg { display: none; }
   .wb-cmd-tab { padding: 0 6px; }
 }
 @media (max-width: 960px) {
+  .wb-cmd-endpoint { display: none; }
   .wb-embodied-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 860px) {
