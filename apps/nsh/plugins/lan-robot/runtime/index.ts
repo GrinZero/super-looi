@@ -5,6 +5,7 @@ import type {
   PluginDefinition,
   PluginRuntime,
 } from "../../../runtime/plugins/contracts.js";
+import { extractPluginFailure } from "../../../runtime/plugins/errors.js";
 import { motionBlocked, type Command, type Robot, type State } from "../contracts.js";
 import { isFloorplan, onFloor } from "../floorplan.js";
 import manifest from "../manifest.js";
@@ -85,8 +86,7 @@ class LanRobot implements PluginRuntime<Command> {
     });
     ctx.ai?.interceptUserTurn(({ channel, text }) => {
       if (channel !== "voice" || !voiceStop(text) || !this.ctrl || !ctx.getState().robot?.online) return;
-      this.estop("voice_reflex");
-      return { decision: "handled", spokenReply: "已请求急停。" };
+      return this.voiceEstop();
     });
     ctx.ai?.useContribution({
       voiceTools: [
@@ -319,20 +319,50 @@ class LanRobot implements PluginRuntime<Command> {
     this.patch({ driving: false, reset: this.ctx.getState().reset + 1 });
   }
 
-  private estop(reason: string) {
+  private async voiceEstop() {
+    const result = this.estop("voice_reflex");
+    // Allow immediate write failures through without waiting for a network round trip.
+    const confirmed = await Promise.race([result, new Promise<undefined>((resolve) => setTimeout(resolve, 0))]);
+    const failure = "急停未获确认，请立即检查机器人。";
+    if (confirmed === undefined) {
+      void result.then(async (ok) => {
+        if (ok || !this.ctx.scope.active || !this.foreground) return;
+        try {
+          await this.ctx.ai?.speak({ spokenText: failure, delivery: "when_idle", verbatim: true });
+        } catch (error) {
+          this.patch({ error: [this.ctx.getState().error, message(error)].filter(Boolean).join(" · ") });
+        }
+      });
+      return { decision: "handled" as const, spokenReply: "急停尚未确认，请检查机器人。" };
+    }
+    return { decision: "handled" as const, spokenReply: confirmed ? "网关已确认急停指令。" : failure };
+  }
+
+  private async estop(reason: string) {
     const lane = this.ctrl;
     const robot = this.ctx.getState().robot;
-    if (!lane || !robot) return;
+    if (!lane || !robot) return false;
     this.holdUntil = Date.now() + 400;
     this.wheel?.release(false);
-    void lane.rpc("robot.estop", robot.id, { reason }).catch((error) => this.report(lane, error));
+    const reply = lane.rpc("robot.estop", robot.id, { reason });
     this.patch({
       driving: false,
       reset: this.ctx.getState().reset + 1,
       navigating: false,
-      notice: "已请求急停",
+      notice: "急停尚未确认",
       error: "",
     });
+    try {
+      await reply;
+      if (lane === this.ctrl && this.ctx.getState().robot?.id === robot.id) {
+        this.patch({ notice: "网关已确认急停指令" });
+      }
+      return true;
+    } catch (error) {
+      const { stage, code, reason } = extractPluginFailure(error, "robot.estop");
+      this.report(lane, [stage, code, reason].filter((part) => part !== undefined).join(" · "));
+      return false;
+    }
   }
 
   async handleCommand(cmd: Command) {
@@ -364,7 +394,8 @@ class LanRobot implements PluginRuntime<Command> {
       case "map":
         return this.loadMap();
       case "stop":
-        return this.estop("manual");
+        void this.estop("manual");
+        return;
       case "release":
         if (state.driving) this.release(true);
         return;

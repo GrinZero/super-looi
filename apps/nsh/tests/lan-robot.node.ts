@@ -7,6 +7,7 @@ import type {
   PluginContext,
   PluginVoiceTool,
   PluginWebSocketOptions,
+  UserTurnBailResult,
 } from "../runtime/plugins/contracts.js";
 import { createEffectScope } from "../runtime/plugins/effect-scope.js";
 import definition from "../plugins/lan-robot/runtime/index.js";
@@ -89,7 +90,8 @@ async function setup(t: TestContext, options: { claimed?: boolean; cert?: string
   const connections: PluginWebSocketOptions[] = [];
   const sockets: Socket[] = [];
   let state = config.initialState({} as never);
-  let voice: (turn: { channel: string; text: string }) => unknown;
+  let voice: (turn: { channel: string; text: string }) => UserTurnBailResult | Promise<UserTurnBailResult>;
+  const spoken: string[] = [];
   let pulse: PluginVoiceTool;
   let ble: (value: { connected: boolean }) => void;
   let foreground: (active: boolean) => void;
@@ -112,6 +114,9 @@ async function setup(t: TestContext, options: { claimed?: boolean; cert?: string
     },
     stage: { usePresentation: () => () => {}, onHostExit: () => {} },
     ai: {
+      async speak({ spokenText }: { spokenText: string }) {
+        spoken.push(spokenText);
+      },
       interceptUserTurn: (fn: typeof voice) => {
         voice = fn;
       },
@@ -156,6 +161,7 @@ async function setup(t: TestContext, options: { claimed?: boolean; cert?: string
   });
   return {
     state: () => state,
+    spoken,
     connections,
     vault,
     sockets,
@@ -306,10 +312,34 @@ test("voice reflex writes immediately under 20 ms and holds off motion", async (
   const elapsed = performance.now() - start;
   assert.equal(ctrl.frames.at(-1)!.op, "robot.estop");
   assert.ok(elapsed < 20);
-  assert.ok(result);
+  assert.match((await result)?.spokenReply ?? "", /尚未确认/);
   await hub.move();
   assert.equal(hub.state().driving, false);
   await assert.rejects(hub.pulse(100));
+  ctrl.push({
+    type: "rpc.res",
+    id: ctrl.frames.at(-1)!.id,
+    ok: false,
+    error: { stage: "control", code: "DENIED", reason: "not authorized" },
+  });
+  await flush();
+  assert.match(hub.state().error, /control · DENIED · not authorized/);
+  assert.match(hub.spoken[0]!, /未获确认/);
+});
+
+test("voice stop distinguishes gateway acknowledgement from an immediate write error", async (t) => {
+  const hub = await setup(t);
+  await hub.send(pair);
+  const ctrl = hub.sockets[0]!;
+  const reply = hub.voice("急停");
+  ctrl.push({ type: "rpc.res", id: ctrl.frames.at(-1)!.id, ok: true, data: {} });
+  assert.match((await reply)?.spokenReply ?? "", /网关已确认/);
+  ctrl.write = async () => {
+    throw Object.assign(new Error("socket closed"), { stage: "ws.write", code: "EPIPE" });
+  };
+  assert.match((await hub.voice("急停"))?.spokenReply ?? "", /未获确认/);
+  assert.match(hub.state().error, /ws.write · EPIPE · socket closed/);
+  assert.deepEqual(hub.spoken, []);
 });
 
 test("drive pulses have bounded TTL and yield to BLE, navigation and manual control", async (t) => {

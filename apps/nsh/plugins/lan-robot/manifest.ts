@@ -12,6 +12,14 @@ export default {
     "en-US": "Pair with a local deepano.ws/1 hub to drive, navigate a floor plan and stop by voice.",
   },
   author: { name: "Super LOOI · tassada400" },
-  permissions: ["network.websocket", "storage.secrets", "body.motion", "ai.intercept", "ai.tools", "stage.ui"],
+  permissions: [
+    "network.websocket",
+    "storage.secrets",
+    "body.motion",
+    "ai.intercept",
+    "ai.proactive",
+    "ai.tools",
+    "stage.ui",
+  ],
   activation: "startup",
 } satisfies PluginManifest;

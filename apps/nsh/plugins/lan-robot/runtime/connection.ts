@@ -176,7 +176,7 @@ export class Lane {
           } else {
             const error = fields(frame.error);
             pending.reject(
-              new Error([error.stage ?? "rpc.res", error.code, error.message ?? error.reason].join(" · ")),
+              new Error([error.stage ?? "rpc.res", error.code, error.reason ?? error.message].join(" · ")),
             );
           }
         }
