@@ -118,6 +118,7 @@ export class PluginDistribution {
   private developmentEntries: DevelopmentEntry[] = [];
   developmentBuildErrors: string[] = [];
   developmentUpdates() {
+    if (!this.developmentEntries.length) return [];
     const installed = new Map(this.installed().map((row) => [row.id, row.digest]));
     return this.developmentEntries.filter(
       ({ manifest, digest }) =>
@@ -375,7 +376,8 @@ export class PluginDistribution {
     const installedWithUpdates = installed.map((item) => {
       if (item.manifest?.builtinCore) return item;
       const update = this.updateInfoFor(item.id, item.version);
-      return { ...item, update };
+      const updateError = this.errors.get(item.id);
+      return { ...item, update, ...(updateError && !item.lastError ? { lastError: updateError } : {}) };
     });
 
     const sourceEntries = this.development

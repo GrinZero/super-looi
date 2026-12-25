@@ -271,11 +271,21 @@ export class PluginController {
   }
 
   async restorePackages() {
+    const updates = new Set(this.distribution.developmentUpdates().map(({ manifest }) => manifest.id));
     for (const { id, digest } of this.distribution.installed()) {
       try {
+        if (updates.has(id)) {
+          try {
+            await this.loadPackage(id, true);
+            continue;
+          } catch (error) {
+            this.distribution.failed(id, error);
+          }
+        }
         const prepared = await this.distribution.prepare(id, digest);
         await this.host.installDefinition(prepared.definition, { restoring: true, mounted: () => {
-          this.distribution.save(prepared.definition.manifest, digest);
+          // Keep the installed digest and expose the update failure after fallback.
+          if (!updates.has(id)) this.distribution.save(prepared.definition.manifest, digest);
           prepared.applyUi?.();
         } });
       } catch (error) {
@@ -285,12 +295,12 @@ export class PluginController {
     this.distribution.prune();
   }
 
-  private async loadPackage(id: string) {
+  private async loadPackage(id: string, restoring = false) {
     const { digest, version } = await this.distribution.download(id);
     const prepared = await this.distribution.prepare(id, digest);
     if (prepared.definition.manifest.version !== version) throw new Error(`Package version differs from release ${version}`);
     if (this.options.isClosed()) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
-    await this.host.installDefinition(prepared.definition, { mounted: () => {
+    await this.host.installDefinition(prepared.definition, { restoring, mounted: () => {
       this.distribution.save(prepared.definition.manifest, digest);
       prepared.applyUi?.();
     } });

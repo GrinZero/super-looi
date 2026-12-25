@@ -1,0 +1,27 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+export function runIosDevice({ binary, app, env, device, identity, profile, releaseLto }) {
+  const { name, id } = JSON.parse(readFileSync(resolve(app, "nsh.json"), "utf8"));
+  const out = resolve(app, ".nsh/ios-device");
+  const buildEnv = releaseLto ? env : {
+    ...env,
+    CARGO_PROFILE_RUNNER_LTO: env.CARGO_PROFILE_RUNNER_LTO ?? "off",
+    CARGO_PROFILE_RUNNER_CODEGEN_UNITS: env.CARGO_PROFILE_RUNNER_CODEGEN_UNITS ?? "16",
+    CARGO_PROFILE_RUNNER_INCREMENTAL: env.CARGO_PROFILE_RUNNER_INCREMENTAL ?? "true",
+  };
+  const packaged = spawnSync(binary, [
+    "package", app, "--target", "ios", "--out", out,
+    "--sign", identity, "--profile", resolve(profile),
+  ], { cwd: app, env: buildEnv, stdio: "inherit" });
+  if (packaged.status !== 0) return packaged;
+  const options = { cwd: app, env, stdio: "inherit" };
+  const installed = spawnSync("xcrun", [
+    "devicectl", "device", "install", "app", "--device", device, resolve(out, name + ".app"),
+  ], options);
+  if (installed.status !== 0) return installed;
+  return spawnSync("xcrun", [
+    "devicectl", "device", "process", "launch", "--device", device, "--terminate-existing", id,
+  ], options);
+}
