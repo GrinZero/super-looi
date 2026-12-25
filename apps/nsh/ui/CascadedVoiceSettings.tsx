@@ -3,6 +3,7 @@ import { nativeErrorReason, uiMessage } from "../runtime/messages";
 import { Clipboard, effect, signal, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import type {
+  CascadedLocalAsrModelId,
   CascadedModelId,
   CascadedPausePreset,
   CascadedVoiceConfig,
@@ -11,6 +12,12 @@ import type { createAppStore } from "../store";
 import { CascadedModelCard } from "./CascadedModelCard";
 import { CascadedTtsSlot } from "./CascadedTtsSlot";
 import { ActionButton, SelectField, ToggleSwitch } from "./Controls";
+
+const LOCAL_MODELS: Array<{ value: CascadedLocalAsrModelId; title: string }> = [
+  { value: "sensevoice", title: "SenseVoiceSmall INT8 · 241 MB" },
+  { value: "whisper-small", title: "Whisper Small INT8 · 375 MB" },
+  { value: "whisper-turbo", title: "Whisper Large-v3-Turbo INT8 · 1.04 GB" },
+];
 
 const PAUSE_PRESETS: ReadonlyArray<{
   id: CascadedPausePreset;
@@ -21,7 +28,7 @@ const PAUSE_PRESETS: ReadonlyArray<{
   { id: "patient", labelKey: "cascadedPausePatient" },
 ];
 
-/** Landscape-friendly settings panel for Cascaded Voice mode (3 slots, pause presets, streaming toggle, and 2 model cards). */
+/** Landscape-friendly settings panel for Cascaded Voice mode (3 slots, pause presets, streaming toggle, and model cards). */
 export function CascadedVoiceSettings(props: {
   store: ReturnType<typeof createAppStore>;
 }) {
@@ -197,7 +204,7 @@ export function CascadedVoiceSettings(props: {
 
   return (
     <View testID="cascaded-voice-settings" class="gap-3">
-      {/* Slot 1: Recognition (Local SenseVoice vs Cloud ASR) */}
+      {/* Slot 1: Recognition (Local ASR vs Cloud ASR) */}
       <View class="rounded-xl border border-border bg-background p-3 gap-2">
         <View class="flex-row items-center justify-between gap-2">
           <Text role="header" class="text-foreground text-xs font-bold">{t("cascadedAsrSection")}</Text>
@@ -230,7 +237,18 @@ export function CascadedVoiceSettings(props: {
           </Button>
         </View>
 
-        <If when={cfg().asrMode === "local" && models()?.sensevoice.state !== "ready" && !cfg().hasCloudAsrApiKey}>
+        <If when={cfg().asrMode === "local"}>
+          <SelectField
+            testID="cascaded-local-asr-model"
+            accessibilityLabel={t("cascadedAsrLocalModelLabel")}
+            compact={true}
+            disabled={!props.store.ready()}
+            items={LOCAL_MODELS}
+            value={cfg().localAsrModel}
+            onChange={(value) => void patchConfig({ localAsrModel: value })}
+          />
+        </If>
+        <If when={cfg().asrMode === "local" && models()?.[cfg().localAsrModel]?.state !== "ready" && !cfg().hasCloudAsrApiKey}>
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-muted-foreground text-xs flex-1 min-w-0">{t("cascadedAsrNeedModelOrCloudPrompt")}</Text>
             <Button
@@ -332,14 +350,14 @@ export function CascadedVoiceSettings(props: {
       {/* Required Offline ASR Pack (shown upfront when Local ASR is active) */}
       <If when={cfg().asrMode === "local"}>
         <CascadedModelCard
-          modelId="sensevoice"
-          card={models()?.sensevoice}
+          modelId={cfg().localAsrModel}
+          card={models()?.[cfg().localAsrModel]}
           requiredForLocalAsr={true}
           hasCloudAsrKey={cfg().hasCloudAsrApiKey}
-          busyAction={modelActionBusy() === "sensevoice"}
-          onDownload={() => void runModelOp("sensevoice", "download")}
-          onCancel={() => void runModelOp("sensevoice", "cancel")}
-          onDelete={() => void runModelOp("sensevoice", "delete")}
+          busyAction={modelActionBusy() === cfg().localAsrModel}
+          onDownload={() => void runModelOp(cfg().localAsrModel, "download")}
+          onCancel={() => void runModelOp(cfg().localAsrModel, "cancel")}
+          onDelete={() => void runModelOp(cfg().localAsrModel, "delete")}
         />
       </If>
 
@@ -465,9 +483,20 @@ export function CascadedVoiceSettings(props: {
             </View>
 
             {/* Optional Local Models & Memory Release */}
-            <If when={cfg().asrMode !== "local"}>
-              <CascadedModelCard modelId="sensevoice" card={models()?.sensevoice} requiredForLocalAsr={false} hasCloudAsrKey={cfg().hasCloudAsrApiKey} busyAction={modelActionBusy() === "sensevoice"} onDownload={() => void runModelOp("sensevoice", "download")} onCancel={() => void runModelOp("sensevoice", "cancel")} onDelete={() => void runModelOp("sensevoice", "delete")} />
-            </If>
+            {LOCAL_MODELS.map(({ value }) => (
+              <If when={cfg().asrMode !== "local" || cfg().localAsrModel !== value}>
+                <CascadedModelCard
+                  modelId={value}
+                  card={models()?.[value]}
+                  requiredForLocalAsr={false}
+                  hasCloudAsrKey={cfg().hasCloudAsrApiKey}
+                  busyAction={modelActionBusy() === value}
+                  onDownload={() => void runModelOp(value, "download")}
+                  onCancel={() => void runModelOp(value, "cancel")}
+                  onDelete={() => void runModelOp(value, "delete")}
+                />
+              </If>
+            ))}
             <CascadedModelCard modelId="zipformer" card={models()?.zipformer} requiredForLocalAsr={false} hasCloudAsrKey={cfg().hasCloudAsrApiKey} busyAction={modelActionBusy() === "zipformer"} onDownload={() => void runModelOp("zipformer", "download")} onCancel={() => void runModelOp("zipformer", "cancel")} onDelete={() => void runModelOp("zipformer", "delete")} />
             <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-background px-3 py-2">
               <Text class="flex-1 text-muted-foreground text-xs">{t("cascadedMemoryHint")}</Text>

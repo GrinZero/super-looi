@@ -32,15 +32,15 @@ export function VoiceStagePane(props: {
   const audioActive = () =>
     state().phase === "speaking" || (state().phase === "listening" && !state().muted);
 
+  const localModel = () => cascadedCfg()?.localAsrModel ?? "sensevoice";
+  const localModelState = () => cascadedModels()?.[localModel()]?.state;
   const cascadedCanStart = () => {
     if (!isCascaded()) return props.store.voiceConfigured();
     if (!props.store.voiceConfigured()) return false;
     const cfg = cascadedCfg();
     if (!cfg) return true;
     if (cfg.asrMode === "cloud") return cfg.hasCloudAsrApiKey;
-    const models = cascadedModels();
-    if (!models || models.sensevoice.state !== "ready") return false;
-    return true;
+    return localModelState() === "ready";
   };
 
   const voiceNeedsReconnect = () =>
@@ -377,7 +377,7 @@ export function VoiceStagePane(props: {
             !active() &&
             isCascaded() &&
             cascadedCfg()?.asrMode === "local" &&
-            cascadedModels()?.sensevoice.state !== "ready"
+            localModelState() !== "ready"
           }
           else={
             <If
@@ -419,14 +419,14 @@ export function VoiceStagePane(props: {
             testID="voice-stage-download-asr"
             disabled={
               !props.store.ready() ||
-              cascadedModels()?.sensevoice.state === "downloading" ||
-              cascadedModels()?.sensevoice.state === "verifying"
+              localModelState() === "downloading" ||
+              localModelState() === "verifying"
             }
-            onPress={() => void props.store.downloadCascadedModel("sensevoice")}
+            onPress={() => void props.store.downloadCascadedModel(localModel())}
             class="min-h-12 px-6 rounded-full bg-primary flex-row items-center justify-center gap-2 active:opacity-80 disabled:opacity-35"
           >
             <Text class="text-primary-foreground text-sm font-semibold">
-              {cascadedModels()?.sensevoice.state === "downloading"
+              {localModelState() === "downloading"
                 ? t("cascadedModelStateDownloading")
                 : t("voiceStageDownloadModelAction")}
             </Text>

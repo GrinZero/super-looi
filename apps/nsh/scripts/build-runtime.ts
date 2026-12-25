@@ -262,10 +262,11 @@ export type CascadedAsrMode = "local" | "cloud";
 export type CascadedTtsSource = "auto" | "mimo" | "minimax" | "openai" | "custom" | "system";
 export type CascadedPausePreset = "fast" | "balanced" | "patient";
 export interface CascadedLlmOverride {providerId:string;modelId:string}
-export interface CascadedVoiceConfig {asrMode:CascadedAsrMode;cloudAsrBaseUrl:string;cloudAsrApiKey:string;cloudAsrModel:string;llmOverride:CascadedLlmOverride|null;ttsSource:CascadedTtsSource;ttsVoiceId:string;ttsCustomBaseUrl:string;ttsCustomApiKey:string;ttsCustomModel:string;pausePreset:CascadedPausePreset;streamingSubtitleEnabled:boolean}
-export interface CascadedVoiceConfigurationSnapshot {asrMode:CascadedAsrMode;cloudAsrBaseUrl:string;hasCloudAsrApiKey:boolean;cloudAsrKeyHint?:string;cloudAsrModel:string;llmOverride:CascadedLlmOverride|null;ttsSource:CascadedTtsSource;ttsVoiceId:string;ttsCustomBaseUrl:string;hasTtsCustomApiKey:boolean;ttsCustomKeyHint?:string;ttsCustomModel:string;pausePreset:CascadedPausePreset;streamingSubtitleEnabled:boolean}
+export interface CascadedVoiceConfig {asrMode:CascadedAsrMode;localAsrModel:CascadedLocalAsrModelId;cloudAsrBaseUrl:string;cloudAsrApiKey:string;cloudAsrModel:string;llmOverride:CascadedLlmOverride|null;ttsSource:CascadedTtsSource;ttsVoiceId:string;ttsCustomBaseUrl:string;ttsCustomApiKey:string;ttsCustomModel:string;pausePreset:CascadedPausePreset;streamingSubtitleEnabled:boolean}
+export interface CascadedVoiceConfigurationSnapshot {asrMode:CascadedAsrMode;localAsrModel:CascadedLocalAsrModelId;cloudAsrBaseUrl:string;hasCloudAsrApiKey:boolean;cloudAsrKeyHint?:string;cloudAsrModel:string;llmOverride:CascadedLlmOverride|null;ttsSource:CascadedTtsSource;ttsVoiceId:string;ttsCustomBaseUrl:string;hasTtsCustomApiKey:boolean;ttsCustomKeyHint?:string;ttsCustomModel:string;pausePreset:CascadedPausePreset;streamingSubtitleEnabled:boolean}
 export interface VoiceConfigurationSnapshot {hasKey:boolean;keyHint?:string;providerId:string;providerLabel:string;voiceId:string;configuredProviders:Record<string,boolean>;cascaded?:CascadedVoiceConfigurationSnapshot}
-export type CascadedModelId = "sensevoice" | "zipformer";
+export type CascadedLocalAsrModelId = "sensevoice" | "whisper-small" | "whisper-turbo";
+export type CascadedModelId = CascadedLocalAsrModelId | "zipformer";
 export type ModelErrorStage = "model.disk_space" | "model.download" | "model.verify";
 export type ModelInstallState = "not_installed" | "partial" | "downloading" | "verifying" | "ready";
 export interface ModelDownloadProgress {readonly modelId:CascadedModelId;readonly state?:"downloading"|"verifying";readonly file:string;readonly fileIndex:number;readonly fileCount:number;readonly downloadedBytes:number;readonly totalBytes:number;readonly percent:number}

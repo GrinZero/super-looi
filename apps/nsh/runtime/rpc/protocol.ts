@@ -52,7 +52,7 @@ export type RuntimeDeltaEvent =
   | { readonly type: "body.dock_changed"; readonly docked: boolean }
   | { readonly type: "voice.state"; readonly state: unknown; readonly config?: unknown }
   | { readonly type: "voice.audio_level"; readonly level: number }
-  | { readonly type: "voice.cascaded_models"; readonly snapshot: unknown }
+  | { readonly type: "voice.cascaded_models"; readonly snapshot: unknown; readonly config: unknown }
   | { readonly type: "voice.cascaded_stage"; readonly stage: unknown }
   | { readonly type: "voice.expression"; readonly request: unknown }
   | { readonly type: "voice.user_speech_started"; readonly interruptedSpeaking: boolean }

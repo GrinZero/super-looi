@@ -1,8 +1,11 @@
-//! Mobile Sherpa-ONNX FFI backends (`SenseVoice` offline + `Zipformer` streaming).
+//! Mobile Sherpa-ONNX FFI backends (`SenseVoice` / Whisper offline + `Zipformer` streaming).
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 mod imp {
-    use super::super::{SenseVoiceBackend, StreamingBackend, StreamingPartial, asr_error};
+    use super::super::{
+        OfflineAsrModelFiles, SenseVoiceBackend, StreamingBackend, StreamingPartial, asr_error,
+        resolve_offline_asr_files,
+    };
     use crate::audio::fastpath::frontend::SherpaOnlineResult;
     use std::{
         ffi::{CStr, CString, c_char, c_void},
@@ -304,29 +307,54 @@ mod imp {
     }
 
     pub fn load_sensevoice(dir: &Path) -> Result<Box<dyn SenseVoiceBackend>, String> {
-        let (model, tokens) = (
-            c_path(&dir.join("model.int8.onnx"))?,
-            c_path(&dir.join("tokens.txt"))?,
-        );
         let mut cfg: OfflineRecognizerConfig = unsafe { std::mem::zeroed() };
         cfg.feat_config = FeatureConfig {
             sample_rate: 16000,
             feature_dim: 80,
         };
-        cfg.model_config.sense_voice = SenseVoice {
-            model: model.as_ptr(),
-            language: c"auto".as_ptr(),
-            use_itn: 1,
-        };
-        cfg.model_config.tokens = tokens.as_ptr();
         cfg.model_config.num_threads = optimal_asr_threads();
         cfg.model_config.provider = c"cpu".as_ptr();
         cfg.decoding_method = c"greedy_search".as_ptr();
-        let recognizer = unsafe { SherpaOnnxCreateOfflineRecognizer(&cfg) };
+
+        let (label, recognizer) = match resolve_offline_asr_files(dir)? {
+            OfflineAsrModelFiles::SenseVoice { model, tokens } => {
+                let (model_c, tokens_c) = (c_path(&model)?, c_path(&tokens)?);
+                cfg.model_config.sense_voice = SenseVoice {
+                    model: model_c.as_ptr(),
+                    language: c"auto".as_ptr(),
+                    use_itn: 1,
+                };
+                cfg.model_config.tokens = tokens_c.as_ptr();
+                ("SenseVoiceSmall INT8", unsafe {
+                    SherpaOnnxCreateOfflineRecognizer(&cfg)
+                })
+            }
+            OfflineAsrModelFiles::Whisper {
+                encoder,
+                decoder,
+                tokens,
+            } => {
+                let (enc_c, dec_c, tok_c) =
+                    (c_path(&encoder)?, c_path(&decoder)?, c_path(&tokens)?);
+                cfg.model_config.whisper = Whisper {
+                    encoder: enc_c.as_ptr(),
+                    decoder: dec_c.as_ptr(),
+                    language: c"".as_ptr(),
+                    task: c"transcribe".as_ptr(),
+                    tail: -1,
+                    tok_ts: 0,
+                    seg_ts: 0,
+                };
+                cfg.model_config.tokens = tok_c.as_ptr();
+                ("Whisper INT8", unsafe {
+                    SherpaOnnxCreateOfflineRecognizer(&cfg)
+                })
+            }
+        };
         if recognizer.is_null() {
             return Err(asr_error(
                 "ERR_INIT_FAILED",
-                "Failed to load SenseVoiceSmall INT8",
+                format!("Failed to load {label}"),
             ));
         }
         Ok(Box::new(SherpaSenseVoice { recognizer }))

@@ -468,8 +468,9 @@ test("VoiceAudio class this-binding, local ASR standby gating, cross-channel voi
     cancelModelDownload() { this.assertThis(); }
     inspectModelDir(reqJson: string) {
       this.assertThis();
-      const req = JSON.parse(reqJson) as { files: Array<{ name: string; size: number }> };
-      return JSON.stringify({ state: installed ? "ready" : "not_installed", installedBytes: installed ? 10 : 0, totalBytes: 10, missingBytes: installed ? 0 : 10, files: req.files.map((f) => ({ name: f.name, size: f.size, ready: installed, partBytes: 0 })) });
+      const req = JSON.parse(reqJson) as { modelId: string; files: Array<{ name: string; size: number }> };
+      const ready = installed && req.modelId === "sensevoice";
+      return JSON.stringify({ state: ready ? "ready" : "not_installed", installedBytes: ready ? 10 : 0, totalBytes: 10, missingBytes: ready ? 0 : 10, files: req.files.map((f) => ({ name: f.name, size: f.size, ready, partBytes: 0 })) });
     }
     deleteModelDir() { this.assertThis(); installed = false; }
     drainCapture() { this.assertThis(); return []; }
@@ -515,6 +516,8 @@ test("VoiceAudio class this-binding, local ASR standby gating, cross-channel voi
   const ttsTarget = new TtsBackend({ audio, vault, credentials: store, config: () => ({ ...store.cascadedConfig, ttsSource: "openai", ttsVoiceId: "default_zh" }) }).resolveTarget();
   assert.equal(ttsTarget.voiceId, "alloy");
 
+  assert.equal(runtime.setCascadedConfig({ localAsrModel: "whisper-turbo" }).hasKey, false);
+  assert.equal(runtime.setCascadedConfig({ localAsrModel: "sensevoice" }).hasKey, true);
   await runtime.deleteCascadedModel("sensevoice");
   assert.equal(runtime.configuration().hasKey, false);
   assert.equal(runtime.snapshot().phase, "idle");
@@ -595,4 +598,50 @@ test("runCascadedLlmTurn falls back to manager resolveTierPlan('main') when enve
     new Error("iOS audio interrupted: AVAudioSessionRouteChangeNotification (reason=2)"),
   );
   assert.ok(interruptedUiMsg.startsWith("@looi:runtimeVoiceAudioInterrupted|"), interruptedUiMsg);
+});
+
+test("CascadedVoiceSession routes localAsrModel (whisper-small / whisper-turbo / sensevoice) to native senseVoiceDir", async () => {
+  const harness = makeAudioHarness();
+  const cascadedConfigs: string[] = [];
+  const audio: VoiceAudioPort = {
+    ...harness.audio,
+    setCascadedConfig: (configJson: string) => {
+      cascadedConfigs.push(configJson);
+    },
+  };
+  const vault = makeVault({
+    voice: JSON.stringify({
+      providerId: "cascaded",
+      cascaded: { asrMode: "local", localAsrModel: "whisper-small", ttsSource: "system" },
+    }),
+  });
+  const credentials = new VoiceCredentialStore(vault);
+  assert.equal(credentials.cascadedConfig.localAsrModel, "whisper-small");
+  assert.equal(credentials.cascadedSnapshot().localAsrModel, "whisper-small");
+
+  const session = new CascadedVoiceSession({
+    config: credentials.cascadedConfig,
+    credentials,
+    vault,
+    cascadedModelsDir: "/home/voice-models",
+    initialLanguage: "zh-CN",
+    audio,
+    onStatePatch: () => {},
+    onSessionComplete: () => {},
+    onSessionError: () => {},
+  });
+  try {
+    await session.open();
+    assert.equal(JSON.parse(cascadedConfigs.at(-1)!).senseVoiceDir, "/home/voice-models/whisper-small");
+
+    const next = credentials.setCascadedConfig({ localAsrModel: "whisper-turbo" });
+    session.updateCascadedConfig(next);
+    assert.equal(JSON.parse(cascadedConfigs.at(-1)!).senseVoiceDir, "/home/voice-models/whisper-turbo");
+
+    const back = credentials.setCascadedConfig({ localAsrModel: "sensevoice" });
+    session.updateCascadedConfig(back);
+    assert.equal(JSON.parse(cascadedConfigs.at(-1)!).senseVoiceDir, "/home/voice-models/sensevoice");
+  } finally {
+    session.dispose("immediate");
+  }
 });

@@ -298,8 +298,7 @@ export async function dispatchWorkerRpc(
       await voice.refreshWakeAck();
       return voice.configuration();
     case "voice.setCascadedConfig":
-      await voice.setCascadedConfig(params.patch);
-      return voice.cascadedConfigSnapshot();
+      return voice.setCascadedConfig(params.patch);
     case "voice.downloadCascadedModel":
       await voice.downloadCascadedModel(params.modelId);
       return voice.cascadedModelsStatus();

@@ -272,6 +272,7 @@ export function createRemoteRuntimeBridge(
         callbacks.onVoiceAudioLevel?.(ev.level);
         break;
       case "voice.cascaded_models":
+        state.voiceConfig = ev.config;
         state.cascadedModels = ev.snapshot;
         for (const cb of listeners.cascadedModels) cb(ev.snapshot);
         break;
@@ -767,10 +768,11 @@ export function createRemoteRuntimeBridge(
     snapshot: () => state.voiceState,
     configuration: () => state.voiceConfig,
     cascadedConfigSnapshot: () => state.cascadedConfig,
-    cascadedModelsStatus: () => state.cascadedModels,
+    cascadedModelsStatus: async () => state.cascadedModels,
     toolInventory: () => state.toolInventory.voice,
     subscribeCascadedModels: (cb: (snap: any) => void) => {
       listeners.cascadedModels.add(cb);
+      if (state.cascadedModels) cb(state.cascadedModels);
       return () => listeners.cascadedModels.delete(cb);
     },
     subscribeCascadedStageState: (cb: (stage: any) => void) => {
@@ -811,9 +813,8 @@ export function createRemoteRuntimeBridge(
     refreshWakeAck: () => client.call("voice.refreshWakeAck", {}),
     setCascadedConfig: (patch: any) =>
       client.call("voice.setCascadedConfig", { patch }).then((snap: any) => {
-        if (snap && typeof snap === "object" && "asrMode" in snap) {
-          state.cascadedConfig = snap;
-        }
+        state.voiceConfig = snap;
+        if (snap.cascaded) state.cascadedConfig = snap.cascaded;
         return snap;
       }),
     downloadCascadedModel: (modelId: string) =>

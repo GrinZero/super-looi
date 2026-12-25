@@ -112,6 +112,68 @@ pub fn strip_sensevoice_tags(raw: &str) -> String {
     out.trim().to_string()
 }
 
+/// Detected offline ASR model layout inside a model directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OfflineAsrModelFiles {
+    SenseVoice {
+        model: PathBuf,
+        tokens: PathBuf,
+    },
+    Whisper {
+        encoder: PathBuf,
+        decoder: PathBuf,
+        tokens: PathBuf,
+    },
+}
+
+/// Detects whether `dir` contains a Whisper (`encoder.int8.onnx` + `decoder.int8.onnx`)
+/// or SenseVoice (`model.int8.onnx`) offline ASR package.
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+pub fn resolve_offline_asr_files(dir: &Path) -> Result<OfflineAsrModelFiles, String> {
+    let tokens = dir.join("tokens.txt");
+    if !tokens.is_file() {
+        return Err(asr_error(
+            "ERR_MODEL_MISSING",
+            format!("Missing file {}", tokens.display()),
+        ));
+    }
+    let whisper_enc = dir.join("encoder.int8.onnx");
+    let whisper_dec = dir.join("decoder.int8.onnx");
+    if whisper_enc.is_file() || whisper_dec.is_file() {
+        if !whisper_enc.is_file() {
+            return Err(asr_error(
+                "ERR_MODEL_MISSING",
+                format!("Missing file {}", whisper_enc.display()),
+            ));
+        }
+        if !whisper_dec.is_file() {
+            return Err(asr_error(
+                "ERR_MODEL_MISSING",
+                format!("Missing file {}", whisper_dec.display()),
+            ));
+        }
+        return Ok(OfflineAsrModelFiles::Whisper {
+            encoder: whisper_enc,
+            decoder: whisper_dec,
+            tokens,
+        });
+    }
+    let sv_model = dir.join("model.int8.onnx");
+    if !sv_model.is_file() {
+        return Err(asr_error(
+            "ERR_MODEL_MISSING",
+            format!("Missing file {}", sv_model.display()),
+        ));
+    }
+    Ok(OfflineAsrModelFiles::SenseVoice {
+        model: sv_model,
+        tokens,
+    })
+}
+
 pub trait SenseVoiceBackend: Send {
     fn decode(&mut self, sample_rate: u32, samples: &[f32]) -> Result<String, String>;
 }
@@ -1084,5 +1146,35 @@ mod tests {
             fail_runner.transcribe(vec![0; 640], 16000).unwrap_err(),
             "bad model"
         );
+    }
+
+    #[test]
+    fn resolves_whisper_and_sensevoice_offline_asr_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let sv_dir = dir.path().join("sensevoice");
+        std::fs::create_dir_all(&sv_dir).unwrap();
+        std::fs::write(sv_dir.join("model.int8.onnx"), b"sv").unwrap();
+        std::fs::write(sv_dir.join("tokens.txt"), b"tok").unwrap();
+        assert!(matches!(
+            resolve_offline_asr_files(&sv_dir),
+            Ok(OfflineAsrModelFiles::SenseVoice { .. })
+        ));
+
+        let wh_dir = dir.path().join("whisper-small");
+        std::fs::create_dir_all(&wh_dir).unwrap();
+        std::fs::write(wh_dir.join("encoder.int8.onnx"), b"enc").unwrap();
+        std::fs::write(wh_dir.join("decoder.int8.onnx"), b"dec").unwrap();
+        std::fs::write(wh_dir.join("tokens.txt"), b"tok").unwrap();
+        assert!(matches!(
+            resolve_offline_asr_files(&wh_dir),
+            Ok(OfflineAsrModelFiles::Whisper { .. })
+        ));
+
+        let partial_dir = dir.path().join("whisper-partial");
+        std::fs::create_dir_all(&partial_dir).unwrap();
+        std::fs::write(partial_dir.join("encoder.int8.onnx"), b"enc").unwrap();
+        std::fs::write(partial_dir.join("tokens.txt"), b"tok").unwrap();
+        let err = resolve_offline_asr_files(&partial_dir).unwrap_err();
+        assert!(err.starts_with("asr.local:ERR_MODEL_MISSING:"));
     }
 }
