@@ -66,6 +66,7 @@ export type RuntimeDeltaEvent =
   | { readonly type: "face.recipe_clear"; readonly pluginId: string; readonly expressionId?: string }
   | { readonly type: "face.plugin_lease"; readonly lease: unknown }
   | { readonly type: "proactive.visual"; readonly title: string; readonly body: string }
+  | { readonly type: "localTts.changed"; readonly snapshot: unknown }
   | { readonly type: "ui.notify"; readonly message: string }
   | { readonly type: "ui.open_url"; readonly url: string }
   | IuiAvailableEvent;
@@ -96,6 +97,7 @@ export interface RuntimeHydrationPayload {
   readonly cascadedConfig: unknown;
   readonly cascadedModels: unknown;
   readonly appUpdate: unknown;
+  readonly localTts?: unknown;
   readonly videoLogin: unknown;
   readonly videoAuth: unknown;
   readonly systemPermissions: {

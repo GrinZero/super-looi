@@ -36,12 +36,13 @@ sha1 = "0.11"
 sha2 = "0.11"
 md-5 = "0.11"
 getrandom = "0.4"
+tar = "0.4"
+bzip2 = "0.6"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
-tar = "0.4"
 flate2 = "1"
 rquickjs = { package = "quickjs-jit", version = "=0.15.3", default-features = false, features = ["bindgen"] }
 
@@ -67,7 +68,6 @@ secret-service = { version = "=5.2.0", default-features = false, features = ["rt
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
-tar = "0.4"
 flate2 = "1"
 rusqlite = { version = "0.38", features = ["bundled"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }

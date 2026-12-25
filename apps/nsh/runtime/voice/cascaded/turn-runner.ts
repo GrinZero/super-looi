@@ -84,6 +84,7 @@ export interface CascadedVoiceSessionOptions {
   readonly controlBody?: VoiceToolHost["controlBody"];
   readonly stopVoiceMotion?: () => Promise<unknown>;
   readonly redactSecrets?: (text: string) => string;
+  readonly localTts?: import("./tts.js").CascadedLocalTtsPort;
   readonly fetch?: typeof globalThis.fetch;
   readonly onStatePatch: (patch: VoiceSessionStatePatch) => void;
   readonly onAudioLevel?: (level: number) => void;

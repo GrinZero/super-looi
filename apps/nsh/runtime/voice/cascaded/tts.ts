@@ -24,14 +24,31 @@ import { createTrailingSilencePcm24k, parseWavToPcm24k, resamplePcm16LeMono, SHO
 
 export { createTrailingSilencePcm24k, parseWavToPcm24k, resamplePcm16LeMono, SHORT_REPLY_MIN_MS, TtsSynthesisQueue };
 
-export type TtsStage = "tts.mimo" | "tts.minimax" | "tts.openai" | "tts.custom" | "tts.system";
-export type ResolvedTtsChannel = "mimo" | "minimax" | "openai" | "custom" | "system";
+export type TtsStage = "tts.local" | "tts.mimo" | "tts.minimax" | "tts.openai" | "tts.custom" | "tts.system";
+export type ResolvedTtsChannel = "local" | "mimo" | "minimax" | "openai" | "custom" | "system";
+
+export interface CascadedLocalTtsPort {
+  isReady(): boolean;
+  voiceSignature?(): string;
+  synthesizePcm24k(
+    text: string,
+    options: { readonly lang?: string; readonly signal: AbortSignal },
+  ): Promise<
+    | { readonly ok: true; readonly pcm24k: Uint8Array }
+    | {
+        readonly ok: false;
+        readonly cancelled: boolean;
+        readonly failure?: { readonly stage: string; readonly code: string; readonly reason: string };
+      }
+  >;
+}
 
 export interface TtsBackendOptions {
   readonly audio: VoiceAudioPort;
   readonly vault: Vault;
   readonly credentials: VoiceCredentialStore;
   readonly config: () => CascadedVoiceConfig;
+  readonly localTts?: CascadedLocalTtsPort;
   readonly fetch?: typeof globalThis.fetch;
   readonly redactSecrets?: (text: string) => string;
 }
@@ -143,6 +160,8 @@ interface CachedTtsTargetEntry {
   readonly ttsCustomBaseUrl: string;
   readonly ttsCustomApiKey: string;
   readonly ttsCustomModel: string;
+  readonly localTtsReady: boolean;
+  readonly localTtsVoiceSig: string;
   readonly target: ResolvedTtsTarget;
 }
 
@@ -177,6 +196,8 @@ export class TtsBackend {
     const cfg = this.options.config();
     const rawModel = this.options.vault.get("model");
     const rawVoice = this.options.vault.get("voice");
+    const localTtsReady = Boolean(this.options.localTts?.isReady());
+    const localTtsVoiceSig = this.options.localTts?.voiceSignature?.() ?? "";
     const cached = this.cachedTarget;
     if (
       cached &&
@@ -186,7 +207,9 @@ export class TtsBackend {
       cached.ttsVoiceId === cfg.ttsVoiceId &&
       cached.ttsCustomBaseUrl === cfg.ttsCustomBaseUrl &&
       cached.ttsCustomApiKey === cfg.ttsCustomApiKey &&
-      cached.ttsCustomModel === cfg.ttsCustomModel
+      cached.ttsCustomModel === cfg.ttsCustomModel &&
+      cached.localTtsReady === localTtsReady &&
+      cached.localTtsVoiceSig === localTtsVoiceSig
     ) {
       return cached.target;
     }
@@ -272,6 +295,23 @@ export class TtsBackend {
       };
     };
 
+    const buildLocal = (): ResolvedTtsTarget => {
+      if (!localTtsReady) {
+        throw new CascadedStageError("tts.local", "Local offline TTS pack is not installed or ready", {
+          code: "ERR_LOCAL_TTS_UNCONFIGURED",
+        });
+      }
+      return {
+        channel: "local",
+        stage: "tts.local",
+        canDuck: true,
+        baseUrl: "",
+        apiKey: "",
+        model: "local",
+        voiceId: localTtsVoiceSig || voiceId,
+      };
+    };
+
     const buildSystem = (): ResolvedTtsTarget => ({
       channel: "system",
       stage: "tts.system",
@@ -284,6 +324,7 @@ export class TtsBackend {
 
     let target: ResolvedTtsTarget;
     switch (cfg.ttsSource) {
+      case "local": target = buildLocal(); break;
       case "mimo": target = buildMimo(); break;
       case "minimax": target = buildMiniMax(); break;
       case "openai": target = buildOpenAi(); break;
@@ -294,6 +335,7 @@ export class TtsBackend {
         else if (openaiKey) target = buildOpenAi();
         else if (minimax) target = buildMiniMax();
         else if (customUrl) target = buildCustom();
+        else if (localTtsReady) target = buildLocal();
         else target = buildSystem();
         break;
     }
@@ -306,6 +348,8 @@ export class TtsBackend {
       ttsCustomBaseUrl: cfg.ttsCustomBaseUrl,
       ttsCustomApiKey: cfg.ttsCustomApiKey,
       ttsCustomModel: cfg.ttsCustomModel,
+      localTtsReady,
+      localTtsVoiceSig,
       target,
     };
     return target;
@@ -351,12 +395,56 @@ export class TtsBackend {
     if (options.signal.aborted) {
       throw new CascadedStageError(target.stage, "TTS aborted", { code: "ERR_TTS_ABORTED" });
     }
+    if (target.channel === "local") return this.synthesizeLocal(text, target, options);
     if (target.channel === "minimax") return this.synthesizeMiniMax(text, target, options);
     if (target.channel === "mimo") return this.synthesizeMiMo(text, target, options);
     if (target.channel === "openai" || target.channel === "custom") {
       return this.synthesizeOpenAiCompatible(text, target, options);
     }
     return this.synthesizeSystem(text, options);
+  }
+
+  private async synthesizeLocal(
+    text: string,
+    target: ResolvedTtsTarget,
+    options: { readonly lang: string; readonly signal: AbortSignal; readonly onPcmChunk: (pcm24k: Uint8Array) => void },
+  ): Promise<void> {
+    if (!this.options.localTts) {
+      throw new CascadedStageError(target.stage, "Local offline TTS runtime is unavailable", {
+        code: "ERR_LOCAL_TTS_UNAVAILABLE",
+      });
+    }
+    let res: Awaited<ReturnType<CascadedLocalTtsPort["synthesizePcm24k"]>>;
+    try {
+      res = await this.options.localTts.synthesizePcm24k(text, {
+        lang: options.lang,
+        signal: options.signal,
+      });
+    } catch (error) {
+      if (error instanceof CascadedStageError) throw error;
+      if (isAbortError(error) || options.signal.aborted) {
+        throw new CascadedStageError(target.stage, "TTS aborted", { code: "ERR_TTS_ABORTED", cause: error });
+      }
+      const code = error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
+        ? (error as { code: string }).code
+        : "ERR_LOCAL_TTS_SYNTH_FAILED";
+      const message = error instanceof Error ? error.message : String(error);
+      throw new CascadedStageError(target.stage, this.redact(message), { code, cause: error });
+    }
+    if (options.signal.aborted || (!res.ok && res.cancelled)) {
+      throw new CascadedStageError(target.stage, "TTS aborted", { code: "ERR_TTS_ABORTED" });
+    }
+    if (!res.ok) {
+      const stagePrefix = res.failure?.stage ? `[${res.failure.stage}] ` : "";
+      const detail = `${stagePrefix}${res.failure?.reason || "Local offline TTS synthesis failed"}`;
+      throw new CascadedStageError(target.stage, this.redact(detail), {
+        code: res.failure?.code || "ERR_LOCAL_TTS_SYNTH_FAILED",
+        cause: res.failure,
+      });
+    }
+    if (res.pcm24k.length > 0) {
+      options.onPcmChunk(res.pcm24k);
+    }
   }
 
   private async synthesizeMiniMax(

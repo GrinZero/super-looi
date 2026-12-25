@@ -336,6 +336,7 @@ export class VoiceRuntime {
       },
     });
     this.wakeAckTts = new TtsBackend({
+      localTts: options.localTts,
       audio: options.audio,
       vault: options.vault,
       credentials: this.credentials,
@@ -463,10 +464,15 @@ export class VoiceRuntime {
     return this.cascadedModelsCache?.[activeModel]?.state === "ready";
   }
 
-  configuration(): VoiceConfigurationSnapshot {
-    return this.credentials.configuration(this.providerId, {
+  private localVoiceReadiness() {
+    return {
       isLocalAsrReady: this.isLocalAsrReady(),
-    });
+      isLocalTtsReady: this.options.localTts?.isReady() ?? false,
+    };
+  }
+
+  configuration(): VoiceConfigurationSnapshot {
+    return this.credentials.configuration(this.providerId, this.localVoiceReadiness());
   }
 
   cascadedConfig(): CascadedVoiceConfig {
@@ -606,7 +612,7 @@ export class VoiceRuntime {
     this.prewarmLocalAsrIfNeeded();
     if (
       this.state.wakeEnabled &&
-      this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })
+      this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness())
     ) {
       void this.enterStandby();
     }
@@ -707,7 +713,7 @@ export class VoiceRuntime {
     if (
       enabled &&
       options.autoStandby !== false &&
-      this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() }) &&
+      this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness()) &&
       ["idle", "error", "permission"].includes(this.state.phase)
     ) {
       void this.enterStandby();
@@ -861,7 +867,7 @@ export class VoiceRuntime {
     }
     if (
       this.readAudioStatus().permission !== "granted" ||
-      !this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })
+      !this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness())
     ) {
       return false;
     }
@@ -895,7 +901,7 @@ export class VoiceRuntime {
     const reason = this.closed ? "voice_closed"
       : permission !== "granted" ? `microphone_permission_${permission}`
       : this.session?.sessionPurpose === "preview" ? "voice_preview_active"
-      : !this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() }) ? "voice_provider_unconfigured"
+      : !this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness()) ? "voice_provider_unconfigured"
       : undefined;
     if (reason) {
       if (onTranscript) throw Object.assign(new Error(reason), { stage: "voice.listen", code: reason });
@@ -1033,7 +1039,7 @@ export class VoiceRuntime {
 
     // Mode 2: Standby + followUpExpected -> open direct duplex Realtime/Cascaded session with short follow-up window.
     if (request.followUpExpected) {
-      if (!this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })) {
+      if (!this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness())) {
         return { completed: false, channel: "none", interruptedReason: "voice_provider_unconfigured" };
       }
       if (this.readAudioStatus().permission !== "granted") {
@@ -1172,7 +1178,7 @@ export class VoiceRuntime {
           const canResumeWake =
             this.state.wakeEnabled &&
             this.options.canAutoStandby?.() !== false &&
-            this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() });
+            this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness());
           this.publish({ phase: "idle", muted: false });
           if (canResumeWake) {
             void this.enterStandby();
@@ -1248,7 +1254,7 @@ export class VoiceRuntime {
 
     const mutedBroadcast = options.capturePolicy === "muted_broadcast";
     if (!this.session || this.session.sessionPurpose !== "conversation" || this.session.isDisposed) {
-      if (!this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })) {
+      if (!this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness())) {
         return { completed: false, interruptedReason: "voice_provider_unconfigured" };
       }
       if (this.readAudioStatus().permission !== "granted") {
@@ -1400,7 +1406,7 @@ export class VoiceRuntime {
       this.closed ||
       this.options.canAutoStandby?.() === false ||
       this.state.wakeNeedsConfiguration ||
-      !this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() }) ||
+      !this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness()) ||
       !this.state.wakeEnabled
     ) {
       return;
@@ -1742,6 +1748,7 @@ export class VoiceRuntime {
 
     const session: VoiceSession = isCascaded
       ? new CascadedVoiceSession({
+          localTts: this.options.localTts,
           ...sharedConversationHooks,
           ...sharedFastPathHooks,
           fromWakeWord: options.fromWakeWord === true,
@@ -1860,6 +1867,7 @@ export class VoiceRuntime {
 
     const session: VoiceSession = isCascaded
       ? new CascadedVoiceSession({
+          localTts: this.options.localTts,
           purpose: "preview",
           previewText: options.sampleText,
           voiceIdOverride: targetVoiceId,
@@ -1937,7 +1945,7 @@ export class VoiceRuntime {
         !this.session &&
         this.state.wakeEnabled &&
         this.options.canAutoStandby?.() !== false &&
-        this.credentials.isProviderReady(this.providerId, { isLocalAsrReady: this.isLocalAsrReady() })
+        this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness())
       ) {
         void this.enterStandby();
       }

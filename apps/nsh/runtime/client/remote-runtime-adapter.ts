@@ -50,6 +50,7 @@ export interface RemoteProjectionState {
   cascadedModels: any;
   cascadedStage: any;
   appUpdate: any;
+  localTts: any;
   videoLogin: any;
   videoAuth: any;
   systemPermissions: { calendar: string; notification: string; camera: string };
@@ -85,6 +86,7 @@ export function createRemoteProjectionState(initial: RuntimeHydrationPayload): R
     cascadedModels: initial.cascadedModels,
     cascadedStage: undefined,
     appUpdate: initial.appUpdate,
+    localTts: initial.localTts,
     videoLogin: initial.videoLogin,
     videoAuth: initial.videoAuth,
     systemPermissions: { ...initial.systemPermissions },
@@ -97,6 +99,7 @@ export interface RemoteRuntimeBridge {
   readonly runtime: any;
   readonly voice: any;
   readonly video: any;
+  readonly localTts: any;
   readonly permissions: {
     status(): { calendar: string; notification: string; camera: string };
     request(kind: "calendar" | "notification" | "camera"): Promise<string>;
@@ -136,6 +139,7 @@ export function createRemoteRuntimeBridge(
     onFaceRecipeRegister?: (pluginId: string, recipe: any) => void;
     onFaceRecipeClear?: (pluginId: string, expressionId?: string) => void;
     onProactiveVisual?: (title: string, body: string) => void;
+    onLocalTtsChanged?: (snapshot: any) => void;
     onVideoChanged?: (login: any, auth: any) => void;
     onTaskInteraction?: (event: Extract<RuntimeDeltaEvent, { type: "tasks.interaction" }>) => void;
     onTaskInteractionResolved?: (taskId: string, requestId: string) => void;
@@ -186,12 +190,16 @@ export function createRemoteRuntimeBridge(
     state.cascadedConfig = payload.cascadedConfig;
     state.cascadedModels = payload.cascadedModels;
     state.appUpdate = payload.appUpdate;
+    if (payload.localTts !== undefined) state.localTts = payload.localTts;
     state.videoLogin = payload.videoLogin;
     state.videoAuth = payload.videoAuth;
     state.systemPermissions = { ...payload.systemPermissions };
     state.toolInventory = { ...payload.toolInventory };
 
     for (const cb of listeners.updates) cb(state.appUpdate);
+    if (state.localTts !== undefined) {
+      callbacks.onLocalTtsChanged?.(state.localTts);
+    }
     for (const cb of listeners.plugins) cb({ type: "state_changed" });
     for (const cb of listeners.history) cb(true);
     for (const cb of listeners.workItems) cb({ kind: "hydrated" });
@@ -320,6 +328,10 @@ export function createRemoteRuntimeBridge(
         break;
       case "proactive.visual":
         callbacks.onProactiveVisual?.(ev.title, ev.body);
+        break;
+      case "localTts.changed":
+        state.localTts = ev.snapshot;
+        callbacks.onLocalTtsChanged?.(ev.snapshot);
         break;
     }
   };
@@ -876,6 +888,26 @@ export function createRemoteRuntimeBridge(
     },
   };
 
+  const localTts = {
+    snapshot: () => state.localTts,
+    refresh: () => {
+      void client.call("localTts.refresh", {}).catch(() => {});
+    },
+    configure: (patch: any) => client.call("localTts.configure", { patch }),
+    installPack: (packId: string, options?: any) =>
+      client.call("localTts.installPack", { packId, options }),
+    cancelDownload: () => {
+      void client.call("localTts.cancelDownload", {}).catch(() => {});
+    },
+    removePack: (packId: string) => client.call("localTts.removePack", { packId }),
+    unloadModel: () => client.call("localTts.unloadModel", {}),
+    preview: (options?: any) => client.call("localTts.preview", { options }),
+    speak: (text: string, options?: any) => client.call("localTts.speak", { text, options }),
+    stop: () => {
+      void client.call("localTts.stop", {}).catch(() => {});
+    },
+  };
+
   const intelligentUi = {
     attach: (params: IuiAttachParams) =>
       client.call<{ ok: true }>("iui.attach", params as unknown as Record<string, unknown>),
@@ -909,6 +941,7 @@ export function createRemoteRuntimeBridge(
     runtime,
     voice,
     video,
+    localTts,
     permissions,
     intelligentUi,
     applyHydration,
