@@ -63,7 +63,7 @@ function computeStageKey(state: WorkbenchState): unknown[] {
   ];
   switch (state.activeTab) {
     case "phone":
-      return [...base, state.phone, state.busy];
+      return [...base, state.phone, state.busy, state.error, snap?.pairedDevice?.mobileDeviceName];
     case "overview":
       return [
         ...base,

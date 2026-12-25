@@ -181,7 +181,7 @@ export async function startWorkbenchWebServer(
       return;
     }
     const ext = path.extname(fileName).toLowerCase();
-    if (ext !== ".css" && ext !== ".ts" && ext !== ".js") {
+    if (ext !== ".css" && ext !== ".ts" && ext !== ".js" && ext !== ".webp") {
       sendText(res, 404, "Not found");
       return;
     }
@@ -201,6 +201,13 @@ export async function startWorkbenchWebServer(
     }
     if (!stat.isFile()) {
       sendText(res, 404, "Not found");
+      return;
+    }
+
+    if (ext === ".webp") {
+      const content = await fs.readFile(fullPath);
+      res.writeHead(200, { "Content-Type": "image/webp", "Cache-Control": "no-cache" });
+      res.end(content);
       return;
     }
 
