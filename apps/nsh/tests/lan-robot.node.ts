@@ -379,6 +379,14 @@ test("a failed manual retry after an unconfirmed voice stop warns exactly once",
   assert.match(hub.spoken[0]!.spokenText, /未获确认/);
   assert.equal(hub.spoken[0]!.capturePolicy, "muted_broadcast");
   assert.ok(hub.state().error.endsWith(retry.id));
+  const queued = hub.spoken[0]!.signal;
+  assert.equal(queued?.aborted, false);
+  await hub.send({ type: "stop" });
+  ctrl.push({ type: "rpc.res", id: ctrl.frames.at(-1)!.id, ok: true, data: {} });
+  await flush();
+  assert.match(hub.state().notice, /网关已确认/);
+  assert.equal(queued?.aborted, true);
+  assert.equal(hub.spoken.length, 1);
 });
 
 test("voice stop distinguishes gateway acknowledgement from an immediate write error", async (t) => {

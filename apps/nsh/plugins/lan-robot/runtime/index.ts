@@ -55,7 +55,7 @@ class LanRobot implements PluginRuntime<Command> {
   private stage?: Dispose;
   private foreground = true;
   private mapRequest = 0;
-  private lastEstop = { holdUntil: 0 };
+  private lastEstop = { holdUntil: 0, alert: new AbortController() };
   private navPending = false;
 
   constructor(private readonly ctx: PluginContext<State>) {}
@@ -142,6 +142,7 @@ class LanRobot implements PluginRuntime<Command> {
   }
 
   private disconnect(error = "") {
+    if (!this.foreground) this.lastEstop.alert.abort();
     this.release(false);
     this.navPending = false;
     this.ctrl = undefined;
@@ -326,7 +327,7 @@ class LanRobot implements PluginRuntime<Command> {
     const request = this.lastEstop;
     // Allow immediate write failures through without waiting for a network round trip.
     const confirmed = await Promise.race([result, new Promise<undefined>((resolve) => setTimeout(resolve, 0))]);
-    if (request !== this.lastEstop) return { decision: "handled" as const };
+    if (request.alert.signal.aborted) return { decision: "handled" as const };
     if (confirmed === undefined) {
       void this.warnIfEstopFailed(result);
       return { decision: "handled" as const, spokenReply: "急停尚未确认，请检查机器人。" };
@@ -335,19 +336,20 @@ class LanRobot implements PluginRuntime<Command> {
   }
 
   private async warnIfEstopFailed(result: Promise<boolean>) {
-    const request = this.lastEstop;
+    const { signal } = this.lastEstop.alert;
     const confirmed = await result;
-    if (request !== this.lastEstop || confirmed || !this.ctx.scope.active || !this.foreground) return;
+    if (signal.aborted || confirmed || !this.ctx.scope.active || !this.foreground) return;
     try {
       await this.ctx.ai?.speak({
         spokenText: ESTOP_FAILURE,
         delivery: "when_idle",
         capturePolicy: "muted_broadcast",
+        signal,
         holdAliveMs: 1_000,
         verbatim: true,
       });
     } catch (error) {
-      if (request !== this.lastEstop) return;
+      if (signal.aborted) return;
       this.patch({ error: [this.ctx.getState().error, message(error)].filter(Boolean).join(" · ") });
     }
   }
@@ -356,8 +358,9 @@ class LanRobot implements PluginRuntime<Command> {
     const lane = this.ctrl;
     const robot = this.ctx.getState().robot;
     if (!lane || !robot) return false;
-    // Compare request identity, since two stops can arrive in the same millisecond.
-    const request = { holdUntil: Date.now() + 400 };
+    // The previous alert might already be queued in the host's voice session.
+    this.lastEstop.alert.abort();
+    const request = { holdUntil: Date.now() + 400, alert: new AbortController() };
     this.lastEstop = request;
     this.wheel?.release(false);
     const reply = lane.rpc("robot.estop", robot.id, { reason });
@@ -370,12 +373,12 @@ class LanRobot implements PluginRuntime<Command> {
     });
     try {
       await reply;
-      if (request === this.lastEstop && lane === this.ctrl && this.ctx.getState().robot?.id === robot.id) {
+      if (!request.alert.signal.aborted && lane === this.ctrl && this.ctx.getState().robot?.id === robot.id) {
         this.patch({ notice: "网关已确认急停指令" });
       }
       return true;
     } catch (error) {
-      if (request !== this.lastEstop) return false;
+      if (request.alert.signal.aborted) return false;
       const { stage, code, reason } = extractPluginFailure(error, "robot.estop");
       this.report(lane, [stage, code, reason].filter((part) => part !== undefined).join(" · "));
       return false;
