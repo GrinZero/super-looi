@@ -53,7 +53,7 @@ class LanRobot implements PluginRuntime<Command> {
   private stage?: Dispose;
   private foreground = true;
   private mapRequest = 0;
-  private holdUntil = 0;
+  private lastEstop = { holdUntil: 0 };
   private navPending = false;
 
   constructor(private readonly ctx: PluginContext<State>) {}
@@ -112,7 +112,7 @@ class LanRobot implements PluginRuntime<Command> {
               !state.robot?.permitted ||
               motionBlocked(state) ||
               state.driving ||
-              Date.now() < this.holdUntil
+              Date.now() < this.lastEstop.holdUntil
             ) {
               throw new Error("robot.drive · ERR_CONTROL_UNAVAILABLE");
             }
@@ -321,15 +321,18 @@ class LanRobot implements PluginRuntime<Command> {
 
   private async voiceEstop() {
     const result = this.estop("voice_reflex");
+    const request = this.lastEstop;
     // Allow immediate write failures through without waiting for a network round trip.
     const confirmed = await Promise.race([result, new Promise<undefined>((resolve) => setTimeout(resolve, 0))]);
+    if (request !== this.lastEstop) return { decision: "handled" as const };
     const failure = "急停未获确认，请立即检查机器人。";
     if (confirmed === undefined) {
       void result.then(async (ok) => {
-        if (ok || !this.ctx.scope.active || !this.foreground) return;
+        if (request !== this.lastEstop || ok || !this.ctx.scope.active || !this.foreground) return;
         try {
           await this.ctx.ai?.speak({ spokenText: failure, delivery: "when_idle", verbatim: true });
         } catch (error) {
+          if (request !== this.lastEstop) return;
           this.patch({ error: [this.ctx.getState().error, message(error)].filter(Boolean).join(" · ") });
         }
       });
@@ -342,7 +345,9 @@ class LanRobot implements PluginRuntime<Command> {
     const lane = this.ctrl;
     const robot = this.ctx.getState().robot;
     if (!lane || !robot) return false;
-    this.holdUntil = Date.now() + 400;
+    // Compare request identity, since two stops can arrive in the same millisecond.
+    const request = { holdUntil: Date.now() + 400 };
+    this.lastEstop = request;
     this.wheel?.release(false);
     const reply = lane.rpc("robot.estop", robot.id, { reason });
     this.patch({
@@ -354,11 +359,12 @@ class LanRobot implements PluginRuntime<Command> {
     });
     try {
       await reply;
-      if (lane === this.ctrl && this.ctx.getState().robot?.id === robot.id) {
+      if (request === this.lastEstop && lane === this.ctrl && this.ctx.getState().robot?.id === robot.id) {
         this.patch({ notice: "网关已确认急停指令" });
       }
       return true;
     } catch (error) {
+      if (request !== this.lastEstop) return false;
       const { stage, code, reason } = extractPluginFailure(error, "robot.estop");
       this.report(lane, [stage, code, reason].filter((part) => part !== undefined).join(" · "));
       return false;
@@ -400,7 +406,7 @@ class LanRobot implements PluginRuntime<Command> {
         if (state.driving) this.release(true);
         return;
       case "joystick":
-        if (!this.stage || !robot || !lane || motionBlocked(state) || Date.now() < this.holdUntil) return;
+        if (!this.stage || !robot || !lane || motionBlocked(state) || Date.now() < this.lastEstop.holdUntil) return;
         if (!Number.isFinite(cmd.speed) || !Number.isFinite(cmd.turn)) {
           this.release(true);
           return;
@@ -415,7 +421,7 @@ class LanRobot implements PluginRuntime<Command> {
         if (!state.driving) this.patch({ driving: true, notice: "", error: "" });
         return;
       case "goto":
-        if (!this.stage || !lane || !robot || motionBlocked(state) || state.driving || Date.now() < this.holdUntil)
+        if (!this.stage || !lane || !robot || motionBlocked(state) || state.driving || Date.now() < this.lastEstop.holdUntil)
           return;
         if (
           !floor ||

@@ -344,6 +344,24 @@ test("voice reflex writes immediately under 20 ms and holds off motion", async (
   assert.match(hub.spoken[0]!, /未获确认/);
 });
 
+test("a late voice stop failure cannot overwrite or announce over a confirmed retry", async (t) => {
+  const hub = await setup(t);
+  await hub.send(pair);
+  const ctrl = hub.sockets[0]!;
+  await hub.voice("急停");
+  const first = ctrl.frames.at(-1)!;
+  await hub.send({ type: "stop" });
+  const retry = ctrl.frames.at(-1)!;
+  assert.notEqual(retry.id, first.id);
+  ctrl.push({ type: "rpc.res", id: retry.id, ok: true, data: {} });
+  await flush();
+  ctrl.push({ type: "rpc.res", id: first.id, ok: false, error: { code: "DENIED", reason: "rejected" } });
+  await flush();
+  assert.match(hub.state().notice, /网关已确认/);
+  assert.equal(hub.state().error, "");
+  assert.deepEqual(hub.spoken, []);
+});
+
 test("voice stop distinguishes gateway acknowledgement from an immediate write error", async (t) => {
   const hub = await setup(t);
   await hub.send(pair);
