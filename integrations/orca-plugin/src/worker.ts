@@ -337,6 +337,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           // Ignore if no panel is open.
         }
         activeWorkbenchServer?.broadcast("mobile.tasks.changed", eventPayload);
+      } else if (event === "mobile.phone.changed") {
+        const eventPayload = { updatedAt: typeof payload.updatedAt === "number" ? payload.updatedAt : Date.now() };
+        try {
+          orca.panels.post("mobile.phone.changed", eventPayload);
+        } catch {
+          // No panel is open.
+        }
+        activeWorkbenchServer?.broadcast("mobile.phone.changed", eventPayload);
       } else if (event === "mobile.schedules.changed") {
         const eventPayload = {
           ...(typeof payload.kind === "string" ? { kind: payload.kind } : {}),

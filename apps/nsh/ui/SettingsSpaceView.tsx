@@ -1,5 +1,5 @@
 import { t, type LanguagePreference } from "../i18n";
-import { Scroll, signal, Text, View } from "nsh";
+import { platform, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type {
   AppearancePreference,
@@ -195,6 +195,17 @@ export function SettingsSpaceView(props: {
             );
           }}
         </Each>
+        <If when={platform.os === "android"}>
+          <ActionButton
+            testID="phone-control-settings"
+            kind="quiet"
+            label={t("phoneControlSettings")}
+            onPress={() => void props.store.openSystemSettingsFor("phone")}
+          />
+        </If>
+        <If when={platform.os === "ios"}>
+          <Text class="text-muted-foreground text-xs">{t("phoneControlUnavailable")}</Text>
+        </If>
       </View>
     </DeckSection>
   );

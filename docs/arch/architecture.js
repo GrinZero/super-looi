@@ -44,7 +44,7 @@ globalThis.LOOI_ARCH = {
     },
     {
       id: "runtime", x: 280, y: 86, title: "MobileRuntime", symbol: "layers", category: "TypeScript · 本机业务", detail: "agent / updates / home / body / plugins", path: "apps/nsh/runtime/application.ts",
-      description: "MobileRuntime 作为薄组装根协调共享 SQLite/Vault/LangfuseTracer 与领域子门面：AgentRuntime、ScheduleRuntime、ProactiveRuntime（统一注意力仲裁器 ProactiveAnnouncer：Layer 0 硬门槛、Layer 1 DecisionModels/小模型语义裁决、Layer 2 爆发微聚合与全源收口）、HomeController、BodyRuntime、AppUpdateController 与 PluginController 及 GitHub 只读凭据。",
+      description: "MobileRuntime 作为薄组装根协调共享 SQLite/Vault/LangfuseTracer 与领域子门面：AgentRuntime、PhoneController（本机授权、串行执行、离线计划与 Orca 结果同步）、ScheduleRuntime、ProactiveRuntime（统一注意力仲裁器 ProactiveAnnouncer：Layer 0 硬门槛、Layer 1 DecisionModels/小模型语义裁决、Layer 2 爆发微聚合与全源收口）、HomeController、BodyRuntime、AppUpdateController 与 PluginController 及 GitHub 只读凭据。",
       files: [
         { path: "apps/nsh/runtime/application.ts", entry: "export class MobileRuntime", anchors: [{ label: "组装根入口", match: "export class MobileRuntime" }, { label: "前台急停", match: "async cancelForeground(" }] },
         { path: "apps/nsh/runtime/proactive.ts", entry: "export class ProactiveRuntime", anchors: [{ label: "宿主主动播报门面", match: "export class ProactiveRuntime" }, { label: "前台桥接", match: "attachForegroundBridge(" }] },
@@ -62,6 +62,12 @@ globalThis.LOOI_ARCH = {
         { path: "apps/nsh/runtime/agent/model-vault-ops.ts", entry: "export function applyRemoveCredentialMutation" },
         { path: "apps/nsh/runtime/agent/oauth.ts", entry: "export class LlmOAuthFlow" },
         { path: "apps/nsh/runtime/agent/history.ts", entry: "export class TaskHistoryStore" },
+        { path: "apps/nsh/runtime/phone/controller.ts", entry: "export class PhoneController" },
+        { path: "apps/nsh/runtime/phone/driver.ts", entry: "export class PhoneSession" },
+        { path: "apps/nsh/runtime/phone/recipes.ts", entry: "export async function executeGoal" },
+        { path: "apps/nsh/src/phone.rs", entry: "pub(crate) fn dispatch" },
+        { path: "apps/nsh/native/android/com/superlooi/nsh/PhoneBridge.java", entry: "public final class PhoneBridge" },
+        { path: "apps/nsh/native/android/com/superlooi/nsh/PhoneDisplay.java", entry: "public final class PhoneDisplay" },
         { path: "apps/nsh/runtime/schedule.ts", entry: "export class ScheduleRuntime" },
         { path: "apps/nsh/runtime/home-controller.ts", entry: "export class HomeController" },
         { path: "apps/nsh/runtime/plugins/controller.ts", entry: "export class PluginController" },

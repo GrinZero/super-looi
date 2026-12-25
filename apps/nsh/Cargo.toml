@@ -117,7 +117,13 @@ permissions = [
   "android.permission.WRITE_CALENDAR",
   "android.permission.REQUEST_INSTALL_PACKAGES",
 ]
+queries = [
+  '<intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>',
+]
 application = [
+  '<service android:name="com.superlooi.nsh.PhoneAccessibility" android:label="LOOI 手机操控" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/looi_phone"/></service>',
+  '<provider android:name="com.superlooi.nsh.PhoneDisplay" android:authorities="${applicationId}.phone-display" android:permission="android.permission.DUMP" android:exported="true"/>',
+  '<receiver android:name="com.superlooi.nsh.PhoneBridge" android:exported="false"/>',
   '<provider android:name="com.superlooi.nsh.SuperLooiInitProvider" android:authorities="${applicationId}.superlooi-init" android:exported="false"/>',
   '<service android:name="com.superlooi.nsh.ScheduleKeepAliveService" android:exported="false" android:foregroundServiceType="dataSync"/>',
   '<receiver android:name="com.superlooi.nsh.ScheduleAlarmReceiver" android:exported="false"/>',

@@ -1,6 +1,7 @@
 import type { PluginRequestInput, PluginRequestOutput, PluginRequests } from "orca/host";
 import type {
   MobileBodyPulseResult,
+  PhoneStatus,
   MobileBodyServoDriveResult,
   MobileBodyStopResult,
   MobileCameraFrameResult,
@@ -66,6 +67,10 @@ export function registerMobileManagementRpcs(
   registerRpc: RegisterRpcFn,
   callMobile: CallMobileFn,
 ): void {
+  registerRpc("mobile.phone.run", (input) => callMobile<PhoneStatus>("mobile.phone.run", asRecord(input)));
+  registerRpc("mobile.phone.schedule", (input) => callMobile<PhoneStatus>("mobile.phone.schedule", asRecord(input)));
+  registerRpc("mobile.phone.cancel", (input) => callMobile<PhoneStatus>("mobile.phone.cancel", asRecord(input)));
+  registerRpc("mobile.phone.status", (input) => callMobile<PhoneStatus>("mobile.phone.status", asRecord(input)));
   registerRpc("mobile.overview.get", () =>
     callMobile<MobileOverviewSnapshot>("mobile.overview.get"),
   );

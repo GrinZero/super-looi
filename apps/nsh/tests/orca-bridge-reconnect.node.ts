@@ -16,6 +16,7 @@ import {
 import { createEffectScope } from "../runtime/plugins/effect-scope.js";
 import type {
   PluginContext,
+  PluginManagementCapability,
   PluginStorage,
   PluginVisionCapability,
   PluginWebSocketConnection,
@@ -98,6 +99,13 @@ async function createMockMacServer(
         onMessage: (raw) => {
           void (async () => {
             const wire = validateWireFrame(JSON.parse(raw));
+            if (wire.phase === "pair" && authErrorCode) {
+              client.sendText(JSON.stringify({
+                phase: "auth_error",
+                error: { stage: "mac.pair", code: authErrorCode, reason: "Pairing code expired" },
+              }));
+              return;
+            }
             if (wire.phase === "pair") {
               const plain = await openFrame(initialKey, wire, "m2d", "pair", pairToken);
               const hello = JSON.parse(plain) as PairHelloPayload;
@@ -605,11 +613,16 @@ test("offline unpair (ERR_DEVICE_NOT_PAIRED) clears persisted grant so re-pairin
 
   const def = orcaBridgeDefinition();
   const scope = createEffectScope("plugin:orca-bridge:offline-unpair", "orca-bridge");
+  const revoked: string[] = [];
   t.after(async () => {
     await scope.dispose();
   });
   let state: OrcaBridgePluginState = def.initialState(storage);
   const ctx: PluginContext<OrcaBridgePluginState> = {
+    management: {
+      subscribeTasks: () => {},
+      revokePhone: (actor: string) => { revoked.push(actor); },
+    } as PluginManagementCapability,
     manifest: def.manifest,
     scope,
     forkScope: (label) => scope.fork(label),
@@ -715,4 +728,19 @@ test("offline unpair (ERR_DEVICE_NOT_PAIRED) clears persisted grant so re-pairin
   assert.equal(state.connectionState, "connected");
   assert.equal(state.embodiedModeActive, false);
   assert.equal(data.has("embodied_mode_grant"), false);
+
+  // A rejection for a new QR code says nothing about the existing pair.
+  revoked.length = 0;
+  macB.setAuthErrorCode("ERR_DECRYPT_FAILED");
+  await assert.rejects(plugin.handleCommand({ type: "pair_with_code", code: codeB }), /ERR_DECRYPT_FAILED/);
+  assert.deepEqual(revoked, []);
+  await plugin.handleCommand({ type: "pair_with_code", code: codeA });
+
+  // Orca paired a different phone while this one was offline.
+  macA.setAuthErrorCode("ERR_DECRYPT_FAILED");
+  macA.dropActiveClient();
+  for (let i = 0; i < 80 && revoked.length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.deepEqual(revoked, ["mac_A"]);
 });

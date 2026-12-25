@@ -1,3 +1,4 @@
+import type { PhoneRequest, PhoneStatus } from "./generated/protocol.js";
 import type {
   BridgeError,
   DisconnectReason,
@@ -96,7 +97,7 @@ export interface BridgePanelSnapshot {
   readonly auditLogs: readonly MacAuditEntry[];
 }
 
-export type WorkbenchPanelTab = "overview" | "embodied" | "tasks" | "schedules" | "memory" | "workspace";
+export type WorkbenchPanelTab = "overview" | "embodied" | "tasks" | "schedules" | "memory" | "workspace" | "phone";
 
 export interface WorkbenchOpenResult {
   readonly opened: true;
@@ -137,6 +138,10 @@ declare module "orca" {
     "bridge.unpair": {
       output: BridgePanelSnapshot;
     };
+    "mobile.phone.run": { input: PhoneRequest; output: PhoneStatus };
+    "mobile.phone.schedule": { input: PhoneRequest; output: PhoneStatus };
+    "mobile.phone.status": { input: { mobileDeviceId: string }; output: PhoneStatus };
+    "mobile.phone.cancel": { input: Pick<PhoneRequest, "mobileDeviceId" | "taskId" | "runId">; output: PhoneStatus };
     "mobile.overview.get": {
       output: MobileOverviewSnapshot;
     };
@@ -253,6 +258,7 @@ declare module "orca" {
   interface PluginPanelEvents {
     "bridge.state.changed": BridgePanelSnapshot;
     "mobile.tasks.changed": { updatedAt: number; historyChanged?: boolean };
+    "mobile.phone.changed": { updatedAt: number };
     "mobile.schedules.changed": { kind?: string; ruleId?: string; runId?: string; updatedAt: number };
     "mobile.embodied.changed": MobileEmbodiedChangedEvent;
     "mobile.webrtc.ice": MobileWebRtcIceEvent;

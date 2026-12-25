@@ -101,7 +101,7 @@ export interface RemoteRuntimeBridge {
     status(): { calendar: string; notification: string; camera: string };
     request(kind: "calendar" | "notification" | "camera"): Promise<string>;
     openSettings(
-      kind: "app" | "calendar" | "notification" | "camera" | "bluetooth" | "microphone" | "exact_alarm",
+      kind: "app" | "calendar" | "notification" | "camera" | "bluetooth" | "microphone" | "exact_alarm" | "phone",
     ): Promise<boolean>;
   };
   readonly intelligentUi: {
@@ -868,7 +868,7 @@ export function createRemoteRuntimeBridge(
       return res.state;
     },
     openSettings: async (
-      kind: "app" | "calendar" | "notification" | "camera" | "bluetooth" | "microphone" | "exact_alarm",
+      kind: "app" | "calendar" | "notification" | "camera" | "bluetooth" | "microphone" | "exact_alarm" | "phone",
     ) => {
       const res = await client.call<{ opened: boolean }>("permissions.openSettings", { kind });
       return Boolean(res.opened);
