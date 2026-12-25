@@ -339,7 +339,13 @@ class LanRobot implements PluginRuntime<Command> {
     const confirmed = await result;
     if (request !== this.lastEstop || confirmed || !this.ctx.scope.active || !this.foreground) return;
     try {
-      await this.ctx.ai?.speak({ spokenText: ESTOP_FAILURE, delivery: "when_idle", verbatim: true });
+      await this.ctx.ai?.speak({
+        spokenText: ESTOP_FAILURE,
+        delivery: "when_idle",
+        capturePolicy: "muted_broadcast",
+        holdAliveMs: 1_000,
+        verbatim: true,
+      });
     } catch (error) {
       if (request !== this.lastEstop) return;
       this.patch({ error: [this.ctx.getState().error, message(error)].filter(Boolean).join(" · ") });

@@ -5,6 +5,7 @@ import { setTimeout as delay, setImmediate as flush } from "node:timers/promises
 import type {
   EffectScope,
   PluginContext,
+  PluginSpeakOptions,
   PluginVoiceTool,
   PluginWebSocketOptions,
   UserTurnBailResult,
@@ -91,7 +92,7 @@ async function setup(t: TestContext, options: { claimed?: boolean; cert?: string
   const sockets: Socket[] = [];
   let state = config.initialState({} as never);
   let voice: (turn: { channel: string; text: string }) => UserTurnBailResult | Promise<UserTurnBailResult>;
-  const spoken: string[] = [];
+  const spoken: PluginSpeakOptions[] = [];
   let pulse: PluginVoiceTool;
   let ble: (value: { connected: boolean }) => void;
   let foreground: (active: boolean) => void;
@@ -114,8 +115,8 @@ async function setup(t: TestContext, options: { claimed?: boolean; cert?: string
     },
     stage: { usePresentation: () => () => {}, onHostExit: () => {} },
     ai: {
-      async speak({ spokenText }: { spokenText: string }) {
-        spoken.push(spokenText);
+      async speak(options: PluginSpeakOptions) {
+        spoken.push(options);
       },
       interceptUserTurn: (fn: typeof voice) => {
         voice = fn;
@@ -341,7 +342,7 @@ test("voice reflex writes immediately under 20 ms and holds off motion", async (
   });
   await flush();
   assert.match(hub.state().error, /control · DENIED · not authorized/);
-  assert.match(hub.spoken[0]!, /未获确认/);
+  assert.match(hub.spoken[0]!.spokenText, /未获确认/);
 });
 
 test("a late voice stop failure cannot overwrite or announce over a confirmed retry", async (t) => {
@@ -375,7 +376,8 @@ test("a failed manual retry after an unconfirmed voice stop warns exactly once",
     await flush();
   }
   assert.equal(hub.spoken.length, 1);
-  assert.match(hub.spoken[0]!, /未获确认/);
+  assert.match(hub.spoken[0]!.spokenText, /未获确认/);
+  assert.equal(hub.spoken[0]!.capturePolicy, "muted_broadcast");
   assert.ok(hub.state().error.endsWith(retry.id));
 });
 
