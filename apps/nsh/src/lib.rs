@@ -21,6 +21,7 @@ mod lan_room;
 ))]
 mod linux_shell;
 mod login_browser;
+mod media_web_player;
 mod oauth_browser;
 mod runtime_host;
 mod schedule_native;

@@ -22,6 +22,7 @@ import type {
   RuntimeDeltaEvent,
   RuntimeHydrationPayload,
 } from "../rpc/protocol.js";
+import type { MediaPlaybackPresence, MediaPlayerControlAction } from "../plugins/contracts.js";
 import type { RuntimeClient } from "./runtime-client.js";
 
 export interface RemoteProjectionState {
@@ -134,6 +135,7 @@ export function createRemoteRuntimeBridge(
     onBodyDockChanged?: (docked: boolean) => void;
     onHomeChanged?: (configuration: any, connection: any, dashboard?: any) => void;
     onDecisionChanged?: (snapshot: any) => void;
+    onMediaPresence?: (presence: MediaPlaybackPresence | null) => void;
     onFacePluginLease?: (lease: PluginFaceLease) => void;
     onFaceRecipesReset?: (recipes: readonly PluginFaceRecipe[]) => void;
     onFaceRecipeRegister?: (pluginId: string, recipe: PluginFaceRecipe) => void;
@@ -150,6 +152,7 @@ export function createRemoteRuntimeBridge(
     callbacks.onFaceRecipesReset?.(payload.pluginFaceRecipes ?? []);
     if (payload.pluginFaceLease) callbacks.onFacePluginLease?.(payload.pluginFaceLease);
   };
+  callbacks.onMediaPresence?.(initial.mediaPlayback ?? null);
   restoreFace(initial);
 
   const inFlightTaskDetails = new Set<string>();
@@ -170,6 +173,7 @@ export function createRemoteRuntimeBridge(
   };
 
   const applyHydration = (payload: RuntimeHydrationPayload) => {
+    callbacks.onMediaPresence?.(payload.mediaPlayback ?? null);
     restoreFace(payload);
     state.uiSessionId = payload.uiSessionId;
     state.watchesDevelopmentPackages = payload.watchesDevelopmentPackages;
@@ -317,6 +321,9 @@ export function createRemoteRuntimeBridge(
         state.videoLogin = ev.login;
         state.videoAuth = ev.auth;
         callbacks.onVideoChanged?.(ev.login, ev.auth);
+        break;
+      case "media.presence":
+        callbacks.onMediaPresence?.(ev.presence);
         break;
       case "face.plugin_lease":
         callbacks.onFacePluginLease?.(ev.lease);
@@ -511,6 +518,8 @@ export function createRemoteRuntimeBridge(
       },
     },
     plugins: {
+      dispatchMediaControl: (control: MediaPlayerControlAction) =>
+        client.call("plugins.dispatchMediaControl", { control }),
       get watchesDevelopmentPackages() {
         return state.watchesDevelopmentPackages;
       },

@@ -244,6 +244,36 @@ export async function verifyWakeRuntime() {
     check(closeWritten, "session.close was not sent after PCM write");
     ordering.close();
 
+    ready = true;
+    let playing = true;
+    const mediaSocket = new SocketFixture();
+    const mediaVoice = new VoiceRuntime({
+      vault: { get: (key) => saved.get(key) ?? "", set: () => {}, remove: () => {} },
+      audio,
+      canAutoStandby: () => !playing,
+      resolveIdleSleepMs: () => playing ? 15_000 : undefined,
+      connect: async () => mediaSocket,
+      onState: () => {}, requestTask: async () => "", cancelTask: () => {},
+    });
+    await mediaVoice.enterStandby();
+    check(mediaVoice.snapshot().phase === "idle", "music must suspend local wake");
+    await mediaVoice.start();
+    mediaSocket.push({ type: "session.created" });
+    await wait(35);
+    mediaVoice.yieldToMediaPlayback();
+    mediaSocket.push({ type: "response.output_audio.started", response_id: "music" });
+    mediaSocket.push({ type: "response.output_audio.delta", response_id: "music", delta: "AAAAAA==" });
+    mediaSocket.push({ type: "response.output_audio.done", response_id: "music" });
+    await wait(40);
+    check(mediaVoice.snapshot().phase === "speaking", "media cut off voice confirmation");
+    playback = 0;
+    await wait(60);
+    check(mediaVoice.snapshot().phase === "idle", "media failed to reclaim audio after confirmation");
+    playing = false;
+    await mediaVoice.enterStandby();
+    check(mediaVoice.snapshot().phase === "standby", "music stop failed to restore local wake");
+    mediaVoice.close();
+
     permission = "undetermined";
     let permissionRequests = 0;
     const permissionVoice = new VoiceRuntime({

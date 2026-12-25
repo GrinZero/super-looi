@@ -80,7 +80,9 @@ pub(crate) fn install(
                                 sys_sync.call_sync(&service, &method, &args)
                             }
                             "audio" | "xiaomi_camera" | "device_camera" | "device_motion"
-                            | "embodied_webrtc" => media_sync.call_sync(&service, &method, &args),
+                            | "media_web_player" | "embodied_webrtc" => {
+                                media_sync.call_sync(&service, &method, &args)
+                            }
                             _ => Err(format!("ERR_UNKNOWN_SERVICE: {service}")),
                         }
                     })();

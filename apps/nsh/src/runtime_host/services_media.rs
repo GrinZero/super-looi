@@ -11,6 +11,7 @@ use crate::{
     credentials::CredentialVault,
     device_camera::DeviceCameraHost,
     device_motion::DeviceMotionHost,
+    media_web_player::MediaWebPlayerHost,
     webrtc::{
         EmbodiedWebRtcHost, MobileWebRtcCloseParams, MobileWebRtcIceParams,
         MobileWebRtcOfferParams, MobileWebRtcReconfigureParams,
@@ -20,6 +21,7 @@ use crate::{
 use super::services_sys::str_arg;
 
 pub(crate) struct MediaServices {
+    media_web_player: MediaWebPlayerHost,
     pub(crate) audio: Rc<RefCell<VoiceAudio>>,
     pub(crate) xiaomi_camera: Arc<XiaomiCameraHost>,
     pub(crate) device_camera: Arc<DeviceCameraHost>,
@@ -37,6 +39,7 @@ impl MediaServices {
         let audio_tap = audio.borrow().webrtc_tap();
         let embodied_webrtc = EmbodiedWebRtcHost::new(device_camera.clone(), audio_tap);
         Ok(Self {
+            media_web_player: MediaWebPlayerHost,
             audio,
             xiaomi_camera,
             device_camera,
@@ -47,6 +50,8 @@ impl MediaServices {
 
     pub(crate) fn close(&self) {
         self.embodied_webrtc.close_nonblocking("runtime_close");
+        self.media_web_player.close_login();
+        self.media_web_player.stop();
         self.audio.borrow_mut().stop();
         self.xiaomi_camera.stop_all();
         self.device_camera.stop_all();
@@ -60,6 +65,7 @@ impl MediaServices {
         args: &Value,
     ) -> Result<Value, String> {
         match service {
+            "media_web_player" => self.call_media_web_player_sync(method, args),
             "audio" => self.call_audio_sync(method, args),
             "xiaomi_camera" => self.call_xiaomi_camera_sync(method, args),
             "device_camera" => self.call_device_camera_sync(method, args),
@@ -622,6 +628,30 @@ impl MediaServices {
                 Ok(Value::Null)
             }
             _ => Err(format!("ERR_UNKNOWN_METHOD: device_motion.{method}")),
+        }
+    }
+
+    fn call_media_web_player_sync(&self, method: &str, args: &Value) -> Result<Value, String> {
+        match method {
+            "supported" => Ok(json!(self.media_web_player.supported())),
+            "loadHtml" => {
+                let html = str_arg(args, "html")?.to_owned();
+                let base_url = str_arg(args, "baseUrl")?.to_owned();
+                Ok(json!(self.media_web_player.load_html(html, base_url)?))
+            }
+            "evalJs" => {
+                let script = str_arg(args, "script")?.to_owned();
+                Ok(json!(self.media_web_player.eval_js(script)?))
+            }
+            "stop" => Ok(json!(self.media_web_player.stop())),
+            "openLogin" => {
+                let url = str_arg(args, "url")?.to_owned();
+                let title = args["title"].as_str().map(str::to_owned);
+                Ok(json!(self.media_web_player.open_login(url, title)?))
+            }
+            "closeLogin" => Ok(json!(self.media_web_player.close_login())),
+            "drainEventsJson" => Ok(json!(self.media_web_player.drain_events_json())),
+            _ => Err(format!("ERR_UNKNOWN_METHOD: media_web_player.{method}")),
         }
     }
 

@@ -4,6 +4,7 @@
  */
 
 import type { RobotFaceController, PluginFaceExpressionId, FaceExpressionBehavior } from "@super-looi/runtime/face";
+import type { MediaPlaybackPresence } from "../plugins/contracts.js";
 import type { IuiAvailableEvent } from "../intelligent-ui/protocol.js";
 
 export type PluginFaceLease = ReturnType<RobotFaceController["getPluginLayerSummary"]>;
@@ -72,6 +73,7 @@ export type RuntimeDeltaEvent =
   | { readonly type: "video.changed"; readonly login: unknown; readonly auth: unknown }
   | { readonly type: "face.recipe_register"; readonly pluginId: string; readonly recipe: PluginFaceRecipe }
   | { readonly type: "face.recipe_clear"; readonly pluginId: string; readonly expressionId?: string }
+  | { readonly type: "media.presence"; readonly presence: MediaPlaybackPresence | null }
   | { readonly type: "face.plugin_lease"; readonly lease: PluginFaceLease }
   | { readonly type: "proactive.visual"; readonly title: string; readonly body: string }
   | { readonly type: "ui.notify"; readonly message: string }
@@ -103,6 +105,7 @@ export interface RuntimeHydrationPayload {
   readonly voiceConfig: unknown;
   readonly cascadedConfig: unknown;
   readonly cascadedModels: unknown;
+  readonly mediaPlayback?: MediaPlaybackPresence | null;
   readonly appUpdate: unknown;
   readonly pluginFaceLease?: PluginFaceLease;
   readonly pluginFaceRecipes?: readonly PluginFaceRecipe[];

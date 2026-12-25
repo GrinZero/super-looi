@@ -139,8 +139,10 @@ fn main() {
         println!("cargo:rerun-if-changed=native/ios/CalendarNative.m");
         println!("cargo:rerun-if-changed=native/ios/SystemTts.m");
         println!("cargo:rerun-if-changed=native/ios/AppUpdateNative.m");
+        println!("cargo:rerun-if-changed=native/ios/MediaWebPlayer.m");
         println!("cargo:rerun-if-changed=native/ios/WakeAudioIos.m");
         cc::Build::new()
+            .file("native/ios/MediaWebPlayer.m")
             .file("native/ios/CameraMedia.m")
             .file("native/ios/DeviceCamera.m")
             .file("native/ios/DeviceMotion.m")
@@ -173,6 +175,7 @@ fn main() {
             .flag("-fblocks")
             .compile("looi_app_update_native");
         for framework in [
+            "WebKit",
             "UIKit",
             "AVFoundation",
             "VideoToolbox",

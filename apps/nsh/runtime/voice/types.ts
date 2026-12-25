@@ -271,6 +271,7 @@ export interface VoiceRuntimeOptions {
   ) => void;
   /** Optional override for conversation idle sleep timeout in ms (defaults to 12000ms). */
   idleSleepMs?: number;
+  resolveIdleSleepMs?: () => number | undefined;
   vault: Vault;
   /** Shared logical conversation used by the backend task runtime. */
   conversationId?: () => string;

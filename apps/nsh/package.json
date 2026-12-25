@@ -19,7 +19,7 @@
     "test:trace-export": "node --import tsx --test tests/trace-export.node.ts",
     "test:provider-plugins": "node --import tsx --test tests/provider-plugins.node.ts",
     "test:work-items": "node --import tsx --test tests/work-item-tools.node.ts",
-    "test:plugin-host": "node --import tsx --test tests/plugin-host-v2.node.ts tests/plugin-distribution.node.ts tests/plugin-release-pipeline.node.ts",
+    "test:plugin-host": "node --import tsx --test tests/plugin-host-v2.node.ts tests/plugin-distribution.node.ts tests/plugin-release-pipeline.node.ts tests/youtube-music-plugin.node.ts",
     "test:embodied": "node --import tsx --test tests/plugin-embodied-v2.node.ts",
     "test:ecosystem": "node --import tsx --test tests/plugin-ecosystem-v2.node.ts",
     "test:werewolf-judge": "pnpm test:werewolf",

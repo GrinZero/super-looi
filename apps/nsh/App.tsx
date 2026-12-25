@@ -157,6 +157,8 @@ function App() {
             toastItem={store.faceToastItem()}
             onInspectToast={() => inspectToast(store.activeToastDetail())}
             voiceState={store.voiceState()}
+            mediaPlayback={store.mediaPlayback()}
+            onMediaControl={store.dispatchMediaControl}
             voiceConfigured={store.voiceConfigured()}
             voiceAudioLevel={store.voiceAudioLevel()}
             voiceProviderLabel={store.voiceProviderLabel()}

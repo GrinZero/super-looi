@@ -344,6 +344,11 @@ export function createAppStore() {
     });
     if (returnStack.length > 8) returnStack.shift();
   };
+  const mediaPlayback = signal<import("./runtime/plugins/contracts").MediaPlaybackPresence | null>(null);
+  const mediaPlaying = computed(() => {
+    const status = mediaPlayback()?.status;
+    return status === "playing" || status === "buffering";
+  });
   const voiceState = signal<VoiceState>({
     phase: "idle",
     muted: false,
@@ -851,6 +856,7 @@ export function createAppStore() {
     );
   });
   const canAutoStandby = () =>
+    !mediaPlaying() &&
     ready() &&
     lifecycle() === "active" &&
     (activeSpace() === "face" || activeSpace() === "voice") &&
@@ -1561,6 +1567,9 @@ export function createAppStore() {
     if (space === "face" && state.purpose === "preview") {
       standbyArmed = false;
       voice.endSession();
+    } else if (mediaPlaying()) {
+      clearWakeErrorRecovery(true);
+      standbyArmed = false;
     } else if (state.wakeEnabled && state.phase === "idle") {
       standbyArmed = true;
       void voice.enterStandby();
@@ -1825,6 +1834,7 @@ export function createAppStore() {
         onDecisionChanged: (snap) => {
           if (alive && snap) decisionSettings.set(snap);
         },
+        onMediaPresence: (presence) => mediaPlayback.set(presence),
         onFaceRecipesReset: (recipes) => {
           if (!alive) return;
           for (const unregister of pluginRecipes.values()) unregister();
@@ -2323,6 +2333,9 @@ export function createAppStore() {
     refreshPlugin: (id: string) => pluginAction(id, host => host.plugins.refresh(id)),
     configurePlugin: (id: string, values: Record<string, string>) => pluginAction(id, host => host.plugins.configure(id, plugins().find(item => item.id === id)?.enabled ?? true, values, action())),
     changePluginPackage: (id: string, operation: "install" | "update" | "uninstall") => pluginAction(id, host => host.plugins.changePackage(id, operation, action())),
+    mediaPlayback: () => mediaPlayback(),
+    dispatchMediaControl: (control: import("./runtime/plugins/contracts").MediaPlayerControlAction) =>
+      pluginAction("youtube-music", host => host.plugins.dispatchMediaControl(control), { allowConcurrent: true }),
     appUpdate: () => appUpdate(),
     pluginsCheckingUpdates: () => pluginsCheckingUpdates(),
     pluginsUpdatingAll: () => pluginsUpdatingAll(),

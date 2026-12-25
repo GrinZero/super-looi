@@ -474,6 +474,9 @@ export async function dispatchWorkerRpc(
     }
 
     // ── Plugins ─────────────────────────────────────────────────────────
+    case "plugins.dispatchMediaControl":
+      runtime.plugins.dispatchMediaControl(params.control);
+      return;
     case "plugins.refreshCatalog":
       await runtime.plugins.refreshCatalog({ manual: Boolean(params.force) });
       server.pushPluginsSnapshot();
