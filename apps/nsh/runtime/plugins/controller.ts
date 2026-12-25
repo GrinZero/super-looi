@@ -271,36 +271,35 @@ export class PluginController {
   }
 
   async restorePackages() {
-    const updates = new Set(this.distribution.developmentUpdates().map(({ manifest }) => manifest.id));
     for (const { id, digest } of this.distribution.installed()) {
       try {
-        if (updates.has(id)) {
-          try {
-            await this.loadPackage(id, true);
-            continue;
-          } catch (error) {
-            this.distribution.failed(id, error);
-          }
-        }
         const prepared = await this.distribution.prepare(id, digest);
         await this.host.installDefinition(prepared.definition, { restoring: true, mounted: () => {
-          // Keep the installed digest and expose the update failure after fallback.
-          if (!updates.has(id)) this.distribution.save(prepared.definition.manifest, digest);
+          this.distribution.save(prepared.definition.manifest, digest);
           prepared.applyUi?.();
         } });
       } catch (error) {
         this.distribution.failed(id, error);
       }
     }
+    // Restore the original definitions first. The host can then roll back a
+    // failed activation and calls mounted only after a successful replacement.
+    for (const { manifest } of this.distribution.developmentUpdates()) {
+      try {
+        await this.loadPackage(manifest.id);
+      } catch (error) {
+        this.distribution.failed(manifest.id, error);
+      }
+    }
     this.distribution.prune();
   }
 
-  private async loadPackage(id: string, restoring = false) {
+  private async loadPackage(id: string) {
     const { digest, version } = await this.distribution.download(id);
     const prepared = await this.distribution.prepare(id, digest);
     if (prepared.definition.manifest.version !== version) throw new Error(`Package version differs from release ${version}`);
     if (this.options.isClosed()) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
-    await this.host.installDefinition(prepared.definition, { restoring, mounted: () => {
+    await this.host.installDefinition(prepared.definition, { mounted: () => {
       this.distribution.save(prepared.definition.manifest, digest);
       prepared.applyUi?.();
     } });

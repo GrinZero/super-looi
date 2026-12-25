@@ -511,6 +511,7 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
     },
   };
 
+  let failDevStart = false;
   const goodV1Bytes = Buffer.from("good-v1");
   const goodV2Bytes = Buffer.from("good-v2");
   const brokenV1Bytes = Buffer.from("broken-v1");
@@ -541,7 +542,11 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
         createRuntime: () => ({
           manifest,
           initialState: () => ({}),
-          create: () => ({ async start() {} }),
+          create: () => ({
+            async start() {
+              if (failDevStart && manifest === manifests.good.v2) throw new Error("new runtime failed");
+            },
+          }),
         }),
         createUi: () => ({ pluginId: manifest.id }),
       };
@@ -695,6 +700,16 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
   assert.equal(devController.installedUiPackages()[0]?.digest, staged[0]);
 
   await devController.close();
+  failDevStart = true;
+  devController = openDevController();
+  await devController.restorePackages();
+  const rolledBack = devController.snapshots().find((s) => s.id === "good");
+  assert.equal(rolledBack?.version, "1.0.0");
+  assert.match(rolledBack?.lastError?.reason ?? "", /new runtime failed/);
+  assert.equal(devController.installedUiPackages()[0]?.digest, staged[0]);
+
+  await devController.close();
+  failDevStart = false;
   devController = openDevController();
   await devController.restorePackages();
   assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.1.0");
