@@ -75,6 +75,7 @@ export function prepareAndroidNativeLibrary(env = process.env) {
   const stamp = createHash("sha256");
   stamp.update(androidJar);
   stamp.update(readFileSync(builderScript));
+  stamp.update(readFileSync(join(app, "native/android/looi_phone.xml")));
   for (const file of javaFiles) {
     stamp.update(`java:${basename(file)}\0`);
     stamp.update(readFileSync(file));

@@ -689,7 +689,7 @@ test("VoiceAudio class this-binding, local ASR standby gating, cross-channel voi
   runtime.close();
 });
 
-test("runCascadedLlmTurn falls back to manager resolveTierPlan('main') when envelope.tiers.main is unset, and emitCascadedSessionFailure localizes unconfigured and interrupted errors", async () => {
+test("runCascadedLlmTurn uses the manager's main candidate for missing or disabled bindings, and emitCascadedSessionFailure localizes unconfigured and interrupted errors", async () => {
   await withMockServer(async (req, res) => {
     for await (const _ of req) {}
     res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -697,36 +697,38 @@ test("runCascadedLlmTurn falls back to manager resolveTierPlan('main') when enve
       'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Hallo!"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
     );
   }, async (baseUrl) => {
-    const vault = makeVault({
-      model: JSON.stringify({
-        version: 3,
-        deviceId: "dev1",
-        conversationId: "conv1",
-        tiers: {},
-        custom: { api: "openai-completions", baseUrl, modelId: "auto-main-model" },
-        credentials: { custom: { type: "api_key", key: "sk-auto-tier" } },
-      }),
-    });
-    const fakeManager = {
-      resolveTierPlan: () => ({
-        tier: "main",
-        candidates: [{ providerId: "custom", modelId: "auto-main-model", authType: "api_key", routingSource: "provider-recommended" }],
-        skippedDetails: [],
-      }),
-      secretValues: () => ["sk-auto-tier"],
-    } as unknown as Parameters<typeof runCascadedLlmTurn>[0]["llmModelManager"];
+    for (const tiers of [{}, { main: { providerId: "disabled-plugin", modelId: "old" } }]) {
+      const vault = makeVault({
+        model: JSON.stringify({
+          version: 3,
+          deviceId: "dev1",
+          conversationId: "conv1",
+          tiers,
+          custom: { api: "openai-completions", baseUrl, modelId: "auto-main-model" },
+          credentials: { custom: { type: "api_key", key: "sk-auto-tier" } },
+        }),
+      });
+      const fakeManager = {
+        resolveTierPlan: () => ({
+          tier: "main",
+          candidates: [{ providerId: "custom", modelId: "auto-main-model", authType: "api_key", routingSource: "provider-recommended" }],
+          skippedDetails: [],
+        }),
+        secretValues: () => ["sk-auto-tier"],
+      } as unknown as Parameters<typeof runCascadedLlmTurn>[0]["llmModelManager"];
 
-    const res = await runCascadedLlmTurn({
-      vault,
-      llmModelManager: fakeManager,
-      language: "zh-CN",
-      history: [],
-      userText: "Hallo",
-      tools: [],
-      onTextDelta: () => {},
-      signal: new AbortController().signal,
-    });
-    assert.equal(res.text, "Hallo!");
+      const res = await runCascadedLlmTurn({
+        vault,
+        llmModelManager: fakeManager,
+        language: "zh-CN",
+        history: [],
+        userText: "Hallo",
+        tools: [],
+        onTextDelta: () => {},
+        signal: new AbortController().signal,
+      });
+      assert.equal(res.text, "Hallo!");
+    }
   });
 
   let uiMessage = "";

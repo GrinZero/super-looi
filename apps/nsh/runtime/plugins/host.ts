@@ -34,6 +34,7 @@ import type {
   PluginEmbodiedWebRtcCapability,
   PluginMotionCapability,
   PluginWebSocketConnection,
+  PluginWebSocketOptions,
   ResumableStageView,
 } from "./contracts.js";
 import type { Vault } from "../vault.js";
@@ -55,7 +56,7 @@ import { createPluginTelemetryCapability } from "./telemetry.js";
 
 export type PluginWebSocketConnector = (
   url: string,
-  options?: { headers?: Record<string, string> },
+  options?: PluginWebSocketOptions,
 ) => Promise<PluginWebSocketConnection>;
 
 export interface PluginHostHardwareDrivers {
@@ -534,6 +535,12 @@ export class PluginHost {
           },
           get closeReason() {
             return raw.closeReason ?? null;
+          },
+          get tlsPeerSha256() {
+            return raw.tlsPeerSha256 ?? null;
+          },
+          get droppedDataFrames() {
+            return raw.droppedDataFrames ?? 0;
           },
           dispose: () => {
             detachDispose();
@@ -1026,12 +1033,15 @@ export class PluginHost {
       return;
     }
 
+    // Restoring a package mounts it before start() has loaded its saved state.
+    // Disposing its scope is sufficient. stop() could checkpoint an empty session.
+    const registeredOnly = entry.lifecycle === "registered";
     entry.lifecycle = "stopping";
     this.publishSnapshot(entry);
 
     let stopError: unknown;
     try {
-      if (runtime?.stop) {
+      if (!registeredOnly && runtime?.stop) {
         await this.runLifecycleBounded(
           () => runtime.stop!(reason),
           10_000,
@@ -1403,6 +1413,17 @@ export class PluginHost {
     }
   }
 
+  private async activateReplacement(entry: ManagedPluginEntry, restoring = false) {
+    if (!restoring || entry.definition.manifest.activation !== "on_demand") {
+      return this.activateInternal(entry);
+    }
+    await this.runMigrationIfNeeded(entry);
+    entry.lifecycle = "registered";
+    if (this.services.areHardDependenciesSatisfied(entry.definition.manifest)) {
+      this.mountEntrySync(entry);
+    }
+  }
+
   private async replaceExistingDefinition(
     existingEntry: ManagedPluginEntry,
     definition: PluginDefinition<any, any>,
@@ -1450,7 +1471,7 @@ export class PluginHost {
       );
       if (wasEnabled) {
         existingEntry.enabled = true;
-        await this.activateInternal(existingEntry);
+        await this.activateReplacement(existingEntry, options.restoring);
         if ((existingEntry.lifecycle as PluginLifecycleState) === "failed") {
           const failure = existingEntry.lastError;
           throw new PluginKernelError({
@@ -1486,7 +1507,7 @@ export class PluginHost {
       existingEntry.lastError = prevLastError;
       existingEntry.enabled = wasEnabled;
       if (wasEnabled) {
-        await this.activateInternal(existingEntry).catch(() => {});
+        await this.activateReplacement(existingEntry, options.restoring).catch(() => {});
       }
       this.publishSnapshot(existingEntry);
       throw error;

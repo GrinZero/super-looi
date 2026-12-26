@@ -70,6 +70,7 @@ export class OrcaBridgeConnection {
       readonly onStateChange: (
         state: OrcaBridgeConnectionState,
         meta?: {
+          readonly pairedTargetRejected?: boolean;
           readonly rttMs?: number | null;
           readonly disconnectReason?: "offline_backgrounded" | "user_disconnect" | "unpaired" | "shutdown" | "protocol_error";
           readonly error?: { readonly stage: string; readonly code: string; readonly reason: string };
@@ -348,7 +349,7 @@ export class OrcaBridgeConnection {
         if (!this.isLoopActive(gen)) return;
         const err = extractBridgeError(error, "orca_bridge.connect", "ERR_WS_CONNECT_FAILED");
         if (err.code === "ERR_DEVICE_NOT_PAIRED" || err.code === "ERR_UNKNOWN_DEVICE" || err.code === "ERR_DECRYPT_FAILED") {
-          this.setState("error", { error: err, rttMs: null });
+          this.setState("error", { error: err, pairedTargetRejected: true, rttMs: null });
           this.stopped = true;
           return;
         }
@@ -525,6 +526,7 @@ export class OrcaBridgeConnection {
   private setState(
     next: OrcaBridgeConnectionState,
     meta?: {
+      readonly pairedTargetRejected?: boolean;
       readonly rttMs?: number | null;
       readonly disconnectReason?: "offline_backgrounded" | "user_disconnect" | "unpaired" | "shutdown" | "protocol_error";
       readonly error?: { readonly stage: string; readonly code: string; readonly reason: string };

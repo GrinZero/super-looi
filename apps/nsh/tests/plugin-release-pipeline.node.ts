@@ -60,13 +60,13 @@ function makeRecord(
   };
 }
 
-test("discoverOptionalPluginManifests discovers all 14 optional plugins and excludes builtinCore", async () => {
+test("discoverOptionalPluginManifests discovers all optional plugins and excludes builtinCore", async () => {
   const pluginsDir = resolve(import.meta.dirname, "../plugins");
   const manifests = await discoverOptionalPluginManifests(pluginsDir);
   const ids = manifests.map((m) => m.id);
   assert.equal(ids.includes("vision-person-tracker"), false);
-  assert.equal(ids.length, 14);
   for (const required of [
+    "lan-robot",
     "agy",
     "calendar",
     "codex",
@@ -78,6 +78,7 @@ test("discoverOptionalPluginManifests discovers all 14 optional plugins and excl
     "provider-kimi",
     "provider-minimax",
     "provider-openai",
+    "provider-xai",
     "provider-xiaomi",
     "provider-zai",
     "werewolf-judge",

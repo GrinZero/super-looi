@@ -3,6 +3,7 @@ import type {
   EmbodiedCameraDimension,
   EmbodiedCameraFacing,
   MobileBodyPulseParams,
+  PhoneRequest,
   MobileWorkspaceEntry,
 } from "../generated/protocol.js";
 import type {} from "../panel-contract.js";
@@ -40,6 +41,8 @@ export class WorkbenchController {
   private readonly listeners = new Set<(state: WorkbenchState) => void>();
   private readonly disposables: Disposable[] = [];
   private downloadAbort: AbortController | null = null;
+  private phoneRefresh?: ReturnType<typeof setTimeout>;
+  private phoneGeneration = 0;
   private copiedTimer: ReturnType<typeof setTimeout> | undefined;
   private holdDriveTimer: ReturnType<typeof setInterval> | undefined;
   private holdDriveTarget: { readonly speed: number; readonly turn: number } | null = null;
@@ -190,20 +193,26 @@ export class WorkbenchController {
     this.disposables.push(
       this.api.plugin.on("bridge.state.changed", (snapshot) => {
         const prev = this.state.snapshot?.status;
-        const justConnected = snapshot.status === "connected" && prev !== "connected";
+        const changedDevice = snapshot.pairedDevice?.mobileDeviceId !== this.state.snapshot?.pairedDevice?.mobileDeviceId;
+        const justConnected = snapshot.status === "connected" && (prev !== "connected" || changedDevice);
         if (snapshot.status !== "connected") {
           this.clearHoldDriveLoop();
           void this.webrtc.close("bridge_disconnected", false);
         }
         this.patch({
           snapshot,
+          ...(changedDevice ? { phone: undefined } : {}),
           ...(justConnected ? { pairingModalOpen: false, unpairConfirming: false, error: null } : {}),
         });
         if (justConnected) void this.loadActiveTabData();
+        if (justConnected && this.state.activeTab !== "phone") void this.phone(undefined, true);
       }),
     );
 
     this.disposables.push(
+      this.api.plugin.on("mobile.phone.changed", () => {
+        if (!this.state.busy) void this.phone(undefined, true);
+      }),
       this.api.plugin.on("mobile.tasks.changed", () => {
         if (this.state.snapshot?.status !== "connected") return;
         if (this.state.activeTab === "tasks" || this.state.tasksPage) void this.loadTasksPage(this.state.tasksOffset);
@@ -299,8 +308,36 @@ export class WorkbenchController {
     }, 2200);
   }
 
+  async phone(request?: PhoneRequest | Pick<PhoneRequest, "taskId" | "runId">, background = false): Promise<void> {
+    const mobileDeviceId = this.state.snapshot?.pairedDevice?.mobileDeviceId;
+    if (!mobileDeviceId || this.state.snapshot?.status !== "connected") return;
+    clearTimeout(this.phoneRefresh);
+    const generation = ++this.phoneGeneration;
+    if (request) this.patch({ busy: true, error: null });
+    try {
+      const phone = !request
+        ? await this.api.plugin.request("mobile.phone.status", { mobileDeviceId })
+        : "goal" in request
+          ? await this.api.plugin.request(request.schedule ? "mobile.phone.schedule" : "mobile.phone.run", request)
+          : await this.api.plugin.request("mobile.phone.cancel", { ...request, mobileDeviceId });
+      if (generation !== this.phoneGeneration || mobileDeviceId !== this.state.snapshot?.pairedDevice?.mobileDeviceId) return;
+      if (JSON.stringify(phone) !== JSON.stringify(this.state.phone)) this.patch({ phone });
+      const active = phone.records.some(r => ["authorizing", "running", "waiting"].includes(r.state));
+      if (!this.disposed && this.state.activeTab === "phone" && (active || phone.records.some(r => r.nextAt))) {
+        this.phoneRefresh = setTimeout(() => {
+          if (!this.disposed && this.state.activeTab === "phone") void this.phone();
+        }, active ? 1200 : 15000);
+      }
+    } catch (error) {
+      if (!background && generation === this.phoneGeneration) this.patch({ error: formatErr(error) });
+    } finally {
+      if (request) this.patch({ busy: false });
+    }
+  }
+
   async loadActiveTabData(): Promise<void> {
     if (this.state.snapshot?.status !== "connected") return;
+    if (this.state.activeTab === "phone") return this.phone();
     if (this.state.activeTab === "overview") {
       await Promise.all([
         !this.state.overview ? this.loadOverview() : Promise.resolve(),
@@ -325,6 +362,7 @@ export class WorkbenchController {
 
   async refreshCurrent(): Promise<void> {
     await this.refreshBridgeState();
+    if (this.state.activeTab === "phone") return this.phone();
     if (this.state.snapshot?.status !== "connected") return;
     if (this.state.activeTab === "overview") {
       await Promise.all([this.loadOverview(), this.loadTasksPage(0)]);
@@ -862,6 +900,7 @@ export class WorkbenchController {
   }
 
   dispose(): void {
+    clearTimeout(this.phoneRefresh);
     if (this.disposed) return;
     this.disposed = true;
     this.clearHoldDriveLoop();

@@ -82,6 +82,7 @@ import {
   type RuntimeClient,
   type RemoteRuntimeBridge,
   RobotFaceController,
+  FACE_PRIORITY,
   isWithinQuietHours,
   type BodyConfiguration,
   type BodyControlAction,
@@ -1123,6 +1124,12 @@ export function createAppStore() {
   const driver = new RobotFaceController({
     onStateChange: () => syncFaceVisualState(),
   });
+  const pluginForeground = driver.acquireLayerLease(FACE_PRIORITY.PLUGIN_FOREGROUND);
+  const pluginBackground = driver.acquireLayerLease(FACE_PRIORITY.PLUGIN_BACKGROUND);
+  const pluginRecipes = new Map<string, () => void>();
+  const registerPluginRecipe = ({ id, recipe, behavior }: import("./runtime/rpc/protocol").PluginFaceRecipe) => {
+    pluginRecipes.set(id, driver.registerDynamicExpression(id, recipe, behavior));
+  };
   driver.attachRecipeSyncBridge((id, recipe) => {
     if (recipe) {
       registerDynamicFaceRecipe(id, recipe);
@@ -1891,15 +1898,26 @@ export function createAppStore() {
         onDecisionChanged: (snap) => {
           if (alive && snap) decisionSettings.set(snap);
         },
+        onFaceRecipesReset: (recipes) => {
+          if (!alive) return;
+          for (const unregister of pluginRecipes.values()) unregister();
+          pluginRecipes.clear();
+          recipes.forEach(registerPluginRecipe);
+        },
         onFaceRecipeRegister: (_pluginId, payload) => {
-          if (alive && payload?.id && payload?.recipe) {
-            registerDynamicFaceRecipe(payload.id, payload.recipe);
-          }
+          if (alive) registerPluginRecipe(payload);
         },
         onFaceRecipeClear: (_pluginId, expressionId) => {
-          if (alive && expressionId) {
-            clearDynamicFaceRecipe(expressionId as `plugin:${string}:${string}`);
-          }
+          if (!alive || !expressionId) return;
+          pluginRecipes.get(expressionId)?.();
+          pluginRecipes.delete(expressionId);
+        },
+        onFacePluginLease: ({ foreground, background }) => {
+          if (!alive) return;
+          pluginForeground.setExpression(foreground.expression);
+          pluginForeground.setGaze(foreground.gaze);
+          pluginBackground.setExpression(background.expression);
+          pluginBackground.setGaze(background.gaze);
         },
         onProactiveVisual: (title, body) => {
           if (!alive || lifecycle() !== "active") return;
@@ -2261,8 +2279,10 @@ export function createAppStore() {
     if (shellFlushTimer) clearTimeout(shellFlushTimer);
     if (taskActivityCoalesceTimer) clearTimeout(taskActivityCoalesceTimer);
     homeLogin?.cancel();
-    driver.attachRecipeSyncBridge(undefined);
+    pluginForeground.release();
+    pluginBackground.release();
     driver.dispose();
+    driver.attachRecipeSyncBridge(undefined);
     // Detach UI subscriptions only: process-global Runtime VM #2 keeps running background tasks.
     runtimeClient?.detach();
   });
@@ -2794,7 +2814,7 @@ export function createAppStore() {
       return await remoteBridge.permissions.openSettings("app");
     },
     async openSystemSettingsFor(
-      kind: HostSystemPermissionKind | "bluetooth" | "microphone" | "app",
+      kind: HostSystemPermissionKind | "bluetooth" | "microphone" | "app" | "phone",
     ) {
       if (!remoteBridge) return false;
       return await remoteBridge.permissions.openSettings(kind);
@@ -4613,16 +4633,30 @@ export function createAppStore() {
         ) {
           const result = await voiceTaskCoordinator!.cancel(taskId, cancelReason);
           if (alive) {
+            if (!result.cancelled && status() === "@looi:runtimeAgentIsThinking") {
+              status.set("@looi:runtimeStopResultUnverified");
+            }
             refreshTaskActivity(true);
-            if (result.cancelled) notify(t("taskLiveCancelledNotice"));
+            notify(t(result.cancelled ? "taskLiveCancelledNotice" : "runtimeStopResultUnverified"));
           }
           return result.cancelled;
         }
         const stopped = await runtime.agent.cancelTask(taskId, cancelReason);
         if (alive) {
+          if (
+            ["succeeded", "failed", "cancelled", "unknown"].includes(stopped.state) ||
+            stopped.confirmed
+          ) {
+            activeTasks.update((items) => items.filter((item) => item.id !== taskId));
+            if (status() === "@looi:runtimeAgentIsThinking") {
+              status.set(
+                stopped.confirmed ? "@looi:runtimeTaskStopped" : "@looi:runtimeStopResultUnverified",
+              );
+            }
+          }
           refreshTaskActivity(true);
           syncScheduleSync();
-          if (stopped.confirmed) notify(t("taskLiveCancelledNotice"));
+          notify(t(stopped.confirmed ? "taskLiveCancelledNotice" : "runtimeStopResultUnverified"));
         }
         return stopped.confirmed;
       } catch (error) {

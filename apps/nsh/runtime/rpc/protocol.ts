@@ -3,7 +3,15 @@
  * and the isolated process-global Runtime VM #2 (`WorkerRuntimeServer`).
  */
 
+import type { RobotFaceController, PluginFaceExpressionId, FaceExpressionBehavior } from "@super-looi/runtime/face";
 import type { IuiAvailableEvent } from "../intelligent-ui/protocol.js";
+
+export type PluginFaceLease = ReturnType<RobotFaceController["getPluginLayerSummary"]>;
+export interface PluginFaceRecipe {
+  readonly id: PluginFaceExpressionId;
+  readonly recipe: Record<string, unknown>;
+  readonly behavior: FaceExpressionBehavior;
+}
 
 export interface RuntimeUiRequest {
   readonly id: string;
@@ -62,9 +70,9 @@ export type RuntimeDeltaEvent =
   | { readonly type: "decision.changed"; readonly snapshot: unknown }
   | { readonly type: "updates.changed"; readonly snapshot: unknown }
   | { readonly type: "video.changed"; readonly login: unknown; readonly auth: unknown }
-  | { readonly type: "face.recipe_register"; readonly pluginId: string; readonly recipe: unknown }
+  | { readonly type: "face.recipe_register"; readonly pluginId: string; readonly recipe: PluginFaceRecipe }
   | { readonly type: "face.recipe_clear"; readonly pluginId: string; readonly expressionId?: string }
-  | { readonly type: "face.plugin_lease"; readonly lease: unknown }
+  | { readonly type: "face.plugin_lease"; readonly lease: PluginFaceLease }
   | { readonly type: "proactive.visual"; readonly title: string; readonly body: string }
   | { readonly type: "localTts.changed"; readonly snapshot: unknown }
   | { readonly type: "ui.notify"; readonly message: string }
@@ -98,6 +106,8 @@ export interface RuntimeHydrationPayload {
   readonly cascadedConfig: unknown;
   readonly cascadedModels: unknown;
   readonly appUpdate: unknown;
+  readonly pluginFaceLease?: PluginFaceLease;
+  readonly pluginFaceRecipes?: readonly PluginFaceRecipe[];
   readonly videoLogin: unknown;
   readonly videoAuth: unknown;
   readonly systemPermissions: {

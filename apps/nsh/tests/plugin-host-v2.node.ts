@@ -662,7 +662,7 @@ test("PluginHost v2.1 provides isolated secrets, scoped WebSockets, paths, quiet
     onSecretValuesChanged: (_pluginId, values) => {
       registeredSecrets.push(...values);
     },
-    connectWebSocket: async (url) => {
+    connectWebSocket: async (url, options) => {
       if (url.includes("slow-connect")) {
         return await new Promise((resolve) => {
           pendingSocketResolve = resolve;
@@ -671,10 +671,13 @@ test("PluginHost v2.1 provides isolated secrets, scoped WebSockets, paths, quiet
       const sock = {
         url,
         closed: false,
+        tlsPeerSha256: options?.tlsPinnedSha256,
+        droppedDataFrames: 0,
         closeCode: null as number | null,
         closeReason: null as string | null,
         async write() {},
         async read() {
+          sock.droppedDataFrames = 3;
           return null;
         },
         async close(code?: number | null, reason?: string | null) {
@@ -770,13 +773,17 @@ test("PluginHost v2.1 provides isolated secrets, scoped WebSockets, paths, quiet
     );
 
     const childScope = alphaCtx.forkScope("conn");
-    const ws1 = await alphaCtx.network.connectWebSocket("wss://msg.feishu.cn/ws", undefined, childScope);
+    const pin = "ab".repeat(32);
+    const ws1 = await alphaCtx.network.connectWebSocket("wss://msg.feishu.cn/ws", { tlsPinnedSha256: pin }, childScope);
+    assert.equal(ws1.tlsPeerSha256, pin);
+    assert.equal(ws1.droppedDataFrames, 0);
+    await ws1.read();
+    assert.equal(ws1.droppedDataFrames, 3);
     assert.equal(sockets.length, 1);
     assert.equal(sockets[0]!.closed, false);
     await childScope.dispose();
     assert.equal(sockets[0]!.closed, true);
     assert.equal(sockets[0]!.closeReason, "plugin_scope_disposed");
-    void ws1;
 
     // Disposing scope while connect is in flight closes socket immediately
     const midScope = alphaCtx.forkScope("mid-connect");

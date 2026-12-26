@@ -197,6 +197,143 @@
   min-width: 0;
 }
 
+.wb-phone {
+  width: min(100%, 1060px);
+  margin: 8px auto 0;
+  gap: 22px;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.wb-phone h1, .wb-phone h2 { margin: 0; font-weight: 600; }
+.wb-phone h1 { font-size: 21px; letter-spacing: -0.02em; }
+.wb-phone h2 { font-size: 16px; }
+.wb-phone header .wb-muted { margin-left: 10px; font-size: 12px; }
+.wb-phone-content {
+  display: grid;
+  grid-template-columns: minmax(320px, 42fr) minmax(0, 58fr);
+  align-items: start;
+  gap: 22px;
+}
+.wb-phone-content > :only-child { grid-column: 1 / -1; }
+html.dark .wb-phone { color-scheme: dark; }
+html.light .wb-phone { color-scheme: light; }
+.wb-phone-empty { align-items: center; text-align: center; padding: 52px 24px; }
+.wb-phone-form { display: grid; padding: 22px; gap: 18px; }
+.wb-phone-form [hidden] { display: none; }
+.wb-phone-tasks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.wb-phone-task {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  padding: 14px 4px 12px;
+  gap: 3px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  cursor: pointer;
+  transition: background 120ms var(--wb-ease), border-color 120ms var(--wb-ease);
+}
+.wb-phone-task img { width: 64px; height: 64px; object-fit: contain; margin-bottom: 5px; }
+.wb-phone-task strong { font-size: 15px; }
+.wb-phone-task .wb-muted { font-size: 12px; }
+.wb-phone-task:hover { background: var(--wb-surface-subtle); }
+.wb-phone-task:has(:checked) {
+  border-color: var(--orca-primary);
+  background: color-mix(in srgb, var(--orca-primary) 6%, var(--wb-surface));
+  box-shadow: inset 0 0 0 0.5px var(--orca-primary);
+}
+.wb-phone-task input { position: absolute; right: 10px; top: 10px; margin: 0; accent-color: var(--orca-primary); }
+.wb-phone-field { display: grid; gap: 7px; min-width: 0; font-weight: 500; }
+.wb-phone-form .wb-input {
+  background: var(--wb-surface);
+  font-size: 13px;
+  font-weight: 400;
+  height: 36px;
+  min-width: 0;
+}
+.wb-phone-form .wb-segmented { display: flex; }
+.wb-phone-form .wb-seg-btn {
+  position: relative;
+  flex: 1;
+  height: 30px;
+  font-size: 13px;
+  transition: color 120ms var(--wb-ease), background 120ms var(--wb-ease);
+}
+.wb-phone-form .wb-seg-btn input { position: absolute; opacity: 0; width: 1px; }
+.wb-phone-form .wb-seg-btn:has(:checked) {
+  background: var(--wb-surface);
+  color: var(--orca-foreground);
+  box-shadow: var(--wb-shadow-sm);
+}
+.wb-phone-form label:has(input[type=radio]:focus-visible), .wb-phone-form summary:focus-visible {
+  outline: 2px solid var(--orca-ring);
+  outline-offset: 1px;
+}
+.wb-phone-form summary { color: var(--orca-muted-foreground); cursor: pointer; font-size: 12px; }
+.wb-phone-form summary:hover { color: var(--orca-foreground); }
+.wb-phone-form details .wb-input { margin-top: 8px; }
+.wb-phone-form .wb-row .wb-btn { height: 36px; min-width: 38px; }
+.wb-phone-form .wb-btn-primary { height: 39px; font-size: 14px; font-weight: 600; flex-direction: row-reverse; }
+.wb-phone-hint { color: var(--wb-amber-fg); margin-top: -10px; }
+.wb-phone-activity { gap: 20px; }
+.wb-phone-list { padding: 0 22px; }
+.wb-phone-list h2 { padding: 20px 0 4px; }
+.wb-phone-list > .wb-muted { padding: 28px 0 44px; text-align: center; }
+.wb-phone-record {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 0;
+  --tone: var(--orca-muted-foreground);
+}
+.wb-phone-record + .wb-phone-record { border-top: 1px solid var(--wb-border); }
+.wb-phone-record[data-tone=accent] { --tone: var(--wb-blue-fg); }
+.wb-phone-record[data-tone=success] { --tone: var(--wb-green-fg); }
+.wb-phone-record[data-tone=warning] { --tone: var(--wb-amber-fg); }
+.wb-phone-record[data-tone=danger] { --tone: var(--wb-red-fg); }
+.wb-phone-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+}
+.wb-phone-state { color: var(--tone); }
+.wb-phone-detail { flex: 1; min-width: 0; font-size: 12px; }
+.wb-phone-detail strong { display: block; font-size: 14px; font-weight: 500; }
+.wb-phone-detail > div { margin-top: 5px; gap: 12px; row-gap: 2px; }
+@container (max-width: 840px) {
+  .wb-phone-content, .wb-phone-activity { gap: 12px; }
+  .wb-phone-form { padding: 16px; gap: 14px; }
+  .wb-phone-list { padding: 0 16px; }
+  .wb-phone-record { gap: 10px; padding: 14px 0; }
+  .wb-phone-task img { width: 50px; height: 50px; }
+}
+@container (max-width: 680px) {
+  .wb-phone-content { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-height: 800px) {
+  .wb-phone { margin-top: 0; gap: 16px; }
+  .wb-phone-form { gap: 14px; padding-block: 18px; }
+  .wb-phone-task { padding-block: 10px; }
+}
+@media (max-height: 700px) and (pointer: fine) {
+  .wb-phone { gap: 10px; }
+  .wb-phone-form { gap: 10px; padding-block: 14px; }
+  .wb-phone-field { gap: 4px; }
+  .wb-phone-task { padding-block: 6px; gap: 0; }
+  .wb-phone-task img { width: 36px; height: 36px; margin-bottom: 2px; }
+  .wb-phone-form .wb-input, .wb-phone-form .wb-row .wb-btn { height: 32px; }
+}
+@media (pointer: coarse) {
+  .wb-phone-form .wb-input, .wb-phone-form .wb-seg-btn, .wb-phone .wb-btn,
+  .wb-phone .wb-icon-btn, .wb-phone-form summary { min-height: 44px; }
+  .wb-phone-form summary { line-height: 44px; }
+}
+
 .wb-feed-row {
   display: flex;
   flex-direction: column;
@@ -350,9 +487,15 @@
 .wb-form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .wb-form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 
-@media (max-width: 960px) {
+@media (max-width: 1150px) {
   .wb-cmdbar { padding: 0 12px; gap: 8px; }
   .wb-cmd-tab { padding: 0 8px; font-size: 12px; }
+}
+@media (min-width: 721px) and (max-width: 1100px) {
+  .wb-cmd-tab svg { display: none; }
+  .wb-cmd-tab { padding: 0 6px; }
+}
+@media (max-width: 960px) {
   .wb-cmd-endpoint { display: none; }
   .wb-embodied-grid { grid-template-columns: minmax(0, 1fr); }
 }

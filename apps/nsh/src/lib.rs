@@ -23,6 +23,7 @@ mod linux_shell;
 mod local_tts;
 mod login_browser;
 mod oauth_browser;
+mod phone;
 mod runtime_host;
 mod schedule_native;
 mod webrtc;

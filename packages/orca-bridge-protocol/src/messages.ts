@@ -66,7 +66,44 @@ export const FORBIDDEN_MAC_METHODS: ReadonlySet<string> = new Set([
   "mac.orchestration.reset",
 ]);
 
+export type PhoneGoal =
+  | { kind: "timer"; minutes: number }
+  | { kind: "rain"; city: string };
+
+export interface PhoneRequest {
+  mobileDeviceId: string;
+  taskId: string;
+  runId: string;
+  goal: PhoneGoal;
+  app?: string;
+  display: "foreground" | "virtual";
+  schedule?: { daily: string } | { once: number };
+}
+
+export interface PhoneRecord {
+  taskId: string;
+  runId: string;
+  title: string;
+  state: "authorizing" | "scheduled" | "running" | "waiting" | "succeeded" | "cancelled" | "failed" | "unsupported" | "outcome_unknown";
+  updatedAt: number;
+  nextAt?: number;
+  result?: string;
+  error?: { stage: string; code: string; reason: string };
+}
+
+export interface PhoneStatus {
+  enabled: boolean;
+  foreground: boolean;
+  virtual: boolean;
+  reason?: string;
+  records: PhoneRecord[];
+}
+
 export type MobileManagementMethod =
+  | "mobile.phone.run"
+  | "mobile.phone.schedule"
+  | "mobile.phone.status"
+  | "mobile.phone.cancel"
   | "mobile.overview.get"
   | "mobile.tasks.list"
   | "mobile.tasks.get"
@@ -88,6 +125,10 @@ export type MobileManagementMethod =
   | "mobile.schedules.sync";
 
 export const MOBILE_MANAGEMENT_METHODS: ReadonlySet<string> = new Set<MobileManagementMethod>([
+  "mobile.phone.run",
+  "mobile.phone.schedule",
+  "mobile.phone.status",
+  "mobile.phone.cancel",
   "mobile.overview.get",
   "mobile.tasks.list",
   "mobile.tasks.get",
@@ -189,6 +230,7 @@ export type BridgeEventName =
   | "mobile.tasks.changed"
   | "mobile.overview.changed"
   | "mobile.schedules.changed"
+  | "mobile.phone.changed"
   | "mobile.webrtc.ice"
   | "mobile.webrtc.state"
   | "mobile.embodied.changed";
