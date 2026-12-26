@@ -94,10 +94,10 @@ export interface RuntimeHydrationPayload {
   readonly bodyStatus: unknown;
   readonly voiceState: unknown;
   readonly voiceConfig: unknown;
+  readonly localTts?: unknown;
   readonly cascadedConfig: unknown;
   readonly cascadedModels: unknown;
   readonly appUpdate: unknown;
-  readonly localTts?: unknown;
   readonly videoLogin: unknown;
   readonly videoAuth: unknown;
   readonly systemPermissions: {

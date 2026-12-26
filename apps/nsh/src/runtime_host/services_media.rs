@@ -5,13 +5,13 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
 
+use crate::local_tts::LocalTtsHost;
 use crate::{
     audio::VoiceAudio,
     camera::XiaomiCameraHost,
     credentials::CredentialVault,
     device_camera::DeviceCameraHost,
     device_motion::DeviceMotionHost,
-    local_tts::LocalTtsHost,
     webrtc::{
         EmbodiedWebRtcHost, MobileWebRtcCloseParams, MobileWebRtcIceParams,
         MobileWebRtcOfferParams, MobileWebRtcReconfigureParams,
@@ -550,6 +550,28 @@ impl MediaServices {
         }
     }
 
+    fn call_local_tts_sync(&self, method: &str, _args: &Value) -> Result<Value, String> {
+        match method {
+            "supported" => Ok(json!(self.local_tts.supported())),
+            "storageDir" => Ok(json!(self.local_tts.storage_dir())),
+            "listPacks" => {
+                serde_json::to_value(self.local_tts.list_packs()).map_err(|e| e.to_string())
+            }
+            "downloadStatus" => {
+                serde_json::to_value(self.local_tts.download_status()).map_err(|e| e.to_string())
+            }
+            "cancelDownload" => {
+                self.local_tts.cancel_download();
+                Ok(Value::Null)
+            }
+            "modelStatus" => {
+                serde_json::to_value(self.local_tts.model_status()).map_err(|e| e.to_string())
+            }
+            "cancel" => Ok(json!(self.local_tts.cancel())),
+            _ => Err(format!("ERR_UNKNOWN_METHOD: local_tts.{method}")),
+        }
+    }
+
     fn call_xiaomi_camera_sync(&self, method: &str, args: &Value) -> Result<Value, String> {
         match method {
             "cancelLogin" => {
@@ -682,27 +704,6 @@ impl MediaServices {
         }
     }
 
-    fn call_local_tts_sync(&self, method: &str, _args: &Value) -> Result<Value, String> {
-        match method {
-            "supported" => Ok(json!(self.local_tts.supported())),
-            "storageDir" => Ok(json!(self.local_tts.storage_dir())),
-            "listPacks" => {
-                serde_json::to_value(self.local_tts.list_packs()).map_err(|e| e.to_string())
-            }
-            "downloadStatus" => {
-                serde_json::to_value(self.local_tts.download_status()).map_err(|e| e.to_string())
-            }
-            "cancelDownload" => {
-                self.local_tts.cancel_download();
-                Ok(Value::Null)
-            }
-            "modelStatus" => {
-                serde_json::to_value(self.local_tts.model_status()).map_err(|e| e.to_string())
-            }
-            "cancel" => Ok(json!(self.local_tts.cancel())),
-            _ => Err(format!("ERR_UNKNOWN_METHOD: local_tts.{method}")),
-        }
-    }
     fn call_embodied_webrtc_sync(&self, method: &str, args: &Value) -> Result<Value, String> {
         match method {
             "status" => {

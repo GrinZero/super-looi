@@ -246,6 +246,54 @@ export function createWorkerVoiceAudio(): VoiceAudioPort {
   };
 }
 
+export function createWorkerLocalTtsHost() {
+  return {
+    supported: () => callSync<boolean>("local_tts", "supported"),
+    storageDir: () => callSync<string>("local_tts", "storageDir"),
+    listPacks: () => callSync<any[]>("local_tts", "listPacks"),
+    downloadStatus: () => callSync<any>("local_tts", "downloadStatus"),
+    cancelDownload: () => callSync<void>("local_tts", "cancelDownload"),
+    installPack: (
+      packId: string,
+      url: string,
+      expectedSha256?: string,
+      bearerToken?: string | null,
+    ) =>
+      callAsync<any>("local_tts", "installPack", {
+        packId,
+        url,
+        expectedSha256,
+        ...(bearerToken ? { bearerToken } : {}),
+      }),
+    removePack: (packId: string) => callAsync<any>("local_tts", "removePack", { packId }),
+    modelStatus: () => callSync<any>("local_tts", "modelStatus"),
+    loadModel: (packId: string) => callAsync<any>("local_tts", "loadModel", { packId }),
+    unloadModel: () => callAsync<any>("local_tts", "unloadModel"),
+    cancel: () => callSync<number>("local_tts", "cancel"),
+    synthesize: async (
+      text: string,
+      sid: number,
+      speed: number,
+      lang?: string,
+      numSteps?: number,
+      silenceScale?: number,
+    ) => {
+      const raw = await callAsync<any>("local_tts", "synthesize", {
+        text,
+        sid,
+        speed,
+        lang,
+        numSteps,
+        silenceScale,
+      });
+      return {
+        ...raw,
+        pcm24k: decodeB64(raw.pcm24kBase64 ?? ""),
+      };
+    },
+  };
+}
+
 export function createWorkerBleHost() {
   return {
     permission: () => callSync<string>("ble", "permission"),
@@ -527,53 +575,6 @@ export function createWorkerAppUpdateHost() {
     installApk: async (virtualPath: string) => {
       const raw = await callAsync<string>("update", "installApk", { virtualPath });
       return JSON.parse(raw) as { status: "launched" | "permission_required" };
-    },
-  };
-}
-export function createWorkerLocalTtsHost() {
-  return {
-    supported: () => callSync<boolean>("local_tts", "supported"),
-    storageDir: () => callSync<string>("local_tts", "storageDir"),
-    listPacks: () => callSync<any[]>("local_tts", "listPacks"),
-    downloadStatus: () => callSync<any>("local_tts", "downloadStatus"),
-    cancelDownload: () => callSync<void>("local_tts", "cancelDownload"),
-    installPack: (
-      packId: string,
-      url: string,
-      expectedSha256?: string,
-      bearerToken?: string | null,
-    ) =>
-      callAsync<any>("local_tts", "installPack", {
-        packId,
-        url,
-        expectedSha256,
-        ...(bearerToken ? { bearerToken } : {}),
-      }),
-    removePack: (packId: string) => callAsync<any>("local_tts", "removePack", { packId }),
-    modelStatus: () => callSync<any>("local_tts", "modelStatus"),
-    loadModel: (packId: string) => callAsync<any>("local_tts", "loadModel", { packId }),
-    unloadModel: () => callAsync<any>("local_tts", "unloadModel"),
-    cancel: () => callSync<number>("local_tts", "cancel"),
-    synthesize: async (
-      text: string,
-      sid: number,
-      speed: number,
-      lang?: string,
-      numSteps?: number,
-      silenceScale?: number,
-    ) => {
-      const raw = await callAsync<any>("local_tts", "synthesize", {
-        text,
-        sid,
-        speed,
-        lang,
-        numSteps,
-        silenceScale,
-      });
-      return {
-        ...raw,
-        pcm24k: decodeB64(raw.pcm24kBase64 ?? ""),
-      };
     },
   };
 }

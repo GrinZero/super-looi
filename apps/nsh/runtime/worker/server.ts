@@ -32,10 +32,10 @@ import {
   createWorkerDeviceMotionHost,
   createWorkerEmbodiedWebRtcHost,
   createWorkerLanRoomHost,
-  createWorkerLocalTtsHost,
   createWorkerScheduleHost,
   createWorkerVault,
   createWorkerVoiceAudio,
+  createWorkerLocalTtsHost,
   createWorkerXiaomiCameraHost,
   requestUiModal,
 } from "./native-adapters.js";
@@ -1312,10 +1312,10 @@ export class WorkerRuntimeServer {
       bodyStatus: this.runtime.body.status(),
       voiceState: this.voice.snapshot(),
       voiceConfig: this.voice.configuration(),
+      localTts: this.localTts.snapshot(),
       cascadedConfig: this.voice.cascadedConfigSnapshot(),
       cascadedModels: this.voice.cascadedModelsSnapshot(),
       appUpdate: this.runtime.updates.snapshot(),
-      localTts: this.localTts.snapshot(),
       videoLogin: this.videoLogin,
       videoAuth: this.videoAuth,
       systemPermissions: {

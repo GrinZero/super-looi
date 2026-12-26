@@ -79,10 +79,9 @@ pub(crate) fn install(
                             "vault" | "ble" | "schedule" | "calendar" | "update" | "lan_room" => {
                                 sys_sync.call_sync(&service, &method, &args)
                             }
+                            "local_tts" => media_sync.call_sync(&service, &method, &args),
                             "audio" | "xiaomi_camera" | "device_camera" | "device_motion"
-                            | "local_tts" | "embodied_webrtc" => {
-                                media_sync.call_sync(&service, &method, &args)
-                            }
+                            | "embodied_webrtc" => media_sync.call_sync(&service, &method, &args),
                             _ => Err(format!("ERR_UNKNOWN_SERVICE: {service}")),
                         }
                     })();

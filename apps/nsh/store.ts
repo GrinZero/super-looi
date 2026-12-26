@@ -1625,9 +1625,11 @@ export function createAppStore() {
     if (space === "face" && state.purpose === "preview") {
       standbyArmed = false;
       voice.endSession();
-    } else if (!isLocalTtsActive() && state.wakeEnabled && state.phase === "idle") {
-      standbyArmed = true;
-      void voice.enterStandby();
+    } else if (state.wakeEnabled && state.phase === "idle") {
+      if (!isLocalTtsActive()) {
+        standbyArmed = true;
+        void voice.enterStandby();
+      }
       voice.prewarm();
     } else if (
       state.wakeEnabled &&
