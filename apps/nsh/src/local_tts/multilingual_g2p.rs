@@ -1656,6 +1656,23 @@ fn detect_number_language(chars: &[char], num_start: usize, default_lang: &str) 
     norm_default
 }
 
+fn has_currency_marker(chars: &[char], mut start: usize, mut end: usize) -> bool {
+    while start > 0 && chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    while end < chars.len() && chars[end].is_whitespace() {
+        end += 1;
+    }
+    let before: String = chars[start.saturating_sub(4)..start].iter().collect();
+    let after: String = chars[end..chars.len().min(end + 4)].iter().collect();
+    let symbol = ['€', '$', '£', '¥', '₹', '₩', '₽'];
+    before.ends_with(symbol)
+        || after.starts_with(symbol)
+        || ["EUR", "USD", "CHF", "GBP", "Euro", "euro"]
+            .iter()
+            .any(|unit| before.ends_with(unit) || after.starts_with(unit))
+}
+
 /// Normalize ASCII numbers into spoken words matching the language immediately preceding each
 /// number (or `default_lang` at sentence start) across all 7 student TTS languages.
 #[cfg_attr(
@@ -1703,7 +1720,10 @@ pub fn normalize_numbers_by_context(text: &str, default_lang: &str) -> String {
             let end = i + address.len();
             let decimal_comma = chars.get(end) == Some(&',')
                 && chars.get(end + 1).is_some_and(char::is_ascii_digit);
-            if !decimal_comma && let Ok(ip) = address.parse::<std::net::Ipv4Addr>() {
+            if !decimal_comma
+                && let Ok(ip) = address.parse::<std::net::Ipv4Addr>()
+                && !has_currency_marker(&chars, i, end)
+            {
                 let (read, point): (fn(u64) -> String, &str) = if num_lang == "de" {
                     (de_read_integer, " Punkt ")
                 } else {
@@ -2024,6 +2044,13 @@ ipa_ː 174\nipa_̃ 175\n";
                 normalize_numbers_by_context("1.100.100.100,50", lang),
                 normalize_numbers_by_context("1100100100,50", lang)
             );
+            for amount in ["1.100.200.250 €", "€1.100.200.250", "1.100.200.250 EUR"] {
+                let plain = amount.replace('.', "");
+                assert_eq!(
+                    normalize_numbers_by_context(amount, lang),
+                    normalize_numbers_by_context(&plain, lang)
+                );
+            }
         }
     }
 
