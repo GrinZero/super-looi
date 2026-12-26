@@ -4,8 +4,8 @@ export const YOUTUBE_MUSIC_PLUGIN_ID = "youtube-music";
 
 export const youtubeMusicManifest: PluginManifest = {
   id: YOUTUBE_MUSIC_PLUGIN_ID,
-  version: "1.1.1",
-  minHostApiVersion: 9,
+  version: "1.1.2",
+  minHostApiVersion: 12,
   category: "utilities",
   icon: "music",
   name: {

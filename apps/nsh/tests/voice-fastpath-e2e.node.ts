@@ -1362,7 +1362,7 @@ test("E2E 5: Same-batch [fastpath_hit(gen=1), emergency_stop(gen=2)] runs E-stop
 // 6. High-Risk 0.00% Execution & Dynamic Plugin Pack Hot-Update
 // ---------------------------------------------------------------------------
 test("E2E 6: High-risk targets never execute in handled mode (0.00%) and dynamic FastPathDomainPack hot-updates IntentRouter + VoiceAudioPort", async (t) => {
-  assert.equal(HOST_PLUGIN_API_VERSION, 11);
+  assert.equal(HOST_PLUGIN_API_VERSION, 12);
 
   const execLog: Array<{
     entityId: string;

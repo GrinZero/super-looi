@@ -3,8 +3,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { youtubeMusicManifest } from "../plugins/youtube-music/manifest.js";
 import {
   OFFICIAL_PLUGIN_CATALOG_SOURCE,
+  computePluginUpdateInfo,
   createEmptyPluginCatalog,
   fetchPublishedCatalog,
   mergePluginCatalog,
@@ -294,6 +296,23 @@ test("resolvePluginTestScripts deduplicates provider tests and preserves host + 
     resolvePluginTestScripts(["provider-kimi", "provider-openai", "codex", "feishu", "agy"], pkgScripts),
     ["test:plugin-host", "test:provider-plugins", "test:codex", "test:feishu"],
   );
+});
+
+test("YouTube Music requires a host upgrade on v11 and is installable on v12", () => {
+  const { id, version } = youtubeMusicManifest;
+  const release = { ...makeRecord(id, version), manifest: youtubeMusicManifest };
+  const { document } = mergePluginCatalog(createEmptyPluginCatalog(), [release]);
+  const legacy = selectCatalogEntries(document, 11);
+  assert.deepEqual(legacy.errors, []);
+  assert.deepEqual(legacy.entries, []);
+  const update = computePluginUpdateInfo({ id, installedVersion: "1.1.1", blocked: legacy.blocked[0] });
+  assert.equal(update.status, "host_upgrade_required");
+  assert.equal(update.requiredHostApiVersion, 12);
+
+  const current = selectCatalogEntries(document, 12);
+  assert.deepEqual(current.errors, []);
+  assert.deepEqual(current.blocked, []);
+  assert.deepEqual(current.entries[0]?.manifest, youtubeMusicManifest);
 });
 
 test("parsePluginCatalogDocument and selectCatalogEntries enforce schema, sha256, and builtinCore rules", () => {

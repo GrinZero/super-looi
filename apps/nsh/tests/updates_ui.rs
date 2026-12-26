@@ -128,7 +128,7 @@ fn app_update_card_and_skip_flow_in_landscape() -> Result<(), String> {
         app.wait_for("app-current-version-badge")?;
         app.wait_for("app-host-api-badge")?;
         app.wait_for(&format!("v{current_version} ({current_build})"))?;
-        app.wait_for("宿主 API v11")?;
+        app.wait_for("宿主 API v12")?;
         app.wait_for("app-update-available-panel")?;
         app.wait_for("app-update-version-transition")?;
         app.wait_for(&format!("v{current_version} → v0.3.0"))?;
