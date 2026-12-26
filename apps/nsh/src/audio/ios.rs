@@ -253,13 +253,13 @@ impl Audio {
                 observers: Vec::new(),
                 flusher_guard: Arc::new(Mutex::new(None)),
             };
-            let wake_doa_enabled = audio
+            let use_stereo_doa = audio
                 .shared
                 .lock()
-                .map(|s| s.wake_doa_enabled)
-                .unwrap_or(true);
+                .map(|s| s.wake_doa_enabled && s.mode == super::CaptureMode::KwsStandby)
+                .unwrap_or(false);
             let policy =
-                super::ios_policy::resolve_ios_capture_policy(mode, capture, wake_doa_enabled);
+                super::ios_policy::resolve_ios_capture_policy(mode, capture, use_stereo_doa);
             let mut ios_stereo = None;
             if policy.stereo_session {
                 let stereo_info = ios_doa::configure_stereo_session(true)?;
@@ -272,7 +272,9 @@ impl Audio {
                 });
                 let session_mode = NSString::from_str(policy.session_mode);
                 let mut error: *mut AnyObject = ptr::null_mut();
-                let configured: bool = msg_send![&audio.session, setCategory: &*category, mode: &*session_mode, options: if capture { 12usize } else { 0usize }, error: &mut error];
+                // Include AVAudioSessionCategoryOptionMixWithOthers (1) so in-app WKWebView
+                // media playback coexists with PlayAndRecord (KWS standby & voice sessions).
+                let configured: bool = msg_send![&audio.session, setCategory: &*category, mode: &*session_mode, options: if capture { 13usize } else { 1usize }, error: &mut error];
                 if !configured {
                     return Err(audio_failure("set_category", error.as_ref()));
                 }
@@ -368,6 +370,17 @@ impl Audio {
                 {
                     return Err("Microphone PCM format unavailable".into());
                 }
+                eprintln!(
+                    "[ios-audio] started capture=true stereo_doa={} backend={} active={} sys_enabled={} bypassed={} ch={} rate={:.0} detail={}",
+                    policy.stereo_session,
+                    audio.telemetry.backend,
+                    audio.telemetry.active,
+                    audio.telemetry.system_enabled,
+                    audio.telemetry.bypassed,
+                    channels,
+                    rate,
+                    audio.telemetry.detail,
+                );
                 if let Some(stereo_info) = ios_stereo {
                     let doa_avail = stereo_info.doa_available && channels >= 2;
                     let (degrade_code, degrade_reason) = if !stereo_info.doa_available {

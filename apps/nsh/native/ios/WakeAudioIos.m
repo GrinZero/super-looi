@@ -112,7 +112,8 @@ char *looi_wake_audio_configure_stereo(BOOL stereoPreferred) {
         ScheduleOrientationCacheRefresh();
 
         AVAudioSession *session = [AVAudioSession sharedInstance];
-        AVAudioSessionCategoryOptions opts = AVAudioSessionCategoryOptionDefaultToSpeaker;
+        AVAudioSessionCategoryOptions opts = AVAudioSessionCategoryOptionDefaultToSpeaker |
+                                             AVAudioSessionCategoryOptionMixWithOthers;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         opts |= AVAudioSessionCategoryOptionAllowBluetooth;
