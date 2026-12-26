@@ -35,6 +35,10 @@ export interface LocalTtsPackStatus {
   readonly manifestError?: string | null;
 }
 
+function isUsablePack(pack: LocalTtsPackStatus): boolean {
+  return pack.installed && pack.complete && !pack.manifestError;
+}
+
 export interface LocalTtsDownloadStatus {
   readonly active: boolean;
   readonly packId: string;
@@ -1019,15 +1023,14 @@ export class LocalTtsRuntime {
   }
 
   private isPackReady(packId: LocalTtsPackId): boolean {
-    const status = this.packs.find((p) => p.id === packId);
-    return Boolean(status?.installed && status.complete && !status.manifestError);
+    return this.packs.some((pack) => pack.id === packId && isUsablePack(pack));
   }
 
   /** Returns true when the host supports local TTS and the active (or any auto-routable) voice pack is installed and complete. */
   isReadyForSynthesis(options: LocalTtsSpeakOptions = {}): boolean {
     if (this.disposed || !this.host.supported()) return false;
     if (!options.voiceId && !options.language && this.preferences.autoLanguage) {
-      return this.packs.some((p) => p.installed && p.complete && !p.manifestError);
+      return this.packs.some(isUsablePack);
     }
     const voice = this.resolveVoice(options);
     return this.isPackReady(voice.packId);
@@ -1137,7 +1140,7 @@ export class LocalTtsRuntime {
           this.preferences.customZhSid ?? "",
           this.preferences.speed,
           studentMeta,
-          ...this.packs.filter((pack) => this.isPackReady(pack.id))
+          ...this.packs.filter(isUsablePack)
             .map((pack) => `${pack.id}:${pack.installedRevision ?? pack.bytesOnDisk}`),
         ].join("|");
       },
