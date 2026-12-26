@@ -798,6 +798,10 @@ test("LocalTtsRuntime autoLanguage routes German/English/Chinese across installe
   assert.equal(deOnlyRes.ok, true);
   assert.equal(multiOnlyHost.calls.filter((c) => c.startsWith("load:")).at(-1), "load:supertonic-3-int8");
   assert.equal(multiOnlyHost.synthCalls.at(-1)?.lang, "de");
+  multiOnly.configure({ voiceId: "looi-zh-student" });
+  assert.equal((await multiOnly.preview()).completed, true);
+  assert.equal(multiOnlyHost.synthCalls.at(-1)?.packId, "supertonic-3-int8");
+  assert.equal((await multiOnly.synthesizePcm24k("你好")).ok, true);
   multiOnly.dispose();
 
   // Student-slot-only fallback: when only looi-vits-zh is installed, autoLanguage routes to looi-vits-zh instead of uninstalled zh-vits-theresa.

@@ -1541,8 +1541,8 @@ export class LocalTtsRuntime {
 
   private pickVoiceForLanguage(language: LocalTtsLanguageCode): LocalTtsVoicePreset {
     const base = this.resolveVoice({});
-    if (language === base.language) return base;
-    const candidates = localTtsVoicesForLanguage(language);
+    if (language === base.language && this.isPackReady(base.packId)) return base;
+    const candidates = localTtsVoicesForLanguage(language).filter((voice) => this.isPackReady(voice.packId));
     const suffix = base.id.includes("-") ? base.id.slice(base.id.indexOf("-") + 1) : "";
     if (suffix) {
       const sameSlot = candidates.find((v) => v.id === `${language}-${suffix}`);
