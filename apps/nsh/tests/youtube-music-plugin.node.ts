@@ -373,6 +373,20 @@ test("youtube-music plugin supports repeat_one, repeat_all, shuffle, shuffle_rep
     broker.dispatchControlAction({ type: "play_track_id", trackId: "vidA" });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(broker.playbackPresence()?.currentTrackId, "vidA");
+
+    const finishTrack = async () => {
+      fake.pushEvent({ kind: "message", payload: { type: "state", stateCode: 0 } });
+      broker.pumpEvents();
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    broker.dispatchControlAction({ type: "set_play_mode", mode: "shuffle" });
+    await finishTrack();
+    assert.equal(broker.playbackPresence()?.currentTrackId, "vidB");
+    await finishTrack();
+    assert.equal(broker.playbackPresence(), null);
+    await host.sendCommand(YOUTUBE_MUSIC_PLUGIN_ID, { type: "play_query", query: "A" });
+    await finishTrack();
+    assert.equal(broker.playbackPresence()?.currentTrackId, "vidB", "shuffle must start a fresh round");
   } finally {
     await host.close();
     broker.close();

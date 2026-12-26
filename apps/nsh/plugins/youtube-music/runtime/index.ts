@@ -686,6 +686,7 @@ class YouTubeMusicRuntime implements PluginRuntime<YouTubeMusicCommand> {
 
   async stopPlayback(clearQueue = false): Promise<void> {
     ++this.searchGeneration;
+    this.shufflePlayedIds.clear();
     if (this.playerLoaded) {
       await this.evalPlayer("window.__looiYt && window.__looiYt.stop();").catch(() => {});
     }
