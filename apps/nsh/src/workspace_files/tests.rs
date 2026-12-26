@@ -131,6 +131,10 @@ fn refresh_preserves_user_files_modifications_and_deleted_sources() -> io::Resul
     fs::write(dest.join("a.txt"), "two")?;
     mirror::sync(data, &docs)?;
     mirror::sync(data, &docs)?;
+    fs::remove_file(dest.join("a.txt"))?;
+    mirror::sync(data, &docs)?;
+    assert!(!dest.join("a.txt").exists());
+    fs::write(dest.join("a.txt"), "two")?;
     fs::remove_file(root.join("a.txt"))?;
     mirror::sync(data, &docs)?;
     assert_eq!(fs::read_dir(&dest)?.count(), 3);
@@ -154,5 +158,26 @@ fn preview_truncates_at_utf8_boundary_and_detects_binary() -> io::Result<()> {
         let shown = preview(File::open(&path)?)?;
         assert!(shown.binary && shown.content.is_empty());
     }
+    Ok(())
+}
+
+#[test]
+fn mirrors_around_file_directory_collisions() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path();
+    let root = data.join("node-compat/files/workspace");
+    let docs = data.join("Documents");
+    let dest = docs.join("Workspace");
+    fs::create_dir_all(root.join("notes"))?;
+    fs::create_dir_all(dest.join("a.txt"))?;
+    fs::write(dest.join("notes"), "mine")?;
+    fs::write(root.join("notes/report"), "report")?;
+    fs::write(root.join("a.txt"), "one")?;
+    mirror::sync(data, &docs)?;
+    mirror::sync(data, &docs)?;
+    assert!(dest.join("a.txt").is_dir());
+    assert_eq!(fs::read_to_string(dest.join("a (2).txt"))?, "one");
+    assert_eq!(fs::read_to_string(dest.join("notes"))?, "mine");
+    assert_eq!(fs::read_to_string(dest.join("notes (2)/report"))?, "report");
     Ok(())
 }
