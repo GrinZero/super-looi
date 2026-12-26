@@ -511,6 +511,9 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
     },
   };
 
+  let failDevStart = false;
+  let unstartedStops = 0;
+  let starts = 0;
   const goodV1Bytes = Buffer.from("good-v1");
   const goodV2Bytes = Buffer.from("good-v2");
   const brokenV1Bytes = Buffer.from("broken-v1");
@@ -541,7 +544,17 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
         createRuntime: () => ({
           manifest,
           initialState: () => ({}),
-          create: () => ({ async start() {} }),
+          create: () => ({
+            started: false,
+            async start() {
+              this.started = true;
+              starts++;
+              if (failDevStart && manifest === manifests.good.v2) throw new Error("new runtime failed");
+            },
+            async stop() {
+              if (!this.started) unstartedStops++;
+            },
+          }),
         }),
         createUi: () => ({ pluginId: manifest.id }),
       };
@@ -637,24 +650,28 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
   let offline = true;
   const staged: string[] = [];
   const devDb = new DatabaseSync(":memory:");
-  const devController = new PluginController({
+  const openDevController = (bundled = devEntry, failStage = false) => new PluginController({
     database: devDb,
     packagesDirectory: join(dir, "dev-plugin-packages"),
     body: {} as any,
     tracer,
     traceContext: () => undefined,
     developmentPackages: {
-      bundledCatalog: { entries: [devEntry], errors: [] },
+      bundledCatalog: { entries: [bundled], errors: [] },
       catalog: async () => {
         if (offline) throw new Error("development server unavailable");
         return { entries: [devEntry], errors: [] };
       },
-      stage: async digest => { staged.push(digest); },
+      stage: async digest => {
+        if (failStage) throw new Error("bundled package missing");
+        staged.push(digest);
+      },
     },
     runBackgroundTask: async () => ({ answer: "ok" }),
     assertUiAction: () => {},
     isClosed: () => false,
   });
+  let devController = openDevController();
   t.after(async () => {
     await devController.close();
     devDb.close();
@@ -681,6 +698,44 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
   await devController.changePackage("good", "install", createTestAction());
   assert.equal(staged.at(-1), staged[0]);
   assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.0.0");
+
+  await devController.close();
+  devController = openDevController(devEntry, true);
+  await devController.restorePackages();
+  const fallback = devController.snapshots().find((s) => s.id === "good");
+  assert.equal(fallback?.version, "1.0.0");
+  assert.match(fallback?.lastError?.reason ?? "", /bundled package missing/);
+  assert.equal(devController.installedUiPackages()[0]?.digest, staged[0]);
+
+  await devController.close();
+  failDevStart = true;
+  devController = openDevController();
+  await devController.restorePackages();
+  const rolledBack = devController.snapshots().find((s) => s.id === "good");
+  assert.equal(rolledBack?.version, "1.0.0");
+  assert.match(rolledBack?.lastError?.reason ?? "", /new runtime failed/);
+  assert.equal(unstartedStops, 0, "an unstarted runtime must not checkpoint an empty session");
+  assert.equal(devController.installedUiPackages()[0]?.digest, staged[0]);
+
+  await devController.close();
+  failDevStart = false;
+  manifests.good.v2 = { ...manifests.good.v2, activation: "on_demand" };
+  digestToManifest.set(devEntry.digest, manifests.good.v2);
+  devEntry.manifest = manifests.good.v2;
+  const startsBeforeRestore = starts;
+  devController = openDevController();
+  await devController.restorePackages();
+  await devController.startStartupPlugins();
+  assert.equal(starts, startsBeforeRestore, "on-demand updates must stay lazy during startup");
+  assert.equal(devController.snapshots().find((s) => s.id === "good")?.lifecycle, "registered");
+  assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.1.0");
+  assert.equal(devController.installedUiPackages()[0]?.digest, devEntry.digest);
+
+  await devController.close();
+  devController = openDevController({ manifest: manifests.good.v1, digest: staged[0]!, tools: [] });
+  await devController.restorePackages();
+  assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.1.0");
+  assert.equal(devController.installedUiPackages()[0]?.digest, devEntry.digest);
 });
 
 test("AppUpdateController handles check, skip/supersede, Android APK download/progress/cancel/validation, permission flow, and iOS boundary", async (t) => {

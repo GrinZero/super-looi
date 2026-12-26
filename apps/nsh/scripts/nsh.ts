@@ -15,6 +15,7 @@ import { isIosSimulatorBuild, isLangfuseRunning, pickBuildVariables } from "./bu
 import { prepareLinuxShell } from "./prepare-linux-shell.mjs";
 import { prepareSherpaKws } from "./prepare-sherpa-kws.mjs";
 import { prepareAndroidRuntime, prepareDevCli } from "./prepare-dev-cli.mjs";
+import { isIosSimulatorDevice, runIosDevice } from "./ios-device.mjs";
 
 const app = resolve(import.meta.dirname, "..");
 const repo = resolve(app, "../..");
@@ -35,7 +36,16 @@ const option = (name: string) => {
 const target = option("--target");
 const isIos = command.endsWith("-ios") || target === "ios" || target === "ios-simulator";
 const isAndroid = command.endsWith("-android") || target === "android";
-const iosSimulator = isIosSimulatorBuild(command, target, option("--device"));
+const iosDevice = target === "ios" ? option("--device") : undefined;
+const iosSimulator = isIosSimulatorBuild(command, target, iosDevice) ||
+  (command === "run" && !!iosDevice && !args.includes("--help") && isIosSimulatorDevice(iosDevice));
+// NSH's interactive run host requires a live development server. A signed
+// package can start offline and keep running after the terminal exits.
+const standaloneIos = command === "run" && target === "ios" && !iosSimulator &&
+  Boolean(option("--device")) && !args.includes("--help") &&
+  (process.env.IOS_ATTACH_CONSOLE ?? config.IOS_ATTACH_CONSOLE) !== "1" &&
+  args.every((arg, i) => ["--device", "--target", "--sign", "--profile"].includes(args[i - 1] ?? "") ||
+    /^--(device|target|sign|profile)(=|$)/.test(arg) || arg === "--release");
 process.env.LOOI_PLUGIN_PUBLIC_KEY = (process.env.LOOI_PLUGIN_PUBLIC_KEY || config.LOOI_PLUGIN_PUBLIC_KEY || "").trim();
 delete process.env.LOOI_PLUGIN_DEV_URL;
 delete process.env.LOOI_BUNDLED_PLUGIN_SOURCE;
@@ -109,7 +119,7 @@ if (command === "run" && androidDevice) {
 }
 // Generated business code must be fresh even for a clean checkout's direct run.
 const runtimeBuild = command !== "--help" && command !== "--version"
-  ? await buildRuntime({ release: command === "package" || command.startsWith("release-"), developmentHost: command === "run" || command === "dev", debugTelemetry: command === "run" || command === "dev", development: command === "dev", simulator: iosSimulator })
+  ? await buildRuntime({ release: command === "package" || command.startsWith("release-"), developmentHost: (command === "run" && !standaloneIos) || command === "dev", debugTelemetry: command === "run" || command === "dev", development: command === "dev", simulator: iosSimulator })
   : undefined;
 const buildVariables = pickBuildVariables(config);
 if (command === "build" || command === "package" || target === "android" || target === "ios" || target === "ios-simulator" || command.endsWith("-android") || command.endsWith("-ios"))
@@ -127,7 +137,7 @@ if (androidRelease && signingPassword !== undefined) {
   nativeEnvironment.NSH_KEYSTORE_PASSWORD = signingPassword;
 }
 if (isAndroid && devToolchain) prepareAndroidRuntime(revision, command !== "package", nativeEnvironment);
-if (command === "dev" || command === "run") {
+if (command === "dev" || (command === "run" && !standaloneIos)) {
   const runtime = resolve(app, "generated/looi-runtime.dev.js");
   const uiShared = resolve(app, "generated/looi-ui-shared.dev.js");
   const workerBundle = resolve(app, "generated/looi-runtime-worker.dev.js");
@@ -385,7 +395,13 @@ const hasCustomEntry = args.some(
   (arg, idx) =>
     !arg.startsWith("-") && (idx === 0 || !optionFlags.has(args[idx - 1] ?? "")),
 );
-const result = scripted
+const result = standaloneIos
+  ? runIosDevice({
+      binary, app, env: nativeEnvironment, device: option("--device"),
+      identity: option("--sign"), profile: option("--profile"),
+      releaseLto: (process.env.IOS_RELEASE_LTO ?? config.IOS_RELEASE_LTO) === "1",
+    })
+  : scripted
   ? spawnSync(
       binary,
       [
