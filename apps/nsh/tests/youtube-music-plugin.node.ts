@@ -176,8 +176,9 @@ test("youtube-music plugin plays tracks, requests voice standby, ducks on wake, 
     const playResult = (await playTool.execute(
       { query: "周杰伦 晴天" },
       { sessionId: "s1", signal: new AbortController().signal },
-    )) as { ok: boolean; track?: { videoId: string; title: string } };
+    )) as { ok: boolean; action: string; track?: { videoId: string; title: string } };
     assert.equal(playResult.ok, true);
+    assert.equal(playResult.action, "buffering");
     assert.equal(playResult.track?.videoId, "vid_qingtian");
     assert.equal(fake.htmlLoads.length, 1);
     assert.ok(fake.htmlLoads[0]!.html.includes("vid_qingtian"));
@@ -309,6 +310,17 @@ test("youtube-music plugin falls back to alternate search candidate on embed-res
       broker.playbackPresence()?.playlist?.map((t) => t.id),
       ["vid_playable"],
     );
+    fake.pushEvent({ kind: "message", payload: { type: "player_error", errorCode: 150 } });
+    broker.pumpEvents();
+    const control = host.ai.voiceTools().find((tool) => tool.name === "control_youtube_music")!;
+    const status = await control.execute(
+      { action: "status" },
+      { sessionId: "s1", signal: new AbortController().signal },
+    ) as Record<string, unknown>;
+    assert.equal(status.ok, false);
+    assert.equal(status.stage, "youtube.player");
+    assert.equal(status.code, "ERR_YOUTUBE_IFRAME_150");
+    assert.equal(status.reason, "Video owner disabled embedded playback");
   } finally {
     await host.close();
     broker.close();

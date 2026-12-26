@@ -484,7 +484,7 @@ class YouTubeMusicRuntime implements PluginRuntime<YouTubeMusicCommand> {
   ): Promise<
     | {
         readonly ok: true;
-        readonly action: "playing" | "enqueued";
+        readonly action: "buffering" | "enqueued";
         readonly track: YouTubeTrack;
         readonly queueLength: number;
       }
@@ -542,7 +542,7 @@ class YouTubeMusicRuntime implements PluginRuntime<YouTubeMusicCommand> {
       await this.startTrack(primary, true, options?.requestStandby ?? true);
       return {
         ok: true,
-        action: "playing",
+        action: "buffering",
         track: primary,
         queueLength: this.ctx.getState().queue.length,
       };
@@ -830,8 +830,10 @@ class YouTubeMusicRuntime implements PluginRuntime<YouTubeMusicCommand> {
       case "status":
       default: {
         const st = this.ctx.getState();
+        const failure = st.status === "error" ? this.ctx.getLastError() : undefined;
         return {
-          ok: true,
+          ok: st.status !== "error",
+          ...(failure ? { stage: failure.stage, code: failure.code, reason: failure.reason } : {}),
           supported: st.supported,
           status: st.status,
           playMode: st.playMode,
@@ -852,7 +854,7 @@ class YouTubeMusicRuntime implements PluginRuntime<YouTubeMusicCommand> {
       {
         name: "play_youtube_music",
         description:
-          "Search and play a song, artist, or playlist in the background inside Super LOOI using YouTube Music (never switches apps). After playback begins, LOOI automatically enters standby so song audio does not interrupt.",
+          "Search YouTube Music and start playback or enqueue a song. A buffering receipt confirms submission only. Use control_youtube_music with status to check playback or get the final error. LOOI automatically enters standby.",
         parametersJsonSchema: {
           type: "object",
           properties: {
