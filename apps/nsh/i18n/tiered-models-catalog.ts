@@ -11,11 +11,11 @@ export const tieredModelsZh = {
   providerConfigureInModelsPage: "前往「模型 → 提供商连接」配置凭据",
   providerConfigureInModelsHint: "安装并启用插件后，在模型页面录入 API Key 或完成 OAuth 授权，即可绑定到主 / 子 / 小三层槽位。",
   providerOpenAiSummary: "OpenAI API 与 ChatGPT 订阅",
-  providerXaiSummary: "xAI API 与 SuperGrok / X Premium 订阅",
   providerKimiSummary: "Kimi Code 与月之暗面开放平台",
   providerMinimaxSummary: "MiniMax 国内与国际通道",
   providerXiaomiSummary: "小米 MiMo API 与 Token Plan",
   providerZaiSummary: "智谱 GLM API 与 Coding Plan",
+  providerXaiSummary: "xAI API 与 SuperGrok 订阅",
 
   // Models sub-tabs
   modelSubTabTiers: "角色分配",
@@ -111,11 +111,11 @@ export const tieredModelsEn: Record<keyof typeof tieredModelsZh, string> = {
   providerConfigureInModelsPage: "Configure credentials in Models -> Connections",
   providerConfigureInModelsHint: "Once enabled, sign in with OAuth or save an API key in the Models workspace to bind its models across Main / Subagent / Small tiers.",
   providerOpenAiSummary: "OpenAI API & ChatGPT subscription",
-  providerXaiSummary: "xAI API & SuperGrok / X Premium subscription",
   providerKimiSummary: "Kimi Code & Moonshot API",
   providerMinimaxSummary: "MiniMax CN & Global channels",
   providerXiaomiSummary: "Xiaomi MiMo & Token Plan",
   providerZaiSummary: "Zhipu GLM & Coding Plan",
+  providerXaiSummary: "xAI API & SuperGrok subscription",
 
   modelSubTabTiers: "Role Slots",
   modelSubTabProviders: "Connections",

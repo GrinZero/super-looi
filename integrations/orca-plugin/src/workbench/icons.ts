@@ -7,6 +7,7 @@ export type IconId =
   | "memory"
   | "workspace"
   | "link"
+  | "phone"
   | "qrcode"
   | "refresh"
   | "copy"
@@ -71,6 +72,10 @@ const ICON_PATHS: Record<IconId, readonly string[]> = {
   ],
   workspace: [
     "M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2Z",
+  ],
+  phone: [
+    "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z",
+    "M11 18h2",
   ],
   link: [
     "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71",

@@ -23,6 +23,8 @@ Usage:
   super-looi-bridge body drive --speed <-127..127> --turn <-127..127> [--ttl <100-2000>]
   super-looi-bridge body stop
   super-looi-bridge motion heading [--reset <deg>]
+  super-looi-bridge phone status --device <mobileDeviceId>
+  super-looi-bridge phone run|schedule|cancel --device <mobileDeviceId> --file <request.json>
   super-looi-bridge schedules list
   super-looi-bridge schedules runs [--rule <ruleId>] [--limit <n>]
   super-looi-bridge schedules create [--file <spec.json>] [--id <id>] --title <title>
@@ -360,6 +362,9 @@ async function main() {
     } else {
       throw new Error(`[stage=bridge.cli.args code=ERR_UNKNOWN_SUBCOMMAND] Unknown motion command: ${String(sub)}`);
     }
+  } else if (group === "phone" && ["status", "run", "schedule", "cancel"].includes(sub)) {
+    const input = typeof flags.file === "string" ? readJsonFile(flags.file) : {};
+    result = await callRpc(`mobile.phone.${sub}`, { ...input, mobileDeviceId: flags.device });
   } else if (group === "schedules") {
     if (sub === "list") {
       result = await callRpc("mobile.schedules.snapshot");

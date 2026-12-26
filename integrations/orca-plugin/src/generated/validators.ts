@@ -303,6 +303,40 @@ export function validateMobileManagementCall(
   }
   const params: Record<string, unknown> = {};
   switch (method as MobileManagementMethod) {
+    case "mobile.phone.status":
+    case "mobile.phone.cancel":
+    case "mobile.phone.run":
+    case "mobile.phone.schedule": {
+      params.mobileDeviceId = requireNonEmptyStr(rawParams, "mobileDeviceId", stage, 160);
+      if (method === "mobile.phone.status") break;
+      params.taskId = requireNonEmptyStr(rawParams, "taskId", stage, 160);
+      params.runId = requireNonEmptyStr(rawParams, "runId", stage, 160);
+      if (method === "mobile.phone.cancel") break;
+      const invalid = (key: string) => new BridgeProtocolError({
+        stage, code: "ERR_INVALID_PARAMS", reason: `Invalid phone ${key}`,
+      });
+      const goal = rawParams.goal as Record<string, unknown> | undefined;
+      if (goal?.kind === "timer" && Number.isInteger(goal.minutes) && Number(goal.minutes) >= 1 && Number(goal.minutes) <= 99) {
+        params.goal = { kind: "timer", minutes: goal.minutes };
+      } else if (goal?.kind === "rain" && typeof goal.city === "string" && /^[\p{L} .-]{1,40}$/u.test(goal.city.trim())) {
+        params.goal = { kind: "rain", city: goal.city.trim() };
+      } else throw invalid("goal");
+      if (rawParams.display !== "virtual" && rawParams.display !== "foreground") throw invalid("display");
+      params.display = rawParams.display;
+      if (rawParams.app !== undefined) {
+        if (typeof rawParams.app !== "string" || !/^[\w.]{1,200}$/.test(rawParams.app)) throw invalid("app");
+        params.app = rawParams.app;
+      }
+      if (method === "mobile.phone.schedule") {
+        const schedule = rawParams.schedule as Record<string, unknown> | undefined;
+        if (typeof schedule?.daily === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.daily)) {
+          params.schedule = { daily: schedule.daily };
+        } else if (Number.isSafeInteger(schedule?.once) && Number(schedule?.once) > 0 && Number(schedule?.once) < 8.64e15) {
+          params.schedule = { once: schedule?.once };
+        } else throw invalid("schedule");
+      }
+      break;
+    }
     case "mobile.overview.get":
       break;
     case "mobile.tasks.list": {

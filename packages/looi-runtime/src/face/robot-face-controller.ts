@@ -97,6 +97,7 @@ export class RobotFaceController {
   private bodyState: BodySupervisorState = "disconnected";
   private emergencyStopHandler?: EmergencyStopHandler;
   private onStateChange?: () => void;
+  private readonly onPluginLayersChange?: () => void;
   private blinkTimers: Array<ReturnType<typeof setTimeout>> = [];
   private nextLeaseId = 1;
   private nextLeaseSeq = 1;
@@ -114,10 +115,12 @@ export class RobotFaceController {
     options: {
       emergencyStopHandler?: EmergencyStopHandler;
       onStateChange?: () => void;
+      onPluginLayersChange?: () => void;
     } = {},
   ) {
     this.emergencyStopHandler = options.emergencyStopHandler;
     this.onStateChange = options.onStateChange;
+    this.onPluginLayersChange = options.onPluginLayersChange;
   }
 
   public getState(): RobotFaceState {
@@ -130,6 +133,33 @@ export class RobotFaceController {
       blinkProgress: this.blinkProgress,
       waveformBars: [...this.waveformBars],
       isEmergencyStopAvailable: isObservingOrManual,
+    };
+  }
+
+  public getPluginLayerSummary(): {
+    foreground: { expression: FaceExpression | null; gaze: EyeGaze | null };
+    background: { expression: FaceExpression | null; gaze: EyeGaze | null };
+  } {
+    const pickLayer = (priority: FacePriorityLevel) => {
+      let bestExpr: InternalFaceLease | null = null;
+      let bestGaze: InternalFaceLease | null = null;
+      for (const lease of this.leases.values()) {
+        if (lease.released || lease.priority !== priority) continue;
+        if (lease.expression !== null && (!bestExpr || lease.seq > bestExpr.seq)) {
+          bestExpr = lease;
+        }
+        if (lease.gaze !== null && (!bestGaze || lease.seq > bestGaze.seq)) {
+          bestGaze = lease;
+        }
+      }
+      return {
+        expression: bestExpr ? bestExpr.expression : null,
+        gaze: bestGaze?.gaze ? { ...bestGaze.gaze } : null,
+      };
+    };
+    return {
+      foreground: pickLayer(FACE_PRIORITY.PLUGIN_FOREGROUND),
+      background: pickLayer(FACE_PRIORITY.PLUGIN_BACKGROUND),
     };
   }
 
@@ -348,6 +378,8 @@ export class RobotFaceController {
   ): void {
     const emitOnGazeChange = options.emitOnGazeChange ?? true;
     const resetInterruptedBlink = options.resetInterruptedBlink ?? false;
+    // A masked layer can change without changing the rendered face.
+    this.onPluginLayersChange?.();
     const ordered = [...this.leases.values()].sort((a, b) => {
       if (a.priority !== b.priority) return a.priority - b.priority;
       return b.seq - a.seq;

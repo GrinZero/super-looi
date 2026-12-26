@@ -27,6 +27,8 @@ uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "gzip", "deflate", "json", "stream"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
 futures-util = "0.3"
 x25519-dalek = "=3.0.0"
 chacha20 = "=0.10.2"
@@ -67,6 +69,8 @@ secret-service = { version = "=5.2.0", default-features = false, features = ["rt
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tar = "0.4"
 flate2 = "1"
 rusqlite = { version = "0.38", features = ["bundled"] }
@@ -113,7 +117,13 @@ permissions = [
   "android.permission.WRITE_CALENDAR",
   "android.permission.REQUEST_INSTALL_PACKAGES",
 ]
+queries = [
+  '<intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>',
+]
 application = [
+  '<service android:name="com.superlooi.nsh.PhoneAccessibility" android:label="LOOI 手机操控" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/looi_phone"/></service>',
+  '<provider android:name="com.superlooi.nsh.PhoneDisplay" android:authorities="${applicationId}.phone-display" android:permission="android.permission.DUMP" android:exported="true"/>',
+  '<receiver android:name="com.superlooi.nsh.PhoneBridge" android:exported="false"/>',
   '<provider android:name="com.superlooi.nsh.SuperLooiInitProvider" android:authorities="${applicationId}.superlooi-init" android:exported="false"/>',
   '<service android:name="com.superlooi.nsh.ScheduleKeepAliveService" android:exported="false" android:foregroundServiceType="dataSync"/>',
   '<receiver android:name="com.superlooi.nsh.ScheduleAlarmReceiver" android:exported="false"/>',

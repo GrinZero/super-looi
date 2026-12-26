@@ -20,6 +20,7 @@ export const WORKBENCH_NAV_ITEMS: readonly NavItemDef[] = [
   { id: "schedules", label: "自动化", icon: "clock", kbd: "⌘4" },
   { id: "memory", label: "记忆", icon: "memory", kbd: "⌘5" },
   { id: "workspace", label: "工作区", icon: "workspace", kbd: "⌘6" },
+  { id: "phone", label: "手机操控", icon: "phone", kbd: "⌘7" },
 ];
 
 export interface MountedShell {

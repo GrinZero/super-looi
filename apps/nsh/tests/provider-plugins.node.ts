@@ -32,9 +32,9 @@ import {
 } from "../plugins/provider-zai/runtime/models.js";
 import { createProviderKimiDefinition } from "../plugins/provider-kimi/runtime/index.js";
 import { createProviderMinimaxDefinition } from "../plugins/provider-minimax/runtime/index.js";
+import { createProviderOpenAiDefinition } from "../plugins/provider-openai/runtime/index.js";
 import { createProviderXaiDefinition } from "../plugins/provider-xai/runtime/index.js";
 import { createXaiSubscriptionOAuth } from "../plugins/provider-xai/runtime/oauth.js";
-import { createProviderOpenAiDefinition } from "../plugins/provider-openai/runtime/index.js";
 import { ISSUED_CLIENT_ID_KEY, ISSUED_HOST_ID_KEY } from "../plugins/provider-openai/runtime/oauth.js";
 import { createProviderXiaomiDefinition } from "../plugins/provider-xiaomi/runtime/index.js";
 import { createProviderZaiDefinition } from "../plugins/provider-zai/runtime/index.js";
@@ -600,6 +600,102 @@ test("tiered runtime run persists per-tier modelUsage (including unreported tele
   assert.equal(reopenedTask?.modelUsage?.byTier.main.totalTokens, 25);
 });
 
+test("provider-xai mounts under model_providers with Grok models and SuperGrok OAuth device-code + refresh", async (t) => {
+  const { agent, mountPlugin, unmountPlugin, action } = createHarness(t);
+  await mountPlugin(createProviderXaiDefinition());
+
+  const previewSnap = agent.models.snapshot();
+  const xaiBrand = previewSnap.brands.find((b) => b.brandId === "xai");
+  assert.ok(xaiBrand, "xAI / Grok brand should be mounted");
+  assert.equal(xaiBrand.label, "xAI / Grok");
+  const channel = xaiBrand.channels[0]!;
+  assert.equal(channel.providerId, "xai");
+  assert.deepEqual(channel.authTypes, ["oauth", "api_key"]);
+  assert.equal(channel.defaultModelId, "grok-4.7");
+  assert.equal(previewSnap.resolvedTiers.main.recommendedPreview?.modelId, "grok-4.7");
+  assert.equal(previewSnap.resolvedTiers.subagent.recommendedPreview?.modelId, "grok-4.6");
+  assert.equal(previewSnap.resolvedTiers.small.recommendedPreview?.modelId, "grok-4.3");
+
+  await agent.models.saveApiKey(
+    { providerId: "xai", apiKey: "xai-test-key", modelId: "grok-4.7", setActive: true },
+    action(),
+  );
+  const connectedSnap = agent.models.snapshot();
+  const connectedChannel = connectedSnap.brands.find((b) => b.brandId === "xai")!.channels[0]!;
+  assert.ok(connectedChannel.models.some((m) => m.id === "grok-4.7"));
+  assert.ok(connectedChannel.models.some((m) => m.id === "grok-4.3"));
+  assert.equal(connectedSnap.resolvedTiers.main.binding?.modelId, "grok-4.7");
+  assert.equal(connectedSnap.resolvedTiers.subagent.binding?.modelId, "grok-4.6");
+  assert.equal(connectedSnap.resolvedTiers.small.binding?.modelId, "grok-4.3");
+
+  // Exercise SuperGrok OAuth device-code login and refresh token rotation/preservation.
+  const originalFetch = globalThis.fetch;
+  let tokenPollCount = 0;
+  const notices: unknown[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = String(init?.body ?? "");
+    if (url === "https://auth.x.ai/oauth2/device/code") {
+      return Response.json({
+        device_code: "dev_code_xai",
+        user_code: "GROK-1234",
+        verification_uri: "https://auth.x.ai/activate",
+        verification_uri_complete: "https://auth.x.ai/activate?user_code=GROK-1234",
+        interval: 0.01,
+        expires_in: 60,
+      });
+    }
+    if (url === "https://auth.x.ai/oauth2/token" && body.includes("device_code")) {
+      tokenPollCount += 1;
+      if (tokenPollCount === 1) {
+        return Response.json({ error: "authorization_pending" }, { status: 400 });
+      }
+      return Response.json({
+        access_token: "xai_access_1",
+        refresh_token: "xai_refresh_1",
+        expires_in: 3600,
+      });
+    }
+    if (url === "https://auth.x.ai/oauth2/token" && body.includes("refresh_token")) {
+      // Simulate xAI omitting refresh_token when not rotated.
+      return Response.json({
+        access_token: "xai_access_2",
+        expires_in: 3600,
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const oauth = createXaiSubscriptionOAuth();
+  const ac = new AbortController();
+  const cred = await oauth.login({
+    signal: ac.signal,
+    notify: (ev) => notices.push(ev),
+    prompt: async () => "",
+  });
+  assert.equal(cred.access, "xai_access_1");
+  assert.equal(cred.refresh, "xai_refresh_1");
+  assert.ok(
+    notices.some(
+      (n) =>
+        typeof n === "object" &&
+        n !== null &&
+        (n as { type?: string; userCode?: string }).type === "device_code" &&
+        (n as { userCode?: string }).userCode === "GROK-1234",
+    ),
+  );
+  const refreshed = await oauth.refresh(cred, ac.signal);
+  assert.equal(refreshed.access, "xai_access_2");
+  assert.equal(refreshed.refresh, "xai_refresh_1");
+  assert.deepEqual(await oauth.toAuth(refreshed), { apiKey: "xai_access_2" });
+
+  await unmountPlugin("provider-xai");
+  assert.equal(agent.models.snapshot().brands.some((b) => b.brandId === "xai"), false);
+});
+
 test("Issue #71: OpenAI OAuth persists stable ext_agent_host_id, verifies PKCE wire payload, and recovers from initial invalid_grant with issued client_id", async (t) => {
   const { agent, mountPlugin, pluginSecrets, action } = createHarness(t);
   const baseUrl = "http://127.0.0.1:54322";
@@ -1033,100 +1129,4 @@ test("model snapshot sets oauthAutoRefresh only when OAuth credential carries a 
   assert.equal(withoutRefresh?.hasOAuth, true);
   assert.equal(withoutRefresh?.oauthAutoRefresh, undefined);
   assert.equal(withoutRefresh?.oauthExpiresAt, pastExpiry);
-});
-
-test("provider-xai mounts under model_providers with Grok models and SuperGrok OAuth device-code + refresh", async (t) => {
-  const { agent, mountPlugin, unmountPlugin, action } = createHarness(t);
-  await mountPlugin(createProviderXaiDefinition());
-
-  const previewSnap = agent.models.snapshot();
-  const xaiBrand = previewSnap.brands.find((b) => b.brandId === "xai");
-  assert.ok(xaiBrand, "xAI / Grok brand should be mounted");
-  assert.equal(xaiBrand.label, "xAI / Grok");
-  const channel = xaiBrand.channels[0]!;
-  assert.equal(channel.providerId, "xai");
-  assert.deepEqual(channel.authTypes, ["oauth", "api_key"]);
-  assert.equal(channel.defaultModelId, "grok-4.7");
-  assert.equal(previewSnap.resolvedTiers.main.recommendedPreview?.modelId, "grok-4.7");
-  assert.equal(previewSnap.resolvedTiers.subagent.recommendedPreview?.modelId, "grok-4.6");
-  assert.equal(previewSnap.resolvedTiers.small.recommendedPreview?.modelId, "grok-4.3");
-
-  await agent.models.saveApiKey(
-    { providerId: "xai", apiKey: "xai-test-key", modelId: "grok-4.7", setActive: true },
-    action(),
-  );
-  const connectedSnap = agent.models.snapshot();
-  const connectedChannel = connectedSnap.brands.find((b) => b.brandId === "xai")!.channels[0]!;
-  assert.ok(connectedChannel.models.some((m) => m.id === "grok-4.7"));
-  assert.ok(connectedChannel.models.some((m) => m.id === "grok-4.3"));
-  assert.equal(connectedSnap.resolvedTiers.main.binding?.modelId, "grok-4.7");
-  assert.equal(connectedSnap.resolvedTiers.subagent.binding?.modelId, "grok-4.6");
-  assert.equal(connectedSnap.resolvedTiers.small.binding?.modelId, "grok-4.3");
-
-  // Exercise SuperGrok OAuth device-code login and refresh token rotation/preservation.
-  const originalFetch = globalThis.fetch;
-  let tokenPollCount = 0;
-  const notices: unknown[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    const body = String(init?.body ?? "");
-    if (url === "https://auth.x.ai/oauth2/device/code") {
-      return Response.json({
-        device_code: "dev_code_xai",
-        user_code: "GROK-1234",
-        verification_uri: "https://auth.x.ai/activate",
-        verification_uri_complete: "https://auth.x.ai/activate?user_code=GROK-1234",
-        interval: 0.01,
-        expires_in: 60,
-      });
-    }
-    if (url === "https://auth.x.ai/oauth2/token" && body.includes("device_code")) {
-      tokenPollCount += 1;
-      if (tokenPollCount === 1) {
-        return Response.json({ error: "authorization_pending" }, { status: 400 });
-      }
-      return Response.json({
-        access_token: "xai_access_1",
-        refresh_token: "xai_refresh_1",
-        expires_in: 3600,
-      });
-    }
-    if (url === "https://auth.x.ai/oauth2/token" && body.includes("refresh_token")) {
-      // Simulate xAI omitting refresh_token when not rotated.
-      return Response.json({
-        access_token: "xai_access_2",
-        expires_in: 3600,
-      });
-    }
-    throw new Error(`Unexpected URL: ${url}`);
-  }) as typeof fetch;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-
-  const oauth = createXaiSubscriptionOAuth();
-  const ac = new AbortController();
-  const cred = await oauth.login({
-    signal: ac.signal,
-    notify: (ev) => notices.push(ev),
-    prompt: async () => "",
-  });
-  assert.equal(cred.access, "xai_access_1");
-  assert.equal(cred.refresh, "xai_refresh_1");
-  assert.ok(
-    notices.some(
-      (n) =>
-        typeof n === "object" &&
-        n !== null &&
-        (n as { type?: string; userCode?: string }).type === "device_code" &&
-        (n as { userCode?: string }).userCode === "GROK-1234",
-    ),
-  );
-  const refreshed = await oauth.refresh(cred, ac.signal);
-  assert.equal(refreshed.access, "xai_access_2");
-  assert.equal(refreshed.refresh, "xai_refresh_1");
-  assert.deepEqual(await oauth.toAuth(refreshed), { apiKey: "xai_access_2" });
-
-  await unmountPlugin("provider-xai");
-  assert.equal(agent.models.snapshot().brands.some((b) => b.brandId === "xai"), false);
 });

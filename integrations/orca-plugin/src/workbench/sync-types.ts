@@ -26,7 +26,7 @@ import type { AuditFilterId, TaskFilterId } from "./view-model.ts";
 import type { WebRtcClientStats } from "./webrtc-client.ts";
 
 export type SurfaceMode = "workbench" | "sidebar";
-export type WorkbenchTabId = "overview" | "embodied" | "tasks" | "schedules" | "memory" | "workspace";
+export type WorkbenchTabId = "overview" | "embodied" | "tasks" | "schedules" | "memory" | "workspace" | "phone";
 
 export interface EditorTypographyState {
   readonly cssFontFamily: string;
@@ -85,6 +85,7 @@ export interface WorkbenchState {
   readonly taskSearchQuery: string;
   readonly selectedTaskId: string | null;
   readonly selectedTaskDetail: MobileTaskDetail | null;
+  readonly phone?: import("../generated/protocol.js").PhoneStatus;
   readonly schedulesSnapshot: MobileSchedulesSnapshot | null;
   readonly scheduleViewMode: ScheduleViewMode;
   readonly scheduleRuleFilter: ScheduleRuleFilterId;
@@ -140,6 +141,7 @@ export function parseTabId(raw: unknown): WorkbenchTabId | null {
   return raw === "overview" ||
     raw === "embodied" ||
     raw === "tasks" ||
+    raw === "phone" ||
     raw === "schedules" ||
     raw === "memory" ||
     raw === "workspace"

@@ -47,6 +47,12 @@ export async function dispatchWorkerRpc(
   const { runtime, voice } = server;
   const action = () => (params.action ?? server.makeAction()) as any;
 
+  function publishVoiceConfig() {
+    const config = voice.configuration();
+    emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+    return config;
+  }
+
   switch (method) {
     // ── Runtime / Lifecycle / Hydration ─────────────────────────────────
     case "runtime.hydrate":
@@ -76,6 +82,10 @@ export async function dispatchWorkerRpc(
     }
     case "permissions.openSettings": {
       const kind = String(params.kind ?? "");
+      if (kind === "phone") {
+        runtime.phone?.driver({ op: "settings" });
+        return { opened: Boolean(runtime.phone) };
+      }
       if (kind === "exact_alarm") return { opened: server.scheduleHost.openExactAlarmSettings() };
       if (
         kind === "app" ||
@@ -263,40 +273,32 @@ export async function dispatchWorkerRpc(
       return voice.snapshot();
     case "voice.selectProvider": {
       await voice.selectProvider(params.providerId);
-      const config = voice.configuration();
-      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
-      return config;
+      return publishVoiceConfig();
     }
     case "voice.configure": {
       await voice.configure(params.input);
-      const config = voice.configuration();
-      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
-      return config;
+      return publishVoiceConfig();
     }
     case "voice.clearCredentials": {
       await voice.clearCredentials();
-      const config = voice.configuration();
-      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
-      return config;
+      return publishVoiceConfig();
     }
     case "voice.configureVoiceId": {
       await voice.configureVoiceId(params.voiceId);
-      const config = voice.configuration();
-      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
-      return config;
+      return publishVoiceConfig();
     }
     case "voice.setWakeEnabled":
       await voice.setWakeEnabled(Boolean(params.enabled));
-      return voice.configuration();
+      return publishVoiceConfig();
     case "voice.setWakeAutoTurnEnabled":
       await voice.setWakeAutoTurnEnabled(Boolean(params.enabled));
-      return voice.configuration();
+      return publishVoiceConfig();
     case "voice.setWakeAckMode":
       await voice.setWakeAckMode(params.mode);
-      return voice.configuration();
+      return publishVoiceConfig();
     case "voice.refreshWakeAck":
       await voice.refreshWakeAck();
-      return voice.configuration();
+      return publishVoiceConfig();
     case "voice.setCascadedConfig":
       await voice.setCascadedConfig(params.patch);
       return voice.cascadedConfigSnapshot();
