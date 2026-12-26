@@ -1523,6 +1523,7 @@ export class LocalTtsRuntime {
   private detectChunkLanguage(
     text: string,
     preferredFallback: LocalTtsLanguageCode,
+    previousLanguage?: LocalTtsLanguageCode,
   ): LocalTtsLanguageCode {
     const now = Date.now();
     const fallback: LocalTtsLanguageCode =
@@ -1535,6 +1536,15 @@ export class LocalTtsRuntime {
           ? this.lastAutoLatinLang.lang
           : preferredFallback;
     const detected = detectLocalTtsLanguage(text, fallback);
+    // Shared Han script alone cannot distinguish a Japanese continuation from a Chinese translation.
+    if (
+      detected === "zh" &&
+      previousLanguage === "ja" &&
+      /^[\p{Script=Han}\p{P}\s]+$/u.test(text) &&
+      /[駅気楽働畑峠込発読帰広売図県沢円毎続変対実塩鉄]|日本語|準備完了|一緒/u.test(text)
+    ) {
+      return "ja";
+    }
     if (detected === "de" || detected === "fr" || detected === "it" || detected === "en") {
       this.lastAutoLatinLang = { lang: detected, ts: now };
     } else {
@@ -1555,11 +1565,8 @@ export class LocalTtsRuntime {
     previousLanguage?: LocalTtsLanguageCode,
   ) {
     const auto = !options.voiceId && !options.language && this.preferences.autoLanguage;
-    // An all-kanji sentence can follow a kana-bearing sentence in the same reply.
     const language = auto
-      ? previousLanguage === "ja" && /^[\p{Script=Han}\p{P}\s]+$/u.test(text)
-        ? "ja"
-        : this.detectChunkLanguage(text, this.preferences.language)
+      ? this.detectChunkLanguage(text, this.preferences.language, previousLanguage)
       : options.language;
     const voice = auto && language ? this.autoVoice(language) : this.resolveVoice(options);
     const synthLang = voice.packId === "looi-vits-zh" ? language ?? voice.language : voice.supertonicLang;

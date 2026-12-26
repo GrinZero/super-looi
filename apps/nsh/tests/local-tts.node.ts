@@ -1004,3 +1004,16 @@ test("a kanji-only sentence inherits Japanese within the reply, including for mu
   await runtime.speak(reply);
   assert.deepEqual(host.synthCalls.slice(-2).map((call) => call.lang), ["ja", "ja"]);
 });
+
+test("a Chinese translation after Japanese routes back to Chinese", async () => {
+  const host = createFakeHost({
+    installedPacks: ["zh-vits-theresa", "supertonic-3-int8", "looi-vits-zh"],
+    studentManifestLanguages: ["ja", "zh"],
+  });
+  const runtime = new LocalTtsRuntime({ host: host.port, audio: createFakeAudio().port, pollIntervalMs: 5 });
+  await runtime.speak("おはようございます。早上好。");
+  assert.deepEqual(host.synthCalls.map((call) => call.packId), ["supertonic-3-int8", "zh-vits-theresa"]);
+  runtime.configure({ voiceId: "looi-zh-student" });
+  await runtime.speak("次は東京です。下一站是东京。");
+  assert.deepEqual(host.synthCalls.slice(-2).map((call) => call.lang), ["ja", "zh"]);
+});
