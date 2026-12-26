@@ -4,6 +4,27 @@
 
 typedef void (*LooiShareCallback)(void *ctx, int status, const char *detail);
 
+// UIKit may still be preparing the sheet when presentViewController: returns.
+// The activity handler owns the Rust snapshot until it completes or is discarded.
+@interface LooiShareCompletion : NSObject
+@property(nonatomic, assign) void *context;
+@property(nonatomic, assign) LooiShareCallback callback;
+- (void)finish:(int)status detail:(const char *)detail;
+@end
+
+@implementation LooiShareCompletion
+- (void)finish:(int)status detail:(const char *)detail {
+  LooiShareCallback callback = _callback;
+  if (!callback) return;
+  _callback = NULL;
+  callback(_context, status, detail);
+}
+
+- (void)dealloc {
+  if (_callback) _callback(_context, -3, "UIKit released share sheet without a result");
+}
+@end
+
 int looi_ios_documents_dir(char *buf, size_t cap) {
   if (!buf || cap == 0) return -1;
   @autoreleasepool {
@@ -85,30 +106,26 @@ void looi_ios_share_file(const char *path_cstr, void *ctx, LooiShareCallback cb)
             CGRectMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds), 1.0, 1.0);
         popover.permittedArrowDirections = 0;
       }
-      __block BOOL completedOnce = NO;
+      LooiShareCompletion *result = [LooiShareCompletion new];
+      result.context = ctx;
+      result.callback = cb;
       activity.completionWithItemsHandler =
           ^(UIActivityType _Nullable activityType, BOOL completed,
             NSArray *_Nullable returnedItems, NSError *_Nullable activityError) {
             (void)returnedItems;
-            if (completedOnce) return;
-            completedOnce = YES;
             if (activityError) {
               NSString *msg = [NSString
                   stringWithFormat:@"%@ (%ld): %@", activityError.domain ?: @"UIActivity",
                                    (long)activityError.code,
                                    activityError.localizedDescription ?: @"Share failed"];
-              cb(ctx, -4, msg.UTF8String ?: "Share failed");
+              [result finish:-4 detail:msg.UTF8String ?: "Share failed"];
             } else if (completed) {
-              cb(ctx, 0, activityType ? activityType.UTF8String : "");
+              [result finish:0 detail:activityType ? activityType.UTF8String : ""];
             } else {
-              cb(ctx, 1, "");
+              [result finish:1 detail:""];
             }
           };
       [presenter presentViewController:activity animated:YES completion:nil];
-      if (!completedOnce && !activity.presentingViewController) {
-        completedOnce = YES;
-        cb(ctx, -3, "UIKit declined to present share sheet");
-      }
     }
   });
 }
