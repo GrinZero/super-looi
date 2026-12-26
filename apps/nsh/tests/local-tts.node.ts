@@ -988,3 +988,34 @@ test("rejects plaintext student sources before saving preferences or starting do
   assert.equal(host.installCalls.length, 0);
   assert.equal(runtime.snapshot().preferences.studentPackUrl, undefined);
 });
+
+test("a kanji-only sentence inherits Japanese within the reply, including for multilingual student speech", async () => {
+  const host = createFakeHost({
+    installedPacks: ["zh-vits-theresa", "supertonic-3-int8", "looi-vits-zh"],
+    studentManifestLanguages: ["ja", "zh"],
+  });
+  const runtime = new LocalTtsRuntime({ host: host.port, audio: createFakeAudio().port, pollIntervalMs: 5 });
+  const reply = "次は東京です。東京駅。それでは始めます。会議開始。";
+  await runtime.speak(reply);
+  assert.deepEqual(host.synthCalls.map((call) => call.lang), ["ja", "ja", "ja", "ja"]);
+  await runtime.speak("早上好。");
+  assert.equal(host.synthCalls.at(-1)?.packId, "zh-vits-theresa");
+  runtime.configure({ voiceId: "looi-zh-student" });
+  await runtime.speak(reply);
+  assert.deepEqual(host.synthCalls.slice(-4).map((call) => call.lang), ["ja", "ja", "ja", "ja"]);
+});
+
+test("a Chinese translation after Japanese routes back to Chinese", async () => {
+  const host = createFakeHost({
+    installedPacks: ["zh-vits-theresa", "supertonic-3-int8", "looi-vits-zh"],
+    studentManifestLanguages: ["ja", "zh"],
+  });
+  const runtime = new LocalTtsRuntime({ host: host.port, audio: createFakeAudio().port, pollIntervalMs: 5 });
+  await runtime.speak("おはようございます。早上好。");
+  assert.deepEqual(host.synthCalls.map((call) => call.packId), ["supertonic-3-int8", "zh-vits-theresa"]);
+  runtime.configure({ voiceId: "looi-zh-student" });
+  for (const reply of ["次は東京です。下一站是东京。", "原価と利益を混同しないでください。别把成本当成利润。"]) {
+    await runtime.speak(reply);
+    assert.deepEqual(host.synthCalls.slice(-2).map((call) => call.lang), ["ja", "zh"]);
+  }
+});

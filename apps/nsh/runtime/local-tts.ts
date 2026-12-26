@@ -1006,7 +1006,7 @@ export class LocalTtsRuntime {
     const selected = this.resolveVoice(options);
     const resolved = this.isPackReady(selected.packId)
       ? selected
-      : this.resolveVoiceForText(localTtsPreviewSample(selected.language), options);
+      : this.resolveVoiceForText(localTtsPreviewSample(selected.language), options).voice;
     const sample =
       options.sampleText?.trim() || localTtsPreviewSample(resolved.language);
     return this.speak(sample, {
@@ -1072,7 +1072,7 @@ export class LocalTtsRuntime {
         };
       }
       this.packs = this.host.listPacks();
-      const voice = this.resolveVoiceForText(trimmed, options);
+      const { voice, synthLang } = this.resolveVoiceForText(trimmed, options);
       const speed = clampSpeed(options.speed, this.preferences.speed);
       const prepared = await this.prepareVoice(voice, options, generation);
       if (cancelled()) return { ok: false, cancelled: true };
@@ -1085,7 +1085,6 @@ export class LocalTtsRuntime {
       options.signal?.addEventListener("abort", onAbort, { once: true });
       this.activeCascadedSynth += 1;
       try {
-        const synthLang = this.synthesisLanguage(voice, options, trimmed);
         const synthRes = await this.host.synthesize(
           trimmed,
           effectiveSid,
@@ -1220,11 +1219,13 @@ export class LocalTtsRuntime {
 
       // Refresh pack inventory to confirm target pack is installed and manifest is valid.
       this.packs = this.host.listPacks();
+      let previousLanguage: LocalTtsLanguageCode | undefined;
       for (const sentence of sentences) {
         if (this.disposed || this.generation !== myGen) {
           return this.cancelledResult(sentencesSpoken, firstChunkMs, totalSynthMs, totalAudioMs);
         }
-        const voice = this.resolveVoiceForText(sentence, options);
+        const { voice, synthLang } = this.resolveVoiceForText(sentence, options, previousLanguage);
+        previousLanguage = synthLang ?? voice.language;
         const prepared = await this.prepareVoice(voice, options, myGen, () => {
           if (sentencesSpoken === 0) {
             this.phase = "loading";
@@ -1273,7 +1274,6 @@ export class LocalTtsRuntime {
           this.phase = "speaking";
           this.emit();
         }
-        const synthLang = this.synthesisLanguage(voice, options, sentence);
         const synthRes = await this.host.synthesize(
           sentence,
           effectiveSid,
@@ -1486,17 +1486,6 @@ export class LocalTtsRuntime {
     return { ok: true, effectiveSid };
   }
 
-  private synthesisLanguage(
-    voice: LocalTtsVoicePreset,
-    options: LocalTtsSpeakOptions,
-    text: string,
-  ): LocalTtsLanguageCode | undefined {
-    if (voice.packId !== "looi-vits-zh") return voice.supertonicLang;
-    if (options.language) return options.language;
-    if (options.voiceId || !this.preferences.autoLanguage) return voice.language;
-    return this.detectChunkLanguage(text, voice.language);
-  }
-
   private resolveVoice(options: LocalTtsSpeakOptions): LocalTtsVoicePreset {
     if (options.voiceId) {
       const matched = localTtsVoiceById(options.voiceId);
@@ -1534,6 +1523,7 @@ export class LocalTtsRuntime {
   private detectChunkLanguage(
     text: string,
     preferredFallback: LocalTtsLanguageCode,
+    previousLanguage?: LocalTtsLanguageCode,
   ): LocalTtsLanguageCode {
     const now = Date.now();
     const fallback: LocalTtsLanguageCode =
@@ -1546,6 +1536,15 @@ export class LocalTtsRuntime {
           ? this.lastAutoLatinLang.lang
           : preferredFallback;
     const detected = detectLocalTtsLanguage(text, fallback);
+    // Shared Han script alone cannot distinguish a Japanese continuation from a Chinese translation.
+    if (
+      detected === "zh" &&
+      previousLanguage === "ja" &&
+      /^[\p{Script=Han}\p{P}\s]+$/u.test(text) &&
+      /[駅気楽働畑峠込発読帰広売図県沢円毎続変対実塩鉄]|日本語|会議|準備完了|一緒/u.test(text)
+    ) {
+      return "ja";
+    }
     if (detected === "de" || detected === "fr" || detected === "it" || detected === "en") {
       this.lastAutoLatinLang = { lang: detected, ts: now };
     } else {
@@ -1563,11 +1562,18 @@ export class LocalTtsRuntime {
   private resolveVoiceForText(
     text: string,
     options: LocalTtsSpeakOptions,
-  ): LocalTtsVoicePreset {
-    if (options.voiceId || options.language || !this.preferences.autoLanguage) {
-      return this.resolveVoice(options);
-    }
-    const detectedLang = this.detectChunkLanguage(text, this.preferences.language);
+    previousLanguage?: LocalTtsLanguageCode,
+  ) {
+    const auto = !options.voiceId && !options.language && this.preferences.autoLanguage;
+    const language = auto
+      ? this.detectChunkLanguage(text, this.preferences.language, previousLanguage)
+      : options.language;
+    const voice = auto && language ? this.autoVoice(language) : this.resolveVoice(options);
+    const synthLang = voice.packId === "looi-vits-zh" ? language ?? voice.language : voice.supertonicLang;
+    return { voice, synthLang };
+  }
+
+  private autoVoice(detectedLang: LocalTtsLanguageCode): LocalTtsVoicePreset {
     // If the user explicitly selected the student voice (`looi-vits-zh`) and its manifest
     // declares support for `detectedLang` (e.g., multilingual 7-lang student pack), keep it.
     const configured = this.resolveVoice({});

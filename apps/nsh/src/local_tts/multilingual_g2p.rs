@@ -1656,6 +1656,33 @@ fn detect_number_language(chars: &[char], num_start: usize, default_lang: &str) 
     norm_default
 }
 
+fn has_currency_marker(chars: &[char], mut start: usize, mut end: usize) -> bool {
+    while start > 0 && chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    while end < chars.len() && chars[end].is_whitespace() {
+        end += 1;
+    }
+    let before = &chars[..start];
+    let after = &chars[end..];
+    let symbol = |c: &char| matches!(c, '€' | '$' | '£' | '¥' | '₹' | '₩' | '₽');
+    let boundary = |c: &char| !c.is_alphanumeric() && *c != '_';
+    let currency = |word: &[char]| {
+        matches!(
+            word,
+            ['E', 'U', 'R']
+                | ['U', 'S', 'D']
+                | ['C', 'H', 'F']
+                | ['G', 'B', 'P']
+                | ['E' | 'e', 'u', 'r', 'o']
+        )
+    };
+    before.last().is_some_and(symbol)
+        || after.first().is_some_and(symbol)
+        || before.rsplit(boundary).next().is_some_and(currency)
+        || after.split(boundary).next().is_some_and(currency)
+}
+
 /// Normalize ASCII numbers into spoken words matching the language immediately preceding each
 /// number (or `default_lang` at sentence start) across all 7 student TTS languages.
 #[cfg_attr(
@@ -1691,6 +1718,32 @@ pub fn normalize_numbers_by_context(text: &str, default_lang: &str) -> String {
         } else {
             None
         };
+
+        // A dotted IPv4 address must be parsed before interpreting German or Italian thousands.
+        if matches!(num_lang, "de" | "it") && sign.is_none() {
+            let candidate: String = chars[i..]
+                .iter()
+                .take(16)
+                .take_while(|c| c.is_ascii_digit() || **c == '.')
+                .collect();
+            let address = candidate.trim_end_matches('.');
+            let end = i + address.len();
+            let decimal_comma = chars.get(end) == Some(&',')
+                && chars.get(end + 1).is_some_and(char::is_ascii_digit);
+            if !decimal_comma
+                && let Ok(ip) = address.parse::<std::net::Ipv4Addr>()
+                && !has_currency_marker(&chars, i, end)
+            {
+                let (read, point): (fn(u64) -> String, &str) = if num_lang == "de" {
+                    (de_read_integer, " Punkt ")
+                } else {
+                    (it_read_integer, " punto ")
+                };
+                out.push_str(&ip.octets().map(|octet| read(u64::from(octet))).join(point));
+                i = end;
+                continue;
+            }
+        }
 
         let grouping = match num_lang {
             "de" | "it" => '.',
@@ -1984,6 +2037,39 @@ ipa_ː 174\nipa_̃ 175\n";
         }
         assert!(encode_multilingual_text("你好世界", "zh", &aliases, &known).is_none());
         assert!(encode_multilingual_text("Hello world", "en", &aliases, &known).is_none());
+    }
+
+    #[test]
+    fn keeps_address_octets_separate_from_grouped_amounts() {
+        for (lang, point) in [("de", " Punkt "), ("it", " punto ")] {
+            for address in ["192.168.0.1", "192.168.100.100"] {
+                let expected = address
+                    .split('.')
+                    .map(|part| normalize_numbers_by_context(part, lang))
+                    .collect::<Vec<_>>()
+                    .join(point);
+                assert_eq!(normalize_numbers_by_context(address, lang), expected);
+                assert_eq!(
+                    normalize_numbers_by_context(&format!("{address} europaweit"), lang),
+                    format!("{expected} europaweit")
+                );
+                assert_eq!(
+                    normalize_numbers_by_context(&format!("Neuro {address}"), lang),
+                    format!("Neuro {expected}")
+                );
+            }
+            assert_eq!(
+                normalize_numbers_by_context("1.100.100.100,50", lang),
+                normalize_numbers_by_context("1100100100,50", lang)
+            );
+            for amount in ["1.100.200.250 €", "€1.100.200.250", "1.100.200.250 EUR"] {
+                let plain = amount.replace('.', "");
+                assert_eq!(
+                    normalize_numbers_by_context(amount, lang),
+                    normalize_numbers_by_context(&plain, lang)
+                );
+            }
+        }
     }
 
     #[test]
