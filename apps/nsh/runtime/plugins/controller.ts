@@ -290,7 +290,7 @@ export class PluginController {
       try {
         const current = this.host.snapshots().find((plugin) => plugin.id === manifest.id);
         if (!current || compareSemVer(manifest.version, current.version) <= 0) continue;
-        await this.loadPackage(manifest.id);
+        await this.loadPackage(manifest.id, true);
       } catch (error) {
         this.distribution.failed(manifest.id, error);
       }
@@ -298,12 +298,12 @@ export class PluginController {
     this.distribution.prune();
   }
 
-  private async loadPackage(id: string) {
+  private async loadPackage(id: string, restoring = false) {
     const { digest, version } = await this.distribution.download(id);
     const prepared = await this.distribution.prepare(id, digest);
     if (prepared.definition.manifest.version !== version) throw new Error(`Package version differs from release ${version}`);
     if (this.options.isClosed()) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
-    await this.host.installDefinition(prepared.definition, { mounted: () => {
+    await this.host.installDefinition(prepared.definition, { restoring, mounted: () => {
       this.distribution.save(prepared.definition.manifest, digest);
       prepared.applyUi?.();
     } });

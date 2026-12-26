@@ -513,6 +513,7 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
 
   let failDevStart = false;
   let unstartedStops = 0;
+  let starts = 0;
   const goodV1Bytes = Buffer.from("good-v1");
   const goodV2Bytes = Buffer.from("good-v2");
   const brokenV1Bytes = Buffer.from("broken-v1");
@@ -547,6 +548,7 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
             started: false,
             async start() {
               this.started = true;
+              starts++;
               if (failDevStart && manifest === manifests.good.v2) throw new Error("new runtime failed");
             },
             async stop() {
@@ -717,8 +719,15 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
 
   await devController.close();
   failDevStart = false;
+  manifests.good.v2 = { ...manifests.good.v2, activation: "on_demand" };
+  digestToManifest.set(devEntry.digest, manifests.good.v2);
+  devEntry.manifest = manifests.good.v2;
+  const startsBeforeRestore = starts;
   devController = openDevController();
   await devController.restorePackages();
+  await devController.startStartupPlugins();
+  assert.equal(starts, startsBeforeRestore, "on-demand updates must stay lazy during startup");
+  assert.equal(devController.snapshots().find((s) => s.id === "good")?.lifecycle, "registered");
   assert.equal(devController.snapshots().find((s) => s.id === "good")?.version, "1.1.0");
   assert.equal(devController.installedUiPackages()[0]?.digest, devEntry.digest);
 
