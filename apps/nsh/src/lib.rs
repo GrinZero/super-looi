@@ -26,6 +26,8 @@ mod phone;
 mod runtime_host;
 mod schedule_native;
 mod webrtc;
+#[cfg(unix)]
+mod workspace_files;
 use app_update::AppUpdateHost;
 use audio::VoiceAudio;
 use ble::LooiBle;
@@ -61,6 +63,8 @@ pub(crate) fn host_monotonic_ms() -> f64 {
 /// Private Node-compatible sandbox and OS credential vault for Super LOOI.
 #[native_module("super-looi/native")]
 fn native(registry: &mut Registry) {
+    #[cfg(unix)]
+    registry.class::<workspace_files::WorkspaceFileHost>();
     registry
         .class::<NodeCompat>()
         .class::<CredentialVault>()

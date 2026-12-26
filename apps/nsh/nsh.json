@@ -98,7 +98,9 @@
         "UIInterfaceOrientationLandscapeLeft",
         "UIInterfaceOrientationLandscapeRight"
       ],
-      "UIRequiresFullScreen": true
+      "UIRequiresFullScreen": true,
+      "UIFileSharingEnabled": true,
+      "LSSupportsOpeningDocumentsInPlace": true
     }
   },
   "android": {

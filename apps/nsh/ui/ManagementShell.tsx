@@ -30,6 +30,7 @@ import { HomeSpaceView } from "./HomeSpaceView";
 import { BodySpaceView } from "./BodySpaceView";
 import { TasksSpaceView } from "./TasksSpaceView";
 import { WorkItemsSpaceView } from "./WorkItemsSpaceView";
+import { WorkspaceFilesView } from "./WorkspaceFilesView";
 import { SchedulesSpaceView } from "./SchedulesSpaceView";
 import { PluginsSpaceView } from "./PluginsSpaceView";
 import { SettingsSpaceView } from "./SettingsSpaceView";
@@ -323,6 +324,13 @@ export function ManagementShell(props: {
           <RetainedPage active={props.store.tasksSubView() === "sessions"}>
             <TasksSpaceView
               active={activeSpace() === "tasks" && props.store.tasksSubView() === "sessions"}
+              store={props.store}
+              rightInset={zeroInset}
+            />
+          </RetainedPage>
+          <RetainedPage active={props.store.tasksSubView() === "files"}>
+            <WorkspaceFilesView
+              active={activeSpace() === "tasks" && props.store.tasksSubView() === "files"}
               store={props.store}
               rightInset={zeroInset}
             />

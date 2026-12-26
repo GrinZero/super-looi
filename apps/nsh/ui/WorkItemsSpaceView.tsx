@@ -13,7 +13,7 @@ import {
 import { WorkItemDetailPane } from "./WorkItemDetailPane";
 import { WorkItemEditorDialog } from "./WorkItemDialogs";
 
-/** Top segmented bar shared by the Tasks workspace (Checklist vs Sessions). */
+/** Top segmented bar shared by the Tasks workspace. */
 export function TasksContextBar(props: { store: ReturnType<typeof createAppStore> }) {
   const counts = computed(() => computeWorkItemCounts(props.store.workItems()));
   const runningSessions = computed(() => props.store.activeTasks().length);
@@ -41,6 +41,11 @@ export function TasksContextBar(props: { store: ReturnType<typeof createAppStore
       showDot: runningSessions() > 0,
       ready: !sessionsWaitingUser(),
     },
+    {
+      value: "files" as const,
+      label: t("workspaceFilesTab"),
+      testID: "tasks-tab-files",
+    },
   ];
 
   return (
@@ -58,8 +63,15 @@ export function TasksContextBar(props: { store: ReturnType<typeof createAppStore
             icon="refresh"
             label={t("refresh")}
             testID="refresh-tasks-btn"
-            disabled={!props.store.ready()}
-            onPress={() => props.store.refreshTasks(props.store.tasks().offset)}
+            busy={props.store.tasksSubView() === "files" && props.store.workspaceFiles.busy()}
+            disabled={props.store.tasksSubView() === "sessions" && !props.store.ready()}
+            onPress={() => {
+              if (props.store.tasksSubView() === "files") {
+                void props.store.workspaceFiles.refresh();
+              } else {
+                props.store.refreshTasks(props.store.tasks().offset);
+              }
+            }}
           />
         }
       >

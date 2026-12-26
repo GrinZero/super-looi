@@ -66,7 +66,7 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
       - **决策模型**：左 `160pt` 暖石底服务商清单（`TypeSafe · Jev`、`OpenAI`、`Google`、`自定义`）+ 右 `flex-1` 纯白单一聚焦配置面板。
     - **`家居`**：顶栏使用共享 `ModelSegmentedTabs` 切换 `我的设备` 与 `服务绑定`（右侧按子页按需提供刷新图标按钮或 `停用家居` 轻操作按钮）；服务绑定页内按 `米家直连`、`Home Assistant`、`离线演示` 三源切换，采用原生 `<Menu>` 与 `ToggleSwitch`。
     - **`底座`**：顶栏使用共享 `ModelSegmentedTabs` 切换 `蓝牙底座` 与 `模拟体验`，右侧提供 `扫描附近底座` 图标按钮；忘记已保存底座须经原生 `AlertDialog` 二次确认；前台桌宠主页不叠加任何“底座已吸合 / 急停”胶囊，保持 100% 桌宠沉浸感。
-    - **`任务`**：通过顶部胶囊分段器切换 **「清单（Checklist）」**（默认）与 **「会话（Sessions）」** 两个保活双栏子页（详见 §7）。
+    - **`任务`**：通过顶部胶囊分段器切换 **「清单（Checklist）」**（默认）、**「会话（Sessions）」** 与 **「文件（Files）」** 三个保活双栏子页（详见 §7）。
     - **`定时`**：顶栏 `SchedulesContextBar` 左侧切换 `规则 · N` 与 `勿扰时段`（实时处于勿扰中附带状态圆点），右侧放置 `自动跟进` 开关胶囊与 `+ 新建规则` / `+ 添加时段` 主按钮。规则与勿扰均采用横屏双栏独立 `<Scroll>`（详见 §9）。
     - **`插件`**：目录态在首行并排紧凑搜索框与凹槽分类选择器，下方响应式两栏（`< 960pt`）或三栏（`>= 960pt`）卡片网格；详情态在顶栏展示面包屑返回、图标/版本徽章、启用开关及 `⋯` 更新/卸载原生 `<Menu>`。
     - **`设置`**：展示 `通用设置` 标题，分卡片承载外观、系统权限、多语言、任务审批模式与长期记忆开关。
@@ -164,9 +164,9 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 | 卡片菜单、删除确认 | 锚定菜单，复用 Dialog 淡入淡出，删除后同一列表重新布局 | 菜单及确认即时开合 |
 | 加载详情、生成点评、出现错误 | 复用 LoadingIndicator，结果及错误在同一区域更新 | 进度图标静止 |
 
-## 7. 任务界面（清单与会话）设计规范与动效清单
+## 7. 任务界面（清单、会话与文件）设计规范与动效清单
 
-任务空间（`nav-tasks`）采用横屏双栏主从视图（宽屏 `>=600pt`），通过顶部胶囊栏共享 [`ModelSegmentedTabs`](ui/ModelPrimitives.tsx) 切换 **「清单（Checklist）」**（默认落点）与 **「会话（Sessions）」** 两个保活子页：
+任务空间（`nav-tasks`）采用横屏双栏主从视图（宽屏 `>=600pt`），通过顶部胶囊栏共享 [`ModelSegmentedTabs`](ui/ModelPrimitives.tsx) 切换 **「清单（Checklist）」**（默认落点）、**「会话（Sessions）」** 与 **「文件（Files）」** 三个保活子页：
 
 1. **「清单（Work Items Checklist）」**（[`WorkItemsSpaceView`](ui/WorkItemsSpaceView.tsx)、[`WorkItemDetailPane`](ui/WorkItemDetailPane.tsx)、[`WorkItemDialogs`](ui/WorkItemDialogs.tsx)）：
    - 左侧 `flex-[3.8]` 使用 `bg-background` 作为浏览列表区：顶部 4 枚单行横向过滤胶囊（`全部` / `进行中` / `待确认` / `已完成`，数字使用 `tabular-nums`，`待确认 > 0` 附带 `bg-warning` 小圆点），列表行采用完整圆角背景块选中（`rounded-xl border border-border bg-card`），**禁用左侧竖条**；行内紧凑展示状态点+标签、创建时间（右侧 `tabular-nums`）、标题、`completed/total` 标准进度、云端环境名或阻塞提示。
@@ -178,11 +178,16 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
    - 左侧栏 `nav-tasks` 徽标遵循最高优先级信号：`needs_user` 亮 `bg-warning`，否则有 `in_progress` / `waiting_cloud` 亮 `bg-verified`。
 2. **「会话（Sessions）」**（[`TasksSpaceView`](ui/TasksSpaceView.tsx)）：完整保留既有执行记录分页与全链路观测详情（总览 / 执行 / 回执）。
 
+3. **「文件（Files）」**：左侧按修改时间展示工作区与导出文件，按虚拟路径选中，右侧独立滚动预览。iOS 在预览顶栏提供系统分享，刷新时向「文件」App 写入副本。
+
 ### 任务与工作项动效清单
 
 | 触发 | 样式与反馈 | 减少动态效果 |
 | --- | --- | --- |
-| 切换「清单 / 会话」顶部标签 | `ModelSegmentedTabs` 原生弹簧白卡指示器滑动，双层 `RetainedPage` 保活滚动与草稿 | 指示器与页面直接切换 |
+| 切换「清单 / 会话 / 文件」顶部标签 | `ModelSegmentedTabs` 原生弹簧白卡指示器滑动，双层 `RetainedPage` 保活滚动与草稿 | 指示器与页面直接切换 |
+| 文件行悬停、按压与选中 | 整行底色过渡 150ms，按压降低透明度，焦点显示描边 | 即时变色 |
+| 加载文件、切换预览、同步状态变化 | 列表和预览保持双栏位置，文字与计数就地更新，避免阅读位置随过渡移动 | 同左 |
+| 刷新、分享与复制 | 沿用按钮按压反馈与忙碌态，分享面板交由 UIKit 呈现及关闭 | 按钮即时反馈，面板遵循系统设置 |
 | 点击过滤胶囊（`全部` / `进行中` / `待确认` / `已完成`） | `150ms` 轻微缩放（`active:scale-[0.97]`）+ 选中实心主色填充切换 | `motion-reduce:active:scale-100`，即时变色 |
 | 选中工作项或会话列表行 | 整块圆角底色（`bg-card` / `bg-muted`）在 `120ms` 内过渡，行高与左列宽保持稳定 | 直接切换底色 |
 | 勾选完成标准复选框 | 选框底色（`bg-card` ↔ `bg-primary`）与文本色 `150ms` 过渡，`completed/total` 原地等宽数字更新 | 即时完成勾选与数值更新 |
