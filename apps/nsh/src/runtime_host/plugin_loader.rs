@@ -4,6 +4,7 @@
 
 use rquickjs::{Ctx, Function, prelude::Async};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 fn validate_plugin_identity(plugin: &str, hash: &str) -> Result<(), String> {
@@ -40,7 +41,12 @@ pub(crate) fn verify_and_extract_asset(
     let verified = trust
         .verify(&bytes, "")
         .map_err(|e| format!("plugin.module.verify: {e}"))?;
-    if verified.sha256 != hash || verified.app.id != format!("com.superlooi.plugin.{plugin}") {
+    // The catalog hashes the stored bytes. NSH's verified.sha256 identifies the raw encoding.
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if digest != hash || verified.app.id != format!("com.superlooi.plugin.{plugin}") {
         return Err(format!("plugin.module.identity: {plugin}-{hash}"));
     }
     let (_, module) = verified
