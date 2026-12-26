@@ -742,6 +742,23 @@ mod tests {
     }
 
     #[test]
+    fn rejects_oversized_manifest_and_cleans_staging() {
+        let temp = TempDir::new().unwrap();
+        let archive = temp.path().join("large.tar.bz2");
+        let data = vec![b' '; 1024 * 1024 + 1];
+        write_tar_bz2(&archive, &[("pack/manifest.json", &data)]);
+        let err = extract_tar_bz2_atomic(
+            &archive,
+            temp.path(),
+            pack_spec(PACK_LOOI_VITS_ZH).unwrap(),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "ERR_LOCAL_TTS_PACK_TOO_LARGE");
+        assert!(!temp.path().join(".looi-vits-zh.staging").exists());
+    }
+
+    #[test]
     fn rejects_incomplete_archive_without_clobbering_existing_pack() {
         let temp = TempDir::new().unwrap();
         let tts_dir = temp.path().join("tts");
