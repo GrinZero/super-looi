@@ -1159,11 +1159,7 @@ export class LocalTtsRuntime {
       options.signal?.addEventListener("abort", onAbort, { once: true });
       this.activeCascadedSynth += 1;
       try {
-        const synthLang =
-          voice.supertonicLang ??
-          (voice.packId === "looi-vits-zh"
-            ? (options.language ?? this.detectChunkLanguage(trimmed, voice.language))
-            : undefined);
+        const synthLang = this.synthesisLanguage(voice, options, trimmed);
         const synthRes = await this.host.synthesize(
           trimmed,
           effectiveSid,
@@ -1415,11 +1411,7 @@ export class LocalTtsRuntime {
         if (this.disposed || this.generation !== myGen) {
           return this.cancelledResult(sentencesSpoken, firstChunkMs, totalSynthMs, totalAudioMs);
         }
-        const synthLang =
-          voice.supertonicLang ??
-          (voice.packId === "looi-vits-zh"
-            ? (options.language ?? this.detectChunkLanguage(sentence, voice.language))
-            : undefined);
+        const synthLang = this.synthesisLanguage(voice, options, sentence);
         const synthRes = await this.host.synthesize(
           sentence,
           effectiveSid,
@@ -1524,6 +1516,17 @@ export class LocalTtsRuntime {
         totalAudioMs,
       );
     }
+  }
+
+  private synthesisLanguage(
+    voice: LocalTtsVoicePreset,
+    options: LocalTtsSpeakOptions,
+    text: string,
+  ): LocalTtsLanguageCode | undefined {
+    if (voice.packId !== "looi-vits-zh") return voice.supertonicLang;
+    if (options.language) return options.language;
+    if (options.voiceId || !this.preferences.autoLanguage) return voice.language;
+    return this.detectChunkLanguage(text, voice.language);
   }
 
   private resolveVoice(options: LocalTtsSpeakOptions): LocalTtsVoicePreset {

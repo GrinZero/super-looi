@@ -940,3 +940,15 @@ test("native cancellation during model replacement releases preview playback", a
   assert.deepEqual(audio.events.slice(-2), ["clearPlayback", "stop"]);
   assert.equal(runtime.snapshot().phase, "idle");
 });
+
+test("manual and explicitly selected student voices pin the synthesis language", async () => {
+  const host = createFakeHost({ installedPacks: ["looi-vits-zh"] });
+  const runtime = new LocalTtsRuntime({ audio: createFakeAudio().port, host: host.port, pollIntervalMs: 5 });
+  runtime.configure({ autoLanguage: false, language: "de", voiceId: "looi-de-student" });
+  const text = "Hello, how are you today?";
+  await runtime.speak(text);
+  await runtime.synthesizePcm24k(text);
+  runtime.configure({ autoLanguage: true });
+  await runtime.synthesizePcm24k(text, { voiceId: "looi-fr-student" });
+  assert.deepEqual(host.synthCalls.map((call) => call.lang), ["de", "de", "fr"]);
+});
