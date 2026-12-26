@@ -1,5 +1,6 @@
 import type { ConversationLanguage } from "@super-looi/runtime/agent/language";
 import type { ProactiveFailure } from "@super-looi/runtime/proactive";
+import { enqueueLocalPcm } from "../local-tts.js";
 import type { ResolvedTtsTarget, TtsBackend } from "./cascaded/tts.js";
 import { createTrailingSilencePcm24k } from "./cascaded/tts-audio.js";
 import type { VoiceCredentialStore } from "./credentials.js";
@@ -216,7 +217,12 @@ export async function playStandbyDirectTts(input: {
       await ctx.tts.synthesizeChunk(spokenText, route.target, {
         lang: ctx.language,
         signal,
-        onPcmChunk: pushPcm,
+        onPcmChunk: route.target.channel === "local" ? async (pcm) => {
+          const failure = await enqueueLocalPcm(ctx.audio, pcm, () => signal.aborted, {
+            onChunk: (chunk) => ctx.onAudioLevel?.(pcm16Level(chunk)),
+          });
+          if (failure && failure !== "cancelled") throw failure;
+        } : pushPcm,
       });
     }
 

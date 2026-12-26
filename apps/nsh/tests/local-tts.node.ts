@@ -6,6 +6,7 @@ import {
   LOCAL_TTS_SAMPLE_RATE,
   LocalTtsRuntime,
   detectLocalTtsLanguage,
+  enqueueLocalPcm,
   localTtsVoicesForLanguage,
   splitTtsSentences,
   type LocalTtsAudioPort,
@@ -894,4 +895,13 @@ test("student pack persists HF private repo URL and Vault bearer token and route
   assert.equal(host.synthCalls.at(-1)?.lang, "zh");
 
   runtime.dispose();
+});
+
+test("local standby playback feeds eight seconds into a five-second queue", async () => {
+  const audio = createFakeAudio({ maxQueueMs: 5000, drainPerPollMs: 150 });
+  audio.port.start(false);
+  const pcm = new Uint8Array(8 * LOCAL_TTS_SAMPLE_RATE * 2);
+  const result = await enqueueLocalPcm(audio.port, pcm, () => false, { pollIntervalMs: 1 });
+  assert.equal(result, null);
+  assert.equal(audio.enqueuedChunks.reduce((n, chunk) => n + chunk.bytes, 0), pcm.length);
 });

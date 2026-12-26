@@ -1449,7 +1449,10 @@ export class LocalTtsRuntime {
           firstChunkMs = Math.max(0, Date.now() - startedAt);
         }
 
-        const enqueueFailure = await this.enqueueChunked(synthRes.pcm24k, myGen);
+        const enqueueFailure = await enqueueLocalPcm(
+          this.audio, synthRes.pcm24k, () => this.disposed || this.generation !== myGen,
+          { highWaterMs: this.highWaterMs, maxWaitMs: this.maxWaitMs, pollIntervalMs: this.pollIntervalMs },
+        );
         if (enqueueFailure === "cancelled") {
           return this.cancelledResult(sentencesSpoken, firstChunkMs, totalSynthMs, totalAudioMs);
         }
@@ -1627,67 +1630,6 @@ export class LocalTtsRuntime {
     return preferred;
   }
 
-  private async enqueueChunked(
-    pcm24k: Uint8Array,
-    myGen: number,
-  ): Promise<LocalTtsFailure | "cancelled" | null> {
-    const usableLength = pcm24k.length & ~1;
-    for (let offset = 0; offset < usableLength; offset += LOCAL_TTS_CHUNK_BYTES) {
-      if (this.disposed || this.generation !== myGen) return "cancelled";
-      const end = Math.min(offset + LOCAL_TTS_CHUNK_BYTES, usableLength);
-      const slice = pcm24k.subarray(offset, end);
-
-      let retries = 0;
-      const waitDeadline = Date.now() + this.maxWaitMs;
-      for (;;) {
-        if (this.disposed || this.generation !== myGen) return "cancelled";
-        const status = this.audio.status();
-        if (status.state === "error") {
-          return {
-            stage: "local_tts.playback",
-            code: "ERR_LOCAL_TTS_AUDIO_ERROR",
-            reason: status.error || "VoiceAudio entered error state",
-          };
-        }
-        if (status.state !== "running") {
-          return {
-            stage: "local_tts.playback",
-            code: "ERR_LOCAL_TTS_AUDIO_STOPPED",
-            reason: `VoiceAudio is not running (state=${status.state})`,
-          };
-        }
-        if (status.queuedPlaybackMs > this.highWaterMs) {
-          if (Date.now() > waitDeadline) {
-            return {
-              stage: "local_tts.playback.backpressure",
-              code: "ERR_LOCAL_TTS_BACKPRESSURE_TIMEOUT",
-              reason: `Playback queue remained above ${this.highWaterMs} ms for ${this.maxWaitMs} ms`,
-            };
-          }
-          await delay(this.pollIntervalMs);
-          continue;
-        }
-        try {
-          this.audio.enqueue(slice, LOCAL_TTS_SAMPLE_RATE);
-          break;
-        } catch (cause) {
-          const message = cause instanceof Error ? cause.message : String(cause);
-          if (message.includes("queue is full") && retries < MAX_FULL_QUEUE_RETRIES) {
-            retries += 1;
-            await delay(this.pollIntervalMs);
-            continue;
-          }
-          return {
-            stage: "local_tts.playback.enqueue",
-            code: "ERR_LOCAL_TTS_ENQUEUE_FAILED",
-            reason: message,
-          };
-        }
-      }
-    }
-    return null;
-  }
-
   private async waitForPlaybackDrain(
     myGen: number,
   ): Promise<LocalTtsFailure | "cancelled" | null> {
@@ -1808,4 +1750,79 @@ export class LocalTtsRuntime {
     if (this.disposed) return;
     this.onState?.(this.snapshot());
   }
+}
+
+
+export async function enqueueLocalPcm(
+  audio: Pick<LocalTtsAudioPort, "enqueue" | "status">,
+  pcm24k: Uint8Array,
+  cancelled: () => boolean,
+  {
+    highWaterMs = LOCAL_TTS_HIGH_WATER_MS,
+    maxWaitMs = MAX_DRAIN_WAIT_MS,
+    pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    onChunk,
+  }: {
+    highWaterMs?: number;
+    maxWaitMs?: number;
+    pollIntervalMs?: number;
+    onChunk?: (pcm: Uint8Array) => void;
+  } = {},
+): Promise<LocalTtsFailure | "cancelled" | null> {
+  const usableLength = pcm24k.length & ~1;
+  for (let offset = 0; offset < usableLength; offset += LOCAL_TTS_CHUNK_BYTES) {
+    if (cancelled()) return "cancelled";
+    const end = Math.min(offset + LOCAL_TTS_CHUNK_BYTES, usableLength);
+    const slice = pcm24k.subarray(offset, end);
+
+    let retries = 0;
+    const waitDeadline = Date.now() + maxWaitMs;
+    for (;;) {
+      if (cancelled()) return "cancelled";
+      const status = audio.status();
+      if (status.state === "error") {
+        return {
+          stage: "local_tts.playback",
+          code: "ERR_LOCAL_TTS_AUDIO_ERROR",
+          reason: status.error || "VoiceAudio entered error state",
+        };
+      }
+      if (status.state !== "running") {
+        return {
+          stage: "local_tts.playback",
+          code: "ERR_LOCAL_TTS_AUDIO_STOPPED",
+          reason: `VoiceAudio is not running (state=${status.state})`,
+        };
+      }
+      if (status.queuedPlaybackMs > highWaterMs) {
+        if (Date.now() > waitDeadline) {
+          return {
+            stage: "local_tts.playback.backpressure",
+            code: "ERR_LOCAL_TTS_BACKPRESSURE_TIMEOUT",
+            reason: `Playback queue remained above ${highWaterMs} ms for ${maxWaitMs} ms`,
+          };
+        }
+        await delay(pollIntervalMs);
+        continue;
+      }
+      try {
+        audio.enqueue(slice, LOCAL_TTS_SAMPLE_RATE);
+      onChunk?.(slice);
+        break;
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        if (message.includes("queue is full") && retries < MAX_FULL_QUEUE_RETRIES) {
+          retries += 1;
+          await delay(pollIntervalMs);
+          continue;
+        }
+        return {
+          stage: "local_tts.playback.enqueue",
+          code: "ERR_LOCAL_TTS_ENQUEUE_FAILED",
+          reason: message,
+        };
+      }
+    }
+  }
+  return null;
 }
