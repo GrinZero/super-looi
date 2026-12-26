@@ -1014,6 +1014,8 @@ test("a Chinese translation after Japanese routes back to Chinese", async () => 
   await runtime.speak("おはようございます。早上好。");
   assert.deepEqual(host.synthCalls.map((call) => call.packId), ["supertonic-3-int8", "zh-vits-theresa"]);
   runtime.configure({ voiceId: "looi-zh-student" });
-  await runtime.speak("次は東京です。下一站是东京。");
-  assert.deepEqual(host.synthCalls.slice(-2).map((call) => call.lang), ["ja", "zh"]);
+  for (const reply of ["次は東京です。下一站是东京。", "原価と利益を混同しないでください。别把成本当成利润。"]) {
+    await runtime.speak(reply);
+    assert.deepEqual(host.synthCalls.slice(-2).map((call) => call.lang), ["ja", "zh"]);
+  }
 });
