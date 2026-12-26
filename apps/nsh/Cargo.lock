@@ -3178,6 +3178,7 @@ dependencies = [
  "rc4",
  "reqwest",
  "rusqlite",
+ "rustix",
  "salsa20",
  "secret-service",
  "security-framework",

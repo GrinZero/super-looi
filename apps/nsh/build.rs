@@ -172,6 +172,12 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("looi_app_update_native");
+        println!("cargo:rerun-if-changed=native/ios/WorkspaceShare.m");
+        cc::Build::new()
+            .file("native/ios/WorkspaceShare.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("looi_workspace_share");
         for framework in [
             "UIKit",
             "AVFoundation",

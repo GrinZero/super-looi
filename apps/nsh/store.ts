@@ -10,6 +10,7 @@ export type { XiaomiVideoLoginStep, XiaomiVideoLoginState, XiaomiVideoAuthState 
 import { nativeErrorReason, uiMessage } from "./runtime/messages";
 import { HomePowerState } from "./runtime/home-power-state";
 import { bindLocale, resolveLocale, t, translateMessage, type LanguagePreference } from "./i18n";
+import { createWorkspaceFiles } from "./store-workspace";
 import { INITIAL_LLM_SNAPSHOT, localizeLlmSnapshot } from "./store-models";
 import {
   createToastController,
@@ -122,7 +123,7 @@ import {
 import { buildWorkItemAdvancePrompt } from "./ui/work-item-view-model";
 type TraceContext = { traceId: string; parentSpanId?: string; traceName: string; sessionId?: string };
 
-export type TasksSubView = "checklist" | "sessions";
+export type TasksSubView = "checklist" | "sessions" | "files";
 
 export type TraceExportUiFeedback = {
   readonly kind: "success" | "warning" | "error";
@@ -4630,6 +4631,7 @@ export function createAppStore() {
       notify(feedback.title);
       return feedback;
     },
+    workspaceFiles: createWorkspaceFiles(),
     tasksSubView: () => tasksSubView(),
     setTasksSubView(view: TasksSubView) {
       tasksSubView.set(view);
