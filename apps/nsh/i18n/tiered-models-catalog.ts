@@ -15,6 +15,7 @@ export const tieredModelsZh = {
   providerMinimaxSummary: "MiniMax 国内与国际通道",
   providerXiaomiSummary: "小米 MiMo API 与 Token Plan",
   providerZaiSummary: "智谱 GLM API 与 Coding Plan",
+  providerXaiSummary: "xAI API 与 SuperGrok 订阅",
 
   // Models sub-tabs
   modelSubTabTiers: "角色分配",
@@ -114,6 +115,7 @@ export const tieredModelsEn: Record<keyof typeof tieredModelsZh, string> = {
   providerMinimaxSummary: "MiniMax CN & Global channels",
   providerXiaomiSummary: "Xiaomi MiMo & Token Plan",
   providerZaiSummary: "Zhipu GLM & Coding Plan",
+  providerXaiSummary: "xAI API & SuperGrok subscription",
 
   modelSubTabTiers: "Role Slots",
   modelSubTabProviders: "Connections",

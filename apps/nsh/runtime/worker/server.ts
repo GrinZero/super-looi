@@ -31,6 +31,7 @@ import {
   createWorkerEmbodiedWebRtcHost,
   createWorkerMediaWebPlayerHost,
   createWorkerLanRoomHost,
+  phoneDriver,
   createWorkerScheduleHost,
   createWorkerVault,
   createWorkerVoiceAudio,
@@ -127,6 +128,7 @@ export class WorkerRuntimeServer {
     const platformOs = typeof __looi_platform_os === "string" ? __looi_platform_os : "macos";
 
     this.runtime = new MobileRuntime(this.vault, () => {}, {
+      phoneDriver,
       platform: platformOs,
       connect: connectWorkerWebSocket,
       developmentPackages: createWorkerDevelopmentPackages(),
@@ -1157,12 +1159,28 @@ export class WorkerRuntimeServer {
 
   pushTasksActivity(historyChanged: boolean): void {
     const activeTasks = this.runtime.agent.activeTasks();
-    const page = historyChanged
-      ? this.runtime.agent.history.page(this.uiContext.taskPageOffset)
-      : undefined;
-    const selectedTask = this.uiContext.selectedTaskId
-      ? this.runtime.agent.history.details(this.uiContext.selectedTaskId)
-      : undefined;
+    let page: unknown;
+    if (historyChanged) {
+      try {
+        page = this.runtime.agent.history.page(this.uiContext.taskPageOffset);
+      } catch (error) {
+        console.error(
+          "[looi-runtime-vm] tasks.activity history.page failed:",
+          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        );
+      }
+    }
+    let selectedTask: unknown;
+    if (this.uiContext.selectedTaskId) {
+      try {
+        selectedTask = this.runtime.agent.history.details(this.uiContext.selectedTaskId);
+      } catch (error) {
+        console.error(
+          "[looi-runtime-vm] tasks.activity history.details failed:",
+          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        );
+      }
+    }
     emitEvent(
       {
         type: "tasks.activity",

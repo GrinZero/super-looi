@@ -102,6 +102,12 @@ test("workbench web server enforces loopback, auth cookie exchange, TS transform
   assert.equal(iconRes.status, 200);
   assert.equal(iconRes.headers.get("content-type"), "image/png");
 
+  for (const image of ["phone-rain.webp", "phone-timer.webp"]) {
+    const res = await fetch(`${server.baseUrl}/${image}`, { headers: { Cookie: cookie } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "image/webp");
+  }
+
   const mainRes = await fetch(`${server.baseUrl}/main.ts`, { headers: { Cookie: cookie } });
   assert.equal(mainRes.status, 200);
   assert.ok((mainRes.headers.get("content-type") ?? "").includes("text/javascript"));

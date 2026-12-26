@@ -264,6 +264,9 @@ export function createWorkerBleHost() {
   };
 }
 
+export const phoneDriver: import("../phone/driver.js").PhoneDriver = command =>
+  callSync("phone", "dispatch", { ...command });
+
 export function createWorkerScheduleHost() {
   return {
     permissionStatus: () => callSync<string>("schedule", "permissionStatus"),

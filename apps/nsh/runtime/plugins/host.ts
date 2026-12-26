@@ -35,6 +35,7 @@ import type {
   PluginEmbodiedWebRtcCapability,
   PluginMotionCapability,
   PluginWebSocketConnection,
+  PluginWebSocketOptions,
   ResumableStageView,
 } from "./contracts.js";
 import type { Vault } from "../vault.js";
@@ -56,7 +57,7 @@ import { createPluginTelemetryCapability } from "./telemetry.js";
 
 export type PluginWebSocketConnector = (
   url: string,
-  options?: { headers?: Record<string, string> },
+  options?: PluginWebSocketOptions,
 ) => Promise<PluginWebSocketConnection>;
 
 export interface PluginHostHardwareDrivers {
@@ -536,6 +537,12 @@ export class PluginHost {
           },
           get closeReason() {
             return raw.closeReason ?? null;
+          },
+          get tlsPeerSha256() {
+            return raw.tlsPeerSha256 ?? null;
+          },
+          get droppedDataFrames() {
+            return raw.droppedDataFrames ?? 0;
           },
           dispose: () => {
             detachDispose();

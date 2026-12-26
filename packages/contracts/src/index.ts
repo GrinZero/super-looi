@@ -1,3 +1,5 @@
+export * from "./phone.js";
+
 /**
  * @super-looi/contracts
  * Pure TypeScript contract definitions and type guards for the Super-LOOI architecture.

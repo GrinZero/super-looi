@@ -76,6 +76,7 @@ pub(crate) fn install(
                             _ => Value::Null,
                         };
                         match service.as_str() {
+                            "phone" => crate::phone::dispatch(&args),
                             "vault" | "ble" | "schedule" | "calendar" | "update" | "lan_room" => {
                                 sys_sync.call_sync(&service, &method, &args)
                             }

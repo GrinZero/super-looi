@@ -7,6 +7,7 @@ import { formatCountdown } from "./view-model.ts";
 import { releaseEmbodiedVideo, renderEmbodiedView, updateEmbodiedLiveNodes } from "./views-embodied.ts";
 import { renderMemoryView } from "./views-memory.ts";
 import { renderOverviewView } from "./views-overview.ts";
+import { renderPhone } from "./views-phone.ts";
 import { renderSchedulesView } from "./views-schedules.ts";
 import { renderTasksView } from "./views-tasks.ts";
 import { renderWorkspaceView } from "./views-workspace.ts";
@@ -34,6 +35,8 @@ function renderActiveStage(state: WorkbenchState, ctrl: WorkbenchController): HT
       return renderEmbodiedView(state, ctrl);
     case "tasks":
       return renderTasksView(state, ctrl);
+    case "phone":
+      return renderPhone(state, ctrl);
     case "schedules":
       return renderSchedulesView(state, ctrl);
     case "memory":
@@ -59,6 +62,8 @@ function computeStageKey(state: WorkbenchState): unknown[] {
     state.copiedKey,
   ];
   switch (state.activeTab) {
+    case "phone":
+      return [...base, state.phone, state.busy, state.error, snap?.pairedDevice?.mobileDeviceName];
     case "overview":
       return [
         ...base,
@@ -194,7 +199,7 @@ function renderStageWithScroll(stage: HTMLElement, state: WorkbenchState, ctrl: 
 }
 
 function bindKeyboardShortcuts(ctrl: WorkbenchController): () => void {
-  const tabs: readonly WorkbenchTabId[] = ["overview", "embodied", "tasks", "schedules", "memory", "workspace"];
+  const tabs: readonly WorkbenchTabId[] = ["overview", "embodied", "tasks", "schedules", "memory", "workspace", "phone"];
   const pressedDriveKeys = new Set<string>();
 
   const computeDriveFromKeys = () => {
@@ -248,7 +253,7 @@ function bindKeyboardShortcuts(ctrl: WorkbenchController): () => void {
     );
     const state = ctrl.getState();
 
-    if ((ev.metaKey || ev.ctrlKey) && ev.key >= "1" && ev.key <= "6") {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key >= "1" && ev.key <= String(tabs.length)) {
       ev.preventDefault();
       const idx = Number(ev.key) - 1;
       if (tabs[idx]) ctrl.setTab(tabs[idx]!);
@@ -373,6 +378,7 @@ function readInitialTabFromUrl(): WorkbenchTabId | undefined {
     raw === "overview" ||
     raw === "embodied" ||
     raw === "tasks" ||
+    raw === "phone" ||
     raw === "schedules" ||
     raw === "memory" ||
     raw === "workspace"

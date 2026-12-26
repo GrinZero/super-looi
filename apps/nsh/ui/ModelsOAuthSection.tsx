@@ -150,7 +150,9 @@ export function ModelsOAuthSection(props: {
                   label={
                     props.brandId() === "kimi"
                       ? t("signInWithKimiCode")
-                      : t("signInWithChatgpt")
+                      : props.brandId() === "xai"
+                        ? t("signInWithXai")
+                        : t("signInWithChatgpt")
                   }
                   testID={tid("oauth-start-btn")}
                   kind="primary"
