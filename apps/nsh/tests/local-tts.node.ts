@@ -952,3 +952,15 @@ test("manual and explicitly selected student voices pin the synthesis language",
   await runtime.synthesizePcm24k(text, { voiceId: "looi-fr-student" });
   assert.deepEqual(host.synthCalls.map((call) => call.lang), ["de", "de", "fr"]);
 });
+
+test("mixed replies switch packs per sentence without restarting playback", async () => {
+  const host = createFakeHost();
+  const audio = createFakeAudio();
+  const runtime = new LocalTtsRuntime({ host: host.port, audio: audio.port, pollIntervalMs: 5 });
+  const result = await runtime.speak("Bonjour, je suis LOOI. 你好，今天过得怎么样？");
+  assert.equal(result.completed, true);
+  assert.deepEqual(host.synthCalls.map((call) => [call.packId, call.lang]), [
+    ["supertonic-3-int8", "fr"], ["zh-vits-theresa", undefined],
+  ]);
+  assert.deepEqual(audio.events, ["start:false", "stop"]);
+});
