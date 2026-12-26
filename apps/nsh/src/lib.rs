@@ -22,6 +22,7 @@ mod lan_room;
 mod linux_shell;
 mod local_tts;
 mod login_browser;
+mod media_web_player;
 mod oauth_browser;
 mod phone;
 mod runtime_host;

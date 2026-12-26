@@ -38,6 +38,12 @@ import {
   createSystemCalendarCapability,
   type NativeSystemCalendarHost,
 } from "../system-calendar.js";
+import {
+  MediaWebPlayerBroker,
+  createMediaWebPlayerCapability,
+  createNativeMediaWebPlayerPort,
+  type NativeMediaWebPlayerHost,
+} from "../media-web-player.js";
 import type {
   PluginBatchUpdateFailure,
   PluginBatchUpdateResult,
@@ -45,6 +51,9 @@ import type {
 } from "./shared-types.js";
 import type { DualLoopAiBusBridge, RegisteredFastPathDomainPack } from "./ai-bus.js";
 import type {
+  MediaAudioFocus,
+  MediaPlaybackPresence,
+  MediaPlayerControlAction,
   EffectScope,
   PluginBackgroundTaskOptions,
   PluginBackgroundTaskResult,
@@ -83,6 +92,7 @@ export class PluginController {
   private readonly visionBroker = new VisionBroker();
   private readonly embodiedWebRtcBroker = new EmbodiedWebRtcBroker();
   private readonly motionBroker = new MotionBroker();
+  private readonly mediaWebPlayerBroker = new MediaWebPlayerBroker();
   private readonly calendarBroker = new SystemCalendarBroker();
   private readonly lanRoomBroker = new LanRoomBroker();
 
@@ -146,6 +156,8 @@ export class PluginController {
           createMotionCapability(manifest, scope, this.motionBroker),
         createSystemCalendarCapability: (manifest, scope) =>
           createSystemCalendarCapability(manifest, scope, this.calendarBroker),
+        createMediaWebPlayerCapability: (manifest, scope) =>
+          createMediaWebPlayerCapability(manifest, scope, this.mediaWebPlayerBroker),
         createLanCapability: (manifest, scope) =>
           createLanRoomCapability(manifest, scope, this.lanRoomBroker),
         vault: options.vault,
@@ -444,6 +456,30 @@ export class PluginController {
     this.lanRoomBroker.attachNativePort(port);
   }
 
+  attachNativeMediaWebPlayerHost(host: NativeMediaWebPlayerHost | null) {
+    this.mediaWebPlayerBroker.attachNativePort(host ? createNativeMediaWebPlayerPort(host) : null);
+  }
+
+  setMediaAudioFocus(focus: MediaAudioFocus) {
+    this.mediaWebPlayerBroker.setAudioFocus(focus);
+  }
+
+  setMediaVoiceStandbyHandler(handler?: () => void) {
+    this.mediaWebPlayerBroker.setVoiceStandbyHandler(handler);
+  }
+
+  mediaPlaybackPresence(): MediaPlaybackPresence | null {
+    return this.mediaWebPlayerBroker.playbackPresence();
+  }
+
+  onMediaPlaybackPresenceChange(listener: (presence: MediaPlaybackPresence | null) => void) {
+    return this.mediaWebPlayerBroker.onPlaybackPresenceChange(listener);
+  }
+
+  dispatchMediaControl(action: MediaPlayerControlAction) {
+    this.mediaWebPlayerBroker.dispatchControlAction(action);
+  }
+
   attachNativeSystemCalendar(port: NativeSystemCalendarPort | null) {
     this.calendarBroker.attachNativePort(port);
   }
@@ -567,6 +603,7 @@ export class PluginController {
       await this.host.close();
     } finally {
       this.lanRoomBroker.close();
+      this.mediaWebPlayerBroker.close();
       this.calendarBroker.close();
       this.visionBroker.close();
       this.embodiedWebRtcBroker.dispose();

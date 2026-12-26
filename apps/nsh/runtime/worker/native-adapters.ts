@@ -581,3 +581,17 @@ export function createWorkerAppUpdateHost() {
     },
   };
 }
+
+export function createWorkerMediaWebPlayerHost() {
+  return {
+    supported: () => callSync<boolean>("media_web_player", "supported"),
+    loadHtml: (html: string, baseUrl: string) =>
+      callSync<boolean>("media_web_player", "loadHtml", { html, baseUrl }),
+    evalJs: (script: string) => callSync<boolean>("media_web_player", "evalJs", { script }),
+    stop: () => callSync<boolean>("media_web_player", "stop"),
+    openLogin: (url: string, title?: string) =>
+      callSync<boolean>("media_web_player", "openLogin", { url, title }),
+    closeLogin: () => callSync<boolean>("media_web_player", "closeLogin"),
+    drainEventsJson: () => callSync<string>("media_web_player", "drainEventsJson"),
+  };
+}

@@ -14,6 +14,7 @@ export type PluginIconName =
   | "refresh"
   | "alert"
   | "calendar"
+  | "music"
   | "link"
   | "mail"
   | "message"
@@ -54,6 +55,7 @@ export function normalizePluginIconName(raw: string | undefined): PluginIconName
     case "refresh":
     case "alert":
     case "calendar":
+    case "music":
     case "link":
     case "mail":
     case "message":
@@ -247,6 +249,19 @@ export function PluginVectorIcon(props: {
             cx.arc(8.5, 13.8, 1.1, 0, Math.PI * 2);
             cx.arc(12, 13.8, 1.1, 0, Math.PI * 2);
             cx.arc(15.5, 13.8, 1.1, 0, Math.PI * 2);
+            cx.fill();
+            break;
+          }
+          case "music": {
+            cx.beginPath();
+            cx.moveTo(9, 17.5);
+            cx.lineTo(9, 6.2);
+            cx.lineTo(19, 4.5);
+            cx.lineTo(19, 15.5);
+            cx.stroke();
+            cx.beginPath();
+            cx.arc(6.8, 17.8, 2.3, 0, Math.PI * 2);
+            cx.arc(16.8, 15.8, 2.3, 0, Math.PI * 2);
             cx.fill();
             break;
           }

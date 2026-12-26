@@ -43,6 +43,8 @@ export interface MorphableStageProps {
   readonly toastItem?: ActiveToast | null;
   readonly onInspectToast?: () => void;
   readonly voiceState: VoiceState;
+  readonly mediaPlayback?: import("../../runtime/plugins/contracts").MediaPlaybackPresence | null;
+  readonly onMediaControl?: (action: import("../../runtime/plugins/contracts").MediaPlayerControlAction) => void;
   readonly voiceConfigured?: boolean;
   readonly voiceAudioLevel: number;
   readonly voiceProviderLabel: string;

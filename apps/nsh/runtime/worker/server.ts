@@ -31,6 +31,7 @@ import {
   createWorkerDeviceCameraHost,
   createWorkerDeviceMotionHost,
   createWorkerEmbodiedWebRtcHost,
+  createWorkerMediaWebPlayerHost,
   createWorkerLanRoomHost,
   phoneDriver,
   createWorkerScheduleHost,
@@ -188,6 +189,7 @@ export class WorkerRuntimeServer {
     this.runtime.plugins.attachNativeEmbodiedWebRtc(this.embodiedWebRtcHost as any);
     this.runtime.plugins.attachNativeDeviceMotion(this.deviceMotionHost as any);
     this.runtime.plugins.attachNativeLanRoom(this.lanRoomHost as any);
+    this.runtime.plugins.attachNativeMediaWebPlayerHost(createWorkerMediaWebPlayerHost());
     this.runtime.plugins.attachNativeSystemCalendarHost(this.calendarHost as any);
     this.runtime.updates.attachNativeInstaller(this.updateHost as any);
     this.runtime.home.attachCamera(this.xiaomiCameraHost as any);
@@ -380,6 +382,10 @@ export class WorkerRuntimeServer {
       return result;
     };
 
+    const mediaPlaying = () => {
+      const status = this.runtime.plugins.mediaPlaybackPresence()?.status;
+      return status === "playing" || status === "buffering";
+    };
     this.voice = new VoiceRuntime({
       vault: this.vault,
       audio: this.audio,
@@ -387,6 +393,11 @@ export class WorkerRuntimeServer {
       tracer: this.runtime.tracer,
       intentRouter: this.intentRouter,
       emergencyStopBody: () => this.runtime.emergencyStop("user_stop"),
+      canAutoStandby: () => !mediaPlaying() &&
+        this.uiContext.lifecycle === "active" &&
+        (this.uiContext.activeSpace === "face" || this.uiContext.activeSpace === "voice") &&
+        !this.uiContext.homeLoggingIn && !this.uiContext.oauthRunning,
+      resolveIdleSleepMs: () => mediaPlaying() ? 15_000 : undefined,
       llmModelManager: () => this.runtime.agent.models,
       cascadedModelsDir: "/home/voice-models",
       wakeAckCacheDir: "/home/voice-wake-ack",
@@ -454,6 +465,8 @@ export class WorkerRuntimeServer {
       evaluateVoiceUserTurn: (text: string) => this.runtime.plugins.evaluateVoiceUserTurn(text),
       assembleVoiceTurn: (text: string) => this.runtime.plugins.assembleVoiceTurn(text),
       onState: (state: VoiceState) => {
+        const active = ["connecting", "listening", "speaking"].includes(state.phase);
+        this.runtime.plugins.setMediaAudioFocus(active ? "ducked" : "full");
         this.voiceState = state;
         emitEvent(
           {
@@ -887,6 +900,18 @@ export class WorkerRuntimeServer {
         emitEvent({ type: "proactive.visual", title, body }, { urgent: true });
       },
     } as any);
+
+    this.runtime.plugins.setMediaVoiceStandbyHandler(() => {
+      this.voice.yieldToMediaPlayback();
+    });
+    this.unsubs.push(
+      this.runtime.plugins.onMediaPlaybackPresenceChange((presence) => {
+        if (presence?.status === "playing" || presence?.status === "buffering") {
+          this.voice.stopStandby();
+        }
+        emitEvent({ type: "media.presence", presence }, { urgent: true });
+      }),
+    );
 
     // Attach Plugin AI Voice Bridge directly inside VM #2.
     this.runtime.plugins.setAiBridge({
@@ -1333,6 +1358,7 @@ export class WorkerRuntimeServer {
       scheduleExactAlarm: this.runtime.schedule.exactAlarmStatus(),
       pendingInteractions: this.runtime.schedule.pendingInteractions(),
       homeConfiguration: this.runtime.home.configuration(),
+      mediaPlayback: this.runtime.plugins.mediaPlaybackPresence(),
       homeConnection: this.runtime.home.connection(),
       homeDashboard: this.runtime.home.cachedDashboard(this.uiContext.locale),
       bodyConfiguration: this.runtime.body.configuration(),

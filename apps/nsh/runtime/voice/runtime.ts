@@ -103,6 +103,8 @@ export class VoiceRuntime {
   private providerId: string;
   private protocol?: RealtimeProtocolAdapter;
   private state: VoiceState;
+  private pendingMediaStandby = false;
+  private mediaStandbyTimer?: ReturnType<typeof setTimeout>;
   private session?: VoiceSession;
   private readonly contextLedger = new VoiceContextLedger();
   private readonly socketPrewarmer: VoiceSocketPrewarmer;
@@ -1694,7 +1696,7 @@ export class VoiceRuntime {
         this.wakeAck.observeUserAudio(signal);
       },
       onWakeCaptureReady: armWakeAckOnce,
-      idleSleepMs: this.options.idleSleepMs,
+      idleSleepMs: this.options.resolveIdleSleepMs?.() ?? this.options.idleSleepMs,
       pluginVoiceTools: this.options.pluginVoiceTools?.(),
       evaluateVoiceToolCall: this.options.evaluateVoiceToolCall,
       transcriptReceiver: () => this.pluginListening?.onTranscript,
@@ -2032,7 +2034,36 @@ export class VoiceRuntime {
     }
   }
 
+  private clearMediaStandby(): void {
+    this.pendingMediaStandby = false;
+    if (this.mediaStandbyTimer !== undefined) {
+      clearTimeout(this.mediaStandbyTimer);
+      this.mediaStandbyTimer = undefined;
+    }
+  }
+
+  /** Allow the current voice tool to finish its spoken confirmation first. */
+  yieldToMediaPlayback(): void {
+    if (this.closed) return;
+    if (this.state.phase === "connecting") {
+      this.endSession();
+      return;
+    }
+    if (this.state.phase !== "speaking" && this.state.phase !== "listening") return;
+    this.clearMediaStandby();
+    this.pendingMediaStandby = true;
+    if (this.state.phase === "listening") this.scheduleMediaStandby(2_500);
+  }
+
+  private scheduleMediaStandby(delayMs: number): void {
+    this.mediaStandbyTimer = setTimeout(() => {
+      this.clearMediaStandby();
+      if (!this.closed && this.state.phase === "listening") this.endSession();
+    }, delayMs);
+  }
+
   endSession(preserveError = "", standbyError = preserveError): void {
+    this.clearMediaStandby();
     ++this.standbyGeneration;
     this.cancelWakeEval();
     this.bufferedWakeEvent = undefined;
@@ -2135,6 +2166,7 @@ export class VoiceRuntime {
     preparingPreview = false,
     preservePrewarmed = false,
   ): void {
+    this.clearMediaStandby();
     ++this.standbyGeneration;
     this.standbyPreparing = undefined;
     this.cancelWakeEval();
@@ -3065,6 +3097,13 @@ export class VoiceRuntime {
   }
 
   private publish(patch: Partial<VoiceState>): void {
+    if (this.pendingMediaStandby && patch.phase && patch.phase !== this.state.phase) {
+      this.clearMediaStandby();
+      if (patch.phase === "speaking" || patch.phase === "listening") {
+        this.pendingMediaStandby = true;
+        if (patch.phase === "listening") this.scheduleMediaStandby(0);
+      }
+    }
     if (patch.phase === "listening") this.finishBroadcastHandshake();
     const next: VoiceState = { ...this.state, ...patch };
     if (this.sessionOpenedForBroadcast) {
