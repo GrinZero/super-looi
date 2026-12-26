@@ -1663,14 +1663,24 @@ fn has_currency_marker(chars: &[char], mut start: usize, mut end: usize) -> bool
     while end < chars.len() && chars[end].is_whitespace() {
         end += 1;
     }
-    let before: String = chars[start.saturating_sub(4)..start].iter().collect();
-    let after: String = chars[end..chars.len().min(end + 4)].iter().collect();
-    let symbol = ['€', '$', '£', '¥', '₹', '₩', '₽'];
-    before.ends_with(symbol)
-        || after.starts_with(symbol)
-        || ["EUR", "USD", "CHF", "GBP", "Euro", "euro"]
-            .iter()
-            .any(|unit| before.ends_with(unit) || after.starts_with(unit))
+    let before = &chars[..start];
+    let after = &chars[end..];
+    let symbol = |c: &char| matches!(c, '€' | '$' | '£' | '¥' | '₹' | '₩' | '₽');
+    let boundary = |c: &char| !c.is_alphanumeric() && *c != '_';
+    let currency = |word: &[char]| {
+        matches!(
+            word,
+            ['E', 'U', 'R']
+                | ['U', 'S', 'D']
+                | ['C', 'H', 'F']
+                | ['G', 'B', 'P']
+                | ['E' | 'e', 'u', 'r', 'o']
+        )
+    };
+    before.last().is_some_and(symbol)
+        || after.first().is_some_and(symbol)
+        || before.rsplit(boundary).next().is_some_and(currency)
+        || after.split(boundary).next().is_some_and(currency)
 }
 
 /// Normalize ASCII numbers into spoken words matching the language immediately preceding each
@@ -2039,6 +2049,14 @@ ipa_ː 174\nipa_̃ 175\n";
                     .collect::<Vec<_>>()
                     .join(point);
                 assert_eq!(normalize_numbers_by_context(address, lang), expected);
+                assert_eq!(
+                    normalize_numbers_by_context(&format!("{address} europaweit"), lang),
+                    format!("{expected} europaweit")
+                );
+                assert_eq!(
+                    normalize_numbers_by_context(&format!("Neuro {address}"), lang),
+                    format!("Neuro {expected}")
+                );
             }
             assert_eq!(
                 normalize_numbers_by_context("1.100.100.100,50", lang),
