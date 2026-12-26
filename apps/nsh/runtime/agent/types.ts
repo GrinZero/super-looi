@@ -205,6 +205,7 @@ export interface PluginLlmCompleteRequest {
 }
 
 export interface AgentRuntimeOptions {
+  phone?: import("../phone/controller.js").PhoneController;
   vault: Vault;
   catalog?: ModelProviderCatalogRegistry;
   onCatalogChanged?: (snapshot: LlmCatalogSnapshot) => void;

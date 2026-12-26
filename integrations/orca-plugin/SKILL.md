@@ -1,6 +1,6 @@
 ---
 name: super-looi-embodied
-description: Observe the physical workspace through a paired Super LOOI phone camera (on-demand JPEG snapshots) and control the LOOI robotic base (move, turn, head pitch, fill light, continuous servo drive, emergency stop, IMU heading) or inspect/close active WebRTC live sessions via the local super-looi-bridge CLI.
+description: Read today's rain probability or fill an unstarted timer on a paired Super LOOI phone, schedule mobile tasks, observe the workspace through the phone camera, control the LOOI robotic base, and manage WebRTC sessions via the local super-looi-bridge CLI.
 ---
 
 # Super LOOI Embodied CLI
@@ -9,7 +9,28 @@ Use `node integrations/orca-plugin/bin/super-looi-bridge.mjs` (or add an alias `
 
 For real-time live H.264 video, bidirectional Opus audio talkback, and unordered WebRTC DataChannel teleop, open the **Super LOOI Workbench -> Embodied** tab inside Orca.
 
-## Prerequisites
+## Phone tasks
+
+Run `super-looi-bridge status` and match the user's phone to `bridge.pairedDevice.mobileDeviceId`. Check `super-looi-bridge phone status --device "$device"` with that ID. The user enables phone control in LOOI settings, enables Accessibility and notifications, and approves the task on the phone. For a background request require `virtual: true`. The display service runs on Android 15+ after starting `apps/nsh/scripts/start-phone-display.sh` over ADB with LOOI running. Pass `--dev` as the first argument for the Android development host.
+
+For a daily 09:00 forecast on the phone's local clock, save this request as JSON with fresh task and run IDs. The weather app must show the selected city and today's rain probability.
+
+```json
+{
+  "taskId": "weather-shenzhen",
+  "runId": "morning-1",
+  "display": "virtual",
+  "goal": { "kind": "rain", "city": "深圳" },
+  "schedule": { "daily": "09:00" }
+}
+```
+
+- Submit with `super-looi-bridge phone schedule --device "$device" --file request.json`. For a single scheduled run use `{"once": 1798246800000}` with the requested Unix time in milliseconds within the next 30 days.
+- To fill ten minutes without starting the timer, use `{"kind":"timer","minutes":10}` as the goal. For immediate execution omit `schedule` and use `phone run` with the same flags. Use `foreground` only when switching apps is acceptable to the user.
+- Reuse both IDs for duplicate deliveries. Check `phone status` for the outcome after reconnecting. Report success only from a verified result. On `outcome_unknown` ask the user to check the phone and stop.
+- Cancel with `super-looi-bridge phone cancel --device "$device" --file request.json` using the original IDs.
+
+## Camera and base prerequisites
 
 1. The Super LOOI Orca plugin is running on Mac.
 2. The paired Super LOOI mobile app is in the foreground with **Remote Embodied Mode** enabled in **Orca Desktop Bridge** settings.

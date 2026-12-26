@@ -400,6 +400,15 @@ export class BridgeSessionManager {
           failAndClose(res.error);
           return;
         }
+        if (res.mode === "pair" && this.activeClient && this.pairedDevice?.mobileDeviceId !== res.pairedDevice.mobileDeviceId) {
+          // Notify the previous phone while its session is still active so it can revoke local plans.
+          const previous = this.activeClient;
+          await this.sendSessionEnvelope({ kind: "disconnect", reason: "unpaired", sentAt: Date.now() }).catch(() => {});
+          if (this.activeClient === previous) {
+            this.clearClientState("unpaired", "unpaired");
+            previous.close(1000, "unpaired");
+          }
+        }
         client.sendText(res.ackFrameJson);
         this.sessionKey = res.sessionKey;
         this.pairedDevice = res.pairedDevice;

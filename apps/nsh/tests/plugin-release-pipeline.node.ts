@@ -78,6 +78,7 @@ test("discoverOptionalPluginManifests discovers all optional plugins and exclude
     "provider-kimi",
     "provider-minimax",
     "provider-openai",
+    "provider-xai",
     "provider-xiaomi",
     "provider-zai",
     "werewolf-judge",

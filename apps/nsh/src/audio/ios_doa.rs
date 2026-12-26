@@ -60,6 +60,7 @@ impl TapScratch {
 unsafe extern "C" {
     fn looi_wake_audio_free_cstr(ptr: *mut c_char);
     fn looi_wake_audio_orientation_sign() -> i32;
+    fn looi_wake_audio_reset_mono();
     fn looi_wake_audio_configure_stereo(stereo_preferred: bool) -> *mut c_char;
 }
 
@@ -73,6 +74,10 @@ pub struct IosStereoSession {
 pub fn orientation_sign() -> f64 {
     let sign = unsafe { looi_wake_audio_orientation_sign() };
     if sign < 0 { -1.0 } else { 1.0 }
+}
+
+pub fn reset_mono_session() {
+    unsafe { looi_wake_audio_reset_mono() };
 }
 
 pub fn configure_stereo_session(stereo_preferred: bool) -> Result<IosStereoSession, String> {

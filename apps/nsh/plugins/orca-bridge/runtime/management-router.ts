@@ -23,6 +23,7 @@ export async function routeManagementRequest(options: {
   readonly method: string;
   readonly rawParams: Record<string, unknown>;
   readonly actorId: string;
+  readonly mobileDeviceId?: string;
   readonly sessionId: string;
 }): Promise<unknown> {
   const { management, method, rawParams, actorId, sessionId } = options;
@@ -36,6 +37,14 @@ export async function routeManagementRequest(options: {
   const validated = validateMobileManagementCall(method, rawParams);
   const params = validated.params;
   switch (validated.method) {
+    case "mobile.phone.run":
+    case "mobile.phone.schedule":
+    case "mobile.phone.status":
+    case "mobile.phone.cancel":
+      if (!management.phone || !actorId || actorId === "paired_mac" || params.mobileDeviceId !== options.mobileDeviceId) {
+        throw new BridgeProtocolError({ stage: method, code: "ERR_PHONE_UNAVAILABLE", reason: "Check the paired phone and host version" });
+      }
+      return management.phone(method, params, buildRemoteOrigin(actorId, sessionId, method));
     case "mobile.overview.get":
       return management.getOverview();
     case "mobile.tasks.list":

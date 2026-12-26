@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "super-looi",
   "name": "Super LOOI",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Pair your Super LOOI mobile device with Orca to inspect tasks, automations & run history, memory, workspace files, and run controlled remote Mac/Mobile actions.",
   "author": {
     "name": "GrinZero",

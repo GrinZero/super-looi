@@ -636,13 +636,16 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
       const runId = string(data.run_id) || string(data.response_id) || string(object(data.response).id);
       const hasExplicitTurn = "turn_id" in data || "source_turn" in data || "turn" in data;
       const turnId = string(data.turn_id) || string(data.source_turn) || string(data.turn);
-      const isNewRun = Boolean(runId && runId !== currentRunId);
-      if (isNewRun) {
-        currentRunId = runId;
-        currentTurnId = turnId;
-      } else {
-        if (runId) currentRunId = runId;
-        if (hasExplicitTurn) currentTurnId = turnId;
+      const isOutputEvent = action.startsWith("response.") || action.startsWith("output.");
+      if (isOutputEvent) {
+        const isNewRun = Boolean(runId && runId !== currentRunId);
+        if (isNewRun) {
+          currentRunId = runId;
+          currentTurnId = turnId;
+        } else {
+          if (runId) currentRunId = runId;
+          if (hasExplicitTurn) currentTurnId = turnId;
+        }
       }
 
       switch (action) {

@@ -32,9 +32,10 @@ impl Audio {
                                 let reason: usize = msg_send![reason_obj, unsignedIntegerValue];
                                 // Ignore benign intra-app/system route notifications that do not
                                 // indicate hardware disconnect or another app taking audio focus:
-                                // 3 = CategoryChange, 4 = Override, 5 = WakeFromSleep,
-                                // 7 = RouteConfigurationChange.
-                                if matches!(reason, 3 | 4 | 5 | 7) {
+                                // 3 = CategoryChange, 4 = Override, 6 = WakeFromSleep,
+                                // 8 = RouteConfigurationChange (e.g. stereo DoA <-> VPIO data source change).
+                                // (Apple's AVAudioSessionRouteChangeReason skips 5; 7 is NoSuitableRouteForCategory.)
+                                if matches!(reason, 3 | 4 | 6 | 8) {
                                     return;
                                 }
                                 detail_suffix = format!(" (reason={reason})");
