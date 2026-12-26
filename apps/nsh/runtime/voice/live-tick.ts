@@ -323,7 +323,8 @@ export function startAwaitingTimer(this: SessionRuntime): void {
         this.resumeWaiting();
         return;
       }
-      if (this.noticeQueue.length > 0) {
+      // MOSS may skip a reply to background speech. Give the next turn a full idle window.
+      if (this.noticeQueue.length > 0 || this.options.protocol.providerId === "moss") {
         this.silenceSince = Date.now();
         this.resumeWaiting();
         return;

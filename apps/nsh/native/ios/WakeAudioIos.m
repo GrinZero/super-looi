@@ -86,6 +86,27 @@ int32_t looi_wake_audio_orientation_sign(void) {
     return (int32_t)atomic_load_explicit(&g_cached_orientation_sign, memory_order_acquire);
 }
 
+void looi_wake_audio_reset_mono(void) {
+    @autoreleasepool {
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        [session setPreferredInputNumberOfChannels:1 error:nil];
+        if (@available(iOS 14.0, *)) {
+            [session setPreferredInputOrientation:AVAudioStereoOrientationNone error:nil];
+        }
+        for (AVAudioSessionPortDescription *port in session.availableInputs ?: @[]) {
+            if ([port.portType isEqualToString:AVAudioSessionPortBuiltInMic]) {
+                if (@available(iOS 14.0, *)) {
+                    for (AVAudioSessionDataSourceDescription *ds in port.dataSources ?: @[]) {
+                        [ds setPreferredPolarPattern:nil error:nil];
+                    }
+                }
+                [port setPreferredDataSource:nil error:nil];
+            }
+        }
+        [session setPreferredInput:nil error:nil];
+    }
+}
+
 char *looi_wake_audio_configure_stereo(BOOL stereoPreferred) {
     @autoreleasepool {
         ScheduleOrientationCacheRefresh();

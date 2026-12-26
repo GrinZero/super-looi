@@ -221,4 +221,16 @@ test("MOSS-Live official handshake, negotiated PCM, playback receipts and tool c
   assert.deepEqual(protocol.encodePlaybackStopped?.({ responseId: "run-2", turnId: "", playedMs: 250, reason: "user_interrupt" }), {
     action: "playback.stopped", run_id: "run-2", turn_id: "", played_audio_ms: 250, reason: "user_interrupt",
   });
+  assert.deepEqual(protocol.parseServerEvent({ action: "response.created", data: { run_id: "run-3", turn_id: "1" } }), {
+    kind: "response_started", responseId: "run-3", turnId: "1",
+  });
+  assert.deepEqual(protocol.parseServerEvent({ action: "input.transcript.updated", data: { text: "回声", turn: "2" } }), {
+    kind: "user_transcription_update", text: "回声", itemId: "2",
+  });
+  assert.deepEqual(protocol.parseServerEvent({ action: "input.transcript.done", data: { text: "回声结束", turn: "3" } }), {
+    kind: "user_speech_stopped", transcript: "回声结束", itemId: "3", transcriptionFinal: true,
+  });
+  assert.deepEqual(protocol.parseServerEvent({ action: "response.audio.done", data: { run_id: "run-3" } }), {
+    kind: "audio_done", responseId: "run-3", turnId: "1",
+  });
 });
