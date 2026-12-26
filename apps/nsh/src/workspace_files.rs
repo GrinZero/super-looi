@@ -146,18 +146,26 @@ fn regular_file(dir: &File, name: &str) -> io::Result<File> {
     Ok(file)
 }
 
+// PEM labels include the key format, e.g. RSA, EC or OPENSSH. Plain
+// mentions of "PRIVATE KEY" in task logs are ordinary text.
+const KEY_MARKER: &[u8] = b" PRIVATE KEY-----";
+
+fn contains_private_key(bytes: &[u8]) -> bool {
+    bytes.windows(KEY_MARKER.len()).any(|s| s == KEY_MARKER)
+}
+
 fn sensitive_header(prefix: &[u8]) -> bool {
     prefix.starts_with(b"SQLite format 3\0")
         || prefix.starts_with(b"\x37\x7f\x06\x82") // SQLite WAL
         || prefix.starts_with(b"\x37\x7f\x06\x83")
         || prefix.starts_with(b"GGUF")
         || prefix.get(4..8) == Some(b"TFL3")
-        || prefix.windows(11).any(|w| w == b"PRIVATE KEY")
+        || contains_private_key(prefix)
 }
 
 fn public_file(dir: &File, name: &str) -> io::Result<Option<File>> {
     let file = regular_file(dir, name)?;
-    let mut header = [0; 4096];
+    let mut header = [0; PREVIEW_BYTES];
     let read = file.read_at(&mut header, 0)?;
     Ok((!sensitive_header(&header[..read])).then_some(file))
 }

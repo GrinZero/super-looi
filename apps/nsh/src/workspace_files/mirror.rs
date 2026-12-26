@@ -1,12 +1,15 @@
 //! One-way, additive copies. Documents is user-writable, including the folders
 //! created by this app. Only the private staging directory is ours to clean up.
-use super::{ROOTS, denied, directory, public_file, regular_file, resolve, visit};
+use super::{
+    KEY_MARKER, ROOTS, contains_private_key, denied, directory, public_file, regular_file, resolve,
+    visit,
+};
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, mkdirat, open, renameat_with, statat,
 };
 use std::{
     fs::File,
-    io,
+    io::{self, Read, Write},
     os::unix::fs::FileExt,
     path::{Path, PathBuf},
 };
@@ -21,7 +24,23 @@ fn snapshot(mut file: File, name: &str) -> io::Result<Snapshot> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join(name);
     let mut output = File::create_new(&path)?;
-    io::copy(&mut file, &mut output)?;
+    // Scan beyond the preview as well. Keep enough overlap for a PEM
+    // label split between two reads, without buffering the entire export.
+    let mut chunk = [0; 64 * 1024];
+    let mut carry = 0;
+    loop {
+        let read = file.read(&mut chunk[carry..])?;
+        if read == 0 {
+            break;
+        }
+        let end = carry + read;
+        if contains_private_key(&chunk[..end]) {
+            return Err(denied());
+        }
+        output.write_all(&chunk[carry..end])?;
+        carry = (KEY_MARKER.len() - 1).min(end);
+        chunk.copy_within(end - carry..end, 0);
+    }
     drop(output);
     // Check the bytes that will actually leave the app, even if the source
     // changed between opening it and copying it.

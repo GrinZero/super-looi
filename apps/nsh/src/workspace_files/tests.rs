@@ -181,3 +181,27 @@ fn mirrors_around_file_directory_collisions() -> io::Result<()> {
     assert_eq!(fs::read_to_string(dest.join("notes (2)/report"))?, "report");
     Ok(())
 }
+
+#[test]
+fn ordinary_key_mentions_are_visible_but_pem_blocks_cannot_leave_the_app() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path();
+    let root = data.join("node-compat/files/workspace");
+    fs::create_dir_all(&root)?;
+    let path = root.join("manual.txt");
+    let guest = "/workspace/manual.txt";
+    let manual = format!("{}Read the PRIVATE KEY section.", "a".repeat(5000));
+    fs::write(&path, &manual)?;
+    assert_eq!(list(data)?.entries.len(), 1);
+    assert_eq!(preview(resolve(data, guest)?)?.content, manual);
+    let snapshot = mirror::prepare_share(data, guest)?;
+    assert_eq!(fs::read_to_string(&snapshot.path)?, manual);
+
+    let pem = "-----BEGIN RSA PRIVATE KEY-----";
+    fs::write(&path, format!("{manual}\n{pem}"))?;
+    assert!(list(data)?.entries.is_empty());
+    assert!(resolve(data, guest).is_err());
+    fs::write(&path, format!("{}\n{pem}", "a".repeat(65515)))?;
+    assert!(mirror::prepare_share(data, guest).is_err());
+    Ok(())
+}
