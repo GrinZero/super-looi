@@ -1427,6 +1427,7 @@ export class LocalTtsRuntime {
           synthLang,
         );
         if (this.disposed || this.generation !== myGen || synthRes.cancelled) {
+          if (synthRes.cancelled && !this.disposed && this.generation === myGen) this.stop();
           return this.cancelledResult(sentencesSpoken, firstChunkMs, totalSynthMs, totalAudioMs);
         }
         if (!synthRes.ok) {

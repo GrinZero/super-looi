@@ -924,3 +924,19 @@ test("local playback blocks wake before ending the active session and releases i
   }
   assert.deepEqual(guard, [true, true]);
 });
+
+test("native cancellation during model replacement releases preview playback", async () => {
+  const audio = createFakeAudio();
+  const host = createFakeHost({
+    async synthHandler() {
+      return {
+        ok: false, cancelled: true, pcm24k: new Uint8Array(),
+        sampleRate: 24000, nativeSampleRate: 22050, durationMs: 0, synthMs: 0, rtf: 0,
+      };
+    },
+  });
+  const runtime = new LocalTtsRuntime({ audio: audio.port, host: host.port });
+  assert.equal((await runtime.preview()).cancelled, true);
+  assert.deepEqual(audio.events.slice(-2), ["clearPlayback", "stop"]);
+  assert.equal(runtime.snapshot().phase, "idle");
+});
