@@ -1869,9 +1869,15 @@ export function createAppStore() {
         onNotify: (text) => {
           if (!alive) return;
           // Replacing an Undo toast would commit its deferred deletion.
-          if (toastCtrl.activeToast()?.action) {
-            messageTone.set("error");
-            message.set(text);
+          const toast = toastCtrl.activeToast();
+          if (toast?.action) {
+            const label = ` · ${t("taskHistory")}: ${t("traceFailed")}`;
+            toastCtrl.activeToast.set({
+              ...toast,
+              text: toast.text.endsWith(label) ? toast.text : toast.text + label,
+              detail: text,
+              tone: "error",
+            });
             return;
           }
           notify(text, { tone: "error" });
