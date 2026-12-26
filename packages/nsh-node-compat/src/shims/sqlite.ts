@@ -26,7 +26,7 @@ export class DatabaseSync {
     return new StatementSync(this, sql);
   }
   execute<T>(op: string, sql: string, args: unknown[]): T {
-    return this.request(op, {
+    const result = this.request<T | number>(op, {
       sql,
       args: args.map((v) => {
         if (v instanceof Uint8Array) return Array.from(v);
@@ -41,6 +41,19 @@ export class DatabaseSync {
         return v;
       }),
     });
+    if (typeof result !== "number" || (op !== "get" && op !== "all")) return result as T;
+    const fragments: string[] = [];
+    try {
+      while (true) {
+        const part = this.request<{ data: string; done: boolean }>("chunk_next", { cursorId: result });
+        fragments.push(part.data);
+        if (part.done) break;
+      }
+    } catch (error) {
+      this.chunkClose(result);
+      throw error;
+    }
+    return JSON.parse(fragments.join("")) as T;
   }
   chunkNext(cursorId: number): { rows: Record<string, unknown>[]; done: boolean } {
     return this.request("chunk_next", { cursorId });
