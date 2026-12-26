@@ -1866,6 +1866,16 @@ export function createAppStore() {
             cameraRetry.update((value) => value + 1);
           }
         },
+        onNotify: (text) => {
+          if (!alive) return;
+          // Replacing an Undo toast would commit its deferred deletion.
+          if (toastCtrl.activeToast()?.action) {
+            messageTone.set("error");
+            message.set(text);
+            return;
+          }
+          notify(text, { tone: "error" });
+        },
         onTaskInteraction: (ev) => {
           if (!alive) return;
           enqueueInteraction({
@@ -4581,7 +4591,7 @@ export function createAppStore() {
           detail: "[stage=trace.export.clipboard code=ERR_RUNTIME_UNAVAILABLE] Runtime is not ready",
         };
       }
-      const prepared = runtime.traceExport.prepareClipboardExport(taskId);
+      const prepared = await Promise.resolve(runtime.traceExport.prepareClipboardExport(taskId));
       if (!prepared.ok) {
         if (prepared.code === "ERR_TRACE_CLIPBOARD_TOO_LARGE") {
           const feedback: TraceExportUiFeedback = {
@@ -4642,7 +4652,7 @@ export function createAppStore() {
           detail: "[stage=trace.export.write code=ERR_RUNTIME_UNAVAILABLE] Runtime is not ready",
         };
       }
-      const written = runtime.traceExport.writeWorkspaceExport(taskId);
+      const written = await Promise.resolve(runtime.traceExport.writeWorkspaceExport(taskId));
       if (!written.ok) {
         const feedback: TraceExportUiFeedback = {
           kind: "error",
@@ -5589,8 +5599,15 @@ export function createAppStore() {
         if (alive) {
           textTaskRunning.set(false);
           voiceTaskCoordinator?.notifyExternalIdle();
-          if (activeSendTaskId) clearInteractionsForTask(activeSendTaskId);
-          else if (activeVoiceTaskCount() === 0) clearInteractionsBySource("foreground");
+          if (activeSendTaskId) {
+            activeTasks.update((items) => items.filter((item) => item.id !== activeSendTaskId));
+            clearInteractionsForTask(activeSendTaskId);
+          } else if (activeVoiceTaskCount() === 0) {
+            clearInteractionsBySource("foreground");
+          }
+          if (activeTasks().length === 0 && status() === "@looi:runtimeAgentIsThinking") {
+            status.set("@looi:runtimeStandingBy");
+          }
           syncBodyStatus(runtime.body.status());
         }
       }
