@@ -7,7 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { HomeSemanticIndex } from "@super-looi/home-devices";
-import { RobotFaceController } from "@super-looi/runtime/face";
+import { RobotFaceController, getFaceExpressionBehavior } from "@super-looi/runtime/face";
 import { isWithinQuietHours } from "@super-looi/runtime/schedule";
 import type { UserActionRef } from "@super-looi/contracts";
 import { MobileRuntime } from "../application.js";
@@ -20,7 +20,7 @@ import { VoiceRuntime } from "../voice/runtime.js";
 import { VoiceTaskCoordinator } from "../voice/task-coordinator.js";
 import { VoiceMemoryObserver } from "../voice/memory-observer.js";
 import type { VoiceState } from "../voice/types.js";
-import type { InstalledPluginUiEntry, RuntimeDeltaEvent, RuntimeHydrationPayload } from "../rpc/protocol.js";
+import type { InstalledPluginUiEntry, PluginFaceRecipe, RuntimeDeltaEvent, RuntimeHydrationPayload } from "../rpc/protocol.js";
 import {
   createWorkerAppUpdateHost,
   createWorkerBleHost,
@@ -30,6 +30,7 @@ import {
   createWorkerDeviceMotionHost,
   createWorkerEmbodiedWebRtcHost,
   createWorkerLanRoomHost,
+  phoneDriver,
   createWorkerScheduleHost,
   createWorkerVault,
   createWorkerVoiceAudio,
@@ -88,6 +89,7 @@ export class WorkerRuntimeServer {
   readonly voiceMemoryObserver: VoiceMemoryObserver;
   readonly videoAccount: VideoAccount;
   readonly pluginFaceDriver: RobotFaceController;
+  private readonly pluginFaceRecipes = new Map<string, PluginFaceRecipe>();
   readonly intelligentUi: PresentationController;
 
   readonly uiContext: WorkerUiContextState = {
@@ -125,6 +127,7 @@ export class WorkerRuntimeServer {
     const platformOs = typeof __looi_platform_os === "string" ? __looi_platform_os : "macos";
 
     this.runtime = new MobileRuntime(this.vault, () => {}, {
+      phoneDriver,
       platform: platformOs,
       connect: connectWorkerWebSocket,
       developmentPackages: createWorkerDevelopmentPackages(),
@@ -149,21 +152,24 @@ export class WorkerRuntimeServer {
 
     // Plugin face bridge: forwards plugin dynamic recipes & active face expression state to UI VM #1.
     this.pluginFaceDriver = new RobotFaceController({
-      onStateChange: () => {
+      onPluginLayersChange: () => {
         emitEvent(
-          { type: "face.plugin_lease", lease: this.pluginFaceDriver.getState() },
+          { type: "face.plugin_lease", lease: this.pluginFaceDriver.getPluginLayerSummary() },
           { urgent: false, coalesceKey: "face.plugin_lease" },
         );
       },
     });
     this.pluginFaceDriver.attachRecipeSyncBridge((id, recipe) => {
-      const pluginId = id.split(":")[0] ?? id;
+      const pluginId = id.split(":")[1]!;
       if (recipe) {
+        const entry = { id, recipe, behavior: getFaceExpressionBehavior(id) };
+        this.pluginFaceRecipes.set(id, entry);
         emitEvent(
-          { type: "face.recipe_register", pluginId, recipe: { id, recipe } },
+          { type: "face.recipe_register", pluginId, recipe: entry },
           { urgent: true },
         );
       } else {
+        this.pluginFaceRecipes.delete(id);
         emitEvent(
           { type: "face.recipe_clear", pluginId, expressionId: id },
           { urgent: true },
@@ -317,6 +323,7 @@ export class WorkerRuntimeServer {
       tracer: this.runtime.tracer,
       intentRouter: this.intentRouter,
       emergencyStopBody: () => this.runtime.emergencyStop("user_stop"),
+      llmModelManager: () => this.runtime.agent.models,
       cascadedModelsDir: "/home/voice-models",
       wakeAckCacheDir: "/home/voice-wake-ack",
       conversationId: () => this.runtime.agent.voiceConversationId(),
@@ -1127,12 +1134,28 @@ export class WorkerRuntimeServer {
 
   pushTasksActivity(historyChanged: boolean): void {
     const activeTasks = this.runtime.agent.activeTasks();
-    const page = historyChanged
-      ? this.runtime.agent.history.page(this.uiContext.taskPageOffset)
-      : undefined;
-    const selectedTask = this.uiContext.selectedTaskId
-      ? this.runtime.agent.history.details(this.uiContext.selectedTaskId)
-      : undefined;
+    let page: unknown;
+    if (historyChanged) {
+      try {
+        page = this.runtime.agent.history.page(this.uiContext.taskPageOffset);
+      } catch (error) {
+        console.error(
+          "[looi-runtime-vm] tasks.activity history.page failed:",
+          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        );
+      }
+    }
+    let selectedTask: unknown;
+    if (this.uiContext.selectedTaskId) {
+      try {
+        selectedTask = this.runtime.agent.history.details(this.uiContext.selectedTaskId);
+      } catch (error) {
+        console.error(
+          "[looi-runtime-vm] tasks.activity history.details failed:",
+          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        );
+      }
+    }
     emitEvent(
       {
         type: "tasks.activity",
@@ -1246,6 +1269,8 @@ export class WorkerRuntimeServer {
       cascadedConfig: this.voice.cascadedConfigSnapshot(),
       cascadedModels: this.voice.cascadedModelsStatus(),
       appUpdate: this.runtime.updates.snapshot(),
+      pluginFaceLease: this.pluginFaceDriver.getPluginLayerSummary(),
+      pluginFaceRecipes: [...this.pluginFaceRecipes.values()],
       videoLogin: this.videoLogin,
       videoAuth: this.videoAuth,
       systemPermissions: {

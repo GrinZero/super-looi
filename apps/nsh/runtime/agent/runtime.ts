@@ -31,6 +31,7 @@ import {
   MemoryDreamScheduler,
   type MemoryDreamSettingsSnapshot,
 } from "./memory-dream.js";
+import { phoneTools } from "../phone/tools.js";
 import { createMemoryTool } from "./memory-tool.js";
 import { personalMemoryContext } from "./memory.js";
 import { LlmModelManager } from "./models.js";
@@ -232,6 +233,7 @@ export class AgentRuntime {
     });
     const tools = [...(this.options.additionalTools ?? []), ...(contribution?.tools ?? [])];
     if (isForegroundTask) {
+      tools.push(...phoneTools(this.options.phone, "inventory", false));
       tools.push(createMemoryTool(this.options.stateDirectory ?? "/home/agent", { now: this.options.now }));
       if (this.intelligentUiPort) {
         const stubOrigin = { kind: "text" as const, taskId: "inventory", sessionId: this.conversationId, turnId: "inventory" };
@@ -685,7 +687,11 @@ export class AgentRuntime {
             now: this.options.now,
           }),
         ],
-        ...(rootTools ? { rootTools } : {}),
+        rootTools: [
+          ...(rootTools ?? []),
+          ...phoneTools(this.options.phone, taskId, isVoiceMode,
+            options.modelOverride ?? this.models.snapshot().active ?? undefined),
+        ],
         ...(allowRootIntelligentUi
           ? { systemPromptOverrideSuffix: buildMainTurnIntelligentUiGuidance(effectiveLocale) }
           : {}),

@@ -1,5 +1,6 @@
 export const runtimeZh = {
   "runtimeOfficialApiChatgptSubscription": "官方 API / ChatGPT 订阅",
+  "runtimeOfficialApiSupergrokSubscription": "官方 API / SuperGrok 订阅",
   "runtimeKimiCodeSubscription": "Kimi Code (会员订阅)",
   "runtimeMoonshotPlatformChina": "Moonshot 开放平台 (国内)",
   "runtimeMoonshotPlatformGlobal": "Moonshot 开放平台 (国际)",
@@ -119,6 +120,7 @@ export const runtimeZh = {
 } as const;
 export const runtimeEn: Record<keyof typeof runtimeZh, string> = {
   "runtimeOfficialApiChatgptSubscription": "Official API / ChatGPT subscription",
+  "runtimeOfficialApiSupergrokSubscription": "Official API / SuperGrok subscription",
   "runtimeKimiCodeSubscription": "Kimi Code subscription",
   "runtimeMoonshotPlatformChina": "Moonshot platform (China)",
   "runtimeMoonshotPlatformGlobal": "Moonshot platform (Global)",

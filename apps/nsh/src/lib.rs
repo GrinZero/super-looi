@@ -22,6 +22,7 @@ mod lan_room;
 mod linux_shell;
 mod login_browser;
 mod oauth_browser;
+mod phone;
 mod runtime_host;
 mod schedule_native;
 mod webrtc;

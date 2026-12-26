@@ -16,7 +16,11 @@ pub const VAD_FRAME_SAMPLES: usize = 512; // 32 ms at 16 kHz
 pub const SETTLE_MS: u32 = 400;
 pub const PRE_ROLL_MS: u32 = 300;
 const IDLE_ONSET_MS: u32 = 120;
-const SPEAKING_ONSET_MS: u32 = 200;
+const SPEAKING_ONSET_MS: u32 = 320;
+/// Minimum microphone RMS energy required to trigger barge-in while AI audio is playing.
+/// Hardware VPIO suppresses most speaker bleed but Silero VAD is scale-invariant and can still
+/// score quiet residual echo as speech without an energy floor.
+const SPEAKING_BARGE_MIN_RMS: f32 = 0.045;
 const SMART_TURN_PROBE_MS: u32 = 200;
 const MAX_UTTERANCE_SAMPLES: usize = 16_000 * 30;
 #[cfg_attr(
@@ -79,7 +83,7 @@ impl Default for GateConfig {
         Self {
             pause_preset: PausePreset::Balanced,
             vad_threshold_idle: 0.50,
-            vad_threshold_speaking: 0.72,
+            vad_threshold_speaking: 0.85,
             settle_ms: SETTLE_MS,
             pre_roll_ms: PRE_ROLL_MS,
             emit_wav: true,
@@ -515,6 +519,9 @@ impl NeuralGate {
     ) -> Vec<GateOutput> {
         if ai_speaking && !self.prev_ai_speaking {
             self.settle_remaining_samples = (self.config.settle_ms as usize) * 16;
+        } else if !ai_speaking && self.prev_ai_speaking {
+            // A pending barge-in must not satisfy the shorter listening threshold.
+            self.flush_onset_to_preroll();
         }
         self.prev_ai_speaking = ai_speaking;
         let incoming_samples = bytes.len() / 2;
@@ -570,7 +577,10 @@ impl NeuralGate {
                 self.push_preroll(frame_i16);
                 return;
             }
-            if active {
+            // Quiet echo cannot start the timer, but soft syllables can continue it.
+            if active
+                && (!ai_speaking || !self.onset_i16.is_empty() || rms >= SPEAKING_BARGE_MIN_RMS)
+            {
                 self.onset_i16.extend_from_slice(frame_i16);
                 let required = (if ai_speaking {
                     SPEAKING_ONSET_MS
@@ -580,16 +590,10 @@ impl NeuralGate {
                     * 16;
                 if self.onset_i16.len() >= required {
                     let duration_ms = (self.onset_i16.len() as u32) / 16;
-                    let onset_rms = (self
-                        .onset_i16
-                        .iter()
-                        .map(|&s| {
-                            let f = s as f32 * INV_I16;
-                            f * f
-                        })
-                        .sum::<f32>()
-                        / self.onset_i16.len().max(1) as f32)
-                        .sqrt() as f64;
+                    let onset_rms = pcm16_rms(&self.onset_i16);
+                    if ai_speaking && !self.check_barge_onset(onset_rms) {
+                        return;
+                    }
                     self.utterance_i16.extend(self.pre_roll_i16.drain(..));
                     self.utterance_i16.append(&mut self.onset_i16);
                     self.utterance_f32.reserve(self.utterance_i16.len());
@@ -609,7 +613,7 @@ impl NeuralGate {
                     on_stream(GateStreamEvent::Pcm16(&self.utterance_i16));
                     outputs.push(GateOutput::SpeechStart {
                         duration_ms,
-                        rms: onset_rms,
+                        rms: f64::from(onset_rms),
                     });
                 }
             } else {
@@ -744,6 +748,29 @@ impl NeuralGate {
         self.energy.is_speech(frame_f32, ai_speaking).0
     }
 
+    fn check_barge_onset(&mut self, rms: f32) -> bool {
+        // A single peak can dominate RMS. Require sustained energy in at least
+        // half the voiced frames, allowing soft syllables within a command.
+        let mut loud = 0;
+        let mut next_start = self.onset_i16.len();
+        for (index, frame) in self.onset_i16.chunks_exact(VAD_FRAME_SAMPLES).enumerate() {
+            if pcm16_rms(frame) >= SPEAKING_BARGE_MIN_RMS {
+                loud += 1;
+                if index > 0 {
+                    next_start = next_start.min(index * VAD_FRAME_SAMPLES);
+                }
+            }
+        }
+        if rms >= SPEAKING_BARGE_MIN_RMS && loud * 2 * VAD_FRAME_SAMPLES >= self.onset_i16.len() {
+            return true;
+        }
+        // Retain the next potential onset even when the current window failed.
+        let tail = self.onset_i16.split_off(next_start);
+        self.flush_onset_to_preroll();
+        self.onset_i16 = tail;
+        false
+    }
+
     fn flush_onset_to_preroll(&mut self) {
         if self.onset_i16.is_empty() {
             return;
@@ -776,6 +803,14 @@ impl NeuralGate {
 #[inline]
 fn frame_sum_sq(samples: &[f32]) -> f32 {
     samples.iter().map(|&s| s * s).sum::<f32>()
+}
+
+fn pcm16_rms(samples: &[i16]) -> f32 {
+    let energy = samples
+        .iter()
+        .map(|&s| (s as f32 * INV_I16).powi(2))
+        .sum::<f32>();
+    (energy / samples.len() as f32).sqrt()
 }
 
 fn frame_rms(samples: &[f32]) -> f32 {
@@ -851,6 +886,62 @@ mod tests {
             GateStreamEvent::Reset => events.push(("reset", 0)),
             GateStreamEvent::Pcm16(s) => events.push(("pcm", s.len())),
         }
+    }
+
+    #[test]
+    fn confident_vad_cannot_interrupt_playback_on_quiet_echo() {
+        struct ConfidentVad;
+        impl VadBackend for ConfidentVad {
+            fn speech_prob(&mut self, _: &[f32]) -> Result<f32, String> {
+                Ok(0.99)
+            }
+            fn reset(&mut self) {}
+        }
+        let mut gate = NeuralGate::new(
+            GateConfig::default(),
+            Some(Box::new(ConfidentVad)),
+            Some(Box::new(MockTurn(true))),
+        );
+        assert!(
+            gate.process_pcm16(&pcm_chunk(900, 30 * 512), true)
+                .is_empty()
+        );
+        assert!(gate.process_pcm16(&pcm_chunk(16000, 512), true).is_empty());
+        assert!(
+            gate.process_pcm16(&pcm_chunk(900, 9 * 512), true)
+                .is_empty()
+        );
+        // A rejected window with a second peak can leave nine candidate frames.
+        assert!(
+            gate.process_pcm16(&pcm_chunk(1600, 2 * 512), true)
+                .is_empty()
+        );
+        assert!(
+            gate.process_pcm16(&pcm_chunk(900, 8 * 512), true)
+                .is_empty()
+        );
+        assert!(gate.process_pcm16(&pcm_chunk(900, 512), false).is_empty());
+        gate.reset();
+        assert!(
+            gate.process_pcm16(&pcm_chunk(900, 30 * 512), true)
+                .is_empty()
+        );
+        // A rejected window ends with the first frame of a real command.
+        assert!(gate.process_pcm16(&pcm_chunk(1600, 512), true).is_empty());
+        assert!(
+            gate.process_pcm16(&pcm_chunk(900, 8 * 512), true)
+                .is_empty()
+        );
+        assert!(
+            gate.process_pcm16(&pcm_chunk(6000, 5 * 512), true)
+                .is_empty()
+        );
+        assert!(gate.process_pcm16(&pcm_chunk(900, 512), true).is_empty());
+        assert!(matches!(
+            gate.process_pcm16(&pcm_chunk(6000, 4 * 512), true)
+                .as_slice(),
+            [GateOutput::SpeechStart { .. }]
+        ));
     }
 
     #[test]

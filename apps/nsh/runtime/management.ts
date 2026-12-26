@@ -233,7 +233,7 @@ export class MobileManagementFacade {
     return this.traceExporter.buildBundle(taskId);
   }
 
-  private assertRemoteOrigin(stage: string, origin: RemoteManagementOrigin): void {
+  assertRemoteOrigin(stage: string, origin: RemoteManagementOrigin): void {
     if (
       !origin ||
       origin.kind !== "remote_management" ||
@@ -418,6 +418,7 @@ export function createManagementCapability(
   manifest: PluginManifest,
   scope: EffectScope,
   getFacade: () => MobileManagementFacade | undefined,
+  phone?: import("./phone/controller.js").PhoneController,
 ): PluginManagementCapability | undefined {
   if (
     manifest.id !== OFFICIAL_MANAGEMENT_PLUGIN_ID ||
@@ -448,6 +449,19 @@ export function createManagementCapability(
   };
 
   return {
+    phone: async (method, params, origin) => {
+      requireFacade(method).assertRemoteOrigin(method, origin);
+      if (!phone) throw new PluginKernelError({ stage: method, code: "ERR_PHONE_UNAVAILABLE", reason: "Phone control unavailable" });
+      return phone.remote(method, params, origin.actorId);
+    },
+    revokePhone: (actorId) => {
+      requireFacade("phone.revoke");
+      phone?.revoke(actorId);
+    },
+    subscribePhone: (listener) => {
+      requireFacade("management.subscribePhone");
+      if (phone) scope.onDispose(phone.subscribe(listener));
+    },
     getOverview: async () => requireFacade("management.overview.get").getOverview(),
     listTasks: async (opts) => requireFacade("management.tasks.list").listTasks(opts),
     getTask: async (taskId) => requireFacade("management.tasks.get").getTask(taskId),

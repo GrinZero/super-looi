@@ -17,6 +17,8 @@ import type {
 } from "../intelligent-ui/protocol.js";
 import type {
   InstalledPluginUiEntry,
+  PluginFaceLease,
+  PluginFaceRecipe,
   RuntimeDeltaEvent,
   RuntimeHydrationPayload,
 } from "../rpc/protocol.js";
@@ -101,7 +103,7 @@ export interface RemoteRuntimeBridge {
     status(): { calendar: string; notification: string; camera: string };
     request(kind: "calendar" | "notification" | "camera"): Promise<string>;
     openSettings(
-      kind: "app" | "calendar" | "notification" | "camera" | "bluetooth" | "microphone" | "exact_alarm",
+      kind: "app" | "calendar" | "notification" | "camera" | "bluetooth" | "microphone" | "exact_alarm" | "phone",
     ): Promise<boolean>;
   };
   readonly intelligentUi: {
@@ -132,8 +134,9 @@ export function createRemoteRuntimeBridge(
     onBodyDockChanged?: (docked: boolean) => void;
     onHomeChanged?: (configuration: any, connection: any, dashboard?: any) => void;
     onDecisionChanged?: (snapshot: any) => void;
-    onFacePluginLease?: (lease: any) => void;
-    onFaceRecipeRegister?: (pluginId: string, recipe: any) => void;
+    onFacePluginLease?: (lease: PluginFaceLease) => void;
+    onFaceRecipesReset?: (recipes: readonly PluginFaceRecipe[]) => void;
+    onFaceRecipeRegister?: (pluginId: string, recipe: PluginFaceRecipe) => void;
     onFaceRecipeClear?: (pluginId: string, expressionId?: string) => void;
     onProactiveVisual?: (title: string, body: string) => void;
     onVideoChanged?: (login: any, auth: any) => void;
@@ -142,6 +145,12 @@ export function createRemoteRuntimeBridge(
   } = {},
 ): RemoteRuntimeBridge {
   const state = createRemoteProjectionState(initial);
+
+  const restoreFace = (payload: RuntimeHydrationPayload) => {
+    callbacks.onFaceRecipesReset?.(payload.pluginFaceRecipes ?? []);
+    if (payload.pluginFaceLease) callbacks.onFacePluginLease?.(payload.pluginFaceLease);
+  };
+  restoreFace(initial);
 
   const inFlightTaskDetails = new Set<string>();
   const listeners = {
@@ -161,6 +170,7 @@ export function createRemoteRuntimeBridge(
   };
 
   const applyHydration = (payload: RuntimeHydrationPayload) => {
+    restoreFace(payload);
     state.uiSessionId = payload.uiSessionId;
     state.watchesDevelopmentPackages = payload.watchesDevelopmentPackages;
     state.installedPluginUis = [...payload.installedPluginUis];
@@ -763,6 +773,12 @@ export function createRemoteRuntimeBridge(
     },
   };
 
+  // A coalesced voice.state event may arrive after the caller reads configuration().
+  function cacheVoiceConfig(config: typeof state.voiceConfig) {
+    state.voiceConfig = config;
+    return config;
+  }
+
   const voice = {
     snapshot: () => state.voiceState,
     configuration: () => state.voiceConfig,
@@ -799,16 +815,16 @@ export function createRemoteRuntimeBridge(
       void client.call("voice.mute", { muted }).catch(() => {});
     },
     interrupt: () => client.call("voice.interrupt", {}),
-    selectProvider: (providerId: string) => client.call("voice.selectProvider", { providerId }),
-    configure: (input: any) => client.call("voice.configure", { input }),
+    selectProvider: (providerId: string) => client.call("voice.selectProvider", { providerId }).then(cacheVoiceConfig),
+    configure: (input: any) => client.call("voice.configure", { input }).then(cacheVoiceConfig),
     clearCredentials: (providerId: string) =>
-      client.call("voice.clearCredentials", { providerId }),
-    configureVoiceId: (voiceId: string) => client.call("voice.configureVoiceId", { voiceId }),
-    setWakeEnabled: (enabled: boolean) => client.call("voice.setWakeEnabled", { enabled }),
+      client.call("voice.clearCredentials", { providerId }).then(cacheVoiceConfig),
+    configureVoiceId: (voiceId: string) => client.call("voice.configureVoiceId", { voiceId }).then(cacheVoiceConfig),
+    setWakeEnabled: (enabled: boolean) => client.call("voice.setWakeEnabled", { enabled }).then(cacheVoiceConfig),
     setWakeAutoTurnEnabled: (enabled: boolean) =>
-      client.call("voice.setWakeAutoTurnEnabled", { enabled }),
-    setWakeAckMode: (mode: string) => client.call("voice.setWakeAckMode", { mode }),
-    refreshWakeAck: () => client.call("voice.refreshWakeAck", {}),
+      client.call("voice.setWakeAutoTurnEnabled", { enabled }).then(cacheVoiceConfig),
+    setWakeAckMode: (mode: string) => client.call("voice.setWakeAckMode", { mode }).then(cacheVoiceConfig),
+    refreshWakeAck: () => client.call("voice.refreshWakeAck", {}).then(cacheVoiceConfig),
     setCascadedConfig: (patch: any) =>
       client.call("voice.setCascadedConfig", { patch }).then((snap: any) => {
         if (snap && typeof snap === "object" && "asrMode" in snap) {
@@ -868,7 +884,7 @@ export function createRemoteRuntimeBridge(
       return res.state;
     },
     openSettings: async (
-      kind: "app" | "calendar" | "notification" | "camera" | "bluetooth" | "microphone" | "exact_alarm",
+      kind: "app" | "calendar" | "notification" | "camera" | "bluetooth" | "microphone" | "exact_alarm" | "phone",
     ) => {
       const res = await client.call<{ opened: boolean }>("permissions.openSettings", { kind });
       return Boolean(res.opened);

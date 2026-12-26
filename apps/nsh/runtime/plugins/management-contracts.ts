@@ -25,6 +25,9 @@ import type { Dispose, EffectScope } from "./contracts.js";
 import type { RemoteManagementOrigin } from "./shared-types.js";
 
 export interface PluginManagementCapability {
+  phone?(method: string, params: Record<string, unknown>, origin: RemoteManagementOrigin): Promise<unknown>;
+  revokePhone?(actorId: string): void;
+  subscribePhone?(listener: (actorId: string, updatedAt: number) => void): void;
   getOverview(): Promise<MobileOverviewSnapshot>;
   listTasks(options?: { readonly offset?: number; readonly limit?: number }): Promise<MobileTasksPage>;
   getTask(taskId: string): Promise<MobileTaskDetail>;
