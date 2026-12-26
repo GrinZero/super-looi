@@ -26,6 +26,7 @@ export interface LocalTtsPackStatus {
   readonly complete: boolean;
   readonly missingFiles: string[];
   readonly bytesOnDisk: number;
+  readonly installedRevision?: string | null;
   readonly manifestSid?: number | null;
   readonly manifestSampleRate?: number | null;
   readonly manifestName?: string | null;
@@ -1135,6 +1136,8 @@ export class LocalTtsRuntime {
           this.preferences.customZhSid ?? "",
           this.preferences.speed,
           studentMeta,
+          ...this.packs.filter((pack) => this.isPackReady(pack.id))
+            .map((pack) => `${pack.id}:${pack.installedRevision ?? pack.bytesOnDisk}`),
         ].join("|");
       },
       // The conversation locale is coarser than the seven synthesis languages.

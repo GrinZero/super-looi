@@ -964,3 +964,18 @@ test("mixed replies switch packs per sentence without restarting playback", asyn
   ]);
   assert.deepEqual(audio.events, ["start:false", "stop"]);
 });
+
+test("replacing an installed model with identical manifest metadata changes the wake key", () => {
+  const host = createFakeHost({ installedPacks: ["looi-vits-zh"] });
+  const list = host.port.listPacks;
+  let revision = "1";
+  const runtime = new LocalTtsRuntime({
+    host: { ...host.port, listPacks: () => list().map((pack) => ({ ...pack, installedRevision: revision })) },
+    audio: createFakeAudio().port,
+  });
+  const port = runtime.asCascadedTtsPort();
+  const original = port.voiceSignature();
+  revision = "2";
+  runtime.refresh();
+  assert.notEqual(port.voiceSignature(), original);
+});

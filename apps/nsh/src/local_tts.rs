@@ -50,6 +50,7 @@ pub struct LocalTtsPackStatus {
     pub complete: bool,
     pub missing_files: Vec<String>,
     pub bytes_on_disk: f64,
+    pub installed_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_sid: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -208,6 +209,14 @@ impl LocalTtsHost {
                 complete: entry.complete,
                 missing_files: entry.missing_files,
                 bytes_on_disk: entry.bytes_on_disk as f64,
+                // Each successful install swaps in a freshly populated staging directory.
+                installed_revision: entry
+                    .dir
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|elapsed| elapsed.as_nanos().to_string()),
                 manifest_sid: entry.manifest.as_ref().map(|m| m.sid),
                 manifest_sample_rate: entry.manifest.as_ref().and_then(|m| m.sample_rate),
                 manifest_name: entry.manifest.as_ref().and_then(|m| m.name.clone()),
