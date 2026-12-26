@@ -1692,6 +1692,29 @@ pub fn normalize_numbers_by_context(text: &str, default_lang: &str) -> String {
             None
         };
 
+        // A dotted IPv4 address must be parsed before interpreting German or Italian thousands.
+        if matches!(num_lang, "de" | "it") && sign.is_none() {
+            let candidate: String = chars[i..]
+                .iter()
+                .take(16)
+                .take_while(|c| c.is_ascii_digit() || **c == '.')
+                .collect();
+            let address = candidate.trim_end_matches('.');
+            let end = i + address.len();
+            let decimal_comma = chars.get(end) == Some(&',')
+                && chars.get(end + 1).is_some_and(char::is_ascii_digit);
+            if !decimal_comma && let Ok(ip) = address.parse::<std::net::Ipv4Addr>() {
+                let (read, point): (fn(u64) -> String, &str) = if num_lang == "de" {
+                    (de_read_integer, " Punkt ")
+                } else {
+                    (it_read_integer, " punto ")
+                };
+                out.push_str(&ip.octets().map(|octet| read(u64::from(octet))).join(point));
+                i = end;
+                continue;
+            }
+        }
+
         let grouping = match num_lang {
             "de" | "it" => '.',
             "fr" => ' ',
@@ -1984,6 +2007,24 @@ ipa_ː 174\nipa_̃ 175\n";
         }
         assert!(encode_multilingual_text("你好世界", "zh", &aliases, &known).is_none());
         assert!(encode_multilingual_text("Hello world", "en", &aliases, &known).is_none());
+    }
+
+    #[test]
+    fn keeps_address_octets_separate_from_grouped_amounts() {
+        for (lang, point) in [("de", " Punkt "), ("it", " punto ")] {
+            for address in ["192.168.0.1", "192.168.100.100"] {
+                let expected = address
+                    .split('.')
+                    .map(|part| normalize_numbers_by_context(part, lang))
+                    .collect::<Vec<_>>()
+                    .join(point);
+                assert_eq!(normalize_numbers_by_context(address, lang), expected);
+            }
+            assert_eq!(
+                normalize_numbers_by_context("1.100.100.100,50", lang),
+                normalize_numbers_by_context("1100100100,50", lang)
+            );
+        }
     }
 
     #[test]
