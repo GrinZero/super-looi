@@ -58,7 +58,7 @@ fn openai_setup_guide_walks_through_oauth_and_api_key_steps_in_landscape() -> Re
         config.data_dir = Some(data.path().to_owned());
         config.storage = Some(MemoryStorage::new([]));
         config.environment.locale = Locale::parse("zh-CN").ok_or("Invalid test locale")?;
-        config.environment.os = Os::Android;
+        config.environment.os = Os::Linux;
         let mut app = Headless::start(config).map_err(|error| error.to_string())?;
         app.set_viewport(size(Points(844.0), Points(390.0)))?;
         app.set_environment("reduce motion", |env| env.reduce_motion = reduced)?;

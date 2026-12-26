@@ -4,16 +4,27 @@ use rusqlite::{
     types::{Value as SqlValue, ValueRef},
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+
+const CHUNK_BYTES: usize = 2 * 1024 * 1024;
+const CHUNK_ROWS: usize = 1000;
+const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TOTAL_ROWS: usize = 50_000;
+const MAX_PENDING_CURSORS: usize = 32;
+
 pub struct Databases {
     next: u64,
+    next_cursor: u64,
     connections: HashMap<u64, Connection>,
+    pending_chunks: HashMap<u64, (u64, VecDeque<Vec<Value>>)>,
 }
 impl Databases {
     pub fn new() -> Self {
         Self {
             next: 0,
+            next_cursor: 0,
             connections: HashMap::new(),
+            pending_chunks: HashMap::new(),
         }
     }
     pub fn call(&mut self, sandbox: &Sandbox, op: &str, v: &Value) -> Result<Value, String> {
@@ -99,6 +110,36 @@ impl Databases {
         let id = v["id"].as_u64().ok_or("missing database id")?;
         if op == "close" {
             self.connections.remove(&id);
+            self.pending_chunks.retain(|_, (db_id, _)| *db_id != id);
+            return Ok(Value::Null);
+        }
+        if op == "chunk_next" {
+            let cursor_id = v["cursorId"].as_u64().ok_or("missing cursorId")?;
+            let Some((db_id, queue)) = self.pending_chunks.get_mut(&cursor_id) else {
+                return Err("ERR_INVALID_STATE: SQLite chunk cursor closed or not found".into());
+            };
+            if *db_id != id {
+                return Err(
+                    "ERR_INVALID_STATE: SQLite chunk cursor belongs to another database".into(),
+                );
+            }
+            let chunk = queue.pop_front().unwrap_or_default();
+            let done = queue.is_empty();
+            if done {
+                self.pending_chunks.remove(&cursor_id);
+            }
+            return Ok(json!({ "rows": chunk, "done": done }));
+        }
+        if op == "chunk_close" {
+            if let Some(cursor_id) = v["cursorId"].as_u64() {
+                if self
+                    .pending_chunks
+                    .get(&cursor_id)
+                    .is_some_and(|(db_id, _)| *db_id == id)
+                {
+                    self.pending_chunks.remove(&cursor_id);
+                }
+            }
             return Ok(Value::Null);
         }
         let conn = self
@@ -169,23 +210,118 @@ impl Databases {
                 Ok(Value::Object(obj))
             })
             .map_err(|e| e.to_string())?;
-        let mut results = Vec::new();
-        let mut size = 0;
+        let mut chunks: VecDeque<Vec<Value>> = VecDeque::new();
+        let mut current_chunk = Vec::new();
+        let mut current_chunk_bytes = 0usize;
+        let mut total_rows = 0usize;
+        let mut total_bytes = 0usize;
         for row in rows {
             let row = row.map_err(|e| e.to_string())?;
-            size += row.to_string().len();
-            if results.len() >= 10000 || size > 16 * 1024 * 1024 {
+            let row_bytes = row.to_string().len();
+            total_rows += 1;
+            total_bytes += row_bytes;
+            if total_rows > MAX_TOTAL_ROWS || total_bytes > MAX_TOTAL_BYTES {
                 return Err("ENOBUFS: SQLite result limit".into());
             }
-            results.push(row);
+            if op != "get"
+                && !current_chunk.is_empty()
+                && (current_chunk.len() >= CHUNK_ROWS
+                    || current_chunk_bytes + row_bytes > CHUNK_BYTES)
+            {
+                chunks.push_back(std::mem::take(&mut current_chunk));
+                current_chunk_bytes = 0;
+            }
+            current_chunk_bytes += row_bytes;
+            current_chunk.push(row);
             if op == "get" {
                 break;
             }
         }
-        Ok(if op == "get" {
-            results.into_iter().next().unwrap_or(Value::Null)
-        } else {
-            json!(results)
-        })
+        if !current_chunk.is_empty() || chunks.is_empty() {
+            chunks.push_back(current_chunk);
+        }
+        if op == "get" {
+            let first = chunks
+                .pop_front()
+                .and_then(|c| c.into_iter().next())
+                .unwrap_or(Value::Null);
+            return Ok(first);
+        }
+        let first_chunk = chunks.pop_front().unwrap_or_default();
+        if chunks.is_empty() {
+            return Ok(json!(first_chunk));
+        }
+        if self.pending_chunks.len() >= MAX_PENDING_CURSORS {
+            return Err("ENOBUFS: too many active SQLite chunk cursors".into());
+        }
+        self.next_cursor += 1;
+        let cursor_id = self.next_cursor;
+        self.pending_chunks.insert(cursor_id, (id, chunks));
+        Ok(json!({
+            "__chunked": true,
+            "cursorId": cursor_id,
+            "rows": first_chunk,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunked_sqlite_all_delivers_large_results_and_cleans_up_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox::new(dir.path()).unwrap();
+        let mut dbs = Databases::new();
+        let db_id = dbs
+            .call(&sandbox, "open", &json!({ "path": ":memory:" }))
+            .unwrap()
+            .as_u64()
+            .unwrap();
+        dbs.call(
+            &sandbox,
+            "exec",
+            &json!({ "id": db_id, "sql": "CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT);" }),
+        )
+        .unwrap();
+        let payload = "x".repeat(4096);
+        for i in 0..1200 {
+            dbs.call(
+                &sandbox,
+                "run",
+                &json!({
+                    "id": db_id,
+                    "sql": "INSERT INTO items (id, body) VALUES (?, ?)",
+                    "args": [i, payload],
+                }),
+            )
+            .unwrap();
+        }
+        let first = dbs
+            .call(
+                &sandbox,
+                "all",
+                &json!({ "id": db_id, "sql": "SELECT id, body FROM items ORDER BY id" }),
+            )
+            .unwrap();
+        assert_eq!(first["__chunked"], json!(true));
+        let cursor_id = first["cursorId"].as_u64().unwrap();
+        let mut all_rows = first["rows"].as_array().unwrap().clone();
+        loop {
+            let next = dbs
+                .call(
+                    &sandbox,
+                    "chunk_next",
+                    &json!({ "id": db_id, "cursorId": cursor_id }),
+                )
+                .unwrap();
+            all_rows.extend(next["rows"].as_array().unwrap().iter().cloned());
+            if next["done"] == json!(true) {
+                break;
+            }
+        }
+        assert_eq!(all_rows.len(), 1200);
+        assert!(dbs.pending_chunks.is_empty());
     }
 }
