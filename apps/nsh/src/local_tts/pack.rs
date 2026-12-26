@@ -1019,24 +1019,17 @@ pub async fn download_and_stage_pack(
         )
     })?;
     let trimmed_url = url.trim();
-    if !(trimmed_url.starts_with("https://") || trimmed_url.starts_with("http://")) {
+    if !trimmed_url.starts_with("https://") {
         return Err(TtsError::new(
             "local_tts.pack.download",
             "ERR_LOCAL_TTS_INVALID_URL",
-            "Model pack URL must start with https:// or http://",
+            "Model pack URL must start with https://",
         ));
     }
     let auth_token = bearer_token
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if auth_token.is_some() && !trimmed_url.starts_with("https://") {
-        return Err(TtsError::new(
-            "local_tts.pack.download",
-            "ERR_LOCAL_TTS_INSECURE_AUTH_URL",
-            "Bearer authentication requires an https:// model pack URL",
-        ));
-    }
     let expected_sha = expected_sha256
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty());
@@ -1059,6 +1052,7 @@ pub async fn download_and_stage_pack(
         )
     })?;
     let client = reqwest::Client::builder()
+        .https_only(true)
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(30))
         .build()

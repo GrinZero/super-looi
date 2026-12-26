@@ -979,3 +979,12 @@ test("replacing an installed model with identical manifest metadata changes the 
   runtime.refresh();
   assert.notEqual(port.voiceSignature(), original);
 });
+
+test("rejects plaintext student sources before saving preferences or starting downloads", async () => {
+  const host = createFakeHost();
+  const runtime = new LocalTtsRuntime({ host: host.port, audio: createFakeAudio().port });
+  const result = await runtime.installPack("looi-vits-zh", { url: "http://example.org/pack" });
+  assert.equal(result.failure?.code, "ERR_LOCAL_TTS_INVALID_URL");
+  assert.equal(host.installCalls.length, 0);
+  assert.equal(runtime.snapshot().preferences.studentPackUrl, undefined);
+});

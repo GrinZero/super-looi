@@ -858,24 +858,25 @@ export class LocalTtsRuntime {
     if (packId === "looi-vits-zh") {
       try {
         const source = new URL(url);
+        if (source.protocol !== "https:") {
+          this.error = {
+            stage: "local_tts.pack.download",
+            code: "ERR_LOCAL_TTS_INVALID_URL",
+            reason: "Model pack URL must start with https://",
+          };
+          this.emit();
+          return { ok: false, failure: this.error };
+        }
         if (options.bearerToken === undefined) {
           bearerToken = this.storedStudentToken(url);
         } else if (!options.bearerToken.trim()) {
           this.secretStore?.remove(LOCAL_TTS_STUDENT_TOKEN_SECRET_KEY);
-        } else if (source.protocol === "https:") {
+        } else {
           bearerToken = options.bearerToken.trim();
           this.secretStore?.set(
             LOCAL_TTS_STUDENT_TOKEN_SECRET_KEY,
             JSON.stringify({ origin: source.origin, token: bearerToken }),
           );
-        } else {
-          this.error = {
-            stage: "local_tts.pack.download",
-            code: "ERR_LOCAL_TTS_INSECURE_AUTH_URL",
-            reason: "Bearer authentication requires an https:// model pack URL",
-          };
-          this.emit();
-          return { ok: false, failure: this.error };
         }
       } catch (error) {
         this.error = {

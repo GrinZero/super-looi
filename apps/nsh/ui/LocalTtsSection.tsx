@@ -128,7 +128,7 @@ export function LocalTtsSection(props: {
   const downloadStudentPack = () => {
     if (!props.store.ready() || tts().download.active) return;
     const rawUrl = (studentUrlDraft() ?? prefs().studentPackUrl ?? "").trim();
-    if (!rawUrl || !(rawUrl.startsWith("https://") || rawUrl.startsWith("http://"))) {
+    if (!rawUrl.startsWith("https://")) {
       props.store.notify(t("localTtsStudentUrlInvalid"));
       return;
     }
