@@ -89,14 +89,15 @@ impl VoiceAudio {
                 }
             }
             self.clear_streams();
-            if let Err(error) = self.start_device(true, true) {
+            if let Err(error) = self.start_device_with_mode(true, true, CaptureMode::KwsStandby) {
                 if error.starts_with("AUDIO_FOCUS_NOT_READY:") && !self.wake_focus().is_empty() {
                     return Ok(false);
                 }
                 return Err(error);
             }
         } else {
-            self.start(true)?;
+            self.stop();
+            self.start_device_with_mode(true, false, CaptureMode::KwsStandby)?;
         }
         self.kws_worker = Some(KwsWorker::with_spotter(
             self.active_shared.clone(),
@@ -300,7 +301,9 @@ impl VoiceAudio {
                     }
                 }
                 audio.clear_streams();
-                if let Err(error) = audio.start_device(true, true) {
+                if let Err(error) =
+                    audio.start_device_with_mode(true, true, CaptureMode::KwsStandby)
+                {
                     if error.starts_with("AUDIO_FOCUS_NOT_READY:") && !audio.wake_focus().is_empty()
                     {
                         return Ok(false);
@@ -308,7 +311,8 @@ impl VoiceAudio {
                     return Err(error);
                 }
             } else {
-                audio.start(true)?;
+                audio.stop();
+                audio.start_device_with_mode(true, false, CaptureMode::KwsStandby)?;
             }
             audio.kws_worker = Some(KwsWorker::with_spotter(
                 audio.active_shared.clone(),
@@ -333,12 +337,25 @@ impl VoiceAudio {
             _ => return Err("Unsupported capture mode".into()),
         };
         if self.native.is_none() || !self.capture {
-            self.start(true)?;
-        } else if next == CaptureMode::KwsStandby
-            && self.aec_mode != aec::AecMode::System
-            && self.device_wake_doa_enabled != self.wake_doa_enabled
-        {
-            self.restart_standby_device()?;
+            self.stop();
+            self.start_device_with_mode(true, false, next)?;
+        } else {
+            #[cfg(target_os = "ios")]
+            {
+                let want_stereo_doa = self.wake_doa_enabled && next == CaptureMode::KwsStandby;
+                if self.aec_mode == aec::AecMode::Auto
+                    && self.device_wake_doa_enabled != want_stereo_doa
+                {
+                    self.restart_device_for_mode(next)?;
+                }
+            }
+            #[cfg(not(target_os = "ios"))]
+            if next == CaptureMode::KwsStandby
+                && self.aec_mode != aec::AecMode::System
+                && self.device_wake_doa_enabled != self.wake_doa_enabled
+            {
+                self.restart_standby_device()?;
+            }
         }
         // Clear stale queued events before spawning GateWorker so early gate_degraded events are preserved.
         {

@@ -147,6 +147,14 @@ impl Default for AudioBuffers {
     allow(dead_code)
 )]
 impl AudioBuffers {
+    pub(super) fn preserve_wake_detection_from(&mut self, prev: &mut AudioBuffers) {
+        self.wake_seq = prev.wake_seq;
+        self.detected_wake_word = prev.detected_wake_word.take();
+        self.detected_wake_seq = prev.detected_wake_seq.take();
+        self.detected_wake_doa = prev.detected_wake_doa.take();
+        self.detected_wake_doa_seq = prev.detected_wake_doa_seq.take();
+    }
+
     pub(super) fn bind_webrtc_tap(&mut self, tap: &WebRtcAudioTap) {
         self.webrtc_capture_tx = tap.capture_tx_slot();
         self.webrtc_capture_active = tap.capture_active_flag();
