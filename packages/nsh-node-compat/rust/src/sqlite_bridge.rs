@@ -12,13 +12,27 @@ const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TOTAL_ROWS: usize = 50_000;
 const MAX_PENDING_CURSORS: usize = 32;
 
+enum PendingResult {
+    Rows(VecDeque<Vec<Value>>),
+    Json { encoded: String, offset: usize },
+}
+
 pub struct Databases {
     next: u64,
     next_cursor: u64,
     connections: HashMap<u64, Connection>,
-    pending_chunks: HashMap<u64, (u64, VecDeque<Vec<Value>>)>,
+    pending_chunks: HashMap<u64, (u64, PendingResult)>,
 }
 impl Databases {
+    fn cursor(&mut self, id: u64, pending: PendingResult) -> Result<u64, String> {
+        if self.pending_chunks.len() >= MAX_PENDING_CURSORS {
+            return Err("ENOBUFS: too many active SQLite chunk cursors".into());
+        }
+        self.next_cursor += 1;
+        self.pending_chunks.insert(self.next_cursor, (id, pending));
+        Ok(self.next_cursor)
+    }
+
     pub fn new() -> Self {
         Self {
             next: 0,
@@ -123,12 +137,27 @@ impl Databases {
                     "ERR_INVALID_STATE: SQLite chunk cursor belongs to another database".into(),
                 );
             }
-            let chunk = queue.pop_front().unwrap_or_default();
-            let done = queue.is_empty();
+            let (response, done) = match queue {
+                PendingResult::Rows(rows) => {
+                    let chunk = rows.pop_front().unwrap_or_default();
+                    (
+                        json!({ "rows": chunk, "done": rows.is_empty() }),
+                        rows.is_empty(),
+                    )
+                }
+                PendingResult::Json { encoded, offset } => {
+                    // Escaping a JSON fragment for transport can double its size.
+                    let end = encoded.floor_char_boundary(*offset + CHUNK_BYTES / 2);
+                    let fragment = &encoded[*offset..end];
+                    *offset = end;
+                    let done = end == encoded.len();
+                    (json!({ "data": fragment, "done": done }), done)
+                }
+            };
             if done {
                 self.pending_chunks.remove(&cursor_id);
             }
-            return Ok(json!({ "rows": chunk, "done": done }));
+            return Ok(response);
         }
         if op == "chunk_close" {
             if let Some(cursor_id) = v["cursorId"].as_u64() {
@@ -155,7 +184,7 @@ impl Databases {
                 let _ = self.0.progress_handler(0, Option::<fn() -> bool>::None);
             }
         }
-        let _clear_progress = ClearProgress(conn);
+        let clear_progress = ClearProgress(conn);
         let sql = v["sql"].as_str().ok_or("missing SQL")?;
         if op == "exec" {
             conn.execute_batch(sql).map_err(|e| e.to_string())?;
@@ -214,10 +243,12 @@ impl Databases {
         let mut current_chunk = Vec::new();
         let mut current_chunk_bytes = 0usize;
         let mut total_rows = 0usize;
+        let mut oversized_row = false;
         let mut total_bytes = 0usize;
         for row in rows {
             let row = row.map_err(|e| e.to_string())?;
             let row_bytes = row.to_string().len();
+            oversized_row |= row_bytes > CHUNK_BYTES;
             total_rows += 1;
             total_bytes += row_bytes;
             if total_rows > MAX_TOTAL_ROWS || total_bytes > MAX_TOTAL_BYTES {
@@ -237,8 +268,24 @@ impl Databases {
                 break;
             }
         }
+        drop(statement);
+        drop(clear_progress);
         if !current_chunk.is_empty() || chunks.is_empty() {
             chunks.push_back(current_chunk);
+        }
+        if oversized_row {
+            let mut rows = chunks.into_iter().flatten();
+            let result = if op == "get" {
+                rows.next().unwrap_or(Value::Null)
+            } else {
+                Value::Array(rows.collect())
+            };
+            // get returns object/null and all returns array or an envelope, never a number.
+            let pending = PendingResult::Json {
+                encoded: result.to_string(),
+                offset: 0,
+            };
+            return self.cursor(id, pending).map(Value::from);
         }
         if op == "get" {
             let first = chunks
@@ -251,12 +298,7 @@ impl Databases {
         if chunks.is_empty() {
             return Ok(json!(first_chunk));
         }
-        if self.pending_chunks.len() >= MAX_PENDING_CURSORS {
-            return Err("ENOBUFS: too many active SQLite chunk cursors".into());
-        }
-        self.next_cursor += 1;
-        let cursor_id = self.next_cursor;
-        self.pending_chunks.insert(cursor_id, (id, chunks));
+        let cursor_id = self.cursor(id, PendingResult::Rows(chunks))?;
         Ok(json!({
             "__chunked": true,
             "cursorId": cursor_id,
@@ -268,6 +310,43 @@ impl Databases {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_rows_preserve_utf8_and_release_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox::new(dir.path()).unwrap();
+        let mut db = Databases::new();
+        let id = db
+            .call(&sandbox, "open", &json!({"path": ":memory:"}))
+            .unwrap();
+        let text = "你好世界".repeat(CHUNK_BYTES / 8);
+        let query =
+            json!({"id": id, "sql": "SELECT ? as body UNION ALL SELECT 'last'", "args": [text]});
+        for op in ["all", "get"] {
+            let cursor = db.call(&sandbox, op, &query).unwrap();
+            let mut encoded = String::new();
+            loop {
+                let part = db
+                    .call(&sandbox, "chunk_next", &json!({"id":id,"cursorId":cursor}))
+                    .unwrap();
+                encoded.push_str(part["data"].as_str().unwrap());
+                if part["done"] == true {
+                    break;
+                }
+            }
+            let result: Value = serde_json::from_str(&encoded).unwrap();
+            if op == "get" {
+                assert_eq!(result["body"], text);
+            } else {
+                assert_eq!(result[0]["body"], text);
+                assert_eq!(result[1]["body"], "last");
+            }
+            assert!(db.pending_chunks.is_empty());
+        }
+        db.call(&sandbox, "all", &query).unwrap();
+        db.call(&sandbox, "close", &json!({"id":id})).unwrap();
+        assert!(db.pending_chunks.is_empty());
+    }
 
     #[test]
     fn chunked_sqlite_all_delivers_large_results_and_cleans_up_cursor() {
