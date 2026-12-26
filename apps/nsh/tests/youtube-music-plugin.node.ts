@@ -271,11 +271,11 @@ test("youtube-music plugin falls back to alternate search candidate on embed-res
   const fake = createFakeMediaPort();
   broker.attachNativePort(fake.port);
 
-  const fakeFetch: YouTubeFetchLike = async () => ({
+  const fakeFetch: YouTubeFetchLike = async (_url, init) => ({
     ok: true,
     status: 200,
     json: async () =>
-      makeFakeSearchPayload([
+      makeFakeSearchPayload(JSON.parse(init?.body ?? "{}").query === "missing" ? [] : [
         { id: "vid_restricted", title: "Restricted Track", artist: "Label" },
         { id: "vid_playable", title: "Playable Track", artist: "Artist" },
       ]),
@@ -312,6 +312,12 @@ test("youtube-music plugin falls back to alternate search candidate on embed-res
     );
     fake.pushEvent({ kind: "message", payload: { type: "player_error", errorCode: 150 } });
     broker.pumpEvents();
+    const missing = await host.sendCommand(YOUTUBE_MUSIC_PLUGIN_ID, {
+      type: "play_query",
+      query: "missing",
+    }) as Record<string, unknown>;
+    assert.equal(missing.stage, "youtube.search");
+    assert.equal(missing.code, "ERR_YOUTUBE_NO_RESULTS");
     const control = host.ai.voiceTools().find((tool) => tool.name === "control_youtube_music")!;
     const status = await control.execute(
       { action: "status" },

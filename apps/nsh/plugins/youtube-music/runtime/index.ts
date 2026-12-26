@@ -278,8 +278,7 @@ class YouTubeMusicRuntime implements PluginRuntime<YouTubeMusicCommand> {
     if (event.kind === "error") {
       const reason = event.message || event.code || "WebView player error";
       if (event.code === "ERR_MEDIA_WEB_PLAYER_NO_VIEW_CONTROLLER" || event.code === "ERR_MEDIA_WEB_PLAYER_INVALID_URL") {
-        this.ctx.setLastError({ stage: "youtube.login", code: event.code, reason });
-        this.ctx.setState((prev) => ({ ...prev, loginSheetOpen: false, lastError: reason }));
+        this.recordError("youtube.login", event.code, reason);
         return;
       }
       if (!this.playerLoaded) return;
@@ -387,11 +386,19 @@ class YouTubeMusicRuntime implements PluginRuntime<YouTubeMusicCommand> {
   }
 
   private recordError(stage: string, code: string, reason: string): void {
-    this.ctx.setLastError({ stage, code, reason });
-    if (stage === "youtube.search" && this.ctx.getState().currentTrack) {
-      this.ctx.setState((prev) => ({ ...prev, lastError: `[${code}] ${reason}` }));
+    const state = this.ctx.getState();
+    const login = stage === "youtube.login";
+    if (login || (stage === "youtube.search" && state.currentTrack)) {
+      // Status reads the host failure for the current track until playback changes.
+      if (state.status !== "error") this.ctx.setLastError({ stage, code, reason });
+      this.ctx.setState((prev) => ({
+        ...prev,
+        loginSheetOpen: login ? false : prev.loginSheetOpen,
+        lastError: `[${code}] ${reason}`,
+      }));
       return;
     }
+    this.ctx.setLastError({ stage, code, reason });
     this.playerLoaded = false;
     void this.ctx.mediaWebPlayer?.stop();
     this.ctx.setState((prev) => ({
