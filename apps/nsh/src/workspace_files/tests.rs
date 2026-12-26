@@ -203,5 +203,15 @@ fn ordinary_key_mentions_are_visible_but_pem_blocks_cannot_leave_the_app() -> io
     assert!(resolve(data, guest).is_err());
     fs::write(&path, format!("{}\n{pem}", "a".repeat(65515)))?;
     assert!(mirror::prepare_share(data, guest).is_err());
+    let docs = data.join("Documents");
+    fs::create_dir(&docs)?;
+    fs::create_dir(root.join("notes"))?;
+    fs::write(root.join("notes/report"), "public")?;
+    mirror::sync(data, &docs)?;
+    assert!(!docs.join("Workspace/manual.txt").exists());
+    assert_eq!(
+        fs::read_to_string(docs.join("Workspace/notes/report"))?,
+        "public"
+    );
     Ok(())
 }

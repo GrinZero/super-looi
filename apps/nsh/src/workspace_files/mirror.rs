@@ -20,7 +20,7 @@ pub(super) struct Snapshot {
     pub path: PathBuf,
 }
 
-fn snapshot(mut file: File, name: &str) -> io::Result<Snapshot> {
+fn snapshot(mut file: File, name: &str) -> io::Result<Option<Snapshot>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join(name);
     let mut output = File::create_new(&path)?;
@@ -35,7 +35,7 @@ fn snapshot(mut file: File, name: &str) -> io::Result<Snapshot> {
         }
         let end = carry + read;
         if contains_private_key(&chunk[..end]) {
-            return Err(denied());
+            return Ok(None);
         }
         output.write_all(&chunk[carry..end])?;
         carry = (KEY_MARKER.len() - 1).min(end);
@@ -44,13 +44,15 @@ fn snapshot(mut file: File, name: &str) -> io::Result<Snapshot> {
     drop(output);
     // Check the bytes that will actually leave the app, even if the source
     // changed between opening it and copying it.
-    public_file(&File::open(dir.path())?, name)?.ok_or_else(denied)?;
-    Ok(Snapshot { _dir: dir, path })
+    if public_file(&File::open(dir.path())?, name)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Snapshot { _dir: dir, path }))
 }
 
 pub(super) fn prepare_share(data: &Path, path: &str) -> io::Result<Snapshot> {
     let file = resolve(data, path)?;
-    snapshot(file, path.rsplit('/').next().ok_or_else(denied)?)
+    snapshot(file, path.rsplit('/').next().ok_or_else(denied)?)?.ok_or_else(denied)
 }
 
 fn item_type(dir: &File, name: &str) -> io::Result<Option<FileType>> {
@@ -156,7 +158,9 @@ fn publish(dir: &File, relative: &str, source: File) -> io::Result<()> {
     if has_later_copy(&parent, name, version, &source)? {
         return Ok(());
     }
-    let staged = snapshot(source, name)?;
+    let Some(staged) = snapshot(source, name)? else {
+        return Ok(());
+    };
     renameat_with(
         CWD,
         &staged.path,
