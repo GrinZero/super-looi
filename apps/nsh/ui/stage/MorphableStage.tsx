@@ -717,35 +717,27 @@ export function MorphableStage(props: MorphableStageProps) {
             </View>
           </If>
 
-          <If
-            when={showStageMediaBar()}
-            else={
-              <If
-                when={showResponsePreview()}
-                else={
-                  <If when={showWakeGuide()}>
-                    <View style={{ pointerEvents: "auto" }}>
-                      <WakeGuideBar
-                        active={props.voiceState.phase === "standby"}
-                        configured={props.voiceConfigured}
-                        onPress={props.onToggleVoice}
-                      />
-                    </View>
-                  </If>
-                }
-              >
-                <View style={{ pointerEvents: "auto" }}>
-                  <ResponsePreview
-                    text={props.responseText}
-                    tone={props.messageTone}
-                    compactQuote={compactQuoteMode()}
-                    onOpen={props.onOpenResponse}
-                    onRetry={props.onRetryResponse}
-                  />
-                </View>
-              </If>
-            }
-          >
+          <If when={showResponsePreview()}>
+            <View style={{ pointerEvents: "auto" }}>
+              <ResponsePreview
+                text={props.responseText}
+                tone={props.messageTone}
+                compactQuote={compactQuoteMode() || (showStageMediaBar() && props.messageTone !== "error")}
+                onOpen={props.onOpenResponse}
+                onRetry={props.onRetryResponse}
+              />
+            </View>
+          </If>
+          <If when={!showResponsePreview() && !showStageMediaBar() && showWakeGuide()}>
+            <View style={{ pointerEvents: "auto" }}>
+              <WakeGuideBar
+                active={props.voiceState.phase === "standby"}
+                configured={props.voiceConfigured}
+                onPress={props.onToggleVoice}
+              />
+            </View>
+          </If>
+          <If when={showStageMediaBar()}>
             <StageMediaBar
               media={props.mediaPlayback!}
               onControl={(action) => props.onMediaControl?.(action)}
