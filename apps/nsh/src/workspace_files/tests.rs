@@ -183,6 +183,38 @@ fn mirrors_around_file_directory_collisions() -> io::Result<()> {
 }
 
 #[test]
+fn numbered_source_names_are_reserved_for_their_own_files_and_directories() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path();
+    let root = data.join("node-compat/files/workspace");
+    let docs = data.join("Documents");
+    let dest = docs.join("Workspace");
+    fs::create_dir_all(root.join("notes"))?;
+    fs::create_dir_all(root.join("notes (2)"))?;
+    fs::create_dir_all(dest.join("notes (2)"))?;
+    fs::write(dest.join("notes"), "mine")?;
+    fs::write(root.join("notes/report"), "first")?;
+    fs::write(root.join("notes (2)/other"), "second")?;
+    fs::write(root.join("a.txt"), "same")?;
+    fs::write(root.join("a (2).txt"), "same")?;
+    fs::write(dest.join("a (2).txt"), "same")?;
+
+    mirror::sync(data, &docs)?;
+    assert_eq!(fs::read_to_string(dest.join("a.txt"))?, "same");
+    assert_eq!(fs::read_to_string(dest.join("notes (3)/report"))?, "first");
+    assert_eq!(fs::read_to_string(dest.join("notes (2)/other"))?, "second");
+    assert!(!dest.join("notes (2)/report").exists());
+
+    fs::write(dest.join("a.txt"), "mine")?;
+    mirror::sync(data, &docs)?;
+    mirror::sync(data, &docs)?;
+    assert_eq!(fs::read_to_string(dest.join("a.txt"))?, "mine");
+    assert_eq!(fs::read_to_string(dest.join("a (3).txt"))?, "same");
+    assert_eq!(fs::read_dir(dest)?.count(), 6);
+    Ok(())
+}
+
+#[test]
 fn ordinary_key_mentions_are_visible_but_pem_blocks_cannot_leave_the_app() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let data = temp.path();

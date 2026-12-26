@@ -2,7 +2,7 @@
 //! created by this app. Only the private staging directory is ours to clean up.
 use super::{
     KEY_MARKER, ROOTS, contains_private_key, denied, directory, public_file, regular_file, resolve,
-    visit,
+    source_dir, visit,
 };
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, mkdirat, open, renameat_with, statat,
@@ -63,7 +63,27 @@ fn item_type(dir: &File, name: &str) -> io::Result<Option<FileType>> {
     }
 }
 
-fn ensure_directory(dir: &File, name: &str) -> io::Result<File> {
+// A numbered sibling that exists in the source needs its own destination,
+// regardless of traversal order or whether the contents happen to match.
+fn next_version(
+    source_parent: Option<&File>,
+    stem: &str,
+    extension: &str,
+    version: &mut u32,
+) -> io::Result<String> {
+    loop {
+        *version += 1;
+        let candidate = format!("{stem} ({version}){extension}");
+        if let Some(parent) = source_parent
+            && item_type(parent, &candidate)?.is_some()
+        {
+            continue;
+        }
+        return Ok(candidate);
+    }
+}
+
+fn ensure_directory(dir: &File, name: &str, source_parent: Option<&File>) -> io::Result<File> {
     let mut candidate = name.to_owned();
     let mut version = 1;
     loop {
@@ -73,8 +93,7 @@ fn ensure_directory(dir: &File, name: &str) -> io::Result<File> {
                 if item_type(dir, &candidate)? != Some(FileType::RegularFile) {
                     return directory(dir, &candidate);
                 }
-                version += 1;
-                candidate = format!("{name} ({version})");
+                candidate = next_version(source_parent, name, "", &mut version)?;
             }
             Err(e) => return Err(e.into()),
         }
@@ -103,8 +122,13 @@ fn identical(source: &File, existing: &File) -> io::Result<bool> {
 
 // A user may delete the original (or any older version) in Files. Check
 // numbered siblings beyond the first gap before creating another copy.
-fn has_later_copy(parent: &File, name: &str, version: u32, source: &File) -> io::Result<bool> {
-    let (stem, extension) = name.rfind('.').map_or((name, ""), |i| name.split_at(i));
+fn has_later_copy(
+    parent: &File,
+    source_parent: &File,
+    (stem, extension): (&str, &str),
+    version: u32,
+    source: &File,
+) -> io::Result<bool> {
     for entry in Dir::read_from(parent)? {
         let entry = entry?;
         let Ok(other) = entry.file_name().to_str() else {
@@ -115,9 +139,11 @@ fn has_later_copy(parent: &File, name: &str, version: u32, source: &File) -> io:
             .and_then(|s| s.strip_prefix(" ("))
             .and_then(|s| s.strip_suffix(extension))
             .and_then(|s| s.strip_suffix(')'))
+            .filter(|s| !s.starts_with(['0', '+']))
             .and_then(|s| s.parse::<u32>().ok());
         if number.is_some_and(|n| n > version)
             && entry.file_type() == FileType::RegularFile
+            && item_type(source_parent, other)?.is_none()
             && identical(source, &regular_file(parent, other)?)?
         {
             return Ok(true);
@@ -126,16 +152,18 @@ fn has_later_copy(parent: &File, name: &str, version: u32, source: &File) -> io:
     Ok(false)
 }
 
-fn publish(dir: &File, relative: &str, source: File) -> io::Result<()> {
+fn publish(dir: &File, mut source_parent: File, relative: &str, source: File) -> io::Result<()> {
     let mut parent = dir.try_clone()?;
     let mut parts = relative.split('/');
     let name = parts.next_back().ok_or_else(denied)?;
     for part in parts {
-        parent = ensure_directory(&parent, part)?;
+        parent = ensure_directory(&parent, part, Some(&source_parent))?;
+        source_parent = directory(&source_parent, part)?;
     }
 
     // Keep modified copies and names the user placed here. Never overwrite
     // even if Files creates an item after our check and before publication.
+    let (stem, extension) = name.rfind('.').map_or((name, ""), |i| name.split_at(i));
     let mut candidate = name.to_owned();
     let mut version = 1;
     loop {
@@ -149,13 +177,9 @@ fn publish(dir: &File, relative: &str, source: File) -> io::Result<()> {
             }
             _ => return Err(denied()),
         }
-        version += 1;
-        candidate = match name.rsplit_once('.') {
-            Some((stem, ext)) => format!("{stem} ({version}).{ext}"),
-            None => format!("{name} ({version})"),
-        };
+        candidate = next_version(Some(&source_parent), stem, extension, &mut version)?;
     }
-    if has_later_copy(&parent, name, version, &source)? {
+    if has_later_copy(&parent, &source_parent, (stem, extension), version, &source)? {
         return Ok(());
     }
     let Some(staged) = snapshot(source, name)? else {
@@ -175,9 +199,14 @@ pub(super) fn sync(data: &Path, docs: &Path) -> io::Result<()> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let documents = File::from(open(docs, flags, Mode::empty())?);
     for (root, folder) in ROOTS {
-        let destination = ensure_directory(&documents, folder)?;
+        let destination = ensure_directory(&documents, folder, None)?;
         visit(data, root, |path, source| {
-            publish(&destination, &path[root.len() + 1..], source)
+            publish(
+                &destination,
+                source_dir(data, root)?,
+                &path[root.len() + 1..],
+                source,
+            )
         })?;
     }
     Ok(())
