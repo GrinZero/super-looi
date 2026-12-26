@@ -519,6 +519,9 @@ impl NeuralGate {
     ) -> Vec<GateOutput> {
         if ai_speaking && !self.prev_ai_speaking {
             self.settle_remaining_samples = (self.config.settle_ms as usize) * 16;
+        } else if !ai_speaking && self.prev_ai_speaking {
+            // A pending barge-in must not satisfy the shorter listening threshold.
+            self.flush_onset_to_preroll();
         }
         self.prev_ai_speaking = ai_speaking;
         let incoming_samples = bytes.len() / 2;
@@ -906,6 +909,21 @@ mod tests {
         assert!(gate.process_pcm16(&pcm_chunk(16000, 512), true).is_empty());
         assert!(
             gate.process_pcm16(&pcm_chunk(900, 9 * 512), true)
+                .is_empty()
+        );
+        // A rejected window with a second peak can leave nine candidate frames.
+        assert!(
+            gate.process_pcm16(&pcm_chunk(1600, 2 * 512), true)
+                .is_empty()
+        );
+        assert!(
+            gate.process_pcm16(&pcm_chunk(900, 8 * 512), true)
+                .is_empty()
+        );
+        assert!(gate.process_pcm16(&pcm_chunk(900, 512), false).is_empty());
+        gate.reset();
+        assert!(
+            gate.process_pcm16(&pcm_chunk(900, 30 * 512), true)
                 .is_empty()
         );
         // A rejected window ends with the first frame of a real command.
