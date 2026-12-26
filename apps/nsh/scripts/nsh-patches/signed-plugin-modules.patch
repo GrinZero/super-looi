@@ -78,7 +78,7 @@ diff --git a/crates/nsh-engine/src/lib.rs b/crates/nsh-engine/src/lib.rs
 +    let mut trust = nsh_package::TrustStore::new();
 +    trust.add_root(key);
 +    let verified = trust.verify(&bytes, "").map_err(|e| format!("plugin.module.verify: {e}"))?;
-+    if verified.sha256 != hash || verified.app.id != format!("com.superlooi.plugin.{plugin}") {
++    if nsh_updater::sha256(&bytes) != hash || verified.app.id != format!("com.superlooi.plugin.{plugin}") {
 +        return Err(format!("plugin.module.identity: {id}"));
 +    }
 +    let (_, module) = verified.assets.into_iter().find(|(name, _)| name == asset_name)
