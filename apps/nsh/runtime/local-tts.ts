@@ -1205,6 +1205,7 @@ export class LocalTtsRuntime {
   asCascadedTtsPort() {
     return {
       isReady: () => this.isReadyForSynthesis(),
+      isPlaybackActive: () => this.phase === "loading" || this.phase === "speaking",
       voiceSignature: () => {
         const studentPack = this.packs.find((p) => p.id === "looi-vits-zh");
         const studentMeta =
@@ -1336,6 +1337,7 @@ export class LocalTtsRuntime {
 
       // Preempt any active voice session before loading/switching the single resident TTS model.
       try {
+        this.phase = "loading";
         this.beforeStartAudio?.();
       } catch (cause) {
         return this.failSpeak(

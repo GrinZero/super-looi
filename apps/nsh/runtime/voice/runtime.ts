@@ -1405,6 +1405,7 @@ export class VoiceRuntime {
     if (
       this.closed ||
       this.options.canAutoStandby?.() === false ||
+      this.options.localTts?.isPlaybackActive?.() ||
       this.state.wakeNeedsConfiguration ||
       !this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness()) ||
       !this.state.wakeEnabled
@@ -2091,6 +2092,7 @@ export class VoiceRuntime {
     this.resetCascadedStage();
     const canResumeWake =
       this.state.wakeEnabled &&
+      !this.options.localTts?.isPlaybackActive?.() &&
       !this.closed &&
       this.options.canAutoStandby?.() !== false &&
       (!wasPreview || this.options.audio.status().permission === "granted");

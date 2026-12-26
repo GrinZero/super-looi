@@ -29,6 +29,7 @@ export type ResolvedTtsChannel = "local" | "mimo" | "minimax" | "openai" | "cust
 
 export interface CascadedLocalTtsPort {
   isReady(): boolean;
+  isPlaybackActive?(): boolean;
   voiceSignature?(): string;
   synthesizePcm24k(
     text: string,

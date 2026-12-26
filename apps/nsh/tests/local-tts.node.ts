@@ -909,3 +909,18 @@ test("local standby playback feeds eight seconds into a five-second queue", asyn
   assert.equal(result, null);
   assert.equal(audio.enqueuedChunks.reduce((n, chunk) => n + chunk.bytes, 0), pcm.length);
 });
+
+test("local playback blocks wake before ending the active session and releases it after preview", async () => {
+  const guard: boolean[] = [];
+  const runtime = new LocalTtsRuntime({
+    audio: createFakeAudio().port,
+    host: createFakeHost().port,
+    beforeStartAudio: () => guard.push(runtime.asCascadedTtsPort().isPlaybackActive()),
+    pollIntervalMs: 5,
+  });
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await runtime.preview()).completed, true);
+    assert.equal(runtime.asCascadedTtsPort().isPlaybackActive(), false);
+  }
+  assert.deepEqual(guard, [true, true]);
+});
