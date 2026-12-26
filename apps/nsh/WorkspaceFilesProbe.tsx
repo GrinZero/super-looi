@@ -1,21 +1,31 @@
-import { cleanup, mount } from "nsh";
-import { NodeCompat } from "super-looi/native";
+import { mount } from "nsh";
 import { createWorkspaceFiles } from "./store-workspace";
 import { WorkspaceFilesView } from "./ui/WorkspaceFilesView";
 
 function WorkspaceFilesProbe() {
-  const native = new NodeCompat();
-  cleanup(() => native.close());
-  function request(op: string, path: string, data?: number[]) {
-    const result = JSON.parse(native.request(JSON.stringify({ op, path, data, recursive: true })));
-    if (result.error) throw new Error(result.error);
-  }
-  request("fs.mkdir", "/workspace");
-  request("fs.mkdir", "/home/exports");
-  request("fs.write", "/workspace/report.txt", [65, 66, 67]);
-  request("fs.write", "/workspace/secret.db", [65]);
-  request("fs.write", "/home/exports/export.txt", [88, 89, 90]);
-  const store = { workspaceFiles: createWorkspaceFiles(), notify: () => {} };
+  // Headless NSH has no app data directory. Rust tests exercise the real
+  // sandbox and the view receives the same virtual paths and preview shape.
+  const documents = new Map([
+    ["/workspace/report.txt", "ABC"],
+    ["/home/exports/export.txt", "XYZ"],
+  ]);
+  const workspaceFiles = createWorkspaceFiles();
+  workspaceFiles.list.set({
+    entries: Array.from(documents, ([virtualPath, text]) => ({
+      virtualPath, sizeBytes: text.length, modifiedAtMs: 1000,
+    })),
+    truncated: false,
+  });
+  const store = {
+    workspaceFiles: {
+      ...workspaceFiles,
+      refresh: async () => {},
+      preview: async (path: string) => ({
+        content: documents.get(path) ?? "", binary: false, truncated: false,
+      }),
+    },
+    notify: () => {},
+  };
   return <WorkspaceFilesView active store={store} rightInset={() => 0} />;
 }
 

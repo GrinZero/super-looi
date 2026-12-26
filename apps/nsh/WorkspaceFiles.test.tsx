@@ -13,13 +13,12 @@ test("Tasks exposes the Files page and its refresh action in landscape", async (
   await app.waitFor("tasks-tab-checklist");
 });
 
-test("Workspace reads both NodeCompat roots and switches previews", async () => {
+test("Workspace switches between previews from both file roots", async () => {
   const app = await open("./WorkspaceFilesProbe.tsx", { width: 844, height: 390 });
   const report = "workspace-file-row-/workspace/report.txt";
   const exported = "workspace-file-row-/home/exports/export.txt";
   await app.waitFor(report);
   await app.waitFor(exported);
-  expect(app.texts().includes("secret.db")).toBe(false);
   await app.press(report);
   await app.waitUntil(() => app.texts().includes("ABC"));
   await app.press(exported);

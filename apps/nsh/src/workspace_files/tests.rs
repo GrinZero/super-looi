@@ -131,6 +131,10 @@ fn refresh_preserves_user_files_modifications_and_deleted_sources() -> io::Resul
     fs::write(dest.join("a.txt"), "two")?;
     mirror::sync(data, &docs)?;
     mirror::sync(data, &docs)?;
+    fs::remove_file(dest.join("a.txt"))?;
+    mirror::sync(data, &docs)?;
+    assert!(!dest.join("a.txt").exists());
+    fs::write(dest.join("a.txt"), "two")?;
     fs::remove_file(root.join("a.txt"))?;
     mirror::sync(data, &docs)?;
     assert_eq!(fs::read_dir(&dest)?.count(), 3);
@@ -154,5 +158,92 @@ fn preview_truncates_at_utf8_boundary_and_detects_binary() -> io::Result<()> {
         let shown = preview(File::open(&path)?)?;
         assert!(shown.binary && shown.content.is_empty());
     }
+    Ok(())
+}
+
+#[test]
+fn mirrors_around_file_directory_collisions() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path();
+    let root = data.join("node-compat/files/workspace");
+    let docs = data.join("Documents");
+    let dest = docs.join("Workspace");
+    fs::create_dir_all(root.join("notes"))?;
+    fs::create_dir_all(dest.join("a.txt"))?;
+    fs::write(dest.join("notes"), "mine")?;
+    fs::write(root.join("notes/report"), "report")?;
+    fs::write(root.join("a.txt"), "one")?;
+    mirror::sync(data, &docs)?;
+    mirror::sync(data, &docs)?;
+    assert!(dest.join("a.txt").is_dir());
+    assert_eq!(fs::read_to_string(dest.join("a (2).txt"))?, "one");
+    assert_eq!(fs::read_to_string(dest.join("notes"))?, "mine");
+    assert_eq!(fs::read_to_string(dest.join("notes (2)/report"))?, "report");
+    Ok(())
+}
+
+#[test]
+fn numbered_source_names_are_reserved_for_their_own_files_and_directories() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path();
+    let root = data.join("node-compat/files/workspace");
+    let docs = data.join("Documents");
+    let dest = docs.join("Workspace");
+    fs::create_dir_all(root.join("notes"))?;
+    fs::create_dir_all(root.join("notes (2)"))?;
+    fs::create_dir_all(dest.join("notes (2)"))?;
+    fs::write(dest.join("notes"), "mine")?;
+    fs::write(root.join("notes/report"), "first")?;
+    fs::write(root.join("notes (2)/other"), "second")?;
+    fs::write(root.join("a.txt"), "same")?;
+    fs::write(root.join("a (2).txt"), "same")?;
+    fs::write(dest.join("a (2).txt"), "same")?;
+
+    mirror::sync(data, &docs)?;
+    assert_eq!(fs::read_to_string(dest.join("a.txt"))?, "same");
+    assert_eq!(fs::read_to_string(dest.join("notes (3)/report"))?, "first");
+    assert_eq!(fs::read_to_string(dest.join("notes (2)/other"))?, "second");
+    assert!(!dest.join("notes (2)/report").exists());
+
+    fs::write(dest.join("a.txt"), "mine")?;
+    mirror::sync(data, &docs)?;
+    mirror::sync(data, &docs)?;
+    assert_eq!(fs::read_to_string(dest.join("a.txt"))?, "mine");
+    assert_eq!(fs::read_to_string(dest.join("a (3).txt"))?, "same");
+    assert_eq!(fs::read_dir(dest)?.count(), 6);
+    Ok(())
+}
+
+#[test]
+fn ordinary_key_mentions_are_visible_but_pem_blocks_cannot_leave_the_app() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path();
+    let root = data.join("node-compat/files/workspace");
+    fs::create_dir_all(&root)?;
+    let path = root.join("manual.txt");
+    let guest = "/workspace/manual.txt";
+    let manual = format!("{}Read the PRIVATE KEY section.", "a".repeat(5000));
+    fs::write(&path, &manual)?;
+    assert_eq!(list(data)?.entries.len(), 1);
+    assert_eq!(preview(resolve(data, guest)?)?.content, manual);
+    let snapshot = mirror::prepare_share(data, guest)?;
+    assert_eq!(fs::read_to_string(&snapshot.path)?, manual);
+
+    let pem = "-----BEGIN RSA PRIVATE KEY-----";
+    fs::write(&path, format!("{manual}\n{pem}"))?;
+    assert!(list(data)?.entries.is_empty());
+    assert!(resolve(data, guest).is_err());
+    fs::write(&path, format!("{}\n{pem}", "a".repeat(65515)))?;
+    assert!(mirror::prepare_share(data, guest).is_err());
+    let docs = data.join("Documents");
+    fs::create_dir(&docs)?;
+    fs::create_dir(root.join("notes"))?;
+    fs::write(root.join("notes/report"), "public")?;
+    mirror::sync(data, &docs)?;
+    assert!(!docs.join("Workspace/manual.txt").exists());
+    assert_eq!(
+        fs::read_to_string(docs.join("Workspace/notes/report"))?,
+        "public"
+    );
     Ok(())
 }
