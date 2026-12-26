@@ -4464,16 +4464,30 @@ export function createAppStore() {
         ) {
           const result = await voiceTaskCoordinator!.cancel(taskId, cancelReason);
           if (alive) {
+            if (!result.cancelled && status() === "@looi:runtimeAgentIsThinking") {
+              status.set("@looi:runtimeStopResultUnverified");
+            }
             refreshTaskActivity(true);
-            if (result.cancelled) notify(t("taskLiveCancelledNotice"));
+            notify(t(result.cancelled ? "taskLiveCancelledNotice" : "runtimeStopResultUnverified"));
           }
           return result.cancelled;
         }
         const stopped = await runtime.agent.cancelTask(taskId, cancelReason);
         if (alive) {
+          if (
+            ["succeeded", "failed", "cancelled", "unknown"].includes(stopped.state) ||
+            stopped.confirmed
+          ) {
+            activeTasks.update((items) => items.filter((item) => item.id !== taskId));
+            if (status() === "@looi:runtimeAgentIsThinking") {
+              status.set(
+                stopped.confirmed ? "@looi:runtimeTaskStopped" : "@looi:runtimeStopResultUnverified",
+              );
+            }
+          }
           refreshTaskActivity(true);
           syncScheduleSync();
-          if (stopped.confirmed) notify(t("taskLiveCancelledNotice"));
+          notify(t(stopped.confirmed ? "taskLiveCancelledNotice" : "runtimeStopResultUnverified"));
         }
         return stopped.confirmed;
       } catch (error) {

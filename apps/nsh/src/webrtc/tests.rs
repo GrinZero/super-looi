@@ -108,6 +108,7 @@ fn h264_annex_b_keyframe_detector_works() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn end_to_end_two_peer_str0m_video_audio_datachannel_reconfigure_close() {
     let device_camera = Arc::new(DeviceCameraHost::from_data_dir(None));
+    device_camera.set_foreground(true);
     let audio_tap = Arc::new(WebRtcAudioTap::standalone_for_test());
     let answerer = EmbodiedWebRtcHost::new_with_options(device_camera, audio_tap.clone(), true);
 
@@ -575,6 +576,7 @@ enum OffererObs {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn accept_offer_reports_empty_video_codec_when_offer_lacks_h264() {
     let device_camera = Arc::new(DeviceCameraHost::from_data_dir(None));
+    device_camera.set_foreground(true);
     let audio_tap = Arc::new(WebRtcAudioTap::standalone_for_test());
     let answerer = EmbodiedWebRtcHost::new_with_options(device_camera, audio_tap, true);
 

@@ -42,6 +42,16 @@ export class DatabaseSync {
       }),
     });
   }
+  chunkNext(cursorId: number): { rows: Record<string, unknown>[]; done: boolean } {
+    return this.request("chunk_next", { cursorId });
+  }
+  chunkClose(cursorId: number): void {
+    try {
+      this.request("chunk_close", { cursorId });
+    } catch {
+      // Best-effort cleanup if database was already closed.
+    }
+  }
   close() {
     if (!this.closed) this.request("close");
     this.closed = true;
@@ -69,11 +79,24 @@ export class StatementSync {
     );
   }
   all(...args: SQLInputValue[]) {
-    return this.database.execute<Record<string, unknown>[]>(
-      "all",
-      this.sql,
-      args,
-    );
+    const res = this.database.execute<
+      | Record<string, unknown>[]
+      | { __chunked: true; cursorId: number; rows: Record<string, unknown>[] }
+    >("all", this.sql, args);
+    if (Array.isArray(res)) return res;
+    const rows = [...res.rows];
+    const cursorId = res.cursorId;
+    let done = false;
+    try {
+      while (!done) {
+        const next = this.database.chunkNext(cursorId);
+        for (const row of next.rows) rows.push(row);
+        done = next.done;
+      }
+    } finally {
+      if (!done) this.database.chunkClose(cursorId);
+    }
+    return rows;
   }
   *iterate(...args: SQLInputValue[]) {
     yield* this.all(...args);

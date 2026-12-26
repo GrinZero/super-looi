@@ -11,6 +11,8 @@ import {
 import type { WorkspaceToolsHost } from "./types.js";
 
 const STREAM_TAIL_BYTES = 4096;
+/** Default per-command timeout when the caller omits `timeout`; explicit `timeout` may still reach `host.commandTimeoutMs`. */
+const DEFAULT_BASH_TIMEOUT_MS = 120_000;
 
 export function workspaceBashDefinition(workspaceRoot: string): ReturnType<typeof createPiBashTool> & { defaultActive: false } {
   const standard = createPiBashTool(workspaceRoot);
@@ -52,7 +54,10 @@ export function createBashTool(
         operations: {
           exec: (command, cwd, options) => {
             const signal = options.signal;
-            const timeoutMs = options.timeout === undefined ? host.commandTimeoutMs : Math.min(host.commandTimeoutMs, options.timeout * 1000);
+            const timeoutMs =
+              options.timeout === undefined
+                ? Math.min(host.commandTimeoutMs, DEFAULT_BASH_TIMEOUT_MS)
+                : Math.min(host.commandTimeoutMs, options.timeout * 1000);
             const parentTrace = host.getToolTraceContext?.(toolCallId);
             const childEnv = injectShellTraceEnv(options.env, host.tracer, parentTrace);
             host.pendingShell.add(toolCallId);
