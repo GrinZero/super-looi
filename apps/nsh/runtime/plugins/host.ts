@@ -1026,12 +1026,15 @@ export class PluginHost {
       return;
     }
 
+    // Restoring a package mounts it before start() has loaded its saved state.
+    // Disposing its scope is sufficient. stop() could checkpoint an empty session.
+    const registeredOnly = entry.lifecycle === "registered";
     entry.lifecycle = "stopping";
     this.publishSnapshot(entry);
 
     let stopError: unknown;
     try {
-      if (runtime?.stop) {
+      if (!registeredOnly && runtime?.stop) {
         await this.runLifecycleBounded(
           () => runtime.stop!(reason),
           10_000,

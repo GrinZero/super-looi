@@ -512,6 +512,7 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
   };
 
   let failDevStart = false;
+  let unstartedStops = 0;
   const goodV1Bytes = Buffer.from("good-v1");
   const goodV2Bytes = Buffer.from("good-v2");
   const brokenV1Bytes = Buffer.from("broken-v1");
@@ -543,8 +544,13 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
           manifest,
           initialState: () => ({}),
           create: () => ({
+            started: false,
             async start() {
+              this.started = true;
               if (failDevStart && manifest === manifests.good.v2) throw new Error("new runtime failed");
+            },
+            async stop() {
+              if (!this.started) unstartedStops++;
             },
           }),
         }),
@@ -706,6 +712,7 @@ test("PluginController updateAllPackages updates all upgradable plugins and isol
   const rolledBack = devController.snapshots().find((s) => s.id === "good");
   assert.equal(rolledBack?.version, "1.0.0");
   assert.match(rolledBack?.lastError?.reason ?? "", /new runtime failed/);
+  assert.equal(unstartedStops, 0, "an unstarted runtime must not checkpoint an empty session");
   assert.equal(devController.installedUiPackages()[0]?.digest, staged[0]);
 
   await devController.close();
