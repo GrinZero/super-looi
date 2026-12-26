@@ -458,17 +458,17 @@ export class VoiceRuntime {
     void Promise.resolve(this.options.emergencyStopBody?.()).catch(() => {});
   }
 
-  private isLocalAsrReady(): boolean {
-    if (!this.modelManager) return true;
-    const activeModel = this.credentials.cascadedConfig.localAsrModel;
-    return this.cascadedModelsCache?.[activeModel]?.state === "ready";
-  }
-
   private localVoiceReadiness() {
     return {
       isLocalAsrReady: this.isLocalAsrReady(),
       isLocalTtsReady: this.options.localTts?.isReady() ?? false,
     };
+  }
+
+  private isLocalAsrReady(): boolean {
+    if (!this.modelManager) return true;
+    const activeModel = this.credentials.cascadedConfig.localAsrModel;
+    return this.cascadedModelsCache?.[activeModel]?.state === "ready";
   }
 
   configuration(): VoiceConfigurationSnapshot {
