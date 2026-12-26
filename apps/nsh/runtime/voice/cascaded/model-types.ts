@@ -1,7 +1,8 @@
 import type { LangfuseTracer } from "@super-looi/runtime/telemetry";
 import type { VoiceAudioPort } from "../types.js";
 
-export type CascadedModelId = "sensevoice" | "zipformer";
+export type CascadedLocalAsrModelId = "sensevoice" | "whisper-small" | "whisper-turbo";
+export type CascadedModelId = CascadedLocalAsrModelId | "zipformer";
 export type ModelErrorStage = "model.disk_space" | "model.download" | "model.verify";
 export type ModelInstallState = "not_installed" | "partial" | "downloading" | "verifying" | "ready";
 
@@ -69,6 +70,8 @@ export const DISK_SPACE_MARGIN_BYTES = 100 * 1024 * 1024;
 export const DEFAULT_STALL_TIMEOUT_MS = 30_000;
 
 const SV_BASE = "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/resolve/73eca476";
+const WS_HF = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309";
+const WT_HF = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff";
 const ZF_MS = "https://www.modelscope.cn/models/pkufool/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/d8cac598";
 const ZF_HF = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/98590b7e";
 const zf = (filename: string, bytes: number, sha256: string): ModelAssetSpec => ({
@@ -84,6 +87,26 @@ export const CASCADED_MODEL_MANIFESTS: Readonly<Record<CascadedModelId, ModelMan
       { filename: "model.int8.onnx", bytes: 239_233_841, sha256: "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51", url: `${SV_BASE}/model.int8.onnx` },
       { filename: "tokens.txt", bytes: 315_894, sha256: "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc", url: `${SV_BASE}/tokens.txt` },
       { filename: "silero_vad.onnx", bytes: 1_807_522, sha256: "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28", url: "https://www.modelscope.cn/models/pengzhendong/silero-vad/resolve/370539c7/v4/silero_vad.onnx" },
+    ],
+  },
+  "whisper-small": {
+    id: "whisper-small",
+    label: "Whisper Small INT8",
+    totalBytes: 375_485_327,
+    files: [
+      { filename: "encoder.int8.onnx", bytes: 112_442_483, sha256: "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9", url: `${WS_HF}/small-encoder.int8.onnx` },
+      { filename: "decoder.int8.onnx", bytes: 262_226_114, sha256: "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee", url: `${WS_HF}/small-decoder.int8.onnx` },
+      { filename: "tokens.txt", bytes: 816_730, sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126", url: `${WS_HF}/small-tokens.txt` },
+    ],
+  },
+  "whisper-turbo": {
+    id: "whisper-turbo",
+    label: "Whisper Large-v3-Turbo INT8",
+    totalBytes: 1_036_613_791,
+    files: [
+      { filename: "encoder.int8.onnx", bytes: 674_716_297, sha256: "b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b", url: `${WT_HF}/turbo-encoder.int8.onnx` },
+      { filename: "decoder.int8.onnx", bytes: 361_080_764, sha256: "20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547", url: `${WT_HF}/turbo-decoder.int8.onnx` },
+      { filename: "tokens.txt", bytes: 816_730, sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126", url: `${WT_HF}/turbo-tokens.txt` },
     ],
   },
   zipformer: {

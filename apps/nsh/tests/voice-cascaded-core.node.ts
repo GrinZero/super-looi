@@ -162,9 +162,19 @@ test("locked manifests match exact byte totals, SHA-256 lengths, and verified Mo
   assert.ok(sv.files[2]!.url.includes("/v4/silero_vad.onnx"));
 
   const zf = CASCADED_MODEL_MANIFESTS.zipformer;
-  for (const file of [...sv.files, ...zf.files]) {
+  const ws = CASCADED_MODEL_MANIFESTS["whisper-small"];
+  const wt = CASCADED_MODEL_MANIFESTS["whisper-turbo"];
+  for (const file of [...sv.files, ...ws.files, ...wt.files, ...zf.files]) {
     assert.match(file.sha256, /^[a-f0-9]{64}$/, file.filename);
   }
+  assert.equal(ws.files.length, 3);
+  assert.equal(ws.files.reduce((s, f) => s + f.bytes, 0), ws.totalBytes);
+  assert.equal(ws.totalBytes, 375_485_327);
+  assert.ok(ws.files.every((f) => f.url.includes("huggingface.co/csukuangfj/sherpa-onnx-whisper-small/")));
+  assert.equal(wt.files.length, 3);
+  assert.equal(wt.files.reduce((s, f) => s + f.bytes, 0), wt.totalBytes);
+  assert.equal(wt.totalBytes, 1_036_613_791);
+  assert.ok(wt.files.every((f) => f.url.includes("huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/")));
   assert.equal(zf.files.length, 4);
   assert.equal(zf.files.reduce((s, f) => s + f.bytes, 0), zf.totalBytes);
   assert.equal(zf.totalBytes, 198_270_793);

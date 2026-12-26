@@ -133,6 +133,8 @@ export class CascadedModelManager {
     this.stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
     this.manifests = {
       sensevoice: options.manifests?.sensevoice ?? CASCADED_MODEL_MANIFESTS.sensevoice,
+      "whisper-small": options.manifests?.["whisper-small"] ?? CASCADED_MODEL_MANIFESTS["whisper-small"],
+      "whisper-turbo": options.manifests?.["whisper-turbo"] ?? CASCADED_MODEL_MANIFESTS["whisper-turbo"],
       zipformer: options.manifests?.zipformer ?? CASCADED_MODEL_MANIFESTS.zipformer,
     };
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
@@ -199,8 +201,18 @@ export class CascadedModelManager {
   }
 
   async listStatuses(): Promise<Record<CascadedModelId, ModelCardStatus>> {
-    const [sensevoice, zipformer] = await Promise.all([this.status("sensevoice"), this.status("zipformer")]);
-    return { sensevoice, zipformer };
+    const [sensevoice, whisperSmall, whisperTurbo, zipformer] = await Promise.all([
+      this.status("sensevoice"),
+      this.status("whisper-small"),
+      this.status("whisper-turbo"),
+      this.status("zipformer"),
+    ]);
+    return {
+      sensevoice,
+      "whisper-small": whisperSmall,
+      "whisper-turbo": whisperTurbo,
+      zipformer,
+    };
   }
 
   async download(modelId: CascadedModelId, options: DownloadModelOptions = {}): Promise<ModelCardStatus> {

@@ -8,7 +8,7 @@ function formatDecimalMB(bytes: number): string {
   return `${(bytes / 1_000_000).toFixed(1)} MB`;
 }
 
-/** Independent on-demand download card for a local cascaded ASR model (SenseVoice or Zipformer). */
+/** Independent on-demand download card for a local cascaded ASR model. */
 export function CascadedModelCard(props: {
   modelId: CascadedModelId;
   card: CascadedModelCardSnapshot | undefined;
@@ -19,22 +19,24 @@ export function CascadedModelCard(props: {
   onCancel: () => void;
   onDelete: () => void;
 }) {
-  const defaultTotal = () => (props.modelId === "sensevoice" ? 241_357_257 : 198_270_793);
-  const title = () =>
-    props.modelId === "sensevoice" ? t("voiceCascadedAsrTitle") : t("voiceCascadedCaptionsTitle");
-  const techName = () =>
-    props.modelId === "sensevoice" ? "SenseVoiceSmall INT8" : "Streaming Zipformer";
-  const description = () =>
-    props.modelId === "sensevoice" ? t("cascadedModelSensevoiceDesc") : t("cascadedModelZipformerDesc");
+  const title = () => props.modelId === "zipformer" ? t("voiceCascadedCaptionsTitle") : t("voiceCascadedAsrTitle");
+  const description = () => {
+    switch (props.modelId) {
+      case "sensevoice": return t("cascadedModelSensevoiceDesc");
+      case "whisper-small": return t("cascadedModelWhisperSmallDesc");
+      case "whisper-turbo": return t("cascadedModelWhisperTurboDesc");
+      case "zipformer": return t("cascadedModelZipformerDesc");
+    }
+  };
 
   const isLoading = () => props.card === undefined;
   const state = () => props.card?.state ?? "not_installed";
   const installedBytes = () => props.card?.installedBytes ?? 0;
-  const totalBytes = () => props.card?.totalBytes ?? defaultTotal();
+  const totalBytes = () => props.card?.totalBytes ?? 0;
 
   const confirmDelete = async () => {
     const result = await AlertDialog.show({
-      title: t("voiceConfirmDeleteModelTitle", { name: title() }),
+      title: t("voiceConfirmDeleteModelTitle", { name: props.card?.label ?? title() }),
       description: t("voiceConfirmDeleteModelBody", { size: formatDecimalMB(totalBytes()) }),
       actions: [
         { id: "cancel", label: t("cancel"), role: "cancel" },
@@ -93,9 +95,8 @@ export function CascadedModelCard(props: {
   };
 
   const lastError = () => props.card?.lastError;
-  const showNeedsSensevoicePrompt = () =>
+  const showNeedsModelPrompt = () =>
     !isLoading() &&
-    props.modelId === "sensevoice" &&
     props.requiredForLocalAsr &&
     state() !== "ready" &&
     !props.hasCloudAsrKey;
@@ -112,7 +113,7 @@ export function CascadedModelCard(props: {
             <Text class="text-foreground text-xs font-bold">{title()}</Text>
             <View class="px-1.5 py-0.5 rounded bg-muted border border-border">
               <Text class="text-muted-foreground text-xs">
-                {props.modelId === "sensevoice"
+                {props.requiredForLocalAsr
                   ? t("cascadedModelRequiredBadge")
                   : t("cascadedModelOptionalBadge")}
               </Text>
@@ -132,10 +133,10 @@ export function CascadedModelCard(props: {
         </If>
       </View>
 
-      {/* Guidance Prompt for Local ASR SenseVoice */}
-      <If when={showNeedsSensevoicePrompt()}>
+      {/* Guidance Prompt for Local ASR */}
+      <If when={showNeedsModelPrompt()}>
         <View
-          testID="cascaded-sensevoice-required-prompt"
+          testID={`cascaded-${props.modelId}-required-prompt`}
           class="rounded-lg border border-warning/40 bg-warning/15 px-2.5 py-1.5"
         >
           <Text class="text-warning text-xs font-medium">
@@ -189,8 +190,8 @@ export function CascadedModelCard(props: {
 
       {/* Footer Metadata + Independent Actions */}
       <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border">
-        <Text class="text-muted-foreground text-xs font-mono tabular-nums" style={{ numberOfLines: 1 }}>
-          {`${techName()} · ~${formatDecimalMB(totalBytes())}`}
+        <Text class="flex-1 min-w-0 text-muted-foreground text-xs font-mono tabular-nums" style={{ numberOfLines: 1 }}>
+          {props.card ? `${props.card.label} · ~${formatDecimalMB(totalBytes())}` : ""}
         </Text>
         <If when={!isLoading()}>
           <View class="flex-row items-center gap-2 shrink-0">

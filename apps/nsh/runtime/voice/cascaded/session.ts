@@ -400,7 +400,7 @@ export class CascadedVoiceSession implements VoiceSession {
   }
   private nativeCascadedConfigJson(): string {
     const modelsDir = this.options.cascadedModelsDir;
-    return JSON.stringify({ asrMode: this.config.asrMode, pausePreset: this.config.pausePreset, streamingEnabled: this.config.streamingSubtitleEnabled, ...(modelsDir ? { senseVoiceDir: `${modelsDir}/sensevoice`, zipformerDir: `${modelsDir}/zipformer` } : {}) });
+    return JSON.stringify({ asrMode: this.config.asrMode, pausePreset: this.config.pausePreset, streamingEnabled: this.config.streamingSubtitleEnabled, ...(modelsDir ? { senseVoiceDir: `${modelsDir}/${this.config.localAsrModel}`, zipformerDir: `${modelsDir}/zipformer` } : {}) });
   }
   holdIdleFor(durationMs: number): void {
     if (this.disposed || durationMs <= 0) return;

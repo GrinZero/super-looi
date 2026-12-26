@@ -193,6 +193,7 @@ const APPEARANCE_PREFERENCE_KEY = "appearance-preference";
 const TASK_APPROVAL_MODE_KEY = "task-approval-mode";
 const DEFAULT_CASCADED_CONFIG_SNAPSHOT: CascadedVoiceConfigurationSnapshot = {
   asrMode: "local",
+  localAsrModel: "sensevoice",
   cloudAsrBaseUrl: "",
   hasCloudAsrApiKey: false,
   cloudAsrModel: "",
@@ -3356,6 +3357,7 @@ export function createAppStore() {
       const prevConfig = cascadedConfig();
       cascadedConfig.update((prev) => ({
         ...prev,
+        ...(patch.localAsrModel !== undefined ? { localAsrModel: patch.localAsrModel } : {}),
         ...(patch.asrMode !== undefined ? { asrMode: patch.asrMode } : {}),
         ...(patch.llmOverride !== undefined ? { llmOverride: patch.llmOverride } : {}),
         ...(patch.ttsSource !== undefined ? { ttsSource: patch.ttsSource } : {}),

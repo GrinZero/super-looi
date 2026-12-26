@@ -790,7 +790,7 @@ export class WorkerRuntimeServer {
     this.unsubs.push(
       this.voice.subscribeCascadedModels((snapshot) => {
         emitEvent(
-          { type: "voice.cascaded_models", snapshot },
+          { type: "voice.cascaded_models", snapshot, config: this.voice.configuration() },
           { urgent: false, coalesceKey: "voice.cascaded_models" },
         );
       }),
@@ -1267,7 +1267,7 @@ export class WorkerRuntimeServer {
       voiceState: this.voice.snapshot(),
       voiceConfig: this.voice.configuration(),
       cascadedConfig: this.voice.cascadedConfigSnapshot(),
-      cascadedModels: this.voice.cascadedModelsStatus(),
+      cascadedModels: this.voice.cascadedModelsSnapshot(),
       appUpdate: this.runtime.updates.snapshot(),
       pluginFaceLease: this.pluginFaceDriver.getPluginLayerSummary(),
       pluginFaceRecipes: [...this.pluginFaceRecipes.values()],
