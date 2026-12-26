@@ -7,6 +7,13 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { isIosSimulatorBuild, isLangfuseRunning, loadRuntimeVariables } from "../scripts/build-env.mjs";
 import { hasValidDevCliStamp, resolveCargoBinary } from "../scripts/prepare-dev-cli.mjs";
+import { iosBundleId } from "../scripts/ios-device.mjs";
+
+test("iOS uses the explicit provisioning ID or keeps the configured ID for wildcards", () => {
+  assert.equal(iosBundleId("com.app.dev", "TEAM.org.custom.looi"), "org.custom.looi");
+  assert.equal(iosBundleId("com.app.dev", "TEAM.com.app.*"), "com.app.dev");
+  assert.equal(iosBundleId("com.app.dev", "TEAM.*"), "com.app.dev");
+});
 
 test("Android debug telemetry follows collector availability", async () => {
   const server = createServer((request, response) => {

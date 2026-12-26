@@ -14,8 +14,21 @@ export function isIosSimulatorDevice(device) {
   );
 }
 
+export function iosBundleId(configuredId, applicationIdentifier) {
+  const bundleId = applicationIdentifier.slice(applicationIdentifier.indexOf(".") + 1);
+  return bundleId.includes("*") ? configuredId : bundleId;
+}
+
 export function runIosDevice({ binary, app, env, device, identity, profile, releaseLto }) {
-  const { name, id } = JSON.parse(readFileSync(resolve(app, "nsh.json"), "utf8"));
+  const { name, id: configuredId } = JSON.parse(readFileSync(resolve(app, "nsh.json"), "utf8"));
+  // Match NSH run's single-profile selection without importing certificates into Keychain.
+  const plist = execFileSync("openssl", [
+    "smime", "-verify", "-noverify", "-inform", "DER", "-in", resolve(profile),
+  ]);
+  const applicationIdentifier = execFileSync("plutil", [
+    "-extract", "Entitlements.application-identifier", "raw", "-",
+  ], { input: plist, encoding: "utf8" }).trim();
+  const id = iosBundleId(configuredId, applicationIdentifier);
   const out = resolve(app, ".nsh/ios-device");
   const buildEnv = releaseLto ? env : {
     ...env,
@@ -25,7 +38,7 @@ export function runIosDevice({ binary, app, env, device, identity, profile, rele
   };
   const packaged = spawnSync(binary, [
     "package", app, "--target", "ios", "--out", out,
-    "--sign", identity, "--profile", resolve(profile),
+    "--sign", identity, "--profile", resolve(profile), "--id", id,
   ], { cwd: app, env: buildEnv, stdio: "inherit" });
   if (packaged.status !== 0) return packaged;
   const options = { cwd: app, env, stdio: "inherit" };
