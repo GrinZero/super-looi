@@ -1541,7 +1541,7 @@ export class LocalTtsRuntime {
       detected === "zh" &&
       previousLanguage === "ja" &&
       /^[\p{Script=Han}\p{P}\s]+$/u.test(text) &&
-      /[駅気楽働畑峠込発読帰広売図県沢円毎続変対実塩鉄]|日本語|準備完了|一緒/u.test(text)
+      /[駅気楽働畑峠込発読帰広売図県沢円毎続変対実塩鉄]|日本語|中国語|会議|準備完了|一緒|簡単|本当|音声合成/u.test(text)
     ) {
       return "ja";
     }
