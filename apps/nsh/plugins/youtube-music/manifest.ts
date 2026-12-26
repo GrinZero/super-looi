@@ -13,8 +13,8 @@ export const youtubeMusicManifest: PluginManifest = {
     "en-US": "YouTube Music",
   },
   summary: {
-    "zh-CN": "应用内后台播放 YouTube / YouTube Music，支持 YouTube Premium 登录、队列切歌与语音唤醒降音",
-    "en-US": "In-app background YouTube / YouTube Music player with YouTube Premium sign-in, queue controls, and voice-wake ducking",
+    "zh-CN": "应用内后台播放 YouTube / YouTube Music，支持队列切歌、语音唤醒降音与 YouTube 账号登录",
+    "en-US": "In-app background YouTube / YouTube Music player with queue controls, voice-wake ducking and YouTube sign-in",
   },
   author: {
     name: "Super LOOI",

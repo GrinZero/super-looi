@@ -39,17 +39,16 @@ export function YouTubeMusicSettingsView(props: {
 
   return (
     <View class="gap-4">
-      {/* YouTube Premium Login Card */}
       <View class="rounded-2xl border border-border bg-card p-4 gap-3">
         <View class="flex-row items-center justify-between gap-3">
           <View class="flex-1 min-w-0 gap-1">
             <Text class="text-foreground text-sm font-semibold">
-              {isZh() ? "YouTube Premium 账号" : "YouTube Premium Account"}
+              {isZh() ? "YouTube 账号" : "YouTube account"}
             </Text>
             <Text class="text-muted-foreground text-xs">
               {isZh()
-                ? "在 YouTube 内登录或切换账号，Premium 权益以 YouTube 页面为准。"
-                : "Sign in or switch accounts on YouTube. Check Premium status there."}
+                ? "在 YouTube Music 登录或查看 Premium 会员状态。受浏览器隐私设置影响，嵌入播放器可能仍以访客身份播放。"
+                : "Sign in to YouTube Music or check Premium status. Browser privacy settings may keep the embedded player signed out."}
             </Text>
           </View>
           <Button

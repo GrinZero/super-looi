@@ -718,7 +718,7 @@ class YouTubeMusicRuntime implements PluginRuntime<YouTubeMusicCommand> {
   async handleCommand(command: YouTubeMusicCommand): Promise<unknown> {
     switch (command.type) {
       case "open_login":
-        await this.ctx.mediaWebPlayer?.openLogin(YOUTUBE_LOGIN_URL, "YouTube Premium");
+        await this.ctx.mediaWebPlayer?.openLogin(YOUTUBE_LOGIN_URL, "YouTube Music");
         return { ok: true };
       case "close_login":
         await this.ctx.mediaWebPlayer?.closeLogin();
