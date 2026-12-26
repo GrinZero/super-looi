@@ -80,6 +80,7 @@ pub(crate) fn install(
                             "vault" | "ble" | "schedule" | "calendar" | "update" | "lan_room" => {
                                 sys_sync.call_sync(&service, &method, &args)
                             }
+                            "local_tts" => media_sync.call_sync(&service, &method, &args),
                             "audio" | "xiaomi_camera" | "device_camera" | "device_motion"
                             | "embodied_webrtc" => media_sync.call_sync(&service, &method, &args),
                             _ => Err(format!("ERR_UNKNOWN_SERVICE: {service}")),
@@ -98,6 +99,7 @@ pub(crate) fn install(
         let xcam_async = media.xiaomi_camera.clone();
         let dcam_async = media.device_camera.clone();
         let dm_async = media.device_motion.clone();
+        let tts_async = media.local_tts.clone();
         let webrtc_async = media.embodied_webrtc.clone();
         ctx.globals().set(
             "__looi_native_async",
@@ -110,6 +112,7 @@ pub(crate) fn install(
                         let xcam = xcam_async.clone();
                         let dcam = dcam_async.clone();
                         let dm = dm_async.clone();
+                        let tts = tts_async.clone();
                         let webrtc = webrtc_async.clone();
                         async move {
                             let res = async {
@@ -124,9 +127,10 @@ pub(crate) fn install(
                                         sys.call_async(service, method, args).await
                                     }
                                     "audio" | "xiaomi_camera" | "device_camera"
-                                    | "device_motion" | "embodied_webrtc" => {
+                                    | "device_motion" | "local_tts" | "embodied_webrtc" => {
                                         MediaServices::call_async(
-                                            audio, xcam, dcam, dm, webrtc, service, method, args,
+                                            audio, xcam, dcam, dm, tts, webrtc, service, method,
+                                            args,
                                         )
                                         .await
                                     }

@@ -3,6 +3,7 @@ import { t, translateMessage } from "../i18n";
 import type { createAppStore } from "../store";
 import { CascadedVoiceSettings } from "./CascadedVoiceSettings";
 import { ActionButton, ExternalLink, SwitchRow } from "./Controls";
+import { LocalTtsSection } from "./LocalTtsSection";
 import { ModelOptionGroup } from "./ModelPrimitives";
 import { RealtimeVoiceSettings } from "./RealtimeVoiceSettings";
 import { VoiceStagePane } from "./VoiceStagePane";
@@ -167,6 +168,7 @@ export function VoiceSpaceView(props: {
                 </View>
               </If>
             </View>
+            <LocalTtsSection store={props.store} />
           </View>
         </Scroll>
       </View>

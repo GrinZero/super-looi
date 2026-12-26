@@ -78,6 +78,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     export const developmentHost = ${options.developmentHost === true};
     export {utf8Tail} from "@super-looi/runtime/agent/shell-output";
     export {VoiceRuntime, VoiceTaskCoordinator, VoiceContextLedger, VoiceMemoryObserver, VoiceSocketPrewarmer, buildVoiceAmbientContext} from "./runtime/voice.ts";
+    export {LocalTtsRuntime, LOCAL_TTS_LANGUAGES, LOCAL_TTS_PACKS, LOCAL_TTS_VOICES, LOCAL_TTS_SAMPLE_RATE, localTtsVoicesForLanguage, localTtsVoiceById, localTtsPackById, localTtsPreviewSample, detectLocalTtsLanguage, splitTtsSentences} from "./runtime/local-tts.ts";
     export {IntentRouter} from "./runtime/voice/intent-router.ts";
     export {MiotLoginFlow} from "./runtime/miot-login.ts";
     export {verifyOpenAiApiKey} from "./runtime/openai-setup.ts";
@@ -214,6 +215,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
     export {parseCron, previewCronOccurrences, isWithinQuietHours} from "../../packages/looi-runtime/src/schedule/cron.ts";
     export {allowedWorkItemStates} from "../../packages/looi-runtime/src/work-items/state-machine.ts";
     export {MiotLoginFlow} from "./runtime/miot-login.ts";
+    export {LOCAL_TTS_LANGUAGES, LOCAL_TTS_PACKS, LOCAL_TTS_VOICES, LOCAL_TTS_SAMPLE_RATE, localTtsVoicesForLanguage, localTtsVoiceById, localTtsPackById, localTtsPreviewSample} from "./runtime/local-tts.ts";
     export {RuntimeClient, connectRuntimeClient} from "./runtime/client/runtime-client.ts";
     export {createRemoteRuntimeBridge} from "./runtime/client/remote-runtime-adapter.ts";
     ${options.development ? 'export {workerRevision} from "./generated/looi-worker-rev.dev.js";' : ""}
@@ -259,7 +261,7 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
 export declare const developmentHost: boolean;
 export interface VoiceState {phase:"idle"|"standby"|"permission"|"connecting"|"listening"|"speaking"|"error";muted:boolean;wakeEnabled:boolean;wakeAutoTurnEnabled?:boolean;wakeAckMode?:"voice"|"chime"|"off";wakeNeedsConfiguration?:boolean;transcript:string;userTranscript?:string;purpose?:"conversation"|"preview";broadcast?:boolean;activeVoiceId?:string;error:string}
 export type CascadedAsrMode = "local" | "cloud";
-export type CascadedTtsSource = "auto" | "mimo" | "minimax" | "openai" | "custom" | "system";
+export type CascadedTtsSource = "auto" | "local" | "mimo" | "minimax" | "openai" | "custom" | "system";
 export type CascadedPausePreset = "fast" | "balanced" | "patient";
 export interface CascadedLlmOverride {providerId:string;modelId:string}
 export interface CascadedVoiceConfig {asrMode:CascadedAsrMode;localAsrModel:CascadedLocalAsrModelId;cloudAsrBaseUrl:string;cloudAsrApiKey:string;cloudAsrModel:string;llmOverride:CascadedLlmOverride|null;ttsSource:CascadedTtsSource;ttsVoiceId:string;ttsCustomBaseUrl:string;ttsCustomApiKey:string;ttsCustomModel:string;pausePreset:CascadedPausePreset;streamingSubtitleEnabled:boolean}
@@ -360,6 +362,37 @@ export interface VoiceSchedule {
  setQuietHoursEnabled(enabled:boolean):ScheduleSettings;
  isQuietHoursNow():boolean;
 }
+export type LocalTtsPackId = "zh-vits-theresa"|"supertonic-3-int8"|"looi-vits-zh";
+export type LocalTtsLanguageCode = "zh"|"en"|"de"|"fr"|"ja"|"it"|"ko";
+export type LocalTtsVoiceGender = "female"|"male"|"custom";
+export interface LocalTtsFailure {readonly stage:string;readonly code:string;readonly reason:string}
+export interface LocalTtsPackStatus {readonly id:string;readonly family:string;readonly installed:boolean;readonly complete:boolean;readonly missingFiles:string[];readonly bytesOnDisk:number;readonly manifestSid?:number|null;readonly manifestSampleRate?:number|null;readonly manifestName?:string|null;readonly manifestVersion?:string|null;readonly manifestLanguages?:readonly string[]|null;readonly manifestError?:string|null}
+export interface LocalTtsDownloadStatus {readonly active:boolean;readonly packId:string;readonly stage:string;readonly downloadedBytes:number;readonly totalBytes:number;readonly errorCode:string;readonly errorReason:string}
+export interface LocalTtsOpResult {readonly ok:boolean;readonly failure?:LocalTtsFailure|null}
+export interface LocalTtsModelStatus {readonly loaded:boolean;readonly packId:string;readonly family:string;readonly sampleRate:number;readonly numSpeakers:number;readonly speaking:boolean}
+export interface LocalTtsLoadResult {readonly ok:boolean;readonly packId:string;readonly family:string;readonly sampleRate:number;readonly numSpeakers:number;readonly manifestSid?:number|null;readonly manifestSampleRate?:number|null;readonly failure?:LocalTtsFailure|null}
+export interface LocalTtsSynthResult {readonly ok:boolean;readonly cancelled:boolean;readonly pcm24k:Uint8Array;readonly sampleRate:number;readonly nativeSampleRate:number;readonly durationMs:number;readonly synthMs:number;readonly rtf:number;readonly failure?:LocalTtsFailure|null}
+export interface LocalTtsNativePort {supported():boolean;storageDir():string;listPacks():LocalTtsPackStatus[];downloadStatus():LocalTtsDownloadStatus;cancelDownload():void;installPack(packId:string,url:string,expectedSha256?:string|null,bearerToken?:string|null):Promise<LocalTtsOpResult>;removePack(packId:string):Promise<LocalTtsOpResult>;modelStatus():LocalTtsModelStatus;loadModel(packId:string):Promise<LocalTtsLoadResult>;unloadModel():Promise<LocalTtsModelStatus>;cancel():number;synthesize(text:string,sid:number,speed:number,lang?:string|null,numSteps?:number|null,silenceScale?:number|null):Promise<LocalTtsSynthResult>}
+export interface LocalTtsAudioPort {start(capture:boolean):void;enqueue(pcm:Uint8Array,sampleRate:number):void;clearPlayback():void;stop():void;status():{readonly state:string;readonly queuedPlaybackMs:number;readonly error:string}}
+export interface LocalTtsStoragePort {get(key:string):string|null|undefined;set(key:string,value:string):void}
+export interface LocalTtsSecretPort {get(key:string):string|null|undefined;set(key:string,value:string):void;remove(key:string):void}
+export interface LocalTtsPackSpec {readonly id:LocalTtsPackId;readonly family:"vits"|"supertonic";readonly languages:readonly LocalTtsLanguageCode[];readonly downloadUrl?:string;readonly expectedSha256?:string;readonly approxBytes:number;readonly externalOnly?:boolean}
+export interface LocalTtsLanguageSpec {readonly code:LocalTtsLanguageCode;readonly nativeLabel:string;readonly defaultPackId:LocalTtsPackId;readonly previewSample:string}
+export interface LocalTtsVoicePreset {readonly id:string;readonly language:LocalTtsLanguageCode;readonly packId:LocalTtsPackId;readonly sid:number;readonly gender:LocalTtsVoiceGender;readonly label:string;readonly supertonicLang?:Exclude<LocalTtsLanguageCode,"zh">}
+export interface LocalTtsPreferences {readonly readRepliesAloud:boolean;readonly autoLanguage:boolean;readonly language:LocalTtsLanguageCode;readonly voiceId:string;readonly customZhSid:number|null;readonly speed:number;readonly studentPackUrl?:string}
+export type LocalTtsPhase = "idle"|"loading"|"speaking"|"error";
+export interface LocalTtsSnapshot {readonly supported:boolean;readonly ready:boolean;readonly storageDir:string;readonly phase:LocalTtsPhase;readonly speakingText:string;readonly preferences:LocalTtsPreferences;readonly packs:readonly LocalTtsPackStatus[];readonly download:LocalTtsDownloadStatus;readonly model:LocalTtsModelStatus;readonly studentPackHasToken?:boolean;readonly lastFirstChunkMs:number|null;readonly lastSynthMs:number|null;readonly lastRtf:number|null;readonly error:LocalTtsFailure|null}
+export interface LocalTtsSpeakOptions {readonly voiceId?:string;readonly language?:LocalTtsLanguageCode;readonly speed?:number;readonly customZhSid?:number|null}
+export interface LocalTtsSpeakResult {readonly completed:boolean;readonly cancelled:boolean;readonly sentencesSpoken:number;readonly firstChunkMs:number|null;readonly synthMs:number;readonly rtf:number|null;readonly failure?:LocalTtsFailure}
+export const LOCAL_TTS_SAMPLE_RATE: 24000;
+export const LOCAL_TTS_PACKS: readonly LocalTtsPackSpec[];
+export const LOCAL_TTS_LANGUAGES: readonly LocalTtsLanguageSpec[];
+export const LOCAL_TTS_VOICES: readonly LocalTtsVoicePreset[];
+export function localTtsVoicesForLanguage(language:LocalTtsLanguageCode):readonly LocalTtsVoicePreset[];
+export function localTtsVoiceById(voiceId:string):LocalTtsVoicePreset|undefined;
+export function localTtsPackById(packId:string):LocalTtsPackSpec|undefined;
+export function localTtsPreviewSample(language:LocalTtsLanguageCode):string;
+export function detectLocalTtsLanguage(rawText:string,fallback?:LocalTtsLanguageCode):LocalTtsLanguageCode;
 export interface ToolDetails { name:string; description:string; inputSchema:string; source?:string; exposure?:string }
 export interface ToolInventory { source:"session"|"configured"; tools:ToolDetails[] }
 export class VoiceRuntime {

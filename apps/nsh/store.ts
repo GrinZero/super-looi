@@ -58,6 +58,13 @@ import {
   type NativeShellOutput,
   type VoiceRuntime,
   type VoiceTaskCoordinator,
+  LOCAL_TTS_PACKS,
+  type LocalTtsOpResult,
+  type LocalTtsPackId,
+  type LocalTtsPreferences,
+  type LocalTtsSnapshot,
+  type LocalTtsSpeakOptions,
+  type LocalTtsSpeakResult,
   type VoiceMemoryObserver,
   type VoiceExpressionRequest,
   type VoiceExpressionResult,
@@ -192,6 +199,50 @@ const WAKE_GUIDE_DISMISSED_KEY = "wake-guide-dismissed";
 const LANGUAGE_PREFERENCE_KEY = "language-preference";
 const APPEARANCE_PREFERENCE_KEY = "appearance-preference";
 const TASK_APPROVAL_MODE_KEY = "task-approval-mode";
+const INITIAL_LOCAL_TTS_SNAPSHOT: LocalTtsSnapshot = {
+  ready: false,
+  supported: false,
+  storageDir: "",
+  phase: "idle",
+  speakingText: "",
+  preferences: {
+    readRepliesAloud: false,
+    autoLanguage: true,
+    language: "zh",
+    voiceId: "zh-f1",
+    customZhSid: null,
+    speed: 1.0,
+  },
+  packs: LOCAL_TTS_PACKS.map((spec) => ({
+    id: spec.id,
+    family: spec.family,
+    installed: false,
+    complete: false,
+    missingFiles: [],
+    bytesOnDisk: 0,
+  })),
+  download: {
+    active: false,
+    packId: "",
+    stage: "",
+    downloadedBytes: 0,
+    totalBytes: 0,
+    errorCode: "",
+    errorReason: "",
+  },
+  model: {
+    loaded: false,
+    packId: "",
+    family: "",
+    sampleRate: 0,
+    numSpeakers: 0,
+    speaking: false,
+  },
+  lastFirstChunkMs: null,
+  lastSynthMs: null,
+  lastRtf: null,
+  error: null,
+};
 const DEFAULT_CASCADED_CONFIG_SNAPSHOT: CascadedVoiceConfigurationSnapshot = {
   asrMode: "local",
   localAsrModel: "sensevoice",
@@ -419,6 +470,20 @@ export function createAppStore() {
     applyVoiceConfigSnapshot(resolved as VoiceConfigurationSnapshot);
   };
   let voiceTaskCoordinator: VoiceTaskCoordinator | undefined;
+  const localTtsState = signal<LocalTtsSnapshot>(INITIAL_LOCAL_TTS_SNAPSHOT);
+  const localTtsBusy = signal(false);
+  let localTtsNextCallId = 0;
+  const localTtsActiveCallIds = new Set<number>();
+  let localTts: any;
+  const isLocalTtsActive = () =>
+    localTtsBusy() ||
+    localTtsState().phase === "loading" ||
+    localTtsState().phase === "speaking";
+  const stopLocalTtsInternal = () => {
+    localTtsActiveCallIds.clear();
+    localTtsBusy.set(false);
+    localTts?.stop();
+  };
   let voiceMemoryObserver: VoiceMemoryObserver | undefined;
   const stopVoiceSessionMotion = () => {
     if (!alive || !runtime) return;
@@ -857,7 +922,8 @@ export function createAppStore() {
     lifecycle() === "active" &&
     (activeSpace() === "face" || activeSpace() === "voice") &&
     !homeLoggingIn() &&
-    !oauthFlow().running;
+    !oauthFlow().running &&
+    !isLocalTtsActive();
   let homeLogin: MiotLoginFlow | undefined;
   const bodyConfiguration = signal<BodyConfiguration>({
     mode: "real_ble",
@@ -1427,6 +1493,7 @@ export function createAppStore() {
   };
   const stop = async (reason = "Cancelled by user") => {
     clearInteractionsBySource("foreground");
+    stopLocalTtsInternal();
     void stopBodyNow();
     try {
       const hadVoiceTasks = Boolean(voiceTaskCoordinator?.hasActiveTask);
@@ -1481,6 +1548,7 @@ export function createAppStore() {
       clearVoiceExpression();
       clearInterruptedExpression();
       homeLogin?.cancel();
+      stopLocalTtsInternal();
       void stopBodyNow();
       if (voiceState().phase !== "idle") voice?.stop();
       else voice?.stopIdleCue();
@@ -1540,6 +1608,7 @@ export function createAppStore() {
       clearWakeErrorRecovery(true);
     }
     if (lifecycle() !== "active" || homeLoggingIn() || oauthFlow().running) {
+      stopLocalTtsInternal();
       clearWakeErrorRecovery(true);
       standbyArmed = false;
       voice.stopStandby();
@@ -1555,6 +1624,7 @@ export function createAppStore() {
         standbyArmed = false;
         voice.stopStandby();
       } else if (state.phase !== "idle") {
+        stopLocalTtsInternal();
         standbyArmed = false;
         voice.stop();
       }
@@ -1564,8 +1634,10 @@ export function createAppStore() {
       standbyArmed = false;
       voice.endSession();
     } else if (state.wakeEnabled && state.phase === "idle") {
-      standbyArmed = true;
-      void voice.enterStandby();
+      if (!isLocalTtsActive()) {
+        standbyArmed = true;
+        void voice.enterStandby();
+      }
       voice.prewarm();
     } else if (
       state.wakeEnabled &&
@@ -1857,6 +1929,9 @@ export function createAppStore() {
               : body || title,
           );
         },
+        onLocalTtsChanged: (snap) => {
+          if (alive && snap) localTtsState.set(snap);
+        },
         onVideoChanged: (login, auth) => {
           if (!alive) return;
           const becameAuthorized = !xiaomiVideoAuth().authorized && Boolean(auth?.authorized);
@@ -1907,6 +1982,10 @@ export function createAppStore() {
       const opened = bridge.runtime as NativeRuntime;
       runtime = opened;
       voice = bridge.voice as VoiceRuntime;
+      localTts = bridge.localTts;
+      if (bridge.localTts?.snapshot()) {
+        localTtsState.set(bridge.localTts.snapshot());
+      }
       void syncInstalledPluginUis(initial.installedPluginUis);
       refreshSystemPermissions(false);
       appUpdate.set(opened.updates.snapshot());
@@ -3347,6 +3426,7 @@ export function createAppStore() {
       const prevProvider = voiceProviderId();
       voiceProviderId.set(providerId);
       if (!voice) return;
+      stopLocalTtsInternal();
       const pending = syncVoiceConfig(voice.selectProvider(providerId));
       voiceState.set(voice.snapshot());
       if (pending) {
@@ -3453,6 +3533,7 @@ export function createAppStore() {
     },
     async startVoice() {
       api.dismissWakeGuide();
+      stopLocalTtsInternal();
       try {
         await voice?.start();
       } catch (error) {
@@ -3460,6 +3541,7 @@ export function createAppStore() {
       }
     },
     async previewVoice(voiceIdDraft?: string) {
+      stopLocalTtsInternal();
       try {
         await voice?.preview({ voiceId: voiceIdDraft });
       } catch (error) {
@@ -3467,16 +3549,78 @@ export function createAppStore() {
       }
     },
     async retryVoiceWake() {
+      stopLocalTtsInternal();
       if (voice) standbyArmed = true;
       await voice?.enterStandby();
     },
     async restartVoiceSession() {
       api.dismissWakeGuide();
+      stopLocalTtsInternal();
       try {
         await voice?.restartSession();
       } catch (error) {
         fail(error);
       }
+    },
+    localTtsState: () => localTtsState(),
+    refreshLocalTts() {
+      localTts?.refresh();
+    },
+    configureLocalTts(patch: Partial<LocalTtsPreferences>) {
+      if (!localTts) return;
+      void localTts.configure(patch).catch(fail);
+    },
+    async installLocalTtsPack(
+      packId: LocalTtsPackId,
+      options?: { url?: string; sha256?: string; bearerToken?: string },
+    ): Promise<LocalTtsOpResult | undefined> {
+      if (!localTts) return undefined;
+      return localTts.installPack(packId, options);
+    },
+    cancelLocalTtsDownload() {
+      localTts?.cancelDownload();
+    },
+    async removeLocalTtsPack(
+      packId: LocalTtsPackId,
+    ): Promise<LocalTtsOpResult | undefined> {
+      if (!localTts) return undefined;
+      return localTts.removePack(packId);
+    },
+    async unloadLocalTtsModel() {
+      if (!localTts) return;
+      await localTts.unloadModel();
+    },
+    async previewLocalTts(
+      options?: LocalTtsSpeakOptions & { sampleText?: string },
+    ): Promise<LocalTtsSpeakResult | undefined> {
+      if (!localTts) return undefined;
+      const callId = ++localTtsNextCallId;
+      localTtsActiveCallIds.add(callId);
+      localTtsBusy.set(true);
+      try {
+        return await localTts.preview(options);
+      } finally {
+        localTtsActiveCallIds.delete(callId);
+        if (localTtsActiveCallIds.size === 0) localTtsBusy.set(false);
+      }
+    },
+    async speakLocalTts(
+      text: string,
+      options?: LocalTtsSpeakOptions,
+    ): Promise<LocalTtsSpeakResult | undefined> {
+      if (!localTts) return undefined;
+      const callId = ++localTtsNextCallId;
+      localTtsActiveCallIds.add(callId);
+      localTtsBusy.set(true);
+      try {
+        return await localTts.speak(text, options);
+      } finally {
+        localTtsActiveCallIds.delete(callId);
+        if (localTtsActiveCallIds.size === 0) localTtsBusy.set(false);
+      }
+    },
+    stopLocalTts() {
+      stopLocalTtsInternal();
     },
     stopVoice() {
       voice?.endSession();
@@ -3555,6 +3699,7 @@ export function createAppStore() {
     },
     configureVoice(key: string): Promise<void> | void {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
+      stopLocalTtsInternal();
       const next = voice.configure(key) as unknown as
         | VoiceConfigurationSnapshot
         | Promise<VoiceConfigurationSnapshot>
@@ -3563,6 +3708,7 @@ export function createAppStore() {
     },
     clearVoiceCredentials(): Promise<void> | void {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
+      stopLocalTtsInternal();
       const next = voice.clearCredentials() as unknown as
         | VoiceConfigurationSnapshot
         | Promise<VoiceConfigurationSnapshot>
@@ -3764,6 +3910,7 @@ export function createAppStore() {
       stopHomeCamera();
       if (!runtime || !homeLogin) throw new Error("@looi:runtimeLocalRuntimeIsNotReady");
       homeLoggingIn.set(true);
+      stopLocalTtsInternal();
       voice?.stop();
       homeDevices.set({});
       try {
@@ -5560,6 +5707,8 @@ export function createAppStore() {
                 ...(result.taskId ? { taskId: result.taskId } : {}),
               })
               .catch(() => {});
+          } else if (result.answer.trim() && localTtsState().preferences.readRepliesAloud) {
+            void api.speakLocalTts(result.answer).catch(fail);
           }
         }
         if (result.taskId) {

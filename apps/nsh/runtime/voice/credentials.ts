@@ -5,7 +5,7 @@ import { readModelVaultApiKey } from "../openai-setup.js";
 import { normalizeWakeAckMode, type WakeAckMode } from "./wake-ack/catalog.js";
 
 export type CascadedAsrMode = "local" | "cloud";
-export type CascadedTtsSource = "auto" | "mimo" | "minimax" | "openai" | "custom" | "system";
+export type CascadedTtsSource = "auto" | "local" | "mimo" | "minimax" | "openai" | "custom" | "system";
 export type CascadedPausePreset = "fast" | "balanced" | "patient";
 
 export interface CascadedLlmOverride {
@@ -59,7 +59,7 @@ export interface VoiceConfigurationSnapshot {
 
 const VALID_LOCAL_ASR_MODELS = new Set<CascadedLocalAsrModelId>(["sensevoice", "whisper-small", "whisper-turbo"]);
 const VALID_ASR_MODES = new Set<CascadedAsrMode>(["local", "cloud"]);
-const VALID_TTS_SOURCES = new Set<CascadedTtsSource>(["auto", "mimo", "minimax", "openai", "custom", "system"]);
+const VALID_TTS_SOURCES = new Set<CascadedTtsSource>(["auto", "local", "mimo", "minimax", "openai", "custom", "system"]);
 const VALID_PAUSE_PRESETS = new Set<CascadedPausePreset>(["fast", "balanced", "patient"]);
 const MIMO_MODEL_PROVIDERS = [
   "xiaomi",
@@ -262,9 +262,9 @@ export class VoiceCredentialStore {
     return this.resolveModelVaultKey(providerId);
   }
 
-  isProviderReady(providerId: string, options?: { isLocalAsrReady?: boolean }): boolean {
+  isProviderReady(providerId: string, options?: { isLocalAsrReady?: boolean; isLocalTtsReady?: boolean }): boolean {
     return providerId === "cascaded"
-      ? this.isCascadedReady(options?.isLocalAsrReady)
+      ? this.isCascadedReady(options?.isLocalAsrReady, options?.isLocalTtsReady)
       : Boolean(this.resolveApiKey(providerId));
   }
 
@@ -290,7 +290,7 @@ export class VoiceCredentialStore {
     };
   }
 
-  configuration(providerId: string, options?: { isLocalAsrReady?: boolean }): VoiceConfigurationSnapshot {
+  configuration(providerId: string, options?: { isLocalAsrReady?: boolean; isLocalTtsReady?: boolean }): VoiceConfigurationSnapshot {
     const providerLabel =
       providerId === "doubao"
         ? "@looi:runtimeDoubao"
@@ -304,7 +304,7 @@ export class VoiceCredentialStore {
     const isCascaded = providerId === "cascaded";
     const key = isCascaded ? "" : this.resolveApiKey(providerId);
     const tail = key.length >= 4 ? key.slice(-4) : "";
-    const cascadedReady = this.isCascadedReady(options?.isLocalAsrReady);
+    const cascadedReady = this.isCascadedReady(options?.isLocalAsrReady, options?.isLocalTtsReady);
     return {
       hasKey: isCascaded ? cascadedReady : Boolean(key),
       ...(tail ? { keyHint: `••••••••${tail}` } : {}),
@@ -428,7 +428,7 @@ export class VoiceCredentialStore {
     return readModelVaultApiKey(this.vault, providerId);
   }
 
-  private isCascadedReady(isLocalAsrReady = false): boolean {
+  private isCascadedReady(isLocalAsrReady = false, isLocalTtsReady = false): boolean {
     if (this.corruptOnLoad) return false;
     const asrReady =
       this.cascadedState.asrMode === "local"
@@ -436,6 +436,8 @@ export class VoiceCredentialStore {
         : Boolean(this.cascadedState.cloudAsrApiKey);
     if (!asrReady) return false;
     switch (this.cascadedState.ttsSource) {
+      case "local":
+        return isLocalTtsReady;
       case "auto":
       case "system":
         return true;

@@ -102,7 +102,7 @@ export class CascadedVoiceSession implements VoiceSession {
     const homeChoices = options.home?.references.lastPresented();
     this.previousHomeChoices = homeChoices?.length ? `重连前最后一组家居候选数据，按当时的返回顺序排列。用户继续选择时可参考这些引用，后续工具返回的候选优先。\n${JSON.stringify(homeChoices)}` : "";
     this.asr = new AsrBackend({ audio: options.audio, config: () => this.config, fetch: options.fetch, redactSecrets: options.redactSecrets });
-    this.tts = new TtsBackend({ audio: options.audio, vault: options.vault, credentials: options.credentials, config: () => this.config, fetch: options.fetch, redactSecrets: options.redactSecrets });
+    this.tts = new TtsBackend({ audio: options.audio, vault: options.vault, credentials: options.credentials, config: () => this.config, localTts: options.localTts, fetch: options.fetch, redactSecrets: options.redactSecrets });
     this.bargeIn = new BargeInController({
       audio: options.audio, isDisposed: () => this.disposed,
       onFastInterrupt: (reason) => {

@@ -622,6 +622,26 @@ export async function dispatchWorkerRpc(
     case "updates.openInstallPermissionSettings":
       return await runtime.updates.openInstallPermissionSettings();
 
+    case "localTts.refresh":
+      return server.localTts.refresh();
+    case "localTts.installPack":
+      return await server.localTts.installPack(params.packId, params.options);
+    case "localTts.cancelDownload":
+      server.localTts.cancelDownload();
+      return server.localTts.snapshot();
+    case "localTts.removePack":
+      return await server.localTts.removePack(params.packId);
+    case "localTts.unloadModel":
+      return await server.localTts.unloadModel();
+    case "localTts.configure":
+      return server.localTts.configure(params.patch ?? {});
+    case "localTts.preview":
+      return await server.localTts.preview(params.options);
+    case "localTts.speak":
+      return await server.localTts.speak(String(params.text ?? ""), params.options);
+    case "localTts.stop":
+      server.localTts.stop();
+      return { ok: true };
     default:
       throw Object.assign(new Error(`Unknown RPC method: ${method}`), {
         stage: "runtime.rpc",

@@ -38,13 +38,14 @@ sha1 = "0.11"
 sha2 = "0.11"
 md-5 = "0.11"
 getrandom = "0.4"
+tar = "0.4"
+bzip2 = "0.6"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
-tar = "0.4"
 flate2 = "1"
 rquickjs = { package = "quickjs-jit", version = "=0.15.3", default-features = false, features = ["bindgen"] }
 

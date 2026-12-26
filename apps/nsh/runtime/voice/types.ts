@@ -276,6 +276,7 @@ export interface VoiceRuntimeOptions {
   conversationId?: () => string;
   defaultLanguage?: () => "zh-CN" | "en-US";
   audio: VoiceAudioPort;
+  localTts?: import("./cascaded/tts.js").CascadedLocalTtsPort;
   canAutoStandby?: () => boolean;
   /** Prerecorded 16 kHz mono PCM input for a real MOSS preview turn; never microphone capture. */
   previewInput?: () => Promise<Uint8Array>;

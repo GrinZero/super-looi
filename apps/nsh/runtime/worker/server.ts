@@ -11,6 +11,8 @@ import { RobotFaceController, getFaceExpressionBehavior } from "@super-looi/runt
 import { isWithinQuietHours } from "@super-looi/runtime/schedule";
 import type { UserActionRef } from "@super-looi/contracts";
 import { MobileRuntime } from "../application.js";
+import fs from "node:fs";
+import { LocalTtsRuntime } from "../local-tts.js";
 import { PresentationController } from "../intelligent-ui/controller.js";
 import { createDefaultStreamRunner } from "../intelligent-ui/generator.js";
 import type { FastPathDomainPack, FastPathEntitySpec } from "../plugins/contracts.js";
@@ -34,6 +36,7 @@ import {
   createWorkerScheduleHost,
   createWorkerVault,
   createWorkerVoiceAudio,
+  createWorkerLocalTtsHost,
   createWorkerXiaomiCameraHost,
   requestUiModal,
 } from "./native-adapters.js";
@@ -81,8 +84,10 @@ export class WorkerRuntimeServer {
   readonly lanRoomHost = createWorkerLanRoomHost();
   readonly xiaomiCameraHost = createWorkerXiaomiCameraHost();
   readonly updateHost = createWorkerAppUpdateHost();
+  readonly localTtsHost = createWorkerLocalTtsHost();
 
   readonly runtime: MobileRuntime;
+  readonly localTts: LocalTtsRuntime;
   readonly intentRouter: IntentRouter;
   readonly voice: VoiceRuntime;
   readonly voiceTaskCoordinator: VoiceTaskCoordinator;
@@ -188,6 +193,65 @@ export class WorkerRuntimeServer {
     this.runtime.home.attachCamera(this.xiaomiCameraHost as any);
     this.runtime.body.attachNativeBle(this.ble as any);
     this.runtime.schedule.attachNative(this.scheduleHost as any);
+    const localTtsPrefsPath = "/home/agent/local-tts-prefs.json";
+    let lastLocalTtsReady = false;
+    let lastLocalTtsVoiceSig = "";
+    this.localTts = new LocalTtsRuntime({
+      host: this.localTtsHost,
+      audio: this.audio,
+      secretStore: this.vault,
+      storage: {
+        get: () => {
+          try {
+            return fs.existsSync(localTtsPrefsPath)
+              ? fs.readFileSync(localTtsPrefsPath, "utf8")
+              : null;
+          } catch {
+            return null;
+          }
+        },
+        set: (_key, value) => {
+          try {
+            fs.mkdirSync("/home/agent", { recursive: true });
+            fs.writeFileSync(localTtsPrefsPath, value, "utf8");
+          } catch {}
+        },
+      },
+      onState: (snapshot) => {
+        emitEvent(
+          { type: "localTts.changed", snapshot },
+          { urgent: false, coalesceKey: "localTts.changed" },
+        );
+        const nowReady = snapshot.ready;
+        const nowVoiceSig = this.localTts?.asCascadedTtsPort().voiceSignature() ?? "";
+        const readyChanged = nowReady !== lastLocalTtsReady;
+        const voiceChanged = nowVoiceSig !== lastLocalTtsVoiceSig;
+        if (readyChanged || voiceChanged) {
+          lastLocalTtsReady = nowReady;
+          lastLocalTtsVoiceSig = nowVoiceSig;
+          if (this.voice) {
+            if (readyChanged) {
+              const refreshed = this.voice.refreshCredentials(false);
+              emitEvent(
+                { type: "voice.state", state: this.voice.snapshot(), config: refreshed },
+                { urgent: true, coalesceKey: "voice.state" },
+              );
+            }
+            this.voice.refreshWakeAck();
+          }
+        }
+      },
+      beforeStartAudio: () => {
+        if (!this.voice) return;
+        this.voice.stopIdleCue();
+        const phase = this.voice.snapshot().phase ?? "idle";
+        if (["connecting", "listening", "speaking"].includes(phase)) {
+          this.voice.endSession();
+        } else {
+          this.voice.stopStandby();
+        }
+      },
+    });
 
     this.videoAccount = new VideoAccount({
       native: () => this.xiaomiCameraHost as any,
@@ -334,6 +398,7 @@ export class WorkerRuntimeServer {
       taskBridge: this.voiceTaskCoordinator,
       home: () => this.runtime.home.voiceHome(),
       schedule: () => this.runtime.schedule.voiceSchedule(),
+      localTts: this.localTts.asCascadedTtsPort(),
       isQuietHoursNow: () => this.runtime.schedule.isQuietHoursNow(),
       controlBody: async (actionName: string, durationMs?: number, extra?: any) => {
         const receipt = await this.runtime.body.control(
@@ -812,7 +877,10 @@ export class WorkerRuntimeServer {
       voicePurpose: () => this.voice.snapshot().purpose,
       exclusiveStagePluginId: () =>
         this.runtime.plugins.activeStagePresentation()?.pluginId ?? null,
-      announceProactive: (request: any) => this.voice.announceProactive(request),
+      announceProactive: (request: any) => {
+        this.localTts.stop();
+        return this.voice.announceProactive(request);
+      },
       recordContext: (note: string, syncActiveSession?: boolean) =>
         this.voice.setContextNote(note, syncActiveSession),
       showVisual: ({ title, body }: { title: string; body: string }) => {
@@ -1234,6 +1302,7 @@ export class WorkerRuntimeServer {
             .catch(() => {});
         }
       } else {
+        this.localTts.stop();
         try {
           this.calendarHost.setObserving(false);
         } catch {}
@@ -1270,6 +1339,7 @@ export class WorkerRuntimeServer {
       bodyStatus: this.runtime.body.status(),
       voiceState: this.voice.snapshot(),
       voiceConfig: this.voice.configuration(),
+      localTts: this.localTts.snapshot(),
       cascadedConfig: this.voice.cascadedConfigSnapshot(),
       cascadedModels: this.voice.cascadedModelsSnapshot(),
       appUpdate: this.runtime.updates.snapshot(),
@@ -1310,6 +1380,7 @@ export class WorkerRuntimeServer {
         unsub();
       } catch {}
     }
+    this.localTts.dispose();
     await Promise.resolve(this.voice.stop()).catch(() => {});
     await this.runtime.close().catch(() => {});
   }
