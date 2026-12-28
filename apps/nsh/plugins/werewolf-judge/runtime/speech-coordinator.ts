@@ -78,18 +78,18 @@ function isNonRetryableReason(reason: string): boolean {
   return isHardNonRecoverableReason(reason) || isTimeoutReason(reason);
 }
 
-function parseVoiceStageMarker(reason: string): { stage?: string; detail?: string } | null {
+function parseVoiceStageMarker(reason: string): { stage?: string; code?: string } | null {
   const marker = "@looi:runtimeVoiceStageFailed|";
   const idx = reason.indexOf(marker);
   if (idx < 0) return null;
   try {
     const parsed = JSON.parse(reason.slice(idx + marker.length)) as {
       stage?: unknown;
-      detail?: unknown;
+      code?: unknown;
     };
     return {
       stage: typeof parsed.stage === "string" && parsed.stage.trim() ? parsed.stage.trim() : undefined,
-      detail: typeof parsed.detail === "string" && parsed.detail.trim() ? parsed.detail.trim() : undefined,
+      code: typeof parsed.code === "string" ? parsed.code.trim() || undefined : undefined,
     };
   } catch {
     return null;
@@ -113,7 +113,7 @@ function buildSpeechFailure(
       : undefined;
   return {
     stage: rawStage ? `judge_speech:${rawStage}` : "judge_speech",
-    code: rawCode ?? defaultCode,
+    code: rawCode ?? parsed?.code ?? defaultCode,
     reason,
   };
 }

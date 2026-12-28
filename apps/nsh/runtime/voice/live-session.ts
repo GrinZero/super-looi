@@ -1022,6 +1022,7 @@ class SessionRuntime implements VoiceSession {
         `@looi:runtimeVoiceStageFailed|${JSON.stringify({
           provider: this.options.protocol.providerId,
           stage: failure.stage,
+          code: failure.code,
           detail: failure.message,
         })}`,
       );

@@ -2238,7 +2238,7 @@ test("Scenario 14: Connect/response ETIMEDOUT degrades without double-retry stal
         return {
           completed: false,
           interruptedReason:
-            '@looi:runtimeVoiceStageFailed|{"provider":"doubao","stage":"websocket.connect","detail":"ETIMEDOUT: Voice connection was not ready within 8000ms"}',
+            '@looi:runtimeVoiceStageFailed|{"provider":"doubao","stage":"response.timeout","code":"ETIMEDOUT","detail":"Voice provider did not respond within 12000ms"}',
         };
       }
       return { completed: true };
@@ -2266,7 +2266,9 @@ test("Scenario 14: Connect/response ETIMEDOUT degrades without double-retry stal
   assert.ok(holdAliveSeen.every((ms) => ms === 90_000), `Expected 90000ms keep-alive, got ${holdAliveSeen.join(",")}`);
   assert.equal(h.readState().voiceStatus.degradedToSubtitles, true);
   assert.match(h.readState().voiceStatus.lastInterruptedReason ?? "", /ETIMEDOUT/);
-  assert.equal(h.host.snapshot(WEREWOLF_PLUGIN_ID).lastError?.stage, "judge_speech:websocket.connect");
+  const failure = h.host.snapshot(WEREWOLF_PLUGIN_ID).lastError;
+  assert.equal(failure?.stage, "judge_speech:response.timeout");
+  assert.equal(failure?.code, "ETIMEDOUT");
 
   // Background re-warm should have been automatically queued
   assert.equal(rewarmTriggered, true);
