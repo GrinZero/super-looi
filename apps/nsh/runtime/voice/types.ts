@@ -194,6 +194,8 @@ export interface VoiceState {
   broadcast?: boolean;
   activeVoiceId?: string;
   error: string;
+  /** Bumped on every freshly published failure so repeated identical errors still read as new. */
+  errorSeq?: number;
 }
 
 export interface VoiceProactiveNotice {

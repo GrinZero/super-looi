@@ -20,6 +20,7 @@ import {
   type ToastTone,
   type UndoableActionOptions,
 } from "./store-toast";
+import { isFreshVoiceError, VOICE_ERROR_NOTIFY_OPTIONS } from "./store-voice-error";
 export { INITIAL_LLM_SNAPSHOT };
 export type { ActiveToast, ToastTone, ToastScope };
 import { voiceProviderLabel } from "./ui/doubao-voices";
@@ -1844,15 +1845,15 @@ export function createAppStore() {
         },
         onVoiceState: (state) => {
           if (!alive) return;
-          const previousError = voiceState().error;
+          const previous = voiceState();
           voiceState.set(state);
           if (voice) syncVoiceConfig(voice.configuration());
           if (state.phase !== "listening" && state.phase !== "speaking") {
             if (voiceAudioLevel() !== 0) voiceAudioLevel.set(0);
             driver.updateAudioLevel(0);
           }
-          if (state.error && state.error !== previousError && activeSpace() !== "voice") {
-            notify(state.error);
+          if (isFreshVoiceError(previous, state) && activeSpace() !== "voice") {
+            notify(state.error, VOICE_ERROR_NOTIFY_OPTIONS);
           }
         },
         onVoiceAudioLevel: (level) => {

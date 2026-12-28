@@ -360,6 +360,7 @@ export async function executeVerbatimTurn(
     }
     const stage = error instanceof CascadedStageError ? error.stage : target.stage;
     settleTurnTraces(turn, { kind: "error", stage, message: error instanceof Error ? error.message : String(error) });
+    controller.abort();
     host.setActiveTurn(undefined);
     host.resolveNotice(notice, { completed: false, interruptedReason: "tts_failed" });
     host.failWithCause(stage, error);
@@ -780,6 +781,7 @@ export async function executeLlmBackedTurn(
     const stage = error instanceof CascadedStageError ? error.stage : "llm.stream";
     const msg = error instanceof Error ? error.message : String(error);
     settleTurnTraces(turn, { kind: "error", stage, message: msg });
+    controller.abort();
     host.setActiveTurn(undefined);
     host.resolveNotice(notice, { completed: false, interruptedReason: "turn_failed" });
     host.failWithCause(stage, error);

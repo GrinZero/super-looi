@@ -47,6 +47,21 @@ export function describeVoiceFailure(
   };
 }
 
+/**
+ * Failure stages scoped to a single turn or utterance: the transport and audio
+ * device stay usable, so the session should reset the failed turn and keep
+ * listening instead of tearing down the whole voice connection.
+ */
+const TURN_SCOPED_STAGE_PREFIXES = ["asr.", "llm.", "tts."];
+const TURN_SCOPED_STAGES = new Set(["response.stream.timeout", "response.timeout"]);
+
+export function isTurnScopedVoiceStage(stage: string): boolean {
+  return (
+    TURN_SCOPED_STAGES.has(stage) ||
+    TURN_SCOPED_STAGE_PREFIXES.some((prefix) => stage.startsWith(prefix))
+  );
+}
+
 export function nativeAudioFailure(status: ReturnType<VoiceAudioPort["status"]>): Error {
   const error = new Error(status.error ||
     `Native audio state: ${status.state}; capture mode: ${status.captureMode}; wake model ready: ${status.kwsReady}`);
