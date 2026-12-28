@@ -21,6 +21,14 @@ export type TaskTraceExportBundle = MobileTaskTraceExport;
 
 /** Safe ceiling for mobile clipboard IPC; larger bundles direct the user to workspace file export without truncating data. */
 export const MAX_CLIPBOARD_TRACE_BYTES = 512 * 1024;
+/** Max length for any single string field inside an exported trace bundle before head+tail truncation. */
+export const MAX_TRACE_STRING_CHARS = 8_192;
+const TRACE_STRING_HEAD_CHARS = 6_000;
+const TRACE_STRING_TAIL_CHARS = 1_000;
+const MAX_TRACE_DATA_URI_CHARS = 512;
+const MIN_DEDUP_SYSTEM_PROMPT_CHARS = 256;
+const MIN_DEDUP_REQUEST_FIELD_CHARS = 512;
+const REDUNDANT_LLM_REQUEST_KEYS = new Set(["messages", "input", "tools", "system", "instructions"]);
 
 export type TraceClipboardExportResult =
   | {
@@ -126,6 +134,231 @@ function redactUnknown(
   } finally {
     visited.delete(value);
   }
+}
+
+function sliceHeadSafe(raw: string, count: number): string {
+  if (count >= raw.length) return raw;
+  const code = raw.charCodeAt(count - 1);
+  return code >= 0xd800 && code <= 0xdbff ? raw.slice(0, count - 1) : raw.slice(0, count);
+}
+
+function sliceTailSafe(raw: string, count: number): string {
+  if (count >= raw.length) return raw;
+  const start = raw.length - count;
+  const code = raw.charCodeAt(start);
+  return code >= 0xdc00 && code <= 0xdfff ? raw.slice(start + 1) : raw.slice(start);
+}
+
+function truncateTraceString(raw: string): string {
+  if (raw.length > MAX_TRACE_DATA_URI_CHARS && /^data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,/i.test(raw)) {
+    const prefixEnd = Math.min(raw.length, raw.indexOf(",") + 1 + 96);
+    const prefix = sliceHeadSafe(raw, prefixEnd);
+    const omitted = raw.length - prefix.length;
+    return `${prefix}…[truncated base64 data-uri: ${omitted} chars omitted; originalChars=${raw.length}]`;
+  }
+  if (raw.length <= MAX_TRACE_STRING_CHARS) return raw;
+  const head = sliceHeadSafe(raw, TRACE_STRING_HEAD_CHARS);
+  const tail = sliceTailSafe(raw, TRACE_STRING_TAIL_CHARS);
+  const omitted = raw.length - head.length - tail.length;
+  return `${head}\n…[truncated ${omitted} chars; originalChars=${raw.length}]…\n${tail}`;
+}
+
+function truncateLargeStrings(value: unknown, visited = new WeakSet<object>()): unknown {
+  if (typeof value === "string") return truncateTraceString(value);
+  if (!value || typeof value !== "object") return value;
+  if (visited.has(value)) return value;
+  visited.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => truncateLargeStrings(item, visited));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = truncateLargeStrings(v, visited);
+    }
+    return out;
+  } finally {
+    visited.delete(value);
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function slimLlmObservations(
+  observations: ReadonlyArray<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const seenSystemPrompts = new Map<string, string>();
+  const seenTools = new Map<string, string>();
+  let prevMessageFingerprints: string[] = [];
+  let prevMessagesSpanId: string | undefined;
+
+  return observations.map((obs, idx) => {
+    const attrs = obs.attributes;
+    if (!isPlainObject(attrs)) return obs;
+
+    const isLlmGen = obs.name === "llm.chat" || obs.name === "cascaded.llm" || obs.type === "generation";
+    if (!isLlmGen) return obs;
+
+    const spanId = typeof obs.spanId === "string" && obs.spanId.trim() ? obs.spanId : `obs#${idx}`;
+    const rawInput = attrs["langfuse.observation.input"];
+    const rawRequest = attrs["langfuse.observation.metadata.request"];
+    let nextAttrs: Record<string, unknown> | undefined;
+
+    const ensureAttrs = () => {
+      if (!nextAttrs) nextAttrs = { ...attrs };
+      return nextAttrs;
+    };
+
+    const hasInputObj = isPlainObject(rawInput);
+    if (hasInputObj) {
+      let nextInput: Record<string, unknown> | undefined;
+      const ensureInput = () => {
+        if (!nextInput) nextInput = { ...rawInput };
+        return nextInput;
+      };
+
+      if (typeof rawInput.systemPrompt === "string" && rawInput.systemPrompt.length >= MIN_DEDUP_SYSTEM_PROMPT_CHARS) {
+        const refSpan = seenSystemPrompts.get(rawInput.systemPrompt);
+        if (refSpan) {
+          ensureInput().systemPrompt = {
+            $dedup: "same_as_previous",
+            refSpanId: refSpan,
+            originalChars: rawInput.systemPrompt.length,
+          };
+        } else {
+          seenSystemPrompts.set(rawInput.systemPrompt, spanId);
+        }
+      }
+
+      if (Array.isArray(rawInput.tools) && rawInput.tools.length > 0) {
+        const toolsKey = JSON.stringify(rawInput.tools);
+        const refSpan = seenTools.get(toolsKey);
+        if (refSpan) {
+          ensureInput().tools = {
+            $dedup: "same_as_previous",
+            refSpanId: refSpan,
+            count: rawInput.tools.length,
+            originalChars: toolsKey.length,
+          };
+        } else {
+          seenTools.set(toolsKey, spanId);
+        }
+      }
+
+      if (Array.isArray(rawInput.messages) && rawInput.messages.length > 0) {
+        const currFingerprints = rawInput.messages.map((m) => JSON.stringify(m));
+        let prefixLen = 0;
+        const maxPrefix = Math.min(prevMessageFingerprints.length, currFingerprints.length);
+        while (prefixLen < maxPrefix && prevMessageFingerprints[prefixLen] === currFingerprints[prefixLen]) {
+          prefixLen++;
+        }
+        const matchedSpan = prevMessagesSpanId;
+        prevMessageFingerprints = currFingerprints;
+        prevMessagesSpanId = spanId;
+
+        if (prefixLen > 0 && matchedSpan) {
+          ensureInput().messages = [
+            {
+              $dedup: "omitted_prefix_messages",
+              refSpanId: matchedSpan,
+              omittedCount: prefixLen,
+              totalMessages: rawInput.messages.length,
+            },
+            ...rawInput.messages.slice(prefixLen),
+          ];
+        }
+      }
+
+      if (nextInput) {
+        ensureAttrs()["langfuse.observation.input"] = nextInput;
+      }
+    }
+
+    if (hasInputObj && isPlainObject(rawRequest)) {
+      const hasInputKey = (requestKey: string): boolean => {
+        if (requestKey === "tools") return rawInput.tools !== undefined;
+        if (requestKey === "system" || requestKey === "instructions") {
+          return (
+            rawInput.systemPrompt !== undefined ||
+            rawInput.system !== undefined ||
+            rawInput.instructions !== undefined
+          );
+        }
+        if (requestKey === "messages" || requestKey === "input") {
+          return rawInput.messages !== undefined || rawInput.input !== undefined;
+        }
+        return false;
+      };
+      let nextRequest: Record<string, unknown> | undefined;
+      for (const [key, val] of Object.entries(rawRequest)) {
+        if (!REDUNDANT_LLM_REQUEST_KEYS.has(key) || !hasInputKey(key)) continue;
+        const serializedLen = typeof val === "string" ? val.length : JSON.stringify(val)?.length ?? 0;
+        if (serializedLen < MIN_DEDUP_REQUEST_FIELD_CHARS) continue;
+        if (!nextRequest) nextRequest = { ...rawRequest };
+        nextRequest[key] = {
+          $dedup: "see_observation_input",
+          originalChars: serializedLen,
+          ...(Array.isArray(val) ? { count: val.length } : {}),
+        };
+      }
+      if (nextRequest) {
+        ensureAttrs()["langfuse.observation.metadata.request"] = nextRequest;
+      }
+    }
+
+    return nextAttrs ? { ...obs, attributes: nextAttrs } : obs;
+  });
+}
+
+function formatCompactArrayBlock(items: readonly unknown[], indent: string): string {
+  if (items.length === 0) return "[]";
+  const inner = `${indent}  `;
+  return `[\n${items.map((item) => `${inner}${JSON.stringify(item) ?? "null"}`).join(",\n")}\n${indent}]`;
+}
+
+function formatShallowObjectBlock(obj: Record<string, unknown>, indent: string): string {
+  const inner = `${indent}  `;
+  const lines: string[] = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined) continue;
+    const serialized = JSON.stringify(v);
+    if (serialized === undefined) continue;
+    lines.push(`${inner}${JSON.stringify(k)}: ${serialized}`);
+  }
+  if (lines.length === 0) return "{}";
+  return `{\n${lines.join(",\n")}\n${indent}}`;
+}
+
+/**
+ * Formats a trace export bundle as valid JSON with shallow top-level structure and
+ * one compact line per observation / transcript entry / plugin to avoid tens of thousands
+ * of whitespace-heavy pretty-printed lines while keeping diffs and previews readable.
+ */
+export function formatTraceBundleJson(bundle: TaskTraceExportBundle): string {
+  const transcript = bundle.sessionTranscript;
+  const transcriptLines: string[] = [
+    `    "status": ${JSON.stringify(transcript.status)}`,
+    ...(transcript.sessionId !== undefined ? [`    "sessionId": ${JSON.stringify(transcript.sessionId)}`] : []),
+    ...(transcript.sourcePath !== undefined ? [`    "sourcePath": ${JSON.stringify(transcript.sourcePath)}`] : []),
+    `    "entries": ${formatCompactArrayBlock(transcript.entries, "    ")}`,
+    ...(transcript.parseErrors !== undefined ? [`    "parseErrors": ${JSON.stringify(transcript.parseErrors)}`] : []),
+    ...(transcript.stage !== undefined ? [`    "stage": ${JSON.stringify(transcript.stage)}`] : []),
+    ...(transcript.code !== undefined ? [`    "code": ${JSON.stringify(transcript.code)}`] : []),
+    ...(transcript.reason !== undefined ? [`    "reason": ${JSON.stringify(transcript.reason)}`] : []),
+  ];
+
+  return [
+    "{",
+    `  "schemaVersion": ${JSON.stringify(bundle.schemaVersion)},`,
+    `  "meta": ${JSON.stringify(bundle.meta)},`,
+    `  "task": ${formatShallowObjectBlock(bundle.task, "  ")},`,
+    `  "observations": ${formatCompactArrayBlock(bundle.observations, "  ")},`,
+    `  "sessionTranscript": {\n${transcriptLines.join(",\n")}\n  },`,
+    `  "plugins": ${formatCompactArrayBlock(bundle.plugins, "  ")}`,
+    "}",
+  ].join("\n");
 }
 
 function summarizePlugins(
@@ -372,15 +605,24 @@ export class TaskTraceExporter {
 
     const sessionId = resolveSessionId(taskWithoutObs, obsArray);
     const traceId = resolveTraceId(taskWithoutObs, obsArray);
-    const redactedTask = redactUnknown(taskWithoutObs, this.options.redactSecrets) as Record<string, unknown>;
+    const redactedTask = truncateLargeStrings(
+      redactUnknown(taskWithoutObs, this.options.redactSecrets),
+    ) as Record<string, unknown>;
     const redactedObservations = obsArray.map(
       (obs) => redactUnknown(obs, this.options.redactSecrets) as Record<string, unknown>,
     );
-    const sessionTranscript = readSessionTranscript(
+    const slimObservations = slimLlmObservations(redactedObservations).map(
+      (obs) => truncateLargeStrings(obs) as Record<string, unknown>,
+    );
+    const rawTranscript = readSessionTranscript(
       this.sessionsDirectory,
       sessionId,
       this.options.redactSecrets,
     );
+    const sessionTranscript: TraceExportSessionTranscript = {
+      ...rawTranscript,
+      entries: rawTranscript.entries.map((entry) => truncateLargeStrings(entry)),
+    };
     const plugins = summarizePlugins(
       this.options.getPlugins?.() ?? [],
       this.options.redactSecrets,
@@ -402,7 +644,7 @@ export class TaskTraceExporter {
       schemaVersion: 1,
       meta,
       task: redactedTask,
-      observations: redactedObservations,
+      observations: slimObservations,
       sessionTranscript,
       plugins,
     };
@@ -414,7 +656,7 @@ export class TaskTraceExporter {
     readonly byteLength: number;
   } {
     const bundle = this.buildBundle(taskId);
-    const json = JSON.stringify(bundle, null, 2);
+    const json = formatTraceBundleJson(bundle);
     return { bundle, json, byteLength: new TextEncoder().encode(json).byteLength };
   }
 

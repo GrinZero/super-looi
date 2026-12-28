@@ -181,7 +181,29 @@ test("MobileManagementFacade enforces sandboxing, size limits, schedules labelin
   const hugePreview = await facade.readWorkspaceFile("huge.txt");
   assert.equal(hugePreview.truncated, true);
   assert.equal(hugePreview.sizeBytes, 4_200_000);
-  assert.equal(hugePreview.content.length, 4 * 1024 * 1024);
+  assert.equal(hugePreview.previewBytes, 256 * 1024);
+  assert.equal(hugePreview.content.length, 256 * 1024);
+
+  // Multi-byte UTF-8 boundary + preview mode redaction: preview trims incomplete trailing sequence and redacts secrets while advancing raw byte offset.
+  const utf8Prefix = "a".repeat(256 * 1024 - 1);
+  const utf8Content = `${utf8Prefix}你好世界 secret=sk-topsecret-12345 结尾`;
+  fs.writeFileSync(path.join(workspace, "utf8-boundary.txt"), utf8Content, "utf8");
+  const utf8Preview = await facade.readWorkspaceFile("utf8-boundary.txt");
+  assert.equal(utf8Preview.truncated, true);
+  assert.equal(utf8Preview.previewBytes, 256 * 1024 - 1);
+  assert.equal(utf8Preview.content.includes("\uFFFD"), false);
+  const utf8Rest = await facade.readWorkspaceChunk("utf8-boundary.txt", utf8Preview.previewBytes!, 1024, "preview");
+  assert.equal(utf8Rest.eof, true);
+  assert.equal(utf8Rest.redacted, true);
+  const restText = Buffer.from(utf8Rest.base64, "base64").toString("utf8");
+  assert.equal(restText.includes("sk-topsecret-12345"), false);
+  assert.equal(utf8Preview.content + restText, `${utf8Prefix}你好世界 secret=[redacted] 结尾`);
+  assert.equal(utf8Preview.previewBytes! + utf8Rest.length, Buffer.byteLength(utf8Content, "utf8"));
+
+  // Custom maxBytes ceiling (e.g. sidebar 128 KiB) is respected directly on mobile.
+  const sidebarPreview = await facade.readWorkspaceFile("huge.txt", 128 * 1024);
+  assert.equal(sidebarPreview.truncated, true);
+  assert.equal(sidebarPreview.previewBytes, 128 * 1024);
 
   const chunk1 = await facade.readWorkspaceChunk("huge.txt", 0, 2_500_000);
   assert.equal(chunk1.eof, false);

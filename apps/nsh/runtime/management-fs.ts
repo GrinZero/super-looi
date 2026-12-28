@@ -172,7 +172,7 @@ export function searchMemoryDocs(
         walk(childAbs, childRel);
       } else if (dirent.isFile() && dirent.name.endsWith(".md")) {
         visitedFiles++;
-        if (fs.statSync(childAbs).size > MAX_WORKSPACE_PREVIEW_BYTES) continue;
+        if (fs.statSync(childAbs).size > MAX_MEMORY_READ_BYTES) continue;
         const lines = fs.readFileSync(childAbs, "utf8").split("\n");
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i]!;
@@ -218,10 +218,37 @@ export function listWorkspaceDir(workspaceRoot: string, dir: string, maxEntries:
   return { dir: rel, entries: truncated ? entries.slice(0, cap) : entries, truncated, protectionNotice };
 }
 
+/**
+ * Trims 1..3 trailing bytes of an incomplete multi-byte UTF-8 sequence when a file
+ * is sliced at an arbitrary byte ceiling so decoding never emits replacement glyphs
+ * and subsequent `readChunk` offsets align cleanly on character boundaries.
+ */
+export function trimIncompleteUtf8Tail(buf: Buffer): Buffer {
+  const len = buf.length;
+  if (len === 0) return buf;
+  let i = len - 1;
+  // Walk back over up to 3 UTF-8 continuation bytes (10xxxxxx).
+  while (i >= 0 && len - 1 - i < 3 && (buf[i]! & 0xc0) === 0x80) {
+    i--;
+  }
+  if (i < 0) return buf;
+  const lead = buf[i]!;
+  let expectedLen = 1;
+  if ((lead & 0x80) === 0x00) expectedLen = 1;
+  else if ((lead & 0xe0) === 0xc0) expectedLen = 2;
+  else if ((lead & 0xf0) === 0xe0) expectedLen = 3;
+  else if ((lead & 0xf8) === 0xf0) expectedLen = 4;
+  else return buf;
+
+  const actualLen = len - i;
+  return actualLen < expectedLen ? buf.subarray(0, i) : buf;
+}
+
 export function readWorkspaceDoc(
   workspaceRoot: string,
   relativePath: string,
   redactSecrets: (text: string) => string,
+  maxBytes = MAX_WORKSPACE_PREVIEW_BYTES,
 ): MobileWorkspaceReadResult {
   const rel = normalizeRelative(relativePath, "management.workspace.read", false);
   const { abs } = resolveSandboxPath(workspaceRoot, rel, "management.workspace.read");
@@ -232,7 +259,8 @@ export function readWorkspaceDoc(
   if (!st.isFile()) {
     throw new PluginKernelError({ stage: "management.workspace.read", code: "EISDIR", reason: `Path is not a file: ${rel}` });
   }
-  const readBytes = Math.min(st.size, MAX_WORKSPACE_PREVIEW_BYTES);
+  const boundedMax = Math.max(1, Math.min(MAX_WORKSPACE_PREVIEW_BYTES, Math.floor(maxBytes) || MAX_WORKSPACE_PREVIEW_BYTES));
+  const readBytes = Math.min(st.size, boundedMax);
   const buf = Buffer.allocUnsafe(readBytes);
   const fd = fs.openSync(abs, "r");
   let actualBytes = 0;
@@ -245,20 +273,22 @@ export function readWorkspaceDoc(
   } finally {
     fs.closeSync(fd);
   }
-  const slice = actualBytes === readBytes ? buf : buf.subarray(0, actualBytes);
-  if (slice.subarray(0, Math.min(slice.length, 8192)).includes(0)) {
+  const rawSlice = actualBytes === readBytes ? buf : buf.subarray(0, actualBytes);
+  if (rawSlice.subarray(0, Math.min(rawSlice.length, 8192)).includes(0)) {
     throw new PluginKernelError({
       stage: "management.workspace.read",
       code: "ERR_WORKSPACE_BINARY_FILE",
       reason: `Binary file preview is not supported: ${rel}`,
     });
   }
+  const slice = st.size > rawSlice.byteLength ? trimIncompleteUtf8Tail(rawSlice) : rawSlice;
   const protectedSystemDir = isProtectedWorkspaceRel(rel);
   return {
     path: rel,
     content: redactSecrets(slice.toString("utf8")),
     sizeBytes: st.size,
-    truncated: st.size > MAX_WORKSPACE_PREVIEW_BYTES,
+    previewBytes: slice.byteLength,
+    truncated: st.size > slice.byteLength,
     protectedSystemDir,
     ...(protectedSystemDir ? { protectionLabel: PROTECTED_SCHEDULES_LABEL } : {}),
   };
@@ -269,6 +299,10 @@ export function readWorkspaceChunkDoc(
   relativePath: string,
   offset = 0,
   length = 1_048_576,
+  options?: {
+    readonly mode?: "raw" | "preview";
+    readonly redactSecrets?: (text: string) => string;
+  },
 ): MobileWorkspaceChunkResult {
   const rel = normalizeRelative(relativePath, "management.workspace.readChunk", false);
   const { abs } = resolveSandboxPath(workspaceRoot, rel, "management.workspace.readChunk");
@@ -286,8 +320,10 @@ export function readWorkspaceChunkDoc(
       reason: `File ${rel} (${st.size} bytes) exceeds 64 MiB download limit`,
     });
   }
+  const isPreview = options?.mode === "preview";
   const safeOffset = Math.max(0, Math.min(st.size, Math.floor(offset)));
-  const maxChunk = Math.max(1, Math.min(MAX_WORKSPACE_CHUNK_BYTES, Math.floor(length) || 1_048_576));
+  const maxAllowedChunk = isPreview ? MAX_WORKSPACE_PREVIEW_BYTES : MAX_WORKSPACE_CHUNK_BYTES;
+  const maxChunk = Math.max(1, Math.min(maxAllowedChunk, Math.floor(length) || (isPreview ? MAX_WORKSPACE_PREVIEW_BYTES : 1_048_576)));
   const targetBytes = Math.max(0, Math.min(maxChunk, st.size - safeOffset));
   const buf = Buffer.allocUnsafe(targetBytes);
   const fd = fs.openSync(abs, "r");
@@ -301,15 +337,32 @@ export function readWorkspaceChunkDoc(
   } finally {
     fs.closeSync(fd);
   }
-  const slice = actualBytes === targetBytes ? buf : buf.subarray(0, actualBytes);
+  const rawSlice = actualBytes === targetBytes ? buf : buf.subarray(0, actualBytes);
   const protectedSystemDir = isProtectedWorkspaceRel(rel);
+  if (isPreview) {
+    const reachedEnd = safeOffset + rawSlice.byteLength >= st.size;
+    const safeSlice = reachedEnd ? rawSlice : trimIncompleteUtf8Tail(rawSlice);
+    const decoded = safeSlice.toString("utf8");
+    const redactedText = options?.redactSecrets ? options.redactSecrets(decoded) : decoded;
+    return {
+      path: rel,
+      offset: safeOffset,
+      length: safeSlice.byteLength,
+      totalBytes: st.size,
+      eof: safeOffset + safeSlice.byteLength >= st.size,
+      base64: Buffer.from(redactedText, "utf8").toString("base64"),
+      redacted: true,
+      protectedSystemDir,
+      ...(protectedSystemDir ? { protectionLabel: PROTECTED_SCHEDULES_LABEL } : {}),
+    };
+  }
   return {
     path: rel,
     offset: safeOffset,
-    length: slice.length,
+    length: rawSlice.length,
     totalBytes: st.size,
-    eof: safeOffset + slice.length >= st.size,
-    base64: slice.toString("base64"),
+    eof: safeOffset + rawSlice.length >= st.size,
+    base64: rawSlice.toString("base64"),
     protectedSystemDir,
     ...(protectedSystemDir ? { protectionLabel: PROTECTED_SCHEDULES_LABEL } : {}),
   };

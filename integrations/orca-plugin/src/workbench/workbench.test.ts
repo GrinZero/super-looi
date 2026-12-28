@@ -298,10 +298,10 @@ test("workbench controller tracks theme, worker events, workbench.open, and work
   sidebarCtrl.dispose();
 });
 
-test("worker allows full 4 MiB char read for editor surface and 1 MiB for sidebar panel", async () => {
-  assert.equal(resolveReadTextLimit("editor"), 4_194_304);
-  assert.equal(resolveReadTextLimit("panel"), 1_048_576);
-  assert.equal(resolveReadTextLimit(undefined), 1_048_576);
+test("worker caps inline workspace read at 256 KiB for editor surface and 128 KiB for sidebar panel", async () => {
+  assert.equal(resolveReadTextLimit("editor"), 256 * 1024);
+  assert.equal(resolveReadTextLimit("panel"), 128 * 1024);
+  assert.equal(resolveReadTextLimit(undefined), 128 * 1024);
 
   const host = mockHost({
     settings: { port: 0, bindHost: "127.0.0.1", allowRemoteControl: true, pairingTtlSeconds: 300 },

@@ -1,5 +1,5 @@
 import type { EncryptedWireFrame } from "./crypto.js";
-import { BridgeProtocolError, MAX_TERMINAL_READ_LINES, MAX_WORKSPACE_CHUNK_BYTES } from "./errors.js";
+import { BridgeProtocolError, MAX_TERMINAL_READ_LINES, MAX_WORKSPACE_CHUNK_BYTES, MAX_WORKSPACE_PREVIEW_BYTES } from "./errors.js";
 import {
   FORBIDDEN_MAC_METHODS,
   MAC_METHOD_RISK,
@@ -357,15 +357,34 @@ export function validateMobileManagementCall(
       }
       break;
     case "mobile.memory.read":
-    case "mobile.workspace.read":
       params.path = requireNonEmptyStr(rawParams, "path", stage, 512);
       break;
+    case "mobile.workspace.read": {
+      params.path = requireNonEmptyStr(rawParams, "path", stage, 512);
+      if (rawParams.maxBytes !== undefined) {
+        const rawMax = typeof rawParams.maxBytes === "number" && Number.isFinite(rawParams.maxBytes)
+          ? Math.floor(rawParams.maxBytes)
+          : MAX_WORKSPACE_PREVIEW_BYTES;
+        params.maxBytes = Math.max(1, Math.min(MAX_WORKSPACE_PREVIEW_BYTES, rawMax));
+      }
+      break;
+    }
     case "mobile.workspace.readChunk": {
       params.path = requireNonEmptyStr(rawParams, "path", stage, 512);
       const rawOffset = typeof rawParams.offset === "number" && Number.isSafeInteger(rawParams.offset) ? rawParams.offset : 0;
       const rawLen = typeof rawParams.length === "number" && Number.isFinite(rawParams.length) ? Math.floor(rawParams.length) : 1_048_576;
       params.offset = Math.max(0, rawOffset);
       params.length = Math.max(1, Math.min(MAX_WORKSPACE_CHUNK_BYTES, rawLen));
+      if (rawParams.mode !== undefined) {
+        if (rawParams.mode !== "raw" && rawParams.mode !== "preview") {
+          throw new BridgeProtocolError({
+            stage,
+            code: "ERR_INVALID_PARAMS",
+            reason: `Invalid workspace readChunk mode: ${String(rawParams.mode)}`,
+          });
+        }
+        params.mode = rawParams.mode;
+      }
       break;
     }
     case "mobile.memory.search":

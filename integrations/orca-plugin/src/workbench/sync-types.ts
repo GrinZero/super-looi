@@ -111,9 +111,15 @@ export interface WorkbenchState {
   readonly selectedWorkspacePath: string | null;
   readonly selectedWorkspaceMeta: MobileWorkspaceEntry | null;
   readonly selectedWorkspaceDoc: MobileWorkspaceReadResult | null;
+  readonly workspacePreviewOffset: number;
+  readonly workspacePreviewCanLoadMore: boolean;
+  readonly workspacePreviewLoadingMore: boolean;
+  readonly workspaceFileLoading: boolean;
+  readonly workspaceDocVersion: number;
   readonly workspaceBinaryInfo: BinaryInspectorInfo | null;
   readonly workspaceWordWrap: boolean;
   readonly workspaceMarkdownMode: "preview" | "source";
+  readonly workspaceJsonMode: "source" | "summary";
   readonly auditFilter: AuditFilterId;
   readonly pairingModalOpen: boolean;
   readonly unpairConfirming: boolean;
@@ -214,9 +220,15 @@ export function createInitialWorkbenchState(options?: {
     selectedWorkspacePath: null,
     selectedWorkspaceMeta: null,
     selectedWorkspaceDoc: null,
+    workspacePreviewOffset: 0,
+    workspacePreviewCanLoadMore: false,
+    workspacePreviewLoadingMore: false,
+    workspaceFileLoading: false,
+    workspaceDocVersion: 0,
     workspaceBinaryInfo: null,
     workspaceWordWrap: true,
     workspaceMarkdownMode: "preview",
+    workspaceJsonMode: "source",
     auditFilter: "all",
     pairingModalOpen: false,
     unpairConfirming: false,

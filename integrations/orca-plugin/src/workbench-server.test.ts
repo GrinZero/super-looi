@@ -122,6 +122,13 @@ test("workbench web server enforces loopback, auth cookie exchange, TS transform
   assert.equal(syncJs.includes("../generated/protocol.js"), false);
   assert.ok(syncJs.includes("export class WorkbenchController"));
 
+  for (const modName of ["virtual-code-viewer.ts", "json-summary.ts", "views-workspace.ts"]) {
+    const modRes = await fetch(`${server.baseUrl}/${modName}`, { headers: { Cookie: cookie } });
+    assert.equal(modRes.status, 200, `${modName} should be served cleanly`);
+    const modJs = await modRes.text();
+    assert.equal(modJs.includes("../generated/protocol.js"), false, `${modName} must not import protocol at runtime`);
+  }
+
   // Path traversal & test files rejected
   assert.equal((await rawHttpGet(server.port, "/../worker.ts", { Cookie: cookie })).status, 404);
   assert.equal((await fetch(`${server.baseUrl}/%2e%2e/worker.ts`, { headers: { Cookie: cookie } })).status, 404);

@@ -37,8 +37,13 @@ export interface PluginManagementCapability {
   readMemory(relativePath: string): Promise<MobileMemoryReadResult>;
   searchMemory(query: string, limit?: number): Promise<MobileMemorySearchResult>;
   listWorkspace(dir?: string, maxEntries?: number): Promise<MobileWorkspaceListResult>;
-  readWorkspaceFile(relativePath: string): Promise<MobileWorkspaceReadResult>;
-  readWorkspaceChunk(relativePath: string, offset?: number, length?: number): Promise<MobileWorkspaceChunkResult>;
+  readWorkspaceFile(relativePath: string, maxBytes?: number): Promise<MobileWorkspaceReadResult>;
+  readWorkspaceChunk(
+    relativePath: string,
+    offset?: number,
+    length?: number,
+    mode?: "raw" | "preview",
+  ): Promise<MobileWorkspaceChunkResult>;
   getSchedulesSnapshot(): Promise<MobileSchedulesSnapshot>;
   listScheduleRuns(options?: { readonly ruleId?: string; readonly limit?: number }): Promise<MobileScheduleRunsListResult>;
   createScheduleRule(

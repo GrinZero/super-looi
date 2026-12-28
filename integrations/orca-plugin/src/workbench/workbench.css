@@ -423,7 +423,7 @@ html.light .wb-phone { color-scheme: light; }
 .wb-pane-right { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--wb-canvas); }
 .wb-pane-toolbar { padding: 10px 12px; border-bottom: 1px solid var(--wb-border); display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
 .wb-pane-header { min-height: 40px; padding: 6px 16px; border-bottom: 1px solid var(--wb-border); background: var(--wb-canvas); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; }
-.wb-pane-body { flex: 1; min-height: 0; overflow-y: auto; }
+.wb-pane-body { flex: 1; min-height: 0; overflow: auto; }
 .wb-pane-foot { padding: 7px 12px; border-top: 1px solid var(--wb-border); background: var(--wb-chrome); font-size: 11px; color: var(--orca-muted-foreground); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
 
 .wb-task-row {

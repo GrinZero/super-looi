@@ -281,18 +281,22 @@ export class MobileManagementFacade {
     return listWorkspaceDir(this.workspaceRoot, dir, maxEntries);
   }
 
-  async readWorkspaceFile(relativePath: string): Promise<MobileWorkspaceReadResult> {
+  async readWorkspaceFile(relativePath: string, maxBytes?: number): Promise<MobileWorkspaceReadResult> {
     this.assertOpen("management.workspace.read");
-    return readWorkspaceDoc(this.workspaceRoot, relativePath, this.options.redactSecrets);
+    return readWorkspaceDoc(this.workspaceRoot, relativePath, this.options.redactSecrets, maxBytes);
   }
 
   async readWorkspaceChunk(
     relativePath: string,
     offset = 0,
     length = 1_048_576,
+    mode: "raw" | "preview" = "raw",
   ): Promise<MobileWorkspaceChunkResult> {
     this.assertOpen("management.workspace.readChunk");
-    return readWorkspaceChunkDoc(this.workspaceRoot, relativePath, offset, length);
+    return readWorkspaceChunkDoc(this.workspaceRoot, relativePath, offset, length, {
+      mode,
+      redactSecrets: mode === "preview" ? this.options.redactSecrets : undefined,
+    });
   }
 
   async getSchedulesSnapshot(): Promise<MobileSchedulesSnapshot> {
@@ -471,9 +475,10 @@ export function createManagementCapability(
     readMemory: async (rel) => requireFacade("management.memory.read").readMemory(rel),
     searchMemory: async (query, limit) => requireFacade("management.memory.search").searchMemory(query, limit),
     listWorkspace: async (dir, max) => requireFacade("management.workspace.list").listWorkspace(dir, max),
-    readWorkspaceFile: async (rel) => requireFacade("management.workspace.read").readWorkspaceFile(rel),
-    readWorkspaceChunk: async (rel, offset, length) =>
-      requireFacade("management.workspace.readChunk").readWorkspaceChunk(rel, offset, length),
+    readWorkspaceFile: async (rel, maxBytes) =>
+      requireFacade("management.workspace.read").readWorkspaceFile(rel, maxBytes),
+    readWorkspaceChunk: async (rel, offset, length, mode) =>
+      requireFacade("management.workspace.readChunk").readWorkspaceChunk(rel, offset, length, mode),
     getSchedulesSnapshot: async () => requireFacade("management.schedules.snapshot").getSchedulesSnapshot(),
     listScheduleRuns: async (opts) => requireFacade("management.schedules.runs.list").listScheduleRuns(opts),
     createScheduleRule: async (input, origin) =>

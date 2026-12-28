@@ -70,12 +70,16 @@ export async function routeManagementRequest(options: {
     case "mobile.workspace.list":
       return management.listWorkspace(String(params.dir ?? "."), Number(params.maxEntries ?? 500));
     case "mobile.workspace.read":
-      return management.readWorkspaceFile(String(params.path));
+      return management.readWorkspaceFile(
+        String(params.path),
+        typeof params.maxBytes === "number" ? params.maxBytes : undefined,
+      );
     case "mobile.workspace.readChunk":
       return management.readWorkspaceChunk(
         String(params.path),
         Number(params.offset ?? 0),
         Number(params.length ?? 1_048_576),
+        params.mode === "preview" ? "preview" : "raw",
       );
     case "mobile.schedules.snapshot":
       return management.getSchedulesSnapshot();

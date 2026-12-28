@@ -127,16 +127,31 @@ test("Mac and Mobile validators enforce P0 whitelist, clamping, and L3/L4 deny",
     (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
   );
 
+  const wsRead = validateMobileManagementCall("mobile.workspace.read", {
+    path: ".looi-traces/t.json",
+    maxBytes: 99_999_999,
+  });
+  assert.deepEqual(wsRead.params, {
+    path: ".looi-traces/t.json",
+    maxBytes: 256 * 1024,
+  });
+
   const chunk = validateMobileManagementCall("mobile.workspace.readChunk", {
     path: "bundle.tgz",
     offset: 1024,
     length: 99_999_999,
+    mode: "preview",
   });
   assert.deepEqual(chunk.params, {
     path: "bundle.tgz",
     offset: 1024,
     length: 4 * 1024 * 1024,
+    mode: "preview",
   });
+  assert.throws(
+    () => validateMobileManagementCall("mobile.workspace.readChunk", { path: "a.txt", mode: "evil" }),
+    (err: unknown) => err instanceof BridgeProtocolError && err.code === "ERR_INVALID_PARAMS",
+  );
 
   assert.throws(
     () => validateWireFrame({ v: 2 }),

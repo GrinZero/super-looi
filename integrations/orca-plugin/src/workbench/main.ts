@@ -10,7 +10,7 @@ import { renderOverviewView } from "./views-overview.ts";
 import { renderPhone } from "./views-phone.ts";
 import { renderSchedulesView } from "./views-schedules.ts";
 import { renderTasksView } from "./views-tasks.ts";
-import { renderWorkspaceView } from "./views-workspace.ts";
+import { releaseWorkspaceView, renderWorkspaceView, updateWorkspaceView } from "./views-workspace.ts";
 
 function applyThemeClass(colorScheme: "light" | "dark"): void {
   document.documentElement.classList.remove("light", "dark");
@@ -29,6 +29,9 @@ function applyEditorTypography(state: WorkbenchState): void {
 function renderActiveStage(state: WorkbenchState, ctrl: WorkbenchController): HTMLElement {
   if (state.activeTab !== "embodied") {
     releaseEmbodiedVideo();
+  }
+  if (state.activeTab !== "workspace") {
+    releaseWorkspaceView();
   }
   switch (state.activeTab) {
     case "embodied":
@@ -50,6 +53,15 @@ function renderActiveStage(state: WorkbenchState, ctrl: WorkbenchController): HT
 
 function computeStageKey(state: WorkbenchState): unknown[] {
   const snap = state.snapshot;
+  if (state.activeTab === "workspace") {
+    return [
+      "workspace",
+      state.surface,
+      state.surface === "sidebar" ? Boolean(state.sidebarDetailOpen && state.selectedWorkspacePath) : false,
+      snap?.status ?? null,
+      snap?.pairedDevice?.mobileDeviceId ?? null,
+    ];
+  }
   const base = [
     state.activeTab,
     state.surface,
@@ -138,20 +150,6 @@ function computeStageKey(state: WorkbenchState): unknown[] {
         state.selectedMemoryDoc,
         state.memorySearchHits,
         state.memoryLoading,
-      ];
-    case "workspace":
-      return [
-        ...base,
-        state.workspaceEntries,
-        state.workspaceExpanded,
-        state.workspaceFilter,
-        state.selectedWorkspacePath,
-        state.selectedWorkspaceDoc,
-        state.workspaceBinaryInfo,
-        state.workspaceWordWrap,
-        state.workspaceMarkdownMode,
-        state.downloadState,
-        state.workspaceLoading,
       ];
   }
 }
@@ -423,6 +421,8 @@ function boot(): void {
       renderStageWithScroll(shell.stage, state, ctrl);
     } else if (state.activeTab === "embodied") {
       updateEmbodiedLiveNodes(shell.stage, state);
+    } else if (state.activeTab === "workspace") {
+      updateWorkspaceView(state);
     }
   });
 
@@ -445,6 +445,7 @@ function boot(): void {
   window.addEventListener("pagehide", () => {
     window.clearInterval(countdownTimer);
     releaseEmbodiedVideo();
+    releaseWorkspaceView();
     unbindKeys();
     unsubscribe();
     shell.dispose();
