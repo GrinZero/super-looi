@@ -488,6 +488,7 @@ test("awaiting_reply timeout fires at 12s independently of a 90s idleHoldUntilMs
   assert.ok(uiError.startsWith("@looi:runtimeVoiceStageFailed|"), uiError);
   const payload = JSON.parse(uiError.slice(uiError.indexOf("|") + 1));
   assert.equal(payload.stage, "response.timeout");
+  assert.equal(payload.code, "ETIMEDOUT");
   assert.match(payload.detail, /ETIMEDOUT.*12000ms/);
   assert.deepEqual(results, [{ completed: false, interruptedReason: uiError }]);
   await flush();
