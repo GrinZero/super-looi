@@ -371,3 +371,149 @@ test("TaskTraceExporter reports transparent transcript reasons for missing, corr
     assert.equal(closedClip.code, "ERR_RUNTIME_CLOSED");
   }
 });
+
+test("TaskTraceExporter slims repeated multi-turn llm.chat context, truncates huge payloads, and shrinks serialized trace size and line count", (t) => {
+  const { workspaceRoot, sessionsDirectory, storage, history } = setupExporterEnv(t);
+  const taskId = "task_large_trace_120";
+  const sessionId = "sess_large_120";
+  const traceId = "f".repeat(32);
+
+  const bigSystemPrompt = `You are Super LOOI.\n${"Rule: follow safety & precision guidelines. ".repeat(400)}`;
+  const bigTools = Array.from({ length: 25 }, (_, i) => ({
+    name: `tool_${i}`,
+    description: `Tool ${i} performs structured workspace action with detailed docs.`.repeat(8),
+    parameters: {
+      type: "object",
+      properties: {
+        target: { type: "string", description: "Target path or identifier" },
+        payload: { type: "string", description: "JSON encoded payload" },
+      },
+      required: ["target"],
+    },
+  }));
+  const hugeToolOutput = `BEGIN_OUTPUT\n${"x".repeat(24_000)}\nEND_OUTPUT`;
+  const fakeDataUri = `data:image/jpeg;base64,${"A".repeat(16_000)}`;
+
+  storage.tasks.save({
+    id: taskId,
+    sessionId,
+    workspaceRoot,
+    prompt: "Diagnose large workspace trace performance",
+    lane: "foreground",
+    state: "succeeded",
+    createdAt: "2026-12-08T08:00:00.000Z",
+    updatedAt: "2026-12-08T08:02:00.000Z",
+    steps: [{ step: 1, phase: "done", summary: "Completed analysis" }],
+    trace: { traceId, spanId: "1".repeat(16) },
+    result: {
+      taskId,
+      sessionId,
+      answer: "Done",
+      steps: [],
+      toolCallsCount: 7,
+      durationMs: 12_000,
+      finishReason: "stop",
+      runtimeExited: false,
+    },
+  });
+
+  const cumulativeMessages: Array<Record<string, unknown>> = [];
+  const rawObsForBaseline: Array<Record<string, unknown>> = [];
+
+  for (let turn = 1; turn <= 7; turn++) {
+    cumulativeMessages.push({ role: "user", content: `Turn ${turn} user instruction with context` });
+    if (turn > 1) {
+      cumulativeMessages.push({
+        role: "tool",
+        content: turn === 3 ? hugeToolOutput : `Tool result for turn ${turn - 1}: ${"ok ".repeat(150)}`,
+      });
+    }
+    const messagesSnapshot = structuredClone(cumulativeMessages);
+    const attrs = {
+      "langfuse.observation.model.name": "gpt-5.4",
+      "langfuse.observation.metadata.stopReason": turn === 7 ? "stop" : "tool_calls",
+      "langfuse.observation.input": {
+        systemPrompt: bigSystemPrompt,
+        messages: messagesSnapshot,
+        tools: bigTools,
+      },
+      "langfuse.observation.metadata.request": {
+        model: "gpt-5.4",
+        maxTokens: 4096,
+        headers: { Authorization: "Bearer sk-should-be-redacted-123456" },
+        messages: messagesSnapshot,
+        tools: bigTools,
+        instructions: bigSystemPrompt,
+      },
+      "langfuse.observation.output": [{ type: "text", text: `Assistant reply turn ${turn}`, snapshot: fakeDataUri }],
+    };
+    const obsRecord = {
+      traceId,
+      spanId: `${String(turn).padStart(16, "0")}`,
+      parentSpanId: "1".repeat(16),
+      name: "llm.chat",
+      type: "generation" as const,
+      startedAt: 1_700_000_000_000 + turn * 1000,
+      endedAt: 1_700_000_000_500 + turn * 1000,
+      attributes: attrs,
+    };
+    rawObsForBaseline.push(obsRecord);
+    storage.saveObservation(obsRecord);
+  }
+
+  const baselinePrettyJson = JSON.stringify({ observations: rawObsForBaseline }, null, 2);
+  const baselineBytes = Buffer.byteLength(baselinePrettyJson, "utf8");
+  const baselineLines = baselinePrettyJson.split("\n").length;
+
+  const exporter = new TaskTraceExporter({
+    history,
+    sessionsDirectory,
+    workspaceRoot,
+    isClosed: () => false,
+    redactSecrets: (s) => s,
+    now: () => new Date("2026-12-08T08:05:00.000Z"),
+  });
+
+  const written = exporter.writeWorkspaceExport(taskId);
+  assert.equal(written.ok, true);
+  if (!written.ok) return;
+
+  const diskText = fs.readFileSync(written.absolutePath, "utf8");
+  const slimBytes = Buffer.byteLength(diskText, "utf8");
+  const slimLines = diskText.split("\n").length;
+
+  // Dramatic reduction in both payload size and line count vs legacy 2-space full dump.
+  assert.ok(baselineBytes > 500_000, `Expected large baseline (>500KB), got ${baselineBytes}`);
+  assert.ok(slimBytes < baselineBytes * 0.25, `Expected >75% size reduction: baseline=${baselineBytes}, slim=${slimBytes}`);
+  assert.ok(baselineLines > 5_000, `Expected many baseline lines (>5000), got ${baselineLines}`);
+  assert.ok(slimLines < 200, `Expected compact structured lines (<200), got ${slimLines}`);
+
+  const parsed = JSON.parse(diskText);
+  assert.equal(parsed.schemaVersion, 1);
+  assert.equal(parsed.observations.length, 7);
+  assert.equal(diskText.includes("sk-should-be-redacted-123456"), false);
+
+  // Turn 1 keeps first tools & truncated systemPrompt; turn 2+ dedups both and folds message prefix.
+  const turn1Attrs = parsed.observations[0].attributes;
+  const turn2Attrs = parsed.observations[1].attributes;
+  const turn3Attrs = parsed.observations[2].attributes;
+  assert.equal(typeof turn1Attrs["langfuse.observation.input"].systemPrompt, "string");
+  assert.match(turn1Attrs["langfuse.observation.input"].systemPrompt, /originalChars=/);
+  assert.equal(Array.isArray(turn1Attrs["langfuse.observation.input"].tools), true);
+
+  assert.equal(turn2Attrs["langfuse.observation.input"].systemPrompt.$dedup, "same_as_previous");
+  assert.equal(turn2Attrs["langfuse.observation.input"].tools.$dedup, "same_as_previous");
+  assert.equal(turn2Attrs["langfuse.observation.input"].messages[0].$dedup, "omitted_prefix_messages");
+  assert.equal(turn2Attrs["langfuse.observation.input"].messages[0].omittedCount, 1);
+  assert.equal(turn2Attrs["langfuse.observation.metadata.request"].maxTokens, 4096);
+  assert.equal(turn2Attrs["langfuse.observation.metadata.request"].headers.Authorization, "[redacted]");
+  assert.equal(turn2Attrs["langfuse.observation.metadata.request"].messages.$dedup, "see_observation_input");
+
+  // Turn 3 huge tool output and data URI are truncated with originalChars metadata while preserving head+tail.
+  const turn3ToolMsg = turn3Attrs["langfuse.observation.input"].messages.find((m: any) => m.role === "tool");
+  assert.equal(typeof turn3ToolMsg.content, "string");
+  assert.ok(turn3ToolMsg.content.startsWith("BEGIN_OUTPUT"));
+  assert.ok(turn3ToolMsg.content.endsWith("END_OUTPUT"));
+  assert.match(turn3ToolMsg.content, /originalChars=/);
+  assert.match(turn3Attrs["langfuse.observation.output"][0].snapshot, /truncated base64 data-uri/);
+});

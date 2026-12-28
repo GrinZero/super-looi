@@ -457,6 +457,8 @@ export interface MobileWorkspaceReadResult {
   readonly path: string;
   readonly content: string;
   readonly sizeBytes: number;
+  /** Number of raw file bytes consumed by this inline preview (UTF-8 boundary aligned). */
+  readonly previewBytes?: number;
   readonly truncated: boolean;
   readonly protectedSystemDir: boolean;
   readonly protectionLabel?: string;
@@ -465,10 +467,13 @@ export interface MobileWorkspaceReadResult {
 export interface MobileWorkspaceChunkResult {
   readonly path: string;
   readonly offset: number;
+  /** Raw file bytes consumed from `offset` (UTF-8 boundary aligned in preview mode). */
   readonly length: number;
   readonly totalBytes: number;
   readonly eof: boolean;
   readonly base64: string;
+  /** True when the chunk payload has been redacted for inline text preview. */
+  readonly redacted?: boolean;
   readonly protectedSystemDir: boolean;
   readonly protectionLabel?: string;
 }
