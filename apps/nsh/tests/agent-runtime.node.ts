@@ -1244,3 +1244,130 @@ test("Regression: 1 text task + 3 parallel voice tasks coexist cleanly and pre-e
   releasePluginCheck();
   await assert.rejects(() => preCancelRun, /runtimeTaskStopped/);
 });
+
+test("Voice-delegated tasks allow Intelligent UI QR handoff when Face is active and respect disableIntelligentUi/non-face guards", async (t) => {
+  const { agent, action } = setupStandaloneAgent(t);
+  await configureCustomEndpoint(agent, action, {
+    baseUrl: "https://mock-agent.local/v1",
+    model: "mock-gpt",
+    apiKey: "sk-mock",
+  });
+  let faceActive = true;
+  const presented: Array<{ origin: unknown; input: { goal: string; facts: string } }> = [];
+  const textTurnNotes: string[] = [];
+  const outcomes: Array<{ taskId: string; outcome: string }> = [];
+
+  agent.setIntelligentUiPort({
+    isFaceActive: () => faceActive,
+    present: async (origin, _callId, input) => {
+      presented.push({ origin, input });
+      return { status: "preparing", sid: "iui_voice_qr", presentationSeq: 1 };
+    },
+    dismissForOrigin: () => ({ ok: true, dismissed: true }),
+    noteTextUserTurn: (sessionId) => {
+      textTurnNotes.push(sessionId);
+    },
+    markOriginTaskOutcome: (taskId, outcome) => {
+      outcomes.push({ taskId, outcome });
+    },
+  });
+
+  // 1. Face active + mode="voice": exposes present_intelligent_ui/dismiss_intelligent_ui and QR guidance,
+  //    does NOT advance foreground text turn counter, and marks task succeeded on completion.
+  let seenTools: string[] = [];
+  let seenSystemPrompt = "";
+  let callIndex = 0;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as {
+      messages?: Array<{ role?: string; content?: unknown }>;
+      tools?: Array<{ function?: { name?: string } }>;
+    };
+    callIndex += 1;
+    if (callIndex === 1) {
+      seenTools = (body.tools ?? []).map((item) => item.function?.name ?? "").filter(Boolean);
+      seenSystemPrompt = JSON.stringify(body.messages ?? []);
+      return sseResponse([
+        {
+          id: "chatcmpl-iui-1",
+          object: "chat.completion.chunk",
+          created: 1700000000,
+          model: "mock-gpt",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_qr_1",
+                    type: "function",
+                    function: {
+                      name: "present_intelligent_ui",
+                      arguments: JSON.stringify({
+                        goal: "展示飞书权限开通扫码卡片",
+                        facts: "https://open.feishu.cn/page/scope-apply?clientID=cli_123",
+                      }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        },
+        {
+          id: "chatcmpl-iui-1",
+          object: "chat.completion.chunk",
+          created: 1700000000,
+          model: "mock-gpt",
+          choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+        },
+        "[DONE]",
+      ]);
+    }
+    return sseResponse(openAiTextChunk("已在屏幕上显示飞书权限开通二维码，请用手机扫码。"));
+  });
+
+  const res = await agent.run("查询飞书消息", action(), () => {}, {
+    mode: "voice",
+    approvalMode: "local_auto",
+    defaultLanguage: "zh-CN",
+  });
+  assert.ok(seenTools.includes("present_intelligent_ui"), "voice-delegated task should receive present_intelligent_ui");
+  assert.ok(seenTools.includes("dismiss_intelligent_ui"), "voice-delegated task should receive dismiss_intelligent_ui");
+  assert.match(seenSystemPrompt, /扫码/);
+  assert.equal(presented.length, 1);
+  assert.equal(presented[0]!.input.facts, "https://open.feishu.cn/page/scope-apply?clientID=cli_123");
+  assert.equal((presented[0]!.origin as any).kind, "text");
+  assert.equal((presented[0]!.origin as any).taskId, res.taskId);
+  assert.equal((presented[0]!.origin as any).conversationId, agent.currentConversationId());
+  assert.equal(textTurnNotes.length, 0, "voice-delegated task must not bump text user turn sequence");
+  assert.deepEqual(outcomes, [{ taskId: res.taskId, outcome: "succeeded" }]);
+
+  // 2. Non-face active hides Intelligent UI tools for voice-delegated tasks too.
+  faceActive = false;
+  let nonFaceTools: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as { tools?: Array<{ function?: { name?: string } }> };
+    nonFaceTools = (body.tools ?? []).map((item) => item.function?.name ?? "").filter(Boolean);
+    return sseResponse(openAiTextChunk("Done."));
+  });
+  await agent.run("非脸屏任务", action(), () => {}, { mode: "voice", approvalMode: "local_auto" });
+  assert.ok(!nonFaceTools.includes("present_intelligent_ui"));
+
+  // 3. Explicit disableIntelligentUi blocks Intelligent UI even when Face is active.
+  faceActive = true;
+  let disabledTools: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as { tools?: Array<{ function?: { name?: string } }> };
+    disabledTools = (body.tools ?? []).map((item) => item.function?.name ?? "").filter(Boolean);
+    return sseResponse(openAiTextChunk("Done."));
+  });
+  await agent.run("禁用面板任务", action(), () => {}, {
+    mode: "voice",
+    approvalMode: "local_auto",
+    disableIntelligentUi: true,
+  });
+  assert.ok(!disabledTools.includes("present_intelligent_ui"));
+});

@@ -1,18 +1,21 @@
-import { signal, Text, View, windowSize, type JSX } from "nsh";
+import { Clipboard, effect, signal, Text, View, windowSize, type JSX } from "nsh";
 import { Button, Progress, Slider, Switch, Tab, Tabs } from "nsh/base";
-import { t } from "../../../i18n";
-import type {
-  BarsProps,
-  ButtonProps,
-  CardProps,
-  MetricProps,
-  ProgressProps,
-  SegmentsProps,
-  SliderProps,
-  StackProps,
-  SwitchProps,
-  TextProps,
+import { currentLocale, t } from "../../../i18n";
+import {
+  validateQrCodeUrl,
+  type BarsProps,
+  type ButtonProps,
+  type CardProps,
+  type MetricProps,
+  type ProgressProps,
+  type QrCodeProps,
+  type SegmentsProps,
+  type SliderProps,
+  type StackProps,
+  type SwitchProps,
+  type TextProps,
 } from "../../../runtime/intelligent-ui/protocol";
+import { QrCodeCanvas } from "../../QrCodeCanvas";
 import { IntelligentUiBars } from "./Bars";
 import type { IntelligentUiStagePort } from "./controller";
 import type { NodeSlot } from "./projection";
@@ -108,6 +111,15 @@ export function ProjectedNode(props: {
       return <ProgressNode slot={slot} />;
     case "Bars":
       return <BarsNode slot={slot} />;
+    case "QrCode":
+      return (
+        <QrCodeNode
+          slot={slot}
+          port={props.port}
+          largeText={props.largeText}
+          availableWidth={props.availableWidth}
+        />
+      );
   }
 }
 
@@ -610,5 +622,135 @@ function BarsNode(props: { readonly slot: NodeSlot }) {
       values={() => p().values}
       labels={() => p().labels}
     />
+  );
+}
+
+function qrUrlHostSummary(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
+
+function QrCodeNode(props: {
+  readonly slot: NodeSlot;
+  readonly port: IntelligentUiStagePort;
+  readonly largeText?: boolean;
+  readonly availableWidth?: number;
+}) {
+  const copied = signal(false);
+  const copyError = signal("");
+  const p = () => props.slot.props() as QrCodeProps;
+  const safeUrl = () => {
+    const raw = p().url;
+    return validateQrCodeUrl(raw) === null ? raw : "";
+  };
+  const label = () => p().label?.trim() || t("iuiQrDefaultLabel");
+  const description = () => p().description?.trim() || t("iuiQrDefaultDescription");
+  const hostSummary = () => {
+    const url = safeUrl();
+    return url ? qrUrlHostSummary(url) : "";
+  };
+  const stacked = () =>
+    Boolean(props.largeText) ||
+    (props.availableWidth !== undefined && props.availableWidth > 0 && props.availableWidth < 300);
+
+  let prevUrl = "";
+  effect(() => {
+    const nextUrl = safeUrl();
+    if (nextUrl !== prevUrl) {
+      prevUrl = nextUrl;
+      copied.set(false);
+      copyError.set("");
+    }
+  });
+
+  effect(() => {
+    if (!copied()) return;
+    const timer = setTimeout(() => copied.set(false), 1800);
+    return () => clearTimeout(timer);
+  });
+
+  const copyUrl = () => {
+    const url = safeUrl();
+    if (!url) return;
+    props.port.noteActivity();
+    void Clipboard.writeText(url)
+      .then(() => {
+        copyError.set("");
+        copied.set(true);
+      })
+      .catch((err) => {
+        const detail = err instanceof Error ? err.message : String(err);
+        copyError.set(
+          detail.includes("code=")
+            ? detail
+            : `[stage=iui.qr.copy code=ERR_CLIPBOARD_WRITE] ${detail || "Clipboard write failed"}`,
+        );
+        copied.set(false);
+      });
+  };
+
+  return (
+    <View
+      testID={`iui-qr-${props.slot.key}`}
+      class={
+        stacked()
+          ? "w-full min-w-0 rounded-xl border border-stage-pill-border bg-stage-tile p-3 flex-col items-center gap-3"
+          : "w-full min-w-0 rounded-xl border border-stage-pill-border bg-stage-tile p-3 flex-row items-center gap-3"
+      }
+    >
+      <QrCodeCanvas
+        value={safeUrl()}
+        size={124}
+        surface="stage"
+        label={label()}
+        description={description()}
+        locale={currentLocale()}
+        testID={`iui-qr-canvas-${props.slot.key}`}
+        onNotify={(msg) => copyError.set(msg)}
+      />
+      <View class={stacked() ? "w-full min-w-0 gap-1.5" : "flex-1 min-w-0 gap-1.5"}>
+        <Text class="text-sm font-semibold text-stage-fg" style={{ numberOfLines: 1 }}>
+          {label()}
+        </Text>
+        <Text class="text-xs text-stage-muted" style={{ numberOfLines: 3, flexShrink: 1 }}>
+          {description()}
+        </Text>
+        <If when={Boolean(hostSummary())}>
+          <Text
+            testID={`iui-qr-host-${props.slot.key}`}
+            class="text-xs font-mono text-eye-core"
+            style={{ numberOfLines: 1 }}
+          >
+            {hostSummary()}
+          </Text>
+        </If>
+        <View class="flex-row items-center gap-2 pt-0.5">
+          <Button
+            testID={`iui-qr-copy-${props.slot.key}`}
+            accessibilityLabel={copied() ? t("iuiQrCopied") : t("iuiQrCopyLink")}
+            disabled={!safeUrl()}
+            onPress={copyUrl}
+            class="min-h-12 px-3.5 rounded-xl border border-stage-pill-border bg-stage-bg items-center justify-center transition duration-150 motion-reduce:transition-none active:opacity-75 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:ring-2 focus-visible:ring-stage-ring disabled:opacity-40"
+            style={{ minHeight: 48 }}
+          >
+            <Text class="text-xs font-semibold text-stage-fg" style={{ numberOfLines: 1 }}>
+              {copied() ? t("iuiQrCopied") : t("iuiQrCopyLink")}
+            </Text>
+          </Button>
+        </View>
+        <If when={Boolean(copyError())}>
+          <Text
+            testID={`iui-qr-error-${props.slot.key}`}
+            class="text-xs text-face-rose-core"
+            style={{ numberOfLines: 2 }}
+          >
+            {copyError()}
+          </Text>
+        </If>
+      </View>
+    </View>
   );
 }

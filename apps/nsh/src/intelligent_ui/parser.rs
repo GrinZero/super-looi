@@ -11,7 +11,7 @@ use super::protocol::{
     ALLOWED_TOOLS, Diagnostic, HookSig, MAX_AST_DEPTH, MAX_CALL_DEPTH, MAX_COMPONENTS, MAX_HOOKS,
     MAX_INTERACTIVE_NODES, MAX_LABEL_SCALARS, MAX_SLIDER_STEPS, MAX_TEXT_SCALARS, MAX_TREE_DEPTH,
     MAX_TREE_NODES, MAX_UNIT_SCALARS, UiFailure, is_container_primitive, is_forbidden_key,
-    is_input_primitive, is_interactive_primitive, is_primitive, is_valid_key,
+    is_input_primitive, is_interactive_primitive, is_primitive, is_valid_key, validate_https_url,
     validate_slider_alignment,
 };
 
@@ -3893,6 +3893,7 @@ fn validate_jsx_node(
         "List" => &["key", "label"],
         "Progress" => &["key", "label", "value"],
         "Bars" => &["key", "label", "values", "labels"],
+        "QrCode" => &["key", "url", "label", "description"],
         _ => &[],
     };
 
@@ -3948,6 +3949,24 @@ fn validate_jsx_node(
                         "E_INVALID_PROP",
                         "Button variant must be primary or quiet",
                     ));
+                }
+                "url" if tag == "QrCode" => {
+                    if let Err(reason) = validate_https_url(s, "QrCode.url") {
+                        return Err(ctx.err(attr.span, attr.site_id, "E_INVALID_PROP", reason));
+                    }
+                }
+                "description" if tag == "QrCode" => {
+                    let len = s.chars().count();
+                    if len == 0 || len > MAX_TEXT_SCALARS || s.trim().is_empty() {
+                        return Err(ctx.err(
+                            attr.span,
+                            attr.site_id,
+                            "E_INVALID_PROP",
+                            format!(
+                                "QrCode.description must be non-blank 1..={MAX_TEXT_SCALARS} unicode scalars"
+                            ),
+                        ));
+                    }
                 }
                 _ => {}
             },
@@ -4026,6 +4045,16 @@ fn validate_jsx_node(
                     node.site_id,
                     "E_MISSING_PROP",
                     "Bars requires label, values, and labels",
+                ));
+            }
+        }
+        "QrCode" => {
+            if find_attr(node, "url").is_none() {
+                return Err(ctx.err(
+                    node.span,
+                    node.site_id,
+                    "E_MISSING_PROP",
+                    "QrCode requires url",
                 ));
             }
         }

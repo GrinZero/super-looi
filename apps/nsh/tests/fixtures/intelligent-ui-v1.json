@@ -16,6 +16,7 @@
     "maxKeyLength": 32,
     "maxLabelScalars": 24,
     "maxTextScalars": 160,
+    "maxUrlScalars": 2048,
     "maxUnitScalars": 8,
     "maxSliderSteps": 1000,
     "maxQueueItems": 8,

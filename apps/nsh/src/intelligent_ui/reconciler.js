@@ -1344,7 +1344,8 @@
         raw.tag !== "Text" &&
         raw.tag !== "Metric" &&
         raw.tag !== "Progress" &&
-        raw.tag !== "Bars"
+        raw.tag !== "Bars" &&
+        raw.tag !== "QrCode"
       ) {
         fail("ui.reconciler", "E_MISSING_KEY", raw.tag + " requires an explicit key", raw.siteId);
       }

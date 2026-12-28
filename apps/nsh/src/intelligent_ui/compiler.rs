@@ -173,6 +173,7 @@ impl ScanState {
                         | "Metric"
                         | "Progress"
                         | "Bars"
+                        | "QrCode"
                         | "Button"
                         | "Slider"
                         | "Switch"

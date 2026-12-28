@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PresentationController } from "../runtime/intelligent-ui/controller.js";
+import {
+  buildMainTurnIntelligentUiGuidance,
+  INTELLIGENT_UI_GENERATOR_SYSTEM_PROMPT,
+} from "../runtime/intelligent-ui/prompts.js";
 import type { IuiAvailableEvent, UiFailure } from "../runtime/intelligent-ui/protocol.js";
 
 test("PresentationController admission blocks non-face, plugin-active, and missing model", async () => {
@@ -389,5 +393,78 @@ test("Step 0 P1-6: entering attempt=1 repair clears ready and blocks submit unti
   controller.report({ ...base, attempt: 1, kind: "ready" });
   const allowed = await controller.action({ ...base, attempt: 1, actionId: "sub_ok", action: { kind: "submit", values: {} } });
   assert.equal(allowed.error, undefined);
+  controller.closeAll("done");
+});
+
+test("Intelligent UI prompts instruct models to present QR code handoff cards and document QrCode primitive", () => {
+  const zhGuidance = buildMainTurnIntelligentUiGuidance("zh-CN");
+  assert.match(zhGuidance, /present_intelligent_ui/);
+  assert.match(zhGuidance, /扫码/);
+  assert.match(zhGuidance, /https:\/\//);
+
+  const enGuidance = buildMainTurnIntelligentUiGuidance("en-US");
+  assert.match(enGuidance, /present_intelligent_ui/);
+  assert.match(enGuidance, /QR code/i);
+  assert.match(enGuidance, /https:\/\//);
+
+  assert.match(INTELLIGENT_UI_GENERATOR_SYSTEM_PROMPT, /QrCode\(url,label\?,description\?\)/);
+  assert.match(INTELLIGENT_UI_GENERATOR_SYSTEM_PROMPT, /https:\/\//);
+});
+
+test("PresentationController keeps QR handoff panel open after voice-delegated task succeeds and is unaffected by unrelated voice disconnects", async () => {
+  const events: IuiAvailableEvent[] = [];
+  const controller = new PresentationController({
+    getUiSessionId: () => "uis_1",
+    getActiveSpace: () => "face",
+    getLifecycle: () => "active",
+    getLocale: () => "zh-CN",
+    isPluginStageActive: () => false,
+    canResolveModel: () => true,
+    streamRunner: async () => ({
+      providerId: "mock",
+      model: "m1",
+      events: (async function* () {
+        yield {
+          type: "done",
+          message: {
+            content: [
+              {
+                type: "text",
+                text: 'function App(){return <Panel title="飞书授权"><QrCode url="https://open.feishu.cn/page/scope-apply?clientID=cli_1"/></Panel>;}',
+              },
+            ],
+            stopReason: "stop",
+          },
+        };
+      })(),
+    }),
+    emitAvailable: (ev) => events.push(ev),
+    assertUserAction: () => {},
+  });
+
+  controller.attachSurface({ uiSessionId: "uis_1", surfaceId: "surf_1" });
+  const receipt = await controller.present(
+    {
+      kind: "text",
+      taskId: "task_voice_qr_1",
+      sessionId: "voice_task_uuid_1",
+      turnId: "task_voice_qr_1",
+      conversationId: "conv_main_1",
+    },
+    "call_qr_voice",
+    {
+      goal: "展示飞书权限申请二维码",
+      facts: "https://open.feishu.cn/page/scope-apply?clientID=cli_1",
+    },
+  );
+  assert.equal(receipt.status, "preparing");
+  await new Promise((res) => setTimeout(res, 20));
+  controller.markOriginTaskOutcome("task_voice_qr_1", "succeeded");
+
+  // Voice session disconnecting later must NOT kill the QR panel presented by the delegated task.
+  controller.cancelByConnection("conn_voice_1", "voice_disconnected");
+  assert.notEqual(controller.getActiveInfo(), null);
+  assert.equal(events.some((e) => e.phase === "closed"), false);
+
   controller.closeAll("done");
 });

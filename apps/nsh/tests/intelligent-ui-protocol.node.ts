@@ -14,6 +14,7 @@ import {
   validateAction,
   validateFrame,
   validateOpen,
+  validateQrCodeUrl,
   validateStep,
   type Frame,
 } from "../runtime/intelligent-ui/protocol.ts";
@@ -24,7 +25,7 @@ const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
 
 test("protocol constants match shared fixture", () => {
   assert.equal(PROTOCOL_VERSION, fixture.version);
-  assert.equal(PRIMITIVES.length, 13);
+  assert.equal(PRIMITIVES.length, 14);
   for (const [key, value] of Object.entries(fixture.limits)) {
     assert.equal(
       IUI_LIMITS[key as keyof typeof IUI_LIMITS],
@@ -344,4 +345,104 @@ test("duplicate key scanner catches nested duplicates and escaped keys", () => {
   assert.ok(scanJsonDuplicateKeys('{"prototype":1}'));
   assert.ok(scanJsonDuplicateKeys('{"__iui_secret":1}'));
   assert.equal(scanJsonDuplicateKeys('{"a":1,"b":{"a":2}}'), null);
+});
+
+test("QrCode primitive enforces strict https:// URL validation and bounded props", () => {
+  const makeQrFrame = (props: Record<string, unknown>, extra?: Record<string, unknown>) => ({
+    v: 1,
+    sid: "sid-qr-001",
+    epoch: "e1",
+    rev: 1,
+    baseRev: 0,
+    throughEvent: 0,
+    attempt: 0,
+    final: true,
+    kind: "tree",
+    root: {
+      id: "n1",
+      type: "Panel",
+      key: "root",
+      props: { title: "飞书权限开通" },
+      events: {},
+      children: [
+        {
+          id: "n2",
+          type: "QrCode",
+          key: "feishu_auth",
+          props,
+          events: {},
+          children: [],
+          ...extra,
+        },
+      ],
+    },
+  });
+
+  // Valid https:// URL including long OAuth/Feishu scope-apply query string up to 2048 chars.
+  const longQuery = "a".repeat(1900);
+  const validLongUrl = `https://open.feishu.cn/page/scope-apply?clientID=cli_123&scopes=im:message&pad=${longQuery}`;
+  assert.ok(validLongUrl.length <= IUI_LIMITS.maxUrlScalars);
+  const validRes = validateFrame(
+    makeQrFrame({
+      url: validLongUrl,
+      label: "扫码开通飞书权限",
+      description: "请用手机扫描二维码在飞书开放平台开通所需权限。",
+    }),
+  );
+  assert.equal(validRes.ok, true, JSON.stringify(validRes));
+
+  // Valid minimal QrCode (only url).
+  const minimalRes = validateFrame(makeQrFrame({ url: "https://github.com/login/device" }));
+  assert.equal(minimalRes.ok, true, JSON.stringify(minimalRes));
+
+  // Rejected schemes, credentials, whitespace, malformed hosts, and over-length URLs.
+  const invalidUrls = [
+    "",
+    "http://open.feishu.cn/page/scope-apply",
+    "HTTP://open.feishu.cn/page/scope-apply",
+    "HTTPS://open.feishu.cn/page/scope-apply",
+    "javascript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "file:///etc/passwd",
+    "ftp://example.com/file",
+    "/relative/path",
+    "https://",
+    "https:///no-host",
+    "https://user:pass@open.feishu.cn/page",
+    "https://open.feishu.cn/has space",
+    "https://open.feishu.cn/line\nbreak",
+    `https://open.feishu.cn/${"x".repeat(2040)}`,
+  ];
+  for (const badUrl of invalidUrls) {
+    assert.notEqual(validateQrCodeUrl(badUrl), null, `expected invalid URL: ${badUrl}`);
+    const res = validateFrame(makeQrFrame({ url: badUrl }));
+    assert.equal(res.ok, false, `expected QrCode frame rejection for URL: ${badUrl}`);
+  }
+
+  // Reject blank description, unknown prop, children, or events on QrCode.
+  assert.equal(
+    validateFrame(makeQrFrame({ url: "https://open.feishu.cn", description: "   " })).ok,
+    false,
+  );
+  assert.equal(
+    validateFrame(makeQrFrame({ url: "https://open.feishu.cn", extra: true })).ok,
+    false,
+  );
+  assert.equal(
+    validateFrame(
+      makeQrFrame(
+        { url: "https://open.feishu.cn" },
+        {
+          children: [
+            { id: "n3", type: "Text", key: "t", props: { text: "x" }, events: {}, children: [] },
+          ],
+        },
+      ),
+    ).ok,
+    false,
+  );
+  assert.equal(
+    validateFrame(makeQrFrame({ url: "https://open.feishu.cn" }, { events: { press: "p1" } })).ok,
+    false,
+  );
 });

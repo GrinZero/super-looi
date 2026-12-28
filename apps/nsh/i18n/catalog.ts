@@ -440,7 +440,11 @@ export const zh = {
   "iuiCompanionSummary": "已在右侧打开「{{title}}」",
   "iuiIdleTimeout": "长时间无操作，已收起面板",
   "iuiHardTimeout": "面板已达到单次停留上限，已收起",
-  "iuiSystemPressure": "系统资源紧张，已收起面板"
+  "iuiSystemPressure": "系统资源紧张，已收起面板",
+  "iuiQrDefaultLabel": "用手机扫码",
+  "iuiQrDefaultDescription": "使用另一台设备扫码打开链接，点击二维码可放大。",
+  "iuiQrCopyLink": "复制链接",
+  "iuiQrCopied": "已复制链接"
 } as const;
 export const en: Record<keyof typeof zh, string> = {
   "traceSourceCalls": "Tool calls that triggered this response",
@@ -884,5 +888,9 @@ export const en: Record<keyof typeof zh, string> = {
   "iuiCompanionSummary": "Opened “{{title}}” on the right",
   "iuiIdleTimeout": "Panel closed after inactivity",
   "iuiHardTimeout": "Panel reached its time limit and closed",
-  "iuiSystemPressure": "Panel closed due to system pressure"
+  "iuiSystemPressure": "Panel closed due to system pressure",
+  "iuiQrDefaultLabel": "Scan with your phone",
+  "iuiQrDefaultDescription": "Scan on another device to open this link. Tap the QR code to enlarge.",
+  "iuiQrCopyLink": "Copy link",
+  "iuiQrCopied": "Link copied"
 };
