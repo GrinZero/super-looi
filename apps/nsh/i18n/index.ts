@@ -171,6 +171,7 @@ function buildDateCacheKey(locale: AppLocale, options: Intl.DateTimeFormatOption
 // The single app store owns preference and system-locale reactivity.
 let readLocale: () => AppLocale = () => "zh-CN";
 export function bindLocale(reader: () => AppLocale): void { readLocale = reader; }
+export function currentLocale(): AppLocale { return readLocale(); }
 export function t(key: MessageKey, parameters?: Record<string, unknown>): string {
   const locale = readLocale();
   const template = lookupBaseTemplate(key, locale);

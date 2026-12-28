@@ -86,6 +86,7 @@ export interface RuntimeHydrationPayload {
   readonly watchesDevelopmentPackages: boolean;
   readonly installedPluginUis: InstalledPluginUiEntry[];
   readonly plugins: unknown[];
+  readonly pluginPermissions?: unknown[];
   readonly activeStage: unknown;
   readonly resumableStage: unknown;
   readonly llmCatalog: unknown;

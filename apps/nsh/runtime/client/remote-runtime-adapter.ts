@@ -23,13 +23,38 @@ import type {
   RuntimeHydrationPayload,
 } from "../rpc/protocol.js";
 import type { MediaPlaybackPresence, MediaPlayerControlAction } from "../plugins/contracts.js";
+import type { PluginEvent } from "../plugins/shared-types.js";
 import type { RuntimeClient } from "./runtime-client.js";
+
+type PluginPermissionEvent = Extract<PluginEvent, { type: "permission_changed" }>;
+
+function normalizePluginPermissionEvents(raw: unknown): PluginPermissionEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const result: PluginPermissionEvent[] = [];
+  for (const item of raw) {
+    if (
+      item &&
+      typeof item === "object" &&
+      (item as { type?: unknown }).type === "permission_changed" &&
+      typeof (item as { pluginId?: unknown }).pluginId === "string" &&
+      typeof (item as { operation?: unknown }).operation === "string"
+    ) {
+      result.push(structuredClone(item as PluginPermissionEvent));
+    }
+  }
+  return result;
+}
+
+function pluginPermissionKey(ev: Pick<PluginPermissionEvent, "pluginId" | "operation">): string {
+  return `${ev.pluginId}\0${ev.operation}`;
+}
 
 export interface RemoteProjectionState {
   uiSessionId: string;
   watchesDevelopmentPackages: boolean;
   installedPluginUis: InstalledPluginUiEntry[];
   plugins: any[];
+  pluginPermissions: PluginPermissionEvent[];
   activeStage: any;
   resumableStage: any;
   llmCatalog: any;
@@ -66,6 +91,7 @@ export function createRemoteProjectionState(initial: RuntimeHydrationPayload): R
     watchesDevelopmentPackages: initial.watchesDevelopmentPackages,
     installedPluginUis: [...initial.installedPluginUis],
     plugins: [...(initial.plugins as any[])],
+    pluginPermissions: normalizePluginPermissionEvents(initial.pluginPermissions),
     activeStage: initial.activeStage,
     resumableStage: initial.resumableStage,
     llmCatalog: initial.llmCatalog,
@@ -177,6 +203,38 @@ export function createRemoteRuntimeBridge(
     stepAny: new Set<(ev: any) => void>(),
   };
 
+  const syncPluginPermissions = (rawNext: unknown) => {
+    const nextList = normalizePluginPermissionEvents(rawNext);
+    const prevByKey = new Map<string, PluginPermissionEvent>();
+    for (const ev of state.pluginPermissions) {
+      prevByKey.set(pluginPermissionKey(ev), ev);
+    }
+    const nextByKey = new Map<string, PluginPermissionEvent>();
+    for (const ev of nextList) {
+      nextByKey.set(pluginPermissionKey(ev), ev);
+    }
+    const updates: PluginPermissionEvent[] = [];
+    for (const [k, prevEv] of prevByKey) {
+      if (!nextByKey.has(k)) {
+        updates.push({
+          type: "permission_changed",
+          pluginId: prevEv.pluginId,
+          operation: prevEv.operation,
+        });
+      }
+    }
+    for (const [k, nextEv] of nextByKey) {
+      const prevEv = prevByKey.get(k);
+      if (!prevEv || JSON.stringify(prevEv.request) !== JSON.stringify(nextEv.request)) {
+        updates.push(structuredClone(nextEv));
+      }
+    }
+    state.pluginPermissions = nextList;
+    for (const update of updates) {
+      for (const cb of listeners.plugins) cb(structuredClone(update));
+    }
+  };
+
   const applyHydration = (payload: RuntimeHydrationPayload) => {
     callbacks.onMediaPresence?.(payload.mediaPlayback ?? null);
     restoreFace(payload);
@@ -216,6 +274,7 @@ export function createRemoteRuntimeBridge(
       callbacks.onLocalTtsChanged?.(state.localTts);
     }
     for (const cb of listeners.plugins) cb({ type: "state_changed" });
+    syncPluginPermissions(payload.pluginPermissions);
     for (const cb of listeners.history) cb(true);
     for (const cb of listeners.workItems) cb({ kind: "hydrated" });
     for (const cb of listeners.scheduleActivity) cb({ kind: "hydrated" });
@@ -238,6 +297,7 @@ export function createRemoteRuntimeBridge(
         state.activeStage = ev.activeStage;
         state.resumableStage = ev.resumableStage;
         for (const cb of listeners.plugins) cb({ type: "state_changed" });
+        syncPluginPermissions(ev.permissions);
         break;
       case "ui.notify":
         callbacks.onNotify?.(ev.message);
@@ -545,6 +605,9 @@ export function createRemoteRuntimeBridge(
       resumableStage: () => state.resumableStage,
       subscribe: (cb: (ev: any) => void) => {
         listeners.plugins.add(cb);
+        for (const ev of state.pluginPermissions) {
+          cb(structuredClone(ev));
+        }
         return () => listeners.plugins.delete(cb);
       },
       refreshCatalog: (force = false) => client.call("plugins.refreshCatalog", { force }),

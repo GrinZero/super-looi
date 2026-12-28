@@ -24,6 +24,7 @@ pub const MAX_CHECKPOINT_BYTES: usize = 16 * 1024;
 pub const MAX_KEY_LENGTH: usize = 32;
 pub const MAX_LABEL_SCALARS: usize = 24;
 pub const MAX_TEXT_SCALARS: usize = 160;
+pub const MAX_URL_SCALARS: usize = 2048;
 pub const MAX_UNIT_SCALARS: usize = 8;
 pub const MAX_SLIDER_STEPS: i128 = 1000;
 pub const MAX_QUEUE_ITEMS: usize = 8;
@@ -36,7 +37,7 @@ pub const FORBIDDEN_KEYS: &[&str] = &["__proto__", "prototype", "constructor"];
 
 pub const PRIMITIVES: &[&str] = &[
     "Panel", "Column", "Row", "Card", "Text", "Metric", "Button", "Slider", "Switch", "Segments",
-    "List", "Progress", "Bars",
+    "List", "Progress", "Bars", "QrCode",
 ];
 
 pub fn is_primitive(name: &str) -> bool {
@@ -1061,6 +1062,104 @@ fn check_opt_bool(val: Option<&Value>, field: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_valid_url_authority(authority: &str) -> bool {
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port_opt) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some(close_idx) = rest.find(']') else {
+            return false;
+        };
+        let ipv6 = &rest[..close_idx];
+        if ipv6.is_empty()
+            || !ipv6.contains(':')
+            || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':')
+        {
+            return false;
+        }
+        let after = &rest[close_idx + 1..];
+        let port = if after.is_empty() {
+            None
+        } else if let Some(p) = after.strip_prefix(':') {
+            Some(p)
+        } else {
+            return false;
+        };
+        (ipv6, port)
+    } else {
+        let (h, p) = match authority.split_once(':') {
+            Some((h, p)) => {
+                if p.contains(':') {
+                    return false;
+                }
+                (h, Some(p))
+            }
+            None => (authority, None),
+        };
+        if h.is_empty()
+            || h.starts_with('.')
+            || h.ends_with('.')
+            || h.contains("..")
+            || !h
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            return false;
+        }
+        if h.split('.')
+            .any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
+        {
+            return false;
+        }
+        (h, p)
+    };
+    if host.is_empty() {
+        return false;
+    }
+    if let Some(port_str) = port_opt {
+        if port_str.is_empty()
+            || port_str.len() > 5
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return false;
+        }
+        let Ok(port) = port_str.parse::<u32>() else {
+            return false;
+        };
+        if port == 0 || port > 65535 {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn validate_https_url(s: &str, field: &str) -> Result<(), String> {
+    let len = s.chars().count();
+    if len == 0 || len > MAX_URL_SCALARS {
+        return Err(format!(
+            "{field} must be 1..={MAX_URL_SCALARS} unicode scalars"
+        ));
+    }
+    if s.chars().any(|c| c.is_control() || is_iui_whitespace(c)) {
+        return Err(format!(
+            "{field} must not contain whitespace or control characters"
+        ));
+    }
+    let Some(rest) = s.strip_prefix("https://") else {
+        return Err(format!("{field} must use https:// scheme"));
+    };
+    let authority = match rest.find(['/', '?', '#']) {
+        Some(idx) => &rest[..idx],
+        None => rest,
+    };
+    if !is_valid_url_authority(authority) {
+        return Err(format!(
+            "{field} must have a valid host without credentials"
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_props_for_type(node_type: &str, props: &Map<String, Value>) -> Result<(), String> {
     match node_type {
         "Panel" => {
@@ -1240,6 +1339,27 @@ pub fn validate_props_for_type(node_type: &str, props: &Map<String, Value>) -> R
             }
             for l in labels {
                 check_label(Some(l), "Bars.labels[]")?;
+            }
+            Ok(())
+        }
+        "QrCode" => {
+            check_only_keys(props, &["url", "label", "description"])?;
+            let url = props
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or("QrCode.url must be string")?;
+            validate_https_url(url, "QrCode.url")?;
+            check_opt_label(props.get("label"), "QrCode.label")?;
+            if let Some(desc_val) = props.get("description") {
+                let desc = desc_val
+                    .as_str()
+                    .ok_or("QrCode.description must be string")?;
+                let len = desc.chars().count();
+                if len == 0 || len > MAX_TEXT_SCALARS || is_blank_str(desc) {
+                    return Err(format!(
+                        "QrCode.description must be non-blank 1..={MAX_TEXT_SCALARS} unicode scalars"
+                    ));
+                }
             }
             Ok(())
         }

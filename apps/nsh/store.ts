@@ -2002,11 +2002,16 @@ export function createAppStore() {
       unsubscribeAppUpdate = opened.updates.subscribe((snap) => {
         if (alive) appUpdate.set(snap);
       });
+      permissionPrompts.set([]);
       plugins.set(opened.plugins.snapshots());
       activeStage.set(opened.plugins.activeStagePresentation());
       resumableStage.set(opened.plugins.resumableStage());
-      unsubscribePlugins = opened.plugins.subscribe(() => {
+      unsubscribePlugins = opened.plugins.subscribe((event) => {
         if (!alive) return;
+        if (event?.type === "permission_changed") {
+          permissionPrompts.update((current) => updatePermissionPrompts(current, event));
+          return;
+        }
         plugins.set(opened.plugins.snapshots());
         activeStage.set(opened.plugins.activeStagePresentation());
         resumableStage.set(opened.plugins.resumableStage());

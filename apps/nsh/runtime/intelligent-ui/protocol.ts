@@ -24,6 +24,7 @@ export const PRIMITIVES = [
   "List",
   "Progress",
   "Bars",
+  "QrCode",
 ] as const;
 export type Primitive = (typeof PRIMITIVES)[number];
 
@@ -50,6 +51,7 @@ export const IUI_LIMITS = {
   maxKeyLength: 32,
   maxLabelScalars: 24,
   maxTextScalars: 160,
+  maxUrlScalars: 2048,
   maxUnitScalars: 8,
   maxSliderSteps: 1000,
   maxQueueItems: 8,
@@ -160,6 +162,11 @@ export interface BarsProps {
   values: number[];
   labels: string[];
 }
+export interface QrCodeProps {
+  url: string;
+  label?: string;
+  description?: string;
+}
 
 export type DataProps =
   | PanelProps
@@ -173,7 +180,8 @@ export type DataProps =
   | SegmentsProps
   | ListProps
   | ProgressProps
-  | BarsProps;
+  | BarsProps
+  | QrCodeProps;
 
 interface UiNodeBase<T extends Primitive, P extends DataProps, E extends Partial<Record<EventName, string>>> {
   id: string;
@@ -197,7 +205,8 @@ export type UiNode =
   | UiNodeBase<"Segments", SegmentsProps, { change: string }>
   | UiNodeBase<"List", ListProps, Record<string, never>>
   | UiNodeBase<"Progress", ProgressProps, Record<string, never>>
-  | UiNodeBase<"Bars", BarsProps, Record<string, never>>;
+  | UiNodeBase<"Bars", BarsProps, Record<string, never>>
+  | UiNodeBase<"QrCode", QrCodeProps, Record<string, never>>;
 
 export type Op =
   | { op: "props"; id: string; props: DataProps; events: Partial<Record<EventName, string>> }
@@ -772,6 +781,80 @@ function validateDisabled(v: unknown): string | null {
   return null;
 }
 
+function isValidUrlAuthority(authority: string): boolean {
+  if (!authority || authority.includes("@")) return false;
+  let host = authority;
+  let portStr: string | undefined;
+  if (authority.startsWith("[")) {
+    const closeBracket = authority.indexOf("]");
+    if (closeBracket <= 1) return false;
+    host = authority.slice(1, closeBracket);
+    if (!/^[0-9A-Fa-f:]+$/.test(host) || !host.includes(":")) return false;
+    const rest = authority.slice(closeBracket + 1);
+    if (rest.length > 0) {
+      if (!rest.startsWith(":")) return false;
+      portStr = rest.slice(1);
+    }
+  } else {
+    const colon = authority.indexOf(":");
+    if (colon >= 0) {
+      if (authority.indexOf(":", colon + 1) >= 0) return false;
+      host = authority.slice(0, colon);
+      portStr = authority.slice(colon + 1);
+    }
+    if (
+      !host ||
+      host.startsWith(".") ||
+      host.endsWith(".") ||
+      host.includes("..") ||
+      !/^[A-Za-z0-9.-]+$/.test(host)
+    ) {
+      return false;
+    }
+    for (const label of host.split(".")) {
+      if (!label || label.startsWith("-") || label.endsWith("-")) return false;
+    }
+  }
+  if (portStr !== undefined) {
+    if (!/^\d{1,5}$/.test(portStr)) return false;
+    const port = Number.parseInt(portStr, 10);
+    if (port < 1 || port > 65535) return false;
+  }
+  return true;
+}
+
+export function validateQrCodeUrl(v: unknown, field = "QrCode.url"): string | null {
+  if (typeof v !== "string" || hasLoneSurrogate(v)) return `${field} must be valid string`;
+  const len = scalarLength(v);
+  if (len === 0 || len > IUI_LIMITS.maxUrlScalars) {
+    return `${field} must be 1..=${IUI_LIMITS.maxUrlScalars} unicode scalars`;
+  }
+  for (const ch of v) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined || cp <= 0x1f || cp === 0x7f || isIuiWhitespace(cp)) {
+      return `${field} must not contain whitespace or control characters`;
+    }
+  }
+  if (!v.startsWith("https://")) {
+    return `${field} must use https:// scheme`;
+  }
+  const rest = v.slice("https://".length);
+  const slashIdx = rest.search(/[/?#]/);
+  const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+  if (!isValidUrlAuthority(authority)) {
+    return `${field} must have a valid host without credentials`;
+  }
+  try {
+    const parsed = new URL(v);
+    if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) {
+      return `${field} must be a valid https:// URL`;
+    }
+  } catch {
+    return `${field} must be a valid https:// URL`;
+  }
+  return null;
+}
+
 function validatePropsForType(type: Primitive, props: unknown): string | null {
   if (!isPlainRecord(props)) return "props must be object";
   switch (type) {
@@ -916,6 +999,27 @@ function validatePropsForType(type: Primitive, props: unknown): string | null {
       }
       return null;
     }
+    case "QrCode": {
+      const extra = hasOnlyKeys(props, ["url", "label", "description"]);
+      if (extra) return extra;
+      const urlErr = validateQrCodeUrl(props.url, "QrCode.url");
+      if (urlErr) return urlErr;
+      if (props.label !== undefined) {
+        const lblErr = validateLabel(props.label, "QrCode.label");
+        if (lblErr) return lblErr;
+      }
+      if (props.description !== undefined) {
+        if (
+          typeof props.description !== "string" ||
+          hasLoneSurrogate(props.description) ||
+          isBlankStr(props.description) ||
+          scalarLength(props.description) > IUI_LIMITS.maxTextScalars
+        ) {
+          return `QrCode.description must be non-blank 1..=${IUI_LIMITS.maxTextScalars} unicode scalars`;
+        }
+      }
+      return null;
+    }
   }
 }
 
@@ -940,6 +1044,7 @@ function validateEvents(events: unknown, type: Primitive): string | null {
     List: { allowed: [], required: [] },
     Progress: { allowed: [], required: [] },
     Bars: { allowed: [], required: [] },
+    QrCode: { allowed: [], required: [] },
     Button: { allowed: ["press"], required: ["press"] },
     Slider: { allowed: ["change", "end"], required: ["change", "end"] },
     Switch: { allowed: ["change"], required: ["change"] },

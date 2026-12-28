@@ -535,7 +535,8 @@ export class WorkerRuntimeServer {
             },
           };
         }
-        if (this.runtime.agent.currentConversationId() !== req.origin.sessionId) {
+        const expectedConversationId = req.origin.conversationId ?? req.origin.sessionId;
+        if (this.runtime.agent.currentConversationId() !== expectedConversationId) {
           return {
             status: "completed",
             error: {
@@ -1217,7 +1218,7 @@ export class WorkerRuntimeServer {
       {
         type: "plugins.state_changed",
         snapshots: this.runtime.plugins.snapshots(),
-        permissions: [],
+        permissions: this.runtime.plugins.permissionEvents(),
         activeStage: this.runtime.plugins.activeStagePresentation(),
         resumableStage: this.runtime.plugins.resumableStage(),
       },
@@ -1344,6 +1345,7 @@ export class WorkerRuntimeServer {
       watchesDevelopmentPackages: this.runtime.plugins.watchesDevelopmentPackages,
       installedPluginUis: this.installedPluginUis(),
       plugins: this.runtime.plugins.snapshots(),
+      pluginPermissions: this.runtime.plugins.permissionEvents(),
       activeStage: this.runtime.plugins.activeStagePresentation(),
       resumableStage: this.runtime.plugins.resumableStage(),
       llmCatalog: this.runtime.agent.models.snapshot(),

@@ -63,7 +63,7 @@ export function createPresentIntelligentUiPiTool(
     name: PRESENT_INTELLIGENT_UI_TOOL,
     label: "Present Intelligent UI",
     description:
-      "Show a temporary interactive panel on the landscape home screen for tuning parameters, comparing options, or quick calculations. Returns immediately with status=preparing; briefly tell the user what you are preparing.",
+      "Show a temporary interactive or QR-code handoff panel on the landscape home screen for tuning parameters, comparing options, quick calculations, or scanning an https:// URL on another device for authorization/login/console access. Returns immediately with status=preparing; briefly tell the user what you are preparing.",
     parameters: PRESENT_INTELLIGENT_UI_PARAMETERS,
     async execute(toolCallId, params, signal) {
       const validated = validatePresentInput(params);

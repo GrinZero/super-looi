@@ -112,7 +112,7 @@ export function createVoiceIntelligentUiTools(binding: IntelligentUiVoiceBinding
       schema: {
         name: "present_intelligent_ui",
         description:
-          "Show a short interactive visual panel on the LOOI home screen when choosing or adjusting options is clearer on screen than speaking. Returns immediately while the panel streams.",
+          "Show a short interactive or QR-code handoff panel on the LOOI home screen when choosing options or scanning an https:// link on another device is clearer than speaking. Returns immediately while the panel streams.",
         parameters: {
           type: "object" as const,
           properties: {

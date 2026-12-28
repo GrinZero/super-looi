@@ -536,6 +536,10 @@ export class PluginController {
     return this.host.ai.assembleTurn({ channel: "voice", userText: text });
   }
 
+  permissionEvents() {
+    return this.host.permissionEvents();
+  }
+
   reportGuestCommand(command: string, exitCode: number | null, stderr: string) {
     this.host.reportGuestCommand(command, exitCode, stderr);
   }

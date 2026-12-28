@@ -655,7 +655,6 @@ export class AgentRuntime {
       this.lastDefaultLanguage =
         options.defaultLanguage ?? this.lastDefaultLanguage;
       const allowRootIntelligentUi =
-        !isVoiceMode &&
         !options.disableIntelligentUi &&
         Boolean(this.intelligentUiPort?.isFaceActive());
       const rootOrigin = {
@@ -726,7 +725,7 @@ export class AgentRuntime {
         runtimeExited: result.runtimeExited,
       };
     } catch (error) {
-      if (!isVoiceMode && !options.disableIntelligentUi) {
+      if (!options.disableIntelligentUi) {
         const code =
           error && typeof error === "object"
             ? ((error as { code?: unknown; failure?: { code?: unknown } }).failure?.code ??

@@ -7,6 +7,7 @@ import {
 } from "./ai-bus.js";
 import type { ModelProviderCatalogRegistry } from "@super-looi/runtime/agent/llm-providers";
 import { HostModelProviderBroker } from "./model-provider-registry.js";
+import { extractGuestCommandAuthError, parseGuestCommandInvocations } from "./guest-command.js";
 import type {
   CliReceipt,
   EffectScope,
@@ -799,26 +800,54 @@ export class PluginHost {
     return this.buildSnapshot(this.requireEntry(id));
   }
 
-  reportGuestCommand(command: string, exitCode: number | null, stderr: string): void {
-    // Only direct CLI invocations can attribute a shell result to one plugin.
-    const invocation = /^\s*(?:\/usr\/local\/bin\/)?([\w-]+)\s+([\w-]+)\s+([+\w-]+)(?:\s|$)/.exec(command);
-    if (!invocation) return;
+  permissionEvents(): Extract<PluginEvent, { type: "permission_changed" }>[] {
+    const events: Extract<PluginEvent, { type: "permission_changed" }>[] = [];
     for (const entry of this.entries.values()) {
-      const cli = entry.runtime?.guestCommand;
-      if (!entry.enabled || !entry.scope?.active || !cli || cli.executable !== invocation[1]) continue;
-      const operation = invocation[2] + "." + invocation[3];
-      if (stderr.trim()) {
-        const json = stderr.slice(stderr.indexOf("{")).trim();
-        let envelope;
-        try {
-          envelope = JSON.parse(json);
-        } catch { /* Commands may also emit plain-text diagnostics. */ }
-        if (envelope?.ok === false && (envelope.error?.type === "authorization" || envelope.error?.subtype === "challenge_required")) {
-          cli.onResult(operation, envelope.error);
-          return;
+      if (entry.enabled && entry.scope?.active) {
+        for (const update of entry.permissions?.values() ?? []) {
+          events.push(structuredClone(update));
         }
       }
-      if (exitCode === 0 && !/[|;&\n]/.test(command) && !/(?:^|\s)--(?:dry-run|help)(?:\s|$)/.test(command)) cli.onResult(operation);
+    }
+    return events;
+  }
+
+  reportGuestCommand(command: string, exitCode: number | null, stderr: string): void {
+    const activeByExecutable = new Map<string, NonNullable<PluginRuntime<any, any>["guestCommand"]>[]>();
+    for (const entry of this.entries.values()) {
+      const cli = entry.runtime?.guestCommand;
+      if (!entry.enabled || !entry.scope?.active || !cli) continue;
+      let list = activeByExecutable.get(cli.executable);
+      if (!list) {
+        list = [];
+        activeByExecutable.set(cli.executable, list);
+      }
+      list.push(cli);
+    }
+    if (activeByExecutable.size === 0) return;
+
+    const invocations = parseGuestCommandInvocations(command, new Set(activeByExecutable.keys()));
+    if (invocations.length === 0) return;
+
+    const authError = extractGuestCommandAuthError(stderr);
+    if (authError) {
+      // In compound commands (e.g. `cd /w && lark-cli ...`), the last matched invocation
+      // is the one most likely to have produced the failing stderr envelope.
+      const target = invocations[invocations.length - 1]!;
+      const handlers = activeByExecutable.get(target.executable);
+      if (handlers?.length) {
+        handlers[0]!.onResult(target.operation, authError);
+        return;
+      }
+    }
+
+    if (exitCode === 0) {
+      for (const invocation of invocations) {
+        if (!invocation.canClearOnZeroExit) continue;
+        for (const cli of activeByExecutable.get(invocation.executable) ?? []) {
+          cli.onResult(invocation.operation);
+        }
+      }
     }
   }
 

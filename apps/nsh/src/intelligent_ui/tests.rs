@@ -9858,3 +9858,90 @@ fn pressure_revokes_active_vm_drains_queue_and_allows_reopen() {
     assert_eq!(live, 0);
     assert!(peak <= 1);
 }
+
+#[test]
+fn qrcode_primitive_compiles_valid_https_and_rejects_unsafe_schemes() {
+    let _guard = VM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_peak_vm_metric();
+
+    let valid_src = r#"function App(){
+        return <Panel title="飞书权限开通">
+            <QrCode url="https://open.feishu.cn/page/scope-apply?clientID=cli_123&scopes=im:message" label="扫码开通权限" description="请用手机扫码完成飞书应用授权"/>
+        </Panel>;
+    }"#;
+    let mut vm = IntelligentUiSandbox::new(
+        "sid-qr-ok".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let step = vm
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: valid_src.to_owned(),
+            eof: true,
+        })
+        .expect("valid QrCode should evaluate cleanly");
+    let frame: Frame = serde_json::from_value(step["frame"].clone()).unwrap();
+    assert!(frame.is_final);
+    let tree = apply_frame_tree(None, &frame);
+    let qr = find_first_type(&tree, "QrCode").expect("expected QrCode node in tree");
+    assert_eq!(
+        qr.props["url"],
+        json!("https://open.feishu.cn/page/scope-apply?clientID=cli_123&scopes=im:message")
+    );
+    assert_eq!(qr.props["label"], json!("扫码开通权限"));
+    assert_eq!(
+        qr.props["description"],
+        json!("请用手机扫码完成飞书应用授权")
+    );
+    drop(vm);
+
+    // Static parser rejects non-https schemes, credentials, whitespace, and missing url.
+    for bad_src in [
+        r#"function App(){ return <Panel title="T"><QrCode url="http://open.feishu.cn/a"/></Panel>; }"#,
+        r#"function App(){ return <Panel title="T"><QrCode url="javascript:alert(1)"/></Panel>; }"#,
+        r#"function App(){ return <Panel title="T"><QrCode url="data:text/html,hi"/></Panel>; }"#,
+        r#"function App(){ return <Panel title="T"><QrCode url="https://user:pass@open.feishu.cn/a"/></Panel>; }"#,
+        r#"function App(){ return <Panel title="T"><QrCode label="缺少链接"/></Panel>; }"#,
+    ] {
+        let mut comp = StreamingCompiler::new();
+        assert!(
+            comp.push(0, bad_src, true).is_err(),
+            "expected static rejection for: {bad_src}"
+        );
+    }
+
+    // Dynamic expression producing an illegal scheme is rejected at runtime protocol validation.
+    let dyn_bad = r#"function App(){
+        const proto = "http://";
+        return <Panel title="T"><QrCode url={proto + "evil.example/x"}/></Panel>;
+    }"#;
+    let mut vm2 = IntelligentUiSandbox::new(
+        "sid-qr-dyn-bad".into(),
+        "e1".into(),
+        vec![],
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let dyn_err = vm2
+        .handle_step(StepBody::Source {
+            attempt: 0,
+            offset: 0,
+            chunk: dyn_bad.to_owned(),
+            eof: true,
+        })
+        .expect_err("dynamic http:// URL must be rejected by runtime protocol validation");
+    assert!(
+        dyn_err.reason.contains("https://"),
+        "unexpected error reason: {}",
+        dyn_err.reason
+    );
+    drop(vm2);
+
+    let (live, peak) = vm_metrics();
+    assert_eq!(live, 0);
+    assert!(peak <= 1);
+}
