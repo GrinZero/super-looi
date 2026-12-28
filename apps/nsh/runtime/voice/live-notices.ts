@@ -87,8 +87,12 @@ export function enqueueNotice(this: SessionRuntime, notice: VoiceProactiveNotice
   this.flushNoticeIfIdle();
 }
 
-export function cancelNotice(this: SessionRuntime, notice: VoiceProactiveNotice): void {
-  const result = { completed: false, interruptedReason: "speech_cancelled" } as const;
+export function cancelNotice(
+  this: SessionRuntime,
+  notice: VoiceProactiveNotice,
+  interruptedReason = "speech_cancelled",
+): void {
+  const result = { completed: false, interruptedReason } as const;
   const queuedIndex = this.noticeQueue.indexOf(notice);
   if (queuedIndex >= 0) {
     this.noticeQueue.splice(queuedIndex, 1);
