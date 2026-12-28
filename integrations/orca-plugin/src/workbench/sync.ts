@@ -7,7 +7,7 @@ import type {
   MobileWorkspaceEntry,
 } from "../generated/protocol.js";
 import type {} from "../panel-contract.js";
-import { downloadWorkspaceFile } from "./file-transfer.ts";
+import { decodeBase64Bytes, downloadWorkspaceFile } from "./file-transfer.ts";
 import { ScheduleSyncActions } from "./sync-schedules.ts";
 import {
   SIDEBAR_TAB_STORAGE_KEY,
@@ -22,7 +22,15 @@ import {
   type WorkbenchState,
   type WorkbenchTabId,
 } from "./sync-types.ts";
-import { filterTasks, type AuditFilterId, type TaskFilterId } from "./view-model.ts";
+import {
+  PREVIEW_BYTES_LIMIT,
+  PREVIEW_CHUNK_BYTES,
+  SIDEBAR_PREVIEW_BYTES_LIMIT,
+  filterTasks,
+  shouldDegradeCodeHighlight,
+  type AuditFilterId,
+  type TaskFilterId,
+} from "./view-model.ts";
 import { EmbodiedWebRtcClient, type WebRtcReconfigureOptions } from "./webrtc-client.ts";
 
 export type {
@@ -47,6 +55,7 @@ export class WorkbenchController {
   private holdDriveTimer: ReturnType<typeof setInterval> | undefined;
   private holdDriveTarget: { readonly speed: number; readonly turn: number } | null = null;
   private holdDriveInFlight = false;
+  private workspaceOpenSeq = 0;
   private disposed = false;
   readonly schedules: ScheduleSyncActions;
   private readonly webrtc: EmbodiedWebRtcClient;
@@ -199,6 +208,9 @@ export class WorkbenchController {
           this.clearHoldDriveLoop();
           void this.webrtc.close("bridge_disconnected", false);
         }
+        if (changedDevice) {
+          this.workspaceOpenSeq += 1;
+        }
         this.patch({
           snapshot,
           ...(changedDevice ? { phone: undefined } : {}),
@@ -296,6 +308,7 @@ export class WorkbenchController {
   setWorkspaceFilter(workspaceFilter: string): void { this.patch({ workspaceFilter }); }
   toggleWorkspaceWordWrap(): void { this.patch({ workspaceWordWrap: !this.state.workspaceWordWrap }); }
   setWorkspaceMarkdownMode(workspaceMarkdownMode: "preview" | "source"): void { this.patch({ workspaceMarkdownMode }); }
+  setWorkspaceJsonMode(workspaceJsonMode: "source" | "summary"): void { this.patch({ workspaceJsonMode }); }
   closeSidebarDetail(): void { this.patch({ sidebarDetailOpen: false }); }
   dismissError(): void { this.patch({ error: null }); }
   markCopied(): void { this.markCopiedKey("pair-code"); }
@@ -406,8 +419,10 @@ export class WorkbenchController {
   }
 
   async unpair(): Promise<void> {
+    this.workspaceOpenSeq += 1;
     await this.runWithError("busy", async () => {
       const snapshot = await this.api.plugin.request("bridge.unpair");
+      this.workspaceOpenSeq += 1;
       this.patch({
         ...createInitialWorkbenchState({ surface: this.state.surface, initialTab: this.state.activeTab }),
         colorScheme: this.state.colorScheme,
@@ -826,31 +841,114 @@ export class WorkbenchController {
   }
 
   async openWorkspaceFile(filePath: string, openSidebarDetail = true): Promise<void> {
+    const seq = ++this.workspaceOpenSeq;
     const meta = this.findWorkspaceMeta(filePath);
+    const sameFile = this.state.selectedWorkspacePath === filePath;
+    const maxBytes = this.state.surface === "sidebar" ? SIDEBAR_PREVIEW_BYTES_LIMIT : PREVIEW_BYTES_LIMIT;
     this.patch({
       selectedWorkspacePath: filePath,
       selectedWorkspaceMeta: meta,
       workspaceBinaryInfo: null,
-      workspaceLoading: true,
+      workspacePreviewLoadingMore: false,
+      workspaceFileLoading: true,
+      ...(sameFile ? {} : { selectedWorkspaceDoc: null, workspacePreviewOffset: 0, workspacePreviewCanLoadMore: false }),
       ...(this.state.surface === "sidebar" && openSidebarDetail ? { sidebarDetailOpen: true } : {}),
     });
     try {
-      const doc = await this.api.plugin.request("mobile.workspace.read", { path: filePath });
-      this.patch({ selectedWorkspaceDoc: doc, workspaceBinaryInfo: null, error: null });
+      const doc = await this.api.plugin.request("mobile.workspace.read", { path: filePath, maxBytes });
+      if (seq !== this.workspaceOpenSeq || this.disposed) return;
+      const hasExactOffset =
+        typeof doc.previewBytes === "number" && Number.isFinite(doc.previewBytes) && doc.previewBytes >= 0;
+      const previewOffset = hasExactOffset
+        ? Math.min(doc.sizeBytes, doc.previewBytes!)
+        : Math.min(doc.sizeBytes, new TextEncoder().encode(doc.content).byteLength);
+      const canLoadMore = Boolean(doc.truncated && hasExactOffset && previewOffset < doc.sizeBytes);
+      const isLargePreview = doc.truncated || shouldDegradeCodeHighlight(doc.content);
+      // Merge doc, preview metadata, default wrap policy, and fileLoading=false into a single patch
+      // to avoid tearing down and rebuilding the preview DOM twice on open.
+      this.patch({
+        selectedWorkspaceDoc: doc,
+        workspacePreviewOffset: previewOffset,
+        workspacePreviewCanLoadMore: canLoadMore,
+        workspacePreviewLoadingMore: false,
+        workspaceDocVersion: this.state.workspaceDocVersion + 1,
+        workspaceBinaryInfo: null,
+        workspaceWordWrap: !isLargePreview,
+        workspaceJsonMode: "source",
+        workspaceFileLoading: false,
+        error: null,
+      });
     } catch (error) {
+      if (seq !== this.workspaceOpenSeq || this.disposed) return;
       const msg = formatErr(error);
       if (msg.includes("ERR_WORKSPACE_BINARY_FILE") || msg.includes("ERR_WORKSPACE_FILE_TOO_LARGE")) {
         const codeMatch = /code=([A-Z0-9_]+)/.exec(msg);
         this.patch({
           selectedWorkspaceDoc: null,
+          workspacePreviewOffset: 0,
+          workspacePreviewCanLoadMore: false,
+          workspacePreviewLoadingMore: false,
+          workspaceDocVersion: this.state.workspaceDocVersion + 1,
           workspaceBinaryInfo: { path: filePath, sizeBytes: meta?.sizeBytes, code: codeMatch?.[1] ?? "ERR_WORKSPACE_BINARY_FILE", reason: msg },
+          workspaceFileLoading: false,
           error: null,
         });
       } else {
-        this.patch({ error: msg });
+        this.patch({ workspaceFileLoading: false, error: msg });
       }
-    } finally {
-      this.patch({ workspaceLoading: false });
+    }
+  }
+
+  async loadMoreWorkspacePreview(chunkBytes = PREVIEW_CHUNK_BYTES): Promise<void> {
+    const doc = this.state.selectedWorkspaceDoc;
+    if (!doc || !doc.truncated || !this.state.workspacePreviewCanLoadMore || this.state.workspacePreviewLoadingMore) return;
+    const targetPath = doc.path;
+    const seq = this.workspaceOpenSeq;
+    const offset = Math.max(0, this.state.workspacePreviewOffset);
+    this.patch({ workspacePreviewLoadingMore: true, error: null });
+    try {
+      const res = await this.api.plugin.request("mobile.workspace.readChunk", {
+        path: targetPath,
+        offset,
+        length: chunkBytes,
+        mode: "preview",
+      });
+      if (seq !== this.workspaceOpenSeq || this.disposed || this.state.selectedWorkspaceDoc?.path !== targetPath) {
+        return;
+      }
+      // Never splice unredacted raw download chunks into an inline preview if connected to an older mobile build.
+      if (res.redacted !== true) {
+        this.patch({
+          workspacePreviewLoadingMore: false,
+          workspacePreviewCanLoadMore: false,
+          error: "[stage=mobile.workspace.readChunk code=ERR_MOBILE_UPGRADE_REQUIRED] 当前手机端版本不支持脱敏分片续载，请下载原文件或升级手机端后重试",
+        });
+        return;
+      }
+      const rawBytes = decodeBase64Bytes(res.base64);
+      const chunkText = rawBytes.byteLength > 0 ? new TextDecoder().decode(rawBytes) : "";
+      // Advance offset strictly by raw file bytes consumed (`res.length`), independent of redaction text length changes.
+      const consumedBytes = Math.max(0, Math.floor(res.length));
+      const nextOffset = Math.min(res.totalBytes, offset + consumedBytes);
+      const reachedEof = res.eof || consumedBytes === 0 || nextOffset >= res.totalBytes;
+      const nextDoc = {
+        ...doc,
+        content: doc.content + chunkText,
+        sizeBytes: res.totalBytes,
+        previewBytes: nextOffset,
+        truncated: !reachedEof,
+      };
+      this.patch({
+        selectedWorkspaceDoc: nextDoc,
+        workspacePreviewOffset: nextOffset,
+        workspacePreviewCanLoadMore: !reachedEof,
+        workspacePreviewLoadingMore: false,
+        workspaceDocVersion: this.state.workspaceDocVersion + 1,
+        error: null,
+      });
+    } catch (error) {
+      if (seq !== this.workspaceOpenSeq || this.disposed) return;
+      this.patch({ workspacePreviewLoadingMore: false, error: formatErr(error) });
     }
   }
 
@@ -867,7 +965,11 @@ export class WorkbenchController {
         path: targetPath,
         sizeBytes,
         cachedText: this.state.selectedWorkspaceDoc?.content,
-        cachedComplete: Boolean(this.state.selectedWorkspaceDoc && !this.state.selectedWorkspaceDoc.truncated),
+        cachedComplete: Boolean(
+          this.state.selectedWorkspaceDoc &&
+          !this.state.selectedWorkspaceDoc.truncated &&
+          sizeBytes <= PREVIEW_BYTES_LIMIT,
+        ),
         signal: ac.signal,
         onProgress: (p) => this.patch({ downloadState: { path: targetPath, loadedBytes: p.loadedBytes, totalBytes: p.totalBytes, status: "downloading" } }),
       });

@@ -178,11 +178,11 @@ declare module "orca" {
       output: MobileWorkspaceListResult;
     };
     "mobile.workspace.read": {
-      input: { path: string };
+      input: { path: string; maxBytes?: number };
       output: MobileWorkspaceReadResult;
     };
     "mobile.workspace.readChunk": {
-      input: { path: string; offset?: number; length?: number };
+      input: { path: string; offset?: number; length?: number; mode?: "raw" | "preview" };
       output: MobileWorkspaceChunkResult;
     };
     "mobile.schedules.snapshot": {

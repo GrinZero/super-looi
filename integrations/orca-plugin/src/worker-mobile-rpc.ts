@@ -1,4 +1,5 @@
 import type { PluginRequestInput, PluginRequestOutput, PluginRequests } from "orca/host";
+import { MAX_WORKSPACE_PREVIEW_BYTES } from "./generated/protocol.js";
 import type {
   MobileBodyPulseResult,
   PhoneStatus,
@@ -31,16 +32,21 @@ import type {
   MobileWorkspaceReadResult,
 } from "./generated/protocol.js";
 
-const MAX_RENDER_TEXT_CHARS = 1_048_576;
-const MAX_EDITOR_TEXT_CHARS = 4_194_304;
+const MAX_MEMORY_READ_CHARS = 1_048_576;
+const MAX_SIDEBAR_PREVIEW_CHARS = 128 * 1024;
+const MAX_EDITOR_PREVIEW_CHARS = MAX_WORKSPACE_PREVIEW_BYTES;
 
 export function resolveReadTextLimit(surface?: string): number {
-  return surface === "editor" ? MAX_EDITOR_TEXT_CHARS : MAX_RENDER_TEXT_CHARS;
+  return surface === "editor" ? MAX_EDITOR_PREVIEW_CHARS : MAX_SIDEBAR_PREVIEW_CHARS;
 }
 
-function clampString(raw: string, maxChars = MAX_RENDER_TEXT_CHARS): { text: string; truncated: boolean } {
+function clampString(raw: string, maxChars = MAX_SIDEBAR_PREVIEW_CHARS): { text: string; truncated: boolean } {
   if (raw.length <= maxChars) return { text: raw, truncated: false };
-  return { text: raw.slice(0, maxChars), truncated: true };
+  // Avoid splitting a UTF-16 surrogate pair at the clamp boundary.
+  let cut = maxChars;
+  const lastCode = raw.charCodeAt(cut - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) cut -= 1;
+  return { text: raw.slice(0, cut), truncated: true };
 }
 
 export type RegisterRpcFn = <K extends keyof PluginRequests>(
@@ -97,10 +103,10 @@ export function registerMobileManagementRpcs(
     const rec = asRecord(input);
     return callMobile<MobileMemoryListResult>("mobile.memory.list", { dir: rec.dir ?? "." });
   });
-  registerRpc("mobile.memory.read", async (input, surface) => {
+  registerRpc("mobile.memory.read", async (input) => {
     const rec = asRecord(input);
     const res = await callMobile<MobileMemoryReadResult>("mobile.memory.read", { path: rec.path });
-    const clamped = clampString(res.content, resolveReadTextLimit(surface));
+    const clamped = clampString(res.content, MAX_MEMORY_READ_CHARS);
     return {
       ...res,
       content: clamped.text,
@@ -123,13 +129,24 @@ export function registerMobileManagementRpcs(
   });
   registerRpc("mobile.workspace.read", async (input, surface) => {
     const rec = asRecord(input);
+    const limit = resolveReadTextLimit(surface);
+    const requestedMaxBytes =
+      typeof rec.maxBytes === "number" && Number.isFinite(rec.maxBytes) && rec.maxBytes > 0
+        ? Math.min(limit, Math.floor(rec.maxBytes))
+        : limit;
     const res = await callMobile<MobileWorkspaceReadResult>("mobile.workspace.read", {
       path: rec.path,
+      maxBytes: requestedMaxBytes,
     });
-    const clamped = clampString(res.content, resolveReadTextLimit(surface));
+    // Allow modest headroom above raw byte limit when mobile already sliced at `previewBytes`,
+    // so secret redaction expansion (e.g. short secret -> "[redacted]") does not trigger a secondary clamp.
+    const clampLimit = res.previewBytes !== undefined ? requestedMaxBytes + 32 * 1024 : requestedMaxBytes;
+    const clamped = clampString(res.content, clampLimit);
     return {
       ...res,
       content: clamped.text,
+      // Only expose exact raw file offset when mobile reported `previewBytes` and worker did not re-clamp.
+      previewBytes: clamped.truncated ? undefined : res.previewBytes,
       truncated: res.truncated || clamped.truncated,
     };
   });
@@ -141,6 +158,7 @@ export function registerMobileManagementRpcs(
         path: rec.path,
         offset: rec.offset ?? 0,
         length: rec.length ?? 1_048_576,
+        ...(rec.mode === "preview" || rec.mode === "raw" ? { mode: rec.mode } : {}),
       },
       60_000,
     );

@@ -16,8 +16,44 @@ export interface CodeToken {
   readonly text: string;
 }
 
-export const PREVIEW_BYTES_LIMIT = 4 * 1024 * 1024;
+export const PREVIEW_BYTES_LIMIT = 256 * 1024;
+export const SIDEBAR_PREVIEW_BYTES_LIMIT = 128 * 1024;
+export const PREVIEW_CHUNK_BYTES = 256 * 1024;
 export const DOWNLOAD_BYTES_LIMIT = 64 * 1024 * 1024;
+export const PLAIN_TEXT_HIGHLIGHT_CHAR_THRESHOLD = 100 * 1024;
+export const PLAIN_TEXT_HIGHLIGHT_LINE_THRESHOLD = 2_000;
+export const MAX_HIGHLIGHT_LINE_LENGTH = 2_000;
+
+export function shouldDegradeCodeHighlight(text: string, lineCount?: number): boolean {
+  if (text.length > PLAIN_TEXT_HIGHLIGHT_CHAR_THRESHOLD) return true;
+  if (lineCount !== undefined) return lineCount > PLAIN_TEXT_HIGHLIGHT_LINE_THRESHOLD;
+  let lines = 1;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) {
+      lines++;
+      if (lines > PLAIN_TEXT_HIGHLIGHT_LINE_THRESHOLD) return true;
+    }
+  }
+  return false;
+}
+
+export function trimIncompleteUtf8Bytes(bytes: Uint8Array): Uint8Array {
+  const len = bytes.length;
+  if (len === 0) return bytes;
+  let i = len - 1;
+  while (i >= 0 && len - 1 - i < 3 && (bytes[i]! & 0xc0) === 0x80) {
+    i--;
+  }
+  if (i < 0) return bytes;
+  const lead = bytes[i]!;
+  let expectedLen = 1;
+  if ((lead & 0x80) === 0x00) expectedLen = 1;
+  else if ((lead & 0xe0) === 0xc0) expectedLen = 2;
+  else if ((lead & 0xf0) === 0xe0) expectedLen = 3;
+  else if ((lead & 0xf8) === 0xf0) expectedLen = 4;
+  else return bytes;
+  return len - i < expectedLen ? bytes.subarray(0, i) : bytes;
+}
 
 const ACTIVE_TASK_STATES = new Set(["queued", "running", "waiting_interaction", "waiting_approval"]);
 const FAILED_TASK_STATES = new Set(["failed", "cancelled", "timeout"]);
@@ -183,6 +219,9 @@ const JSON_KEYWORDS = new Set(["true", "false", "null"]);
 export function tokenizeCodeLine(line: string, lang: FileLanguage): readonly CodeToken[] {
   if (lang === "text" || lang === "markdown" || !line) {
     return line ? [{ kind: "plain", text: line }] : [];
+  }
+  if (line.length > MAX_HIGHLIGHT_LINE_LENGTH) {
+    return [{ kind: "plain", text: line }];
   }
   if ((lang === "ts" && /^\s*\/\//.test(line)) || ((lang === "shell" || lang === "yaml") && /^\s*#/.test(line))) {
     return [{ kind: "comment", text: line }];
