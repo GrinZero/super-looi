@@ -970,12 +970,10 @@ class SessionRuntime implements VoiceSession {
   /** Drops the failed turn and resumes listening; transport and audio device stay usable. */
   private recoverFailedTurn(uiError: string): void {
     if (this.activeSpokenNotice) {
-      const notice = this.activeSpokenNotice;
-      this.activeSpokenNotice = undefined;
-      this.resolveSpokenNotice(notice, {
-        completed: false,
-        interruptedReason: "turn_failed",
-      });
+      this.silenceSince = Date.now();
+      this.cancelNotice(this.activeSpokenNotice, uiError);
+      this.publish({ error: uiError });
+      return;
     }
     if (
       this.phase === "speaking" ||

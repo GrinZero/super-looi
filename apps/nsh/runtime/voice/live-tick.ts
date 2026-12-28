@@ -116,6 +116,7 @@ export function tick(this: SessionRuntime): void {
               { code: "ETIMEDOUT" },
             ),
           );
+          this.scheduleTick();
           return;
         }
       } else if (!drained) {

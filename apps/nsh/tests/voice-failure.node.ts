@@ -419,18 +419,53 @@ test("only the elapsed connection deadline reports ETIMEDOUT and closes a late s
   assert.equal(h.errors.length, 1);
 });
 
-test("awaiting_reply timeout fires at 12s independently of a 90s idleHoldUntilMs window", async (t) => {
+async function openTimedConversation(t: TestContext) {
+  const writes: Record<string, unknown>[] = [];
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   t.mock.method(performance, "now", () => Date.now());
   let read!: (raw: string | null) => void;
   const h = setup(t, async () => socket({
     read: () => new Promise((resolve) => { read = resolve; }),
-    write: async () => {},
+    write: async raw => { if (typeof raw === "string") writes.push(JSON.parse(raw)); },
   }));
   await h.session.open();
   read(JSON.stringify({ type: "session.updated", session: { id: "s" } }));
   await flush();
 
+  const enqueue = t.mock.method(h.audio, "enqueue");
+  const play = (responseId: string) => h.session.handleEvent({
+    kind: "audio_delta", responseId, pcmBase64: "", pcmBytes: new Uint8Array(4800),
+  }, {});
+  return { ...h, writes, enqueue, play };
+}
+
+test("a stalled audio stream keeps scheduling microphone capture and playback", async (t) => {
+  const h = await openTimedConversation(t);
+  t.mock.timers.tick(20);
+  await h.play("stalled");
+  t.mock.timers.tick(20);
+  await flush();
+  assert.ok(h.enqueue.mock.callCount() > 0);
+  t.mock.timers.tick(20_001);
+  await flush();
+  assert.ok(h.patches.some(patch => String(patch.error).includes("response.stream.timeout")));
+  await h.session.handleEvent({ kind: "response_cancelled", responseId: "stalled" }, {});
+
+  h.writes.length = 0;
+  h.enqueue.mock.resetCalls();
+  const pcm = new Uint8Array(640).fill(1);
+  t.mock.method(h.audio, "drainCapture", () => [{ pcm, timestampMs: Date.now(), sampleRate: 16000 }]);
+  await h.play("fresh");
+  t.mock.timers.tick(20);
+  await flush();
+  const capture = h.writes.find(frame => frame.type === "input_audio_buffer.append");
+  assert.deepEqual(capture, createOpenAiRealtimeProtocol().encodeAudioAppend(pcm));
+  assert.ok(h.enqueue.mock.callCount() > 0);
+  assert.deepEqual(h.errors, []);
+});
+
+test("awaiting_reply timeout fires at 12s independently of a 90s idleHoldUntilMs window", async (t) => {
+  const h = await openTimedConversation(t);
   // Simulate a 90s broadcast keep-alive window
   h.session.holdIdleFor(90_000);
 
@@ -454,8 +489,20 @@ test("awaiting_reply timeout fires at 12s independently of a 90s idleHoldUntilMs
   const payload = JSON.parse(uiError.slice(uiError.indexOf("|") + 1));
   assert.equal(payload.stage, "response.timeout");
   assert.match(payload.detail, /ETIMEDOUT.*12000ms/);
+  assert.deepEqual(results, [{ completed: false, interruptedReason: uiError }]);
+  await flush();
+  assert.ok(h.writes.some(frame => frame.type === "response.cancel"));
+  await h.play("late");
+  t.mock.timers.tick(20);
+  assert.equal(h.enqueue.mock.callCount(), 0);
+  await h.session.handleEvent({ kind: "response_cancelled", responseId: "late" }, {});
+  await h.play("late");
+  t.mock.timers.tick(20);
+  assert.equal(h.enqueue.mock.callCount(), 0);
+  await h.play("fresh");
+  t.mock.timers.tick(20);
+  assert.ok(h.enqueue.mock.callCount() > 0);
   assert.equal(results.length, 1);
-  assert.equal(results[0]?.completed, false);
 });
 
 test("custom connectDeadlineMs overrides default 15s handshake deadline", async (t) => {
