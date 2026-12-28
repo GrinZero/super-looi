@@ -2295,7 +2295,7 @@ export class VoiceRuntime {
         return;
       }
       this.failWake("wake.capture", nativeAudioFailure(status), Boolean(status.wakeFocus));
-      if (status.wakeFocus) void this.enterStandby();
+      if (status.wakeFocus) void this.enterStandby(this.state.error);
       return;
     }
     const buffered = this.bufferedWakeEvent;
@@ -3106,6 +3106,9 @@ export class VoiceRuntime {
     }
     if (patch.phase === "listening") this.finishBroadcastHandshake();
     const next: VoiceState = { ...this.state, ...patch };
+    if (patch.error && patch.phase !== "standby") {
+      next.errorSeq = (this.state.errorSeq ?? 0) + 1;
+    }
     if (this.sessionOpenedForBroadcast) {
       next.broadcast = true;
     } else {

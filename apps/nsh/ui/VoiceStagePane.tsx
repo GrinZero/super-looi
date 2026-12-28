@@ -351,7 +351,7 @@ export function VoiceStagePane(props: {
           </If>
         </If>
 
-        <If when={state().phase === "error" && state().wakeEnabled && !state().wakeNeedsConfiguration && props.store.voiceConfigured()}>
+        <If when={state().error && !active() && state().phase !== "permission" && state().wakeEnabled && !state().wakeNeedsConfiguration && props.store.voiceConfigured()}>
           <Button
             testID="voice-retry-wake"
             onPress={() => void props.store.retryVoiceWake()}

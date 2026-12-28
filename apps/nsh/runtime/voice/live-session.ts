@@ -16,7 +16,7 @@ import type { DeterministicPanelCommand } from "./tools/intelligent-ui.js";
 import { createVoiceTools } from "./tools/index.js";
 import { RealtimeAgent, RealtimeSession } from "@openai/agents-realtime";
 import { NativeRealtimeTransport } from "./sdk-transport.js";
-import { describeVoiceFailure } from "./failure.js";
+import { describeVoiceFailure, isTurnScopedVoiceStage } from "./failure.js";
 import type { PluginVoiceTool } from "../plugins/contracts.js";
 import type { IntentRouter } from "./intent-router.js";
 import type { VoiceSession } from "./session.js";
@@ -967,9 +967,68 @@ class SessionRuntime implements VoiceSession {
     this.options.onSessionError(message, failure);
   }
 
+  /** Drops the failed turn and resumes listening; transport and audio device stay usable. */
+  private recoverFailedTurn(uiError: string): void {
+    if (this.activeSpokenNotice) {
+      const notice = this.activeSpokenNotice;
+      this.activeSpokenNotice = undefined;
+      this.resolveSpokenNotice(notice, {
+        completed: false,
+        interruptedReason: "turn_failed",
+      });
+    }
+    if (
+      this.phase === "speaking" ||
+      this.responseInProgress ||
+      this.audioPipeline.bufferedOutputBytes > 0 ||
+      this.options.audio.status().queuedPlaybackMs > 0
+    ) {
+      this.applyInterrupt("manual");
+    }
+    this.silenceSince = Date.now();
+    this.publish({ error: uiError });
+    if (
+      this.toolsRunning === 0 &&
+      !this.dispatchingNotice &&
+      this.turnActivity !== "user_speaking"
+    ) {
+      this.resumeWaiting();
+    }
+  }
+
   failWithCause(stage: string, error: unknown): void {
     if (this.disposed) return;
     const failure = describeVoiceFailure(stage, error, this.options.apiKey);
+    if (this.purpose === "conversation" && isTurnScopedVoiceStage(stage)) {
+      console.error("Voice turn failed", {
+        provider: this.options.protocol.providerId,
+        ...failure,
+      });
+      this.options.tracer
+        ?.start("voice.turn", "span", {
+          traceId: "",
+          traceName: "voice.session",
+          sessionId: this.sessionId,
+        })
+        .end({
+          "langfuse.observation.level": "ERROR",
+          "langfuse.observation.status_message": failure.message,
+          "langfuse.observation.metadata.failureStage": failure.stage,
+          ...(failure.code
+            ? { "langfuse.observation.metadata.errorCode": failure.code }
+            : {}),
+          "langfuse.observation.metadata.providerId":
+            this.options.protocol.providerId,
+        });
+      this.recoverFailedTurn(
+        `@looi:runtimeVoiceStageFailed|${JSON.stringify({
+          provider: this.options.protocol.providerId,
+          stage: failure.stage,
+          detail: failure.message,
+        })}`,
+      );
+      return;
+    }
     if (this.socket) {
       this.socket.finalizeSession?.("error", failure);
     } else {

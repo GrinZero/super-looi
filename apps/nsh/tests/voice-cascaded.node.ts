@@ -812,3 +812,53 @@ test("CascadedVoiceSession routes localAsrModel (whisper-small / whisper-turbo /
     session.dispose("immediate");
   }
 });
+
+test("cascaded turn-scoped failure recovers to listening and a fatal failure still ends the session", async (t) => {
+  const h = makeAudioHarness();
+  const vault = setupCascadedVault("http://127.0.0.1:1/v1", "http://127.0.0.1:1/v1");
+  const store = new VoiceCredentialStore(vault);
+  store.setCascadedConfig({ ttsSource: "system" });
+  const errors: string[] = [], patches: Array<Record<string, unknown>> = [];
+  const session = new CascadedVoiceSession({
+    config: store.cascadedConfig, credentials: store, vault, initialLanguage: "zh-CN", audio: h.audio,
+    onStatePatch: (p) => patches.push(p), onSessionComplete: () => {}, onSessionError: (m) => errors.push(m),
+  });
+  t.after(() => session.dispose("immediate"));
+  await session.open();
+
+  // A single-utterance ASR failure surfaces on state and returns to listening instead of ending the session.
+  h.setTranscribeHandler(async () => {
+    throw new CascadedStageError("asr.local", "worker busy", { code: "ERR_MODEL_BUSY" });
+  });
+  h.pushEvent({ kind: "utterance_wav", pcm: new Uint8Array(640), durationMs: 500 });
+  for (let i = 0; i < 30 && !patches.some((p) => typeof p.error === "string" && p.error); i++) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  const errorPatch = patches.find((p) => typeof p.error === "string" && p.error);
+  assert.equal(errorPatch?.phase, "listening");
+  const uiError = String(errorPatch?.error);
+  assert.ok(uiError.startsWith("@looi:runtimeVoiceStageFailed|"), uiError);
+  const payload = JSON.parse(uiError.slice(uiError.indexOf("|") + 1));
+  assert.equal(payload.provider, "cascaded");
+  assert.equal(payload.stage, "asr.local");
+  assert.equal(payload.code, "ERR_MODEL_BUSY");
+  assert.deepEqual(errors, []);
+  assert.equal(session.isDisposed, false);
+
+  // The next utterance still flows through and clears the stale turn error.
+  h.setTranscribeHandler(async () => "你好");
+  h.pushEvent({ kind: "utterance_wav", pcm: new Uint8Array(640), durationMs: 600 });
+  for (let i = 0; i < 30 && !patches.some((p) => p.error === ""); i++) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(session.isDisposed, false);
+  assert.deepEqual(errors, []);
+
+  // A fatal pipeline failure still reports through onSessionError.
+  h.audio.stop();
+  for (let i = 0; i < 30 && errors.length === 0; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(errors.length, 1);
+  const fatal = String(errors[0]);
+  assert.ok(fatal.startsWith("@looi:runtimeVoiceStageFailed|"), fatal);
+  assert.equal(JSON.parse(fatal.slice(fatal.indexOf("|") + 1)).stage, "audio.pipeline");
+});

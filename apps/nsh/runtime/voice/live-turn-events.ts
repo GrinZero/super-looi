@@ -111,7 +111,7 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
   } else if (normalized.kind === "user_transcription_update") {
     this.userTranscript = normalized.text.slice(-1024);
     this.currentUtteranceTranscript = normalized.text.trim().slice(-1024);
-    this.publish({ userTranscript: this.userTranscript });
+    this.publish({ userTranscript: this.userTranscript, error: "" });
     if (this.turnActivity === "user_speaking") {
       this.startUserSpeakingWatchdog();
     }
@@ -129,7 +129,7 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
     if (normalized.transcript && normalized.transcript.trim()) {
       this.currentUtteranceTranscript = normalized.transcript.trim().slice(-1024);
       this.userTranscript = this.currentUtteranceTranscript;
-      this.publish({ userTranscript: this.userTranscript });
+      this.publish({ userTranscript: this.userTranscript, error: "" });
     }
     logVoiceDiag(
       "speech_stopped",

@@ -272,6 +272,34 @@ function socket(overrides: Partial<VoiceSocket> = {}): VoiceSocket {
   return { read: () => new Promise(() => {}), write: async () => {}, close: async () => {}, ...overrides };
 }
 
+test("a turn-scoped failure keeps the conversation session alive and reports the error in state", async (t) => {
+  const messages = [JSON.stringify({ type: "session.updated", session: { id: "s" } })];
+  const h = setup(t, async () => socket({
+    read: () => (messages.length ? Promise.resolve(messages.shift()!) : new Promise(() => {})),
+  }));
+  await h.session.open();
+  await flush();
+
+  h.session.failWithCause("response.timeout", new Error("response timed out"));
+  assert.equal(h.session.isDisposed, false, "a single-turn failure must not dispose the session");
+  assert.deepEqual(h.errors, []);
+  const last = h.patches.at(-1);
+  const uiError = String(last?.error);
+  assert.ok(uiError.startsWith("@looi:runtimeVoiceStageFailed|"), uiError);
+  const payload = JSON.parse(uiError.slice(uiError.indexOf("|") + 1));
+  assert.equal(payload.stage, "response.timeout");
+  assert.equal(payload.provider, "openai");
+  const turnSpan = h.ended("voice.turn").at(-1);
+  assert.equal(turnSpan?.attributes["langfuse.observation.level"], "ERROR");
+  assert.equal(turnSpan?.attributes["langfuse.observation.metadata.failureStage"], "response.timeout");
+
+  // A fatal transport failure still ends the session through onSessionError.
+  h.session.failWithCause("websocket.read", Object.assign(new Error("Connection reset"), { code: "ECONNRESET" }));
+  assert.equal(h.session.isDisposed, true);
+  assert.equal(h.errors.length, 1);
+  assert.equal(h.failure().stage, "websocket.read");
+});
+
 test("connect rejection retains nested codes and reason in UI, logs and session trace", async (t) => {
   const cause = Object.assign(new Error(`HTTP 403: access denied for ${apiKey}`), { code: 403 });
   const error = Object.assign(new Error("WebSocket handshake rejected", { cause }), { code: "ERR_NETWORK" });
@@ -414,14 +442,18 @@ test("awaiting_reply timeout fires at 12s independently of a 90s idleHoldUntilMs
   });
   await flush();
 
-  // Server never responds; timeout must fire at 12s, not wait 90s
+  // Server never responds; timeout must fire at 12s, not wait 90s — and the
+  // recoverable failure must not kill the session.
   t.mock.timers.tick(11_999);
   assert.equal(h.errors.length, 0);
   t.mock.timers.tick(1);
-  assert.equal(h.errors.length, 1);
-  assert.equal(h.failure().stage, "response.timeout");
-  assert.match(h.failure().detail, /ETIMEDOUT.*12000ms/);
-  assert.equal(h.session.isDisposed, true);
+  assert.equal(h.errors.length, 0);
+  assert.equal(h.session.isDisposed, false);
+  const uiError = String(h.patches.at(-1)?.error);
+  assert.ok(uiError.startsWith("@looi:runtimeVoiceStageFailed|"), uiError);
+  const payload = JSON.parse(uiError.slice(uiError.indexOf("|") + 1));
+  assert.equal(payload.stage, "response.timeout");
+  assert.match(payload.detail, /ETIMEDOUT.*12000ms/);
   assert.equal(results.length, 1);
   assert.equal(results[0]?.completed, false);
 });

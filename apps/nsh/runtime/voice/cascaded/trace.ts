@@ -323,19 +323,18 @@ export function settleTurnTraces(
   turn.userTurnTrace = undefined;
 }
 
-/** Redacts, closes or records an error on `voice.session`, and emits `onSessionError`. */
-export function emitCascadedSessionFailure(
-  options: {
-    readonly tracer?: LangfuseTracer;
-    readonly redactSecrets?: (text: string) => string;
-    readonly onSessionError: (errorMessage: string, failure?: ReturnType<typeof describeVoiceFailure>) => void;
-  },
-  sessionId: string,
+interface DescribedCascadedFailure {
+  readonly failure: { readonly stage: string; readonly code?: string; readonly message: string };
+  readonly uiError: string;
+}
+
+/** Shared secret-redacting failure description plus the user-facing i18n error payload. */
+function describeCascadedFailure(
+  options: { readonly redactSecrets?: (text: string) => string },
   config: CascadedVoiceConfig,
   stage: string,
   error: unknown,
-  existingSessionTrace?: { readonly obs: Observation; readonly messages: ReadonlyArray<VoiceConversationMessage> },
-): void {
+): DescribedCascadedFailure {
   const rawFailure = describeVoiceFailure(stage, error, config.cloudAsrApiKey);
   const redact = (value: string): string => {
     let out = options.redactSecrets ? options.redactSecrets(value) : value;
@@ -347,19 +346,6 @@ export function emitCascadedSessionFailure(
     ...(rawFailure.code ? { code: redact(rawFailure.code) } : {}),
     message: redact(rawFailure.message),
   };
-  if (existingSessionTrace) {
-    endCascadedSessionObservation(existingSessionTrace.obs, existingSessionTrace.messages, "error", failure);
-  } else {
-    (options.tracer ?? NOOP_TRACER)
-      .start("voice.session", "span", { traceId: "", traceName: "voice.session", sessionId })
-      .end({
-        "langfuse.observation.level": "ERROR",
-        "langfuse.observation.status_message": failure.message,
-        "langfuse.observation.metadata.failureStage": failure.stage,
-        "langfuse.observation.metadata.errorCode": failure.code,
-        "langfuse.observation.metadata.providerId": "cascaded",
-      });
-  }
   const isAudioInterrupted =
     failure.stage === "audio.pipeline" && failure.message.includes("audio interrupted:");
   const uiError =
@@ -379,6 +365,61 @@ export function emitCascadedSessionFailure(
               ...(failure.code ? { code: failure.code } : {}),
               detail: failure.message,
             })}`;
+  return { failure, uiError };
+}
+
+/** Records a turn-scoped failure under the still-open session trace and returns the UI error payload. */
+export function describeCascadedTurnFailure(
+  options: {
+    readonly tracer?: LangfuseTracer;
+    readonly redactSecrets?: (text: string) => string;
+  },
+  sessionId: string,
+  config: CascadedVoiceConfig,
+  stage: string,
+  error: unknown,
+  sessionContext?: TraceContext,
+): DescribedCascadedFailure {
+  const described = describeCascadedFailure(options, config, stage, error);
+  (options.tracer ?? NOOP_TRACER)
+    .start("voice.turn", "span", sessionContext ?? { traceId: "", traceName: "voice.session", sessionId })
+    .end({
+      "langfuse.observation.level": "ERROR",
+      "langfuse.observation.status_message": described.failure.message,
+      "langfuse.observation.metadata.failureStage": described.failure.stage,
+      ...(described.failure.code ? { "langfuse.observation.metadata.errorCode": described.failure.code } : {}),
+      "langfuse.observation.metadata.providerId": "cascaded",
+    });
+  return described;
+}
+
+/** Redacts, closes or records an error on `voice.session`, and emits `onSessionError`. */
+export function emitCascadedSessionFailure(
+  options: {
+    readonly tracer?: LangfuseTracer;
+    readonly redactSecrets?: (text: string) => string;
+    readonly onSessionError: (errorMessage: string, failure?: ReturnType<typeof describeVoiceFailure>) => void;
+  },
+  sessionId: string,
+  config: CascadedVoiceConfig,
+  stage: string,
+  error: unknown,
+  existingSessionTrace?: { readonly obs: Observation; readonly messages: ReadonlyArray<VoiceConversationMessage> },
+): void {
+  const { failure, uiError } = describeCascadedFailure(options, config, stage, error);
+  if (existingSessionTrace) {
+    endCascadedSessionObservation(existingSessionTrace.obs, existingSessionTrace.messages, "error", failure);
+  } else {
+    (options.tracer ?? NOOP_TRACER)
+      .start("voice.session", "span", { traceId: "", traceName: "voice.session", sessionId })
+      .end({
+        "langfuse.observation.level": "ERROR",
+        "langfuse.observation.status_message": failure.message,
+        "langfuse.observation.metadata.failureStage": failure.stage,
+        "langfuse.observation.metadata.errorCode": failure.code,
+        "langfuse.observation.metadata.providerId": "cascaded",
+      });
+  }
   options.onSessionError(uiError, failure);
 }
 

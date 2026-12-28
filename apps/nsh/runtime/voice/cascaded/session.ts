@@ -4,6 +4,7 @@ import type { ConversationLanguage } from "@super-looi/runtime/agent/language";
 import type { Observation, TraceContext, VoiceConversationMessage } from "@super-looi/runtime/telemetry";
 import {
   CascadedSessionTraceTracker,
+  describeCascadedTurnFailure,
   emitCascadedSessionFailure,
   settleTurnTraces,
   transcribeUtteranceWithTrace,
@@ -11,7 +12,7 @@ import {
 import type { PluginTurnContextBlock, PluginVoiceTool } from "../../plugins/contracts.js";
 import { VoiceAudioPipeline } from "../audio-pipeline.js";
 import type { CascadedVoiceConfig } from "../credentials.js";
-import { nativeAudioFailure } from "../failure.js";
+import { isTurnScopedVoiceStage, nativeAudioFailure } from "../failure.js";
 import type { VoiceSession, VoiceSessionStatePatch } from "../session.js";
 import type { VoiceToolDefinition } from "../tools/definitions.js";
 import type { CascadedAudioEvent, FastPathAudioEvent, VoiceProactiveNotice } from "../types.js";
@@ -188,7 +189,7 @@ export class CascadedVoiceSession implements VoiceSession {
       redactSecrets: this.options.redactSecrets,
       isDisposed: () => this.disposed, getActiveTurn: () => this.activeTurn, setActiveTurn: (turn) => { this.activeTurn = turn; },
       nextTurnIds: (prefix) => ({ turnId: `turn_${++this.turnSeq}`, responseId: `resp_${prefix}_${this.turnSeq}` }),
-      setPhaseSpeaking: () => { if (this.phase !== "speaking") { this.phase = "speaking"; this.publish({ phase: "speaking" }); } },
+      setPhaseSpeaking: () => { if (this.phase !== "speaking") { this.phase = "speaking"; this.publish({ phase: "speaking", error: "" }); } },
       publish: (patch) => this.publish(patch), setTranscript: (text) => { this.transcript = text; },
       appendTranscriptDelta: (delta) => (this.transcript += delta),
       onToolStart: () => { this.toolsRunning++; }, onToolEnd: () => { this.toolsRunning = Math.max(0, this.toolsRunning - 1); },
@@ -513,7 +514,7 @@ export class CascadedVoiceSession implements VoiceSession {
             this.startUserSpeakingWatchdog();
           }
           this.userTranscript = event.text.slice(-1024);
-          this.publish({ userTranscript: this.userTranscript });
+          this.publish({ userTranscript: this.userTranscript, error: "" });
           this.bargeIn.onStreamingPartial(event.text);
           if (event.isEndpoint) this.maybeLaunchPreemptive(event.text);
         }
@@ -814,7 +815,7 @@ export class CascadedVoiceSession implements VoiceSession {
     if (receiver?.(text)) {
       this.preemptive.cancel();
       turnSpan?.end({ "langfuse.observation.output": text });
-      this.userTranscript = text; this.publish({ userTranscript: text });
+      this.userTranscript = text; this.publish({ userTranscript: text, error: "" });
       this.silenceSince = Date.now(); this.resumeWaiting();
       return;
     }
@@ -850,7 +851,7 @@ export class CascadedVoiceSession implements VoiceSession {
     }
     this.dropCancelledOnUserTurnNotices();
     this.userTranscript = text.slice(-1024);
-    this.publish({ userTranscript: this.userTranscript });
+    this.publish({ userTranscript: this.userTranscript, error: "" });
     this.options.onConversationActivity?.();
     this.pauseIdleTimer();
     this.turnActivity = "awaiting_reply";
@@ -1043,6 +1044,34 @@ export class CascadedVoiceSession implements VoiceSession {
   private publish(patch: VoiceSessionStatePatch): void { if (!this.disposed) this.options.onStatePatch(patch); }
   private failWithCause(stage: string, error: unknown): void {
     if (this.disposed) return;
+    if (this.purpose === "conversation" && isTurnScopedVoiceStage(stage)) {
+      const { failure, uiError } = describeCascadedTurnFailure(
+        this.options,
+        this.sessionId,
+        this.config,
+        stage,
+        error,
+        this.traceTracker.context(),
+      );
+      console.error("Voice turn failed", { ...failure });
+      this.recoverTurnFailure(uiError);
+      return;
+    }
     emitCascadedSessionFailure(this.options, this.sessionId, this.config, stage, error, this.traceTracker.takeFailureTarget(this.sessionMessages));
+  }
+
+  /** Drops the failed turn and resumes listening; the session stays connected. */
+  private recoverTurnFailure(uiError: string): void {
+    this.silenceSince = Date.now();
+    this.phase = "listening";
+    this.publish({ phase: "listening", error: uiError });
+    if (this.activeTurn) {
+      this.abortActiveTurn("turn_failure", { flushTruncation: true });
+    } else {
+      this.tts.stopSystemTts();
+      this.audioPipeline.clearOutput(this.options.audio);
+      this.options.onAudioLevel?.(0);
+    }
+    this.resumeWaiting();
   }
 }
