@@ -195,26 +195,62 @@ function createFakeOrcaWorkerHost() {
   };
 }
 
-test("Orca notices expire, throttle bursts, and cancel queued speech on background", async (t) => {
+test("Orca notices use Decision API, never alter face expression, support manual speech/dismiss, and handle fallback errors transparently", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   const scope = createEffectScope("orca-notices");
   t.after(() => scope.dispose());
-  const notifications = { mode: "screen", completed: true, failed: false, needs_input: true } as const;
-  let state = { notifications, connectionState: "connected" } as OrcaBridgePluginState;
-  const spoken: string[] = [];
+  let state = {
+    notifications: { mode: "smart" as const },
+    connectionState: "connected",
+  } as OrcaBridgePluginState;
+  const spoken: Array<{ rawSummary: string; contract: string; followUpExpected?: boolean }> = [];
+  const decisionCalls: Array<Record<string, unknown>> = [];
+  const faceExpressions: Array<string | null> = [];
+  const lastErrors: Array<unknown> = [];
   let quiet = false;
   let cancelled = false;
   let finishSpeech!: () => void;
+  let nextDecision: () => Promise<any> = async () => ({
+    model: "jev-fast-1",
+    answers: {
+      delivery: {
+        type: "choice",
+        choice: "speak_now",
+        confidence: 0.92,
+        probabilities: { speak_now: 0.92, visual_only: 0.06, silent_log: 0.02 },
+      },
+      followUp: { type: "noul", noul: 0.84 },
+    },
+  });
+
   const notifier = new TaskNotifier({
     scope,
     getState: () => state,
     setState: (update) => { state = typeof update === "function" ? update(state) : update; },
+    setLastError: (err) => { lastErrors.push(err); },
+    face: {
+      registerExpression: () => { throw new Error("Must not register expression"); },
+      acquireLease: () => ({
+        setExpression: (value) => faceExpressions.push(value),
+        setGaze() {},
+        triggerBlink() {},
+        release() {},
+      }),
+    },
     ai: {
       isQuietHoursNow: () => quiet,
-      proposeAnnouncement: ({ rawSummary, signal }) => new Promise((resolve) => {
-        spoken.push(rawSummary);
+      decide: async (request) => {
+        decisionCalls.push(request.state as Record<string, unknown>);
+        return nextDecision();
+      },
+      proposeAnnouncement: ({ rawSummary, contract, followUpExpected, signal }) => new Promise((resolve) => {
+        spoken.push({ rawSummary, contract, followUpExpected });
         finishSpeech = () => resolve({
-          spoken: true, action: "speak_now", reason: "delivered", channel: "active_session", followUpExpected: false,
+          spoken: true,
+          action: "speak_now",
+          reason: "delivered",
+          channel: "active_session",
+          followUpExpected: Boolean(followUpExpected),
         });
         signal?.addEventListener("abort", () => {
           cancelled = true;
@@ -223,38 +259,157 @@ test("Orca notices expire, throttle bursts, and cancel queued speech on backgrou
       }),
     },
   } as PluginContext<OrcaBridgePluginState>);
-  const task = { taskId: "1", status: "completed", title: "检查", summary: "", timestamp: Date.now() } as const;
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
+  // 1. Smart mode with Decision API choosing speak_now + followUp
+  const task = { taskId: "1", status: "needs_input", title: "发布前确认", summary: "Claude", timestamp: Date.now() } as const;
   notifier.receive(task);
-  notifier.receive({ ...task, taskId: "2", status: "failed" });
   t.mock.timers.tick(1200);
-  assert.deepEqual(state.taskBanner?.tasks, [task]);
-  assert.equal(spoken.length, 0);
-  notifier.receive({ ...task, taskId: "3" });
-  t.mock.timers.tick(4500);
-  assert.equal(state.taskBanner, undefined);
-  state = { ...state, notifications: { ...notifications, mode: "voice" } };
-  notifier.settingsChanged();
-  quiet = true;
-  t.mock.timers.tick(1500);
-  assert.equal(spoken.length, 0);
-  quiet = false;
-  notifier.receive({ ...task, status: "needs_input" });
-  t.mock.timers.tick(5999);
-  assert.equal(spoken.length, 0);
-  t.mock.timers.tick(1);
-  assert.equal(state.taskBanner, undefined);
-  assert.match(spoken[0], /检查.*确认/);
-  notifier.receive(task);
-  t.mock.timers.tick(6000);
+  await flushMicrotasks();
+  assert.equal(decisionCalls.length, 1);
   assert.equal(spoken.length, 1);
+  assert.equal(spoken[0]?.contract, "user_delegated");
+  assert.equal(spoken[0]?.followUpExpected, true);
+  assert.equal(state.taskBanner?.speechPhase, "speaking");
+  assert.equal(state.taskBanner?.decision?.source, "decision_api");
+  assert.equal(state.taskBanner?.decision?.model, "jev-fast-1");
+  assert.equal(state.taskBanner?.decision?.confidence, 0.92);
+  assert.equal(faceExpressions.length, 0);
+
   finishSpeech();
   await Promise.resolve();
-  t.mock.timers.tick(1200);
-  assert.match(spoken[1], /检查.*完成/);
-  notifier.setForeground(false);
-  t.mock.timers.tick(6000);
-  assert.equal(cancelled, true);
+  assert.equal(state.taskBanner?.speechPhase, "spoken");
+
+  // 2. Dismiss clears banner immediately
+  notifier.dismiss();
+  assert.equal(state.taskBanner, undefined);
+
+  // 3. Decision API choosing visual_only shows banner without auto-speaking, manual speak works & stop aborts
+  nextDecision = async () => ({
+    model: "jev-fast-1",
+    answers: {
+      delivery: {
+        type: "choice",
+        choice: "visual_only",
+        confidence: 0.88,
+        probabilities: { speak_now: 0.08, visual_only: 0.88, silent_log: 0.04 },
+      },
+      followUp: { type: "noul", noul: 0.12 },
+    },
+  });
+  notifier.receive({ taskId: "2", status: "completed", title: "格式化代码", summary: "Codex", timestamp: Date.now() });
+  t.mock.timers.tick(4500);
+  await flushMicrotasks();
+  assert.equal(state.taskBanner?.tasks[0]?.title, "格式化代码");
+  assert.equal(state.taskBanner?.speechPhase, "skipped");
+  assert.equal(state.taskBanner?.decision?.action, "visual_only");
+  assert.equal(spoken.length, 1);
+
+  notifier.speakCurrent();
+  assert.equal(state.taskBanner?.speechPhase, "speaking");
   assert.equal(spoken.length, 2);
+  assert.equal(spoken[1]?.contract, "user_explicit");
+  notifier.stopSpeech();
+  assert.equal(cancelled, true);
+  assert.equal(state.taskBanner?.speechPhase, "idle");
+
+  // 4. Decision API choosing high-confidence silent_log suppresses routine completion banner
+  notifier.dismiss();
+  nextDecision = async () => ({
+    model: "jev-fast-1",
+    answers: {
+      delivery: {
+        type: "choice",
+        choice: "silent_log",
+        confidence: 0.91,
+        probabilities: { speak_now: 0.02, visual_only: 0.07, silent_log: 0.91 },
+      },
+      followUp: { type: "noul", noul: 0.05 },
+    },
+  });
+  notifier.receive({ taskId: "3", status: "completed", title: "后台心跳同步", summary: "", timestamp: Date.now() });
+  t.mock.timers.tick(4500);
+  await flushMicrotasks();
+  assert.equal(state.taskBanner, undefined);
+
+  // 5. Decision API failure preserves real error stage/code and falls back to ProactiveAnnouncer (external_push)
+  nextDecision = async () => {
+    throw Object.assign(new Error("Upstream decision 503"), { stage: "decision.response", code: 503 });
+  };
+  notifier.receive({ taskId: "4", status: "failed", title: "iOS 打包", summary: "codesign failed", timestamp: Date.now() });
+  t.mock.timers.tick(4500);
+  await flushMicrotasks();
+  assert.equal(state.taskBanner?.decision?.source, "proactive_fallback");
+  assert.equal(state.taskBanner?.decision?.error?.stage, "decision.response");
+  assert.equal(String(state.taskBanner?.decision?.error?.code), "503");
+  assert.equal(spoken.length, 3);
+  assert.equal(spoken[2]?.contract, "external_push");
+  assert.ok(lastErrors.length >= 1);
+
+  // 6. Quiet hours keeps visual strip quiet without calling Decision API or speech
+  notifier.dismiss();
+  quiet = true;
+  notifier.receive({ taskId: "5", status: "completed", title: "夜间构建", summary: "", timestamp: Date.now() });
+  t.mock.timers.tick(4500);
+  await Promise.resolve();
+  assert.equal(state.taskBanner?.decision?.source, "quiet_hours");
+  assert.equal(state.taskBanner?.speechPhase, "skipped");
+  assert.equal(spoken.length, 3);
+
+  // 7. Silent mode during in-flight Decision API evaluation preserves normal completion as visual strip without double speech
+  quiet = false;
+  state = { ...state, notifications: { mode: "smart" } };
+  notifier.settingsChanged();
+  notifier.dismiss();
+  let resolveSlowDecision!: (val: any) => void;
+  nextDecision = () => new Promise((resolve) => { resolveSlowDecision = resolve; });
+  notifier.receive({ taskId: "6", status: "completed", title: "文档同步", summary: "", timestamp: Date.now() });
+  t.mock.timers.tick(4500);
+  await Promise.resolve();
+  assert.equal(state.taskBanner, undefined);
+  state = { ...state, notifications: { mode: "silent" } };
+  notifier.settingsChanged();
+  assert.equal(state.taskBanner?.tasks[0]?.title, "文档同步");
+  assert.equal(state.taskBanner?.decision?.source, "user_silent");
+  assert.equal(state.taskBanner?.speechPhase, "idle");
+  resolveSlowDecision({
+    model: "jev-fast-1",
+    answers: {
+      delivery: { type: "choice", choice: "speak_now", confidence: 0.99, probabilities: { speak_now: 0.99, visual_only: 0.01, silent_log: 0 } },
+      followUp: { type: "noul", noul: 0.1 },
+    },
+  });
+  await flushMicrotasks();
+  assert.equal(spoken.length, 3);
+
+  // 8. Manual speak during urgent Decision API evaluation cancels stale evaluation and prevents duplicate speech
+  notifier.dismiss();
+  state = { ...state, notifications: { mode: "smart" } };
+  notifier.settingsChanged();
+  let resolveUrgentDecision!: (val: any) => void;
+  nextDecision = () => new Promise((resolve) => { resolveUrgentDecision = resolve; });
+  notifier.receive({ taskId: "7", status: "needs_input", title: "线上迁移审批", summary: "Claude", timestamp: Date.now() });
+  t.mock.timers.tick(4500);
+  await Promise.resolve();
+  assert.equal(state.taskBanner?.speechPhase, "evaluating");
+  notifier.speakCurrent();
+  assert.equal(state.taskBanner?.speechPhase, "speaking");
+  assert.equal(spoken.length, 4);
+  resolveUrgentDecision({
+    model: "jev-fast-1",
+    answers: {
+      delivery: { type: "choice", choice: "speak_now", confidence: 0.95, probabilities: { speak_now: 0.95, visual_only: 0.05, silent_log: 0 } },
+      followUp: { type: "noul", noul: 0.9 },
+    },
+  });
+  await flushMicrotasks();
+  assert.equal(spoken.length, 4);
+
+  notifier.setForeground(false);
+  assert.equal(state.taskBanner, undefined);
+  assert.equal(faceExpressions.length, 0);
 });
 
 test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and desktop Orca worker", async (t) => {
@@ -307,6 +462,21 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
   const host = new PluginHost(db, [orcaBridgeDefinition()], {
     vault,
     aiBridge: {
+      decide: async (_pluginId, req) => {
+        const st = req.state as { primaryStatus?: string };
+        return {
+          model: "jev-loopback-1",
+          answers: {
+            delivery: {
+              type: "choice",
+              choice: st.primaryStatus === "completed" ? "visual_only" : "speak_now",
+              confidence: 0.94,
+              probabilities: { speak_now: 0.94, visual_only: 0.05, silent_log: 0.01 },
+            },
+            followUp: { type: "noul", noul: 0.8 },
+          },
+        };
+      },
       proposeAnnouncement: ({ proposal, pluginId }) => announcer.submit({ ...proposal, source: `plugin:${pluginId}` }),
     },
     createFaceCapability: () => ({
@@ -396,8 +566,10 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
   assert.equal(mobileState.paired, true);
 
   const banner = () => (host.snapshot("orca-bridge").state as OrcaBridgePluginState).taskBanner;
-  assert.equal(mobileState.notifications.mode, "screen");
-  await host.sendCommand("orca-bridge", { type: "set_notifications", patch: { mode: "both" } });
+  assert.equal(mobileState.notifications.mode, "smart");
+  // Legacy "both" normalizes cleanly to "smart"
+  const afterLegacy = await host.sendCommand<any, any>("orca-bridge", { type: "set_notifications", patch: { mode: "both" } });
+  assert.equal(afterLegacy.notifications.mode, "smart");
   const done = { paneKey: "a", terminalId: "term-1", state: "done", mainAgent: { state: "done", outcome: "success", stateStartedAt: 10 } };
   macHost.api.api.minor = 9;
   macHost.setTaskTitle("运行测试");
@@ -414,23 +586,28 @@ test("End-to-end encrypted WebSocket loopback between mobile orca-bridge and des
   macHost.emitStatus({ paneKey: "d", state: "done", mainAgent: { state: "done", outcome: "cancellation", stateStartedAt: 12 } });
   macHost.emitStatus({ paneKey: "e", state: "done" });
   macHost.emitStatus({ paneKey: "f", state: "done", mainAgent: { state: "done", stateStartedAt: 13 } });
-  for (let i = 0; i < 100 && !banner(); i++) await new Promise((resolve) => setTimeout(resolve, 30));
+  for (let i = 0; i < 100 && (!banner() || banner()?.speechPhase === "evaluating" || banner()?.speechPhase === "speaking"); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
   const tasks = banner()?.tasks ?? [];
   assert.deepEqual(tasks.map((task) => task.status).sort(), ["completed", "failed", "needs_input"]);
   const completed = tasks.find((task) => task.taskId === "term-1");
   assert.equal(completed?.title, "运行测试");
   assert.equal(completed?.summary, "Claude");
-  assert.equal(expressions.at(-1), "confused");
+  assert.equal(expressions.length, 0);
+  assert.equal(banner()?.decision?.source, "decision_api");
+  assert.equal(banner()?.decision?.model, "jev-loopback-1");
+  assert.equal(banner()?.speechPhase, "spoken");
   assert.equal(speech.length, 1);
   assert.equal(extraVisuals, 0);
   assert.equal(speech[0].voiceOnly, true);
-  assert.equal(speech[0].followUpExpected, false);
+  assert.equal(speech[0].followUpExpected, true);
   assert.equal(speech[0].delivery, "when_idle");
   assert.equal(speech[0].respectQuietHours, true);
-  assert.match(speech[0].spokenText, /1 项已完成，1 项失败，1 项等你确认/);
+  assert.match(speech[0].spokenText, /1 项等你确认，1 项失败，1 项已完成/);
   await host.sendCommand("orca-bridge", { type: "set_notifications", patch: { mode: "off" } });
   assert.equal(banner(), undefined);
-  assert.equal(expressions.at(-1), null);
+  assert.equal(expressions.length, 0);
 
   // 2. Verify L1 tool call over encrypted WebSocket
   const tools = host.contribution({
