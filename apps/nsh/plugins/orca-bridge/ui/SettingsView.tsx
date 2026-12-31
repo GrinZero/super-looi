@@ -1,16 +1,18 @@
 import { Scroll, signal, Text, View, windowSize } from "nsh";
 import { t } from "../../../i18n";
-import { ActionButton, CheckboxChip, DeckDisclosure, SelectField, SwitchRow, TextField } from "../../../ui/Controls";
+import { ActionButton, DeckDisclosure, SwitchRow, TextField } from "../../../ui/Controls";
+import { ModelSegmentedTabs } from "../../../ui/ModelPrimitives";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
   DEFAULT_NOTIFICATIONS,
-  TASK_LABELS,
+  normalizeNotificationSettings,
   type NotificationMode,
   type NotificationSettings,
   type OrcaBridgePluginCommand,
   type OrcaBridgePluginState,
 } from "../contracts";
+import { OrcaNotifGlyph } from "./TaskNotificationIcons";
 
 export function OrcaBridgeSettingsView(props: {
   ctx: PluginViewContext<OrcaBridgePluginState, OrcaBridgePluginCommand>;
@@ -24,9 +26,23 @@ export function OrcaBridgeSettingsView(props: {
   const enabled = () => props.ctx.enabled();
   const state = () => props.ctx.state();
   const connState = () => state()?.connectionState ?? "unpaired";
-  const notifications = () => state()?.notifications ?? DEFAULT_NOTIFICATIONS;
+  const notifications = () =>
+    state()?.notifications
+      ? normalizeNotificationSettings(state()!.notifications)
+      : DEFAULT_NOTIFICATIONS;
   const updateNotifications = (patch: Partial<NotificationSettings>) => {
+    if (busy() || !enabled()) return;
     void props.ctx.sendCommand({ type: "set_notifications", patch });
+  };
+  const notificationHint = () => {
+    switch (notifications().mode) {
+      case "smart":
+        return t("orcaNotifySmartDesc");
+      case "silent":
+        return t("orcaNotifySilentDesc");
+      case "off":
+        return t("orcaNotifyOffDesc");
+    }
   };
 
   const statusDotClass = () => {
@@ -322,37 +338,44 @@ export function OrcaBridgeSettingsView(props: {
             </View>
           </View>
 
-          <Text class="text-foreground text-sm font-bold" role="header">
-            {t("orcaTaskNotifications")}
-          </Text>
-          <View class="rounded-xl bg-background p-3 gap-2">
-            <SelectField<NotificationMode>
-              testID="orca-notification-mode"
-              compact
-              label={t("orcaNotificationMode")}
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-foreground text-sm font-bold" role="header">
+              {t("orcaTaskNotifications")}
+            </Text>
+            <If when={notifications().mode === "smart"}>
+              <View
+                testID="orca-notify-decision-badge"
+                class="flex-row items-center gap-1 rounded-full border border-verified-border bg-verified-bg px-2 py-0.5 shrink-0"
+              >
+                <OrcaNotifGlyph name="spark" tone="verified" size={11} />
+                <Text class="text-verified text-xs font-medium" style={{ numberOfLines: 1 }}>
+                  {t("orcaNotifySmartBadge")}
+                </Text>
+              </View>
+            </If>
+          </View>
+          <View
+            testID="orca-notification-card"
+            class={
+              busy() || !enabled()
+                ? "rounded-xl bg-background p-3 gap-2.5 opacity-50"
+                : "rounded-xl bg-background p-3 gap-2.5"
+            }
+          >
+            <ModelSegmentedTabs<NotificationMode>
+              accessibilityLabel={t("orcaNotificationMode")}
+              fullWidth={true}
               value={notifications().mode}
-              disabled={busy() || !enabled()}
               items={[
-                { value: "both", title: t("orcaNotifyBoth") },
-                { value: "screen", title: t("orcaNotifyScreen") },
-                { value: "voice", title: t("orcaNotifyVoice") },
-                { value: "off", title: t("orcaNotifyOff") },
+                { value: "smart", label: t("orcaNotifySmart"), testID: "orca-notify-mode-smart", showDot: true, dotTone: "verified" },
+                { value: "silent", label: t("orcaNotifySilent"), testID: "orca-notify-mode-silent" },
+                { value: "off", label: t("orcaNotifyOff"), testID: "orca-notify-mode-off" },
               ]}
               onChange={(mode) => updateNotifications({ mode })}
             />
-            <View class="flex-row flex-wrap gap-2">
-              <Each of={["completed", "failed", "needs_input"] as const} key={(status) => status}>
-                {(status) => (
-                  <CheckboxChip
-                    testID={`orca-notify-${status()}`}
-                    label={t(TASK_LABELS[status()])}
-                    checked={notifications()[status()]}
-                    disabled={busy() || !enabled() || notifications().mode === "off"}
-                    onChange={(checked) => updateNotifications({ [status()]: checked })}
-                  />
-                )}
-              </Each>
-            </View>
+            <Text testID="orca-notification-mode-desc" class="text-muted-foreground text-xs">
+              {notificationHint()}
+            </Text>
           </View>
 
           <Text class="text-foreground text-sm font-bold" role="header">

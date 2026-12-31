@@ -10,6 +10,7 @@ export const orcaBridgeUiModule: PluginUiModule<OrcaBridgePluginState, OrcaBridg
   SettingsView: OrcaBridgeSettingsView,
   FloatingBanner: TaskNotificationBanner,
   hasFloatingBanner: (ctx) => Boolean(ctx.state()?.taskBanner),
+  floatingBannerPreservesFace: true,
 };
 
 export default orcaBridgeUiModule;

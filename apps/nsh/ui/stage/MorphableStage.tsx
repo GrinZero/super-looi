@@ -121,11 +121,23 @@ export function MorphableStage(props: MorphableStageProps) {
     ),
   );
 
+  const topIslandFloatingBannerPluginIds = computed(() =>
+    floatingBannerPluginIds().filter(
+      (pluginId) => getPluginUiModule(pluginId)?.floatingBannerPreservesFace === true,
+    ),
+  );
+
+  const stackedFloatingBannerPluginIds = computed(() =>
+    floatingBannerPluginIds().filter(
+      (pluginId) => getPluginUiModule(pluginId)?.floatingBannerPreservesFace !== true,
+    ),
+  );
+
   const hasVisibleFloatingBanner = computed(() => {
     if (!props.active || props.activeStage?.presentation.active || showIntelligentUi()) {
       return false;
     }
-    return floatingBannerPluginIds().some((pluginId) => {
+    return stackedFloatingBannerPluginIds().some((pluginId) => {
       const mod = getPluginUiModule(pluginId);
       if (!mod?.hasFloatingBanner) return false;
       const viewCtx = props.getPluginViewContext(pluginId);
@@ -632,6 +644,36 @@ export function MorphableStage(props: MorphableStageProps) {
         </View>
       </View>
 
+      {/* Layer 42: Top-center floating island slot for face-preserving compact banners */}
+      <If when={topIslandFloatingBannerPluginIds().length > 0}>
+        <View
+          class="absolute left-0 right-0 top-0 items-center"
+          style={{
+            zIndex: 42,
+            pointerEvents: "box-none",
+            paddingTop: effectiveInsets().top + 8,
+            paddingLeft: effectiveInsets().left + 124,
+            paddingRight: effectiveInsets().right + (props.onOpenAgentTools ? 236 : 184),
+          }}
+        >
+          <Each of={topIslandFloatingBannerPluginIds()} key={(id) => id}>
+            {(pluginIdAccessor) => {
+              const pluginId = pluginIdAccessor();
+              const viewCtx = props.getPluginViewContext(pluginId);
+              const BannerSlot = computed(() => getPluginUiModule(pluginId)?.FloatingBanner);
+              return (
+                <If when={Boolean(BannerSlot())}>
+                  {() => {
+                    const Comp = BannerSlot()!;
+                    return renderBoundary(pluginId, "FloatingBanner", () => <Comp ctx={viewCtx} />);
+                  }}
+                </If>
+              );
+            }}
+          </Each>
+        </View>
+      </If>
+
       {/* Layer 40: Unblockable Host Safety Top Bar & Bottom Ambient/Compose Dock */}
       <View
         class="absolute inset-0 justify-between"
@@ -679,7 +721,7 @@ export function MorphableStage(props: MorphableStageProps) {
               <LightToast toast={props.toastItem} text={props.toastText} stage={true} onInspect={props.onInspectToast} />
             </View>
           </If>
-          <Each of={floatingBannerPluginIds()} key={(id) => id}>
+          <Each of={stackedFloatingBannerPluginIds()} key={(id) => id}>
             {(pluginIdAccessor) => {
               const pluginId = pluginIdAccessor();
               const viewCtx = props.getPluginViewContext(pluginId);

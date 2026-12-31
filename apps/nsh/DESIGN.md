@@ -395,3 +395,30 @@ Super-LOOI 由 **前台桌宠主页（Frontstage Companion）** 与 **后台管�
 | 按钮 / 分段 / 关闭热区按压 | 透明度与色阶过渡（`transition duration-150 active:opacity-75 active:scale-[0.97]`） | `120–150ms` | `motion-reduce:transition-none motion-reduce:active:scale-100` |
 | `Slider` 拖动草稿与 `Switch`/`Segments` 切换 | 原生 `nsh/base` 控件反馈；草稿优先显示至 `end` 确认 | 系统原生即时反馈 | 跳过多余过渡，立即呈现目标值 |
 | `Bars` 柱状图与 `Progress` 更新 | 数据变化时重绘 `Canvas`（全零绘基线）与更新百分宽 | 仅数据变化重画，零轮询 | 即时重画与落位 |
+
+---
+
+## 15. Orca 桌面任务通知与 Decision API 体验规范（`plugins/orca-bridge/ui/`）
+
+面向 Mac 端 Orca Agent 的任务结果与确认请求，LOOI 采用「**表情零干扰 + Decision API 智能语音提醒 + 双模式详情面板**」三层协同体验：
+
+1. **表情零干预不变量**：
+   - `orca-bridge` UI 模块声明 `floatingBannerPreservesFace: true`，`MorphableStage` 挂载其 `FloatingBanner` 时不触发 `bannerOffsetY` 下压与 `bannerScaleMul` 缩放，主屏 `<RobotFace />` 保持 `scale: 1, translateY: 0` 原貌；
+   - `TaskNotifier` 不申请 `face` 租约、不覆盖 LOOI 当前表情。
+2. **主屏微雕悬浮条（`TaskNotificationBanner`）**：
+   - 严格控制在单行紧致高度（`min-h-12`），悬浮于顶栏正下方安全净空区，距下方正圆大眼保持充裕留白；
+   - 左侧 `32 × 32pt` 语义柔底圆角徽章使用 `<Canvas>` 矢量图标（`completed` / `needs_input` / `failed`），中间主行展示任务标题与克制决策/语音微标（`智能研判` / `语音播报中` / `已语音提醒` / `智能静默`），副行单行呈现状态与摘要；右侧仅保留 2 枚 `44 × 44pt` 独立热区圆钮（一键语音朗读/停止与一键收起），禁止嵌套按钮；
+   - 语音播报或决策研判期间在底部边缘呈现 `2px` 语义微光细条。
+3. **双模式详情面板与克制设置项**：
+   - 点击主屏通知条主体打开原生 `<Dialog>`（`OrcaTaskDetailDialog`），采用 `popover` / `card` / `background` 语义令牌完整适配 **Light 暖石日光** 与 **Dark 中性锌灰** 双模式，结构化呈现任务列表、Decision API 决策依据（动作、模型名 `font-mono`、置信度 `tabular-nums`、语音稿与真实错误）及底部确定性操作栏（至多 1 个 `primary` 按钮）；
+   - 插件设置页取消零碎复选框堆砌，统一使用 `ModelSegmentedTabs` 三段弹簧滑块切换 **「智能提醒 / 仅轻提示 / 关闭」**，默认启用「智能提醒（Decision API）」。
+
+### 15.1 Orca 任务通知动效清单（Motion Inventory）
+
+| 触发场景（Trigger） | 动画属性与实现（Channels & Tool） | 曲线 / 时长（Curve / Duration） | 无障碍降级（`reduceMotion()`） |
+| :--- | :--- | :--- | :--- |
+| 新通知到达 / 浮条入场 | `createMotion()` 驱动容器 `opacity`（`0 → 1`）与 `translateY`（`-8 → 0`），同 ID 状态刷新不重播入场 | `opacity: 180ms easeOut`；`translateY: 220ms easeOut` | 瞬时 `.set(1)` / `.set(0)` 到位 |
+| 语音播报 / 停止 / 收起圆钮按压与悬停 | `transition-colors duration-150` + `hover:bg-stage-hover-bg` + `active:opacity-75` + 焦点环 | `150ms` | `motion-reduce:transition-none`，保留即时色阶反馈 |
+| 决策状态微标与底部 `2px` 语音指示条切换 | 在固定高度轨道内就地切换语义底色与矢量图标，不引起外框高度跳变 | 即时状态对齐 | 即时切换 |
+| 打开 / 关闭任务与决策详情 `<Dialog>` | NSH 原生 `<Dialog animation={reduceMotion() ? "none" : "fade"} />` | 原生淡入淡出 | `"none"` 瞬时开合 |
+| 设置页三段提醒模式切换 | 复用 `ModelSegmentedTabs` 原生 `<Tabs>` 弹簧白卡指示器滑动 | 原生弹簧滑动 | 指示器瞬时落位目标分段 |

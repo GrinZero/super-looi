@@ -88,4 +88,9 @@ export interface PluginUiModule<
   readonly hasFloatingBanner?: (
     ctx: PluginViewContext<TState, TCommand>,
   ) => boolean;
+  /**
+   * When true, mounting this plugin's `FloatingBanner` keeps the foreground
+   * `<RobotFace />` untouched at its natural scale and position.
+   */
+  readonly floatingBannerPreservesFace?: boolean;
 }

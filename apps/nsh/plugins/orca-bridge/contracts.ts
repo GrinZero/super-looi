@@ -27,24 +27,40 @@ export interface OrcaBridgeAuditEntry {
   readonly code?: string;
 }
 
-export type NotificationMode = "both" | "screen" | "voice" | "off";
+export type NotificationMode = "smart" | "silent" | "off";
 
-export interface NotificationSettings extends Readonly<Record<MacTaskStatus, boolean>> {
+/** Legacy values accepted when normalizing persisted settings or older commands. */
+export type LegacyNotificationMode = NotificationMode | "both" | "screen" | "voice";
+
+export interface NotificationSettings {
   readonly mode: NotificationMode;
 }
 
 export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
-  mode: "screen",
-  completed: true,
-  failed: true,
-  needs_input: true,
+  mode: "smart",
 };
 
-export const TASK_LABELS = {
-  completed: "orcaTaskCompleted",
-  failed: "orcaTaskFailed",
-  needs_input: "orcaTaskNeedsInput",
-} as const;
+export function normalizeNotificationMode(raw: unknown): NotificationMode {
+  switch (raw) {
+    case "smart":
+    case "both":
+    case "voice":
+      return "smart";
+    case "silent":
+    case "screen":
+      return "silent";
+    case "off":
+      return "off";
+    default:
+      return DEFAULT_NOTIFICATIONS.mode;
+  }
+}
+
+export function normalizeNotificationSettings(raw: unknown): NotificationSettings {
+  if (!raw || typeof raw !== "object") return DEFAULT_NOTIFICATIONS;
+  const record = raw as { mode?: unknown };
+  return { mode: normalizeNotificationMode(record.mode) };
+}
 
 export function countTaskStatuses(tasks: readonly MacTaskNotification[]) {
   const counts = { completed: 0, failed: 0, needs_input: 0 };
@@ -52,9 +68,57 @@ export function countTaskStatuses(tasks: readonly MacTaskNotification[]) {
   return counts;
 }
 
+export function primaryTaskStatus(tasks: readonly MacTaskNotification[]): MacTaskStatus {
+  const counts = countTaskStatuses(tasks);
+  if (counts.failed > 0) return "failed";
+  if (counts.needs_input > 0) return "needs_input";
+  return "completed";
+}
+
+export type TaskDecisionAction = "speak_now" | "visual_only" | "silent_log";
+
+export type TaskDecisionSource =
+  | "decision_api"
+  | "proactive_fallback"
+  | "quiet_hours"
+  | "user_silent"
+  | "manual_speak";
+
+export interface TaskDecisionError {
+  readonly stage: string;
+  readonly code?: string | number;
+  readonly reason: string;
+}
+
+export interface TaskBannerDecision {
+  readonly source: TaskDecisionSource;
+  readonly action: TaskDecisionAction;
+  readonly model?: string;
+  readonly confidence?: number;
+  readonly followUpExpected: boolean;
+  readonly reason: string;
+  readonly decidedAt: number;
+  readonly latencyMs?: number;
+  readonly error?: TaskDecisionError;
+}
+
+export type TaskSpeechPhase =
+  | "idle"
+  | "evaluating"
+  | "speaking"
+  | "spoken"
+  | "skipped"
+  | "failed";
+
 export interface TaskBanner {
+  readonly id: string;
   readonly tasks: readonly MacTaskNotification[];
+  readonly createdAt: number;
   readonly expiresAt: number;
+  readonly speechPhase: TaskSpeechPhase;
+  readonly spokenText?: string;
+  readonly speechError?: string;
+  readonly decision?: TaskBannerDecision;
 }
 
 export interface OrcaBridgePluginState {
@@ -85,7 +149,10 @@ export interface OrcaBridgePluginState {
 }
 
 export type OrcaBridgePluginCommand =
-  | { readonly type: "set_notifications"; readonly patch: Partial<NotificationSettings> }
+  | { readonly type: "set_notifications"; readonly patch: { readonly mode?: LegacyNotificationMode } }
+  | { readonly type: "dismiss_task_banner" }
+  | { readonly type: "speak_task_banner" }
+  | { readonly type: "stop_task_speech" }
   | { readonly type: "pair_with_code"; readonly code: string }
   | { readonly type: "update_target"; readonly host: string; readonly port?: number }
   | { readonly type: "reconnect" }

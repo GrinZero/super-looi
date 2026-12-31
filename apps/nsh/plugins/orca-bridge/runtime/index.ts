@@ -13,7 +13,8 @@ import type {
   PluginStorage,
 } from "../../../runtime/plugins/contracts.js";
 import {
-  DEFAULT_NOTIFICATIONS,
+  normalizeNotificationMode,
+  normalizeNotificationSettings,
   type NotificationSettings,
   type OrcaBridgeAuditEntry,
   type OrcaBridgePluginCommand,
@@ -66,7 +67,7 @@ function readInitialState(storage: PluginStorage): OrcaBridgePluginState {
   const embodiedModeActive = readPersistedEmbodiedGrant(storage, target?.macId);
   const auditLogs = storage.get<OrcaBridgeAuditEntry[]>(STORAGE_AUDIT);
   return {
-    notifications: { ...DEFAULT_NOTIFICATIONS, ...storage.get<NotificationSettings>(STORAGE_NOTIFICATIONS) },
+    notifications: normalizeNotificationSettings(storage.get<unknown>(STORAGE_NOTIFICATIONS)),
     connectionState: target ? "disconnected" : "unpaired",
     paired: Boolean(target),
     ...(target
@@ -413,12 +414,27 @@ export class OrcaBridgePlugin implements PluginRuntime<OrcaBridgePluginCommand, 
   async handleCommand(command: OrcaBridgePluginCommand): Promise<OrcaBridgePluginState> {
     switch (command.type) {
       case "set_notifications": {
-        const notifications = { ...this.ctx.getState().notifications, ...command.patch };
+        const current = this.ctx.getState().notifications;
+        const notifications: NotificationSettings = {
+          mode:
+            command.patch.mode !== undefined
+              ? normalizeNotificationMode(command.patch.mode)
+              : current.mode,
+        };
         this.ctx.storage.set(STORAGE_NOTIFICATIONS, notifications);
         this.ctx.setState((prev) => ({ ...prev, notifications }));
         this.notifier.settingsChanged();
         return this.ctx.getState();
       }
+      case "dismiss_task_banner":
+        this.notifier.dismiss();
+        return this.ctx.getState();
+      case "speak_task_banner":
+        this.notifier.speakCurrent();
+        return this.ctx.getState();
+      case "stop_task_speech":
+        this.notifier.stopSpeech();
+        return this.ctx.getState();
       case "pair_with_code":
         await this.conn.pairWithCode(command.code);
         return this.ctx.getState();
