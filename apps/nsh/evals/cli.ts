@@ -157,7 +157,20 @@ async function handleRun(flags: Map<string, string | boolean>): Promise<number> 
   const env = modeRaw === "live" || useLangfuse || envFile ? loadRepoEnv(envFile) : {};
   const model = getStr(flags, "model") ?? env.LLM_MODEL ?? (modeRaw === "replay" ? "golden-replay-v1" : "mock-model");
   const baseUrl = getStr(flags, "base-url") ?? env.LLM_BASE_URL;
-  const apiKey = env.LLM_API_KEY;
+  const apiKeyEnvName = getStr(flags, "api-key-env");
+  const inferredMiniMax = Boolean(baseUrl && /minimax(?:i)?\.(?:com|io)/i.test(baseUrl));
+  const apiKey =
+    (apiKeyEnvName ? env[apiKeyEnvName] : undefined) ??
+    (inferredMiniMax ? env.MINIMAX_API_KEY : undefined) ??
+    env.LLM_API_KEY;
+
+  const voiceProviderArg = getStr(flags, "voice-provider");
+  if (voiceProviderArg) {
+    process.env.LOOI_EVAL_VOICE_PROVIDER = voiceProviderArg;
+  }
+  if (!process.env.DOUBAO_API_KEY && env.DOUBAO_API_KEY) {
+    process.env.DOUBAO_API_KEY = env.DOUBAO_API_KEY;
+  }
 
   if (modeRaw === "live" && (!baseUrl || !apiKey || !model)) {
     console.error("Live mode requires LLM_BASE_URL, LLM_API_KEY, and LLM_MODEL (via .env or CLI flags).");
@@ -185,7 +198,7 @@ async function handleRun(flags: Map<string, string | boolean>): Promise<number> 
     return 2;
   }
 
-  const secrets = [apiKey, env.LANGFUSE_SECRET_KEY, env.DOUBAO_API_KEY].filter(
+  const secrets = [apiKey, env.MINIMAX_API_KEY, env.LANGFUSE_SECRET_KEY, env.DOUBAO_API_KEY, process.env.DOUBAO_API_KEY].filter(
     (s): s is string => Boolean(s && s.trim().length >= 4),
   );
 

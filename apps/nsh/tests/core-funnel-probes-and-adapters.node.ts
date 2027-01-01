@@ -11,6 +11,12 @@ import { playStandbyDirectTts } from "../runtime/voice/standby-broadcast.js";
 import type { TtsBackend } from "../runtime/voice/cascaded/tts.js";
 import type { VoiceAudioPort } from "../runtime/voice/types.js";
 import { genUiLiveE2eSuite } from "../evals/suites/genui-live-e2e.js";
+import {
+  DoubaoInfraWsError,
+  DoubaoRealtimeEvalClient,
+  type DoubaoWsFactory,
+} from "../evals/suites/doubao-realtime-driver.js";
+import { evaluateAsrHit } from "../evals/suites/pcm-speech-cache.js";
 import { voiceDelegationE2eSuite } from "../evals/suites/voice-delegation-e2e.js";
 
 function makeAudioPort(): VoiceAudioPort {
@@ -395,4 +401,195 @@ test("genUiLiveE2eSuite drives real Rust QuickJS compile, auto-repair, fact audi
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("evaluateAsrHit scores exact, partial, and empty transcripts accurately", () => {
+  const exact = evaluateAsrHit(
+    "帮我查一下明天有哪些会议，几点在哪个会议室",
+    "帮我查一下明天有哪些会议，几点？在哪个会议室？",
+    ["明天", "会议"],
+  );
+  assert.equal(exact.hitOk, true);
+  assert.ok(exact.overlapRatio >= 0.9);
+
+  const missedSlot = evaluateAsrHit("帮我查明天10点的会议", "今天天气不错", ["明天", "10"]);
+  assert.equal(missedSlot.hitOk, false);
+
+  const empty = evaluateAsrHit("打开客厅台灯", "");
+  assert.equal(empty.hitOk, false);
+  assert.equal(empty.overlapRatio, 0);
+});
+
+test("DoubaoRealtimeEvalClient handles handshake, PCM turn, tool call, proactive 24kHz audio, and WS infra errors offline", async () => {
+  const sentFrames: Array<Record<string, unknown>> = [];
+  const fakePcm24k = Buffer.alloc(4800, 0x22).toString("base64");
+
+  const makeMockFactory = (mode: "ok" | "ws_error"): DoubaoWsFactory => () => {
+    let state = 0;
+    let onOpenCb: (() => void) | undefined;
+    let onMessageCb: ((data: string | Uint8Array) => void) | undefined;
+    let onErrorCb: ((reason: string) => void) | undefined;
+    let onCloseCb: ((code: number, reason: string) => void) | undefined;
+    let audioTriggered = false;
+
+    setTimeout(() => {
+      state = 1;
+      onOpenCb?.();
+    }, 5);
+
+    return {
+      get readyState() {
+        return state;
+      },
+      send(raw: string) {
+        const frame = JSON.parse(raw) as Record<string, unknown>;
+        sentFrames.push(frame);
+        if (frame.type === "session.create" || frame.type === "session.update") {
+          setTimeout(() => {
+            if (mode === "ws_error") {
+              onErrorCb?.("simulated 503 upstream disconnect");
+              state = 3;
+              onCloseCb?.(1006, "abnormal closure");
+              return;
+            }
+            onMessageCb?.(
+              JSON.stringify({
+                type: "session.created",
+                session: { id: "doubao_mock_sess_1" },
+              }),
+            );
+          }, 5);
+        } else if (frame.type === "input_audio_buffer.append" && !audioTriggered) {
+          audioTriggered = true;
+          setTimeout(() => {
+            onMessageCb?.(
+              JSON.stringify({
+                type: "conversation.item.input_audio_transcription.completed",
+                text: "帮我查一下明天的会议",
+              }),
+            );
+            onMessageCb?.(
+              JSON.stringify({
+                type: "response.function_call_arguments.done",
+                items: [
+                  {
+                    call_id: "call_doubao_1",
+                    name: "delegate_task",
+                    arguments: JSON.stringify({ prompt: "帮我查一下明天的会议" }),
+                  },
+                ],
+              }),
+            );
+          }, 10);
+        } else if (frame.type === "conversation.item.create") {
+          setTimeout(() => {
+            onMessageCb?.(
+              JSON.stringify({
+                type: "response.output_audio.delta",
+                delta: fakePcm24k,
+              }),
+            );
+            onMessageCb?.(
+              JSON.stringify({
+                type: "response.output_text.done",
+                text: "好的，我这就去查。",
+              }),
+            );
+            onMessageCb?.(JSON.stringify({ type: "response.output_audio.done" }));
+          }, 10);
+        } else if (frame.type === "speech_text_buffer.commit") {
+          setTimeout(() => {
+            onMessageCb?.(
+              JSON.stringify({
+                type: "response.output_audio.delta",
+                delta: fakePcm24k,
+              }),
+            );
+            onMessageCb?.(
+              JSON.stringify({
+                type: "response.output_audio.delta",
+                delta: fakePcm24k,
+              }),
+            );
+            onMessageCb?.(JSON.stringify({ type: "response.output_audio.done" }));
+          }, 10);
+        }
+      },
+      close() {
+        state = 3;
+      },
+      onOpen(cb) {
+        onOpenCb = cb;
+      },
+      onMessage(cb) {
+        onMessageCb = cb;
+      },
+      onError(cb) {
+        onErrorCb = cb;
+      },
+      onClose(cb) {
+        onCloseCb = cb;
+      },
+    };
+  };
+
+  // 1) Happy path: connect -> PCM turn -> tool call + reply -> proactive 24kHz speak
+  const client = new DoubaoRealtimeEvalClient({ model: "1.2.6.1" });
+  await client.connect({
+    apiKey: "MOCK_KEY",
+    instructions: "Test instructions",
+    tools: [
+      {
+        type: "function",
+        name: "delegate_task",
+        description: "Delegate task",
+        parameters: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] },
+      },
+    ],
+    wsFactory: makeMockFactory("ok"),
+  });
+  assert.equal(client.remoteSessionId, "doubao_mock_sess_1");
+
+  const invoked: string[] = [];
+  const turn = await client.runAudioTurn({
+    pcm16k: Buffer.alloc(1280, 1),
+    silenceTailMs: 0,
+    paceMs: 0,
+    turnTimeoutMs: 5_000,
+    onToolCall: async (tc) => {
+      invoked.push(tc.name);
+      return { status: "running_in_background", taskId: "vtask_1" };
+    },
+  });
+  assert.equal(turn.asrTranscript, "帮我查一下明天的会议");
+  assert.deepEqual(invoked, ["delegate_task"]);
+  assert.equal(turn.audioOutBytes, 4800);
+  assert.ok((turn.firstAudioMs ?? 0) >= 1);
+
+  const proactive = await client.speakProactive({
+    noticeId: "notice_1",
+    spokenText: "明天上午十点有产品评审会。",
+    timeoutMs: 5_000,
+  });
+  assert.equal(proactive.completed, true);
+  assert.equal(proactive.deliveryEvidence?.pcmBytesEnqueued, 9600);
+  assert.equal(proactive.deliveryEvidence?.audioChunks, 2);
+  assert.equal(proactive.deliveryEvidence?.silentCompletion, false);
+  assert.equal(proactive.deliveryEvidence?.naturalDrain, true);
+  assert.ok(sentFrames.some((f) => f.type === "speech_text_buffer.commit"));
+  client.close();
+
+  // 2) WS error path classifies explicitly as DoubaoInfraWsError
+  const failing = new DoubaoRealtimeEvalClient({ model: "1.2.6.1" });
+  await assert.rejects(
+    () =>
+      failing.connect({
+        apiKey: "MOCK_KEY",
+        instructions: "Test",
+        tools: [],
+        wsFactory: makeMockFactory("ws_error"),
+      }),
+    (err: unknown) => err instanceof DoubaoInfraWsError && err.code === "ERR_INFRA_VOICE_WS",
+  );
+  failing.close();
 });

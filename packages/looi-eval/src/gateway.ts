@@ -10,6 +10,7 @@ import {
   type Model,
   type Models,
 } from "@earendil-works/pi-ai";
+import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { completeSingleTurnLlm, resolvePiModelAndStream } from "@super-looi/runtime/agent";
 import type { AgentModelTier } from "@super-looi/runtime/agent/tiered-models";
@@ -134,18 +135,28 @@ export class EvalModelGateway implements EvalGatewayHandle {
     ]);
   }
 
+  private isAnthropicEndpoint(): boolean {
+    const base = (this.options.target.baseUrl ?? "").toLowerCase();
+    return base.includes("/anthropic");
+  }
+
   resolveModelSpec(): Model<Api> {
+    const anthropic = this.isAnthropicEndpoint();
+    const isMiniMaxM31 = /minimax-m3\.1/i.test(this.model);
     return {
       id: this.model,
       name: this.model,
-      api: "openai-completions",
+      api: anthropic ? "anthropic-messages" : "openai-completions",
       provider: this.providerId,
       baseUrl: this.options.target.baseUrl ?? "https://eval.invalid/v1",
-      reasoning: false,
+      reasoning: anthropic && isMiniMaxM31,
       input: ["text", "image"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 65536,
-      maxTokens: 4096,
+      contextWindow: isMiniMaxM31 ? 1_000_000 : 65536,
+      maxTokens: isMiniMaxM31 ? 524_288 : 4096,
+      ...(anthropic && isMiniMaxM31
+        ? { compat: { forceAdaptiveThinking: true } as unknown as Model<Api>["compat"] }
+        : {}),
     };
   }
 
@@ -165,7 +176,7 @@ export class EvalModelGateway implements EvalGatewayHandle {
           },
         },
         models: [modelSpec],
-        api: openAICompletionsApi(),
+        api: this.isAnthropicEndpoint() ? anthropicMessagesApi() : openAICompletionsApi(),
       }),
     );
     return models;
@@ -389,13 +400,31 @@ export class EvalModelGateway implements EvalGatewayHandle {
             return;
           }
 
-          // Live mode uses real runtime resolvePiModelAndStream
+          // Live mode: use Anthropic Messages when baseUrl targets `/anthropic` (matching production `provider-minimax`),
+          // otherwise use real runtime `resolvePiModelAndStream`.
           if (!liveResolved) {
-            liveResolved = resolvePiModelAndStream({
-              baseUrl: this.options.target.baseUrl,
-              apiKey: this.options.target.apiKey,
-              model: this.model,
-            });
+            if (this.isAnthropicEndpoint()) {
+              const models = this.resolveModelsRegistry();
+              const spec = this.resolveModelSpec();
+              const apiKey = this.options.target.apiKey;
+              liveResolved = {
+                model: spec,
+                streamFn: (m, c, opts) =>
+                  models.streamSimple(m, c, {
+                    ...(opts ?? {}),
+                    ...(spec.reasoning && !(opts as { reasoning?: unknown } | undefined)?.reasoning
+                      ? { reasoning: "low" as const }
+                      : {}),
+                    ...(apiKey ? { apiKey } : {}),
+                  }),
+              };
+            } else {
+              liveResolved = resolvePiModelAndStream({
+                baseUrl: this.options.target.baseUrl,
+                apiKey: this.options.target.apiKey,
+                model: this.model,
+              });
+            }
           }
           const source = await liveResolved.streamFn(liveResolved.model, context, streamOptions);
           for await (const event of source) {

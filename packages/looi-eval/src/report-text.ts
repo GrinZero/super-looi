@@ -84,6 +84,8 @@ export function formatTerminalScorecard(
           .map((t) => t.funnelScores?.[k])
           .filter((v): v is number => typeof v === "number");
         const mean = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+        if (k.endsWith("_bytes")) return `${k}=${Math.round(mean)}B`;
+        if (k.endsWith("_ms")) return `${k}=${Math.round(mean)}ms`;
         return `${k}=${pct(mean)}`;
       });
       lines.push(`  └─ Funnel: ${parts.join(" | ")}`);

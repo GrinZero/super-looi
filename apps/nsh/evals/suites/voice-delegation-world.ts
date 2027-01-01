@@ -22,6 +22,7 @@ import {
 import { VoiceHomeReferences } from "../../runtime/voice/tools/home.js";
 import type { VoiceToolHost } from "../../runtime/voice/tools/types.js";
 import type { VoiceAudioPort, VoiceProactiveNotice } from "../../runtime/voice/types.js";
+import type { DoubaoRealtimeEvalClient } from "./doubao-realtime-driver.js";
 import { DEFAULT_DEVICES, type VoiceIntentDeviceSpec } from "./voice-intent-world.js";
 
 export type ForegroundDeliveryMode =
@@ -265,6 +266,7 @@ export async function createVoiceDelegationWorld(options: {
   readonly devices?: readonly VoiceIntentDeviceSpec[];
   readonly fixture?: WorldFixtureConfig;
   readonly foregroundDeliveryMode?: ForegroundDeliveryMode;
+  readonly doubaoClient?: DoubaoRealtimeEvalClient;
   readonly mockBgRounds?: readonly RecordedAssistantPayload[];
 }): Promise<VoiceDelegationWorld> {
   const deliveryMode = options.foregroundDeliveryMode ?? "standby_tts_ok";
@@ -334,6 +336,13 @@ export async function createVoiceDelegationWorld(options: {
     }),
     delivery: {
       speak: async (req) => {
+        if (options.doubaoClient && deliveryMode === "standby_tts_ok") {
+          return await options.doubaoClient.speakProactive({
+            noticeId: req.id,
+            spokenText: req.spokenText,
+            traceContext: req.traceContext,
+          });
+        }
         const abort = new AbortController();
         const route = {
           kind: "cascaded_tts" as const,
@@ -624,7 +633,30 @@ export async function createVoiceDelegationWorld(options: {
             streamFn,
           });
 
-          await agent.prompt(prompt);
+          let bgTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              agent.prompt(prompt),
+              new Promise<never>((_, reject) => {
+                bgTimeoutTimer = setTimeout(() => {
+                  try {
+                    agent.abort();
+                  } catch {
+                    // ignore
+                  }
+                  reject(
+                    Object.assign(new Error("Background agent execution timed out after 45000ms"), {
+                      stage: "eval.bg_agent.timeout",
+                      code: "ETIMEDOUT",
+                    }),
+                  );
+                }, 45_000);
+                (bgTimeoutTimer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+              }),
+            ]);
+          } finally {
+            if (bgTimeoutTimer) clearTimeout(bgTimeoutTimer);
+          }
           const lastMsg = [...agent.state.messages]
             .reverse()
             .find((m) => m.role === "assistant");
@@ -758,26 +790,45 @@ export async function createVoiceDelegationWorld(options: {
     setToolTraceContext(callId, ctx) {
       toolTraceMap.set(callId, ctx);
     },
-    async waitForAllSettled(timeoutMs = 45_000) {
+    async waitForAllSettled(timeoutMs = 55_000) {
       const deadline = Date.now() + timeoutMs;
+      const raceDeadline = async <T>(p: Promise<T>): Promise<T | undefined> => {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            p,
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), remaining);
+              (timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
+
       // Give coordinator's double-queueMicrotask startRecord a tick before polling.
       await new Promise((r) => setTimeout(r, 25));
       while (Date.now() < deadline) {
         if (pendingBgPromises.length > 0) {
-          await Promise.allSettled([...pendingBgPromises]);
+          await raceDeadline(Promise.allSettled([...pendingBgPromises]));
         }
+        if (Date.now() >= deadline) break;
         await new Promise((r) => setTimeout(r, 30));
         if (pendingProactivePromises.length > 0) {
-          await Promise.allSettled([...pendingProactivePromises]);
+          await raceDeadline(Promise.allSettled([...pendingProactivePromises]));
         }
-        await announcer.flushPendingCoalesced();
+        if (Date.now() >= deadline) break;
+        await raceDeadline(announcer.flushPendingCoalesced());
         if (!coordinator.hasActiveTask) {
           // One extra micro-settle to capture terminal notice submission.
           await new Promise((r) => setTimeout(r, 30));
           if (pendingProactivePromises.length > 0) {
-            await Promise.allSettled([...pendingProactivePromises]);
+            await raceDeadline(Promise.allSettled([...pendingProactivePromises]));
           }
-          await announcer.flushPendingCoalesced();
+          await raceDeadline(announcer.flushPendingCoalesced());
           break;
         }
       }

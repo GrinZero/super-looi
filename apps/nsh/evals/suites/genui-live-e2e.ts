@@ -9,6 +9,7 @@ import {
   type SuiteTrialContext,
   type SuiteTrialExecution,
 } from "@super-looi/eval";
+import type { VoiceToolSchema } from "@super-looi/runtime/voice";
 import {
   PresentationController,
   type IuiSessionMetrics,
@@ -32,7 +33,15 @@ import {
   type UiFailure,
   type UiNode,
 } from "../../runtime/intelligent-ui/protocol.js";
+import { voiceInstructions } from "../../runtime/voice/prompts.js";
+import { createVoiceIntelligentUiTools } from "../../runtime/voice/tools/intelligent-ui.js";
+import {
+  DoubaoInfraWsError,
+  DoubaoRealtimeEvalClient,
+  type DoubaoWsFactory,
+} from "./doubao-realtime-driver.js";
 import { createRustSandboxBridge } from "./iui-rust-bridge.js";
+import { evaluateAsrHit, synthesizeUtterancePcm16k } from "./pcm-speech-cache.js";
 
 export interface GenUiLiveInteractionSpec {
   readonly buttonLabelRegex?: string;
@@ -53,6 +62,10 @@ export interface GenUiLiveEvalInput {
   /** Used strictly by deterministic unit tests in `mode === "mock"`; ignored in `live` mode. */
   readonly mockSourceAttempt0?: string;
   readonly mockSourceAttempt1?: string;
+  /** Optional spoken utterance override for origin=voice real audio injection. */
+  readonly voiceUtterance?: string;
+  /** Optional injected WebSocket factory for deterministic Doubao protocol unit tests. */
+  readonly doubaoWsFactory?: DoubaoWsFactory;
 }
 
 export interface GenUiLiveEvalExpected {
@@ -65,6 +78,8 @@ export interface GenUiLiveEvalExpected {
 
 export type GenUiFailureStage =
   | "NONE"
+  | "INFRA_VOICE_WS_ERROR"
+  | "MISSED_PANEL_TRIGGER"
   | "STREAM_TIMEOUT"
   | "STREAM_ERROR"
   | "ATTACH_DEADLINE"
@@ -163,7 +178,18 @@ function createEvalIuiStreamRunner(
       let sawDelta = false;
       for await (const ev of piStream) {
         const rec = ev as unknown as Record<string, unknown>;
-        if (rec.type === "text_delta" && typeof rec.delta === "string") {
+        if (
+          rec.type === "thinking_start" ||
+          rec.type === "thinking_delta" ||
+          rec.type === "thinking_end" ||
+          rec.type === "text_start" ||
+          rec.type === "text_end" ||
+          rec.type === "start"
+        ) {
+          // Forward non-text stream lifecycle/reasoning events just like production `createDefaultStreamRunner`
+          // so `runStandaloneUiGeneration` refreshes its idle timer during reasoning models' thinking phase.
+          yield { type: rec.type };
+        } else if (rec.type === "text_delta" && typeof rec.delta === "string") {
           sawDelta = true;
           yield { type: "text_delta", delta: rec.delta };
         } else if (rec.type === "done" && rec.message) {
@@ -197,6 +223,8 @@ function createEvalIuiStreamRunner(
 }
 
 function classifyFailureStage(params: {
+  readonly voiceInfraError?: boolean;
+  readonly missedPanelTrigger?: boolean;
   readonly streamOk: boolean;
   readonly attachTimedOut: boolean;
   readonly firstCompileOk: boolean;
@@ -207,6 +235,12 @@ function classifyFailureStage(params: {
   readonly lastFailure?: UiFailure;
   readonly repairCount: number;
 }): GenUiFailureStage {
+  if (params.voiceInfraError) {
+    return "INFRA_VOICE_WS_ERROR";
+  }
+  if (params.missedPanelTrigger) {
+    return "MISSED_PANEL_TRIGGER";
+  }
   if (params.attachTimedOut || params.lastFailure?.code === "E_ATTACH_DEADLINE") {
     return "ATTACH_DEADLINE";
   }
@@ -258,6 +292,19 @@ export const genUiLiveE2eSuite: EvalSuiteAdapter<GenUiLiveEvalInput, GenUiLiveEv
     const { evalCase, trialIndex, tracer } = ctx;
     const { input, expected } = evalCase;
     const language = input.language ?? "zh-CN";
+    const useDoubaoVoice =
+      input.origin === "voice" &&
+      (Boolean(input.doubaoWsFactory) ||
+        (ctx.gateway.mode === "live" &&
+          process.env.LOOI_EVAL_VOICE_PROVIDER === "doubao" &&
+          Boolean(process.env.DOUBAO_API_KEY?.trim())));
+    const voiceChannel =
+      input.origin === "text"
+        ? "text_direct"
+        : useDoubaoVoice
+          ? "doubao_duplex_v3_realtime"
+          : "direct_controller";
+
     const uiSessionId = `eval_ui_${evalCase.id}_${trialIndex}`;
     const surfaceId = `face_${evalCase.id}`;
     const turnId = `turn_${evalCase.id}_${trialIndex}`;
@@ -273,7 +320,7 @@ export const genUiLiveE2eSuite: EvalSuiteAdapter<GenUiLiveEvalInput, GenUiLiveEv
             conversationId,
             connectionId,
             turnId,
-            providerId: "eval-voice",
+            providerId: useDoubaoVoice ? "doubao" : "eval-voice",
             ingressSeq: 1,
           }
         : {
@@ -283,6 +330,23 @@ export const genUiLiveE2eSuite: EvalSuiteAdapter<GenUiLiveEvalInput, GenUiLiveEv
             turnId,
             conversationId,
           };
+
+    const doubaoClient = useDoubaoVoice
+      ? new DoubaoRealtimeEvalClient({
+          model: process.env.DOUBAO_VOICE_MODEL?.trim() || "1.2.6.1",
+          ...(process.env.DOUBAO_VOICE_BASE_URL?.trim()
+            ? { baseUrl: process.env.DOUBAO_VOICE_BASE_URL.trim() }
+            : {}),
+        })
+      : undefined;
+    let voiceAsrTranscript = "";
+    let voiceAsrHitOk: number | undefined;
+    let voiceDoubaoAudioOutBytes = 0;
+    let voiceDoubaoFirstAudioMs: number | undefined;
+    let voiceConfirmAudioOutBytes = 0;
+    let voiceInfraError: UiFailure | undefined;
+    let missedPanelTrigger = false;
+    let voiceToolCallArgs: Record<string, unknown> | undefined;
 
     const bridge = createRustSandboxBridge();
     const submittedTextPayloads: Array<{
@@ -370,6 +434,15 @@ export const genUiLiveE2eSuite: EvalSuiteAdapter<GenUiLiveEvalInput, GenUiLiveEv
           summaryText: req.summaryText,
           spokenText: req.spokenText,
         });
+        if (doubaoClient) {
+          const confirmRes = await doubaoClient.speakProactive({
+            noticeId: `iui_submit_${req.actionId}`,
+            spokenText: req.spokenText || req.summaryText || "好的，已收到你的选择。",
+            traceContext: ctx.traceContext,
+          });
+          voiceConfirmAudioOutBytes += confirmRes.deliveryEvidence?.pcmBytesEnqueued ?? 0;
+          voiceDoubaoAudioOutBytes += confirmRes.deliveryEvidence?.pcmBytesEnqueued ?? 0;
+        }
         return { status: "completed", result: { channel: "voice", values: req.values } };
       },
       onVoicePanelFailure: (req) => {
@@ -647,17 +720,147 @@ export const genUiLiveE2eSuite: EvalSuiteAdapter<GenUiLiveEvalInput, GenUiLiveEv
 
     try {
       controller.attachSurface({ uiSessionId, surfaceId });
-      const presentReceipt = await controller.present(
-        origin,
-        callId,
-        { goal: input.goal, facts: input.facts },
-        undefined,
-        { traceContext: ctx.traceContext },
-      );
 
-      if (presentReceipt.status !== "preparing") {
-        finalError = presentReceipt.error;
-        markTerminal();
+      if (useDoubaoVoice && doubaoClient) {
+        const spokenPrompt =
+          input.voiceUtterance?.trim() ||
+          (language === "en-US"
+            ? `Please show an interactive panel on screen: ${input.goal}`
+            : `请在屏幕上展示一个交互面板，${input.goal}`);
+        const synth = input.doubaoWsFactory
+          ? { pcm16k: Buffer.alloc(1280, 1), durationMs: 40, cachePath: "mock", cached: true, voice: "mock" }
+          : synthesizeUtterancePcm16k(spokenPrompt, language);
+
+        const voiceIuiTools = createVoiceIntelligentUiTools({
+          port: {
+            isFaceActive: () => true,
+            present: (o, cId, args, sig, opts) => controller.present(o, cId, args, sig, opts),
+            dismiss: (o, r) => controller.dismissForOrigin(o, r),
+            cancelByConnection: (cid, r) => controller.cancelByConnection(cid, r),
+          },
+          conversationId,
+          connectionId,
+          locale: () => language,
+          providerId: () => "doubao",
+          turnId: () => turnId,
+          traceContext: () => ctx.traceContext,
+          ingressSeq: () => 1,
+        });
+        const voiceIuiByName = new Map(voiceIuiTools.map((t) => [t.schema.name, t]));
+        const doubaoToolSchemas: VoiceToolSchema[] = voiceIuiTools.map((t) => ({
+          type: "function",
+          name: t.schema.name,
+          description: t.schema.description,
+          parameters: t.schema.parameters as Record<string, unknown>,
+        }));
+        const instructions = [
+          voiceInstructions(language, false, true),
+          "\n[Current Turn Facts]",
+          input.facts,
+          language === "en-US"
+            ? "When the user asks to show a panel on screen, immediately call present_intelligent_ui with a concise goal and preserve ALL facts verbatim from [Current Turn Facts]."
+            : "当用户要求在屏幕上展示面板时，立刻调用 present_intelligent_ui，并把 [Current Turn Facts] 中的全部关键数据原样放入 facts 参数中，不要遗漏任何数字或状态。",
+        ].join("\n");
+
+        let presentTriggered = false;
+        let presentReceipt: Awaited<ReturnType<PresentationController["present"]>> | undefined;
+        try {
+          await doubaoClient.connect({
+            apiKey: input.doubaoWsFactory ? "TEST_DOUBAO_KEY" : process.env.DOUBAO_API_KEY!.trim(),
+            instructions,
+            tools: doubaoToolSchemas,
+            tracer,
+            traceContext: ctx.traceContext,
+            ...(input.doubaoWsFactory ? { wsFactory: input.doubaoWsFactory } : {}),
+          });
+
+          const turnSpan = tracer.start("voice.genui.trigger_turn", "span", ctx.traceContext, {
+            "voice.channel": voiceChannel,
+            "voice.pcm_in_bytes": synth.pcm16k.byteLength,
+            "voice.pcm_in_duration_ms": synth.durationMs,
+            "langfuse.observation.input": { spokenPrompt, voice: synth.voice },
+          });
+
+          const turnRes = await doubaoClient.runAudioTurn({
+            pcm16k: synth.pcm16k,
+            traceContext: turnSpan.context,
+            ...(input.doubaoWsFactory ? { silenceTailMs: 0, paceMs: 0, turnTimeoutMs: 5_000 } : {}),
+            onToolCall: async (tc) => {
+              const toolSpan = tracer.start(`voice.tool.${tc.name}`, "tool", turnSpan.context, {
+                "voice.call_id": tc.callId,
+                "langfuse.observation.input": tc.arguments,
+              });
+              const tool = voiceIuiByName.get(tc.name);
+              let out: unknown = { status: "error", error: `Unknown tool: ${tc.name}` };
+              if (tool) {
+                out = await tool.execute(tc.arguments, tc.callId);
+                if (tc.name === "present_intelligent_ui") {
+                  presentTriggered = true;
+                  voiceToolCallArgs = tc.arguments;
+                  presentReceipt = out as Awaited<ReturnType<PresentationController["present"]>>;
+                }
+              }
+              toolSpan.end({ "langfuse.observation.output": out });
+              return out;
+            },
+          });
+
+          voiceAsrTranscript = turnRes.asrTranscript;
+          const hit = evaluateAsrHit(spokenPrompt, turnRes.asrTranscript);
+          voiceAsrHitOk = hit.hitOk ? 1 : 0;
+          voiceDoubaoAudioOutBytes += turnRes.audioOutBytes;
+          voiceDoubaoFirstAudioMs = turnRes.firstAudioMs;
+
+          turnSpan.end({
+            "voice.asr_transcript": voiceAsrTranscript,
+            "voice.asr_hit_ok": hit.hitOk,
+            "voice.doubao_audio_out_bytes": turnRes.audioOutBytes,
+            ...(turnRes.firstAudioMs !== undefined
+              ? { "voice.first_audio_ms": turnRes.firstAudioMs }
+              : {}),
+            "langfuse.observation.output": {
+              asrTranscript: voiceAsrTranscript,
+              presentTriggered,
+              audioOutBytes: turnRes.audioOutBytes,
+              firstAudioMs: turnRes.firstAudioMs,
+            },
+          });
+
+          if (!presentTriggered) {
+            missedPanelTrigger = true;
+            finalError = {
+              stage: "voice.genui.trigger",
+              code: "ERR_MISSED_PANEL_TRIGGER",
+              reason: `Doubao Realtime did not invoke present_intelligent_ui (asr="${voiceAsrTranscript.slice(0, 80)}", reply="${turnRes.assistantText.slice(0, 80)}")`,
+            };
+            markTerminal();
+          } else if (presentReceipt && presentReceipt.status !== "preparing") {
+            finalError = presentReceipt.error;
+            markTerminal();
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          voiceInfraError = {
+            stage: err instanceof DoubaoInfraWsError ? err.stage : "eval.doubao.ws",
+            code: err instanceof DoubaoInfraWsError ? err.code : "ERR_INFRA_VOICE_WS",
+            reason: msg,
+          };
+          finalError = voiceInfraError;
+          markTerminal();
+        }
+      } else {
+        const presentReceipt = await controller.present(
+          origin,
+          callId,
+          { goal: input.goal, facts: input.facts },
+          undefined,
+          { traceContext: ctx.traceContext },
+        );
+
+        if (presentReceipt.status !== "preparing") {
+          finalError = presentReceipt.error;
+          markTerminal();
+        }
       }
 
       // Wait for ready / failed / timeout (55s cap for live generation + possible repair).
@@ -881,6 +1084,7 @@ export const genUiLiveE2eSuite: EvalSuiteAdapter<GenUiLiveEvalInput, GenUiLiveEv
         }
       }
       await bridge.dispose();
+      doubaoClient?.close();
     }
 
     const lastMetric = metricsEvents.at(-1);
@@ -973,6 +1177,8 @@ export const genUiLiveE2eSuite: EvalSuiteAdapter<GenUiLiveEvalInput, GenUiLiveEv
       (!expected.requireFirstCompile || firstCompileOk);
 
     const failureStage = classifyFailureStage({
+      voiceInfraError: Boolean(voiceInfraError),
+      missedPanelTrigger,
       streamOk,
       attachTimedOut,
       firstCompileOk,
@@ -1067,9 +1273,13 @@ export const genUiLiveE2eSuite: EvalSuiteAdapter<GenUiLiveEvalInput, GenUiLiveEv
         stage_ready_and_fact_ok: stageReadyAndFactOk ? 1 : 0,
         interaction_ok: interactionOk ? 1 : 0,
         e2e_ok: e2eOk ? 1 : 0,
+        ...(voiceAsrHitOk !== undefined ? { asr_hit_ok: voiceAsrHitOk } : {}),
+        ...(useDoubaoVoice ? { doubao_audio_out_bytes: voiceDoubaoAudioOutBytes } : {}),
+        ...(voiceDoubaoFirstAudioMs !== undefined ? { first_audio_ms: voiceDoubaoFirstAudioMs } : {}),
       },
       categoricalScores: {
         origin: input.origin,
+        voice_channel: voiceChannel,
       },
       failureStage,
       correlation: {
@@ -1082,6 +1292,19 @@ export const genUiLiveE2eSuite: EvalSuiteAdapter<GenUiLiveEvalInput, GenUiLiveEv
       },
       output: {
         origin: input.origin,
+        voice_channel: voiceChannel,
+        ...(useDoubaoVoice
+          ? {
+              asr_transcript: voiceAsrTranscript,
+              asr_hit_ok: voiceAsrHitOk === 1,
+              doubao_audio_out_bytes: voiceDoubaoAudioOutBytes,
+              voiceConfirmAudioOutBytes,
+              ...(voiceDoubaoFirstAudioMs !== undefined
+                ? { first_audio_ms: voiceDoubaoFirstAudioMs }
+                : {}),
+              ...(voiceToolCallArgs ? { voiceToolCallArgs } : {}),
+            }
+          : {}),
         sid: activeSid,
         attempt: activeAttempt,
         repairCount,

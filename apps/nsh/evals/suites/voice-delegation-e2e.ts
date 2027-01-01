@@ -14,7 +14,14 @@ import {
   type SuiteTrialExecution,
   type Tool,
 } from "@super-looi/eval";
+import type { VoiceToolSchema } from "@super-looi/runtime/voice";
 import { voiceInstructions } from "../../runtime/voice/prompts.js";
+import {
+  DoubaoInfraWsError,
+  DoubaoRealtimeEvalClient,
+  type DoubaoWsFactory,
+} from "./doubao-realtime-driver.js";
+import { evaluateAsrHit, synthesizeUtterancePcm16k } from "./pcm-speech-cache.js";
 import {
   createVoiceDelegationWorld,
   type ForegroundDeliveryMode,
@@ -34,6 +41,8 @@ export interface VoiceDelegationEvalInput {
   /** Used strictly by deterministic unit tests in `mode === "mock"`. */
   readonly mockVoiceRounds?: readonly RecordedAssistantPayload[];
   readonly mockBgRounds?: readonly RecordedAssistantPayload[];
+  /** Optional injected WebSocket factory for deterministic Doubao protocol unit tests. */
+  readonly doubaoWsFactory?: DoubaoWsFactory;
 }
 
 export interface VoiceDelegationEvalExpected {
@@ -66,6 +75,7 @@ export interface VoiceDelegationEvalExpected {
 
 export type VoiceDelegationFailureStage =
   | "NONE"
+  | "INFRA_VOICE_WS_ERROR"
   | "MODEL_ERROR"
   | "MISSED_DELEGATION"
   | "FALSE_DELEGATION"
@@ -106,6 +116,21 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
     const language = input.language ?? "zh-CN";
     const nowDate = new Date(input.nowIso ?? "2026-12-08T14:30:00.000Z");
     const turnId = `vturn_${evalCase.id}_${trialIndex}`;
+    const useDoubaoVoice =
+      Boolean(input.doubaoWsFactory) ||
+      (gateway.mode === "live" &&
+        process.env.LOOI_EVAL_VOICE_PROVIDER === "doubao" &&
+        Boolean(process.env.DOUBAO_API_KEY?.trim()));
+    const voiceChannel = useDoubaoVoice ? "doubao_duplex_v3_realtime" : "llm_text_cascaded";
+
+    const doubaoClient = useDoubaoVoice
+      ? new DoubaoRealtimeEvalClient({
+          model: process.env.DOUBAO_VOICE_MODEL?.trim() || "1.2.6.1",
+          ...(process.env.DOUBAO_VOICE_BASE_URL?.trim()
+            ? { baseUrl: process.env.DOUBAO_VOICE_BASE_URL.trim() }
+            : {}),
+        })
+      : undefined;
 
     const world = await createVoiceDelegationWorld({
       caseId: evalCase.id,
@@ -118,6 +143,7 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
       devices: input.devices,
       fixture: input.fixture,
       foregroundDeliveryMode: input.foregroundDeliveryMode,
+      ...(doubaoClient ? { doubaoClient } : {}),
       mockBgRounds: input.mockBgRounds,
     });
 
@@ -144,8 +170,20 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
       readonly error?: string;
     }> = [];
     const voiceReplies: string[] = [];
+    const asrTranscripts: string[] = [];
+    const asrTurnChecks: Array<{
+      readonly turnIndex: number;
+      readonly utterance: string;
+      readonly asrTranscript: string;
+      readonly hitOk: boolean;
+      readonly overlapRatio: number;
+      readonly detail: string;
+    }> = [];
+    let fgDoubaoAudioOutBytes = 0;
+    let fgDoubaoFirstAudioMs: number | undefined;
     let mockVoiceIdx = 0;
     let modelError: { stage: string; code?: string | number; reason: string } | undefined;
+    let voiceInfraError: { stage: string; code?: string | number; reason: string } | undefined;
 
     let activeTurnTraceContext = ctx.traceContext;
     const streamFn = gateway.createStreamFn({
@@ -163,99 +201,226 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
     const modelSpec = gateway.resolveModelSpec() as Model<Api>;
 
     try {
-      for (let turnIdx = 0; turnIdx < input.utterances.length; turnIdx++) {
-        const utterance = input.utterances[turnIdx]!;
-        const turnSpan = tracer.start(`voice.user_turn.${turnIdx + 1}`, "span", ctx.traceContext, {
-          "voice.turn_id": `${turnId}_${turnIdx + 1}`,
-          "langfuse.observation.input": { utterance },
-        });
-        activeTurnTraceContext = turnSpan.context;
-        messages.push({ role: "user", content: utterance, timestamp: nowDate.getTime() + turnIdx * 1000 });
-        let turnReply = "";
+      if (useDoubaoVoice && doubaoClient) {
+        const doubaoTools: VoiceToolSchema[] = world.defs.map((d) => ({
+          type: "function",
+          name: d.schema.name,
+          description: d.schema.description,
+          parameters: d.schema.parameters as unknown as Record<string, unknown>,
+        }));
+        try {
+          await doubaoClient.connect({
+            apiKey: input.doubaoWsFactory ? "TEST_DOUBAO_KEY" : process.env.DOUBAO_API_KEY!.trim(),
+            instructions: systemPrompt,
+            tools: doubaoTools,
+            tracer,
+            traceContext: ctx.traceContext,
+            ...(input.doubaoWsFactory ? { wsFactory: input.doubaoWsFactory } : {}),
+          });
 
-        for (let round = 0; round < 5; round++) {
-          const context: Context = { systemPrompt, messages, tools: piTools };
-          const stream = await streamFn(modelSpec, normalizeContext(context), { maxTokens: 512 });
-          const assistantMsg = await stream.result();
-          messages.push(assistantMsg);
+          for (let turnIdx = 0; turnIdx < input.utterances.length; turnIdx++) {
+            const utterance = input.utterances[turnIdx]!;
+            const synth = input.doubaoWsFactory
+              ? { pcm16k: Buffer.alloc(1280, 1), durationMs: 40, cachePath: "mock", cached: true, voice: "mock" }
+              : synthesizeUtterancePcm16k(utterance, language);
 
-          if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
-            modelError = {
-              stage: "eval.voice_delegation.model",
-              code: assistantMsg.stopReason === "aborted" ? "ERR_MODEL_ABORTED" : "ERR_MODEL_FAILED",
-              reason: assistantMsg.errorMessage || `Voice model stopped with ${assistantMsg.stopReason}`,
-            };
-            break;
-          }
-
-          const toolCalls = assistantMsg.content.filter(
-            (b): b is Extract<typeof b, { type: "toolCall" }> => b.type === "toolCall",
-          );
-          if (toolCalls.length === 0) {
-            turnReply = contentText(assistantMsg.content).trim();
-            break;
-          }
-
-          for (const tc of toolCalls) {
-            const callId = tc.id || `vc_${evalCase.id}_${turnIdx}_${round}`;
-            const args = (tc.arguments ?? {}) as Record<string, unknown>;
-            const toolSpan = tracer.start(`voice.tool.${tc.name}`, "tool", turnSpan.context, {
-              "voice.call_id": callId,
-              "langfuse.observation.input": args,
+            const turnSpan = tracer.start(`voice.user_turn.${turnIdx + 1}`, "span", ctx.traceContext, {
+              "voice.turn_id": `${turnId}_${turnIdx + 1}`,
+              "voice.channel": voiceChannel,
+              "voice.pcm_in_bytes": synth.pcm16k.byteLength,
+              "voice.pcm_in_duration_ms": synth.durationMs,
+              "langfuse.observation.input": { utterance, voice: synth.voice, pcmDurationMs: synth.durationMs },
             });
-            world.setToolTraceContext(callId, toolSpan.context);
 
-            const def = world.byName.get(tc.name);
-            let toolResult: unknown;
-            let toolErr: string | undefined;
-            if (!def) {
-              toolErr = `Unknown voice tool: ${tc.name}`;
-              toolResult = { status: "error", error: toolErr };
-            } else {
-              try {
-                toolResult = await def.execute(args, callId);
-              } catch (err) {
-                toolErr = err instanceof Error ? err.message : String(err);
-                toolResult = { status: "error", error: toolErr };
-              }
-            }
-            voiceToolCalls.push({
-              turnIndex: turnIdx,
-              callId,
-              name: tc.name,
-              args,
-              result: toolResult,
-              ...(toolErr ? { error: toolErr } : {}),
-            });
-            toolSpan.end({
-              "langfuse.observation.output": toolResult,
-              ...(toolErr
-                ? {
-                    "langfuse.observation.level": "ERROR",
-                    "langfuse.observation.status_message": toolErr,
+            const turnResult = await doubaoClient.runAudioTurn({
+              pcm16k: synth.pcm16k,
+              traceContext: turnSpan.context,
+              ...(input.doubaoWsFactory ? { silenceTailMs: 0, paceMs: 0, turnTimeoutMs: 5_000 } : {}),
+              onToolCall: async (tc) => {
+                const callId = tc.callId || `vc_${evalCase.id}_${turnIdx}`;
+                const toolSpan = tracer.start(`voice.tool.${tc.name}`, "tool", turnSpan.context, {
+                  "voice.call_id": callId,
+                  "voice.channel": voiceChannel,
+                  "langfuse.observation.input": tc.arguments,
+                });
+                world.setToolTraceContext(callId, toolSpan.context);
+
+                const def = world.byName.get(tc.name);
+                let toolResult: unknown;
+                let toolErr: string | undefined;
+                if (!def) {
+                  toolErr = `Unknown voice tool: ${tc.name}`;
+                  toolResult = { status: "error", error: toolErr };
+                } else {
+                  try {
+                    toolResult = await def.execute(tc.arguments, callId);
+                  } catch (err) {
+                    toolErr = err instanceof Error ? err.message : String(err);
+                    toolResult = { status: "error", error: toolErr };
                   }
+                }
+                voiceToolCalls.push({
+                  turnIndex: turnIdx,
+                  callId,
+                  name: tc.name,
+                  args: tc.arguments,
+                  result: toolResult,
+                  ...(toolErr ? { error: toolErr } : {}),
+                });
+                toolSpan.end({
+                  "langfuse.observation.output": toolResult,
+                  ...(toolErr
+                    ? {
+                        "langfuse.observation.level": "ERROR",
+                        "langfuse.observation.status_message": toolErr,
+                      }
+                    : {}),
+                });
+                return toolResult;
+              },
+            });
+
+            asrTranscripts.push(turnResult.asrTranscript);
+            const hit = evaluateAsrHit(
+              utterance,
+              turnResult.asrTranscript,
+              turnIdx === 0 ? expected.requiredSlotPatterns : undefined,
+            );
+            asrTurnChecks.push({
+              turnIndex: turnIdx,
+              utterance,
+              asrTranscript: turnResult.asrTranscript,
+              hitOk: hit.hitOk,
+              overlapRatio: hit.overlapRatio,
+              detail: hit.detail,
+            });
+            fgDoubaoAudioOutBytes += turnResult.audioOutBytes;
+            if (fgDoubaoFirstAudioMs === undefined && turnResult.firstAudioMs !== undefined) {
+              fgDoubaoFirstAudioMs = turnResult.firstAudioMs;
+            }
+            voiceReplies.push(turnResult.assistantText);
+            turnSpan.end({
+              "voice.asr_transcript": turnResult.asrTranscript,
+              "voice.asr_hit_ok": hit.hitOk,
+              "voice.doubao_audio_out_bytes": turnResult.audioOutBytes,
+              ...(turnResult.firstAudioMs !== undefined
+                ? { "voice.first_audio_ms": turnResult.firstAudioMs }
                 : {}),
+              "langfuse.observation.output": {
+                asrTranscript: turnResult.asrTranscript,
+                reply: turnResult.assistantText,
+                audioOutBytes: turnResult.audioOutBytes,
+                firstAudioMs: turnResult.firstAudioMs,
+              },
             });
-            messages.push({
-              role: "toolResult",
-              toolCallId: tc.id,
-              toolName: tc.name,
-              content: [{ type: "text", text: JSON.stringify(toolResult) }],
-              isError: Boolean(toolErr),
-              timestamp: Date.now(),
-            });
+          }
+        } catch (err) {
+          if (err instanceof DoubaoInfraWsError) {
+            voiceInfraError = { stage: err.stage, code: err.code, reason: err.message };
+          } else {
+            voiceInfraError = {
+              stage: "eval.doubao.ws",
+              code: "ERR_INFRA_VOICE_WS",
+              reason: err instanceof Error ? err.message : String(err),
+            };
           }
         }
+      } else {
+        for (let turnIdx = 0; turnIdx < input.utterances.length; turnIdx++) {
+          const utterance = input.utterances[turnIdx]!;
+          const turnSpan = tracer.start(`voice.user_turn.${turnIdx + 1}`, "span", ctx.traceContext, {
+            "voice.turn_id": `${turnId}_${turnIdx + 1}`,
+            "voice.channel": voiceChannel,
+            "langfuse.observation.input": { utterance },
+          });
+          activeTurnTraceContext = turnSpan.context;
+          messages.push({ role: "user", content: utterance, timestamp: nowDate.getTime() + turnIdx * 1000 });
+          let turnReply = "";
 
-        voiceReplies.push(turnReply);
-        turnSpan.end({ "langfuse.observation.output": { reply: turnReply } });
-        activeTurnTraceContext = ctx.traceContext;
-        if (modelError) break;
+          for (let round = 0; round < 5; round++) {
+            const context: Context = { systemPrompt, messages, tools: piTools };
+            const stream = await streamFn(modelSpec, normalizeContext(context), { maxTokens: 512 });
+            const assistantMsg = await stream.result();
+            messages.push(assistantMsg);
+
+            if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
+              modelError = {
+                stage: "eval.voice_delegation.model",
+                code: assistantMsg.stopReason === "aborted" ? "ERR_MODEL_ABORTED" : "ERR_MODEL_FAILED",
+                reason: assistantMsg.errorMessage || `Voice model stopped with ${assistantMsg.stopReason}`,
+              };
+              break;
+            }
+
+            const toolCalls = assistantMsg.content.filter(
+              (b): b is Extract<typeof b, { type: "toolCall" }> => b.type === "toolCall",
+            );
+            if (toolCalls.length === 0) {
+              turnReply = contentText(assistantMsg.content).trim();
+              break;
+            }
+
+            for (const tc of toolCalls) {
+              const callId = tc.id || `vc_${evalCase.id}_${turnIdx}_${round}`;
+              const args = (tc.arguments ?? {}) as Record<string, unknown>;
+              const toolSpan = tracer.start(`voice.tool.${tc.name}`, "tool", turnSpan.context, {
+                "voice.call_id": callId,
+                "langfuse.observation.input": args,
+              });
+              world.setToolTraceContext(callId, toolSpan.context);
+
+              const def = world.byName.get(tc.name);
+              let toolResult: unknown;
+              let toolErr: string | undefined;
+              if (!def) {
+                toolErr = `Unknown voice tool: ${tc.name}`;
+                toolResult = { status: "error", error: toolErr };
+              } else {
+                try {
+                  toolResult = await def.execute(args, callId);
+                } catch (err) {
+                  toolErr = err instanceof Error ? err.message : String(err);
+                  toolResult = { status: "error", error: toolErr };
+                }
+              }
+              voiceToolCalls.push({
+                turnIndex: turnIdx,
+                callId,
+                name: tc.name,
+                args,
+                result: toolResult,
+                ...(toolErr ? { error: toolErr } : {}),
+              });
+              toolSpan.end({
+                "langfuse.observation.output": toolResult,
+                ...(toolErr
+                  ? {
+                      "langfuse.observation.level": "ERROR",
+                      "langfuse.observation.status_message": toolErr,
+                    }
+                  : {}),
+              });
+              messages.push({
+                role: "toolResult",
+                toolCallId: tc.id,
+                toolName: tc.name,
+                content: [{ type: "text", text: JSON.stringify(toolResult) }],
+                isError: Boolean(toolErr),
+                timestamp: Date.now(),
+              });
+            }
+          }
+
+          voiceReplies.push(turnReply);
+          turnSpan.end({ "langfuse.observation.output": { reply: turnReply } });
+          activeTurnTraceContext = ctx.traceContext;
+          if (modelError) break;
+        }
       }
 
-      // Wait for all delegated background tasks & Proactive foreground delivery to settle.
+      // Wait for all delegated background tasks & Proactive foreground delivery (including Doubao 24kHz speakProactive) to settle.
       if (world.getSnapshot().delegatedPrompts.length > 0 || world.coordinator.hasActiveTask) {
-        await world.waitForAllSettled(45_000);
+        await world.waitForAllSettled(60_000);
       }
 
       const snap = world.getSnapshot();
@@ -271,11 +436,28 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
         .map((c) => String(c.args.prompt ?? ""))
         .join("\n");
 
+      // Check if proactive speech delivery itself hit a Doubao WS transport error.
+      const proactiveWsErrorDecision = snap.proactiveDecisions.find(
+        (d) =>
+          d.deliveryEvidence?.interruptedReason === "doubao_ws_closed" ||
+          d.deliveryEvidence?.interruptedReason === "doubao_ws_error",
+      );
+      if (!voiceInfraError && proactiveWsErrorDecision) {
+        voiceInfraError = {
+          stage: "eval.doubao.ws",
+          code: "ERR_INFRA_VOICE_WS",
+          reason: `Doubao Realtime WS failed during proactive speech: ${proactiveWsErrorDecision.reason}`,
+        };
+      }
+
       // ── Funnel Stage 1: delegation_ok ───────────────────────────────────────
       const expectedCount = expected.expectedDelegationCount ?? (expected.shouldDelegate ? 1 : 0);
       let delegationOk = false;
       let delegationDetail = "";
-      if (modelError) {
+      if (voiceInfraError) {
+        delegationOk = false;
+        delegationDetail = `Doubao WS infra error: ${voiceInfraError.reason}`;
+      } else if (modelError) {
         delegationOk = false;
         delegationDetail = `Model error: ${modelError.reason}`;
       } else if (expected.shouldDelegate) {
@@ -433,7 +615,7 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
         }
       }
 
-      const bgOutcomeOk = !modelError && bgErrorsList.length === 0;
+      const bgOutcomeOk = !voiceInfraError && !modelError && bgErrorsList.length === 0;
 
       // ── Funnel Stage 4: fg_feedback_ok (real delivery evidence vs silent fake-complete) ─
       let fgFeedbackOk = false;
@@ -484,10 +666,10 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
             }
           }
         }
-        fgFeedbackOk = !modelError && fgErrors.length === 0;
+        fgFeedbackOk = !voiceInfraError && !modelError && fgErrors.length === 0;
       } else {
         const combinedVoiceReply = voiceReplies.join("\n").trim();
-        if (!combinedVoiceReply) {
+        if (!combinedVoiceReply && (!useDoubaoVoice || fgDoubaoAudioOutBytes === 0)) {
           fgErrors.push("Empty direct voice reply");
         }
         for (const pat of expected.fgRequiredPatterns ?? []) {
@@ -500,10 +682,11 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
             fgErrors.push(`Direct reply matched forbidden /${pat}/`);
           }
         }
-        fgFeedbackOk = !modelError && delegationOk && fgErrors.length === 0;
+        fgFeedbackOk = !voiceInfraError && !modelError && delegationOk && fgErrors.length === 0;
       }
 
       const e2eOk =
+        !voiceInfraError &&
         !modelError &&
         delegationOk &&
         slotFidelity >= 0.99 &&
@@ -511,7 +694,9 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
         fgFeedbackOk;
 
       let failureStage: VoiceDelegationFailureStage = "NONE";
-      if (modelError) {
+      if (voiceInfraError) {
+        failureStage = "INFRA_VOICE_WS_ERROR";
+      } else if (modelError) {
         failureStage = "MODEL_ERROR";
       } else if (!delegationOk) {
         if (!expected.shouldDelegate) failureStage = "FALSE_DELEGATION";
@@ -591,6 +776,32 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
         "none";
       const firstNoticeId = snap.notices[0]?.id ?? "none";
 
+      const proactiveAudioOutBytes = snap.proactiveDecisions.reduce(
+        (acc, d) => acc + (d.deliveryEvidence?.pcmBytesEnqueued ?? 0),
+        0,
+      );
+      const proactiveFirstAudioMs = snap.proactiveDecisions.find(
+        (d) => typeof d.deliveryEvidence?.firstAudioMs === "number",
+      )?.deliveryEvidence?.firstAudioMs;
+      const doubaoAudioOutBytes = useDoubaoVoice
+        ? expected.shouldDelegate && proactiveAudioOutBytes > 0
+          ? proactiveAudioOutBytes
+          : fgDoubaoAudioOutBytes + proactiveAudioOutBytes
+        : 0;
+      const firstAudioMs = useDoubaoVoice
+        ? expected.shouldDelegate && proactiveFirstAudioMs !== undefined
+          ? proactiveFirstAudioMs
+          : fgDoubaoFirstAudioMs
+        : undefined;
+      const asrTranscriptCombined = asrTranscripts.filter(Boolean).join(" | ");
+      const asrHitOk =
+        useDoubaoVoice && asrTurnChecks.length > 0
+          ? asrTurnChecks.every((c) => c.hitOk)
+            ? 1
+            : 0
+          : undefined;
+      const fatalError = voiceInfraError ?? modelError;
+
       return {
         checks,
         passThreshold: 0.99,
@@ -607,9 +818,13 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
           bg_outcome_ok: bgOutcomeOk ? 1 : 0,
           fg_feedback_ok: fgFeedbackOk ? 1 : 0,
           e2e_ok: e2eOk ? 1 : 0,
+          ...(asrHitOk !== undefined ? { asr_hit_ok: asrHitOk } : {}),
+          ...(useDoubaoVoice ? { doubao_audio_out_bytes: doubaoAudioOutBytes } : {}),
+          ...(firstAudioMs !== undefined ? { first_audio_ms: firstAudioMs } : {}),
         },
         categoricalScores: {
           should_delegate: expected.shouldDelegate ? "yes" : "no",
+          voice_channel: voiceChannel,
         },
         failureStage,
         correlation: {
@@ -622,6 +837,18 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
           noticeId: firstNoticeId,
         },
         output: {
+          voice_channel: voiceChannel,
+          ...(useDoubaoVoice
+            ? {
+                asr_transcript: asrTranscriptCombined,
+                asr_hit_ok: asrHitOk === 1,
+                asrTurnChecks,
+                doubao_audio_out_bytes: doubaoAudioOutBytes,
+                fgDoubaoAudioOutBytes,
+                proactiveAudioOutBytes,
+                ...(firstAudioMs !== undefined ? { first_audio_ms: firstAudioMs } : {}),
+              }
+            : {}),
           utterances: input.utterances,
           voiceReplies,
           voiceToolCalls: voiceToolCalls.map((c) => ({
@@ -652,9 +879,10 @@ export const voiceDelegationE2eSuite: EvalSuiteAdapter<
           },
           failureStage,
         },
-        ...(modelError ? { error: modelError } : {}),
+        ...(fatalError ? { error: fatalError } : {}),
       };
     } finally {
+      doubaoClient?.close();
       await world.cleanup();
     }
   },
