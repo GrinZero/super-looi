@@ -1,4 +1,4 @@
-import { effect, safeAreaInsets, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, safeAreaInsets, Scroll, signal, Text, View } from "nsh";
 import { AlertDialog } from "nsh/base";
 import type {
   CompatibleApiProtocol,
@@ -7,7 +7,7 @@ import type {
   LlmChannelStatus,
   LlmModelItem,
 } from "../generated/looi-runtime.js";
-import { t } from "../i18n";
+import { t, translateMessage } from "../i18n";
 import { uiMessage } from "../runtime/messages";
 import type { createAppStore } from "../store";
 import { ActionButton, TextField } from "./Controls";
@@ -50,7 +50,31 @@ export function ModelProviderConnectionPanel(props: {
   const customModelId = signal("");
   const extraModelId = signal("");
   const saving = signal(false);
+  const testing = signal(false);
+  const testError = signal("");
+  const draftVerified = signal(false);
+  const testedModels = signal<LlmModelItem[]>([]);
   const localModelChoice = signal("");
+  let probeAbortController: AbortController | null = null;
+  let probeSeq = 0;
+
+  const abortActiveProbe = () => {
+    probeSeq += 1;
+    if (probeAbortController) {
+      probeAbortController.abort();
+      probeAbortController = null;
+    }
+    testing.set(false);
+  };
+
+  const clearDraftProbeState = () => {
+    abortActiveProbe();
+    testError.set("");
+    draftVerified.set(false);
+    testedModels.set([]);
+  };
+
+  cleanup(() => abortActiveProbe());
 
   let lastBrandId: LlmBrandId | null = null;
   effect(() => {
@@ -106,6 +130,7 @@ export function ModelProviderConnectionPanel(props: {
     apiKey.set("");
     extraModelId.set("");
     localModelChoice.set("");
+    clearDraftProbeState();
     if (
       props.store.ready() &&
       (ch.hasApiKey || ch.hasOAuth) &&
@@ -118,14 +143,139 @@ export function ModelProviderConnectionPanel(props: {
   const isGloballyActiveChannel = () =>
     props.store.llm().active?.providerId === channel().providerId;
 
+  const displayChannel = (): LlmChannelStatus => {
+    const ch = channel();
+    const probed = testedModels();
+    if (!probed.length) return ch;
+    const seen = new Set(ch.models.map((item) => item.id));
+    const merged = [...ch.models];
+    for (const item of probed) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    return {
+      ...ch,
+      models: merged,
+      modelsFetched: true,
+    };
+  };
+
+  const providerVerification = () => props.store.providerVerification(channel().providerId);
+
+  const isConnectionVerified = () => {
+    if (draftVerified()) return true;
+    const ch = channel();
+    if (!ch.hasApiKey && !ch.hasOAuth) return false;
+    const verification = providerVerification();
+    if (verification.status === "verified") return true;
+    return verification.status === "idle" && Boolean(ch.modelsFetched) && !ch.modelsError;
+  };
+
+  const inlineProbeError = () => {
+    if (testError()) return translateMessage(testError());
+    const verification = providerVerification();
+    if (verification.status === "failed" && verification.error) {
+      return translateMessage(verification.error);
+    }
+    return "";
+  };
+
   const pasteApiKey = async () => {
     const providerId = channel().providerId;
     const text = await readClipboardSecret(props.store);
-    if (text && channel().providerId === providerId) apiKey.set(text);
+    if (text && channel().providerId === providerId) {
+      clearDraftProbeState();
+      apiKey.set(text);
+    }
+  };
+
+  const testConnection = async () => {
+    if (!props.store.ready() || saving() || testing()) return;
+    abortActiveProbe();
+    const seq = probeSeq;
+    const controller = new AbortController();
+    probeAbortController = controller;
+    testing.set(true);
+    testError.set("");
+    draftVerified.set(false);
+    try {
+      const targetModel =
+        localModelChoice().trim() ||
+        customModelId().trim() ||
+        channel().recommendedModels?.main?.[0] ||
+        channel().defaultModelId ||
+        "";
+      const providerId = props.brandId() === "custom" ? "custom" : channel().providerId;
+      const draftKey = apiKey().trim();
+      const result = await props.store.testProviderConnection(
+        props.brandId() === "custom"
+          ? {
+              providerId: "custom",
+              apiKey: draftKey || undefined,
+              modelId: targetModel || undefined,
+              custom: { api: customApi(), baseUrl: customBaseUrl().trim(), modelId: targetModel },
+            }
+          : {
+              providerId,
+              apiKey: draftKey || undefined,
+              modelId: targetModel || undefined,
+            },
+        { signal: controller.signal },
+      );
+      if (seq !== probeSeq || controller.signal.aborted) return;
+      if (result.ok) {
+        testError.set("");
+        draftVerified.set(true);
+        if (result.models.length > 0) {
+          testedModels.set(
+            result.models.map((item) => ({
+              id: item.id,
+              name: item.name || item.id,
+              reasoning: false,
+              contextWindow: 32768,
+              isCustom: providerId === "custom",
+            })),
+          );
+          if (props.brandId() === "custom" && !customModelId().trim()) {
+            customModelId.set(result.models[0].id);
+          }
+        }
+        if (!draftKey && (channel().hasApiKey || channel().hasOAuth)) {
+          void props.store.refreshProviderModels(providerId);
+        }
+      } else {
+        draftVerified.set(false);
+        testedModels.set([]);
+        testError.set(result.reason || "@looi:runtimeCouldNotLoadOnlineModels");
+      }
+    } catch (cause) {
+      if (seq !== probeSeq || controller.signal.aborted) return;
+      draftVerified.set(false);
+      testedModels.set([]);
+      testError.set(
+        cause instanceof Error
+          ? cause.message
+          : typeof cause === "string" && cause.trim()
+            ? cause
+            : "@looi:runtimeCouldNotLoadOnlineModels",
+      );
+    } finally {
+      if (probeAbortController === controller) {
+        probeAbortController = null;
+      }
+      if (seq === probeSeq) {
+        testing.set(false);
+      }
+    }
   };
 
   const saveConfiguration = async () => {
     if (saving()) return;
+    abortActiveProbe();
+    testError.set("");
+    draftVerified.set(false);
     saving.set(true);
     try {
       const targetModel =
@@ -151,6 +301,7 @@ export function ModelProviderConnectionPanel(props: {
         });
       }
       apiKey.set("");
+      testedModels.set([]);
     } catch (cause) {
       props.store.notifyError(
         cause instanceof Error
@@ -222,8 +373,15 @@ export function ModelProviderConnectionPanel(props: {
             >
               {props.brand()?.label ?? t("modelService")}
             </Text>
-            <If when={channel().hasApiKey || channel().hasOAuth}>
-              <ModelStatusBadge tone="verified" label={t("credentialsSaved")} />
+            <If
+              when={isConnectionVerified()}
+              else={
+                <If when={channel().hasApiKey || channel().hasOAuth}>
+                  <ModelStatusBadge tone="warning" label={t("savedUnverified")} />
+                </If>
+              }
+            >
+              <ModelStatusBadge tone="verified" label={t("connectionVerified")} />
             </If>
           </View>
           <If when={props.brandId() === "custom" && Boolean(channel().baseUrl)}>
@@ -265,7 +423,10 @@ export function ModelProviderConnectionPanel(props: {
                 layout="wrap"
                 value={customApi()}
                 items={CUSTOM_PROTOCOLS}
-                onChange={(protocol) => customApi.set(protocol)}
+                onChange={(protocol) => {
+                  clearDraftProbeState();
+                  customApi.set(protocol);
+                }}
               />
             </View>
             <View class="flex-row gap-2.5">
@@ -276,7 +437,10 @@ export function ModelProviderConnectionPanel(props: {
                   label={t("serviceEndpointHttps")}
                   testID="custom-base-url"
                   value={customBaseUrl()}
-                  onChange={(v) => customBaseUrl.set(v)}
+                  onChange={(v) => {
+                    clearDraftProbeState();
+                    customBaseUrl.set(v);
+                  }}
                   placeholder="https://api.example.com/v1"
                 />
               </View>
@@ -287,7 +451,10 @@ export function ModelProviderConnectionPanel(props: {
                   label={t("defaultModelId")}
                   testID="custom-model-id"
                   value={customModelId()}
-                  onChange={(v) => customModelId.set(v)}
+                  onChange={(v) => {
+                    clearDraftProbeState();
+                    customModelId.set(v);
+                  }}
                   placeholder="gpt-4.1 / deepseek-chat"
                 />
               </View>
@@ -332,7 +499,10 @@ export function ModelProviderConnectionPanel(props: {
                     label="API Key"
                     testID="model-key"
                     value={apiKey()}
-                    onChange={(v) => apiKey.set(v)}
+                    onChange={(v) => {
+                      clearDraftProbeState();
+                      apiKey.set(v);
+                    }}
                     masked={true}
                     revealable={true}
                     placeholder={
@@ -350,6 +520,11 @@ export function ModelProviderConnectionPanel(props: {
                   onPress={pasteApiKey}
                 />
               </View>
+              <If when={Boolean(inlineProbeError())}>
+                <Text role="alert" testID="provider-test-error" class="text-destructive text-xs">
+                  {inlineProbeError()}
+                </Text>
+              </If>
               <View class="flex-row items-center justify-between gap-2 pt-0.5">
                 <If when={channel().hasApiKey || channel().hasOAuth} else={<View />}>
                   <ActionButton
@@ -360,21 +535,48 @@ export function ModelProviderConnectionPanel(props: {
                     onPress={() => void confirmClearCredentials()}
                   />
                 </If>
-                <ActionButton
-                  label={saving() ? t("saving") : t("saveAndUseModel")}
-                  testID="save-provider-btn"
-                  kind="primary"
-                  compact={true}
-                  busy={saving()}
-                  disabled={
-                    !props.store.ready() ||
-                    saving() ||
-                    (!apiKey().trim() && !channel().hasApiKey) ||
-                    (props.brandId() === "custom" &&
-                      (!customBaseUrl().trim() || !customModelId().trim()))
-                  }
-                  onPress={saveConfiguration}
-                />
+                <View class="flex-row items-center gap-2">
+                  <ActionButton
+                    label={
+                      testing()
+                        ? t("testingConnection")
+                        : (channel().hasApiKey || channel().hasOAuth) &&
+                            !apiKey().trim() &&
+                            !isConnectionVerified() &&
+                            Boolean(inlineProbeError())
+                          ? t("retryTest")
+                          : t("testConnection")
+                    }
+                    testID="test-provider-btn"
+                    kind="quiet"
+                    compact={true}
+                    busy={testing()}
+                    disabled={
+                      !props.store.ready() ||
+                      saving() ||
+                      testing() ||
+                      (!apiKey().trim() && !channel().hasApiKey) ||
+                      (props.brandId() === "custom" &&
+                        (!customBaseUrl().trim() || !customModelId().trim()))
+                    }
+                    onPress={() => void testConnection()}
+                  />
+                  <ActionButton
+                    label={saving() ? t("saving") : t("saveAndUseModel")}
+                    testID="save-provider-btn"
+                    kind="primary"
+                    compact={true}
+                    busy={saving()}
+                    disabled={
+                      !props.store.ready() ||
+                      saving() ||
+                      (!apiKey().trim() && !channel().hasApiKey) ||
+                      (props.brandId() === "custom" &&
+                        (!customBaseUrl().trim() || !customModelId().trim()))
+                    }
+                    onPress={saveConfiguration}
+                  />
+                </View>
               </View>
             </View>
           }
@@ -386,7 +588,7 @@ export function ModelProviderConnectionPanel(props: {
       {/* Available Models Section */}
       <ModelProviderModelsList
         store={props.store}
-        channel={channel}
+        channel={displayChannel}
         isGloballyActiveChannel={isGloballyActiveChannel}
         localModelChoice={localModelChoice}
         extraModelId={extraModelId}

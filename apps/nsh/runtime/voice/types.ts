@@ -163,6 +163,24 @@ export interface VoiceAudioStatusWakeDoa {
   degradeReason: string;
 }
 
+export interface VoiceConnectionTestInput {
+  providerId?: string;
+  apiKey?: string;
+}
+
+export type VoiceConnectionTestResult =
+  | {
+      readonly ok: true;
+      readonly providerId: string;
+    }
+  | {
+      readonly ok: false;
+      readonly providerId: string;
+      readonly stage: string;
+      readonly code: string | number;
+      readonly reason: string;
+    };
+
 export interface VoiceSocket {
   readonly closeCode?: number | null;
   readonly closeReason?: string | null;

@@ -133,6 +133,31 @@ export function applyRemoveCredentialMutation(
 }
 
 /**
+ * Builds model-list probe headers for a provider, honoring Anthropic `x-api-key`
+ * for `anthropic-messages` custom endpoints and `Authorization: Bearer` for OpenAI-compatible endpoints.
+ */
+export function buildModelListAuthHeaders(input: {
+  providerId: string;
+  apiKey?: string;
+  customApi?: CustomEndpointConfig["api"];
+  baseHeaders?: Record<string, string | null | undefined>;
+}): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(input.baseHeaders ?? {})) {
+    if (value !== null && value !== undefined) headers[name] = value;
+  }
+  if (input.apiKey) {
+    if (input.providerId === "custom" && input.customApi === "anthropic-messages") {
+      headers["x-api-key"] = input.apiKey;
+      headers["anthropic-version"] ??= "2023-06-01";
+    } else {
+      headers.Authorization = `Bearer ${input.apiKey}`;
+    }
+  }
+  return headers;
+}
+
+/**
  * Fetches online models for a configured provider channel using registry credentials.
  */
 export async function fetchOnlineModelsForProvider(input: {
@@ -141,26 +166,80 @@ export async function fetchOnlineModelsForProvider(input: {
   channel: LlmChannelSpec;
   registry: LlmModelStreamConfig["modelsRegistry"];
   signal?: AbortSignal;
+  fetcher?: typeof fetch;
 }): Promise<OnlineModel[] | undefined> {
   const credential = input.envelope.credentials[input.providerId];
   if (!credential) return undefined;
   const auth = await input.registry.getAuth(input.providerId, { signal: input.signal });
   if (!auth) throw new Error("@looi:runtimeConnectAModelServiceFirst");
-  const headers: Record<string, string> = {};
-  for (const [name, value] of Object.entries(auth.auth.headers ?? {})) {
-    if (value !== null) headers[name] = value;
-  }
-  if (auth.auth.apiKey) headers.Authorization = `Bearer ${auth.auth.apiKey}`;
+  const headers = buildModelListAuthHeaders({
+    providerId: input.providerId,
+    apiKey: auth.auth.apiKey,
+    customApi: input.providerId === "custom" ? input.envelope.custom?.api : undefined,
+    baseHeaders: auth.auth.headers,
+  });
   const baseUrl =
     input.providerId === "custom"
       ? input.envelope.custom?.baseUrl
       : input.channel.modelListBaseUrl ?? input.channel.baseUrl;
   if (!baseUrl) return undefined;
   const knownChatIds =
-    credential.type === "api_key"
+    input.providerId !== "custom" && credential.type === "api_key"
       ? new Set(input.registry.getModels(input.providerId).map((m) => m.id))
       : undefined;
-  return await fetchOnlineModels(baseUrl, headers, { knownChatIds, signal: input.signal });
+  return await fetchOnlineModels(baseUrl, headers, {
+    knownChatIds,
+    signal: input.signal,
+    fetcher: input.fetcher,
+  });
+}
+
+/**
+ * Probes online models for draft or stored credentials without mutating the vault.
+ */
+export async function probeOnlineModelsForCredentials(input: {
+  providerId: string;
+  nextCred: Credential;
+  validatedCustom?: CustomEndpointConfig;
+  channel: LlmChannelSpec;
+  registry: LlmModelStreamConfig["modelsRegistry"];
+  hasDraftApiKey: boolean;
+  signal?: AbortSignal;
+  fetcher?: typeof fetch;
+}): Promise<OnlineModel[]> {
+  let headers: Record<string, string>;
+  if (input.nextCred.type === "api_key") {
+    headers = buildModelListAuthHeaders({
+      providerId: input.providerId,
+      apiKey: input.nextCred.key,
+      customApi: input.validatedCustom?.api,
+    });
+  } else {
+    const auth = await input.registry.getAuth(input.providerId, { signal: input.signal });
+    if (!auth) throw new Error("@looi:runtimeConnectAModelServiceFirst");
+    headers = buildModelListAuthHeaders({
+      providerId: input.providerId,
+      apiKey: auth.auth.apiKey,
+      customApi: input.validatedCustom?.api,
+      baseHeaders: auth.auth.headers,
+    });
+  }
+  const baseUrl =
+    input.providerId === "custom"
+      ? input.validatedCustom?.baseUrl
+      : input.channel.modelListBaseUrl ?? input.channel.baseUrl;
+  if (!baseUrl) {
+    throw new Error("@looi:runtimeCustomEndpointSettingsAreIncomplete");
+  }
+  const knownChatIds =
+    input.providerId !== "custom" && input.nextCred.type === "api_key"
+      ? new Set(input.registry.getModels(input.providerId).map((m) => m.id))
+      : undefined;
+  return await fetchOnlineModels(baseUrl, headers, {
+    knownChatIds,
+    signal: input.signal,
+    fetcher: input.fetcher,
+  });
 }
 
 /**
