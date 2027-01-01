@@ -2,13 +2,16 @@ import { effect, safeAreaInsets, Scroll, signal, View } from "nsh";
 import type { LlmBrandId } from "../generated/looi-runtime.js";
 import { t } from "../i18n";
 import type { createAppStore } from "../store";
+import {
+  defaultModelsSubTab,
+  preferredDefaultModelBrandId,
+  type ModelsSubTab,
+} from "../store-models";
 import { ActionButton } from "./Controls";
 import { ModelSegmentedTabs, ModelSourceItem } from "./ModelPrimitives";
 import { ModelProviderConnectionPanel } from "./ModelProviderConnectionPanel";
 import { ModelTiersPanel } from "./ModelTiersPanel";
 import { RetainedPage } from "./RetainedPage";
-
-type ModelsSubTab = "tiers" | "providers";
 
 /**
  * Unified landscape text-LLM workspace:
@@ -22,16 +25,29 @@ export function ModelsSpaceView(props: {
   onOpenOpenAiGuide?: () => void;
 }) {
   const insets = safeAreaInsets();
-  const subTab = signal<ModelsSubTab>("tiers");
-  const initialBrands = props.store.llm().brands;
-  const selectedBrandId = signal<LlmBrandId>(
-    props.store.llm().active?.brandId ?? initialBrands[0]?.brandId ?? "custom",
+  const subTab = signal<ModelsSubTab>(
+    defaultModelsSubTab(props.store.llm(), props.store.ready()),
   );
+  let subTabLocked = false;
+  let defaultSubTabSynced = props.store.ready();
+
+  const selectedBrandId = signal<LlmBrandId>(
+    preferredDefaultModelBrandId(props.store.llm()),
+  );
+  let brandLocked = false;
+
+  effect(() => {
+    if (defaultSubTabSynced || subTabLocked) return;
+    if (!props.store.ready()) return;
+    defaultSubTabSynced = true;
+    subTab.set(defaultModelsSubTab(props.store.llm(), true));
+  });
 
   let lastSyncedActiveBrand: LlmBrandId | null = null;
   effect(() => {
-    const brands = props.store.llm().brands;
-    const activeBrand = props.store.llm().active?.brandId ?? null;
+    const llm = props.store.llm();
+    const brands = llm.brands;
+    const activeBrand = llm.active?.brandId ?? null;
     if (
       activeBrand &&
       activeBrand !== lastSyncedActiveBrand &&
@@ -39,9 +55,17 @@ export function ModelsSpaceView(props: {
     ) {
       lastSyncedActiveBrand = activeBrand;
       selectedBrandId.set(activeBrand);
+      return;
+    }
+    if (!activeBrand && !brandLocked) {
+      const preferred = preferredDefaultModelBrandId(llm);
+      if (selectedBrandId() !== preferred) {
+        selectedBrandId.set(preferred);
+      }
+      return;
     }
     if (!brands.some((b) => b.brandId === selectedBrandId())) {
-      selectedBrandId.set(brands[0]?.brandId ?? "custom");
+      selectedBrandId.set(preferredDefaultModelBrandId(llm));
     }
   });
 
@@ -49,11 +73,15 @@ export function ModelsSpaceView(props: {
     if (typeof props.store.consumeRequestedModelsNavigation !== "function") return;
     if (props.store.activeSpace() !== "models") return;
     const req = props.store.consumeRequestedModelsNavigation();
-    if (req.subTab) subTab.set(req.subTab);
+    if (req.subTab) {
+      subTabLocked = true;
+      subTab.set(req.subTab);
+    }
     if (
       req.brandId &&
       props.store.llm().brands.some((b) => b.brandId === req.brandId)
     ) {
+      brandLocked = true;
       selectedBrandId.set(req.brandId as LlmBrandId);
     }
   });
@@ -63,8 +91,10 @@ export function ModelsSpaceView(props: {
       targetBrandId &&
       props.store.llm().brands.some((b) => b.brandId === targetBrandId)
     ) {
+      brandLocked = true;
       selectedBrandId.set(targetBrandId as LlmBrandId);
     }
+    subTabLocked = true;
     subTab.set("providers");
   };
 
@@ -81,7 +111,10 @@ export function ModelsSpaceView(props: {
           { value: "tiers", testID: "models-subtab-tiers", label: t("modelSubTabTiers") },
           { value: "providers", testID: "models-subtab-providers", label: t("modelSubTabProviders") },
         ]}
-        onChange={(tab) => subTab.set(tab)}
+        onChange={(tab) => {
+          subTabLocked = true;
+          subTab.set(tab);
+        }}
       />
     </View>
   );
@@ -117,7 +150,10 @@ export function ModelsSpaceView(props: {
                       selected={selectedBrandId() === b().brandId}
                       configured={hasCreds()}
                       active={props.store.llm().active?.brandId === b().brandId}
-                      onPress={() => selectedBrandId.set(b().brandId)}
+                      onPress={() => {
+                        brandLocked = true;
+                        selectedBrandId.set(b().brandId);
+                      }}
                     />
                   );
                 }}

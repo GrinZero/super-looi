@@ -414,97 +414,99 @@ export function ModelTiersPanel(props: {
               </If>
             </View>
 
-            <View class="gap-2 border-t border-border pt-3">
-              <Text class="text-muted-foreground text-xs font-semibold">{t("tierFallbackSection")}</Text>
+            <If when={inspectorState().selectItems.length > 0}>
+              <View class="gap-2 border-t border-border pt-3">
+                <Text class="text-muted-foreground text-xs font-semibold">{t("tierFallbackSection")}</Text>
 
-              <View class="flex-row items-center justify-between gap-3 rounded-xl bg-muted px-3 py-1.5">
-                <Text class="text-foreground text-xs flex-1 min-w-0">
-                  {autoFallbackLabel(inspectorState().tier)}
-                </Text>
-                <ToggleSwitch
-                  testID={`toggle-escalate-${inspectorState().tier}`}
-                  accessibilityLabel={autoFallbackLabel(inspectorState().tier)}
-                  checked={inspectorState().autoEnabled}
-                  onChange={handleToggleAutoFallback}
-                />
-              </View>
-
-              <If
-                when={
-                  inspectorState().policy.candidates.length > 0 ||
-                  fallbackExpanded()[inspectorState().tier]
-                }
-                else={
-                  <If when={inspectorState().candidateItems.length > 0}>
-                    <View class="flex-row">
-                      <ActionButton
-                        label={t("modelFallbackShowMore")}
-                        testID={`toggle-fallback-advanced-${inspectorState().tier}`}
-                        kind="quiet"
-                        compact={true}
-                        onPress={() => {
-                          const tier = inspectorState().tier;
-                          fallbackExpanded.update((prev) => ({ ...prev, [tier]: true }));
-                        }}
-                      />
-                    </View>
-                  </If>
-                }
-              >
-                <View class="gap-2">
-                  <If when={inspectorState().policy.candidates.length > 0}>
-                    <View class="gap-1.5">
-                      <Each
-                        of={inspectorState().policy.candidates.map((cand, index) => ({ cand, index }))}
-                        key={(item) => `${item.index}-${keyForBinding(item.cand)}`}
-                      >
-                        {(item) => (
-                          <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2">
-                            <Text class="text-foreground text-xs font-mono flex-1 min-w-0" style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}>
-                              {`${item().index + 1}. ${item().cand.providerId} / ${item().cand.modelId}`}
-                            </Text>
-                            <ActionButton
-                              label={t("tierFallbackRemove")}
-                              testID={`remove-fallback-${inspectorState().tier}-${item().index}`}
-                              kind="quiet"
-                              compact={true}
-                              onPress={() => handleRemoveFallbackCandidate(item().index)}
-                            />
-                          </View>
-                        )}
-                      </Each>
-                    </View>
-                  </If>
-                  <If when={inspectorState().candidateItems.length > 0}>
-                    <SelectField
-                      testID={`add-fallback-${inspectorState().tier}`}
-                      accessibilityLabel={t("tierFallbackAddCandidate")}
-                      placeholder={t("selectModelPlaceholder")}
-                      presentation="sheet"
-                      label={t("tierFallbackAddCandidate")}
-                      compact={true}
-                      items={inspectorState().candidateItems}
-                      value=""
-                      onChange={handleAddFallbackCandidate}
-                    />
-                  </If>
-                  <If when={inspectorState().policy.candidates.length === 0}>
-                    <View class="flex-row">
-                      <ActionButton
-                        label={t("modelFallbackHideMore")}
-                        testID={`toggle-fallback-advanced-${inspectorState().tier}`}
-                        kind="quiet"
-                        compact={true}
-                        onPress={() => {
-                          const tier = inspectorState().tier;
-                          fallbackExpanded.update((prev) => ({ ...prev, [tier]: false }));
-                        }}
-                      />
-                    </View>
-                  </If>
+                <View class="flex-row items-center justify-between gap-3 rounded-xl bg-muted px-3 py-1.5">
+                  <Text class="text-foreground text-xs flex-1 min-w-0">
+                    {autoFallbackLabel(inspectorState().tier)}
+                  </Text>
+                  <ToggleSwitch
+                    testID={`toggle-escalate-${inspectorState().tier}`}
+                    accessibilityLabel={autoFallbackLabel(inspectorState().tier)}
+                    checked={inspectorState().autoEnabled}
+                    onChange={handleToggleAutoFallback}
+                  />
                 </View>
-              </If>
-            </View>
+
+                <If
+                  when={
+                    inspectorState().policy.candidates.length > 0 ||
+                    fallbackExpanded()[inspectorState().tier]
+                  }
+                  else={
+                    <If when={inspectorState().candidateItems.length > 0}>
+                      <View class="flex-row">
+                        <ActionButton
+                          label={t("modelFallbackShowMore")}
+                          testID={`toggle-fallback-advanced-${inspectorState().tier}`}
+                          kind="quiet"
+                          compact={true}
+                          onPress={() => {
+                            const tier = inspectorState().tier;
+                            fallbackExpanded.update((prev) => ({ ...prev, [tier]: true }));
+                          }}
+                        />
+                      </View>
+                    </If>
+                  }
+                >
+                  <View class="gap-2">
+                    <If when={inspectorState().policy.candidates.length > 0}>
+                      <View class="gap-1.5">
+                        <Each
+                          of={inspectorState().policy.candidates.map((cand, index) => ({ cand, index }))}
+                          key={(item) => `${item.index}-${keyForBinding(item.cand)}`}
+                        >
+                          {(item) => (
+                            <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2">
+                              <Text class="text-foreground text-xs font-mono flex-1 min-w-0" style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}>
+                                {`${item().index + 1}. ${item().cand.providerId} / ${item().cand.modelId}`}
+                              </Text>
+                              <ActionButton
+                                label={t("tierFallbackRemove")}
+                                testID={`remove-fallback-${inspectorState().tier}-${item().index}`}
+                                kind="quiet"
+                                compact={true}
+                                onPress={() => handleRemoveFallbackCandidate(item().index)}
+                              />
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    </If>
+                    <If when={inspectorState().candidateItems.length > 0}>
+                      <SelectField
+                        testID={`add-fallback-${inspectorState().tier}`}
+                        accessibilityLabel={t("tierFallbackAddCandidate")}
+                        placeholder={t("selectModelPlaceholder")}
+                        presentation="sheet"
+                        label={t("tierFallbackAddCandidate")}
+                        compact={true}
+                        items={inspectorState().candidateItems}
+                        value=""
+                        onChange={handleAddFallbackCandidate}
+                      />
+                    </If>
+                    <If when={inspectorState().policy.candidates.length === 0}>
+                      <View class="flex-row">
+                        <ActionButton
+                          label={t("modelFallbackHideMore")}
+                          testID={`toggle-fallback-advanced-${inspectorState().tier}`}
+                          kind="quiet"
+                          compact={true}
+                          onPress={() => {
+                            const tier = inspectorState().tier;
+                            fallbackExpanded.update((prev) => ({ ...prev, [tier]: false }));
+                          }}
+                        />
+                      </View>
+                    </If>
+                  </View>
+                </If>
+              </View>
+            </If>
           </View>
         </Scroll>
       </View>

@@ -3,6 +3,12 @@ import assert from "node:assert/strict";
 import { createRemoteRuntimeBridge } from "../runtime/client/remote-runtime-adapter.js";
 import { chooseConnectedModelId, fetchOnlineModels } from "../runtime/model-list.js";
 import { dispatchWorkerRpc } from "../runtime/worker/rpc-handlers.js";
+import {
+  defaultModelsSubTab,
+  hasConfiguredProviderCredentials,
+  INITIAL_LLM_SNAPSHOT,
+  preferredDefaultModelBrandId,
+} from "../store-models.js";
 
 test("reads the signed-in ChatGPT account catalog using visible slugs", async () => {
   const models = await fetchOnlineModels(
@@ -135,3 +141,72 @@ test("worker RPC models.refreshModels does not pass UserActionRef as AbortSignal
     uiAction,
   ]);
 });
+
+test("defaults ModelsSpaceView to providers tab when ready and unconfigured", () => {
+  assert.equal(hasConfiguredProviderCredentials(INITIAL_LLM_SNAPSHOT), false);
+  assert.equal(defaultModelsSubTab(INITIAL_LLM_SNAPSHOT, false), "tiers");
+  assert.equal(defaultModelsSubTab(INITIAL_LLM_SNAPSHOT, true), "providers");
+
+  const installedUnconnected = {
+    ...INITIAL_LLM_SNAPSHOT,
+    brands: [
+      ...INITIAL_LLM_SNAPSHOT.brands,
+      {
+        brandId: "openai" as const,
+        label: "OpenAI",
+        shortLabel: "OpenAI",
+        configured: false,
+        channels: [
+          {
+            providerId: "openai",
+            label: "OpenAI",
+            baseUrl: "https://api.openai.com/v1",
+            protocolLabel: "OpenAI Responses",
+            authTypes: ["oauth" as const, "api_key" as const],
+            defaultModelId: "gpt-5.4",
+            hasApiKey: false,
+            hasOAuth: false,
+            oauthExpiresAt: null,
+            models: [],
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal(hasConfiguredProviderCredentials(installedUnconnected), false);
+  assert.equal(defaultModelsSubTab(installedUnconnected, true), "providers");
+  // Prefers first installed non-custom brand even when custom is listed first
+  assert.equal(preferredDefaultModelBrandId(installedUnconnected), "openai");
+  assert.equal(preferredDefaultModelBrandId(INITIAL_LLM_SNAPSHOT), "custom");
+
+  const withApiKey = {
+    ...installedUnconnected,
+    brands: installedUnconnected.brands.map((b) =>
+      b.brandId === "openai"
+        ? { ...b, channels: b.channels.map((c) => ({ ...c, hasApiKey: true })) }
+        : b,
+    ),
+  };
+  assert.equal(hasConfiguredProviderCredentials(withApiKey), true);
+  assert.equal(defaultModelsSubTab(withApiKey, true), "tiers");
+
+  const withOAuth = {
+    ...installedUnconnected,
+    brands: installedUnconnected.brands.map((b) =>
+      b.brandId === "openai"
+        ? { ...b, channels: b.channels.map((c) => ({ ...c, hasOAuth: true })) }
+        : b,
+    ),
+  };
+  assert.equal(hasConfiguredProviderCredentials(withOAuth), true);
+  assert.equal(defaultModelsSubTab(withOAuth, true), "tiers");
+
+  const withActiveOnly = {
+    ...installedUnconnected,
+    active: { brandId: "custom" as const, providerId: "custom", modelId: "m1", authType: "api_key" as const },
+  };
+  assert.equal(hasConfiguredProviderCredentials(withActiveOnly), true);
+  assert.equal(defaultModelsSubTab(withActiveOnly, true), "tiers");
+  assert.equal(preferredDefaultModelBrandId(withActiveOnly), "custom");
+});
+

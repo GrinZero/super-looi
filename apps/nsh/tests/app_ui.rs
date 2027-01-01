@@ -39,9 +39,6 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
         "文本模型",
         "语音模型",
         "决策模型",
-        "主模型（Main）",
-        "子模型（Subagent）",
-        "小模型（Small）",
         "模型",
         "底座",
         "家居",
@@ -50,8 +47,7 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     ] {
         app.wait_for(label)?;
     }
-    // Clean install shows only built-in custom compatible endpoint and install entry under Connections.
-    app.press("models-subtab-providers")?;
+    // Clean install defaults to Connections showing only built-in custom compatible endpoint and install entry.
     app.wait_for("brand-custom")?;
     app.wait_for("install-provider-plugin-rail-btn")?;
     assert!(
@@ -66,6 +62,17 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     for hidden in ["gpt-5.4", "外观: 自动", "EN"] {
         assert!(!app.shows(hidden), "unexpected model-page text: {hidden}");
     }
+    app.press("models-subtab-tiers")?;
+    for label in [
+        "主模型（Main）",
+        "子模型（Subagent）",
+        "小模型（Small）",
+    ] {
+        app.wait_for(label)?;
+    }
+    assert!(!app.shows("自动与显式回退策略"));
+    app.press("models-subtab-providers")?;
+    app.wait_for("brand-custom")?;
     app.press("brand-custom")?;
     for label in [
         "OpenAI Completions",
