@@ -157,3 +157,66 @@ test("notify action guards double-tap, dismisses on click, and flushes pending u
   expect(undoPressCount).toBe(1);
   expect(ctrl.activeToast()).toBeNull();
 });
+
+test("notifyError, notifyWarning, and notifySuccess assign locked semantic tones and respect scope", () => {
+  const ctrl = createToastController(() => "management");
+
+  ctrl.notifyWarning("剪贴板为空，请先复制密钥。", { durationMs: 60_000 });
+  expect(ctrl.activeToast()?.tone).toBe("warning");
+  expect(ctrl.managementToastItem()?.tone).toBe("warning");
+  expect(ctrl.faceToastItem()).toBeNull();
+
+  ctrl.notifySuccess("已复制登录链接", "face");
+  expect(ctrl.activeToast()?.tone).toBe("success");
+  expect(ctrl.faceToastItem()?.tone).toBe("success");
+  expect(ctrl.managementToastItem()).toBeNull();
+
+  ctrl.notifyError("保存设置失败", "management");
+  expect(ctrl.activeToast()?.tone).toBe("error");
+  expect(ctrl.managementToastItem()?.tone).toBe("error");
+  ctrl.dismiss();
+});
+
+test("notifyError uses 6000ms error timeout while notifyWarning and notifySuccess use 3200ms", () => {
+  const ctrl = createToastController(() => "management");
+  const scheduledDelays: number[] = [];
+  const originalSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    scheduledDelays.push(Number(delay ?? 0));
+    return originalSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+
+  try {
+    ctrl.notifyWarning("剪贴板为空");
+    ctrl.notifySuccess("已保存");
+    ctrl.notifyError("保存失败");
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    ctrl.dismiss();
+  }
+
+  expect(scheduledDelays).toEqual([3200, 3200, 6000]);
+});
+
+test("notifyError summarizes diagnostic payloads and preserves full detail for inspection", () => {
+  const ctrl = createToastController(() => "management");
+
+  const bracketedError =
+    "[stage=save.key code=EACCES] Keychain write denied while persisting API key for provider";
+  ctrl.notifyError(bracketedError, { durationMs: 60_000 });
+  expect(ctrl.activeToast()?.tone).toBe("error");
+  expect(ctrl.activeToast()?.text).toBe(
+    "Keychain write denied while persisting API key for provider (stage=save.key code=EACCES)",
+  );
+  expect(ctrl.activeToast()?.detail).toBe(bracketedError);
+  expect(ctrl.toastDetail()).toBe(bracketedError);
+
+  const multilineError =
+    "Unable to open external documentation URL\nCaused by: No registered handler for https scheme";
+  ctrl.notifyError(multilineError, { durationMs: 60_000 });
+  expect(ctrl.activeToast()?.tone).toBe("error");
+  expect(ctrl.activeToast()?.text).toBe("Unable to open external documentation URL");
+  expect(ctrl.activeToast()?.detail).toBe(multilineError);
+  expect(ctrl.toastDetail()).toBe(multilineError);
+  ctrl.dismiss();
+});

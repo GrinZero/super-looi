@@ -27,6 +27,8 @@ export interface NotifyOptions {
   durationMs?: number;
 }
 
+export type SemanticNotifyOptions = ToastScope | Omit<NotifyOptions, "tone">;
+
 export interface UndoableActionOptions<T = void> {
   /** Short human-readable summary shown in the toast capsule. */
   label: string;
@@ -204,6 +206,23 @@ export function createToastController(getDefaultScope: () => ToastScope) {
     }, durationMs);
   };
 
+  const withTone = (
+    tone: ToastTone,
+    scopeOrOptions?: SemanticNotifyOptions,
+  ): NotifyOptions =>
+    typeof scopeOrOptions === "string"
+      ? { scope: scopeOrOptions, tone }
+      : { ...scopeOrOptions, tone };
+
+  const notifyError = (text: string, scopeOrOptions?: SemanticNotifyOptions) =>
+    notify(text, withTone("error", scopeOrOptions));
+
+  const notifyWarning = (text: string, scopeOrOptions?: SemanticNotifyOptions) =>
+    notify(text, withTone("warning", scopeOrOptions));
+
+  const notifySuccess = (text: string, scopeOrOptions?: SemanticNotifyOptions) =>
+    notify(text, withTone("success", scopeOrOptions));
+
   const scheduleUndoableAction = <T = void>(options: UndoableActionOptions<T>) => {
     // Commit any earlier pending undoable action cleanly before scheduling the next one.
     flushPendingUndo();
@@ -273,6 +292,9 @@ export function createToastController(getDefaultScope: () => ToastScope) {
     faceToast: computed(() => faceToastItem()?.text ?? ""),
     managementToast: computed(() => managementToastItem()?.text ?? ""),
     notify,
+    notifyError,
+    notifyWarning,
+    notifySuccess,
     scheduleUndoableAction,
     flushPendingUndo,
     dismiss,

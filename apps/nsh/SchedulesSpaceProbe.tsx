@@ -316,6 +316,12 @@ function SchedulesSpaceProbe() {
     activeToastDetail: () => toastCtrl.toastDetail(),
     notify: (message: string, opts?: Parameters<typeof toastCtrl.notify>[1]) =>
       toastCtrl.notify(message, opts),
+    notifyError: (message: string, opts?: Parameters<typeof toastCtrl.notifyError>[1]) =>
+      toastCtrl.notifyError(message, opts),
+    notifyWarning: (message: string, opts?: Parameters<typeof toastCtrl.notifyWarning>[1]) =>
+      toastCtrl.notifyWarning(message, opts),
+    notifySuccess: (message: string, opts?: Parameters<typeof toastCtrl.notifySuccess>[1]) =>
+      toastCtrl.notifySuccess(message, opts),
     dismissToast: () => toastCtrl.dismiss(),
     scheduleLoading: () => false,
     openSystemSettingsFor: async () => true,

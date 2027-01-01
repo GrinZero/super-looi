@@ -120,7 +120,7 @@ export function ModelProviderConnectionPanel(props: {
 
   const pasteApiKey = async () => {
     const providerId = channel().providerId;
-    const text = await readClipboardSecret(props.store.notify);
+    const text = await readClipboardSecret(props.store);
     if (text && channel().providerId === providerId) apiKey.set(text);
   };
 
@@ -152,7 +152,7 @@ export function ModelProviderConnectionPanel(props: {
       }
       apiKey.set("");
     } catch (cause) {
-      props.store.notify(
+      props.store.notifyError(
         cause instanceof Error
           ? cause.message
           : typeof cause === "string" && cause.trim()
