@@ -768,6 +768,7 @@ export const extraZh = {
   workspaceFileBinary: "此格式不支持文本预览",
   workspaceFileEmpty: "空文件",
   workspaceFileTruncated: "仅预览前 32 KiB",
+  workspaceFilesRetry: "重试",
 } as const;
 export const extraEn: Record<keyof typeof extraZh, string> = {
   textModels: "Text models",
@@ -1539,4 +1540,5 @@ export const extraEn: Record<keyof typeof extraZh, string> = {
   workspaceFileBinary: "No text preview for this format",
   workspaceFileEmpty: "Empty file",
   workspaceFileTruncated: "Preview limited to the first 32 KiB",
+  workspaceFilesRetry: "Retry",
 };

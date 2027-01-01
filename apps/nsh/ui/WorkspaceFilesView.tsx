@@ -7,6 +7,7 @@ import { formatDate, t } from "../i18n";
 import { nativeErrorReason } from "../runtime/messages";
 import type { createAppStore } from "../store";
 import { ActionButton } from "./primitives/Button";
+import { LoadingIndicator } from "./primitives/Overlay";
 
 function fileSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -34,11 +35,6 @@ export function WorkspaceFilesView(props: {
   // A resource keeps the previous value during a refresh or error. Never
   // display/copy that text under a different file's name.
   const shown = () => preview.state() === "ready" ? preview() : undefined;
-  const previewNotice = () => {
-    if (preview.loading()) return t("workspaceFilesLoading");
-    if (preview.error()) return nativeErrorReason(preview.error());
-    return t(shown()?.binary ? "workspaceFileBinary" : "workspaceFileEmpty");
-  };
   const sharing = signal(false);
   let wasActive = false;
   effect(() => {
@@ -86,9 +82,38 @@ export function WorkspaceFilesView(props: {
       when={entries().length > 0}
       else={
         <View class="flex-1 items-center justify-center px-5 bg-background">
-          <Text class="text-muted-foreground text-sm text-center">
-            {files.error() || t(files.busy() ? "workspaceFilesLoading" : "workspaceFilesEmpty")}
-          </Text>
+          <If
+            when={files.busy()}
+            else={
+              <If
+                when={Boolean(files.error())}
+                else={
+                  <Text testID="workspace-files-empty" class="text-muted-foreground text-sm text-center">
+                    {t("workspaceFilesEmpty")}
+                  </Text>
+                }
+              >
+                <View
+                  testID="workspace-files-error"
+                  class="w-full max-w-md rounded-xl border border-destructive-border bg-destructive-bg px-4 py-3 items-center gap-3"
+                >
+                  <Text role="alert" class="text-destructive text-sm text-center">
+                    {files.error()}
+                  </Text>
+                  <ActionButton
+                    compact
+                    kind="primary"
+                    testID="workspace-files-retry-btn"
+                    busy={files.busy()}
+                    label={t("workspaceFilesRetry")}
+                    onPress={() => void files.refresh()}
+                  />
+                </View>
+              </If>
+            }
+          >
+            <LoadingIndicator testID="workspace-files-loading" label={t("workspaceFilesLoading")} />
+          </If>
         </View>
       }
     >
@@ -171,9 +196,38 @@ export function WorkspaceFilesView(props: {
             when={Boolean(shown()?.content)}
             else={
               <View class="flex-1 items-center justify-center px-4">
-                <Text class="text-sm text-muted-foreground text-center">
-                  {previewNotice()}
-                </Text>
+                <If
+                  when={preview.loading()}
+                  else={
+                    <If
+                      when={Boolean(preview.error())}
+                      else={
+                        <Text testID="workspace-file-preview-notice" class="text-sm text-muted-foreground text-center">
+                          {t(shown()?.binary ? "workspaceFileBinary" : "workspaceFileEmpty")}
+                        </Text>
+                      }
+                    >
+                      <View
+                        testID="workspace-file-preview-error"
+                        class="w-full max-w-md rounded-xl border border-destructive-border bg-destructive-bg px-4 py-3 items-center gap-3"
+                      >
+                        <Text role="alert" class="text-destructive text-sm text-center">
+                          {nativeErrorReason(preview.error())}
+                        </Text>
+                        <ActionButton
+                          compact
+                          kind="primary"
+                          testID="workspace-file-preview-retry-btn"
+                          busy={preview.loading()}
+                          label={t("workspaceFilesRetry")}
+                          onPress={() => preview.refetch()}
+                        />
+                      </View>
+                    </If>
+                  }
+                >
+                  <LoadingIndicator testID="workspace-file-preview-loading" label={t("workspaceFilesLoading")} />
+                </If>
               </View>
             }
           >
