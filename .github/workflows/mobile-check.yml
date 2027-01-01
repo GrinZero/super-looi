@@ -7,7 +7,9 @@ on:
       - '.github/workflows/mobile-check.yml'
       - '.github/workflows/mobile-build.yml'
       - '.cargo/**'
+      - '.oxlintrc.json'
       - 'apps/nsh/**'
+      - 'integrations/orca-plugin/**'
       - 'packages/**'
       - 'assets/**'
       - 'docs/**'
@@ -29,8 +31,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Mobile runtime checks
+  lint-typecheck:
+    name: Lint, guards, scripts & typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -45,23 +47,220 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Build workspace dependencies
-        run: pnpm --filter '@super-looi/nsh^...' run build
+      - name: Build workspace packages
+        run: pnpm --filter './packages/*' run build
       - name: Lint and repository guards
         run: |
           pnpm lint
           pnpm check:guards
           pnpm check:arch
-      - name: Test workspace packages
+      - name: Test repository scripts
+        run: node --test scripts/issue-triage.test.mjs
+      - name: Typecheck workspace packages, runtime, and evals
         run: |
-          pnpm --filter @super-looi/contracts --filter @super-looi/home-assistant --filter @super-looi/home-devices --filter @super-looi/looi-driver --filter @super-looi/runtime --filter @super-looi/orca-bridge-protocol --filter @super-looi/search run test
-      - name: Check runtime TypeScript
-        run: |
+          pnpm --filter './packages/*' run typecheck
           pnpm --filter @super-looi/nsh build:probe
           pnpm --filter @super-looi/nsh exec tsc -p tsconfig.runtime.json
-      - name: Test runtime and plugin host
+          pnpm --filter @super-looi/nsh exec tsc --noEmit -p evals/tsconfig.json
+
+  node-tests:
+    name: Node tests (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      HUSKY: '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Workspace packages
+            kind: packages
+          - name: App suites (core & plugins)
+            kind: nsh
+            suites: >-
+              test:plugin-host test:updates test:embodied test:ecosystem test:werewolf
+              test:agy test:work-items test:feishu test:gitlab test:github
+              test:calendar test:mail test:orca-bridge test:lan-robot
+              test:provider-plugins test:otel test:build-env
+          - name: App suites (voice, home & evals)
+            kind: nsh
+            suites: >-
+              test:voice-runtime test:voice-cascaded test:wake-orientation test:agent-runtime
+              test:schedule-runtime test:schedule-voice test:proactive test:model-list
+              test:openai-setup test:home-power test:home-control test:home-cache
+              test:home-camera test:video-account test:offline-evals test:intelligent-ui
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build workspace dependencies
+        run: pnpm --filter '@super-looi/nsh^...' run build
+      - name: Test workspace packages
+        if: matrix.kind == 'packages'
+        run: pnpm --filter './packages/*' --filter '!@super-looi/nsh-node-compat' run test
+      - name: Test apps/nsh Node suites
+        if: matrix.kind == 'nsh'
+        shell: bash
+        env:
+          SUITES: ${{ matrix.suites }}
         run: |
-          pnpm --filter @super-looi/nsh test:agent-runtime
-          pnpm --filter @super-looi/nsh test:plugin-host
-          pnpm --filter @super-looi/nsh test:updates
-          pnpm --filter @super-looi/nsh test:provider-plugins
+          set -euo pipefail
+          read -r -a suite_list <<< "$SUITES"
+          for suite in "${suite_list[@]}"; do
+            echo "::group::@super-looi/nsh ${suite}"
+            pnpm --filter @super-looi/nsh run "$suite"
+            echo "::endgroup::"
+          done
+
+  native-host-tests:
+    name: Go & Rust native host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      HUSKY: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: pnpm
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: apps/nsh/native/codex-cloud/go.mod
+          cache-dependency-path: apps/nsh/native/codex-cloud/go.sum
+      - name: Cache Cargo registry and native host build
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            packages/nsh-node-compat/rust/target
+          key: native-host-cargo-${{ runner.os }}-${{ hashFiles('packages/nsh-node-compat/rust/Cargo.lock') }}
+          restore-keys: |
+            native-host-cargo-${{ runner.os }}-
+      - name: Install Kache
+        env:
+          ARCHIVE: kache-x86_64-unknown-linux-musl.tar.gz
+          SHA256: 6dc5feb2fdcc982538869bc0d0f63ad0da2c8f1a2c22649e7707ff4eb4dbaab7
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 -O \
+            "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/$ARCHIVE"
+          echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
+          mkdir kache-bin
+          tar -xzf "$ARCHIVE" -C kache-bin kache kache-engine
+          echo "$RUNNER_TEMP/kache-bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - name: Build workspace packages
+        run: pnpm --filter './packages/*' run build
+      - name: Test Codex plugin and Go cloud client
+        run: pnpm --filter @super-looi/nsh test:codex
+      - name: Test @super-looi/nsh-node-compat (Node & Rust)
+        run: |
+          pnpm --filter @super-looi/nsh-node-compat test
+          pnpm --filter @super-looi/nsh-node-compat test:rust
+
+  nsh-cli-checks:
+    name: NSH CLI checks & tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      HUSKY: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Cache NSH CLI checkout and build artifacts
+        id: nsh-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cache/super-looi/nsh
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: nsh-cli-${{ runner.os }}-${{ hashFiles('apps/nsh/scripts/resolve-nsh.ts', 'apps/nsh/scripts/prepare-dev-cli.mjs', 'apps/nsh/scripts/nsh-patches/**') }}
+          restore-keys: |
+            nsh-cli-${{ runner.os }}-
+      - name: Install native build dependencies on cache miss
+        if: steps.nsh-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev
+      - name: Install Kache
+        env:
+          ARCHIVE: kache-x86_64-unknown-linux-musl.tar.gz
+          SHA256: 6dc5feb2fdcc982538869bc0d0f63ad0da2c8f1a2c22649e7707ff4eb4dbaab7
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 -O \
+            "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/$ARCHIVE"
+          echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
+          mkdir kache-bin
+          tar -xzf "$ARCHIVE" -C kache-bin kache kache-engine
+          echo "$RUNNER_TEMP/kache-bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - name: Build workspace dependencies
+        run: pnpm --filter '@super-looi/nsh^...' run build
+      - name: Run NSH CLI check, app TypeScript check, and NSH tests
+        run: |
+          pnpm --filter @super-looi/nsh build:probe
+          pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts check
+          pnpm --filter @super-looi/nsh exec tsc -p tsconfig.json
+          pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts test
+
+  check:
+    name: Mobile runtime checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs:
+      - lint-typecheck
+      - node-tests
+      - native-host-tests
+      - nsh-cli-checks
+    if: always()
+    steps:
+      - name: Verify all mobile check jobs succeeded
+        shell: bash
+        env:
+          LINT_TYPECHECK_RESULT: ${{ needs.lint-typecheck.result }}
+          NODE_TESTS_RESULT: ${{ needs.node-tests.result }}
+          NATIVE_HOST_TESTS_RESULT: ${{ needs.native-host-tests.result }}
+          NSH_CLI_CHECKS_RESULT: ${{ needs.nsh-cli-checks.result }}
+        run: |
+          set -euo pipefail
+          results=(
+            "lint-typecheck:${LINT_TYPECHECK_RESULT}"
+            "node-tests:${NODE_TESTS_RESULT}"
+            "native-host-tests:${NATIVE_HOST_TESTS_RESULT}"
+            "nsh-cli-checks:${NSH_CLI_CHECKS_RESULT}"
+          )
+          failed=0
+          for entry in "${results[@]}"; do
+            name="${entry%%:*}"
+            result="${entry#*:}"
+            echo "${name}: ${result}"
+            if [ "${result}" != "success" ]; then
+              failed=1
+            fi
+          done
+          exit "${failed}"
