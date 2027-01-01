@@ -142,7 +142,7 @@ export function OpenAiSetupGuide(props: {
   };
 
   const pasteApiKey = async () => {
-    const text = await readClipboardSecret(props.store.notify);
+    const text = await readClipboardSecret(props.store);
     if (!text) return;
     apiKey.set(text);
     verifyError.set("");

@@ -99,18 +99,16 @@ export function ModelsOAuthSection(props: {
   const copyOAuthText = async (text: string, success: string) => {
     try {
       const status = await Clipboard.writeText(text);
-      props.store.notify(
-        uiMessage(
-          status === "written"
-            ? success
-            : status === "requested"
-              ? "clipboardWriteRequested"
-              : "clipboardWriteRejected",
-        ),
-      );
+      if (status === "written") {
+        props.store.notifySuccess(uiMessage(success));
+      } else if (status === "requested") {
+        props.store.notify(uiMessage("clipboardWriteRequested"));
+      } else {
+        props.store.notifyError(uiMessage("clipboardWriteRejected"));
+      }
       return status !== "failed";
     } catch (error) {
-      props.store.notify(uiMessage("clipboardWriteError", { reason: nativeErrorReason(error) }));
+      props.store.notifyError(uiMessage("clipboardWriteError", { reason: nativeErrorReason(error) }));
       return false;
     }
   };
@@ -120,9 +118,9 @@ export function ModelsOAuthSection(props: {
     if (userCode && !(await copyOAuthText(userCode, "oauthCodeCopied"))) return;
     if (!url) return;
     try {
-      if (!(await openUrl(url)).opened) props.store.notify(uiMessage("oauthBrowserUnavailable"));
+      if (!(await openUrl(url)).opened) props.store.notifyError(uiMessage("oauthBrowserUnavailable"));
     } catch (error) {
-      props.store.notify(uiMessage("oauthBrowserError", { reason: nativeErrorReason(error) }));
+      props.store.notifyError(uiMessage("oauthBrowserError", { reason: nativeErrorReason(error) }));
     }
   };
 

@@ -60,7 +60,7 @@ export function DecisionModelSettings(props: {
   };
 
   const pasteApiKey = async () => {
-    const text = await readClipboardSecret(props.store.notify);
+    const text = await readClipboardSecret(props.store);
     if (text) apiKey.set(text);
   };
 
@@ -265,14 +265,14 @@ export function DecisionModelSettings(props: {
             label={manual() ? t("decisionProtocolDocs") : t("officialDocumentation")}
             href={guide().docs}
             testID="decision-provider-guide"
-            onError={(message) => props.store.notify(message)}
+            onError={(message) => props.store.notifyError(message)}
           />
           <If when={!manual()}>
             <ExternalLink
               label={t("decisionGetKey")}
               href={guide().keys}
               testID="decision-provider-keys"
-              onError={(message) => props.store.notify(message)}
+              onError={(message) => props.store.notifyError(message)}
             />
           </If>
         </View>

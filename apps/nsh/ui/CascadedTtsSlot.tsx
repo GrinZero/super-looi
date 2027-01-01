@@ -1,11 +1,12 @@
 import { MINIMAX_TTS_VOICES } from "../runtime/voice/minimax-voices";
 import { t, translateMessage } from "../i18n";
-import { nativeErrorReason, uiMessage } from "../runtime/messages";
-import { Clipboard, effect, signal, Text, View } from "nsh";
+import { nativeErrorReason } from "../runtime/messages";
+import { effect, signal, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import type { CascadedTtsSource, CascadedVoiceConfig } from "../generated/looi-runtime.js";
 import type { createAppStore } from "../store";
 import { ActionButton, SelectField } from "./Controls";
+import { readClipboardSecret } from "./clipboard-secret";
 import { VoiceInlineIcon } from "./VoiceStagePane";
 import {
   MIMO_TTS_DEFAULT_VOICE_ID,
@@ -146,17 +147,6 @@ export function CascadedTtsSlot(props: {
       ttsSource: nextSource,
       ...(currentVoiceId && !keepVoice ? { ttsVoiceId: "" } : {}),
     });
-  };
-
-  const readClipboard = async () => {
-    try {
-      const text = (await Clipboard.readText()).trim();
-      if (!text) props.store.notify(uiMessage("voiceClipboardEmpty"));
-      return text;
-    } catch (error) {
-      props.store.notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
-      return "";
-    }
   };
 
   const saveCustomTts = async () => {
@@ -316,7 +306,7 @@ export function CascadedTtsSlot(props: {
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-muted-foreground text-xs">{t("cascadedTtsCustomKeyLabel")}</Text>
               <View class="flex-row items-center gap-1.5">
-                <Button hitSlop={{ top: 6, bottom: 6 }} onPress={() => void readClipboard().then((v) => { if (v) customTtsKeyDraft.set(v); })} class="min-h-8 px-2 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
+                <Button hitSlop={{ top: 6, bottom: 6 }} onPress={() => void readClipboardSecret(props.store).then((v) => { if (v) customTtsKeyDraft.set(v); })} class="min-h-8 px-2 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
                   <Text class="text-foreground text-xs">{t("voicePasteKey")}</Text>
                 </Button>
                 <Button hitSlop={{ top: 6, bottom: 6 }} onPress={() => showCustomTtsKey.set(!showCustomTtsKey())} class="min-h-8 px-2 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">

@@ -502,6 +502,9 @@ function ModelsTieredProbe() {
       toast.set(category);
     },
     notify: (msg: string) => toast.set(msg),
+    notifyError: (msg: string) => toast.set(msg),
+    notifyWarning: (msg: string) => toast.set(msg),
+    notifySuccess: (msg: string) => toast.set(msg),
     voiceConfigured: () => false,
     voiceProviderId: () => "doubao",
     decisionSettings: () => ({ active: "jev", profiles: [] } as unknown as ReturnType<ReturnType<typeof createAppStore>["decisionSettings"]>),

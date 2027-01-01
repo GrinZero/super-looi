@@ -113,12 +113,12 @@ export function LocalTtsSection(props: {
       return;
     }
     if (!/^\d+$/.test(raw)) {
-      props.store.notify(t("localTtsCustomSidInvalid"));
+      props.store.notifyError(t("localTtsCustomSidInvalid"));
       return;
     }
     const parsed = Number.parseInt(raw, 10);
     if (!Number.isFinite(parsed) || parsed < 0 || parsed > 803) {
-      props.store.notify(t("localTtsCustomSidInvalid"));
+      props.store.notifyError(t("localTtsCustomSidInvalid"));
       return;
     }
     props.store.configureLocalTts({ customZhSid: parsed });
@@ -129,7 +129,7 @@ export function LocalTtsSection(props: {
     if (!props.store.ready() || tts().download.active) return;
     const rawUrl = (studentUrlDraft() ?? prefs().studentPackUrl ?? "").trim();
     if (!rawUrl.startsWith("https://")) {
-      props.store.notify(t("localTtsStudentUrlInvalid"));
+      props.store.notifyError(t("localTtsStudentUrlInvalid"));
       return;
     }
     const rawToken = studentTokenDraft().trim();

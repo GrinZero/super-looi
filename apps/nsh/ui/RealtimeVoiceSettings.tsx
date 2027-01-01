@@ -1,9 +1,10 @@
 import { t, translateMessage } from "../i18n";
-import { nativeErrorReason, uiMessage } from "../runtime/messages";
-import { Clipboard, effect, signal, Text, View } from "nsh";
+import { nativeErrorReason } from "../runtime/messages";
+import { effect, signal, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import type { createAppStore } from "../store";
 import { ActionButton, SelectField } from "./Controls";
+import { readClipboardSecret } from "./clipboard-secret";
 import { VoiceInlineIcon } from "./VoiceStagePane";
 import {
   defaultVoiceIdForProvider,
@@ -122,25 +123,15 @@ export function RealtimeVoiceSettings(props: {
     }
   };
 
-  const readClipboard = async () => {
-    try {
-      const text = (await Clipboard.readText()).trim();
-      if (!text) props.store.notify(uiMessage("voiceClipboardEmpty"));
-      return text;
-    } catch (error) {
-      props.store.notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
-    }
-  };
-
   const pasteKeyFromClipboard = async () => {
-    const text = await readClipboard();
+    const text = await readClipboardSecret(props.store);
     if (!text) return;
     voiceKey.set(text);
     keyError.set("");
   };
 
   const pasteSpeakerIdFromClipboard = async () => {
-    const text = await readClipboard();
+    const text = await readClipboardSecret(props.store);
     if (!text) return;
     voiceModeTab.set("custom");
     voiceIdDraft.set(text);

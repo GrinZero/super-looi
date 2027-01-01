@@ -30,7 +30,7 @@ export function VoiceSpaceView(props: {
     if (props.store.voiceProviderId() === providerId) return;
     providerResetSeq.update((n) => n + 1);
     void Promise.resolve(props.store.selectVoiceProvider(providerId)).catch((cause) => {
-      props.store.notify(cause instanceof Error ? cause.message : String(cause));
+      props.store.notifyError(cause instanceof Error ? cause.message : String(cause));
     });
   };
 
@@ -65,7 +65,7 @@ export function VoiceSpaceView(props: {
                     label={t("officialDocumentation")}
                     accessibilityLabel={`${props.store.voiceProviderLabel()} ${t("officialDocumentation")}`}
                     href={activeDocsProvider()?.docsUrl ?? ""}
-                    onError={(message) => props.store.notify(message)}
+                    onError={(message) => props.store.notifyError(message)}
                   />
                 </If>
               </View>

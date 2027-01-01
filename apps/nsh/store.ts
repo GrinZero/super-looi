@@ -16,6 +16,7 @@ import {
   createToastController,
   type ActiveToast,
   type NotifyOptions,
+  type SemanticNotifyOptions,
   type ToastScope,
   type ToastTone,
   type UndoableActionOptions,
@@ -374,6 +375,23 @@ export function createAppStore() {
     }
     toastCtrl.notify(translated, scopeOrOptions);
   };
+  const notifyWithTone = (
+    tone: ToastTone,
+    text: string,
+    scopeOrOptions?: SemanticNotifyOptions,
+  ) =>
+    notify(
+      text,
+      typeof scopeOrOptions === "string"
+        ? { scope: scopeOrOptions, tone }
+        : { ...scopeOrOptions, tone },
+    );
+  const notifyError = (text: string, scopeOrOptions?: SemanticNotifyOptions) =>
+    notifyWithTone("error", text, scopeOrOptions);
+  const notifyWarning = (text: string, scopeOrOptions?: SemanticNotifyOptions) =>
+    notifyWithTone("warning", text, scopeOrOptions);
+  const notifySuccess = (text: string, scopeOrOptions?: SemanticNotifyOptions) =>
+    notifyWithTone("success", text, scopeOrOptions);
   const requestedModelBrandId = signal<string | null>(null);
   const requestedModelsSubTab = signal<"tiers" | "providers" | null>(null);
   const pluginInspectStack = signal<string[]>([]);
@@ -2445,7 +2463,7 @@ export function createAppStore() {
     availablePluginUpdateCount: () => availablePluginUpdateCount(),
     hostUpgradeRequiredPluginCount: () => hostUpgradeRequiredPluginCount(),
     hasAppUpdateNotice: () => hasAppUpdateNotice(),
-    reportExternalError: (msg: string) => notify(msg),
+    reportExternalError: (msg: string) => notifyError(msg),
     async checkAppUpdate() {
       if (!runtime) return;
       const snap = await runtime.updates.checkForUpdate({ manual: true });
@@ -2487,9 +2505,9 @@ export function createAppStore() {
       if (!targetUrl) return;
       try {
         const { opened } = await openUrl(targetUrl);
-        if (!opened && alive) notify(`openUrl ${targetUrl}: ${t("linkNoHandler")}`);
+        if (!opened && alive) notifyError(`openUrl ${targetUrl}: ${t("linkNoHandler")}`);
       } catch (error) {
-        if (alive) notify(error instanceof Error ? error.message : String(error));
+        if (alive) notifyError(error instanceof Error ? error.message : String(error));
       }
     },
     async checkPluginUpdates() {
@@ -3783,6 +3801,9 @@ export function createAppStore() {
     managementToast: () => toastCtrl.managementToast(),
     clearToast: () => clearToast(true),
     notify,
+    notifyError,
+    notifyWarning,
+    notifySuccess,
     scheduleUndoableAction: <T = void>(opts: UndoableActionOptions<T>) =>
       toastCtrl.scheduleUndoableAction(opts),
     flushPendingUndo: () => toastCtrl.flushPendingUndo(),

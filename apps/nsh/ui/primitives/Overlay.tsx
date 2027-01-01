@@ -136,7 +136,7 @@ export function LightToast(props: {
     if (tone() === "success") return "w-2 h-2 rounded-full bg-verified shrink-0";
     return props.stage
       ? "w-2 h-2 rounded-full bg-eye-core shrink-0"
-      : "w-2 h-2 rounded-full bg-verified shrink-0";
+      : "w-2 h-2 rounded-full bg-muted-foreground shrink-0";
   };
 
   const maxW = () => Math.min(500, Math.max(240, windowSize().width - 96));

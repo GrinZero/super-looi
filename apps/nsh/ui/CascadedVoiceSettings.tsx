@@ -1,6 +1,6 @@
 import { t, translateMessage } from "../i18n";
 import { nativeErrorReason, uiMessage } from "../runtime/messages";
-import { Clipboard, effect, signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import type {
   CascadedLocalAsrModelId,
@@ -12,6 +12,7 @@ import type { createAppStore } from "../store";
 import { CascadedModelCard } from "./CascadedModelCard";
 import { CascadedTtsSlot } from "./CascadedTtsSlot";
 import { ActionButton, SelectField, ToggleSwitch } from "./Controls";
+import { readClipboardSecret } from "./clipboard-secret";
 
 const LOCAL_MODELS: Array<{ value: CascadedLocalAsrModelId; title: string }> = [
   { value: "sensevoice", title: "SenseVoiceSmall INT8 · 241 MB" },
@@ -76,7 +77,7 @@ export function CascadedVoiceSettings(props: {
       await props.store.releaseCascadedModelMemory();
       props.store.notify(uiMessage("cascadedMemoryReleased"));
     } catch (error) {
-      props.store.notify(nativeErrorReason(error));
+      props.store.notifyError(nativeErrorReason(error));
     } finally {
       releasingModels.set(false);
     }
@@ -89,19 +90,8 @@ export function CascadedVoiceSettings(props: {
       return true;
     } catch (error) {
       const reason = nativeErrorReason(error) || String(error);
-      props.store.notify(uiMessage("cascadedSettingsInvalidToast", { reason }));
+      props.store.notifyError(uiMessage("cascadedSettingsInvalidToast", { reason }));
       return false;
-    }
-  };
-
-  const readClipboard = async () => {
-    try {
-      const text = (await Clipboard.readText()).trim();
-      if (!text) props.store.notify(uiMessage("voiceClipboardEmpty"));
-      return text;
-    } catch (error) {
-      props.store.notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
-      return "";
     }
   };
 
@@ -299,7 +289,7 @@ export function CascadedVoiceSettings(props: {
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-muted-foreground text-xs">{t("cascadedAsrCloudKeyLabel")}</Text>
                 <View class="flex-row items-center gap-1.5">
-                  <Button hitSlop={{ top: 6, bottom: 6 }} onPress={() => void readClipboard().then((v) => { if (v) cloudAsrKeyDraft.set(v); })} class="min-h-8 px-2 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
+                  <Button hitSlop={{ top: 6, bottom: 6 }} onPress={() => void readClipboardSecret(props.store).then((v) => { if (v) cloudAsrKeyDraft.set(v); })} class="min-h-8 px-2 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
                     <Text class="text-foreground text-xs">{t("voicePasteKey")}</Text>
                   </Button>
                   <Button hitSlop={{ top: 6, bottom: 6 }} onPress={() => showCloudAsrKey.set(!showCloudAsrKey())} class="min-h-8 px-2 rounded-lg border border-border bg-card items-center justify-center active:bg-muted">
