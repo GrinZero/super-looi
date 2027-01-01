@@ -82,13 +82,13 @@ jobs:
               test:agy test:work-items test:feishu test:gitlab test:github
               test:calendar test:mail test:orca-bridge test:lan-robot
               test:provider-plugins test:otel test:build-env
-          - name: App suites (voice, home & evals)
+          - name: App suites (voice, home & UI)
             kind: nsh
             suites: >-
               test:voice-runtime test:voice-cascaded test:wake-orientation test:agent-runtime
               test:schedule-runtime test:schedule-voice test:proactive test:model-list
               test:openai-setup test:home-power test:home-control test:home-cache
-              test:home-camera test:video-account test:offline-evals test:intelligent-ui
+              test:home-camera test:video-account test:intelligent-ui
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -232,12 +232,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build workspace dependencies
         run: pnpm --filter '@super-looi/nsh^...' run build
-      - name: Run NSH CLI check, app TypeScript check, and NSH tests
+      - name: Run NSH CLI check, app TypeScript check, NSH tests, and offline evals
         run: |
           pnpm --filter @super-looi/nsh build:probe
           pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts check
           pnpm --filter @super-looi/nsh exec tsc -p tsconfig.json
           pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts test
+          pnpm --filter @super-looi/nsh run test:offline-evals
 
   check:
     name: Mobile runtime checks

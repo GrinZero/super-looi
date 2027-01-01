@@ -52,7 +52,6 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
       signal.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
-    (timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
     signal.addEventListener("abort", onAbort, { once: true });
   });
 }
