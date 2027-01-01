@@ -87,6 +87,7 @@
     "@super-looi/looi-driver": "workspace:*",
     "@super-looi/orca-bridge-protocol": "workspace:*",
     "@super-looi/runtime": "workspace:*",
+    "@super-looi/search": "workspace:*",
     "i18next": "27.0.1"
   }
 }

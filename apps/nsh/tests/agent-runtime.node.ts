@@ -1371,3 +1371,159 @@ test("Voice-delegated tasks allow Intelligent UI QR handoff when Face is active 
   });
   assert.ok(!disabledTools.includes("present_intelligent_ui"));
 });
+
+test("TaskHistoryStore supports BM25 Chinese/English search, status group filters, voice tool normalization, and pagination", (t) => {
+  const { agent, database, storage } = setupStandaloneAgent(t);
+  const saveTask = (
+    id: string,
+    prompt: string,
+    state: string,
+    updatedAt: string,
+    lane?: string,
+  ) => {
+    const snapshot = {
+      id,
+      sessionId: "sess_search",
+      prompt,
+      state,
+      ...(lane ? { lane } : {}),
+      createdAt: updatedAt,
+      updatedAt,
+      steps: [],
+    };
+    database
+      .prepare("INSERT INTO runtime_tasks (id, snapshot) VALUES (?, ?)")
+      .run(id, JSON.stringify(snapshot));
+  };
+
+  saveTask("task_en_deploy", "Deploy kubernetes cluster to staging", "succeeded", "2027-01-01T10:00:01.000Z", "foreground");
+  saveTask("task_en_deploy_2", "Check staging deployment logs", "failed", "2027-01-01T10:00:02.000Z", "plugin");
+  saveTask("task_zh_feishu", "同步飞书文档权限并整理纪要", "running", "2027-01-01T10:00:03.000Z", "foreground");
+  saveTask("task_zh_approval", "等待确认是否重启路由器", "awaiting_approval", "2027-01-01T10:00:04.000Z", "foreground");
+  saveTask("task_cancelled", "Old cancelled backup job", "cancelled", "2027-01-01T10:00:05.000Z", "schedule");
+  saveTask("task_weird_state", "Unrecognized legacy state task", "mystery_legacy_state", "2027-01-01T10:00:06.000Z", "foreground");
+
+  const saveVoiceObs = (
+    spanId: string,
+    startedAt: number,
+    toolName: string,
+    args: Record<string, unknown>,
+    output: unknown,
+  ) => {
+    storage.saveObservation({
+      traceId: `trace_${spanId}`,
+      spanId,
+      name: "realtime.tool_call",
+      type: "tool",
+      startedAt,
+      endedAt: startedAt + 50,
+      attributes: {
+        "langfuse.observation.input": { name: toolName, arguments: JSON.stringify(args) },
+        "langfuse.observation.output": [{ type: "input_text", text: JSON.stringify(output) }],
+      },
+    });
+  };
+
+  const baseMs = Date.parse("2027-01-01T10:01:00.000Z");
+  saveVoiceObs("voice_light_ok", baseMs + 1000, "control_home_device", { target: { name: "客厅吸顶灯" } }, {
+    receipt: { status: "verified" },
+  });
+  saveVoiceObs("voice_light_select", baseMs + 2000, "control_home_device", { target: { name: "卧室台灯" } }, {
+    receipt: { status: "needs_selection" },
+  });
+  saveVoiceObs("voice_light_unknown", baseMs + 3000, "control_home_device", { target: { name: "阳台夜灯" } }, {
+    receipt: { status: "unverified" },
+  });
+  saveVoiceObs("voice_light_failed", baseMs + 4000, "control_home_device", { target: { name: "书房落地灯" } }, {
+    error: { stage: "home.control", code: "OFFLINE", message: "device offline" },
+  });
+  storage.flushPendingWrites();
+
+  // Unfiltered page remains ordered by updatedAt DESC and keeps total = 10
+  const allPage = agent.history.page(0, 10);
+  assert.equal(allPage.total, 10);
+  assert.equal(allPage.items.length, 10);
+  assert.equal(allPage.items[0]?.id, "voice_tool_voice_light_failed");
+
+  // English BM25 query across prompt
+  const enMatches = agent.history.page(0, 10, { query: "staging" });
+  assert.equal(enMatches.total, 2);
+  assert.deepEqual(
+    enMatches.items.map((item) => item.id).sort(),
+    ["task_en_deploy", "task_en_deploy_2"],
+  );
+
+  // Chinese BM25 query across prompt and derived voice tool prompt
+  const zhFeishu = agent.history.page(0, 10, { query: "飞书权限" });
+  assert.equal(zhFeishu.total, 1);
+  assert.equal(zhFeishu.items[0]?.id, "task_zh_feishu");
+
+  const zhLamp = agent.history.page(0, 10, { query: "客厅吸顶灯" });
+  assert.ok(zhLamp.total >= 1);
+  assert.equal(zhLamp.items[0]?.id, "voice_tool_voice_light_ok");
+
+  // Voice tool name search + pagination
+  const voicePage1 = agent.history.page(0, 2, { query: "control_home_device" });
+  assert.equal(voicePage1.total, 4);
+  assert.equal(voicePage1.items.length, 2);
+  const voicePage2 = agent.history.page(2, 2, { query: "control_home_device" });
+  assert.equal(voicePage2.total, 4);
+  assert.equal(voicePage2.items.length, 2);
+  assert.equal(
+    new Set([...voicePage1.items, ...voicePage2.items].map((item) => item.id)).size,
+    4,
+  );
+
+  // Lane search
+  const scheduleMatches = agent.history.page(0, 10, { query: "schedule" });
+  assert.equal(scheduleMatches.total, 1);
+  assert.equal(scheduleMatches.items[0]?.id, "task_cancelled");
+
+  // Status group filters: active, succeeded, failed, cancelled, needs_selection, unknown
+  const activeOnly = agent.history.page(0, 10, { status: "active" });
+  assert.deepEqual(
+    activeOnly.items.map((item) => item.id),
+    ["task_zh_approval", "task_zh_feishu"],
+  );
+
+  const succeededOnly = agent.history.page(0, 10, { status: "succeeded" });
+  assert.deepEqual(
+    succeededOnly.items.map((item) => item.id),
+    ["voice_tool_voice_light_ok", "task_en_deploy"],
+  );
+
+  const failedOnly = agent.history.page(0, 10, { status: "failed" });
+  assert.deepEqual(
+    failedOnly.items.map((item) => item.id),
+    ["voice_tool_voice_light_failed", "task_en_deploy_2"],
+  );
+
+  const cancelledOnly = agent.history.page(0, 10, { status: "cancelled" });
+  assert.deepEqual(
+    cancelledOnly.items.map((item) => item.id),
+    ["task_cancelled"],
+  );
+
+  const needsSelectionOnly = agent.history.page(0, 10, { status: "needs_selection" });
+  assert.deepEqual(
+    needsSelectionOnly.items.map((item) => item.id),
+    ["voice_tool_voice_light_select"],
+  );
+
+  const unknownOnly = agent.history.page(0, 10, { status: "unknown" });
+  assert.deepEqual(
+    unknownOnly.items.map((item) => item.id),
+    ["voice_tool_voice_light_unknown", "task_weird_state"],
+  );
+
+  // Combined query + status filter
+  const failedStaging = agent.history.page(0, 10, { query: "staging", status: "failed" });
+  assert.equal(failedStaging.total, 1);
+  assert.equal(failedStaging.items[0]?.id, "task_en_deploy_2");
+
+  // Empty result
+  const noMatch = agent.history.page(0, 10, { query: "nonexistent_term_xyz", status: "succeeded" });
+  assert.equal(noMatch.total, 0);
+  assert.deepEqual(noMatch.items, []);
+});
+

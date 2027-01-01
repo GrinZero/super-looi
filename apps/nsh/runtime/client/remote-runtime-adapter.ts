@@ -187,6 +187,11 @@ export function createRemoteRuntimeBridge(
   restoreFace(initial);
 
   const inFlightTaskDetails = new Set<string>();
+  const taskPageCacheKey = (offset: number, limit: number, query: string, status: string) =>
+    `${offset}\u0000${limit}\u0000${query}\u0000${status}`;
+  let cachedTaskPageKey = taskPageCacheKey(0, 10, "", "all");
+  let inFlightTaskPageKey: string | undefined;
+  let taskPageSeq = 0;
   const listeners = {
     updates: new Set<(snap: any) => void>(),
     plugins: new Set<(ev: any) => void>(),
@@ -470,12 +475,26 @@ export function createRemoteRuntimeBridge(
         return () => listeners.shell.delete(cb);
       },
       history: {
-        page: (offset: number) => {
-          if (state.taskPage?.offset !== offset) {
-            void client.call("agent.historyPage", { offset }).then((page) => {
-              state.taskPage = page;
-              for (const cb of listeners.history) cb(true);
-            }).catch(() => {});
+        page: (offset = 0, limit = 10, filter?: { query?: string; status?: string }) => {
+          const query = typeof filter?.query === "string" ? filter.query.trim() : "";
+          const rawStatus = typeof filter?.status === "string" ? filter.status.trim() : "";
+          const status = rawStatus && rawStatus !== "all" ? rawStatus : "all";
+          const key = taskPageCacheKey(offset, limit, query, status);
+          if (key !== cachedTaskPageKey && key !== inFlightTaskPageKey) {
+            inFlightTaskPageKey = key;
+            const seq = ++taskPageSeq;
+            void client
+              .call("agent.historyPage", { offset, limit, query, status })
+              .then((page) => {
+                if (seq !== taskPageSeq) return;
+                cachedTaskPageKey = key;
+                inFlightTaskPageKey = undefined;
+                state.taskPage = page;
+                for (const cb of listeners.history) cb(true);
+              })
+              .catch(() => {
+                if (seq === taskPageSeq) inFlightTaskPageKey = undefined;
+              });
           }
           return state.taskPage ?? { items: [], total: 0, offset, hasMore: false };
         },

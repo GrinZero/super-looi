@@ -814,6 +814,30 @@ export class SqliteRuntimeStore {
     };
   }
 
+  taskHistoryRecent(limit = 1000): Array<TaskSummary | TraceObservation> {
+    this.assertOpen();
+    this.writeBehind.flush();
+    const clampedLimit = Math.max(1, Math.min(5000, Math.floor(limit) || 1000));
+    const rows = this.db.prepare(`SELECT id, prompt, state, updatedAt, lane, observation FROM (
+      SELECT id, substr(json_extract(snapshot, '$.prompt'), 1, 160) AS prompt,
+        json_extract(snapshot, '$.state') AS state, json_extract(snapshot, '$.updatedAt') AS updatedAt,
+        json_extract(snapshot, '$.lane') AS lane,
+        NULL AS observation FROM runtime_tasks
+      UNION ALL
+      SELECT span_id, NULL, NULL,
+        strftime('%Y-%m-%dT%H:%M:%fZ', coalesce(json_extract(snapshot, '$.endedAt'), started_at) / 1000.0, 'unixepoch'),
+        NULL AS lane,
+        snapshot ${voiceToolCalls}
+    ) ORDER BY updatedAt DESC, id LIMIT ?`).all(clampedLimit);
+    return rows.map(({ observation, lane, ...summary }): TaskSummary | TraceObservation =>
+      typeof observation === "string"
+        ? (JSON.parse(observation) as TraceObservation)
+        : ({
+            ...summary,
+            ...(typeof lane === "string" ? { lane } : {}),
+          } as TaskSummary));
+  }
+
   observation(spanId: string): TraceObservation | undefined {
     this.assertOpen();
     this.writeBehind.flush();

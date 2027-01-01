@@ -1011,6 +1011,10 @@ export function createAppStore() {
     }
   };
   const tasks = signal<NativeTaskPage>({ total: 0, offset: 0, items: [] });
+  const taskSearchQuery = signal("");
+  const taskStatusFilter = signal<
+    "all" | "active" | "succeeded" | "failed" | "cancelled" | "needs_selection" | "unknown"
+  >("all");
   const task = signal<NativeTask | undefined>(undefined);
   const activeTasks = signal<NativeActiveTaskSummary[]>([]);
   let liveShellBuffer: Record<string, LiveShellOutputBuffer> = {};
@@ -1039,7 +1043,12 @@ export function createAppStore() {
         }
       }
       if (activeSpace() !== "tasks") return;
-      const page = historyChanged ? runtime.agent.history.page(tasks().offset) : undefined;
+      const page = historyChanged
+        ? runtime.agent.history.page(tasks().offset, 10, {
+            query: taskSearchQuery().trim(),
+            status: taskStatusFilter(),
+          })
+        : undefined;
       const id = pendingInspectTaskId ?? task()?.id ?? (windowSize().width >= 600 ? page?.items[0]?.id : undefined);
       if (id) {
         const resolved = runtime.agent.history.details(id);
@@ -4736,11 +4745,36 @@ export function createAppStore() {
         return false;
       }
     },
+    taskSearchQuery: () => taskSearchQuery(),
+    setTaskSearchQuery(query: string) {
+      if (taskSearchQuery() === query) return;
+      taskSearchQuery.set(query);
+      api.refreshTasks(0);
+    },
+    taskStatusFilter: () => taskStatusFilter(),
+    setTaskStatusFilter(
+      status: "all" | "active" | "succeeded" | "failed" | "cancelled" | "needs_selection" | "unknown",
+    ) {
+      if (taskStatusFilter() === status) return;
+      taskStatusFilter.set(status);
+      api.refreshTasks(0);
+    },
+    clearTaskFilters() {
+      const changed = taskSearchQuery() !== "" || taskStatusFilter() !== "all";
+      taskSearchQuery.set("");
+      taskStatusFilter.set("all");
+      if (changed || tasks().offset !== 0) {
+        api.refreshTasks(0);
+      }
+    },
     refreshTasks(offset = 0) {
       if (!runtime) return;
       try {
         const currentId = task()?.id;
-        const page = runtime.agent.history.page(offset);
+        const page = runtime.agent.history.page(offset, 10, {
+          query: taskSearchQuery().trim(),
+          status: taskStatusFilter(),
+        });
         const preferredId =
           currentId && (offset === tasks().offset || page.items.some((item) => item.id === currentId))
             ? currentId

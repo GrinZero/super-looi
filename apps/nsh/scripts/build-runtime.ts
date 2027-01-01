@@ -568,8 +568,9 @@ export interface NativeActiveTaskSummary {
   readonly summary:string;
  };
 }
+export interface NativeTaskHistoryFilter {query?:string;status?:string}
 export interface NativeAgentHistory {
- page(offset?:number):NativeTaskPage;
+ page(offset?:number,limit?:number,filter?:NativeTaskHistoryFilter):NativeTaskPage;
  details(id:string):NativeTask;
  subscribe(listener:(historyChanged:boolean)=>void):()=>void;
 }
