@@ -178,7 +178,7 @@ jobs:
   nsh-cli-checks:
     name: NSH CLI checks & tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       HUSKY: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -204,8 +204,16 @@ jobs:
           key: nsh-cli-${{ runner.os }}-${{ hashFiles('apps/nsh/scripts/resolve-nsh.ts', 'apps/nsh/scripts/prepare-dev-cli.mjs', 'apps/nsh/scripts/nsh-patches/**') }}
           restore-keys: |
             nsh-cli-${{ runner.os }}-
+      - name: Cache apps/nsh Rust target directory
+        id: nsh-app-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: apps/nsh/target
+          key: nsh-app-target-${{ runner.os }}-${{ hashFiles('apps/nsh/Cargo.lock') }}
+          restore-keys: |
+            nsh-app-target-${{ runner.os }}-
       - name: Install native build dependencies on cache miss
-        if: steps.nsh-cache.outputs.cache-hit != 'true'
+        if: steps.nsh-cache.outputs.cache-hit != 'true' || steps.nsh-app-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libclang-dev

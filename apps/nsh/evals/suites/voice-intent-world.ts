@@ -160,6 +160,7 @@ export async function createSimulatedVoiceWorld(options: {
   let cancelledTasks = 0;
   const coordinator = new VoiceTaskCoordinator({
     defaultLanguage: () => options.language,
+    maxConcurrentTasks: 1,
     runTask: (prompt) =>
       new Promise((resolve) => {
         delegatedTasks.push({ prompt, resolve });
