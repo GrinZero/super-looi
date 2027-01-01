@@ -81,7 +81,11 @@ export interface ManagementAgentSource {
   activePluginTaskCount(): number;
   cancelTask(taskId: string, reason?: string): Promise<AgentStopResult>;
   readonly history: {
-    page(offset?: number, limit?: number): {
+    page(
+      offset?: number,
+      limit?: number,
+      filter?: { readonly query?: string; readonly status?: string },
+    ): {
       total: number;
       offset: number;
       limit: number;
@@ -163,11 +167,22 @@ export class MobileManagementFacade {
     };
   }
 
-  async listTasks(options: { readonly offset?: number; readonly limit?: number } = {}): Promise<MobileTasksPage> {
+  async listTasks(
+    options: {
+      readonly offset?: number;
+      readonly limit?: number;
+      readonly query?: string;
+      readonly status?: string;
+    } = {},
+  ): Promise<MobileTasksPage> {
     this.assertOpen("management.tasks.list");
     const offset = Math.max(0, Math.floor(options.offset ?? 0));
     const limit = Math.max(1, Math.min(50, Math.floor(options.limit ?? 20)));
-    const rawPage = this.options.agent.history.page(offset, limit);
+    const filter =
+      options.query !== undefined || options.status !== undefined
+        ? { query: options.query, status: options.status }
+        : undefined;
+    const rawPage = this.options.agent.history.page(offset, limit, filter);
     const items: MobileTaskSummary[] = rawPage.items.map((item) => {
       const failure = item.failure as { reason?: string } | undefined;
       const errMsg = typeof item.error === "string" ? item.error : failure?.reason;

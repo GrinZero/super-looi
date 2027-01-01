@@ -51,6 +51,8 @@ export async function routeManagementRequest(options: {
       return management.listTasks({
         offset: Number(params.offset ?? 0),
         limit: Number(params.limit ?? 10),
+        ...(typeof params.query === "string" ? { query: params.query } : {}),
+        ...(typeof params.status === "string" ? { status: params.status } : {}),
       });
     case "mobile.tasks.get":
       return management.getTask(String(params.taskId));

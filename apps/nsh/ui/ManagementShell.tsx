@@ -41,6 +41,7 @@ export function ManagementShell(props: {
   store: ReturnType<typeof createAppStore>;
   cutoutInsets?: { left: number; right: number };
   onInspectToast?: () => void;
+  onOpenVoiceTranscript?: () => void;
 }) {
   const insets = safeAreaInsets();
   const leftInset = () => insets().left + (props.cutoutInsets?.left ?? 0);
@@ -308,7 +309,11 @@ export function ManagementShell(props: {
         <DecisionModelSettings store={props.store} rightInset={zeroInset} />
       </RetainedPage>
       <RetainedPage active={activeSpace() === "voice"}>
-        <VoiceSpaceView store={props.store} rightInset={zeroInset} />
+        <VoiceSpaceView
+          store={props.store}
+          rightInset={zeroInset}
+          onOpenTranscript={props.onOpenVoiceTranscript}
+        />
       </RetainedPage>
       <RetainedPage active={activeSpace() === "home"}>
         <HomeSpaceView store={props.store} modeTab={() => homeModeTab()} />

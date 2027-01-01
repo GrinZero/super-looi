@@ -9,8 +9,16 @@ import type { RealtimeProtocolAdapter } from "./protocol.js";
 import type {
   LangfuseTracer,
   TraceContext,
+  VoiceConversationMessage,
   VoiceSessionFailure,
 } from "@super-looi/runtime/telemetry";
+
+export type { VoiceConversationMessage };
+
+export interface VoiceConversationSnapshot {
+  readonly conversationId: string;
+  readonly messages: readonly VoiceConversationMessage[];
+}
 
 export type CascadedAudioEventKind =
   | "speech_start"

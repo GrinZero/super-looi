@@ -1,9 +1,10 @@
 import { computed, safeAreaInsets, Scroll, signal, Text, View, windowSize } from "nsh";
-import { Tab, Tabs, TextView } from "nsh/base";
+import { Button, Input, Tab, Tabs, TextView } from "nsh/base";
 import type { NativeTask } from "../generated/looi-runtime.js";
 import { formatDate, t, translateMessage } from "../i18n";
 import type { createAppStore } from "../store";
 import { ActionButton, IconButton, LoadingIndicator } from "./Controls";
+import { PluginVectorIcon } from "./plugins/PluginVectorIcon";
 import { RetainedPage } from "./RetainedPage";
 import { TaskLiveBanner } from "./TaskLiveBanner";
 import { TaskReceipts } from "./TaskReceipts";
@@ -20,6 +21,11 @@ type TaskStore = Pick<
   Partial<
     Pick<
       ReturnType<typeof createAppStore>,
+      | "taskSearchQuery"
+      | "setTaskSearchQuery"
+      | "taskStatusFilter"
+      | "setTaskStatusFilter"
+      | "clearTaskFilters"
       | "copyTaskTrace"
       | "exportTaskTraceFile"
       | "cancelTaskById"
@@ -34,9 +40,30 @@ type TaskStore = Pick<
 const pageSize = 10;
 const timestampStyle = { fontVariant: ["tabular-nums"] as ["tabular-nums"], numberOfLines: 1 };
 
+const TASK_STATUS_FILTERS = [
+  { id: "all", label: () => t("taskStatusFilterAll") },
+  { id: "active", label: () => t("taskStatusFilterActive") },
+  { id: "succeeded", label: () => t("completed") },
+  { id: "failed", label: () => t("taskFailed") },
+  { id: "cancelled", label: () => t("stopped") },
+  { id: "needs_selection", label: () => t("taskNeedsSelection") },
+  { id: "unknown", label: () => t("taskStatusFilterUnknown") },
+] as const;
+
 function TaskHistory(props: { store: TaskStore }) {
   const insets = safeAreaInsets();
   const page = () => props.store.tasks();
+  const searchQuery = () => props.store.taskSearchQuery?.() ?? "";
+  const statusFilter = () => props.store.taskStatusFilter?.() ?? "all";
+  const hasActiveFilters = () => Boolean(searchQuery().trim()) || statusFilter() !== "all";
+  const clearFilters = () => {
+    if (props.store.clearTaskFilters) {
+      props.store.clearTaskFilters();
+    } else {
+      props.store.setTaskSearchQuery?.("");
+      props.store.setTaskStatusFilter?.("all");
+    }
+  };
   return (
     <View class="flex-1 min-w-0 min-h-0 bg-background">
       <View class="min-h-11 px-4 flex-row items-center justify-between gap-2 border-b border-border shrink-0">
@@ -47,20 +74,99 @@ function TaskHistory(props: { store: TaskStore }) {
           {t("taskHistoryTotal", { count: page().total })}
         </Text>
       </View>
+      <View class="px-2.5 py-2 gap-1.5 border-b border-border shrink-0">
+        <View class="min-h-10 rounded-xl border border-input bg-card px-2.5 flex-row items-center gap-1.5">
+          <PluginVectorIcon name="search" tone="muted" size={16} />
+          <Input
+            testID="task-search"
+            accessibilityLabel={t("taskSearchPlaceholder")}
+            value={searchQuery()}
+            onChange={(e) => props.store.setTaskSearchQuery?.(e.value)}
+            placeholder={t("taskSearchPlaceholder")}
+            autoCorrect={false}
+            autoCapitalize="none"
+            maxLength={256}
+            class="flex-1 min-w-0 min-h-10 text-foreground text-sm"
+          />
+          <If when={Boolean(searchQuery().trim())}>
+            <Button
+              testID="task-search-clear"
+              hitSlop={6}
+              onPress={() => props.store.setTaskSearchQuery?.("")}
+              class="h-8 px-2.5 rounded-lg bg-muted items-center justify-center shrink-0 hover:bg-accent transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Text class="text-muted-foreground text-xs font-medium">{t("taskClearSearch")}</Text>
+            </Button>
+          </If>
+        </View>
+        <View class="rounded-xl border border-border bg-muted overflow-hidden">
+          <Scroll
+            horizontal={true}
+            scrollbar={false}
+            class="w-full"
+            contentClass="p-1 flex-row items-center gap-0.5"
+          >
+            <Each of={TASK_STATUS_FILTERS} key={(item) => item.id}>
+              {(item) => (
+                <Button
+                  testID={`task-status-filter-${item().id}`}
+                  selected={statusFilter() === item().id}
+                  hitSlop={4}
+                  onPress={() => props.store.setTaskStatusFilter?.(item().id)}
+                  class={
+                    statusFilter() === item().id
+                      ? "min-h-9 px-2.5 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                      : "min-h-9 px-2.5 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                  }
+                >
+                  <Text
+                    class={
+                      statusFilter() === item().id
+                        ? "text-foreground text-xs font-semibold"
+                        : "text-muted-foreground text-xs font-medium"
+                    }
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {item().label()}
+                  </Text>
+                </Button>
+              )}
+            </Each>
+          </Scroll>
+        </View>
+      </View>
       <If
         when={page().items.length > 0}
         else={
           <View class="flex-1 items-center justify-center px-5 gap-3">
-            <Text class="text-muted-foreground text-sm text-center">
-              {t("noTaskHistoryYet")}
-            </Text>
-            <If when={Boolean(props.store.backToFace)}>
+            <If
+              when={hasActiveFilters()}
+              else={
+                <>
+                  <Text class="text-muted-foreground text-sm text-center">
+                    {t("noTaskHistoryYet")}
+                  </Text>
+                  <If when={Boolean(props.store.backToFace)}>
+                    <ActionButton
+                      compact
+                      kind="quiet"
+                      testID="task-history-empty-start-chat"
+                      label={t("taskEmptyStartChat")}
+                      onPress={() => props.store.backToFace?.()}
+                    />
+                  </If>
+                </>
+              }
+            >
+              <Text class="text-muted-foreground text-sm text-center">
+                {t("taskHistoryNoMatches")}
+              </Text>
               <ActionButton
                 compact
                 kind="quiet"
-                testID="task-history-empty-start-chat"
-                label={t("taskEmptyStartChat")}
-                onPress={() => props.store.backToFace?.()}
+                testID="task-history-clear-filters"
+                label={t("taskClearFilters")}
+                onPress={clearFilters}
               />
             </If>
           </View>
@@ -419,9 +525,23 @@ export function TasksSpaceView(props: {
                 else={
                   <View class="flex-1 items-center justify-center px-6 gap-3">
                     <Text class="text-muted-foreground text-sm text-center">
-                      {t(props.store.tasks().total ? "taskSelectFromHistory" : "taskEmptyDescription")}
+                      {t(
+                        props.store.tasks().total
+                          ? "taskSelectFromHistory"
+                          : Boolean(props.store.taskSearchQuery?.().trim()) ||
+                              (props.store.taskStatusFilter?.() ?? "all") !== "all"
+                            ? "taskHistoryNoMatches"
+                            : "taskEmptyDescription",
+                      )}
                     </Text>
-                    <If when={!props.store.tasks().total && Boolean(props.store.backToFace)}>
+                    <If
+                      when={
+                        !props.store.tasks().total &&
+                        !props.store.taskSearchQuery?.().trim() &&
+                        (props.store.taskStatusFilter?.() ?? "all") === "all" &&
+                        Boolean(props.store.backToFace)
+                      }
+                    >
                       <ActionButton
                         compact
                         kind="quiet"
