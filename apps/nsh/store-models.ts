@@ -1,9 +1,48 @@
 import type {
   AgentModelTier,
+  LlmBrandId,
   LlmCatalogSnapshot,
   TierModelBinding,
 } from "./generated/looi-runtime";
 import { t, translateMessage } from "./i18n";
+
+export type ModelsSubTab = "tiers" | "providers";
+
+/**
+ * Returns true if any provider channel has credentials (API key or OAuth)
+ * or an active model binding is already configured.
+ */
+export function hasConfiguredProviderCredentials(snapshot: LlmCatalogSnapshot): boolean {
+  if (snapshot.active) return true;
+  return snapshot.brands.some((brand) =>
+    brand.channels.some((channel) => channel.hasApiKey || channel.hasOAuth),
+  );
+}
+
+/**
+ * Determines the default Models sub-tab: `"providers"` when the store is ready
+ * and no provider credentials exist yet, otherwise `"tiers"`.
+ */
+export function defaultModelsSubTab(
+  snapshot: LlmCatalogSnapshot,
+  ready: boolean,
+): ModelsSubTab {
+  return ready && !hasConfiguredProviderCredentials(snapshot) ? "providers" : "tiers";
+}
+
+/**
+ * Picks the preferred brand to pre-select on the Providers tab:
+ * active brand if available, otherwise the first installed non-custom brand,
+ * falling back to the first brand or `"custom"`.
+ */
+export function preferredDefaultModelBrandId(snapshot: LlmCatalogSnapshot): LlmBrandId {
+  const activeBrand = snapshot.active?.brandId;
+  if (activeBrand && snapshot.brands.some((b) => b.brandId === activeBrand)) {
+    return activeBrand;
+  }
+  const firstNonCustom = snapshot.brands.find((b) => b.brandId !== "custom");
+  return firstNonCustom?.brandId ?? snapshot.brands[0]?.brandId ?? "custom";
+}
 
 /**
  * Clean-install baseline containing only the built-in custom OpenAI/Anthropic compatible endpoint.

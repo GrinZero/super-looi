@@ -84,7 +84,7 @@ test("Landscape Dual-Theme Models Tiers, Connections, Unavailable Plugin Tag, an
       autoRecApp.dispose();
     }
 
-    // 1c. Installed Provider Before Login (Recommended Preview + Connect Button)
+    // 1c. Installed Provider Before Login (Defaults to Providers, Manual Switch to Tiers Preview)
     const previewApp = await open("./ModelsTieredProbe.tsx", {
       width: 844,
       height: 390,
@@ -94,12 +94,21 @@ test("Landscape Dual-Theme Models Tiers, Connections, Unavailable Plugin Tag, an
       host: { params: { scenario: "installed-unconnected" } },
     });
     try {
+      await previewApp.waitFor("brand-openai");
+      await previewApp.waitFor("brand-custom");
+      await previewApp.waitFor("install-provider-plugin-rail-btn");
+      expect(previewApp.accessibility("brand-openai")?.selected).toBe(true);
+      expect(previewApp.shows("id:tier-slot-main")).toBe(false);
+
+      await previewApp.press("models-subtab-tiers");
       await previewApp.waitFor("tier-slot-main");
       await previewApp.waitFor("tiers-open-connections-btn");
       expect(previewApp.texts().some((line) => line.includes("gpt-5.4"))).toBe(true);
       expect(previewApp.texts().some((line) => line.includes("gpt-5.4-mini"))).toBe(true);
       expect(previewApp.texts().some((line) => line.includes("gpt-5.4-nano"))).toBe(true);
       expect(previewApp.texts().some((line) => line.includes("前往连接"))).toBe(true);
+      expect(previewApp.texts().some((line) => line.includes("自动与显式回退策略"))).toBe(false);
+      expect(previewApp.shows("id:toggle-escalate-main")).toBe(false);
     } finally {
       previewApp.dispose();
     }
