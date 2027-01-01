@@ -14,6 +14,7 @@ import {
   View,
   windowSize,
   type JSX,
+  type ScrollRef,
 } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import type { ActiveToast, ToastTone } from "../../store-toast";
@@ -275,6 +276,13 @@ export function AppDialog(props: {
   maxHeight?: number;
   testID?: string;
   accessibilityLabel?: string;
+  scrollRef?: (node: ScrollRef | undefined) => void;
+  onScroll?: (event: {
+    offset: { x: number; y: number };
+    size: { width: number; height: number };
+    contentSize: { width: number; height: number };
+  }) => void;
+  onScrollLayout?: (event: { bounds: { size: { width: number; height: number } } }) => void;
 }) {
   const safeWidth = () => {
     const sa = effectiveSafeInsets();
@@ -341,6 +349,9 @@ export function AppDialog(props: {
         </View>
         <Scroll
           testID="panel-content"
+          ref={props.scrollRef}
+          onScroll={props.onScroll}
+          onLayout={props.onScrollLayout}
           class="flex-1 min-h-0"
           contentClass={keyboardOpen() ? "px-4 py-2.5 gap-3" : "px-5 py-3.5 gap-3.5"}
         >
@@ -375,6 +386,13 @@ export function Panel(props: {
   height?: number;
   wide?: boolean;
   testID?: string;
+  scrollRef?: (node: ScrollRef | undefined) => void;
+  onScroll?: (event: {
+    offset: { x: number; y: number };
+    size: { width: number; height: number };
+    contentSize: { width: number; height: number };
+  }) => void;
+  onScrollLayout?: (event: { bounds: { size: { width: number; height: number } } }) => void;
 }) {
   return (
     <AppDialog
@@ -386,6 +404,9 @@ export function Panel(props: {
       maxWidth={props.wide ? 740 : 540}
       maxHeight={props.height ?? 360}
       testID={props.testID}
+      scrollRef={props.scrollRef}
+      onScroll={props.onScroll}
+      onScrollLayout={props.onScrollLayout}
     >
       {props.children}
     </AppDialog>

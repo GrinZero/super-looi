@@ -460,6 +460,19 @@ export class WorkerRuntimeServer {
       },
       onConversationUpdated: (conversationId: string, messages: any) => {
         this.voiceMemoryObserver.observe(conversationId, messages);
+        emitEvent(
+          {
+            type: "voice.conversation",
+            conversationId,
+            messages: Array.isArray(messages)
+              ? messages.map((message) => ({
+                  role: message.role,
+                  content: message.content,
+                }))
+              : [],
+          },
+          { urgent: false, coalesceKey: "voice.conversation" },
+        );
       },
       onConversationActivity: () => {
         this.runtime.agent.touchVoiceConversation();
@@ -1416,6 +1429,7 @@ export class WorkerRuntimeServer {
       bodyConfiguration: this.runtime.body.configuration(),
       bodyStatus: this.runtime.body.status(),
       voiceState: this.voice.snapshot(),
+      voiceConversation: this.voice.conversationSnapshot(),
       voiceConfig: this.voice.configuration(),
       localTts: this.localTts.snapshot(),
       cascadedConfig: this.voice.cascadedConfigSnapshot(),

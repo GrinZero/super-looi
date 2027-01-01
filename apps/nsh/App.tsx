@@ -24,7 +24,13 @@ function App() {
   const compose = signal(false),
     draft = signal("");
   const responseOpen = signal(false);
+  const responsePreferVoice = signal(false);
   const inspectedToastText = signal("");
+
+  const openResponsePanel = (preferVoice = false) => {
+    responsePreferVoice.set(preferVoice);
+    responseOpen.set(true);
+  };
 
   const openCompose = (open: boolean) => {
     if (open) store.intelligentUi.close("compose_open");
@@ -55,11 +61,24 @@ function App() {
     }
   });
 
-  const responseText = () =>
-    ["listening", "speaking"].includes(store.voiceState().phase) &&
-    store.voiceState().transcript
-      ? store.voiceState().transcript
-      : store.message();
+  const responseText = () => {
+    const voice = store.voiceState();
+    const inActiveVoice =
+      voice.purpose !== "preview" &&
+      ["connecting", "listening", "speaking"].includes(voice.phase);
+    if (inActiveVoice) {
+      if (voice.transcript) return voice.transcript;
+      const history = store.voiceConversationMessages();
+      for (let i = history.length - 1; i >= 0; i -= 1) {
+        if (history[i]?.role === "assistant" && history[i]?.content) {
+          return history[i]!.content;
+        }
+      }
+      const lastTurn = history[history.length - 1];
+      if (lastTurn?.content) return lastTurn.content;
+    }
+    return store.message();
+  };
 
   let lastComposeNonce = 0;
   effect(() => {
@@ -197,7 +216,7 @@ function App() {
             onSubmitDraft={send}
             onOpenAgentTools={development ? openDebugTools : undefined}
             onOpenSettings={() => store.openSpace("models")}
-            onOpenResponse={() => responseOpen.set(true)}
+            onOpenResponse={() => openResponsePanel(false)}
             onExitStage={(id) => store.exitPluginStage(id)}
             onResumeStage={(id) => {
               void store.resumePluginStage(id);
@@ -213,6 +232,7 @@ function App() {
             store={store}
             cutoutInsets={missingCutout()}
             onInspectToast={() => inspectToast(store.activeToastDetail())}
+            onOpenVoiceTranscript={() => openResponsePanel(true)}
           />
         </RetainedPage>
       </View>
@@ -239,8 +259,14 @@ function App() {
       <ResponsePanel
         open={responseOpen()}
         text={responseText()}
+        voiceMessages={store.voiceConversationMessages()}
+        voiceState={store.voiceState()}
+        preferVoiceTranscript={responsePreferVoice()}
         onClose={() => responseOpen.set(false)}
-        onFollowUp={() => openCompose(true)}
+        onFollowUp={() => {
+          if (store.activeSpace() !== "face") store.openSpace("face");
+          openCompose(true);
+        }}
       />
 
       <ToastDiagnosticDialog
