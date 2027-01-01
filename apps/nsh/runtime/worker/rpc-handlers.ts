@@ -182,8 +182,13 @@ export async function dispatchWorkerRpc(
       return { ok: true };
     case "agent.historyPage": {
       const offset = Number(params.offset ?? 0);
+      const limit = params.limit !== undefined ? Number(params.limit) : 10;
+      const query = typeof params.query === "string" ? params.query : "";
+      const status = typeof params.status === "string" ? params.status : "all";
       server.uiContext.taskPageOffset = offset;
-      return runtime.agent.history.page(offset);
+      server.uiContext.taskSearchQuery = query;
+      server.uiContext.taskStatusFilter = status;
+      return runtime.agent.history.page(offset, limit, { query, status });
     }
     case "agent.historyDetails": {
       const taskId = String(params.taskId ?? "");
