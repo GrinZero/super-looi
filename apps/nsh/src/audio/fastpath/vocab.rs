@@ -148,11 +148,6 @@ pub fn phoneme_sub_cost(a: u16, b: u16) -> f32 {
     1.0
 }
 
-#[inline]
-pub fn is_fuzzy_phoneme_equiv(a: u16, b: u16) -> bool {
-    phoneme_sub_cost(a, b) <= 0.20
-}
-
 /// Converts arbitrary Chinese / ASCII / mixed smart-home & plugin text into 263-token tone-marked
 /// phoneme IDs matching `sherpa-onnx-kws-zipformer-zh-en-3M` and `tokens_263.py`.
 pub fn text_to_phonemes(text: &str) -> Vec<u16> {

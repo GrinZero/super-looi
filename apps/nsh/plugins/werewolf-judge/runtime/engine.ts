@@ -31,7 +31,6 @@ import {
   type WerewolfVoteTallyItem,
 } from "../contracts.js";
 import {
-  DEFAULT_WEREWOLF_LOCALE,
   defaultSeatNickname,
   isDefaultSeatNickname,
   normalizeWerewolfLocale,
@@ -793,7 +792,7 @@ export class WerewolfEngine {
     this.pkCandidates = [...(cloned.pkCandidates ?? [])];
     this.eligibleVoterSeats = [...(cloned.eligibleVoterSeats ?? [])];
     this.currentBallots = new Map(cloned.currentBallots ?? []);
-    this.lastPublishedBallots = { ...(cloned.lastPublishedBallots ?? {}) };
+    this.lastPublishedBallots = { ...cloned.lastPublishedBallots };
     this.lastPublishedTallies = [...(cloned.lastPublishedTallies ?? [])];
     this.eventCounter = cloned.eventCounter ?? 0;
     this.publicEvents = [...(cloned.publicEvents ?? [])];

@@ -429,7 +429,7 @@ fn read_f32_vec(bytes: &[u8], cursor: &mut usize, count: usize) -> Result<Vec<f3
             "fastpath.slfp:ERR_TRUNCATED:Unexpected EOF reading f32 tensor".to_owned()
         })?;
     let mut out = Vec::with_capacity(count);
-    for chunk in bytes[*cursor..end].chunks_exact(4) {
+    for chunk in bytes[*cursor..end].as_chunks::<4>().0 {
         let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         if !v.is_finite() {
             return Err("fastpath.slfp:ERR_NON_FINITE:Tensor contains NaN or Inf".to_owned());
@@ -497,7 +497,6 @@ pub struct DsConvBlock {
 
 #[derive(Clone, Debug)]
 pub struct GruLayer {
-    pub input_dim: usize,
     pub hidden_dim: usize,
     pub w_ih: QuantMatrix, // [3 * hidden, input]
     pub b_ih: Vec<f32>,    // [3 * hidden]
@@ -620,7 +619,6 @@ impl SlfpModel {
             pw_b: vec![0.0; D_MODEL],
         };
         let gru = || GruLayer {
-            input_dim: D_MODEL,
             hidden_dim: D_MODEL,
             w_ih: QuantMatrix::zeros(3 * D_MODEL, D_MODEL, quant_mode),
             b_ih: vec![0.0; 3 * D_MODEL],
@@ -742,7 +740,6 @@ impl SlfpModel {
             let w_hh = QuantMatrix::read_from(bytes, &mut cur, 3 * D_MODEL, D_MODEL, quant_mode)?;
             let b_hh = read_f32_vec(bytes, &mut cur, 3 * D_MODEL)?;
             gru_vec.push(GruLayer {
-                input_dim: D_MODEL,
                 hidden_dim: D_MODEL,
                 w_ih,
                 b_ih,

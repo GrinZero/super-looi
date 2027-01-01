@@ -16,6 +16,7 @@
     "ios": "pnpm --filter @super-looi/nsh ios",
     "prepare": "husky",
     "lint": "oxlint apps packages scripts integrations/orca-plugin/src",
+    "lint:rust": "node scripts/lint-rust.mjs",
     "check:guards": "node --import tsx scripts/check-repo-guards.mjs",
     "check:arch": "node docs/arch/build-sources.mjs --check",
     "eval": "node --import tsx apps/nsh/evals/cli.ts",

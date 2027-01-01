@@ -96,10 +96,6 @@ impl WakeAudioRingBuffer {
         self.kws_stream_start_frame_16k = start_16k;
     }
 
-    pub fn kws_stream_start(&self) -> u64 {
-        self.kws_stream_start_frame_16k
-    }
-
     /// Append interleaved samples into the pre-allocated ring without allocating.
     pub fn push_interleaved(
         &mut self,
@@ -337,23 +333,6 @@ impl WakeAudioRingBuffer {
         self.extract_wake_window_into(kw_start_sec, kw_end_sec, current_16k_samples, &mut out);
         out
     }
-
-    /// Extract wake window using the current model origin FIRST, then advance origin for the next epoch.
-    #[cfg_attr(
-        not(any(target_os = "ios", target_os = "android", test)),
-        allow(dead_code)
-    )]
-    pub fn extract_wake_window_and_set_origin(
-        &mut self,
-        kw_start_sec: Option<f32>,
-        kw_end_sec: Option<f32>,
-        current_16k_samples: u64,
-        next_origin_16k: u64,
-    ) -> WakeWindowSnapshot {
-        let snap = self.extract_wake_window(kw_start_sec, kw_end_sec, current_16k_samples);
-        self.set_kws_stream_start(next_origin_16k);
-        snap
-    }
 }
 
 /// Pre-allocated 16s (512 KiB @ 16 kHz mono) single-writer multi-reader rewind ring.
@@ -417,7 +396,7 @@ impl MonoRewindRing16k {
     }
 
     pub fn push_pcm16_le(&mut self, bytes: &[u8]) {
-        for pair in bytes.chunks_exact(2) {
+        for pair in bytes.as_chunks::<2>().0 {
             self.push_sample(i16::from_le_bytes([pair[0], pair[1]]));
         }
     }
@@ -459,7 +438,7 @@ impl MonoRewindRing16k {
             self.read_samples_range(from_sample_16k, self.total_samples_16k);
         let mut packets = Vec::with_capacity(samples.len() / MONO_PACKET_SAMPLES_16K);
         let mut offset_samples = 0u64;
-        for chunk in samples.chunks_exact(MONO_PACKET_SAMPLES_16K) {
+        for chunk in samples.as_chunks::<MONO_PACKET_SAMPLES_16K>().0 {
             let mut bytes = Vec::with_capacity(MONO_PACKET_SAMPLES_16K * 2);
             for &s in chunk {
                 bytes.extend_from_slice(&s.to_le_bytes());
@@ -601,22 +580,6 @@ impl SharedWakeRing {
             used_word_timestamps: false,
             self_playback_active: false,
         }
-    }
-
-    #[cfg_attr(
-        not(any(target_os = "ios", target_os = "android", test)),
-        allow(dead_code)
-    )]
-    pub fn extract_wake_window(
-        &self,
-        kw_start_sec: Option<f32>,
-        kw_end_sec: Option<f32>,
-        current_16k_samples: u64,
-    ) -> WakeWindowSnapshot {
-        let mut snap = self.prealloc_snapshot();
-        let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
-        ring.extract_wake_window_into(kw_start_sec, kw_end_sec, current_16k_samples, &mut snap);
-        snap
     }
 
     /// Atomically extract snapshot with pre-allocated storage using current origin, then set next origin.

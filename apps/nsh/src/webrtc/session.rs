@@ -415,12 +415,14 @@ fn record_video_encoder_error(
     }
 }
 
+type LastEventsSlot = Option<(String, Arc<AsyncMutex<mpsc::Receiver<WebRtcEvent>>>)>;
+
 pub(crate) struct EmbodiedWebRtcHost {
     device_camera: Arc<DeviceCameraHost>,
     audio_tap: Arc<WebRtcAudioTap>,
     state: Arc<Mutex<MobileWebRtcState>>,
     active: Mutex<Option<Arc<ActiveSessionHandle>>>,
-    last_events: Mutex<Option<(String, Arc<AsyncMutex<mpsc::Receiver<WebRtcEvent>>>)>>,
+    last_events: Mutex<LastEventsSlot>,
     include_loopback: bool,
 }
 
@@ -904,10 +906,9 @@ impl EmbodiedWebRtcHost {
 
         let mut rx = rx_arc.lock().await;
         let wait = Duration::from_millis(timeout_ms.clamp(5, 5_000));
-        match tokio::time::timeout(wait, rx.recv()).await {
-            Ok(ev) => ev,
-            Err(_) => None,
-        }
+        tokio::time::timeout(wait, rx.recv())
+            .await
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -1107,15 +1108,16 @@ fn handle_rtc_event(ctx: &mut SessionLoopContext, rt: &mut SessionRuntime, event
             }
         }
         Event::MediaData(data) => {
-            if ctx.audio_send && Some(data.mid) == rt.audio_mid && !data.data.is_empty() {
-                if let Ok(pcm_24k) = ctx.opus_decoder.decode_to_24k(&data.data)
-                    && !pcm_24k.is_empty()
-                {
-                    let _ = ctx.audio_tap.push_playback_24k(&pcm_24k);
-                    let mut st = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.audio_frames_received = st.audio_frames_received.saturating_add(1);
-                    st.updated_at_ms = now_unix_ms();
-                }
+            if ctx.audio_send
+                && Some(data.mid) == rt.audio_mid
+                && !data.data.is_empty()
+                && let Ok(pcm_24k) = ctx.opus_decoder.decode_to_24k(&data.data)
+                && !pcm_24k.is_empty()
+            {
+                let _ = ctx.audio_tap.push_playback_24k(&pcm_24k);
+                let mut st = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.audio_frames_received = st.audio_frames_received.saturating_add(1);
+                st.updated_at_ms = now_unix_ms();
             }
         }
         Event::ChannelOpen(cid, label) => {
@@ -1139,36 +1141,34 @@ fn handle_rtc_event(ctx: &mut SessionLoopContext, rt: &mut SessionRuntime, event
             }
         }
         Event::ChannelData(data) => {
-            if Some(data.id) == rt.teleop_cid || !data.binary {
-                if let Ok(text) = String::from_utf8(data.data) {
-                    let parsed = serde_json::from_str::<Value>(&text).ok();
-                    let _ = ctx.event_tx.try_send(WebRtcEvent::Teleop {
-                        session_id: ctx.session_id.clone(),
-                        payload_json: text,
-                        payload: parsed,
-                    });
-                }
-            }
-        }
-        Event::ChannelClose(cid) => {
-            if Some(cid) == rt.teleop_cid {
-                rt.teleop_cid = None;
-                ctx.data_channel_open.store(false, Ordering::Release);
-                let ts = now_unix_ms();
-                let cur_state = {
-                    let mut st = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.data_channel_open = false;
-                    st.updated_at_ms = ts;
-                    st.state.clone()
-                };
-                let _ = ctx.event_tx.try_send(WebRtcEvent::State {
+            if (Some(data.id) == rt.teleop_cid || !data.binary)
+                && let Ok(text) = String::from_utf8(data.data)
+            {
+                let parsed = serde_json::from_str::<Value>(&text).ok();
+                let _ = ctx.event_tx.try_send(WebRtcEvent::Teleop {
                     session_id: ctx.session_id.clone(),
-                    state: cur_state,
-                    data_channel_open: false,
-                    reason: None,
-                    updated_at_ms: ts,
+                    payload_json: text,
+                    payload: parsed,
                 });
             }
+        }
+        Event::ChannelClose(cid) if Some(cid) == rt.teleop_cid => {
+            rt.teleop_cid = None;
+            ctx.data_channel_open.store(false, Ordering::Release);
+            let ts = now_unix_ms();
+            let cur_state = {
+                let mut st = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.data_channel_open = false;
+                st.updated_at_ms = ts;
+                st.state.clone()
+            };
+            let _ = ctx.event_tx.try_send(WebRtcEvent::State {
+                session_id: ctx.session_id.clone(),
+                state: cur_state,
+                data_channel_open: false,
+                reason: None,
+                updated_at_ms: ts,
+            });
         }
         _ => {}
     }
@@ -1289,8 +1289,8 @@ async fn run_session_loop(mut ctx: SessionLoopContext) {
                 }
             }
             maybe_mic = ctx.mic_rx.recv() => {
-                if let Some(pcm_16k) = maybe_mic {
-                    if ctx.audio_receive && rt.connected && rt.audio_mid.is_some() {
+                if let Some(pcm_16k) = maybe_mic
+                    && ctx.audio_receive && rt.connected && rt.audio_mid.is_some() {
                         let packets = ctx.opus_encoder.push_pcm_16k(&pcm_16k);
                         for packet in packets {
                             let Some(audio_mid) = rt.audio_mid else {
@@ -1324,7 +1324,6 @@ async fn run_session_loop(mut ctx: SessionLoopContext) {
                             }
                         }
                     }
-                }
             }
             maybe_cmd = ctx.cmd_rx.recv() => {
                 let Some(cmd) = maybe_cmd else {

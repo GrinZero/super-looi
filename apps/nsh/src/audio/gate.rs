@@ -330,6 +330,7 @@ impl EnergyGate {
     pub fn reset(&mut self) {
         self.active = false;
     }
+    #[cfg(test)]
     pub fn noise_floor(&self) -> f32 {
         self.noise_floor
     }
@@ -477,6 +478,7 @@ impl NeuralGate {
             settle_remaining_samples: 0,
         }
     }
+    #[cfg(test)]
     pub fn is_degraded(&self) -> bool {
         self.degraded
     }
@@ -508,6 +510,7 @@ impl NeuralGate {
             vad.reset();
         }
     }
+    #[cfg(test)]
     pub fn process_pcm16(&mut self, bytes: &[u8], ai_speaking: bool) -> Vec<GateOutput> {
         self.step_chunk_with_streaming(bytes, ai_speaking, |_| {})
     }
@@ -753,7 +756,13 @@ impl NeuralGate {
         // half the voiced frames, allowing soft syllables within a command.
         let mut loud = 0;
         let mut next_start = self.onset_i16.len();
-        for (index, frame) in self.onset_i16.chunks_exact(VAD_FRAME_SAMPLES).enumerate() {
+        for (index, frame) in self
+            .onset_i16
+            .as_chunks::<VAD_FRAME_SAMPLES>()
+            .0
+            .iter()
+            .enumerate()
+        {
             if pcm16_rms(frame) >= SPEAKING_BARGE_MIN_RMS {
                 loud += 1;
                 if index > 0 {

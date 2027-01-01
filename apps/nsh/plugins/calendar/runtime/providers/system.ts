@@ -3,7 +3,6 @@ import type {
   CalendarEvent,
   CalendarEventInput,
   CalendarEventPatch,
-  CalendarInfo,
 } from "../../contracts.js";
 import { enrichEventMeetingLink } from "../meeting-link.js";
 import {
@@ -13,7 +12,6 @@ import {
   makeCalendarError,
   type CalendarProvider,
   type CalendarProviderContext,
-  type StoredCalendarSource,
 } from "./types.js";
 
 function requireSystemCap(

@@ -148,7 +148,7 @@ export function evaluateAsrHit(
   const norm = (s: string) =>
     s
       .toLowerCase()
-      .replace(/[\s，。！？、,.!?;:：；"'“”‘’()（）\[\]【】—\-]/g, "")
+      .replace(/[\s，。！？、,.!?;:：；"'“”‘’()（）[\]【】—-]/g, "")
       .trim();
   const origNorm = norm(originalUtterance);
   const asrNorm = norm(asrTranscript);

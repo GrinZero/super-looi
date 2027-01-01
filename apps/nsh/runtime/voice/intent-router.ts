@@ -824,7 +824,7 @@ export class IntentRouter {
   }
 
   private emitIndexChanged(): void {
-    for (const listener of [...this.indexListeners]) {
+    for (const listener of Array.from(this.indexListeners)) {
       try {
         listener();
       } catch {

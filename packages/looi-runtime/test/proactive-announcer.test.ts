@@ -4,7 +4,6 @@ import test from "node:test";
 import {
   ProactiveAnnouncer,
   type ProactiveDeliveryPort,
-  type ProactiveEvent,
   type ProactiveHostState,
   type ProactiveJudgePort,
   type ProactiveSpeakRequest,

@@ -372,7 +372,8 @@ test("(d) TtsBackend.resolveTarget (5,000), ensureWavBytes (5,000), and runCasca
     audio: h.audio,
     config: () => ({ ...store.cascadedConfig, asrMode: "cloud", cloudAsrApiKey: "sk-asr", cloudAsrBaseUrl: "https://asr.test/v1", cloudAsrModel: "whisper-1" }),
     fetch: async (_u, init) => {
-      uploadedWavBytes = new Uint8Array(await ((init?.body as FormData).get("file") as Blob).arrayBuffer());
+      const file = (init?.body as FormData | undefined)?.get("file") as Blob;
+      uploadedWavBytes = new Uint8Array(await file.arrayBuffer());
       return Response.json({ text: "测试" });
     },
   });

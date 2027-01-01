@@ -124,7 +124,6 @@ const sendMessageSchema = obj({
 });
 
 const inboxValidator = compile(inboxSchema, { coerce: true });
-const sendMessageValidator = compile(sendMessageSchema, { coerce: true });
 
 function validateVoiceToolArgs<T>(
   validator: CoercingValidator<T>,

@@ -233,17 +233,17 @@ impl AudioBuffers {
     }
 
     fn emit_webrtc_capture(&self, bytes: &[u8]) {
-        if !self.muted && self.webrtc_capture_active.load(Ordering::Acquire) {
-            if let Ok(guard) = self.webrtc_capture_tx.try_lock()
-                && let Some(tx) = guard.as_ref()
-            {
-                let mut samples = Vec::with_capacity(bytes.len() / 2);
-                for chunk in bytes.chunks_exact(2) {
-                    samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
-                }
-                if !samples.is_empty() {
-                    let _ = tx.try_send(samples);
-                }
+        if !self.muted
+            && self.webrtc_capture_active.load(Ordering::Acquire)
+            && let Ok(guard) = self.webrtc_capture_tx.try_lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            let mut samples = Vec::with_capacity(bytes.len() / 2);
+            for chunk in bytes.as_chunks::<2>().0 {
+                samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+            if !samples.is_empty() {
+                let _ = tx.try_send(samples);
             }
         }
     }
@@ -602,9 +602,11 @@ impl AudioBuffers {
                 self.echo_gate.process_chunk(
                     bytes,
                     sample_ts,
-                    pb,
-                    cue_speech,
-                    sys_tts,
+                    crate::audio::echo_gate::PlaybackActivity {
+                        playback: pb,
+                        speech_cue: cue_speech,
+                        system_tts: sys_tts,
+                    },
                     &self.echo_ref,
                     &mut emitted,
                 );
@@ -663,9 +665,11 @@ impl AudioBuffers {
                 self.echo_gate.process_chunk(
                     bytes,
                     sample_ts,
-                    pb,
-                    cue_speech,
-                    sys_tts,
+                    crate::audio::echo_gate::PlaybackActivity {
+                        playback: pb,
+                        speech_cue: cue_speech,
+                        system_tts: sys_tts,
+                    },
                     &self.echo_ref,
                     &mut emitted,
                 );
@@ -716,9 +720,11 @@ impl AudioBuffers {
             self.echo_gate.process_chunk(
                 &self.partial[..packet_bytes],
                 pkt_ts,
-                pb_now,
-                cue_now,
-                tts_now,
+                crate::audio::echo_gate::PlaybackActivity {
+                    playback: pb_now,
+                    speech_cue: cue_now,
+                    system_tts: tts_now,
+                },
                 &self.echo_ref,
                 &mut emitted,
             );
@@ -745,7 +751,7 @@ impl AudioBuffers {
         }
         self.sync_wake_ring_flags();
     }
-    #[cfg(any(target_os = "ios", target_os = "android", test))]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     fn fail(&mut self, code: &str, error: &str) {
         if !self.error.is_empty() {
             return;

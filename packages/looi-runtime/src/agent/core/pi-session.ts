@@ -21,9 +21,7 @@ import { NOOP_TRACER, type LangfuseTracer, type TraceContext } from "../../telem
 import { wrapStreamFnWithLangfuse } from "../../telemetry/llm-observer.js";
 import type {
   AgentModelTier,
-  ModelRoutingSource,
   ResolvedModelCandidate,
-  TaskModelCallRecord,
   TierExecutionPlan,
   TierModelBinding,
 } from "../tiered-models.js";

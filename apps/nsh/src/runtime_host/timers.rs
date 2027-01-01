@@ -39,7 +39,7 @@ pub(crate) fn install(
         "__looi_timer_schedule",
         Func::from(move |id: f64, delay_ms: f64, repeat: bool| {
             let id = id as u64;
-            let delay = Duration::from_millis(delay_ms.max(0.0).min(2_147_483_647.0) as u64);
+            let delay = Duration::from_millis(delay_ms.clamp(0.0, 2_147_483_647.0) as u64);
             let tx = schedule_tx.clone();
             let tasks_ref = schedule_tasks.clone();
             let handle = tokio::task::spawn_local(async move {

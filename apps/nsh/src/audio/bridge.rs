@@ -75,7 +75,6 @@ impl VoiceAudio {
         spotter: kws::KeywordSpotter,
     ) -> Result<bool, String> {
         if self.wake_generation != generation {
-            drop(spotter);
             return Ok(false);
         }
         self.refresh_native();
@@ -286,7 +285,10 @@ impl VoiceAudio {
             .await
             .map_err(|_| "Cannot load local wake model")??;
         if this.with(|audio| audio.wake_generation != generation) {
-            let _ = blocking(move || drop(spotter)).await;
+            let _ = blocking(move || {
+                let _spotter = spotter;
+            })
+            .await;
             return Ok(false);
         }
         this.with_mut(|audio| {

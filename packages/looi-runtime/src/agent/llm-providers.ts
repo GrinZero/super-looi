@@ -5,7 +5,6 @@ import {
   type Api,
   type AuthContext,
   type AuthOperationOptions,
-  type AuthType,
   type Credential,
   type CredentialInfo,
   type CredentialStore,

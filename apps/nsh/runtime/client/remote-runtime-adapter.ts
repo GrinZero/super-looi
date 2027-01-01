@@ -430,7 +430,7 @@ export function createRemoteRuntimeBridge(
       memoryDreamSettings: () => state.memoryDream,
       setMemoryDreamEnabled: (enabled: boolean, action: any) => {
         const prev = state.memoryDream;
-        state.memoryDream = { ...(state.memoryDream ?? {}), enabled };
+        state.memoryDream = { ...state.memoryDream, enabled };
         return client.call("agent.setMemoryDreamEnabled", { enabled, action }).then(
           (snap) => {
             if (snap) state.memoryDream = snap;

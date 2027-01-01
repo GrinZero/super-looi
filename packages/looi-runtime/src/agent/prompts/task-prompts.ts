@@ -81,7 +81,6 @@ export function buildAgentTurnSystemAddendum(
 export function buildAgentTurnPrompts(
   input: AgentTurnPromptInput,
 ): AgentTurnPrompts {
-  const defaultLanguage = input.defaultLanguage ?? "zh-CN";
   const { addendum, acknowledgement } = buildAgentTurnSystemAddendum(input);
   const baseSystem =
     input.baseSystemPrompt ?? DEFAULT_TASK_ASSISTANT_SYSTEM_PROMPT;

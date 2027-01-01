@@ -204,24 +204,6 @@ impl FastPathEngine {
             transcript_hint,
         )
     }
-
-    /// Convenience helper for evaluating a UTF-8 transcript via 263-token G2P + `.slfp` v2 + index.
-    pub fn evaluate_text(
-        &self,
-        text: &str,
-        utterance_id: &str,
-        rewind_from_sample_16k: u64,
-        generation: u64,
-    ) -> FastPathDecision {
-        let phonemes = text_to_phonemes(text);
-        self.evaluate_phonemes(
-            &phonemes,
-            utterance_id,
-            rewind_from_sample_16k,
-            generation,
-            Some(text),
-        )
-    }
 }
 
 /// Evaluates a finalized `.slfp` v2 [`UtteranceOutput`] against [`DynamicEntityIndex`],

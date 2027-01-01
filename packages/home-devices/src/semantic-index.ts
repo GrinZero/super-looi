@@ -753,9 +753,9 @@ function selectControlForEntry(
       if (query.includes(ctrl.label) || (chLabel.length >= 2 && query.includes(chLabel))) {
         return ctrl;
       }
-      if (/左键|左边/.test(query) && /^左/.test(ctrl.label)) return ctrl;
-      if (/中键|中间/.test(query) && /^中/.test(ctrl.label)) return ctrl;
-      if (/右键|右边/.test(query) && /^右/.test(ctrl.label)) return ctrl;
+      if (/左键|左边/.test(query) && ctrl.label.startsWith('左')) return ctrl;
+      if (/中键|中间/.test(query) && ctrl.label.startsWith('中')) return ctrl;
+      if (/右键|右边/.test(query) && ctrl.label.startsWith('右')) return ctrl;
     }
   }
 

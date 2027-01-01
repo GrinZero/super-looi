@@ -408,7 +408,7 @@ test("3. End-to-end PiAgentExecutor runs main and isolated delegate_subtask (sub
     toolNames: string[];
   }> = [];
 
-  const createTieredStream = (tier: AgentModelTier, modelId: string): StreamFn => {
+  const createTieredStream = (tier: AgentModelTier, _modelId: string): StreamFn => {
     return (model, context: Context) => {
       const promptText = JSON.stringify(context.messages);
       const toolNames = (context.tools ?? []).map((t) => t.name);

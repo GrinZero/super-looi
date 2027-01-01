@@ -11,7 +11,7 @@ const MAX_SCHEDULE_ITEMS = 5;
 const MAX_TASK_ITEMS = 5;
 const MAX_AMBIENT_CHARS = 4_000;
 
-const TASK_RECEIPT_KEY_RE = /^\[Background Task Receipt \(([^,\)]+),/;
+const TASK_RECEIPT_KEY_RE = /^\[Background Task Receipt \(([^,)]+),/;
 const SCHEDULE_RECEIPT_KEY_RE = /^\[Scheduled Task:\s*([^\]]+)\]/;
 const UI_CHOICE_KEY_RE = /^\[UI choice ([^\]]+)\]/;
 

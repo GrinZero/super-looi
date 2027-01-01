@@ -804,7 +804,6 @@ export class ScheduleEngine {
         });
       }
       if (input.precheckScript !== undefined && this.options.schedulesDir) {
-        const ruleDir = path.join(this.options.schedulesDir, rule.id);
         return this.runTemporaryPrecheck({
           baseDir: this.options.schedulesDir,
           ruleId: rule.id,

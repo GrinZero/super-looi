@@ -128,7 +128,7 @@ impl OpusVoiceDecoder {
             .map_err(|e| format!("Opus decode failed: {e}"))?;
         let out_len = samples_48k / 2;
         let mut out_24k = Vec::with_capacity(out_len);
-        for pair in self.decode_buf[..out_len * 2].chunks_exact(2) {
+        for pair in self.decode_buf[..out_len * 2].as_chunks::<2>().0 {
             out_24k.push(((pair[0] as i32 + pair[1] as i32) >> 1) as i16);
         }
         Ok(out_24k)

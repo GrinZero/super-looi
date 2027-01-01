@@ -6,7 +6,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 mod policy;
-use policy::{Navigation, Policy};
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+use policy::Navigation;
+use policy::Policy;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "ios")]
@@ -18,6 +20,7 @@ type Shared = Arc<Mutex<Session>>;
 
 struct Session {
     id: u64,
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     policy: Policy,
     deadline: Instant,
     status: &'static str,
@@ -33,6 +36,7 @@ impl Session {
             self.callback = None;
         }
     }
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     fn navigation(&mut self, url: &str, main_frame: bool) -> Navigation {
         self.expire();
         if self.status != "loading" {
@@ -71,11 +75,12 @@ impl MiotLoginBrowser {
         redirect_uri: String,
         language: Option<String>,
     ) -> Result<(), String> {
-        let policy = Policy::new(&authorization_url, &redirect_uri)?;
+        let _policy = Policy::new(&authorization_url, &redirect_uri)?;
         self.cancel();
         let session = Arc::new(Mutex::new(Session {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            policy,
+            #[cfg(any(target_os = "ios", target_os = "android", test))]
+            policy: _policy,
             deadline: Instant::now() + Duration::from_secs(600),
             status: "loading",
             callback: None,

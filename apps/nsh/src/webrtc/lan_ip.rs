@@ -42,10 +42,8 @@ pub(crate) fn discover_local_ipv4s(include_loopback: bool) -> Vec<Ipv4Addr> {
     let mut result = lan_private;
     result.extend(lan_other);
 
-    if include_loopback || result.is_empty() {
-        if !result.contains(&Ipv4Addr::LOCALHOST) {
-            result.push(Ipv4Addr::LOCALHOST);
-        }
+    if (include_loopback || result.is_empty()) && !result.contains(&Ipv4Addr::LOCALHOST) {
+        result.push(Ipv4Addr::LOCALHOST);
     }
 
     result
@@ -60,10 +58,10 @@ pub(crate) fn select_destination_for_source(
     if local_addrs.is_empty() {
         return source;
     }
-    if source.ip().is_loopback() {
-        if let Some(&addr) = local_addrs.iter().find(|a| a.ip().is_loopback()) {
-            return addr;
-        }
+    if source.ip().is_loopback()
+        && let Some(&addr) = local_addrs.iter().find(|a| a.ip().is_loopback())
+    {
+        return addr;
     }
     if let IpAddr::V4(src_v4) = source.ip() {
         let src_oct = src_v4.octets();

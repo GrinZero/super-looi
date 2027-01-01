@@ -394,6 +394,16 @@ fn normalize_facing(facing: &str) -> Result<&'static str, String> {
     }
 }
 
+pub(crate) struct PortraitCropRequest {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub portrait_id: String,
+    pub max_dimension: i32,
+    pub jpeg_quality: i32,
+}
+
 impl Session {
     fn open_platform_with_fps_cap(
         runtime: tokio::runtime::Handle,
@@ -787,14 +797,17 @@ impl Session {
     async fn capture_cropped_portrait(
         self: Arc<Self>,
         portraits_dir: PathBuf,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-        portrait_id: String,
-        max_dimension: i32,
-        jpeg_quality: i32,
+        request: PortraitCropRequest,
     ) -> Result<DeviceCameraNativePortrait, String> {
+        let PortraitCropRequest {
+            x,
+            y,
+            width,
+            height,
+            portrait_id,
+            max_dimension,
+            jpeg_quality,
+        } = request;
         if self.closed.load(Ordering::Acquire) {
             return Err("[stage=device_camera.captureCroppedPortrait code=ERR_DEVICE_CAMERA_CLOSED] Camera session closed".into());
         }
@@ -1432,24 +1445,18 @@ impl DeviceCameraHost {
     pub(crate) async fn capture_cropped_portrait_direct(
         &self,
         session_id: String,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-        portrait_id: String,
-        max_dimension: i32,
-        jpeg_quality: i32,
+        request: PortraitCropRequest,
     ) -> Result<DeviceCameraNativePortrait, String> {
-        if !x.is_finite()
-            || !y.is_finite()
-            || !width.is_finite()
-            || !height.is_finite()
-            || width <= 0.0
-            || height <= 0.0
+        if !request.x.is_finite()
+            || !request.y.is_finite()
+            || !request.width.is_finite()
+            || !request.height.is_finite()
+            || request.width <= 0.0
+            || request.height <= 0.0
         {
             return Err("[stage=device_camera.captureCroppedPortrait code=ERR_PORTRAIT_INVALID_RECT] Crop rect requires positive finite width and height".into());
         }
-        let validated_id = validate_portrait_id(&portrait_id)?;
+        let validated_id = validate_portrait_id(&request.portrait_id)?;
         let portraits_dir = self.inner.portraits_dir.clone().ok_or_else(|| {
             "[stage=device_camera.captureCroppedPortrait code=ERR_PORTRAIT_STORAGE_UNAVAILABLE] Private app data directory is unavailable".to_string()
         })?;
@@ -1464,13 +1471,10 @@ impl DeviceCameraHost {
         session
             .capture_cropped_portrait(
                 portraits_dir,
-                x,
-                y,
-                width,
-                height,
-                validated_id,
-                max_dimension,
-                jpeg_quality,
+                PortraitCropRequest {
+                    portrait_id: validated_id,
+                    ..request
+                },
             )
             .await
     }
@@ -1686,6 +1690,8 @@ impl DeviceCameraHost {
     }
 
     /// Crop a normalized `[0, 1]` top-left box from the active frame and persist JPEG to `<sys.data_dir>/portraits/*.jpg`.
+    // Fixed `#[class]` JS bridge signature matching `NativeDeviceCameraPort.captureCroppedPortrait`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn capture_cropped_portrait(
         this: Instance<Self>,
         session_id: String,
@@ -1723,13 +1729,15 @@ impl DeviceCameraHost {
             session
                 .capture_cropped_portrait(
                     portraits_dir,
-                    x,
-                    y,
-                    width,
-                    height,
-                    validated_id,
-                    max_dimension,
-                    jpeg_quality,
+                    PortraitCropRequest {
+                        x,
+                        y,
+                        width,
+                        height,
+                        portrait_id: validated_id,
+                        max_dimension,
+                        jpeg_quality,
+                    },
                 )
                 .await
         })
@@ -1938,13 +1946,15 @@ mod tests {
             .clone()
             .capture_cropped_portrait(
                 portraits_dir.clone(),
-                0.15,
-                0.1,
-                0.7,
-                0.8,
-                "seat_1".to_string(),
-                320,
-                84,
+                PortraitCropRequest {
+                    x: 0.15,
+                    y: 0.1,
+                    width: 0.7,
+                    height: 0.8,
+                    portrait_id: "seat_1".to_string(),
+                    max_dimension: 320,
+                    jpeg_quality: 84,
+                },
             )
             .await
             .unwrap();
@@ -1965,9 +1975,9 @@ mod tests {
             .unwrap();
         assert!(bad_del.contains("ERR_PORTRAIT_INVALID_ID"));
 
-        assert_eq!(host.delete_portrait(portrait.uri.clone()).unwrap(), true);
+        assert!(host.delete_portrait(portrait.uri.clone()).unwrap());
         assert!(!expected_path.exists());
-        assert_eq!(host.delete_portrait("seat_1".to_string()).unwrap(), false);
+        assert!(!host.delete_portrait("seat_1".to_string()).unwrap());
 
         host.stop_all();
         let _ = fs::remove_dir_all(&temp_root);

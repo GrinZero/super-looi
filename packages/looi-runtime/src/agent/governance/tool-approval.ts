@@ -54,7 +54,7 @@ function commandTouchesOutsideWorkspace(
   command: string,
   workspaceRoot: string,
 ): boolean {
-  if (/(?:^|[\/\\]|[\s"'=><;|&(`])\.\.(?:[\/\\]|$|[\s"'`;&|>)])/.test(command))
+  if (/(?:^|[/\\]|[\s"'=><;|&(`])\.\.(?:[/\\]|$|[\s"'`;&|>)])/.test(command))
     return true;
   if (/(?:^|[\s"'=><;|&(`])~(?:\/|$|\s)/.test(command)) return true;
   if (/\$HOME\b|\$\{HOME\}/.test(command)) return true;

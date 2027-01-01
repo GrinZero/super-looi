@@ -77,9 +77,9 @@ impl Parameters {
         uid[12..12 + check.len()].copy_from_slice(check);
         let mut decoded = Vec::with_capacity(init.len() / 2);
         let mut previous = 0x39;
-        let mut pairs = init.as_bytes().chunks_exact(2);
+        let (pairs, remainder) = init.as_bytes().as_chunks::<2>();
         let invalid_init = "[stage=camera.relay.provision code=camera_relay_init_invalid] invalid CS2 directory encoding";
-        for (index, pair) in pairs.by_ref().enumerate() {
+        for (index, pair) in pairs.iter().enumerate() {
             if !pair.iter().all(|byte| (b'A'..=b'P').contains(byte)) {
                 return Err(invalid_init.into());
             }
@@ -89,7 +89,7 @@ impl Parameters {
             decoded.push(byte);
             previous ^= byte;
         }
-        if decoded.is_empty() || !pairs.remainder().is_empty() {
+        if decoded.is_empty() || !remainder.is_empty() {
             return Err(invalid_init.into());
         }
         Ok(Self {
@@ -172,10 +172,10 @@ async fn receive(
     while let Ok(result) = timeout_at(deadline, socket.recv_from(&mut data)).await {
         let (size, source) =
             result.map_err(|error| io_error(stage, "camera_relay_receive_failed", &error))?;
-        if let Some((kind, body)) = packet(&data[..size]) {
-            if accept(kind, body, source) {
-                return Ok(Some((body.to_vec(), source)));
-            }
+        if let Some((kind, body)) = packet(&data[..size])
+            && accept(kind, body, source)
+        {
+            return Ok(Some((body.to_vec(), source)));
         }
     }
     Ok(None)
@@ -207,13 +207,14 @@ impl Peer {
                         return false;
                     }
                     directory_replies += 1;
-                    if kind == RELAY_CANDIDATE && body.len() >= 20 {
-                        if let Some(target) = address(&body[..16]) {
-                            candidates
-                                .entry(target.into())
-                                .or_default()
-                                .insert(body[16..20].try_into().unwrap());
-                        }
+                    if kind == RELAY_CANDIDATE
+                        && body.len() >= 20
+                        && let Some(target) = address(&body[..16])
+                    {
+                        candidates
+                            .entry(target.into())
+                            .or_default()
+                            .insert(body[16..20].try_into().unwrap());
                     }
                     false
                 },

@@ -28,10 +28,10 @@ class Socket implements VoiceSocket {
 export async function verifyOpenAiVoiceRuntime() {
   const slots = new Map<string, string>([["voice", JSON.stringify({ apiKey: "doubao-old", wakeEnabled: false })]]);
   const vault = { get: (key: string) => slots.get(key) ?? "", set: (key: string, value: string) => { slots.set(key, value); }, remove: (key: string) => { slots.delete(key); } };
-  let queuedPlaybackMs = 0, playbackClears = 0, starts = 0, mode = "idle";
+  let queuedPlaybackMs = 0, playbackClears = 0, mode = "idle";
   const audio: VoiceAudioPort = {
     beginWake: () => 0, startWake: async () => { audio.setCaptureMode("kws"); return true; },
-    requestPermission: () => "granted", start: () => { starts++; }, stop: () => { mode = "idle"; },
+    requestPermission: () => "granted", start: () => {}, stop: () => { mode = "idle"; },
     enqueue: (pcm) => { queuedPlaybackMs += pcm.length / 48; }, clearPlayback: () => { queuedPlaybackMs = 0; playbackClears++; },
     setMuted: () => {}, setCaptureMode: (next) => { mode = next; }, playReadyCue: () => {}, drainCapture: () => [],
     status: () => ({ state: "running", permission: "granted", error: "", queuedPlaybackMs, captureMode: mode, wakeWord: "", kwsReady: true }),

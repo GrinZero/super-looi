@@ -151,7 +151,7 @@ export class SystemCalendarBroker {
 
   notifyChanged(): void {
     if (this.closed || this.changeListeners.size === 0) return;
-    for (const listener of [...this.changeListeners]) {
+    for (const listener of Array.from(this.changeListeners)) {
       try {
         listener();
       } catch {

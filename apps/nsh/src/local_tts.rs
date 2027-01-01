@@ -11,14 +11,15 @@ use std::{
 use tokio::sync::Notify;
 
 mod ffi;
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 mod multilingual_g2p;
 mod pack;
 
 use crate::local_tts::ffi::PLAYBACK_RATE;
 use ffi::OfflineTtsEngine;
 use pack::{
-    DownloadProgress, ResolvedPackFiles, TtsError, download_and_stage_pack, inspect_all_packs,
-    remove_pack_dir, resolve_pack_for_load, update_progress,
+    DownloadProgress, PackDownloadContext, ResolvedPackFiles, TtsError, download_and_stage_pack,
+    inspect_all_packs, remove_pack_dir, resolve_pack_for_load, update_progress,
 };
 
 /// Structured failure preserved across the JS boundary.
@@ -319,9 +320,11 @@ impl LocalTtsHost {
                 url,
                 expected_sha256,
                 bearer_token,
-                progress.clone(),
-                cancel,
-                cancel_notify,
+                PackDownloadContext {
+                    progress: progress.clone(),
+                    cancel,
+                    cancel_notify,
+                },
             )
             .await;
             let commit_res = match staged_res {

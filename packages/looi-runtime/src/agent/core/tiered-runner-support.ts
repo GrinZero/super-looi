@@ -123,7 +123,7 @@ export async function runSmallModelCompactionHook(
       const resolved = resolvePiModelAndStream(modelConfig);
       const baseStream: StreamFn =
         resolved.streamFn ??
-        ((m, ctx, opts) => {
+        ((m, _ctx, _opts) => {
           throw new Error(`Missing streamFn for compaction model ${m.id}`);
         });
 

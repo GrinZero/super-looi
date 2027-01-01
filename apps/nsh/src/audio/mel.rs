@@ -725,20 +725,19 @@ mod tests {
         let mut fast = [0.0f32; N_BINS];
         mel.power_spectrum_400(&frame, &mut fast);
 
-        for k in 0..N_BINS {
+        for (k, &fast_k) in fast.iter().enumerate() {
             let mut re = 0.0f64;
             let mut im = 0.0f64;
-            for n in 0..N_FFT {
+            for (n, &sample) in frame.iter().enumerate() {
                 let angle = -2.0 * std::f64::consts::PI * (k * n) as f64 / N_FFT as f64;
-                re += frame[n] as f64 * angle.cos();
-                im += frame[n] as f64 * angle.sin();
+                re += sample as f64 * angle.cos();
+                im += sample as f64 * angle.sin();
             }
             let expected = (re * re + im * im) as f32;
-            let diff = (fast[k] - expected).abs();
+            let diff = (fast_k - expected).abs();
             assert!(
                 diff < 1e-1,
-                "bin {k} mismatch: fast={}, expected={expected}, diff={diff}",
-                fast[k]
+                "bin {k} mismatch: fast={fast_k}, expected={expected}, diff={diff}"
             );
         }
     }

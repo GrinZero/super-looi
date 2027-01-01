@@ -492,7 +492,7 @@ function ModelsTieredProbe() {
           ...prev,
           tiers: {
             ...prev.tiers,
-            fallbackPolicies: { ...(prev.tiers.fallbackPolicies ?? {}), [tier]: policy ?? { candidates: [] } },
+            fallbackPolicies: { ...prev.tiers.fallbackPolicies, [tier]: policy ?? { candidates: [] } },
           },
         }),
       );

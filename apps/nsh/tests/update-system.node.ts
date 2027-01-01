@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -19,7 +19,6 @@ import {
   type PluginCatalogDocument,
 } from "../runtime/plugins/catalog-releases.js";
 import { PluginDistribution } from "../runtime/plugins/distribution.js";
-import { PluginHost } from "../runtime/plugins/host.js";
 import { assembleSignedNshPackage } from "../runtime/plugins/package-loader.js";
 import type { PluginDefinition } from "../runtime/plugins/contracts.js";
 import {

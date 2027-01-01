@@ -49,8 +49,7 @@ import {
   resolveStandbyTtsRoute,
 } from "./standby-broadcast.js";
 import { createTimeoutError } from "./timeout.js";
-import { VoiceAudioPipeline, pcm16Rms } from "./audio-pipeline.js";
-import type { IntentRouter } from "./intent-router.js";
+import { pcm16Rms } from "./audio-pipeline.js";
 import type { PluginTurnContextBlock } from "../plugins/shared-types.js";
 import type {
   FastPathAudioEvent,

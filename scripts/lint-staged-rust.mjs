@@ -14,7 +14,7 @@ for (const directory of ['apps/nsh', 'packages/nsh-node-compat/rust']) {
       }
       execFileSync('cargo', [
         'clippy', '--manifest-path', manifest, '--locked', '--all-targets',
-        '--no-deps', '--message-format=short',
+        '--no-deps', '--message-format=short', '--', '-D', 'warnings',
       ], { stdio: 'inherit' });
     },
   };

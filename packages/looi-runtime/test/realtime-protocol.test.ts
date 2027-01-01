@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { Buffer } from "node:buffer";
 import {
   createDoubaoDuplexV3Protocol,
-  createMossLiveProtocol,
   createOpenAiRealtimeProtocol,
   resolveRealtimeProtocol,
 } from "../src/voice/realtime-protocol.js";

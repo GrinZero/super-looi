@@ -76,7 +76,9 @@ export class CodexAuthManager {
       onOutput: (_stream, text) => {
         if (this.login?.id !== id || this.login.cancelled || this.host.isClosed() || !this.host.ctx.enabled()) return;
         output = (output + text).slice(-32_768);
-        const url = plainTerminalText(output).match(/https:\/\/(?:auth\.openai\.com|chatgpt\.com)\/[^\s\u001b]+(?=\s)/)?.[0];
+        const url = plainTerminalText(output).match(
+          new RegExp(`https://(?:auth\\.openai\\.com|chatgpt\\.com)/[^\\s${String.fromCharCode(0x1b)}]+(?=\\s)`),
+        )?.[0];
         if (url && url !== publishedUrl && !this.host.isClosed()) {
           publishedUrl = url;
           this.host.ctx.setAuth({ state: "authorizing", sessionId: id, url });

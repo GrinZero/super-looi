@@ -310,7 +310,7 @@ test("WakeAckController handles pause playback, barge-in, continuous skip, syste
     speechRmsThreshold: 0.08,
     speechStreakRequired: 2,
     onEvent: (ev) => events.push(ev.kind),
-    synthesize: async ({ target, onClip }) => {
+    synthesize: async ({ onClip }) => {
       synthCalls += 1;
       if (synthCalls === 1) {
         return {

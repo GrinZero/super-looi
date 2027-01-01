@@ -268,9 +268,7 @@ export async function runNativeModelDownload(
       }
       if (snap.state === "error") {
         const err = toCardError(snap.error, redact);
-        throw new CascadedModelError(err.stage, err.code, err.message, {
-          ...(err.statusCode !== undefined ? { statusCode: err.statusCode } : {}),
-        });
+        throw new CascadedModelError(err.stage, err.code, err.message, (err.statusCode !== undefined ? { statusCode: err.statusCode } : {}));
       }
       if (snap.state === "cancelled" || snap.state === "idle") {
         throw new CascadedModelError(

@@ -121,7 +121,7 @@ export class NshCodemodeRemote implements CodemodeRemote {
     this.closed = true;
   }
   async waitForIdle() {
-    await Promise.all([...this.active.values()]);
+    await Promise.all(this.active.values());
     if (this.cleanupErrors.length)
       throw new AggregateError(
         this.cleanupErrors,

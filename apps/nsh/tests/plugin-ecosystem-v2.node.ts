@@ -157,7 +157,7 @@ class FakeNativeDeviceCamera implements NativeDeviceCameraPort {
   }
 
   stopAll(): void {
-    for (const id of [...this.activeSessions.keys()]) {
+    for (const id of Array.from(this.activeSessions.keys())) {
       this.closeSession(id);
     }
   }
@@ -626,7 +626,7 @@ test("Cross-plugin embodied DAG ecosystem (vision-person-tracker -> games-werewo
   db.close();
 });
 
-test(".nshpkg Ed25519 package loader verifies OpenSSL/RFC 8032 signatures, rejects tampering/untrusted keys/incompatible APIs, and installs/upgrades dynamically on PluginHost", async (t) => {
+test(".nshpkg Ed25519 package loader verifies OpenSSL/RFC 8032 signatures, rejects tampering/untrusted keys/incompatible APIs, and installs/upgrades dynamically on PluginHost", async (_t) => {
   const trustedKeyPair = generateKeyPairSync("ed25519");
   const attackerKeyPair = generateKeyPairSync("ed25519");
 

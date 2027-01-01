@@ -1,6 +1,6 @@
 import type { CanvasRenderingContext2D } from "nsh";
 import type { FaceGlyphKind } from "../../ui/face-recipes";
-import { clamp, lerp, type TintPalette, type TokenResolver } from "../../ui/face/palette";
+import { lerp, type TintPalette, type TokenResolver } from "../../ui/face/palette";
 import {
   drawBeamedNote,
   drawDroplet,
@@ -9,7 +9,6 @@ import {
   drawZGlyph,
   fillCircle,
   fillFourPointStar,
-  fillHeart,
 } from "./shapes";
 
 export function drawPrimaryGlyph(

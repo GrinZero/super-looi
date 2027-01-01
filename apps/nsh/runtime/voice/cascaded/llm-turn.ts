@@ -199,7 +199,7 @@ function resolveToolMappings(toolDefs: readonly VoiceToolDefinition[]): {
     return { toolByName: cached.toolByName, piTools: cached.piTools };
   }
   const toolByName = new Map<string, VoiceToolDefinition>();
-  const piTools: PiTool[] = new Array(toolDefs.length);
+  const piTools: PiTool[] = Array.from({ length: toolDefs.length });
   for (let i = 0; i < toolDefs.length; i++) {
     const def = toolDefs[i]!;
     toolByName.set(def.schema.name, def);

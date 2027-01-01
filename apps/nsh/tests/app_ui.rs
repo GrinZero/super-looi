@@ -63,11 +63,7 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
         assert!(!app.shows(hidden), "unexpected model-page text: {hidden}");
     }
     app.press("models-subtab-tiers")?;
-    for label in [
-        "主模型（Main）",
-        "子模型（Subagent）",
-        "小模型（Small）",
-    ] {
+    for label in ["主模型（Main）", "子模型（Subagent）", "小模型（Small）"] {
         app.wait_for(label)?;
     }
     assert!(!app.shows("自动与显式回退策略"));

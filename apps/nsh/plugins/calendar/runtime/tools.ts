@@ -160,9 +160,6 @@ const openStageParams = obj({
 
 const emptyParams = obj({});
 
-const listEventsValidator = compile(listEventsParams, { coerce: true });
-const availabilityValidator = compile(availabilityParams, { coerce: true });
-const createEventValidator = compile(createEventParams, { coerce: true });
 const openStageValidator = compile(openStageParams, { coerce: true });
 
 function validateArgs<T>(validator: CoercingValidator<T>, raw: unknown, stage: string): T {
