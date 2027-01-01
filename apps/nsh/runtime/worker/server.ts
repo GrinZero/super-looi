@@ -326,12 +326,14 @@ export class WorkerRuntimeServer {
               traceName: "voice.notice",
               sessionId: details.sessionId,
             }
-          : undefined;
-        this.runtime.tracer
-          .start("voice.notice", "span", traceContext, {
-            "langfuse.observation.output": notice,
-          })
-          .end();
+          : notice.traceContext;
+        const noticeSpan = this.runtime.tracer.start("voice.notice", "span", traceContext, {
+          "voice.notice_id": notice.id,
+          ...(notice.taskId ? { "agent.runtime_task_id": notice.taskId } : {}),
+          "langfuse.observation.output": notice,
+        });
+        const noticeTraceContext = noticeSpan.context.traceId ? noticeSpan.context : traceContext;
+        noticeSpan.end();
         const isFailure = notice.id.includes("failed") || notice.id.includes("error");
         void this.runtime.proactive.submit({
           id: notice.id || `voice_task_${notice.taskId ?? Date.now()}`,
@@ -345,11 +347,12 @@ export class WorkerRuntimeServer {
           contextReceipt: notice.contextNote ?? `[VoiceTask ${notice.taskId ?? ""}] ${notice.spokenText}`,
           urgencyHint: isFailure ? "high" : "normal",
           expressionHint: isFailure ? "task_warning" : "task_verified",
+          ...(notice.taskId ? { taskId: notice.taskId } : {}),
           ...(notice.verbatim !== undefined ? { verbatim: notice.verbatim } : {}),
           ...(notice.respectQuietHours !== undefined
             ? { respectQuietHours: notice.respectQuietHours }
             : {}),
-          ...(traceContext ? { traceContext } : {}),
+          ...(noticeTraceContext ? { traceContext: noticeTraceContext } : {}),
         });
       },
       onContextNote: (note) => this.voice.setContextNote(note),
@@ -617,27 +620,66 @@ export class WorkerRuntimeServer {
         this.voice.notifyIntelligentUiFailure(req);
       },
       onMetrics: (metrics) => {
-        this.runtime.tracer
-          .start("iui.metrics", "span", undefined, {
-            "iui.sid": metrics.sid,
-            "iui.presentation_seq": metrics.presentationSeq,
-            "iui.origin": metrics.originKind,
-            "iui.phase": metrics.phase,
-            "iui.bytes": metrics.bytes,
-            "iui.buffered": metrics.buffered,
-            "iui.repair_count": metrics.repairCount,
-            ...(metrics.providerId ? { "iui.provider": metrics.providerId } : {}),
-            ...(metrics.model ? { "iui.model": metrics.model } : {}),
-            ...(metrics.firstFrameMs !== undefined ? { "iui.first_frame_ms": metrics.firstFrameMs } : {}),
-            ...(metrics.finalMs !== undefined ? { "iui.final_ms": metrics.finalMs } : {}),
-            ...(metrics.failure
-              ? {
-                  "iui.error_stage": metrics.failure.stage,
-                  "iui.error_code": String(metrics.failure.code),
-                }
-              : {}),
-          })
-          .end();
+        const span = this.runtime.tracer.start("iui.metrics", "span", metrics.traceContext, {
+          "iui.sid": metrics.sid,
+          "iui.presentation_seq": metrics.presentationSeq,
+          "iui.origin": metrics.originKind,
+          "iui.origin_turn_id": metrics.originTurnId,
+          ...(metrics.callId ? { "iui.call_id": metrics.callId } : {}),
+          ...(metrics.originTaskId ? { "iui.origin_task_id": metrics.originTaskId } : {}),
+          ...(metrics.originSessionId ? { "iui.origin_session_id": metrics.originSessionId } : {}),
+          ...(metrics.originConversationId
+            ? { "iui.origin_conversation_id": metrics.originConversationId }
+            : {}),
+          ...(metrics.originConnectionId
+            ? { "iui.origin_connection_id": metrics.originConnectionId }
+            : {}),
+          "iui.attempt": metrics.attempt,
+          "iui.attached": metrics.attached,
+          "iui.visible": metrics.visible,
+          "iui.ready": metrics.ready,
+          "iui.phase": metrics.phase,
+          "iui.bytes": metrics.bytes,
+          "iui.buffered": metrics.buffered,
+          "iui.repair_count": metrics.repairCount,
+          ...(metrics.providerId ? { "iui.provider": metrics.providerId } : {}),
+          ...(metrics.model ? { "iui.model": metrics.model } : {}),
+          ...(metrics.firstFrameMs !== undefined ? { "iui.first_frame_ms": metrics.firstFrameMs } : {}),
+          ...(metrics.finalMs !== undefined ? { "iui.final_ms": metrics.finalMs } : {}),
+          ...(metrics.usage
+            ? {
+                "langfuse.observation.usage_details": {
+                  input: metrics.usage.inputTokens ?? 0,
+                  output: metrics.usage.outputTokens ?? 0,
+                  total:
+                    metrics.usage.totalTokens ??
+                    (metrics.usage.inputTokens ?? 0) + (metrics.usage.outputTokens ?? 0),
+                },
+              }
+            : {}),
+          ...(metrics.firstFailure
+            ? {
+                "iui.first_error_stage": metrics.firstFailure.stage,
+                "iui.first_error_code": String(metrics.firstFailure.code),
+                "iui.first_error_reason": metrics.firstFailure.reason,
+              }
+            : {}),
+          ...(metrics.failure
+            ? {
+                "iui.error_stage": metrics.failure.stage,
+                "iui.error_code": String(metrics.failure.code),
+                "iui.error_reason": metrics.failure.reason,
+                ...(metrics.failure.line !== undefined ? { "iui.error_line": metrics.failure.line } : {}),
+                ...(metrics.failure.column !== undefined
+                  ? { "iui.error_column": metrics.failure.column }
+                  : {}),
+                ...(metrics.failure.siteId ? { "iui.error_site_id": metrics.failure.siteId } : {}),
+                "langfuse.observation.level": "ERROR",
+                "langfuse.observation.status_message": `${metrics.failure.stage} [${String(metrics.failure.code)}]: ${metrics.failure.reason}`,
+              }
+            : {}),
+        });
+        span.end();
       },
     });
     this.runtime.agent.setIntelligentUiPort({
@@ -657,8 +699,8 @@ export class WorkerRuntimeServer {
         this.uiContext.lifecycle === "active" &&
         this.uiContext.activeSpace === "face" &&
         !this.runtime.plugins.activeStagePresentation()?.presentation.active,
-      present: (origin, callId, input, signal) =>
-        this.intelligentUi.present(origin, callId, input, signal),
+      present: (origin, callId, input, signal, options) =>
+        this.intelligentUi.present(origin, callId, input, signal, options),
       dismiss: (origin, reason) => this.intelligentUi.dismissForOrigin(origin, reason),
       cancelByConnection: (connectionId, reason) =>
         this.intelligentUi.cancelByConnection(connectionId, reason),

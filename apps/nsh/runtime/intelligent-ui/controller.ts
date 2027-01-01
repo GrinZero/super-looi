@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { UserActionRef } from "@super-looi/contracts";
 import type { TierModelBinding } from "@super-looi/runtime/agent";
+import type { TraceContext } from "@super-looi/runtime/telemetry";
 import {
   isRepairableFailure,
   normalizeFactsLines,
@@ -35,6 +36,17 @@ export interface IuiSessionMetrics {
   readonly sid: string;
   readonly presentationSeq: number;
   readonly originKind: IuiOrigin["kind"];
+  readonly callId?: string;
+  readonly originTurnId: string;
+  readonly originTaskId?: string;
+  readonly originSessionId?: string;
+  readonly originConversationId?: string;
+  readonly originConnectionId?: string;
+  readonly traceContext?: TraceContext;
+  readonly attempt: 0 | 1;
+  readonly attached: boolean;
+  readonly visible: boolean;
+  readonly ready: boolean;
   readonly providerId?: string;
   readonly model?: string;
   readonly bytes: number;
@@ -43,6 +55,7 @@ export interface IuiSessionMetrics {
   readonly firstFrameMs?: number;
   readonly finalMs?: number;
   readonly usage?: IuiGeneratorUsage;
+  readonly firstFailure?: UiFailure;
   readonly failure?: UiFailure;
   readonly phase: IuiAvailablePhase;
 }
@@ -106,6 +119,8 @@ interface ActiveSession {
   readonly surfaceId: string;
   readonly presentationSeq: number;
   readonly sid: string;
+  readonly callId?: string;
+  readonly traceContext?: TraceContext;
   readonly origin: IuiOrigin;
   readonly goal: string;
   readonly facts: readonly string[];
@@ -128,6 +143,7 @@ interface ActiveSession {
   usage?: IuiGeneratorUsage;
   firstFrameMs?: number;
   finalMs?: number;
+  firstFailure?: UiFailure;
   lastError?: UiFailure;
   abort: AbortController;
   log: BoundedSourceLog;
@@ -277,7 +293,11 @@ export class PresentationController {
     callId: string,
     rawInput: unknown,
     toolSignal?: AbortSignal,
-    options?: { readonly override?: TierModelBinding; readonly allow?: AllowedTool[] },
+    options?: {
+      readonly override?: TierModelBinding;
+      readonly allow?: AllowedTool[];
+      readonly traceContext?: TraceContext;
+    },
   ): Promise<IuiPresentReceipt> {
     if (toolSignal?.aborted) {
       return {
@@ -296,15 +316,20 @@ export class PresentationController {
       return await existing;
     }
 
-    const work = this.presentInner(origin, rawInput, options);
+    const work = this.presentInner(origin, callId, rawInput, options);
     this.rememberCall(dedupKey, work);
     return await work;
   }
 
   private async presentInner(
     origin: IuiOrigin,
+    callId: string,
     rawInput: unknown,
-    options?: { readonly override?: TierModelBinding; readonly allow?: AllowedTool[] },
+    options?: {
+      readonly override?: TierModelBinding;
+      readonly allow?: AllowedTool[];
+      readonly traceContext?: TraceContext;
+    },
   ): Promise<IuiPresentReceipt> {
     const validated = validatePresentInput(rawInput);
     if (!validated.ok) {
@@ -415,6 +440,8 @@ export class PresentationController {
       surfaceId: this.attachedSurfaceId,
       presentationSeq,
       sid,
+      ...(callId ? { callId } : {}),
+      ...(options?.traceContext ? { traceContext: options.traceContext } : {}),
       origin,
       goal: safeGoal,
       facts,
@@ -799,6 +826,9 @@ export class PresentationController {
   }
 
   private handleReportedError(sess: ActiveSession, err: UiFailure): void {
+    if (sess.attempt === 0 && !sess.firstFailure) {
+      sess.firstFailure = err;
+    }
     sess.lastError = err;
     if (!sess.repairUsed && sess.attempt === 0 && isRepairableFailure(err)) {
       const previousSource = sess.log.toRepairSnapshot();
@@ -1025,6 +1055,23 @@ export class PresentationController {
       sid: sess.sid,
       presentationSeq: sess.presentationSeq,
       originKind: sess.origin.kind,
+      ...(sess.callId ? { callId: sess.callId } : {}),
+      originTurnId: sess.origin.turnId,
+      ...(sess.origin.kind === "text"
+        ? {
+            originTaskId: sess.origin.taskId,
+            originSessionId: sess.origin.sessionId,
+            originConversationId: sess.origin.conversationId,
+          }
+        : {
+            originConnectionId: sess.origin.connectionId,
+            originConversationId: sess.origin.conversationId,
+          }),
+      ...(sess.traceContext ? { traceContext: sess.traceContext } : {}),
+      attempt: sess.attempt,
+      attached: sess.attached,
+      visible: sess.visible,
+      ready: sess.ready,
       providerId: sess.providerId,
       model: sess.model,
       bytes: sess.bytes,
@@ -1033,6 +1080,7 @@ export class PresentationController {
       firstFrameMs: sess.firstFrameMs,
       finalMs: sess.finalMs,
       usage: sess.usage,
+      ...(sess.firstFailure ? { firstFailure: sess.firstFailure } : {}),
       failure: sess.lastError,
       phase: sess.phase,
     });

@@ -518,6 +518,7 @@ export class ProactiveAnnouncer {
       decidedAt: new Date(settledMs).toISOString(),
       latencyMs: Math.max(0, settledMs - primary.startedAtMs),
       ...(finalError ? { error: finalError } : {}),
+      ...(outcome.deliveryEvidence ? { deliveryEvidence: outcome.deliveryEvidence } : {}),
     });
   }
 

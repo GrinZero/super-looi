@@ -13,7 +13,7 @@ import {
   type EvalRunReport,
 } from "@super-looi/eval";
 import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
-import { ALL_EVAL_SUITES, resolveRepoPath } from "../evals/registry.js";
+import { ALL_EVAL_SUITES, REPLAY_EVAL_SUITES, resolveRepoPath } from "../evals/registry.js";
 import { TaskHistoryStore } from "../runtime/agent/history.js";
 import { TaskTraceExporter } from "../runtime/trace-export.js";
 
@@ -21,20 +21,20 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 
 const DETERMINISTIC_NON_LLM_SUITES = new Set(["home-semantic", "fastpath-voice"]);
 
-test("All 7 golden datasets (>=171 cases) validate with 0 schema errors and 0 PII warnings", () => {
+test("All 9 eval datasets (>=211 cases, including live core funnel dev sets) validate with 0 schema errors and 0 PII warnings", () => {
   const results = validateSuitesDatasets(ALL_EVAL_SUITES, (p) => resolveRepoPath(REPO_ROOT, p));
   const total = results.reduce((acc, r) => acc + r.count, 0);
-  assert.equal(results.length, 7);
-  assert.ok(total >= 171, `Expected >= 171 total cases, got ${total}`);
+  assert.equal(results.length, 9);
+  assert.ok(total >= 211, `Expected >= 211 total cases, got ${total}`);
   for (const r of results) {
     assert.deepEqual(r.errors, [], `Validation errors in ${r.suite}`);
     assert.deepEqual(r.privacyWarnings, [], `Privacy warnings in ${r.suite}`);
   }
 });
 
-test("Full strict-digest replay across all 7 production suites passes 100%", async () => {
+test("Full strict-digest replay across all 7 golden replay suites passes 100%", async () => {
   const report = await runEvalSession({
-    suites: ALL_EVAL_SUITES,
+    suites: REPLAY_EVAL_SUITES,
     resolveDatasetPath: (adapter) => resolveRepoPath(REPO_ROOT, adapter.defaultDatasetPath),
     mode: "replay",
     target: { model: "golden-replay-v1" },

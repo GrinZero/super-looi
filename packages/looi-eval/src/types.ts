@@ -107,6 +107,8 @@ export interface EvalClassificationCounts {
   readonly fn: number;
 }
 
+export type EvalDatasetSplit = "dev" | "holdout";
+
 export interface EvalTrialResult {
   readonly caseId: string;
   readonly suite: string;
@@ -118,9 +120,15 @@ export interface EvalTrialResult {
   readonly latencyMs: number;
   readonly usage: EvalUsage;
   readonly traceId?: string;
+  readonly rootSpanId?: string;
   readonly error?: EvalFailure;
   readonly output?: unknown;
   readonly classification?: "tp" | "fp" | "tn" | "fn";
+  readonly funnelScores?: Readonly<Record<string, number>>;
+  readonly categoricalScores?: Readonly<Record<string, string>>;
+  readonly failureStage?: string;
+  readonly correlation?: Readonly<Record<string, string>>;
+  readonly experimentLinkedInOtel?: boolean;
 }
 
 export interface ConfidenceInterval {
@@ -202,6 +210,8 @@ export interface EvalRunReport {
   readonly schemaVersion: 1;
   readonly runId: string;
   readonly label?: string;
+  readonly datasetSplit?: EvalDatasetSplit;
+  readonly datasetVersion?: string;
   readonly createdAt: string;
   readonly mode: EvalModelMode;
   readonly model: string;
@@ -298,7 +308,11 @@ export interface EvalComparisonReport {
 
 export interface LangfuseSyncSummary {
   readonly enabled: boolean;
+  readonly apiVersion?: "v4";
   readonly runName?: string;
+  readonly datasetIds?: Readonly<Record<string, string>>;
+  readonly experimentIds?: Readonly<Record<string, string>>;
+  readonly exportPath?: string;
   readonly syncedDatasets: number;
   readonly syncedItems: number;
   readonly syncedRunItems: number;
@@ -319,6 +333,10 @@ export interface SuiteTrialExecution {
   readonly output?: unknown;
   readonly error?: EvalFailure;
   readonly classification?: "tp" | "fp" | "tn" | "fn";
+  readonly funnelScores?: Readonly<Record<string, number>>;
+  readonly categoricalScores?: Readonly<Record<string, string>>;
+  readonly failureStage?: string;
+  readonly correlation?: Readonly<Record<string, string>>;
   readonly passThreshold?: number;
   readonly latencyOverrideMs?: number;
 }

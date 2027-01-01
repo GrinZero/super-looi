@@ -1,5 +1,5 @@
 import type { ConversationLanguage } from "@super-looi/runtime/agent/language";
-import type { ProactiveFailure } from "@super-looi/runtime/proactive";
+import type { ProactiveFailure, ProactiveSpeechEvidence } from "@super-looi/runtime/proactive";
 import { enqueueLocalPcm } from "../local-tts.js";
 import type { ResolvedTtsTarget, TtsBackend } from "./cascaded/tts.js";
 import { createTrailingSilencePcm24k } from "./cascaded/tts-audio.js";
@@ -34,6 +34,7 @@ export interface StandbyBroadcastOutcome {
   readonly completed: boolean;
   readonly interruptedReason?: string;
   readonly error?: ProactiveFailure;
+  readonly deliveryEvidence?: ProactiveSpeechEvidence;
 }
 
 function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
@@ -160,8 +161,25 @@ export async function playStandbyDirectTts(input: {
 }): Promise<StandbyBroadcastOutcome> {
   const { ctx, route, spokenText, signal } = input;
   const redact = ctx.redactSecrets ?? ((t) => t);
+  const startedAt = Date.now();
+  let pcmBytesEnqueued = 0;
+  let audioChunks = 0;
+  let firstAudioMs: number | undefined;
+  let drainedMs: number | undefined;
+  const makeEvidence = (extra?: Partial<ProactiveSpeechEvidence>): ProactiveSpeechEvidence => ({
+    pcmBytesEnqueued,
+    audioChunks,
+    ...(firstAudioMs !== undefined ? { firstAudioMs } : {}),
+    ...(drainedMs !== undefined ? { drainedMs } : {}),
+    ...extra,
+  });
+
   if (signal.aborted) {
-    return { completed: false, interruptedReason: "speech_cancelled" };
+    return {
+      completed: false,
+      interruptedReason: "speech_cancelled",
+      deliveryEvidence: makeEvidence({ naturalDrain: false, interruptedReason: "speech_cancelled" }),
+    };
   }
 
   let systemPollTimer: ReturnType<typeof setInterval> | undefined;
@@ -180,11 +198,18 @@ export async function playStandbyDirectTts(input: {
     ctx.audio.playWakeSoftCue?.();
     await sleepAbortable(EARCON_LEAD_MS, signal);
     if (signal.aborted) {
-      return { completed: false, interruptedReason: "speech_cancelled" };
+      return {
+        completed: false,
+        interruptedReason: "speech_cancelled",
+        deliveryEvidence: makeEvidence({ naturalDrain: false, interruptedReason: "speech_cancelled" }),
+      };
     }
 
     const pushPcm = (pcm24k: Uint8Array) => {
       if (signal.aborted || pcm24k.byteLength === 0) return;
+      if (firstAudioMs === undefined) firstAudioMs = Date.now() - startedAt;
+      pcmBytesEnqueued += pcm24k.byteLength;
+      audioChunks += 1;
       ctx.audio.enqueue(pcm24k, SAMPLE_RATE_24K);
       ctx.onAudioLevel?.(pcm16Level(pcm24k));
     };
@@ -219,7 +244,14 @@ export async function playStandbyDirectTts(input: {
         signal,
         onPcmChunk: route.target.channel === "local" ? async (pcm) => {
           const failure = await enqueueLocalPcm(ctx.audio, pcm, () => signal.aborted, {
-            onChunk: (chunk) => ctx.onAudioLevel?.(pcm16Level(chunk)),
+            onChunk: (chunk) => {
+              if (chunk.byteLength > 0) {
+                if (firstAudioMs === undefined) firstAudioMs = Date.now() - startedAt;
+                pcmBytesEnqueued += chunk.byteLength;
+                audioChunks += 1;
+              }
+              ctx.onAudioLevel?.(pcm16Level(chunk));
+            },
           });
           if (failure && failure !== "cancelled") throw failure;
         } : pushPcm,
@@ -227,7 +259,11 @@ export async function playStandbyDirectTts(input: {
     }
 
     if (signal.aborted) {
-      return { completed: false, interruptedReason: "speech_cancelled" };
+      return {
+        completed: false,
+        interruptedReason: "speech_cancelled",
+        deliveryEvidence: makeEvidence({ naturalDrain: false, interruptedReason: "speech_cancelled" }),
+      };
     }
 
     const isSystemTts = route.kind !== "moss_tts" && route.target.channel === "system";
@@ -246,29 +282,53 @@ export async function playStandbyDirectTts(input: {
               code: "ERR_PLAYBACK_DRAIN_TIMEOUT",
               reason: "Audio playback queue did not drain within 30s",
             },
+            deliveryEvidence: makeEvidence({
+              naturalDrain: false,
+              interruptedReason: "playback_drain_timeout",
+            }),
           };
         }
         await sleepAbortable(DRAIN_POLL_MS, signal);
       }
+      drainedMs = Date.now() - startedAt;
     }
 
     if (signal.aborted) {
-      return { completed: false, interruptedReason: "speech_cancelled" };
+      return {
+        completed: false,
+        interruptedReason: "speech_cancelled",
+        deliveryEvidence: makeEvidence({ naturalDrain: false, interruptedReason: "speech_cancelled" }),
+      };
     }
-    return { completed: true };
+    const silentCompletion = !isSystemTts && pcmBytesEnqueued === 0;
+    return {
+      completed: true,
+      deliveryEvidence: makeEvidence({
+        naturalDrain: !silentCompletion,
+        silentCompletion,
+      }),
+    };
   } catch (error) {
     if (
       signal.aborted ||
       (error instanceof MossTtsError && error.code === "ERR_TTS_ABORTED") ||
       (error && typeof error === "object" && (error as { code?: unknown }).code === "ERR_TTS_ABORTED")
     ) {
-      return { completed: false, interruptedReason: "speech_cancelled" };
+      return {
+        completed: false,
+        interruptedReason: "speech_cancelled",
+        deliveryEvidence: makeEvidence({ naturalDrain: false, interruptedReason: "speech_cancelled" }),
+      };
     }
     const failure = extractTtsFailure(error, redact);
     return {
       completed: false,
       interruptedReason: `${failure.stage}:${failure.code ?? "ERR"}`,
       error: failure,
+      deliveryEvidence: makeEvidence({
+        naturalDrain: false,
+        interruptedReason: `${failure.stage}:${failure.code ?? "ERR"}`,
+      }),
     };
   } finally {
     signal.removeEventListener("abort", stopSystemPoll);

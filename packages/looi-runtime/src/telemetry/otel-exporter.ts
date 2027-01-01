@@ -19,6 +19,9 @@ const LANGFUSE_STRINGIFIED_KEYS = new Set([
   "langfuse.observation.usage_details",
   "langfuse.observation.cost_details",
   "langfuse.observation.model.parameters",
+  "langfuse.experiment.metadata",
+  "langfuse.experiment.item.expected_output",
+  "langfuse.experiment.item.metadata",
 ]);
 
 const RETRYABLE_HTTP_STATUS = new Set([408, 429, 500, 502, 503, 504]);

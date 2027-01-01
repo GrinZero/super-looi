@@ -648,3 +648,40 @@ impl IntelligentUiHost {
 pub(crate) fn test_wait_idle() {
     supervisor().wait_until_idle();
 }
+
+/// Pure-Rust bridge entrypoints used by the offline evaluation CLI (`src/bin/iui-sandbox-cli.rs`)
+/// to drive the exact production `Supervisor` + QuickJS `IntelligentUiSandbox` from Node evals.
+pub fn cli_open(owner: &str, request_json: &str) -> Result<String, String> {
+    supervisor()
+        .open(owner, request_json)
+        .and_then(|reply| {
+            serde_json::to_string(&reply)
+                .map_err(|e| UiFailure::new("ui.open", "E_SERIALIZE", e.to_string()))
+        })
+        .map_err(|err| err.to_error_envelope_json())
+}
+
+pub fn cli_step_blocking(owner: &str, request_json: &str) -> String {
+    let rx = match supervisor().enqueue_step(owner, request_json) {
+        Ok(rx) => rx,
+        Err(err) => return err.to_error_envelope_json(),
+    };
+    match rx.blocking_recv() {
+        Ok(Ok(ok_json)) => ok_json,
+        Ok(Err(err)) => err.to_error_envelope_json(),
+        Err(_) => UiFailure::new(
+            "ui.supervisor",
+            "E_WORKER_CLOSED",
+            "looi-iui worker channel dropped",
+        )
+        .to_error_envelope_json(),
+    }
+}
+
+pub fn cli_close(owner: &str, sid: &str, epoch: &str, reason: &str) {
+    supervisor().close(owner, sid, epoch, reason);
+}
+
+pub fn cli_release_owner(owner: &str) {
+    supervisor().release_owner(owner);
+}

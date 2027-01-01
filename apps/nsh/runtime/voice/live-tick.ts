@@ -164,7 +164,14 @@ export function tick(this: SessionRuntime): void {
       if (this.activeSpokenNotice) {
         const completedNotice = this.activeSpokenNotice;
         this.activeSpokenNotice = undefined;
-        this.resolveSpokenNotice(completedNotice, { completed: true });
+        this.resolveSpokenNotice(completedNotice, {
+          completed: true,
+          deliveryEvidence: {
+            noticeId: completedNotice.id,
+            naturalDrain: true,
+            silentCompletion: false,
+          },
+        });
       }
       if (this.purpose === "preview") {
         void this.writeQueue.then(() => {

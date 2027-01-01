@@ -1,3 +1,4 @@
+import type { TraceContext } from "@super-looi/runtime/telemetry";
 import {
   IUI_FACTS_MAX_CHARS,
   IUI_GOAL_MAX_CHARS,
@@ -12,6 +13,7 @@ export interface IntelligentUiVoiceToolPort {
     callId: string,
     input: unknown,
     signal?: AbortSignal,
+    options?: { readonly traceContext?: TraceContext },
   ): Promise<IuiPresentReceipt>;
   dismiss(
     origin: Extract<IuiOrigin, { kind: "voice" }>,
@@ -27,6 +29,7 @@ export interface IntelligentUiVoiceBinding {
   readonly locale: () => "zh-CN" | "en-US";
   readonly providerId?: () => string;
   readonly turnId?: (callId?: string) => string;
+  readonly traceContext?: (callId?: string) => TraceContext | undefined;
   readonly ingressSeq?: (callId?: string) => number | undefined;
   readonly claimTurn?: (turnKey: string) => boolean;
   readonly getTurnOutcome?: (
@@ -156,11 +159,13 @@ export function createVoiceIntelligentUiTools(binding: IntelligentUiVoiceBinding
             },
           };
         }
+        const traceContext = binding.traceContext?.(callId);
         const promise = binding.port.present(
           origin,
           callId || `${origin.turnId}:present`,
           args,
           signal,
+          traceContext ? { traceContext } : undefined,
         );
         setOutcome(turnKey, { kind: "present", promise });
         return await promise;

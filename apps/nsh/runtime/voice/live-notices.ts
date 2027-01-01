@@ -6,7 +6,11 @@ const MAX_NOTICE_QUEUE = 8;
 export function resolveSpokenNotice(
   this: SessionRuntime,
   notice: VoiceProactiveNotice | undefined,
-  result: { readonly completed: boolean; readonly interruptedReason?: string },
+  result: {
+    readonly completed: boolean;
+    readonly interruptedReason?: string;
+    readonly deliveryEvidence?: import("@super-looi/runtime/proactive").ProactiveSpeechEvidence;
+  },
 ): void {
   if (!notice || !notice.onResult || this.resolvedNoticeCallbacks.has(notice)) return;
   this.resolvedNoticeCallbacks.add(notice);
@@ -326,7 +330,16 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
             this.noticeResponseFinishedDuringDispatch = false;
             if (this.activeSpokenNotice === notice) {
               this.activeSpokenNotice = undefined;
-              this.resolveSpokenNotice(notice, { completed: true });
+              this.resolveSpokenNotice(notice, {
+                completed: true,
+                deliveryEvidence: {
+                  noticeId: notice.id,
+                  pcmBytesEnqueued: 0,
+                  audioChunks: 0,
+                  naturalDrain: false,
+                  silentCompletion: true,
+                },
+              });
             }
             if (
               this.phase !== "speaking" &&

@@ -371,7 +371,16 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
         const completedNotice = this.activeSpokenNotice;
         this.activeSpokenNotice = undefined;
         // Keep `restrictedUntilNextUserTurn` intact across secondary responses until next user speech.
-        this.resolveSpokenNotice(completedNotice, { completed: true });
+        this.resolveSpokenNotice(completedNotice, {
+          completed: true,
+          deliveryEvidence: {
+            noticeId: completedNotice.id,
+            pcmBytesEnqueued: 0,
+            audioChunks: 0,
+            naturalDrain: false,
+            silentCompletion: true,
+          },
+        });
       }
       if (
         this.toolsRunning === 0 &&

@@ -214,7 +214,11 @@ export interface VoiceProactiveNotice {
   readonly skipContextLedger?: boolean;
   readonly cancelOnUserTurn?: boolean;
   readonly suppressWhenMuted?: boolean;
-  onResult?: (result: { readonly completed: boolean; readonly interruptedReason?: string }) => void;
+  onResult?: (result: {
+    readonly completed: boolean;
+    readonly interruptedReason?: string;
+    readonly deliveryEvidence?: import("@super-looi/runtime/proactive").ProactiveSpeechEvidence;
+  }) => void;
 }
 
 export type VoiceTaskSubmissionResult =

@@ -101,6 +101,18 @@ export interface ProactiveHostState {
   readonly userPreferenceContext?: string;
 }
 
+export interface ProactiveSpeechEvidence {
+  readonly noticeId?: string;
+  readonly pcmBytesEnqueued?: number;
+  readonly audioChunks?: number;
+  readonly firstAudioMs?: number;
+  readonly drainedMs?: number;
+  readonly naturalDrain?: boolean;
+  readonly silentCompletion?: boolean;
+  readonly interruptedReason?: string;
+  readonly blockedReason?: string;
+}
+
 export interface ProactiveDecisionResult {
   readonly eventId: string;
   readonly source: ProactiveSource;
@@ -117,6 +129,7 @@ export interface ProactiveDecisionResult {
   readonly decidedAt: string;
   readonly latencyMs: number;
   readonly error?: ProactiveFailure;
+  readonly deliveryEvidence?: ProactiveSpeechEvidence;
 }
 
 export interface ProactiveSpeakRequest {
@@ -140,6 +153,7 @@ export interface ProactiveSpeakOutcome {
   readonly channel: Exclude<ProactiveDeliveryChannel, "visual_only" | "os_notification">;
   readonly interruptedReason?: string;
   readonly error?: ProactiveFailure;
+  readonly deliveryEvidence?: ProactiveSpeechEvidence;
 }
 
 export interface ProactiveDeliveryPort {

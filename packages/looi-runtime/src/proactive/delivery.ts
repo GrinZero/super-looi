@@ -139,6 +139,18 @@ export function endProactiveSpan(
   if (!span) return;
   span.end(
     {
+      "proactive.event_id": result.eventId,
+      "proactive.channel": result.channel,
+      "proactive.spoken": result.spoken,
+      ...(result.deliveryEvidence?.noticeId
+        ? { "voice.notice_id": result.deliveryEvidence.noticeId }
+        : {}),
+      ...(result.deliveryEvidence?.silentCompletion !== undefined
+        ? { "proactive.silent_completion": result.deliveryEvidence.silentCompletion }
+        : {}),
+      ...(result.deliveryEvidence
+        ? { "proactive.delivery_evidence": result.deliveryEvidence }
+        : {}),
       "langfuse.observation.output": {
         action: result.action,
         spoken: result.spoken,
@@ -146,6 +158,7 @@ export function endProactiveSpan(
         followUpExpected: result.followUpExpected,
         reason: result.reason,
         ...(result.suppressedReason ? { suppressedReason: result.suppressedReason } : {}),
+        ...(result.deliveryEvidence ? { deliveryEvidence: result.deliveryEvidence } : {}),
       },
       ...(result.error
         ? {

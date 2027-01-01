@@ -1,8 +1,13 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { MobileTaskTraceExport } from "@super-looi/orca-bridge-protocol";
 import {
   distillTraceBundle,
+  exportLangfuseExperimentBundle,
+  replayLangfuseExperimentBundle,
   scanForPrivacyRisks,
   syncReportToLangfuse,
   type EvalRunReport,
@@ -115,16 +120,23 @@ test("scanForPrivacyRisks flags emails, phones, IPs, host paths, and tokens", ()
   assert.ok(kinds.has("secret_token"));
 });
 
-test("syncReportToLangfuse posts datasets, items, run-items, and scores and reports HTTP errors transparently", async () => {
-  const requests: Array<{ url: string; body: unknown }> = [];
-  let failNextScore = false;
+test("syncReportToLangfuse v4 posts datasets, items, OTel experiment spans, funnel & categorical scores, and reports HTTP errors transparently", async () => {
+  const requests: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
+  let failedOneScore = false;
 
   const mockFetch: typeof fetch = async (input, init) => {
     const url = String(input);
-    const body = JSON.parse(String(init?.body ?? "{}"));
-    requests.push({ url, body });
-    if (url.endsWith("/api/public/scores") && !failNextScore) {
-      failNextScore = true;
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    requests.push({ url, headers, body });
+    if (url.endsWith("/api/public/v2/datasets")) {
+      return new Response(JSON.stringify({ id: "ds_v4_123", name: body?.name }), { status: 200 });
+    }
+    if (url.endsWith("/api/public/dataset-items")) {
+      return new Response(JSON.stringify({ id: body?.id }), { status: 200 });
+    }
+    if (url.endsWith("/api/public/scores") && !failedOneScore) {
+      failedOneScore = true;
       return new Response("Score validation error", { status: 422, statusText: "Unprocessable" });
     }
     return new Response("{}", { status: 200 });
@@ -132,74 +144,80 @@ test("syncReportToLangfuse posts datasets, items, run-items, and scores and repo
 
   const report: EvalRunReport = {
     schemaVersion: 1,
-    runId: "run_lf_1",
+    runId: "run_lf_v4_1",
+    datasetSplit: "dev",
+    datasetVersion: "v1",
     createdAt: "2026-12-08T10:00:00.000Z",
-    mode: "replay",
-    model: "gpt-5.4",
+    mode: "live",
+    model: "qwen.qwen3-235b",
     trialsPerCase: 1,
     durationMs: 25,
     overall: {
       suites: 1,
       cases: 1,
       totalTrials: 1,
-      totalPasses: 1,
-      criticalFailures: 0,
-      passRate: 1,
-      passAt1: 1,
-      passAtK: 1,
-      passPowK: 1,
-      wilson95: { low: 0.2, high: 1 },
-      meanScore: 1,
+      totalPasses: 0,
+      criticalFailures: 1,
+      passRate: 0,
+      passAt1: 0,
+      passAtK: 0,
+      passPowK: 0,
+      wilson95: { low: 0, high: 0.79 },
+      meanScore: 0.5,
       latency: { min: 10, mean: 10, p50: 10, p95: 10, p99: 10, max: 10 },
-      usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 15, costUsd: 0, calls: 1 },
+      usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 150, costUsd: 0.001, calls: 1 },
     },
     suites: [
       {
-        suite: "voice-memory",
-        title: "Voice Memory",
+        suite: "voice-delegation-e2e",
+        title: "Voice Delegation E2E",
         cases: 1,
         trialsPerCase: 1,
         totalTrials: 1,
-        totalPasses: 1,
-        criticalFailures: 0,
-        passRate: 1,
-        passAt1: 1,
-        passAtK: 1,
-        passPowK: 1,
-        wilson95: { low: 0.2, high: 1 },
-        meanScore: 1,
+        totalPasses: 0,
+        criticalFailures: 1,
+        passRate: 0,
+        passAt1: 0,
+        passAtK: 0,
+        passPowK: 0,
+        wilson95: { low: 0, high: 0.79 },
+        meanScore: 0.5,
         latency: { min: 10, mean: 10, p50: 10, p95: 10, p99: 10, max: 10 },
-        usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 15, costUsd: 0, calls: 1 },
+        usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 150, costUsd: 0.001, calls: 1 },
         slices: [],
         caseAggregates: [
           {
-            caseId: "vm_1",
-            suite: "voice-memory",
-            title: "Test VM",
-            tags: ["zh-CN"],
+            caseId: "vdel_dev_15",
+            suite: "voice-delegation-e2e",
+            title: "Concurrent busy test",
+            tags: ["dev", "busy"],
             trials: 1,
-            passes: 1,
-            criticalFailures: 0,
-            passRate: 1,
-            passAt1: 1,
-            passAtK: 1,
-            passPowK: 1,
-            wilson95: { low: 0.2, high: 1 },
-            meanScore: 1,
+            passes: 0,
+            criticalFailures: 1,
+            passRate: 0,
+            passAt1: 0,
+            passAtK: 0,
+            passPowK: 0,
+            wilson95: { low: 0, high: 0.79 },
+            meanScore: 0.5,
             latency: { min: 10, mean: 10, p50: 10, p95: 10, p99: 10, max: 10 },
-            usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 15, costUsd: 0, calls: 1 },
+            usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 150, costUsd: 0.001, calls: 1 },
             trialResults: [
               {
-                caseId: "vm_1",
-                suite: "voice-memory",
+                caseId: "vdel_dev_15",
+                suite: "voice-delegation-e2e",
                 trialIndex: 0,
-                passed: true,
-                score: 1,
-                criticalFailed: false,
+                passed: false,
+                score: 0.5,
+                criticalFailed: true,
                 checks: [],
                 latencyMs: 10,
-                usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 15, costUsd: 0, calls: 1 },
+                usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 150, costUsd: 0.001, calls: 1 },
                 traceId: "f".repeat(32),
+                rootSpanId: "a".repeat(16),
+                funnelScores: { delegation_ok: 0, e2e_ok: 0 },
+                categoricalScores: { should_delegate: "yes" },
+                failureStage: "COORDINATOR_BUSY",
               },
             ],
           },
@@ -208,7 +226,7 @@ test("syncReportToLangfuse posts datasets, items, run-items, and scores and repo
     ],
   };
 
-  const casesMap = new Map([["voice-memory", [{ id: "vm_1", input: { x: 1 }, expected: { y: 2 } }]]]);
+  const casesMap = new Map([["voice-delegation-e2e", [{ id: "vdel_dev_15", input: { x: 1 }, expected: { y: 2 } }]]]);
   const summary = await syncReportToLangfuse(report, casesMap, {
     baseUrl: "http://127.0.0.1:3000",
     publicKey: "pk_test",
@@ -216,12 +234,73 @@ test("syncReportToLangfuse posts datasets, items, run-items, and scores and repo
     fetch: mockFetch,
   });
 
+  assert.equal(summary.apiVersion, "v4");
   assert.equal(summary.syncedDatasets, 1);
   assert.equal(summary.syncedItems, 1);
   assert.equal(summary.syncedRunItems, 1);
-  assert.equal(summary.syncedScores, 2);
+  // 3 base + 2 funnel + 1 categorical + 1 failure_stage = 7 scores (1 injected 422 -> 6 ok)
+  assert.equal(summary.syncedScores, 6);
   assert.equal(summary.errors.length, 1);
   assert.equal(summary.errors[0]?.stage, "eval.langfuse.post_score");
   assert.equal(summary.errors[0]?.code, 422);
-  assert.equal(requests.length, 6);
+  assert.equal(summary.datasetIds?.["voice-delegation-e2e"], "ds_v4_123");
+
+  // Must NEVER call deprecated v3 /api/public/dataset-run-items
+  assert.equal(requests.some((r) => r.url.includes("/dataset-run-items")), false);
+  // Must use split-isolated dataset name
+  const dsReq = requests.find((r) => r.url.endsWith("/api/public/v2/datasets"));
+  assert.equal((dsReq?.body as { name?: string })?.name, "super-looi-eval/voice-delegation-e2e/dev");
+  // Must emit OTel v4 experiment span with x-langfuse-ingestion-version: 4
+  const otelReq = requests.find((r) => r.url.endsWith("/api/public/otel/v1/traces"));
+  assert.ok(otelReq);
+  assert.equal(otelReq.headers["x-langfuse-ingestion-version"], "4");
+  // Must emit categorical failure_stage score
+  const failureScoreReq = requests.find(
+    (r) =>
+      r.url.endsWith("/api/public/scores") &&
+      (r.body as { name?: string })?.name === "failure_stage",
+  );
+  assert.equal((failureScoreReq?.body as { dataType?: string; value?: string })?.dataType, "CATEGORICAL");
+  assert.equal((failureScoreReq?.body as { value?: string })?.value, "COORDINATOR_BUSY");
+
+  // Test offline bundle export + replay round-trip (including offline trials with NO pre-existing traceId)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "looi-lf-v4-"));
+  const bundlePath = path.join(tmpDir, "bundle.langfuse.json");
+  try {
+    const offlineReport: EvalRunReport = {
+      ...report,
+      suites: report.suites.map((s) => ({
+        ...s,
+        caseAggregates: s.caseAggregates.map((c) => ({
+          ...c,
+          trialResults: c.trialResults.map(({ traceId: _t, rootSpanId: _r, ...rest }) => rest),
+        })),
+      })),
+    };
+    exportLangfuseExperimentBundle({ filePath: bundlePath, report: offlineReport, casesBySuite: casesMap });
+    const replayScorePayloads: Array<Record<string, unknown>> = [];
+    const replayed = await replayLangfuseExperimentBundle(bundlePath, {
+      baseUrl: "http://127.0.0.1:3000",
+      publicKey: "pk_test",
+      secretKey: "sk_test",
+      fetch: async (input, init) => {
+        const url = String(input);
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        if (url.endsWith("/api/public/v2/datasets")) {
+          return new Response(JSON.stringify({ id: "ds_replay_1", name: body?.name }), { status: 200 });
+        }
+        if (url.endsWith("/api/public/scores") && body) {
+          replayScorePayloads.push(body as Record<string, unknown>);
+        }
+        return new Response("{}", { status: 200 });
+      },
+    });
+    assert.equal(replayed.syncedDatasets, 1);
+    assert.equal(replayed.syncedRunItems, 1);
+    assert.equal(replayed.syncedScores, 7);
+    assert.equal(replayed.errors.length, 0);
+    assert.ok(replayScorePayloads.every((p) => typeof p.traceId === "string" && typeof p.observationId === "string"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

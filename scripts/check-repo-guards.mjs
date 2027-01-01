@@ -466,12 +466,48 @@ async function checkPluginManifestBoundary(errors) {
   }
 }
 
+function checkHoldoutIsolation(errors) {
+  const trackedFiles = gitFiles();
+  for (const rel of trackedFiles) {
+    if (/\.holdout\.(?:jsonl|json)$/i.test(rel) || /(?:^|\/)holdout(?:[-_/.]|$)/i.test(rel)) {
+      errors.push(`[holdout-isolation] Holdout dataset file must not be tracked in repo: ${rel}`);
+    }
+  }
+  const datasetFiles = listFilesRecursive("evals/datasets", (abs) => /\.jsonl?$/i.test(abs));
+  for (const rel of datasetFiles) {
+    const full = path.join(ROOT, rel);
+    if (/(?:^|\/)holdout(?:[-_/.]|$)|\.holdout\./i.test(rel)) {
+      errors.push(`[holdout-isolation] Holdout dataset file found inside repo: ${rel}`);
+      continue;
+    }
+    if (!rel.endsWith(".jsonl")) continue;
+    const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i]?.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        const id = typeof parsed?.id === "string" ? parsed.id : "";
+        const tags = Array.isArray(parsed?.tags) ? parsed.tags : [];
+        if (/holdout/i.test(id) || tags.some((t) => typeof t === "string" && /^holdout$/i.test(t))) {
+          errors.push(
+            `[holdout-isolation] ${rel}:${i + 1} contains holdout-tagged case "${id}" inside main repo`,
+          );
+        }
+      } catch {
+        // Schema validation is handled by `pnpm eval validate`.
+      }
+    }
+  }
+}
+
 const errors = [];
 checkDocLinks(errors);
 checkToolchainHygiene(errors);
 checkLandscapeOrientation(errors);
 checkNshSemanticTokens(errors);
 checkAppSelfContainedBoundary(errors);
+checkHoldoutIsolation(errors);
 await checkPluginManifestBoundary(errors);
 
 if (errors.length > 0) {
@@ -479,4 +515,4 @@ if (errors.length > 0) {
   for (const err of errors) console.error(`  - ${err}`);
   process.exit(1);
 }
-console.log("All repo guards passed (doc-links, toolchain-hygiene, landscape, tokens, app-boundary, plugin-boundary).");
+console.log("All repo guards passed (doc-links, toolchain-hygiene, landscape, tokens, app-boundary, holdout-isolation, plugin-boundary).");

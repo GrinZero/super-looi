@@ -5,12 +5,14 @@ import {
   type EvalSuiteAdapter,
 } from "@super-looi/eval";
 import { fastpathVoiceSuite } from "./suites/fastpath-voice.js";
+import { genUiLiveE2eSuite } from "./suites/genui-live-e2e.js";
 import { homeSemanticSuite } from "./suites/home-semantic.js";
 import { memoryDreamSuite } from "./suites/memory-dream.js";
+import { voiceDelegationE2eSuite } from "./suites/voice-delegation-e2e.js";
 import { voiceIntentSuite } from "./suites/voice-intent.js";
 import { voiceMemorySuite } from "./suites/voice-memory.js";
 
-export const ALL_EVAL_SUITES: readonly EvalSuiteAdapter<any, any>[] = [
+export const REPLAY_EVAL_SUITES: readonly EvalSuiteAdapter<any, any>[] = [
   voiceMemorySuite,
   postTurnFollowupSuite,
   memoryDreamSuite,
@@ -18,6 +20,16 @@ export const ALL_EVAL_SUITES: readonly EvalSuiteAdapter<any, any>[] = [
   voiceIntentSuite,
   homeSemanticSuite,
   fastpathVoiceSuite,
+];
+
+export const LIVE_CORE_FUNNEL_SUITES: readonly EvalSuiteAdapter<any, any>[] = [
+  voiceDelegationE2eSuite,
+  genUiLiveE2eSuite,
+];
+
+export const ALL_EVAL_SUITES: readonly EvalSuiteAdapter<any, any>[] = [
+  ...REPLAY_EVAL_SUITES,
+  ...LIVE_CORE_FUNNEL_SUITES,
 ];
 
 export function resolveSuites(requested?: readonly string[]): EvalSuiteAdapter<any, any>[] {

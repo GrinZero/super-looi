@@ -354,7 +354,14 @@ export function createVoiceToolDefinitions(
     }
   }
   if (host.intelligentUi) {
-    for (const toolDef of createVoiceIntelligentUiTools(host.intelligentUi)) {
+    const binding =
+      host.intelligentUi.traceContext || !host.toolTraceContext
+        ? host.intelligentUi
+        : {
+            ...host.intelligentUi,
+            traceContext: (callId?: string) => (callId ? host.toolTraceContext?.(callId) : undefined),
+          };
+    for (const toolDef of createVoiceIntelligentUiTools(binding)) {
       push(toolDef);
     }
   }

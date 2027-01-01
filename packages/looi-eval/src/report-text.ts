@@ -67,6 +67,34 @@ export function formatTerminalScorecard(
         `  └─ Binary F1=${c.f1.toFixed(3)} (Precision=${c.precision.toFixed(3)}, Recall=${c.recall.toFixed(3)}, FPR=${pct(c.falsePositiveRate)}, TP=${c.counts.tp}/FP=${c.counts.fp}/TN=${c.counts.tn}/FN=${c.counts.fn})`,
       );
     }
+    const trials = s.caseAggregates.flatMap((c) => c.trialResults);
+    const funnelKeys = new Set<string>();
+    const failureCounts = new Map<string, number>();
+    for (const t of trials) {
+      if (t.funnelScores) {
+        for (const k of Object.keys(t.funnelScores)) funnelKeys.add(k);
+      }
+      if (t.failureStage && t.failureStage !== "NONE") {
+        failureCounts.set(t.failureStage, (failureCounts.get(t.failureStage) ?? 0) + 1);
+      }
+    }
+    if (funnelKeys.size > 0) {
+      const parts = [...funnelKeys].map((k) => {
+        const vals = trials
+          .map((t) => t.funnelScores?.[k])
+          .filter((v): v is number => typeof v === "number");
+        const mean = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+        return `${k}=${pct(mean)}`;
+      });
+      lines.push(`  └─ Funnel: ${parts.join(" | ")}`);
+    }
+    if (failureCounts.size > 0) {
+      const top = [...failureCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([stage, count]) => `${stage}:${count}`)
+        .join(", ");
+      lines.push(`  └─ Failure stages: ${top}`);
+    }
   }
 
   const failedCases = report.suites.flatMap((s) =>

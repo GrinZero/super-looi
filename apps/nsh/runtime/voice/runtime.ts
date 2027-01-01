@@ -999,7 +999,11 @@ export class VoiceRuntime {
         clearTimeout(this.proactiveFollowUpTimer);
         this.proactiveFollowUpTimer = undefined;
       }
-      const result = await new Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>((resolve) => {
+      const result = await new Promise<{
+        readonly completed: boolean;
+        readonly interruptedReason?: string;
+        readonly deliveryEvidence?: import("@super-looi/runtime/proactive").ProactiveSpeechEvidence;
+      }>((resolve) => {
         const cancel = () => existing.cancelNotice(notice);
         const notice: VoiceProactiveNotice = {
           id: request.id,
@@ -1036,6 +1040,7 @@ export class VoiceRuntime {
         completed: result.completed,
         channel: "active_session",
         ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
+        ...(result.deliveryEvidence ? { deliveryEvidence: result.deliveryEvidence } : {}),
       };
     }
 
@@ -1084,7 +1089,11 @@ export class VoiceRuntime {
       }
       let userEngaged = false;
       this.proactiveFollowUpSession = active;
-      const result = await new Promise<{ readonly completed: boolean; readonly interruptedReason?: string }>((resolve) => {
+      const result = await new Promise<{
+        readonly completed: boolean;
+        readonly interruptedReason?: string;
+        readonly deliveryEvidence?: import("@super-looi/runtime/proactive").ProactiveSpeechEvidence;
+      }>((resolve) => {
         active.enqueueNotice({
           id: request.id,
           voiceOnly: request.voiceOnly,
@@ -1118,6 +1127,7 @@ export class VoiceRuntime {
         completed: result.completed,
         channel: "standby_realtime",
         ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
+        ...(result.deliveryEvidence ? { deliveryEvidence: result.deliveryEvidence } : {}),
       };
     }
 
@@ -1192,6 +1202,9 @@ export class VoiceRuntime {
         channel: "standby_tts",
         ...(outcome.interruptedReason ? { interruptedReason: outcome.interruptedReason } : {}),
         ...(outcome.error ? { error: outcome.error } : {}),
+        ...(outcome.deliveryEvidence
+          ? { deliveryEvidence: { ...outcome.deliveryEvidence, noticeId: request.id } }
+          : {}),
       };
     }
 

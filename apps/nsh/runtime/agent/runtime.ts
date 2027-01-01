@@ -672,7 +672,12 @@ export class AgentRuntime {
             createPresentIntelligentUiPiTool(
               this.intelligentUiPort,
               rootOrigin,
-              options.modelOverride ? { override: options.modelOverride } : undefined,
+              options.modelOverride || options.traceContext
+                ? {
+                    ...(options.modelOverride ? { override: options.modelOverride } : {}),
+                    ...(options.traceContext ? { traceContext: options.traceContext } : {}),
+                  }
+                : undefined,
             ),
             createDismissIntelligentUiPiTool(this.intelligentUiPort, rootOrigin),
           ]

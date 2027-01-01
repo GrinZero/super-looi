@@ -13,7 +13,7 @@ mod compat;
 mod credentials;
 mod device_camera;
 mod device_motion;
-mod intelligent_ui;
+pub mod intelligent_ui;
 mod lan_room;
 #[cfg(any(
     test,

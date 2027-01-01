@@ -6,7 +6,13 @@ import { CassetteStore, emptyUsage } from "./cassette.js";
 import { scanForPrivacyRisks, type PrivacyRiskFinding } from "./distill.js";
 import { EvalModelGateway, runWithConcurrency } from "./gateway.js";
 import { evaluateRubricWithJudge, summarizeChecks } from "./graders.js";
-import { syncReportToLangfuse, type LangfuseSyncConfig } from "./langfuse-sync.js";
+import {
+  exportLangfuseExperimentBundle,
+  prepareLangfuseExperiments,
+  syncReportToLangfuse,
+  type LangfuseSyncConfig,
+  type PreparedLangfuseSession,
+} from "./langfuse-sync.js";
 import {
   aggregateCaseTrials,
   aggregateSuiteResults,
@@ -16,6 +22,7 @@ import {
 } from "./stats.js";
 import type {
   EvalCaseBase,
+  EvalDatasetSplit,
   EvalModelMode,
   EvalModelTarget,
   EvalRunReport,
@@ -140,6 +147,8 @@ export function validateSuitesDatasets(
 export interface RunEvalSessionOptions {
   readonly runId?: string;
   readonly label?: string;
+  readonly datasetSplit?: EvalDatasetSplit;
+  readonly datasetVersion?: string;
   readonly suites: readonly EvalSuiteAdapter<any, any>[];
   readonly resolveDatasetPath?: (adapter: EvalSuiteAdapter<any, any>) => string;
   readonly caseIds?: readonly string[];
@@ -155,6 +164,7 @@ export interface RunEvalSessionOptions {
   readonly strictDigest?: boolean;
   readonly secrets?: readonly string[];
   readonly langfuse?: LangfuseSyncConfig;
+  readonly exportLangfusePath?: string;
   readonly onProgress?: (event: { suite: string; caseId: string; trialIndex: number; passed: boolean }) => void;
 }
 
@@ -190,27 +200,57 @@ export async function runEvalSession(options: RunEvalSessionOptions): Promise<Ev
 
   const suiteSummaries: EvalSuiteSummary[] = [];
   const casesBySuite = new Map<string, EvalCaseBase[]>();
+  const resolvedSuites: Array<{
+    readonly adapter: EvalSuiteAdapter<any, any>;
+    readonly cases: EvalCaseBase[];
+  }> = [];
+
+  for (const adapter of options.suites) {
+    const datasetPath = options.resolveDatasetPath
+      ? options.resolveDatasetPath(adapter)
+      : path.resolve(adapter.defaultDatasetPath);
+    let cases = loadDatasetJsonl(datasetPath, adapter.id);
+
+    if (options.caseIds && options.caseIds.length > 0) {
+      const allow = new Set(options.caseIds);
+      cases = cases.filter((c) => allow.has(c.id));
+    }
+    if (options.tags && options.tags.length > 0) {
+      const requiredTags = new Set(options.tags);
+      cases = cases.filter((c) => c.tags.some((t) => requiredTags.has(t)));
+    }
+    if (options.limitPerSuite && options.limitPerSuite > 0) {
+      cases = cases.slice(0, options.limitPerSuite);
+    }
+    casesBySuite.set(adapter.id, cases);
+    if (cases.length > 0) {
+      resolvedSuites.push({ adapter, cases });
+    }
+  }
+
+  let preparedLangfuse: PreparedLangfuseSession | undefined;
+  if (options.langfuse && resolvedSuites.length > 0) {
+    preparedLangfuse = await prepareLangfuseExperiments({
+      runId,
+      label: options.label,
+      model: options.target.model,
+      mode: options.mode,
+      suites: resolvedSuites.map((entry) => ({
+        suite: entry.adapter.id,
+        title: entry.adapter.title,
+        cases: entry.cases,
+      })),
+      config: {
+        ...options.langfuse,
+        datasetSplit: options.langfuse.datasetSplit ?? options.datasetSplit,
+        datasetVersion: options.langfuse.datasetVersion ?? options.datasetVersion,
+      },
+    });
+  }
 
   try {
-    for (const adapter of options.suites) {
-      const datasetPath = options.resolveDatasetPath
-        ? options.resolveDatasetPath(adapter)
-        : path.resolve(adapter.defaultDatasetPath);
-      let cases = loadDatasetJsonl(datasetPath, adapter.id);
-
-      if (options.caseIds && options.caseIds.length > 0) {
-        const allow = new Set(options.caseIds);
-        cases = cases.filter((c) => allow.has(c.id));
-      }
-      if (options.tags && options.tags.length > 0) {
-        const requiredTags = new Set(options.tags);
-        cases = cases.filter((c) => c.tags.some((t) => requiredTags.has(t)));
-      }
-      if (options.limitPerSuite && options.limitPerSuite > 0) {
-        cases = cases.slice(0, options.limitPerSuite);
-      }
-      casesBySuite.set(adapter.id, cases);
-      if (cases.length === 0) continue;
+    for (const { adapter, cases } of resolvedSuites) {
+      const preparedSuite = preparedLangfuse?.bySuite.get(adapter.id);
 
       const caseAggregates = await runWithConcurrency(cases, concurrency, async (evalCase) => {
         const trialResults: EvalTrialResult[] = [];
@@ -228,15 +268,45 @@ export async function runEvalSession(options: RunEvalSessionOptions): Promise<Ev
             secrets: options.secrets,
           });
 
+          const itemId = preparedSuite?.itemIdsByCaseId.get(evalCase.id);
+          const experimentAttrs =
+            preparedSuite && itemId
+              ? {
+                  "langfuse.experiment.id": preparedSuite.experimentId,
+                  "langfuse.experiment.name": preparedSuite.experimentName,
+                  "langfuse.experiment.description": preparedSuite.experimentDescription,
+                  "langfuse.experiment.dataset.id": preparedSuite.datasetId,
+                  "langfuse.experiment.item.id": itemId,
+                  "langfuse.experiment.item.expected_output": evalCase.expected,
+                  "langfuse.experiment.metadata": {
+                    runId,
+                    suite: adapter.id,
+                    mode: options.mode,
+                    model: options.target.model,
+                    ...(options.datasetSplit ? { split: options.datasetSplit } : {}),
+                    ...(options.datasetVersion ? { version: options.datasetVersion } : {}),
+                  },
+                }
+              : {};
+
           const rootSpan = tracer.enabled
             ? tracer.start(`eval.${adapter.id}.${evalCase.id}`, "agent", undefined, {
+                ...experimentAttrs,
+                "langfuse.observation.input": evalCase.input,
                 "langfuse.observation.metadata.suite": adapter.id,
                 "langfuse.observation.metadata.caseId": evalCase.id,
                 "langfuse.observation.metadata.trialIndex": trialIndex,
                 "langfuse.observation.metadata.mode": options.mode,
                 "langfuse.observation.metadata.model": options.target.model,
+                ...(options.datasetSplit
+                  ? { "langfuse.observation.metadata.datasetSplit": options.datasetSplit }
+                  : {}),
+                ...(options.datasetVersion
+                  ? { "langfuse.observation.metadata.datasetVersion": options.datasetVersion }
+                  : {}),
               })
             : undefined;
+          const experimentLinkedInOtel = Boolean(rootSpan && preparedSuite && itemId);
 
           try {
             const exec = await adapter.runTrial({
@@ -295,6 +365,31 @@ export async function runEvalSession(options: RunEvalSessionOptions): Promise<Ev
               "langfuse.observation.output": exec.output,
               "langfuse.observation.metadata.passed": summary.passed,
               "langfuse.observation.metadata.score": summary.score,
+              ...(exec.failureStage
+                ? { "langfuse.observation.metadata.failure_stage": exec.failureStage }
+                : {}),
+              ...(exec.funnelScores
+                ? { "langfuse.observation.metadata.funnel_scores": exec.funnelScores }
+                : {}),
+              ...(exec.correlation
+                ? { "langfuse.observation.metadata.correlation": exec.correlation }
+                : {}),
+              ...(usage.totalTokens > 0
+                ? {
+                    "langfuse.observation.usage_details": {
+                      input: usage.inputTokens,
+                      output: usage.outputTokens,
+                      total: usage.totalTokens,
+                    },
+                  }
+                : {}),
+              ...(!summary.passed
+                ? {
+                    "langfuse.observation.level": "ERROR",
+                    "langfuse.observation.status_message":
+                      judgeError?.reason ?? exec.failureStage ?? "eval_trial_failed",
+                  }
+                : {}),
             });
 
             const trial: EvalTrialResult = {
@@ -308,9 +403,15 @@ export async function runEvalSession(options: RunEvalSessionOptions): Promise<Ev
               latencyMs,
               usage,
               ...(rootSpan?.context.traceId ? { traceId: rootSpan.context.traceId } : {}),
+              ...(rootSpan?.spanId ? { rootSpanId: rootSpan.spanId } : {}),
+              ...(experimentLinkedInOtel ? { experimentLinkedInOtel: true } : {}),
               ...(judgeError ? { error: judgeError } : {}),
               ...(exec.output !== undefined ? { output: exec.output } : {}),
               ...(exec.classification ? { classification: exec.classification } : {}),
+              ...(exec.funnelScores ? { funnelScores: exec.funnelScores } : {}),
+              ...(exec.categoricalScores ? { categoricalScores: exec.categoricalScores } : {}),
+              ...(exec.failureStage ? { failureStage: exec.failureStage } : {}),
+              ...(exec.correlation ? { correlation: exec.correlation } : {}),
             };
             trialResults.push(trial);
             options.onProgress?.({
@@ -329,6 +430,7 @@ export async function runEvalSession(options: RunEvalSessionOptions): Promise<Ev
             rootSpan?.end({
               "langfuse.observation.level": "ERROR",
               "langfuse.observation.status_message": failure.reason,
+              "langfuse.observation.metadata.failure_stage": "TRIAL_EXCEPTION",
             });
             const trial: EvalTrialResult = {
               caseId: evalCase.id,
@@ -352,6 +454,9 @@ export async function runEvalSession(options: RunEvalSessionOptions): Promise<Ev
               latencyMs: Number((performance.now() - trialStarted).toFixed(2)),
               usage: gateway.consumeAccumulatedUsage(),
               ...(rootSpan?.context.traceId ? { traceId: rootSpan.context.traceId } : {}),
+              ...(rootSpan?.spanId ? { rootSpanId: rootSpan.spanId } : {}),
+              ...(experimentLinkedInOtel ? { experimentLinkedInOtel: true } : {}),
+              failureStage: "TRIAL_EXCEPTION",
               error: failure,
             };
             trialResults.push(trial);
@@ -404,6 +509,8 @@ export async function runEvalSession(options: RunEvalSessionOptions): Promise<Ev
     schemaVersion: 1,
     runId,
     ...(options.label ? { label: options.label } : {}),
+    ...(options.datasetSplit ? { datasetSplit: options.datasetSplit } : {}),
+    ...(options.datasetVersion ? { datasetVersion: options.datasetVersion } : {}),
     createdAt: new Date().toISOString(),
     mode: options.mode,
     model: options.target.model,
@@ -429,8 +536,24 @@ export async function runEvalSession(options: RunEvalSessionOptions): Promise<Ev
   };
 
   if (options.langfuse) {
-    const langfuseSync = await syncReportToLangfuse(report, casesBySuite, options.langfuse);
+    const langfuseSync = await syncReportToLangfuse(
+      report,
+      casesBySuite,
+      {
+        ...options.langfuse,
+        datasetSplit: options.langfuse.datasetSplit ?? options.datasetSplit,
+        datasetVersion: options.langfuse.datasetVersion ?? options.datasetVersion,
+        exportPath: options.langfuse.exportPath ?? options.exportLangfusePath,
+      },
+      preparedLangfuse,
+    );
     report = { ...report, langfuseSync };
+  } else if (options.exportLangfusePath) {
+    exportLangfuseExperimentBundle({
+      filePath: options.exportLangfusePath,
+      report,
+      casesBySuite,
+    });
   }
 
   return report;

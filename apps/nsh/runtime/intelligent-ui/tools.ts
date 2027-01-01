@@ -1,6 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { TierModelBinding } from "@super-looi/runtime/agent";
+import type { TraceContext } from "@super-looi/runtime/telemetry";
 import {
   IUI_FACTS_MAX_CHARS,
   IUI_GOAL_MAX_CHARS,
@@ -38,7 +39,11 @@ export interface IntelligentUiTextToolPort {
     callId: string,
     input: { goal: string; facts: string },
     signal?: AbortSignal,
-    options?: { readonly override?: TierModelBinding; readonly allow?: Array<"facts.summary"> },
+    options?: {
+      readonly override?: TierModelBinding;
+      readonly allow?: Array<"facts.summary">;
+      readonly traceContext?: TraceContext;
+    },
   ): Promise<IuiPresentReceipt>;
   dismissForOrigin(origin: IuiOrigin, reason: string): { ok: true; dismissed: boolean };
 }
@@ -57,7 +62,7 @@ function formatReceipt(receipt: unknown) {
 export function createPresentIntelligentUiPiTool(
   port: IntelligentUiTextToolPort,
   origin: IuiOrigin,
-  options?: { readonly override?: TierModelBinding },
+  options?: { readonly override?: TierModelBinding; readonly traceContext?: TraceContext },
 ): AgentTool<typeof PRESENT_INTELLIGENT_UI_PARAMETERS> {
   return {
     name: PRESENT_INTELLIGENT_UI_TOOL,

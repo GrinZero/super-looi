@@ -176,13 +176,29 @@ function sanitizeAnyValue(value: unknown, visited: WeakSet<object>): unknown {
   }
 }
 
+interface TraceMetaEntry {
+  traceName?: string;
+  sessionId?: string;
+  experimentAttrs?: Record<string, string>;
+}
+
+const EXPERIMENT_PROPAGATION_KEYS = [
+  "langfuse.experiment.id",
+  "langfuse.experiment.name",
+  "langfuse.experiment.description",
+  "langfuse.experiment.dataset.id",
+  "langfuse.experiment.item.id",
+  "langfuse.experiment.item.root_observation_id",
+] as const;
+
 function toOtelParentContext(
   parent: TraceContext | undefined,
-  traceMetaById: Map<string, { traceName?: string; sessionId?: string }>,
+  traceMetaById: Map<string, TraceMetaEntry>,
 ): Context {
   if (parent && isValidTraceId(parent.traceId)) {
     const existing = traceMetaById.get(parent.traceId);
     traceMetaById.set(parent.traceId, {
+      ...existing,
       traceName: existing?.traceName || parent.traceName || undefined,
       sessionId: existing?.sessionId || parent.sessionId || undefined,
     });
@@ -199,10 +215,11 @@ function toOtelParentContext(
 }
 
 class TraceMetaPropagatorProcessor implements SpanProcessor {
-  constructor(private readonly metaByTraceId: Map<string, { traceName?: string; sessionId?: string }>) {}
+  constructor(private readonly metaByTraceId: Map<string, TraceMetaEntry>) {}
 
   onStart(span: import("@opentelemetry/sdk-trace").Span): void {
-    const traceId = span.spanContext().traceId;
+    const sc = span.spanContext();
+    const traceId = sc.traceId;
     const attrs = span.attributes as Record<string, unknown>;
     const existing = this.metaByTraceId.get(traceId);
     const traceName =
@@ -213,7 +230,27 @@ class TraceMetaPropagatorProcessor implements SpanProcessor {
       (typeof attrs["session.id"] === "string" && attrs["session.id"]) ||
       (typeof attrs["langfuse.session.id"] === "string" && attrs["langfuse.session.id"]) ||
       existing?.sessionId;
-    this.metaByTraceId.set(traceId, { traceName, ...(sessionId ? { sessionId } : {}) });
+
+    const mergedExperiment: Record<string, string> = { ...(existing?.experimentAttrs ?? {}) };
+    for (const key of EXPERIMENT_PROPAGATION_KEYS) {
+      const val = attrs[key];
+      if (typeof val === "string" && val.length > 0) {
+        mergedExperiment[key] = val;
+      }
+    }
+    if (
+      mergedExperiment["langfuse.experiment.item.id"] &&
+      !mergedExperiment["langfuse.experiment.item.root_observation_id"]
+    ) {
+      mergedExperiment["langfuse.experiment.item.root_observation_id"] = sc.spanId;
+    }
+    const hasExperiment = Object.keys(mergedExperiment).length > 0;
+
+    this.metaByTraceId.set(traceId, {
+      traceName,
+      ...(sessionId ? { sessionId } : {}),
+      ...(hasExperiment ? { experimentAttrs: mergedExperiment } : {}),
+    });
     if (this.metaByTraceId.size > 1024) {
       const firstKey = this.metaByTraceId.keys().next().value;
       if (firstKey) this.metaByTraceId.delete(firstKey);
@@ -227,6 +264,13 @@ class TraceMetaPropagatorProcessor implements SpanProcessor {
     if (sessionId && attrs["langfuse.session.id"] === undefined) {
       span.setAttribute("langfuse.session.id", sessionId);
     }
+    if (hasExperiment) {
+      for (const [key, val] of Object.entries(mergedExperiment)) {
+        if (attrs[key] === undefined) {
+          span.setAttribute(key, val);
+        }
+      }
+    }
     if (attrs["langfuse.observation.type"] === undefined) {
       span.setAttribute("langfuse.observation.type", "span");
     }
@@ -234,7 +278,10 @@ class TraceMetaPropagatorProcessor implements SpanProcessor {
 
   onEnd(): void {}
   forceFlush(): Promise<void> { return Promise.resolve(); }
-  shutdown(): Promise<void> { return Promise.resolve(); }
+  shutdown(): Promise<void> {
+    this.metaByTraceId.clear();
+    return Promise.resolve();
+  }
 }
 
 const noopObservation: Observation = {
@@ -294,7 +341,7 @@ export function createLangfuseTracer(config?: {
     return scrub(clean) as ObservationAttributes;
   };
 
-  const traceMetaById = new Map<string, { traceName?: string; sessionId?: string }>();
+  const traceMetaById = new Map<string, TraceMetaEntry>();
   const spanProcessors: SpanProcessor[] = [new TraceMetaPropagatorProcessor(traceMetaById)];
   if (config?.onObservation) {
     spanProcessors.push(new LocalObservationSpanProcessor(config.onObservation, scrub));

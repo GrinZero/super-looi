@@ -11,8 +11,10 @@ import {
   formatMarkdownReport,
   formatTerminalScorecard,
   renderHtmlDashboard,
+  replayLangfuseExperimentBundle,
   runEvalSession,
   validateSuitesDatasets,
+  type EvalDatasetSplit,
   type EvalModelMode,
   type EvalRunReport,
   type RegressionGateConfig,
@@ -65,8 +67,10 @@ function getNum(flags: Map<string, string | boolean>, key: string): number | und
   return Number.isFinite(n) ? n : undefined;
 }
 
-function loadRepoEnv(): Record<string, string | undefined> {
-  const envPath = path.join(REPO_ROOT, ".env");
+function loadRepoEnv(explicitEnvFile?: string): Record<string, string | undefined> {
+  const envPath = explicitEnvFile
+    ? resolveRepoPath(REPO_ROOT, explicitEnvFile)
+    : path.join(REPO_ROOT, ".env");
   const fileEnv = fs.existsSync(envPath)
     ? (parseEnv(fs.readFileSync(envPath, "utf8")) as Record<string, string | undefined>)
     : {};
@@ -93,12 +97,15 @@ function printHelp(): void {
 Usage:
   pnpm eval list
   pnpm eval validate [--suite a,b]
-  pnpm eval run [--mode replay|live|mock] [--suite a,b] [--tags t1,t2] [--cases id1,id2]
-                [--trials 1] [--concurrency 4] [--model gpt-4o] [--base-url ...]
+  pnpm eval run [--mode replay|live|mock] [--suite a,b] [--split dev|holdout]
+                [--dataset-dir /path/to/datasets] [--dataset-version v1]
+                [--tags t1,t2] [--cases id1,id2] [--trials 1] [--concurrency 4]
+                [--model gpt-4o] [--base-url ...] [--env-file /path/to/.env]
                 [--cassette evals/cassettes/golden-replay.json] [--record path.json]
                 [--baseline run.json] [--judge] [--judge-model ...] [--langfuse]
-                [--json out.json] [--md out.md] [--html out.html]
-  pnpm eval compare --baseline a.json --candidate b.json [--md diff.md] [--html diff.html]
+                [--export-langfuse out.langfuse.json] [--json out.json] [--md out.md]
+  pnpm eval sync-langfuse --bundle out.langfuse.json [--env-file /path/to/.env]
+  pnpm eval compare --baseline a.json --candidate b.json [--md diff.md]
   pnpm eval distill --trace path/to/trace.json [--suite agent-trajectory] [--out draft.jsonl]
   pnpm eval perf
 `);
@@ -118,10 +125,36 @@ async function handleRun(flags: Map<string, string | boolean>): Promise<number> 
   const trials = getNum(flags, "trials") ?? 1;
   const concurrency = getNum(flags, "concurrency") ?? (modeRaw === "live" ? 3 : 4);
   const limitPerSuite = getNum(flags, "limit");
+  const splitRaw = getStr(flags, "split");
+  if (splitRaw && splitRaw !== "dev" && splitRaw !== "holdout") {
+    console.error(`Invalid --split "${splitRaw}". Expected dev | holdout.`);
+    return 2;
+  }
+  const datasetSplit = splitRaw as EvalDatasetSplit | undefined;
+  const datasetDir = getStr(flags, "dataset-dir");
+  if (datasetSplit === "holdout") {
+    if (!datasetDir) {
+      console.error("--split holdout requires an explicit external --dataset-dir outside the repository.");
+      return 2;
+    }
+    const resolvedDir = path.resolve(datasetDir);
+    const rel = path.relative(REPO_ROOT, resolvedDir);
+    if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
+      console.error(`--split holdout --dataset-dir must be outside the repository root (got "${resolvedDir}").`);
+      return 2;
+    }
+  }
+  const datasetVersion = getStr(flags, "dataset-version");
+  const exportLangfusePathRaw = getStr(flags, "export-langfuse");
+  const exportLangfusePath = exportLangfusePathRaw
+    ? resolveRepoPath(REPO_ROOT, exportLangfusePathRaw)
+    : undefined;
+  const envFile = getStr(flags, "env-file");
+
   const useLangfuse = Boolean(flags.get("langfuse"));
   const useJudge = Boolean(flags.get("judge"));
 
-  const env = modeRaw === "live" || useLangfuse ? loadRepoEnv() : {};
+  const env = modeRaw === "live" || useLangfuse || envFile ? loadRepoEnv(envFile) : {};
   const model = getStr(flags, "model") ?? env.LLM_MODEL ?? (modeRaw === "replay" ? "golden-replay-v1" : "mock-model");
   const baseUrl = getStr(flags, "base-url") ?? env.LLM_BASE_URL;
   const apiKey = env.LLM_API_KEY;
@@ -158,8 +191,18 @@ async function handleRun(flags: Map<string, string | boolean>): Promise<number> 
 
   const report = await runEvalSession({
     label: getStr(flags, "label"),
+    datasetSplit,
+    datasetVersion,
     suites,
-    resolveDatasetPath: (adapter) => resolveRepoPath(REPO_ROOT, adapter.defaultDatasetPath),
+    resolveDatasetPath: (adapter) => {
+      if (datasetDir) {
+        const splitName = datasetSplit === "holdout" ? `${adapter.id}.holdout.jsonl` : `${adapter.id}.jsonl`;
+        const candidate = path.resolve(datasetDir, splitName);
+        if (fs.existsSync(candidate)) return candidate;
+        return path.resolve(datasetDir, `${adapter.id}.jsonl`);
+      }
+      return resolveRepoPath(REPO_ROOT, adapter.defaultDatasetPath);
+    },
     caseIds: casesArg ? casesArg.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
     tags: tagsArg ? tagsArg.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
     limitPerSuite,
@@ -181,6 +224,7 @@ async function handleRun(flags: Map<string, string | boolean>): Promise<number> 
     strictDigest: Boolean(flags.get("strict-digest")),
     secrets,
     langfuse: langfuseConfig,
+    exportLangfusePath,
   });
 
   const baselineArg = getStr(flags, "baseline");
@@ -274,6 +318,34 @@ function handleDistill(flags: Map<string, string | boolean>): number {
   return result.cases.length === 0 ? 1 : 0;
 }
 
+async function handleSyncLangfuse(flags: Map<string, string | boolean>): Promise<number> {
+  const bundleArg = getStr(flags, "bundle");
+  if (!bundleArg) {
+    console.error("sync-langfuse requires --bundle <path/to/export.langfuse.json>");
+    return 2;
+  }
+  const env = loadRepoEnv(getStr(flags, "env-file"));
+  if (!env.LANGFUSE_BASE_URL || !env.LANGFUSE_PUBLIC_KEY || !env.LANGFUSE_SECRET_KEY) {
+    console.error(
+      "sync-langfuse requires LANGFUSE_BASE_URL, LANGFUSE_PUBLIC_KEY, and LANGFUSE_SECRET_KEY.",
+    );
+    return 2;
+  }
+  const summary = await replayLangfuseExperimentBundle(resolveRepoPath(REPO_ROOT, bundleArg), {
+    baseUrl: env.LANGFUSE_BASE_URL,
+    publicKey: env.LANGFUSE_PUBLIC_KEY,
+    secretKey: env.LANGFUSE_SECRET_KEY,
+    ...(getStr(flags, "experiment-name") ? { experimentName: getStr(flags, "experiment-name") } : {}),
+  });
+  console.log(
+    `Langfuse v4 Replay Sync: run="${summary.runName}" datasets=${summary.syncedDatasets} items=${summary.syncedItems} runItems=${summary.syncedRunItems} scores=${summary.syncedScores} errors=${summary.errors.length}`,
+  );
+  for (const err of summary.errors) {
+    console.error(`  ERROR [${err.stage}:${String(err.code ?? "")}] ${err.reason}`);
+  }
+  return summary.errors.length > 0 ? 1 : 0;
+}
+
 async function main(): Promise<void> {
   const { positionals, flags } = parseCliArgs(process.argv.slice(2));
   const cmd = positionals[0] ?? "help";
@@ -304,6 +376,10 @@ async function main(): Promise<void> {
   }
   if (cmd === "run") {
     process.exitCode = await handleRun(flags);
+    return;
+  }
+  if (cmd === "sync-langfuse") {
+    process.exitCode = await handleSyncLangfuse(flags);
     return;
   }
   if (cmd === "perf") {
