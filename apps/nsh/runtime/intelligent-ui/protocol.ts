@@ -1559,12 +1559,14 @@ const IUI_AVAILABLE_PHASE_SET = new Set<string>(["begin", "stream", "eof", "repa
 const IUI_REPORT_KIND_SET = new Set<string>(["attached", "visible", "ready", "error", "activity"]);
 
 const NON_REPAIRABLE_CODES = new Set<string>([
-  "E_FORBIDDEN_SYNTAX",
   "E_FORBIDDEN_TOOL",
   "E_FORBIDDEN_CAPABILITY",
   "E_UNAUTHORIZED",
   "E_PROTO_POLLUTION",
-  "E_LIMIT_EXCEEDED",
+  "E_ACTION_DENIED",
+  "E_FACTS_DENIED",
+  "E_LOCKDOWN_ASSERT",
+  "E_RENDER_SIDE_EFFECT",
   "E_BUDGET_EXCEEDED",
   "E_TIMEOUT",
   "ETIMEDOUT",
@@ -1572,14 +1574,33 @@ const NON_REPAIRABLE_CODES = new Set<string>([
   "E_CANCELLED",
   "E_REPLACED",
   "E_OOM",
+  "E_OUT_OF_MEMORY",
+  "E_STACK_OVERFLOW",
+  "E_POLL_LIMIT",
+  "E_SYSTEM_PRESSURE",
+  "E_WORKER_CLOSED",
+  "E_SANDBOX_TERMINATED",
+  "E_NO_VM",
+  "E_NO_SESSION",
+  "E_STALE_SESSION",
+  "E_BACKGROUND_JOIN",
+  "E_RUNTIME_INIT",
+  "E_CONTEXT_INIT",
+  "E_INTERNAL",
+  "E_SERIALIZE",
   "E_AUTH",
   "E_NETWORK",
   "E_HOST_STEP",
   "E_NATIVE_RENDER",
   "E_STREAM_DIVERGED",
+  "E_INCOMPLETE_STREAM",
   "E_ATTACH_DEADLINE",
   "E_UI_MODEL_UNAVAILABLE",
   "E_BUSY",
+  "E_OFFSET_MISMATCH",
+  "E_INVALID_ATTEMPT",
+  "E_INVALID_JSON",
+  "E_INVALID_TOKEN",
 ]);
 
 const NON_REPAIRABLE_STAGE_PREFIXES = [
@@ -1592,54 +1613,144 @@ const NON_REPAIRABLE_STAGE_PREFIXES = [
   "ui.network",
   "ui.permission",
   "ui.security",
+  "ui.sandbox.init",
+  "ui.sandbox.bootstrap",
+  "ui.sandbox.assert",
+  "ui.sandbox.publish",
+  "ui.tx",
+  "ui.rpc",
+  "ui.admit",
+  "ui.lifecycle",
+  "ui.tool",
 ];
+
+const REPAIRABLE_STAGE_PREFIXES = [
+  "ui.lexer",
+  "ui.parser",
+  "ui.compiler",
+  "ui.semantic",
+  "ui.runtime",
+  "ui.reconciler",
+  "ui.sandbox.eval",
+  "protocol.tree",
+];
+
+const STRUCTURAL_LIMIT_STAGE_PREFIXES = [
+  "ui.parser",
+  "ui.semantic",
+];
+
+const BUDGET_OR_QUOTA_LIMIT_REASON_RE =
+  /\b(?:budget|quota|bytes|memory|checkpoint|serialized|payload|clone|tokens?)\b/i;
+
+const REPAIRABLE_CODES = new Set<string>([
+  "E_SYNTAX",
+  "E_COMPILE",
+  "E_FORBIDDEN_SYNTAX",
+  "E_UNEXPECTED_CHAR",
+  "E_UNEXPECTED_EOF",
+  "E_INCOMPLETE",
+  "E_INVALID_STRING",
+  "E_INVALID_NUMBER",
+  "E_INVALID_ESCAPE",
+  "E_INVALID_UNICODE",
+  "E_EXPECTED_EXPR",
+  "E_EXPECTED_IDENT",
+  "E_EXPECTED_JSX",
+  "E_EXPECTED_TOKEN",
+  "E_TAG_MISMATCH",
+  "E_UNCLOSED_TAG",
+  "E_INCOMPLETE_ATTR",
+  "E_INCOMPLETE_EXPR",
+  "E_SYNTH_CLOSE_APP",
+  "E_UNKNOWN_COMPONENT",
+  "E_UNKNOWN_IDENT",
+  "E_INVALID_COMPONENT",
+  "E_DUPLICATE_COMPONENT",
+  "E_INVALID_TAG",
+  "E_FORBIDDEN_TAG",
+  "E_ROOT_NOT_PANEL",
+  "E_INVALID_PANEL",
+  "E_EMPTY_PANEL",
+  "E_NO_FINAL_FRAME",
+  "E_MISSING_KEY",
+  "E_INVALID_KEY",
+  "E_DUPLICATE_KEY",
+  "E_DUPLICATE_ID",
+  "E_INVALID_PROP",
+  "E_MISSING_PROP",
+  "E_FORBIDDEN_PROP",
+  "E_INVALID_PROPS",
+  "E_INVALID_ATTR",
+  "E_DUPLICATE_ATTR",
+  "E_INVALID_FIELD",
+  "E_UNKNOWN_FIELD",
+  "E_INVALID_PARAMS",
+  "E_INVALID_ARITY",
+  "E_INVALID_DATA",
+  "E_INVALID_OBJECT_KEY",
+  "E_INVALID_MAP",
+  "E_INVALID_HANDLER",
+  "E_INVALID_SETTER",
+  "E_INVALID_REF",
+  "E_INVALID_ACTION",
+  "E_SUBMIT_INVALID",
+  "E_MIXED_ACTION",
+  "E_MULTIPLE_ACTIONS",
+  "E_TEXT_NOT_ALLOWED",
+  "E_SHADOWING",
+  "E_SHADOW_PRIMITIVE",
+  "E_HOOK_SHAPE",
+  "E_HOOK_ORDER",
+  "E_CYCLE",
+  "E_INVALID_TREE",
+  "E_INVALID_CHILD",
+  "E_TYPE_MISMATCH",
+  "E_INVALID_VALUE",
+  "E_OUT_OF_RANGE",
+  "E_DIV_ZERO",
+  "E_BAD_EVENT",
+  "E_UNKNOWN_EVENT",
+  "E_EFFECT_LOOP",
+  "E_RUNTIME",
+  "E_JS_ERROR",
+]);
+
+const SECURITY_ESCAPE_SYNTAX_RE =
+  /\b(?:__proto__|prototype|constructor|eval|Function|globalThis|window|document|fetch|XMLHttpRequest|WebSocket|require|process)\b/;
 
 /**
  * Pure repairability classifier per Blueprint §5.2:
- * Only deterministic syntax/structure/prop/hook/pure-runtime/effect-loop failures on a
- * strict EOF or definitively unrecoverable frame qualify for the single repair attempt.
+ * Only deterministic syntax/lexer/parser/semantic/tree/prop/hook/pure-runtime/effect-loop failures
+ * qualify for the single repair attempt; security, permission, resource, transport, and host failures do not.
  */
 export function isRepairableFailure(failure: UiFailure | undefined): boolean {
   if (!failure) return false;
   const code = String(failure.code ?? "");
   const stage = String(failure.stage ?? "");
+  const reason = String(failure.reason ?? "");
   if (NON_REPAIRABLE_CODES.has(code)) return false;
   for (const prefix of NON_REPAIRABLE_STAGE_PREFIXES) {
     if (stage.startsWith(prefix)) return false;
   }
-  if (/timeout|oom|memory|auth|401|403|quota|429|network|socket|abort|cancel|replace|interrupt/i.test(`${code} ${failure.reason}`)) {
+  if (code === "E_NEED_MORE" || code === "E_PROVISIONAL") return false;
+  if (code === "E_FORBIDDEN_SYNTAX" && SECURITY_ESCAPE_SYNTAX_RE.test(reason)) {
     return false;
   }
-  if (code === "E_NEED_MORE" || code === "E_PROVISIONAL") return false;
-  return (
-    code === "E_SYNTAX" ||
-    code === "E_TAG_MISMATCH" ||
-    code === "E_UNCLOSED_TAG" ||
-    code === "E_INCOMPLETE_ATTR" ||
-    code === "E_INCOMPLETE_EXPR" ||
-    code === "E_INVALID_PROP" ||
-    code === "E_MISSING_PROP" ||
-    code === "E_TYPE_MISMATCH" ||
-    code === "E_INVALID_CHILD" ||
-    code === "E_INVALID_TREE" ||
-    code === "E_BAD_EVENT" ||
-    code === "E_UNKNOWN_EVENT" ||
-    code === "E_EMPTY_PANEL" ||
-    code === "E_HOOK_SHAPE" ||
-    code === "E_EFFECT_LOOP" ||
-    code === "E_RUNTIME" ||
-    code === "E_UNKNOWN_COMPONENT" ||
-    code === "E_INVALID_FIELD" ||
-    code === "E_UNKNOWN_FIELD" ||
-    code === "E_DUPLICATE_KEY" ||
-    code === "E_DUPLICATE_ID" ||
-    code === "E_COMPILE" ||
-    stage.startsWith("ui.compiler") ||
-    stage.startsWith("ui.semantic") ||
-    stage.startsWith("ui.runtime") ||
-    stage.startsWith("ui.reconciler") ||
-    stage.startsWith("protocol.tree")
-  );
+  if (code === "E_LIMIT_EXCEEDED") {
+    return (
+      STRUCTURAL_LIMIT_STAGE_PREFIXES.some((prefix) => stage.startsWith(prefix)) &&
+      !BUDGET_OR_QUOTA_LIMIT_REASON_RE.test(reason)
+    );
+  }
+  const isKnownRepairableStage = REPAIRABLE_STAGE_PREFIXES.some((prefix) => stage.startsWith(prefix));
+  if (
+    !isKnownRepairableStage &&
+    /timeout|oom|memory|auth|401|403|quota|429|network|socket|abort|cancel|replace|interrupt/i.test(`${code} ${reason}`)
+  ) {
+    return false;
+  }
+  return REPAIRABLE_CODES.has(code) || isKnownRepairableStage;
 }
 
 export function normalizeFactsLines(

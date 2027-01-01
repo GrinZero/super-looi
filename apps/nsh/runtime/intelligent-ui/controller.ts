@@ -832,6 +832,7 @@ export class PresentationController {
     sess.lastError = err;
     if (!sess.repairUsed && sess.attempt === 0 && isRepairableFailure(err)) {
       const previousSource = sess.log.toRepairSnapshot();
+      const sourceTruncated = !sess.attemptEofSeen;
       sess.repairUsed = true;
       sess.repairCount += 1;
       sess.abort.abort();
@@ -844,7 +845,7 @@ export class PresentationController {
       sess.bytes = 0;
       this.clearStreamTimer(sess);
       this.emitUrgent(sess, "repair", 0, err);
-      void this.launchAttempt(sess, 1, { failure: err, previousSource });
+      void this.launchAttempt(sess, 1, { failure: err, previousSource, sourceTruncated });
       return;
     }
     this.terminateSession(sess, "failed", "unrecoverable_error", err);
@@ -853,7 +854,11 @@ export class PresentationController {
   private async launchAttempt(
     sess: ActiveSession,
     attempt: 0 | 1,
-    repair?: { readonly failure: UiFailure; readonly previousSource: string },
+    repair?: {
+      readonly failure: UiFailure;
+      readonly previousSource: string;
+      readonly sourceTruncated?: boolean;
+    },
   ): Promise<void> {
     const abort = sess.abort;
     const log = sess.log;
@@ -864,6 +869,7 @@ export class PresentationController {
           language: sess.language,
           failure: repair.failure,
           previousSource: repair.previousSource,
+          ...(repair.sourceTruncated ? { sourceTruncated: true } : {}),
         })
       : buildGeneratorUserMessage({
           goal: sess.goal,

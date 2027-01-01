@@ -468,3 +468,75 @@ test("PresentationController keeps QR handoff panel open after voice-delegated t
 
   controller.closeAll("done");
 });
+
+test("PresentationController repairs ui.parser E_FORBIDDEN_SYNTAX and flags mid-stream truncation in repair payload", async () => {
+  const promptsSeen: string[] = [];
+  let releaseFirstStream!: () => void;
+  let attemptCount = 0;
+
+  const controller = new PresentationController({
+    getUiSessionId: () => "uis_1",
+    getActiveSpace: () => "face",
+    getLifecycle: () => "active",
+    getLocale: () => "zh-CN",
+    isPluginStageActive: () => false,
+    canResolveModel: () => true,
+    attachResendMs: 5000,
+    attachDeadlineMs: 10000,
+    streamRunner: async ({ userContent }) => {
+      promptsSeen.push(userContent);
+      attemptCount += 1;
+      const cur = attemptCount;
+      return {
+        providerId: "mock",
+        model: "m1",
+        events: (async function* () {
+          if (cur === 1) {
+            yield { type: "text_delta", delta: "function App(){ const x = items.find(i=>i.id);" };
+            await new Promise<void>((r) => {
+              releaseFirstStream = r;
+            });
+            return;
+          }
+          const fixed = 'function App(){ return <Panel title="OK"><Text>Fixed</Text></Panel>; }';
+          yield { type: "text_delta", delta: fixed };
+          yield { type: "done", message: { content: [{ type: "text", text: fixed }], stopReason: "stop" } };
+        })(),
+      };
+    },
+    emitAvailable: () => {},
+    assertUserAction: () => {},
+  });
+
+  controller.attachSurface({ uiSessionId: "uis_1", surfaceId: "surf_1" });
+  const r = await controller.present(
+    { kind: "text", sessionId: "c1", taskId: "t_parser", turnId: "u1", locale: "zh-CN" },
+    "call_parser",
+    { goal: "Schedule overview", facts: "10:00 Standup" },
+  );
+  assert.equal(r.status, "preparing");
+  if (r.status !== "preparing") return;
+  await new Promise((res) => setTimeout(res, 20));
+
+  controller.report({
+    uiSessionId: "uis_1",
+    surfaceId: "surf_1",
+    presentationSeq: r.presentationSeq,
+    sid: r.sid,
+    attempt: 0,
+    kind: "error",
+    rev: 0,
+    error: { stage: "ui.parser", code: "E_FORBIDDEN_SYNTAX", reason: 'method call ".find()" is forbidden' },
+  });
+  releaseFirstStream?.();
+  await new Promise((res) => setTimeout(res, 30));
+
+  assert.equal(attemptCount, 2);
+  const repairPayload = JSON.parse(promptsSeen[1] ?? "{}");
+  assert.equal(repairPayload.sourceTruncated, true);
+  assert.equal(repairPayload.error?.code, "E_FORBIDDEN_SYNTAX");
+  assert.match(INTELLIGENT_UI_GENERATOR_SYSTEM_PROMPT, /ASCII \[A-Za-z0-9_-\]/);
+  assert.match(INTELLIGENT_UI_GENERATOR_SYSTEM_PROMPT, /严禁自行定义 function submit 或 const submit/);
+
+  controller.closeAll("done");
+});

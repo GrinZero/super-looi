@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { IUI_GOAL_MAX_CHARS } from "../runtime/intelligent-ui/protocol.js";
 import { VoiceContextLedger } from "../runtime/voice/context-brief.js";
 import { formatVoiceChoiceNote } from "../runtime/intelligent-ui/controller.js";
 import {
   createVoiceIntelligentUiTools,
   matchDeterministicPanelCommand,
+  normalizeVoicePresentArgs,
   type IntelligentUiVoiceToolPort,
 } from "../runtime/voice/tools/intelligent-ui.js";
 import { createVoiceToolDefinitions } from "../runtime/voice/tools/definitions.js";
@@ -397,4 +399,97 @@ test("Step 0 P0 & P1-3: secondary response r2 cannot bypass blocked continuation
   assert.equal(staleU4.status, "failed");
   if (staleU4.status === "failed") assert.equal(staleU4.error.code, "E_STALE_TURN");
   controller.closeAll("done");
+});
+
+test("voice present_intelligent_ui normalizes structured facts, extra fields, overlong goal, and merges turnFacts without loss", async () => {
+  const normalized = normalizeVoicePresentArgs(
+    {
+      goal: "展示明天多城市天气数据并让我选择出差目的地",
+      facts: ["北京: 12度 | 降雨概率10%", "上海: 18度 | 降雨概率75%"],
+      items: [{ city: "深圳", temp: "26度", rain: "20%" }],
+    },
+    "北京: 12度 | 降雨概率10%\n备注: 优先晴天",
+  );
+  assert.equal(normalized.goal, "展示明天多城市天气数据并让我选择出差目的地");
+  assert.match(normalized.facts, /北京: 12度/);
+  assert.match(normalized.facts, /上海: 18度/);
+  assert.match(normalized.facts, /深圳/);
+  assert.match(normalized.facts, /优先晴天/);
+  // Deduplicates repeated fact line from fallback.
+  assert.equal(normalized.facts.split("\n").filter((l) => l.includes("北京: 12度")).length, 1);
+
+  // Overlong goal (>IUI_GOAL_MAX_CHARS) is preserved inside facts before truncating goal.
+  const longGoal = `${"请展示全屋智能设备多维度控制面板并同步各房间状态参数".repeat(12)} 23:00-07:00`;
+  const fromLongGoal = normalizeVoicePresentArgs({ goal: longGoal, facts: "客厅台灯: 60%\\n空调: 25度" });
+  assert.ok(Array.from(longGoal).length > IUI_GOAL_MAX_CHARS);
+  assert.equal(Array.from(fromLongGoal.goal).length, IUI_GOAL_MAX_CHARS);
+  assert.match(fromLongGoal.facts, /23:00-07:00/);
+  assert.match(fromLongGoal.facts, /客厅台灯: 60%\n空调: 25度/);
+
+  // Tool execute forwards normalized { goal, facts } with zero extra keys to port.present.
+  let forwarded: unknown;
+  const tools = createVoiceIntelligentUiTools({
+    port: {
+      isFaceActive: () => true,
+      present: async (_origin, _callId, input) => {
+        forwarded = input;
+        return { status: "preparing", sid: "iui_vf", presentationSeq: 1 };
+      },
+      dismiss: () => ({ ok: true, dismissed: true }),
+      cancelByConnection: () => {},
+    },
+    conversationId: "conv_f",
+    connectionId: "conn_f",
+    locale: () => "zh-CN",
+    turnId: () => "turn_f",
+    turnFacts: () => "16:30 Q3预算复核 | 线上飞书会议",
+  });
+  const presentTool = tools.find((t) => t.schema.name === "present_intelligent_ui")!;
+  const receipt = await presentTool.execute(
+    { goal: "明日日程", facts: ["10:00 产品评审会"], extraNote: "14:00 硬件打样对齐" },
+    "call_vf",
+  );
+  assert.equal((receipt as { status?: string }).status, "preparing");
+  assert.deepEqual(Object.keys(forwarded as Record<string, unknown>).sort(), ["facts", "goal"]);
+  assert.match((forwarded as { facts: string }).facts, /10:00 产品评审会/);
+  assert.match((forwarded as { facts: string }).facts, /14:00 硬件打样对齐/);
+  assert.match((forwarded as { facts: string }).facts, /16:30 Q3预算复核/);
+});
+
+test("normalizeVoicePresentArgs preserves case-sensitive URLs/IDs and guards against deep nesting, huge arrays, and circular refs", () => {
+  // Case-sensitive URLs and IDs must not be collapsed by deduplication, while whitespace-only duplicates are merged.
+  const caseRes = normalizeVoicePresentArgs({
+    goal: "扫码授权与编号核对",
+    facts: [
+      "https://open.example.com/Auth/TokenA",
+      "https://open.example.com/auth/tokena",
+      "工单编号: AbC-1024",
+      "工单编号: abc-1024",
+      "工单编号:   AbC-1024",
+    ],
+  });
+  const lines = caseRes.facts.split("\n");
+  assert.equal(lines.includes("https://open.example.com/Auth/TokenA"), true);
+  assert.equal(lines.includes("https://open.example.com/auth/tokena"), true);
+  assert.equal(lines.includes("工单编号: AbC-1024"), true);
+  assert.equal(lines.includes("工单编号: abc-1024"), true);
+  assert.equal(lines.length, 4);
+
+  // Circular reference + deeply nested object + huge array must never throw RangeError/TypeError.
+  const circular: Record<string, unknown> = { label: "ok" };
+  circular.self = circular;
+  let deep: Record<string, unknown> = { leaf: "deep-value" };
+  for (let i = 0; i < 40; i += 1) {
+    deep = { next: deep };
+  }
+  const huge = Array.from({ length: 5000 }, (_, i) => `item-${i}`);
+  const safeRes = normalizeVoicePresentArgs({
+    goal: "防崩测试",
+    facts: circular,
+    details: deep,
+    items: huge,
+  });
+  assert.equal(safeRes.goal, "防崩测试");
+  assert.match(safeRes.facts, /label: ok/);
+  assert.ok(safeRes.facts.split("\n").length <= 64);
 });

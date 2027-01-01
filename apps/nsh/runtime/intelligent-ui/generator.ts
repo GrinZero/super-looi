@@ -4,9 +4,169 @@ import type { UiFailure } from "./protocol.js";
 import { INTELLIGENT_UI_GENERATOR_SYSTEM_PROMPT } from "./prompts.js";
 import type { BoundedSourceLog } from "./source-log.js";
 
-export const IUI_GENERATOR_MAX_TOKENS = 3072;
+export const IUI_GENERATOR_MAX_TOKENS = 4096;
 export const IUI_GENERATOR_IDLE_TIMEOUT_MS = 10_000;
 export const IUI_GENERATOR_TOTAL_TIMEOUT_MS = 30_000;
+
+/**
+ * Strips leading `<think>...</think>` blocks and surrounding Markdown code fences
+ * (e.g. ```jsx ... ```) so restricted-JSX compilation never breaks on model wrappers.
+ * Passes clean JSX through untouched.
+ */
+export function sanitizeUiSourceText(raw: string): string {
+  if (!raw) return "";
+  let s = raw;
+  // Strip one or more leading <think>...</think> blocks.
+  while (true) {
+    const trimmedStart = s.trimStart();
+    if (!trimmedStart.startsWith("<think>")) break;
+    const closeIdx = trimmedStart.indexOf("</think>");
+    if (closeIdx < 0) return "";
+    s = trimmedStart.slice(closeIdx + "</think>".length);
+  }
+  const lead = s.trimStart();
+  if (lead.startsWith("```")) {
+    const nl = lead.indexOf("\n");
+    if (nl < 0) return "";
+    s = lead.slice(nl + 1);
+    const tailTrim = s.trimEnd();
+    if (tailTrim.endsWith("```")) {
+      const cut = tailTrim.lastIndexOf("```");
+      s = tailTrim.slice(0, cut).replace(/\r?\n$/, "");
+    }
+  }
+  return s;
+}
+
+/**
+ * Matches the longest trailing suffix of a fenced body that could still be part of
+ * a removable closing fence `(?:\r?\n)?```[\s]*$` at EOF:
+ * - complete closing fence followed by any trailing whitespace (CRLF, multiple LFs, spaces)
+ * - partial closing fence (1..2 backticks, optionally preceded by `\r?\n`)
+ * - trailing `\r\n`, `\r`, or `\n` that might immediately precede a closing fence
+ */
+const FENCE_HOLD_SUFFIX_RE = /(?:\r?\n)?```[\s]*$|(?:\r?\n)?`{1,2}$|\r\n$|\r$|\n$/;
+
+/**
+ * Stateful streaming wrapper around `sanitizeUiSourceText`:
+ * - Zero buffering once clean non-wrapper output is confirmed.
+ * - Buffers only while deciding/skipping a leading `<think>...</think>` or opening ```` ```lang\n ```` fence.
+ * - Inside a fenced block, holds back only the suffix matching `FENCE_HOLD_SUFFIX_RE` so arbitrary
+ *   CRLF / multi-LF / chunk-split closing fences stay byte-identical to `sanitizeUiSourceText`.
+ */
+export function createUiSourceStreamSanitizer(): {
+  push(delta: string): string;
+  flush(): string;
+} {
+  let state: "leading" | "in_think" | "in_fence_header" | "body" = "leading";
+  let fenced = false;
+  let pending = "";
+  let tailHold = "";
+
+  const emitBody = (chunk: string): string => {
+    if (!chunk) return "";
+    if (!fenced) return chunk;
+    const combined = tailHold + chunk;
+    const match = FENCE_HOLD_SUFFIX_RE.exec(combined);
+    if (!match) {
+      tailHold = "";
+      return combined;
+    }
+    const emitLen = match.index;
+    tailHold = combined.slice(emitLen);
+    return combined.slice(0, emitLen);
+  };
+
+  return {
+    push(delta: string): string {
+      if (!delta) return "";
+      if (state === "body") {
+        return emitBody(delta);
+      }
+      pending += delta;
+      let out = "";
+      while (pending.length > 0) {
+        if (state === "leading") {
+          const trimmed = pending.trimStart();
+          if (!trimmed) {
+            // Pure leading whitespace: keep buffered until first non-space char arrives.
+            break;
+          }
+          if (trimmed.startsWith("<think>")) {
+            pending = trimmed.slice("<think>".length);
+            state = "in_think";
+            continue;
+          }
+          if ("<think>".startsWith(trimmed)) {
+            break;
+          }
+          if (trimmed.startsWith("```")) {
+            fenced = true;
+            pending = trimmed.slice(3);
+            state = "in_fence_header";
+            continue;
+          }
+          if ("```".startsWith(trimmed)) {
+            break;
+          }
+          // Confirmed clean output: flush original buffered text verbatim.
+          state = "body";
+          out += emitBody(pending);
+          pending = "";
+          break;
+        }
+        if (state === "in_think") {
+          const closeIdx = pending.indexOf("</think>");
+          if (closeIdx < 0) {
+            // Keep only the tail that could be a partial `</think>` prefix.
+            if (pending.length > 8) {
+              pending = pending.slice(-8);
+            }
+            break;
+          }
+          pending = pending.slice(closeIdx + "</think>".length);
+          state = "leading";
+          continue;
+        }
+        if (state === "in_fence_header") {
+          const nl = pending.indexOf("\n");
+          if (nl < 0) break;
+          pending = pending.slice(nl + 1);
+          state = "body";
+          out += emitBody(pending);
+          pending = "";
+          break;
+        }
+      }
+      return out;
+    },
+    flush(): string {
+      if (state === "leading" && pending) {
+        const rest = pending;
+        pending = "";
+        state = "body";
+        return rest;
+      }
+      if (state === "in_think" || state === "in_fence_header") {
+        pending = "";
+        return "";
+      }
+      if (!fenced || !tailHold) {
+        const rest = tailHold;
+        tailHold = "";
+        return rest;
+      }
+      const rawTail = tailHold;
+      tailHold = "";
+      const trimmedEnd = rawTail.trimEnd();
+      if (trimmedEnd.endsWith("```")) {
+        const cut = trimmedEnd.lastIndexOf("```");
+        return trimmedEnd.slice(0, cut).replace(/\r?\n$/, "");
+      }
+      return rawTail;
+    },
+  };
+}
 
 export interface IuiGeneratorUsage {
   readonly inputTokens?: number;
@@ -192,6 +352,7 @@ export function createDefaultStreamRunner(models: IuiModelResolverPort): IuiStre
         ? Math.min(modelMaxTokens, req.maxTokens)
         : req.maxTokens;
     const authRecord = auth as { apiKey?: string; baseUrl?: string } | undefined;
+    const supportsReasoning = Boolean((modelObj as { reasoning?: unknown }).reasoning);
     const eventStream = modelsRegistry.streamSimple(
       modelObj,
       {
@@ -207,6 +368,7 @@ export function createDefaultStreamRunner(models: IuiModelResolverPort): IuiStre
       {
         signal: req.signal,
         maxTokens: effectiveMaxTokens,
+        ...(supportsReasoning ? { reasoning: "low" as const } : {}),
         ...(config.apiKey ? { apiKey: config.apiKey } : authRecord?.apiKey ? { apiKey: authRecord.apiKey } : {}),
         ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
       } as any,
@@ -288,6 +450,7 @@ export async function runStandaloneUiGeneration(options: {
   let finalMessage: IuiStreamEvent["message"] | undefined;
   let streamError: unknown;
   let usage: IuiGeneratorUsage | undefined;
+  const sanitizer = createUiSourceStreamSanitizer();
 
   try {
     const started = await options.streamRunner({
@@ -345,12 +508,15 @@ export async function runStandaloneUiGeneration(options: {
       }
       if (ev.type === "text_delta" && typeof ev.delta === "string" && ev.delta.length > 0) {
         sawTextDelta = true;
-        const appended = options.log.append(ev.delta);
-        if (!appended.ok) {
-          return { ok: false, buffered: false, bytes: options.log.bytes, providerId, model, error: appended.error };
-        }
-        if (appended.added > 0) {
-          options.onDelta(appended.bytes);
+        const cleanDelta = sanitizer.push(ev.delta);
+        if (cleanDelta.length > 0) {
+          const appended = options.log.append(cleanDelta);
+          if (!appended.ok) {
+            return { ok: false, buffered: false, bytes: options.log.bytes, providerId, model, error: appended.error };
+          }
+          if (appended.added > 0) {
+            options.onDelta(appended.bytes);
+          }
         }
       } else if (ev.type === "done") {
         finalMessage = ev.message;
@@ -449,7 +615,8 @@ export async function runStandaloneUiGeneration(options: {
       };
     }
 
-    const buffered = !sawTextDelta && extracted.text.length > 0;
+    const cleanedFinalText = sanitizeUiSourceText(extracted.text);
+    const buffered = !sawTextDelta && cleanedFinalText.length > 0;
     if (sawTextDelta && extracted.text.length === 0) {
       return {
         ok: false,
@@ -465,31 +632,32 @@ export async function runStandaloneUiGeneration(options: {
         },
       };
     }
-    if (finalMessage && extracted.text.length > 0) {
-      const check = options.log.matchesStreamedPrefix(extracted.text);
-      if (!check.ok) {
-        return {
-          ok: false,
-          buffered,
-          bytes: options.log.bytes,
-          providerId,
-          model,
-          usage,
-          error: {
-            stage: "ui.stream",
-            code: "E_STREAM_DIVERGED",
-            reason: "final response text diverged from streamed text_delta prefix",
-          },
-        };
+    // Always verify cleaned terminal text against the streamed prefix (even when cleanedFinalText is empty),
+    // and only commit any remaining deferred suffix via `check.suffix` so partial closing fences in the final
+    // delta never cause false `E_STREAM_DIVERGED` or silently mask a diverged empty terminal payload.
+    const check = options.log.matchesStreamedPrefix(cleanedFinalText);
+    if (!check.ok) {
+      return {
+        ok: false,
+        buffered,
+        bytes: options.log.bytes,
+        providerId,
+        model,
+        usage,
+        error: {
+          stage: "ui.stream",
+          code: "E_STREAM_DIVERGED",
+          reason: "final response text diverged from streamed text_delta prefix",
+        },
+      };
+    }
+    if (check.suffix.length > 0) {
+      const appended = options.log.append(check.suffix);
+      if (!appended.ok) {
+        return { ok: false, buffered, bytes: options.log.bytes, providerId, model, usage, error: appended.error };
       }
-      if (check.suffix.length > 0) {
-        const appended = options.log.append(check.suffix);
-        if (!appended.ok) {
-          return { ok: false, buffered, bytes: options.log.bytes, providerId, model, usage, error: appended.error };
-        }
-        if (appended.added > 0) {
-          options.onDelta(appended.bytes);
-        }
+      if (appended.added > 0) {
+        options.onDelta(appended.bytes);
       }
     }
 

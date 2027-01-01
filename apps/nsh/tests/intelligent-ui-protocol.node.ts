@@ -9,6 +9,7 @@ import {
   PRIMITIVES,
   PROTOCOL_VERSION,
   applyAndValidateFrame,
+  isRepairableFailure,
   parseStrictJson,
   scanJsonDuplicateKeys,
   validateAction,
@@ -445,4 +446,47 @@ test("QrCode primitive enforces strict https:// URL validation and bounded props
     validateFrame(makeQrFrame({ url: "https://open.feishu.cn" }, { events: { press: "p1" } })).ok,
     false,
   );
+});
+
+test("isRepairableFailure aligns with Rust lexer/parser/semantic/tree codes while blocking security and infra errors", () => {
+  const repairableCases = [
+    { stage: "ui.lexer", code: "E_UNEXPECTED_CHAR", reason: "unexpected character '`'" },
+    { stage: "ui.lexer", code: "E_FORBIDDEN_SYNTAX", reason: "single-quoted strings are forbidden" },
+    { stage: "ui.parser", code: "E_FORBIDDEN_SYNTAX", reason: 'method call ".find()" is forbidden' },
+    { stage: "ui.parser", code: "E_FORBIDDEN_SYNTAX", reason: 'method call ".filter()" is forbidden' },
+    { stage: "ui.parser", code: "E_EXPECTED_EXPR", reason: "unexpected token in expression" },
+    { stage: "ui.parser", code: "E_EXPECTED_TOKEN", reason: "expected ')'" },
+    { stage: "ui.parser", code: "E_ROOT_NOT_PANEL", reason: "root must be Panel" },
+    { stage: "ui.semantic", code: "E_MISSING_KEY", reason: "<Row> requires an explicit key" },
+    { stage: "ui.semantic", code: "E_FORBIDDEN_PROP", reason: 'attribute "text" is not allowed on <Text>' },
+    { stage: "ui.semantic", code: "E_SUBMIT_INVALID", reason: "submit Button must be the last direct child of Panel" },
+    { stage: "ui.semantic", code: "E_LIMIT_EXCEEDED", reason: "Card allows <=6 children" },
+    { stage: "ui.parser", code: "E_LIMIT_EXCEEDED", reason: "component count (including App) exceeds 12" },
+    { stage: "protocol.tree", code: "E_INVALID_TREE", reason: 'Segments option.value "静音" invalid' },
+    { stage: "ui.sandbox.eval", code: "E_DIV_ZERO", reason: "division by zero" },
+  ];
+  for (const failure of repairableCases) {
+    assert.equal(isRepairableFailure(failure), true, `expected repairable: ${JSON.stringify(failure)}`);
+  }
+
+  const nonRepairableCases = [
+    { stage: "ui.parser", code: "E_PROTO_POLLUTION", reason: "__proto__ access forbidden" },
+    { stage: "ui.parser", code: "E_FORBIDDEN_SYNTAX", reason: "identifier eval is forbidden" },
+    { stage: "ui.parser", code: "E_FORBIDDEN_SYNTAX", reason: "global fetch is forbidden" },
+    { stage: "ui.semantic", code: "E_FORBIDDEN_TOOL", reason: "tool not allowed" },
+    { stage: "ui.reconciler", code: "E_LIMIT_EXCEEDED", reason: "serialized payload exceeds budget" },
+    { stage: "ui.reconciler", code: "E_LIMIT_EXCEEDED", reason: "data clone budget exceeded" },
+    { stage: "ui.reconciler", code: "E_LIMIT_EXCEEDED", reason: "expanded node creation quota exceeded" },
+    { stage: "protocol.tree", code: "E_LIMIT_EXCEEDED", reason: "serialized tree exceeds 49152 bytes" },
+    { stage: "ui.compiler", code: "E_LIMIT_EXCEEDED", reason: "source exceeds 24576 bytes" },
+    { stage: "ui.stream", code: "E_LIMIT_EXCEEDED", reason: "UI program hit token length limit" },
+    { stage: "ui.stream", code: "ETIMEDOUT", reason: "stream idle timeout" },
+    { stage: "ui.attach", code: "E_ATTACH_DEADLINE", reason: "attach deadline" },
+    { stage: "ui.sandbox.init", code: "E_RUNTIME_INIT", reason: "QuickJS init failed" },
+    { stage: "ui.compiler", code: "E_NEED_MORE", reason: "waiting for more bytes" },
+    { stage: "ui.permission", code: "E_UNAUTHORIZED", reason: "unauthorized" },
+  ];
+  for (const failure of nonRepairableCases) {
+    assert.equal(isRepairableFailure(failure), false, `expected non-repairable: ${JSON.stringify(failure)}`);
+  }
 });

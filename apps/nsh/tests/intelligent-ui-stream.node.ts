@@ -266,3 +266,166 @@ test("Note 1: runStandaloneUiGeneration rejects missing terminal done, empty fin
   assert.equal(r4.ok, false);
   assert.equal(r4.error?.code, "E_STREAM_DIVERGED");
 });
+
+test("runStandaloneUiGeneration strips streamed <think> blocks and Markdown fences while keeping prefix alignment", async () => {
+  const { IUI_GENERATOR_MAX_TOKENS, runStandaloneUiGeneration, sanitizeUiSourceText } = await import(
+    "../runtime/intelligent-ui/generator.js"
+  );
+  assert.equal(IUI_GENERATOR_MAX_TOKENS, 4096);
+
+  const cleanProgram = 'function App(){return <Panel title="Demo"><Text>OK</Text></Panel>;}';
+  const wrapped = `<think>plan layout\ncheck keys</think>\n\`\`\`jsx\n${cleanProgram}\n\`\`\``;
+  assert.equal(sanitizeUiSourceText(wrapped), cleanProgram);
+
+  const log = new BoundedSourceLog();
+  const res = await runStandaloneUiGeneration({
+    log,
+    userContent: "test",
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    streamRunner: async () => ({
+      providerId: "mock",
+      model: "m1",
+      events: (async function* () {
+        const chunks = [
+          "<thi",
+          "nk>plan layout\ncheck keys</th",
+          "ink>\n``",
+          "`jsx\n",
+          'function App(){return <Panel title="Demo">',
+          "<Text>OK</Text></Panel>;}\n``",
+          "`",
+        ];
+        for (const delta of chunks) {
+          yield { type: "text_delta", delta };
+        }
+        yield {
+          type: "done",
+          message: { content: [{ type: "text", text: wrapped }], stopReason: "stop" },
+        };
+      })(),
+    }),
+  });
+
+  assert.equal(res.ok, true, JSON.stringify(res.error));
+  const full = log.read(0);
+  assert.equal(full.ok, true);
+  if (full.ok) {
+    assert.equal(full.value.chunk, cleanProgram);
+    assert.equal(full.value.eof, true);
+  }
+});
+
+test("stream sanitizer handles CRLF closing fences, multi-LF trailing whitespace, final-message backtick completion, and rejects diverged empty cleaned final", async () => {
+  const { createUiSourceStreamSanitizer, runStandaloneUiGeneration, sanitizeUiSourceText } = await import(
+    "../runtime/intelligent-ui/generator.js"
+  );
+  const cleanProgram = 'function App(){return <Panel title="CRLF"><Text>OK</Text></Panel>;}';
+
+  // 1) CRLF closing fence + trailing CRLF across arbitrary 1-3 char splits
+  const crlfWrapped = `\`\`\`jsx\r\n${cleanProgram}\r\n\`\`\`\r\n`;
+  assert.equal(sanitizeUiSourceText(crlfWrapped), cleanProgram);
+  {
+    const s = createUiSourceStreamSanitizer();
+    let streamed = "";
+    for (let i = 0; i < crlfWrapped.length; i += 2) {
+      streamed += s.push(crlfWrapped.slice(i, i + 2));
+    }
+    streamed += s.flush();
+    assert.equal(streamed, cleanProgram);
+  }
+  {
+    const log = new BoundedSourceLog();
+    const res = await runStandaloneUiGeneration({
+      log,
+      userContent: "test",
+      signal: new AbortController().signal,
+      onDelta: () => {},
+      streamRunner: async () => ({
+        providerId: "mock",
+        model: "m1",
+        events: (async function* () {
+          for (let i = 0; i < crlfWrapped.length; i += 3) {
+            yield { type: "text_delta", delta: crlfWrapped.slice(i, i + 3) };
+          }
+          yield { type: "done", message: { content: [{ type: "text", text: crlfWrapped }], stopReason: "stop" } };
+        })(),
+      }),
+    });
+    assert.equal(res.ok, true, JSON.stringify(res.error));
+    const full = log.read(0);
+    assert.equal(full.ok && full.value.chunk, cleanProgram);
+  }
+
+  // 2) Closing fence followed by 3+ LFs
+  const multiLfWrapped = `\`\`\`tsx\n${cleanProgram}\n\`\`\`\n\n\n`;
+  {
+    const log = new BoundedSourceLog();
+    const res = await runStandaloneUiGeneration({
+      log,
+      userContent: "test",
+      signal: new AbortController().signal,
+      onDelta: () => {},
+      streamRunner: async () => ({
+        providerId: "mock",
+        model: "m1",
+        events: (async function* () {
+          yield { type: "text_delta", delta: `\`\`\`tsx\n${cleanProgram}` };
+          yield { type: "text_delta", delta: "\n```" };
+          yield { type: "text_delta", delta: "\n\n\n" };
+          yield { type: "done", message: { content: [{ type: "text", text: multiLfWrapped }], stopReason: "stop" } };
+        })(),
+      }),
+    });
+    assert.equal(res.ok, true, JSON.stringify(res.error));
+    const full = log.read(0);
+    assert.equal(full.ok && full.value.chunk, cleanProgram);
+  }
+
+  // 3) Stream stops on 2 backticks and terminal done message completes the 3rd backtick
+  const fullFenced = `\`\`\`jsx\n${cleanProgram}\n\`\`\``;
+  {
+    const log = new BoundedSourceLog();
+    const res = await runStandaloneUiGeneration({
+      log,
+      userContent: "test",
+      signal: new AbortController().signal,
+      onDelta: () => {},
+      streamRunner: async () => ({
+        providerId: "mock",
+        model: "m1",
+        events: (async function* () {
+          yield { type: "text_delta", delta: `\`\`\`jsx\n${cleanProgram}\n\`\`` };
+          yield { type: "done", message: { content: [{ type: "text", text: fullFenced }], stopReason: "stop" } };
+        })(),
+      }),
+    });
+    assert.equal(res.ok, true, JSON.stringify(res.error));
+    const full = log.read(0);
+    assert.equal(full.ok && full.value.chunk, cleanProgram);
+  }
+
+  // 4) Non-empty raw final message whose sanitized text is empty MUST fail prefix check (E_STREAM_DIVERGED)
+  {
+    const log = new BoundedSourceLog();
+    const res = await runStandaloneUiGeneration({
+      log,
+      userContent: "test",
+      signal: new AbortController().signal,
+      onDelta: () => {},
+      streamRunner: async () => ({
+        providerId: "mock",
+        model: "m1",
+        events: (async function* () {
+          yield { type: "text_delta", delta: cleanProgram };
+          yield {
+            type: "done",
+            message: { content: [{ type: "text", text: "<think>only reasoning, no code</think>" }], stopReason: "stop" },
+          };
+        })(),
+      }),
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.error?.code, "E_STREAM_DIVERGED");
+  }
+});
