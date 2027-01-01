@@ -789,7 +789,7 @@ export class HomeRuntime {
   }
 
   private network(generation: number): typeof fetch {
-    return async (input, init) => {
+    return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       this.assertCurrent(generation);
       const controller = new AbortController(),
         upstream = init?.signal;
@@ -805,7 +805,8 @@ export class HomeRuntime {
       else upstream?.addEventListener("abort", abort, { once: true });
       this.controllers.add(controller);
       try {
-        const response = await (this.options.fetch ?? fetch)(input, {
+        const fetchImpl = this.options.fetch ?? fetch;
+        const response = await fetchImpl(input as Parameters<typeof fetch>[0], {
           ...init,
           signal: controller.signal,
         });
@@ -837,7 +838,7 @@ export class HomeRuntime {
         release();
         throw error;
       }
-    };
+    }) as typeof fetch;
   }
   private credentialStore(generation: number): CredentialStore {
     return {
@@ -929,8 +930,8 @@ export class HomeRuntime {
 
   private registrySocket(url: string, generation: number): HomeRegistrySocket {
     this.assertCurrent(generation);
-    const socket = (
-      this.options.createWebSocket ?? ((address) => new WebSocket(address))
+    const socket: HomeRegistrySocket = (
+      this.options.createWebSocket ?? ((address) => new WebSocket(address) as unknown as HomeRegistrySocket)
     )(url);
     this.sockets.add(socket);
     return {

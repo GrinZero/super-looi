@@ -104,6 +104,9 @@ jobs:
       - name: Test workspace packages
         if: matrix.kind == 'packages'
         run: pnpm --filter './packages/*' --filter '!@super-looi/nsh-node-compat' run test
+      - name: Build apps/nsh runtime bundle
+        if: matrix.kind == 'nsh'
+        run: pnpm --filter @super-looi/nsh exec node --import tsx -e 'import("./scripts/build-runtime.ts").then((m) => m.buildRuntime())'
       - name: Test apps/nsh Node suites
         if: matrix.kind == 'nsh'
         shell: bash
