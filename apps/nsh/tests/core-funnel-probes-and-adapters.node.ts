@@ -114,8 +114,10 @@ test("playStandbyDirectTts exposes real deliveryEvidence for audio vs silent fak
     spokenText: "无声漏洞测试",
     signal: new AbortController().signal,
   });
-  // Business behavior preserved (`completed: true`), while probe flags silentCompletion=true
-  assert.equal(silentRes.completed, true);
+  // 0-byte empty TTS stream MUST NOT fake completed=true; expose ERR_TTS_EMPTY_AUDIO & silentCompletion=true
+  assert.equal(silentRes.completed, false);
+  assert.equal(silentRes.interruptedReason, "empty_audio_stream");
+  assert.equal(silentRes.error?.code, "ERR_TTS_EMPTY_AUDIO");
   assert.equal(silentRes.deliveryEvidence?.pcmBytesEnqueued, 0);
   assert.equal(silentRes.deliveryEvidence?.silentCompletion, true);
   assert.equal(silentRes.deliveryEvidence?.naturalDrain, false);
@@ -229,14 +231,17 @@ test("voiceDelegationE2eSuite detects normal pass, COORDINATOR_BUSY, PROGRESS_UN
       tags: ["mock"],
       input: {
         utterances: ["查明天日程", "顺便查天气"],
-        fixture: { bgDelayMs: 250 },
+        fixture: { bgDelayMs: 120 },
         mockVoiceRounds: [
           { content: [{ type: "toolCall", id: "tc1", name: "delegate_task", arguments: { prompt: "查明天日程" } }], stopReason: "toolUse" },
           { content: [{ type: "text", text: "已提交第一单。" }], stopReason: "stop" },
           { content: [{ type: "toolCall", id: "tc2", name: "delegate_task", arguments: { prompt: "查北京天气" } }], stopReason: "toolUse" },
-          { content: [{ type: "text", text: "目前忙碌中。" }], stopReason: "stop" },
+          { content: [{ type: "text", text: "已提交第二单。" }], stopReason: "stop" },
         ],
-        mockBgRounds: [{ content: [{ type: "text", text: "明天10:00有会。" }], stopReason: "stop" }],
+        mockBgRounds: [
+          { content: [{ type: "text", text: "明天10:00有会。" }], stopReason: "stop" },
+          { content: [{ type: "text", text: "北京明天晴12度。" }], stopReason: "stop" },
+        ],
       },
       expected: { shouldDelegate: true, expectedDelegationCount: 2, requiredSlotPatterns: ["明天"] },
     },
@@ -280,11 +285,11 @@ test("voiceDelegationE2eSuite detects normal pass, COORDINATOR_BUSY, PROGRESS_UN
     assert.equal(byId.get("v_ok")?.failureStage, "NONE");
     assert.equal(byId.get("v_ok")?.funnelScores?.e2e_ok, 1);
 
-    assert.equal(byId.get("v_busy")?.passed, false);
-    assert.equal(byId.get("v_busy")?.failureStage, "COORDINATOR_BUSY");
+    assert.equal(byId.get("v_busy")?.passed, true);
+    assert.equal(byId.get("v_busy")?.failureStage, "NONE");
 
     assert.equal(byId.get("v_silent")?.passed, false);
-    assert.equal(byId.get("v_silent")?.failureStage, "FG_SILENT_OR_FAKE_COMPLETE");
+    assert.equal(byId.get("v_silent")?.failureStage, "FG_BLOCKED_OR_DROPPED");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

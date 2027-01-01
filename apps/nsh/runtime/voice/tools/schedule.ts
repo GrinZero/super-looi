@@ -11,7 +11,7 @@ const MANAGE_SCHEDULE_SCHEMA: VoiceToolSchema = {
   type: "function",
   name: "manage_schedule",
   description:
-    "管理定时任务、一次性提醒与周期检查（不用于勿扰时段，勿扰请用 manage_quiet_hours）。create 必填 title、prompt、trigger_kind 及对应时间（once: delay_seconds 或 run_at；interval: every_seconds>=60；cron: 5段 cron_expr）和 execution_policy（check_only 仅只读检查 / authorized_action 用户授权操作）；update/cancel/run_now 必填 rule_id；list 可按 state 过滤。",
+    "用于定时任务、一次性提醒与周期检查（不用于勿扰时段或待办事项管理；勿扰请用 manage_quiet_hours，待办事项管理请调 delegate_task）。create 必填 title、prompt、trigger_kind 及对应时间（once: delay_seconds 或 run_at；interval: every_seconds>=60；cron: 5段 cron_expr）和 execution_policy（check_only 仅只读检查 / authorized_action 用户授权操作）；update/cancel/run_now 必填 rule_id；list 可按 state 过滤。",
   parameters: {
     type: "object",
     properties: {

@@ -130,7 +130,7 @@ for (const provider of ["openai", "moss"] as const) {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
     t.mock.method(performance, "now", () => Date.now());
     const writes: Record<string, unknown>[] = [];
-    let read!: (raw: string) => void;
+    let read!: (raw: string | Uint8Array) => void;
     const holdOpenAiWrite = Promise.withResolvers<void>();
     let held = false;
     const h = setup(t, async () => socket({
@@ -146,7 +146,7 @@ for (const provider of ["openai", "moss"] as const) {
       },
     }), false, undefined, provider === "moss" ? createMossLiveProtocol({ model: "moss-live-1.1" }) : createOpenAiRealtimeProtocol());
     const emit = async (event: unknown) => {
-      read(JSON.stringify(event));
+      read(event instanceof Uint8Array ? event : JSON.stringify(event));
       await flush();
     };
     const results: Array<{ completed: boolean; interruptedReason?: string }> = [];
@@ -200,11 +200,20 @@ for (const provider of ["openai", "moss"] as const) {
     await flush();
     assert.equal(h.session.isDisposed, false);
     if (provider === "moss") {
+      await emit({ action: "response.audio.started", data: { run_id: "new", turn_id: "current-turn" } });
+      await emit({ action: "response.audio.context", data: { run_id: "new", turn_id: "current-turn", chunk_id: "c1", duration_ms: 20 } });
+      await emit(new Uint8Array(960).fill(1));
+      await emit({ action: "response.audio.done", data: { run_id: "new", turn_id: "current-turn" } });
       await emit({ action: "response.ended", data: { run_id: "new", turn_id: "current-turn", status: "completed" } });
     } else {
+      await emit({ type: "response.output_audio.delta", response_id: "new", delta: Buffer.alloc(960, 1).toString("base64") });
+      await emit({ type: "response.output_audio.done", response_id: "new" });
       await emit({ type: "response.done", response: { id: "new", status: "completed" } });
     }
-    assert.deepEqual(results.at(-1), { completed: true });
+    t.mock.timers.tick(20);
+    await flush();
+    assert.equal(results.at(-1)?.completed, true);
+    assert.equal((results.at(-1) as { deliveryEvidence?: { silentCompletion?: boolean } })?.deliveryEvidence?.silentCompletion, false);
     assert.deepEqual(h.errors, []);
   });
 }
@@ -490,7 +499,21 @@ test("awaiting_reply timeout fires at 12s independently of a 90s idleHoldUntilMs
   assert.equal(payload.stage, "response.timeout");
   assert.equal(payload.code, "ETIMEDOUT");
   assert.match(payload.detail, /ETIMEDOUT.*12000ms/);
-  assert.deepEqual(results, [{ completed: false, interruptedReason: uiError }]);
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.completed, false);
+  assert.equal(results[0]?.interruptedReason, "ETIMEDOUT");
+  assert.equal(
+    (results[0] as { error?: { stage?: string; code?: string } })?.error?.stage,
+    "response.timeout",
+  );
+  assert.equal(
+    (results[0] as { error?: { stage?: string; code?: string } })?.error?.code,
+    "ETIMEDOUT",
+  );
+  assert.equal(
+    (results[0] as { deliveryEvidence?: { silentCompletion?: boolean } })?.deliveryEvidence?.silentCompletion,
+    false,
+  );
   await flush();
   assert.ok(h.writes.some(frame => frame.type === "response.cancel"));
   await h.play("late");
@@ -847,7 +870,9 @@ test("MOSS proactive speech with empty turn_id emits playback.chunk.completed, p
     writes.some((f) => f.action === "playback.completed" && f.run_id === "run-2" && f.turn_id === ""),
     "playback.completed must be sent even when turn_id is empty",
   );
-  assert.deepEqual(results, [{ completed: true }]);
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.completed, true);
+  assert.equal((results[0] as { deliveryEvidence?: { silentCompletion?: boolean } })?.deliveryEvidence?.silentCompletion, false);
 
   // Cancelling an active proactive broadcast whose turn_id === "" must NOT trigger 4s ETIMEDOUT.
   const cancelledNotice = {

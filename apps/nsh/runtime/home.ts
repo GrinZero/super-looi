@@ -2277,13 +2277,223 @@ export class HomeRuntime {
     const entities = await owner.gateway.listEntities();
     if (owner !== this.owner)
       throw homeTargetError("home_connection_changed", "home_connection_changed");
-    const inRoom = entities.filter(entity =>
-      !room || normalizeHomeName(entity.room) === room || controlRoomName(entity.room) === room);
+    // Strict whole-word room canonicalization:
+    // - Physically distinct rooms are NEVER merged (e.g. 主卧 ≠ 次卧, 厨房 ≠ 餐厅, 储物间 ≠ 衣帽间, 玄关 ≠ 走廊).
+    // - Floor-qualified / custom registered rooms (e.g. 一楼客厅 ≠ 二楼客厅) are preserved verbatim and NEVER collapsed by substring.
+    const EXACT_ROOM_ALIASES = new Map<string, string>([
+      ["主卧", "主卧"],
+      ["主卧室", "主卧"],
+      ["master bedroom", "主卧"],
+      ["次卧", "次卧"],
+      ["次卧室", "次卧"],
+      ["客卧", "次卧"],
+      ["guest bedroom", "次卧"],
+      ["second bedroom", "次卧"],
+      ["secondary bedroom", "次卧"],
+      ["儿童房", "儿童房"],
+      ["小孩房", "儿童房"],
+      ["kids room", "儿童房"],
+      ["kid room", "儿童房"],
+      ["children room", "儿童房"],
+      ["childrens room", "儿童房"],
+      ["卧室", "卧室"],
+      ["睡房", "卧室"],
+      ["bedroom", "卧室"],
+      ["客厅", "客厅"],
+      ["起居室", "客厅"],
+      ["living room", "客厅"],
+      ["living", "客厅"],
+      ["lounge", "客厅"],
+      ["书房", "书房"],
+      ["study room", "书房"],
+      ["study", "书房"],
+      ["office", "书房"],
+      ["den", "书房"],
+      ["厨房", "厨房"],
+      ["kitchen", "厨房"],
+      ["餐厅", "餐厅"],
+      ["饭厅", "餐厅"],
+      ["dining room", "餐厅"],
+      ["dining", "餐厅"],
+      ["主卫", "主卫"],
+      ["master bathroom", "主卫"],
+      ["master bath", "主卫"],
+      ["客卫", "客卫"],
+      ["guest bathroom", "客卫"],
+      ["guest bath", "客卫"],
+      ["卫生间", "卫生间"],
+      ["浴室", "卫生间"],
+      ["洗手间", "卫生间"],
+      ["厕所", "卫生间"],
+      ["bathroom", "卫生间"],
+      ["restroom", "卫生间"],
+      ["washroom", "卫生间"],
+      ["toilet", "卫生间"],
+      ["阳台", "阳台"],
+      ["露台", "阳台"],
+      ["balcony", "阳台"],
+      ["terrace", "阳台"],
+      ["patio", "阳台"],
+      ["玄关", "玄关"],
+      ["entryway", "玄关"],
+      ["foyer", "玄关"],
+      ["走廊", "走廊"],
+      ["过道", "走廊"],
+      ["hallway", "走廊"],
+      ["corridor", "走廊"],
+      ["储物间", "储物间"],
+      ["杂物间", "储物间"],
+      ["storage", "储物间"],
+      ["storage room", "储物间"],
+      ["utility room", "储物间"],
+      ["衣帽间", "衣帽间"],
+      ["walk in closet", "衣帽间"],
+      ["closet", "衣帽间"],
+      ["dressing room", "衣帽间"],
+    ]);
+    const canonicalExplicitRoom = (raw?: string): string | undefined => {
+      const cleaned = controlRoomName(raw);
+      if (!cleaned) return undefined;
+      const norm = normalizeHomeName(cleaned);
+      if (!norm) return undefined;
+      return EXACT_ROOM_ALIASES.get(norm) ?? norm;
+    };
+
+    // Known room tokens (longest first): registered entity rooms + exact bilingual room keys.
+    const registeredRoomTokens = new Set<string>();
+    for (const e of entities) {
+      const cr = canonicalExplicitRoom(e.room);
+      if (cr) registeredRoomTokens.add(cr);
+      const rawNorm = normalizeHomeName(controlRoomName(e.room));
+      if (rawNorm) registeredRoomTokens.add(rawNorm);
+    }
+    const allRoomLookupTokens = [...new Set([...registeredRoomTokens, ...EXACT_ROOM_ALIASES.keys()])]
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    const FLOOR_QUALIFIER_RE =
+      /^(一楼|二楼|三楼|四楼|五楼|地下室|负一楼|顶楼|阁楼|1楼|2楼|3楼|1f|2f|3f|first\s+floor|second\s+floor|third\s+floor|upstairs|downstairs)\s*/i;
+    const isAsciiToken = (token: string): boolean => /^[a-z0-9\s]+$/i.test(token);
+    const splitRoomAndRemainder = (
+      rawText: string,
+    ): { readonly room?: string; readonly remainder: string } => {
+      const norm = normalizeHomeName(rawText);
+      if (!norm) return { remainder: "" };
+      // 1. Check explicit floor-qualified room prefix first (e.g. "一楼客厅台灯" -> room="一楼客厅", remainder="台灯").
+      const floorMatch = FLOOR_QUALIFIER_RE.exec(norm);
+      if (floorMatch) {
+        const floorPrefix = floorMatch[1]!.trim();
+        const afterFloor = norm.slice(floorMatch[0].length).trim();
+        for (const token of allRoomLookupTokens) {
+          if (isAsciiToken(token)) {
+            if (afterFloor === token) {
+              return { room: `${floorPrefix} ${token}`.trim(), remainder: "" };
+            }
+            if (afterFloor.startsWith(`${token} `)) {
+              return {
+                room: `${floorPrefix} ${token}`.trim(),
+                remainder: afterFloor.slice(token.length).trim(),
+              };
+            }
+          } else if (afterFloor.startsWith(token)) {
+            const rest = afterFloor.slice(token.length).replace(/^(?:的|\s)+/, "").trim();
+            return { room: `${floorPrefix}${token}`, remainder: rest };
+          }
+        }
+      }
+      // 2. Whole-word / prefix match against registered rooms and exact bilingual room tokens (longest first).
+      for (const token of allRoomLookupTokens) {
+        const canonical = EXACT_ROOM_ALIASES.get(token) ?? token;
+        if (isAsciiToken(token)) {
+          if (norm === token) {
+            return { room: canonical, remainder: "" };
+          }
+          if (norm.startsWith(`${token} `)) {
+            return { room: canonical, remainder: norm.slice(token.length).trim() };
+          }
+        } else {
+          if (norm === token) {
+            return { room: canonical, remainder: "" };
+          }
+          if (norm.startsWith(token)) {
+            const rest = norm.slice(token.length).replace(/^(?:的|\s)+/, "").trim();
+            return { room: canonical, remainder: rest };
+          }
+        }
+      }
+      // 3. Parenthesized trailing room suffix (e.g. "台灯（书房）").
+      const suffix = /[（(]([^）)]+)[）)]$/.exec(rawText.trim());
+      if (suffix?.[1]) {
+        const suffixRoom = canonicalExplicitRoom(suffix[1]);
+        if (suffixRoom && (EXACT_ROOM_ALIASES.has(normalizeHomeName(suffix[1])) || registeredRoomTokens.has(suffixRoom))) {
+          const rest = normalizeHomeName(rawText.trim().slice(0, suffix.index));
+          return { room: suffixRoom, remainder: rest };
+        }
+      }
+      return { remainder: norm };
+    };
+
+    const parsedName = splitRoomAndRemainder(target.name);
+    const explicitTargetRoom = canonicalExplicitRoom(target.room);
+    const requestedRoom = explicitTargetRoom ?? parsedName.room;
+    // Remainder after stripping the matched room prefix (used by pure generic-category whitelist fallback).
+    const requestedRemainder = explicitTargetRoom
+      ? (parsedName.room === explicitTargetRoom ? parsedName.remainder : name)
+      : parsedName.remainder;
+
+    // Pure generic category whitelist: same-room single-device fallback is ONLY allowed when the
+    // room-stripped device name is an exact generic category word (zero extra unmatched modifiers).
+    const GENERIC_DOMAIN_WHITELIST: Readonly<Record<string, ReadonlySet<string>>> = {
+      light: new Set(["灯", "电灯", "灯光", "照明", "light", "lights", "lamp", "lamps"]),
+      climate: new Set(["空调", "冷气", "暖气", "ac", "a/c", "air conditioner", "aircon", "hvac"]),
+      fan: new Set(["风扇", "电风扇", "电扇", "fan", "fans"]),
+      cover: new Set(["窗帘", "curtain", "curtains", "blinds", "shade", "shades"]),
+      curtain: new Set(["窗帘", "curtain", "curtains", "blinds", "shade", "shades"]),
+      switch: new Set(["开关", "switch"]),
+      plug: new Set(["插座", "插头", "plug", "socket", "outlet"]),
+    };
+
+    const entitySlugOf = (entity: HomeEntityDefinition): string =>
+      normalizeHomeName(
+        entity.entity_id.includes(".")
+          ? entity.entity_id.slice(entity.entity_id.indexOf(".") + 1).replaceAll("_", " ")
+          : entity.entity_id,
+      );
+    const entityMatchesRequestedRoom = (
+      entity: HomeEntityDefinition,
+      appliance?: HomeSemanticIndex["entries"][number],
+    ): boolean => {
+      if (!requestedRoom) return true;
+      // Hard rule: an explicitly registered area/room is authoritative and MUST NOT be overridden
+      // by stale room words in `entity_id`, `device_name`, or `friendly_name`.
+      const registeredRoom =
+        canonicalExplicitRoom(entity.room) ??
+        canonicalExplicitRoom(appliance?.assignedRoom);
+      if (registeredRoom) {
+        return registeredRoom === requestedRoom;
+      }
+      // Only when the entity has no registered area/room do we fall back to whole-word prefix inference.
+      const inferredRooms = new Set<string>();
+      for (const candidate of [
+        splitRoomAndRemainder(entity.device_name ?? "").room,
+        splitRoomAndRemainder(entity.friendly_name ?? "").room,
+        splitRoomAndRemainder(entitySlugOf(entity)).room,
+        canonicalExplicitRoom(appliance?.inferredRoom),
+      ]) {
+        if (candidate) inferredRooms.add(candidate);
+      }
+      return inferredRooms.has(requestedRoom);
+    };
+
+    // Enforce the hard room filter across ALL paths (`exact`, semantic fallback, and candidates).
+    const inRoom = requestedRoom
+      ? entities.filter((entity) => entityMatchesRequestedRoom(entity))
+      : entities;
     const exact = inRoom.filter(entity => {
       const entityRoom = controlRoomName(entity.room);
       const withRoom = (value: string) =>
         [`${entityRoom}${value}`, `${entityRoom}的${value}`, `${entityRoom} ${value}`];
-      return [entity.device_name, entity.friendly_name].some(label => {
+      const entitySlug = entitySlugOf(entity);
+      return [entity.device_name, entity.friendly_name, entitySlug].some(label => {
         const normalized = normalizeHomeName(label);
         if (!normalized) return false;
         return normalized === name || Boolean(entityRoom && (
@@ -2310,9 +2520,76 @@ export class HomeRuntime {
     }
     if (exact.length && !matches.length)
       throw homeTargetError("unsupported_home_command", `设备不支持请求的动作 ${operation.service}`);
+
+    // Fallback to strict semantic resolution with hard room, pure-generic whitelist & alias guards.
+    if (!exact.length) {
+      if (this.semanticIndex.entries.length === 0 && owner.dashboardEntities.length > 0) {
+        this.rebuildSemanticIndexFromOwner(owner);
+      }
+      const queryText = [target.room, target.name].filter(Boolean).join(" ").trim();
+      const semantic = resolveHomeSemanticQuery(this.semanticIndex, queryText, {
+        ...(requestedRoom ? { roomHint: requestedRoom } : {}),
+        validationMode: "strict",
+      });
+      if (semantic.status === "resolved" && semantic.appliance) {
+        const matchedApp = semantic.appliance;
+        const bestEntityIds = new Set(matchedApp.controls.map((c) => c.entityId));
+        const semanticMatches = inRoom.filter(
+          (entity) =>
+            bestEntityIds.has(entity.entity_id) &&
+            supportsOperation(entity) &&
+            entityMatchesRequestedRoom(entity, matchedApp),
+        );
+        if (semanticMatches.length === 1) {
+          const entity = semanticMatches[0]!;
+          const normalizedQuery = normalizeHomeName(queryText);
+          const knownAliases = new Set(
+            [
+              entity.device_name,
+              entity.friendly_name,
+              entitySlugOf(entity),
+              matchedApp.name,
+              matchedApp.coreName,
+              ...matchedApp.aliases,
+            ]
+              .map(normalizeHomeName)
+              .filter(Boolean),
+          );
+          const genericWhitelist = GENERIC_DOMAIN_WHITELIST[entity.domain];
+          const categoryMatchedWithRoom = Boolean(
+            requestedRoom &&
+              genericWhitelist &&
+              requestedRemainder &&
+              genericWhitelist.has(requestedRemainder),
+          );
+          const sameRoomCategoryCount = categoryMatchedWithRoom
+            ? inRoom.filter(
+                (candidate) =>
+                  candidate.domain === entity.domain &&
+                  supportsOperation(candidate) &&
+                  entityMatchesRequestedRoom(candidate),
+              ).length
+            : 0;
+          const aliasConfirmed =
+            knownAliases.has(normalizedQuery) ||
+            knownAliases.has(name) ||
+            (categoryMatchedWithRoom && sameRoomCategoryCount === 1);
+          if (aliasConfirmed) {
+            this.checkNamedControlRisk(owner, entity, operation, actionOptions?.confirmGuarded);
+            return this.control(
+              { ...operation, entity_id: entity.entity_id, domain: entity.domain },
+              { connectionId: owner.id, requestId, ...actionOptions },
+            );
+          }
+        }
+      }
+    }
+    const candidatePool = requestedRoom
+      ? inRoom.filter((entity) => supportsOperation(entity) && entityMatchesRequestedRoom(entity))
+      : inRoom.filter(supportsOperation);
     const candidates = matches.length
       ? searchHomeEntities("", matches)
-      : searchHomeEntities(name, inRoom.filter(supportsOperation));
+      : searchHomeEntities(name, candidatePool);
     if (!candidates.length)
       throw homeTargetError("home_target_not_found", `未找到设备 ${[target.room, target.name].filter(Boolean).join(" ")}`);
     return {

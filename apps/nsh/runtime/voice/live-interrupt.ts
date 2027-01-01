@@ -51,6 +51,8 @@ export function applyInterrupt(
   if (this.activeSpokenNotice) {
     const active = this.activeSpokenNotice;
     this.activeSpokenNotice = undefined;
+    this.activeSpokenNoticePcmBytes = 0;
+    this.activeSpokenNoticeAudioChunks = 0;
     this.resolveSpokenNotice(active, {
       completed: false,
       interruptedReason: trigger,

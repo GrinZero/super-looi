@@ -370,15 +370,24 @@ export async function handleTurnEvent(this: SessionRuntime, normalized: Normaliz
       } else if (this.activeSpokenNotice) {
         const completedNotice = this.activeSpokenNotice;
         this.activeSpokenNotice = undefined;
+        this.activeSpokenNoticePcmBytes = 0;
+        this.activeSpokenNoticeAudioChunks = 0;
         // Keep `restrictedUntilNextUserTurn` intact across secondary responses until next user speech.
         this.resolveSpokenNotice(completedNotice, {
-          completed: true,
+          completed: false,
+          interruptedReason: "empty_audio_stream",
+          error: {
+            stage: "voice.live.proactive",
+            code: "ERR_TTS_EMPTY_AUDIO",
+            reason: "Realtime proactive response ended without emitting playable PCM audio",
+          },
           deliveryEvidence: {
             noticeId: completedNotice.id,
             pcmBytesEnqueued: 0,
             audioChunks: 0,
             naturalDrain: false,
             silentCompletion: true,
+            interruptedReason: "empty_audio_stream",
           },
         });
       }

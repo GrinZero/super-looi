@@ -339,7 +339,7 @@ const LIST_HOME_TOOL_SCHEMA = {
   type: "function" as const,
   name: "list_home_devices",
   description:
-    "查询智能家居设备与全部能力（开关、亮度/色温、空调模式/温度、风速、扫地机动作、传感器指标、风险等级及当前状态）。query 传设备名/房间/类型（查全部时省略 query），offset 按每页 30 条翻页。返回 ref（如 d1）与 controls（含 controlId、tier、min/max/step/unit、options）供 control_home_device 使用；按 simulation 区分真实与离线演示。",
+    "查询智能家居设备与全部能力（开关、亮度/色温、空调模式/温度、风速、扫地机动作、传感器指标、风险等级及当前状态）。query 传设备名/房间/类型（查全部时省略 query），offset 按每页 30 条翻页。返回 ref（如 d1）与 controls 供 control_home_device 使用。注意：若用户要求开关/控制明确名称的设备，可直接调 control_home_device(target={name}, service=...)，如先调本工具查设备，拿到 ref 后必须立即继续调用 control_home_device 执行控制，不可只查不控。",
   parameters: voiceParameters(listHomeParameters),
 };
 
@@ -347,7 +347,7 @@ const CONTROL_HOME_TOOL_SCHEMA = {
   type: "function" as const,
   name: "control_home_device",
   description:
-    "控制智能家居设备或按房间批量控制（不用于 LOOI 机器人底座补光灯）。(1) 开关/调亮度色温：传 target={name, room?} 或 target={ref} 与 service；(2) 全能力控制：传 target 与 controlId、value（如空调温度、模式、风速、扫地动作；遇 guard_cloud 高风险需用户确认后再传 confirm_high_risk=true）；(3) 房间批量控制：传 room（或 target={room}）与可选 category（light/switch/all）、value（true/false）。未使用的可选字段请省略，勿传 None 或空串。仅 verified/applied/noop 表示已确认，失败时保留真实 stage/code/reason。",
+    "实际执行智能家居设备控制或按房间批量控制（不用于 LOOI 机器人底座补光灯）。用户明确要求开/关/调设备时必须实际调用本工具，严禁口头答应却不调用或只查不控。(1) 开关/调亮度色温：直接传 target={name, room?} 或 target={ref} 与 service='turn_on'|'turn_off'；(2) 全能力控制：传 target 与 controlId、value（遇 guard_cloud 高风险需用户确认后再传 confirm_high_risk=true）；(3) 房间批量控制：传 room（或 target={room}）与可选 category（light/switch/all）、value（true/false）。未使用的可选字段请省略，勿传 None 或空串。仅 verified/applied/noop 表示已确认，失败时保留真实 stage/code/reason。",
   parameters: voiceParameters(controlVoiceHomeParameters),
 };
 

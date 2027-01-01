@@ -368,6 +368,7 @@ export async function handleEvent(
     this.speakingDrainStartedAt = 0;
     const activeTurnId =
       normalized.turnId !== undefined ? normalized.turnId : this.turnId;
+    const bytesBefore = this.audioPipeline.bufferedOutputBytes;
     const result = normalized.pcmBytes
       ? this.audioPipeline.appendOutputPcm(
           normalized.pcmBytes,
@@ -389,6 +390,11 @@ export async function handleEvent(
             chunkId: normalized.chunkId,
           },
         );
+    const appendedBytes = Math.max(0, this.audioPipeline.bufferedOutputBytes - bytesBefore);
+    if (result === "ok" && appendedBytes > 0 && this.activeSpokenNotice) {
+      this.activeSpokenNoticePcmBytes += appendedBytes;
+      this.activeSpokenNoticeAudioChunks += 1;
+    }
     if (result === "overflow") {
       this.interrupt();
       this.publish({
@@ -420,6 +426,8 @@ export async function handleEvent(
     const stoppedNotice = this.activeSpokenNotice;
     if (stoppedNotice) {
       this.activeSpokenNotice = undefined;
+      this.activeSpokenNoticePcmBytes = 0;
+      this.activeSpokenNoticeAudioChunks = 0;
       this.resolveSpokenNotice(stoppedNotice, {
         completed: false,
         interruptedReason: normalized.reason ? `provider.audio_stop: ${normalized.reason}` : "audio_stop",

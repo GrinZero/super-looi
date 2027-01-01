@@ -12,13 +12,14 @@ const DELEGATE_TASK_SCHEMA: VoiceToolSchema = {
   type: "function",
   name: "delegate_task",
   description:
-    "将当前即时语音工具无法直接处理的请求静默委派或咨询给全能后台 Agent（支持已安装的各类外部服务与插件能力、深度查询、读写外部消息/日程/邮件、代码/文件、网页检索及多步任务）。仅当前手头已有对应即时工具可直接完成的本地动作（控灯、控底座、表情、本地舞台、定时/勿扰）才直接调用，不要走 delegate_task。",
+    "将当前即时语音工具无法直接处理的请求静默委派或咨询给全能后台 Agent（支持已安装插件与外部服务、任务/待办管理、外部信息读写、代码/文件、网页检索及多步任务）。仅当前手头已有对应即时工具可直接完成的本地动作（控家居、控底座、表情、本地舞台、定时提醒/勿扰）才直接调用，不要走 delegate_task。",
   parameters: {
     type: "object",
     properties: {
       prompt: {
         type: "string",
-        description: "自包含的完整任务目标、涉及对象与已知上下文（不超过 4000 字）。",
+        description:
+          "自包含的完整任务目标、关键实体、原始时间表述与全部步骤上下文（不超过 4000 字）；保留用户原始相对时间表述，勿擅自换算为日期。",
       },
     },
     required: ["prompt"],

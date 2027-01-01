@@ -265,7 +265,11 @@ export class CascadedVoiceSession implements VoiceSession {
     this.tick();
   }
 
-  dispose(_mode: "graceful" | "immediate", reason = "session_disposed"): void {
+  dispose(
+    _mode: "graceful" | "immediate",
+    reason = "session_disposed",
+    _failure?: import("@super-looi/runtime/proactive").ProactiveFailure,
+  ): void {
     if (this.disposed) return;
     this.disposed = true;
     this.activeAsrController?.abort(); this.activeAsrController = undefined;

@@ -119,6 +119,8 @@ export interface DoubaoClientConnectOptions {
 interface ActiveTurnState {
   readonly mode: "user_audio" | "proactive_speech";
   readonly startedAt: number;
+  readonly paceMs: number;
+  readonly abortController: AbortController;
   audioInputFinishedAt?: number;
   asrFinal: string;
   asrLatest: string;
@@ -129,6 +131,7 @@ interface ActiveTurnState {
   firstAudioMs?: number;
   toolCalls: DoubaoToolInvocation[];
   pendingToolPromises: Promise<void>[];
+  awaitingPostToolResponse: boolean;
   onToolCall?: (call: DoubaoToolInvocation) => Promise<unknown>;
   sawResponseOrAudio: boolean;
   settled: boolean;
@@ -142,6 +145,22 @@ const PCM_FRAME_BYTES_40MS = 1280; // 16kHz * 2B * 0.04s
 const PCM_STREAM_PACE_MS = 36; // Near real-time 40ms pacing matching live microphone capture
 const SILENCE_FRAME_40MS = Buffer.alloc(PCM_FRAME_BYTES_40MS);
 
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    (timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
  * Production-protocol Doubao Duplex V3 Realtime driver (`model: 1.2.6.1`,
  * `wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue`) for live
@@ -154,9 +173,19 @@ export class DoubaoRealtimeEvalClient {
   private closed = false;
   private lastWsError?: string;
   private activeTurn?: ActiveTurnState;
+  private turnQueue: Promise<void> = Promise.resolve();
   private readonly seenToolCallIds = new Set<string>();
   private tracer?: LangfuseTracer;
   private rootTraceContext?: TraceContext;
+
+  private runSerializedTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.turnQueue.then(fn, fn);
+    this.turnQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   constructor(options?: { readonly model?: string; readonly baseUrl?: string }) {
     this.protocol = createDoubaoDuplexV3Protocol({
@@ -306,6 +335,7 @@ export class DoubaoRealtimeEvalClient {
     }
     if (turn.settled) return;
     turn.settled = true;
+    turn.abortController.abort();
     if (turn.settleTimer) clearTimeout(turn.settleTimer);
     if (turn.timeoutTimer) clearTimeout(turn.timeoutTimer);
     if (this.activeTurn === turn) {
@@ -318,6 +348,7 @@ export class DoubaoRealtimeEvalClient {
     const turn = this.activeTurn;
     if (!turn || turn.settled) return;
     turn.settled = true;
+    turn.abortController.abort();
     if (turn.settleTimer) clearTimeout(turn.settleTimer);
     if (turn.timeoutTimer) clearTimeout(turn.timeoutTimer);
     this.activeTurn = undefined;
@@ -342,8 +373,16 @@ export class DoubaoRealtimeEvalClient {
         }
         break;
       }
-      case "response_started":
       case "audio_started": {
+        turn.sawResponseOrAudio = true;
+        turn.awaitingPostToolResponse = false;
+        if (turn.settleTimer) {
+          clearTimeout(turn.settleTimer);
+          turn.settleTimer = undefined;
+        }
+        break;
+      }
+      case "response_started": {
         turn.sawResponseOrAudio = true;
         if (turn.settleTimer) {
           clearTimeout(turn.settleTimer);
@@ -353,6 +392,7 @@ export class DoubaoRealtimeEvalClient {
       }
       case "audio_delta": {
         turn.sawResponseOrAudio = true;
+        turn.awaitingPostToolResponse = false;
         const bytes = parsed.pcmBase64 ? Buffer.from(parsed.pcmBase64, "base64").byteLength : 0;
         if (bytes > 0) {
           if (turn.firstAudioMs === undefined) {
@@ -369,16 +409,19 @@ export class DoubaoRealtimeEvalClient {
       }
       case "text_delta": {
         turn.sawResponseOrAudio = true;
+        turn.awaitingPostToolResponse = false;
         turn.textBuf += parsed.delta;
         break;
       }
       case "text_done": {
         turn.sawResponseOrAudio = true;
+        turn.awaitingPostToolResponse = false;
         if (parsed.text) turn.textDone = parsed.text;
         break;
       }
       case "tool_calls": {
         turn.sawResponseOrAudio = true;
+        turn.awaitingPostToolResponse = true;
         if (turn.settleTimer) {
           clearTimeout(turn.settleTimer);
           turn.settleTimer = undefined;
@@ -426,17 +469,33 @@ export class DoubaoRealtimeEvalClient {
                 this.ws.send(JSON.stringify(frame));
               }
             }
-          })();
+          })().finally(() => {
+            if (!turn.settled && turn.awaitingPostToolResponse) {
+              // Give Doubao time to either chain another tool call (e.g., list -> control)
+              // or speak its follow-up answer after receiving the tool reply.
+              this.scheduleTurnSettle(turn, turn.paceMs === 0 ? 400 : 6_000);
+            }
+          });
           turn.pendingToolPromises.push(p);
         }
-        // Give Doubao time to speak follow-up audio after receiving tool replies.
-        this.scheduleTurnSettle(turn, 3_500);
         break;
       }
       case "audio_done":
       case "response_done": {
+        if (turn.mode === "user_audio" && turn.audioInputFinishedAt === undefined) {
+          // Never let a trailing `response.done` / `audio.done` from the prior turn
+          // prematurely settle an in-progress user utterance while PCM is still streaming.
+          break;
+        }
+        if (parsed.kind === "response_done" && turn.awaitingPostToolResponse) {
+          // Ignore the tool-call turn's `response.done` so Doubao can emit post-tool audio or chained tool calls.
+          break;
+        }
         // Doubao signals end of spoken turn via `audio_done`; wait briefly for any in-flight tool callback or trailing frame.
-        this.scheduleTurnSettle(turn, turn.mode === "proactive_speech" ? 250 : 600);
+        this.scheduleTurnSettle(
+          turn,
+          turn.mode === "proactive_speech" ? 250 : turn.paceMs === 0 ? 150 : 750,
+        );
         break;
       }
       default:
@@ -445,6 +504,17 @@ export class DoubaoRealtimeEvalClient {
   }
 
   async runAudioTurn(options: {
+    readonly pcm16k: Buffer;
+    readonly onToolCall?: (call: DoubaoToolInvocation) => Promise<unknown>;
+    readonly silenceTailMs?: number;
+    readonly turnTimeoutMs?: number;
+    readonly paceMs?: number;
+    readonly traceContext?: TraceContext;
+  }): Promise<DoubaoAudioTurnResult> {
+    return this.runSerializedTurn(() => this.runAudioTurnInternal(options));
+  }
+
+  private async runAudioTurnInternal(options: {
     readonly pcm16k: Buffer;
     readonly onToolCall?: (call: DoubaoToolInvocation) => Promise<unknown>;
     readonly silenceTailMs?: number;
@@ -473,10 +543,13 @@ export class DoubaoRealtimeEvalClient {
     );
 
     let turnState!: ActiveTurnState;
+    const turnAbort = new AbortController();
     const turnDone = new Promise<void>((resolve, reject) => {
       turnState = {
         mode: "user_audio",
         startedAt,
+        paceMs,
+        abortController: turnAbort,
         asrFinal: "",
         asrLatest: "",
         textBuf: "",
@@ -485,6 +558,7 @@ export class DoubaoRealtimeEvalClient {
         audioChunks: 0,
         toolCalls: [],
         pendingToolPromises: [],
+        awaitingPostToolResponse: false,
         onToolCall: options.onToolCall,
         sawResponseOrAudio: false,
         settled: false,
@@ -508,42 +582,44 @@ export class DoubaoRealtimeEvalClient {
       }, turnTimeoutMs);
       (turnState.timeoutTimer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
     });
+    // Attach a no-op rejection handler immediately so a WebSocket disconnect/error
+    // during async PCM/silence streaming never becomes an unhandledRejection before `await turnDone`.
+    turnDone.catch(() => {});
 
     try {
       // Stream real 16kHz PCM speech frames at microphone cadence, then continuously pump 40ms
-      // silence frames until Doubao emits its tool call / spoken response (matching real full-duplex mic capture).
+      // silence frames until the turn fully settles (matching live-tick.ts full-duplex mic capture
+      // so Doubao always receives audio clock ticks after tool replies to chain tools or speak).
       for (let off = 0; off < options.pcm16k.byteLength; off += PCM_FRAME_BYTES_40MS) {
-        if (this.closed || !this.ws || this.ws.readyState !== 1 || turnState.settled) break;
+        if (this.closed || !this.ws || this.ws.readyState !== 1 || turnState.settled || turnAbort.signal.aborted) break;
         const chunk = options.pcm16k.subarray(
           off,
           Math.min(options.pcm16k.byteLength, off + PCM_FRAME_BYTES_40MS),
         );
         this.ws.send(JSON.stringify(this.protocol.encodeAudioAppend(chunk)));
         if (paceMs > 0) {
-          await new Promise((r) => setTimeout(r, paceMs));
+          await sleepAbortable(paceMs, turnAbort.signal);
         }
       }
       turnState.audioInputFinishedAt = Date.now();
 
       if (paceMs > 0) {
-        // Keep feeding 40ms silence frames until Doubao responds or the turn settles,
-        // so server-side full-duplex VAD + tool planner never stalls waiting for audio frames.
-        const maxSilenceDeadline = Date.now() + Math.max(silenceTailMs, turnTimeoutMs - 2_000);
+        const maxSilenceDeadline = Date.now() + Math.max(silenceTailMs, turnTimeoutMs - 1_500);
         while (
           !this.closed &&
           this.ws &&
           this.ws.readyState === 1 &&
           !turnState.settled &&
-          !turnState.sawResponseOrAudio &&
+          !turnAbort.signal.aborted &&
           Date.now() < maxSilenceDeadline
         ) {
           this.ws.send(JSON.stringify(this.protocol.encodeAudioAppend(SILENCE_FRAME_40MS)));
-          await new Promise((r) => setTimeout(r, paceMs));
+          await sleepAbortable(paceMs, turnAbort.signal);
         }
       } else if (silenceTailMs > 0) {
         const silenceFrames = Math.ceil((silenceTailMs * 32) / PCM_FRAME_BYTES_40MS);
         for (let i = 0; i < silenceFrames; i++) {
-          if (this.closed || !this.ws || this.ws.readyState !== 1 || turnState.settled) break;
+          if (this.closed || !this.ws || this.ws.readyState !== 1 || turnState.settled || turnAbort.signal.aborted) break;
           this.ws.send(JSON.stringify(this.protocol.encodeAudioAppend(SILENCE_FRAME_40MS)));
         }
       }
@@ -590,6 +666,15 @@ export class DoubaoRealtimeEvalClient {
     readonly timeoutMs?: number;
     readonly traceContext?: TraceContext;
   }): Promise<ProactiveSpeakOutcome> {
+    return this.runSerializedTurn(() => this.speakProactiveInternal(options));
+  }
+
+  private async speakProactiveInternal(options: {
+    readonly noticeId: string;
+    readonly spokenText: string;
+    readonly timeoutMs?: number;
+    readonly traceContext?: TraceContext;
+  }): Promise<ProactiveSpeakOutcome> {
     if (!this.ws || this.closed || this.ws.readyState !== 1) {
       return {
         completed: false,
@@ -625,10 +710,13 @@ export class DoubaoRealtimeEvalClient {
     );
 
     let turnState!: ActiveTurnState;
+    const turnAbort = new AbortController();
     const turnDone = new Promise<void>((resolve, reject) => {
       turnState = {
         mode: "proactive_speech",
         startedAt,
+        paceMs: 0,
+        abortController: turnAbort,
         asrFinal: "",
         asrLatest: "",
         textBuf: "",
@@ -637,6 +725,7 @@ export class DoubaoRealtimeEvalClient {
         audioChunks: 0,
         toolCalls: [],
         pendingToolPromises: [],
+        awaitingPostToolResponse: false,
         sawResponseOrAudio: false,
         settled: false,
         resolve,
@@ -651,6 +740,7 @@ export class DoubaoRealtimeEvalClient {
       }, options.timeoutMs ?? 15_000);
       (turnState.timeoutTimer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
     });
+    turnDone.catch(() => {});
 
     try {
       const frames = this.protocol.encodeProactiveSpeech({ spokenText: options.spokenText });
@@ -669,16 +759,36 @@ export class DoubaoRealtimeEvalClient {
         drainedMs,
         naturalDrain: !silentCompletion,
         silentCompletion,
+        ...(silentCompletion ? { interruptedReason: "empty_audio_stream" } : {}),
       };
       span?.end({
         "voice.doubao_audio_out_bytes": turnState.audioOutBytes,
         ...(turnState.firstAudioMs !== undefined ? { "voice.first_audio_ms": turnState.firstAudioMs } : {}),
         "proactive.silent_completion": silentCompletion,
+        ...(silentCompletion
+          ? {
+              "langfuse.observation.level": "ERROR",
+              "langfuse.observation.status_message": "Doubao proactive speech produced 0 PCM bytes",
+            }
+          : {}),
         "langfuse.observation.output": {
           spokenText: turnState.textDone || turnState.textBuf || options.spokenText,
           deliveryEvidence: evidence,
         },
       });
+      if (silentCompletion) {
+        return {
+          completed: false,
+          channel: "active_session",
+          interruptedReason: "empty_audio_stream",
+          error: {
+            stage: "voice.doubao.proactive",
+            code: "ERR_TTS_EMPTY_AUDIO",
+            reason: "Doubao proactive speech completed without emitting playable PCM audio",
+          },
+          deliveryEvidence: evidence,
+        };
+      }
       return {
         completed: true,
         channel: "active_session",
@@ -714,6 +824,9 @@ export class DoubaoRealtimeEvalClient {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.activeTurn && !this.activeTurn.settled) {
+      this.failActiveTurn(new DoubaoInfraWsError("Doubao Realtime client closed"));
+    }
     try {
       if (this.ws && this.ws.readyState === 1) {
         const closeFrame = this.protocol.encodeSessionClose?.();

@@ -15,6 +15,9 @@ const MAX_SPOKEN_ERROR_CHARS = 100;
 const MAX_CONTEXT_RECEIPT_CHARS = 800;
 const MAX_RETAINED_HISTORY = 12;
 
+export const DEFAULT_VOICE_MAX_CONCURRENT_TASKS = 3;
+export const DEFAULT_VOICE_MAX_QUEUED_TASKS = 4;
+
 export interface VoiceTaskStepInput {
   step?: number;
   phase?: string;
@@ -31,18 +34,59 @@ export interface VoiceTaskRunHooks {
   onStep: (event: VoiceTaskStepInput) => void;
 }
 
+/**
+ * Normalizes and forwards runtime agent step/interaction events into `VoiceTaskCoordinator`
+ * progress hooks so live `runtimeTaskId`, `latestSummary`, mid-flight `steer`/`follow_up`,
+ * and approval/question notices stay bound end-to-end.
+ */
+export function forwardVoiceTaskStep(
+  hooks: VoiceTaskRunHooks | undefined,
+  event: {
+    readonly step?: number;
+    readonly phase?: string;
+    readonly summary?: string;
+    readonly taskId?: string;
+    readonly interaction?: {
+      readonly id: string;
+      readonly kind: "approval" | "question";
+      readonly details?: Record<string, unknown>;
+    };
+  },
+): boolean {
+  if (!hooks?.onStep) return false;
+  hooks.onStep({
+    ...(event.step !== undefined ? { step: event.step } : {}),
+    ...(event.phase !== undefined ? { phase: event.phase } : {}),
+    summary: typeof event.summary === "string" ? event.summary : "",
+    ...(event.taskId ? { taskId: event.taskId } : {}),
+    ...(event.interaction
+      ? {
+          interaction: {
+            id: event.interaction.id,
+            kind: event.interaction.kind,
+            details:
+              event.interaction.details && typeof event.interaction.details === "object"
+                ? event.interaction.details
+                : {},
+          },
+        }
+      : {}),
+  });
+  return true;
+}
+
 export interface VoiceTaskCoordinatorOptions {
   defaultLanguage?: () => ConversationLanguage;
   /** Optional check for foreground non-voice tasks already occupying the runtime. */
   isExternalBusy?: () => boolean;
   /**
    * Maximum number of voice-delegated background tasks executing in parallel.
-   * Defaults to 1 to preserve legacy single-task admission unless configured by the host.
+   * Defaults to `DEFAULT_VOICE_MAX_CONCURRENT_TASKS` (3), matching `AgentRuntime`'s voice lane limit.
    */
   maxConcurrentTasks?: number;
   /**
    * Maximum number of overflow tasks accepted into a FIFO queue once all parallel
-   * execution slots are full. Defaults to 0 unless opted in by the host.
+   * execution slots are full. Defaults to `DEFAULT_VOICE_MAX_QUEUED_TASKS` (4).
    */
   maxQueuedTasks?: number;
   runTask: (
@@ -75,6 +119,13 @@ interface ManagedTaskRecord {
   cancelRequested?: boolean;
   cancelReason?: string;
   hostCancelDispatched?: boolean;
+  pendingMessages?: Array<{ message: string; behavior: "steer" | "followUp" }>;
+  pendingFlushPromise?: Promise<void>;
+  pendingMessageFailures?: Array<{
+    readonly message: string;
+    readonly behavior: "steer" | "followUp";
+    readonly reason: string;
+  }>;
   answer?: string;
   error?: string;
 }
@@ -131,7 +182,12 @@ function formatContextReceipt(record: ManagedTaskRecord, taskId: string): string
   const detail = (record.answer ?? record.error ?? record.latestSummary)
     .trim()
     .slice(0, MAX_CONTEXT_RECEIPT_CHARS);
-  return `[Background Task Receipt (${taskId}, ${record.state})]\nRequest: ${record.prompt.slice(0, 200)}\nOutcome: ${detail}`;
+  const failedUpdates = record.pendingMessageFailures?.length
+    ? `\nUndelivered Updates (${record.pendingMessageFailures.length}): ${record.pendingMessageFailures
+        .map((f) => `"${f.message.slice(0, 60)}" [${f.behavior}] failed: ${f.reason}`)
+        .join("; ")}`
+    : "";
+  return `[Background Task Receipt (${taskId}, ${record.state})]\nRequest: ${record.prompt.slice(0, 200)}\nOutcome: ${detail}${failedUpdates}`;
 }
 
 /**
@@ -143,6 +199,13 @@ function formatContextReceipt(record: ManagedTaskRecord, taskId: string): string
 export class VoiceTaskCoordinator implements VoiceTaskBridge {
   private sequence = 0;
   private readonly activeTasks = new Map<string, ManagedTaskRecord>();
+  /**
+   * Tracks host execution slots still occupied on `AgentRuntime`'s voice lane.
+   * A task cancelled after `runEntered` is removed from `activeTasks` immediately
+   * (so user-facing state reflects cancellation), but its slot stays held here until
+   * `run()`'s `finally` block confirms the underlying host task has unwound.
+   */
+  private readonly runningHostSlots = new Set<string>();
   private latestTask?: ManagedTaskRecord;
   private readonly queuedTasks: ManagedTaskRecord[] = [];
   private readonly taskHistory: ManagedTaskRecord[] = [];
@@ -150,11 +213,11 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
   constructor(private readonly options: VoiceTaskCoordinatorOptions) {}
 
   private get maxConcurrent(): number {
-    return Math.max(1, this.options.maxConcurrentTasks ?? 1);
+    return Math.max(1, this.options.maxConcurrentTasks ?? DEFAULT_VOICE_MAX_CONCURRENT_TASKS);
   }
 
   private get maxQueued(): number {
-    return Math.max(0, this.options.maxQueuedTasks ?? 0);
+    return Math.max(0, this.options.maxQueuedTasks ?? DEFAULT_VOICE_MAX_QUEUED_TASKS);
   }
 
   get hasActiveTask(): boolean {
@@ -193,7 +256,7 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
       };
     }
 
-    if (this.activeTasks.size >= this.maxConcurrent) {
+    if (this.runningHostSlots.size >= this.maxConcurrent) {
       if (this.queuedTasks.length < this.maxQueued) {
         const queuedRecord: ManagedTaskRecord = {
           localId: `vtask_${++this.sequence}`,
@@ -242,16 +305,19 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     record.runEntered = false;
     record.pendingStartCancelled = false;
     this.activeTasks.set(record.localId, record);
+    this.runningHostSlots.add(record.localId);
     this.latestTask = record;
     this.recordHistory(record);
     // Defer two microtask ticks so `await submit()` returns the receipt before
     // `runTask` starts and an immediate `cancel()` can still abort locally.
     queueMicrotask(() => {
       if (record.pendingStartCancelled || !this.activeTasks.has(record.localId) || this.isCancelled(record)) {
+        this.runningHostSlots.delete(record.localId);
         return;
       }
       queueMicrotask(() => {
         if (record.pendingStartCancelled || !this.activeTasks.has(record.localId) || this.isCancelled(record)) {
+          this.runningHostSlots.delete(record.localId);
           return;
         }
         void this.run(record, record.traceContext);
@@ -265,7 +331,7 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
   }
 
   private promoteNextQueued(): void {
-    while (this.activeTasks.size < this.maxConcurrent && this.queuedTasks.length > 0) {
+    while (this.runningHostSlots.size < this.maxConcurrent && this.queuedTasks.length > 0) {
       if (this.options.isExternalBusy?.()) return;
       const next = this.queuedTasks.shift();
       if (!next || next.state === "cancelled") continue;
@@ -286,8 +352,56 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     return record.state === "cancelled";
   }
 
+  private flushPendingMessages(record: ManagedTaskRecord): void {
+    const sendFn = this.options.sendRunningTaskMessage;
+    if (!sendFn || !record.runtimeTaskId || !record.pendingMessages?.length || record.pendingFlushPromise) {
+      return;
+    }
+    const flush = (async () => {
+      while (
+        record.pendingMessages &&
+        record.pendingMessages.length > 0 &&
+        record.runtimeTaskId &&
+        this.activeTasks.get(record.localId) === record &&
+        !this.isCancelled(record)
+      ) {
+        const next = record.pendingMessages.shift()!;
+        try {
+          await sendFn(record.runtimeTaskId, next.message, next.behavior);
+        } catch (error) {
+          // Record each rejected queued update transparently and continue attempting remaining queued updates.
+          const reason = formatTaskFailureReason(error);
+          record.pendingMessageFailures ??= [];
+          record.pendingMessageFailures.push({
+            message: next.message,
+            behavior: next.behavior,
+            reason,
+          });
+          record.latestSummary = `update_failed: ${reason.slice(0, 80)}`;
+        }
+      }
+    })().finally(() => {
+      if (record.pendingFlushPromise === flush) {
+        record.pendingFlushPromise = undefined;
+      }
+      if (
+        record.pendingMessages?.length &&
+        record.runtimeTaskId &&
+        this.activeTasks.get(record.localId) === record &&
+        !this.isCancelled(record)
+      ) {
+        this.flushPendingMessages(record);
+      }
+    });
+    record.pendingFlushPromise = flush;
+  }
+
   private async run(record: ManagedTaskRecord, traceContext?: TraceContext): Promise<void> {
-    if (!this.activeTasks.has(record.localId) || this.isCancelled(record)) return;
+    if (!this.activeTasks.has(record.localId) || this.isCancelled(record)) {
+      this.runningHostSlots.delete(record.localId);
+      this.promoteNextQueued();
+      return;
+    }
     record.runEntered = true;
     try {
       const outcome = await this.options.runTask(
@@ -301,6 +415,8 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
                 void this.options
                   .cancelRunningTask(event.taskId, record.cancelReason)
                   .catch(() => {});
+              } else if (!this.isCancelled(record) && record.pendingMessages?.length) {
+                this.flushPendingMessages(record);
               }
             }
             if (this.isCancelled(record)) return;
@@ -319,11 +435,24 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
         traceContext,
       );
       if (outcome.taskId) record.runtimeTaskId = outcome.taskId;
+      if (record.pendingFlushPromise) await record.pendingFlushPromise;
+      if (record.pendingMessages?.length) {
+        record.pendingMessageFailures ??= [];
+        for (const undelivered of record.pendingMessages.splice(0)) {
+          record.pendingMessageFailures.push({
+            message: undelivered.message,
+            behavior: undelivered.behavior,
+            reason: "任务在绑定运行会话前已结束，补充要求未能送达。",
+          });
+        }
+      }
       if (record.cancelPromise) await record.cancelPromise;
       if (this.isCancelled(record)) return;
       record.state = "completed";
       record.answer = outcome.answer;
-      record.latestSummary = "completed";
+      record.latestSummary = record.pendingMessageFailures?.length
+        ? `completed_with_${record.pendingMessageFailures.length}_update_failures`
+        : "completed";
       const taskId = this.publicId(record);
       const receipt = formatContextReceipt(record, taskId);
       this.options.onContextNote?.(receipt);
@@ -350,10 +479,13 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
       this.options.onContextNote?.(receipt);
       this.emitFailureNotice(record, taskId, receipt);
     } finally {
+      record.pendingMessages = undefined;
       if (this.activeTasks.get(record.localId) === record) {
         this.activeTasks.delete(record.localId);
       }
-      // Always re-check queued work once a host run settles (covers confirmed-cancel while isExternalBusy was still unwinding).
+      // Only release the host execution slot once the underlying `runTask` Promise settles
+      // so queued tasks never collide with `AgentRuntime`'s `laneLimits.voice` capacity.
+      this.runningHostSlots.delete(record.localId);
       this.promoteNextQueued();
       this.options.onTasksChanged?.();
     }
@@ -369,6 +501,9 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
       ...(queueIndex >= 0 ? { queuePosition: queueIndex + 1 } : {}),
       ...(record.answer !== undefined ? { answer: record.answer } : {}),
       ...(record.error !== undefined ? { error: record.error } : {}),
+      ...(record.pendingMessageFailures?.length
+        ? { pendingMessageFailures: [...record.pendingMessageFailures] }
+        : {}),
     };
   }
 
@@ -402,16 +537,37 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     if (!record) {
       throw new Error("当前任务没有正在执行的 Pi 会话。");
     }
-    if (record.state === "queued") {
+    if (record.state === "queued" || (record.state === "running" && !record.runEntered)) {
       record.prompt = `${record.prompt}\n补充要求：${message}`;
       record.latestSummary = `updated: ${message.slice(0, 60)}`;
       return { status: "handled", taskId: this.publicId(record) };
     }
-    if (!this.activeTasks.has(record.localId) || !record.runtimeTaskId) {
+    if (
+      !this.activeTasks.has(record.localId) ||
+      (record.state !== "running" && record.state !== "waiting_user")
+    ) {
       throw new Error("当前任务没有正在执行的 Pi 会话。");
     }
     if (!this.options.sendRunningTaskMessage) {
       throw new Error("当前宿主未接入 Pi 消息队列。");
+    }
+    if (!record.runtimeTaskId) {
+      // Startup window: `runTask` has been invoked on the host, but the first progress step
+      // carrying `runtimeTaskId` has not arrived yet. Buffer FIFO and flush once bound.
+      record.pendingMessages ??= [];
+      record.pendingMessages.push({ message, behavior });
+      record.latestSummary = `updated: ${message.slice(0, 60)}`;
+      return { status: "queued", taskId: this.publicId(record) };
+    }
+    if (record.pendingFlushPromise) {
+      await record.pendingFlushPromise;
+      if (
+        !this.activeTasks.has(record.localId) ||
+        this.isCancelled(record) ||
+        !record.runtimeTaskId
+      ) {
+        throw new Error("当前任务没有正在执行的 Pi 会话。");
+      }
     }
     const status = await this.options.sendRunningTaskMessage(record.runtimeTaskId, message, behavior);
     return { status, taskId: this.publicId(record) };
@@ -517,25 +673,35 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
   /** Force-aborts in-memory tracking on store/app teardown (`cleanup()`). */
   markExternallyCancelled(): void {
     for (const queued of this.queuedTasks.splice(0)) {
+      queued.pendingMessages = undefined;
       queued.state = "cancelled";
       queued.latestSummary = "cancelled";
     }
     for (const active of this.activeTasks.values()) {
       active.pendingStartCancelled = true;
+      active.pendingMessages = undefined;
       active.state = "cancelled";
       active.latestSummary = "cancelled";
     }
     this.activeTasks.clear();
+    this.runningHostSlots.clear();
   }
 
   private applyConfirmedCancel(record: ManagedTaskRecord): void {
     record.pendingStartCancelled = true;
+    record.pendingMessages = undefined;
     record.state = "cancelled";
     record.latestSummary = "cancelled";
     if (this.activeTasks.get(record.localId) === record) {
       this.activeTasks.delete(record.localId);
     }
-    this.promoteNextQueued();
+    if (!record.runEntered) {
+      // Never started on the host: free the slot immediately and promote any queued work.
+      // If `runEntered` is true, keep the host slot reserved until `run()`'s `finally`
+      // observes the underlying host task actually unwind.
+      this.runningHostSlots.delete(record.localId);
+      this.promoteNextQueued();
+    }
     this.options.onTasksChanged?.();
   }
 
@@ -591,7 +757,17 @@ export class VoiceTaskCoordinator implements VoiceTaskBridge {
     const rawAnswer = record.answer ?? "";
     const language = this.resolveLanguage(rawAnswer || record.prompt);
     const plain = toSpokenPlainText(rawAnswer);
-    const spokenText = plain || (language === "en-US" ? "That's done." : "刚才的事情处理好了。");
+    const baseText = plain || (language === "en-US" ? "That's done." : "刚才的事情处理好了。");
+    const failedUpdates = record.pendingMessageFailures;
+    let spokenText = baseText;
+    if (failedUpdates && failedUpdates.length > 0) {
+      const firstReason = toSpokenPlainText(failedUpdates[0]!.reason, 60);
+      const suffix =
+        language === "en-US"
+          ? ` However, ${failedUpdates.length} queued update(s) failed to deliver (${firstReason}).`
+          : ` 不过有 ${failedUpdates.length} 条排队补充要求未能送达（原因：${firstReason}）。`;
+      spokenText = `${baseText}${suffix}`;
+    }
     this.options.onNotice?.({
       id: `${taskId}:completed`,
       traceContext: record.traceContext,

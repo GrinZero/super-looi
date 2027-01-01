@@ -319,6 +319,7 @@ test("EVAL VOICE 2: 26 bilingual voice intent -> tool call -> actual state outco
 
   const coordinator = new VoiceTaskCoordinator({
     defaultLanguage: () => "zh-CN",
+    maxConcurrentTasks: 1,
     maxQueuedTasks: 2,
     runTask: (prompt, hooks) =>
       new Promise((resolve, reject) => {

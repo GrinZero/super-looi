@@ -194,6 +194,8 @@ export async function verifyAsyncVoiceTasks() {
   let voice!: VoiceRuntime;
   const coordinator = new VoiceTaskCoordinator({
     defaultLanguage: () => "zh-CN",
+    maxConcurrentTasks: 1,
+    maxQueuedTasks: 0,
     runTask: async (prompt, hooks) => {
       return new Promise((resolve, reject) => {
         activeRun = { prompt, hooks, resolve, reject };
@@ -619,6 +621,7 @@ export async function verifyAsyncVoiceTasks() {
   let finishUnconfirmed!: (value: { answer: string; taskId: string }) => void;
   const unconfirmedNotices: string[] = [];
   const unconfirmed = new VoiceTaskCoordinator({
+    maxConcurrentTasks: 1,
     runTask: () => new Promise((resolve) => { finishUnconfirmed = resolve; }),
     cancelRunningTask: async () => false,
     onNotice: (notice) => unconfirmedNotices.push(notice.spokenText),

@@ -257,6 +257,7 @@ test("VoiceTaskCoordinator queues follow-up tasks, supports steering & cancellin
   const started: Array<{ prompt: string; resolve: (v: { answer: string; taskId?: string }) => void; reject: (e: Error) => void }> = [];
   const notices: string[] = [];
   const coordinator = new VoiceTaskCoordinator({
+    maxConcurrentTasks: 1,
     maxQueuedTasks: 2,
     runTask: (prompt) =>
       new Promise((resolve, reject) => {
@@ -425,6 +426,7 @@ test("Regression: cancel race never strands queue and cancelAll stops queued wor
   const runs: Array<{ prompt: string; reject: (e: Error) => void; resolve: (v: { answer: string }) => void }> = [];
   const receipts: string[] = [];
   const coordinator = new VoiceTaskCoordinator({
+    maxConcurrentTasks: 1,
     maxQueuedTasks: 2,
     isExternalBusy: () => externalBusy,
     runTask: (prompt) => {

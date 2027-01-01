@@ -4,7 +4,13 @@ export {
   type CascadedModelsSnapshot,
   type CascadedStageState,
 } from "./voice/runtime.js";
-export { VoiceTaskCoordinator, toSpokenPlainText } from "./voice/task-coordinator.js";
+export {
+  DEFAULT_VOICE_MAX_CONCURRENT_TASKS,
+  DEFAULT_VOICE_MAX_QUEUED_TASKS,
+  VoiceTaskCoordinator,
+  forwardVoiceTaskStep,
+  toSpokenPlainText,
+} from "./voice/task-coordinator.js";
 export {
   VoiceSocketPrewarmer,
   type VoiceSocketPrewarmerOptions,

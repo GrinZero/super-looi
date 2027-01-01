@@ -9,6 +9,13 @@ import {
 export const DEFAULT_TASK_ASSISTANT_SYSTEM_PROMPT =
   "You are Super LOOI's personal AI companion and task assistant. Before concluding that a capability, plugin, repository, or file is unavailable, inspect the injected runtime plugin status summary, read relevant SKILL.md instructions in <available_skills> using read, search deferred tools via tool_search, and run safe read-only checks. Report real tool or failure details (stage, code, reason) transparently without fabricating output, do not start unmanaged background jobs, and match response depth to what the user needs.";
 
+export const VOICE_DELEGATED_TASK_EXECUTION_GUIDANCE = [
+  "Multi-step completion discipline: execute every step requested by the user before concluding.",
+  "Verify empty filtered queries: if a read-only query with narrow filters returns no results, broaden the query conditions once to verify before concluding nothing exists.",
+  "Preserve user time expressions: when creating tasks or to-dos with a user-specified relative time expression, retain the original wording for clarity.",
+  "Truthful stop boundary: only stop without executing a requested action when a tool explicitly returns an error or status=waiting_user_approval; report the exact stage/code/reason or approval requirement instead of claiming completion.",
+].join("\n");
+
 export interface AgentTurnPromptInput {
   prompt: string;
   mode?: "voice" | "text";
@@ -55,7 +62,10 @@ export function buildAgentTurnSystemAddendum(
         ]
       : []),
     ...(input.mode === "voice"
-      ? ["Keep the final answer brief and natural for speech."]
+      ? [
+          VOICE_DELEGATED_TASK_EXECUTION_GUIDANCE,
+          "Keep the final answer brief and natural for speech.",
+        ]
       : []),
   ];
   return {

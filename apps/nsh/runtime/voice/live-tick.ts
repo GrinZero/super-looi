@@ -163,15 +163,41 @@ export function tick(this: SessionRuntime): void {
       this.turnId = "";
       if (this.activeSpokenNotice) {
         const completedNotice = this.activeSpokenNotice;
+        const pcmBytes = this.activeSpokenNoticePcmBytes;
+        const audioChunks = this.activeSpokenNoticeAudioChunks;
         this.activeSpokenNotice = undefined;
-        this.resolveSpokenNotice(completedNotice, {
-          completed: true,
-          deliveryEvidence: {
-            noticeId: completedNotice.id,
-            naturalDrain: true,
-            silentCompletion: false,
-          },
-        });
+        this.activeSpokenNoticePcmBytes = 0;
+        this.activeSpokenNoticeAudioChunks = 0;
+        if (pcmBytes <= 0) {
+          this.resolveSpokenNotice(completedNotice, {
+            completed: false,
+            interruptedReason: "empty_audio_stream",
+            error: {
+              stage: "voice.live.proactive",
+              code: "ERR_TTS_EMPTY_AUDIO",
+              reason: "Realtime proactive response drained with 0 playable PCM bytes",
+            },
+            deliveryEvidence: {
+              noticeId: completedNotice.id,
+              pcmBytesEnqueued: 0,
+              audioChunks: 0,
+              naturalDrain: false,
+              silentCompletion: true,
+              interruptedReason: "empty_audio_stream",
+            },
+          });
+        } else {
+          this.resolveSpokenNotice(completedNotice, {
+            completed: true,
+            deliveryEvidence: {
+              noticeId: completedNotice.id,
+              pcmBytesEnqueued: pcmBytes,
+              audioChunks,
+              naturalDrain: true,
+              silentCompletion: false,
+            },
+          });
+        }
       }
       if (this.purpose === "preview") {
         void this.writeQueue.then(() => {

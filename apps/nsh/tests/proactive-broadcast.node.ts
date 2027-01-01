@@ -270,8 +270,14 @@ test("VoiceRuntime.announceProactive: standby followUpExpected opens direct Real
       sock.writes.some((w) => w.type === "response.create"),
     );
 
-    // Simulate server completing speech response.
+    // Simulate server completing speech response with real audio bytes.
     sock.push({ type: "response.created", response: { id: "resp_1" } });
+    sock.push({
+      type: "response.output_audio.delta",
+      response_id: "resp_1",
+      delta: Buffer.alloc(960, 1).toString("base64"),
+    });
+    sock.push({ type: "response.output_audio.done", response_id: "resp_1" });
     sock.push({ type: "response.done", response: { id: "resp_1", status: "completed" } });
 
     const outcome = await announcePromise;

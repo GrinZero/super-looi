@@ -217,6 +217,7 @@ export interface VoiceProactiveNotice {
   onResult?: (result: {
     readonly completed: boolean;
     readonly interruptedReason?: string;
+    readonly error?: import("@super-looi/runtime/proactive").ProactiveFailure;
     readonly deliveryEvidence?: import("@super-looi/runtime/proactive").ProactiveSpeechEvidence;
   }) => void;
 }
@@ -242,6 +243,11 @@ export interface VoiceTaskStatusSnapshot {
   queuePosition?: number;
   answer?: string;
   error?: string;
+  pendingMessageFailures?: ReadonlyArray<{
+    readonly message: string;
+    readonly behavior: "steer" | "followUp";
+    readonly reason: string;
+  }>;
 }
 
 export interface VoiceTaskBridge {

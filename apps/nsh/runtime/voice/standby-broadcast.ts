@@ -1,5 +1,9 @@
 import type { ConversationLanguage } from "@super-looi/runtime/agent/language";
-import type { ProactiveFailure, ProactiveSpeechEvidence } from "@super-looi/runtime/proactive";
+import type {
+  ProactiveFailure,
+  ProactiveSpeakOutcome,
+  ProactiveSpeechEvidence,
+} from "@super-looi/runtime/proactive";
 import { enqueueLocalPcm } from "../local-tts.js";
 import type { ResolvedTtsTarget, TtsBackend } from "./cascaded/tts.js";
 import { createTrailingSilencePcm24k } from "./cascaded/tts-audio.js";
@@ -301,11 +305,27 @@ export async function playStandbyDirectTts(input: {
       };
     }
     const silentCompletion = !isSystemTts && pcmBytesEnqueued === 0;
+    if (silentCompletion) {
+      return {
+        completed: false,
+        interruptedReason: "empty_audio_stream",
+        error: {
+          stage: "voice.standby_tts",
+          code: "ERR_TTS_EMPTY_AUDIO",
+          reason: "Standby direct TTS produced 0 playable audio bytes",
+        },
+        deliveryEvidence: makeEvidence({
+          naturalDrain: false,
+          silentCompletion: true,
+          interruptedReason: "empty_audio_stream",
+        }),
+      };
+    }
     return {
       completed: true,
       deliveryEvidence: makeEvidence({
-        naturalDrain: !silentCompletion,
-        silentCompletion,
+        naturalDrain: true,
+        silentCompletion: false,
       }),
     };
   } catch (error) {
@@ -342,4 +362,153 @@ export async function playStandbyDirectTts(input: {
       }
     }
   }
+}
+
+function attachNoticeId(
+  evidence: ProactiveSpeechEvidence | undefined,
+  noticeId: string,
+): ProactiveSpeechEvidence | undefined {
+  return evidence ? { ...evidence, noticeId } : undefined;
+}
+
+/**
+ * Shared production standby proactive TTS delivery orchestrator used identically by
+ * `VoiceRuntime.announceProactive` and `voice-delegation-world`.
+ *
+ * On 0-byte empty audio (`ERR_TTS_EMPTY_AUDIO`):
+ * 1. `cascaded` non-system routes fall back to on-device `system` TTS ONLY if `ctx.audio.speakSystemTts` is available.
+ * 2. Providers with a realtime proactive protocol (`ctx.protocol?.supportsProactiveSpeech`, e.g. OpenAI / MOSS)
+ *    fall back to `fallbackRealtimeSpeak` when provided.
+ * 3. If fallback is unavailable or also fails, surfaces the real failure `error` and `deliveryEvidence` without
+ *    ever faking `completed: true` or swallowing the fallback failure cause.
+ */
+export async function deliverStandbyProactiveTts(input: {
+  readonly ctx: StandbyBroadcastContext;
+  readonly route: StandbyTtsRoute;
+  readonly noticeId: string;
+  readonly spokenText: string;
+  readonly signal: AbortSignal;
+  readonly isOwner?: () => boolean;
+  readonly beforeFallback?: () => void;
+  readonly fallbackRealtimeSpeak?: () => Promise<StandbyBroadcastOutcome>;
+}): Promise<ProactiveSpeakOutcome> {
+  const primary = await playStandbyDirectTts({
+    ctx: input.ctx,
+    route: input.route,
+    spokenText: input.spokenText,
+    signal: input.signal,
+    isOwner: input.isOwner,
+  });
+
+  if (primary.completed) {
+    const evidence = attachNoticeId(primary.deliveryEvidence, input.noticeId);
+    return {
+      completed: true,
+      channel: "standby_tts",
+      ...(evidence ? { deliveryEvidence: evidence } : {}),
+    };
+  }
+
+  const isEmptyAudio = primary.error?.code === "ERR_TTS_EMPTY_AUDIO";
+  if (isEmptyAudio && !input.signal.aborted) {
+    // Fallback A: cascaded non-system TTS -> on-device system TTS when supported by native audio port.
+    if (
+      input.route.kind === "cascaded_tts" &&
+      input.route.target.channel !== "system" &&
+      typeof input.ctx.audio.speakSystemTts === "function"
+    ) {
+      const systemOutcome = await playStandbyDirectTts({
+        ctx: input.ctx,
+        route: {
+          kind: "cascaded_tts",
+          target: {
+            channel: "system",
+            stage: "tts.system",
+            canDuck: false,
+            baseUrl: "",
+            apiKey: "",
+            model: "system",
+            voiceId: "system",
+          },
+        },
+        spokenText: input.spokenText,
+        signal: input.signal,
+        isOwner: input.isOwner,
+      });
+      const systemEvidence = attachNoticeId(
+        systemOutcome.deliveryEvidence ?? {
+          pcmBytesEnqueued: 0,
+          audioChunks: 0,
+          naturalDrain: false,
+          silentCompletion: false,
+          interruptedReason: systemOutcome.interruptedReason ?? "system_tts_fallback_failed",
+        },
+        input.noticeId,
+      );
+      if (systemOutcome.completed) {
+        return {
+          completed: true,
+          channel: "standby_tts",
+          ...(systemEvidence ? { deliveryEvidence: systemEvidence } : {}),
+        };
+      }
+      const fallbackError: ProactiveFailure = systemOutcome.error ?? {
+        stage: "voice.standby_tts.system_fallback",
+        code: systemOutcome.interruptedReason ?? "ERR_SYSTEM_TTS_FALLBACK_FAILED",
+        reason: `System TTS fallback failed after ERR_TTS_EMPTY_AUDIO (${systemOutcome.interruptedReason ?? "unknown"})`,
+      };
+      return {
+        completed: false,
+        channel: "standby_tts",
+        interruptedReason: systemOutcome.interruptedReason ?? primary.interruptedReason,
+        error: fallbackError,
+        ...(systemEvidence ? { deliveryEvidence: systemEvidence } : {}),
+      };
+    }
+
+    // Fallback B: realtime-capable provider (e.g. OpenAI / MOSS) -> muted_broadcast on realtime session.
+    if (input.ctx.protocol?.supportsProactiveSpeech && input.fallbackRealtimeSpeak) {
+      input.beforeFallback?.();
+      const fb = await input.fallbackRealtimeSpeak();
+      // Never reuse the primary empty-stream `deliveryEvidence` for the realtime fallback attempt.
+      const fbEvidence = attachNoticeId(
+        fb.deliveryEvidence ?? {
+          pcmBytesEnqueued: 0,
+          audioChunks: 0,
+          naturalDrain: false,
+          silentCompletion: false,
+          interruptedReason: fb.interruptedReason ?? "fallback_broadcast_failed",
+        },
+        input.noticeId,
+      );
+      if (fb.completed) {
+        return {
+          completed: true,
+          channel: "standby_muted_broadcast",
+          ...(fbEvidence ? { deliveryEvidence: fbEvidence } : {}),
+        };
+      }
+      const fallbackError: ProactiveFailure = fb.error ?? {
+        stage: "voice.proactive.fallback",
+        code: fb.interruptedReason ?? "ERR_FALLBACK_BROADCAST_FAILED",
+        reason: `Realtime fallback broadcast failed after ERR_TTS_EMPTY_AUDIO (${fb.interruptedReason ?? "unknown"})`,
+      };
+      return {
+        completed: false,
+        channel: "standby_muted_broadcast",
+        interruptedReason: fb.interruptedReason ?? primary.interruptedReason,
+        error: fallbackError,
+        ...(fbEvidence ? { deliveryEvidence: fbEvidence } : {}),
+      };
+    }
+  }
+
+  const primaryEvidence = attachNoticeId(primary.deliveryEvidence, input.noticeId);
+  return {
+    completed: false,
+    channel: "standby_tts",
+    ...(primary.interruptedReason ? { interruptedReason: primary.interruptedReason } : {}),
+    ...(primary.error ? { error: primary.error } : {}),
+    ...(primaryEvidence ? { deliveryEvidence: primaryEvidence } : {}),
+  };
 }

@@ -9,6 +9,7 @@ export function resolveSpokenNotice(
   result: {
     readonly completed: boolean;
     readonly interruptedReason?: string;
+    readonly error?: import("@super-looi/runtime/proactive").ProactiveFailure;
     readonly deliveryEvidence?: import("@super-looi/runtime/proactive").ProactiveSpeechEvidence;
   },
 ): void {
@@ -95,22 +96,58 @@ export function cancelNotice(
   this: SessionRuntime,
   notice: VoiceProactiveNotice,
   interruptedReason = "speech_cancelled",
+  failure?: import("@super-looi/runtime/proactive").ProactiveFailure,
 ): void {
-  const result = { completed: false, interruptedReason } as const;
   const queuedIndex = this.noticeQueue.indexOf(notice);
   if (queuedIndex >= 0) {
     this.noticeQueue.splice(queuedIndex, 1);
-    this.resolveSpokenNotice(notice, result);
+    this.resolveSpokenNotice(notice, {
+      completed: false,
+      interruptedReason,
+      ...(failure
+        ? {
+            error: failure,
+            deliveryEvidence: {
+              noticeId: notice.id,
+              pcmBytesEnqueued: 0,
+              audioChunks: 0,
+              naturalDrain: false,
+              silentCompletion: false,
+              interruptedReason,
+            },
+          }
+        : {}),
+    });
     return;
   }
   if (this.activeSpokenNotice !== notice) return;
 
+  const pcmBytes = this.activeSpokenNoticePcmBytes;
+  const audioChunks = this.activeSpokenNoticeAudioChunks;
   this.activeSpokenNotice = undefined;
+  this.activeSpokenNoticePcmBytes = 0;
+  this.activeSpokenNoticeAudioChunks = 0;
   if (this.noticeResponseRequested) {
     const responsePending = !this.responseInProgress && !this.serverResponseDone;
     this.applyInterrupt("manual", { cancelNotice: true, responsePending });
   }
-  this.resolveSpokenNotice(notice, result);
+  this.resolveSpokenNotice(notice, {
+    completed: false,
+    interruptedReason,
+    ...(failure
+      ? {
+          error: failure,
+          deliveryEvidence: {
+            noticeId: notice.id,
+            pcmBytesEnqueued: pcmBytes,
+            audioChunks,
+            naturalDrain: false,
+            silentCompletion: false,
+            interruptedReason,
+          },
+        }
+      : {}),
+  });
   if (!this.discardOutput && this.turnActivity !== "user_speaking" && this.toolsRunning === 0) {
     this.resumeWaiting();
   }
@@ -196,6 +233,8 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
     }
 
     this.activeSpokenNotice = notice;
+    this.activeSpokenNoticePcmBytes = 0;
+    this.activeSpokenNoticeAudioChunks = 0;
     if (notice.disallowTools || notice.kind === "iui_choice" || notice.kind === "iui_failure") {
       this.pendingRestrictedNoticeResponse = true;
       this.restrictedUntilNextUserTurn = true;
@@ -239,6 +278,8 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
         ) {
           if (this.activeSpokenNotice === notice) {
             this.activeSpokenNotice = undefined;
+            this.activeSpokenNoticePcmBytes = 0;
+            this.activeSpokenNoticeAudioChunks = 0;
           }
           if (
             !this.disposed &&
@@ -293,6 +334,8 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
       .catch((error) => {
         if (this.activeSpokenNotice === notice) {
           this.activeSpokenNotice = undefined;
+          this.activeSpokenNoticePcmBytes = 0;
+          this.activeSpokenNoticeAudioChunks = 0;
           this.pendingRestrictedNoticeResponse = false;
         }
         const errObj = error && typeof error === "object" ? (error as Record<string, unknown>) : undefined;
@@ -314,8 +357,8 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
         this.resolveSpokenNotice(notice, {
           completed: false,
           interruptedReason: "send_failed",
-          ...(failure ? { failure } : {}),
-        } as any);
+          ...(failure ? { error: failure } : {}),
+        });
         if (delivery) this.socket?.setResponseTraceContext?.();
         delivery?.end({
           "langfuse.observation.level": "ERROR",
@@ -330,14 +373,23 @@ export function flushNoticeIfIdle(this: SessionRuntime): boolean {
             this.noticeResponseFinishedDuringDispatch = false;
             if (this.activeSpokenNotice === notice) {
               this.activeSpokenNotice = undefined;
+              this.activeSpokenNoticePcmBytes = 0;
+              this.activeSpokenNoticeAudioChunks = 0;
               this.resolveSpokenNotice(notice, {
-                completed: true,
+                completed: false,
+                interruptedReason: "empty_audio_stream",
+                error: {
+                  stage: "voice.live.proactive",
+                  code: "ERR_TTS_EMPTY_AUDIO",
+                  reason: "Realtime proactive response finished during dispatch with 0 playable PCM bytes",
+                },
                 deliveryEvidence: {
                   noticeId: notice.id,
                   pcmBytesEnqueued: 0,
                   audioChunks: 0,
                   naturalDrain: false,
                   silentCompletion: true,
+                  interruptedReason: "empty_audio_stream",
                 },
               });
             }

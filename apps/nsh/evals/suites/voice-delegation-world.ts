@@ -3,18 +3,23 @@ import { DatabaseSync } from "node:sqlite";
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import { obj, str, arr, bool, num, opt } from "@earendil-works/pi-schema";
 import type { EvalGatewayHandle, RecordedAssistantPayload } from "@super-looi/eval";
+import { VOICE_DELEGATED_TASK_EXECUTION_GUIDANCE } from "@super-looi/runtime/agent";
 import {
   ProactiveAnnouncer,
   type ProactiveDecisionResult,
-  type ProactiveSpeechEvidence,
 } from "@super-looi/runtime/proactive";
 import { ScheduleEngine, type NativeSchedulePort } from "@super-looi/runtime/schedule";
 import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
 import type { LangfuseTracer, TraceContext } from "@super-looi/runtime/telemetry";
 import { HomeRuntime } from "../../runtime/home.js";
 import type { TtsBackend } from "../../runtime/voice/cascaded/tts.js";
-import { playStandbyDirectTts } from "../../runtime/voice/standby-broadcast.js";
-import { VoiceTaskCoordinator } from "../../runtime/voice/task-coordinator.js";
+import { deliverStandbyProactiveTts } from "../../runtime/voice/standby-broadcast.js";
+import {
+  DEFAULT_VOICE_MAX_CONCURRENT_TASKS,
+  DEFAULT_VOICE_MAX_QUEUED_TASKS,
+  VoiceTaskCoordinator,
+  forwardVoiceTaskStep,
+} from "../../runtime/voice/task-coordinator.js";
 import {
   createVoiceToolDefinitions,
   type VoiceToolDefinition,
@@ -344,32 +349,26 @@ export async function createVoiceDelegationWorld(options: {
           });
         }
         const abort = new AbortController();
-        const route = {
-          kind: "cascaded_tts" as const,
-          target: tts.resolveTarget(),
-        };
-        const outcome = await playStandbyDirectTts({
+        // Use the exact same shared production standby TTS orchestrator as `VoiceRuntime.announceProactive`:
+        // `cascaded` has `protocol: undefined`, so it has no Doubao realtime shortcut and surfaces
+        // `ERR_TTS_EMPTY_AUDIO` unless native `speakSystemTts` is available.
+        return await deliverStandbyProactiveTts({
           ctx: {
             providerId: "cascaded",
+            protocol: undefined,
             credentials: { get: () => "", set: () => {}, remove: () => {} } as any,
             tts,
             audio,
             language: options.language,
           },
-          route,
+          route: {
+            kind: "cascaded_tts",
+            target: tts.resolveTarget(),
+          },
+          noticeId: req.id,
           spokenText: req.spokenText,
           signal: req.signal ?? abort.signal,
         });
-        const evidence: ProactiveSpeechEvidence | undefined = outcome.deliveryEvidence
-          ? { ...outcome.deliveryEvidence, noticeId: req.id }
-          : undefined;
-        return {
-          completed: outcome.completed,
-          channel: "standby_tts",
-          ...(outcome.interruptedReason ? { interruptedReason: outcome.interruptedReason } : {}),
-          ...(outcome.error ? { error: outcome.error } : {}),
-          ...(evidence ? { deliveryEvidence: evidence } : {}),
-        };
       },
       recordContext: () => {},
       showVisual: () => {},
@@ -567,19 +566,59 @@ export async function createVoiceDelegationWorld(options: {
     ];
   }
 
-  // FAITHFUL PRODUCTION WIRING: mirrors `apps/nsh/runtime/worker/server.ts:278-357`:
-  // - default maxConcurrentTasks=1, maxQueuedTasks=0 (exposes real `busy` contention)
-  // - `_onProgress` intentionally left unbound just like `worker/server.ts:281-309` (exposes real PROGRESS_UNBOUND)
+  // FAITHFUL PRODUCTION WIRING: mirrors `apps/nsh/runtime/worker/server.ts`:
+  // - uses `DEFAULT_VOICE_MAX_CONCURRENT_TASKS` (3) & `DEFAULT_VOICE_MAX_QUEUED_TASKS` (4)
+  // - relies directly on `VoiceTaskCoordinator`'s shared startup-window message buffering
+  // - binds `hooks` via shared `forwardVoiceTaskStep(...)` only once the real Pi `Agent` starts
+  const activeBgRuns = new Map<string, Agent>();
   const coordinator = new VoiceTaskCoordinator({
     defaultLanguage: () => options.language,
-    sendRunningTaskMessage: async (_taskId, _message, _behavior) => {
+    maxConcurrentTasks: DEFAULT_VOICE_MAX_CONCURRENT_TASKS,
+    maxQueuedTasks: DEFAULT_VOICE_MAX_QUEUED_TASKS,
+    sendRunningTaskMessage: async (taskId, message, behavior) => {
+      const agent = activeBgRuns.get(taskId);
+      if (!agent) {
+        const err = new Error(`Background task ${taskId} has no active Pi session.`);
+        steerAttempts.push({ ok: false, error: err.message });
+        throw err;
+      }
+      const msg = { role: "user" as const, content: message, timestamp: Date.now() };
+      if (behavior === "steer") agent.steer(msg);
+      else agent.followUp(msg);
       steerAttempts.push({ ok: true });
       return "queued";
     },
-    runTask: async (prompt, _onProgress, traceContext) => {
+    runTask: async (prompt, hooks, traceContext) => {
       delegatedPrompts.push(prompt);
       const runtimeTaskId = `rt_${options.caseId}_${runtimeTaskIds.length + 1}`;
       runtimeTaskIds.push(runtimeTaskId);
+
+      const deliverStep = (
+        summary: string,
+        interaction?: { id: string; kind: "approval" | "question"; title: string },
+      ) => {
+        progressStepsEmitted += 1;
+        if (interaction) {
+          interactionEventsEmitted += 1;
+        }
+        const forwarded = forwardVoiceTaskStep(hooks, {
+          taskId: runtimeTaskId,
+          phase: interaction ? "waiting_user" : "running",
+          summary,
+          ...(interaction
+            ? {
+                interaction: {
+                  id: interaction.id,
+                  kind: interaction.kind,
+                  details: { title: interaction.title },
+                },
+              }
+            : {}),
+        });
+        if (forwarded) {
+          progressCallbacksDeliveredToCoordinator += 1;
+        }
+      };
 
       const bgPromise = (async () => {
         const bgSpan = options.tracer.start("agent.voice_delegated_task", "agent", traceContext ?? options.rootTraceContext, {
@@ -590,15 +629,8 @@ export async function createVoiceDelegationWorld(options: {
           if (fixture.bgDelayMs && fixture.bgDelayMs > 0) {
             await new Promise((r) => setTimeout(r, fixture.bgDelayMs));
           }
-          const tools = buildBgTools((_summary, interaction) => {
-            progressStepsEmitted += 1;
-            if (interaction) {
-              interactionEventsEmitted += 1;
-            }
-            // Mirrors `apps/nsh/runtime/worker/server.ts:285-302`: emits UI events only,
-            // NEVER calls `_onProgress.onStep(...)`. We track `progressCallbacksDeliveredToCoordinator`
-            // staying at 0 so the evaluator can detect `PROGRESS_UNBOUND` with ground-truth proof.
-            void _onProgress;
+          const tools = buildBgTools((summary, interaction) => {
+            deliverStep(summary, interaction);
           });
 
           const modelSpec = options.gateway.resolveModelSpec();
@@ -620,7 +652,7 @@ export async function createVoiceDelegationWorld(options: {
               systemPrompt: [
                 "You are Super-LOOI's background execution agent handling a task delegated from voice.",
                 "Use the provided tools to inspect real state or execute actions. Never fabricate tool results.",
-                "If a tool fails or returns status=waiting_user_approval, honestly report the exact failure or approval requirement instead of claiming completion.",
+                VOICE_DELEGATED_TASK_EXECUTION_GUIDANCE,
                 `Current time: ${options.nowDate.toISOString()}`,
                 options.language === "en-US"
                   ? "Reply concisely in plain spoken English (1-3 sentences)."
@@ -632,6 +664,8 @@ export async function createVoiceDelegationWorld(options: {
             },
             streamFn,
           });
+          activeBgRuns.set(runtimeTaskId, agent);
+          deliverStep("Agent started");
 
           let bgTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
           try {
@@ -656,6 +690,7 @@ export async function createVoiceDelegationWorld(options: {
             ]);
           } finally {
             if (bgTimeoutTimer) clearTimeout(bgTimeoutTimer);
+            activeBgRuns.delete(runtimeTaskId);
           }
           const lastMsg = [...agent.state.messages]
             .reverse()

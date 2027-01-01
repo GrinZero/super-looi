@@ -19,7 +19,12 @@ import type { FastPathDomainPack, FastPathEntitySpec } from "../plugins/contract
 import { VideoAccount, type XiaomiVideoAuthState, type XiaomiVideoLoginState } from "../video-account.js";
 import { IntentRouter } from "../voice/intent-router.js";
 import { VoiceRuntime } from "../voice/runtime.js";
-import { VoiceTaskCoordinator } from "../voice/task-coordinator.js";
+import {
+  DEFAULT_VOICE_MAX_CONCURRENT_TASKS,
+  DEFAULT_VOICE_MAX_QUEUED_TASKS,
+  VoiceTaskCoordinator,
+  forwardVoiceTaskStep,
+} from "../voice/task-coordinator.js";
 import { VoiceMemoryObserver } from "../voice/memory-observer.js";
 import type { VoiceState } from "../voice/types.js";
 import type { InstalledPluginUiEntry, PluginFaceRecipe, RuntimeDeltaEvent, RuntimeHydrationPayload } from "../rpc/protocol.js";
@@ -276,13 +281,16 @@ export class WorkerRuntimeServer {
     });
 
     this.voiceTaskCoordinator = new VoiceTaskCoordinator({
+      maxConcurrentTasks: DEFAULT_VOICE_MAX_CONCURRENT_TASKS,
+      maxQueuedTasks: DEFAULT_VOICE_MAX_QUEUED_TASKS,
       sendRunningTaskMessage: (taskId, message, behavior) =>
         this.runtime.agent.sendMessage(taskId, message, behavior, this.makeAction()),
-      runTask: async (prompt, _onProgress, traceContext) => {
+      runTask: async (prompt, hooks, traceContext) => {
         const result = await this.runtime.agent.run(
           prompt,
           this.makeAction(),
           (event) => {
+            forwardVoiceTaskStep(hooks, event);
             const tid = event.taskId ?? "";
             emitEvent(
               { type: "tasks.step", taskId: tid, event },

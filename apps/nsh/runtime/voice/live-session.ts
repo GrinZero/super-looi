@@ -72,6 +72,9 @@ class SessionRuntime implements VoiceSession {
   pluginContextNote: string;
   turnWaterfallNote = "";
   activeSpokenNotice?: VoiceProactiveNotice;
+  activeSpokenNoticePcmBytes = 0;
+  activeSpokenNoticeAudioChunks = 0;
+  lastSessionFailure?: import("@super-looi/runtime/proactive").ProactiveFailure;
   noticeResponseRequested = false;
   readonly resolvedNoticeCallbacks = new WeakSet<VoiceProactiveNotice>();
   phase: "connecting" | "listening" | "speaking" = "connecting";
@@ -792,25 +795,64 @@ class SessionRuntime implements VoiceSession {
   readonly markResponseCancelled = markResponseCancelled;
   readonly finishResponseCancellation = finishResponseCancellation;
 
-  dispose(mode: "graceful" | "immediate", reason = "session_disposed"): void {
+  dispose(
+    mode: "graceful" | "immediate",
+    reason = "session_disposed",
+    failure?: import("@super-looi/runtime/proactive").ProactiveFailure,
+  ): void {
     if (this.disposed) return;
     this.disposed = true;
     this.sessionAbortController.abort(new Error(reason));
     this.resolveOpenCancel?.();
     this.resolveOpenCancel = undefined;
 
+    const effectiveFailure = failure ?? this.lastSessionFailure;
+    const effectiveReason = effectiveFailure?.code
+      ? String(effectiveFailure.code)
+      : reason;
+
     if (this.activeSpokenNotice) {
       const active = this.activeSpokenNotice;
+      const pcmBytes = this.activeSpokenNoticePcmBytes;
+      const audioChunks = this.activeSpokenNoticeAudioChunks;
       this.activeSpokenNotice = undefined;
+      this.activeSpokenNoticePcmBytes = 0;
+      this.activeSpokenNoticeAudioChunks = 0;
       this.resolveSpokenNotice(active, {
         completed: false,
-        interruptedReason: reason,
+        interruptedReason: effectiveReason,
+        ...(effectiveFailure
+          ? {
+              error: effectiveFailure,
+              deliveryEvidence: {
+                noticeId: active.id,
+                pcmBytesEnqueued: pcmBytes,
+                audioChunks,
+                naturalDrain: false,
+                silentCompletion: false,
+                interruptedReason: effectiveReason,
+              },
+            }
+          : {}),
       });
     }
     for (const queued of this.noticeQueue) {
       this.resolveSpokenNotice(queued, {
         completed: false,
-        interruptedReason: reason,
+        interruptedReason: effectiveReason,
+        ...(effectiveFailure
+          ? {
+              error: effectiveFailure,
+              deliveryEvidence: {
+                noticeId: queued.id,
+                pcmBytesEnqueued: 0,
+                audioChunks: 0,
+                naturalDrain: false,
+                silentCompletion: false,
+                interruptedReason: effectiveReason,
+              },
+            }
+          : {}),
       });
     }
 
@@ -968,10 +1010,17 @@ class SessionRuntime implements VoiceSession {
   }
 
   /** Drops the failed turn and resumes listening; transport and audio device stay usable. */
-  private recoverFailedTurn(uiError: string): void {
+  private recoverFailedTurn(
+    uiError: string,
+    failure?: import("@super-looi/runtime/proactive").ProactiveFailure,
+  ): void {
     if (this.activeSpokenNotice) {
       this.silenceSince = Date.now();
-      this.cancelNotice(this.activeSpokenNotice, uiError);
+      this.cancelNotice(
+        this.activeSpokenNotice,
+        failure?.code ? String(failure.code) : uiError,
+        failure,
+      );
       this.publish({ error: uiError });
       return;
     }
@@ -997,6 +1046,11 @@ class SessionRuntime implements VoiceSession {
   failWithCause(stage: string, error: unknown): void {
     if (this.disposed) return;
     const failure = describeVoiceFailure(stage, error, this.options.apiKey);
+    const structuredFailure: import("@super-looi/runtime/proactive").ProactiveFailure = {
+      stage: failure.stage,
+      ...(failure.code !== undefined ? { code: failure.code } : {}),
+      reason: failure.message,
+    };
     if (this.purpose === "conversation" && isTurnScopedVoiceStage(stage)) {
       console.error("Voice turn failed", {
         provider: this.options.protocol.providerId,
@@ -1025,9 +1079,11 @@ class SessionRuntime implements VoiceSession {
           code: failure.code,
           detail: failure.message,
         })}`,
+        structuredFailure,
       );
       return;
     }
+    this.lastSessionFailure = structuredFailure;
     if (this.socket) {
       this.socket.finalizeSession?.("error", failure);
     } else {

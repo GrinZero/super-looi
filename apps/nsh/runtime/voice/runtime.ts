@@ -39,11 +39,13 @@ import {
   type RealtimeProtocolAdapter,
 } from "./protocol.js";
 import type {
+  ProactiveFailure,
   ProactiveSpeakOutcome,
   ProactiveSpeakRequest,
+  ProactiveSpeechEvidence,
 } from "@super-looi/runtime/proactive";
 import {
-  playStandbyDirectTts,
+  deliverStandbyProactiveTts,
   resolveStandbyTtsRoute,
 } from "./standby-broadcast.js";
 import { createTimeoutError } from "./timeout.js";
@@ -116,6 +118,7 @@ export class VoiceRuntime {
   private cueStopTimer?: ReturnType<typeof setTimeout>;
   private broadcastHoldTimer?: ReturnType<typeof setTimeout>;
   private standbyTtsAbort?: AbortController;
+  private lastSessionFailure?: ProactiveFailure;
   private proactiveFollowUpTimer?: ReturnType<typeof setTimeout>;
   private proactiveFollowUpSession?: VoiceSession;
   private standbyGeneration = 0;
@@ -1002,7 +1005,8 @@ export class VoiceRuntime {
       const result = await new Promise<{
         readonly completed: boolean;
         readonly interruptedReason?: string;
-        readonly deliveryEvidence?: import("@super-looi/runtime/proactive").ProactiveSpeechEvidence;
+        readonly error?: ProactiveFailure;
+        readonly deliveryEvidence?: ProactiveSpeechEvidence;
       }>((resolve) => {
         const cancel = () => existing.cancelNotice(notice);
         const notice: VoiceProactiveNotice = {
@@ -1024,22 +1028,29 @@ export class VoiceRuntime {
         existing.enqueueNotice(notice);
       });
       if (
-        result.completed &&
         wasFollowUpSession &&
         !this.closed &&
         this.session === existing &&
         !existing.isDisposed &&
         this.proactiveFollowUpSession === existing
       ) {
-        this.armProactiveFollowUpWindow(
-          existing,
-          Math.max(2_000, request.followUpWindowMs ?? DEFAULT_PROACTIVE_FOLLOW_UP_MS),
-        );
+        if (result.completed) {
+          this.armProactiveFollowUpWindow(
+            existing,
+            Math.max(2_000, request.followUpWindowMs ?? DEFAULT_PROACTIVE_FOLLOW_UP_MS),
+          );
+        } else {
+          // Failed / empty-stream proactive speech on a follow-up session must immediately
+          // reclaim the unmuted microphone instead of leaving capture open indefinitely.
+          this.proactiveFollowUpSession = undefined;
+          this.endSession();
+        }
       }
       return {
         completed: result.completed,
         channel: "active_session",
         ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
+        ...(result.error ? { error: result.error } : {}),
         ...(result.deliveryEvidence ? { deliveryEvidence: result.deliveryEvidence } : {}),
       };
     }
@@ -1081,10 +1092,12 @@ export class VoiceRuntime {
       }
       const active = this.session;
       if (!active || active.sessionPurpose !== "conversation" || active.isDisposed) {
+        const failure = this.lastSessionFailure;
         return {
           completed: false,
           channel: "standby_realtime",
-          interruptedReason: this.state.error || "session_inactive",
+          interruptedReason: failure?.reason || this.state.error || "session_inactive",
+          ...(failure ? { error: failure } : {}),
         };
       }
       let userEngaged = false;
@@ -1092,7 +1105,8 @@ export class VoiceRuntime {
       const result = await new Promise<{
         readonly completed: boolean;
         readonly interruptedReason?: string;
-        readonly deliveryEvidence?: import("@super-looi/runtime/proactive").ProactiveSpeechEvidence;
+        readonly error?: ProactiveFailure;
+        readonly deliveryEvidence?: ProactiveSpeechEvidence;
       }>((resolve) => {
         active.enqueueNotice({
           id: request.id,
@@ -1111,22 +1125,29 @@ export class VoiceRuntime {
         });
       });
       if (
-        result.completed &&
         !userEngaged &&
         !this.closed &&
         this.session === active &&
         !active.isDisposed &&
         this.proactiveFollowUpSession === active
       ) {
-        this.armProactiveFollowUpWindow(
-          active,
-          Math.max(2_000, request.followUpWindowMs ?? DEFAULT_PROACTIVE_FOLLOW_UP_MS),
-        );
+        if (result.completed) {
+          this.armProactiveFollowUpWindow(
+            active,
+            Math.max(2_000, request.followUpWindowMs ?? DEFAULT_PROACTIVE_FOLLOW_UP_MS),
+          );
+        } else {
+          // Proactive speech failed (e.g. 0-byte empty stream) and the user never engaged:
+          // close the opened duplex session immediately so the microphone is not left unmuted.
+          this.proactiveFollowUpSession = undefined;
+          this.endSession();
+        }
       }
       return {
         completed: result.completed,
         channel: "standby_realtime",
         ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
+        ...(result.error ? { error: result.error } : {}),
         ...(result.deliveryEvidence ? { deliveryEvidence: result.deliveryEvidence } : {}),
       };
     }
@@ -1167,18 +1188,10 @@ export class VoiceRuntime {
         error: "",
       });
 
-      let outcome: Awaited<ReturnType<typeof playStandbyDirectTts>>;
-      const cancel = () => controller.abort();
-      signal?.addEventListener("abort", cancel, { once: true });
-      try {
-        outcome = await playStandbyDirectTts({
-          ctx: standbyCtx,
-          route: directRoute,
-          spokenText: text,
-          signal: controller.signal,
-          isOwner: () => this.standbyTtsAbort === controller,
-        });
-      } finally {
+      let cleanedUpStandby = false;
+      const cleanupStandby = (resumeStandby: boolean) => {
+        if (cleanedUpStandby) return;
+        cleanedUpStandby = true;
         signal?.removeEventListener("abort", cancel);
         const stillOwner = this.standbyTtsAbort === controller;
         if (stillOwner) {
@@ -1188,6 +1201,7 @@ export class VoiceRuntime {
           this.sessionOpenedForBroadcast = false;
           this.options.audio.stop();
           const canResumeWake =
+            resumeStandby &&
             this.state.wakeEnabled &&
             this.options.canAutoStandby?.() !== false &&
             this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness());
@@ -1196,16 +1210,46 @@ export class VoiceRuntime {
             void this.enterStandby();
           }
         }
-      }
-      return {
-        completed: outcome.completed,
-        channel: "standby_tts",
-        ...(outcome.interruptedReason ? { interruptedReason: outcome.interruptedReason } : {}),
-        ...(outcome.error ? { error: outcome.error } : {}),
-        ...(outcome.deliveryEvidence
-          ? { deliveryEvidence: { ...outcome.deliveryEvidence, noticeId: request.id } }
-          : {}),
       };
+
+      const canFallbackRealtime = Boolean(
+        !this.closed &&
+          this.protocol?.supportsProactiveSpeech &&
+          this.credentials.isProviderReady(this.providerId, this.localVoiceReadiness()) &&
+          this.readAudioStatus().permission === "granted",
+      );
+
+      const cancel = () => controller.abort();
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        return await deliverStandbyProactiveTts({
+          ctx: standbyCtx,
+          route: directRoute,
+          noticeId: request.id,
+          spokenText: text,
+          signal: controller.signal,
+          isOwner: () => this.standbyTtsAbort === controller,
+          beforeFallback: () => cleanupStandby(false),
+          ...(canFallbackRealtime
+            ? {
+                fallbackRealtimeSpeak: async () =>
+                  await this.speak({
+                    signal,
+                    voiceOnly: request.voiceOnly,
+                    spokenText: text,
+                    contextNote: ledgerEntry,
+                    delivery: request.delivery,
+                    capturePolicy: "muted_broadcast",
+                    verbatim: request.verbatim,
+                    respectQuietHours: request.respectQuietHours,
+                    closeToStandbyOnComplete: true,
+                  }),
+              }
+            : {}),
+        });
+      } finally {
+        cleanupStandby(true);
+      }
     }
 
     // Fallback for realtime-only providers without standalone HTTP TTS (e.g. Doubao).
@@ -1220,17 +1264,22 @@ export class VoiceRuntime {
       respectQuietHours: request.respectQuietHours,
       closeToStandbyOnComplete: true,
     });
+    const evidence = res.deliveryEvidence
+      ? { ...res.deliveryEvidence, noticeId: request.id }
+      : undefined;
     return {
       completed: res.completed,
       channel: "standby_muted_broadcast",
       ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+      ...(res.error ? { error: res.error } : {}),
+      ...(evidence ? { deliveryEvidence: evidence } : {}),
     };
   }
 
   /**
    * Speaks proactive plugin text with playback-completion synchronization.
    * Resolves `{ completed: true }` only when hardware audio playback drains,
-   * or `{ completed: false, interruptedReason }` if interrupted, closed, or inactive.
+   * or `{ completed: false, interruptedReason, error, deliveryEvidence }` if interrupted, closed, empty, or inactive.
    */
   async speak(options: {
     pluginId?: string;
@@ -1244,7 +1293,12 @@ export class VoiceRuntime {
     holdAliveMs?: number;
     closeToStandbyOnComplete?: boolean;
     signal?: AbortSignal;
-  }): Promise<{ readonly completed: boolean; readonly interruptedReason?: string }> {
+  }): Promise<{
+    readonly completed: boolean;
+    readonly interruptedReason?: string;
+    readonly error?: ProactiveFailure;
+    readonly deliveryEvidence?: ProactiveSpeechEvidence;
+  }> {
     const text = options.spokenText.trim();
     const signal = options.signal;
     const cancelled = { completed: false, interruptedReason: "speech_cancelled" } as const;
@@ -1331,10 +1385,29 @@ export class VoiceRuntime {
             await opening;
           }
         } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
+          const info =
+            error && typeof error === "object"
+              ? (error as { stage?: unknown; code?: unknown; reason?: unknown })
+              : undefined;
+          const stage =
+            typeof info?.stage === "string" && info.stage
+              ? info.stage
+              : "voice.proactive.session_start";
+          const code =
+            typeof info?.code === "string" || typeof info?.code === "number"
+              ? info.code
+              : "ERR_SESSION_START_FAILED";
+          const detail =
+            (typeof info?.reason === "string" && info.reason) ||
+            (error instanceof Error ? error.message : String(error));
           return {
             completed: false,
             interruptedReason: detail ? `session_start_failed:${detail}` : "session_start_failed",
+            error: {
+              stage,
+              code,
+              reason: detail || "Failed to start realtime voice session for proactive speech",
+            },
           };
         }
       }
@@ -1343,12 +1416,27 @@ export class VoiceRuntime {
     const active = this.session;
     if (signal?.aborted) return cancelled;
     if (!active || active.sessionPurpose !== "conversation" || active.isDisposed) {
+      const failure = this.lastSessionFailure;
       const reason =
-        this.state.error ||
-        (this.state.phase === "permission"
-          ? "microphone_permission_required"
-          : "session_inactive");
-      return { completed: false, interruptedReason: reason };
+        failure?.code
+          ? String(failure.code)
+          : failure?.reason ||
+            this.state.error ||
+            (this.state.phase === "permission"
+              ? "microphone_permission_required"
+              : "session_inactive");
+      return {
+        completed: false,
+        interruptedReason: reason,
+        ...(failure ? { error: failure } : {}),
+        deliveryEvidence: {
+          pcmBytesEnqueued: 0,
+          audioChunks: 0,
+          naturalDrain: false,
+          silentCompletion: false,
+          interruptedReason: reason,
+        },
+      };
     }
     if (options.respectQuietHours && this.options.isQuietHoursNow?.()) {
       if (this.state.phase !== "speaking") {
@@ -1593,6 +1681,7 @@ export class VoiceRuntime {
     if (this.closed) throw new Error("@looi:runtimeVoiceClosed");
     this.cancelWakeEval();
     this.abortStandbyTts();
+    this.lastSessionFailure = undefined;
     this.clearBroadcastHoldTimer();
     this.clearProactiveFollowUpTimer();
     this.suppressAutoStandbyPrompt = false;
@@ -2075,7 +2164,11 @@ export class VoiceRuntime {
     }, delayMs);
   }
 
-  endSession(preserveError = "", standbyError = preserveError): void {
+  endSession(
+    preserveError = "",
+    standbyError = preserveError,
+    failure?: ProactiveFailure,
+  ): void {
     this.clearMediaStandby();
     ++this.standbyGeneration;
     this.cancelWakeEval();
@@ -2118,12 +2211,16 @@ export class VoiceRuntime {
     if (active) {
       for (const pending of active.takePendingNotices()) {
         if (pending.onResult || pending.connectionId) {
-          this.settleNotice(pending, preserveError || "session_ended");
+          this.settleNotice(pending, preserveError || "session_ended", failure);
         } else {
           this.pushPendingNotice(pending);
         }
       }
-      active.dispose(preserveError ? "immediate" : "graceful", preserveError || undefined);
+      active.dispose(
+        preserveError ? "immediate" : "graceful",
+        preserveError || undefined,
+        failure,
+      );
     } else {
       this.options.audio.clearPlayback();
       this.options.onAudioLevel?.(0);
@@ -2178,6 +2275,7 @@ export class VoiceRuntime {
     error = "",
     preparingPreview = false,
     preservePrewarmed = false,
+    failure?: ProactiveFailure,
   ): void {
     this.clearMediaStandby();
     ++this.standbyGeneration;
@@ -2227,12 +2325,12 @@ export class VoiceRuntime {
     if (active) {
       for (const pending of active.takePendingNotices()) {
         if (pending.onResult || pending.connectionId) {
-          this.settleNotice(pending, error || "session_stopped");
+          this.settleNotice(pending, error || "session_stopped", failure);
         } else {
           this.pushPendingNotice(pending);
         }
       }
-      active.dispose("immediate", error || undefined);
+      active.dispose("immediate", error || undefined, failure);
     }
     this.options.audio.stop();
     this.options.onAudioLevel?.(0);
@@ -2268,9 +2366,30 @@ export class VoiceRuntime {
     }
   }
 
-  private settleNotice(notice: VoiceProactiveNotice, reason: string): void {
+  private settleNotice(
+    notice: VoiceProactiveNotice,
+    reason: string,
+    failure?: ProactiveFailure,
+  ): void {
     try {
-      notice.onResult?.({ completed: false, interruptedReason: reason });
+      const effectiveReason = failure?.code ? String(failure.code) : reason;
+      notice.onResult?.({
+        completed: false,
+        interruptedReason: effectiveReason,
+        ...(failure
+          ? {
+              error: failure,
+              deliveryEvidence: {
+                noticeId: notice.id,
+                pcmBytesEnqueued: 0,
+                audioChunks: 0,
+                naturalDrain: false,
+                silentCompletion: false,
+                interruptedReason: effectiveReason,
+              },
+            }
+          : {}),
+      });
     } catch {
       // Isolate notice settlement listener errors from VoiceRuntime teardown.
     }
@@ -2667,6 +2786,16 @@ export class VoiceRuntime {
   }
 
   private fail(message: string, failure?: VoiceSessionFailure): void {
+    this.lastSessionFailure = failure
+      ? {
+          stage: failure.stage,
+          ...(failure.code !== undefined ? { code: failure.code } : {}),
+          reason: failure.message || message,
+        }
+      : {
+          stage: "voice.session",
+          reason: message,
+        };
     const cause = Object.assign(new Error(message), failure);
     this.finishBroadcastHandshake(cause);
     this.pluginListening?.fail?.(cause);
@@ -2683,10 +2812,14 @@ export class VoiceRuntime {
     if (configurationRejected) this.publish({ wakeNeedsConfiguration: true });
     if (audioCode === "AUDIOFOCUS_LOSS" || configurationRejected ||
         (status.permission !== "granted" && !status.wakeFocus)) {
-      this.stop(undefined, message);
+      this.stop(undefined, message, false, false, this.lastSessionFailure);
       return;
     }
-    this.endSession(message, code === "AUDIOFOCUS_LOSS_TRANSIENT" ? "" : message);
+    this.endSession(
+      message,
+      code === "AUDIOFOCUS_LOSS_TRANSIENT" ? "" : message,
+      this.lastSessionFailure,
+    );
   }
 
   private isStandbyGeneration(generation: number): boolean {

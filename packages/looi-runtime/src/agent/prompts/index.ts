@@ -6,6 +6,7 @@ export {
 } from "./conversation-language.js";
 export {
   DEFAULT_TASK_ASSISTANT_SYSTEM_PROMPT,
+  VOICE_DELEGATED_TASK_EXECUTION_GUIDANCE,
   buildAgentTurnPrompts,
   buildAgentTurnSystemAddendum,
   type AgentTurnPromptInput,
