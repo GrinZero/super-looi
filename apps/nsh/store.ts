@@ -74,6 +74,8 @@ import {
   MiotLoginFlow,
   type OpenAiKeyVerificationFailure,
   type VoiceState,
+  type VoiceConversationMessage,
+  type VoiceConversationSnapshot,
   type VoiceConfigurationSnapshot,
   type CascadedModelId,
   type CascadedModelsSnapshot,
@@ -430,6 +432,19 @@ export function createAppStore() {
     transcript: "",
     error: "",
   });
+  const voiceConversationId = signal("");
+  const voiceConversationMessages = signal<readonly VoiceConversationMessage[]>([]);
+  const syncVoiceConversation = (snapshot?: VoiceConversationSnapshot) => {
+    voiceConversationId.set(snapshot?.conversationId ?? "");
+    voiceConversationMessages.set(
+      snapshot?.messages
+        ? snapshot.messages.map((message) => ({
+            role: message.role,
+            content: message.content,
+          }))
+        : [],
+    );
+  };
   const voiceAudioLevel = signal(0);
   const voiceConfigured = signal(false);
   const voiceConfiguredProviders = signal<Record<string, boolean>>({});
@@ -1883,6 +1898,10 @@ export function createAppStore() {
             notify(state.error, VOICE_ERROR_NOTIFY_OPTIONS);
           }
         },
+        onVoiceConversation: (snapshot) => {
+          if (!alive) return;
+          syncVoiceConversation(snapshot);
+        },
         onVoiceAudioLevel: (level) => {
           if (!alive) return;
           const prev = voiceAudioLevel();
@@ -2209,6 +2228,9 @@ export function createAppStore() {
       opened.wakeOrientation.setEnabled(voice.snapshot().wakeAutoTurnEnabled !== false);
       syncVoiceConfig(voice.configuration());
       voiceState.set(voice.snapshot());
+      if (typeof voice.conversationSnapshot === "function") {
+        syncVoiceConversation(voice.conversationSnapshot());
+      }
       unsubscribeCascadedModels = voice.subscribeCascadedModels((snap) => {
         if (alive) {
           cascadedModels.set(snap);
@@ -3454,6 +3476,8 @@ export function createAppStore() {
       });
     },
     voiceState: () => ({ ...voiceState(), error: translateMessage(voiceState().error) }),
+    voiceConversationId: () => voiceConversationId(),
+    voiceConversationMessages: () => voiceConversationMessages(),
     voiceAudioLevel: () => voiceAudioLevel(),
     voiceConfigured: () => voiceConfigured(),
     isVoiceProviderConfigured: (providerId: string) =>

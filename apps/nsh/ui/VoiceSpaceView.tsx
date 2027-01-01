@@ -13,6 +13,7 @@ import { voiceProviderLabel, VOICE_PROVIDERS } from "./doubao-voices";
 export function VoiceSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
   rightInset?: () => number;
+  onOpenTranscript?: () => void;
 }) {
   const insets = safeAreaInsets();
   const rightPadding = () => props.rightInset?.() ?? 0;
@@ -37,7 +38,11 @@ export function VoiceSpaceView(props: {
   return (
     <View class="flex-1 flex-row min-h-0 bg-card">
       <View style={{ flex: 4.2, minWidth: 0, minHeight: 0 }} class="bg-background">
-        <VoiceStagePane store={props.store} compact={false} />
+        <VoiceStagePane
+          store={props.store}
+          compact={false}
+          onOpenTranscript={props.onOpenTranscript}
+        />
       </View>
       <View
         style={{ flex: 5.8, minWidth: 0, minHeight: 0 }}

@@ -55,6 +55,7 @@ import type { PluginTurnContextBlock } from "../plugins/shared-types.js";
 import type {
   FastPathAudioEvent,
   VoiceAudioPort,
+  VoiceConversationSnapshot,
   VoiceProactiveNotice,
   VoiceRuntimeOptions,
   VoiceState,
@@ -733,6 +734,18 @@ export class VoiceRuntime {
 
   snapshot(): VoiceState {
     return { ...this.state };
+  }
+
+  conversationSnapshot(): VoiceConversationSnapshot {
+    return {
+      conversationId: this.conversation?.id ?? "",
+      messages: this.conversation
+        ? this.conversation.messages.map((message) => ({
+            role: message.role,
+            content: message.content,
+          }))
+        : [],
+    };
   }
 
   /**
@@ -1637,6 +1650,8 @@ export class VoiceRuntime {
         muted: false,
         purpose: undefined,
         activeVoiceId: undefined,
+        transcript: "",
+        userTranscript: "",
         error: sessionError,
       });
       if (
@@ -1750,6 +1765,7 @@ export class VoiceRuntime {
         }
       }
       this.conversation = { id: conversationId, messages: [], homeReferences: new VoiceHomeReferences() };
+      this.options.onConversationUpdated?.(conversationId, []);
     }
     const history = [...this.conversation.messages];
     const home = this.options.home?.();
@@ -2196,10 +2212,7 @@ export class VoiceRuntime {
     this.pluginListening = undefined;
     const active = this.session;
     const wasPreview = active?.sessionPurpose === "preview";
-    const restoredTranscript =
-      wasPreview && this.prePreviewTranscript !== undefined
-        ? this.prePreviewTranscript
-        : undefined;
+    const clearedPreviewSubtitles = wasPreview ? { transcript: "", userTranscript: "" } : undefined;
     this.prePreviewTranscript = undefined;
     const prevConnectionId = this.activeConnectionId;
     this.activeConnectionId = "";
@@ -2245,7 +2258,7 @@ export class VoiceRuntime {
         muted: false,
         purpose: undefined,
         activeVoiceId: undefined,
-        ...(restoredTranscript !== undefined ? { transcript: restoredTranscript } : {}),
+        ...(clearedPreviewSubtitles ?? {}),
         ...(preserveError ? { error: preserveError } : {}),
       });
       void this.enterStandby(standbyError);
@@ -2253,7 +2266,7 @@ export class VoiceRuntime {
         this.prewarm();
       }
     } else {
-      this.stop(restoredTranscript, preserveError, false, shouldRePrewarm);
+      this.stop(wasPreview ? "" : undefined, preserveError, false, shouldRePrewarm);
       if (shouldRePrewarm) {
         this.prewarm();
       }
@@ -2308,12 +2321,15 @@ export class VoiceRuntime {
     this.sessionOpenedForBroadcast = false;
     this.pluginListening = undefined;
     const active = this.session;
+    const wasPreview = active?.sessionPurpose === "preview";
     const restoredTranscript =
       restoredTranscriptOverride !== undefined
         ? restoredTranscriptOverride
-        : active?.sessionPurpose === "preview" && this.prePreviewTranscript !== undefined
-          ? this.prePreviewTranscript
+        : wasPreview
+          ? ""
           : undefined;
+    const clearedPreviewUserTranscript =
+      wasPreview || restoredTranscriptOverride === "" ? { userTranscript: "" } : undefined;
     this.prePreviewTranscript = undefined;
     const prevConnectionId = this.activeConnectionId;
     this.activeConnectionId = "";
@@ -2342,6 +2358,7 @@ export class VoiceRuntime {
       purpose: preparingPreview ? "preview" : undefined,
       activeVoiceId: undefined,
       ...(restoredTranscript !== undefined ? { transcript: restoredTranscript } : {}),
+      ...(clearedPreviewUserTranscript ?? {}),
       error: error || (this.state.wakeNeedsConfiguration && !preparingPreview ? this.state.error : ""),
     });
   }
